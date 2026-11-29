@@ -15,6 +15,7 @@ function defaults(model: string) {
  * keep (Settings → Access → "Keep a copy in ComfyUI's output folder") uses SaveImage instead.
  */
 export function txt2imgWorkflow(req: ImageRequest, seed: number, keep = false) {
+  if (isJeveration(req.model)) return jeverationWorkflow(req, seed, keep);
   const d = defaults(req.model);
   const lora = req.lora ? { '10': { class_type: 'LoraLoader', inputs: { model: ['4', 0], clip: ['4', 1], lora_name: req.lora, strength_model: req.loraStrength ?? 1, strength_clip: req.loraStrength ?? 1 } } } : {};
   const model = req.lora ? ['10', 0] : ['4', 0];
@@ -42,6 +43,30 @@ export function txt2imgWorkflow(req: ImageRequest, seed: number, keep = false) {
     },
     '8': { class_type: 'VAEDecode', inputs: { samples: ['3', 0], vae: ['4', 2] } },
     '9': keep ? { class_type: 'SaveImage', inputs: { filename_prefix: 'hivemind', images: ['8', 0] } } : { class_type: 'PreviewImage', inputs: { images: ['8', 0] } },
+  };
+}
+
+/** Jeveration checkpoints need the ComfyUI-Jeveration nodes instead of KSampler/VAEDecode. */
+export const isJeveration = (model: string) => /jeveration/i.test(model);
+
+/**
+ * Jeveration (ComfyUI-Jeveration nodes): one forward pass makes a 512x512 picture, with no steps, guidance, negative
+ * prompt or LoRA, and the decoder reads the prompt too. Another shape than square is cut from the middle.
+ */
+export function jeverationWorkflow(req: ImageRequest, seed: number, keep = false) {
+  const S = 512;
+  const ratio = req.width > 0 && req.height > 0 ? req.width / req.height : 1;
+  const w = ratio < 1 ? Math.round(S * ratio) : S;
+  const h = ratio > 1 ? Math.round(S / ratio) : S;
+  const crop = w !== S || h !== S;
+  const image = crop ? ['11', 0] : ['8', 0];
+  return {
+    '4': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: req.model } },
+    '6': { class_type: 'CLIPTextEncode', inputs: { text: req.prompt, clip: ['4', 1] } },
+    '3': { class_type: 'JeverationSampler', inputs: { model: ['4', 0], positive: ['6', 0], seed, batch_size: Math.max(1, Math.min(8, Math.floor(req.batch ?? 1))) } },
+    '8': { class_type: 'JeverationDecode', inputs: { vae: ['4', 2], samples: ['3', 0], positive: ['6', 0] } },
+    ...(crop && { '11': { class_type: 'ImageCrop', inputs: { image: ['8', 0], width: w, height: h, x: Math.floor((S - w) / 2), y: Math.floor((S - h) / 2) } } }),
+    '9': keep ? { class_type: 'SaveImage', inputs: { filename_prefix: 'hivemind', images: image } } : { class_type: 'PreviewImage', inputs: { images: image } },
   };
 }
 

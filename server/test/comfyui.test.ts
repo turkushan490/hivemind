@@ -18,6 +18,25 @@ describe('ComfyUI workflow', () => {
     expect(w['6'].inputs.clip).toEqual(['10', 1]);
   });
 
+  it('builds the Jeveration graph (its own sampler and decoder, no KSampler or negative prompt)', () => {
+    const model = 'jeveration/jeveration_t2i_int8_convrot.safetensors';
+    const sq = txt2imgWorkflow({ model, prompt: 'a dwarf', negative: 'blurry', width: 512, height: 512, batch: 4, steps: 30 }, 7) as any;
+    const types = Object.values(sq).map((n: any) => n.class_type);
+    expect(types).toEqual(expect.arrayContaining(['CheckpointLoaderSimple', 'CLIPTextEncode', 'JeverationSampler', 'JeverationDecode', 'PreviewImage']));
+    expect(types).not.toContain('KSampler');
+    expect(types).not.toContain('EmptyLatentImage');
+    expect(types.filter((t) => t === 'CLIPTextEncode')).toHaveLength(1);
+    expect(sq['3'].inputs).toEqual({ model: ['4', 0], positive: ['6', 0], seed: 7, batch_size: 4 });
+    expect(sq['8'].inputs).toEqual({ vae: ['4', 2], samples: ['3', 0], positive: ['6', 0] });
+    expect(sq['11']).toBeUndefined();
+    expect(sq['9'].inputs.images).toEqual(['8', 0]);
+    // 320x400 is cut upright from the middle of the 512x512 picture.
+    const tall = txt2imgWorkflow({ model, prompt: 'x', width: 320, height: 400, batch: 20 }, 1, true) as any;
+    expect(tall['11'].inputs).toEqual({ image: ['8', 0], width: 410, height: 512, x: 51, y: 0 });
+    expect(tall['9']).toEqual({ class_type: 'SaveImage', inputs: { filename_prefix: 'hivemind', images: ['11', 0] } });
+    expect(tall['3'].inputs.batch_size).toBe(8);
+  });
+
   it('uses PreviewImage (ComfyUI temp) unless the keep-a-copy option is on', () => {
     const req = { model: 'm.safetensors', prompt: 'x', width: 512, height: 512 };
     expect((txt2imgWorkflow(req, 1) as any)['9']).toEqual({ class_type: 'PreviewImage', inputs: { images: ['8', 0] } });

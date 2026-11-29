@@ -1303,6 +1303,10 @@ API (admin only):
   setup does (Kimi K3 ships only `tiktoken.model`; `tools/k3_tokenizer.py` writes the `tokenizer.json` the engine
   reads). A model downloaded before this gets the steps the next time the Colibri list loads; a failing step marks
   the model not installed, with its error.
+- **Jeveration in the Image block**: a ComfyUI checkpoint named `*jeveration*` gets the ComfyUI-Jeveration graph
+  (CLIPTextEncode → JeverationSampler → JeverationDecode) instead of KSampler/VAEDecode, which it can't run
+  ("unexpected keyword argument 'context'"). It makes 512x512 in one pass; steps, cfg, negative prompt and LoRA are
+  ignored, and another shape is cut from the middle with ImageCrop.
 
 ---
 

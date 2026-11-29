@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { comfyAdapter, txt2imgWorkflow } from '../src/providers/comfyui.js';
+import { comfyAdapter, savePrefix, txt2imgWorkflow } from '../src/providers/comfyui.js';
 
 describe('ComfyUI workflow', () => {
   it('uses SDXL defaults, and few steps for turbo / Z-Image models', () => {
@@ -35,6 +35,17 @@ describe('ComfyUI workflow', () => {
     expect(tall['11'].inputs).toEqual({ image: ['8', 0], width: 410, height: 512, x: 51, y: 0 });
     expect(tall['9']).toEqual({ class_type: 'SaveImage', inputs: { filename_prefix: 'hivemind', images: ['11', 0] } });
     expect(tall['3'].inputs.batch_size).toBe(8);
+  });
+
+  it('keeps copies in HiveMind/<folder>/ in ComfyUI output, cleaned up', () => {
+    const req = { model: 'm.safetensors', prompt: 'x', width: 512, height: 512, folder: 'DM/characters' };
+    expect((txt2imgWorkflow(req, 1, true) as any)['9'].inputs.filename_prefix).toBe('HiveMind/DM/characters/image');
+    const jev = txt2imgWorkflow({ ...req, model: 'jeveration/j.safetensors', folder: 'DungeonMind: portraits' }, 1, true) as any;
+    expect(jev['9'].inputs.filename_prefix).toBe('HiveMind/DungeonMind portraits/image');
+    expect(savePrefix('../../etc//x\\y')).toBe('HiveMind/etc/x/y/image');
+    expect(savePrefix('a/b/c/d/e')).toBe('HiveMind/a/b/c/d/image');
+    expect(savePrefix('  ')).toBe('hivemind');
+    expect(savePrefix(undefined)).toBe('hivemind');
   });
 
   it('uses PreviewImage (ComfyUI temp) unless the keep-a-copy option is on', () => {

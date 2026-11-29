@@ -960,6 +960,20 @@ function ImageSettings(p: Props) {
         {(c.batch ?? 1) > 1 && <span className="text-xs text-slate-500">One job makes all {c.batch} at once (more GPU memory and time); you get every picture.</span>}
       </div>
       {isComfy && (
+        <label className="block space-y-1">
+          <Label>Folder in ComfyUI</Label>
+          <input
+            className="w-full rounded-md border border-[#30363d] bg-[#0d1117] px-2 py-1 text-sm text-slate-200"
+            placeholder="the workflow's name"
+            value={c.saveFolder ?? ''}
+            onChange={(e) => p.onChange({ saveFolder: e.target.value || undefined })}
+          />
+          <span className="text-xs text-slate-500">
+            A kept copy goes to output/HiveMind/{c.saveFolder?.trim() || '<workflow name>'}/ (only with "Keep a copy in ComfyUI's output folder" on). Sub-folders with /, e.g. DM/characters.
+          </span>
+        </label>
+      )}
+      {isComfy && (
         <div className="grid grid-cols-2 gap-2">
           <label className="block space-y-1">
             <span className="text-xs text-slate-400">Steps: {c.steps ?? 'auto'}</span>

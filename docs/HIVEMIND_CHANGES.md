@@ -1307,6 +1307,10 @@ API (admin only):
   (CLIPTextEncode → JeverationSampler → JeverationDecode) instead of KSampler/VAEDecode, which it can't run
   ("unexpected keyword argument 'context'"). It makes 512x512 in one pass; steps, cfg, negative prompt and LoRA are
   ignored, and another shape is cut from the middle with ImageCrop.
+- **Picture folders in ComfyUI**: a kept copy ("Keep a copy in ComfyUI's output folder") goes to
+  `output/HiveMind/<folder>/` instead of loose in `output/`. The Image block's new "Folder in ComfyUI" (`saveFolder`,
+  sub-folders with /, e.g. `DM/characters`) picks it; empty = the workflow's name. Cleaned to at most 4 levels of
+  letters, digits, spaces, - _ and ., so nothing lands outside the output folder.
 
 ---
 

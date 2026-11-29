@@ -170,6 +170,8 @@ export interface ImageRequest {
   loraStrength?: number;
   /** How many pictures in one job (1-8); default 1. */
   batch?: number;
+  /** Where a kept copy goes in ComfyUI's output: HiveMind/<folder>/ (the block's folder, else the workflow's name). */
+  folder?: string;
 }
 
 export interface GeneratedImage {

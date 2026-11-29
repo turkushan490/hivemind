@@ -42,8 +42,22 @@ export function txt2imgWorkflow(req: ImageRequest, seed: number, keep = false) {
       },
     },
     '8': { class_type: 'VAEDecode', inputs: { samples: ['3', 0], vae: ['4', 2] } },
-    '9': keep ? { class_type: 'SaveImage', inputs: { filename_prefix: 'hivemind', images: ['8', 0] } } : { class_type: 'PreviewImage', inputs: { images: ['8', 0] } },
+    '9': keep ? { class_type: 'SaveImage', inputs: { filename_prefix: savePrefix(req.folder), images: ['8', 0] } } : { class_type: 'PreviewImage', inputs: { images: ['8', 0] } },
   };
+}
+
+/**
+ * The folder a kept copy goes to in ComfyUI's output: HiveMind/<folder>/image_00001_.png, e.g. HiveMind/DM/characters.
+ * Up to 4 levels of letters, digits, spaces, - _ and . (no "..", nothing outside the output folder); none = the
+ * old flat "hivemind" prefix.
+ */
+export function savePrefix(folder?: string): string {
+  const parts = (folder ?? '')
+    .split(/[\\/]+/)
+    .map((p) => p.replace(/[^\w .-]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+|\.+$/g, '').slice(0, 60))
+    .filter(Boolean)
+    .slice(0, 4);
+  return parts.length ? `HiveMind/${parts.join('/')}/image` : 'hivemind';
 }
 
 /** Jeveration checkpoints need the ComfyUI-Jeveration nodes instead of KSampler/VAEDecode. */
@@ -66,7 +80,7 @@ export function jeverationWorkflow(req: ImageRequest, seed: number, keep = false
     '3': { class_type: 'JeverationSampler', inputs: { model: ['4', 0], positive: ['6', 0], seed, batch_size: Math.max(1, Math.min(8, Math.floor(req.batch ?? 1))) } },
     '8': { class_type: 'JeverationDecode', inputs: { vae: ['4', 2], samples: ['3', 0], positive: ['6', 0] } },
     ...(crop && { '11': { class_type: 'ImageCrop', inputs: { image: ['8', 0], width: w, height: h, x: Math.floor((S - w) / 2), y: Math.floor((S - h) / 2) } } }),
-    '9': keep ? { class_type: 'SaveImage', inputs: { filename_prefix: 'hivemind', images: image } } : { class_type: 'PreviewImage', inputs: { images: image } },
+    '9': keep ? { class_type: 'SaveImage', inputs: { filename_prefix: savePrefix(req.folder), images: image } } : { class_type: 'PreviewImage', inputs: { images: image } },
   };
 }
 

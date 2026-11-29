@@ -196,6 +196,8 @@ export interface NodeConfig {
   lora?: string;
   loraStrength?: number;
   negative?: string;
+  /** Image block: the folder under HiveMind/ in ComfyUI's output (e.g. "DM/characters"); empty = the workflow's name. */
+  saveFolder?: string;
   /** Home Assistant: read entity states, or call a service. */
   /** devices: list the house's devices (what can be switched, opened, locked …) with their names and states, for a model to pick from. */
   haOp?: 'state' | 'service' | 'assist' | 'devices';

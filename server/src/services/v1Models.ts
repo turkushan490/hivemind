@@ -105,6 +105,20 @@ export function toolsOf(raw: unknown): ToolDef[] | undefined {
 export const roughTokens = (messages: ChatMessage[], tools?: ToolDef[]) =>
   Math.ceil((messages.reduce((n, m) => n + m.content.length + JSON.stringify(m.toolCalls ?? '').length, 0) + JSON.stringify(tools ?? '').length) / 4);
 
+/**
+ * Whether a thinking model thinks first, from the request: `think` (true / false / "high", Ollama's own field) or
+ * OpenAI's `reasoning_effort` ("none" / "minimal" = answer straight away, "high" = think harder, else think).
+ * Not given: the model's own default. HiveBot's talking mode sends think: false, so a spoken answer starts at once.
+ */
+export function thinkOf(body: Record<string, unknown>): boolean | 'high' | undefined {
+  const t = body.think;
+  if (t === true || t === false || t === 'high') return t;
+  const e = body.reasoning_effort;
+  if (typeof e !== 'string') return undefined;
+  if (e === 'none' || e === 'minimal') return false;
+  return e === 'high' ? 'high' : true;
+}
+
 /** Whether a model can use tools: what the provider says, else by kind (cloud APIs and colibri can). */
 export function toolSupport(m: ModelInfo, kind: string, preset: string): boolean {
   if (m.tools !== undefined) return m.tools;
@@ -170,6 +184,7 @@ export async function callApiModel(
     ...((typeof body.stop === 'string' || Array.isArray(body.stop)) && { stop: body.stop as string | string[] }),
     ...(tools?.length && { tools, ...(body.tool_choice !== undefined && { toolChoice: body.tool_choice }) }),
     ...(numCtx && { numCtx }),
+    ...(thinkOf(body) !== undefined && { think: thinkOf(body) }),
     // How long it stays loaded afterwards: Settings → T3 Code (default 30 minutes; "0" unloads right away).
     ...(p.local && { keepAlive: apiKeepAlive(user.id) }),
   };

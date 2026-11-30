@@ -393,6 +393,25 @@ export const MIGRATIONS: string[] = [
   -- Unlock mode: a hidden workflow only shows for its owner while unlock mode is on.
   ALTER TABLE canvases ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
   `,
+  `
+  -- H37: a job started by another job (an agent's workflows) knows its parent; jobs tell the owner things at once.
+  ALTER TABLE robot_jobs ADD COLUMN parent_id TEXT;
+  CREATE INDEX robot_jobs_parent ON robot_jobs(parent_id);
+  CREATE TABLE job_notices (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    job_id TEXT,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    character TEXT,
+    text TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'say',
+    urgent INTEGER NOT NULL DEFAULT 0,
+    seen INTEGER NOT NULL DEFAULT 0,
+    answer TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX job_notices_owner ON job_notices(owner_id, seen, created_at);
+  `,
   // Invite links (rollout R1): the admin makes a one-time link; whoever opens it makes their own account.
   `
   CREATE TABLE invites (
@@ -411,6 +430,23 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE access_profiles ADD COLUMN priority INTEGER;
   ALTER TABLE access_profiles ADD COLUMN daily_runs INTEGER;
+  `,
+  `
+  -- HiveBot conversations survive a restart (and keep context across character switches): one row per session.
+  CREATE TABLE hivebot_sessions (
+    owner_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    who TEXT NOT NULL,
+    character TEXT,
+    last_answer_at INTEGER NOT NULL DEFAULT 0,
+    follow_ups INTEGER NOT NULL DEFAULT 0,
+    history TEXT NOT NULL DEFAULT '[]',
+    locked INTEGER NOT NULL DEFAULT 0,
+    last_used INTEGER NOT NULL DEFAULT 0,
+    last_question TEXT,
+    PRIMARY KEY (owner_id, id)
+  );
   `,
 ];
 

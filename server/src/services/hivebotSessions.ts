@@ -2,6 +2,7 @@
 // last, when, the last 12 turns, locked or not. With character "auto" HiveMind decides who answers, from the rules
 // (names.md, listening.md) and the session, exactly the same for the robot and the browser.
 import type { HiveBotRules } from './hivebotRules.js';
+import { db } from '../db/index.js';
 
 export interface Turn {
   role: 'user' | 'assistant';
@@ -25,40 +26,95 @@ export interface Session {
 }
 
 const sessions = new Map<string, Session>();
-const KEEP_MS = 24 * 3600_000;
+// Conversations are kept for a week now (was 24 h), and survive a restart (stored in SQLite). The last 60 turns stay.
+const KEEP_MS = 7 * 24 * 3600_000;
+const MAX_TURNS = 60;
 const key = (ownerId: string, id: string) => `${ownerId}\u0000${id}`;
 
-/** The session (made when new); quiet ones (24 h) are dropped on the way. */
+const rowToSession = (r: Record<string, unknown>): Session => ({
+  id: r.id as string,
+  ownerId: r.owner_id as string,
+  kind: (r.kind as 'robot' | 'browser') ?? 'browser',
+  who: (r.who as string) ?? '',
+  character: (r.character as string) || undefined,
+  lastAnswerAt: Number(r.last_answer_at) || 0,
+  followUps: Number(r.follow_ups) || 0,
+  history: (() => {
+    try {
+      return JSON.parse((r.history as string) || '[]') as Turn[];
+    } catch {
+      return [];
+    }
+  })(),
+  locked: !!r.locked,
+  lastUsed: Number(r.last_used) || 0,
+  lastQuestion: (r.last_question as string) || undefined,
+});
+
+/** Store the session so a restart (or a browser reopening) keeps the conversation. Never throws. */
+function save(s: Session): void {
+  try {
+    db.prepare(
+      `INSERT INTO hivebot_sessions (owner_id, id, kind, who, character, last_answer_at, follow_ups, history, locked, last_used, last_question)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(owner_id, id) DO UPDATE SET kind = excluded.kind, who = excluded.who, character = excluded.character,
+         last_answer_at = excluded.last_answer_at, follow_ups = excluded.follow_ups, history = excluded.history,
+         locked = excluded.locked, last_used = excluded.last_used, last_question = excluded.last_question`,
+    ).run(s.ownerId, s.id, s.kind, s.who, s.character ?? null, s.lastAnswerAt, s.followUps, JSON.stringify(s.history.slice(-MAX_TURNS)), s.locked ? 1 : 0, s.lastUsed, s.lastQuestion ?? null);
+  } catch {}
+}
+
+/** The session (from memory, else the database, else new); quiet ones (a week) are dropped on the way. */
 export function sessionFor(ownerId: string, id: string, o: { kind: 'robot' | 'browser'; who: string; locked?: boolean }): Session {
   const now = Date.now();
   for (const [k, s] of sessions) if (now - s.lastUsed > KEEP_MS) sessions.delete(k);
   let s = sessions.get(key(ownerId, id));
   if (!s) {
-    s = { id, ownerId, kind: o.kind, who: o.who, lastAnswerAt: 0, followUps: 0, history: [], locked: !!o.locked, lastUsed: now };
+    // Bring it back from the database, so a conversation continues after a restart or when the tab is reopened.
+    const row = db.prepare('SELECT * FROM hivebot_sessions WHERE owner_id = ? AND id = ?').get(ownerId, id) as Record<string, unknown> | undefined;
+    s = row ? rowToSession(row) : { id, ownerId, kind: o.kind, who: o.who, lastAnswerAt: 0, followUps: 0, history: [], locked: !!o.locked, lastUsed: now };
     sessions.set(key(ownerId, id), s);
   }
   if (o.locked !== undefined) s.locked = o.locked;
   s.lastUsed = now;
+  save(s);
   return s;
 }
 
-/** Remembers a question and its answer (the last 12 turns). */
+/** Remembers a question and its answer (kept across character switches now, up to the last 60 turns). */
 export function recordTurn(s: Session, character: string | undefined, question: string, answer: string) {
-  s.history = [...s.history, { role: 'user' as const, content: question }, { role: 'assistant' as const, content: answer }].slice(-24);
+  s.history = [...s.history, { role: 'user' as const, content: question }, { role: 'assistant' as const, content: answer }].slice(-MAX_TURNS);
   s.character = character ?? s.character;
   s.lastAnswerAt = Date.now();
   s.lastQuestion = question;
+  save(s);
+}
+
+/** Clears a session's conversation (keeps the row) — "new conversation" / "forget this". */
+export function clearSession(ownerId: string, id: string): boolean {
+  const s = sessions.get(key(ownerId, id));
+  if (s) {
+    s.history = [];
+    s.character = undefined;
+    s.followUps = 0;
+    save(s);
+  } else {
+    db.prepare("UPDATE hivebot_sessions SET history = '[]', character = NULL, follow_ups = 0 WHERE owner_id = ? AND id = ?").run(ownerId, id);
+  }
+  return true;
 }
 
 export function listSessions(ownerId: string): Omit<Session, 'history' | 'ownerId'>[] {
-  return [...sessions.values()]
-    .filter((s) => s.ownerId === ownerId && Date.now() - s.lastUsed < KEEP_MS)
-    .sort((a, b) => b.lastUsed - a.lastUsed)
-    .map(({ history: _h, ownerId: _o, ...rest }) => rest);
+  const rows = db.prepare('SELECT * FROM hivebot_sessions WHERE owner_id = ? AND last_used > ? ORDER BY last_used DESC').all(ownerId, Date.now() - KEEP_MS) as Record<string, unknown>[];
+  return rows.map((r) => {
+    const { history: _h, ownerId: _o, ...rest } = rowToSession(r);
+    return rest;
+  });
 }
 
 export function stopSession(ownerId: string, id: string): boolean {
-  return sessions.delete(key(ownerId, id));
+  sessions.delete(key(ownerId, id));
+  return db.prepare('DELETE FROM hivebot_sessions WHERE owner_id = ? AND id = ?').run(ownerId, id).changes > 0;
 }
 
 /** Words of a sentence, lower case, without punctuation. */
@@ -128,8 +184,8 @@ export function pickCharacter(s: Session, text: string, rules: HiveBotRules, o: 
     character = within ? s.character : String(set.defaultCharacter ?? 'vision');
     s.followUps = within ? s.followUps + 1 : 0;
   } else {
-    // Another character than last time starts a clean conversation.
-    if (character !== s.character) s.history = [];
+    // Switching character keeps the conversation now (owner, 2026-11-30: "it forgets everything we talked about
+    // before, and if I change prompt"): a new character sees what was said, so context carries across agents.
     s.followUps = 0;
   }
   if (character === 'friday' && !o.robot) return { character, question, named, answer: 'Friday only works on the robot.' };

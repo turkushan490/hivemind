@@ -45,7 +45,26 @@ export async function setLockAfter(after: string): Promise<void> {
 /** The state right now (for event handlers). */
 export const currentUnlock = () => current;
 
-/** The current state; re-renders when it changes anywhere on the page. */
+/**
+ * Keeps the unlock state fresh across devices (so a browser or phone can't show a stale lock): refresh when the tab
+ * gets focus or becomes visible again, and once a minute. Returns a cleanup. Call it once at app start.
+ */
+export function startUnlockSync(): () => void {
+  const refresh = () => void loadUnlock();
+  const onVisible = () => {
+    if (document.visibilityState === 'visible') refresh();
+  };
+  window.addEventListener('focus', refresh);
+  document.addEventListener('visibilitychange', onVisible);
+  const t = setInterval(refresh, 60_000);
+  return () => {
+    window.removeEventListener('focus', refresh);
+    document.removeEventListener('visibilitychange', onVisible);
+    clearInterval(t);
+  };
+}
+
+/** The current state; re-renders when it changes anywhere on the page. Honours the auto-lock time client-side. */
 export function useUnlock(): UnlockState {
   const [s, setS] = useState(current);
   useEffect(() => {
@@ -53,7 +72,14 @@ export function useUnlock(): UnlockState {
     window.addEventListener(EVENT, on);
     return () => window.removeEventListener(EVENT, on);
   }, []);
-  return s;
+  // The auto-lock moment passed: show locked at once (don't wait for a reload), and re-sync with the server.
+  useEffect(() => {
+    if (!s.unlocked || !s.until) return;
+    const ms = s.until - Date.now();
+    const t = setTimeout(() => void loadUnlock(), Math.max(0, ms) + 500);
+    return () => clearTimeout(t);
+  }, [s.unlocked, s.until]);
+  return s.unlocked && s.until && Date.now() >= s.until ? { ...s, unlocked: false } : s;
 }
 
 /** Runs fn whenever unlock mode changes (e.g. to fetch the workflow list again). */

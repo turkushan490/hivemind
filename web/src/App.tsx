@@ -10,7 +10,7 @@ import { FilesPage } from './pages/FilesPage';
 import { SkillsPanel } from './pages/GithubSkills';
 import { Login } from './pages/Login';
 import { Problems } from './pages/Problems';
-import { loadUnlock, setUnlock, useUnlock } from './unlock';
+import { loadUnlock, setUnlock, startUnlockSync, useUnlock } from './unlock';
 import { PinDialog } from './components/PinDialog';
 import { ProjectsPage } from './pages/ProjectsPage';
 import { MemoryPage } from './pages/MemoryPage';
@@ -55,7 +55,11 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const unlock = useUnlock();
-  useEffect(() => void loadUnlock(), []);
+  // Load once, then keep the lock state fresh (focus / tab-visible / every minute) so the browser and phone never show a stale lock.
+  useEffect(() => {
+    void loadUnlock();
+    return startUnlockSync();
+  }, []);
   const [pinAsk, setPinAsk] = useState(false);
   const allowed = (t: Tab) => t in TABS && (me?.role !== 'viewer' || VIEWER_TABS.includes(t));
   const tab: Tab = allowed(storedTab) ? storedTab : me?.role === 'admin' ? 'canvas' : 'use';

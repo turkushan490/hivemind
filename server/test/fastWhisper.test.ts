@@ -154,7 +154,9 @@ describe('fast speech to text (faster-whisper)', () => {
     expect((db.prepare("SELECT message FROM error_log WHERE source = 'voice' ORDER BY id DESC").get() as { message: string }).message).toMatch(/GPU did not work/);
   });
 
-  it('falls back to whisper.cpp when the fast engine fails, and says so in Problems', async () => {
+  // The stand-in whisper.cpp is a #!/bin/sh script, which Windows can't spawn (and Node blocks .cmd/.bat without a
+  // shell), so this fallback path is only exercised on POSIX. Linux CI is the real signal for it.
+  it.skipIf(process.platform === 'win32')('falls back to whisper.cpp when the fast engine fails, and says so in Problems', async () => {
     await app.inject({ method: 'PUT', url: '/api/settings/voice', headers: bearer(), payload: { sttLanguage: 'fail' } });
     const res = await transcribe();
     expect(res.statusCode).toBe(200);

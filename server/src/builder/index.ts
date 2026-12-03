@@ -36,6 +36,8 @@ export interface BuilderCanvas {
     method?: string;
     body?: string;
     canvas?: string;
+    conditionText?: string;
+    conditionNot?: boolean;
   }[];
   edges: [string, string][];
 }
@@ -43,6 +45,8 @@ export interface BuilderCanvas {
 export interface BuilderReply {
   reply: string;
   canvas: BuilderCanvas | null;
+  /** Ask-first: 1-4 short clarifying questions when the request is too vague to build yet (canvas is null then). */
+  questions?: string[];
 }
 
 const BLOCKS: Record<NodeType, string> = {
@@ -139,6 +143,8 @@ export function toBuilderCanvas(g: CanvasGraph): BuilderCanvas {
         ...(c.method && { method: c.method }),
         ...(c.body && { body: c.body }),
         ...(c.canvas && { canvas: c.canvas }),
+        ...(c.conditionText && { conditionText: c.conditionText }),
+        ...(c.conditionNot && { conditionNot: c.conditionNot }),
       };
     }),
     edges: g.edges.map((e) => [e.source, e.target]),
@@ -164,9 +170,12 @@ export function builderSystemPrompt(models: ModelInfo[]): string {
     'Rules: every canvas has exactly one "input" and one "output"; edges go from earlier to later blocks, no loops; ids are short words like "q", "coder", "judge", "out".',
     'Wire every block: a Memory with mode "save" sits right before "output" (fed by the block whose answer to remember); a Memory "recall", File or Search feeds the model blocks that should use it; a Router feeds the blocks it chooses between.',
     '',
+    'Ask first when the request is too vague to build the right thing: instead of guessing, set "canvas" to null and put 1-4 short, specific "questions" (e.g. which model answers, how many rounds, whether to search the web, what the final output should be). Only ask when the answer really changes the canvas; for small choices pick a sensible default and build. When the user has already answered your questions earlier in the chat, build the canvas instead of asking again.',
+    '',
     'Answer with ONLY one JSON object, no other text:',
     '{"reply": "one or two friendly sentences about what you built or why you did not", "canvas": {"nodes": [{"id": "q", "type": "input", "label": "Question"}, {"id": "a", "type": "llm", "label": "Answer", "model": "<model id>"}, {"id": "out", "type": "output", "label": "Final answer"}], "edges": [["q", "a"], ["a", "out"]]}}',
-    'Set "canvas" to null when the user only asks a question and nothing should change.',
+    'To ask instead of building: {"reply": "A couple of quick questions first.", "canvas": null, "questions": ["Which model should answer?", "Should it search the web first?"]}',
+    'Set "canvas" to null (and no "questions") when the user only asks a question and nothing should change.',
   ].join('\n');
 }
 
@@ -182,7 +191,14 @@ export function parseReply(text: string): BuilderReply {
   const data = JSON.parse(json) as Partial<BuilderReply> & Partial<BuilderCanvas>;
   // Some models skip the wrapper and return the canvas itself.
   if (Array.isArray(data.nodes)) return { reply: '', canvas: data as BuilderCanvas };
-  return { reply: typeof data.reply === 'string' ? data.reply : '', canvas: data.canvas ?? null };
+  const questions = Array.isArray(data.questions)
+    ? data.questions.filter((q): q is string => typeof q === 'string' && !!q.trim()).map((q) => q.trim()).slice(0, 4)
+    : [];
+  return {
+    reply: typeof data.reply === 'string' ? data.reply : '',
+    canvas: data.canvas ?? null,
+    ...(questions.length && !data.canvas ? { questions } : {}),
+  };
 }
 
 /** The first balanced {...} in the text (models sometimes write a second object or notes after it). */
@@ -207,7 +223,7 @@ function firstJsonObject(text: string): string | undefined {
  * one input and output, unknown or looping wires dropped, then a clean left-to-right layout.
  * Returns notes about what had to be fixed.
  */
-export function toGraph(c: BuilderCanvas, models: ModelInfo[]): { graph: CanvasGraph; fixes: string[] } {
+export function toGraph(c: BuilderCanvas, models: ModelInfo[]): { graph: CanvasGraph; fixes: string[]; warnings: string[] } {
   const fixes: string[] = [];
   if (!c || !Array.isArray(c.nodes)) throw new Error('"canvas.nodes" must be a list');
   const textModels = models.filter((m) => !m.kind);
@@ -289,6 +305,10 @@ export function toGraph(c: BuilderCanvas, models: ModelInfo[]): { graph: CanvasG
       if (raw.body) config.body = typeof raw.body === 'string' ? raw.body : JSON.stringify(raw.body);
     }
     if (type === 'callWorkflow' && raw.canvas) config.canvas = String(raw.canvas);
+    if (type === 'condition') {
+      if (raw.conditionText) config.conditionText = String(raw.conditionText);
+      if (raw.conditionNot) config.conditionNot = true;
+    }
     if (type === 'webhook' || type === 'discord') {
       if (type === 'webhook' && raw.url) config.url = String(raw.url);
       if (type === 'webhook') config.method = (HTTP_METHODS as readonly string[]).includes(String(raw.method).toUpperCase()) ? (String(raw.method).toUpperCase() as NodeConfig['method']) : 'POST';
@@ -379,9 +399,61 @@ export function toGraph(c: BuilderCanvas, models: ModelInfo[]): { graph: CanvasG
   const direct = edges.findIndex((e) => e.source === q.id && e.target === out.id);
   if (direct >= 0 && edges.some((e) => e.target === out.id && e.source !== q.id)) edges.splice(direct, 1);
 
+  // Validate the built canvas: auto-fix the obvious (placeholders that keep it runnable), warn about the rest.
+  const warnings = validateCanvas({ nodes, edges });
   const graph = layout({ nodes, edges });
   validateGraph(graph);
-  return { graph, fixes };
+  return { graph, fixes, warnings };
+}
+
+/**
+ * Structural check of the built canvas, run after the repair in toGraph. It looks for required fields that are still
+ * missing and branch blocks that aren't wired to do anything, auto-fixing the obvious ones with a safe placeholder
+ * (so the canvas still runs and validates) and collecting everything as warnings for the user to look at. Where a
+ * placeholder was inserted the warning says so; the graph it returns always passes validateGraph.
+ */
+export function validateCanvas(graph: CanvasGraph): string[] {
+  const warnings: string[] = [];
+  const name = (n: CanvasNode) => n.label ?? n.id;
+  const outCount = (id: string) => graph.edges.filter((e) => e.source === id).length;
+
+  for (const n of graph.nodes) {
+    const c = n.config;
+    const def = NODES[n.type];
+    const optional = !!def.modelOptional?.(c);
+    // Required models (only bites when no usable model was connected; toGraph fills one otherwise).
+    if (def.usesModel && !optional && !(c.model?.providerId && c.model.model)) warnings.push(`"${name(n)}" has no model — pick one (no usable model was connected).`);
+    if (def.minModels && !optional) {
+      const have = (c.models ?? []).filter((m) => m?.providerId && m.model).length;
+      if (have < def.minModels) warnings.push(`"${name(n)}" needs ${def.minModels} model${def.minModels > 1 ? 's' : ''} but has ${have}.`);
+    }
+
+    // Required config the model left empty: add a safe placeholder so the canvas still validates, and flag it.
+    if (n.type === 'condition' && !c.conditionText?.trim()) {
+      c.conditionText = 'TODO: text to look for';
+      warnings.push(`Condition "${name(n)}": set what text to look for (a placeholder was added).`);
+    }
+    if (n.type === 'decide' && !(c.questions && c.questions.length)) {
+      c.questions = [{ name: 'ok', type: 'noul', instructions: 'TODO: what should this decide?' }];
+      warnings.push(`Decide "${name(n)}": add at least one question (a placeholder was added).`);
+    }
+    if (n.type === 'generate' && !c.prompt?.trim()) {
+      c.prompt = 'TODO: describe the training examples to write';
+      warnings.push(`Generate "${name(n)}": describe the training examples (a placeholder was added).`);
+    }
+
+    // Required fields that only fail at run time (no save-time check on these blocks).
+    if (n.type === 'webhook' && !c.url?.trim()) warnings.push(`Webhook "${name(n)}": fill in the URL to call.`);
+    if (n.type === 'homeassistant') {
+      if (c.haOp === 'service' && !c.service?.trim()) warnings.push(`Home Assistant "${name(n)}": name the service, e.g. light.turn_on.`);
+      if (c.haOp === 'state' && !c.entities?.trim()) warnings.push(`Home Assistant "${name(n)}": name the entities to read, e.g. sensor.kitchen.`);
+    }
+
+    // Branch blocks that can't actually branch.
+    if (n.type === 'condition' && outCount(n.id) < 2) warnings.push(`Condition "${name(n)}": wire both a "yes" and a "no" branch (only ${outCount(n.id)} is wired).`);
+    if (n.type === 'router' && outCount(n.id) < 2) warnings.push(`Router "${name(n)}": give it at least two labelled branches to choose between.`);
+  }
+  return warnings;
 }
 
 /** Left-to-right layers by longest path from the start; blocks in a layer are spread out vertically. */

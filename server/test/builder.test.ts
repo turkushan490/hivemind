@@ -1,6 +1,7 @@
 import type { ModelInfo } from '@hivemind/shared';
 import { describe, expect, it } from 'vitest';
-import { builderSystemPrompt, parseReply, toBuilderCanvas, toGraph } from '../src/builder/index.js';
+import { builderSystemPrompt, parseReply, toBuilderCanvas, toGraph, validateCanvas } from '../src/builder/index.js';
+import { validateGraph } from '../src/engine/graph.js';
 
 const models: ModelInfo[] = [
   { providerId: 'ollama', model: 'small:1b', name: 'small', free: true, sizeBytes: 1.2e9 },
@@ -95,6 +96,100 @@ describe('builder', () => {
     expect(compact.nodes.find((n) => n.id === 'd')).toMatchObject({ models: ['ollama|small:1b', 'ollama|big:9b'], rounds: 3 });
     expect(compact.nodes.find((n) => n.id === 'm')).toMatchObject({ key: 'notes', mode: 'save' });
     expect(compact.edges).toEqual([['q', 'd'], ['d', 'm'], ['m', 'out']]);
+  });
+});
+
+describe('builder: ask first', () => {
+  it('pulls clarifying questions out of a canvas-less reply', () => {
+    const r = parseReply('{"reply":"Need a few details","canvas":null,"questions":["Which model should answer?","Search the web first?","",123]}');
+    expect(r.canvas).toBeNull();
+    expect(r.questions).toEqual(['Which model should answer?', 'Search the web first?']);
+  });
+
+  it('ignores questions once a canvas is returned (it has already built)', () => {
+    const r = parseReply('{"reply":"Built it","canvas":{"nodes":[{"id":"q","type":"input"}],"edges":[]},"questions":["ignored?"]}');
+    expect(r.questions).toBeUndefined();
+    expect(r.canvas?.nodes).toHaveLength(1);
+  });
+
+  it('tells the Builder it may ask questions instead of guessing', () => {
+    const p = builderSystemPrompt(models);
+    expect(p).toMatch(/Ask first/);
+    expect(p).toContain('"questions"');
+  });
+});
+
+describe('builder: validate', () => {
+  it('keeps a model-provided condition text and does not warn about it', () => {
+    const { graph, warnings } = toGraph(
+      {
+        nodes: [
+          { id: 'q', type: 'input' },
+          { id: 'c', type: 'condition', label: 'Spam?', conditionText: 'buy now' },
+          { id: 'y', type: 'template', label: 'yes', prompt: 'spam' },
+          { id: 'n', type: 'template', label: 'no', prompt: 'ok' },
+          { id: 'out', type: 'output' },
+        ],
+        edges: [['q', 'c'], ['c', 'y'], ['c', 'n'], ['y', 'out'], ['n', 'out']],
+      },
+      models,
+    );
+    expect(graph.nodes.find((n) => n.id === 'c')!.config.conditionText).toBe('buy now');
+    expect(warnings.join(' ')).not.toMatch(/Condition/);
+  });
+
+  it('warns and adds a placeholder for a condition with no text, and still produces a valid graph', () => {
+    const { graph, warnings } = toGraph(
+      {
+        nodes: [
+          { id: 'q', type: 'input' },
+          { id: 'c', type: 'condition', label: 'Check' },
+          { id: 'y', type: 'template', label: 'yes' },
+          { id: 'n', type: 'template', label: 'no' },
+          { id: 'out', type: 'output' },
+        ],
+        edges: [['q', 'c'], ['c', 'y'], ['c', 'n'], ['y', 'out'], ['n', 'out']],
+      },
+      models,
+    );
+    // A placeholder keeps the canvas runnable (it validates) while the warning tells the user to set it.
+    expect(graph.nodes.find((n) => n.id === 'c')!.config.conditionText).toBeTruthy();
+    expect(() => validateGraph(graph)).not.toThrow();
+    expect(warnings.some((w) => /Condition "Check": set what text to look for/.test(w))).toBe(true);
+  });
+
+  it('warns about a webhook with no URL and a router with only one branch', () => {
+    const { warnings } = toGraph(
+      {
+        nodes: [
+          { id: 'q', type: 'input' },
+          { id: 'r', type: 'router', label: 'Route', model: 'ollama|small:1b' },
+          { id: 'a', type: 'llm', label: 'Only branch', model: 'ollama|small:1b' },
+          { id: 'h', type: 'webhook', label: 'Ping' },
+          { id: 'out', type: 'output' },
+        ],
+        edges: [['q', 'r'], ['r', 'a'], ['a', 'out'], ['q', 'h'], ['h', 'out']],
+      },
+      models,
+    );
+    expect(warnings.some((w) => /Webhook "Ping": fill in the URL/.test(w))).toBe(true);
+    expect(warnings.some((w) => /Router "Route": give it at least two/.test(w))).toBe(true);
+  });
+
+  it('flags missing required fields and fills decide/generate placeholders', () => {
+    const graph = {
+      nodes: [
+        { id: 'q', type: 'input' as const, position: { x: 0, y: 0 }, config: {} },
+        { id: 'ha', type: 'homeassistant' as const, label: 'Lamp', position: { x: 0, y: 0 }, config: { haOp: 'service' as const } },
+        { id: 'd', type: 'decide' as const, label: 'Guard', position: { x: 0, y: 0 }, config: { model: { providerId: 'ts', model: 'jev' }, questions: [] } },
+        { id: 'out', type: 'output' as const, position: { x: 0, y: 0 }, config: {} },
+      ],
+      edges: [],
+    };
+    const warnings = validateCanvas(graph);
+    expect(warnings.some((w) => /Home Assistant "Lamp": name the service/.test(w))).toBe(true);
+    expect(warnings.some((w) => /Decide "Guard": add at least one question/.test(w))).toBe(true);
+    expect(graph.nodes.find((n) => n.id === 'd')!.config.questions).toHaveLength(1);
   });
 });
 

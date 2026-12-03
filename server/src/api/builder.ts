@@ -110,9 +110,12 @@ export function builderRoutes(app: FastifyInstance) {
       try {
         const parsed = parseReply(text);
         builderJobs.delete(runId);
+        // Ask first: the model wants a few answers before it builds. Nothing is changed yet.
+        if (parsed.questions?.length && !parsed.canvas)
+          return { status: 'done', reply: parsed.reply || 'A few quick questions before I build:', questions: parsed.questions, model: job.model, ms: Date.now() - job.t0, fixes: [] };
         if (!parsed.canvas) return { status: 'done', reply: parsed.reply || 'Nothing to change.', model: job.model, ms: Date.now() - job.t0, fixes: [] };
-        const { graph, fixes } = toGraph(parsed.canvas, models);
-        return { status: 'done', reply: parsed.reply || 'Here is your canvas.', graph, fixes, model: job.model, ms: Date.now() - job.t0 };
+        const { graph, fixes, warnings } = toGraph(parsed.canvas, models);
+        return { status: 'done', reply: parsed.reply || 'Here is your canvas.', graph, fixes, warnings, model: job.model, ms: Date.now() - job.t0 };
       } catch (err) {
         problem = describe(err).message;
       }

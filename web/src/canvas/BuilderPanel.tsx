@@ -10,6 +10,10 @@ interface Msg {
   role: 'user' | 'assistant';
   content: string;
   fixes?: string[];
+  /** Things the user should look at (missing fields, branches that can't branch): not a failure. */
+  warnings?: string[];
+  /** Ask-first: clarifying questions the Builder wants answered before it builds. */
+  questions?: string[];
   ms?: number;
   error?: boolean;
   applied?: boolean;
@@ -52,14 +56,17 @@ export function BuilderPanel(props: {
   const send = async (message: string, e?: FormEvent) => {
     e?.preventDefault();
     if (!message.trim() || busy !== null) return;
-    const history = msgs.filter((m) => !m.error).map((m) => ({ role: m.role, content: m.content }));
+    // Thread any clarifying questions the Builder asked into the history, so it has them when the user answers.
+    const history = msgs
+      .filter((m) => !m.error)
+      .map((m) => ({ role: m.role, content: m.questions?.length ? `${m.content}\n${m.questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}` : m.content }));
     setMsgs((m) => [...m, { role: 'user', content: message.trim() }]);
     setText('');
     setBusy(Date.now());
     try {
       // The Builder runs as a workflow run (live in Active workflows): start it, then ask for the result until it is there.
       let { runId } = await api<{ runId: string }>('/api/builder', { body: { message: message.trim(), history, graph: props.graph }, quiet: true });
-      let r: { status: string; runId?: string; note?: string; reply: string; graph?: CanvasGraph; fixes: string[]; ms: number };
+      let r: { status: string; runId?: string; note?: string; reply: string; graph?: CanvasGraph; fixes: string[]; warnings?: string[]; questions?: string[]; ms: number };
       for (;;) {
         r = await api<typeof r>(`/api/builder/${runId}`, { quiet: true });
         if (r.status === 'done') break;
@@ -67,7 +74,7 @@ export function BuilderPanel(props: {
         if (r.note) setMsgs((m) => [...m, { role: 'assistant', content: r.note!, error: false }]);
       }
       if (r.graph) props.onApply(r.graph);
-      setMsgs((m) => [...m, { role: 'assistant', content: r.reply, fixes: r.fixes, ms: r.ms, applied: !!r.graph }]);
+      setMsgs((m) => [...m, { role: 'assistant', content: r.reply, fixes: r.fixes, warnings: r.warnings, questions: r.questions, ms: r.ms, applied: !!r.graph }]);
     } catch (err) {
       setMsgs((m) => [...m, { role: 'assistant', content: (err as Error).message, error: true }]);
     } finally {
@@ -144,6 +151,25 @@ export function BuilderPanel(props: {
               className={`mr-6 space-y-1.5 rounded-2xl rounded-bl-sm border px-3 py-2 text-sm ${m.error ? 'border-red-800 bg-red-950/40 text-red-200' : 'border-[#30363d] bg-[#161b22] text-slate-200'}`}
             >
               <div>{m.content}</div>
+              {m.questions && m.questions.length > 0 && (
+                <ul className="list-disc space-y-0.5 rounded-lg border border-indigo-800/60 bg-indigo-950/30 py-1.5 pl-6 pr-3 text-sm text-indigo-100">
+                  {m.questions.map((q) => (
+                    <li key={q}>{q}</li>
+                  ))}
+                </ul>
+              )}
+              {m.warnings && m.warnings.length > 0 && (
+                <details className="text-xs text-amber-300/90">
+                  <summary className="cursor-pointer">
+                    {m.warnings.length} thing{m.warnings.length > 1 ? 's' : ''} to check
+                  </summary>
+                  <ul className="list-disc pl-4">
+                    {m.warnings.map((w) => (
+                      <li key={w}>{w}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               {m.fixes && m.fixes.length > 0 && (
                 <details className="text-xs text-slate-500">
                   <summary className="cursor-pointer">{m.fixes.length} thing{m.fixes.length > 1 ? 's' : ''} fixed automatically</summary>

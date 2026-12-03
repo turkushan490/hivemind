@@ -127,6 +127,25 @@ export async function listRepos(userId: string): Promise<{ fullName: string; pri
   return repos.map((r) => ({ fullName: r.full_name, private: r.private, defaultBranch: r.default_branch }));
 }
 
+/**
+ * A repo's branches (for the Connect dialog, so the owner picks one that exists instead of typing it). Uses
+ * `git ls-remote` so it also works against the test remote base; `main`/`master` come first, then the rest sorted.
+ */
+export async function listBranches(userId: string, repo: unknown): Promise<string[]> {
+  const name = String(repo ?? '').trim().replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '');
+  if (!REPO_RE.test(name)) throw err(400, 'Pick a repo as owner/name');
+  const token = needToken(userId);
+  const dir = tempDir('hm-branches-');
+  try {
+    const out = await git(dir, ['ls-remote', '--heads', remoteUrl(name)], { token, timeoutMs: 60_000 });
+    const branches = [...new Set(out.split('\n').map((l) => /\srefs\/heads\/(.+)$/.exec(l)?.[1]?.trim()).filter((x): x is string => !!x))];
+    const rank = (b: string) => (b === 'main' ? 0 : b === 'master' ? 1 : 2);
+    return branches.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // ---- The git CLI ----
 
 /** Hides the token (and its Basic form) in anything shown to people or logged. */

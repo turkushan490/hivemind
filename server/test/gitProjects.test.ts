@@ -151,6 +151,26 @@ describe('git for projects', () => {
     expect(run.final).toContain('not connected to GitHub');
   });
 
+  it('lists a repo branches with main first, and rejects a bad repo name', async () => {
+    const bare = bareRepo('me/branchy');
+    const seed = mkdtempSync(join(tmpdir(), 'hm-branchy-'));
+    g(seed, 'clone', '-q', bare, '.');
+    writeFileSync(join(seed, 'r.md'), '# r');
+    g(seed, 'add', '.');
+    g(seed, 'commit', '-q', '-m', 'init');
+    g(seed, 'push', '-q', 'origin', 'main');
+    g(seed, 'checkout', '-q', '-b', 'dev');
+    g(seed, 'push', '-q', 'origin', 'dev');
+    g(seed, 'checkout', '-q', '-b', 'feature/x');
+    g(seed, 'push', '-q', 'origin', 'feature/x');
+
+    const res = await api('GET', '/api/github/branches?repo=me/branchy');
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual(['main', 'dev', 'feature/x']);
+
+    expect((await api('GET', '/api/github/branches?repo=not-a-repo')).statusCode).toBe(400);
+  });
+
   it('masks the token in messages', async () => {
     const { mask } = await import('../src/services/git.js');
     const basic = Buffer.from(`x-access-token:${TOKEN}`).toString('base64');

@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { createReadStream, statSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { buildProject } from '../services/build.js';
-import { connectProject, disconnectProject, gitCommit, gitLog, gitPull, gitPullRequest, gitPush, gitStatus, githubSettings, listRepos, removeGithub, saveGithubSettings, testGithub } from '../services/git.js';
+import { connectProject, disconnectProject, gitCommit, gitLog, gitPull, gitPullRequest, gitPush, gitStatus, githubSettings, listBranches, listRepos, removeGithub, saveGithubSettings, testGithub } from '../services/git.js';
 import {
   checkPreviewToken,
   createProject,
@@ -246,6 +246,10 @@ export function projectRoutes(app: FastifyInstance) {
   });
   app.post('/api/settings/github/test', { preHandler: requireUser }, async (req, reply) => safe(reply, () => testGithub(req.user!.id)));
   app.get('/api/github/repos', { preHandler: requireUser }, async (req, reply) => safe(reply, () => listRepos(req.user!.id)));
+  /** ?repo=owner/name → the repo's branches, for the Connect dialog. */
+  app.get('/api/github/branches', { preHandler: requireUser }, async (req, reply) =>
+    safe(reply, () => listBranches(req.user!.id, (req.query as { repo?: string } | undefined)?.repo)),
+  );
 
   // ---- Preview: the project as a static site on a signed link, sandboxed (no access to HiveMind) ----
   app.get('/api/projects/preview/:token/*', async (req, reply) => {

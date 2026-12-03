@@ -189,6 +189,67 @@ export function remove(userId: string, path: string, guest: Space = false): void
   } catch {}
 }
 
+export interface DeletedFile {
+  /** The file inside archive/deleted; pass it to restoreDeleted. */
+  archivePath: string;
+  /** The path the note had before it was deleted, e.g. "topics/food.md". */
+  originalPath: string;
+  /** When it was deleted (ISO), from the archived name. */
+  deletedAt?: string;
+  size: number;
+}
+
+/** "2026-12-03T21-30-00-000Z__topics__food.md" → "topics/food.md" (delete turns every "/" into "__"). */
+function decodeDeleted(name: string): string {
+  const i = name.indexOf('__');
+  return (i >= 0 ? name.slice(i + 2) : name).split('__').join('/');
+}
+
+/** The ISO time out of an archived name, or undefined when it doesn't carry one. */
+function deletedStamp(name: string): string | undefined {
+  const i = name.indexOf('__');
+  if (i < 0) return undefined;
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/.exec(name.slice(0, i));
+  return m ? `${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z` : undefined;
+}
+
+/** The deleted notes still sitting in archive/deleted, newest first — what a "restore" view shows. */
+export function listArchive(userId: string, guest: Space = false): DeletedFile[] {
+  const dir = join(root(userId, guest), 'archive', 'deleted');
+  if (!existsSync(dir)) return [];
+  const out: DeletedFile[] = [];
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith('.md')) continue;
+    let st;
+    try {
+      st = statSync(join(dir, name));
+    } catch {
+      continue;
+    }
+    if (!st.isFile()) continue;
+    out.push({ archivePath: `archive/deleted/${name}`, originalPath: decodeDeleted(name), deletedAt: deletedStamp(name) ?? st.mtime.toISOString(), size: st.size });
+  }
+  return out.sort((a, b) => (b.deletedAt ?? '').localeCompare(a.deletedAt ?? ''));
+}
+
+/**
+ * Bring a deleted file back out of archive/deleted. It goes to the path it had (or `to`), becomes a normal note (with
+ * a first version), and leaves the archive. An existing note at the target is never overwritten — pass a different `to`.
+ */
+export function restoreDeleted(userId: string, archivePath: string, to?: string, by?: string, guest: Space = false): MemFile {
+  const src = at(userId, archivePath, guest);
+  if (!src.rel.startsWith('archive/deleted/')) throw err(400, 'That is not an archived file');
+  if (!existsSync(src.full)) throw err(404, 'No such archived file');
+  const target = (typeof to === 'string' && to.trim()) || decodeDeleted(src.rel.slice('archive/deleted/'.length));
+  const dest = at(userId, target, guest);
+  if (!dest.rel.endsWith('.md')) throw err(400, 'Memory files end in .md');
+  if (dest.rel.startsWith('archive/')) throw err(400, 'Restore it to a path outside the archive');
+  if (existsSync(dest.full)) throw err(409, `A note already exists at ${dest.rel}; restore it to a different path`);
+  const file = write(userId, dest.rel, readFileSync(src.full, 'utf8'), { by: by || 'owner', guest });
+  rmSync(src.full, { force: true });
+  return file;
+}
+
 /** Search file names and contents; returns each match with a short snippet. */
 export function search(userId: string, query: string, guest: Space = false, limit = 20): { path: string; title?: string; snippet: string }[] {
   const q = query.trim().toLowerCase();

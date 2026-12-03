@@ -79,11 +79,12 @@ export function voiceRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  /** Body: the recording (audio/* or application/octet-stream). Answers { text }. */
+  /** Body: the recording (audio/* or application/octet-stream). `?lang=nl` overrides the saved language. Answers { text }. */
   app.post('/api/voice/transcribe', { preHandler: requireUser, bodyLimit: MAX_AUDIO }, async (req, reply) => {
     if (!Buffer.isBuffer(req.body)) return reply.code(415).send({ error: 'Send the recording as audio/* (raw bytes)' });
+    const lang = (req.query as { lang?: string } | undefined)?.lang;
     try {
-      const text = await transcribe(req.body, String(req.headers['content-type'] ?? 'audio/webm'), req.user!.id);
+      const text = await transcribe(req.body, String(req.headers['content-type'] ?? 'audio/webm'), req.user!.id, lang);
       if (!text) return reply.code(422).send({ error: 'No speech heard in the recording' });
       return { text };
     } catch (err) {

@@ -167,35 +167,46 @@ async function call(url: string, init: RequestInit, what: string): Promise<Respo
   return res;
 }
 
-/** Speech to text: returns the transcript. */
-export async function transcribe(audio: Buffer, mime: string, userId: string): Promise<string> {
+/**
+ * A per-request language hint (ISO code like `nl`, `en`, `pt-BR`) that an app, robot or the HiveBot page can pass
+ * when it already knows the language. Empty or malformed → ignored, so the saved Settings → Voice language is used.
+ */
+export function cleanLanguage(language?: unknown): string | undefined {
+  if (typeof language !== 'string') return undefined;
+  const l = language.trim().toLowerCase();
+  return /^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(l) ? l : undefined;
+}
+
+/** Speech to text: returns the transcript. `language` overrides the saved Settings → Voice language for this call. */
+export async function transcribe(audio: Buffer, mime: string, userId: string, language?: string): Promise<string> {
   const s = load();
   if (audio.length < 100) throw new Error('The recording is empty');
+  const lang = cleanLanguage(language) ?? s.sttLanguage;
   // Built-in whisper.cpp: the browser sends a 16 kHz mono WAV; run it locally with the chosen model.
   const engine = s.sttEngine ?? (whisperAvailable() ? 'builtin' : 'server');
   if (engine === 'fast') {
     const model = s.fastWhisperModel || FAST_DEFAULT;
     try {
-      return await fastWhisperTranscribe(audio, model, s.sttLanguage);
+      return await fastWhisperTranscribe(audio, model, lang);
     } catch (err) {
       // A recording that took too long is not tried again (it would take even longer); anything else falls back to
       // whisper.cpp when it has a model, and the reason is logged so the fast engine's problem stays visible.
       const cpp = s.whisperModel || 'base';
       if (/took too long/.test((err as Error).message) || !builtinSttReady(s)) throw err;
       logError({ source: 'voice', message: `Fast speech to text failed, used whisper.cpp (${cpp}) instead: ${(err as Error).message}` });
-      return whisperTranscribe(audio, cpp, s.sttLanguage);
+      return whisperTranscribe(audio, cpp, lang);
     }
   }
   if (engine === 'builtin') {
     if (!whisperAvailable()) throw new Error('The built-in speech engine is not in this build — pick a server in Settings → Voice');
     const model = s.whisperModel || 'base';
-    return whisperTranscribe(audio, model, s.sttLanguage);
+    return whisperTranscribe(audio, model, lang);
   }
   if (!s.sttUrl) throw new Error('Speech to text is not set up: pick the built-in engine or a server in Settings → Voice');
   const form = new FormData();
   form.append('file', new Blob([new Uint8Array(audio)], { type: mime.split(';')[0] }), `speech.${audioExt(mime)}`);
   form.append('model', s.sttModel || 'whisper-1');
-  if (s.sttLanguage) form.append('language', s.sttLanguage);
+  if (lang) form.append('language', lang);
   form.append('response_format', 'json');
   const apiKey = keyFor(s.sttUrl, s.sttKey, userId);
   const res = await call(`${s.sttUrl}/audio/transcriptions`, { method: 'POST', headers: apiKey ? { authorization: `Bearer ${apiKey}` } : undefined, body: form }, 'speech-to-text');

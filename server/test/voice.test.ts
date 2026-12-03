@@ -67,6 +67,20 @@ describe('voice routes', () => {
     expect((form.get('file') as File).size).toBe(audio.length);
   });
 
+  it('?lang= overrides the saved language per request, and a bad value is ignored', async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ text: 'hallo' })));
+    vi.stubGlobal('fetch', fetch);
+    // Saved language is "nl" (previous test); ask for German just this once.
+    const de = await app.inject({ method: 'POST', url: '/api/voice/transcribe?lang=de', headers: { ...auth, 'content-type': 'audio/webm' }, payload: audio });
+    expect(de.statusCode).toBe(200);
+    expect((fetch.mock.calls[0][1]!.body as FormData).get('language')).toBe('de');
+
+    // A malformed override falls back to the saved "nl".
+    const bad = await app.inject({ method: 'POST', url: '/api/voice/transcribe?lang=not-a-language-code!', headers: { ...auth, 'content-type': 'audio/webm' }, payload: audio });
+    expect(bad.statusCode).toBe(200);
+    expect((fetch.mock.calls[1][1]!.body as FormData).get('language')).toBe('nl');
+  });
+
   it('reports a failing speech server', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('bad key', { status: 401 })));
     const res = await app.inject({ method: 'POST', url: '/api/voice/transcribe', headers: { ...auth, 'content-type': 'audio/webm' }, payload: audio });

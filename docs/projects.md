@@ -69,6 +69,9 @@ requests). Add **Administration: read and write** only if HiveMind should make n
   empty on GitHub (otherwise you're asked to connect an empty project or pick a new branch);
 - or a new private repo.
 
+`GET /api/github/branches?repo=owner/name` lists a repo's branches (via `git ls-remote`, with `main`/`master`
+first), so the Connect dialog can offer the branches that exist instead of making you type one.
+
 Then **Commit**, **Push**, **Pull** and **Pull request** work from the page and from the Git block.
 
 - The token is never written into `.git/config` or a remote URL: each git call gets it through its environment,

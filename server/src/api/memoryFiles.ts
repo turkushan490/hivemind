@@ -3,7 +3,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { requireUser } from './auth.js';
 import { isFullAdmin } from '../events/runs.js';
-import { move, read, remove, restore, search, tree, versions, write, type Space } from '../services/memoryFiles.js';
+import { listArchive, move, read, remove, restore, restoreDeleted, search, tree, versions, write, type Space } from '../services/memoryFiles.js';
 import { isUnlocked } from '../services/unlock.js';
 
 /** The memory a request means: hidden (unlock mode on, else refused), guest, or the normal one. */
@@ -102,5 +102,22 @@ export function memoryFilesRoutes(app: FastifyInstance) {
     const b = (req.body ?? {}) as { path?: string; id?: string; by?: string; guest?: boolean };
     if (!b.path || !b.id) return reply.code(400).send({ error: 'Send { path, id }' });
     return safe(reply, () => restore(w.userId, b.path!, b.id!, b.by, spaceOf(req, b.guest)));
+  });
+
+  /** ?guest= → the deleted notes still in archive/deleted, each with its original path (for a restore view). */
+  app.get('/api/memory-files/archive', { preHandler: requireUser }, async (req, reply) => {
+    const w = who(req, reply);
+    if (!w) return;
+    const guest = String((req.query as { guest?: string }).guest ?? '') === '1';
+    return safe(reply, () => ({ files: listArchive(w.userId, spaceOf(req, guest)) }));
+  });
+
+  /** Body: { archivePath, to?, by?, guest? } → brings a deleted note back out of the archive. */
+  app.post('/api/memory-files/restore-deleted', { preHandler: requireUser }, async (req, reply) => {
+    const w = who(req, reply);
+    if (!w) return;
+    const b = (req.body ?? {}) as { archivePath?: string; to?: string; by?: string; guest?: boolean };
+    if (!b.archivePath) return reply.code(400).send({ error: 'Send { archivePath }' });
+    return safe(reply, () => restoreDeleted(w.userId, b.archivePath!, b.to, b.by, spaceOf(req, b.guest)));
   });
 }

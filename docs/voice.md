@@ -61,7 +61,7 @@ Markdown, links and code blocks are stripped before the text is spoken. Answers 
 
 ## Server routes
 
-- `POST /api/voice/transcribe`: the body is the raw recording (`audio/*`); the answer is `{ "text": "…" }`.
+- `POST /api/voice/transcribe`: the body is the raw recording (`audio/*`); the answer is `{ "text": "…" }`. Add `?lang=nl` (an ISO code like `en`, `nl`, `pt-BR`) to transcribe in a known language for that one call, overriding the saved Settings → Voice language; a missing or malformed value falls back to the saved one. Useful for an app or robot that already knows which language is being spoken.
 - `POST /api/voice/speak`: the body is `{ "text": "…" }`; the answer is the audio (`audio/mpeg`).
 - `GET`/`PUT /api/settings/voice`: keys are never sent back, only whether one is saved.
 - `GET /api/voice/fast-whisper`, `POST /api/voice/fast-whisper/:id/download`, `DELETE /api/voice/fast-whisper/:id`: the fast engine's models (download and delete are for admins); `/api/voice/whisper/…` does the same for whisper.cpp.

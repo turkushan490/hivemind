@@ -140,6 +140,11 @@ export interface NodeServices {
   askCanvas?(o: { canvas: string; question: string; vars: Record<string, string>; signal?: AbortSignal }): Promise<string>;
   /** runWorkflow block (H12): start another canvas as a background job (shows in /api/robot/jobs). */
   runCanvas?(o: { canvas: string; question: string; priority?: number; title?: string; character?: string; vars?: Record<string, string> }): Promise<{ jobId: string; runId: string; title: string }>;
+  /**
+   * callWorkflow block (H6): run another saved canvas (id or name) inline and wait for its final answer. The vars are
+   * passed on (with a hidden depth counter the service uses to stop runaway recursion). Status is the sub-run's status.
+   */
+  callCanvas?(o: { canvas: string; question: string; vars?: Record<string, string>; signal?: AbortSignal }): Promise<{ answer: string; status: string; canvas: string }>;
 }
 
 /** A chat sent through /v1: its system messages and the turns before the last question. */
@@ -1116,6 +1121,26 @@ export const NODES: Record<NodeType, NodeDefinition> = {
       const r = await svc({ canvas, question, priority: ctx.node.config.jobPriority, title, character });
       ctx.progress(`Started "${r.title}" as a background job`);
       return `Started background job ${r.jobId}: ${r.title}.`;
+    },
+  },
+
+  // H6: run another saved workflow inline (not as a background job) and bring its answer back into this run.
+  callWorkflow: {
+    usesModel: false,
+    async execute(ctx) {
+      const svc = ctx.services.callCanvas;
+      if (!svc) throw new Error('Calling another workflow is not available here');
+      const canvas = fill(ctx.node.config.canvas ?? '', ctx, '').trim();
+      if (!canvas) throw new Error('Call workflow: choose a workflow to run');
+      const prev = answers(ctx.inputs);
+      const input = prev.length ? prev.map((p) => p.text).join('\n\n') : '';
+      // The question passed to the called workflow: its own prompt template, else the text wired in, else this question.
+      const question = (ctx.node.config.prompt ? fill(ctx.node.config.prompt, ctx, labelled(prev)) : input || ctx.question).trim();
+      ctx.progress(`Calling workflow "${canvas}"…`);
+      const r = await svc({ canvas, question, vars: ctx.vars, signal: ctx.signal });
+      if (r.status === 'error' || r.status === 'stopped') throw new Error(`Called workflow "${r.canvas}" ${r.status}${r.answer ? `: ${r.answer}` : ''}`);
+      ctx.progress(r.status === 'done' ? `"${r.canvas}" answered` : `"${r.canvas}" ${r.status}`);
+      return r.answer || `(workflow "${r.canvas}" gave no answer)`;
     },
   },
 

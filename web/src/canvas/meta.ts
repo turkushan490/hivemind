@@ -199,6 +199,15 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
     hasInput: true,
     hasOutput: true,
   },
+  callWorkflow: {
+    title: 'Call workflow',
+    color: '#38bdf8',
+    group: 'Logic',
+    description: 'Runs another saved canvas right here and waits for its answer, then passes it on — like a sub-routine. The question is the text wired in (or the prompt below); the run’s vars are passed along.',
+    usesModel: false,
+    hasInput: true,
+    hasOutput: true,
+  },
   skill: {
     title: 'Skill',
     color: '#fbbf24',
@@ -249,6 +258,15 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
     color: '#41bdf5',
     group: 'Action',
     description: 'Reads the state of your smart-home entities (to give the models live facts), or calls a service like light.turn_on with the text wired into it. Connect Home Assistant in Settings first.',
+    usesModel: false,
+    hasInput: true,
+    hasOutput: true,
+  },
+  haDirect: {
+    title: 'Home Assistant (direct)',
+    color: '#41bdf5',
+    group: 'Action',
+    description: 'Reads entity states, or calls a service like light.turn_on, straight from this block’s settings — no model, no guessing. Set the entity ids and (for a service) the service and data. Connect Home Assistant in Settings first.',
     usesModel: false,
     hasInput: true,
     hasOutput: true,
@@ -449,10 +467,10 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
 
 export const PALETTE: { group: NodeGroup; types: NodeType[] }[] = [
   { group: 'Core', types: ['input', 'llm', 'agent', 'review', 'judge', 'output'] },
-  { group: 'Logic', types: ['router', 'condition', 'workflow', 'decide', 'debate', 'vote', 'panel', 'pause', 'foreach', 'collect'] },
+  { group: 'Logic', types: ['router', 'condition', 'workflow', 'callWorkflow', 'decide', 'debate', 'vote', 'panel', 'pause', 'foreach', 'collect'] },
   { group: 'Data', types: ['template', 'file', 'search', 'deepSearch', 'memory'] },
   { group: 'Create', types: ['image', 'save'] },
-  { group: 'Action', types: ['homeassistant', 'webhook', 'discord'] },
+  { group: 'Action', types: ['homeassistant', 'haDirect', 'webhook', 'discord'] },
   { group: 'Project', types: ['readProject', 'writeFiles', 'updateNotes', 'build', 'git', 'shell', 'browser'] },
   { group: 'Train', types: ['generate', 'dataset', 'train', 'evaluate', 'deploy'] },
   { group: 'Voice', types: ['audioPrep', 'voiceDataset', 'voiceClone', 'speak'] },
@@ -504,6 +522,16 @@ export function summary(kind: NodeType, c: import('@hivemind/shared').NodeConfig
         : c.service?.trim()
           ? { text: `Call ${c.service.trim()}` }
           : { text: 'Pick a service →', missing: true };
+    case 'haDirect':
+      return (c.haOp ?? 'state') === 'state'
+        ? c.entities?.trim()
+          ? { text: `Read ${c.entities.trim().replace(/\s+/g, ' ')}` }
+          : { text: 'Pick entities to read →', missing: true }
+        : c.service?.trim()
+          ? { text: `Call ${c.service.trim()}` }
+          : { text: 'Pick a service →', missing: true };
+    case 'callWorkflow':
+      return c.canvas?.trim() ? { text: `↳ ${c.canvas.trim()}` } : { text: 'Pick a workflow →', missing: true };
     case 'webhook':
       return c.url?.trim() ? { text: `${c.method ?? 'POST'} ${c.url.replace(/^https?:\/\//, '')}` } : { text: 'Fill in the URL →', missing: true };
     case 'discord':

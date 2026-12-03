@@ -1,7 +1,7 @@
 // Types shared by the server, the web UI and (later) the Android app.
 // The canvas format and run events are the contract between them.
 
-export const NODE_TYPES = ['input', 'llm', 'review', 'judge', 'output', 'router', 'debate', 'vote', 'decide', 'template', 'file', 'search', 'memory', 'readMemory', 'writeMemory', 'save', 'image', 'homeassistant', 'webhook', 'discord', 'generate', 'dataset', 'train', 'evaluate', 'deploy', 'readProject', 'writeFiles', 'updateNotes', 'git', 'build', 'pause', 'foreach', 'collect', 'deepSearch', 'panel', 'audioPrep', 'voiceDataset', 'voiceClone', 'speak', 'runWorkflow', 'sayNow', 'condition', 'shell', 'browser', 'workflow', 'agent', 'skill'] as const;
+export const NODE_TYPES = ['input', 'llm', 'review', 'judge', 'output', 'router', 'debate', 'vote', 'decide', 'template', 'file', 'search', 'memory', 'readMemory', 'writeMemory', 'save', 'image', 'homeassistant', 'haDirect', 'webhook', 'discord', 'generate', 'dataset', 'train', 'evaluate', 'deploy', 'readProject', 'writeFiles', 'updateNotes', 'git', 'build', 'pause', 'foreach', 'collect', 'deepSearch', 'panel', 'audioPrep', 'voiceDataset', 'voiceClone', 'speak', 'runWorkflow', 'callWorkflow', 'sayNow', 'condition', 'shell', 'browser', 'workflow', 'agent', 'skill'] as const;
 export type NodeType = (typeof NODE_TYPES)[number];
 
 /** Which model a node uses: a configured provider plus a model id on it. */
@@ -181,7 +181,8 @@ export interface NodeConfig {
   /** Condition (H14.5): look for this text (or /pattern/) in the text coming in; conditionNot turns it around. */
   conditionText?: string;
   conditionNot?: boolean;
-  /** runWorkflow (H12): the canvas (id or name) to start as a background job, and its title / character / GPU priority. */
+  /** runWorkflow (H12) / callWorkflow (H6): the canvas (id or name) to run — runWorkflow starts it as a background job
+   * (with its title / character / GPU priority below), callWorkflow runs it inline and returns its answer. */
   canvas?: string;
   jobTitle?: string;
   jobCharacter?: string;
@@ -198,7 +199,7 @@ export interface NodeConfig {
   negative?: string;
   /** Image block: the folder under HiveMind/ in ComfyUI's output (e.g. "DM/characters"); empty = the workflow's name. */
   saveFolder?: string;
-  /** Home Assistant: read entity states, or call a service. */
+  /** Home Assistant: read entity states, or call a service. (The haDirect block uses only "state" and "service".) */
   /** devices: list the house's devices (what can be switched, opened, locked …) with their names and states, for a model to pick from. */
   haOp?: 'state' | 'service' | 'assist' | 'devices';
   /** Home Assistant service: answer with one short spoken sentence of the new state ("Kitchen lamp is off now."). */

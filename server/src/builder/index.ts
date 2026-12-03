@@ -35,6 +35,7 @@ export interface BuilderCanvas {
     url?: string;
     method?: string;
     body?: string;
+    canvas?: string;
   }[];
   edges: [string, string][];
 }
@@ -64,11 +65,13 @@ const BLOCKS: Record<NodeType, string> = {
   condition: 'If the text coming in contains "conditionText" (or matches /pattern/; "conditionNot": true turns it around) the branch labelled "yes" runs, else the one labelled "no". No model. Passes the input through.',
   sayNow: 'Sends a short line to the robot/app straight away ({"type":"say"} in the stream), e.g. "I remember the potatoes…", while the rest of the workflow keeps running. "prompt" = the line ({{inputs}} filled); passes the input through.',
   runWorkflow: 'Starts another saved canvas as a BACKGROUND job (shows in the robot\'s jobs/orbs): "canvas" (id or name), optional "jobTitle", "jobCharacter", "jobPriority" (1-200). Use it to kick off a long build while the conversation keeps going.',
+  callWorkflow: 'Runs another saved canvas INLINE (like a sub-routine) and waits for its answer, then passes it on: "canvas" (id or name), optional "prompt" (the question; empty = the text wired in). The run\'s vars pass along; a depth guard stops runaway recursion. Use it to reuse a workflow from inside another.',
   skill: 'SKILLS: "skillOp": "read" (default) gives the list of your skills and, whole, the skill the request names (or "skillName"), for a model to edit; "skillOp": "save" saves the SKILL.md wired in (front matter name + description, then instructions) as a skill: new, or the one with that name. In a hidden workflow it also reads locked skills, and a new skill is locked.',
   readMemory: 'MEMORY (MD files): reads memory files and passes their text on. "memoryPaths" = the .md paths to read (one per line, or {{inputs}} from a picker block); "memoryIndex": true also includes index.md + the list of all memory files; "memoryList": "conversations/" instead gives only the paths of the files in that folder, one per line (feed it to a foreach). Put a tiny model before it to pick the files.',
   writeMemory: 'MEMORY (MD files): writes the text wired into it to a memory file. "memoryPath" (e.g. topics/food/potatoes.md) + "memoryMode": "replace" | "append" | "move" (move uses "memoryTo"). Without a path it reads JSON {"path","text"} from the block before it. "memoryBy" records who changed it.',
   save: `saves what is wired into it as a file. "format": auto | md | txt | html | json | csv | code (auto = html for websites). Optional "fileName".`,
   homeassistant: 'Home Assistant action. "haOp": "state" reads "entities" (comma separated entity ids like sensor.temperature) and passes their states on; "haOp": "service" calls "service" (e.g. light.turn_on) with "body" as JSON data ({{input}} = text wired in). Only use when the user mentions Home Assistant or their smart home.',
+  haDirect: 'Home Assistant DIRECT (no model): "haOp": "state" reads "entities" (comma/newline separated entity ids) and passes their states on; "haOp": "service" calls "service" (e.g. light.turn_on) on "entities" (the entity_id) with optional "body" JSON data (e.g. {"brightness_pct": 60}). Everything is fixed on the block — use it when the exact entities and service are known. Only when the user mentions Home Assistant.',
   webhook: 'calls an HTTP "url" with "method" (GET/POST/PUT/PATCH/DELETE) and an optional "body" template ({{input}}, {{question}}); passes the response on.',
   discord: 'posts "body" (default {{input}}) to a Discord channel; the user pastes the webhook URL later. Put it after the block whose answer should be posted.',
   decide: 'a DECISION model (only "decision" models from the list) answers typed "questions" about the text wired in, in ~0.1 s: [{"name","type":"noul" (yes/no) | "choice" (with "options":[{"name","description"}]) | "score" (with "levels" low→high),"instructions"}]. Optional "threshold" (default 0.6). Blocks wired after it labelled "yes"/"no" (first noul question) or with a choice option name (or "fallback") only run when that answer wins; use it for spam filters, guards before actions and routing.',
@@ -135,6 +138,7 @@ export function toBuilderCanvas(g: CanvasGraph): BuilderCanvas {
         ...(c.service && { service: c.service }),
         ...(c.method && { method: c.method }),
         ...(c.body && { body: c.body }),
+        ...(c.canvas && { canvas: c.canvas }),
       };
     }),
     edges: g.edges.map((e) => [e.source, e.target]),
@@ -278,12 +282,13 @@ export function toGraph(c: BuilderCanvas, models: ModelInfo[]): { graph: CanvasG
         }));
       if (typeof raw.threshold === 'number') config.threshold = Math.max(0.05, Math.min(0.99, raw.threshold));
     }
-    if (type === 'homeassistant') {
+    if (type === 'homeassistant' || type === 'haDirect') {
       config.haOp = raw.haOp === 'service' ? 'service' : 'state';
       if (raw.entities) config.entities = String(raw.entities);
       if (raw.service) config.service = String(raw.service);
       if (raw.body) config.body = typeof raw.body === 'string' ? raw.body : JSON.stringify(raw.body);
     }
+    if (type === 'callWorkflow' && raw.canvas) config.canvas = String(raw.canvas);
     if (type === 'webhook' || type === 'discord') {
       if (type === 'webhook' && raw.url) config.url = String(raw.url);
       if (type === 'webhook') config.method = (HTTP_METHODS as readonly string[]).includes(String(raw.method).toUpperCase()) ? (String(raw.method).toUpperCase() as NodeConfig['method']) : 'POST';

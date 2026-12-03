@@ -19,6 +19,7 @@ import { Settings } from './pages/Settings';
 import { Stats } from './pages/Stats';
 import { SetupWizard } from './pages/SetupWizard';
 import { UsePage } from './pages/UsePage';
+import { ChatPage } from './pages/ChatPage';
 import { useStored } from './stored';
 import { useIsPhone } from './phone';
 import { LabPage } from './lab/LabPage';
@@ -29,10 +30,10 @@ interface Me {
   role: 'admin' | 'user' | 'viewer';
 }
 
-const TABS = { use: 'Use', canvas: 'Workflow', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', run: 'Quick council', stats: 'Stats', lab: 'Lab', activity: 'Activity', settings: 'Settings', problems: 'Problems' } as const;
+const TABS = { use: 'Use', chat: 'Chat', canvas: 'Workflow', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', run: 'Quick council', stats: 'Stats', lab: 'Lab', activity: 'Activity', settings: 'Settings', problems: 'Problems' } as const;
 type Tab = keyof typeof TABS;
-/** Viewers only use canvases. */
-const VIEWER_TABS: Tab[] = ['use', 'activity', 'settings', 'problems'];
+/** Viewers only use canvases and the typed chat. */
+const VIEWER_TABS: Tab[] = ['use', 'chat', 'activity', 'settings', 'problems'];
 /** Phone: these four sit in the bottom bar; the rest are under "More". */
 const PHONE_TABS: Tab[] = ['use', 'hivebot', 'canvas', 'activity', 'settings'];
 
@@ -212,6 +213,11 @@ export function App() {
         {opened.has('use') && (
           <div hidden={tab !== 'use'}>
             <UsePage active={tab === 'use'} viewer={me.role === 'viewer'} onProblem={() => setUnseen((n) => n + 1)} onBuild={() => setTab('canvas')} />
+          </div>
+        )}
+        {opened.has('chat') && (
+          <div hidden={tab !== 'chat'}>
+            <ChatPage active={tab === 'chat'} />
           </div>
         )}
         {opened.has('canvas') && (

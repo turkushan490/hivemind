@@ -13,6 +13,7 @@ import { Problems } from './pages/Problems';
 import { loadUnlock, setUnlock, startUnlockSync, useUnlock } from './unlock';
 import { PinDialog } from './components/PinDialog';
 import { ProjectsPage } from './pages/ProjectsPage';
+import { MachinesPage } from './pages/MachinesPage';
 import { MemoryPage } from './pages/MemoryPage';
 import { RunPage } from './pages/Run';
 import { Settings } from './pages/Settings';
@@ -29,7 +30,7 @@ interface Me {
   role: 'admin' | 'user' | 'viewer';
 }
 
-const TABS = { use: 'Use', canvas: 'Workflow', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', run: 'Quick council', stats: 'Stats', lab: 'Lab', activity: 'Activity', settings: 'Settings', problems: 'Problems' } as const;
+const TABS = { use: 'Use', canvas: 'Workflow', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', machines: 'Machines', run: 'Quick council', stats: 'Stats', lab: 'Lab', activity: 'Activity', settings: 'Settings', problems: 'Problems' } as const;
 type Tab = keyof typeof TABS;
 /** Viewers only use canvases. */
 const VIEWER_TABS: Tab[] = ['use', 'activity', 'settings', 'problems'];
@@ -237,6 +238,11 @@ export function App() {
         {opened.has('memory') && (
           <div hidden={tab !== 'memory'}>
             <MemoryPage active={tab === 'memory'} />
+          </div>
+        )}
+        {opened.has('machines') && (
+          <div hidden={tab !== 'machines'}>
+            <MachinesPage active={tab === 'machines'} />
           </div>
         )}
         {opened.has('run') && (

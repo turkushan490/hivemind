@@ -552,6 +552,38 @@ export interface ProviderMemory {
   error?: string;
 }
 
+/** One AI server (a host:port) on a machine, with its live status (GET /api/machines). */
+export interface MachineServer {
+  providerId: string;
+  name: string;
+  kind: ProviderKind;
+  preset: string;
+  baseUrl: string;
+  /** Ollama set to run on the CPU (num_gpu 0). */
+  cpuOnly: boolean;
+  /** Other providers pointing at this same server (e.g. an Ollama and its decision/CPU twin). */
+  alsoUsedBy?: string[];
+  /** The server answered a quick check; undefined for cloud providers (not probed). */
+  reachable?: boolean;
+  /** Why the check failed, when it did. */
+  error?: string;
+  /** Models held in RAM/VRAM right now (local AI servers that can tell). */
+  loaded?: LoadedModel[];
+  /** GPU memory where the server reports it (ComfyUI /system_stats). */
+  gpu?: { freeBytes?: number; totalBytes?: number };
+}
+
+/** A machine (one host) and the AI servers running on it (GET /api/machines). */
+export interface Machine {
+  /** The host the servers run on, e.g. "tower"; "cloud" groups the remote providers. */
+  host: string;
+  /** Friendly label ("This server" for localhost, otherwise the host). */
+  label: string;
+  /** Runs on the user's own hardware (vs. a cloud API). */
+  local: boolean;
+  servers: MachineServer[];
+}
+
 /** A model download into Ollama (GET /api/ollama/pulls). */
 export interface PullJob {
   id: string;

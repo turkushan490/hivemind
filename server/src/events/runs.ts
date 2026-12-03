@@ -460,6 +460,42 @@ export function startRun(opts: {
             const jobId = jobs.createJob({ runId: bgRunId, ownerId: u.id, robotId: u.scope?.robot, canvasId: row.id, character: o.character, title: o.title || o.question.slice(0, 80) || row.name });
             return { jobId, runId: bgRunId, title: o.title || row.name };
           },
+          // callWorkflow (H6): run another saved canvas inline and wait for its final answer, for the owner / robot.
+          callCanvas: async (o: { canvas: string; question: string; vars?: Record<string, string>; signal?: AbortSignal }) => {
+            const runsApi = await import('../api/runs.js');
+            const u = opts.user ?? ({ id: opts.ownerId, username: 'owner', role: 'admin' } as User);
+            const row = runsApi.canvasFor(u, o.canvas) ?? runsApi.canvasesFor(u).find((r) => r.name.toLowerCase() === o.canvas.toLowerCase());
+            if (!row) throw new Error(`No workflow "${o.canvas}" to call`);
+            // Depth: a hidden counter carried in the vars stops a workflow that calls itself (or a cycle) forever.
+            const depth = Math.max(0, Math.floor(Number(o.vars?.__callDepth ?? '0')) || 0);
+            if (depth >= 5) throw new Error(`Call workflow: stopped at depth ${depth} — a workflow is calling workflows too deep (check for a loop)`);
+            const sub = startRun({
+              ownerId: opts.ownerId,
+              user: opts.user,
+              canvasId: row.id,
+              graph: JSON.parse(row.graph) as CanvasGraph,
+              question: o.question,
+              vars: { ...o.vars, __callDepth: String(depth + 1) },
+              resolve: opts.resolve,
+              freeGpu: opts.freeGpu,
+              training: opts.training,
+              access,
+              source: `Call: ${canvasName ?? source}`,
+              priority,
+            });
+            const stop = () => cancelRun(sub, opts.user ?? opts.ownerId, 'The calling workflow stopped');
+            o.signal?.addEventListener('abort', stop, { once: true });
+            try {
+              const ended = await runEnded(sub, 15 * 60_000);
+              const snap = runSnapshot(sub, opts.ownerId);
+              const done = snap?.events.find((e) => e.type === 'run_done');
+              const answer = done?.final ?? snap?.final ?? '';
+              const status = done?.status ?? snap?.status ?? (ended ? 'done' : 'running');
+              return { answer, status, canvas: row.name };
+            } finally {
+              o.signal?.removeEventListener('abort', stop);
+            }
+          },
         }),
         pause: { wait: (info, signal) => waitAtPause(run, info, emit, signal) },
         skills: skillsForRun(fileUser, { hidden: run.hidden }),

@@ -540,6 +540,20 @@ function KindSettings(p: Props) {
           </div>
         </div>
       );
+    case 'callWorkflow':
+      return (
+        <div className="space-y-2">
+          <label className="block space-y-1">
+            <Label>Workflow to call</Label>
+            <input className="input text-xs" placeholder="workflow id or name" value={p.config.canvas ?? ''} onChange={(e) => p.onChange({ canvas: e.target.value || undefined })} />
+            <span className="text-xs text-slate-500">Runs it here and waits for its answer, then passes it on. The question is the text wired in, or the prompt below. The run&apos;s vars pass along.</span>
+          </label>
+          <label className="block space-y-1">
+            <Label>Question (optional)</Label>
+            <input className="input text-xs" placeholder="empty = the text wired in. {{inputs}} / {{vars.x}} work." value={p.config.prompt ?? ''} onChange={(e) => p.onChange({ prompt: e.target.value || undefined })} />
+          </label>
+        </div>
+      );
     case 'save':
       return (
         <div className="space-y-2">
@@ -635,6 +649,8 @@ function KindSettings(p: Props) {
       return <TrainSettings {...p} />;
     case 'homeassistant':
       return <HomeAssistantSettings {...p} />;
+    case 'haDirect':
+      return <HaDirectSettings {...p} />;
     case 'readProject':
     case 'writeFiles':
     case 'updateNotes':
@@ -1264,6 +1280,91 @@ function HomeAssistantSettings(p: Props) {
               onChange={(e) => p.onChange({ body: e.target.value || undefined })}
             />
             <JsonHint text={c.body} />
+          </label>
+          <label className="flex items-center gap-2 text-xs text-slate-300">
+            <input type="checkbox" checked={!!c.haShort} onChange={(e) => p.onChange({ haShort: e.target.checked || undefined })} />
+            Answer with one short sentence of the new state (“Kitchen lamp is off now.”), for voice
+          </label>
+          <TemplateHelp />
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Home Assistant (direct): read entity states or call a service, straight from the block's own settings — no model. */
+function HaDirectSettings(p: Props) {
+  const c = p.config;
+  const op = c.haOp === 'service' ? 'service' : 'state';
+  const [entities, setEntities] = useState<{ id: string; name: string; state: string }[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    api<{ id: string; name: string; state: string }[]>('/api/homeassistant/entities', { quiet: true })
+      .then(setEntities)
+      .catch((err) => setError((err as Error).message));
+  }, []);
+  const services = [...new Set((entities ?? []).map((e) => e.id.split('.')[0]))].sort();
+  return (
+    <div className="space-y-2">
+      {error && <p className="rounded-md bg-red-950/40 p-2 text-xs text-red-300">{error}</p>}
+      <div className="flex gap-1">
+        {(['state', 'service'] as const).map((m) => (
+          <button
+            key={m}
+            className={`flex-1 rounded-md border px-2 py-1.5 text-sm ${op === m ? 'border-sky-400 bg-sky-400/15 text-sky-100' : 'border-[#30363d] text-slate-400'}`}
+            onClick={() => p.onChange({ haOp: m })}
+          >
+            {m === 'state' ? 'Read states' : 'Call a service'}
+          </button>
+        ))}
+      </div>
+      <datalist id={`had-entities-${p.nodeId}`}>
+        {(entities ?? []).map((e) => (
+          <option key={e.id} value={e.id}>
+            {e.name} ({e.state})
+          </option>
+        ))}
+      </datalist>
+      <label className="block space-y-1">
+        <Label>{op === 'state' ? 'Entities to read' : 'Entities (entity_id for the service)'}</Label>
+        <textarea
+          className="input min-h-16 text-xs"
+          placeholder={op === 'state' ? 'sensor.living_room_temperature\nweather.home' : 'light.kitchen'}
+          value={c.entities ?? ''}
+          onChange={(e) => p.onChange({ entities: e.target.value || undefined })}
+        />
+      </label>
+      <input
+        className="input py-1 text-xs"
+        list={`had-entities-${p.nodeId}`}
+        placeholder={entities ? `Add one of ${entities.length} entities…` : 'Add an entity…'}
+        onChange={(e) => {
+          if (!entities?.some((x) => x.id === e.target.value)) return;
+          p.onChange({ entities: [c.entities?.trim(), e.target.value].filter(Boolean).join('\n') });
+          e.target.value = '';
+        }}
+      />
+      {op === 'state' ? (
+        <p className="text-xs text-slate-500">Passes the states on as text, e.g. to a model that answers “Is it warm inside?”.</p>
+      ) : (
+        <>
+          <label className="block space-y-1">
+            <Label>Service</Label>
+            <input className="input text-xs" list={`had-services-${p.nodeId}`} placeholder="light.turn_on" value={c.service ?? ''} onChange={(e) => p.onChange({ service: e.target.value || undefined })} />
+            <datalist id={`had-services-${p.nodeId}`}>
+              {services.flatMap((d) => ['turn_on', 'turn_off', 'toggle'].map((a) => <option key={`${d}.${a}`} value={`${d}.${a}`} />))}
+            </datalist>
+          </label>
+          <label className="block space-y-1">
+            <Label>Extra data (JSON, optional)</Label>
+            <textarea
+              className="input min-h-16 font-mono text-xs"
+              placeholder={'{"brightness_pct": 60}'}
+              value={c.body ?? ''}
+              onChange={(e) => p.onChange({ body: e.target.value || undefined })}
+            />
+            <JsonHint text={c.body} />
+            <span className="text-xs text-slate-500">entity_id comes from the Entities above; extra data (brightness, temperature…) goes here.</span>
           </label>
           <label className="flex items-center gap-2 text-xs text-slate-300">
             <input type="checkbox" checked={!!c.haShort} onChange={(e) => p.onChange({ haShort: e.target.checked || undefined })} />

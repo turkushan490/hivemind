@@ -162,6 +162,53 @@ describe('Home Assistant block', () => {
   });
 });
 
+describe('Home Assistant (direct) block', () => {
+  it('reads one or more entity states straight from its own config', async () => {
+    const fetch = mockFetch(
+      json({ entity_id: 'sensor.temp', state: '21.5', attributes: { friendly_name: 'Living room', unit_of_measurement: '°C' } }),
+      json({ entity_id: 'light.hall', state: 'off', attributes: { friendly_name: 'Hall' } }),
+    );
+    const { c } = ctx('haDirect', { haOp: 'state', entities: 'sensor.temp, light.hall' });
+    const out = await NODES.haDirect.execute(c);
+    expect(out).toBe('sensor.temp (Living room): 21.5 — unit_of_measurement °C\nlight.hall (Hall): off');
+    expect(fetch.mock.calls[0][0]).toBe('http://ha.local:8123/api/states/sensor.temp');
+    expect(fetch.mock.calls[1][0]).toBe('http://ha.local:8123/api/states/light.hall');
+    expect((fetch.mock.calls[0][1]!.headers as Record<string, string>).authorization).toBe('Bearer llat');
+  });
+
+  it('calls a service, filling entity_id from the Entities field and merging extra JSON data', async () => {
+    const fetch = mockFetch(json([{ entity_id: 'light.kitchen', state: 'on' }]));
+    const { c } = ctx('haDirect', { haOp: 'service', service: 'light.turn_on', entities: 'light.kitchen', body: '{"brightness_pct": 60}' });
+    const out = await NODES.haDirect.execute(c);
+    const [url, init] = fetch.mock.calls[0];
+    expect(url).toBe('http://ha.local:8123/api/services/light/turn_on');
+    expect(init!.method).toBe('POST');
+    expect(JSON.parse(init!.body as string)).toEqual({ brightness_pct: 60, entity_id: 'light.kitchen' });
+    expect(out).toContain('Called light.turn_on');
+  });
+
+  it('passes several entity ids as a list, and does not overwrite an entity_id set in the data', async () => {
+    const fetch = mockFetch(json([]));
+    await NODES.haDirect.execute(ctx('haDirect', { haOp: 'service', service: 'light.turn_off', entities: 'light.a light.b' }).c);
+    expect(JSON.parse(fetch.mock.calls[0][1]!.body as string)).toEqual({ entity_id: ['light.a', 'light.b'] });
+    const fetch2 = mockFetch(json([]));
+    await NODES.haDirect.execute(ctx('haDirect', { haOp: 'service', service: 'light.turn_off', entities: 'light.a', body: '{"entity_id": "light.override"}' }).c);
+    expect(JSON.parse(fetch2.mock.calls[0][1]!.body as string)).toEqual({ entity_id: 'light.override' });
+  });
+
+  it('gives short spoken feedback when asked', async () => {
+    mockFetch(json([{ entity_id: 'light.osan', state: 'off', attributes: { friendly_name: 'Osan kamer lamp' } }]));
+    const { c } = ctx('haDirect', { haOp: 'service', service: 'light.turn_off', entities: 'light.osan', haShort: true });
+    expect(await NODES.haDirect.execute(c)).toBe('Osan kamer lamp is off now.');
+  });
+
+  it('fails clearly when not connected, with no entities, or a bad service name', async () => {
+    await expect(NODES.haDirect.execute(ctx('haDirect', { haOp: 'state', entities: 'light.x' }, { services: {} }).c)).rejects.toThrow(/not connected/);
+    await expect(NODES.haDirect.execute(ctx('haDirect', { haOp: 'state' }).c)).rejects.toThrow(/Name one or more entities/);
+    await expect(NODES.haDirect.execute(ctx('haDirect', { haOp: 'service', service: 'nope' }).c)).rejects.toThrow(/domain\.service/);
+  });
+});
+
 describe('Webhook block', () => {
   it('sends method, headers and body, and passes the response on', async () => {
     const fetch = mockFetch(json({ ok: true, id: 7 }));

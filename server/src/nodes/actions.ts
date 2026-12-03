@@ -215,7 +215,7 @@ export function closestDevices(lines: string[], request: string, keep: number): 
     .map((x) => x.l);
 }
 
-export const ACTION_NODES: Record<'homeassistant' | 'webhook' | 'discord', NodeDefinition> = {
+export const ACTION_NODES: Record<'homeassistant' | 'haDirect' | 'webhook' | 'discord', NodeDefinition> = {
   homeassistant: {
     usesModel: false,
     async execute(ctx) {
@@ -315,6 +315,73 @@ export const ACTION_NODES: Record<'homeassistant' | 'webhook' | 'discord', NodeD
           await new Promise((r) => setTimeout(r, 700));
           states = [];
           for (const id of ids.slice(0, 5)) {
+            const r = await send(`${ha.url}/api/states/${id}`, { headers }, ctx.signal, 'Home Assistant').catch(() => undefined);
+            if (r?.ok) states.push((await r.json()) as HaState);
+          }
+        }
+        const dutch = /^nl/i.test(c.haLanguage ?? '') || (!c.haLanguage && looksDutch(ctx.question));
+        return states.length ? states.map((s) => shortState(s, dutch)).join(' ') : dutch ? 'Oké, gedaan.' : 'Okay, done.';
+      }
+      return changed.length ? `Called ${service}. Changed:\n${changed.map(describeState).join('\n')}` : `Called ${service}.`;
+    },
+  },
+
+  // H7: a DIRECT Home Assistant block — read entity states, or call a service, straight from the block's own config.
+  // No model and no "service from the block before" guessing: what the block is set to is exactly what it does.
+  haDirect: {
+    usesModel: false,
+    async execute(ctx) {
+      const ha = ctx.services.homeAssistant?.();
+      if (!ha) throw new Error('Home Assistant is not connected: add its address and a long-lived token in Settings → Home Assistant');
+      const headers = { authorization: `Bearer ${ha.token}`, 'content-type': 'application/json' };
+      const c = ctx.node.config;
+      const ids = fillTemplate(c.entities ?? '', ctx, 'none')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      // Read: the state of the named entities, as readable text.
+      if ((c.haOp ?? 'state') === 'state') {
+        if (ids.length === 0) throw new Error('Name one or more entities to read, e.g. sensor.living_room_temperature');
+        ctx.progress(`Reading ${ids.length === 1 ? ids[0] : `${ids.length} entities`}…`);
+        const lines: string[] = [];
+        for (const id of ids) {
+          if (!/^[a-z0-9_]+\.[a-z0-9_]+$/i.test(id)) throw new Error(`"${id}" is not an entity id (like light.kitchen)`);
+          const res = await send(`${ha.url}/api/states/${id}`, { headers }, ctx.signal, 'Home Assistant');
+          if (res.status === 404) throw new Error(`Home Assistant has no entity "${id}"`);
+          await ensureOk(res, 'Home Assistant');
+          lines.push(describeState((await res.json()) as HaState));
+        }
+        ctx.progress(ids.length === 1 ? lines[0].split(': ').slice(1).join(': ').slice(0, 60) : `Read ${ids.length} entities`);
+        return lines.join('\n');
+      }
+
+      // Call: the service named on the block, with the entity ids and any extra JSON data.
+      const service = fillTemplate(c.service ?? '', ctx, 'none').trim();
+      const m = service.match(/^([a-z0-9_]+)\.([a-z0-9_]+)$/i);
+      if (!m) throw new Error(`Name the service as domain.service, e.g. light.turn_on${service ? ` (got "${service}")` : ''}`);
+      const extra = c.body?.trim() ? parseJson(fillTemplate(c.body, ctx, 'json'), 'The service data') : {};
+      if (!extra || typeof extra !== 'object' || Array.isArray(extra)) throw new Error('The service data must be a JSON object like {"brightness_pct": 60}');
+      const data: Record<string, unknown> = { ...(extra as Record<string, unknown>) };
+      // The entities field fills in entity_id when the data doesn't already set it.
+      if (ids.length && data.entity_id === undefined) data.entity_id = ids.length === 1 ? ids[0] : ids;
+      ctx.progress(`Calling ${service}…`);
+      const res = await send(`${ha.url}/api/services/${m[1]}/${m[2]}`, { method: 'POST', headers, body: JSON.stringify(data) }, ctx.signal, 'Home Assistant');
+      if (res.status === 400) {
+        const body = (await res.text().catch(() => '')).slice(0, 300);
+        throw new Error(`Home Assistant refused ${service}: ${body || 'bad service data'}`);
+      }
+      await ensureOk(res, 'Home Assistant');
+      const changed = ((await res.json().catch(() => [])) as HaState[]) ?? [];
+      ctx.progress(`Called ${service}${changed.length ? ` · ${changed.length} changed` : ''}`);
+      // Short spoken feedback (voice): one sentence with the device's new state, no model needed.
+      if (c.haShort) {
+        const idList = ([] as unknown[]).concat((data.entity_id as unknown) ?? []).filter((x): x is string => typeof x === 'string');
+        let states = changed.filter((s) => !idList.length || idList.includes(s.entity_id));
+        if (!states.length && idList.length) {
+          await new Promise((r) => setTimeout(r, 700));
+          states = [];
+          for (const id of idList.slice(0, 5)) {
             const r = await send(`${ha.url}/api/states/${id}`, { headers }, ctx.signal, 'Home Assistant').catch(() => undefined);
             if (r?.ok) states.push((await r.json()) as HaState);
           }

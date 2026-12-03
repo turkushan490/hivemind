@@ -152,6 +152,8 @@ export interface ProviderAdapter {
   warm?(model: string, keepAlive: string, numCtx?: number): Promise<void>;
   /** Local only: how much GPU memory is free right now (bytes), when the server can tell (ComfyUI). */
   vramFree?(): Promise<number | undefined>;
+  /** Local only: a quick reachability + GPU check for the Machines overview (ComfyUI /system_stats). */
+  health?(): Promise<{ reachable: boolean; gpu?: { freeBytes?: number; totalBytes?: number } }>;
   /** Decision models (TypeSafe Jev, OpenAI Decisions, Ollama decision models). */
   decide?(req: import('./decisions.js').DecisionRequest, signal?: AbortSignal): Promise<import('./decisions.js').DecisionResult>;
   /** Image models (ComfyUI, OpenAI-compatible image APIs). */

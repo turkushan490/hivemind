@@ -241,7 +241,7 @@ function modelStats(providerId: string): NonNullable<ResolvedProvider['stats']> 
   };
 }
 
-const hostOf = (url: string) => {
+export const hostOf = (url: string) => {
   try {
     return new URL(url).hostname;
   } catch {

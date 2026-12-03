@@ -114,6 +114,14 @@ export function comfyAdapter(cfg: ProviderConfig): ProviderAdapter & { loras(): 
       return data.devices?.[0]?.vram_free;
     },
 
+    async health() {
+      const res = await fetch(`${base}/system_stats`, { signal: AbortSignal.timeout(10_000) });
+      if (!res.ok) return { reachable: false };
+      const data = (await res.json()) as { devices?: { vram_free?: number; vram_total?: number }[] };
+      const d = data.devices?.[0];
+      return { reachable: true, gpu: { freeBytes: d?.vram_free, totalBytes: d?.vram_total } };
+    },
+
     async freeMemory() {
       await fetch(`${base}/free`, { signal: AbortSignal.timeout(20_000), method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) });
     },

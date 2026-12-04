@@ -1,0 +1,82 @@
+// The web client for the HiveMind Chat API (own chat, not HiveBot): chats + their messages, and the streaming
+// turn endpoint whose server-sent events are the shared ChatEvent union.
+import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock, ChatTurnMessage } from '@hivemind/shared';
+import { api } from '../api';
+
+/** A stored message carries the turn's event stream too, so chips render after a reload. */
+export type StoredMessage = ChatTurnMessage & { events?: ChatEvent[] };
+
+/** The presets a new chat can start from (a parallel lane will replace this with the real registry). */
+export interface Preset {
+  id: string;
+  label: string;
+  hint: string;
+  /** A one-character glyph for the preset button. */
+  glyph: string;
+  lock?: ChatLock;
+}
+export const PRESETS: Preset[] = [
+  { id: 'chat', label: 'Chat', hint: 'An open conversation.', glyph: '💬' },
+  { id: 'agent', label: 'Agent', hint: 'Plans, uses tools and workflows, checks its work.', glyph: '🤖' },
+  { id: 'prompt', label: 'Prompt', hint: 'Turns an idea into a polished prompt.', glyph: '✍️' },
+  { id: 'picturePrompt', label: 'Picture prompt', hint: 'Turns a description into an image-generation prompt.', glyph: '🖼️' },
+  { id: 'skillMaker', label: 'Skill maker', hint: 'Builds a reusable skill with you.', glyph: '🧩' },
+  { id: 'builder', label: 'Builder', hint: 'Talks, then builds a project.', glyph: '🏗️' },
+];
+export const presetOf = (id: string): Preset => PRESETS.find((p) => p.id === id) ?? { id, label: id, hint: '', glyph: '💬' };
+
+export const listChats = (trash = false) => api<{ chats: Chat[] }>(`/api/chats${trash ? '?trash=1' : ''}`).then((r) => r.chats);
+export const createChat = (preset: string, lock: ChatLock) => api<Chat>('/api/chats', { body: { preset, lock } });
+export const getChat = (id: string) => api<{ chat: Chat; messages: StoredMessage[] }>(`/api/chats/${id}`);
+export const patchChat = (id: string, body: Partial<{ title: string; pinned: boolean; lock: ChatLock; attachments: ChatAttachment[] }>) =>
+  api<Chat>(`/api/chats/${id}`, { method: 'PATCH', body });
+export const trashChat = (id: string) => api<Chat>(`/api/chats/${id}/trash`, { method: 'POST' });
+export const restoreChat = (id: string) => api<Chat>(`/api/chats/${id}/restore`, { method: 'POST' });
+export const deleteChat = (id: string, withArtifacts: boolean) =>
+  api<{ ok: true; artifacts: ChatArtifact[] }>(`/api/chats/${id}${withArtifacts ? '?artifacts=1' : ''}`, { method: 'DELETE' });
+
+/**
+ * Runs one agent turn and calls onEvent for each ChatEvent as it streams in. The returned function aborts the turn.
+ * Resolves when the stream ends (the final 'done'/'error' event has already been delivered through onEvent).
+ */
+export function runTurn(
+  chatId: string,
+  input: { text: string; images?: string[] },
+  onEvent: (ev: ChatEvent) => void,
+): { done: Promise<void>; abort: () => void } {
+  const ctl = new AbortController();
+  const done = (async () => {
+    const res = await fetch(`/api/chats/${chatId}/turn`, {
+      method: 'POST',
+      signal: ctl.signal,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok || !res.body) {
+      const e = await res.json().catch(() => ({}));
+      throw new Error((e as { error?: string }).error ?? `HTTP ${res.status}`);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { done: finished, value } = await reader.read();
+      if (finished) break;
+      buf += dec.decode(value, { stream: true });
+      let i: number;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 2);
+        if (!line.startsWith('data:')) continue; // ': working' keep-alive comments
+        const data = line.slice(5).trim();
+        if (data === '[DONE]') return;
+        try {
+          onEvent(JSON.parse(data) as ChatEvent);
+        } catch {
+          // A half-written frame: ignore it.
+        }
+      }
+    }
+  })();
+  return { done, abort: () => ctl.abort() };
+}

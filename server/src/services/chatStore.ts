@@ -1,0 +1,277 @@
+// HiveMind Chat storage (own chat, not HiveBot): chats + their messages, one owner at a time. The chat API
+// (api/chats.ts) and the chat agent turn speak the `@hivemind/shared` chat contract through this module.
+import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock, ChatTurnMessage } from '@hivemind/shared';
+import { unlinkSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
+import { newId } from '../crypto.js';
+import { db } from '../db/index.js';
+import { config } from '../config.js';
+
+const err = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
+export const chatNotFound = () => err(404, 'Chat not found');
+
+/** The presets a chat can start from until the preset registry (a parallel lane) lands. Unknown ones fall back to 'chat'. */
+export const CHAT_PRESETS = ['agent', 'prompt', 'picturePrompt', 'chat', 'skillMaker', 'builder'] as const;
+const ATTACHMENT_KINDS = new Set<ChatAttachment['kind']>(['skill', 'project', 'memory', 'model', 'workflow', 'file']);
+const ARTIFACT_KINDS = new Set<ChatArtifact['kind']>(['workflow', 'file', 'image', 'skill']);
+
+/** A stored message is the shared contract message plus the event stream of the turn (so the page re-renders chips on reload). */
+export type StoredMessage = ChatTurnMessage & { events?: ChatEvent[] };
+
+interface ChatRow {
+  id: string;
+  owner_id: string;
+  title: string;
+  title_set: number;
+  lock: string;
+  preset: string;
+  pinned: number;
+  attachments: string;
+  artifacts: string;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface MessageRow {
+  id: string;
+  role: string;
+  text: string;
+  images: string | null;
+  meta: string | null;
+  events: string | null;
+  created_at: string;
+}
+
+function rowToChat(r: ChatRow): Chat {
+  return {
+    id: r.id,
+    title: r.title,
+    lock: (r.lock === 'unlocked' ? 'unlocked' : 'locked') as ChatLock,
+    preset: r.preset,
+    attachments: parseList<ChatAttachment>(r.attachments),
+    artifacts: parseList<ChatArtifact>(r.artifacts),
+    ...(r.pinned ? { pinned: true } : {}),
+    deletedAt: r.deleted_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function parseList<T>(json: string | null): T[] {
+  if (!json) return [];
+  try {
+    const v = JSON.parse(json);
+    return Array.isArray(v) ? (v as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The chat row of this owner, or a 404 (never another owner's chat). Trashed chats are returned too (so they can be restored). */
+function ownRow(ownerId: string, id: string): ChatRow {
+  const row = db.prepare('SELECT * FROM chats WHERE id = ? AND owner_id = ?').get(id, ownerId) as ChatRow | undefined;
+  if (!row) throw chatNotFound();
+  return row;
+}
+
+const touch = (id: string) => db.prepare("UPDATE chats SET updated_at = datetime('now') WHERE id = ?").run(id);
+
+/** A chat title from the first message: one line, trimmed, capped. */
+export function titleFrom(text: string): string {
+  const t = text.replace(/\s+/g, ' ').trim().slice(0, 60);
+  return t || 'New chat';
+}
+
+function cleanLock(lock: unknown): ChatLock {
+  return lock === 'unlocked' ? 'unlocked' : 'locked';
+}
+
+function cleanAttachments(list: unknown): ChatAttachment[] {
+  if (!Array.isArray(list)) throw err(400, 'attachments must be a list');
+  return list.slice(0, 50).map((a) => {
+    const x = (a ?? {}) as Record<string, unknown>;
+    if (!ATTACHMENT_KINDS.has(x.kind as ChatAttachment['kind'])) throw err(400, `Not an attachment kind: ${String(x.kind)}`);
+    const id = String(x.id ?? '').trim();
+    const name = String(x.name ?? '').trim();
+    if (!id) throw err(400, 'An attachment needs an id');
+    return { kind: x.kind as ChatAttachment['kind'], id: id.slice(0, 200), name: (name || id).slice(0, 200) };
+  });
+}
+
+function cleanArtifact(a: unknown): ChatArtifact {
+  const x = (a ?? {}) as Record<string, unknown>;
+  if (!ARTIFACT_KINDS.has(x.kind as ChatArtifact['kind'])) throw err(400, `Not an artifact kind: ${String(x.kind)}`);
+  const id = String(x.id ?? '').trim();
+  if (!id) throw err(400, 'An artifact needs an id');
+  return {
+    kind: x.kind as ChatArtifact['kind'],
+    id: id.slice(0, 200),
+    name: (String(x.name ?? '').trim() || id).slice(0, 200),
+    ...(typeof x.path === 'string' && x.path ? { path: x.path.slice(0, 400) } : {}),
+  };
+}
+
+// ---- Chats ----
+
+export function createChat(ownerId: string, opts: { preset?: unknown; lock?: unknown; title?: unknown } = {}): Chat {
+  const id = newId();
+  const presetIn = String(opts.preset ?? 'chat').trim();
+  const preset = (CHAT_PRESETS as readonly string[]).includes(presetIn) ? presetIn : 'chat';
+  const lock = cleanLock(opts.lock);
+  const titleIn = opts.title === undefined || opts.title === null ? '' : String(opts.title).trim();
+  const title = titleIn ? titleIn.slice(0, 120) : 'New chat';
+  db.prepare('INSERT INTO chats (id, owner_id, title, title_set, lock, preset) VALUES (?, ?, ?, ?, ?, ?)').run(
+    id,
+    ownerId,
+    title,
+    titleIn ? 1 : 0,
+    lock,
+    preset,
+  );
+  return getChat(ownerId, id);
+}
+
+export function getChat(ownerId: string, id: string): Chat {
+  return rowToChat(ownRow(ownerId, id));
+}
+
+/** The owner's chats, pinned first then newest; `trash` switches between live chats and the trash. */
+export function listChats(ownerId: string, opts: { trash?: boolean } = {}): Chat[] {
+  const where = opts.trash ? 'deleted_at IS NOT NULL' : 'deleted_at IS NULL';
+  const rows = db
+    .prepare(`SELECT * FROM chats WHERE owner_id = ? AND ${where} ORDER BY pinned DESC, updated_at DESC`)
+    .all(ownerId) as unknown as ChatRow[];
+  return rows.map(rowToChat);
+}
+
+export function renameChat(ownerId: string, id: string, title: unknown): Chat {
+  ownRow(ownerId, id);
+  const t = String(title ?? '').trim().slice(0, 120) || 'New chat';
+  db.prepare("UPDATE chats SET title = ?, title_set = 1, updated_at = datetime('now') WHERE id = ?").run(t, id);
+  return getChat(ownerId, id);
+}
+
+export function pinChat(ownerId: string, id: string, pinned: boolean): Chat {
+  ownRow(ownerId, id);
+  db.prepare('UPDATE chats SET pinned = ? WHERE id = ?').run(pinned ? 1 : 0, id);
+  return getChat(ownerId, id);
+}
+
+export function setLock(ownerId: string, id: string, lock: unknown): Chat {
+  ownRow(ownerId, id);
+  db.prepare('UPDATE chats SET lock = ? WHERE id = ?').run(cleanLock(lock), id);
+  return getChat(ownerId, id);
+}
+
+export function setAttachments(ownerId: string, id: string, attachments: unknown): Chat {
+  ownRow(ownerId, id);
+  db.prepare("UPDATE chats SET attachments = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(cleanAttachments(attachments)), id);
+  return getChat(ownerId, id);
+}
+
+export function setArtifacts(ownerId: string, id: string, artifacts: unknown): Chat {
+  ownRow(ownerId, id);
+  if (!Array.isArray(artifacts)) throw err(400, 'artifacts must be a list');
+  db.prepare("UPDATE chats SET artifacts = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(artifacts.map(cleanArtifact)), id);
+  return getChat(ownerId, id);
+}
+
+/** Adds artifacts a turn made, keeping one per kind+id (a later run of the same workflow replaces the entry). */
+export function addArtifacts(ownerId: string, id: string, add: ChatArtifact[]): Chat {
+  const row = ownRow(ownerId, id);
+  if (!add.length) return rowToChat(row);
+  const have = parseList<ChatArtifact>(row.artifacts);
+  const byKey = new Map(have.map((a) => [`${a.kind}:${a.id}`, a]));
+  for (const a of add) byKey.set(`${a.kind}:${a.id}`, cleanArtifact(a));
+  db.prepare("UPDATE chats SET artifacts = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify([...byKey.values()]), id);
+  return getChat(ownerId, id);
+}
+
+export function trashChat(ownerId: string, id: string): Chat {
+  ownRow(ownerId, id);
+  db.prepare("UPDATE chats SET deleted_at = datetime('now') WHERE id = ?").run(id);
+  return getChat(ownerId, id);
+}
+
+export function restoreChat(ownerId: string, id: string): Chat {
+  ownRow(ownerId, id);
+  db.prepare('UPDATE chats SET deleted_at = NULL WHERE id = ?').run(id);
+  return getChat(ownerId, id);
+}
+
+/**
+ * Deletes a chat for good (its messages go with it: ON DELETE CASCADE). With `deleteArtifacts`, the file/image
+ * artifacts it made are removed from the data folder too. Workflow/skill artifacts belong to other subsystems
+ * (a parallel lane owns their deletion), so they are only reported back, not deleted here.
+ */
+export function deleteChat(ownerId: string, id: string, opts: { deleteArtifacts?: boolean } = {}): { artifacts: ChatArtifact[] } {
+  const row = ownRow(ownerId, id);
+  const artifacts = parseList<ChatArtifact>(row.artifacts);
+  if (opts.deleteArtifacts) for (const a of artifacts) if ((a.kind === 'file' || a.kind === 'image') && a.path) safeUnlinkInData(a.path);
+  db.prepare('DELETE FROM chats WHERE id = ?').run(id);
+  return { artifacts };
+}
+
+/** Unlinks a path only when it resolves inside the data folder (an artifact can't point the delete at any other file). */
+function safeUnlinkInData(path: string) {
+  try {
+    const full = resolve(config.dataDir, path.replace(/^[/\\]+/, ''));
+    if (full !== config.dataDir && !full.startsWith(config.dataDir + sep)) return;
+    unlinkSync(full);
+  } catch {
+    // Already gone or not a file: deleting the chat still succeeds.
+  }
+}
+
+// ---- Messages ----
+
+function msgRowToMessage(r: MessageRow): StoredMessage {
+  return {
+    id: r.id,
+    role: r.role as ChatTurnMessage['role'],
+    text: r.text,
+    ...(r.images ? { images: parseList<string>(r.images) } : {}),
+    createdAt: r.created_at,
+    ...(r.meta ? { meta: JSON.parse(r.meta) as ChatTurnMessage['meta'] } : {}),
+    ...(r.events ? { events: parseList<ChatEvent>(r.events) } : {}),
+  };
+}
+
+export function listMessages(ownerId: string, chatId: string): StoredMessage[] {
+  ownRow(ownerId, chatId);
+  const rows = db.prepare('SELECT id, role, text, images, meta, events, created_at FROM chat_messages WHERE chat_id = ? ORDER BY seq').all(chatId) as unknown as MessageRow[];
+  return rows.map(msgRowToMessage);
+}
+
+export interface AppendMessage {
+  id?: string;
+  role: ChatTurnMessage['role'];
+  text: string;
+  images?: string[];
+  meta?: ChatTurnMessage['meta'];
+  events?: ChatEvent[];
+}
+
+/** Appends a message and bumps the chat. The first user message names an as-yet-unnamed chat. */
+export function appendMessage(ownerId: string, chatId: string, msg: AppendMessage): StoredMessage {
+  const row = ownRow(ownerId, chatId);
+  const id = msg.id ?? newId();
+  const createdAt = new Date().toISOString();
+  db.prepare('INSERT INTO chat_messages (id, chat_id, role, text, images, meta, events, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+    id,
+    chatId,
+    msg.role,
+    msg.text,
+    msg.images?.length ? JSON.stringify(msg.images) : null,
+    msg.meta ? JSON.stringify(msg.meta) : null,
+    msg.events?.length ? JSON.stringify(msg.events) : null,
+    createdAt,
+  );
+  if (msg.role === 'user' && !row.title_set && msg.text.trim()) {
+    db.prepare("UPDATE chats SET title = ?, title_set = 1, updated_at = datetime('now') WHERE id = ?").run(titleFrom(msg.text), chatId);
+  } else {
+    touch(chatId);
+  }
+  return msgRowToMessage({ id, role: msg.role, text: msg.text, images: msg.images?.length ? JSON.stringify(msg.images) : null, meta: msg.meta ? JSON.stringify(msg.meta) : null, events: msg.events?.length ? JSON.stringify(msg.events) : null, created_at: createdAt });
+}

@@ -8,6 +8,7 @@ import { authRoutes, viewerGuard } from './api/auth.js';
 import { builderRoutes } from './api/builder.js';
 import { chatRoutes } from './api/chat.js';
 import { chatSettingsRoutes } from './api/chatSettings.js';
+import { chatRoutes as chatsRoutes } from './api/chats.js';
 import { colibriRoutes } from './api/colibri.js';
 import { robotRoutes } from './api/robots.js';
 import { exportRoutes } from './api/exports.js';
@@ -145,6 +146,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   colibriRoutes(app);
   robotRoutes(app);
   t3Routes(app);
+  chatsRoutes(app);
 
   if (opts.web !== false && existsSync(config.webDir)) {
     await app.register(staticFiles, {

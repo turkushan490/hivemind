@@ -1,0 +1,118 @@
+import type { Chat, ChatEvent } from '@hivemind/shared';
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { bearer, testApp } from './helpers.js';
+
+/** HiveMind Chat: the store (via the API) and the streaming turn endpoint. */
+
+let app: FastifyInstance;
+let db: Awaited<ReturnType<typeof testApp>>['db'];
+
+const api = (who: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: unknown) =>
+  app.inject({ method, url, headers: bearer(who), ...(payload !== undefined && { payload: payload as Record<string, unknown> }) });
+
+beforeAll(async () => {
+  ({ app, db } = await testApp('chats', [
+    ['a', 'user'],
+    ['b', 'user'],
+  ]));
+});
+afterAll(() => app?.close());
+
+/** Reads the SSE body of a turn into its ChatEvents. */
+function sseEvents(body: string): ChatEvent[] {
+  return body
+    .split('\n\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('data:'))
+    .map((l) => l.slice(5).trim())
+    .filter((d) => d && d !== '[DONE]')
+    .map((d) => JSON.parse(d) as ChatEvent);
+}
+
+describe('chat store + API', () => {
+  it('creates, lists (pinned first), renames, pins, locks and trashes a chat', async () => {
+    const c1 = (await api('a', 'POST', '/api/chats', { preset: 'agent', lock: 'unlocked' })).json() as Chat;
+    expect(c1).toMatchObject({ preset: 'agent', lock: 'unlocked', title: 'New chat', attachments: [], artifacts: [] });
+    const c2 = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
+    expect(c2.lock).toBe('locked'); // default
+    expect(c2.preset).toBe('chat');
+
+    // Rename + pin + lock via PATCH.
+    await api('a', 'PATCH', `/api/chats/${c2.id}`, { title: 'Second', pinned: true, lock: 'unlocked' });
+    const list = ((await api('a', 'GET', '/api/chats')).json() as { chats: Chat[] }).chats;
+    expect(list.map((c) => c.id)).toEqual([c2.id, c1.id]); // pinned first
+    expect(list[0]).toMatchObject({ title: 'Second', pinned: true, lock: 'unlocked' });
+
+    // Unknown preset falls back to 'chat'.
+    const c3 = (await api('a', 'POST', '/api/chats', { preset: 'bogus' })).json() as Chat;
+    expect(c3.preset).toBe('chat');
+
+    // Trash moves it out of the live list and into the trash.
+    await api('a', 'POST', `/api/chats/${c1.id}/trash`);
+    expect(((await api('a', 'GET', '/api/chats')).json() as { chats: Chat[] }).chats.map((c) => c.id)).not.toContain(c1.id);
+    const trash = ((await api('a', 'GET', '/api/chats?trash=1')).json() as { chats: Chat[] }).chats;
+    expect(trash.map((c) => c.id)).toContain(c1.id);
+    // Restore brings it back.
+    await api('a', 'POST', `/api/chats/${c1.id}/restore`);
+    expect(((await api('a', 'GET', '/api/chats')).json() as { chats: Chat[] }).chats.map((c) => c.id)).toContain(c1.id);
+  });
+
+  it('keeps chats private per owner', async () => {
+    const c = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
+    expect((await api('b', 'GET', `/api/chats/${c.id}`)).statusCode).toBe(404);
+    expect((await api('b', 'PATCH', `/api/chats/${c.id}`, { title: 'hax' })).statusCode).toBe(404);
+    expect((await api('b', 'DELETE', `/api/chats/${c.id}`)).statusCode).toBe(404);
+    expect((await api('b', 'POST', `/api/chats/${c.id}/turn`, { text: 'hi' })).statusCode).toBe(404);
+  });
+
+  it('validates and persists attachments on the chat', async () => {
+    const c = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
+    const good = await api('a', 'PATCH', `/api/chats/${c.id}`, { attachments: [{ kind: 'project', id: 'p1', name: 'Site' }, { kind: 'model', id: 'ollama/x', name: 'X' }] });
+    expect((good.json() as Chat).attachments).toHaveLength(2);
+    // A bad kind is refused.
+    expect((await api('a', 'PATCH', `/api/chats/${c.id}`, { attachments: [{ kind: 'nope', id: 'x', name: 'x' }] })).statusCode).toBe(400);
+    // Still the two good ones.
+    expect(((await api('a', 'GET', `/api/chats/${c.id}`)).json() as { chat: Chat }).chat.attachments).toHaveLength(2);
+  });
+
+  it('runs a turn: stores the user message, streams ChatEvents, and auto-titles the chat', async () => {
+    const c = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
+    const res = await api('a', 'POST', `/api/chats/${c.id}/turn`, { text: 'Hello there, chat agent' });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toContain('text/event-stream');
+    const events = sseEvents(res.body);
+    // The stub agent yields an error event today; that is the contract we build against.
+    expect(events.some((e) => e.type === 'error')).toBe(true);
+
+    // The user message is stored and the chat auto-titled from it.
+    const after = (await api('a', 'GET', `/api/chats/${c.id}`)).json() as { chat: Chat; messages: { role: string; text: string }[] };
+    expect(after.chat.title).toBe('Hello there, chat agent');
+    expect(after.messages.filter((m) => m.role === 'user').map((m) => m.text)).toContain('Hello there, chat agent');
+
+    // An empty turn is refused.
+    expect((await api('a', 'POST', `/api/chats/${c.id}/turn`, { text: '   ' })).statusCode).toBe(400);
+  });
+
+  it('deletes a chat for good and reports its artifacts', async () => {
+    const c = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
+    // Give it an artifact through the store directly (no agent lane yet).
+    const { addArtifacts } = await import('../src/services/chatStore.js');
+    addArtifacts('a', c.id, [{ kind: 'workflow', id: 'wf1', name: 'My workflow' }]);
+    const del = await api('a', 'DELETE', `/api/chats/${c.id}?artifacts=1`);
+    expect(del.statusCode).toBe(200);
+    expect((del.json() as { artifacts: { id: string }[] }).artifacts.map((a) => a.id)).toEqual(['wf1']);
+    expect((await api('a', 'GET', `/api/chats/${c.id}`)).statusCode).toBe(404);
+  });
+
+  it('cascades messages when a chat is deleted', async () => {
+    const c = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
+    const { appendMessage } = await import('../src/services/chatStore.js');
+    appendMessage('a', c.id, { role: 'user', text: 'one' });
+    appendMessage('a', c.id, { role: 'assistant', text: 'two', events: [{ type: 'token', text: 'two' }, { type: 'done', message: { id: 'm', role: 'assistant', text: 'two', createdAt: 'x' } }] });
+    expect(((await api('a', 'GET', `/api/chats/${c.id}`)).json() as { messages: unknown[] }).messages).toHaveLength(2);
+    await api('a', 'DELETE', `/api/chats/${c.id}`);
+    const left = db.prepare('SELECT COUNT(*) AS n FROM chat_messages WHERE chat_id = ?').get(c.id) as { n: number };
+    expect(left.n).toBe(0);
+  });
+});

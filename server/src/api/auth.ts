@@ -104,6 +104,13 @@ export const VIEWER_WRITES = new Set([
   'POST /api/tokens',
   'DELETE /api/tokens/:id',
   'POST /v1/chat/completions',
+  // The typed Chat (its own tab) is a viewer feature: they may run and manage their own chats.
+  'POST /api/chats',
+  'PATCH /api/chats/:id',
+  'POST /api/chats/:id/trash',
+  'POST /api/chats/:id/restore',
+  'DELETE /api/chats/:id',
+  'POST /api/chats/:id/turn',
 ]);
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

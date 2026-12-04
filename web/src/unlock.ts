@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 
 /** Unlock mode (hidden memory and hidden workflows): one state for the whole page, shared through a window event. */
@@ -82,7 +82,36 @@ export function useUnlock(): UnlockState {
   return s.unlocked && s.until && Date.now() >= s.until ? { ...s, unlocked: false } : s;
 }
 
-/** Runs fn whenever unlock mode changes (e.g. to fetch the workflow list again). */
+/** Unlocked right now, honouring the auto-lock time. */
+const effectiveUnlocked = () => current.unlocked && !(current.until && Date.now() >= current.until);
+
+/**
+ * Runs fn only when unlock mode really flips (unlocked ↔ locked). The sync above re-sends its event on every focus,
+ * every tab switch back and once a minute even when nothing changed: a handler that closes an open editor must use
+ * this one, or a click into the window throws the user's unsaved text away.
+ */
+export function useOnUnlockFlip(fn: (unlocked: boolean) => void) {
+  const last = useRef(effectiveUnlocked());
+  const latest = useRef(fn);
+  latest.current = fn;
+  useEffect(() => {
+    const on = () => {
+      const now = effectiveUnlocked();
+      if (now === last.current) return;
+      last.current = now;
+      latest.current(now);
+    };
+    window.addEventListener(EVENT, on);
+    // The auto-lock moment passes without an event of its own until the next sync: check it as it comes.
+    const t = setInterval(on, 5_000);
+    return () => {
+      window.removeEventListener(EVENT, on);
+      clearInterval(t);
+    };
+  }, []);
+}
+
+/** Runs fn on every unlock sync, changed or not (e.g. to fetch the workflow list again). Never use it to close an editor: see useOnUnlockFlip. */
 export function useOnUnlockChange(fn: () => void) {
   useEffect(() => {
     window.addEventListener(EVENT, fn);

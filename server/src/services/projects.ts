@@ -138,15 +138,26 @@ export function listProjects(user: FileUser): Project[] {
 }
 
 const cleanProjectName = (name: unknown) => {
+  if (name != null && typeof name !== 'string' && typeof name !== 'number') throw err(400, 'The project name must be text');
   const n = String(name ?? '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 80);
   if (!n) throw err(400, 'Give the project a name');
   return n;
 };
 
-export function createProject(user: FileUser, name: unknown): Project {
+/**
+ * A new, empty project. With a description it starts with a README.md holding it (the project model has no
+ * description of its own). Refuses a name this user already has (409): blocks and agents find projects by name.
+ */
+export function createProject(user: FileUser, name: unknown, opts: { description?: unknown } = {}): Project {
+  const clean = cleanProjectName(name);
+  if (opts.description != null && typeof opts.description !== 'string') throw err(400, 'The description must be text');
+  const description = (opts.description ?? '').trim();
+  if (description.length > 4000) throw err(400, 'The description is too long (4000 characters at most)');
+  if (db.prepare('SELECT 1 FROM projects WHERE owner_id = ? AND name = ? COLLATE NOCASE').get(user.id, clean)) throw err(409, `You already have a project called "${clean}"`);
   const id = newId().replace(/[^a-zA-Z0-9]/g, 'x');
-  db.prepare('INSERT INTO projects (id, owner_id, name, folder) VALUES (?, ?, ?, ?)').run(id, user.id, cleanProjectName(name), `projects/${id}`);
+  db.prepare('INSERT INTO projects (id, owner_id, name, folder) VALUES (?, ?, ?, ?)').run(id, user.id, clean, `projects/${id}`);
   mkdirSync(rootOf({ id }), { recursive: true });
+  if (description) recordChanges(id, [writeProjectFile({ id }, 'README.md', `# ${clean}\n\n${description}\n`)], 'Created');
   return toProject(getProject(user, id));
 }
 

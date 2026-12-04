@@ -55,7 +55,13 @@ async function safe(reply: FastifyReply, fn: () => unknown): Promise<unknown> {
 export function projectRoutes(app: FastifyInstance) {
   app.get('/api/projects', { preHandler: requireUser }, async (req) => listProjects(req.user!));
 
-  app.post('/api/projects', { preHandler: requireUser }, async (req, reply) => safe(reply, () => createProject(req.user!, (req.body as { name?: unknown } | undefined)?.name)));
+  /** A new project: {name, description?} (the description becomes its README.md). 409 when the user has that name already. */
+  app.post('/api/projects', { preHandler: requireUser }, async (req, reply) =>
+    safe(reply, () => {
+      const b = (req.body ?? {}) as { name?: unknown; description?: unknown };
+      return createProject(req.user!, b.name, { description: b.description });
+    }),
+  );
 
   // Folders of other apps (T3 Code's /projects): the switch, the allowed roots, and their folders. Admins only.
   app.get('/api/outside-folders', { preHandler: requireAdmin }, async () => ({ ...outsideFolders(), list: listOutside() }));

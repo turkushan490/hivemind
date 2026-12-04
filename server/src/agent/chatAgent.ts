@@ -12,10 +12,10 @@
 //   5. make    — for pictures: each ```prompt block becomes a picture (FLUX.2 Klein, keeping the user's character).
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
 import { randomUUID } from 'node:crypto';
-import type { Chat, ChatAttachment, ChatEvent, ChatLevel, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
-import { chatPreset } from '@hivemind/shared';
+import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
+import { chatModeOf, chatPreset } from '@hivemind/shared';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
-import type { ChatMessage, ChatRequest, StreamChunk } from '../providers/types.js';
+import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
 export interface ChatTurnInput {
   ownerId: string;
@@ -67,6 +67,25 @@ export interface ChatAgentDeps {
   makeImages?(o: { ownerId: string; chat: Chat; prompts: string[]; reference?: Picture; signal: AbortSignal; onStatus: (t: string) => void; onImage: (img: { path: string; name: string; prompt: string }) => void }): Promise<unknown>;
   designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
   loopGuard?(): LoopChecker;
+  /** The tools the agent may call this turn (projects, files, workflows, links). */
+  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[] }): AgentTool[];
+  /** Size in bytes of a model (to tell the user how big a load is), if known. */
+  modelSize?(ownerId: string, modelId: string): Promise<number | undefined>;
+}
+
+/** A picture made earlier in this chat (numbered 1, 2, 3… in the order they were made). */
+export interface ChatPicture {
+  n: number;
+  path: string;
+  prompt?: string;
+}
+
+/** One tool the chat agent can call. */
+export interface AgentTool {
+  def: ToolDef;
+  /** What the user sees while it runs ("Writing index.html"). */
+  label(args: Record<string, unknown>): string;
+  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact }>;
 }
 
 // ---- Planning --------------------------------------------------------------------------------------
@@ -99,6 +118,13 @@ const WORD_NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, fi
  * `reclass`). Tags split over two chunks are held back until they are whole.
  */
 export class ThinkSplitter {
+  /** A whole text without its thinking (for helper answers collected in one piece). */
+  static strip(text: string): string {
+    const close = text.lastIndexOf('</think>');
+    const rest = close >= 0 ? text.slice(close + 8) : text;
+    return rest.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  }
+
   private buf = '';
   private inThink = false;
   private opened = false;
@@ -178,20 +204,26 @@ export function countIn(text: string): number | undefined {
 }
 
 /** The plan without a model (the planner failed or is off): keywords and length. */
+const NO_PICTURES = /\b(don'?t|dont|do not|no|not|never|niet|geen|without|zonder)\b[^.?!\n]{0,30}\b(make|generate|create|draw|render|maken?|images?|pictures?|pics?|photos?|plaatjes?|afbeeldingen?)\b|\b(only|just|alleen)\b[^.?!\n]{0,20}\b(prompts?|update|change|text)\b/i;
+
+/** Whether the user says NOT to make pictures ("don't make image yet, only update the prompt"). */
+export const saysNoPictures = (text: string) => NO_PICTURES.test(text);
+
 export function heuristicPlan(text: string, hasSkills: boolean): Plan {
   const t = text.trim();
-  const images = PICTURE_ASK.test(t);
+  const images = PICTURE_ASK.test(t) && !saysNoPictures(t);
   const count = countIn(t) ?? 1;
   const hard = /\b(prove|architect\w*|refactor|debug\w*|algorithm|concurren\w*|security|vulnerab\w*|benchmark|distributed|step[- ]by[- ]step)\b/i.test(t) || t.length > 1500;
   const easy = !hasSkills && !images && (t.length <= 24 || /^(hi|hey|hello|yo|thanks|thank you|ok|okay|yes|no|sure|cool)\b/i.test(t));
-  return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, why: 'keywords' };
+  return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, why: saysNoPictures(t) ? 'no pictures' : 'keywords' };
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
 {"level":"easy|normal|hard","action":"answer|images|ask","count":1,"skills":true,"question":"","buttons":[],"why":"short reason"}
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-8; "5 different positions" = 5).
-- action "ask": ONLY when the request cannot be done at all without an answer from the user. If a picture is attached, the picture IS the description — never ask for a description of what is in it. When in doubt: "answer".
+- action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When in doubt: "answer".
+- "don't make images", "only update the prompt" = action "answer", never "images".
 - level "easy": greetings, small talk, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions. "hard": long reasoning, code, analysis, difficult tasks.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.`;
 
@@ -203,6 +235,7 @@ function parsePlan(raw: string, fallback: Plan): Plan {
     let action: Action = j.action === 'images' || j.action === 'ask' || j.action === 'answer' ? j.action : fallback.action;
     // The keyword check is surer about "make pictures" than a small model: trust it when they disagree.
     if (fallback.action === 'images') action = 'images';
+    if (fallback.why === 'no pictures' && action === 'images') action = 'answer';
     if (action === 'ask' && !(typeof j.question === 'string' && j.question.trim())) action = 'answer';
     const n = Number(j.count);
     const count = action === 'images' ? Math.max(1, Math.min(8, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
@@ -244,11 +277,25 @@ export function promptBlocks(text: string): string[] {
 
 // ---- Messages --------------------------------------------------------------------------------------
 
-const BASE = `You are HiveMind's chat assistant, running on the user's own server. Answer in the user's language. Be direct and useful.
-The conversation so far is above: when the user refers to "it", "that" or "change X to Y", they mean your earlier answers — change those, don't start over.`;
+const BASE = `You are the chat agent of HiveMind, the user's own AI app running on their own server with local AI models (Ollama, colibri, ComfyUI for pictures) and optional cloud models.
+HiveMind has: Chat (this), Workflows (canvases of blocks that run models, search, files, pictures…), Projects (folders of files the user opens on the Projects page, with a live preview for websites), Skills (rule files attached with "/"), Memory, Files and Models.
+You can DO things with your tools: create projects, write and read files in them, copy pictures made in this chat into a project, make workflows, and give the user links to open or download files. When the user asks for a project, website, file or workflow, use the tools and do it — never tell the user to run mkdir or copy files themselves. After using tools, say briefly what you made and give the links.
+ALWAYS answer in the same language as the user's latest message (English when unsure), never another language. Be direct and useful.
+The conversation so far is above: when the user refers to "it", "that", "the images you made" or "change X to Y", they mean your earlier answers — change exactly that, keep everything else the same, don't start over.`;
 
-function systemPrompt(chat: Chat, ctx: TurnContext, plan: Plan, pictureNote: string): string {
+function systemPrompt(chat: Chat, ctx: TurnContext, plan: Plan, pictureNote: string, chatPictures: ChatPicture[] = [], helperNotes = ''): string {
   const parts = [BASE];
+  if (chatPictures.length)
+    parts.push(
+      `Pictures made earlier in this chat (refer to them by number; "all of them" = all ${chatPictures.length}):
+${chatPictures
+        .map((p) => `${p.n}. ${p.path.split('/').pop()}${p.prompt ? ` — ${p.prompt.replace(/\s+/g, ' ').slice(0, 120)}` : ''}`)
+        .join('\n')}`,
+    );
+  if (chatModeOf(chat.attachments) === 'plan') parts.push(PLAN_NOTE);
+  if (helperNotes) parts.push(`Your helpers already worked out these parts. Use them, check them, fix what is wrong, and write the final answer:
+
+${helperNotes}`);
   const preset = chatPreset(chat.preset);
   if (preset) parts.push(`Mode: ${preset.label}. ${preset.hint}`);
   parts.push(
@@ -291,6 +338,143 @@ function historyMessages(history: ChatTurnMessage[]): ChatMessage[] {
     else if (m.role === 'assistant' && m.text.trim()) out.push({ role: 'assistant', content: m.text });
   }
   return out;
+}
+
+const MODE_LEVEL: Record<ChatMode, ChatLevel> = { fast: 'easy', normal: 'normal', deep: 'hard', ultra: 'hard', plan: 'normal' };
+const MODE_LABEL: Record<ChatMode, string> = { fast: 'Fast', normal: 'Normal', deep: 'Deep thinking', ultra: 'Ultra', plan: 'Plan first' };
+const PLAN_NOTE = `PLAN-FIRST MODE: do NOT use tools and do not build anything yet. Write a short numbered plan of what you will make and how (files, steps, models), then ask the user "Shall I go ahead?". When the user's message is an OK to a plan you wrote ("yes", "go", "do it"), carry out that plan with your tools.`;
+
+/** The pictures made earlier in this chat, numbered in order, with the prompt each came from. */
+export function picturesMadeIn(history: ChatTurnMessage[]): ChatPicture[] {
+  const out: ChatPicture[] = [];
+  for (const m of history) {
+    if (m.role !== 'assistant' || !m.images?.length) continue;
+    const events = ((m as { events?: ChatEvent[] }).events ?? []).filter((e): e is Extract<ChatEvent, { type: 'image' }> => e.type === 'image');
+    for (const path of m.images) out.push({ n: out.length + 1, path, ...(events.find((e) => e.path === path)?.prompt && { prompt: events.find((e) => e.path === path)!.prompt }) });
+  }
+  return out;
+}
+
+/** The last turns, short, for the planner: enough to know what "it", "that project" and "all three" mean. */
+export function recentConversation(history: ChatTurnMessage[], turns = 8): string {
+  return history
+    .filter((m) => m.role !== 'summary' || m.text)
+    .slice(-turns)
+    .map((m) => {
+      const who = m.role === 'user' ? 'User' : m.role === 'summary' ? 'Summary' : 'Assistant';
+      const t = m.text.replace(/\s+/g, ' ').trim();
+      const pics = m.images?.length ? ` [${m.images.length} picture${m.images.length > 1 ? 's' : ''}]` : '';
+      return `${who}: ${t.length > 400 ? `${t.slice(0, 250)} … ${t.slice(-120)}` : t}${pics}`;
+    })
+    .join('\n');
+}
+
+/** Ultra: the main model splits the job into 2-4 parts for the helpers (empty when it is not worth splitting). */
+async function splitIntoParts(deps: ChatAgentDeps, ownerId: string, model: string, text: string, recent: string, signal: AbortSignal): Promise<string[]> {
+  const raw = await collect(
+    deps,
+    ownerId,
+    model,
+    {
+      model,
+      json: true,
+      think: false,
+      temperature: 0,
+      maxTokens: 500,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'Split the user\'s request into 2-4 independent parts that helpers can each work out on their own (e.g. "design the page layout", "write the CSS", "check for bugs"). Reply with JSON only: {"parts":["…","…"]}. A tiny request: {"parts":[]}.',
+        },
+        { role: 'user', content: `Conversation:\n${recent || '(none)'}\n\nRequest: ${text.slice(0, 4000)}` },
+      ],
+    },
+    signal,
+  );
+  const j = lastJson(raw) as { parts?: unknown };
+  return Array.isArray(j.parts) ? j.parts.map(String).map((x) => x.trim()).filter(Boolean).slice(0, 4) : [];
+}
+
+/**
+ * The history the agent gets: after a compaction, the latest summary stands for everything up to the message it
+ * names, followed by the messages after it. Without one: every message.
+ */
+export function agentHistory(all: ChatTurnMessage[]): ChatTurnMessage[] {
+  const at = all.map((m) => m.role).lastIndexOf('summary');
+  if (at < 0) return all;
+  const summary = all[at];
+  const upTo = summary.meta?.compactedUpTo;
+  const from = upTo ? all.findIndex((m) => m.id === upTo) + 1 : at + 1;
+  return [summary, ...all.slice(Math.max(from, 0)).filter((m) => m.role !== 'summary')];
+}
+
+/** Roughly how big a history is for a model (characters / 4 ≈ tokens). */
+export const historyTokens = (h: ChatTurnMessage[]) => Math.round(h.reduce((n, m) => n + m.text.length, 0) / 4);
+
+/** Writes the summary that replaces older messages when a chat is compacted (keeps decisions, names, files, prompts). */
+export async function summarizeHistory(deps: ChatAgentDeps, ownerId: string, model: string, history: ChatTurnMessage[], signal: AbortSignal): Promise<string> {
+  const text = history
+    .map((m) => `${m.role === 'user' ? 'USER' : m.role === 'summary' ? 'EARLIER SUMMARY' : 'ASSISTANT'}: ${m.text}${m.images?.length ? ` [${m.images.length} picture(s): ${m.images.join(', ')}]` : ''}`)
+    .join('\n\n')
+    .slice(-120_000);
+  const out = await collect(
+    deps,
+    ownerId,
+    model,
+    {
+      model,
+      think: false,
+      temperature: 0.2,
+      maxTokens: 2500,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'Summarise this conversation so it can replace it. Keep everything needed to go on: what the user wants, decisions, names, project names, files made, pictures made (numbered, with what they show), the latest version of any prompt or code the user is still working on (copy it exactly), and open questions. Bullet points, no intro.',
+        },
+        { role: 'user', content: text },
+      ],
+    },
+    signal,
+  );
+  return ThinkSplitter.strip(out);
+}
+
+const EN = /\b(the|and|you|is|are|what|make|can|with|this|that|it|me|my|i|to|of|in|for|please|only|change|dont|don't|want|give|use)\b/gi;
+const NL = /\b(de|het|een|en|je|jij|is|wat|maak|kun|met|dit|dat|ik|mij|mijn|van|voor|alleen|niet|wil|geef|gebruik|graag)\b/gi;
+
+/** English or Dutch, from common words; undefined when it can't tell. */
+export function languageOf(text: string): 'English' | 'Dutch' | undefined {
+  const en = text.match(EN)?.length ?? 0;
+  const nl = text.match(NL)?.length ?? 0;
+  if (en + nl < 2) return undefined;
+  return nl > en ? 'Dutch' : 'English';
+}
+
+/** The user's message with "(Answer in English.)" at the end: some local models drift into another language. */
+const withLanguage = (content: string, text: string) => {
+  const lang = languageOf(text);
+  return lang ? `${content}\n\n(Answer in ${lang}.)` : content;
+};
+
+/** Passes a stream through, adding a 'tick' every `ms` while nothing arrives (to show the wait is still going). */
+export async function* ticking<T>(source: AsyncIterable<T>, ms: number): AsyncGenerator<T | { type: 'tick' }> {
+  const it = source[Symbol.asyncIterator]();
+  let next = it.next();
+  for (;;) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = new Promise<'tick'>((r) => (timer = setTimeout(() => r('tick'), ms)));
+    const r = await Promise.race([next, tick]);
+    clearTimeout(timer);
+    if (r === 'tick') {
+      yield { type: 'tick' };
+      continue;
+    }
+    if (r.done) return;
+    yield r.value;
+    next = it.next();
+  }
 }
 
 const VERIFY_SYSTEM = `You check an assistant's answer against RULES. Reply with JSON only: {"ok":true|false,"problems":["…"]}
@@ -348,13 +532,15 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     let picturePaths = input.message.images ?? [];
     if (!picturePaths.length) picturePaths = [...input.history].reverse().find((m) => m.role === 'user' && m.images?.length)?.images ?? [];
     const pictures = picturePaths.length && deps.pictures ? deps.pictures(ownerId, picturePaths.slice(0, 4)) : [];
+    const chatPictures = picturesMadeIn(input.history);
+    const mode: ChatMode = chatModeOf(input.attachments);
 
     // 1. Plan.
     yield { type: 'status', text: 'Reading your message…' };
     const fallback = heuristicPlan(text, ctx.skills.length > 0);
     let plan = fallback;
     try {
-      const last = [...input.history].reverse().find((m) => m.role === 'assistant')?.text ?? '';
+      const recent = recentConversation(input.history);
       const raw = await collect(
         deps,
         ownerId,
@@ -369,7 +555,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             { role: 'system', content: PLANNER_SYSTEM },
             {
               role: 'user',
-              content: `Message: ${text.slice(0, 3000)}\nPictures attached: ${pictures.length}\nSkills attached: ${ctx.skills.map((s) => `${s.name} (${skillAbout(s.text)})`).join('; ') || 'none'}\nPrevious answer (start): ${last.slice(0, 300) || 'none'}`,
+              content: `Conversation so far (oldest first):\n${recent || '(none)'}\n\nNEW MESSAGE to plan: ${text.slice(0, 3000)}\nPictures attached: ${pictures.length}\nPictures made earlier in this chat: ${chatPictures.length}\nSkills attached: ${ctx.skills.map((s) => `${s.name} (${skillAbout(s.text)})`).join('; ') || 'none'}`,
             },
           ],
         },
@@ -380,11 +566,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       plan = fallback;
     }
 
-    // A model attached with "/" wins; else the level's model. One that isn't there falls back to the planner model.
+    // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
+    // normal level, deep/ultra = hard level). The model does not jump between messages, so the chat stays consistent.
     const pinned = [...input.attachments].reverse().find((a) => a.kind === 'model');
-    level = plan.level;
-    model = pinned?.id || settings[lock][level] || planner;
-    let reason = pinned ? `you attached ${pinned.name}` : `${level}: ${plan.why}`;
+    level = MODE_LEVEL[mode];
+    model = pinned?.id || settings[lock][level] || settings[lock].normal || planner;
+    let reason = pinned ? `you attached ${pinned.name}` : `${MODE_LABEL[mode]} mode: ${plan.why}`;
     if (!pinned && deps.available && !(await deps.available(ownerId, model).catch(() => false))) {
       reason = `${model} isn't available, used the desk model (${level}: ${plan.why})`;
       model = planner;
@@ -436,17 +623,63 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       }
     }
 
-    // 3. Answer (+ 4. check and redo).
+    // 2b. Ultra: helpers each work out one part first (same main model), the main model then checks and finishes.
+    let helperNotes = '';
+    if (mode === 'ultra' && plan.action === 'answer') {
+      yield { type: 'status', text: 'Ultra: splitting the job for the helpers…' };
+      const parts = await splitIntoParts(deps, ownerId, model, text, recentConversation(input.history), signal).catch(() => [] as string[]);
+      const notes: string[] = [];
+      for (let i = 0; i < parts.length; i++) {
+        const name = `Helper ${i + 1} of ${parts.length}: ${parts[i].slice(0, 60)}`;
+        yield { type: 'tool', name, status: 'start' };
+        try {
+          const out = await collect(
+            deps,
+            ownerId,
+            model,
+            {
+              model,
+              think: true,
+              maxTokens: 3000,
+              messages: [
+                { role: 'system', content: `${BASE}\n\nYou are one helper of several. Work out ONLY your part, thoroughly and concretely (code, text, facts, steps). No intro, no tools.` },
+                ...historyMessages(input.history).slice(-8),
+                { role: 'user', content: `The user's request: ${text}\n\nYOUR PART: ${parts[i]}` },
+              ],
+            },
+            signal,
+          );
+          notes.push(`<part n="${i + 1}" task="${parts[i].replace(/"/g, "'")}">\n${ThinkSplitter.strip(out).slice(0, 6000)}\n</part>`);
+          yield { type: 'tool', name, status: 'done' };
+        } catch (e) {
+          if (signal.aborted) throw e;
+          yield { type: 'tool', name, status: 'error', detail: (e as Error).message };
+        }
+      }
+      helperNotes = notes.join('\n\n');
+    }
+
+    // 3. Answer (+ tools, + 4. check and redo).
     const guard: LoopChecker = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
+    // Plan-first mode builds only after an OK to the plan (the user's short yes to the previous answer).
+    const okToPlan = mode === 'plan' && /^\s*(y(es|ep|a)?|ja|ok(ay)?|go( ahead)?|do it|doe maar|sure|prima|goed)\b/i.test(text) && text.length < 80;
+    const tools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures }) : [];
+    const toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+    const maxSteps = mode === 'fast' ? 6 : mode === 'normal' ? 12 : 20;
+    const think = mode === 'fast' ? false : mode === 'deep' || mode === 'ultra' ? true : undefined;
     const base: ChatMessage[] = [
-      { role: 'system', content: systemPrompt(chat, ctx, plan, pictureNote) },
+      { role: 'system', content: systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) },
       ...historyMessages(input.history),
-      { role: 'user', content: text || '(see the picture)', ...(sendPictures.length && { images: sendPictures }) },
+      // Right before the message: small models drift into the language of an earlier answer otherwise.
+      { role: 'system', content: 'Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.' },
+      { role: 'user', content: withLanguage(text || '(see the picture)', text), ...(sendPictures.length && { images: sendPictures }) },
     ];
     const rules = ctx.skills.map((s) => `<skill name="${s.name}">\n${s.text}\n</skill>`).join('\n\n');
     // A plain question ("what colour is his cap?") with a prompt skill attached is not checked against it.
     const checkSkills = ctx.skills.length > 0 && plan.skills !== false;
     const mustCheck = checkSkills || plan.action === 'images';
+    const size = deps.modelSize ? await deps.modelSize(ownerId, model).catch(() => undefined) : undefined;
+    const sizeNote = size ? ` (${(size / 1024 ** 3).toFixed(1)} GB)` : '';
     let messages = base;
     for (let attempt = 1; attempt <= 3; attempt++) {
       yield { type: 'status', text: attempt > 1 ? `Writing it again (try ${attempt} of 3)…` : 'Writing…' };
@@ -457,58 +690,127 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let genMs: number | undefined;
       let looped = false;
       const t0 = Date.now();
-      const split = new ThinkSplitter();
-      const pieces = function* (parts: { kind: 'text' | 'think' | 'reclass'; text: string }[]): Generator<ChatEvent> {
-        for (const p of parts) {
-          if (p.kind === 'think') yield { type: 'thinking', text: p.text };
-          else if (p.kind === 'reclass') {
-            // Everything shown so far was the model thinking out loud: move it out of the answer.
-            answer = '';
-            yield { type: 'redo', note: '' };
-            if (p.text.trim()) yield { type: 'thinking', text: p.text };
-          } else {
-            answer += p.text;
-            yield { type: 'token', text: p.text };
+      const short = model.split('/').slice(1).join('/') || model;
+      let convo = messages;
+      for (let step = 1; step <= maxSteps; step++) {
+        const split = new ThinkSplitter();
+        let stepText = '';
+        const pieces = function* (parts: { kind: 'text' | 'think' | 'reclass'; text: string }[]): Generator<ChatEvent> {
+          for (const p of parts) {
+            if (p.kind === 'think') yield { type: 'thinking', text: p.text };
+            else if (p.kind === 'reclass') {
+              // Everything shown so far in this step was the model thinking out loud: move it out of the answer.
+              answer = answer.slice(0, answer.length - stepText.length);
+              stepText = '';
+              yield { type: 'redo', note: '' };
+              if (p.text.trim()) yield { type: 'thinking', text: p.text };
+            } else {
+              answer += p.text;
+              stepText += p.text;
+              yield { type: 'token', text: p.text };
+            }
+          }
+        };
+        const calls = new Map<number, ToolCall>();
+        let phase: '' | 'thinking' | 'writing' = '';
+        const req: ChatRequest = { model, messages: convo, ...(think !== undefined && { think }), ...(tools.length && { tools: tools.map((t) => t.def) }) };
+        const waitStart = Date.now();
+        for await (const chunk of ticking(deps.stream(ownerId, model, req, signal), 5000)) {
+          if (signal.aborted) break;
+          if (chunk.type === 'tick') {
+            if (!phase) {
+              const secs = Math.round((Date.now() - waitStart) / 1000);
+              yield {
+                type: 'status',
+                text:
+                  step === 1 && attempt === 1
+                    ? `Loading ${short}${sizeNote} and reading the conversation… ${secs}s — big models can take a few minutes, please wait`
+                    : `Working on the next step… ${secs}s`,
+              };
+            }
+            continue;
+          }
+          if (chunk.type === 'thinking') {
+            firstAt ??= Date.now();
+            if (!phase) {
+              phase = 'thinking';
+              yield { type: 'status', text: `Thinking with ${short}…` };
+            }
+            yield { type: 'thinking', text: chunk.text };
+          } else if (chunk.type === 'token') {
+            firstAt ??= Date.now();
+            if (phase !== 'writing') {
+              phase = 'writing';
+              yield { type: 'status', text: `Writing with ${short}…` };
+            }
+            const verdict = guard.push(chunk.text);
+            if (verdict.loop) {
+              yield { type: 'loop', note: verdict.note ?? 'the answer started repeating itself — stopped it there' };
+              looped = true;
+              break;
+            }
+            outTokens++;
+            yield* pieces(split.push(chunk.text));
+          } else if (chunk.type === 'tool_call') {
+            firstAt ??= Date.now();
+            const c = calls.get(chunk.index) ?? { id: chunk.id || `call_${step}_${chunk.index}`, name: '', arguments: '' };
+            if (chunk.name) c.name = chunk.name;
+            if (chunk.arguments) c.arguments += chunk.arguments;
+            if (chunk.extra) c.extra = chunk.extra;
+            calls.set(chunk.index, c);
+          } else if (chunk.type === 'done') {
+            if (chunk.outputTokens) outTokens = (step > 1 ? outTokens : 0) + chunk.outputTokens;
+            inTokens = chunk.inputTokens;
+            genMs = (genMs ?? 0) + (chunk.genMs ?? 0);
+          } else if (chunk.type === 'note') {
+            yield { type: 'status', text: chunk.text };
+          } else if (chunk.type === 'loading') {
+            yield { type: 'status', text: `Loading ${short}${sizeNote}… big models can take a few minutes, please wait` };
           }
         }
-      };
-      let phase: '' | 'thinking' | 'writing' = '';
-      const short = model.split('/').slice(1).join('/') || model;
-      for await (const chunk of deps.stream(ownerId, model, { model, messages }, signal)) {
-        if (signal.aborted) break;
-        if (chunk.type === 'thinking') {
-          firstAt ??= Date.now();
-          if (!phase) {
-            phase = 'thinking';
-            yield { type: 'status', text: `Thinking with ${short}…` };
+        yield* pieces(split.flush());
+        if (signal.aborted || looped || !calls.size) break;
+
+        // The model asked for tools: run them, hand back the results, and let it go on.
+        const list = [...calls.values()].filter((c) => c.name);
+        convo = [...convo, { role: 'assistant', content: stepText, toolCalls: list }];
+        if (stepText.trim() && !answer.endsWith('\n\n')) {
+          answer += '\n\n';
+          yield { type: 'token', text: '\n\n' };
+        }
+        for (const c of list) {
+          const tool = toolByName.get(c.name);
+          let args: Record<string, unknown> = {};
+          try {
+            args = JSON.parse(c.arguments || '{}') as Record<string, unknown>;
+          } catch {
+            /* bad JSON: the tool says what it misses */
           }
-          yield { type: 'thinking', text: chunk.text };
-        } else if (chunk.type === 'token') {
-          firstAt ??= Date.now();
-          if (phase !== 'writing') {
-            phase = 'writing';
-            yield { type: 'status', text: `Writing with ${short}…` };
+          const v = guard.tool(c.name, args);
+          let result: string;
+          if (v.loop) result = 'You already did exactly this. Do not repeat it: go on with the next step or finish.';
+          else if (!tool) result = `There is no tool "${c.name}".`;
+          else {
+            const name = tool.label(args);
+            yield { type: 'tool', name, status: 'start' };
+            try {
+              const r = await tool.run(args, signal);
+              result = r.text;
+              yield { type: 'tool', name, status: 'done', ...(r.link && { link: r.link }) };
+              if (r.artifact) yield { type: 'artifact', artifact: r.artifact };
+            } catch (e) {
+              if (signal.aborted) throw e;
+              result = `Failed: ${(e as Error).message}`;
+              yield { type: 'tool', name, status: 'error', detail: (e as Error).message };
+            }
           }
-          const verdict = guard.push(chunk.text);
-          if (verdict.loop) {
-            yield { type: 'loop', note: verdict.note ?? 'the answer started repeating itself — stopped it there' };
-            looped = true;
-            break;
-          }
-          outTokens++;
-          yield* pieces(split.push(chunk.text));
-        } else if (chunk.type === 'done') {
-          if (chunk.outputTokens) outTokens = chunk.outputTokens;
-          inTokens = chunk.inputTokens;
-          genMs = chunk.genMs;
-        } else if (chunk.type === 'note') {
-          yield { type: 'status', text: chunk.text };
-        } else if (chunk.type === 'loading') {
-          yield { type: 'status', text: `Loading ${model}…` };
+          convo.push({ role: 'tool', content: result.slice(0, 8000), toolCallId: c.id, toolName: c.name });
+        }
+        if (step === maxSteps) {
+          yield { type: 'status', text: `Stopped after ${maxSteps} tool steps.` };
         }
       }
-      yield* pieces(split.flush());
-      stats = stat(model, t0, firstAt, outTokens, inTokens, genMs);
+      stats = stat(model, t0, firstAt, outTokens, inTokens, genMs || undefined);
       if (signal.aborted) throw new Error('Stopped');
       if (!answer.trim()) throw new Error(`${model} gave an empty answer${looped ? ' (it was looping)' : ''}`);
 

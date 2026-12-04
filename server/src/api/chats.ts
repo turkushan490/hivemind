@@ -2,7 +2,7 @@
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
 import type { Chat, ChatArtifact, ChatEvent, ChatTurnMessage } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { chatAgentTurn } from '../agent/chatAgent.js';
+import { agentHistory, chatAgentTurn, historyTokens, summarizeHistory } from '../agent/chatAgent.js';
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { logError } from '../errors.js';
 import { startLiveCall } from '../services/activity.js';
@@ -74,22 +74,36 @@ export async function savePictures(user: User, chat: Chat, items: string[]): Pro
 /** The turn running per chat, so Stop can end it on the server (which then still saves and sends the answer). */
 const running = new Map<string, AbortController>();
 
+/**
+ * What a running turn has sent so far, so a page that reloads (or a second tab) can attach again and see the rest:
+ * closing the page no longer stops the answer — only Stop does.
+ */
+type LiveEvent = ChatEvent | { type: 'user'; message: ChatTurnMessage };
+const liveTurns = new Map<string, { events: LiveEvent[]; subs: Set<(ev: LiveEvent | null) => void> }>();
+
 async function streamTurn(req: FastifyRequest, reply: FastifyReply, chat: Chat, userMsg: ChatTurnMessage, history: ChatTurnMessage[]) {
   const user = req.user!;
   reply.hijack();
   const res = reply.raw;
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
   let closed = false;
-  const send = (ev: ChatEvent | { type: 'user'; message: ChatTurnMessage }) => {
+  const liveTurn = { events: [] as LiveEvent[], subs: new Set<(ev: LiveEvent | null) => void>() };
+  liveTurns.set(chat.id, liveTurn);
+  const send = (ev: LiveEvent) => {
     if (!closed) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    // Tokens are many and small: a page that attaches later gets them merged into a few events.
+    const last = liveTurn.events[liveTurn.events.length - 1];
+    if (ev.type === 'token' && last?.type === 'token') last.text += ev.text;
+    else liveTurn.events.push(ev.type === 'token' ? { ...ev } : ev);
+    for (const s of liveTurn.subs) s(ev);
   };
   send({ type: 'user', message: userMsg });
 
   const controller = new AbortController();
   running.set(chat.id, controller);
+  // The page went away (reload, closed tab): the answer goes on and is saved; the page can attach again.
   res.on('close', () => {
     closed = true;
-    controller.abort();
   });
   const ping = setInterval(() => !closed && res.write(': working\n\n'), 10_000);
   // Shown on Activity → Running now while it works.
@@ -136,11 +150,31 @@ async function streamTurn(req: FastifyRequest, reply: FastifyReply, chat: Chat, 
     send({ type: 'done', message: saved });
   }
   if (newArtifacts.length) addArtifacts(user.id, chat.id, newArtifacts);
+  if (liveTurns.get(chat.id) === liveTurn) liveTurns.delete(chat.id);
+  for (const s of liveTurn.subs) s(null);
   if (!closed) {
     res.write('data: [DONE]\n\n');
     res.end();
   }
 }
+
+/** Summarise everything but the last `keep` messages into a stored 'summary' message. Undefined: too little to do. */
+async function compact(ownerId: string, chat: Chat, keep: number, signal: AbortSignal): Promise<ChatTurnMessage | undefined> {
+  const history = agentHistory(listMessages(ownerId, chat.id));
+  const older = history.slice(0, Math.max(0, history.length - keep));
+  const last = older.at(-1);
+  if (older.length < 2 || !last) return;
+  const deps = defaultChatDeps();
+  const settings = await deps.settings(ownerId);
+  const lock = chat.lock === 'unlocked' ? 'unlocked' : 'locked';
+  const model = settings[lock].normal || settings.planner?.[lock] || settings[lock].easy;
+  const text = await summarizeHistory(deps, ownerId, model, older, signal);
+  if (!text.trim()) throw new Error('The model wrote an empty summary');
+  return appendMessage(ownerId, chat.id, { role: 'summary', text, meta: { model, compactedUpTo: last.id } });
+}
+
+/** Above this the chat compacts itself before answering (most local models have 32k-128k tokens of room). */
+const AUTO_COMPACT_TOKENS = 24_000;
 
 export function chatRoutes(app: FastifyInstance) {
   /** The owner's chats; ?trash=1 lists the trash instead. */
@@ -156,6 +190,57 @@ export function chatRoutes(app: FastifyInstance) {
       const c = running.get(chat.id);
       c?.abort();
       return { stopped: !!c };
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /** Attach to the answer this chat is working on right now (after a reload): replays it so far, then follows. 204 = none. */
+  app.get('/api/chats/:id/live', { preHandler: requireUser }, async (req, reply) => {
+    try {
+      const chat = getChat(req.user!.id, (req.params as { id: string }).id);
+      const turn = liveTurns.get(chat.id);
+      if (!turn) return reply.code(204).send();
+      reply.hijack();
+      const res = reply.raw;
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+      let open = true;
+      const write = (ev: LiveEvent | null) => {
+        if (!open) return;
+        if (ev) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+        else {
+          res.write('data: [DONE]\n\n');
+          res.end();
+          open = false;
+          turn.subs.delete(write);
+        }
+      };
+      for (const ev of turn.events) write(ev);
+      turn.subs.add(write);
+      const ping = setInterval(() => open && res.write(': working\n\n'), 10_000);
+      res.on('close', () => {
+        open = false;
+        clearInterval(ping);
+        turn.subs.delete(write);
+      });
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /**
+   * Compact the chat: older messages are summarised into one 'summary' message the agent reads instead of them (they
+   * stay visible). Body: {keep?} = how many recent messages stay whole (default 4).
+   */
+  app.post('/api/chats/:id/compact', { preHandler: requireUser }, async (req, reply) => {
+    const user = req.user!;
+    try {
+      const chat = getChat(user.id, (req.params as { id: string }).id);
+      if (running.has(chat.id)) return reply.code(409).send({ error: 'Wait until the answer is done' });
+      const keep = Math.max(0, Math.min(20, Number(((req.body ?? {}) as { keep?: unknown }).keep ?? 4) || 0));
+      const summary = await compact(user.id, chat, keep, AbortSignal.timeout(10 * 60_000));
+      if (!summary) return reply.code(400).send({ error: 'Nothing to compact yet' });
+      return { message: summary };
     } catch (e) {
       return bad(reply, e);
     }
@@ -234,7 +319,7 @@ export function chatRoutes(app: FastifyInstance) {
   /**
    * One agent turn, streamed. Body: {text, images?: (data URL | http link | own file path)[]}. The user message is
    * stored (pictures as files), the agent runs, every ChatEvent goes out as an SSE line, and the answer is saved —
-   * also when it broke off. Closing the stream stops the turn.
+   * also when it broke off. Closing the stream does not stop the turn (Stop does); GET …/live attaches again.
    */
   app.post('/api/chats/:id/turn', { preHandler: requireUser, bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
     const user = req.user!;
@@ -251,7 +336,15 @@ export function chatRoutes(app: FastifyInstance) {
     } catch (e) {
       return bad(reply, e);
     }
-    const history = listMessages(user.id, chat.id);
+    let history = agentHistory(listMessages(user.id, chat.id));
+    // Long chat: compact it first so the model keeps room to think (the old messages stay visible).
+    if (historyTokens(history) > AUTO_COMPACT_TOKENS) {
+      try {
+        if (await compact(user.id, chat, 4, AbortSignal.timeout(10 * 60_000))) history = agentHistory(listMessages(user.id, chat.id));
+      } catch (e) {
+        logError({ source: 'server', message: `Chat compact: ${(e as Error).message}`, userId: user.id });
+      }
+    }
     const userMsg = appendMessage(user.id, chat.id, { role: 'user', text, ...(images.length && { images }) });
     return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history);
   });
@@ -270,7 +363,7 @@ export function chatRoutes(app: FastifyInstance) {
       const idx = want ? all.findIndex((m) => m.id === want && m.role === 'user') : all.map((m) => m.role).lastIndexOf('user');
       if (idx < 0) return reply.code(404).send({ error: 'No message to answer again' });
       if (idx + 1 < all.length) deleteMessagesFrom(user.id, chat.id, all[idx + 1].id);
-      return streamTurn(req, reply, chat, all[idx], all.slice(0, idx));
+      return streamTurn(req, reply, chat, all[idx], agentHistory(all.slice(0, idx)));
     } catch (e) {
       return bad(reply, e);
     }

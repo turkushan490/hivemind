@@ -9,10 +9,28 @@ export type ChatLevel = 'easy' | 'normal' | 'hard';
 
 /** Something attached to a chat with "/". It stays on the chat (every later turn gets it) until removed. */
 export interface ChatAttachment {
-  kind: 'skill' | 'project' | 'memory' | 'model' | 'workflow' | 'file';
+  kind: 'skill' | 'project' | 'memory' | 'model' | 'workflow' | 'file' | 'mode';
   id: string;
   name: string;
 }
+
+/**
+ * How hard the chat works (picked with "/", kept on the chat as a 'mode' attachment). One main model per chat:
+ * fast = the easy-level model, no thinking; normal = the normal-level model; deep = the hard-level model with
+ * thinking and more room; ultra = deep plus helpers that each work out one part first, checked by the main model.
+ */
+export type ChatMode = 'fast' | 'normal' | 'deep' | 'ultra' | 'plan';
+export const CHAT_MODES: { id: ChatMode; label: string; hint: string }[] = [
+  { id: 'plan', label: 'Plan first', hint: 'writes a plan and waits for your OK before it does anything' },
+  { id: 'fast', label: 'Fast', hint: 'small quick model, no thinking' },
+  { id: 'normal', label: 'Normal', hint: 'the normal model (default)' },
+  { id: 'deep', label: 'Deep thinking', hint: 'strongest model, thinks longer' },
+  { id: 'ultra', label: 'Ultra', hint: 'strongest model + helpers that each work out a part (slow)' },
+];
+export const chatModeOf = (attachments: ChatAttachment[]): ChatMode => {
+  const id = [...attachments].reverse().find((a) => a.kind === 'mode')?.id;
+  return id === 'fast' || id === 'deep' || id === 'ultra' || id === 'plan' ? id : 'normal';
+};
 
 /** Something a chat made (a workflow, a file, a picture, a skill): offered for deletion with the chat. */
 export interface ChatArtifact {
@@ -41,6 +59,8 @@ export interface ChatTurnMessage {
     stats?: ChatStats;
     /** The turn broke off: what went wrong (the partial answer is kept in text). */
     error?: string;
+    /** A 'summary' message (the chat was compacted): it stands for every message up to this id. */
+    compactedUpTo?: string;
   };
 }
 
@@ -75,7 +95,7 @@ export type ChatEvent =
   | { type: 'token'; text: string }
   | { type: 'thinking'; text: string }
   | { type: 'model'; model: string; level: ChatLevel; reason: string }
-  | { type: 'tool'; name: string; status: 'start' | 'done' | 'error'; detail?: string }
+  | { type: 'tool'; name: string; status: 'start' | 'done' | 'error'; detail?: string; link?: string }
   | { type: 'workflow'; id: string; name: string; status: 'made' | 'running' | 'done' | 'error'; runId?: string }
   | { type: 'artifact'; artifact: ChatArtifact }
   | { type: 'ask'; question: string; buttons: string[] }

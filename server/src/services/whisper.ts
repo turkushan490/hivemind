@@ -137,7 +137,9 @@ export async function whisperTranscribe(wav: Buffer, modelId: string, language?:
   // English-only models (".en") ignore "auto"; all cores (whisper-cli uses 4 by default), at most 16.
   const lang = modelId.endsWith('.en') ? 'en' : language || 'auto';
   const threads = String(Math.max(1, Math.min(16, availableParallelism())));
-  const args = ['-m', modelFile(modelId), '-f', wavPath, '-oj', '-of', base, '-nt', '-l', lang, '-t', threads];
+  // -mc 0: each 30 s window starts fresh instead of building on the text before it — that is what made whisper get
+  // stuck repeating one phrase ("a photo of a photo of …") on longer recordings.
+  const args = ['-m', modelFile(modelId), '-f', wavPath, '-oj', '-of', base, '-nt', '-l', lang, '-t', threads, '-mc', '0'];
   const t0 = Date.now();
   let convertMs = 0;
   try {
@@ -161,7 +163,7 @@ export async function whisperTranscribe(wav: Buffer, modelId: string, language?:
       throw new Error(`Whisper could not read the recording${why ? `: ${why.slice(0, 300)}` : ''}`);
     }
     const out = JSON.parse(readFileSync(jsonPath, 'utf8')) as { transcription?: { text?: string }[] };
-    const text = (out.transcription ?? []).map((t) => t.text ?? '').join(' ').replace(/\s+/g, ' ').trim();
+    const text = dropRepeats((out.transcription ?? []).map((t) => t.text ?? '').join(' ').replace(/\s+/g, ' ').trim());
     // Per-call timing (H10): always to the log file; a Problem when it was slow (> 10 s), so a busy CPU shows up.
     const totalMs = Date.now() - t0;
     const audioSec = ready ? wavSeconds(wav) : wavSeconds(readFileSync(wavPath));
@@ -227,4 +229,31 @@ function runBin(bin: string, args: string[], timeoutMs: number): Promise<string>
       else reject(new Error(`whisper exited with code ${code}${err ? `: ${err.replace(/\s+/g, ' ').slice(-300)}` : ''}`));
     });
   });
+}
+
+/**
+ * Whisper sometimes loops on one phrase ("a photo of a photo of a photo of …"). Keeps a phrase of 1-8 words at most
+ * twice in a row and drops the rest of the run.
+ */
+export function dropRepeats(text: string): string {
+  const words = text.split(' ');
+  const out: string[] = [];
+  for (let i = 0; i < words.length; ) {
+    let skipped = false;
+    for (let n = 1; n <= 8 && !skipped; n++) {
+      if (out.length < n * 2) continue;
+      const key = (a: string[]) => a.join(' ').toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '');
+      const phrase = key(out.slice(-n));
+      // The phrase is already there twice: skip every further copy of it.
+      if (key(out.slice(-2 * n, -n)) !== phrase) continue;
+      let j = i;
+      while (j + n <= words.length && key(words.slice(j, j + n)) === phrase) j += n;
+      if (j > i) {
+        i = j;
+        skipped = true;
+      }
+    }
+    if (!skipped) out.push(words[i++]);
+  }
+  return out.join(' ');
 }

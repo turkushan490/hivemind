@@ -8,7 +8,7 @@ interface Shaped {
   status?: string;
   thinking: string;
   text: string;
-  chips: { key: string; kind: 'tool' | 'workflow'; label: string; status: string; detail?: string }[];
+  chips: { key: string; kind: 'tool' | 'workflow'; label: string; status: string; detail?: string; link?: string }[];
   notices: { kind: 'loop' | 'verify' | 'redo'; text: string; ok?: boolean }[];
   images: { path: string; name: string; prompt?: string }[];
   ask?: { question: string; buttons: string[] };
@@ -44,8 +44,8 @@ export function shape(events: ChatEvent[]): Shaped {
       case 'tool': {
         const key = `tool:${ev.name}`;
         const c = chipAt(key);
-        if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail));
-        else s.chips.push({ key, kind: 'tool', label: ev.name, status: ev.status, detail: ev.detail });
+        if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail), (c.link = ev.link ?? c.link));
+        else s.chips.push({ key, kind: 'tool', label: ev.name, status: ev.status, detail: ev.detail, ...(ev.link && { link: ev.link }) });
         break;
       }
       case 'workflow': {
@@ -164,8 +164,15 @@ export function TurnView({
         <div className="flex flex-wrap gap-1.5">
           {s.chips.map((c) => (
             <span key={c.key} className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${TONE[c.status] ?? 'border-[#30363d] text-slate-300'}`} title={c.detail}>
-              {c.kind === 'workflow' ? '⚙️' : '🛠️'} {c.label}
-              {c.status === 'start' || c.status === 'running' ? <span className="animate-pulse">…</span> : c.status === 'error' ? ' ✕' : ' ✓'}
+              {c.kind === 'workflow' ? '⚙️' : '🛠️'}{' '}
+              {c.link ? (
+                <a href={c.link} target="_blank" rel="noreferrer" className="underline decoration-dotted hover:text-white">
+                  {c.label}
+                </a>
+              ) : (
+                c.label
+              )}
+              {c.status === 'start' || c.status === 'running' ? <span className="animate-pulse">…</span> : c.status === 'error' ? ` ✕ ${c.detail ?? ''}` : ' ✓'}
             </span>
           ))}
         </div>

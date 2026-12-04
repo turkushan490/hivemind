@@ -1,4 +1,5 @@
 import type { ChatAttachment, ChatLock } from '@hivemind/shared';
+import { CHAT_MODES } from '@hivemind/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { ModelList, useModelEntries, type ModelPickerItem } from '../components/ModelPicker';
@@ -54,11 +55,32 @@ export const KINDS: KindDef[] = [
       ),
   },
   { kind: 'model', label: 'Model', glyph: '◆', slash: 'model' },
+  {
+    kind: 'mode',
+    label: 'Mode & commands',
+    glyph: '⚡',
+    slash: 'mode',
+    load: async () => [
+      ...CHAT_MODES.map((m) => ({ id: m.id, name: m.label, hint: m.hint })),
+      { id: 'cmd:compact', name: 'Compact the chat', hint: 'summarise older messages so the model keeps room' },
+      { id: 'cmd:md', name: 'Save as Markdown (.md)', hint: 'download the conversation' },
+      { id: 'cmd:zip', name: 'Export as zip', hint: 'conversation + all pictures and files' },
+    ],
+  },
 ];
+
+/** "/think" → search "deep" in the mode menu, "/export" → "zip"… */
+export const MODE_SEARCH: Record<string, string> = { think: 'deep', build: 'normal', export: 'zip', save: 'markdown', md: 'markdown', compact: 'compact' };
+
+/** Words after "/" that open the mode menu straight away ("/ultra", "/think", "/compact"…). */
+const MODE_WORDS = ['ultra', 'deep', 'think', 'fast', 'plan', 'build', 'normal', 'compact', 'md', 'zip', 'export', 'save'];
 
 /** The kind a typed "/word" points at ("/sk" → skill), if any. */
 export const kindForSlash = (word: string): KindDef | undefined =>
-  word ? KINDS.find((k) => k.slash.startsWith(word.toLowerCase()) || (word.toLowerCase() === 'models' && k.kind === 'model')) : undefined;
+  word
+    ? KINDS.find((k) => k.slash.startsWith(word.toLowerCase()) || (word.toLowerCase() === 'models' && k.kind === 'model')) ??
+      (MODE_WORDS.some((w) => w.startsWith(word.toLowerCase()) || word.toLowerCase().startsWith(w)) ? KINDS.find((k) => k.kind === 'mode') : undefined)
+    : undefined;
 
 /** Every /v1 model entry, loaded once per page. */
 let v1Cache: Promise<ModelPickerItem[]> | undefined;

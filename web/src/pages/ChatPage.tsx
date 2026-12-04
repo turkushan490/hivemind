@@ -1,16 +1,19 @@
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock } from '@hivemind/shared';
+import { CHAT_MODES, chatModeOf } from '@hivemind/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '../notify';
 import { useIsPhone } from '../phone';
 import { useStored } from '../stored';
 import { MicButton } from '../voice';
 import { fileUrl } from '../components/AnswerView';
-import { AttachMenu, KINDS, kindForSlash, ModelChooser, type AttachKind } from '../chat/AttachMenu';
+import { AttachMenu, KINDS, kindForSlash, MODE_SEARCH, ModelChooser, type AttachKind } from '../chat/AttachMenu';
 import { TurnView } from '../chat/TurnView';
 import {
   createChat,
   deleteChat,
   getChat,
+  attachTurn,
+  compactChat,
   listChats,
   patchChat,
   presetOf,
@@ -69,7 +72,9 @@ function slashAt(text: string): { start: number; kind?: AttachKind; search: stri
   const word = m[2];
   const k = kindForSlash(word);
   if (word && !k) return;
-  return { start: (m.index ?? 0) + m[1].length, ...(k && { kind: k.kind }), search: (m[3] ?? '').trimStart() };
+  // "/ultra", "/think": straight to that mode in the mode menu.
+  const modeWord = k?.kind === 'mode' && !'mode'.startsWith(word.toLowerCase()) ? (MODE_SEARCH[word.toLowerCase()] ?? word.toLowerCase()) : '';
+  return { start: (m.index ?? 0) + m[1].length, ...(k && { kind: k.kind }), search: modeWord || (m[3] ?? '').trimStart() };
 }
 
 const GLYPH: Record<string, string> = Object.fromEntries(KINDS.map((k) => [k.kind, k.glyph]));
@@ -90,6 +95,10 @@ export function ChatPage({ active }: { active: boolean }) {
   const [current, setCurrent] = useState<Chat | null>(null);
   const [messages, setMessages] = useState<StoredMessage[]>([]);
   const [live, setLive] = useState<ChatEvent[] | null>(null);
+  const openId = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    openId.current = current?.id;
+  }, [current]);
   const [busy, setBusy] = useState(false);
   const [queue, setQueue] = useState<{ id: string; text: string; images: string[] }[]>([]);
   const [input, setInput] = useState('');
@@ -188,6 +197,8 @@ export function ChatPage({ active }: { active: boolean }) {
       stick.current = true;
       if (phone) setShowLeft(false);
       box.current?.focus();
+      // An unanswered last message: the answer may still be running on the server (page reloaded, chat switched).
+      if (messages.at(-1)?.role === 'user') void stream(chat, (on) => attachTurn(chat.id, on));
     } catch {
       void loadChats();
     }
@@ -234,8 +245,11 @@ export function ChatPage({ active }: { active: boolean }) {
       abort.current = null;
       try {
         const { chat: fresh, messages } = await getChat(chat.id);
-        setCurrent((c) => (c?.id === fresh.id ? fresh : c));
-        setMessages(messages);
+        // The user may have opened another chat meanwhile: only refresh the one that is shown.
+        if (openId.current === fresh.id) {
+          setCurrent(fresh);
+          setMessages(messages);
+        }
         void loadChats();
       } catch {
         /* keep what is shown */
@@ -305,6 +319,33 @@ export function ChatPage({ active }: { active: boolean }) {
     }
   };
 
+  /** "/" commands that do something instead of attaching: compact, save as .md, export as zip. */
+  const runCommand = async (cmd: string) => {
+    if (!current) return;
+    if (cmd === 'md' || cmd === 'zip') {
+      const a = document.createElement('a');
+      a.href = `/api/chats/${current.id}/export.${cmd}`;
+      a.download = '';
+      a.click();
+      return;
+    }
+    if (cmd === 'compact') {
+      if (busy) return toast('Wait until the answer is done');
+      setBusy(true);
+      toast('Compacting the chat…', 'ok');
+      try {
+        await compactChat(current.id);
+        const { messages } = await getChat(current.id);
+        setMessages(messages);
+        toast('Chat compacted: the model now reads a summary of the older messages', 'ok');
+      } catch {
+        /* toast shown */
+      } finally {
+        setBusy(false);
+      }
+    }
+  };
+
   const addAttachment = (a: ChatAttachment) => {
     if (menu?.slashStart !== undefined) {
       const before = input.slice(0, menu.slashStart).trimEnd();
@@ -314,9 +355,10 @@ export function ChatPage({ active }: { active: boolean }) {
     setModelOpen(false);
     box.current?.focus();
     if (!current) return;
+    if (a.kind === 'mode' && a.id.startsWith('cmd:')) return void runCommand(a.id.slice(4));
     if (current.attachments.some((x) => x.kind === a.kind && x.id === a.id)) return;
-    // One model at a time: a new one replaces the old one.
-    const rest = a.kind === 'model' ? current.attachments.filter((x) => x.kind !== 'model') : current.attachments;
+    // One model and one mode at a time: a new one replaces the old one.
+    const rest = a.kind === 'model' || a.kind === 'mode' ? current.attachments.filter((x) => x.kind !== a.kind) : current.attachments;
     void patchCurrent({ attachments: [...rest, a] });
   };
   const removeAttachment = (a: ChatAttachment) => {
@@ -494,9 +536,24 @@ export function ChatPage({ active }: { active: boolean }) {
                 </button>
               </div>
             ) : (
-              <div>
-                <div className="text-slate-200">Automatic</div>
-                <div className="text-xs text-slate-500">The desk model reads each message and picks the easy, normal or hard model (Settings → Chat).</div>
+              <div className="text-xs text-slate-500">One model for the whole chat, picked by the mode below (Settings → Chat sets which model each mode uses).</div>
+            )}
+            {current && (
+              <div className="mt-2 grid grid-cols-2 gap-1">
+                {CHAT_MODES.map((m) => {
+                  const on = chatModeOf(current.attachments) === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      title={m.hint}
+                      onClick={() => addAttachment({ kind: 'mode', id: m.id, name: m.label })}
+                      className={`rounded-md border px-2 py-1 text-left text-xs ${on ? 'border-indigo-500 bg-indigo-600/25 text-slate-100' : 'border-[#30363d] text-slate-400 hover:bg-[#161b22]'}`}
+                    >
+                      {m.id === 'ultra' ? '⚡ ' : m.id === 'deep' ? '🧠 ' : m.id === 'fast' ? '🐇 ' : m.id === 'plan' ? '📝 ' : '● '}
+                      {m.label}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -645,7 +702,12 @@ export function ChatPage({ active }: { active: boolean }) {
             </div>
           )}
           {messages.map((m) =>
-            m.role === 'user' ? (
+            m.role === 'summary' ? (
+              <details key={m.id} className="rounded-xl border border-dashed border-[#30363d] px-4 py-2 text-xs text-slate-400">
+                <summary className="cursor-pointer select-none">🗜 Chat compacted here: the model reads this summary instead of the messages above</summary>
+                <div className="mt-2 whitespace-pre-wrap text-slate-300">{m.text}</div>
+              </details>
+            ) : m.role === 'user' ? (
               <div key={m.id} className="ml-auto w-fit max-w-[80%] space-y-1.5">
                 {m.images?.length ? (
                   <div className="flex flex-wrap justify-end gap-1.5">

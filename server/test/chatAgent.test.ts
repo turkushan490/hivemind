@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { chatAgentTurn, countIn, heuristicPlan, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type TurnContext } from '../src/agent/chatAgent.js';
+import { agentHistory, chatAgentTurn, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type TurnContext } from '../src/agent/chatAgent.js';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
 const SETTINGS: ChatModelSettings = {
@@ -79,18 +79,22 @@ describe('chat agent — helpers', () => {
 });
 
 describe('chat agent — planning and models', () => {
-  it("the planner picks the level; that level's model answers", async () => {
-    const m = fakeModels({ plan: '{"level":"hard","action":"answer","why":"code"}' });
-    const evs = await turn('refactor this', deps({ stream: m.stream }));
-    expect(evs.find((e) => e.type === 'model')).toMatchObject({ model: 'p/hard', level: 'hard' });
+  it('one main model per chat: the mode picks it, not the planner (no jumping between models)', async () => {
+    const m = fakeModels({ plan: '{"level":"easy","action":"answer","why":"tiny edit"}' });
+    const evs = await turn('only change the hair to blond', deps({ stream: m.stream }));
+    expect(evs.find((e) => e.type === 'model')).toMatchObject({ model: 'p/normal', level: 'normal' });
     expect(m.reqs[0].modelId).toBe('p/plan');
     expect(done(evs).message.text).toBe('hello');
+    const deep = await turn('refactor this', deps({ stream: fakeModels().stream }), { attachments: [{ kind: 'mode', id: 'deep', name: 'Deep thinking' }] });
+    expect(deep.find((e) => e.type === 'model')).toMatchObject({ model: 'p/hard', level: 'hard' });
+    const fast = await turn('hi', deps({ stream: fakeModels().stream }), { attachments: [{ kind: 'mode', id: 'fast', name: 'Fast' }] });
+    expect(fast.find((e) => e.type === 'model')).toMatchObject({ model: 'p/easy' });
   });
   it('an unlocked chat uses the unlocked models', async () => {
     const m = fakeModels({ plan: '{"level":"easy","action":"answer"}' });
     const evs = await turn('hi', deps({ stream: m.stream }), { c: chat('unlocked') });
     expect(m.reqs[0].modelId).toBe('p/unplan');
-    expect(evs.find((e) => e.type === 'model')).toMatchObject({ model: 'p/uneasy' });
+    expect(evs.find((e) => e.type === 'model')).toMatchObject({ model: 'p/unnormal' });
   });
   it('a model attached with / wins (the last one when there are more)', async () => {
     const m = fakeModels();
@@ -105,9 +109,31 @@ describe('chat agent — planning and models', () => {
     expect(ev.reason).toMatch(/isn't available/);
   });
   it('a broken planner falls back to keywords', async () => {
-    const m = fakeModels({ plan: 'not json' });
-    const evs = await turn('hi', deps({ stream: m.stream }));
-    expect(evs.find((e) => e.type === 'model')).toMatchObject({ level: 'easy' });
+    const m = fakeModels({ plan: 'not json', answers: ['```prompt\na cat\n```'] });
+    const evs = await turn('make an image of a cat', deps({ stream: m.stream, makeImages: async () => undefined }));
+    expect(evs.some((e) => e.type === 'tool' && /Making 1 picture/.test(e.name))).toBe(true);
+  });
+  it('"don\'t make image, only update the prompt" never makes pictures, even when the planner says so', async () => {
+    expect(saysNoPictures('dont make image only update promp so he as blond hair')).toBe(true);
+    expect(saysNoPictures('okey he need look at camera alway also dont make image yet')).toBe(true);
+    expect(saysNoPictures('make 5 images of him')).toBe(false);
+    expect(heuristicPlan('dont make image only update promp so he as blond hair', true).action).toBe('answer');
+    let made = 0;
+    const m = fakeModels({ plan: '{"level":"normal","action":"images","count":1}' });
+    const evs = await turn('dont make image only update promp so he as blond hair', deps({ stream: m.stream, makeImages: async () => void made++ }));
+    expect(made).toBe(0);
+    expect(evs.some((e) => e.type === 'image')).toBe(false);
+  });
+  it('the planner sees the conversation and the pictures made in the chat', async () => {
+    const m = fakeModels();
+    const history = [msg('user', 'make 3 pictures of a gym'), { ...msg('assistant', 'Here they are', ['chats/c1/p1.png', 'chats/c1/p2.png', 'chats/c1/p3.png']) }];
+    await turn('use all three in a website', deps({ stream: m.stream }), { history });
+    const planReq = String(m.reqs[0].req.messages[1].content);
+    expect(planReq).toMatch(/User: make 3 pictures of a gym/);
+    expect(planReq).toMatch(/Pictures made earlier in this chat: 3/);
+    const answerSys = String(m.reqs.find((r) => r.modelId === 'p/normal')!.req.messages[0].content);
+    expect(answerSys).toMatch(/1\. p1\.png[\s\S]*3\. p3\.png/);
+    expect(answerSys).toMatch(/You can DO things with your tools/);
   });
   it('asks back with buttons only when the planner asks', async () => {
     const m = fakeModels({ plan: '{"level":"normal","action":"ask","question":"Which room?","buttons":["Kitchen","Bedroom"]}' });
@@ -122,7 +148,7 @@ describe('chat agent — conversation, skills and checking', () => {
     const m = fakeModels({ answers: ['a dog on a sofa'] });
     await turn('change cat to dog', deps({ stream: m.stream }), { history: [msg('user', 'describe a cat on a sofa'), msg('assistant', 'a cat on a sofa')] });
     const req = m.reqs.find((r) => isAnswer(r, 'p/normal'))!.req;
-    expect(req.messages.map((x) => x.role)).toEqual(['system', 'user', 'assistant', 'user']);
+    expect(req.messages.map((x) => x.role)).toEqual(['system', 'user', 'assistant', 'system', 'user']);
     expect(req.messages[2].content).toBe('a cat on a sofa');
   });
   it('puts attached skills in the system prompt as rules', async () => {
@@ -268,5 +294,105 @@ describe('chat agent — skills only when they fit', () => {
     expect(evs.filter((e) => e.type === 'redo')).toHaveLength(0);
     expect(m.reqs.some((r) => String(r.req.messages[0]?.content ?? '').startsWith("You check an assistant's answer"))).toBe(false);
     expect(done(evs).message.text).toBe('His cap is red.');
+  });
+});
+
+describe('chat agent — tools', () => {
+  /** A model that first asks for tools, then answers with what they returned. */
+  function toolModel(calls: { name: string; arguments: string }[][], final = 'Done: your project is ready.') {
+    const reqs: ChatRequest[] = [];
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      reqs.push(req);
+      if (modelId === 'p/plan') {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+        yield { type: 'done' };
+        return;
+      }
+      const step = reqs.filter((r) => r.tools?.length).length - 1;
+      const now = calls[step];
+      if (now) for (const [i, c] of now.entries()) yield { type: 'tool_call', index: i, id: `c${step}${i}`, name: c.name, arguments: c.arguments };
+      else yield { type: 'token', text: final };
+      yield { type: 'done', outputTokens: 5 };
+    };
+    return { stream, reqs };
+  }
+  const projectTools = (log: string[]): AgentTool[] => [
+    {
+      def: { type: 'function', function: { name: 'create_project', parameters: { type: 'object', properties: {} } } },
+      label: (a) => `Creating project ${String(a.name)}`,
+      run: async (a) => (log.push(`create ${String(a.name)}`), { text: 'Created project (id p1)', link: '/?tab=projects' }),
+    },
+    {
+      def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } },
+      label: (a) => `Writing ${String(a.path)}`,
+      run: async (a) => (log.push(`write ${String(a.path)}`), { text: 'Wrote it', link: '/preview/index.html' }),
+    },
+  ];
+
+  it('runs the tools the model asks for, gives back the results, and ends with the answer', async () => {
+    const log: string[] = [];
+    const m = toolModel([[{ name: 'create_project', arguments: '{"name":"Gymshoot"}' }], [{ name: 'write_file', arguments: '{"project":"Gymshoot","path":"index.html","content":"<h1>hi</h1>"}' }]]);
+    const evs = await turn('make a project Gymshoot with a website', deps({ stream: m.stream, tools: () => projectTools(log) }));
+    expect(log).toEqual(['create Gymshoot', 'write index.html']);
+    expect(evs.filter((e) => e.type === 'tool' && e.status === 'done').map((e) => (e as { link?: string }).link)).toEqual(['/?tab=projects', '/preview/index.html']);
+    expect(done(evs).message.text).toContain('Done: your project is ready.');
+    const last = m.reqs.at(-1)!;
+    expect(last.messages.filter((x) => x.role === 'tool').map((x) => x.content)).toEqual(['Created project (id p1)', 'Wrote it']);
+  });
+  it('the same tool call twice in a row is not run again', async () => {
+    const log: string[] = [];
+    const same = [{ name: 'create_project', arguments: '{"name":"A"}' }];
+    const m = toolModel([same, same, same, same]);
+    await turn('make project A', deps({ stream: m.stream, tools: () => projectTools(log) }));
+    expect(log.length).toBeLessThan(4);
+  });
+  it('plan-first mode writes a plan without tools, and builds after "yes"', async () => {
+    const log: string[] = [];
+    const plan = await turn('make a website', deps({ stream: toolModel([]).stream, tools: () => projectTools(log) }), { attachments: [{ kind: 'mode', id: 'plan', name: 'Plan first' }] });
+    expect(log).toEqual([]);
+    expect(plan.some((e) => e.type === 'done')).toBe(true);
+    const m = toolModel([[{ name: 'create_project', arguments: '{"name":"Site"}' }]]);
+    await turn('yes', deps({ stream: m.stream, tools: () => projectTools(log) }), { attachments: [{ kind: 'mode', id: 'plan', name: 'Plan first' }] });
+    expect(log).toEqual(['create Site']);
+  });
+  it('ultra mode: helpers work out the parts first, the main model gets their notes', async () => {
+    const reqs: ChatRequest[] = [];
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      reqs.push(req);
+      const sys = String(req.messages[0].content);
+      const text = modelId === 'p/plan' ? '{"level":"hard","action":"answer"}' : sys.startsWith('Split the user') ? '{"parts":["layout","css"]}' : /one helper of several/.test(sys) ? 'helper work' : 'final';
+      yield { type: 'token', text };
+      yield { type: 'done' };
+    };
+    const evs = await turn('build me a site', deps({ stream }), { attachments: [{ kind: 'mode', id: 'ultra', name: 'Ultra' }] });
+    expect(evs.filter((e) => e.type === 'tool' && e.status === 'done').map((e) => (e as { name: string }).name)).toEqual(['Helper 1 of 2: layout', 'Helper 2 of 2: css']);
+    expect(String(reqs.at(-1)!.messages[0].content)).toMatch(/<part n="1" task="layout">\nhelper work/);
+    expect(reqs.at(-1)!.think).toBe(true);
+    expect(done(evs).message.text).toBe('final');
+  });
+});
+
+describe('chat agent — history and waiting', () => {
+  it('numbers the pictures made in the chat with their prompts', () => {
+    const a = { ...msg('assistant', 'x', ['a.png', 'b.png']), events: [{ type: 'image', path: 'b.png', name: 'b', prompt: 'a gym' }] } as ChatTurnMessage;
+    expect(picturesMadeIn([msg('user', 'hi'), a])).toEqual([{ n: 1, path: 'a.png' }, { n: 2, path: 'b.png', prompt: 'a gym' }]);
+  });
+  it('after a compaction the agent reads the summary plus the newer messages', () => {
+    const m1 = msg('user', 'one');
+    const m2 = msg('assistant', 'two');
+    const m3 = msg('user', 'three');
+    const sum = { ...msg('summary', 'one and two'), meta: { compactedUpTo: m2.id } };
+    expect(agentHistory([m1, m2, m3, sum]).map((m) => m.text)).toEqual(['one and two', 'three']);
+    expect(agentHistory([m1, m2]).length).toBe(2);
+  });
+  it('ticks while a slow model loads', async () => {
+    async function* slow() {
+      await new Promise((r) => setTimeout(r, 35));
+      yield 'x';
+    }
+    const out: unknown[] = [];
+    for await (const v of ticking(slow(), 10)) out.push(v);
+    expect(out.filter((v) => (v as { type?: string }).type === 'tick').length).toBeGreaterThanOrEqual(2);
+    expect(out.at(-1)).toBe('x');
   });
 });

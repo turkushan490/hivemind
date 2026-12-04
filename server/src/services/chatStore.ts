@@ -12,7 +12,7 @@ export const chatNotFound = () => err(404, 'Chat not found');
 
 /** The presets a chat can start from until the preset registry (a parallel lane) lands. Unknown ones fall back to 'chat'. */
 export const CHAT_PRESETS = ['agent', 'prompt', 'picturePrompt', 'chat', 'skillMaker', 'builder'] as const;
-const ATTACHMENT_KINDS = new Set<ChatAttachment['kind']>(['skill', 'project', 'memory', 'model', 'workflow', 'file']);
+const ATTACHMENT_KINDS = new Set<ChatAttachment['kind']>(['skill', 'project', 'memory', 'model', 'workflow', 'file', 'mode']);
 const ARTIFACT_KINDS = new Set<ChatArtifact['kind']>(['workflow', 'file', 'image', 'skill']);
 
 /** A stored message is the shared contract message plus the event stream of the turn (so the page re-renders chips on reload). */
@@ -169,7 +169,8 @@ export function setAttachments(ownerId: string, id: string, attachments: unknown
   // One model at a time: a newly attached model replaces the one before it.
   const list = cleanAttachments(attachments);
   const lastModel = list.map((a) => a.kind).lastIndexOf('model');
-  const kept = list.filter((a, i) => a.kind !== 'model' || i === lastModel);
+  const lastMode = list.map((a) => a.kind).lastIndexOf('mode');
+  const kept = list.filter((a, i) => (a.kind !== 'model' || i === lastModel) && (a.kind !== 'mode' || i === lastMode));
   db.prepare("UPDATE chats SET attachments = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(kept), id);
   return getChat(ownerId, id);
 }

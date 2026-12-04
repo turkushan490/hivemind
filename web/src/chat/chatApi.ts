@@ -46,6 +46,9 @@ export type TurnEvent = ChatEvent | { type: 'user'; message: StoredMessage };
 /** Ask the server to stop this chat's running answer; the open stream then still delivers the saved answer. */
 export const stopTurn = (chatId: string) => api<{ stopped: boolean }>(`/api/chats/${chatId}/stop`, { method: 'POST', quiet: true });
 
+/** Summarise older messages into one the model reads instead (they stay visible). */
+export const compactChat = (chatId: string) => api<{ message: StoredMessage }>(`/api/chats/${chatId}/compact`, { method: 'POST', body: {} });
+
 /** Answer the last (or the given) user message again. */
 export const retryTurn = (chatId: string, onEvent: (ev: TurnEvent) => void, messageId?: string) => runTurn(chatId, { messageId }, onEvent, 'retry');
 
@@ -55,14 +58,20 @@ export function runTurn(
   onEvent: (ev: TurnEvent) => void,
   path: 'turn' | 'retry' = 'turn',
 ): { done: Promise<void>; abort: () => void } {
+  return readTurn(`/api/chats/${chatId}/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }, onEvent);
+}
+
+/**
+ * Attach to the answer this chat is still working on (after a reload or coming back to the chat): what it wrote so
+ * far comes first, then the rest. Resolves at once when nothing is running.
+ */
+export const attachTurn = (chatId: string, onEvent: (ev: TurnEvent) => void) => readTurn(`/api/chats/${chatId}/live`, { method: 'GET' }, onEvent);
+
+function readTurn(url: string, init: RequestInit, onEvent: (ev: TurnEvent) => void): { done: Promise<void>; abort: () => void } {
   const ctl = new AbortController();
   const done = (async () => {
-    const res = await fetch(`/api/chats/${chatId}/${path}`, {
-      method: 'POST',
-      signal: ctl.signal,
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(input),
-    });
+    const res = await fetch(url, { ...init, signal: ctl.signal });
+    if (res.status === 204) return;
     if (!res.ok || !res.body) {
       const e = await res.json().catch(() => ({}));
       throw new Error((e as { error?: string }).error ?? `HTTP ${res.status}`);

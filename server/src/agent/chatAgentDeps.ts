@@ -20,6 +20,7 @@ import { isUnlocked } from '../services/unlock.js';
 import type { ChatAgentDeps, Picture, TurnContext, WorkflowDesign } from './chatAgent.js';
 import { getChatModelSettings } from './chatModelSettings.js';
 import { makeImages } from './chatImages.js';
+import { chatTools } from './chatTools.js';
 
 const userById = (id: string): User | undefined => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as User | undefined;
 const need = (id: string): User => {
@@ -151,6 +152,12 @@ export function defaultChatDeps(): ChatAgentDeps {
     canSee,
     available,
     designWorkflow,
+    tools: (o) => chatTools({ user: need(o.ownerId), chat: o.chat, model: o.model, chatPictures: o.chatPictures, designWorkflow }),
+    modelSize: async (ownerId, modelId) => {
+      const i = await info(ownerId, modelId).catch(() => undefined);
+      const size = (i?.mi as { size?: number; sizeBytes?: number } | undefined)?.size ?? (i?.mi as { sizeBytes?: number } | undefined)?.sizeBytes;
+      return typeof size === 'number' && size > 0 ? size : undefined;
+    },
     makeImages: (o) =>
       makeImages({
         user: need(o.ownerId),

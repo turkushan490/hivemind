@@ -3,6 +3,7 @@
 import type { ChatArtifact, ChatEvent, ChatTurnMessage } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { chatAgentTurn } from '../agent/chatAgent.js';
+import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { logError } from '../errors.js';
 import { requireUser } from './auth.js';
 import {
@@ -144,7 +145,7 @@ export function chatRoutes(app: FastifyInstance) {
     const newArtifacts: ChatArtifact[] = [];
     let doneMessage: ChatTurnMessage | undefined;
     try {
-      for await (const ev of chatAgentTurn({ ownerId: user.id, chat, history, message: userMsg, attachments: chat.attachments, signal: controller.signal })) {
+      for await (const ev of chatAgentTurn({ ownerId: user.id, chat, history, message: userMsg, attachments: chat.attachments, signal: controller.signal }, defaultChatDeps())) {
         if (closed) break;
         events.push(ev);
         send(ev);

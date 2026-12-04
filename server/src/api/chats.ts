@@ -6,6 +6,8 @@ import { agentHistory, chatAgentTurn, historyTokens, summarizeHistory } from '..
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { logError } from '../errors.js';
 import { startLiveCall } from '../services/activity.js';
+import { buildChatExport, safeName } from '../services/chatExport.js';
+import { createZip } from '../services/zip.js';
 import { readOwnFile, writeUnique } from '../services/files.js';
 import { requireUser, type User } from './auth.js';
 import {
@@ -265,7 +267,27 @@ export function chatRoutes(app: FastifyInstance) {
     }
   });
 
-  app.get('/api/chats/:id/messages', { preHandler: requireUser }, async (req, reply) => {
+  /**
+   * Export a chat: export.md = the conversation as Markdown; export.zip = chat.md plus every picture, attachment and
+   * artifact file in folders (pictures/, attachments/, artifacts/), linked from chat.md by relative path.
+   */
+  app.get('/api/chats/:id/export.:format', { preHandler: requireUser }, async (req, reply) => {
+    const { id, format } = req.params as { id: string; format: string };
+    if (format !== 'md' && format !== 'zip') return reply.callNotFound();
+    try {
+      const ex = buildChatExport(req.user!, id);
+      const name = `${safeName(ex.chat.title)}.${format}`;
+      const data = format === 'md' ? ex.markdown : createZip([{ name: 'chat.md', data: ex.markdown }, ...ex.files]);
+      return reply
+        .header('content-type', format === 'md' ? 'text/markdown; charset=utf-8' : 'application/zip')
+        .header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(name)}`)
+        .send(data);
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  app.get('/api/chats/:id/messages',{ preHandler: requireUser }, async (req, reply) => {
     try {
       return { messages: listMessages(req.user!.id, (req.params as { id: string }).id) };
     } catch (e) {

@@ -204,15 +204,23 @@ export function TurnView({
         </div>
       )}
       {s.ask && (
-        <div className="space-y-1">
+        <div className="space-y-1.5">
           {s.ask.question && <div className="text-sm text-slate-200">{s.ask.question}</div>}
-          <div className="flex flex-wrap gap-1.5">
-            {s.ask.buttons.map((b) => (
-              <button key={b} disabled={!onAnswer} onClick={() => onAnswer?.(b)} className="rounded-full border border-indigo-500/50 bg-indigo-500/15 px-3 py-1 text-sm text-indigo-100 hover:bg-indigo-500/30 disabled:opacity-50">
-                {b}
-              </button>
+          {/* The options under each other, numbered, full width (long answers stay readable). */}
+          <ol className="flex flex-col gap-1.5">
+            {s.ask.buttons.map((b, i) => (
+              <li key={`${i}-${b}`}>
+                <button
+                  disabled={!onAnswer}
+                  onClick={() => onAnswer?.(b)}
+                  className="flex w-full items-start gap-2.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-2 text-left text-sm text-indigo-100 hover:border-indigo-400/70 hover:bg-indigo-500/25 disabled:opacity-50"
+                >
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-500/30 text-xs font-semibold text-indigo-100">{i + 1}</span>
+                  <span className="min-w-0 flex-1 break-words">{b}</span>
+                </button>
+              </li>
             ))}
-          </div>
+          </ol>
         </div>
       )}
       {!live && (s.text || s.stats) && (

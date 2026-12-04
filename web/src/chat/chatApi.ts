@@ -36,6 +36,35 @@ export const restoreChat = (id: string) => api<Chat>(`/api/chats/${id}/restore`,
 export const deleteChat = (id: string, deleteArtifacts: string[] = []) =>
   api<{ ok: true; artifacts: ChatArtifact[] }>(`/api/chats/${id}?only=${encodeURIComponent(deleteArtifacts.join(','))}`, { method: 'DELETE' });
 
+/** What a chat export holds: 'zip' = chat.md plus every picture and file; 'md' = the Markdown only. */
+export type ChatExportKind = 'zip' | 'md';
+
+/** The download link of a chat export (the server sends it as an attachment, with the chat title as file name). */
+export const chatExportUrl = (chatId: string, kind: ChatExportKind) => `/api/chats/${encodeURIComponent(chatId)}/export.${kind}`;
+
+/**
+ * Downloads a chat as a zip (chat.md + all files) or as Markdown only. Fetches first, so a failure (e.g. the chat
+ * is gone) throws instead of saving an error page; resolves with the file name once the browser saves it.
+ */
+export async function exportChat(chatId: string, kind: ChatExportKind): Promise<string> {
+  const res = await fetch(chatExportUrl(chatId, kind));
+  if (!res.ok) {
+    const e = await res.json().catch(() => ({}));
+    throw new Error((e as { error?: string }).error ?? `HTTP ${res.status}`);
+  }
+  const m = (res.headers.get('content-disposition') ?? '').match(/filename\*=UTF-8''([^;]+)/i);
+  const name = m ? decodeURIComponent(m[1]) : `chat.${kind}`;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return name;
+}
+
 /**
  * Runs one agent turn and calls onEvent for each ChatEvent as it streams in. The returned function aborts the turn.
  * Resolves when the stream ends (the final 'done'/'error' event has already been delivered through onEvent).

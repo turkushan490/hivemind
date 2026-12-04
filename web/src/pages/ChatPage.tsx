@@ -8,6 +8,7 @@ import { MicButton } from '../voice';
 import { fileUrl } from '../components/AnswerView';
 import { AttachMenu, KINDS, kindForSlash, MODE_SEARCH, ModelChooser, type AttachKind } from '../chat/AttachMenu';
 import { TurnView } from '../chat/TurnView';
+import { ExportMenu, PanelToggle, TrashButton } from '../chat/ChatHeaderActions';
 import {
   createChat,
   deleteChat,
@@ -667,12 +668,9 @@ export function ChatPage({ active }: { active: boolean }) {
                 >
                   {current.lock === 'unlocked' ? '🔓 Unlocked' : '🔒 Locked'}
                 </button>
-                <button className="btn-ghost px-2 text-xs" title="Move to trash" onClick={() => onTrash(current)}>
-                  🗑
-                </button>
-                <button className="btn-ghost px-2 text-xs" title={showRight ? 'Hide the side panel' : 'Show the side panel'} onClick={() => setShowRight((v) => !v)}>
-                  {showRight ? '⇥' : '⇤'}
-                </button>
+                <ExportMenu chatId={current.id} />
+                <TrashButton onTrash={() => onTrash(current)} />
+                <PanelToggle open={showRight} onToggle={() => setShowRight((v) => !v)} />
               </div>
             </>
           ) : (

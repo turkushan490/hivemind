@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newId } from '../crypto.js';
 import { logError } from '../errors.js';
+import { classifyMessage, friendlyMessage, retryLine, withRetries } from '../services/download.js';
 import { colibriAvailable, colibriModelsDir, installedModels, ramBudgetBytes, setRamNeedLookup, validModelName } from './engine.js';
 
 /** One entry of colibri's own catalog (c/setup_catalog.py) against this container's RAM and disk. */
@@ -86,6 +87,11 @@ const spawnHelper: HelperRunner = (args, env, onLine, signal) =>
   });
 
 let runner: HelperRunner = spawnHelper;
+/** Errors of the helper that trying again can't fix (on top of gated / not found / disk full). */
+const PERMANENT = /coli import failed|is missing part of this model|no \.gguf file matches|unknown model|not in this HiveMind image|^Cancelled$|tools\/\S+ failed|catalog has no model/i;
+let retryTries = 8;
+/** Tests: fewer tries. */
+export const setColibriRetryTries = (n: number) => (retryTries = n);
 /** Tests: a fake helper. */
 export const setHelperRunner = (r: HelperRunner) => (runner = r);
 
@@ -128,16 +134,38 @@ function startJob(kind: ColibriJob['kind'], model: string, label: string, args: 
   if (running) return publicJob(running);
   const job: ColibriJob & { abort: AbortController } = { id: newId(), kind, model, label, state: 'running', doneBytes: 0, totalBytes: 0, startedAt: Date.now(), abort: new AbortController() };
   jobs.set(job.id, job);
-  runner(
-    args,
-    tokenEnv(),
-    (l) => {
-      job.doneBytes = Number(l.done) || job.doneBytes;
-      job.totalBytes = Number(l.total) || job.totalBytes;
-      if (l.file) job.file = String(l.file);
-      if (l.label) job.label = String(l.label);
+  // colibri's downloader resumes what it has: a broken-off download is simply started again, with back-off, and the
+  // job's label says so ("retrying (3/8) after …"). Gated models, a full disk and import errors stop at once.
+  let best = 0;
+  let seen = 0;
+  withRetries(
+    () =>
+      runner(
+        args,
+        tokenEnv(),
+        (l) => {
+          job.doneBytes = Number(l.done) || job.doneBytes;
+          job.totalBytes = Number(l.total) || job.totalBytes;
+          if (job.doneBytes > best) best = job.doneBytes;
+          if (l.file) job.file = String(l.file);
+          if (l.label) job.label = String(l.label);
+        },
+        job.abort.signal,
+      ),
+    {
+      maxTries: retryTries,
+      signal: job.abort.signal,
+      classify: (err) => {
+        const msg = String((err as Error)?.message ?? err);
+        return { retryable: !classifyMessage(msg) && !PERMANENT.test(msg) };
+      },
+      madeProgress: () => {
+        const moved = best > seen;
+        seen = best;
+        return moved;
+      },
+      onRetry: (r) => (job.label = `${label}: ${retryLine(r)}`),
     },
-    job.abort.signal,
   ).then(
     () => {
       job.state = 'done';
@@ -147,8 +175,8 @@ function startJob(kind: ColibriJob['kind'], model: string, label: string, args: 
     (err: Error) => {
       job.state = job.abort.signal.aborted ? 'cancelled' : 'error';
       if (job.state === 'error') {
-        job.error = err.message;
-        logError({ source: 'server', message: `Colibri: ${label} failed: ${err.message}` });
+        job.error = friendlyMessage(label, err.message);
+        logError({ source: 'server', message: `Colibri: ${job.error}` });
       }
       cached = undefined;
     },

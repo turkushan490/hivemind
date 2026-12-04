@@ -124,12 +124,19 @@ describe('fast speech to text (faster-whisper)', () => {
     expect(existsSync(join(dataDir, 'whisper', 'fast', 'tiny'))).toBe(false);
   });
 
-  it('throws away a download that was cut short, and logs it', async () => {
+  it('tries a download that keeps getting cut short 8 times, keeps what it has for the next try, and logs it', async () => {
     const { FAST_WHISPER_MODELS } = await import('../src/services/fastWhisper.js');
+    const { setDownloadWait } = await import('../src/services/download.js');
+    setDownloadWait(async () => {});
     FAST_WHISPER_MODELS.push({ id: 'broken', name: 'Broken', repo: 'x/broken', sizeMb: 1, note: '' });
     await download('broken');
-    expect((await status()).models.find((m) => m.id === 'broken')!.downloaded).toBe(false);
-    expect(existsSync(join(dataDir, 'whisper', 'fast', 'broken.part'))).toBe(false);
+    setDownloadWait();
+    const st = (await status()).models.find((m) => m.id === 'broken') as { downloaded: boolean; error?: string };
+    expect(st.downloaded).toBe(false);
+    expect(st.error).toMatch(/model\.bin: the connection dropped.*gave up after 8 tries/);
+    // The files that did arrive stay in the .part folder: pressing Download again continues from there.
+    expect(existsSync(join(dataDir, 'whisper', 'fast', 'broken.part', 'config.json'))).toBe(true);
+    expect(existsSync(join(dataDir, 'whisper', 'fast', 'broken'))).toBe(false);
     const { db } = await import('../src/db/index.js');
     expect((db.prepare("SELECT message FROM error_log WHERE source = 'voice' ORDER BY id DESC").get() as { message: string }).message).toMatch(/Fast Whisper download \(broken\)/);
     FAST_WHISPER_MODELS.pop();

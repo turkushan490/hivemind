@@ -5,6 +5,7 @@ import { newId } from '../crypto.js';
 import { describe, logError } from '../errors.js';
 import { requireUser, type User } from './auth.js';
 import { adapterFor, canEdit, forgetModels, rowFor, usableRows } from './providers.js';
+import { friendlyMessage, pullWithRetries } from '../services/download.js';
 
 // Downloads run in the background on the server, so they keep going when the page is closed.
 const jobs = new Map<string, PullJob & { abort: AbortController; ownerId: string }>();
@@ -57,14 +58,14 @@ function startPull(user: User, providerId: string, model: string): PullJob {
   jobs.set(job.id, job);
   (async () => {
     try {
-      for await (const p of adapter.pull!(model, job.abort.signal)) {
+      await pullWithRetries(adapter.pull!.bind(adapter), model, job.abort.signal, (p) => {
         job.status = p.status;
         // Ollama reports progress per layer; follow the biggest one (the weights).
         if (p.total && p.total >= (job.totalBytes ?? 0)) {
           job.totalBytes = p.total;
           job.doneBytes = p.completed ?? 0;
         }
-      }
+      });
       job.state = 'done';
       job.status = 'success';
     } catch (err) {
@@ -73,7 +74,7 @@ function startPull(user: User, providerId: string, model: string): PullJob {
         job.status = 'cancelled';
       } else {
         job.state = 'error';
-        job.error = describe(err).message;
+        job.error = friendlyMessage(`Download ${model}`, describe(err).message);
         logError({ source: 'provider', message: `Download ${model} failed: ${job.error}`, userId: user.id });
       }
     } finally {

@@ -415,6 +415,8 @@ export interface ProviderPreset {
   local: boolean;
   keyUrl?: string;
   note?: string;
+  /** Step by step: where to get the key (shown next to the key field). */
+  steps?: string[];
 }
 
 export const PROVIDER_PRESETS: ProviderPreset[] = [
@@ -426,6 +428,24 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   { id: 'openai', kind: 'openai', name: 'OpenAI (ChatGPT)', baseUrl: 'https://api.openai.com/v1', needsKey: true, free: false, local: false, keyUrl: 'https://platform.openai.com/api-keys' },
   { id: 'anthropic', kind: 'anthropic', name: 'Anthropic (Claude)', baseUrl: 'https://api.anthropic.com', needsKey: true, free: false, local: false, keyUrl: 'https://console.anthropic.com/settings/keys' },
   { id: 'opencode-zen', kind: 'openai', name: 'OpenCode Zen', baseUrl: 'https://opencode.ai/inference/openai/v1', needsKey: true, free: false, local: false, keyUrl: 'https://opencode.ai/auth', note: 'Paid models only; Zen free models only work inside the OpenCode app.' },
+  {
+    id: 'opencode-go',
+    kind: 'openai',
+    name: 'OpenCode Go',
+    // opencode.ai/docs/go: Go serves its models under /inference/go; Chat Completions at /inference/go/openai/v1.
+    baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+    needsKey: true,
+    free: false,
+    local: false,
+    keyUrl: 'https://opencode.ai/console',
+    note: 'Your OpenCode Go subscription (Kimi, DeepSeek, Qwen …), from its monthly allowance. Outside the OpenCode app Go works with an API key from your OpenCode Console: there is no sign-in button for other apps.',
+    steps: [
+      'Sign in at opencode.ai/console with the account that has the Go subscription.',
+      'Open the account menu → Account → Personal API keys, and click "Add API key".',
+      'Pick the workspace with Go, give the key a name (e.g. HiveMind), click Create and copy the key.',
+      'Paste it here and press Connect. HTTP 401 = the key is wrong; HTTP 403 = the workspace of this key has no Go subscription.',
+    ],
+  },
   { id: 'comfyui', kind: 'comfyui', name: 'ComfyUI (images)', baseUrl: 'http://localhost:8188', needsKey: false, free: true, local: true, note: 'Your own ComfyUI: its checkpoints become local image models for Image blocks.' },
   { id: 'colibri', kind: 'openai', name: 'Colibri (built in)', baseUrl: 'http://127.0.0.1:8790', needsKey: false, free: true, local: true, note: 'Very large mixture-of-experts models inside HiveMind (Settings → Colibri); added by itself when the image has the engine.' },
   { id: 'custom', kind: 'openai', name: 'Custom (OpenAI-compatible)', baseUrl: '', needsKey: false, free: false, local: false },

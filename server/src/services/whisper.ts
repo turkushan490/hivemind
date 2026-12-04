@@ -2,16 +2,15 @@
 // HiveMind ships a whisper binary (Docker: /opt/whisper; exe: unpacked next to the data dir), downloads the ggml model
 // files on demand (the owner picks which one to use, like the model library), and runs it per transcription.
 import { spawn } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { availableParallelism, tmpdir } from 'node:os';
 import { config } from '../config.js';
 import { newId } from '../crypto.js';
 import { logError } from '../errors.js';
 import { appendLog } from '../logfile.js';
+import { downloadFile, type DownloadProgress } from './download.js';
 
 /** Hard limit on one transcription (STT_TIMEOUT_S, default 20 s): longer and the robot is told to say it again (H10). */
 const STT_TIMEOUT_MS = Math.max(5, Number(process.env.STT_TIMEOUT_S) || 20) * 1000;
@@ -65,7 +64,9 @@ export function whisperBin(): string | undefined {
 /** Is the built-in engine present in this build (a binary ships here)? */
 export const whisperAvailable = () => !!whisperBin();
 
-const downloads = new Map<string, { got: number; total: number }>();
+const downloads = new Map<string, DownloadProgress>();
+/** Why the last download of a model failed (shown until the next try). */
+const failures = new Map<string, string>();
 
 /** Which models are downloaded, which is downloading (with progress), and whether the engine ships here. */
 export function whisperStatus(selected?: string) {
@@ -75,36 +76,32 @@ export function whisperStatus(selected?: string) {
       ...m,
       downloaded: existsSync(modelFile(m.id)),
       ...(downloads.has(m.id) && { downloading: downloads.get(m.id)! }),
+      ...(failures.has(m.id) && !downloads.has(m.id) && { error: failures.get(m.id)! }),
       selected: m.id === selected,
     })),
   };
 }
 
-/** Downloads a model file into the data dir (to a .part, then renamed), with progress for the status endpoint. */
+/**
+ * Downloads a model file into the data dir (to a .part, then renamed), with progress for the status endpoint.
+ * Breaks, stalls, 5xx and 429 are tried again and resume where they stopped (services/download.ts).
+ */
 export async function downloadWhisperModel(id: string): Promise<void> {
   const m = WHISPER_MODELS.find((x) => x.id === id);
   if (!m) throw new Error(`No Whisper model "${id}"`);
   if (existsSync(modelFile(id)) || downloads.has(id)) return;
   mkdirSync(modelsDir(), { recursive: true });
-  const part = `${modelFile(id)}.part`;
+  failures.delete(id);
   downloads.set(id, { got: 0, total: m.sizeMb * 1024 * 1024 });
   try {
-    const res = await fetch(m.url);
-    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} downloading ${m.name}`);
-    const total = Number(res.headers.get('content-length')) || m.sizeMb * 1024 * 1024;
-    let got = 0;
-    const body = Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]);
-    body.on('data', (c: Buffer) => {
-      got += c.length;
-      downloads.set(id, { got, total });
+    await downloadFile({
+      url: m.url,
+      dest: modelFile(id),
+      what: `Whisper ${m.name}`,
+      onProgress: (p) => downloads.set(id, { ...p, total: p.total || m.sizeMb * 1024 * 1024 }),
     });
-    await pipeline(body, createWriteStream(part));
-    if (statSync(part).size < m.sizeMb * 1024 * 1024 * 0.5) throw new Error('the download was cut short');
-    renameSync(part, modelFile(id));
   } catch (err) {
-    try {
-      rmSync(part, { force: true });
-    } catch {}
+    failures.set(id, (err as Error).message);
     throw err;
   } finally {
     downloads.delete(id);
@@ -115,6 +112,7 @@ export async function downloadWhisperModel(id: string): Promise<void> {
 export function deleteWhisperModel(id: string): void {
   try {
     rmSync(modelFile(id), { force: true });
+    rmSync(`${modelFile(id)}.part`, { force: true });
   } catch {}
 }
 

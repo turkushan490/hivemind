@@ -17,9 +17,21 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
-from huggingface_hub import HfApi, hf_hub_download
+# Slow Hugging Face / CDN answers are waited for longer than huggingface_hub's 10 s default before a try fails.
+os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "60")
+os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "30")
+
+from huggingface_hub import HfApi, hf_hub_download  # noqa: E402
+
+try:  # errors that waiting can't fix: stop at once
+    from huggingface_hub.utils import EntryNotFoundError, GatedRepoError, RepositoryNotFoundError  # noqa: E402
+
+    PERMANENT: tuple = (GatedRepoError, RepositoryNotFoundError, EntryNotFoundError)
+except ImportError:  # pragma: no cover - very old huggingface_hub
+    PERMANENT = ()
 
 api = HfApi(token=os.environ.get("HF_TOKEN") or None)
 # The training stack of the HiveMind image, so a cloud job trains exactly like a local one.
@@ -29,6 +41,25 @@ PY = "/opt/unsloth-venv/bin/python"
 
 def out(data: dict) -> None:
     print(json.dumps(data), flush=True)
+
+
+def with_retries(fn, tries: int = 8):
+    """hf_hub_download keeps a .incomplete file and resumes it, so a broken-off download is simply tried again,
+    waiting 1, 2, 4 … 60 s in between. Gated / missing files and a full disk stop at once."""
+    for attempt in range(1, tries + 1):
+        try:
+            return fn()
+        except PERMANENT:
+            raise
+        except OSError as err:
+            if err.errno == 28:
+                raise RuntimeError("the disk is full: free up space and try again (the download continues where it stopped)") from err
+            if attempt == tries:
+                raise
+        except Exception:  # noqa: BLE001 - network errors, 5xx, 429, cut-off files
+            if attempt == tries:
+                raise
+        time.sleep(min(60, 2 ** (attempt - 1)))
 
 
 def whoami() -> None:
@@ -110,7 +141,7 @@ def job_status(job_id: str, repo: str, job_dir: str) -> None:
         dest = d / status["gguf"]
         if not dest.exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
-            p = hf_hub_download(repo, status["gguf"], repo_type="dataset")
+            p = with_retries(lambda: hf_hub_download(repo, status["gguf"], repo_type="dataset"))
             shutil.copyfile(p, dest)
     out({"stage": stage, "message": message, "status": status})
 

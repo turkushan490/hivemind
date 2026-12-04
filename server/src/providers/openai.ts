@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ModelInfo } from '@hivemind/shared';
 import { checkUrl, readCapped, timeoutSignal } from '../services/net.js';
 import { readSSE } from './lines.js';
@@ -18,14 +19,18 @@ export function openaiAdapter(cfg: ProviderConfig): ProviderAdapter {
     'content-type': 'application/json',
     ...(cfg.apiKey && { authorization: `Bearer ${cfg.apiKey}` }),
     ...(cfg.preset === 'openrouter' && { 'x-title': 'HiveMind', 'http-referer': 'https://github.com/turkushan490/hivemind' }),
+    // OpenCode asks other clients to name themselves in the User-Agent (opencode.ai/docs/go).
+    ...(isOpencode(cfg.preset) && { 'user-agent': 'HiveMind/1.0 (+https://github.com/turkushan490/hivemind)' }),
   });
+  // OpenCode Go lists its models at /inference/go/v1/models (not under /openai/v1).
+  const modelsUrl = cfg.preset === 'opencode-go' ? `${base.replace(/\/openai\/v1$/, '/v1')}/models` : `${base}/models`;
 
   return {
     async listModels(): Promise<ModelInfo[]> {
-      const res = await fetch(`${base}/models`, { headers: headers(), signal: AbortSignal.timeout(20_000) });
+      const res = await fetch(modelsUrl, { headers: headers(), signal: AbortSignal.timeout(20_000) });
       await checkResponse(res, `${cfg.preset} /models`);
-      const data = (await res.json()) as { data?: OpenAIModel[] };
-      return (data.data ?? []).map((m) => {
+      const data = (await res.json()) as { data?: OpenAIModel[] } | OpenAIModel[];
+      return (Array.isArray(data) ? data : (data.data ?? [])).map((m) => {
         const pIn = Number(m.pricing?.prompt);
         const pOut = Number(m.pricing?.completion);
         const priced = m.pricing && Number.isFinite(pIn) && Number.isFinite(pOut);
@@ -79,7 +84,7 @@ export function openaiAdapter(cfg: ProviderConfig): ProviderAdapter {
         fetch(`${base}/chat/completions`, {
         method: 'POST',
         signal,
-        headers: headers(),
+        headers: { ...headers(), ...(isOpencode(cfg.preset) && { 'x-opencode-session': sessionId(req) }) },
         body: JSON.stringify({
           ...(withEffort && effort && { reasoning_effort: effort }),
           model: req.model,
@@ -161,6 +166,19 @@ export function moreThinking(preset: string, model: string): string | undefined 
   if (preset === 'gemini' || /gpt-oss/i.test(model)) return 'high';
   if (preset === 'openai' && /^(o\d|gpt-5)/i.test(model)) return 'high';
   return /think|reason|qwen3|deepseek|glm/i.test(model) ? 'high' : undefined;
+}
+
+const isOpencode = (preset: string) => preset === 'opencode-go' || preset === 'opencode-zen';
+
+/**
+ * OpenCode wants a stable x-opencode-session per conversation (routing and prompt caching). HiveMind's calls carry no
+ * conversation id, so it is derived from the model and the start of the conversation: the same chat keeps its id.
+ */
+export function sessionId(req: Pick<ChatRequest, 'model' | 'messages'>): string {
+  // The system prompt and the first question: both stay the same as the conversation grows.
+  const firstUser = req.messages.findIndex((m) => m.role === 'user');
+  const start = req.messages.slice(0, firstUser + 1).filter((m) => m.role === 'system' || m.role === 'user').map((m) => `${m.role}:${m.content}`);
+  return `hm-${createHash('sha256').update([req.model, ...start].join('\n')).digest('hex').slice(0, 32)}`;
 }
 
 function isFreePreset(preset: string): boolean {

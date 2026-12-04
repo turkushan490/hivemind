@@ -70,7 +70,7 @@ export function startBuiltinTrainer(): ChildProcess | undefined {
   const start = () => {
     const out = openSync(log, 'a');
     child = spawn(python, [join(TRAINER_DIR, 'server.py')], {
-      env: { ...process.env, LAB_DIR, TRAINER_HOST: '127.0.0.1', TRAINER_PORT: String(port), HF_HOME: process.env.HF_HOME || join(config.dataDir, 'trainer-cache', 'huggingface') },
+      env: { ...process.env, LAB_DIR, TRAINER_HOST: '127.0.0.1', TRAINER_PORT: String(port), HF_HOME: process.env.HF_HOME || join(config.dataDir, 'trainer-cache', 'huggingface'), HF_HUB_DOWNLOAD_TIMEOUT: process.env.HF_HUB_DOWNLOAD_TIMEOUT || '60', HF_HUB_ETAG_TIMEOUT: process.env.HF_HUB_ETAG_TIMEOUT || '30' },
       stdio: ['ignore', out, out],
     });
     child.once('exit', (code) => {

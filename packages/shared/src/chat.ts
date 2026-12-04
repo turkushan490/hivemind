@@ -37,6 +37,10 @@ export interface ChatTurnMessage {
     buttons?: string[];
     workflows?: { id: string; name: string }[];
     verified?: boolean;
+    /** How the answer went: tokens out, seconds, tokens per second. */
+    stats?: ChatStats;
+    /** The turn broke off: what went wrong (the partial answer is kept in text). */
+    error?: string;
   };
 }
 
@@ -55,6 +59,17 @@ export interface Chat {
   updatedAt: string;
 }
 
+/** Numbers shown under an answer. */
+export interface ChatStats {
+  model: string;
+  inputTokens?: number;
+  outputTokens: number;
+  seconds: number;
+  tokensPerSecond?: number;
+  /** Seconds before the first token (loading + reading the prompt). */
+  firstTokenSeconds?: number;
+}
+
 /** What one agent turn streams to the Chat page (server-sent events, one JSON per event). */
 export type ChatEvent =
   | { type: 'token'; text: string }
@@ -66,6 +81,11 @@ export type ChatEvent =
   | { type: 'ask'; question: string; buttons: string[] }
   | { type: 'loop'; note: string }
   | { type: 'verify'; ok: boolean; note: string }
+  | { type: 'status'; text: string }
+  /** The answer so far is thrown away and written again (it broke a skill rule); note says why. */
+  | { type: 'redo'; note: string }
+  | { type: 'image'; path: string; name: string; prompt?: string }
+  | { type: 'stats'; stats: ChatStats }
   | { type: 'done'; message: ChatTurnMessage }
   | { type: 'error'; message: string };
 
@@ -147,4 +167,8 @@ export interface ChatModelSettings {
   unlocked: Record<ChatLevel, string>;
   /** Reads pictures for a model that can't see them. */
   pictureReader: { locked: string; unlocked: string };
+  /** The fast desk model that plans each turn (which level, what to do) and checks the answer. */
+  planner: { locked: string; unlocked: string };
+  /** Making pictures: a ComfyUI provider and the FLUX.2 Klein files (edit with a reference picture, or from text). */
+  images: { providerId: string; unet: string; clip: string; vae: string; steps: number; width: number; height: number };
 }

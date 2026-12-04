@@ -1,36 +1,49 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { chatAgentTurn, difficultyOf, type ChatAgentDeps, type LoopChecker } from '../src/agent/chatAgent.js';
+import { chatAgentTurn, countIn, heuristicPlan, promptBlocks, resolvePromptVars, type ChatAgentDeps, type LoopChecker, type TurnContext } from '../src/agent/chatAgent.js';
+import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
 const SETTINGS: ChatModelSettings = {
+  ...DEFAULT_CHAT_MODEL_SETTINGS,
   locked: { easy: 'p/easy', normal: 'p/normal', hard: 'p/hard' },
   unlocked: { easy: 'p/uneasy', normal: 'p/unnormal', hard: 'p/unhard' },
   pictureReader: { locked: 'p/eye', unlocked: 'p/eye' },
+  planner: { locked: 'p/plan', unlocked: 'p/unplan' },
 };
 
 function chat(lock: Chat['lock'] = 'locked'): Chat {
   const now = new Date().toISOString();
-  return { id: 'c1', title: 'Test', lock, preset: 'chat', attachments: [], artifacts: [], createdAt: now, updatedAt: now };
+  return { id: 'c1', title: 'Test', lock, preset: 'agent', attachments: [], artifacts: [], createdAt: now, updatedAt: now };
 }
+const msg = (role: ChatTurnMessage['role'], text: string, images?: string[]): ChatTurnMessage => ({ id: `m-${Math.random()}`, role, text, createdAt: new Date().toISOString(), ...(images && { images }) });
 
-function userMsg(text: string): ChatTurnMessage {
-  return { id: 'm1', role: 'user', text, createdAt: new Date().toISOString() };
-}
-
-/** A fake streaming model: yields the given chunks and records every request it was called with. */
-function fakeStream(chunks: StreamChunk[]) {
+/**
+ * A fake set of models: the planner/checker answer from `plan`/`verify` (the last verify repeats), every other model
+ * streams `answers` in order (the last one repeats). Records every request.
+ */
+function fakeModels(o: { plan?: string; verify?: string[]; answers?: string[]; eye?: string } = {}) {
   const reqs: { modelId: string; req: ChatRequest }[] = [];
+  const verify = [...(o.verify ?? [])];
+  const answers = [...(o.answers ?? ['hello'])];
   const stream: ChatAgentDeps['stream'] = async function* (_ownerId, modelId, req) {
     reqs.push({ modelId, req });
-    for (const c of chunks) yield c;
-    yield { type: 'done', inputTokens: 5, outputTokens: 3 };
+    const sys = String(req.messages[0]?.content ?? '');
+    let text: string;
+    if (sys.startsWith('You plan ONE turn')) text = o.plan ?? '{"level":"normal","action":"answer","why":"test"}';
+    else if (sys.startsWith("You check an assistant's answer")) text = verify.length > 1 ? verify.shift()! : verify[0] ?? '{"ok":true,"problems":[]}';
+    else if (modelId === 'p/eye') text = o.eye ?? 'a man in a red cap';
+    else text = answers.length > 1 ? answers.shift()! : answers[0];
+    for (const part of text.match(/.{1,7}/gs) ?? []) yield { type: 'token', text: part } as StreamChunk;
+    yield { type: 'done', inputTokens: 50, outputTokens: 20, genMs: 1000 };
   };
   return { stream, reqs };
 }
 
+const SKILL: TurnContext = { skills: [{ name: 'sfw', text: 'Start the prompt with ${main=description}. Refer to ${main} after.' }], notes: [] };
+
 function deps(over: Partial<ChatAgentDeps> = {}): ChatAgentDeps {
-  return { settings: () => SETTINGS, stream: fakeStream([]).stream, ...over };
+  return { settings: () => SETTINGS, stream: fakeModels().stream, ...over };
 }
 
 async function collect(input: Parameters<typeof chatAgentTurn>[0], d: ChatAgentDeps): Promise<ChatEvent[]> {
@@ -38,136 +51,179 @@ async function collect(input: Parameters<typeof chatAgentTurn>[0], d: ChatAgentD
   for await (const ev of chatAgentTurn(input, d)) out.push(ev);
   return out;
 }
+const turn = (text: string, d: ChatAgentDeps, o: { c?: Chat; attachments?: ChatAttachment[]; history?: ChatTurnMessage[]; images?: string[] } = {}) =>
+  collect({ ownerId: 'u1', chat: o.c ?? chat(), history: o.history ?? [], message: msg('user', text, o.images), attachments: o.attachments ?? [], signal: new AbortController().signal }, d);
+const done = (evs: ChatEvent[]) => evs.find((e) => e.type === 'done') as Extract<ChatEvent, { type: 'done' }>;
 
-const turn = (text: string, d: ChatAgentDeps, c: Chat = chat(), attachments: ChatAttachment[] = []) =>
-  collect({ ownerId: 'u1', chat: c, history: [], message: userMsg(text), attachments, signal: new AbortController().signal }, d);
-
-describe('chat agent — difficulty heuristic', () => {
-  it('maps short/simple to easy, technical to hard, the rest to normal', () => {
-    expect(difficultyOf('hi').level).toBe('easy');
-    expect(difficultyOf('thanks!').level).toBe('easy');
-    expect(difficultyOf('Refactor this concurrent algorithm for me').level).toBe('hard');
-    expect(difficultyOf('What is the capital of France today?').level).toBe('normal');
-    expect(difficultyOf('x'.repeat(700)).level).toBe('hard');
+describe('chat agent — helpers', () => {
+  it('counts what the user asks for, typos included', () => {
+    expect(countIn('give me 5 diffent postion of him')).toBe(5);
+    expect(countIn('make three pictures')).toBe(3);
+    expect(countIn('make an image')).toBeUndefined();
+  });
+  it('sees a picture request', () => {
+    expect(heuristicPlan('o make image of it make sure its save for work', false).action).toBe('images');
+    expect(heuristicPlan('write me a prompt', true).action).toBe('answer');
+    expect(heuristicPlan('hi', false).level).toBe('easy');
+  });
+  it('resolves character variables for the picture model', () => {
+    expect(resolvePromptVars("${main=man kneeling}, ${main2=slim woman}, ${main} smiles at ${main2}, ${main2}'s hat")).toBe("man kneeling, slim woman, man kneeling smiles at slim woman, slim woman's hat");
+  });
+  it('finds ```prompt blocks', () => {
+    expect(promptBlocks('a\n```prompt\none\n```\nb\n```prompt\ntwo\n```')).toEqual(['one', 'two']);
+    expect(promptBlocks('```\nplain\n```')).toEqual(['plain']);
   });
 });
 
-describe('chat agent — model by level', () => {
-  it('picks the locked model for the question level and explains why', async () => {
-    const { stream, reqs } = fakeStream([{ type: 'token', text: 'hello' }]);
-    const evs = await turn('hi', deps({ stream }));
-    const model = evs.find((e) => e.type === 'model');
-    expect(model).toMatchObject({ type: 'model', model: 'p/easy', level: 'easy' });
-    expect((model as { reason: string }).reason).toMatch(/locked easy/);
-    // The chosen model id reached the provider call.
-    expect(reqs[0].modelId).toBe('p/easy');
+describe('chat agent — planning and models', () => {
+  it("the planner picks the level; that level's model answers", async () => {
+    const m = fakeModels({ plan: '{"level":"hard","action":"answer","why":"code"}' });
+    const evs = await turn('refactor this', deps({ stream: m.stream }));
+    expect(evs.find((e) => e.type === 'model')).toMatchObject({ model: 'p/hard', level: 'hard' });
+    expect(m.reqs[0].modelId).toBe('p/plan');
+    expect(done(evs).message.text).toBe('hello');
   });
-
-  it('uses the unlocked set for an unlocked chat', async () => {
-    const evs = await turn('Design a distributed caching architecture', deps(), chat('unlocked'));
-    expect(evs.find((e) => e.type === 'model')).toMatchObject({ model: 'p/unhard', level: 'hard' });
+  it('an unlocked chat uses the unlocked models', async () => {
+    const m = fakeModels({ plan: '{"level":"easy","action":"answer"}' });
+    const evs = await turn('hi', deps({ stream: m.stream }), { c: chat('unlocked') });
+    expect(m.reqs[0].modelId).toBe('p/unplan');
+    expect(evs.find((e) => e.type === 'model')).toMatchObject({ model: 'p/uneasy' });
   });
-
-  it('a model attachment pins the model regardless of level', async () => {
-    const att: ChatAttachment[] = [{ kind: 'model', id: 'p/pinned', name: 'Pinned' }];
-    const evs = await turn('hi', deps(), chat(), att);
-    const model = evs.find((e) => e.type === 'model') as { model: string; reason: string };
-    expect(model.model).toBe('p/pinned');
-    expect(model.reason).toMatch(/pinned model/);
+  it('a model attached with / wins (the last one when there are more)', async () => {
+    const m = fakeModels();
+    const evs = await turn('hi', deps({ stream: m.stream }), { attachments: [{ kind: 'model', id: 'x/one', name: 'one' }, { kind: 'model', id: 'x/two', name: 'two' }] });
+    expect(evs.find((e) => e.type === 'model')).toMatchObject({ model: 'x/two' });
   });
-});
-
-describe('chat agent — streaming', () => {
-  it('streams tokens and thinking, then ends with done carrying the full answer', async () => {
-    const { stream } = fakeStream([
-      { type: 'thinking', text: 'hmm' },
-      { type: 'token', text: 'Hello' },
-      { type: 'token', text: ', world' },
-    ]);
-    const evs = await turn('What is the weather like in Paris?', deps({ stream }));
-    const types = evs.map((e) => e.type);
-    expect(types).toEqual(['model', 'thinking', 'token', 'token', 'done']);
-    const done = evs.at(-1);
-    expect(done).toMatchObject({ type: 'done' });
-    expect((done as { message: ChatTurnMessage }).message.text).toBe('Hello, world');
-    expect((done as { message: ChatTurnMessage }).message.meta?.model).toBe('p/normal');
+  it('a model that is not there falls back to the desk model and says so', async () => {
+    const m = fakeModels();
+    const evs = await turn('hello there friend', deps({ stream: m.stream, available: async (_o, id) => id === 'p/plan' }));
+    const ev = evs.find((e) => e.type === 'model') as Extract<ChatEvent, { type: 'model' }>;
+    expect(ev.model).toBe('p/plan');
+    expect(ev.reason).toMatch(/isn't available/);
+  });
+  it('a broken planner falls back to keywords', async () => {
+    const m = fakeModels({ plan: 'not json' });
+    const evs = await turn('hi', deps({ stream: m.stream }));
+    expect(evs.find((e) => e.type === 'model')).toMatchObject({ level: 'easy' });
+  });
+  it('asks back with buttons only when the planner asks', async () => {
+    const m = fakeModels({ plan: '{"level":"normal","action":"ask","question":"Which room?","buttons":["Kitchen","Bedroom"]}' });
+    const evs = await turn('turn on the light', deps({ stream: m.stream }));
+    expect(evs.find((e) => e.type === 'ask')).toMatchObject({ question: 'Which room?', buttons: ['Kitchen', 'Bedroom'] });
+    expect(done(evs).message.meta?.buttons).toEqual(['Kitchen', 'Bedroom']);
   });
 });
 
-describe('chat agent — loop guard', () => {
-  it('stops a repeating stream with a loop event, then finishes', async () => {
-    // A guard that flags the third identical push as a loop.
-    let last = '';
-    let same = 0;
-    const loopGuard = (): LoopChecker => ({
-      push(text) {
-        if (text === last) same++;
-        else {
-          same = 0;
-          last = text;
-        }
-        return same >= 2 ? { loop: true, note: `repeated "${text}"` } : { loop: false };
-      },
-      tool: () => ({ loop: false }),
+describe('chat agent — conversation, skills and checking', () => {
+  it('sends the whole conversation so "change cat to dog" edits the last answer', async () => {
+    const m = fakeModels({ answers: ['a dog on a sofa'] });
+    await turn('change cat to dog', deps({ stream: m.stream }), { history: [msg('user', 'describe a cat on a sofa'), msg('assistant', 'a cat on a sofa')] });
+    const req = m.reqs.find((r) => r.modelId === 'p/normal')!.req;
+    expect(req.messages.map((x) => x.role)).toEqual(['system', 'user', 'assistant', 'user']);
+    expect(req.messages[2].content).toBe('a cat on a sofa');
+  });
+  it('puts attached skills in the system prompt as rules', async () => {
+    const m = fakeModels({ answers: ['${main=man} waves'] });
+    await turn('make a prompt', deps({ stream: m.stream, context: async () => SKILL }));
+    const sys = String(m.reqs.find((r) => r.modelId === 'p/normal')!.req.messages[0].content);
+    expect(sys).toContain('They are RULES');
+    expect(sys).toContain('<skill name="sfw">');
+  });
+  it('a broken skill rule: says why, writes it again with the feedback, then passes', async () => {
+    const m = fakeModels({ answers: ['a man waves', '${main=man} waves, ${main} smiles'], verify: ['{"ok":false,"problems":["Does not start with ${main=...}"]}', '{"ok":true,"problems":[]}'] });
+    const evs = await turn('make a prompt', deps({ stream: m.stream, context: async () => SKILL }));
+    expect(evs.filter((e) => e.type === 'redo')).toHaveLength(1);
+    const retry = m.reqs.filter((r) => r.modelId === 'p/normal')[1].req;
+    expect(String(retry.messages.at(-1)!.content)).toContain('Does not start with ${main=...}');
+    expect(done(evs).message.text).toBe('${main=man} waves, ${main} smiles');
+    expect(done(evs).message.meta?.verified).toBe(true);
+  });
+  it('stops after 3 tries and says what is still wrong', async () => {
+    const m = fakeModels({ answers: ['bad'], verify: ['{"ok":false,"problems":["still wrong"]}'] });
+    const evs = await turn('make a prompt', deps({ stream: m.stream, context: async () => SKILL }));
+    expect(m.reqs.filter((r) => r.modelId === 'p/normal')).toHaveLength(3);
+    expect(evs.filter((e) => e.type === 'verify').at(-1)).toMatchObject({ ok: false });
+    expect(done(evs).message.meta?.verified).toBe(false);
+  });
+  it('reports tokens, time and speed', async () => {
+    const evs = await turn('hello there', deps({ stream: fakeModels().stream }));
+    const s = evs.find((e) => e.type === 'stats') as Extract<ChatEvent, { type: 'stats' }>;
+    expect(s.stats).toMatchObject({ outputTokens: 20, inputTokens: 50, tokensPerSecond: 20 });
+    expect(done(evs).message.meta?.stats?.outputTokens).toBe(20);
+  });
+});
+
+describe('chat agent — pictures', () => {
+  const PIC = { data: Buffer.from('png'), ext: 'png' };
+  it('a model that can see gets the picture with the message', async () => {
+    const m = fakeModels();
+    await turn('who is this', deps({ stream: m.stream, pictures: () => [PIC], canSee: async () => true }), { images: ['chats/c1/a.png'] });
+    const last = m.reqs.find((r) => r.modelId === 'p/normal')!.req.messages.at(-1)!;
+    expect(last.images).toHaveLength(1);
+  });
+  it("a model that cannot see gets the picture reader's description instead", async () => {
+    const m = fakeModels({ eye: 'a mechanic in blue overalls' });
+    await turn('who is this', deps({ stream: m.stream, pictures: () => [PIC], canSee: async () => false }), { images: ['chats/c1/a.png'] });
+    const req = m.reqs.find((r) => r.modelId === 'p/normal')!.req;
+    expect(String(req.messages[0].content)).toContain('a mechanic in blue overalls');
+    expect(req.messages.at(-1)!.images).toBeUndefined();
+  });
+  it("makes one picture per prompt, keeping the user's picture as reference, with resolved variables", async () => {
+    const answer = 'Here:\n```prompt\n${main=mechanic} crouching, ${main} holds a wrench\n```\n```prompt\n${main=mechanic} standing\n```';
+    const m = fakeModels({ plan: '{"level":"normal","action":"images","count":2}', answers: [answer] });
+    let got: { prompts: string[]; reference?: unknown } | undefined;
+    const evs = await turn(
+      'make 2 pictures of him in different poses',
+      deps({
+        stream: m.stream,
+        pictures: () => [PIC],
+        canSee: async () => true,
+        makeImages: async (o) => {
+          got = o;
+          o.prompts.forEach((p, i) => o.onImage({ path: `chats/c1/picture-${i + 1}.png`, name: `picture-${i + 1}.png`, prompt: p }));
+        },
+      }),
+      { images: ['chats/c1/a.png'] },
+    );
+    expect(got?.prompts).toEqual(['mechanic crouching, mechanic holds a wrench', 'mechanic standing']);
+    expect(got?.reference).toBe(PIC);
+    expect(evs.filter((e) => e.type === 'image')).toHaveLength(2);
+    expect(done(evs).message.images).toEqual(['chats/c1/picture-1.png', 'chats/c1/picture-2.png']);
+  });
+  it('the picture from an earlier message is still the reference', async () => {
+    const m = fakeModels({ plan: '{"action":"images","count":1}', answers: ['```prompt\nhim waving\n```'] });
+    let ref: unknown;
+    await turn('now make an image of him waving', deps({ stream: m.stream, pictures: (_o, p) => (p[0] === 'old.png' ? [PIC] : []), makeImages: async (o) => void (ref = o.reference) }), {
+      history: [msg('user', 'this is my guy', ['old.png']), msg('assistant', 'nice')],
     });
-    const { stream } = fakeStream([
-      { type: 'token', text: 'na' },
-      { type: 'token', text: 'na' },
-      { type: 'token', text: 'na' },
-      { type: 'token', text: 'na' },
-    ]);
-    const evs = await turn('loop please', deps({ stream, loopGuard }));
-    const loop = evs.find((e) => e.type === 'loop');
-    expect(loop).toBeDefined();
-    expect((loop as { note: string }).note).toMatch(/repeated/);
-    // It stops cleanly: a single done after the loop, and not every token made it through.
-    expect(evs.filter((e) => e.type === 'done')).toHaveLength(1);
-    expect(evs.filter((e) => e.type === 'token').length).toBeLessThan(4);
+    expect(ref).toBe(PIC);
+  });
+  it('too few prompts is a broken rule: it writes them again', async () => {
+    const m = fakeModels({ plan: '{"action":"images","count":2}', answers: ['```prompt\none\n```', '```prompt\none\n```\n```prompt\ntwo\n```'] });
+    const evs = await turn('make 2 images', deps({ stream: m.stream, makeImages: async () => {} }));
+    expect(evs.filter((e) => e.type === 'redo')).toHaveLength(1);
   });
 });
 
-describe('chat agent — attachment injection', () => {
-  it('reaches the model input as system context', async () => {
-    const { stream, reqs } = fakeStream([{ type: 'token', text: 'ok' }]);
-    const att: ChatAttachment[] = [{ kind: 'skill', id: 's1', name: 'Potato peeler' }];
-    const d = deps({ stream, attachmentText: async (_o, a) => `Instructions for ${a.name}` });
-    await turn('use my skill', d, chat(), att);
-    const system = reqs[0].req.messages.find((m) => m.role === 'system')!;
-    expect(system.content).toContain('[skill] Potato peeler');
-    expect(system.content).toContain('Instructions for Potato peeler');
-  });
-});
-
-describe('chat agent — talk & build', () => {
-  it('emits workflow, artifact and verify events and marks the message verified', async () => {
-    const d = deps({
-      designWorkflow: async () => ({ id: 'wf1', name: 'My flow', reply: 'Built it.', graph: { nodes: [], edges: [] }, ok: true, note: 'validated' }),
-    });
-    const evs = await turn('build me a workflow that answers questions', d);
-    expect(evs.map((e) => e.type)).toEqual(['model', 'tool', 'tool', 'workflow', 'artifact', 'token', 'verify', 'done']);
-    expect(evs.find((e) => e.type === 'workflow')).toMatchObject({ id: 'wf1', name: 'My flow', status: 'made' });
-    expect(evs.find((e) => e.type === 'artifact')).toMatchObject({ artifact: { kind: 'workflow', id: 'wf1' } });
-    expect(evs.find((e) => e.type === 'verify')).toMatchObject({ ok: true });
-    const done = evs.at(-1) as { message: ChatTurnMessage };
-    expect(done.message.meta?.verified).toBe(true);
-    expect(done.message.meta?.workflows).toEqual([{ id: 'wf1', name: 'My flow' }]);
-  });
-});
-
-describe('chat agent — errors & abort', () => {
-  it('reports a provider failure as an error event', async () => {
-    const stream: ChatAgentDeps['stream'] = async function* () {
-      throw new Error('provider down');
+describe('chat agent — failures keep what was written', () => {
+  it('a model that breaks off mid-answer: the partial text and the error are kept', async () => {
+    const stream: ChatAgentDeps['stream'] = async function* (_o, _m, req) {
+      if (String(req.messages[0].content).startsWith('You plan ONE turn')) {
+        yield { type: 'token', text: '{"level":"hard","action":"answer"}' };
+        return;
+      }
+      yield { type: 'token', text: 'half an ans' };
+      throw new Error('colibri crashed');
     };
-    const evs = await turn('hi', deps({ stream }));
-    expect(evs.at(-1)).toMatchObject({ type: 'error', message: 'provider down' });
+    const evs = await turn('explain', deps({ stream }));
+    expect(evs.find((e) => e.type === 'error')).toMatchObject({ message: 'colibri crashed' });
+    expect(done(evs).message.text).toBe('half an ans');
+    expect(done(evs).message.meta?.error).toBe('colibri crashed');
   });
-
-  it('stops before starting when already aborted', async () => {
-    const ac = new AbortController();
-    ac.abort();
-    const out: ChatEvent[] = [];
-    for await (const ev of chatAgentTurn({ ownerId: 'u1', chat: chat(), history: [], message: userMsg('hi'), attachments: [], signal: ac.signal }, deps())) out.push(ev);
-    expect(out).toEqual([{ type: 'error', message: 'Stopped before starting.' }]);
+  it('a loop is stopped', async () => {
+    const guard: LoopChecker = { push: () => ({ loop: true, note: 'looping' }), tool: () => ({ loop: false }) };
+    const evs = await turn('hello there', deps({ stream: fakeModels().stream, loopGuard: () => guard }));
+    expect(evs.find((e) => e.type === 'loop')).toBeTruthy();
+    expect(evs.find((e) => e.type === 'error')).toBeTruthy();
   });
 });

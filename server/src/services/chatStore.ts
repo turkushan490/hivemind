@@ -166,7 +166,11 @@ export function setLock(ownerId: string, id: string, lock: unknown): Chat {
 
 export function setAttachments(ownerId: string, id: string, attachments: unknown): Chat {
   ownRow(ownerId, id);
-  db.prepare("UPDATE chats SET attachments = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(cleanAttachments(attachments)), id);
+  // One model at a time: a newly attached model replaces the one before it.
+  const list = cleanAttachments(attachments);
+  const lastModel = list.map((a) => a.kind).lastIndexOf('model');
+  const kept = list.filter((a, i) => a.kind !== 'model' || i === lastModel);
+  db.prepare("UPDATE chats SET attachments = ?, updated_at = datetime('now') WHERE id = ?").run(JSON.stringify(kept), id);
   return getChat(ownerId, id);
 }
 
@@ -274,4 +278,12 @@ export function appendMessage(ownerId: string, chatId: string, msg: AppendMessag
     touch(chatId);
   }
   return msgRowToMessage({ id, role: msg.role, text: msg.text, images: msg.images?.length ? JSON.stringify(msg.images) : null, meta: msg.meta ? JSON.stringify(msg.meta) : null, events: msg.events?.length ? JSON.stringify(msg.events) : null, created_at: createdAt });
+}
+
+/** Removes the messages after (and including) one message: "try again" drops the answer before it runs again. */
+export function deleteMessagesFrom(ownerId: string, chatId: string, messageId: string): number {
+  ownRow(ownerId, chatId);
+  const row = db.prepare('SELECT seq FROM chat_messages WHERE chat_id = ? AND id = ?').get(chatId, messageId) as { seq: number } | undefined;
+  if (!row) throw err(404, 'Message not found');
+  return Number(db.prepare('DELETE FROM chat_messages WHERE chat_id = ? AND seq >= ?').run(chatId, row.seq).changes);
 }

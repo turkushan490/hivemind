@@ -1,16 +1,19 @@
 // HiveMind Chat API (own chat, not HiveBot): the chat list, one chat with its messages, and the streaming turn
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
-import type { ChatArtifact, ChatEvent, ChatTurnMessage } from '@hivemind/shared';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { Chat, ChatArtifact, ChatEvent, ChatTurnMessage } from '@hivemind/shared';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { chatAgentTurn } from '../agent/chatAgent.js';
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { logError } from '../errors.js';
-import { requireUser } from './auth.js';
+import { startLiveCall } from '../services/activity.js';
+import { readOwnFile, writeUnique } from '../services/files.js';
+import { requireUser, type User } from './auth.js';
 import {
   addArtifacts,
   appendMessage,
   createChat,
   deleteChat,
+  deleteMessagesFrom,
   getChat,
   listChats,
   listMessages,
@@ -26,6 +29,112 @@ import {
 function bad(reply: FastifyReply, e: unknown): FastifyReply {
   const status = (e as { statusCode?: number }).statusCode ?? 500;
   return reply.code(status >= 400 && status < 600 ? status : 500).send({ error: (e as Error).message });
+}
+
+const MAX_PICTURE = 15 * 1024 * 1024;
+const EXT: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+const fail = (message: string) => Object.assign(new Error(message), { statusCode: 400 });
+
+/**
+ * The pictures sent with a message, stored in the files folder (hidden for an unlocked chat). Each item may be a
+ * data URL (pasted / dropped file), an http(s) link (a picture dragged out of another browser tab: the server fetches
+ * it), or a path of a picture this user already has.
+ */
+export async function savePictures(user: User, chat: Chat, items: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for (const [i, item] of items.slice(0, 8).entries()) {
+    let data: Buffer;
+    let ext: string;
+    const m = item.match(/^data:(image\/[\w+.-]+);base64,(.+)$/i);
+    if (m) {
+      ext = EXT[m[1].toLowerCase()] ?? '';
+      data = Buffer.from(m[2], 'base64');
+    } else if (/^https?:\/\//i.test(item)) {
+      const res = await fetch(item, { signal: AbortSignal.timeout(20_000), redirect: 'follow', headers: { accept: 'image/*' } }).catch((e: Error) => {
+        throw fail(`Couldn't download the picture (${e.message})`);
+      });
+      if (!res.ok) throw fail(`Couldn't download the picture: HTTP ${res.status}`);
+      const type = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+      ext = EXT[type] ?? '';
+      if (!ext) throw fail(`That link is not a picture (${type || 'unknown type'}) — save the picture and drop the file instead`);
+      data = Buffer.from(await res.arrayBuffer());
+    } else {
+      readOwnFile(user, item, { run: true });
+      out.push(item);
+      continue;
+    }
+    if (!ext) throw fail('Send pictures as PNG, JPG, WEBP or GIF');
+    if (!data.length || data.length > MAX_PICTURE) throw fail('A picture must be smaller than 15 MB');
+    out.push(writeUnique(`chats/${chat.id}/upload-${Date.now()}-${i + 1}.${ext}`, data, user.id, { hidden: chat.lock === 'unlocked' }));
+  }
+  return out;
+}
+
+/** Runs the agent for a user message and streams the events; the answer is always saved. */
+async function streamTurn(req: FastifyRequest, reply: FastifyReply, chat: Chat, userMsg: ChatTurnMessage, history: ChatTurnMessage[]) {
+  const user = req.user!;
+  reply.hijack();
+  const res = reply.raw;
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+  let closed = false;
+  const send = (ev: ChatEvent | { type: 'user'; message: ChatTurnMessage }) => {
+    if (!closed) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  };
+  send({ type: 'user', message: userMsg });
+
+  const controller = new AbortController();
+  res.on('close', () => {
+    closed = true;
+    controller.abort();
+  });
+  const ping = setInterval(() => !closed && res.write(': working\n\n'), 10_000);
+  // Shown on Activity → Running now while it works.
+  const live = startLiveCall(req, 'chat', 0);
+  live.set({ token: `Chat: ${chat.title}`.slice(0, 60), state: 'reading the prompt' });
+
+  const events: ChatEvent[] = [];
+  const newArtifacts: ChatArtifact[] = [];
+  let doneMessage: ChatTurnMessage | undefined;
+  try {
+    for await (const ev of chatAgentTurn({ ownerId: user.id, chat, history, message: userMsg, attachments: chat.attachments, signal: controller.signal }, defaultChatDeps())) {
+      if (ev.type === 'done') {
+        doneMessage = ev.message;
+        continue; // sent below, once it is saved
+      }
+      events.push(ev);
+      if (ev.type === 'model') live.set({ model: ev.model, state: 'writing' });
+      else if (ev.type === 'status') live.set({ state: /picture/i.test(ev.text) ? 'calling a tool' : /load/i.test(ev.text) ? 'loading the model' : 'thinking' });
+      else if (ev.type === 'token') live.write(ev.text);
+      else if (ev.type === 'thinking') live.write(ev.text, true);
+      else if (ev.type === 'artifact') newArtifacts.push(ev.artifact);
+      else if (ev.type === 'error' && !controller.signal.aborted) logError({ source: 'server', message: `Chat: ${ev.message}`, userId: user.id });
+      send(ev);
+    }
+  } catch (e) {
+    logError({ source: 'server', message: `Chat turn: ${(e as Error).message}`, detail: (e as Error).stack, userId: user.id });
+    send({ type: 'error', message: (e as Error).message });
+  } finally {
+    clearInterval(ping);
+    live.finish();
+  }
+
+  // The answer (also a broken-off one) with its events, so it survives a reload and can be retried.
+  if (doneMessage) {
+    const saved = appendMessage(user.id, chat.id, {
+      id: doneMessage.id,
+      role: 'assistant',
+      text: doneMessage.text,
+      ...(doneMessage.images?.length && { images: doneMessage.images }),
+      ...(doneMessage.meta && { meta: doneMessage.meta }),
+      events,
+    });
+    send({ type: 'done', message: saved });
+  }
+  if (newArtifacts.length) addArtifacts(user.id, chat.id, newArtifacts);
+  if (!closed) {
+    res.write('data: [DONE]\n\n');
+    res.end();
+  }
 }
 
 export function chatRoutes(app: FastifyInstance) {
@@ -105,78 +214,47 @@ export function chatRoutes(app: FastifyInstance) {
   });
 
   /**
-   * One agent turn, streamed. Body: {text, images?}. The user message is stored, chatAgentTurn runs, each ChatEvent
-   * goes to the browser as an SSE line, and when the turn is done the assistant message (with its events) and any new
-   * artifacts are saved on the chat. Closing the stream aborts the turn.
+   * One agent turn, streamed. Body: {text, images?: (data URL | http link | own file path)[]}. The user message is
+   * stored (pictures as files), the agent runs, every ChatEvent goes out as an SSE line, and the answer is saved —
+   * also when it broke off. Closing the stream stops the turn.
    */
-  app.post('/api/chats/:id/turn', { preHandler: requireUser }, async (req, reply) => {
+  app.post('/api/chats/:id/turn', { preHandler: requireUser, bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
     const user = req.user!;
     const id = (req.params as { id: string }).id;
     const body = (req.body ?? {}) as { text?: unknown; images?: unknown };
     const text = String(body.text ?? '').trim();
-    const images = Array.isArray(body.images) ? (body.images as unknown[]).filter((x) => typeof x === 'string').map(String).slice(0, 20) : [];
-    let chat;
+    const raw = Array.isArray(body.images) ? (body.images as unknown[]).filter((x) => typeof x === 'string').map(String) : [];
+    let chat: Chat;
+    let images: string[];
     try {
       chat = getChat(user.id, id);
+      if (!text && !raw.length) return reply.code(400).send({ error: 'Send some text (or a picture)' });
+      images = await savePictures(user, chat, raw);
     } catch (e) {
       return bad(reply, e);
     }
-    if (!text && !images.length) return reply.code(400).send({ error: 'Send some text (or images) for the turn' });
-
     const history = listMessages(user.id, chat.id);
     const userMsg = appendMessage(user.id, chat.id, { role: 'user', text, ...(images.length && { images }) });
-    // The chat as it is now (attachments the agent should see).
-    chat = getChat(user.id, chat.id);
+    return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history);
+  });
 
-    reply.hijack();
-    const res = reply.raw;
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
-    const send = (ev: ChatEvent) => res.write(`data: ${JSON.stringify(ev)}\n\n`);
-
-    const controller = new AbortController();
-    let closed = false;
-    res.on('close', () => {
-      closed = true;
-      controller.abort();
-    });
-    const ping = setInterval(() => !closed && res.write(': working\n\n'), 10_000);
-
-    const events: ChatEvent[] = [];
-    const newArtifacts: ChatArtifact[] = [];
-    let doneMessage: ChatTurnMessage | undefined;
+  /**
+   * Try again: drops the answer(s) after a user message and runs that message again.
+   * Body: {messageId?} = the user message to answer again; default the last one.
+   */
+  app.post('/api/chats/:id/retry', { preHandler: requireUser }, async (req, reply) => {
+    const user = req.user!;
+    const id = (req.params as { id: string }).id;
+    const want = String(((req.body ?? {}) as { messageId?: unknown }).messageId ?? '');
     try {
-      for await (const ev of chatAgentTurn({ ownerId: user.id, chat, history, message: userMsg, attachments: chat.attachments, signal: controller.signal }, defaultChatDeps())) {
-        if (closed) break;
-        events.push(ev);
-        send(ev);
-        if (ev.type === 'artifact') newArtifacts.push(ev.artifact);
-        if (ev.type === 'done') doneMessage = ev.message;
-      }
+      const chat = getChat(user.id, id);
+      const all = listMessages(user.id, chat.id);
+      const idx = want ? all.findIndex((m) => m.id === want && m.role === 'user') : all.map((m) => m.role).lastIndexOf('user');
+      if (idx < 0) return reply.code(404).send({ error: 'No message to answer again' });
+      if (idx + 1 < all.length) deleteMessagesFrom(user.id, chat.id, all[idx + 1].id);
+      return streamTurn(req, reply, chat, all[idx], all.slice(0, idx));
     } catch (e) {
-      if (!controller.signal.aborted) {
-        logError({ source: 'server', message: `Chat turn: ${(e as Error).message}`, detail: (e as Error).stack, userId: user.id });
-        if (!closed) send({ type: 'error', message: (e as Error).message });
-      }
-    } finally {
-      clearInterval(ping);
-    }
-
-    // Persist the assistant's answer (with the event stream so chips survive a reload) and any artifacts it made.
-    if (doneMessage) {
-      appendMessage(user.id, chat.id, {
-        id: doneMessage.id,
-        role: doneMessage.role === 'assistant' || doneMessage.role === 'summary' ? doneMessage.role : 'assistant',
-        text: doneMessage.text,
-        ...(doneMessage.images?.length && { images: doneMessage.images }),
-        ...(doneMessage.meta && { meta: doneMessage.meta }),
-        events,
-      });
-    }
-    if (newArtifacts.length) addArtifacts(user.id, chat.id, newArtifacts);
-
-    if (!closed) {
-      res.write('data: [DONE]\n\n');
-      res.end();
+      return bad(reply, e);
     }
   });
 }

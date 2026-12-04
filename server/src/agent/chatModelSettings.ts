@@ -1,35 +1,68 @@
-// Settings → Chat: which model the chat agent picks per difficulty level, for locked and unlocked chats.
-// Stored one JSON row per owner (chat_model_settings), merged over sane defaults on read so a new field never
-// breaks an old row. The chat agent reads this to choose a model by level; the Settings page writes it.
+// Settings → Chat: which model the chat agent picks per difficulty level, for locked and unlocked chats, the desk
+// model that plans each turn, and how pictures are made. Stored one JSON row per owner (chat_model_settings),
+// merged over the defaults on read so a new field never breaks an old row.
 import type { ChatLevel, ChatModelSettings } from '@hivemind/shared';
 import { db } from '../db/index.js';
 
 const LEVELS: ChatLevel[] = ['easy', 'normal', 'hard'];
 
 /**
- * Sane defaults: a well-formed object with every level/set present. The model ids are empty ("fall back to a
- * sensible model") so a fresh install is valid before the owner has pointed each level at a model; the chat
- * agent's provider layer resolves an empty id to an available model.
+ * The owner's choices (2026-12): easy = the always-loaded CPU desk model, normal = OmniCoder, hard = Colibri's
+ * qwen36-35b-opus-abliterated. Locked chats use the same models with a strict "stay safe" instruction (the owner
+ * accepted one uncensored model with a locked instruction); the easy/planner model is the plain desk model there.
+ * A model that isn't installed is skipped at run time (the agent falls back to the planner model and says so).
  */
 export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
-  locked: { easy: '', normal: '', hard: '' },
-  unlocked: { easy: '', normal: '', hard: '' },
-  pictureReader: { locked: '', unlocked: '' },
+  locked: {
+    easy: 'ollama-cpu/hivemind-desk-cpu:latest',
+    normal: 'ollama/zfujicute/OmniCoder-Qwen3.5-9B-Claude-4.6-Opus-Uncensored-v2-GGUF:latest',
+    hard: 'colibri/qwen36-35b-opus-abliterated',
+  },
+  unlocked: {
+    easy: 'ollama-cpu/hivemind-desk-unlocked:latest',
+    normal: 'ollama/zfujicute/OmniCoder-Qwen3.5-9B-Claude-4.6-Opus-Uncensored-v2-GGUF:latest',
+    hard: 'colibri/qwen36-35b-opus-abliterated',
+  },
+  pictureReader: { locked: 'ollama-cpu/hivemind-desk-cpu:latest', unlocked: 'ollama-cpu/hivemind-desk-unlocked:latest' },
+  planner: { locked: 'ollama-cpu/hivemind-desk-cpu:latest', unlocked: 'ollama-cpu/hivemind-desk-unlocked:latest' },
+  images: {
+    providerId: 'comfyui',
+    unet: 'flux-2-klein-9b-fp8.safetensors',
+    clip: 'qwen_3_8b_fp8mixed.safetensors',
+    vae: 'flux2-vae.safetensors',
+    steps: 4,
+    width: 832,
+    height: 1216,
+  },
 };
 
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim().slice(0, 300) : '');
+const int = (v: unknown, min: number, max: number, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.min(max, Math.max(min, v))) : d);
 
 /** Any partial shape merged over the defaults into a complete, valid ChatModelSettings. */
 export function normalizeChatModelSettings(raw: unknown, base: ChatModelSettings = DEFAULT_CHAT_MODEL_SETTINGS): ChatModelSettings {
   const o = (raw ?? {}) as Partial<ChatModelSettings>;
   const set = (from: Record<ChatLevel, string> | undefined, fallback: Record<ChatLevel, string>): Record<ChatLevel, string> =>
     Object.fromEntries(LEVELS.map((l) => [l, str(from?.[l]) || fallback[l]])) as Record<ChatLevel, string>;
+  const pair = (from: { locked?: string; unlocked?: string } | undefined, fallback: { locked: string; unlocked: string }) => ({
+    locked: str(from?.locked) || fallback.locked,
+    unlocked: str(from?.unlocked) || fallback.unlocked,
+  });
+  const im = (o.images ?? {}) as Partial<ChatModelSettings['images']>;
+  const bi = base.images ?? DEFAULT_CHAT_MODEL_SETTINGS.images;
   return {
     locked: set(o.locked, base.locked),
     unlocked: set(o.unlocked, base.unlocked),
-    pictureReader: {
-      locked: str(o.pictureReader?.locked) || base.pictureReader.locked,
-      unlocked: str(o.pictureReader?.unlocked) || base.pictureReader.unlocked,
+    pictureReader: pair(o.pictureReader, base.pictureReader),
+    planner: pair(o.planner, base.planner ?? DEFAULT_CHAT_MODEL_SETTINGS.planner),
+    images: {
+      providerId: str(im.providerId) || bi.providerId,
+      unet: str(im.unet) || bi.unet,
+      clip: str(im.clip) || bi.clip,
+      vae: str(im.vae) || bi.vae,
+      steps: int(im.steps, 1, 50, bi.steps),
+      width: int(im.width, 256, 2048, bi.width),
+      height: int(im.height, 256, 2048, bi.height),
     },
   };
 }
@@ -54,7 +87,7 @@ export function setChatModelSettings(ownerId: string, partial: unknown): ChatMod
   return merged;
 }
 
-/** The model id this chat should use at a level: the per-lock set from the owner's settings (may be ""). */
+/** The model id this chat should use at a level: the per-lock set from the owner's settings. */
 export function modelForLevel(settings: ChatModelSettings, lock: 'locked' | 'unlocked', level: ChatLevel): string {
   return settings[lock][level];
 }

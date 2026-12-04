@@ -3,7 +3,7 @@ import { SkillBlockSettings } from './SkillBlockSettings';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
-import { ModelPicker } from './ModelPicker';
+import { ModelPicker } from '../components/ModelPicker';
 import { ForeachSettings, PauseSettings, ProjectBlockSettings, ProjectPicker, SkillsOption } from './ProjectSettings';
 
 interface Props {

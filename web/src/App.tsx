@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { api } from './api';
 import { MemoryButton } from './components/MemoryButton';
 import { Toasts } from './components/Toasts';
@@ -24,6 +24,7 @@ import { ChatPage } from './pages/ChatPage';
 import { useStored } from './stored';
 import { useIsPhone } from './phone';
 import { LabPage } from './lab/LabPage';
+import { fitTabs } from './navFit';
 
 interface Me {
   id: string;
@@ -78,6 +79,47 @@ export function App() {
   const phone = useIsPhone();
   const [more, setMore] = useState(false);
 
+  // Desktop top bar: the tabs that don't fit go under "More ▾" (measured, so nothing is ever cut off).
+  const navTabs = (Object.keys(TABS) as Tab[]).filter(allowed);
+  const navRef = useRef<HTMLElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const [shownTabs, setShownTabs] = useState<Tab[] | null>(null);
+  const [navMore, setNavMore] = useState(false);
+  const navKey = navTabs.join();
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    const box = measureRef.current;
+    if (phone || !nav || !box) return;
+    const measure = () => {
+      const kids = [...box.children] as HTMLElement[];
+      if (kids.length !== navTabs.length + 1) return;
+      const widths = kids.slice(0, -1).map((k) => k.getBoundingClientRect().width);
+      const moreWidth = kids[kids.length - 1].getBoundingClientRect().width;
+      const gap = parseFloat(getComputedStyle(nav).columnGap) || 0;
+      const next = fitTabs(widths, nav.clientWidth, moreWidth, gap, navTabs.indexOf(tab)).map((i) => navTabs[i]);
+      setShownTabs((prev) => (prev && prev.join() === next.join() ? prev : next));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(nav);
+    ro.observe(box);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phone, tab, navKey, unseen, waiting, !!me]);
+  useEffect(() => {
+    if (!navMore) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !moreRef.current?.contains(e.target as Node)) setNavMore(false);
+    };
+    document.addEventListener('mousedown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('mousedown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [navMore]);
+
   useEffect(() => {
     api<{ version: string; release: string }>('/api/health', { quiet: true }).then(setBuild).catch(() => {});
   }, []);
@@ -131,6 +173,13 @@ export function App() {
     </div>
   );
 
+  // A plain click switches here; the middle button or Ctrl/Cmd+click opens a new browser tab.
+  const switchTo = (e: MouseEvent, t: Tab) => {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    setTab(t);
+  };
+
   const logout = async () => {
     await api('/api/auth/logout', { method: 'POST' });
     setMe(null);
@@ -151,38 +200,77 @@ export function App() {
       {banner}
       {/* Every tab has the same full-width frame, so nothing jumps when you switch. */}
       <div className={`mx-auto max-w-none p-2 sm:p-4 ${phone ? 'pb-20' : ''}`}>
-        <header className="mb-3 flex flex-wrap items-center gap-2 sm:mb-4 sm:gap-3">
-          <img src="/icon.svg" className="h-7 w-7 sm:h-8 sm:w-8" alt="" />
-          <h1 className="text-lg font-semibold sm:text-xl">HiveMind</h1>
+        <header className={`mb-3 flex items-center gap-2 sm:mb-4 sm:gap-3 ${phone ? 'flex-wrap' : 'flex-nowrap'}`}>
+          <img src="/icon.svg" className="h-7 w-7 shrink-0 sm:h-8 sm:w-8" alt="" />
+          <h1 className="shrink-0 text-lg font-semibold sm:text-xl">HiveMind</h1>
           {build &&
             // A clean release (e.g. 1.0.0) shows just its version; a rolling build (1.0.0-dev.N) is marked "Beta".
             (build.release.includes('-') || build.release === 'dev' ? (
-              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-300" title={`Commit ${build.version.slice(0, 7)}`}>
+              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-300" title={`Commit ${build.version.slice(0, 7)}`}>
                 Beta · v{build.release}
               </span>
             ) : (
-              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-xs font-medium text-emerald-300" title={`Commit ${build.version.slice(0, 7)}`}>
+              <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-xs font-medium text-emerald-300" title={`Commit ${build.version.slice(0, 7)}`}>
                 v{build.release}
               </span>
             ))}
           {!phone && (
-            <nav className="ml-2 flex min-w-0 flex-1 gap-0.5 overflow-x-auto [scrollbar-width:none] 2xl:ml-4 2xl:gap-1">
-              {(Object.keys(TABS) as Tab[]).filter(allowed).map((t) => (
-                <a
-                  key={t}
-                  href={`?tab=${t}`}
-                  // A plain click switches here; the middle button or Ctrl/Cmd+click opens a new browser tab.
-                  onClick={(e) => {
-                    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
-                    e.preventDefault();
-                    setTab(t);
-                  }}
-                  className={`flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm 2xl:px-3 ${tab === t ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`}
-                >
+            <nav ref={navRef} className="relative ml-2 flex min-w-0 flex-1 items-center gap-0.5 2xl:ml-4 2xl:gap-1">
+              {/* Every tab measured off-screen at its real width; the visible row shows only what fits. */}
+              <div aria-hidden className="pointer-events-none invisible absolute top-0 left-0 h-0 w-0 overflow-hidden">
+                <div ref={measureRef} className="flex w-max">
+                  {navTabs.map((t) => (
+                    <span key={t} className={TAB_CLASS}>
+                      {TABS[t]}
+                      <Badge t={t} unseen={unseen} waiting={waiting} />
+                    </span>
+                  ))}
+                  <span className={TAB_CLASS}>
+                    More ▾<MoreBadges unseen={unseen} waiting={waiting} />
+                  </span>
+                </div>
+              </div>
+              {(shownTabs ?? navTabs).filter(allowed).map((t) => (
+                <a key={t} href={`?tab=${t}`} onClick={(e) => switchTo(e, t)} className={`${TAB_CLASS} ${tab === t ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`}>
                   {TABS[t]}
                   <Badge t={t} unseen={unseen} waiting={waiting} />
                 </a>
               ))}
+              {shownTabs && shownTabs.length < navTabs.length && (
+                <div ref={moreRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    className={`${TAB_CLASS} ${navMore ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`}
+                    aria-haspopup="menu"
+                    aria-expanded={navMore}
+                    onClick={() => setNavMore((o) => !o)}
+                  >
+                    More ▾
+                    <MoreBadges unseen={shownTabs.includes('problems') ? 0 : unseen} waiting={shownTabs.includes('activity') ? 0 : waiting} />
+                  </button>
+                  {navMore && (
+                    <div role="menu" className="absolute top-full right-0 z-50 mt-1 flex min-w-48 flex-col gap-0.5 rounded-lg border border-[#30363d] bg-[#161b22] p-1 shadow-2xl">
+                      {navTabs
+                        .filter((t) => !shownTabs.includes(t))
+                        .map((t) => (
+                          <a
+                            key={t}
+                            role="menuitem"
+                            href={`?tab=${t}`}
+                            onClick={(e) => {
+                              switchTo(e, t);
+                              setNavMore(false);
+                            }}
+                            className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm whitespace-nowrap ${tab === t ? 'bg-[#21262d] text-white' : 'text-slate-300 hover:bg-[#21262d] hover:text-white'}`}
+                          >
+                            {TABS[t]}
+                            <Badge t={t} unseen={unseen} waiting={waiting} />
+                          </a>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </nav>
           )}
           {!phone && unlock.allowed && (
@@ -198,15 +286,19 @@ export function App() {
           )}
           {pinAsk && <PinDialog hasPin={!!unlock.hasPin} onClose={() => setPinAsk(false)} />}
           <span className="ml-auto" />
-          {me.role !== 'viewer' && <MemoryButton />}
+          {me.role !== 'viewer' && (
+            <div className="shrink-0">
+              <MemoryButton />
+            </div>
+          )}
           {!phone && (
-            <span className="hidden text-sm text-slate-400 2xl:inline" title={`Role: ${me.role}`}>
+            <span className="hidden shrink-0 text-sm whitespace-nowrap text-slate-400 2xl:inline" title={`Role: ${me.role}`}>
               {me.username}
               {me.role !== 'user' && <span className="ml-1.5 rounded bg-[#21262d] px-1.5 py-0.5 text-xs text-slate-400">{me.role}</span>}
             </span>
           )}
           {!phone && (
-            <button className="btn-ghost" onClick={logout}>
+            <button className="btn-ghost shrink-0 whitespace-nowrap" onClick={logout}>
               Log out
             </button>
           )}
@@ -360,6 +452,22 @@ export function App() {
       )}
       {wizard && <SetupWizard onDone={() => setWizard(false)} onOpen={(t) => setTab(t)} />}
       <Toasts />
+    </>
+  );
+}
+
+const TAB_CLASS = 'flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm whitespace-nowrap 2xl:px-3';
+
+/** On "More ▾": the badges of the tabs inside it. */
+function MoreBadges({ unseen, waiting }: { unseen: number; waiting: number }) {
+  return (
+    <>
+      {unseen > 0 && <span className="rounded-full bg-red-600 px-1.5 text-xs font-semibold text-white">{unseen}</span>}
+      {waiting > 0 && (
+        <span className="rounded-full bg-orange-500 px-1.5 text-xs font-semibold text-white" title="Runs waiting for you at a Pause block">
+          {waiting}
+        </span>
+      )}
     </>
   );
 }

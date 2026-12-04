@@ -4,7 +4,7 @@ import { api } from '../api';
 import { BuilderModelChooser } from '../canvas/BuilderModelChooser';
 import { toast } from '../notify';
 import { loadVoice, MicButton, SpeakButton } from '../voice';
-import { ModelPicker } from '../canvas/ModelPicker';
+import { ModelPicker } from '../components/ModelPicker';
 import { prefillModels } from '../canvas/CanvasPage';
 import { TEMPLATES } from '../canvas/templates';
 import type { Canvas } from '@hivemind/shared';

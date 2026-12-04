@@ -1373,3 +1373,5 @@ export interface StatsReport {
   /** Judge / Vote picks: how often each model's answer was chosen as best. */
   leaderboard: { model: string; wins: number; contests: number; winRate: number }[];
 }
+
+export * from './chat.js';

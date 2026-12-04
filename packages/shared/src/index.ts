@@ -898,6 +898,17 @@ export interface Project {
   sizeBytes: number;
   /** A folder of another app (e.g. T3 Code's /projects/x) opened in place: HiveMind never deletes it. */
   outside?: string;
+  /** GET /api/projects: the project folder this user put it in (each user sorts their own list). */
+  folderId?: string;
+  /** GET /api/projects: the start of its README.md (for search and the cards). */
+  description?: string;
+}
+
+/** A folder on the Projects page to group projects in (per user; GET /api/project-folders). */
+export interface ProjectFolder {
+  id: string;
+  name: string;
+  createdAt: string;
 }
 
 export interface ProjectFile {

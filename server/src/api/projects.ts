@@ -5,12 +5,12 @@ import { buildProject } from '../services/build.js';
 import { connectProject, disconnectProject, gitCommit, gitLog, gitPull, gitPullRequest, gitPush, gitStatus, githubSettings, listBranches, listRepos, removeGithub, saveGithubSettings, testGithub } from '../services/git.js';
 import {
   checkPreviewToken,
+  cleanRel,
   createProject,
   deleteProject,
   deleteProjectPath,
   getProject,
   isTextPath,
-  listProjects,
   makeFolder,
   moveProjectPath,
   previewUrl,
@@ -25,6 +25,7 @@ import {
   writeProjectFile,
   createOutsideProject,
 } from '../services/projects.js';
+import { createProjectFolder, deleteProjectFolder, listProjectFolders, listProjectsForPage, placeProject, renameProjectFolder } from '../services/projectFolders.js';
 import { createZip, readZip } from '../services/zip.js';
 import { requireAdmin, requireUser } from './auth.js';
 import { listOutside, outsideFolders, saveOutsideFolders } from '../services/outsideFolders.js';
@@ -53,7 +54,26 @@ async function safe(reply: FastifyReply, fn: () => unknown): Promise<unknown> {
 }
 
 export function projectRoutes(app: FastifyInstance) {
-  app.get('/api/projects', { preHandler: requireUser }, async (req) => listProjects(req.user!));
+  app.get('/api/projects', { preHandler: requireUser }, async (req) => listProjectsForPage(req.user!));
+
+  // ---- Projects page folders (per user): group projects; deleting a folder puts its projects back under "No folder" ----
+  app.get('/api/project-folders', { preHandler: requireUser }, async (req) => listProjectFolders(req.user!));
+  app.post('/api/project-folders', { preHandler: requireUser }, async (req, reply) =>
+    safe(reply, () => createProjectFolder(req.user!, (req.body as { name?: unknown } | undefined)?.name)),
+  );
+  app.patch('/api/project-folders/:id', { preHandler: requireUser }, async (req, reply) =>
+    safe(reply, () => renameProjectFolder(req.user!, (req.params as Params).id, (req.body as { name?: unknown } | undefined)?.name)),
+  );
+  app.delete('/api/project-folders/:id', { preHandler: requireUser }, async (req, reply) =>
+    safe(reply, () => {
+      deleteProjectFolder(req.user!, (req.params as Params).id);
+      return { ok: true };
+    }),
+  );
+  /** Moves a project into one of your folders: {folderId} (null: back to "No folder"). */
+  app.put('/api/projects/:id/placement', { preHandler: requireUser }, async (req, reply) =>
+    safe(reply, () => placeProject(req.user!, (req.params as Params).id, (req.body as { folderId?: unknown } | undefined)?.folderId)),
+  );
 
   /** A new project: {name, description?} (the description becomes its README.md). 409 when the user has that name already. */
   app.post('/api/projects', { preHandler: requireUser }, async (req, reply) =>
@@ -180,14 +200,18 @@ export function projectRoutes(app: FastifyInstance) {
     }),
   );
 
-  /** The whole project as a .zip (not .git). */
+  /** The whole project as a .zip (not .git); ?folder=a/b for only that folder of it. */
   app.get('/api/projects/:id/zip', { preHandler: requireUser }, async (req, reply) =>
     safe(reply, () => {
       const p = getProject(req.user!, (req.params as Params).id);
-      const zip = createZip(projectTree(p).map((f) => ({ name: `${p.name}/${f.path}`, data: readProjectFile(p, f.path) })));
+      const folder = q(req).folder ? cleanRel(q(req).folder) : '';
+      const files = projectTree(p).filter((f) => !folder || f.path.startsWith(`${folder}/`));
+      if (folder && !files.length) return reply.code(404).send({ error: `No files in ${folder}` });
+      const top = folder ? `${p.name}-${folder.split('/').pop()}` : p.name;
+      const zip = createZip(files.map((f) => ({ name: `${top}/${folder ? f.path.slice(folder.length + 1) : f.path}`, data: readProjectFile(p, f.path) })));
       return reply
         .header('content-type', 'application/zip')
-        .header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(p.name.replace(/[\\/:*?"<>|]+/g, '-'))}.zip`)
+        .header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(top.replace(/[\\/:*?"<>|]+/g, '-'))}.zip`)
         .send(zip);
     }),
   );

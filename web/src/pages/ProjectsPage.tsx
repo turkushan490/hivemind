@@ -1,5 +1,5 @@
-import type { BuildResult, GitStatus, Project, ProjectChange, ProjectFile } from '@hivemind/shared';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import type { BuildResult, GitStatus, Project, ProjectChange, ProjectFile, ProjectFolder } from '@hivemind/shared';
+import { useEffect, useMemo, useState, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
 import { ChangeRow } from '../components/PausePanel';
@@ -10,6 +10,16 @@ const SUBS = { files: 'Files', preview: 'Preview', history: 'History', github: '
 type Sub = keyof typeof SUBS;
 
 const size = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+/** SQLite times ("2026-12-04 10:00:00", UTC) as a Date. */
+const when = (t: string) => new Date(t.includes('T') ? t : `${t.replace(' ', 'T')}Z`);
+function ago(t: string) {
+  const s = (Date.now() - when(t).getTime()) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)} d ago`;
+  return when(t).toLocaleDateString();
+}
 
 /** Uploads a raw body (a file or a zip): fetch directly, the api() helper only sends JSON. */
 async function upload(url: string, body: Blob, type: string) {
@@ -19,89 +29,311 @@ async function upload(url: string, body: Blob, type: string) {
   return data;
 }
 
+const SORTS = { updated: 'Last changed', name: 'Name', created: 'Created' } as const;
+type Sort = keyof typeof SORTS;
+/** The "No folder" group (projects in none of your folders). */
+const LOOSE = '';
+const DRAG_TYPE = 'application/x-hivemind-project';
+
 /**
- * Projects: folders of files that stay between runs (a website). Edit files, preview the site, see what each run
- * changed, connect GitHub, and build with npm.
+ * Projects: folders of files that stay between runs (a website). The overview groups them in your own folders
+ * (drag a project onto a folder, or use its Move menu), with search, sort and cards or a list. A project opens with
+ * its files (tree, preview, downloads), preview, history, GitHub and build.
  */
 export function ProjectsPage({ active }: { active: boolean }) {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [folders, setFolders] = useState<ProjectFolder[]>([]);
   const [selected, setSelected] = useStored<string>('projects.selected', '');
   const [creating, setCreating] = useState(false);
   const load = () =>
-    api<Project[]>('/api/projects', { quiet: true })
-      .then((ps) => {
+    Promise.all([
+      api<Project[]>('/api/projects', { quiet: true }).then((ps) => {
         ps.forEach((x) => projectNames.set(x.id, x.name));
         setProjects(ps);
-      })
-      .catch(() => {});
+      }),
+      api<ProjectFolder[]>('/api/project-folders', { quiet: true }).then(setFolders),
+    ]).catch(() => {});
   useEffect(() => {
     if (active) load();
   }, [active]);
   const project = projects.find((p) => p.id === selected);
 
-  const created = async (p: Project) => {
+  const created = async (p: Project, folderId?: string) => {
     setCreating(false);
+    if (folderId) await api(`/api/projects/${p.id}/placement`, { method: 'PUT', body: { folderId } }).catch(() => {});
     await load();
     setSelected(p.id);
     toast(`Project ${p.name} made`, 'ok');
   };
+  const move = async (p: Project, folderId: string) => {
+    if ((p.folderId ?? LOOSE) === folderId) return;
+    // Shown at once; the server's answer follows.
+    setProjects((ps) => ps.map((x) => (x.id === p.id ? { ...x, folderId: folderId || undefined } : x)));
+    await api(`/api/projects/${p.id}/placement`, { method: 'PUT', body: { folderId: folderId || null } }).catch(() => {});
+    load();
+  };
+
+  if (project)
+    return (
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <button className="btn-ghost px-2 py-1 text-sm" onClick={() => setSelected('')}>
+            ← All projects
+          </button>
+          <span className="text-slate-500">/</span>
+          <span className="text-slate-400">{folders.find((f) => f.id === project.folderId)?.name ?? 'No folder'}</span>
+          <MoveMenu folders={folders} value={project.folderId ?? LOOSE} onMove={(id) => move(project, id)} />
+        </div>
+        <ProjectView key={project.id} project={project} onChanged={load} onDeleted={() => (setSelected(''), load())} />
+      </div>
+    );
 
   return (
-    <div className="flex flex-col gap-4 md:flex-row">
-      <aside className="space-y-2 md:w-60 md:shrink-0">
-        {creating ? (
-          <NewProjectForm onCreated={created} onCancel={() => setCreating(false)} />
-        ) : (
-          <button className="btn w-full py-1.5 text-sm" onClick={() => setCreating(true)}>
-            ＋ New project
-          </button>
-        )}
-        {projects.length === 0 && <p className="text-sm text-slate-400">No projects yet. A project is a folder of files (a website) that workflows read, write, build and push.</p>}
-        {projects.map((p) => (
-          <button
-            key={p.id}
-            onClick={() => setSelected(p.id)}
-            className={`block w-full rounded-md px-3 py-2 text-left text-sm ${p.id === selected ? 'bg-[#21262d] text-white' : 'text-slate-300 hover:bg-[#161b22]'}`}
-          >
-            <div className="truncate font-medium">{p.name}</div>
-            <div className="text-xs text-slate-500">
-              {p.outside && <span className="text-sky-400">{p.outside} · </span>}
-              {p.files} files · {size(p.sizeBytes)}
-              {p.githubRepo && ` · ${p.githubRepo}`}
-              {p.owner && ` · ${p.owner}`}
-            </div>
-          </button>
-        ))}
-        <OtherApps
-          projects={projects}
-          onOpened={async (id) => {
-            await load();
-            setSelected(id);
-          }}
-        />
-      </aside>
-      <div className="min-w-0 flex-1">
-        {project ? (
-          <ProjectView key={project.id} project={project} onChanged={load} onDeleted={() => (setSelected(''), load())} />
-        ) : (
-          <div className="space-y-2 text-sm text-slate-400">
-            <p>Pick a project on the left, or make a new one.</p>
-            {!creating && (
-              <button className="btn px-3 py-1 text-sm" onClick={() => setCreating(true)}>
-                ＋ New project
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+    <div className="space-y-3">
+      {creating && <NewProjectForm folders={folders} onCreated={created} onCancel={() => setCreating(false)} />}
+      <Overview projects={projects} folders={folders} onOpen={(p) => setSelected(p.id)} onMove={move} onNew={() => setCreating(true)} reload={load} />
+      {projects.length === 0 && !creating && <p className="text-sm text-slate-400">No projects yet. A project is a folder of files (a website) that workflows read, write, build and push.</p>}
+      <OtherApps
+        projects={projects}
+        onOpened={async (id) => {
+          await load();
+          setSelected(id);
+        }}
+      />
     </div>
   );
 }
 
-/** The New project form: a name (required, unique for you) and an optional description, saved as its README.md. */
-function NewProjectForm({ onCreated, onCancel }: { onCreated: (p: Project) => void; onCancel: () => void }) {
+/** "Move to folder" as a small menu (also how keyboard users move projects). */
+function MoveMenu({ folders, value, onMove }: { folders: ProjectFolder[]; value: string; onMove: (folderId: string) => void }) {
+  return (
+    <select
+      className="input w-auto max-w-40 py-0.5 text-xs"
+      title="Move to folder"
+      aria-label="Move to folder"
+      value={value}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+      onChange={(e) => onMove(e.target.value)}
+    >
+      <option value={LOOSE}>No folder</option>
+      {folders.map((f) => (
+        <option key={f.id} value={f.id}>
+          📁 {f.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function Overview({
+  projects,
+  folders,
+  onOpen,
+  onMove,
+  onNew,
+  reload,
+}: {
+  projects: Project[];
+  folders: ProjectFolder[];
+  onOpen: (p: Project) => void;
+  onMove: (p: Project, folderId: string) => void;
+  onNew: () => void;
+  reload: () => void;
+}) {
+  const [q, setQ] = useState('');
+  const [sort, setSort] = useStored<Sort>('projects.sort', 'updated');
+  const [view, setView] = useStored<'cards' | 'list'>('projects.view', 'cards');
+  const [closed, setClosed] = useStored<string[]>('projects.closedFolders', []);
+  const [dropOn, setDropOn] = useState<string | null>(null);
+  const names = useMemo(() => new Map(folders.map((f) => [f.id, f.name])), [folders]);
+
+  const groups = useMemo(() => {
+    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const known = (p: Project) => (p.folderId && names.has(p.folderId) ? p.folderId : LOOSE);
+    const hits = projects.filter((p) =>
+      words.every((w) => [p.name, p.description, names.get(known(p)), p.owner, p.githubRepo, p.outside].filter(Boolean).join(' ').toLowerCase().includes(w)),
+    );
+    const order = (a: Project, b: Project) =>
+      sort === 'name'
+        ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
+        : sort === 'created'
+          ? b.createdAt.localeCompare(a.createdAt)
+          : b.updatedAt.localeCompare(a.updatedAt);
+    const all = [...folders.map((f) => ({ id: f.id, name: f.name })), { id: LOOSE, name: 'No folder' }].map((g) => ({ ...g, items: hits.filter((p) => known(p) === g.id).sort(order) }));
+    // A search shows only folders with matches; otherwise empty folders show too (to drop projects in).
+    return words.length ? all.filter((g) => g.items.length) : all.filter((g) => g.id !== LOOSE || g.items.length || folders.length);
+  }, [projects, folders, names, q, sort]);
+
+  const newFolder = async () => {
+    const name = prompt('New folder name', '');
+    if (!name?.trim()) return;
+    await api('/api/project-folders', { body: { name } }).then(reload, () => {});
+  };
+  const renameFolder = async (f: { id: string; name: string }) => {
+    const name = prompt('Rename folder', f.name);
+    if (!name?.trim() || name.trim() === f.name) return;
+    await api(`/api/project-folders/${f.id}`, { method: 'PATCH', body: { name } }).then(reload, () => {});
+  };
+  const deleteFolder = async (f: { id: string; name: string }, count: number) => {
+    const kept = count === 1 ? ' Its project stays and goes back to "No folder".' : count ? ` Its ${count} projects stay and go back to "No folder".` : '';
+    if (!confirm(`Delete the folder "${f.name}"?${kept}`)) return;
+    await api(`/api/project-folders/${f.id}`, { method: 'DELETE' }).then(reload, () => {});
+  };
+
+  const dragProps = (folderId: string) => ({
+    onDragOver: (e: DragEvent) => {
+      if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      setDropOn(folderId);
+    },
+    onDragLeave: (e: DragEvent) => {
+      if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) setDropOn((d) => (d === folderId ? null : d));
+    },
+    onDrop: (e: DragEvent) => {
+      e.preventDefault();
+      setDropOn(null);
+      const p = projects.find((x) => x.id === e.dataTransfer.getData(DRAG_TYPE));
+      if (p) onMove(p, folderId);
+    },
+  });
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          className="input max-w-sm min-w-48 flex-1 py-1 text-sm"
+          type="search"
+          placeholder="Search projects (name, description, folder)…"
+          aria-label="Search projects"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+        />
+        <label className="flex items-center gap-1 text-xs text-slate-400">
+          Sort
+          <select className="input w-auto py-1 text-xs" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+            {(Object.keys(SORTS) as Sort[]).map((s) => (
+              <option key={s} value={s}>
+                {SORTS[s]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="flex overflow-hidden rounded-md border border-[#30363d] text-xs" role="group" aria-label="View">
+          {(['cards', 'list'] as const).map((v) => (
+            <button key={v} className={`px-2 py-1 ${view === v ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`} aria-pressed={view === v} onClick={() => setView(v)}>
+              {v === 'cards' ? '▦ Cards' : '☰ List'}
+            </button>
+          ))}
+        </div>
+        <span className="ml-auto" />
+        <button className="btn-ghost px-3 py-1 text-sm" onClick={newFolder}>
+          ＋ New folder
+        </button>
+        <button className="btn px-3 py-1 text-sm" onClick={onNew}>
+          ＋ New project
+        </button>
+      </div>
+      {q && groups.length === 0 && <p className="text-sm text-slate-500">Nothing matches “{q}”.</p>}
+      {groups.map((g) => {
+        const key = g.id || '-';
+        const shut = !q && closed.includes(key);
+        return (
+          <section key={key} className={`rounded-md border ${dropOn === g.id ? 'border-indigo-400 bg-indigo-950/30' : 'border-transparent'}`} {...dragProps(g.id)}>
+            <div className="group flex min-h-8 items-center gap-2 rounded px-1 hover:bg-[#161b22]">
+              <button
+                className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-semibold tracking-wide text-slate-400 uppercase"
+                aria-expanded={!shut}
+                aria-label={`${g.name}, ${g.items.length} project${g.items.length === 1 ? '' : 's'}`}
+                onClick={() => setClosed(shut ? closed.filter((f) => f !== key) : [...closed, key])}
+              >
+                <span className="w-3">{shut ? '▸' : '▾'}</span>
+                <span className="truncate">{g.id ? `📁 ${g.name}` : g.name}</span>
+                <span className="font-normal text-slate-600">{g.items.length}</span>
+              </button>
+              {g.id && (
+                <span className="flex gap-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+                  <button className="btn-ghost px-2 py-0.5 text-xs" onClick={() => renameFolder(g)}>
+                    Rename
+                  </button>
+                  <button className="btn-ghost px-2 py-0.5 text-xs text-red-300" onClick={() => deleteFolder(g, g.items.length)}>
+                    Delete
+                  </button>
+                </span>
+              )}
+            </div>
+            {!shut &&
+              (g.items.length === 0 ? (
+                <p className="px-6 py-2 text-xs text-slate-600">Empty: drag projects here, or use a project's folder menu.</p>
+              ) : view === 'cards' ? (
+                <div className="grid gap-2 p-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                  {g.items.map((p) => (
+                    <ProjectItem key={p.id} p={p} folders={folders} onOpen={onOpen} onMove={onMove} card />
+                  ))}
+                </div>
+              ) : (
+                <div className="divide-y divide-[#21262d] p-1">
+                  {g.items.map((p) => (
+                    <ProjectItem key={p.id} p={p} folders={folders} onOpen={onOpen} onMove={onMove} />
+                  ))}
+                </div>
+              ))}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function ProjectItem({ p, folders, onOpen, onMove, card }: { p: Project; folders: ProjectFolder[]; onOpen: (p: Project) => void; onMove: (p: Project, folderId: string) => void; card?: boolean }) {
+  const meta: ReactNode = (
+    <>
+      {p.outside && <span className="text-sky-400">{p.outside} · </span>}
+      {p.files} files · {size(p.sizeBytes)} · changed {ago(p.updatedAt)}
+      {p.githubRepo && ` · ${p.githubRepo}`}
+      {p.owner && ` · ${p.owner}`}
+    </>
+  );
+  const common = {
+    draggable: true,
+    onDragStart: (e: DragEvent) => {
+      e.dataTransfer.setData(DRAG_TYPE, p.id);
+      e.dataTransfer.effectAllowed = 'move';
+    },
+    onClick: () => onOpen(p),
+    onKeyDown: (e: KeyboardEvent) => e.key === 'Enter' && e.target === e.currentTarget && onOpen(p),
+    role: 'button',
+    tabIndex: 0,
+    title: `${p.name}${p.description ? `\n${p.description}` : ''}\nCreated ${when(p.createdAt).toLocaleString()}`,
+  };
+  const menu = <MoveMenu folders={folders} value={p.folderId && folders.some((f) => f.id === p.folderId) ? p.folderId : LOOSE} onMove={(id) => onMove(p, id)} />;
+  if (card)
+    return (
+      <div {...common} className="card flex cursor-pointer flex-col gap-1 p-3 hover:border-indigo-500/60 focus:border-indigo-400 focus:outline-none">
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1 truncate font-medium text-slate-100">{p.name}</div>
+          {menu}
+        </div>
+        <p className="line-clamp-2 min-h-8 text-xs text-slate-400">{p.description || <span className="text-slate-600">No description</span>}</p>
+        <div className="truncate text-[11px] text-slate-500">{meta}</div>
+      </div>
+    );
+  return (
+    <div {...common} className="flex cursor-pointer items-center gap-3 rounded px-2 py-1.5 text-sm hover:bg-[#161b22] focus:bg-[#161b22] focus:outline-none">
+      <span className="w-48 shrink-0 truncate font-medium text-slate-100">{p.name}</span>
+      <span className="hidden min-w-0 flex-1 truncate text-xs text-slate-400 md:block">{p.description}</span>
+      <span className="ml-auto shrink-0 truncate text-xs text-slate-500">{meta}</span>
+      {menu}
+    </div>
+  );
+}
+
+/** The New project form: a name (required, unique for you), an optional description (saved as README.md) and folder. */
+function NewProjectForm({ folders, onCreated, onCancel }: { folders: ProjectFolder[]; onCreated: (p: Project, folderId?: string) => void; onCancel: () => void }) {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [folderId, setFolderId] = useState(LOOSE);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async (e?: FormEvent) => {
@@ -111,7 +343,7 @@ function NewProjectForm({ onCreated, onCancel }: { onCreated: (p: Project) => vo
     setBusy(true);
     setError('');
     try {
-      onCreated(await api<Project>('/api/projects', { body: { name: name.trim(), description: description.trim() || undefined }, quiet: true }));
+      onCreated(await api<Project>('/api/projects', { body: { name: name.trim(), description: description.trim() || undefined }, quiet: true }), folderId || undefined);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -119,7 +351,7 @@ function NewProjectForm({ onCreated, onCancel }: { onCreated: (p: Project) => vo
     }
   };
   return (
-    <form className="card space-y-2 p-3" onSubmit={submit} onKeyDown={(e) => e.key === 'Escape' && onCancel()}>
+    <form className="card max-w-lg space-y-2 p-3" onSubmit={submit} onKeyDown={(e) => e.key === 'Escape' && onCancel()}>
       <h3 className="text-sm font-semibold">New project</h3>
       <label className="block space-y-1 text-xs text-slate-400">
         <span>Name</span>
@@ -129,6 +361,19 @@ function NewProjectForm({ onCreated, onCancel }: { onCreated: (p: Project) => vo
         <span>Description (optional, saved as README.md)</span>
         <textarea className="input min-h-16 py-1 text-sm" maxLength={4000} placeholder="What is this project for?" value={description} onChange={(e) => setDescription(e.target.value)} />
       </label>
+      {folders.length > 0 && (
+        <label className="block space-y-1 text-xs text-slate-400">
+          <span>Folder</span>
+          <select className="input py-1 text-sm" value={folderId} onChange={(e) => setFolderId(e.target.value)}>
+            <option value={LOOSE}>No folder</option>
+            {folders.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {error && <p className="text-xs text-red-300">{error}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" className="btn-ghost px-3 py-1 text-sm" onClick={onCancel}>
@@ -210,7 +455,7 @@ function ProjectView({ project, onChanged, onDeleted }: { project: Project; onCh
           </button>
         ))}
       </nav>
-      {sub === 'files' && <FilesTab project={project} files={files} folders={folders} reload={() => (loadTree(), onChanged())} />}
+      {sub === 'files' && <FilesTab project={project} files={files} folders={folders} previewUrl={previewUrl} reload={() => (loadTree(), onChanged())} />}
       {sub === 'preview' && <PreviewTab files={files} previewUrl={previewUrl} reload={loadTree} />}
       {sub === 'history' && <HistoryTab project={project} />}
       {sub === 'github' && <GithubTab project={project} onChanged={() => (loadTree(), onChanged())} />}
@@ -219,43 +464,117 @@ function ProjectView({ project, onChanged, onDeleted }: { project: Project; onCh
   );
 }
 
-function FilesTab({ project, files, folders, reload }: { project: Project; files: ProjectFile[]; folders: string[]; reload: () => void }) {
+
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|ico|bmp|svg)$/i;
+const MEDIA_EXT = /\.(mp4|webm|mp3|wav|ogg)$/i;
+type Kind = 'image' | 'html' | 'media' | 'text' | 'other';
+const kindOf = (f: ProjectFile): Kind => (IMAGE_EXT.test(f.path) ? 'image' : /\.html?$/i.test(f.path) ? 'html' : MEDIA_EXT.test(f.path) ? 'media' : f.text ? 'text' : 'other');
+const ICON: Record<Kind, string> = { image: '🖼', html: '🌐', media: '🎞', text: '📄', other: '📦' };
+const encPath = (p: string) => p.split('/').map(encodeURIComponent).join('/');
+
+interface TreeDir {
+  name: string;
+  path: string;
+  dirs: TreeDir[];
+  files: ProjectFile[];
+  count: number;
+}
+
+/** Files and (also empty) folders as a tree: folders first, each sorted by name. */
+function buildTree(files: ProjectFile[], folders: string[]): TreeDir {
+  const root: TreeDir = { name: '', path: '', dirs: [], files: [], count: 0 };
+  const dirOf = (path: string): TreeDir => {
+    if (!path) return root;
+    const i = path.lastIndexOf('/');
+    const parent = dirOf(i < 0 ? '' : path.slice(0, i));
+    let d = parent.dirs.find((x) => x.path === path);
+    if (!d) parent.dirs.push((d = { name: path.slice(i + 1), path, dirs: [], files: [], count: 0 }));
+    return d;
+  };
+  folders.forEach(dirOf);
+  for (const f of files) {
+    const i = f.path.lastIndexOf('/');
+    dirOf(i < 0 ? '' : f.path.slice(0, i)).files.push(f);
+  }
+  const finish = (d: TreeDir): number => {
+    d.dirs.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    d.files.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
+    return (d.count = d.files.length + d.dirs.reduce((n, x) => n + finish(x), 0));
+  };
+  finish(root);
+  return root;
+}
+
+/**
+ * The project's files as a tree: open a file to edit it (text), see it (pictures, media) or run it sandboxed (HTML);
+ * download one file, one folder or the whole project as a zip.
+ */
+function FilesTab({ project, files, folders, previewUrl, reload }: { project: Project; files: ProjectFile[]; folders: string[]; previewUrl: string; reload: () => void }) {
   const [open, setOpen] = useState<string>();
-  const [text, setText] = useState('');
+  const [mode, setMode] = useState<'preview' | 'code'>('preview');
+  const [text, setText] = useState<string>();
   const [saved, setSaved] = useState('');
   const [filter, setFilter] = useState('');
+  const [toggled, setToggled] = useState<Set<string>>(new Set());
+  const [n, setN] = useState(0);
   const base = `/api/projects/${project.id}`;
   const enc = encodeURIComponent;
+  const dirty = text !== undefined && text !== saved;
+  const file = files.find((f) => f.path === open);
+  const kind = file ? kindOf(file) : undefined;
+  const download = (path: string) => `${base}/file?path=${enc(path)}&raw=1`;
+  const previewOf = (path: string) => (previewUrl ? `${previewUrl}${encPath(path)}` : '');
 
-  const openFile = async (f: ProjectFile) => {
-    if (open && text !== saved && !confirm('Leave without saving?')) return;
-    if (!f.text) {
-      window.open(`${base}/file?path=${enc(f.path)}&raw=1`, '_blank');
-      return;
-    }
+  // A small project shows every folder open; a big one starts folded (a click turns either way).
+  const defaultOpen = files.length <= 60;
+  const isOpen = (path: string) => !!filter || defaultOpen !== toggled.has(path);
+  const toggle = (path: string) =>
+    setToggled((t) => {
+      const next = new Set(t);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+
+  const loadText = async (path: string) => {
     try {
-      const r = await api<{ text: string }>(`${base}/file?path=${enc(f.path)}`);
-      setOpen(f.path);
+      const r = await api<{ text: string }>(`${base}/file?path=${enc(path)}`);
       setText(r.text);
       setSaved(r.text);
     } catch {}
   };
+  const openFile = async (f: ProjectFile) => {
+    if (dirty && !confirm('Leave without saving?')) return;
+    const k = kindOf(f);
+    setOpen(f.path);
+    setText(undefined);
+    setSaved('');
+    setMode(k === 'text' ? 'code' : 'preview');
+    if (k === 'text') await loadText(f.path);
+  };
+  const showCode = async () => {
+    setMode('code');
+    if (open && text === undefined && file?.text) await loadText(open);
+  };
   const save = async () => {
-    if (!open) return;
+    if (!open || text === undefined) return;
     try {
       await api(`${base}/file?path=${enc(open)}`, { method: 'PUT', body: { text } });
       setSaved(text);
+      setN((x) => x + 1);
       toast('Saved', 'ok');
       reload();
     } catch {}
   };
-  const newFile = async () => {
-    const path = prompt('New file (path in the project)', 'index.html');
+  const newFile = async (dir = '') => {
+    const path = prompt('New file (path in the project)', `${dir ? `${dir}/` : ''}index.html`);
     if (!path) return;
     try {
       await api(`${base}/file?path=${enc(path)}`, { method: 'PUT', body: { text: '' } });
       reload();
       setOpen(path);
+      setMode('code');
       setText('');
       setSaved('');
     } catch {}
@@ -268,9 +587,9 @@ function FilesTab({ project, files, folders, reload }: { project: Project; files
     const to = prompt('Move or rename to', from);
     if (to && to !== from) await api(`${base}/move`, { body: { from, to } }).then(() => (open === from && setOpen(to), reload()), () => {});
   };
-  const remove = async (path: string) => {
-    if (!confirm(`Delete ${path}?`)) return;
-    await api(`${base}/file?path=${enc(path)}`, { method: 'DELETE' }).then(() => (open === path && setOpen(undefined), reload()), () => {});
+  const remove = async (path: string, folder?: TreeDir) => {
+    if (!confirm(folder ? `Delete the folder ${path} and the ${folder.count} file${folder.count === 1 ? '' : 's'} in it?` : `Delete ${path}?`)) return;
+    await api(`${base}/file?path=${enc(path)}`, { method: 'DELETE' }).then(() => ((open === path || (folder && open?.startsWith(`${path}/`))) && setOpen(undefined), reload()), () => {});
   };
   const uploadFiles = async (list: FileList) => {
     const folder = prompt('Upload into which folder? (empty: the top)', '') ?? '';
@@ -285,13 +604,65 @@ function FilesTab({ project, files, folders, reload }: { project: Project; files
     reload();
   };
 
-  const shown = useMemo(() => files.filter((f) => !filter || f.path.toLowerCase().includes(filter.toLowerCase())), [files, filter]);
-  const emptyFolders = folders.filter((d) => !files.some((f) => f.path.startsWith(`${d}/`)));
+  const tree = useMemo(() => {
+    const words = filter.toLowerCase();
+    return words ? buildTree(files.filter((f) => f.path.toLowerCase().includes(words)), []) : buildTree(files, folders);
+  }, [files, folders, filter]);
+
+  const action = 'rounded px-1 text-slate-400 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-white';
+  const renderDir = (d: TreeDir, depth: number): ReactNode => (
+    <>
+      {d.dirs.map((x) => (
+        <div key={x.path}>
+          <div className="group flex items-center gap-1 py-0.5 pr-2 text-xs hover:bg-[#161b22]" style={{ paddingLeft: 6 + depth * 14 }}>
+            <button className="flex min-w-0 flex-1 items-center gap-1 text-left text-slate-300" aria-expanded={isOpen(x.path)} onClick={() => toggle(x.path)} title={x.path}>
+              <span className="w-3 text-slate-500">{isOpen(x.path) ? '▾' : '▸'}</span>
+              <span className="truncate">📁 {x.name}</span>
+              <span className="text-slate-600">{x.count}</span>
+            </button>
+            {x.count > 0 && (
+              <a className={action} href={`${base}/zip?folder=${enc(x.path)}`} title={`Download ${x.path} as .zip`} aria-label={`Download ${x.path} as zip`}>
+                ⬇
+              </a>
+            )}
+            <button className={action} onClick={() => newFile(x.path)} title="New file here" aria-label={`New file in ${x.path}`}>
+              ＋
+            </button>
+            <button className={`${action} text-red-400`} onClick={() => remove(x.path, x)} title="Delete folder" aria-label={`Delete ${x.path}`}>
+              ✕
+            </button>
+          </div>
+          {isOpen(x.path) && renderDir(x, depth + 1)}
+        </div>
+      ))}
+      {d.files.map((f) => (
+        <div key={f.path} className={`group flex items-center gap-1 py-0.5 pr-2 text-xs ${open === f.path ? 'bg-[#21262d]' : 'hover:bg-[#161b22]'}`} style={{ paddingLeft: 6 + depth * 14 + 16 }}>
+          <button className="flex min-w-0 flex-1 items-center gap-1 text-left font-mono text-slate-200" title={f.path} onClick={() => openFile(f)}>
+            <span className="font-sans">{ICON[kindOf(f)]}</span>
+            <span className="truncate">{filter ? f.path : f.path.split('/').pop()}</span>
+          </button>
+          <span className="shrink-0 text-slate-500">{size(f.size)}</span>
+          <a className={action} href={download(f.path)} title="Download" aria-label={`Download ${f.path}`}>
+            ⬇
+          </a>
+          <button className={action} onClick={() => move(f.path)} title="Move or rename" aria-label={`Move or rename ${f.path}`}>
+            ✎
+          </button>
+          <button className={`${action} text-red-400`} onClick={() => remove(f.path)} title="Delete" aria-label={`Delete ${f.path}`}>
+            ✕
+          </button>
+        </div>
+      ))}
+    </>
+  );
+
+  const canPreview = kind === 'image' || kind === 'html' || kind === 'media';
+  const canCode = !!file?.text;
   return (
     <div className="flex flex-col gap-3 lg:flex-row">
       <div className="space-y-2 lg:w-80 lg:shrink-0">
         <div className="flex flex-wrap gap-1">
-          <button className="btn-ghost text-xs" onClick={newFile}>
+          <button className="btn-ghost text-xs" onClick={() => newFile()}>
             New file
           </button>
           <button className="btn-ghost text-xs" onClick={newFolder}>
@@ -301,63 +672,109 @@ function FilesTab({ project, files, folders, reload }: { project: Project; files
             Upload files
             <input type="file" multiple hidden onChange={(e) => e.target.files && uploadFiles(e.target.files)} />
           </label>
+          {!filter && folders.length > 0 && (
+            <button className="btn-ghost text-xs" onClick={() => setToggled(defaultOpen ? new Set(folders) : new Set())} title="Fold every folder">
+              Fold all
+            </button>
+          )}
         </div>
-        <input className="input py-1 text-xs" placeholder="Filter…" value={filter} onChange={(e) => setFilter(e.target.value)} />
-        <div className="max-h-[65vh] overflow-auto rounded border border-[#30363d]">
-          {shown.length === 0 && emptyFolders.length === 0 && <p className="p-2 text-xs text-slate-500">No files yet.</p>}
-          {shown.map((f) => {
-            const depth = f.path.split('/').length - 1;
-            return (
-              <div key={f.path} className={`group flex items-center gap-1 px-2 py-0.5 text-xs ${open === f.path ? 'bg-[#21262d]' : 'hover:bg-[#161b22]'}`} style={{ paddingLeft: 8 + depth * 12 }}>
-                <button className="min-w-0 flex-1 truncate text-left font-mono text-slate-200" title={f.path} onClick={() => openFile(f)}>
-                  {depth ? <span className="text-slate-500">{f.path.split('/').slice(0, -1).join('/')}/</span> : null}
-                  {f.path.split('/').pop()}
-                </button>
-                <span className="shrink-0 text-slate-500">{size(f.size)}</span>
-                <button className="hidden text-slate-400 hover:text-white group-hover:inline" onClick={() => move(f.path)} title="Move or rename">
-                  ✎
-                </button>
-                <button className="hidden text-red-400 group-hover:inline" onClick={() => remove(f.path)} title="Delete">
-                  ✕
-                </button>
-              </div>
-            );
-          })}
-          {emptyFolders.map((d) => (
-            <div key={d} className="group flex items-center gap-1 px-2 py-0.5 text-xs text-slate-500">
-              <span className="flex-1 font-mono">{d}/ (empty)</span>
-              <button className="hidden text-red-400 group-hover:inline" onClick={() => remove(d)}>
-                ✕
-              </button>
-            </div>
-          ))}
+        <input className="input py-1 text-xs" type="search" placeholder="Filter files…" aria-label="Filter files" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <div className="max-h-[65vh] overflow-auto rounded border border-[#30363d] py-1">
+          {tree.count === 0 && tree.dirs.length === 0 && <p className="p-2 text-xs text-slate-500">{filter ? 'No file matches.' : 'No files yet.'}</p>}
+          {renderDir(tree, 0)}
         </div>
+        <p className="text-[11px] text-slate-500">
+          {files.length} files · {size(files.reduce((s, f) => s + f.size, 0))} ·{' '}
+          <a className="text-sky-400 hover:underline" href={`${base}/zip`}>
+            download all as .zip
+          </a>
+        </p>
       </div>
       <div className="min-w-0 flex-1 space-y-2">
-        {open ? (
+        {open && file ? (
           <>
-            <div className="flex items-center gap-2">
-              <span className="truncate font-mono text-sm">{open}</span>
-              {text !== saved && <span className="text-xs text-amber-300">not saved</span>}
-              <button className="btn ml-auto px-3 py-1 text-sm" disabled={text === saved} onClick={save}>
-                Save
-              </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="truncate font-mono text-sm" title={open}>
+                {open}
+              </span>
+              <span className="text-xs text-slate-500">{size(file.size)}</span>
+              {dirty && <span className="text-xs text-amber-300">not saved</span>}
+              <span className="ml-auto" />
+              {canPreview && canCode && (
+                <div className="flex overflow-hidden rounded-md border border-[#30363d] text-xs" role="group" aria-label="Show">
+                  <button className={`px-2 py-1 ${mode === 'preview' ? 'bg-[#21262d] text-white' : 'text-slate-400'}`} aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>
+                    Preview
+                  </button>
+                  <button className={`px-2 py-1 ${mode === 'code' ? 'bg-[#21262d] text-white' : 'text-slate-400'}`} aria-pressed={mode === 'code'} onClick={showCode}>
+                    Code
+                  </button>
+                </div>
+              )}
+              {canPreview && mode === 'preview' && previewUrl && (
+                <a className="btn-ghost text-xs" href={previewOf(open)} target="_blank" rel="noreferrer noopener">
+                  Open ↗
+                </a>
+              )}
+              <a className="btn-ghost text-xs" href={download(open)}>
+                ⬇ Download
+              </a>
+              {mode === 'code' && canCode && (
+                <button className="btn px-3 py-1 text-sm" disabled={!dirty} onClick={save}>
+                  Save
+                </button>
+              )}
             </div>
-            <textarea
-              className="input min-h-[60vh] font-mono text-xs leading-5"
-              spellCheck={false}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-                  e.preventDefault();
-                  save();
-                }
-              }}
-            />
+            {mode === 'preview' && kind === 'image' && previewUrl && (
+              <div className="flex min-h-48 items-center justify-center rounded border border-[#30363d] bg-[repeating-conic-gradient(#1f2937_0%_25%,#111827_0%_50%)] bg-[length:16px_16px] p-3">
+                <img key={`${open}-${n}`} src={previewOf(open)} alt={open} className="max-h-[65vh] max-w-full object-contain" />
+              </div>
+            )}
+            {mode === 'preview' && kind === 'html' && previewUrl && (
+              <>
+                <iframe key={`${open}-${n}`} title={`Preview of ${open}`} src={previewOf(open)} sandbox="allow-scripts allow-forms allow-modals" className="h-[65vh] w-full rounded border border-[#30363d] bg-white" />
+                <p className="text-[11px] text-slate-500">Runs sandboxed: the page can't use your HiveMind login.</p>
+              </>
+            )}
+            {mode === 'preview' &&
+              kind === 'media' &&
+              previewUrl &&
+              (/\.(mp3|wav|ogg)$/i.test(open) ? (
+                <audio key={open} controls src={previewOf(open)} className="w-full" />
+              ) : (
+                <video key={open} controls src={previewOf(open)} className="max-h-[65vh] max-w-full rounded border border-[#30363d]" />
+              ))}
+            {mode === 'code' &&
+              canCode &&
+              (text === undefined ? (
+                <p className="text-sm text-slate-400">Loading…</p>
+              ) : (
+                <textarea
+                  className="input min-h-[60vh] font-mono text-xs leading-5"
+                  spellCheck={false}
+                  aria-label={`Contents of ${open}`}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+                      e.preventDefault();
+                      save();
+                    }
+                  }}
+                />
+              ))}
+            {kind === 'other' && (
+              <div className="card space-y-2 text-sm text-slate-400">
+                <p>No preview for this kind of file.</p>
+                <a className="btn inline-block px-3 py-1 text-sm" href={download(open)}>
+                  ⬇ Download {open.split('/').pop()}
+                </a>
+              </div>
+            )}
           </>
         ) : (
-          <p className="text-sm text-slate-400">Pick a file to edit it. Workflows change files with the Write files block; each change shows under History.</p>
+          <p className="text-sm text-slate-400">
+            Pick a file to see or edit it: pictures and HTML pages show a preview, text files open in the editor. Workflows change files with the Write files block; each change shows under History.
+          </p>
         )}
       </div>
     </div>

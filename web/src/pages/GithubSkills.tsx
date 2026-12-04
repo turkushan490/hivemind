@@ -1,8 +1,8 @@
 import type { GithubSettings, Skill } from '@hivemind/shared';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
-import { useOnUnlockChange, useUnlock } from '../unlock';
+import { useOnUnlockFlip, useUnlock } from '../unlock';
 
 /** Settings → GitHub: your token (never shown again) and who commits. */
 export function GithubPanel({ active }: { active: boolean }) {
@@ -94,7 +94,7 @@ Instructions for the model…
 /** The Skills tab: SKILL.md folders (like Claude skills) that AI model blocks can follow. */
 export function SkillsPanel({ active, isAdmin }: { active: boolean; isAdmin: boolean }) {
   const [skills, setSkills] = useState<Skill[]>([]);
-  const [open, setOpen] = useState<{ skill: Skill; path: string; text: string; saved: string }>();
+  const [open, setOpen] = useState<OpenFile>();
   const [gh, setGh] = useState({ repo: '', path: '', ref: '' });
   const load = () => api<Skill[]>('/api/skills', { quiet: true }).then(setSkills).catch(() => {});
   useEffect(() => {
@@ -104,8 +104,10 @@ export function SkillsPanel({ active, isAdmin }: { active: boolean; isAdmin: boo
   const unlock = useUnlock();
   const [lockNew, setLockNew] = useState(false);
   const lockQ = unlock.unlocked && lockNew ? 'hidden=1' : '';
-  useOnUnlockChange(() => {
-    setOpen(undefined);
+  // Only on a real flip (the unlock sync fires on every focus and once a minute): a locked skill's file closes when
+  // it locks; anything else stays open with its unsaved text.
+  useOnUnlockFlip((unlocked) => {
+    if (!unlocked) setOpen((cur) => (cur?.skill.hidden ? undefined : cur));
     void load();
   });
 
@@ -137,21 +139,72 @@ export function SkillsPanel({ active, isAdmin }: { active: boolean; isAdmin: boo
     const payload = await Promise.all(files.map(async (f) => ({ path: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name, data: await b64(f) })));
     return send(JSON.stringify({ files: payload }), 'application/json');
   };
+  // ---- The editor: stays open (with its unsaved text) until Save, Cancel/Close, or opening another file ----
+  const dirty = !!open && open.text !== open.saved;
+  const discardOk = () => !dirty || confirm(`${open!.skill.name}/${open!.path} has unsaved changes. Throw them away?`);
   const openFile = async (skill: Skill, path: string) => {
+    if (open?.skill.id === skill.id && open.path === path) return;
+    if (!discardOk()) return;
     try {
       const r = await api<{ text: string }>(`/api/skills/${skill.id}/file?path=${encodeURIComponent(path)}`);
       setOpen({ skill, path, text: r.text, saved: r.text });
     } catch {}
   };
+  const closeFile = () => discardOk() && setOpen(undefined);
+  const [saving, setSaving] = useState(false);
   const saveFile = async () => {
-    if (!open) return;
+    if (!open || saving || open.text === open.saved) return;
+    const sent = open;
+    setSaving(true);
     try {
-      const skill = await api<Skill>(`/api/skills/${open.skill.id}/file`, { method: 'PUT', body: { path: open.path, text: open.text } });
-      setOpen({ ...open, skill, saved: open.text });
+      const skill = await api<Skill>(`/api/skills/${sent.skill.id}/file`, { method: 'PUT', body: { path: sent.path, text: sent.text } });
+      // Text typed while saving stays (and stays marked unsaved).
+      setOpen((cur) => (cur && cur.skill.id === sent.skill.id && cur.path === sent.path ? { ...cur, skill, saved: sent.text } : cur));
       toast('Saved', 'ok');
+      load();
+    } catch {
+    } finally {
+      setSaving(false);
+    }
+  };
+  const addFile = async (s: Skill) => {
+    const path = prompt('New file in this skill', 'reference.md')?.trim();
+    if (!path) return;
+    try {
+      await api(`/api/skills/${s.id}/file`, { method: 'PUT', body: { path, text: '' } });
+      load();
+      await openFile(s, path);
+    } catch {}
+  };
+  const deleteFile = async () => {
+    if (!open || !confirm(`Delete ${open.skill.name}/${open.path}?`)) return;
+    try {
+      await api<Skill>(`/api/skills/${open.skill.id}/file?path=${encodeURIComponent(open.path)}`, { method: 'DELETE' });
+      setOpen(undefined);
       load();
     } catch {}
   };
+  // Ctrl+S (Cmd+S) saves while this tab shows an open file; leaving the page with unsaved text asks first.
+  const saveRef = useRef(saveFile);
+  saveRef.current = saveFile;
+  const isOpen = !!open;
+  useEffect(() => {
+    if (!active || !isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void saveRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, isOpen]);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
 
   return (
     <div className="space-y-4">
@@ -241,7 +294,11 @@ export function SkillsPanel({ active, isAdmin }: { active: boolean; isAdmin: boo
               <p className="text-xs text-slate-400">{s.description}</p>
               <div className="flex flex-wrap gap-x-2 text-xs">
                 {s.files.map((f) => (
-                  <button key={f.path} className="font-mono text-sky-400 hover:underline" onClick={() => openFile(s, f.path)}>
+                  <button
+                    key={f.path}
+                    className={`font-mono hover:underline ${open?.skill.id === s.id && open.path === f.path ? 'text-white underline' : 'text-sky-400'}`}
+                    onClick={() => void openFile(s, f.path)}
+                  >
                     {f.path}
                   </button>
                 ))}
@@ -250,10 +307,7 @@ export function SkillsPanel({ active, isAdmin }: { active: boolean; isAdmin: boo
                 {(s.mine || isAdmin) && (
                   <button
                     className="btn-ghost px-2 py-0.5 text-xs"
-                    onClick={async () => {
-                      const path = prompt('New file in this skill', 'reference.md');
-                      if (path) await api(`/api/skills/${s.id}/file`, { method: 'PUT', body: { path, text: '' } }).then(load, () => {});
-                    }}
+                    onClick={() => void addFile(s)}
                   >
                     Add file
                   </button>
@@ -272,7 +326,10 @@ export function SkillsPanel({ active, isAdmin }: { active: boolean; isAdmin: boo
                   </button>
                 )}
                 {(s.mine || isAdmin) && (
-                  <button className="btn-ghost px-2 py-0.5 text-xs text-red-300" onClick={() => confirm(`Delete the skill ${s.name}?`) && api(`/api/skills/${s.id}`, { method: 'DELETE' }).then(() => (setOpen(undefined), load()), () => {})}>
+                  <button className="btn-ghost px-2 py-0.5 text-xs text-red-300" onClick={() =>
+                      confirm(`Delete the skill ${s.name}${open?.skill.id === s.id && dirty ? ' (and the unsaved changes in it)' : ''}?`) &&
+                      api(`/api/skills/${s.id}`, { method: 'DELETE' }).then(() => (setOpen((cur) => (cur?.skill.id === s.id ? undefined : cur)), load()), () => {})
+                    }>
                     Delete
                   </button>
                 )}
@@ -280,40 +337,112 @@ export function SkillsPanel({ active, isAdmin }: { active: boolean; isAdmin: boo
             </div>
           ))}
         </div>
-        <div>
+        <div className="min-w-0">
           {open ? (
-            <div className="space-y-2">
-              <div className="flex items-center gap-2">
-                <span className="font-mono text-sm">
-                  {open.skill.name}/{open.path}
-                </span>
-                {open.text !== open.saved && <span className="text-xs text-amber-300">not saved</span>}
-                {(open.skill.mine || isAdmin) && open.path !== 'SKILL.md' && (
-                  <button
-                    className="btn-ghost ml-auto px-2 py-0.5 text-xs text-red-300"
-                    onClick={() => api<Skill>(`/api/skills/${open.skill.id}/file?path=${encodeURIComponent(open.path)}`, { method: 'DELETE' }).then(() => (setOpen(undefined), load()), () => {})}
-                  >
-                    Delete file
-                  </button>
-                )}
-                {(open.skill.mine || isAdmin) && (
-                  <button className={`btn px-3 py-1 text-sm ${open.path === 'SKILL.md' ? 'ml-auto' : ''}`} disabled={open.text === open.saved} onClick={saveFile}>
-                    Save
-                  </button>
-                )}
-              </div>
-              <textarea
-                className="input min-h-[60vh] font-mono text-xs leading-5"
-                spellCheck={false}
-                readOnly={!open.skill.mine && !isAdmin}
-                value={open.text}
-                onChange={(e) => setOpen({ ...open, text: e.target.value })}
-              />
-            </div>
+            <SkillEditor
+              open={open}
+              files={(skills.find((x) => x.id === open.skill.id) ?? open.skill).files}
+              canEdit={open.skill.mine || isAdmin}
+              saving={saving}
+              onText={(text) => setOpen((cur) => cur && { ...cur, text })}
+              onPick={(path) => void openFile(open.skill, path)}
+              onSave={() => void saveFile()}
+              onClose={closeFile}
+              onAddFile={() => void addFile(open.skill)}
+              onDeleteFile={() => void deleteFile()}
+            />
           ) : (
             <p className="text-sm text-slate-400">Pick a file of a skill to read or edit it.</p>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+type OpenFile = { skill: Skill; path: string; text: string; saved: string };
+
+/**
+ * One open skill file: the skill's files on the left, a big monospace editor, Save and Cancel. Purely controlled by
+ * the Skills panel, so a re-render or a refreshed skill list never resets the text.
+ */
+function SkillEditor(p: {
+  open: OpenFile;
+  files: { path: string; size: number }[];
+  canEdit: boolean;
+  saving: boolean;
+  onText: (text: string) => void;
+  onPick: (path: string) => void;
+  onSave: () => void;
+  onClose: () => void;
+  onAddFile: () => void;
+  onDeleteFile: () => void;
+}) {
+  const { open } = p;
+  const dirty = open.text !== open.saved;
+  const lines = open.text.split('\n').length;
+  return (
+    <div className="card flex h-[calc(100vh-7rem)] min-h-[28rem] flex-col gap-2 p-3 lg:sticky lg:top-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 truncate font-mono text-sm" title={`${open.skill.name}/${open.path}`}>
+          <span className="text-slate-400">{open.skill.name}/</span>
+          {open.path}
+        </span>
+        {dirty && (
+          <span className="flex items-center gap-1 text-xs text-amber-300" title="Unsaved changes">
+            <span className="inline-block h-2 w-2 rounded-full bg-amber-400" /> unsaved
+          </span>
+        )}
+        {!p.canEdit && <span className="rounded bg-slate-500/20 px-1.5 text-xs text-slate-300">read only</span>}
+        <span className="ml-auto" />
+        {p.canEdit && open.path !== 'SKILL.md' && (
+          <button className="btn-ghost px-2 py-0.5 text-xs text-red-300" onClick={p.onDeleteFile}>
+            Delete file
+          </button>
+        )}
+        <button className="btn-ghost px-3 py-1 text-sm" onClick={p.onClose} title={dirty ? 'Throw the changes away and close' : 'Close'}>
+          {dirty ? 'Cancel' : 'Close'}
+        </button>
+        {p.canEdit && (
+          <button className="btn px-3 py-1 text-sm" disabled={!dirty || p.saving} onClick={p.onSave} title="Save (Ctrl+S)">
+            {p.saving ? 'Saving…' : 'Save'}
+          </button>
+        )}
+      </div>
+      <div className="flex min-h-0 flex-1 gap-2">
+        {(p.files.length > 1 || p.canEdit) && (
+          <nav className="flex w-44 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-[#30363d] pr-2">
+            {p.files.map((f) => (
+              <button
+                key={f.path}
+                className={`truncate rounded px-2 py-1 text-left font-mono text-xs ${f.path === open.path ? 'bg-[#21262d] text-white' : 'text-slate-300 hover:bg-[#21262d]'}`}
+                title={f.path}
+                onClick={() => p.onPick(f.path)}
+              >
+                {f.path === open.path && dirty ? '● ' : ''}
+                {f.path}
+              </button>
+            ))}
+            {p.canEdit && (
+              <button className="mt-1 rounded px-2 py-1 text-left text-xs text-sky-400 hover:bg-[#21262d]" onClick={p.onAddFile}>
+                ＋ Add file
+              </button>
+            )}
+          </nav>
+        )}
+        <textarea
+          className="input h-full min-h-0 flex-1 resize-none font-mono text-xs leading-5"
+          spellCheck={false}
+          readOnly={!p.canEdit}
+          value={open.text}
+          onChange={(e) => p.onText(e.target.value)}
+        />
+      </div>
+      <div className="flex gap-3 text-xs text-slate-500">
+        <span>
+          {lines} lines · {open.text.length} characters
+        </span>
+        {p.canEdit && <span className="ml-auto">Ctrl+S saves</span>}
       </div>
     </div>
   );

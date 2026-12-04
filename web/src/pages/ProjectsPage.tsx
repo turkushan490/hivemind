@@ -1,5 +1,5 @@
 import type { BuildResult, GitStatus, Project, ProjectChange, ProjectFile } from '@hivemind/shared';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
 import { ChangeRow } from '../components/PausePanel';
@@ -26,7 +26,7 @@ async function upload(url: string, body: Blob, type: string) {
 export function ProjectsPage({ active }: { active: boolean }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [selected, setSelected] = useStored<string>('projects.selected', '');
-  const [name, setName] = useState('');
+  const [creating, setCreating] = useState(false);
   const load = () =>
     api<Project[]>('/api/projects', { quiet: true })
       .then((ps) => {
@@ -39,25 +39,23 @@ export function ProjectsPage({ active }: { active: boolean }) {
   }, [active]);
   const project = projects.find((p) => p.id === selected);
 
-  const create = async () => {
-    if (!name.trim()) return;
-    try {
-      const p = await api<Project>('/api/projects', { body: { name } });
-      setName('');
-      await load();
-      setSelected(p.id);
-    } catch {}
+  const created = async (p: Project) => {
+    setCreating(false);
+    await load();
+    setSelected(p.id);
+    toast(`Project ${p.name} made`, 'ok');
   };
 
   return (
     <div className="flex flex-col gap-4 md:flex-row">
       <aside className="space-y-2 md:w-60 md:shrink-0">
-        <div className="flex gap-1">
-          <input className="input py-1 text-sm" placeholder="New project name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && create()} />
-          <button className="btn shrink-0 px-2 py-1 text-sm" onClick={create}>
-            Add
+        {creating ? (
+          <NewProjectForm onCreated={created} onCancel={() => setCreating(false)} />
+        ) : (
+          <button className="btn w-full py-1.5 text-sm" onClick={() => setCreating(true)}>
+            ＋ New project
           </button>
-        </div>
+        )}
         {projects.length === 0 && <p className="text-sm text-slate-400">No projects yet. A project is a folder of files (a website) that workflows read, write, build and push.</p>}
         {projects.map((p) => (
           <button
@@ -82,8 +80,65 @@ export function ProjectsPage({ active }: { active: boolean }) {
           }}
         />
       </aside>
-      <div className="min-w-0 flex-1">{project ? <ProjectView key={project.id} project={project} onChanged={load} onDeleted={() => (setSelected(''), load())} /> : <p className="text-sm text-slate-400">Pick or add a project.</p>}</div>
+      <div className="min-w-0 flex-1">
+        {project ? (
+          <ProjectView key={project.id} project={project} onChanged={load} onDeleted={() => (setSelected(''), load())} />
+        ) : (
+          <div className="space-y-2 text-sm text-slate-400">
+            <p>Pick a project on the left, or make a new one.</p>
+            {!creating && (
+              <button className="btn px-3 py-1 text-sm" onClick={() => setCreating(true)}>
+                ＋ New project
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
+  );
+}
+
+/** The New project form: a name (required, unique for you) and an optional description, saved as its README.md. */
+function NewProjectForm({ onCreated, onCancel }: { onCreated: (p: Project) => void; onCancel: () => void }) {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (busy) return;
+    if (!name.trim()) return setError('Give the project a name');
+    setBusy(true);
+    setError('');
+    try {
+      onCreated(await api<Project>('/api/projects', { body: { name: name.trim(), description: description.trim() || undefined }, quiet: true }));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="card space-y-2 p-3" onSubmit={submit} onKeyDown={(e) => e.key === 'Escape' && onCancel()}>
+      <h3 className="text-sm font-semibold">New project</h3>
+      <label className="block space-y-1 text-xs text-slate-400">
+        <span>Name</span>
+        <input className="input py-1 text-sm" autoFocus maxLength={80} placeholder="My website" value={name} onChange={(e) => (setName(e.target.value), setError(''))} />
+      </label>
+      <label className="block space-y-1 text-xs text-slate-400">
+        <span>Description (optional, saved as README.md)</span>
+        <textarea className="input min-h-16 py-1 text-sm" maxLength={4000} placeholder="What is this project for?" value={description} onChange={(e) => setDescription(e.target.value)} />
+      </label>
+      {error && <p className="text-xs text-red-300">{error}</p>}
+      <div className="flex justify-end gap-2">
+        <button type="button" className="btn-ghost px-3 py-1 text-sm" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="submit" className="btn px-3 py-1 text-sm" disabled={busy || !name.trim()}>
+          {busy ? 'Making…' : 'Create'}
+        </button>
+      </div>
+    </form>
   );
 }
 

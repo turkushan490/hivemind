@@ -75,6 +75,31 @@ describe('projects', () => {
     expect(change.diff).toContain('+ <p>New</p>');
   });
 
+  it('creates a project from the New project form: validates the name and description, refuses a name in use', async () => {
+    const bare = await newProject('a', '  Fresh site  ');
+    expect(bare).toMatchObject({ name: 'Fresh site', files: 0 });
+    expect(await tree('a', bare.id)).toEqual([]);
+    const listed = (await api('a', 'GET', '/api/projects')).json() as Project[];
+    expect(listed.map((x) => x.id)).toContain(bare.id);
+
+    const withText = await api('a', 'POST', '/api/projects', { name: 'Blog', description: 'A small blog.' });
+    expect(withText.statusCode, withText.body).toBe(200);
+    const blog = withText.json() as Project;
+    expect(await tree('a', blog.id)).toEqual(['README.md']);
+    expect((await read('a', blog.id, 'README.md')).text).toBe('# Blog\n\nA small blog.\n');
+
+    for (const bad of [{}, { name: '' }, { name: '   ' }, { name: { x: 1 } }, { name: 'Ok', description: 5 }, { name: 'Ok', description: 'x'.repeat(4001) }]) {
+      const res = await api('a', 'POST', '/api/projects', bad);
+      expect(res.statusCode, JSON.stringify(bad).slice(0, 60)).toBe(400);
+      expect((res.json() as { error: string }).error).toBeTruthy();
+    }
+    // The same name (any case) again is refused for that user, but another user may use it.
+    const again = await api('a', 'POST', '/api/projects', { name: 'fresh SITE' });
+    expect(again.statusCode).toBe(409);
+    expect((again.json() as { error: string }).error).toContain('already');
+    expect((await api('b', 'POST', '/api/projects', { name: 'Fresh site' })).statusCode).toBe(200);
+  });
+
   it.skipIf(process.platform === 'win32')('refuses links that lead out of the project', async () => {
     const p = await newProject('a', 'Links');
     const root = projects.rootOf(p);

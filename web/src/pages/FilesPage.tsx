@@ -2,7 +2,7 @@ import { useEffect, useState, type DragEvent } from 'react';
 import { api } from '../api';
 import { fileUrl, SitePreview } from '../components/AnswerView';
 import { toast } from '../notify';
-import { useOnUnlockChange, useUnlock } from '../unlock';
+import { useOnUnlockFlip, useUnlock } from '../unlock';
 
 interface FileEntry {
   path: string;
@@ -36,7 +36,7 @@ export function FilesPage({ active, isAdmin = false }: { active: boolean; isAdmi
     if (active) load();
   }, [active]);
   // Unlock mode switched: hidden files come or go.
-  useOnUnlockChange(() => {
+  useOnUnlockFlip(() => {
     setOpen(null);
     void load();
   });

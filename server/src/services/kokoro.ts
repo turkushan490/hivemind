@@ -1,11 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
 import { logError } from '../errors.js';
+import { downloadFile } from './download.js';
 
 /**
  * Built-in text to speech: Kokoro (82M, open weights) inside this container, behind the OpenAI /audio/speech API.
@@ -55,11 +54,8 @@ const IDLE_MS = 30 * 60_000;
 
 async function fetchFile(url: string, file: string) {
   if (state.download) return state.download(url, file);
-  const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(15 * 60_000) });
-  if (!res.ok || !res.body) throw new Error(`Downloading ${url}: HTTP ${res.status}`);
-  const part = `${file}.part`;
-  await pipeline(Readable.fromWeb(res.body as never), createWriteStream(part));
-  renameSync(part, file);
+  // Resumes, retries with back-off and checks the size (services/download.ts).
+  await downloadFile({ url, dest: file, what: `Downloading ${url.split('/').pop()}` });
 }
 
 /** The model files, downloaded once into /data/kokoro. */

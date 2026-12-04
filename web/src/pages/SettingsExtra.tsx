@@ -526,7 +526,7 @@ export function VoicePanel(props: { isAdmin: boolean; active: boolean }) {
 
 interface WhisperStatus {
   available: boolean;
-  models: { id: string; name: string; sizeMb: number; note: string; pick?: boolean; downloaded: boolean; downloading?: { got: number; total: number }; selected: boolean }[];
+  models: { id: string; name: string; sizeMb: number; note: string; pick?: boolean; downloaded: boolean; downloading?: { got: number; total: number; note?: string }; error?: string; selected: boolean }[];
 }
 
 /**
@@ -565,6 +565,12 @@ function WhisperLibrary({ isAdmin, selected, onSelect, api: base = '/api/voice/w
                 {isSel && m.downloaded && <span className="ml-1 text-xs text-indigo-300">· in use</span>}
               </div>
               <div className="truncate text-xs text-slate-400">{m.note}</div>
+              {m.downloading?.note && (
+                <div className="truncate text-xs text-amber-300" title={m.downloading.note}>
+                  {m.downloading.note}
+                </div>
+              )}
+              {!m.downloading && m.error && <div className="text-xs break-words text-red-300">Download failed: {m.error}</div>}
             </button>
             {m.downloading ? (
               <div className="w-28 shrink-0">

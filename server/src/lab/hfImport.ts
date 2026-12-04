@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import { readCapped, timeoutSignal } from '../services/net.js';
 import { addItems, DM_DATASET, getDataset, parseCsv, type NewItem } from './datasets.js';
 import { token } from './hf.js';
+import { withRetries } from '../services/download.js';
 
 /**
  * Import a public Hugging Face dataset into a text / chat dataset. Two routes:
@@ -569,7 +570,13 @@ async function runImport(job: Job, info: RepoInfo, convert: Convert, limit: numb
         job.file = i + 1;
         let text: string;
         try {
-          text = (await readCapped(await hfGet(fileUrl(repo, file), signal, 30 * 60_000), limits.fileBytes, file)).toString('utf8');
+          // A file that breaks off halfway (the CDN drops the connection) is fetched again; hfGet already retries
+          // 429 / 5xx and stops on gated, so only body errors without an HTTP status come back here.
+          const got = await withRetries(async () => readCapped(await hfGet(fileUrl(repo, file), signal, 30 * 60_000), limits.fileBytes, file), {
+            signal,
+            classify: (e) => ({ retryable: !(e as HfError).status && !/too big|can't reach/.test(String((e as Error).message)) }),
+          });
+          text = got.toString('utf8');
         } catch (err) {
           if (signal.aborted) throw err;
           throw new Error(`Stopped at file ${file}: ${(err as Error).message}`);

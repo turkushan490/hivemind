@@ -9,7 +9,7 @@ type Status = { state: 'checking' } | { state: 'ok'; total: number; free: number
 
 const GROUPS: { title: string; hint: string; ids: string[] }[] = [
   { title: 'Free', hint: 'Local models and cloud providers with a free key — no credit card.', ids: ['ollama', 'openrouter', 'groq', 'gemini'] },
-  { title: 'Paid', hint: 'Pay per use with your own key.', ids: ['anthropic', 'openai', 'opencode-zen'] },
+  { title: 'Paid', hint: 'Pay per use or a subscription, with your own key.', ids: ['anthropic', 'openai', 'opencode-go', 'opencode-zen'] },
   { title: 'Other', hint: 'Any OpenAI-compatible server (LM Studio, vLLM, LiteLLM, Azure, ...).', ids: ['custom'] },
   {
     title: 'Decisions',
@@ -261,6 +261,13 @@ function ProviderCard(props: {
 
       {showForm && (
         <div className="space-y-2">
+          {preset.steps && preset.steps.length > 0 && (
+            <ol className="list-decimal space-y-0.5 pl-5 text-xs text-slate-400">
+              {preset.steps.map((s) => (
+                <li key={s}>{s}</li>
+              ))}
+            </ol>
+          )}
           {askUrl && <input className="input" placeholder={preset.baseUrl || 'http://server:port/v1'} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />}
           {(preset.needsKey || preset.id === 'custom') && (
             <input className="input" type="password" placeholder={preset.needsKey ? 'API key' : 'API key (optional)'} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />

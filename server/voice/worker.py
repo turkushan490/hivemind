@@ -155,7 +155,16 @@ def load_model(device: str):
         from huggingface_hub import snapshot_download
 
         log(f"downloading {MODEL_ID} to {local}")
-        snapshot_download(MODEL_ID, local_dir=local)
+        # snapshot_download resumes what it has: a broken-off download is tried again (8 tries, 1 … 60 s apart).
+        for attempt in range(1, 9):
+            try:
+                snapshot_download(MODEL_ID, local_dir=local, etag_timeout=30)
+                break
+            except Exception as err:  # noqa: BLE001
+                if attempt == 8 or "gated" in str(err).lower() or "401" in str(err) or "No space left" in str(err):
+                    raise
+                log(f"download of {MODEL_ID} failed ({err}), retrying ({attempt + 1}/8)")
+                time.sleep(min(60, 2 ** (attempt - 1)))
     if device == "cpu":
         torch.set_num_threads(max(4, (os.cpu_count() or 8) // 2))
     # float32: the T4 can't run this model in float16 (sampling breaks).

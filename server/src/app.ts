@@ -6,6 +6,7 @@ import { accessRoutes } from './api/access.js';
 import { activityRoutes } from './api/activity.js';
 import { authRoutes, viewerGuard } from './api/auth.js';
 import { builderRoutes } from './api/builder.js';
+import { chatSettingsRoutes } from './api/chatSettings.js';
 import { colibriRoutes } from './api/colibri.js';
 import { robotRoutes } from './api/robots.js';
 import { exportRoutes } from './api/exports.js';
@@ -126,6 +127,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   libraryRoutes(app);
   settingsRoutes(app);
   builderRoutes(app);
+  chatSettingsRoutes(app);
   fileRoutes(app);
   exportRoutes(app);
   v1Routes(app);

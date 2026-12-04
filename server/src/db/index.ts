@@ -448,6 +448,15 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (owner_id, id)
   );
   `,
+  `
+  -- Settings → Chat: which model the chat agent picks per difficulty level, for locked and unlocked chats.
+  -- One JSON row per owner (ChatModelSettings in @hivemind/shared chat.ts); missing = sane defaults.
+  CREATE TABLE chat_model_settings (
+    owner_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    settings TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  `,
 ];
 
 export const db = new DatabaseSync(join(config.dataDir, 'hivemind.db'));

@@ -448,6 +448,37 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (owner_id, id)
   );
   `,
+  `
+  -- HiveMind Chat (own chat, not HiveBot): chats per owner, kept until deleted for good; deleted_at = in the trash.
+  CREATE TABLE chats (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT 'New chat',
+    title_set INTEGER NOT NULL DEFAULT 0,
+    lock TEXT NOT NULL DEFAULT 'locked',
+    preset TEXT NOT NULL DEFAULT 'chat',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    attachments TEXT NOT NULL DEFAULT '[]',
+    artifacts TEXT NOT NULL DEFAULT '[]',
+    deleted_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX chats_owner ON chats(owner_id, deleted_at, updated_at);
+  CREATE TABLE chat_messages (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    images TEXT,
+    meta TEXT,
+    events TEXT,
+    compacted INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX chat_messages_chat ON chat_messages(chat_id, seq);
+  `,
 ];
 
 export const db = new DatabaseSync(join(config.dataDir, 'hivemind.db'));

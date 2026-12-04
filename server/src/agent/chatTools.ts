@@ -30,7 +30,17 @@ export function chatTools(o: {
   designWorkflow?: (x: { ownerId: string; modelId: string; message: string; signal: AbortSignal }) => Promise<WorkflowDesign>;
 }): AgentTool[] {
   const { user, chat } = o;
-  const project = (v: unknown) => findProject(user, str(v, 'the project name'));
+  // Models copy what they saw earlier: a name, an id, or a preview link (/api/projects/preview/<id>.<time>.<sig>/…).
+  const project = (v: unknown) => {
+    const raw = str(v, 'the project name');
+    try {
+      return findProject(user, raw);
+    } catch (e) {
+      const id = raw.replace(/^.*\/api\/projects\/preview\//, '').split(/[./]/)[0];
+      if (id && id !== raw) return findProject(user, id);
+      throw e;
+    }
+  };
   const record = (projectId: string, change: Parameters<typeof recordChanges>[1][number]) => {
     try {
       recordChanges(projectId, [change], `chat: ${chat.title}`.slice(0, 80));

@@ -339,6 +339,23 @@ describe('chat agent — tools', () => {
     const last = m.reqs.at(-1)!;
     expect(last.messages.filter((x) => x.role === 'tool').map((x) => x.content)).toEqual(['Created project (id p1)', 'Wrote it']);
   });
+  it('a cut-off tool call (Ollama 500 "invalid tool call arguments") is retried, not the end of the answer', async () => {
+    const log: string[] = [];
+    let failed = 0;
+    const inner = toolModel([[{ name: 'write_file', arguments: '{"project":"G","path":"index.html","content":"<h1>hi</h1>"}' }]]);
+    const stream: ChatAgentDeps['stream'] = async function* (o, modelId, req, signal) {
+      if (modelId !== 'p/plan' && req.tools?.length && failed === 0) {
+        failed++;
+        throw new Error('Ollama: llama-server returned invalid tool call arguments for "write_file": unexpected end of JSON input');
+      }
+      yield* inner.stream(o, modelId, req, signal);
+    };
+    const evs = await turn('make the site', deps({ stream, tools: () => projectTools(log) }));
+    expect(log).toEqual(['write index.html']);
+    expect(evs.some((e) => e.type === 'error')).toBe(false);
+    expect(evs.some((e) => e.type === 'status' && /tool call came out broken/.test(e.text))).toBe(true);
+    expect(inner.reqs.at(-1)!.numCtx).toBe(32768);
+  });
   it('the same tool call twice in a row is not run again', async () => {
     const log: string[] = [];
     const same = [{ name: 'create_project', arguments: '{"name":"A"}' }];

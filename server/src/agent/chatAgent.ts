@@ -340,6 +340,9 @@ function historyMessages(history: ChatTurnMessage[]): ChatMessage[] {
   return out;
 }
 
+/** The context window a chat turn asks for (Ollama's num_ctx; others ignore it). */
+export const CHAT_CONTEXT = 32768;
+
 const MODE_LEVEL: Record<ChatMode, ChatLevel> = { fast: 'easy', normal: 'normal', deep: 'hard', ultra: 'hard', plan: 'normal' };
 const MODE_LABEL: Record<ChatMode, string> = { fast: 'Fast', normal: 'Normal', deep: 'Deep thinking', ultra: 'Ultra', plan: 'Plan first' };
 const PLAN_NOTE = `PLAN-FIRST MODE: do NOT use tools and do not build anything yet. Write a short numbered plan of what you will make and how (files, steps, models), then ask the user "Shall I go ahead?". When the user's message is an OK to a plan you wrote ("yes", "go", "do it"), carry out that plan with your tools.`;
@@ -692,6 +695,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       const t0 = Date.now();
       const short = model.split('/').slice(1).join('/') || model;
       let convo = messages;
+      let brokenCalls = 0;
       for (let step = 1; step <= maxSteps; step++) {
         const split = new ThinkSplitter();
         let stepText = '';
@@ -713,62 +717,99 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         };
         const calls = new Map<number, ToolCall>();
         let phase: '' | 'thinking' | 'writing' = '';
-        const req: ChatRequest = { model, messages: convo, ...(think !== undefined && { think }), ...(tools.length && { tools: tools.map((t) => t.def) }) };
+        // Room to work: many local models ship with an 8k window, which a chat with tools (whole files as arguments)
+        // fills up — the output is then cut off mid tool call. 32k fits a 9B model on a 16 GB card.
+        const req: ChatRequest = {
+          model,
+          messages: convo,
+          // Desk models already run with a far bigger window: asking for 32k would reload them smaller.
+          ...(!/(^|\/)hivemind-desk-/i.test(model) && { numCtx: CHAT_CONTEXT }),
+          ...(think !== undefined && { think }),
+          ...(tools.length && { tools: tools.map((t) => t.def) }),
+        };
         const waitStart = Date.now();
-        for await (const chunk of ticking(deps.stream(ownerId, model, req, signal), 5000)) {
-          if (signal.aborted) break;
-          if (chunk.type === 'tick') {
-            if (!phase) {
-              const secs = Math.round((Date.now() - waitStart) / 1000);
-              yield {
-                type: 'status',
-                text:
-                  step === 1 && attempt === 1
-                    ? `Loading ${short}${sizeNote} and reading the conversation… ${secs}s — big models can take a few minutes, please wait`
-                    : `Working on the next step… ${secs}s`,
-              };
+        let brokenCall = '';
+        let lastChunk = Date.now();
+        try {
+          for await (const chunk of ticking(deps.stream(ownerId, model, req, signal), 5000)) {
+            if (signal.aborted) break;
+            if (chunk.type === 'tick') {
+              // Writing a long tool call (a whole file) streams nothing until it is done: say it is still busy.
+              const quiet = Math.round((Date.now() - lastChunk) / 1000);
+              if (phase && quiet >= 10) yield { type: 'status', text: `Still writing with ${short}… ${quiet}s (a whole file for a tool shows up when it is done)` };
+              if (!phase) {
+                const secs = Math.round((Date.now() - waitStart) / 1000);
+                yield {
+                  type: 'status',
+                  text:
+                    step === 1 && attempt === 1
+                      ? `Loading ${short}${sizeNote} and reading the conversation… ${secs}s — big models can take a few minutes, please wait`
+                      : `Working on the next step… ${secs}s`,
+                };
+              }
+              continue;
             }
-            continue;
+            lastChunk = Date.now();
+            if (chunk.type === 'thinking') {
+              firstAt ??= Date.now();
+              if (!phase) {
+                phase = 'thinking';
+                yield { type: 'status', text: `Thinking with ${short}…` };
+              }
+              yield { type: 'thinking', text: chunk.text };
+            } else if (chunk.type === 'token') {
+              firstAt ??= Date.now();
+              if (phase !== 'writing') {
+                phase = 'writing';
+                yield { type: 'status', text: `Writing with ${short}…` };
+              }
+              const verdict = guard.push(chunk.text);
+              if (verdict.loop) {
+                yield { type: 'loop', note: verdict.note ?? 'the answer started repeating itself — stopped it there' };
+                looped = true;
+                break;
+              }
+              outTokens++;
+              yield* pieces(split.push(chunk.text));
+            } else if (chunk.type === 'tool_call') {
+              firstAt ??= Date.now();
+              const c = calls.get(chunk.index) ?? { id: chunk.id || `call_${step}_${chunk.index}`, name: '', arguments: '' };
+              if (chunk.name) c.name = chunk.name;
+              if (chunk.arguments) c.arguments += chunk.arguments;
+              if (chunk.extra) c.extra = chunk.extra;
+              calls.set(chunk.index, c);
+            } else if (chunk.type === 'done') {
+              if (chunk.outputTokens) outTokens = (step > 1 ? outTokens : 0) + chunk.outputTokens;
+              inTokens = chunk.inputTokens;
+              genMs = (genMs ?? 0) + (chunk.genMs ?? 0);
+            } else if (chunk.type === 'note') {
+              yield { type: 'status', text: chunk.text };
+            } else if (chunk.type === 'loading') {
+              yield { type: 'status', text: `Loading ${short}${sizeNote}… big models can take a few minutes, please wait` };
+            }
           }
-          if (chunk.type === 'thinking') {
-            firstAt ??= Date.now();
-            if (!phase) {
-              phase = 'thinking';
-              yield { type: 'status', text: `Thinking with ${short}…` };
-            }
-            yield { type: 'thinking', text: chunk.text };
-          } else if (chunk.type === 'token') {
-            firstAt ??= Date.now();
-            if (phase !== 'writing') {
-              phase = 'writing';
-              yield { type: 'status', text: `Writing with ${short}…` };
-            }
-            const verdict = guard.push(chunk.text);
-            if (verdict.loop) {
-              yield { type: 'loop', note: verdict.note ?? 'the answer started repeating itself — stopped it there' };
-              looped = true;
-              break;
-            }
-            outTokens++;
-            yield* pieces(split.push(chunk.text));
-          } else if (chunk.type === 'tool_call') {
-            firstAt ??= Date.now();
-            const c = calls.get(chunk.index) ?? { id: chunk.id || `call_${step}_${chunk.index}`, name: '', arguments: '' };
-            if (chunk.name) c.name = chunk.name;
-            if (chunk.arguments) c.arguments += chunk.arguments;
-            if (chunk.extra) c.extra = chunk.extra;
-            calls.set(chunk.index, c);
-          } else if (chunk.type === 'done') {
-            if (chunk.outputTokens) outTokens = (step > 1 ? outTokens : 0) + chunk.outputTokens;
-            inTokens = chunk.inputTokens;
-            genMs = (genMs ?? 0) + (chunk.genMs ?? 0);
-          } else if (chunk.type === 'note') {
-            yield { type: 'status', text: chunk.text };
-          } else if (chunk.type === 'loading') {
-            yield { type: 'status', text: `Loading ${short}${sizeNote}… big models can take a few minutes, please wait` };
-          }
+        } catch (e) {
+          // The model wrote a tool call that is not valid JSON (often cut off): Ollama then fails the whole request.
+          // Tell the model and let it try that step again, a few times.
+          const m = (e as Error).message;
+          if (signal.aborted || !/invalid tool call|unexpected end of JSON|tool call arguments/i.test(m) || brokenCalls >= 3) throw e;
+          brokenCalls++;
+          brokenCall = m;
         }
         yield* pieces(split.flush());
+        if (brokenCall) {
+          yield { type: 'status', text: `The model's tool call came out broken — trying that step again (${brokenCalls} of 3)…` };
+          convo = [
+            ...convo,
+            ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText }] : []),
+            {
+              role: 'user',
+              content:
+                'Your last tool call was cut off (its arguments were not valid JSON). Call ONE tool at a time with valid JSON. Keep each write_file short: split a big file into a small first version and add the rest with further write_file calls if needed.',
+            },
+          ];
+          continue;
+        }
         if (signal.aborted || looped || !calls.size) break;
 
         // The model asked for tools: run them, hand back the results, and let it go on.

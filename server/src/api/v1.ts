@@ -1,17 +1,17 @@
-import type { CanvasGraph, RunEvent } from '@hivemind/shared';
+import type { CanvasGraph, LoadedModel, RunEvent } from '@hivemind/shared';
 import { rulesFor } from '../services/hivebotRules.js';
 import { pickCharacter, recordTurn, sessionFor, type Pick, type Session } from '../services/hivebotSessions.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { validateGraph } from '../engine/graph.js';
 import { checkVars } from '../engine/vars.js';
-import { cancelRun, startRun, subscribe } from '../events/runs.js';
+import { cancelRun, sameModel, startRun, subscribe } from '../events/runs.js';
 import { apiError, chatFrom, chunk, LiveText, completion, findCanvas, modelList, streamSource, usageOf, type CanvasModelRow } from '../services/openaiCompat.js';
 import { authenticate } from './auth.js';
 import { apiModelsOn, getPrefs } from './builder.js';
-import { callApiModel, isApiModel, splitModelId, toolSupport } from '../services/v1Models.js';
+import { callApiModel, isApiModel, isUncensored, splitModelId, toolSupport } from '../services/v1Models.js';
 import { routeCanvas } from '../services/canvasRouter.js';
 import { logError } from '../errors.js';
-import { allowedModelsOf, gpuFreerFor, isColibri, resolverFor, trainingFor, usableRow, usableRows } from './providers.js';
+import { adapterFor, allowedModelsOf, gpuFreerFor, isColibri, resolverFor, trainingFor, usableRow, usableRows } from './providers.js';
 import { canvasesFor, runSetup, sourceOf } from './runs.js';
 import { noteRun } from '../services/activity.js';
 import { allowedFor, notAllowed } from '../services/access.js';
@@ -46,30 +46,61 @@ export async function v1ModelData(user: Parameters<typeof canvasesFor>[0]) {
   const access = allowedFor(user);
   const providers = usableRows(user, access).filter((r) => r.enabled && r.kind !== 'comfyui' && r.kind !== 'decision');
   const lists = await Promise.allSettled(providers.map((r) => allowedModelsOf(r, access)));
-  const now = Math.floor(Date.now() / 1000);
-  const singles = lists.flatMap((l, i) =>
-    l.status !== 'fulfilled'
-      ? []
-      : l.value
-          .filter((m) => isApiModel(m, providers[i].kind))
-          .map((m) => ({
-            id: `${providers[i].id}/${m.model}`,
-            object: 'model',
-            created: now,
-            owned_by: providers[i].name,
-            name: `${m.name} · ${providers[i].name}`,
-            hivemind: {
-              kind: 'model',
-              provider: providers[i].id,
-              providerKind: kindOf(providers[i]),
-              modelName: m.name,
-              local: LOCAL_KINDS.has(kindOf(providers[i])),
-              ...(m.contextLength && { contextLength: m.contextLength }),
-              ...(m.sizeBytes && { sizeBytes: m.sizeBytes }),
-              tools: toolSupport(m, providers[i].kind, providers[i].preset),
-            },
-          })),
+  // Real RAM: what each local provider (Ollama / Colibri) holds in memory right now, from /api/ps (size / size_vram).
+  // A loaded model shows its true in-memory footprint; the rest fall back to their on-disk file size. The catalog used
+  // to surface only the on-disk `sizeBytes`, so the picker could never show how much RAM a model actually takes.
+  const loadedByProvider = new Map<string, LoadedModel[]>();
+  await Promise.all(
+    providers.map(async (r) => {
+      const load = LOCAL_KINDS.has(kindOf(r)) ? adapterFor(r).loaded : undefined;
+      if (!load) return;
+      try {
+        loadedByProvider.set(r.id, (await load()) ?? []);
+      } catch {
+        /* server down: fall back to on-disk size */
+      }
+    }),
   );
+  const now = Math.floor(Date.now() / 1000);
+  const singles = lists.flatMap((l, i) => {
+    if (l.status !== 'fulfilled') return [];
+    const r = providers[i];
+    const providerKind = kindOf(r);
+    const local = LOCAL_KINDS.has(providerKind);
+    const colibri = providerKind === 'colibri';
+    const loadedHere = loadedByProvider.get(r.id);
+    return l.value
+      .filter((m) => isApiModel(m, r.kind))
+      .map((m) => {
+        const loaded = loadedHere?.find((lm) => sameModel(lm.model, m.model));
+        // The number the UI shows as "RAM": the live loaded footprint when it's in memory, else the on-disk size.
+        const ramBytes = loaded?.sizeBytes || m.sizeBytes;
+        return {
+          id: `${r.id}/${m.model}`,
+          object: 'model',
+          created: now,
+          owned_by: r.name,
+          name: `${m.name} · ${r.name}`,
+          hivemind: {
+            kind: 'model',
+            provider: r.id,
+            providerKind,
+            modelName: m.name,
+            local,
+            // free vs paid, local vs online, and a couple of best-effort labels for grouping/filtering in the picker.
+            free: !!m.free,
+            paid: !m.free && !local,
+            ...(colibri && { colibri: true }),
+            ...(isUncensored(m.model, m.name) && { uncensored: true }),
+            ...(m.contextLength && { contextLength: m.contextLength }),
+            ...(m.sizeBytes && { sizeBytes: m.sizeBytes, diskBytes: m.sizeBytes }),
+            ...(loaded && { loaded: true, vramBytes: loaded.vramBytes }),
+            ...(ramBytes && { ramBytes }),
+            tools: toolSupport(m, r.kind, r.preset),
+          },
+        };
+      });
+  });
   return { ...list, data: [...list.data, ...singles] };
 }
 

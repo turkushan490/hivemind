@@ -6,6 +6,7 @@ import { useIsPhone } from '../phone';
 import { useStored } from '../stored';
 import { useOnUnlockChange } from '../unlock';
 import { buildChatBody, CHAT_MODES, type ChatMode, type ChatTarget } from '../chat/request';
+import { ModelPicker, type ModelPickerItem } from '../components/ModelPicker';
 
 /**
  * Track C: a personal typed chat ("like Claude's chat") in the Use area. One continuous conversation that keeps
@@ -15,13 +16,7 @@ import { buildChatBody, CHAT_MODES, type ChatMode, type ChatTarget } from '../ch
  */
 
 /** One /v1 model entry: a canvas (agent) has no `hivemind.kind`; a single model has `hivemind.kind === 'model'`. */
-interface ModelItem {
-  id: string;
-  name?: string;
-  slug?: string;
-  description?: string;
-  hivemind?: { kind?: string; local?: boolean };
-}
+type ModelItem = ModelPickerItem;
 
 interface Msg {
   role: 'user' | 'assistant' | 'note';
@@ -194,32 +189,9 @@ export function ChatPage({ active }: { active: boolean }) {
       {/* Pick an agent/model and a mode that stay active for the whole conversation. */}
       <div className="card space-y-3">
         <div className="flex flex-wrap items-end gap-3">
-          <label className="flex flex-col gap-1 text-xs text-slate-400">
+          <label className="flex min-w-60 flex-1 flex-col gap-1 text-xs text-slate-400 sm:max-w-sm">
             Chat with
-            <select
-              className="input min-w-52"
-              value={target?.id ?? ''}
-              onChange={(e) => setTargetId(e.target.value)}
-            >
-              {agents.length > 0 && (
-                <optgroup label="Agents (workflows)">
-                  {agents.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {targetName(m)}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {models.length > 0 && (
-                <optgroup label="Models">
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {targetName(m)}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
+            <ModelPicker items={items} value={target?.id ?? ''} onChange={setTargetId} storeKey="chat.modelFilter" />
           </label>
 
           {isHiveBot && (

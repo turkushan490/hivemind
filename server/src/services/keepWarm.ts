@@ -6,11 +6,14 @@ import { adapterFor, originOf, type ProviderRow } from '../api/providers.js';
 import { runLimits } from './runLimits.js';
 
 /**
- * H36.2a: models kept in RAM for good come back when Ollama throws them out.
- * Ollama can't be told "never evict this one": when a GPU model doesn't fit, it unloads the other loaded models too,
- * also a CPU-only one that frees no VRAM. Every minute, each model a canvas uses on a CPU-only Ollama provider with a
- * keepAlive of 24 hours or more is loaded again in the background when it is missing from /api/ps, with the canvas's
- * own context size (another one would be a second load).
+ * H36.2a: "desk" models — the ones kept in RAM/VRAM for good — come back when Ollama throws them out or restarts.
+ * Ollama can't be told "never evict this one", and keep_alive:-1 only lasts while the server keeps running:
+ *  - a CPU-only model is dropped when a GPU model doesn't fit (it frees no VRAM), and
+ *  - every loaded model (GPU included) is gone after an Ollama restart / reconnect.
+ * Every minute, each model a canvas uses on a local Ollama provider with a keepAlive of 24 hours or more (a desk
+ * model: "-1" / "8760h" / "24h") is loaded again in the background when it is missing from /api/ps — on the GPU for a
+ * normal provider, on the CPU (num_gpu 0) for a CPU-only one — with the canvas's own context size (another one would
+ * be a second load). This re-applies the configured keep_alive, so desk models stay loaded across an Ollama restart.
  */
 
 export interface WarmState {
@@ -41,10 +44,10 @@ interface Target {
   numCtx?: number;
 }
 
-/** Every (CPU-only provider, model, context) a canvas keeps for 24 hours or more. */
+/** Every (local Ollama provider, model, context) a canvas keeps for 24 hours or more — a desk model to re-warm. */
 export function warmTargets(): Target[] {
   const rows = new Map(
-    (db.prepare("SELECT * FROM providers WHERE kind = 'ollama' AND enabled = 1 AND local = 1 AND cpu_only = 1").all() as unknown as ProviderRow[]).map((r) => [r.id, r]),
+    (db.prepare("SELECT * FROM providers WHERE kind = 'ollama' AND enabled = 1 AND local = 1").all() as unknown as ProviderRow[]).map((r) => [r.id, r]),
   );
   if (!rows.size) return [];
   const limits = runLimits();

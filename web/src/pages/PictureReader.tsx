@@ -57,7 +57,7 @@ export function PictureReaderPanel({ isAdmin, active }: { isAdmin: boolean; acti
         ) : state.choice === 'off' ? (
           'No picture reader.'
         ) : (
-          'No local model that sees was found: pull one in Settings → Download models (gemma4:e2b is small and fast).'
+          'No local model that sees was found: pull one in Settings → Models (gemma4:e2b is small and fast).'
         )}
       </p>
     </div>

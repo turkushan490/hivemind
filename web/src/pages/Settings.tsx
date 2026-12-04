@@ -5,6 +5,7 @@ import { useStored } from '../stored';
 import { ColibriPanel } from './Colibri';
 import { RobotsPanel } from './Robots';
 import { Models } from './Models';
+import { ChatSettingsPanel } from './ChatSettings';
 import { Providers } from './Providers';
 import { BuilderSettings, HomeAssistantPanel, HuggingFacePanel, VoicePanel, MemorySettings, OpenAIApiSettings, SearchSettingsPanel, TrainingPanel, RunLimitsPanel, NightWorkPanel } from './SettingsExtra';
 import { Tokens } from './Tokens';
@@ -19,7 +20,8 @@ type Role = 'admin' | 'user' | 'viewer';
 
 const SECTIONS = {
   providers: 'AI providers',
-  models: 'Download models',
+  models: 'Models',
+  chat: 'Chat',
   colibri: 'Colibri',
   robots: 'Robots & installers',
   builder: 'Builder AI',
@@ -82,6 +84,7 @@ export function Settings({ role, meId, active, onWizard }: { role: Role; meId: s
         {panel('providers', <Providers isAdmin={isAdmin} />)}
         {panel('unlock', <UnlockPinPanel />)}
         {panel('models', <Models active={active && section === 'models'} />)}
+        {panel('chat', <ChatSettingsPanel active={active && section === 'chat'} />)}
         {panel('colibri', <ColibriPanel active={active && section === 'colibri'} />)}
         {panel('robots', <RobotsPanel active={active && section === 'robots'} />)}
         {panel('builder', <BuilderSettings active={active && section === 'builder'} onWizard={onWizard} />)}

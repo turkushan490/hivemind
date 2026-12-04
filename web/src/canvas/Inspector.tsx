@@ -3,7 +3,7 @@ import { useContext } from 'react';
 import { Clock, elapsedOf, IDLE, STATE_LABEL, STATE_TEXT, type NodeView, type RunFinal } from '../run/state';
 import type { HiveFlowNode } from './HiveNode';
 import { NODE_META } from './meta';
-import { ModelPicker } from './ModelPicker';
+import { ModelPicker } from '../components/ModelPicker';
 import { AnswerView } from '../components/AnswerView';
 import { BlockSettings } from './BlockSettings';
 import { GpuBar, WorkBar } from './NodeBars';

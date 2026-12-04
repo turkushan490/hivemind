@@ -4,6 +4,7 @@ import { api } from '../api';
 import { toast } from '../notify';
 import { useStored } from '../stored';
 import { filePattern, folderName } from './ColibriLibrary';
+import { ModelTagsPanel } from './ModelTags';
 
 /** Ollama architecture families colibri's engines read from a GGUF (qwen36 engine: Qwen3/3.5/3.6/3.8, Flint, LFM3). */
 const COLIBRI_FAMILIES = /^(qwen3|qwen3moe|qwen35|qwen35moe|qwen3next|qwen4exp|lfm2|lfm2moe|lfm3|flint|olmoe|deepseek2|glm4moe)$/i;
@@ -61,8 +62,18 @@ const SIZE_FILTERS = {
 } as const;
 type SizeFilter = keyof typeof SIZE_FILTERS;
 
+/** Settings → Models: every model with its tags, then downloading models into Ollama. */
+export function Models({ active, canEdit = true }: { active: boolean; canEdit?: boolean }) {
+  return (
+    <div className="space-y-4">
+      <ModelTagsPanel active={active} canEdit={canEdit} />
+      <Downloads active={active} />
+    </div>
+  );
+}
+
 /** Download models into Ollama from the Ollama library or Hugging Face, and delete them. */
-export function Models({ active }: { active: boolean }) {
+function Downloads({ active }: { active: boolean }) {
   const [hosts, setHosts] = useState<ProviderInfo[]>([]);
   const [hostId, setHostId] = useStored('models.host', '');
   const [vram, setVram] = useStored('models.vramGb', 16);

@@ -8,6 +8,7 @@ import { authRoutes, viewerGuard } from './api/auth.js';
 import { builderRoutes } from './api/builder.js';
 import { chatRoutes } from './api/chat.js';
 import { chatSettingsRoutes } from './api/chatSettings.js';
+import { modelTagRoutes } from './api/modelTags.js';
 import { chatRoutes as chatsRoutes } from './api/chats.js';
 import { colibriRoutes } from './api/colibri.js';
 import { robotRoutes } from './api/robots.js';
@@ -131,6 +132,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   builderRoutes(app);
   chatRoutes(app);
   chatSettingsRoutes(app);
+  modelTagRoutes(app);
   fileRoutes(app);
   exportRoutes(app);
   v1Routes(app);

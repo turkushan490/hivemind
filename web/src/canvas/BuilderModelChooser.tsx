@@ -1,6 +1,6 @@
 import type { ModelInfo, ModelRef, ProviderInfo } from '@hivemind/shared';
 import { useMemo, useState } from 'react';
-import { ModelPicker } from './ModelPicker';
+import { ModelPicker } from '../components/ModelPicker';
 
 /**
  * Recommended models for the Builder: it has to write a small JSON plan, so mid-size models work best.
@@ -53,7 +53,7 @@ export function BuilderModelChooser(props: { models: ModelInfo[]; providers: Pro
           </div>
         </button>
       ))}
-      {recs.length === 0 && <p className="text-sm text-amber-300">No models yet. Download one in Settings → Download models, or connect a free provider.</p>}
+      {recs.length === 0 && <p className="text-sm text-amber-300">No models yet. Download one in Settings → Models, or connect a free provider.</p>}
       {other ? (
         <ModelPicker models={props.models} providers={props.providers} value={props.value} onChange={props.onPick} />
       ) : (

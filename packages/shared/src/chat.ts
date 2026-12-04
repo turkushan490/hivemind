@@ -69,6 +69,78 @@ export type ChatEvent =
   | { type: 'done'; message: ChatTurnMessage }
   | { type: 'error'; message: string };
 
+// ---- Presets: the kinds of chat you can start (Chat page "New chat" menu) ----
+
+/** The presets a new chat can start from. A chat keeps its `preset` (Chat.preset) for its whole life. */
+export type ChatPresetId = 'agent' | 'prompt' | 'picturePrompt' | 'chat' | 'skillMaker' | 'builder';
+
+/**
+ * One chat preset as data: both the server (how the agent behaves, where a new chat starts) and the web UI (the
+ * "New chat" menu) read this registry, so there is one source of truth.
+ */
+export interface ChatPreset {
+  id: ChatPresetId;
+  /** Short name in the menu. */
+  label: string;
+  /** One line under the label. */
+  description: string;
+  /** Whether a new chat of this preset starts locked (safe) or unlocked (uncensored + hidden skills/files/memory). */
+  defaultLock: ChatLock;
+  /** Attachments every new chat of this preset starts with (e.g. a built-in skill the preset leans on). */
+  attachments?: ChatAttachment[];
+  /** A short behaviour note the chat agent folds into its system prompt for this preset. */
+  hint: string;
+}
+
+/** The six presets a new chat can start from. */
+export const CHAT_PRESETS: ChatPreset[] = [
+  {
+    id: 'agent',
+    label: 'Agent',
+    description: 'A do-it agent: it can plan, run tools and workflows, and keep going until the job is done.',
+    defaultLock: 'locked',
+    hint: 'Act as an autonomous agent. Break the goal into steps, use the attached skills/workflows/tools, and keep working until the task is finished. Ask only when truly blocked.',
+  },
+  {
+    id: 'prompt',
+    label: 'Prompt writer',
+    description: 'Turns a rough idea into a clear, reusable text prompt.',
+    defaultLock: 'locked',
+    hint: 'Help the user craft a prompt. Draft it, explain the choices briefly, and refine on request. Return the final prompt in a fenced block.',
+  },
+  {
+    id: 'picturePrompt',
+    label: 'Photo to prompt',
+    description: 'Reads a photo you attach and writes an image-generation prompt that recreates it.',
+    defaultLock: 'locked',
+    hint: 'The user attaches a picture. Describe it precisely (subject, style, lighting, composition, colours) and output an image-generation prompt that would recreate it. If no picture is attached yet, ask for one.',
+  },
+  {
+    id: 'chat',
+    label: 'Chat',
+    description: 'A plain conversation with a good model. No tools unless you attach them.',
+    defaultLock: 'locked',
+    hint: 'Just talk with the user. Be helpful and concise. Only use tools the user has attached.',
+  },
+  {
+    id: 'skillMaker',
+    label: 'Skill maker',
+    description: 'Drafts a skill, tests it on an example, and saves it only after your OK.',
+    defaultLock: 'locked',
+    hint: 'Help the user build a skill. Always draft the skill and run a quick test on an example first, show the draft and the test result, and save it only after the user explicitly approves. Never save without an OK.',
+  },
+  {
+    id: 'builder',
+    label: 'Builder',
+    description: 'Builds and edits HiveMind workflows (canvases) for you.',
+    defaultLock: 'locked',
+    hint: 'Help the user build or edit a workflow (canvas). Propose the blocks and wiring, build it, and explain what each part does.',
+  },
+];
+
+/** The preset with this id, if any. */
+export const chatPreset = (id: string): ChatPreset | undefined => CHAT_PRESETS.find((p) => p.id === id);
+
 /** Settings → Chat: which model per level, for locked and unlocked chats ("providerId/model"). */
 export interface ChatModelSettings {
   locked: Record<ChatLevel, string>;

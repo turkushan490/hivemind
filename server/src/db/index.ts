@@ -488,6 +488,24 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_messages_chat ON chat_messages(chat_id, seq);
   `,
+  `
+  -- Projects page folders (per user) and which folder each user put a project in. Deleting a folder puts its
+  -- projects back under "No folder"; an admin's folders never change how the owner sorts their own list.
+  CREATE TABLE project_folders (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (owner_id, name COLLATE NOCASE)
+  );
+  CREATE TABLE project_placements (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    folder_id TEXT NOT NULL REFERENCES project_folders(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, project_id)
+  );
+  CREATE INDEX project_placements_folder ON project_placements(folder_id);
+  `,
 ];
 
 export const db = new DatabaseSync(join(config.dataDir, 'hivemind.db'));

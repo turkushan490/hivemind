@@ -119,6 +119,13 @@ export function thinkOf(body: Record<string, unknown>): boolean | 'high' | undef
   return e === 'high' ? 'high' : true;
 }
 
+/**
+ * Best-effort "uncensored / unfiltered" flag from a model's name (providers don't report it): the well-known
+ * uncensored lineages and the tags people put in a model name. Used only as a label/filter in the picker.
+ */
+export const isUncensored = (...names: (string | undefined)[]): boolean =>
+  /uncensored|abliterated|unfiltered|\bdolphin\b|\bnsfw\b|wizard-?vicuna|\bllama2?-?uncensored\b/i.test(names.filter(Boolean).join(' '));
+
 /** Whether a model can use tools: what the provider says, else by kind (cloud APIs and colibri can). */
 export function toolSupport(m: ModelInfo, kind: string, preset: string): boolean {
   if (m.tools !== undefined) return m.tools;

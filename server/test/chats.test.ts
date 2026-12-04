@@ -105,6 +105,58 @@ describe('chat store + API', () => {
     expect((await api('a', 'GET', `/api/chats/${c.id}`)).statusCode).toBe(404);
   });
 
+  it('exports a chat as Markdown and as a zip with its pictures and files (owner only)', async () => {
+    const c = (await api('a', 'POST', '/api/chats', { preset: 'chat', title: 'Cat pictures' })).json() as Chat;
+    const { appendMessage, addArtifacts, setAttachments } = await import('../src/services/chatStore.js');
+    const { writeUnique } = await import('../src/services/files.js');
+    const { readZip } = await import('../src/services/zip.js');
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+    const sent = writeUnique(`chats/${c.id}/upload-1.png`, png, 'a');
+    const made = writeUnique(`chats/${c.id}/cat 1.png`, png, 'a');
+    const note = writeUnique(`chats/${c.id}/notes.txt`, 'some notes', 'a');
+    appendMessage('a', c.id, { role: 'user', text: 'Make a cat like this', images: [sent] });
+    appendMessage('a', c.id, {
+      role: 'assistant',
+      text: 'Here is your cat.',
+      images: [made],
+      meta: { model: 'ollama/x', stats: { model: 'ollama/x', outputTokens: 42, seconds: 2.5, tokensPerSecond: 16.8 } },
+      events: [{ type: 'ask', question: 'Which colour?', buttons: ['Black', 'White'] }],
+    });
+    addArtifacts('a', c.id, [
+      { kind: 'image', id: made, name: 'cat 1.png', path: made },
+      { kind: 'file', id: note, name: 'notes.txt', path: note },
+    ]);
+    setAttachments('a', c.id, [{ kind: 'file', id: 'gone/missing.txt', name: 'missing.txt' }]);
+
+    const md = await api('a', 'GET', `/api/chats/${c.id}/export.md`);
+    expect(md.statusCode).toBe(200);
+    expect(md.headers['content-type']).toContain('text/markdown');
+    expect(md.headers['content-disposition']).toContain('Cat%20pictures.md');
+    expect(md.body).toContain('# Cat pictures');
+    expect(md.body).toContain('## You');
+    expect(md.body).toContain('Make a cat like this');
+    expect(md.body).toContain('_ollama/x · 42 tokens · 2.5 s · 16.8 tok/s_');
+    expect(md.body).toContain('![upload-1.png](attachments/upload-1.png)');
+    expect(md.body).toContain('![cat 1.png](pictures/cat%201.png)');
+    expect(md.body).toContain('1. Black\n2. White');
+    expect(md.body).toContain('[notes.txt](artifacts/notes.txt)');
+    expect(md.body).toContain('missing.txt _(file no longer there)_');
+
+    const zip = await api('a', 'GET', `/api/chats/${c.id}/export.zip`);
+    expect(zip.statusCode).toBe(200);
+    expect(zip.headers['content-type']).toBe('application/zip');
+    const entries = readZip(zip.rawPayload);
+    expect(entries.map((e) => e.name).sort()).toEqual(['artifacts/notes.txt', 'attachments/upload-1.png', 'chat.md', 'pictures/cat 1.png']);
+    expect(Buffer.from(entries.find((e) => e.name === 'pictures/cat 1.png')!.data).equals(png)).toBe(true);
+    expect(entries.find((e) => e.name === 'chat.md')!.data.toString()).toContain('![cat 1.png](pictures/cat%201.png)');
+
+    // Someone else's chat is not found; an unknown format is a 404 too; no login is a 401.
+    expect((await api('b', 'GET', `/api/chats/${c.id}/export.zip`)).statusCode).toBe(404);
+    expect((await api('b', 'GET', `/api/chats/${c.id}/export.md`)).statusCode).toBe(404);
+    expect((await api('a', 'GET', `/api/chats/${c.id}/export.pdf`)).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: `/api/chats/${c.id}/export.md` })).statusCode).toBe(401);
+  });
+
   it('cascades messages when a chat is deleted', async () => {
     const c = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
     const { appendMessage } = await import('../src/services/chatStore.js');

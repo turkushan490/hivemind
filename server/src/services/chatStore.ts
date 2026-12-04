@@ -1,7 +1,7 @@
 // HiveMind Chat storage (own chat, not HiveBot): chats + their messages, one owner at a time. The chat API
 // (api/chats.ts) and the chat agent turn speak the `@hivemind/shared` chat contract through this module.
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock, ChatTurnMessage } from '@hivemind/shared';
-import { unlinkSync } from 'node:fs';
+import { existsSync, unlinkSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { newId } from '../crypto.js';
 import { db } from '../db/index.js';
@@ -209,10 +209,11 @@ export function restoreChat(ownerId: string, id: string): Chat {
  * artifacts it made are removed from the data folder too. Workflow/skill artifacts belong to other subsystems
  * (a parallel lane owns their deletion), so they are only reported back, not deleted here.
  */
-export function deleteChat(ownerId: string, id: string, opts: { deleteArtifacts?: boolean } = {}): { artifacts: ChatArtifact[] } {
+export function deleteChat(ownerId: string, id: string, opts: { deleteArtifacts?: boolean; only?: string[] } = {}): { artifacts: ChatArtifact[] } {
   const row = ownRow(ownerId, id);
   const artifacts = parseList<ChatArtifact>(row.artifacts);
-  if (opts.deleteArtifacts) for (const a of artifacts) if ((a.kind === 'file' || a.kind === 'image') && a.path) safeUnlinkInData(a.path);
+  // only: the artifacts the user said yes to (per artifact); the rest stay.
+  if (opts.deleteArtifacts) for (const a of artifacts) if ((a.kind === 'file' || a.kind === 'image') && a.path && (!opts.only || opts.only.includes(a.id))) safeUnlinkInData(a.path);
   db.prepare('DELETE FROM chats WHERE id = ?').run(id);
   return { artifacts };
 }
@@ -220,8 +221,12 @@ export function deleteChat(ownerId: string, id: string, opts: { deleteArtifacts?
 /** Unlinks a path only when it resolves inside the data folder (an artifact can't point the delete at any other file). */
 function safeUnlinkInData(path: string) {
   try {
-    const full = resolve(config.dataDir, path.replace(/^[/\\]+/, ''));
-    if (full !== config.dataDir && !full.startsWith(config.dataDir + sep)) return;
+    // Chat pictures/files live in the files folder (files/chats/<id>/…); older paths were relative to the data folder.
+    const rel = path.replace(/^[/\\]+/, '');
+    const root = resolve(config.dataDir); // normalised (DATA_DIR may use / on Windows)
+    const inFiles = resolve(root, 'files', rel);
+    const full = existsSync(inFiles) ? inFiles : resolve(root, rel);
+    if (!full.startsWith(root + sep)) return;
     unlinkSync(full);
   } catch {
     // Already gone or not a file: deleting the chat still succeeds.

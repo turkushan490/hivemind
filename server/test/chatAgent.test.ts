@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { chatAgentTurn, countIn, heuristicPlan, promptBlocks, resolvePromptVars, type ChatAgentDeps, type LoopChecker, type TurnContext } from '../src/agent/chatAgent.js';
+import { chatAgentTurn, countIn, heuristicPlan, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type TurnContext } from '../src/agent/chatAgent.js';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
 const SETTINGS: ChatModelSettings = {
@@ -39,6 +39,9 @@ function fakeModels(o: { plan?: string; verify?: string[]; answers?: string[]; e
   };
   return { stream, reqs };
 }
+
+/** A real answer call (not the skill check, which uses the same model). */
+const isAnswer = (r: { modelId: string; req: ChatRequest }, id: string) => r.modelId === id && !String(r.req.messages[0]?.content ?? '').startsWith("You check an assistant's answer");
 
 const SKILL: TurnContext = { skills: [{ name: 'sfw', text: 'Start the prompt with ${main=description}. Refer to ${main} after.' }], notes: [] };
 
@@ -118,14 +121,14 @@ describe('chat agent — conversation, skills and checking', () => {
   it('sends the whole conversation so "change cat to dog" edits the last answer', async () => {
     const m = fakeModels({ answers: ['a dog on a sofa'] });
     await turn('change cat to dog', deps({ stream: m.stream }), { history: [msg('user', 'describe a cat on a sofa'), msg('assistant', 'a cat on a sofa')] });
-    const req = m.reqs.find((r) => r.modelId === 'p/normal')!.req;
+    const req = m.reqs.find((r) => isAnswer(r, 'p/normal'))!.req;
     expect(req.messages.map((x) => x.role)).toEqual(['system', 'user', 'assistant', 'user']);
     expect(req.messages[2].content).toBe('a cat on a sofa');
   });
   it('puts attached skills in the system prompt as rules', async () => {
     const m = fakeModels({ answers: ['${main=man} waves'] });
     await turn('make a prompt', deps({ stream: m.stream, context: async () => SKILL }));
-    const sys = String(m.reqs.find((r) => r.modelId === 'p/normal')!.req.messages[0].content);
+    const sys = String(m.reqs.find((r) => isAnswer(r, 'p/normal'))!.req.messages[0].content);
     expect(sys).toContain('They are RULES');
     expect(sys).toContain('<skill name="sfw">');
   });
@@ -133,7 +136,7 @@ describe('chat agent — conversation, skills and checking', () => {
     const m = fakeModels({ answers: ['a man waves', '${main=man} waves, ${main} smiles'], verify: ['{"ok":false,"problems":["Does not start with ${main=...}"]}', '{"ok":true,"problems":[]}'] });
     const evs = await turn('make a prompt', deps({ stream: m.stream, context: async () => SKILL }));
     expect(evs.filter((e) => e.type === 'redo')).toHaveLength(1);
-    const retry = m.reqs.filter((r) => r.modelId === 'p/normal')[1].req;
+    const retry = m.reqs.filter((r) => isAnswer(r, 'p/normal'))[1].req;
     expect(String(retry.messages.at(-1)!.content)).toContain('Does not start with ${main=...}');
     expect(done(evs).message.text).toBe('${main=man} waves, ${main} smiles');
     expect(done(evs).message.meta?.verified).toBe(true);
@@ -141,7 +144,7 @@ describe('chat agent — conversation, skills and checking', () => {
   it('stops after 3 tries and says what is still wrong', async () => {
     const m = fakeModels({ answers: ['bad'], verify: ['{"ok":false,"problems":["still wrong"]}'] });
     const evs = await turn('make a prompt', deps({ stream: m.stream, context: async () => SKILL }));
-    expect(m.reqs.filter((r) => r.modelId === 'p/normal')).toHaveLength(3);
+    expect(m.reqs.filter((r) => isAnswer(r, 'p/normal'))).toHaveLength(3);
     expect(evs.filter((e) => e.type === 'verify').at(-1)).toMatchObject({ ok: false });
     expect(done(evs).message.meta?.verified).toBe(false);
   });
@@ -158,13 +161,13 @@ describe('chat agent — pictures', () => {
   it('a model that can see gets the picture with the message', async () => {
     const m = fakeModels();
     await turn('who is this', deps({ stream: m.stream, pictures: () => [PIC], canSee: async () => true }), { images: ['chats/c1/a.png'] });
-    const last = m.reqs.find((r) => r.modelId === 'p/normal')!.req.messages.at(-1)!;
+    const last = m.reqs.find((r) => isAnswer(r, 'p/normal'))!.req.messages.at(-1)!;
     expect(last.images).toHaveLength(1);
   });
   it("a model that cannot see gets the picture reader's description instead", async () => {
     const m = fakeModels({ eye: 'a mechanic in blue overalls' });
     await turn('who is this', deps({ stream: m.stream, pictures: () => [PIC], canSee: async () => false }), { images: ['chats/c1/a.png'] });
-    const req = m.reqs.find((r) => r.modelId === 'p/normal')!.req;
+    const req = m.reqs.find((r) => isAnswer(r, 'p/normal'))!.req;
     expect(String(req.messages[0].content)).toContain('a mechanic in blue overalls');
     expect(req.messages.at(-1)!.images).toBeUndefined();
   });
@@ -225,5 +228,45 @@ describe('chat agent — failures keep what was written', () => {
     const evs = await turn('hello there', deps({ stream: fakeModels().stream, loopGuard: () => guard }));
     expect(evs.find((e) => e.type === 'loop')).toBeTruthy();
     expect(evs.find((e) => e.type === 'error')).toBeTruthy();
+  });
+});
+
+describe('ThinkSplitter', () => {
+  const run = (chunks: string[]) => {
+    const s = new ThinkSplitter();
+    let text = '';
+    let think = '';
+    for (const p of [...chunks.flatMap((c) => s.push(c)), ...s.flush()]) {
+      if (p.kind === 'text') text += p.text;
+      else if (p.kind === 'think') think += p.text;
+      else ((text = ''), (think += p.text));
+    }
+    return { text, think };
+  };
+  it('passes plain text through', () => expect(run(['hello ', 'world'])).toEqual({ text: 'hello world', think: '' }));
+  it('splits inline <think> tags, also when a tag is cut over two chunks', () =>
+    expect(run(['<thi', 'nk>plan it</th', 'ink>The answer'])).toEqual({ text: 'The answer', think: 'plan it' }));
+  it('moves everything before a lone </think> to thinking (Qwen style)', () =>
+    expect(run(['draft 1 ```prompt a```', ' more draft</think>\n\n', 'Final ```prompt b```'])).toEqual({ text: 'Final ```prompt b```', think: 'draft 1 ```prompt a``` more draft' }));
+  it('keeps a real < in the answer', () => expect(run(['a < b and c <', ' d'])).toEqual({ text: 'a < b and c < d', think: '' }));
+});
+
+describe('lastJson', () => {
+  it('reads the reply after thinking, skipping ${main} braces', async () => {
+    const { lastJson } = await import('../src/agent/chatAgent.js');
+    expect(lastJson('the ${main} wears {red} </think>\n{"ok":false,"problems":["x"]}')).toEqual({ ok: false, problems: ['x'] });
+    expect(lastJson('Sure: {"ok":true,"problems":[]} done')).toEqual({ ok: true, problems: [] });
+    expect(lastJson('{"a":{"b":1}}')).toEqual({ a: { b: 1 } });
+    expect(lastJson('no json ${main}')).toEqual({});
+  });
+});
+
+describe('chat agent — skills only when they fit', () => {
+  it('a plain question with a prompt skill attached is answered without the skill check', async () => {
+    const m = fakeModels({ plan: '{"level":"easy","action":"answer","skills":false,"why":"plain question"}', verify: ['{"ok":false,"problems":["not a prompt"]}'], answers: ['His cap is red.'] });
+    const evs = await turn('what colour is his cap?', deps({ stream: m.stream, context: async () => SKILL }));
+    expect(evs.filter((e) => e.type === 'redo')).toHaveLength(0);
+    expect(m.reqs.some((r) => String(r.req.messages[0]?.content ?? '').startsWith("You check an assistant's answer"))).toBe(false);
+    expect(done(evs).message.text).toBe('His cap is red.');
   });
 });

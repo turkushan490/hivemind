@@ -1,22 +1,24 @@
-import type { ChatArtifact, ChatEvent, ChatLevel } from '@hivemind/shared';
+import type { ChatEvent, ChatLevel, ChatStats } from '@hivemind/shared';
 import { useState } from 'react';
-import { AnswerView } from '../components/AnswerView';
+import { AnswerView, fileUrl } from '../components/AnswerView';
 
-/** Collapses a turn's event stream into what the page shows: a model badge, thinking, chips, notices, text and an ask. */
+/** Collapses a turn's event stream into what the page shows. */
 interface Shaped {
   model?: { model: string; level: ChatLevel; reason: string };
+  status?: string;
   thinking: string;
   text: string;
-  /** Tool / workflow / artifact chips, latest status per key. */
-  chips: { key: string; kind: 'tool' | 'workflow' | 'artifact'; label: string; status: string; detail?: string; artifact?: ChatArtifact }[];
-  notices: { kind: 'loop' | 'verify'; text: string; ok?: boolean }[];
+  chips: { key: string; kind: 'tool' | 'workflow'; label: string; status: string; detail?: string }[];
+  notices: { kind: 'loop' | 'verify' | 'redo'; text: string; ok?: boolean }[];
+  images: { path: string; name: string; prompt?: string }[];
   ask?: { question: string; buttons: string[] };
-  verified?: boolean;
+  stats?: ChatStats;
   error?: string;
+  done: boolean;
 }
 
-function shape(events: ChatEvent[]): Shaped {
-  const s: Shaped = { thinking: '', text: '', chips: [], notices: [] };
+export function shape(events: ChatEvent[]): Shaped {
+  const s: Shaped = { thinking: '', text: '', chips: [], notices: [], images: [], done: false };
   const chipAt = (key: string) => s.chips.find((c) => c.key === key);
   for (const ev of events) {
     switch (ev.type) {
@@ -26,8 +28,18 @@ function shape(events: ChatEvent[]): Shaped {
       case 'thinking':
         s.thinking += ev.text;
         break;
+      case 'status':
+        s.status = ev.text;
+        break;
       case 'model':
         s.model = { model: ev.model, level: ev.level, reason: ev.reason };
+        break;
+      case 'redo':
+        // The answer so far broke a rule and is written again: start the text over.
+        s.text = '';
+        s.thinking = '';
+        // An empty note: what came so far was the model thinking out loud (moved to Thinking), not a real redo.
+        if (ev.note) s.notices.push({ kind: 'redo', text: ev.note });
         break;
       case 'tool': {
         const key = `tool:${ev.name}`;
@@ -43,8 +55,8 @@ function shape(events: ChatEvent[]): Shaped {
         else s.chips.push({ key, kind: 'workflow', label: ev.name, status: ev.status });
         break;
       }
-      case 'artifact':
-        s.chips.push({ key: `art:${ev.artifact.kind}:${ev.artifact.id}`, kind: 'artifact', label: ev.artifact.name, status: 'made', artifact: ev.artifact });
+      case 'image':
+        s.images.push({ path: ev.path, name: ev.name, prompt: ev.prompt });
         break;
       case 'ask':
         s.ask = { question: ev.question, buttons: ev.buttons };
@@ -54,14 +66,21 @@ function shape(events: ChatEvent[]): Shaped {
         break;
       case 'verify':
         s.notices.push({ kind: 'verify', text: ev.note, ok: ev.ok });
-        s.verified = ev.ok;
         break;
-      case 'done':
-        if (!s.text.trim()) s.text = ev.message.text;
-        if (ev.message.meta?.verified !== undefined) s.verified = ev.message.meta.verified;
-        if (ev.message.meta?.buttons?.length && !s.ask) s.ask = { question: '', buttons: ev.message.meta.buttons };
-        if (ev.message.meta?.model && !s.model) s.model = { model: ev.message.meta.model, level: ev.message.meta.level ?? 'normal', reason: '' };
+      case 'stats':
+        s.stats = ev.stats;
         break;
+      case 'done': {
+        s.done = true;
+        const m = ev.message;
+        if (!s.text.trim()) s.text = m.text;
+        if (m.meta?.buttons?.length && !s.ask) s.ask = { question: '', buttons: m.meta.buttons };
+        if (m.meta?.model && !s.model) s.model = { model: m.meta.model, level: m.meta.level ?? 'normal', reason: '' };
+        if (m.meta?.stats && !s.stats) s.stats = m.meta.stats;
+        if (m.meta?.error && !s.error) s.error = m.meta.error;
+        if (!s.images.length && m.images?.length) s.images = m.images.map((p) => ({ path: p, name: p.split('/').pop() ?? p }));
+        break;
+      }
       case 'error':
         s.error = ev.message;
         break;
@@ -70,8 +89,7 @@ function shape(events: ChatEvent[]): Shaped {
   return s;
 }
 
-const ARTIFACT_GLYPH: Record<ChatArtifact['kind'], string> = { workflow: '🔧', file: '📄', image: '🖼️', skill: '🧩' };
-const STATUS_TONE: Record<string, string> = {
+const TONE: Record<string, string> = {
   start: 'border-indigo-500/40 text-indigo-200',
   running: 'border-indigo-500/40 text-indigo-200',
   done: 'border-emerald-600/40 text-emerald-200',
@@ -79,58 +97,105 @@ const STATUS_TONE: Record<string, string> = {
   error: 'border-red-700/50 text-red-200',
 };
 
-function Thinking({ text }: { text: string }) {
+const shortModel = (m: string) => {
+  const name = m.split('/').slice(1).join('/') || m;
+  return name.length > 48 ? `${name.slice(0, 46)}…` : name;
+};
+
+function Thinking({ text, live }: { text: string; live?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="rounded-md border border-[#30363d] bg-[#0d1117]/60 text-xs">
       <button className="w-full px-2 py-1 text-left text-slate-400 hover:text-slate-200" onClick={() => setOpen((o) => !o)}>
-        {open ? '▾' : '▸'} Thinking
+        {open ? '▾' : '▸'} Thinking{live ? '…' : ''} <span className="text-slate-600">({text.length} chars)</span>
       </button>
-      {open && <pre className="whitespace-pre-wrap px-2 pb-2 text-slate-400">{text}</pre>}
+      {open && <pre className="max-h-64 overflow-auto whitespace-pre-wrap px-2 pb-2 text-slate-400">{text}</pre>}
     </div>
   );
 }
 
-/**
- * Renders one assistant turn from its ChatEvents: the model badge, a collapsible thinking block, tool/workflow/artifact
- * chips, loop/verify notices, the streamed text, and ask-with-buttons. Used live and for stored messages alike.
- */
-export function TurnView({ events, live, onAnswer, onOpenArtifact }: { events: ChatEvent[]; live?: boolean; onAnswer?: (answer: string) => void; onOpenArtifact?: (a: ChatArtifact) => void }) {
+export function StatsLine({ stats }: { stats: ChatStats }) {
+  return (
+    <span className="text-[11px] text-slate-500" title={stats.model}>
+      {stats.outputTokens} tokens
+      {stats.inputTokens !== undefined && ` · ${stats.inputTokens} in`}
+      {` · ${stats.seconds}s`}
+      {stats.tokensPerSecond !== undefined && ` · ${stats.tokensPerSecond} tok/s`}
+      {stats.firstTokenSeconds !== undefined && ` · first token ${stats.firstTokenSeconds}s`}
+    </span>
+  );
+}
+
+/** One assistant turn: model, live status, thinking, chips, notices, the answer, pictures, ask buttons, stats, actions. */
+export function TurnView({
+  events,
+  live,
+  onAnswer,
+  onRetry,
+  onOpenImage,
+}: {
+  events: ChatEvent[];
+  live?: boolean;
+  onAnswer?: (answer: string) => void;
+  onRetry?: () => void;
+  onOpenImage?: (path: string) => void;
+}) {
   const s = shape(events);
-  const empty = !s.text && !s.thinking && !s.chips.length && !s.notices.length && !s.ask && !s.error;
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void navigator.clipboard?.writeText(s.text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    });
+  };
   return (
     <div className="space-y-2">
-      {s.model && (
-        <div className="inline-flex items-center gap-1 rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-xs text-slate-300" title={s.model.reason}>
-          <span className="text-indigo-300">◆</span> {s.model.model}
-          <span className="text-slate-500">· {s.model.level}</span>
-        </div>
-      )}
-      {s.thinking && <Thinking text={s.thinking} />}
+      <div className="flex flex-wrap items-center gap-2">
+        {s.model && (
+          <span className="inline-flex items-center gap-1 rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-xs text-slate-300" title={`${s.model.model}\n${s.model.reason}`}>
+            <span className="text-indigo-300">◆</span> {shortModel(s.model.model)}
+            <span className="text-slate-500">· {s.model.level}</span>
+          </span>
+        )}
+        {live && s.status && !s.error && <span className="animate-pulse text-xs text-slate-400">{s.status}</span>}
+      </div>
+      {s.thinking && <Thinking text={s.thinking} live={live && !s.text} />}
       {s.chips.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {s.chips.map((c) => (
-            <button
-              key={c.key}
-              onClick={() => c.artifact && onOpenArtifact?.(c.artifact)}
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${STATUS_TONE[c.status] ?? 'border-[#30363d] text-slate-300'} ${c.artifact ? 'cursor-pointer hover:bg-[#161b22]' : 'cursor-default'}`}
-              title={c.detail}
-            >
-              <span>{c.kind === 'artifact' && c.artifact ? ARTIFACT_GLYPH[c.artifact.kind] : c.kind === 'workflow' ? '⚙️' : '🛠️'}</span>
-              {c.label}
-              {c.status === 'start' || c.status === 'running' ? <span className="animate-pulse">…</span> : c.status === 'error' ? ' ✕' : ''}
-            </button>
+            <span key={c.key} className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${TONE[c.status] ?? 'border-[#30363d] text-slate-300'}`} title={c.detail}>
+              {c.kind === 'workflow' ? '⚙️' : '🛠️'} {c.label}
+              {c.status === 'start' || c.status === 'running' ? <span className="animate-pulse">…</span> : c.status === 'error' ? ' ✕' : ' ✓'}
+            </span>
           ))}
         </div>
       )}
       {s.notices.map((n, i) => (
-        <div key={i} className={`text-xs ${n.kind === 'verify' ? (n.ok ? 'text-emerald-300' : 'text-amber-300') : 'text-slate-400'}`}>
-          {n.kind === 'verify' ? (n.ok ? '✓ ' : '⚠ ') : '↻ '}
+        <div key={i} className={`text-xs ${n.kind === 'verify' ? (n.ok ? 'text-emerald-300' : 'text-amber-300') : n.kind === 'redo' ? 'text-amber-300/80' : 'text-slate-400'}`}>
+          {n.kind === 'verify' ? (n.ok ? '✓ ' : '⚠ ') : n.kind === 'redo' ? '↻ Writing it again: ' : '↻ '}
           {n.text}
         </div>
       ))}
-      {s.text && <AnswerView text={s.text} compact />}
-      {s.error && <div className="rounded-md border border-red-800 bg-red-950/40 p-2 text-xs text-red-200">{s.error}</div>}
+      {s.text ? <AnswerView text={s.text} compact /> : live && !s.error && <span className="text-sm text-slate-500">…</span>}
+      {s.images.length > 0 && (
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          {s.images.map((im) => (
+            <button key={im.path} className="group relative overflow-hidden rounded-lg border border-[#30363d] bg-black" onClick={() => onOpenImage?.(im.path)} title={im.prompt}>
+              <img src={fileUrl(im.path)} alt={im.name} className="aspect-[3/4] w-full object-cover transition group-hover:opacity-90" loading="lazy" />
+            </button>
+          ))}
+        </div>
+      )}
+      {s.error && (
+        <div className="flex items-start gap-2 rounded-md border border-red-800 bg-red-950/40 p-2 text-xs text-red-200">
+          <span className="flex-1">{s.error}</span>
+          {onRetry && !live && (
+            <button className="shrink-0 rounded border border-red-700 px-2 py-0.5 hover:bg-red-900/50" onClick={onRetry}>
+              ↻ Try again
+            </button>
+          )}
+        </div>
+      )}
       {s.ask && (
         <div className="space-y-1">
           {s.ask.question && <div className="text-sm text-slate-200">{s.ask.question}</div>}
@@ -143,7 +208,23 @@ export function TurnView({ events, live, onAnswer, onOpenArtifact }: { events: C
           </div>
         </div>
       )}
-      {live && empty && <span className="text-sm text-slate-500">Thinking…</span>}
+      {!live && (s.text || s.stats) && (
+        <div className="flex flex-wrap items-center gap-3 pt-1">
+          {s.stats && <StatsLine stats={s.stats} />}
+          <span className="ml-auto flex gap-1">
+            {s.text && (
+              <button className="rounded px-1.5 py-0.5 text-xs text-slate-500 hover:bg-[#21262d] hover:text-slate-200" onClick={copy} title="Copy the answer">
+                {copied ? '✓ Copied' : '⧉ Copy'}
+              </button>
+            )}
+            {onRetry && !s.error && (
+              <button className="rounded px-1.5 py-0.5 text-xs text-slate-500 hover:bg-[#21262d] hover:text-slate-200" onClick={onRetry} title="Answer this again">
+                ↻ Retry
+              </button>
+            )}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

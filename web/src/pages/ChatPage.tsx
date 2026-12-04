@@ -1,9 +1,11 @@
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock } from '@hivemind/shared';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '../notify';
 import { useIsPhone } from '../phone';
 import { useStored } from '../stored';
-import { AttachMenu } from '../chat/AttachMenu';
+import { MicButton } from '../voice';
+import { fileUrl } from '../components/AnswerView';
+import { AttachMenu, KINDS, kindForSlash, ModelChooser, type AttachKind } from '../chat/AttachMenu';
 import { TurnView } from '../chat/TurnView';
 import {
   createChat,
@@ -14,44 +16,131 @@ import {
   presetOf,
   PRESETS,
   restoreChat,
+  retryTurn,
   runTurn,
+  stopTurn,
   trashChat,
   type StoredMessage,
+  type TurnEvent,
 } from '../chat/chatApi';
 
+/** A picture waiting in the message box: a data URL (file, paste) or an http link (dragged out of another tab). */
+type Pending = { id: string; src: string };
+
+/** Big pictures are made smaller before sending (the models read ~1 megapixel anyway). */
+async function toDataUrl(file: File): Promise<string> {
+  const raw = await new Promise<string>((ok, no) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result));
+    r.onerror = () => no(r.error);
+    r.readAsDataURL(file);
+  });
+  if (file.size < 3 * 1024 * 1024 || file.type === 'image/gif') return raw;
+  const img = await new Promise<HTMLImageElement>((ok, no) => {
+    const i = new Image();
+    i.onload = () => ok(i);
+    i.onerror = no;
+    i.src = raw;
+  });
+  const scale = Math.min(1, 2048 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.width * scale);
+  c.height = Math.round(img.height * scale);
+  c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.92);
+}
+
+/** Pictures out of a drop or paste: files first, else a picture link out of the dragged HTML / URL. */
+export async function picturesFrom(dt: DataTransfer): Promise<string[]> {
+  const files = [...dt.files].filter((f) => f.type.startsWith('image/'));
+  if (files.length) return Promise.all(files.map(toDataUrl));
+  const html = dt.getData('text/html');
+  const src = html && new DOMParser().parseFromString(html, 'text/html').querySelector('img')?.getAttribute('src');
+  if (src && /^(https?:|data:image\/)/i.test(src)) return [src];
+  const url = (dt.getData('text/uri-list') || dt.getData('text/plain')).split('\n')[0]?.trim();
+  if (url && /^https?:\/\/\S+$/i.test(url) && /\.(png|jpe?g|webp|gif)(\?|#|$)/i.test(url)) return [url];
+  return [];
+}
+
+/** "/skill sf" at the end of the message: which kind and what to search. */
+function slashAt(text: string): { start: number; kind?: AttachKind; search: string } | undefined {
+  const m = text.match(/(^|\s)\/([a-zA-Z]*)(?:\s([^/\n]*))?$/);
+  if (!m) return;
+  const word = m[2];
+  const k = kindForSlash(word);
+  if (word && !k) return;
+  return { start: (m.index ?? 0) + m[1].length, ...(k && { kind: k.kind }), search: (m[3] ?? '').trimStart() };
+}
+
+const GLYPH: Record<string, string> = Object.fromEntries(KINDS.map((k) => [k.kind, k.glyph]));
+const isLink = (p: string) => p.startsWith('data:') || /^https?:/.test(p);
+
 /**
- * The HiveMind Chat page (own chat, not HiveBot): a list of chats (pinned first, plus a trash), each started from a
- * preset, with things attached by "/", a Locked/Unlocked toggle, and the streamed ChatEvents of each agent turn
- * (tokens, a model badge, thinking, tool/workflow/artifact chips, ask-with-buttons, loop/verify notices). Supersedes
- * the earlier Track-C typed chat; it streams through POST /api/chats/:id/turn.
+ * The HiveMind Chat page, laid out like a chat app: chats on the left, the conversation in the middle (only it
+ * scrolls; the message box stays at the bottom and is always usable), and on the right what is attached to this
+ * chat (model, skills, projects, memory, files, workflows) and what it made.
  */
 export function ChatPage({ active }: { active: boolean }) {
   const phone = useIsPhone();
   const [chats, setChats] = useState<Chat[] | null>(null);
   const [trash, setTrash] = useState<Chat[] | null>(null);
   const [showTrash, setShowTrash] = useState(false);
+  const [filter, setFilter] = useState('');
   const [currentId, setCurrentId] = useStored('chatv2.current', '');
   const [current, setCurrent] = useState<Chat | null>(null);
   const [messages, setMessages] = useState<StoredMessage[]>([]);
-  const [live, setLive] = useState<ChatEvent[] | null>(null); // the streaming assistant turn
+  const [live, setLive] = useState<ChatEvent[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [queue, setQueue] = useState<{ id: string; text: string; images: string[] }[]>([]);
   const [input, setInput] = useState('');
-  const [attachOpen, setAttachOpen] = useState(false);
+  const [pending, setPending] = useState<Pending[]>([]);
+  const [menu, setMenu] = useState<{ kind?: AttachKind; search: string; slashStart?: number } | null>(null);
   const [newOpen, setNewOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<Chat | null>(null);
-  const [showSidebar, setShowSidebar] = useState(!phone);
+  const [confirmEmpty, setConfirmEmpty] = useState(false);
+  const [showLeft, setShowLeft] = useState(!phone);
+  const [showRight, setShowRight] = useStored('chatv2.right', true);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [lightbox, setLightbox] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [height, setHeight] = useState<number>(600);
   const abort = useRef<(() => void) | null>(null);
-  const endRef = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const box = useRef<HTMLTextAreaElement>(null);
+  const menuKeys = useRef<((key: string) => boolean) | null>(null);
+  const newMenu = useRef<HTMLDivElement>(null);
+
+  // The "New chat" menu closes when you click anywhere else.
+  useEffect(() => {
+    if (!newOpen) return;
+    const off = (e: MouseEvent) => newMenu.current && !newMenu.current.contains(e.target as Node) && setNewOpen(false);
+    document.addEventListener('mousedown', off);
+    return () => document.removeEventListener('mousedown', off);
+  }, [newOpen]);
+
+  // The page fills the window below the top bar; only the conversation scrolls.
+  useLayoutEffect(() => {
+    if (!active) return;
+    const fit = () => root.current && setHeight(Math.max(360, window.innerHeight - root.current.getBoundingClientRect().top - (phone ? 72 : 12)));
+    fit();
+    const t = setTimeout(fit, 50);
+    window.addEventListener('resize', fit);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('resize', fit);
+    };
+  }, [active, phone, chats === null]);
 
   const loadChats = () => listChats().then(setChats).catch(() => setChats([]));
   const loadTrash = () => listChats(true).then(setTrash).catch(() => setTrash([]));
 
   useEffect(() => {
-    if (active && !chats) loadChats();
+    if (active && !chats) void loadChats();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
-  // Open the remembered (or first) chat once the list is in.
   useEffect(() => {
     if (!chats || current) return;
     const pick = chats.find((c) => c.id === currentId) ?? chats[0];
@@ -59,21 +148,47 @@ export function ChatPage({ active }: { active: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chats]);
 
+  // Follow the answer while you are at the bottom; scrolled up, it stays where you are.
   useEffect(() => {
-    if (active) endRef.current?.scrollIntoView({ block: 'end' });
-  }, [messages, live, active]);
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [messages, live, queue]);
+  const onScroll = () => {
+    const el = scroller.current;
+    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
+
+  /** Stop on the server, so it still saves and sends what it wrote; cut the line only when it doesn't answer. */
+  const stop = (hard = false) => {
+    const cut = abort.current;
+    if (!cut) return;
+    const id = current?.id;
+    if (hard || !id) {
+      cut();
+      abort.current = null;
+      return;
+    }
+    void stopTurn(id).then(
+      (r) => !r.stopped && cut(),
+      () => cut(),
+    );
+    setTimeout(() => abort.current === cut && cut(), 8000);
+  };
 
   const openChat = async (id: string) => {
-    stop();
+    if (busy) stop(true);
     try {
       const { chat, messages } = await getChat(id);
       setCurrent(chat);
       setMessages(messages);
       setCurrentId(id);
       setLive(null);
-      if (phone) setShowSidebar(false);
+      setQueue([]);
+      setModelOpen(false);
+      stick.current = true;
+      if (phone) setShowLeft(false);
+      box.current?.focus();
     } catch {
-      // Gone (deleted elsewhere): drop it from the list.
       void loadChats();
     }
   };
@@ -86,40 +201,27 @@ export function ChatPage({ active }: { active: boolean }) {
       setCurrent(chat);
       setMessages([]);
       setLive(null);
+      setQueue([]);
       setCurrentId(chat.id);
-      if (phone) setShowSidebar(false);
+      if (phone) setShowLeft(false);
+      box.current?.focus();
     } catch {
-      /* toast already shown */
+      /* toast shown */
     }
   };
 
-  const stop = () => {
-    abort.current?.();
-    abort.current = null;
-    setBusy(false);
-  };
-
-  const send = async (text: string) => {
-    const q = text.trim();
-    if (!q || busy) return;
-    let chat = current;
-    if (!chat) {
-      try {
-        chat = await createChat('chat', 'locked');
-        await loadChats();
-        setCurrent(chat);
-        setCurrentId(chat.id);
-      } catch {
-        return;
-      }
-    }
-    setInput('');
+  /** Streams one turn (new message or retry) into `live`, then folds it into the stored messages. */
+  const stream = useCallback(async (chat: Chat, start: (onEvent: (ev: TurnEvent) => void) => { done: Promise<void>; abort: () => void }) => {
     setBusy(true);
-    // Optimistic user bubble; the real one comes back when the turn is saved.
-    setMessages((m) => [...m, { id: `tmp-${Date.now()}`, role: 'user', text: q, createdAt: new Date().toISOString() }]);
+    stick.current = true;
     const events: ChatEvent[] = [];
     setLive([]);
-    const turn = runTurn(chat.id, { text: q }, (ev) => {
+    const turn = start((ev) => {
+      if (ev.type === 'user') {
+        // The stored user message (pictures saved as files) replaces the one shown while sending.
+        setMessages((m) => [...m.filter((x) => !x.id.startsWith('tmp-') && x.id !== ev.message.id), ev.message]);
+        return;
+      }
       events.push(ev);
       setLive([...events]);
     });
@@ -127,22 +229,69 @@ export function ChatPage({ active }: { active: boolean }) {
     try {
       await turn.done;
     } catch (e) {
-      toast(`Chat: ${(e as Error).message}`);
-      setLive([...events, { type: 'error', message: (e as Error).message }]);
+      if ((e as Error).name !== 'AbortError') toast(`Chat: ${(e as Error).message}`);
     } finally {
       abort.current = null;
-      setBusy(false);
-      // Reconcile with what the server stored (assistant message + any new artifacts).
       try {
         const { chat: fresh, messages } = await getChat(chat.id);
-        setCurrent(fresh);
+        setCurrent((c) => (c?.id === fresh.id ? fresh : c));
         setMessages(messages);
         void loadChats();
       } catch {
-        /* keep the live view */
+        /* keep what is shown */
       }
       setLive(null);
+      setBusy(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const sendNow = async (text: string, images: string[]) => {
+    let chat = current;
+    if (!chat) {
+      try {
+        chat = await createChat('agent', 'locked');
+        await loadChats();
+        setCurrent(chat);
+        setCurrentId(chat.id);
+      } catch {
+        return;
+      }
+    }
+    const c = chat;
+    setMessages((m) => [...m, { id: `tmp-${Date.now()}`, role: 'user', text, ...(images.length ? { images } : {}), createdAt: new Date().toISOString() } as StoredMessage]);
+    await stream(c, (on) => runTurn(c.id, { text, images }, on));
+  };
+
+  // Typing never stops: a message sent while an answer is running waits in line and goes out right after.
+  const send = (text: string) => {
+    const q = text.trim();
+    const images = pending.map((p) => p.src);
+    if (!q && !images.length) return;
+    setInput('');
+    setPending([]);
+    setMenu(null);
+    if (box.current) box.current.style.height = 'auto';
+    if (busy) setQueue((list) => [...list, { id: `q-${Date.now()}`, text: q, images }]);
+    else void sendNow(q, images);
+  };
+  useEffect(() => {
+    if (busy || !queue.length) return;
+    const [next, ...rest] = queue;
+    setQueue(rest);
+    void sendNow(next.text, next.images);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, queue]);
+
+  const retry = (messageId?: string) => {
+    if (!current || busy) return;
+    // Drop the old answer from view right away; the server drops it too.
+    setMessages((m) => {
+      const idx = messageId ? m.findIndex((x) => x.id === messageId) : m.map((x) => x.role).lastIndexOf('user');
+      return idx >= 0 ? m.slice(0, idx + 1) : m;
+    });
+    const c = current;
+    void stream(c, (on) => retryTurn(c.id, on, messageId));
   };
 
   const patchCurrent = async (body: Parameters<typeof patchChat>[1]) => {
@@ -152,18 +301,27 @@ export function ChatPage({ active }: { active: boolean }) {
       setCurrent(chat);
       void loadChats();
     } catch {
-      /* toast already shown */
+      /* toast shown */
     }
   };
 
   const addAttachment = (a: ChatAttachment) => {
-    setAttachOpen(false);
+    if (menu?.slashStart !== undefined) {
+      const before = input.slice(0, menu.slashStart).trimEnd();
+      setInput(before ? `${before} ` : '');
+    }
+    setMenu(null);
+    setModelOpen(false);
+    box.current?.focus();
     if (!current) return;
     if (current.attachments.some((x) => x.kind === a.kind && x.id === a.id)) return;
-    void patchCurrent({ attachments: [...current.attachments, a] });
+    // One model at a time: a new one replaces the old one.
+    const rest = a.kind === 'model' ? current.attachments.filter((x) => x.kind !== 'model') : current.attachments;
+    void patchCurrent({ attachments: [...rest, a] });
   };
-  const removeAttachment = (a: ChatAttachment) =>
-    current && void patchCurrent({ attachments: current.attachments.filter((x) => !(x.kind === a.kind && x.id === a.id)) });
+  const removeAttachment = (a: ChatAttachment) => {
+    if (current) void patchCurrent({ attachments: current.attachments.filter((x) => !(x.kind === a.kind && x.id === a.id)) });
+  };
 
   const onTrash = async (c: Chat) => {
     await trashChat(c.id).catch(() => {});
@@ -180,16 +338,15 @@ export function ChatPage({ active }: { active: boolean }) {
     void loadChats();
     void loadTrash();
   };
-  const onDelete = async (c: Chat, withArtifacts: boolean) => {
+  const onDelete = async (c: Chat, artifactIds: string[]) => {
     setConfirmDelete(null);
-    await deleteChat(c.id, withArtifacts).catch(() => {});
-    if (current?.id === c.id) {
-      setCurrent(null);
-      setMessages([]);
-      setCurrentId('');
-    }
+    await deleteChat(c.id, artifactIds).catch(() => {});
     void loadTrash();
-    void loadChats();
+  };
+  const emptyTrash = async (withArtifacts: boolean) => {
+    setConfirmEmpty(false);
+    for (const c of trash ?? []) await deleteChat(c.id, withArtifacts ? c.artifacts.map((a) => a.id) : []).catch(() => {});
+    void loadTrash();
   };
 
   const rename = () => {
@@ -198,264 +355,525 @@ export function ChatPage({ active }: { active: boolean }) {
     if (title != null && title.trim()) void patchCurrent({ title: title.trim() });
   };
 
-  const openArtifact = (a: ChatArtifact) => {
-    if ((a.kind === 'file' || a.kind === 'image') && a.path) window.open(`/api/files/raw?inline=1&path=${encodeURIComponent(a.path)}`, '_blank');
-    else toast(`${a.kind}: ${a.name}`);
+  const addPictures = async (dt: DataTransfer) => {
+    const pics = await picturesFrom(dt).catch(() => [] as string[]);
+    if (!pics.length) return false;
+    setPending((p) => [...p, ...pics.map((src, i) => ({ id: `${Date.now()}-${i}`, src }))].slice(0, 8));
+    box.current?.focus();
+    return true;
   };
 
-  if (chats === null) return null;
-  const list = showTrash ? trash ?? [] : chats;
+  const onType = (v: string) => {
+    setInput(v);
+    const s = slashAt(v);
+    if (s) setMenu({ kind: s.kind, search: s.search, slashStart: s.start });
+    else if (menu?.slashStart !== undefined) setMenu(null);
+  };
 
-  return (
-    <div className={`mx-auto flex max-w-6xl gap-3 ${phone ? 'pb-28' : ''}`} style={{ minHeight: phone ? undefined : '70vh' }}>
-      {/* Sidebar: new chat, the chat list, the trash. */}
-      {(showSidebar || !phone) && (
-        <aside className={`${phone ? 'fixed inset-0 z-40 bg-[#0d1117] p-3' : 'w-60 shrink-0'} space-y-2`}>
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <button className="btn w-full text-sm" onClick={() => setNewOpen((o) => !o)}>
-                ＋ New chat
-              </button>
-              {newOpen && (
-                <div className="absolute left-0 top-full z-40 mt-1 w-56 rounded-lg border border-[#30363d] bg-[#161b22] p-1 shadow-xl">
-                  {PRESETS.map((p) => (
-                    <button key={p.id} onClick={() => startChat(p.id, p.lock ?? 'locked')} className="block w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-[#21262d]" title={p.hint}>
-                      <span className="mr-1">{p.glyph}</span>
-                      <span className="text-slate-200">{p.label}</span>
-                      <span className="block text-xs text-slate-500">{p.hint}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
+  const list = useMemo(() => {
+    const l = showTrash ? trash ?? [] : chats ?? [];
+    const f = filter.trim().toLowerCase();
+    return f ? l.filter((c) => c.title.toLowerCase().includes(f)) : l;
+  }, [showTrash, trash, chats, filter]);
+
+  if (chats === null) return <div ref={root} />;
+  const model = current?.attachments.find((a) => a.kind === 'model');
+  const others = current?.attachments.filter((a) => a.kind !== 'model') ?? [];
+  const lastUserId = [...messages].reverse().find((m) => m.role === 'user')?.id;
+  const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
+
+  // ---- Left: chats + trash ----
+  const left = (
+    <aside className={`${phone ? 'fixed inset-0 z-40 bg-[#0d1117] p-3' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`}>
+      <div className="flex items-center gap-2">
+        <div className="relative flex-1" ref={newMenu}>
+          <button className="btn w-full text-sm" onClick={() => setNewOpen((o) => !o)}>
+            ＋ New chat
+          </button>
+          {newOpen && (
+            <div className="absolute left-0 top-full z-40 mt-1 w-64 rounded-lg border border-[#30363d] bg-[#161b22] p-1 shadow-xl">
+              {PRESETS.map((p) => (
+                <button key={p.id} onClick={() => startChat(p.id, current?.lock ?? 'locked')} className="block w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-[#21262d]">
+                  <span className="mr-1">{p.glyph}</span>
+                  <span className="text-slate-200">{p.label}</span>
+                  <span className="block text-xs text-slate-500">{p.hint}</span>
+                </button>
+              ))}
             </div>
-            {phone && (
-              <button className="btn-ghost px-2 text-sm" onClick={() => setShowSidebar(false)}>
-                ✕
-              </button>
+          )}
+        </div>
+        {phone && (
+          <button className="btn-ghost px-2 text-sm" onClick={() => setShowLeft(false)}>
+            ✕
+          </button>
+        )}
+      </div>
+      <input className="input w-full text-sm" placeholder="Search chats…" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <div className="flex gap-1 text-xs">
+        <button className={`flex-1 rounded px-2 py-1 ${!showTrash ? 'bg-[#21262d] text-slate-100' : 'text-slate-400'}`} onClick={() => setShowTrash(false)}>
+          Chats
+        </button>
+        <button
+          className={`flex-1 rounded px-2 py-1 ${showTrash ? 'bg-[#21262d] text-slate-100' : 'text-slate-400'}`}
+          onClick={() => {
+            setShowTrash(true);
+            void loadTrash();
+          }}
+        >
+          Trash{trash?.length ? ` (${trash.length})` : ''}
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 space-y-0.5 overflow-auto">
+        {list.length === 0 && <div className="px-2 py-4 text-center text-xs text-slate-500">{showTrash ? 'Trash is empty.' : filter ? 'No chat matches.' : 'No chats yet.'}</div>}
+        {list.map((c) => (
+          <div key={c.id} className={`group flex items-center gap-1 rounded-md px-2 py-1.5 text-sm ${current?.id === c.id && !showTrash ? 'bg-[#21262d]' : 'hover:bg-[#161b22]'}`}>
+            <button className="min-w-0 flex-1 truncate text-left text-slate-200" onClick={() => !showTrash && openChat(c.id)} title={c.title}>
+              <span className="mr-1 text-xs">{presetOf(c.preset).glyph}</span>
+              {c.pinned && !showTrash && <span className="mr-1">📌</span>}
+              {c.lock === 'unlocked' && <span className="mr-1">🔓</span>}
+              {c.title}
+            </button>
+            {showTrash ? (
+              <>
+                <button className="text-xs text-slate-400 hover:text-emerald-300" title="Put back" onClick={() => onRestore(c)}>
+                  ↩
+                </button>
+                <button className="text-xs text-slate-400 hover:text-red-300" title="Delete for good" onClick={() => setConfirmDelete(c)}>
+                  ✕
+                </button>
+              </>
+            ) : (
+              <>
+                <button className="text-xs text-slate-500 opacity-0 hover:text-amber-300 group-hover:opacity-100" title={c.pinned ? 'Unpin' : 'Pin'} onClick={() => patchChat(c.id, { pinned: !c.pinned }).then(() => loadChats())}>
+                  📌
+                </button>
+                <button className="text-xs text-slate-500 opacity-0 hover:text-red-300 group-hover:opacity-100" title="Move to trash" onClick={() => onTrash(c)}>
+                  🗑
+                </button>
+              </>
             )}
           </div>
-          <div className="flex gap-1 text-xs">
-            <button className={`flex-1 rounded px-2 py-1 ${!showTrash ? 'bg-[#21262d] text-slate-100' : 'text-slate-400'}`} onClick={() => setShowTrash(false)}>
-              Chats
-            </button>
-            <button
-              className={`flex-1 rounded px-2 py-1 ${showTrash ? 'bg-[#21262d] text-slate-100' : 'text-slate-400'}`}
-              onClick={() => {
-                setShowTrash(true);
-                if (!trash) void loadTrash();
-              }}
-            >
-              Trash
-            </button>
-          </div>
-          <div className="space-y-1 overflow-auto" style={{ maxHeight: phone ? '70vh' : '60vh' }}>
-            {list.length === 0 && <div className="px-2 py-4 text-center text-xs text-slate-500">{showTrash ? 'Trash is empty.' : 'No chats yet.'}</div>}
-            {list.map((c) => (
-              <div
-                key={c.id}
-                className={`group flex items-center gap-1 rounded-md px-2 py-1.5 text-sm ${current?.id === c.id && !showTrash ? 'bg-[#21262d]' : 'hover:bg-[#161b22]'}`}
-              >
-                <button className="flex-1 truncate text-left" onClick={() => (showTrash ? undefined : openChat(c.id))} title={c.title}>
-                  <span className="mr-1 text-xs">{presetOf(c.preset).glyph}</span>
-                  {c.pinned && !showTrash && <span className="mr-1 text-amber-300">📌</span>}
-                  {c.lock === 'unlocked' && <span className="mr-1" title="Unlocked">🔓</span>}
-                  {c.title}
+        ))}
+      </div>
+      {showTrash && (trash?.length ?? 0) > 0 && (
+        <button className="btn-ghost w-full text-xs text-red-300" onClick={() => setConfirmEmpty(true)}>
+          Empty trash ({trash!.length})
+        </button>
+      )}
+    </aside>
+  );
+
+  // ---- Right: what is attached and what it made ----
+  const section = (title: string, children: React.ReactNode, action?: React.ReactNode) => (
+    <div className="space-y-1.5">
+      <div className="flex items-center text-xs font-medium uppercase tracking-wide text-slate-500">
+        {title}
+        <span className="ml-auto normal-case tracking-normal">{action}</span>
+      </div>
+      {children}
+    </div>
+  );
+  const right = current && (
+    <aside className={`${phone ? 'fixed inset-0 z-40' : 'w-72 shrink-0'} min-h-0 space-y-4 overflow-auto rounded-lg border border-[#30363d] bg-[#0d1117] p-3`}>
+      {phone && (
+        <button className="btn-ghost px-2 text-sm" onClick={() => setShowRight(false)}>
+          ✕ Close
+        </button>
+      )}
+      {section(
+        'Model',
+        <>
+          <div className="rounded-md border border-[#30363d] px-2 py-1.5 text-sm">
+            {model ? (
+              <div className="flex items-center gap-1">
+                <span className="truncate text-slate-200" title={model.id}>
+                  ◆ {model.name}
+                </span>
+                <button className="ml-auto text-xs text-slate-500 hover:text-red-300" title="Back to automatic" onClick={() => removeAttachment(model)}>
+                  ✕
                 </button>
-                {showTrash ? (
-                  <>
-                    <button className="text-xs text-slate-400 hover:text-emerald-300" title="Restore" onClick={() => onRestore(c)}>
-                      ↩
-                    </button>
-                    <button className="text-xs text-slate-400 hover:text-red-300" title="Delete for good" onClick={() => setConfirmDelete(c)}>
-                      ✕
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button className="text-xs text-slate-500 opacity-0 hover:text-amber-300 group-hover:opacity-100" title={c.pinned ? 'Unpin' : 'Pin'} onClick={() => patchChat(c.id, { pinned: !c.pinned }).then(() => loadChats())}>
-                      📌
-                    </button>
-                    <button className="text-xs text-slate-500 opacity-0 hover:text-red-300 group-hover:opacity-100" title="Move to trash" onClick={() => onTrash(c)}>
-                      🗑
-                    </button>
-                  </>
-                )}
               </div>
+            ) : (
+              <div>
+                <div className="text-slate-200">Automatic</div>
+                <div className="text-xs text-slate-500">The desk model reads each message and picks the easy, normal or hard model (Settings → Chat).</div>
+              </div>
+            )}
+          </div>
+          {modelOpen && (
+            <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-4 pt-[10vh]" onMouseDown={(e) => e.target === e.currentTarget && setModelOpen(false)}>
+              <div className="card w-full max-w-2xl space-y-2">
+                <div className="flex items-center">
+                  <h3 className="text-sm font-semibold">Pin a model to this chat</h3>
+                  <button className="btn-ghost ml-auto px-2 text-xs" onClick={() => setModelOpen(false)}>
+                    ✕
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500">Without a pinned model the desk model picks easy, normal or hard for every message. One model at a time: picking another replaces it.</p>
+                <ModelChooser value={model?.id} onPick={(id, name) => addAttachment({ kind: 'model', id, name })} autoFocus />
+              </div>
+            </div>
+          )}
+        </>,
+        <button className="text-xs text-indigo-300 hover:underline" onClick={() => setModelOpen((o) => !o)}>
+          {modelOpen ? 'Close' : model ? 'Change' : 'Pin a model'}
+        </button>,
+      )}
+      {section(
+        'Attached',
+        <>
+          {others.length === 0 && <p className="text-xs text-slate-500">Nothing yet. Type “/” in the message box or use the buttons below.</p>}
+          {others.map((a) => (
+            <div key={`${a.kind}:${a.id}`} className="flex items-center gap-1.5 rounded-md bg-[#161b22] px-2 py-1 text-sm">
+              <span title={a.kind}>{GLYPH[a.kind]}</span>
+              <span className="min-w-0 flex-1 truncate text-slate-200" title={a.id}>
+                {a.name}
+              </span>
+              <button className="text-xs text-slate-500 hover:text-red-300" title="Remove" onClick={() => removeAttachment(a)}>
+                ✕
+              </button>
+            </div>
+          ))}
+          <div className="flex flex-wrap gap-1 pt-1">
+            {KINDS.filter((k) => k.kind !== 'model').map((k) => (
+              <button key={k.kind} className="rounded-full border border-[#30363d] px-2 py-0.5 text-xs text-slate-400 hover:bg-[#161b22] hover:text-slate-200" onClick={() => setMenu({ kind: k.kind, search: '' })}>
+                ＋ {k.label}
+              </button>
             ))}
           </div>
-        </aside>
+        </>,
       )}
-
-      {/* The open chat. */}
-      <div className="flex min-w-0 flex-1 flex-col gap-3">
-        {current ? (
-          <>
-            <div className="card flex flex-wrap items-center gap-2">
-              {phone && (
-                <button className="btn-ghost px-2 text-sm" onClick={() => setShowSidebar(true)}>
-                  ☰
+      {section(
+        'Made in this chat',
+        current.artifacts.length === 0 ? (
+          <p className="text-xs text-slate-500">Pictures, files and workflows it makes show up here.</p>
+        ) : (
+          <div className="grid grid-cols-3 gap-1.5">
+            {current.artifacts.map((a) =>
+              a.kind === 'image' && a.path ? (
+                <button key={a.id} className="overflow-hidden rounded border border-[#30363d]" onClick={() => setLightbox(a.path!)} title={a.name}>
+                  <img src={fileUrl(a.path)} alt={a.name} className="aspect-square w-full object-cover" loading="lazy" />
                 </button>
-              )}
-              <button className="truncate text-sm font-medium text-slate-100 hover:underline" onClick={rename} title="Rename">
+              ) : (
+                <span key={a.id} className="col-span-3 truncate rounded bg-[#161b22] px-2 py-1 text-xs text-slate-300" title={a.name}>
+                  {a.kind === 'workflow' ? '⚙️' : '📄'} {a.name}
+                </span>
+              ),
+            )}
+          </div>
+        ),
+      )}
+      {live && section('Now', <TurnStatus events={live} />)}
+    </aside>
+  );
+
+  return (
+    <div ref={root} className="flex gap-3 overflow-hidden" style={{ height }}>
+      {(showLeft || !phone) && left}
+
+      <main
+        className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#30363d] bg-[#0d1117]"
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!dragging) setDragging(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          void addPictures(e.dataTransfer).then((ok) => {
+            if (!ok) toast('Drop a picture (a file, or a picture from another tab).');
+          });
+        }}
+      >
+        {dragging && <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-lg border-2 border-dashed border-indigo-400 bg-indigo-500/10 text-indigo-100">Drop the picture here</div>}
+        {/* Header */}
+        <div className="flex shrink-0 items-center gap-2 border-b border-[#30363d] px-3 py-2">
+          {phone && (
+            <button className="btn-ghost px-2 text-sm" onClick={() => setShowLeft(true)}>
+              ☰
+            </button>
+          )}
+          {current ? (
+            <>
+              <button className="min-w-0 truncate text-sm font-medium text-slate-100 hover:underline" onClick={rename} title="Rename">
                 {presetOf(current.preset).glyph} {current.title}
               </button>
-              <span className="rounded-full border border-[#30363d] px-2 py-0.5 text-xs text-slate-400">{presetOf(current.preset).label}</span>
-              <div className="ml-auto flex items-center gap-2">
-                {/* Locked / Unlocked toggle. */}
+              <span className="shrink-0 rounded-full border border-[#30363d] px-2 py-0.5 text-xs text-slate-400">{presetOf(current.preset).label}</span>
+              <div className="ml-auto flex shrink-0 items-center gap-2">
                 <button
                   onClick={() => patchCurrent({ lock: current.lock === 'locked' ? 'unlocked' : 'locked' })}
                   className={`rounded-full border px-3 py-1 text-xs ${current.lock === 'unlocked' ? 'border-amber-500/50 bg-amber-500/15 text-amber-200' : 'border-[#30363d] text-slate-300'}`}
-                  title={current.lock === 'unlocked' ? 'Unlocked: uncensored models and hidden workflows/files/skills/memory' : 'Locked: safe models and normal data only'}
+                  title={current.lock === 'unlocked' ? 'Unlocked: uncensored models plus your hidden skills, memory and files' : 'Locked: safe for work, normal data only'}
                 >
                   {current.lock === 'unlocked' ? '🔓 Unlocked' : '🔒 Locked'}
                 </button>
                 <button className="btn-ghost px-2 text-xs" title="Move to trash" onClick={() => onTrash(current)}>
                   🗑
                 </button>
+                <button className="btn-ghost px-2 text-xs" title={showRight ? 'Hide the side panel' : 'Show the side panel'} onClick={() => setShowRight((v) => !v)}>
+                  {showRight ? '⇥' : '⇤'}
+                </button>
               </div>
-              {/* Attachments that stay on the chat. */}
-              {current.attachments.length > 0 && (
-                <div className="flex w-full flex-wrap gap-1.5">
-                  {current.attachments.map((a) => (
-                    <span key={`${a.kind}:${a.id}`} className="inline-flex items-center gap-1 rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-xs text-slate-300">
-                      <span className="text-slate-500">{a.kind}</span> {a.name}
-                      <button className="text-slate-500 hover:text-red-300" onClick={() => removeAttachment(a)}>
-                        ✕
+            </>
+          ) : (
+            <span className="text-sm text-slate-400">New chat</span>
+          )}
+        </div>
+
+        {/* Conversation: the only part that scrolls. */}
+        <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 space-y-4 overflow-auto px-4 py-4">
+          {current && messages.length === 0 && !live && (
+            <div className="mx-auto max-w-md py-16 text-center text-sm text-slate-500">
+              <div className="mb-2 text-3xl">{presetOf(current.preset).glyph}</div>
+              {presetOf(current.preset).hint}
+              <div className="mt-2 text-xs">Type “/” to attach a skill, project, memory note, file, workflow or model — it stays on this chat. Drop or paste a picture to show it.</div>
+            </div>
+          )}
+          {!current && (
+            <div className="mx-auto max-w-md py-16 text-center text-sm text-slate-400">
+              <p className="mb-3">Start a chat — or just type below.</p>
+              <div className="flex flex-wrap justify-center gap-2">
+                {PRESETS.map((p) => (
+                  <button key={p.id} onClick={() => startChat(p.id, 'locked')} className="rounded-full border border-[#30363d] px-3 py-1 text-sm hover:bg-[#161b22]" title={p.hint}>
+                    {p.glyph} {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {messages.map((m) =>
+            m.role === 'user' ? (
+              <div key={m.id} className="ml-auto w-fit max-w-[80%] space-y-1.5">
+                {m.images?.length ? (
+                  <div className="flex flex-wrap justify-end gap-1.5">
+                    {m.images.map((p) => (
+                      <button key={p} onClick={() => setLightbox(p)} className="overflow-hidden rounded-lg border border-[#30363d]">
+                        <img src={isLink(p) ? p : fileUrl(p)} alt="" className="h-28 w-auto object-cover" />
                       </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-              {/* Artifacts the chat made. */}
-              {current.artifacts.length > 0 && (
-                <div className="flex w-full flex-wrap gap-1.5">
-                  <span className="text-xs text-slate-500">Made:</span>
-                  {current.artifacts.map((a) => (
-                    <button key={`${a.kind}:${a.id}`} onClick={() => openArtifact(a)} className="inline-flex items-center gap-1 rounded-full border border-emerald-700/40 bg-emerald-900/20 px-2 py-0.5 text-xs text-emerald-200 hover:bg-emerald-900/40">
-                      {a.name}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="min-h-40 flex-1 space-y-3">
-              {messages.length === 0 && !live && (
-                <div className="py-10 text-center text-sm text-slate-500">
-                  {presetOf(current.preset).hint} Attach things with “/” — they stay on this chat.
-                </div>
-              )}
-              {messages.map((m) =>
-                m.role === 'user' ? (
-                  <div key={m.id} className="ml-auto max-w-[85%] whitespace-pre-wrap rounded-2xl bg-indigo-600/25 px-4 py-2 text-sm">
-                    {m.text}
+                    ))}
                   </div>
-                ) : (
-                  <div key={m.id} className="max-w-[90%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-2">
-                    {m.events?.length ? <TurnView events={m.events} onAnswer={send} onOpenArtifact={openArtifact} /> : <TurnView events={[{ type: 'done', message: m }]} onAnswer={send} onOpenArtifact={openArtifact} />}
-                  </div>
-                ),
-              )}
-              {live && (
-                <div className="max-w-[90%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-2">
-                  <TurnView events={live} live onAnswer={send} onOpenArtifact={openArtifact} />
-                </div>
-              )}
-              <div ref={endRef} />
-            </div>
-
-            {/* The message box, with the "/" attach menu. */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void send(input);
-              }}
-              className={`flex items-end gap-2 ${phone ? 'fixed inset-x-0 bottom-14 z-30 border-t border-[#30363d] bg-[#0d1117] p-2' : ''}`}
-            >
-              <div className="relative">
-                <button type="button" className="btn-ghost h-12 px-3" title="Attach (skill, project, memory, model, workflow, file)" onClick={() => setAttachOpen((o) => !o)}>
-                  ＋
-                </button>
-                {attachOpen && <AttachMenu onPick={addAttachment} onClose={() => setAttachOpen(false)} />}
+                ) : null}
+                {m.text && <div className="whitespace-pre-wrap rounded-2xl bg-indigo-600/25 px-4 py-2 text-sm text-slate-100">{m.text}</div>}
               </div>
-              <textarea
-                className="input flex-1 resize-none"
-                rows={phone ? 1 : 2}
-                placeholder={`Message… (type “/” to attach)`}
-                value={input}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  // "/" on an empty box opens the attach menu instead of typing a slash.
-                  if (v === '/' && input === '') {
-                    setAttachOpen(true);
-                    return;
-                  }
-                  setInput(v);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void send(input);
-                  }
-                }}
-                autoFocus={!phone}
-              />
-              {busy ? (
-                <button type="button" className="btn h-12 shrink-0 bg-red-600 px-5 hover:bg-red-500" onClick={stop}>
-                  Stop
+            ) : (
+              <div key={m.id} className="max-w-[92%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-3">
+                <TurnView
+                  events={[...(m.events ?? []), { type: 'done', message: m }]}
+                  onAnswer={busy ? undefined : send}
+                  onRetry={!busy && m.id === lastAssistantId && lastUserId ? () => retry(lastUserId) : undefined}
+                  onOpenImage={setLightbox}
+                />
+              </div>
+            ),
+          )}
+          {/* A question that never got an answer (the server restarted, the line broke): ask it again in one click. */}
+          {!busy && !live && messages.at(-1)?.role === 'user' && !messages.at(-1)!.id.startsWith('tmp-') && (
+            <div className="flex items-center gap-2 text-xs text-slate-500">
+              No answer to this yet.
+              <button className="rounded border border-[#30363d] px-2 py-0.5 text-slate-300 hover:bg-[#21262d]" onClick={() => retry(lastUserId)}>
+                ↻ Answer it now
+              </button>
+            </div>
+          )}
+          {live && (
+            <div className="max-w-[92%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-3">
+              <TurnView events={live} live onOpenImage={setLightbox} />
+            </div>
+          )}
+          {queue.map((q) => (
+            <div key={q.id} className="ml-auto w-fit max-w-[80%] opacity-60">
+              <div className="whitespace-pre-wrap rounded-2xl border border-dashed border-indigo-500/40 px-4 py-2 text-sm text-slate-200">{q.text || `(${q.images.length} picture${q.images.length > 1 ? 's' : ''})`}</div>
+              <div className="mt-0.5 flex justify-end gap-2 text-[11px] text-slate-500">
+                waiting — goes out when the answer above is done
+                <button className="hover:text-red-300" onClick={() => setQueue((l) => l.filter((x) => x.id !== q.id))}>
+                  ✕
                 </button>
-              ) : (
-                <button className="btn h-12 shrink-0 px-6" disabled={!input.trim()}>
-                  Send
-                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Message box: always there, always usable. */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            send(input);
+          }}
+          className="shrink-0 border-t border-[#30363d] p-2"
+        >
+          {pending.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {pending.map((p) => (
+                <div key={p.id} className="relative">
+                  <img src={p.src} alt="" className="h-16 w-16 rounded-md border border-[#30363d] object-cover" />
+                  <button type="button" className="absolute -right-1.5 -top-1.5 h-5 w-5 rounded-full bg-[#30363d] text-xs text-slate-200 hover:bg-red-700" onClick={() => setPending((l) => l.filter((x) => x.id !== p.id))}>
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex items-end gap-2">
+            <div className="relative">
+              <button type="button" className="btn-ghost h-11 px-3" title="Attach (skill, project, memory note, file, workflow, model)" onClick={() => setMenu((m) => (m ? null : { search: '' }))}>
+                ＋
+              </button>
+              {menu && current && (
+                <AttachMenu
+                  lock={current.lock}
+                  attached={current.attachments}
+                  initialKind={menu.kind}
+                  initialSearch={menu.search}
+                  onPick={addAttachment}
+                  onClose={() => setMenu(null)}
+                  {...(menu.slashStart !== undefined && { keys: menuKeys })}
+                />
               )}
-            </form>
-          </>
-        ) : (
-          <div className="card flex flex-1 flex-col items-center justify-center gap-3 text-center text-sm text-slate-400">
-            {phone && (
-              <button className="btn-ghost px-3 text-sm" onClick={() => setShowSidebar(true)}>
-                ☰ Chats
+            </div>
+            <textarea
+              ref={box}
+              className="input max-h-48 min-h-11 flex-1 resize-none py-2.5"
+              rows={1}
+              placeholder={busy ? 'Type your next message — it goes out when this answer is done…' : 'Message… (“/” to attach, drop or paste a picture)'}
+              value={input}
+              onChange={(e) => {
+                onType(e.target.value);
+                e.target.style.height = 'auto';
+                e.target.style.height = `${Math.min(192, e.target.scrollHeight)}px`;
+              }}
+              onPaste={(e) => {
+                if ([...e.clipboardData.files].some((f) => f.type.startsWith('image/'))) {
+                  e.preventDefault();
+                  void addPictures(e.clipboardData);
+                }
+              }}
+              onKeyDown={(e) => {
+                const slash = menu?.slashStart !== undefined;
+                if (slash && ['ArrowUp', 'ArrowDown', 'Enter', 'Tab'].includes(e.key) && menuKeys.current?.(e.key)) {
+                  e.preventDefault();
+                } else if (e.key === 'Enter' && !e.shiftKey && !slash) {
+                  e.preventDefault();
+                  send(input);
+                } else if (e.key === 'Enter' && slash) {
+                  e.preventDefault();
+                } else if (e.key === 'Escape' && menu) setMenu(null);
+              }}
+              autoFocus={!phone}
+            />
+            <MicButton onText={(t) => setInput((v) => (v.trim() ? `${v.trimEnd()} ${t}` : t))} />
+            {busy && (
+              <button type="button" className="btn h-11 shrink-0 bg-red-600 px-4 hover:bg-red-500" onClick={() => stop()} title="Stop this answer">
+                ■ Stop
               </button>
             )}
-            <p>Start a new chat from a preset, or pick one on the left.</p>
-            <div className="flex flex-wrap justify-center gap-2">
-              {PRESETS.map((p) => (
-                <button key={p.id} onClick={() => startChat(p.id, p.lock ?? 'locked')} className="rounded-full border border-[#30363d] px-3 py-1 text-sm hover:bg-[#161b22]" title={p.hint}>
-                  {p.glyph} {p.label}
-                </button>
+            <button className="btn h-11 shrink-0 px-5" disabled={!input.trim() && !pending.length}>
+              {busy ? 'Queue' : 'Send'}
+            </button>
+          </div>
+        </form>
+      </main>
+
+      {showRight && current && right}
+
+      {confirmDelete && <DeleteDialog chat={confirmDelete} onCancel={() => setConfirmDelete(null)} onDelete={(ids) => onDelete(confirmDelete, ids)} />}
+      {confirmEmpty && <EmptyTrashDialog count={trash?.length ?? 0} onCancel={() => setConfirmEmpty(false)} onEmpty={emptyTrash} />}
+
+      {lightbox && (
+        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-black/85 p-6" onClick={() => setLightbox(null)}>
+          <img src={isLink(lightbox) ? lightbox : fileUrl(lightbox)} alt="" className="max-h-[85vh] max-w-full rounded-lg" />
+          {!isLink(lightbox) && (
+            <a href={fileUrl(lightbox, false)} className="btn-ghost text-sm" onClick={(e) => e.stopPropagation()}>
+              ⬇ Download
+            </a>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** What the running answer is doing right now (side panel). */
+function TurnStatus({ events }: { events: ChatEvent[] }) {
+  const last = [...events].reverse();
+  const status = last.find((e) => e.type === 'status') as Extract<ChatEvent, { type: 'status' }> | undefined;
+  const model = last.find((e) => e.type === 'model') as Extract<ChatEvent, { type: 'model' }> | undefined;
+  const tokens = events.filter((e) => e.type === 'token').length;
+  return (
+    <div className="space-y-1 rounded-md bg-[#161b22] px-2 py-1.5 text-xs text-slate-300">
+      {model && <div className="truncate">◆ {model.model}</div>}
+      {status && <div className="animate-pulse text-slate-400">{status.text}</div>}
+      {tokens > 0 && <div className="text-slate-500">{tokens} pieces written so far</div>}
+    </div>
+  );
+}
+
+function DeleteDialog({ chat, onCancel, onDelete }: { chat: Chat; onCancel: () => void; onDelete: (artifactIds: string[]) => void }) {
+  const files = chat.artifacts.filter((a: ChatArtifact) => a.kind === 'image' || a.kind === 'file');
+  const [del, setDel] = useState<Record<string, boolean>>({});
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onCancel}>
+      <div className="card w-full max-w-md space-y-3" onClick={(e) => e.stopPropagation()}>
+        <p className="text-sm text-slate-200">Delete “{chat.title}” for good? This can't be undone.</p>
+        {files.length > 0 && (
+          <div className="space-y-1.5">
+            <p className="text-xs text-slate-400">
+              It made {files.length} file{files.length > 1 ? 's' : ''}. Delete each one too?
+            </p>
+            <div className="max-h-64 space-y-1 overflow-auto">
+              {files.map((a) => (
+                <div key={a.id} className="flex items-center gap-2 rounded bg-[#0d1117] px-2 py-1">
+                  {a.kind === 'image' && a.path && <img src={fileUrl(a.path)} alt="" className="h-9 w-9 rounded object-cover" />}
+                  <span className="min-w-0 flex-1 truncate text-xs text-slate-300" title={a.path}>
+                    {a.name}
+                  </span>
+                  <button className={`rounded px-2 py-0.5 text-xs ${del[a.id] ? 'bg-red-700 text-white' : 'text-slate-400 hover:bg-[#21262d]'}`} onClick={() => setDel((d) => ({ ...d, [a.id]: true }))}>
+                    Yes, delete
+                  </button>
+                  <button className={`rounded px-2 py-0.5 text-xs ${!del[a.id] ? 'bg-emerald-800 text-white' : 'text-slate-400 hover:bg-[#21262d]'}`} onClick={() => setDel((d) => ({ ...d, [a.id]: false }))}>
+                    No, keep
+                  </button>
+                </div>
               ))}
             </div>
           </div>
         )}
-      </div>
-
-      {/* Deleting a chat for good: offer to delete its artifacts too. */}
-      {confirmDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setConfirmDelete(null)}>
-          <div className="card max-w-sm space-y-3" onClick={(e) => e.stopPropagation()}>
-            <p className="text-sm text-slate-200">Delete “{confirmDelete.title}” for good?</p>
-            {confirmDelete.artifacts.length > 0 && (
-              <p className="text-xs text-slate-400">
-                It made {confirmDelete.artifacts.length} artifact{confirmDelete.artifacts.length > 1 ? 's' : ''}: {confirmDelete.artifacts.map((a) => a.name).join(', ')}.
-              </p>
-            )}
-            <div className="flex flex-wrap justify-end gap-2">
-              <button className="btn-ghost px-3 text-sm" onClick={() => setConfirmDelete(null)}>
-                Cancel
-              </button>
-              {confirmDelete.artifacts.length > 0 && (
-                <button className="btn bg-red-700 px-3 text-sm hover:bg-red-600" onClick={() => onDelete(confirmDelete, true)}>
-                  Delete chat + artifacts
-                </button>
-              )}
-              <button className="btn bg-red-600 px-3 text-sm hover:bg-red-500" onClick={() => onDelete(confirmDelete, false)}>
-                Delete chat only
-              </button>
-            </div>
-          </div>
+        <div className="flex justify-end gap-2">
+          <button className="btn-ghost px-3 text-sm" onClick={onCancel}>
+            Cancel
+          </button>
+          <button className="btn bg-red-600 px-3 text-sm hover:bg-red-500" onClick={() => onDelete(files.filter((a) => del[a.id]).map((a) => a.id))}>
+            Delete chat
+          </button>
         </div>
-      )}
+      </div>
+    </div>
+  );
+}
+
+function EmptyTrashDialog({ count, onCancel, onEmpty }: { count: number; onCancel: () => void; onEmpty: (withArtifacts: boolean) => void }) {
+  const [withArtifacts, setWithArtifacts] = useState(false);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onCancel}>
+      <div className="card w-full max-w-sm space-y-3" onClick={(e) => e.stopPropagation()}>
+        <p className="text-sm text-slate-200">
+          Delete all {count} chat{count === 1 ? '' : 's'} in the trash for good? This can't be undone.
+        </p>
+        <label className="flex items-center gap-2 text-xs text-slate-300">
+          <input type="checkbox" checked={withArtifacts} onChange={(e) => setWithArtifacts(e.target.checked)} />
+          Also delete the pictures and files they made
+        </label>
+        <div className="flex justify-end gap-2">
+          <button className="btn-ghost px-3 text-sm" onClick={onCancel}>
+            Cancel
+          </button>
+          <button className="btn bg-red-600 px-3 text-sm hover:bg-red-500" onClick={() => onEmpty(withArtifacts)}>
+            Empty trash
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

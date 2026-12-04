@@ -79,8 +79,86 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
               onChangeId={(id) => void save({ pictureReader: { ...settings.pictureReader, [lock]: id } })}
             />
           </div>
+          <div className="space-y-1">
+            <div className="text-sm">
+              <span className="font-medium">Planner</span> <span className="text-xs text-slate-500">reads each message and picks the level and whether to make pictures (keep it a small, always-loaded CPU model)</span>
+            </div>
+            <ModelPicker
+              key={`${lock}-planner`}
+              models={models}
+              providers={providers}
+              value={settings.planner[lock] || undefined}
+              defaultOpen={false}
+              optional
+              storeKey="chatsettings.picker"
+              placeholder="Automatic (pick a model)"
+              onChangeId={(id) => void save({ planner: { ...settings.planner, [lock]: id } })}
+            />
+          </div>
         </div>
       ))}
+      <ImageSettings settings={settings} providers={providers} save={save} />
+      <div className="flex justify-end border-t border-[#30363d] pt-3">
+        <button
+          className="btn-ghost text-xs"
+          onClick={async () => {
+            if (!window.confirm('Put every chat model and picture setting back to the defaults?')) return;
+            try {
+              setSettings(await api<ChatModelSettings>('/api/chat/settings/reset', { method: 'POST' }));
+              toast('Chat settings back to the defaults', 'ok');
+            } catch {}
+          }}
+        >
+          ↺ Back to defaults
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** How the chat makes pictures: ComfyUI provider + FLUX.2 Klein files, steps and size. */
+function ImageSettings({ settings, providers, save }: { settings: ChatModelSettings; providers: ProviderInfo[]; save: (p: Partial<ChatModelSettings>) => Promise<void> }) {
+  const [im, setIm] = useState(settings.images);
+  useEffect(() => setIm(settings.images), [settings.images]);
+  const comfy = providers.filter((p) => p.kind === 'comfyui');
+  const text = (key: 'unet' | 'clip' | 'vae', label: string) => (
+    <label className="block space-y-0.5 text-xs text-slate-400">
+      {label}
+      <input className="input w-full text-sm" value={im[key]} onChange={(e) => setIm({ ...im, [key]: e.target.value })} onBlur={() => im[key] !== settings.images[key] && void save({ images: im })} />
+    </label>
+  );
+  const num = (key: 'steps' | 'width' | 'height', label: string) => (
+    <label className="block space-y-0.5 text-xs text-slate-400">
+      {label}
+      <input type="number" className="input w-full text-sm" value={im[key]} onChange={(e) => setIm({ ...im, [key]: Number(e.target.value) })} onBlur={() => im[key] !== settings.images[key] && void save({ images: im })} />
+    </label>
+  );
+  return (
+    <div className="space-y-2 border-t border-[#30363d] pt-3">
+      <div className="text-sm">
+        <span className="font-medium">Pictures</span> <span className="text-xs text-slate-500">when you ask the chat for images it writes the prompts and makes them with FLUX.2 Klein on ComfyUI (keeps the look of a picture you attach)</span>
+      </div>
+      <label className="block space-y-0.5 text-xs text-slate-400">
+        ComfyUI
+        <select className="input w-full text-sm" value={im.providerId} onChange={(e) => void save({ images: { ...im, providerId: e.target.value } })}>
+          {!comfy.some((p) => p.id === im.providerId) && <option value={im.providerId}>{im.providerId} (not found)</option>}
+          {comfy.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="grid gap-2 sm:grid-cols-3">
+        {text('unet', 'Diffusion model')}
+        {text('clip', 'Text encoder')}
+        {text('vae', 'VAE')}
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        {num('steps', 'Steps')}
+        {num('width', 'Width')}
+        {num('height', 'Height')}
+      </div>
     </div>
   );
 }

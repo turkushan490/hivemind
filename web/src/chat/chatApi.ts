@@ -32,21 +32,32 @@ export const patchChat = (id: string, body: Partial<{ title: string; pinned: boo
   api<Chat>(`/api/chats/${id}`, { method: 'PATCH', body });
 export const trashChat = (id: string) => api<Chat>(`/api/chats/${id}/trash`, { method: 'POST' });
 export const restoreChat = (id: string) => api<Chat>(`/api/chats/${id}/restore`, { method: 'POST' });
-export const deleteChat = (id: string, withArtifacts: boolean) =>
-  api<{ ok: true; artifacts: ChatArtifact[] }>(`/api/chats/${id}${withArtifacts ? '?artifacts=1' : ''}`, { method: 'DELETE' });
+/** Delete for good; `deleteArtifacts` = the artifact ids to delete from disk too (the rest stay). */
+export const deleteChat = (id: string, deleteArtifacts: string[] = []) =>
+  api<{ ok: true; artifacts: ChatArtifact[] }>(`/api/chats/${id}?only=${encodeURIComponent(deleteArtifacts.join(','))}`, { method: 'DELETE' });
 
 /**
  * Runs one agent turn and calls onEvent for each ChatEvent as it streams in. The returned function aborts the turn.
  * Resolves when the stream ends (the final 'done'/'error' event has already been delivered through onEvent).
  */
+/** What the turn stream sends besides ChatEvents: the stored user message first. */
+export type TurnEvent = ChatEvent | { type: 'user'; message: StoredMessage };
+
+/** Ask the server to stop this chat's running answer; the open stream then still delivers the saved answer. */
+export const stopTurn = (chatId: string) => api<{ stopped: boolean }>(`/api/chats/${chatId}/stop`, { method: 'POST', quiet: true });
+
+/** Answer the last (or the given) user message again. */
+export const retryTurn = (chatId: string, onEvent: (ev: TurnEvent) => void, messageId?: string) => runTurn(chatId, { messageId }, onEvent, 'retry');
+
 export function runTurn(
   chatId: string,
-  input: { text: string; images?: string[] },
-  onEvent: (ev: ChatEvent) => void,
+  input: { text?: string; images?: string[]; messageId?: string },
+  onEvent: (ev: TurnEvent) => void,
+  path: 'turn' | 'retry' = 'turn',
 ): { done: Promise<void>; abort: () => void } {
   const ctl = new AbortController();
   const done = (async () => {
-    const res = await fetch(`/api/chats/${chatId}/turn`, {
+    const res = await fetch(`/api/chats/${chatId}/${path}`, {
       method: 'POST',
       signal: ctl.signal,
       headers: { 'content-type': 'application/json' },
@@ -71,7 +82,7 @@ export function runTurn(
         const data = line.slice(5).trim();
         if (data === '[DONE]') return;
         try {
-          onEvent(JSON.parse(data) as ChatEvent);
+          onEvent(JSON.parse(data) as TurnEvent);
         } catch {
           // A half-written frame: ignore it.
         }

@@ -71,6 +71,9 @@ export async function savePictures(user: User, chat: Chat, items: string[]): Pro
 }
 
 /** Runs the agent for a user message and streams the events; the answer is always saved. */
+/** The turn running per chat, so Stop can end it on the server (which then still saves and sends the answer). */
+const running = new Map<string, AbortController>();
+
 async function streamTurn(req: FastifyRequest, reply: FastifyReply, chat: Chat, userMsg: ChatTurnMessage, history: ChatTurnMessage[]) {
   const user = req.user!;
   reply.hijack();
@@ -83,6 +86,7 @@ async function streamTurn(req: FastifyRequest, reply: FastifyReply, chat: Chat, 
   send({ type: 'user', message: userMsg });
 
   const controller = new AbortController();
+  running.set(chat.id, controller);
   res.on('close', () => {
     closed = true;
     controller.abort();
@@ -116,6 +120,7 @@ async function streamTurn(req: FastifyRequest, reply: FastifyReply, chat: Chat, 
   } finally {
     clearInterval(ping);
     live.finish();
+    if (running.get(chat.id) === controller) running.delete(chat.id);
   }
 
   // The answer (also a broken-off one) with its events, so it survives a reload and can be retried.
@@ -142,6 +147,18 @@ export function chatRoutes(app: FastifyInstance) {
   app.get('/api/chats', { preHandler: requireUser }, async (req) => {
     const trash = (req.query as { trash?: string }).trash === '1';
     return { chats: listChats(req.user!.id, { trash }) };
+  });
+
+  /** Stop the running answer of this chat; the stream still delivers the saved (broken-off) answer. */
+  app.post('/api/chats/:id/stop', { preHandler: requireUser }, async (req, reply) => {
+    try {
+      const chat = getChat(req.user!.id, (req.params as { id: string }).id);
+      const c = running.get(chat.id);
+      c?.abort();
+      return { stopped: !!c };
+    } catch (e) {
+      return bad(reply, e);
+    }
   });
 
   /** Start a chat from a preset. Body: {preset?, lock?, title?}. */
@@ -206,8 +223,9 @@ export function chatRoutes(app: FastifyInstance) {
   /** Delete a chat for good. ?artifacts=1 also deletes its file/image artifacts from the data folder. */
   app.delete('/api/chats/:id', { preHandler: requireUser }, async (req, reply) => {
     try {
-      const deleteArtifacts = (req.query as { artifacts?: string }).artifacts === '1';
-      return { ok: true, ...deleteChat(req.user!.id, (req.params as { id: string }).id, { deleteArtifacts }) };
+      const q = req.query as { artifacts?: string; only?: string };
+      const only = q.only !== undefined ? q.only.split(',').filter(Boolean) : undefined;
+      return { ok: true, ...deleteChat(req.user!.id, (req.params as { id: string }).id, { deleteArtifacts: q.artifacts === '1' || only !== undefined, ...(only && { only }) }) };
     } catch (e) {
       return bad(reply, e);
     }

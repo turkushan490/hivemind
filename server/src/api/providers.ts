@@ -276,8 +276,9 @@ export function gpuFreerFor(user: User) {
     }
     // HiveMind's own voice engine sits on this machine's GPU too: it lets go of its memory when the model doesn't fit next to it.
     if (need.bytes && hostKey === colibriGpuHost()) await releaseVoiceGpu(need.bytes).catch(() => false);
+    // A CPU-only server (the always-loaded desk models) holds no GPU memory: never empty it for a GPU job.
     const rows = visibleRows(user).filter(
-      (r) => r.enabled && r.local && r.id !== exceptProviderId && gpuHostOf(r) === hostKey && !(own && originOf(r.base_url) === originOf(own.base_url)),
+      (r) => r.enabled && r.local && !r.cpu_only && r.id !== exceptProviderId && gpuHostOf(r) === hostKey && !(own && originOf(r.base_url) === originOf(own.base_url)),
     );
     await Promise.allSettled(
       rows.map(async (r) => {
@@ -288,7 +289,9 @@ export function gpuFreerFor(user: User) {
         }
         await a.freeMemory?.();
         // Ollama answers at once but lets go of the memory a moment later.
-        if (a.loaded) for (const t = Date.now(); Date.now() - t < 20_000 && ((await a.loaded().catch(() => [])) ?? []).length; ) await new Promise((res) => setTimeout(res, 500));
+        // Only models holding GPU memory count (desk models stay loaded in RAM).
+        const onGpu = async () => ((await a.loaded!().catch(() => [])) ?? []).filter((m) => m.vramBytes === undefined || m.vramBytes > 0).length;
+        if (a.loaded) for (const t = Date.now(); Date.now() - t < 20_000 && (await onGpu()); ) await new Promise((res) => setTimeout(res, 500));
       }),
     );
   };

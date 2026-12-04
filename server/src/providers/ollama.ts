@@ -25,7 +25,8 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
         models?: { name: string; size?: number; modified_at?: string; capabilities?: string[]; details?: { parameter_size?: string; quantization_level?: string; family?: string } }[];
       };
       // Decision models can't chat: they are listed under the Ollama decision models provider.
-      return (data.models ?? []).filter((m) => !m.capabilities?.includes('decision')).map((m) => ({
+      // The desk models run on the CPU only: a GPU Ollama sharing the model folder doesn't offer them.
+      return (data.models ?? []).filter((m) => !m.capabilities?.includes('decision') && (cfg.cpuOnly || !isDeskModel(m.name))).map((m) => ({
         providerId: cfg.id,
         model: m.name,
         name: m.details?.parameter_size ? `${m.name} (${m.details.parameter_size})` : m.name,
@@ -67,7 +68,8 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
     },
 
     async freeMemory(): Promise<void> {
-      for (const m of await this.loaded!()) await this.unload!(m.model);
+      // The desk models stay loaded for good (they run on the CPU and plan every chat turn).
+      for (const m of await this.loaded!()) if (!isDeskModel(localName(m.model))) await this.unload!(m.model);
     },
 
     async remove(model: string): Promise<void> {
@@ -116,7 +118,8 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
       } catch {}
 
       // H36.1: a GPU too full to load the model (ComfyUI holds it) → the same call once more on the CPU.
-      let cpu = !!cfg.cpuOnly;
+      // A desk model never goes on the GPU, also when an old block still names the GPU server.
+      let cpu = !!cfg.cpuOnly || isDeskModel(model);
       const chat = (messages: ChatRequest['messages']) =>
         fetch(`${base}/api/chat`, {
           method: 'POST',

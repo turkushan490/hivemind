@@ -109,6 +109,8 @@ html {
 .hm-md code { background: #21262d; padding: 0.1em 0.35em; border-radius: 4px; font-size: 0.85em; }
 .hm-md pre { background: #0d1117; border: 1px solid #30363d; padding: 0.75em; border-radius: 8px; overflow-x: auto; }
 .hm-md pre code { background: none; padding: 0; }
+/* Picture prompts are prose: wrap them instead of scrolling sideways. */
+.hm-md pre:has(> code.language-prompt), .hm-md pre:has(> code.language-text) { white-space: pre-wrap; word-break: break-word; overflow-x: hidden; }
 .hm-md img { max-width: 100%; border-radius: 8px; border: 1px solid #30363d; }
 .hm-md table { border-collapse: collapse; } .hm-md th, .hm-md td { border: 1px solid #30363d; padding: 0.3em 0.6em; }
 .hm-md blockquote { border-left: 3px solid #6366f1; padding-left: 0.8em; color: #94a3b8; }

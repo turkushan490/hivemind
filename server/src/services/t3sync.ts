@@ -2,6 +2,7 @@ import { accessSync, chownSync, constants, copyFileSync, existsSync, readFileSyn
 import { join } from 'node:path';
 import { getSetting } from '../db/index.js';
 import { API_NUM_CTX } from './v1Models.js';
+import { DESK_NUM_CTX, isDeskModel, localName } from '../providers/ollama.js';
 
 /**
  * Settings → T3 Code: which HiveMind models T3 Code (through OpenCode) offers, written into OpenCode's config
@@ -130,7 +131,7 @@ export function t3Name(m: T3Model, choice: T3Choice = {}): string {
 
 /** The context OpenCode may fill: what HiveMind really gives API calls. */
 export function contextFor(m: T3Model): number {
-  if (m.provider === 'ollama') return API_NUM_CTX;
+  if (m.provider === 'ollama') return isDeskModel(localName(m.modelName)) ? DESK_NUM_CTX : API_NUM_CTX;
   return m.contextLength ?? API_NUM_CTX;
 }
 

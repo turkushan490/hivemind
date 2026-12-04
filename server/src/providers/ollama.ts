@@ -6,6 +6,12 @@ import { checkResponse, foldSystem, ollamaMessages, ProviderError, type ChatRequ
  * The name a pulled model has on the Ollama server: "ollama.com/user/model" (as written on ollama.com, or by
  * another app such as DungeonMind) is stored as "user/model", so the prefix would give "model not found".
  */
+
+/** HiveMind's always-loaded CPU desk models (hivemind-desk-cpu, hivemind-desk-unlocked): one context size and keep-alive for every call. */
+export const DESK_NUM_CTX = 131072;
+export const DESK_KEEP_ALIVE = '8760h';
+export const isDeskModel = (model: string) => /^hivemind-desk-[a-z0-9._-]+(:latest)?$/i.test(model);
+
 export const localName = (model: string) => model.trim().replace(/^(?:https?:\/\/)?(?:www\.)?(?:ollama\.com|registry\.ollama\.ai)\//i, '');
 
 export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
@@ -49,6 +55,7 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
     },
 
     async warm(model: string, keep: string, numCtx?: number) {
+      if (isDeskModel(localName(model))) (keep = DESK_KEEP_ALIVE), (numCtx = DESK_NUM_CTX);
       const res = await fetch(`${base}/api/generate`, {
         method: 'POST',
         signal: AbortSignal.timeout(300_000),
@@ -93,6 +100,9 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
 
     async *stream(req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamChunk> {
       const model = localName(req.model);
+      // The desk models stay loaded on the CPU at their one context size: every caller (/v1, chat, canvases) gets the same,
+      // or Ollama reloads them (and a call without keep_alive would cut their keep-alive to 5 minutes).
+      if (isDeskModel(model)) req = { ...req, numCtx: DESK_NUM_CTX, keepAlive: DESK_KEEP_ALIVE };
       // Tell the UI when the model still has to be loaded into VRAM.
       try {
         const ps = await fetch(`${base}/api/ps`, { signal });

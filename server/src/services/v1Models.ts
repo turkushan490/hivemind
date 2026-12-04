@@ -4,6 +4,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { db } from '../db/index.js';
 import { withHostLock, type ResolvedProvider } from '../engine/run.js';
 import type { ChatMessage, ChatRequest, ToolCall, ToolDef } from '../providers/types.js';
+import { DESK_NUM_CTX, isDeskModel, localName } from '../providers/ollama.js';
 import { isOllamaDecisionModel } from '../providers/decisions.js';
 import { allowedFor } from './access.js';
 import { apiError } from './openaiCompat.js';
@@ -174,7 +175,7 @@ export async function callApiModel(
   }
   const info = await p.modelInfo(model).catch(() => undefined);
   const ollama = p.local && p.adapter.pull !== undefined;
-  const numCtx = ollama ? API_NUM_CTX : undefined;
+  const numCtx = ollama ? (isDeskModel(localName(model)) ? DESK_NUM_CTX : API_NUM_CTX) : undefined;
   const limit = numCtx ?? info?.contextLength;
   const need = roughTokens(messages, tools);
   if (limit && need > limit)

@@ -9,6 +9,7 @@ import { fileUrl } from '../components/AnswerView';
 import { AttachMenu, KINDS, kindForSlash, MODE_SEARCH, ModelChooser, type AttachKind } from '../chat/AttachMenu';
 import { TurnView } from '../chat/TurnView';
 import { ExportMenu, PanelToggle, TrashButton } from '../chat/ChatHeaderActions';
+import { ShareButton } from '../chat/ShareButton';
 import {
   createChat,
   deleteChat,
@@ -669,6 +670,7 @@ export function ChatPage({ active }: { active: boolean }) {
                   {current.lock === 'unlocked' ? '🔓 Unlocked' : '🔒 Locked'}
                 </button>
                 <ExportMenu chatId={current.id} />
+                <ShareButton chat={current} />
                 <TrashButton onTrash={() => onTrash(current)} />
                 <PanelToggle open={showRight} onToggle={() => setShowRight((v) => !v)} />
               </div>

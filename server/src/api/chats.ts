@@ -26,6 +26,7 @@ import {
   setLock,
   trashChat,
 } from '../services/chatStore.js';
+import { deleteSharesOfChat } from '../services/chatShares.js';
 
 /** Turns a thrown {statusCode, message} (from the store) into the API's error reply. */
 function bad(reply: FastifyReply, e: unknown): FastifyReply {
@@ -83,8 +84,22 @@ const running = new Map<string, AbortController>();
 type LiveEvent = ChatEvent | { type: 'user'; message: ChatTurnMessage };
 const liveTurns = new Map<string, { events: LiveEvent[]; subs: Set<(ev: LiveEvent | null) => void> }>();
 
-async function streamTurn(req: FastifyRequest, reply: FastifyReply, chat: Chat, userMsg: ChatTurnMessage, history: ChatTurnMessage[]) {
-  const user = req.user!;
+/** Is an answer of this chat running right now? (A shared link's guest waits until it is done.) */
+export const turnRunning = (chatId: string) => running.has(chatId);
+
+/**
+ * Streams one turn. `opts.user` = whose chat it is (a shared link's guest runs the owner's chat with its settings);
+ * `opts.onCutOff` lets a shared link end the stream at once when it is turned off or deleted.
+ */
+export async function streamTurn(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  chat: Chat,
+  userMsg: ChatTurnMessage,
+  history: ChatTurnMessage[],
+  opts: { user?: User; onCutOff?: (stop: () => void) => () => void } = {},
+) {
+  const user = opts.user ?? req.user!;
   reply.hijack();
   const res = reply.raw;
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
@@ -107,10 +122,20 @@ async function streamTurn(req: FastifyRequest, reply: FastifyReply, chat: Chat, 
   res.on('close', () => {
     closed = true;
   });
+  // A shared link that stops cuts its guest off: the answer stops and the stream ends (the broken-off answer is saved).
+  const release = opts.onCutOff?.(() => {
+    controller.abort();
+    if (!closed) {
+      send({ type: 'error', message: 'This shared link was stopped' });
+      closed = true;
+      res.end();
+    }
+  });
   const ping = setInterval(() => !closed && res.write(': working\n\n'), 10_000);
   // Shown on Activity → Running now while it works.
-  const live = startLiveCall(req, 'chat', 0);
-  live.set({ token: `Chat: ${chat.title}`.slice(0, 60), state: 'reading the prompt' });
+  // (Only `user` is read from the request: a guest's turn shows up for the owner.)
+  const live = startLiveCall({ user } as FastifyRequest, 'chat', 0);
+  live.set({ token: `${opts.onCutOff ? 'Shared chat' : 'Chat'}: ${chat.title}`.slice(0, 60), state: 'reading the prompt' });
 
   const events: ChatEvent[] = [];
   const newArtifacts: ChatArtifact[] = [];
@@ -137,6 +162,7 @@ async function streamTurn(req: FastifyRequest, reply: FastifyReply, chat: Chat, 
     clearInterval(ping);
     live.finish();
     if (running.get(chat.id) === controller) running.delete(chat.id);
+    release?.();
   }
 
   // The answer (also a broken-off one) with its events, so it survives a reload and can be retried.
@@ -304,6 +330,8 @@ export function chatRoutes(app: FastifyInstance) {
       if (body.title !== undefined) chat = renameChat(req.user!.id, id, body.title);
       if (body.pinned !== undefined) chat = pinChat(req.user!.id, id, !!body.pinned);
       if (body.lock !== undefined) chat = setLock(req.user!.id, id, body.lock);
+      // An unlocked chat can never be shared: its links go.
+      if (chat.lock === 'unlocked') deleteSharesOfChat(id);
       if (body.attachments !== undefined) chat = setAttachments(req.user!.id, id, body.attachments);
       return chat;
     } catch (e) {
@@ -313,7 +341,9 @@ export function chatRoutes(app: FastifyInstance) {
 
   app.post('/api/chats/:id/trash', { preHandler: requireUser }, async (req, reply) => {
     try {
-      return trashChat(req.user!.id, (req.params as { id: string }).id);
+      const chat = trashChat(req.user!.id, (req.params as { id: string }).id);
+      deleteSharesOfChat(chat.id);
+      return chat;
     } catch (e) {
       return bad(reply, e);
     }

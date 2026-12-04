@@ -31,6 +31,7 @@ import { providerRoutes } from './api/providers.js';
 import { runRoutes } from './api/runs.js';
 import { scheduleRoutes } from './api/schedules.js';
 import { scopeGuard } from './api/scope.js';
+import { shareRoutes } from './api/shares.js';
 import { settingsRoutes } from './api/settings.js';
 import { statsRoutes } from './api/stats.js';
 import { t3Routes } from './api/t3.js';
@@ -149,6 +150,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   robotRoutes(app);
   t3Routes(app);
   chatsRoutes(app);
+  shareRoutes(app);
 
   if (opts.web !== false && existsSync(config.webDir)) {
     await app.register(staticFiles, {

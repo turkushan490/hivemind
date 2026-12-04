@@ -1,6 +1,7 @@
 import { Component, StrictMode, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { SharePage } from './pages/SharePage';
 import { reportProblem, toast } from './notify';
 import './app.css';
 
@@ -44,11 +45,12 @@ class CrashScreen extends Component<{ children: ReactNode }, { error?: Error }> 
   }
 }
 
+// A shared chat link (/share/<token>) is its own page: no login, nothing else of HiveMind.
+const shareToken = location.pathname.match(/^\/share\/([A-Za-z0-9_-]+)\/?$/)?.[1];
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <CrashScreen>
-      <App />
-    </CrashScreen>
+    <CrashScreen>{shareToken ? <SharePage token={shareToken} /> : <App />}</CrashScreen>
   </StrictMode>,
 );
 

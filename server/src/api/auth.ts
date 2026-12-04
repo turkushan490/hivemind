@@ -95,6 +95,8 @@ export const VIEWER_WRITES = new Set([
   'POST /api/problems/report',
   'POST /api/problems/seen',
   'POST /api/runs',
+  // A shared chat link's guest (no login; a logged-in viewer opening the link is a guest there too).
+  'POST /api/share/:token/turn',
   'POST /api/runs/:id/cancel',
   'DELETE /api/runs/:id',
   'DELETE /api/runs',

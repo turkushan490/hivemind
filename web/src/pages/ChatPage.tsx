@@ -7,6 +7,7 @@ import { MicButton } from '../voice';
 import { fileUrl } from '../components/AnswerView';
 import { AttachMenu, KINDS, kindForSlash, ModelChooser, type AttachKind } from '../chat/AttachMenu';
 import { TurnView } from '../chat/TurnView';
+import { ShareButton } from '../chat/ShareButton';
 import {
   createChat,
   deleteChat,
@@ -610,6 +611,7 @@ export function ChatPage({ active }: { active: boolean }) {
                 >
                   {current.lock === 'unlocked' ? '🔓 Unlocked' : '🔒 Locked'}
                 </button>
+                <ShareButton chat={current} />
                 <button className="btn-ghost px-2 text-xs" title="Move to trash" onClick={() => onTrash(current)}>
                   🗑
                 </button>

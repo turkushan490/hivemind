@@ -4,7 +4,12 @@ import { marked } from 'marked';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from '../notify';
 
-export const fileUrl = (path: string, inline = true) => `/api/files/raw?${inline ? 'inline=1&' : ''}path=${encodeURIComponent(path)}`;
+let fileRoute: ((path: string, inline: boolean) => string) | undefined;
+/** The shared-chat page (no login) opens files through its link instead of /api/files. */
+export const setFileRoute = (route: (path: string, inline: boolean) => string) => {
+  fileRoute = route;
+};
+export const fileUrl = (path: string, inline = true) => fileRoute?.(path, inline) ?? `/api/files/raw?${inline ? 'inline=1&' : ''}path=${encodeURIComponent(path)}`;
 
 /** A website in the answer: a ```html block, or the whole answer when it is an HTML document. */
 export function findHtml(text?: string): string | undefined {

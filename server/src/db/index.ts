@@ -488,6 +488,22 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_messages_chat ON chat_messages(chat_id, seq);
   `,
+  `
+  -- Shared chat links: a long random token opens one (locked) chat for people without a login, read only or with
+  -- prompting. Turned off (active = 0) or deleted, the link stops working at once; deleting the chat deletes its links.
+  CREATE TABLE chat_shares (
+    id TEXT PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'read',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_used_at TEXT
+  );
+  CREATE INDEX chat_shares_owner ON chat_shares(owner_id, created_at);
+  CREATE INDEX chat_shares_chat ON chat_shares(chat_id);
+  `,
 ];
 
 export const db = new DatabaseSync(join(config.dataDir, 'hivemind.db'));

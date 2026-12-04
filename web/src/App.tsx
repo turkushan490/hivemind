@@ -17,6 +17,7 @@ import { MachinesPage } from './pages/MachinesPage';
 import { MemoryPage } from './pages/MemoryPage';
 import { RunPage } from './pages/Run';
 import { Settings } from './pages/Settings';
+import { SharedLinks } from './pages/SharedLinks';
 import { Stats } from './pages/Stats';
 import { SetupWizard } from './pages/SetupWizard';
 import { UsePage } from './pages/UsePage';
@@ -32,7 +33,7 @@ interface Me {
   role: 'admin' | 'user' | 'viewer';
 }
 
-const TABS = { use: 'Use', chat: 'Chat', canvas: 'Workflow', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', machines: 'Machines', run: 'Quick council', stats: 'Stats', lab: 'Lab', activity: 'Activity', settings: 'Settings', problems: 'Problems' } as const;
+const TABS = { use: 'Use', chat: 'Chat', canvas: 'Workflow', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', machines: 'Machines', run: 'Quick council', stats: 'Stats', lab: 'Lab', activity: 'Activity', settings: 'Settings', shares: 'Shared links', problems: 'Problems' } as const;
 type Tab = keyof typeof TABS;
 /** Viewers only use canvases and the typed chat. */
 const VIEWER_TABS: Tab[] = ['use', 'chat', 'activity', 'settings', 'problems'];
@@ -384,6 +385,11 @@ export function App() {
         {opened.has('settings') && (
           <div hidden={tab !== 'settings'}>
             <Settings role={me.role} meId={me.id} active={tab === 'settings'} onWizard={() => setWizard(true)} />
+          </div>
+        )}
+        {opened.has('shares') && (
+          <div hidden={tab !== 'shares'}>
+            <SharedLinks active={tab === 'shares'} />
           </div>
         )}
         {opened.has('problems') && (

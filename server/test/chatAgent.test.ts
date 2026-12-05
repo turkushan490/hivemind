@@ -350,6 +350,59 @@ describe('chat agent — tools', () => {
     },
   ];
 
+  it('make_pictures runs in the background; the agent goes on, waits at the end, and hears which pictures came out', async () => {
+    const log: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const m = toolModel([
+      [{ name: 'make_pictures', arguments: '{"prompts":["a snorlax hero","a sleepy background"]}' }],
+      [{ name: 'write_file', arguments: '{"project":"p","path":"index.html","content":"x"}' }],
+    ]);
+    const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
+      log.push('pictures started');
+      await gate;
+      o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/picture-${i + 1}.png`, name: `picture-${i + 1}.png`, prompt: pr }));
+    };
+    const run = turn('build a snorlax site', deps({ stream: m.stream, tools: () => projectTools(log), makeImages }));
+    setTimeout(() => {
+      log.push('pictures can finish');
+      release();
+    }, 50);
+    const evs = await run;
+    expect(log.indexOf('write index.html')).toBeLessThan(log.indexOf('pictures can finish'));
+    expect(evs.filter((e) => e.type === 'job').map((e) => (e as { status: string }).status)).toContain('done');
+    expect(evs.filter((e) => e.type === 'image')).toHaveLength(2);
+    expect(done(evs).message.images).toEqual(['chats/c1/picture-1.png', 'chats/c1/picture-2.png']);
+    expect(m.reqs.some((r) => r.messages.some((x) => x.role === 'user' && /background jobs are finished[\s\S]*pictures 1, 2/.test(String(x.content))))).toBe(true);
+  });
+  it('watchdog: a step that gives nothing back is stopped and tried again in small steps', async () => {
+    let n = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req, signal) {
+      if (modelId === 'p/plan') {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+        yield { type: 'done' };
+        return;
+      }
+      n++;
+      if (n === 1) {
+        await new Promise<void>((_r, rej) => signal.addEventListener('abort', () => rej(new Error('aborted'))));
+        return;
+      }
+      expect(String(req.messages.at(-1)!.content)).toMatch(/You got stuck/);
+      yield { type: 'token', text: 'Done now.' };
+      yield { type: 'done' };
+    };
+    const evs = await turn('build it', deps({ stream, stallMs: 30, tools: () => projectTools([]) }));
+    expect(evs.some((e) => e.type === 'watch' && /gave nothing back/.test(e.note))).toBe(true);
+    expect(done(evs).message.text).toBe('Done now.');
+  }, 15000);
+  it('watchdog: a file rewritten 3 times gets a nudge to move on', async () => {
+    const w = { name: 'write_file', arguments: '{"project":"p","path":"index.html","content":"v"}' };
+    const m = toolModel([[w], [{ ...w, arguments: '{"project":"p","path":"index.html","content":"v2"}' }], [{ ...w, arguments: '{"project":"p","path":"index.html","content":"v3"}' }]]);
+    const evs = await turn('make a site', deps({ stream: m.stream, tools: () => projectTools([]) }));
+    expect(evs.some((e) => e.type === 'watch' && /rewrote index.html/.test(e.note))).toBe(true);
+    expect(m.reqs.some((r) => r.messages.some((x) => x.role === 'user' && /Watchdog: you have now written index.html/.test(String(x.content))))).toBe(true);
+  });
   it('runs the tools the model asks for, gives back the results, and ends with the answer', async () => {
     const log: string[] = [];
     const m = toolModel([[{ name: 'create_project', arguments: '{"name":"Gymshoot"}' }], [{ name: 'write_file', arguments: '{"project":"Gymshoot","path":"index.html","content":"<h1>hi</h1>"}' }]]);

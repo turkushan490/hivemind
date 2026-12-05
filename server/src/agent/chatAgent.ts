@@ -12,7 +12,7 @@
 //   5. make    — for pictures: each ```prompt block becomes a picture (FLUX.2 Klein, keeping the user's character).
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
 import { randomUUID } from 'node:crypto';
-import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
+import type { AgentPhase, Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
 import { chatModeOf, chatPreset } from '@hivemind/shared';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
@@ -63,6 +63,8 @@ export interface ChatAgentDeps {
   canSee?(ownerId: string, modelId: string): Promise<boolean>;
   /** Whether a model is there to use (installed, provider on). */
   available?(ownerId: string, modelId: string): Promise<boolean>;
+  /** Watchdog: a step that gives nothing back for this long is stopped and tried again (default 12 minutes). */
+  stallMs?: number;
   /** Unload a model from the GPU (true when it was a GPU model and is gone now). */
   freeGpu?(ownerId: string, modelId: string): Promise<boolean>;
   /** Make pictures from prompts (reference = keep that character). */
@@ -566,18 +568,30 @@ const withLanguage = (content: string, text: string) => {
 export async function* ticking<T>(source: AsyncIterable<T>, ms: number): AsyncGenerator<T | { type: 'tick' }> {
   const it = source[Symbol.asyncIterator]();
   let next = it.next();
-  for (;;) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const tick = new Promise<'tick'>((r) => (timer = setTimeout(() => r('tick'), ms)));
-    const r = await Promise.race([next, tick]);
-    clearTimeout(timer);
-    if (r === 'tick') {
-      yield { type: 'tick' };
-      continue;
+  let finished = false;
+  try {
+    for (;;) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const tick = new Promise<'tick'>((r) => (timer = setTimeout(() => r('tick'), ms)));
+      const r = await Promise.race([next, tick]);
+      clearTimeout(timer);
+      if (r === 'tick') {
+        yield { type: 'tick' };
+        continue;
+      }
+      if (r.done) {
+        finished = true;
+        return;
+      }
+      yield r.value;
+      next = it.next();
     }
-    if (r.done) return;
-    yield r.value;
-    next = it.next();
+  } finally {
+    // Left early (stopped, or the watchdog ended a stuck step): the pending read must not become an unhandled error.
+    if (!finished) {
+      next.catch(() => {});
+      void Promise.resolve(it.return?.()).catch(() => {});
+    }
   }
 }
 
@@ -656,6 +670,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     };
 
     // 1. Plan.
+    yield { type: 'agent', phase: 'planning' };
     yield { type: 'status', text: 'Reading your message…' };
     const fallback = heuristicPlan(text, ctx.skills.length > 0);
     let plan = fallback;
@@ -820,6 +835,71 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // Plan-first mode builds only after an OK to the plan (the user's short yes to the previous answer).
     const okToPlan = mode === 'plan' && /^\s*(y(es|ep|a)?|ja|ok(ay)?|go( ahead)?|do it|doe maar|sure|prima|goed)\b/i.test(text) && text.length < 80;
     const tools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures }) : [];
+    // Jobs that run NEXT to the agent (pictures in ComfyUI): it starts them, keeps working, and is told when they are done.
+    type BgJob = { id: string; name: string; status: 'running' | 'done' | 'error'; pictures: ChatPicture[]; detail?: string; promise: Promise<void> };
+    const bgJobs: BgJob[] = [];
+    const bgEvents: ChatEvent[] = [];
+    const drain = function* (): Generator<ChatEvent> {
+      while (bgEvents.length) yield bgEvents.shift()!;
+    };
+    const makeImages = deps.makeImages;
+    if (tools.length && makeImages) {
+      tools.push(
+        {
+          def: {
+            type: 'function',
+            function: {
+              name: 'make_pictures',
+              description:
+                'Make real pictures with the image model (ComfyUI). Runs in the BACKGROUND: you get a job id at once and can keep working (write files…); you are told when the pictures are done and get their numbers for copy_chat_picture. Never write scripts that pretend to make pictures — use this.',
+              parameters: { type: 'object', properties: { prompts: { type: 'array', items: { type: 'string' }, description: 'One detailed picture prompt per picture (1-8)' } }, required: ['prompts'] },
+            },
+          },
+          label: (a) => `Starting ${Array.isArray(a.prompts) ? a.prompts.length : 1} picture(s) in the background`,
+          run: async (a) => {
+            const prompts = (Array.isArray(a.prompts) ? a.prompts : [a.prompts]).map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 8);
+            if (!prompts.length) throw new Error('Give at least one prompt');
+            const job: BgJob = { id: `job${bgJobs.length + 1}`, name: `${prompts.length} picture${prompts.length > 1 ? 's' : ''}`, status: 'running', pictures: [], promise: Promise.resolve() };
+            bgJobs.push(job);
+            bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: 'waiting for the GPU' });
+            job.promise = Promise.resolve(
+              makeImages({
+                ownerId,
+                chat,
+                prompts,
+                signal,
+                onStatus: (t) => bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: t }),
+                onImage: (img) => {
+                  madeImages.push(img);
+                  const pic = { n: chatPictures.length + 1, path: img.path, prompt: img.prompt };
+                  chatPictures.push(pic);
+                  job.pictures.push(pic);
+                  bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt });
+                  bgEvents.push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
+                },
+              }),
+            ).then(
+              () => {
+                job.status = 'done';
+                job.detail = `pictures ${job.pictures.map((x) => x.n).join(', ')}`;
+                bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'done', detail: job.detail });
+              },
+              (e: Error) => {
+                job.status = 'error';
+                job.detail = e.message;
+                bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'error', detail: e.message });
+              },
+            );
+            return { text: `Started ${job.id}: ${prompts.length} picture(s) in ComfyUI, in the background. Keep working on the rest; you will be told when they are done and which picture numbers they got.` };
+          },
+        },
+        {
+          def: { type: 'function', function: { name: 'check_jobs', description: 'See how the background jobs (pictures) are doing.', parameters: { type: 'object', properties: {}, required: [] } } },
+          label: () => 'Checking the background jobs',
+          run: async () => ({ text: bgJobs.length ? bgJobs.map((j) => `- ${j.id} (${j.name}): ${j.status}${j.detail ? ` — ${j.detail}` : ''}`).join('\n') : 'No background jobs.' }),
+        },
+      );
+    }
     const toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     // Auto works like the mode its level stands for: easy = fast, normal = normal, hard = deep.
     const like: ChatMode = mode === 'auto' ? (level === 'easy' ? 'fast' : level === 'hard' ? 'deep' : 'normal') : mode;
@@ -869,12 +949,24 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let numCtx = CHAT_CONTEXT;
       let lastIn = 0;
       const loopFrom = messages.length;
+      // Watchdog: notices a stuck step, a file written again and again, tools that keep failing, a full memory.
+      const stallMs = deps.stallMs ?? 12 * 60_000;
+      let stalls = 0;
+      let failsInRow = 0;
+      let jobWaits = 0;
+      const writes = new Map<string, number>();
+      const nudges: string[] = [];
+      const skillNames = ctx.skills.map((s) => s.name);
+      const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && { step, maxSteps }), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
       for (let step = 1; step <= maxSteps; step++) {
+        yield* drain();
+        yield where('waiting', step);
         // The window is filling up: shorten what earlier steps wrote, and give it more room once.
         if (lastIn > numCtx * 0.6) {
           convo = compactSteps(convo, loopFrom);
           if (numCtx === CHAT_CONTEXT && lastIn > numCtx * 0.8) numCtx = CHAT_CONTEXT * 2;
           yield { type: 'status', text: `Step ${step}: making room — earlier files are shortened in its memory (they stay in the project)…` };
+          yield { type: 'watch', level: 'info', note: `Memory ${Math.round((lastIn / CHAT_CONTEXT) * 100)}% full — shortened the files it already wrote${numCtx > CHAT_CONTEXT ? ` and gave it a ${numCtx / 1024}k window` : ''}` };
         }
         const split = new ThinkSplitter();
         let stepText = '';
@@ -914,10 +1006,23 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         let stepIn = 0;
         let stepOut = 0;
         let lastChunk = Date.now();
+        let stalled = false;
+        let waitingGpu = false;
+        // Its own stop button: the watchdog can end a stuck step without ending the turn.
+        const stepCtl = new AbortController();
+        const onStop = () => stepCtl.abort();
+        signal.addEventListener('abort', onStop, { once: true });
         try {
-          for await (const chunk of ticking(deps.stream(ownerId, model, req, signal), 5000)) {
+          for await (const chunk of ticking(deps.stream(ownerId, model, req, stepCtl.signal), 5000)) {
             if (signal.aborted) break;
             if (chunk.type === 'tick') {
+              yield* drain();
+              // Nothing at all for too long (and not waiting for the GPU): the model is stuck — stop this step.
+              if (!waitingGpu && Date.now() - lastChunk > stallMs) {
+                stalled = true;
+                stepCtl.abort();
+                break;
+              }
               // Writing a long tool call (a whole file) streams nothing until it is done: say it is still busy.
               const quiet = Math.round((Date.now() - lastChunk) / 1000);
               const total = took(Date.now() - startedAt);
@@ -945,11 +1050,13 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               continue;
             }
             lastChunk = Date.now();
+            if (chunk.type !== 'note') waitingGpu = false;
             if (chunk.type === 'thinking') {
               firstAt ??= Date.now();
               if (!phase) {
                 phase = 'thinking';
                 yield { type: 'status', text: `Thinking with ${short}…` };
+                yield where('thinking', step);
               }
               yield { type: 'thinking', text: chunk.text };
             } else if (chunk.type === 'token') {
@@ -957,6 +1064,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               if (phase !== 'writing') {
                 phase = 'writing';
                 yield { type: 'status', text: `Writing with ${short}…` };
+                yield where('writing', step);
               }
               const verdict = guard.push(chunk.text);
               if (verdict.loop) {
@@ -989,9 +1097,11 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               lastIn = stepIn + (chunk.outputTokens ?? 0);
               stepOut = chunk.outputTokens ?? 0;
             } else if (chunk.type === 'note') {
+              if (/waiting for the gpu/i.test(chunk.text)) waitingGpu = true;
               yield { type: 'status', text: chunk.text };
             } else if (chunk.type === 'loading') {
               loading = true;
+              yield where('loading', step);
               yield { type: 'status', text: `Loading ${short}${sizeNote}… big models can take a few minutes, please wait` };
             }
           }
@@ -999,11 +1109,29 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           // The model wrote a tool call that is not valid JSON (often cut off): Ollama then fails the whole request.
           // Tell the model and let it try that step again, a few times.
           const m = (e as Error).message;
-          if (signal.aborted || !/invalid tool call|unexpected end of JSON|tool call arguments/i.test(m) || brokenCalls >= 3) throw e;
-          brokenCalls++;
-          brokenCall = m;
+          if (stalled && !signal.aborted) {
+            /* the watchdog ended it: handled below */
+          } else if (signal.aborted || !/invalid tool call|unexpected end of JSON|tool call arguments/i.test(m) || brokenCalls >= 3) throw e;
+          else {
+            brokenCalls++;
+            brokenCall = m;
+          }
+        } finally {
+          signal.removeEventListener('abort', onStop);
         }
         yield* pieces(split.flush());
+        if (stalled) {
+          stalls++;
+          const mins = Math.round(stallMs / 60_000);
+          if (stalls > 2) throw new Error(`${short} stopped responding (nothing for ${mins} minutes, ${stalls} times) — the watchdog ended the answer`);
+          yield { type: 'watch', level: 'warn', note: `Step ${step} gave nothing back for ${mins} minutes — stopped that step and asked for smaller pieces (${stalls} of 2)` };
+          convo = [
+            ...convo,
+            ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText }] : []),
+            { role: 'user', content: 'You got stuck (nothing came back for many minutes). Go on with the task in SMALL steps: at most about 150 lines per write_file / append_file call.' },
+          ];
+          continue;
+        }
         if (brokenCall) {
           yield { type: 'status', text: `The model's tool call came out broken — trying that step again (${brokenCalls} of 3)…` };
           convo = [
@@ -1049,7 +1177,37 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           ];
           continue;
         }
+        // It is done talking but its background jobs (pictures) still run: wait for them, then tell it what came out.
+        if (!signal.aborted && !looped && !calls.size && jobWaits < 3 && bgJobs.some((j) => j.status === 'running')) {
+          jobWaits++;
+          yield where('pictures', step);
+          const running = bgJobs.filter((j) => j.status === 'running');
+          yield { type: 'status', text: `Waiting for ${running.length} background job${running.length > 1 ? 's' : ''} (pictures) to finish…` };
+          const all = Promise.all(running.map((j) => j.promise));
+          let over = false;
+          void all.then(() => (over = true));
+          while (!over && !signal.aborted) {
+            await new Promise((r) => setTimeout(r, 1000));
+            yield* drain();
+          }
+          yield* drain();
+          if (signal.aborted) break;
+          convo = [
+            ...convo,
+            { role: 'assistant', content: stepText },
+            {
+              role: 'user',
+              content: `Your background jobs are finished:\n${running.map((j) => `- ${j.id} (${j.name}): ${j.status} — ${j.detail ?? ''}`).join('\n')}\nIf these pictures belong in the project, copy them in with copy_chat_picture and use them; then finish with a short summary.`,
+            },
+          ];
+          if (stepText.trim() && !answer.endsWith('\n\n')) {
+            answer += '\n\n';
+            yield { type: 'token', text: '\n\n' };
+          }
+          continue;
+        }
         if (signal.aborted || looped || !calls.size) break;
+        yield where('tools', step);
 
         // The model asked for tools: run them, hand back the results, and let it go on.
         const list = [...calls.values()].filter((c) => c.name);
@@ -1103,13 +1261,30 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               keep();
               yield { type: 'tool', name: j.name, status: 'done', ...(o.r.link && { link: o.r.link }) };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
+              failsInRow = 0;
+              if (j.c.name === 'write_file') {
+                const key = `${String(j.args.project ?? '')}|${String(j.args.path ?? '')}`;
+                const n = (writes.get(key) ?? 0) + 1;
+                writes.set(key, n);
+                if (n === 3) {
+                  yield { type: 'watch', level: 'warn', note: `It rewrote ${String(j.args.path)} from scratch 3 times — told it to stop rewriting and move on` };
+                  nudges.push(`Watchdog: you have now written ${String(j.args.path)} from scratch 3 times. Stop rewriting it. Add to it with append_file only if something is missing, otherwise go on with the next part and finish.`);
+                }
+              }
             } else {
               result = `Failed: ${o.e.message}`;
               yield { type: 'tool', name: j.name, status: 'error', detail: o.e.message };
+              if (++failsInRow === 3) {
+                yield { type: 'watch', level: 'warn', note: '3 tool calls in a row failed — told it to read the errors and change its approach' };
+                nudges.push('Watchdog: your last 3 tool calls failed. Read the error messages, change your approach (other arguments or another tool), or tell the user what is blocking you.');
+              }
             }
           }
           convo.push({ role: 'tool', content: result.slice(0, 8000), toolCallId: j.c.id, toolName: j.c.name });
         }
+        yield* drain();
+        if (nudges.length) convo.push({ role: 'user', content: nudges.splice(0).join('\n') });
+        if (lastIn > numCtx * 0.9) yield { type: 'watch', level: 'warn', note: `Its memory is ${Math.round((lastIn / numCtx) * 100)}% full — older steps get shortened` };
         if (step === maxSteps) {
           yield { type: 'status', text: `Stopped after ${maxSteps} tool steps.` };
         }
@@ -1130,6 +1305,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         if (await deps.freeGpu(ownerId, model).catch(() => false)) checker = planner;
       }
       if (checkSkills) {
+        yield { type: 'agent', phase: 'checking', skills: ctx.skills.map((s) => s.name) };
         yield { type: 'status', text: checker === model ? 'Checking the answer against your skills…' : 'Checking the prompts against your skills with the desk model (CPU)…' };
         try {
           // The answering model checks (it is loaded and understands the rules far better than the small planner).
@@ -1182,6 +1358,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       const label = `Making ${prompts.length} picture${prompts.length > 1 ? 's' : ''}`;
       if (!deps.makeImages) yield { type: 'status', text: 'Pictures are not set up on this server (Settings → Chat → Pictures).' };
       else if (prompts.length) {
+        yield { type: 'agent', phase: 'pictures' };
         yield { type: 'tool', name: label, status: 'start' };
         const queue: ChatEvent[] = [];
         let wake: (() => void) | undefined;

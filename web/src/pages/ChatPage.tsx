@@ -1,5 +1,6 @@
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock } from '@hivemind/shared';
 import { CHAT_MODES, chatModeOf } from '@hivemind/shared';
+import { AgentPanel } from '../chat/AgentPanel';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '../notify';
 import { useIsPhone } from '../phone';
@@ -524,6 +525,7 @@ export function ChatPage({ active }: { active: boolean }) {
           ✕ Close
         </button>
       )}
+      {section('Agent', <AgentPanel events={live} skills={current.attachments.filter((a) => a.kind === 'skill').map((a) => a.name)} />)}
       {section(
         'Model',
         <>
@@ -622,7 +624,6 @@ export function ChatPage({ active }: { active: boolean }) {
           </div>
         ),
       )}
-      {live && section('Now', <TurnStatus events={live} />)}
     </aside>
   );
 
@@ -853,21 +854,6 @@ export function ChatPage({ active }: { active: boolean }) {
           )}
         </div>
       )}
-    </div>
-  );
-}
-
-/** What the running answer is doing right now (side panel). */
-function TurnStatus({ events }: { events: ChatEvent[] }) {
-  const last = [...events].reverse();
-  const status = last.find((e) => e.type === 'status') as Extract<ChatEvent, { type: 'status' }> | undefined;
-  const model = last.find((e) => e.type === 'model') as Extract<ChatEvent, { type: 'model' }> | undefined;
-  const tokens = events.filter((e) => e.type === 'token').length;
-  return (
-    <div className="space-y-1 rounded-md bg-[#161b22] px-2 py-1.5 text-xs text-slate-300">
-      {model && <div className="truncate">◆ {model.model}</div>}
-      {status && <div className="animate-pulse text-slate-400">{status.text}</div>}
-      {tokens > 0 && <div className="text-slate-500">{tokens} pieces written so far</div>}
     </div>
   );
 }

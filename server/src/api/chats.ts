@@ -153,6 +153,7 @@ export async function streamTurn(
       if ((ev.type === 'token' || ev.type === 'thinking') && prev?.type === ev.type) prev.text += ev.text;
       else events.push(ev.type === 'token' || ev.type === 'thinking' ? { ...ev } : ev);
       if (ev.type === 'model') live.set({ model: ev.model, state: 'writing' });
+      else if (ev.type === 'agent') live.set({ state: ev.phase === 'tools' ? 'calling a tool' : ev.phase === 'loading' ? 'loading the model' : ev.phase === 'writing' ? 'writing' : 'thinking' });
       else if (ev.type === 'status') live.set({ state: /picture/i.test(ev.text) ? 'calling a tool' : /load/i.test(ev.text) ? 'loading the model' : 'thinking' });
       else if (ev.type === 'token') live.write(ev.text);
       else if (ev.type === 'thinking') live.write(ev.text, true);

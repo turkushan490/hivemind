@@ -92,6 +92,8 @@ export interface ChatStats {
   firstTokenSeconds?: number;
 }
 
+export type AgentPhase = 'planning' | 'loading' | 'thinking' | 'writing' | 'tools' | 'waiting' | 'checking' | 'pictures' | 'finishing';
+
 /** What one agent turn streams to the Chat page (server-sent events, one JSON per event). */
 export type ChatEvent =
   | { type: 'token'; text: string }
@@ -108,6 +110,12 @@ export type ChatEvent =
   | { type: 'redo'; note: string }
   | { type: 'image'; path: string; name: string; prompt?: string }
   | { type: 'stats'; stats: ChatStats }
+  /** Where the agent is (side panel): phase, step, and how full its memory window is. */
+  | { type: 'agent'; phase: AgentPhase; step?: number; maxSteps?: number; ctxUsed?: number; ctxSize?: number; skills?: string[] }
+  /** A job the agent started that runs next to it (pictures in ComfyUI), and how it goes. */
+  | { type: 'job'; id: string; name: string; status: 'running' | 'done' | 'error'; detail?: string }
+  /** The watchdog saw something wrong (stuck, looping, memory full) and what it did about it. */
+  | { type: 'watch'; level: 'info' | 'warn'; note: string }
   | { type: 'done'; message: ChatTurnMessage }
   | { type: 'error'; message: string };
 

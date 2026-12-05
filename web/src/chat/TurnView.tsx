@@ -9,8 +9,8 @@ interface Shaped {
   status?: string;
   thinking: string;
   text: string;
-  chips: { key: string; kind: 'tool' | 'workflow'; label: string; status: string; detail?: string; link?: string }[];
-  notices: { kind: 'loop' | 'verify' | 'redo'; text: string; ok?: boolean }[];
+  chips: { key: string; kind: 'tool' | 'workflow' | 'job'; label: string; status: string; detail?: string; link?: string }[];
+  notices: { kind: 'loop' | 'verify' | 'redo' | 'watch'; text: string; ok?: boolean }[];
   images: { path: string; name: string; prompt?: string }[];
   ask?: { question: string; buttons: string[] };
   stats?: ChatStats;
@@ -56,6 +56,17 @@ export function shape(events: ChatEvent[]): Shaped {
         else s.chips.push({ key, kind: 'workflow', label: ev.name, status: ev.status });
         break;
       }
+      case 'job': {
+        const key = `job:${ev.id}`;
+        const c = chipAt(key);
+        const label = `🖼 ${ev.name} (background)`;
+        if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail));
+        else s.chips.push({ key, kind: 'job', label, status: ev.status, detail: ev.detail });
+        break;
+      }
+      case 'watch':
+        s.notices.push({ kind: 'watch', text: ev.note, ok: ev.level === 'info' });
+        break;
       case 'image':
         s.images.push({ path: ev.path, name: ev.name, prompt: ev.prompt });
         break;
@@ -177,7 +188,7 @@ export function TurnView({
         <div className="flex flex-wrap gap-1.5">
           {s.chips.map((c) => (
             <span key={c.key} className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${TONE[c.status] ?? 'border-[#30363d] text-slate-300'}`} title={c.detail}>
-              {c.kind === 'workflow' ? '⚙️' : '🛠️'}{' '}
+              {c.kind === 'workflow' ? '⚙️' : c.kind === 'job' ? '' : '🛠️'}{' '}
               {c.link ? (
                 <a href={c.link} target="_blank" rel="noreferrer" className="underline decoration-dotted hover:text-white">
                   {c.label}
@@ -191,8 +202,8 @@ export function TurnView({
         </div>
       )}
       {s.notices.map((n, i) => (
-        <div key={i} className={`text-xs ${n.kind === 'verify' ? (n.ok ? 'text-emerald-300' : 'text-amber-300') : n.kind === 'redo' ? 'text-amber-300/80' : 'text-slate-400'}`}>
-          {n.kind === 'verify' ? (n.ok ? '✓ ' : '⚠ ') : n.kind === 'redo' ? '↻ Writing it again: ' : '↻ '}
+        <div key={i} className={`text-xs ${n.kind === 'verify' ? (n.ok ? 'text-emerald-300' : 'text-amber-300') : n.kind === 'redo' ? 'text-amber-300/80' : n.kind === 'watch' ? (n.ok ? 'text-sky-300/80' : 'text-amber-300') : 'text-slate-400'}`}>
+          {n.kind === 'verify' ? (n.ok ? '✓ ' : '⚠ ') : n.kind === 'redo' ? '↻ Writing it again: ' : n.kind === 'watch' ? '👁 Watchdog: ' : '↻ '}
           {n.text}
         </div>
       ))}

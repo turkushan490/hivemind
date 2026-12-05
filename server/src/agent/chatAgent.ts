@@ -421,8 +421,24 @@ export const verdictText = (n: number, v: PictureVerdict) =>
   v.ok === true
     ? `picture ${n}: ✓ checked, looks right${v.seen ? ` (${v.seen})` : ''}`
     : v.ok === false
-      ? `picture ${n}: ✕ WRONG — ${v.problems.join('; ') || 'does not show what was asked'}${v.seen ? ` (the checker sees: ${v.seen})` : ''}. Do NOT use it: make it again with make_pictures (change the prompt so this cannot happen) and let it be checked again.`
+      ? `picture ${n}: ✕ WRONG — ${v.problems.join('; ') || 'does not show what was asked'}${v.seen ? ` (the checker sees: ${v.seen})` : ''}. Do NOT use it: make it again with make_pictures and "redo": ${n} (that keeps its model, LoRAs, negative and subject — only write a better prompt that fixes this) and let it be checked again.`
       : `picture ${n}: ? could not be checked`;
+
+const CREATURE = /pok[eé]mon|creature|animal|monster|beast|dragon|\bcat\b|\bdog\b|snorlax|pikachu/i;
+const NO_HUMANS_NEG = 'human, 1girl, 1boy, person, people, humanoid, costume, cosplay, kigurumi, mascot suit, human face';
+
+/**
+ * A creature (Pokémon, animal…) drawn with an anime checkpoint easily turns into a person in a costume: its prompts get
+ * "no humans, solo" and the negative gets the human/costume words, unless they are already there.
+ */
+export function guardCreature(style: import('./chatImages.js').PictureStyle | undefined, subject: string, prompts: string[]) {
+  if (!style || !CREATURE.test(`${subject} ${prompts.join(' ')}`)) return { style, prompts };
+  const neg = style.negative ?? '';
+  return {
+    style: { ...style, negative: /\bcostume\b/i.test(neg) ? neg : neg ? `${neg}, ${NO_HUMANS_NEG}` : NO_HUMANS_NEG },
+    prompts: prompts.map((p) => (/no humans/i.test(p) ? p : `${p}, no humans, solo`)),
+  };
+}
 
 /** make_pictures' optional checkpoint + LoRAs (+ negative and size) from the tool arguments. */
 export function pictureStyle(a: Record<string, unknown>): import('./chatImages.js').PictureStyle | undefined {
@@ -966,6 +982,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // Every picture the agent makes is looked at by a model that can see (the picture reader), so a wrong picture
     // (a second Snorlax inside the first, wrong colours, extra paws…) is caught and made again instead of used.
     const checker = settings.pictureReader?.[lock] || planner;
+    // How each picture of this turn was made, so a remake ("redo": n) keeps the working model, LoRAs and negative.
+    const recipes = new Map<number, { style?: import('./chatImages.js').PictureStyle; subject: string }>();
+    let lastStyle: { style?: import('./chatImages.js').PictureStyle; subject: string } | undefined;
     const checkPicture = async (pic: ChatPicture, subject: string): Promise<PictureVerdict> => {
       if (!deps.pictures) return { problems: [] };
       const images = deps.pictures(ownerId, [pic.path]);
@@ -1010,6 +1029,7 @@ Check this picture.`, images },
                     description: 'Optional LoRAs (exact names from list_image_models) with strength, used in this order',
                   },
                   negative: { type: 'string', description: 'What must not be in the picture (with a checkpoint)' },
+                  redo: { type: 'number', description: 'The number of a WRONG picture to make again: its model, LoRAs, negative and subject are kept (give only the better prompt)' },
                   subject: {
                     type: 'string',
                     description: 'What MUST be in every picture and how it really looks, for the picture check (e.g. "exactly one Snorlax: a huge round dark-teal Pokémon with a cream belly and face, closed eyes, small fangs, pointy ears")',
@@ -1025,8 +1045,16 @@ Check this picture.`, images },
           run: async (a) => {
             const prompts = (Array.isArray(a.prompts) ? a.prompts : [a.prompts]).map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 8);
             if (!prompts.length) throw new Error('Give at least one prompt');
-            const style = pictureStyle(a);
-            const subject = typeof a.subject === 'string' ? a.subject.trim().slice(0, 600) : '';
+            // A remake keeps the recipe of the picture it replaces; without a model it keeps this turn's last recipe.
+            const redo = Number(a.redo) ? recipes.get(Number(a.redo)) : undefined;
+            if (Number(a.redo) && !redo && !chatPictures.some((x) => x.n === Number(a.redo))) throw new Error(`There is no picture ${String(a.redo)} to redo`);
+            const given = pictureStyle(a);
+            const base = redo ?? (given ? undefined : lastStyle);
+            const subject = (typeof a.subject === 'string' && a.subject.trim() ? a.subject.trim() : base?.subject ?? '').slice(0, 600);
+            const guarded = guardCreature(base?.style ?? given, subject, prompts);
+            const style = guarded.style;
+            prompts.splice(0, prompts.length, ...guarded.prompts);
+            lastStyle = { style, subject };
             const job: BgJob = { id: `job${bgJobs.length + 1}`, name: `${prompts.length} picture${prompts.length > 1 ? 's' : ''}`, status: 'running', pictures: [], checks: [], promise: Promise.resolve() };
             const checking: Promise<void>[] = [];
             bgJobs.push(job);
@@ -1044,6 +1072,7 @@ Check this picture.`, images },
                   const pic = { n: chatPictures.length + 1, path: img.path, prompt: img.prompt };
                   chatPictures.push(pic);
                   job.pictures.push(pic);
+                  recipes.set(pic.n, { style, subject });
                   checking.push(
                     checkPicture(pic, subject).then((v) => {
                       const line = verdictText(pic.n, v);
@@ -1550,7 +1579,28 @@ Check this picture.`, images },
         if (nudges.length) convo.push({ role: 'user', content: nudges.splice(0).join('\n') });
         if (lastIn > numCtx * 0.9) yield { type: 'watch', level: 'warn', note: `Its memory is ${Math.round((lastIn / numCtx) * 100)}% full — older steps get shortened` };
         if (step === maxSteps) {
-          yield { type: 'status', text: `Stopped after ${maxSteps} tool steps.` };
+          yield { type: 'status', text: `Out of tool steps (${maxSteps}) — writing the summary…` };
+          yield { type: 'watch', level: 'info', note: `Used all ${maxSteps} tool steps — it writes a summary of what it did and what is left` };
+          // Out of steps: one last answer without tools, so the user always hears what was done and what is left.
+          if (untold().length) convo.push({ role: 'user', content: jobReport(untold()) });
+          convo.push({
+            role: 'user',
+            content:
+              'You have used all your tool steps for this message. Do NOT call tools. Write the final answer for the user now: what you really did (only what the tool results show), what was wrong and why (e.g. which pictures failed their check), and what is still left to do. Short.',
+          });
+          if (answer.trim() && !answer.endsWith('\n\n')) {
+            answer += '\n\n';
+            yield { type: 'token', text: '\n\n' };
+          }
+          const last = new ThinkSplitter();
+          for await (const chunk of ticking(deps.stream(ownerId, model, { model, messages: foldSystem(convo), ...(!/(^|\/)hivemind-desk-/i.test(model) && { numCtx }), think: false }, signal), 5000)) {
+            if (chunk.type !== 'token') continue;
+            for (const p of last.push(chunk.text)) {
+              if (p.kind !== 'text') continue;
+              answer += p.text;
+              yield { type: 'token', text: p.text };
+            }
+          }
         }
       }
       stats = stat(model, t0, firstAt, outTokens, inTokens, genMs || undefined);

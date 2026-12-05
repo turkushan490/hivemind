@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { agentHistory, buttonText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { agentHistory, buttonText, guardCreature, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
 const SETTINGS: ChatModelSettings = {
@@ -404,6 +404,42 @@ describe('chat agent — tools', () => {
     expect(parseVerdict('<think>hmm</think> {"ok":true,"problems":["extra paw"]}')).toEqual({ ok: false, problems: ['extra paw'] });
     expect(parseVerdict('no json')).toEqual({ problems: [] });
   });
+  it('a remake ("redo") keeps the model, LoRAs, negative and subject of the wrong picture; creatures get "no humans"', async () => {
+    const calls: { prompts: string[]; style: unknown }[] = [];
+    const recipe = { prompts: ['snorlax sleeping'], model: 'wai.safetensors', loras: [{ name: 'snorlax.safetensors', strength: 0.85 }], negative: 'nsfw', subject: 'exactly one Snorlax' };
+    const m = toolModel([
+      [{ name: 'make_pictures', arguments: JSON.stringify(recipe) }],
+      [{ name: 'make_pictures', arguments: '{"prompts":["snorlax sleeping on a hill, full body"],"redo":1,"model":"wrong.safetensors"}' }],
+    ]);
+    const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
+      calls.push({ prompts: o.prompts, style: o.style });
+      o.prompts.forEach((pr) => o.onImage({ path: `chats/c1/p${calls.length}.png`, name: 'p.png', prompt: pr }));
+    };
+    await turn('build a snorlax site', deps({ stream: m.stream, tools: () => projectTools([]), makeImages }));
+    expect(calls).toHaveLength(2);
+    const neg = `nsfw, human, 1girl, 1boy, person, people, humanoid, costume, cosplay, kigurumi, mascot suit, human face`;
+    expect(calls[0]).toEqual({ prompts: ['snorlax sleeping, no humans, solo'], style: { model: 'wai.safetensors', loras: [{ name: 'snorlax.safetensors', strength: 0.85 }], negative: neg } });
+    expect(calls[1]).toEqual({ prompts: ['snorlax sleeping on a hill, full body, no humans, solo'], style: calls[0].style });
+    expect(guardCreature({ model: 'x' }, 'a red car', ['a car']).prompts).toEqual(['a car']);
+  });
+  it('out of tool steps: it still writes a final summary (without tools)', async () => {
+    const steps = Array.from({ length: 12 }, (_, i) => [{ name: 'write_file', arguments: `{"project":"p","path":"f${i}.html","content":"x"}` }]);
+    const m = toolModel(steps);
+    const stream: ChatAgentDeps['stream'] = async function* (o, id, req, sig) {
+      if (id !== 'p/plan' && !req.tools?.length) {
+        m.reqs.push(req);
+        yield { type: 'token', text: 'Summary: wrote 12 files, nothing left.' };
+        yield { type: 'done' };
+        return;
+      }
+      yield* m.stream(o, id, req, sig);
+    };
+    const evs = await turn('build a big site', deps({ stream, tools: () => projectTools([]) }));
+    const last = m.reqs.at(-1)!;
+    expect(last.tools).toBeUndefined();
+    expect(String(last.messages.at(-1)!.content)).toMatch(/used all your tool steps/);
+    expect(done(evs).message.text).toContain('Summary: wrote 12 files');
+  });
   it('watchdog: a step that gives nothing back is stopped and tried again in small steps', async () => {
     let n = 0;
     const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req, signal) {
@@ -583,7 +619,7 @@ describe('chat agent — tools', () => {
       o.onImage({ path: 'chats/c1/picture-1.png', name: 'picture-1.png', prompt: o.prompts[0] });
     };
     const evs = await turn('build a snorlax site', deps({ stream: m.stream, tools: () => projectTools([]), makeImages, imageModels: async () => all }));
-    expect(styles).toEqual([{ model: all.checkpoints[0], loras: [{ name: all.loras[1], strength: 0.85 }] }]);
+    expect(styles).toEqual([{ model: all.checkpoints[0], loras: [{ name: all.loras[1], strength: 0.85 }], negative: expect.stringContaining('costume') }]);
     expect(m.reqs.some((r) => r.messages.some((x) => x.role === 'tool' && /Snorlax__-_Pokemon_Illustrious/.test(String(x.content))))).toBe(true);
     expect(evs.filter((e) => e.type === 'image')).toHaveLength(1);
   });

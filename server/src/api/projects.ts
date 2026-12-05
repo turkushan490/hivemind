@@ -21,13 +21,20 @@ import {
   readProjectFile,
   recordChanges,
   renameProject,
+  setProjectOnline,
+  isProjectOnline,
+  previewCookie,
+  previewCookieName,
+  checkPreviewCookie,
+  PREVIEW_COOKIE_SECONDS,
   toProject,
   writeProjectFile,
   createOutsideProject,
 } from '../services/projects.js';
 import { createProjectFolder, deleteProjectFolder, listProjectFolders, listProjectsForPage, placeProject, renameProjectFolder } from '../services/projectFolders.js';
 import { createZip, readZip } from '../services/zip.js';
-import { requireAdmin, requireUser } from './auth.js';
+import { authenticate, requireAdmin, requireUser } from './auth.js';
+import { config } from '../config.js';
 import { listOutside, outsideFolders, saveOutsideFolders } from '../services/outsideFolders.js';
 
 const MIME: Record<string, string> = {
@@ -99,7 +106,15 @@ export function projectRoutes(app: FastifyInstance) {
   app.get('/api/projects/:id', { preHandler: requireUser }, async (req, reply) => safe(reply, () => toProject(getProject(req.user!, (req.params as Params).id))));
 
   app.patch('/api/projects/:id', { preHandler: requireUser }, async (req, reply) =>
-    safe(reply, () => renameProject(req.user!, (req.params as Params).id, (req.body as { name?: unknown } | undefined)?.name)),
+    safe(reply, () => {
+      const body = (req.body ?? {}) as { name?: unknown; online?: unknown };
+      const id = (req.params as Params).id;
+      if (typeof body.online === 'boolean') {
+        const p = setProjectOnline(req.user!, id, body.online);
+        if (body.name === undefined) return p;
+      }
+      return renameProject(req.user!, id, body.name);
+    }),
   );
 
   app.delete('/api/projects/:id', { preHandler: requireUser }, async (req, reply) =>
@@ -281,6 +296,38 @@ export function projectRoutes(app: FastifyInstance) {
     safe(reply, () => listBranches(req.user!.id, (req.query as { repo?: string } | undefined)?.repo)),
   );
 
+  /**
+   * An offline project opens only for someone logged in who may see it. Its page runs sandboxed, so its own CSS,
+   * scripts and pictures come without the login: those get through with a per-project cookie set on the page itself.
+   */
+  const mayOpenOffline = (req: import('fastify').FastifyRequest, reply: FastifyReply, projectId: string, rel: string): boolean => {
+    // HiveMind's own browser tool (inside the container) opens previews to check sites.
+    const from = req.socket.remoteAddress ?? '';
+    if (/^(127\.|::1$|::ffff:127\.)/.test(from)) return true;
+    const https = config.secureCookies || req.protocol === 'https';
+    const user = authenticate(req);
+    if (user) {
+      try {
+        getProject(user, projectId);
+        reply.setCookie(previewCookieName(projectId), previewCookie(projectId), {
+          path: '/api/projects/preview/',
+          httpOnly: true,
+          secure: https,
+          sameSite: https ? 'none' : 'lax',
+          maxAge: PREVIEW_COOKIE_SECONDS,
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (checkPreviewCookie(projectId, req.cookies[previewCookieName(projectId)])) return true;
+    // Plain http (e.g. a LAN address) can't carry that cookie to a sandboxed page: there only the pages themselves
+    // (.html) need the login, their CSS/scripts/pictures come on the signed link alone.
+    const page = !rel || rel.endsWith('/') || /\.html?$/i.test(rel) || !extname(rel);
+    return !https && !page;
+  };
+
   // ---- Preview: the project as a static site on a signed link, sandboxed (no access to HiveMind) ----
   app.get('/api/projects/preview/:token/*', async (req, reply) => {
     const { token } = req.params as { token: string };
@@ -288,6 +335,16 @@ export function projectRoutes(app: FastifyInstance) {
     if (!projectId) return reply.code(404).send('This preview link is not valid any more: open the preview again from the project');
     let rel = decodeURIComponent((req.params as { '*': string })['*'] ?? '').replace(/^\/+/, '');
     const root = { id: projectId };
+    if (!isProjectOnline(projectId) && !mayOpenOffline(req, reply, projectId, rel)) {
+      return reply
+        .code(401)
+        .header('content-type', 'text/html; charset=utf-8')
+        .header('cache-control', 'no-store')
+        .header('content-security-policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'")
+        .send(
+          '<!doctype html><meta charset="utf-8"><title>Offline</title><body style="font-family:system-ui;background:#0d1117;color:#e6edf3;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h1>This project is offline</h1><p>Log in to HiveMind to open it, or switch the project to Online on the Projects page.</p></div>',
+        );
+    }
     let full: string;
     try {
       if (!rel || rel.endsWith('/')) rel += 'index.html';

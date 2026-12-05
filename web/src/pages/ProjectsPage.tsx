@@ -290,6 +290,7 @@ function ProjectItem({ p, folders, onOpen, onMove, card }: { p: Project; folders
   const meta: ReactNode = (
     <>
       {p.outside && <span className="text-sky-400">{p.outside} · </span>}
+      {p.online ? <span className="text-emerald-300" title="Online: anyone with the link can open it">🌐 online · </span> : <span title="Offline: login needed">🔒 · </span>}
       {p.files} files · {size(p.sizeBytes)} · changed {ago(p.updatedAt)}
       {p.githubRepo && ` · ${p.githubRepo}`}
       {p.owner && ` · ${p.owner}`}
@@ -410,6 +411,14 @@ function ProjectView({ project, onChanged, onDeleted }: { project: Project; onCh
     await api(`/api/projects/${project.id}`, { method: 'PATCH', body: { name: n } }).catch(() => {});
     onChanged();
   };
+  const setOnline = async () => {
+    const online = !project.online;
+    if (online && !confirm(`Put "${project.name}" online? Anyone with a preview link can then open the site and its files without logging in.`)) return;
+    await api(`/api/projects/${project.id}`, { method: 'PATCH', body: { online } })
+      .then(() => toast(online ? 'Online: anyone with the link can open it' : 'Offline: only people logged in can open it', 'ok'))
+      .catch((e: Error) => toast(e.message));
+    onChanged();
+  };
   const remove = async () => {
     if (!confirm(`Delete the project "${project.name}" and all its files? GitHub is not touched.`)) return;
     await api(`/api/projects/${project.id}`, { method: 'DELETE' }).catch(() => {});
@@ -434,6 +443,15 @@ function ProjectView({ project, onChanged, onDeleted }: { project: Project; onCh
           </a>
         )}
         <span className="ml-auto" />
+        {/* Offline (default): the preview only opens for people logged in to HiveMind. Online: anyone with the link. */}
+        <button
+          className={`rounded-full border px-2.5 py-1 text-xs ${project.online ? 'border-emerald-600/60 bg-emerald-900/30 text-emerald-200' : 'border-[#30363d] bg-[#0d1117] text-slate-300'}`}
+          title={project.online ? 'Online: anyone with the link can open the site. Click to make it offline.' : 'Offline: only people logged in to HiveMind can open the site. Click to put it online.'}
+          aria-pressed={!!project.online}
+          onClick={setOnline}
+        >
+          {project.online ? '🌐 Online — anyone with the link' : '🔒 Offline — login needed'}
+        </button>
         <label className="btn-ghost cursor-pointer text-xs">
           Upload .zip
           <input type="file" accept=".zip" hidden onChange={(e) => e.target.files?.[0] && uploadZip(e.target.files[0])} />

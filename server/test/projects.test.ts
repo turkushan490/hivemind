@@ -158,6 +158,42 @@ describe('projects', () => {
     const forged = previewUrl.replace(/\.[^./]+\/$/, '.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/');
     expect((await app.inject({ method: 'GET', url: forged })).statusCode).toBe(404);
   });
+
+  it('an offline project (the default) opens only for people logged in; online for anyone with the link', async () => {
+    const p = await newProject('a', 'Private site');
+    await put('a', p.id, 'index.html', '<link rel="stylesheet" href="css/site.css"><h1>Home</h1>');
+    await put('a', p.id, 'css/site.css', 'h1{color:red}');
+    const { previewUrl } = (await api('a', 'GET', `/api/projects/${p.id}/tree`)).json() as { previewUrl: string };
+    // Someone on the internet behind the proxy (https), not logged in: nothing at all.
+    const stranger = { remoteAddress: '10.0.0.5', headers: { 'x-forwarded-proto': 'https' } };
+    const page = await app.inject({ method: 'GET', url: previewUrl, ...stranger });
+    expect(page.statusCode).toBe(401);
+    expect(page.body).toContain('This project is offline');
+    expect(page.body).not.toContain('<h1>Home</h1>');
+    expect((await app.inject({ method: 'GET', url: `${previewUrl}css/site.css`, ...stranger })).statusCode).toBe(401);
+    // Logged in: the page opens and sets the cookie its sandboxed CSS/scripts need.
+    const mine = await app.inject({ method: 'GET', url: previewUrl, remoteAddress: '10.0.0.5', headers: { 'x-forwarded-proto': 'https', ...bearer('a') } });
+    expect(mine.statusCode).toBe(200);
+    const cookie = String(mine.headers['set-cookie']);
+    expect(cookie).toMatch(new RegExp(`hm_pv_${p.id}=`));
+    expect(cookie).toMatch(/SameSite=None/i);
+    expect(cookie).toMatch(/Secure/);
+    const value = /hm_pv_[^=]+=([^;]+)/.exec(cookie)![1];
+    const css = await app.inject({ method: 'GET', url: `${previewUrl}css/site.css`, remoteAddress: '10.0.0.5', headers: { 'x-forwarded-proto': 'https', cookie: `hm_pv_${p.id}=${value}` } });
+    expect(css.body).toBe('h1{color:red}');
+    expect((await app.inject({ method: 'GET', url: `${previewUrl}css/site.css`, remoteAddress: '10.0.0.5', headers: { 'x-forwarded-proto': 'https', cookie: `hm_pv_${p.id}=9999999999.forged` } })).statusCode).toBe(401);
+    // Someone else's account can't open it either.
+    expect((await app.inject({ method: 'GET', url: previewUrl, remoteAddress: '10.0.0.5', headers: { 'x-forwarded-proto': 'https', ...bearer('b') } })).statusCode).toBe(401);
+    // Online: anyone with the link.
+    const on = await api('a', 'PATCH', `/api/projects/${p.id}`, { online: true });
+    expect(on.json().online).toBe(true);
+    expect((await app.inject({ method: 'GET', url: previewUrl, ...stranger })).statusCode).toBe(200);
+    await api('a', 'PATCH', `/api/projects/${p.id}`, { online: false });
+    expect((await app.inject({ method: 'GET', url: previewUrl, ...stranger })).statusCode).toBe(401);
+    // Plain http on the LAN: the page needs the login, its CSS comes on the signed link (no cookie possible there).
+    expect((await app.inject({ method: 'GET', url: previewUrl, remoteAddress: '192.168.1.20' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'GET', url: `${previewUrl}css/site.css`, remoteAddress: '192.168.1.20' })).statusCode).toBe(200);
+  });
 });
 
 describe('project blocks', () => {

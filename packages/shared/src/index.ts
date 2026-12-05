@@ -902,6 +902,8 @@ export interface Project {
   folderId?: string;
   /** GET /api/projects: the start of its README.md (for search and the cards). */
   description?: string;
+  /** Online: its preview opens for anyone with the link. Offline (default): only for people logged in to HiveMind. */
+  online?: boolean;
 }
 
 /** A folder on the Projects page to group projects in (per user; GET /api/project-folders). */

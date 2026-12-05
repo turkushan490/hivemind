@@ -42,6 +42,7 @@ interface ProjectRow {
   github_branch: string | null;
   /** A folder of another app, opened in place (Settings → Projects → Folders of other apps). */
   external?: string | null;
+  online?: number | null;
   created_at: string;
   updated_at: string;
   username?: string | null;
@@ -126,6 +127,7 @@ export function toProject(row: ProjectRow): Project {
     files,
     sizeBytes: bytes,
     ...(row.external && { outside: row.external }),
+    online: !!row.online,
   };
 }
 
@@ -166,6 +168,15 @@ export function renameProject(user: FileUser, id: string, name: unknown): Projec
   db.prepare("UPDATE projects SET name = ?, updated_at = datetime('now') WHERE id = ?").run(cleanProjectName(name), id);
   return toProject(getProject(user, id));
 }
+
+/** Online = the preview opens for anyone with the link; offline = only for people logged in to HiveMind. */
+export function setProjectOnline(user: FileUser, id: string, online: boolean): Project {
+  getProject(user, id);
+  db.prepare('UPDATE projects SET online = ? WHERE id = ?').run(online ? 1 : 0, id);
+  return toProject(getProject(user, id));
+}
+
+export const isProjectOnline = (id: string) => !!(db.prepare('SELECT online FROM projects WHERE id = ?').get(id) as { online?: number } | undefined)?.online;
 
 export function deleteProject(user: FileUser, id: string) {
   const row = getProject(user, id);
@@ -426,6 +437,24 @@ export function previewToken(projectId: string): string {
 }
 
 export const previewUrl = (projectId: string, path = '') => `/api/projects/preview/${previewToken(projectId)}/${path}`;
+
+/**
+ * The cookie that lets an offline project's page load its own CSS, scripts and pictures: the page runs sandboxed, so
+ * those requests do not carry the HiveMind login. Set when a logged-in user opens the page; per project, PREVIEW_HOURS.
+ */
+export const previewCookieName = (projectId: string) => `hm_pv_${projectId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+export function previewCookie(projectId: string): string {
+  const exp = Math.floor(Date.now() / 1000) + PREVIEW_HOURS * 3600;
+  return `${exp}.${sign(`cookie:${projectId}.${exp}`)}`;
+}
+export function checkPreviewCookie(projectId: string, value: string | undefined): boolean {
+  const [exp, sig] = (value ?? '').split('.');
+  if (!exp || !sig || Number(exp) < Date.now() / 1000) return false;
+  const want = Buffer.from(sign(`cookie:${projectId}.${exp}`));
+  const got = Buffer.from(sig);
+  return want.length === got.length && timingSafeEqual(want, got);
+}
+export const PREVIEW_COOKIE_SECONDS = PREVIEW_HOURS * 3600;
 
 /** The project id of a valid preview token, else undefined. */
 export function checkPreviewToken(token: string): string | undefined {

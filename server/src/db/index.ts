@@ -522,6 +522,10 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX chat_shares_owner ON chat_shares(owner_id, created_at);
   CREATE INDEX chat_shares_chat ON chat_shares(chat_id);
   `,
+  `
+  -- A project's preview is offline (0, only for people logged in to HiveMind) or online (1, anyone with the link).
+  ALTER TABLE projects ADD COLUMN online INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 export const db = new DatabaseSync(join(config.dataDir, 'hivemind.db'));

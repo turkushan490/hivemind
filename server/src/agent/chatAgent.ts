@@ -242,6 +242,9 @@ export function countIn(text: string): number | undefined {
 /** The plan without a model (the planner failed or is off): keywords and length. */
 const NO_PICTURES = /\b(don'?t|dont|do not|no|not|never|niet|geen|without|zonder)\b[^.?!\n]{0,30}\b(make|generate|create|draw|render|maken?|images?|pictures?|pics?|photos?|plaatjes?|afbeeldingen?)\b|\b(only|just|alleen)\b[^.?!\n]{0,20}\b(prompts?|update|change|text)\b/i;
 
+/** The user tells the agent to find something out itself: never answered with a question back. */
+export const SELF_WORK = /\b(check|verify|test|find out|look (?:it )?up|look at|research|figure out|decide|yourself|your ?self|tell me (?:which|what|why)|controleer|zoek (?:het )?uit|zelf|kijk)\b/i;
+
 /** Whether the user says NOT to make pictures ("don't make image yet, only update the prompt"). */
 export const saysNoPictures = (text: string) => NO_PICTURES.test(text);
 
@@ -258,7 +261,7 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 {"level":"easy|normal|hard","action":"answer|images|ask","count":1,"skills":true,"question":"","buttons":[],"why":"short reason"}
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-8; "5 different positions" = 5).
-- action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
+- action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out. When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
 - "don't make images", "only update the prompt" = action "answer", never "images".
 - level "easy": greetings, small talk, thanks, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts. "hard": long reasoning, code, websites/projects/apps, analysis, research, difficult or multi-step tasks. "keep going"/"continue" = the same level as the task it continues.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.`;
@@ -820,6 +823,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
 
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
     if (plan.action === 'ask' && (keepGoing || lastAssistant?.meta?.buttons?.length)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
+    // "check it yourself / find out / tell me which": the agent works it out with its tools, it never asks back.
+    if (plan.action === 'ask' && SELF_WORK.test(text)) plan = { ...plan, action: 'answer', why: `${plan.why} (told to find it out itself: going ahead)` };
     if (plan.action === 'ask' && plan.question) {
       yield { type: 'ask', question: plan.question, buttons: plan.buttons ?? [] };
       answer = plan.question;

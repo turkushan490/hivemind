@@ -594,6 +594,12 @@ describe('chat agent — tools', () => {
     expect(evs.some((e) => e.type === 'ask')).toBe(false);
     expect(done(evs).message.text).toBe('Going ahead.');
   });
+  it('"check the pictures yourself" is done, never answered with a question back', async () => {
+    const m = fakeModels({ plan: '{"level":"normal","action":"ask","question":"Which pictures are wrong?","buttons":["5","6"]}', answers: ['Checked them.'] });
+    const evs = await turn('check pictures 5 to 8 yourself and tell me which are wrong', deps({ stream: m.stream }));
+    expect(evs.some((e) => e.type === 'ask')).toBe(false);
+    expect(done(evs).message.text).toBe('Checked them.');
+  });
   it('ask buttons written as objects become their text, not [object Object]', async () => {
     const m = fakeModels({ plan: '{"level":"easy","action":"ask","question":"Which?","buttons":[{"label":"Portfolio"},{"text":"Blog"},"Theme"]}' });
     const evs = await turn('make something interesting', deps({ stream: m.stream }));

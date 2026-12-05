@@ -8,6 +8,8 @@ import { withHostLock } from '../engine/run.js';
 import type { User } from '../api/auth.js';
 import { gpuFreerFor, resolverFor } from '../api/providers.js';
 import { writeUnique } from '../services/files.js';
+import { allowedFor } from '../services/access.js';
+import { txt2imgWorkflow } from '../providers/comfyui.js';
 
 export type ImageSettings = ChatModelSettings['images'];
 
@@ -61,6 +63,56 @@ async function checkFiles(base: string, s: ImageSettings, signal: AbortSignal) {
   if (list.length && !list.includes(s.unet)) throw new Error(`ComfyUI has no "${s.unet}" in models/diffusion_models — download FLUX.2 Klein or pick another file in Settings → Chat → Pictures`);
 }
 
+/**
+ * A picture style the agent picked itself: a checkpoint (SDXL, Illustrious, Pony…) with LoRAs chained after it,
+ * instead of the default Klein model. Pictures are then drawn from text only (no reference picture).
+ */
+export interface PictureStyle {
+  model: string;
+  loras?: { name: string; strength?: number }[];
+  negative?: string;
+  width?: number;
+  height?: number;
+  steps?: number;
+  cfg?: number;
+}
+
+async function optionsOf(base: string, node: string, input: string, signal?: AbortSignal): Promise<string[]> {
+  const info = await json<Record<string, { input?: { required?: Record<string, unknown[]> } }>>(await fetch(`${base}/object_info/${node}`, { signal: signal ?? AbortSignal.timeout(20_000) }), 'object_info');
+  return (info[node]?.input?.required?.[input]?.[0] ?? []) as string[];
+}
+
+/** The checkpoints and LoRAs on the owner's ComfyUI that this user may use. */
+export async function listImageModels(user: User, providerId: string): Promise<{ checkpoints: string[]; loras: string[] }> {
+  const base = baseUrlOf(providerId);
+  const access = allowedFor(user);
+  const [checkpoints, loras] = await Promise.all([optionsOf(base, 'CheckpointLoaderSimple', 'ckpt_name'), optionsOf(base, 'LoraLoader', 'lora_name')]);
+  return {
+    checkpoints: access.everything ? checkpoints : checkpoints.filter((c) => access.model(providerId, c)),
+    loras: access.everything ? loras : loras.filter((l) => access.lora(providerId, l)),
+  };
+}
+
+/** What a LoRA was trained on (base model) and its most used training tags: the trigger words to put in the prompt. */
+export async function loraInfo(user: User, providerId: string, name: string): Promise<string> {
+  const { loras } = await listImageModels(user, providerId);
+  if (!loras.includes(name)) throw new Error(`There is no LoRA "${name}" — use list_image_models to find the exact name`);
+  const res = await fetch(`${baseUrlOf(providerId)}/view_metadata/loras?${new URLSearchParams({ filename: name })}`, { signal: AbortSignal.timeout(20_000) });
+  const meta = res.ok ? ((await res.json().catch(() => ({}))) as Record<string, string>) : {};
+  const base = meta.ss_base_model_version || meta['modelspec.architecture'] || meta.ss_sd_model_name || 'unknown';
+  const counts = new Map<string, number>();
+  try {
+    for (const tags of Object.values(JSON.parse(meta.ss_tag_frequency || '{}') as Record<string, Record<string, number>>))
+      for (const [t, n] of Object.entries(tags)) counts.set(t.trim(), (counts.get(t.trim()) ?? 0) + n);
+  } catch {
+    /* no tag list */
+  }
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([t]) => t);
+  return `${name}
+Base model: ${base}
+${top.length ? `Most used training tags (use the fitting ones as trigger words): ${top.join(', ')}` : 'No training tags stored: use the character or style name as the trigger word.'}`;
+}
+
 export interface MadeImage {
   path: string;
   name: string;
@@ -77,6 +129,7 @@ export async function makeImages(o: {
   settings: ImageSettings;
   prompts: string[];
   reference?: { data: Buffer; ext: string };
+  style?: PictureStyle;
   hidden: boolean;
   signal: AbortSignal;
   onStatus: (text: string) => void;
@@ -89,9 +142,13 @@ export async function makeImages(o: {
     provider.hostKey,
     async () => {
       await gpuFreerFor(o.user)(provider.hostKey, o.settings.providerId).catch(() => {});
-      await checkFiles(base, o.settings, o.signal);
+      if (o.style) {
+        const { checkpoints, loras } = await listImageModels(o.user, o.settings.providerId);
+        if (!checkpoints.includes(o.style.model)) throw new Error(`There is no checkpoint "${o.style.model}" on ComfyUI — use list_image_models to find the exact name`);
+        for (const l of o.style.loras ?? []) if (!loras.includes(l.name)) throw new Error(`There is no LoRA "${l.name}" on ComfyUI — use list_image_models to find the exact name`);
+      } else await checkFiles(base, o.settings, o.signal);
       let reference: string | undefined;
-      if (o.reference) {
+      if (o.reference && !o.style) {
         const fd = new FormData();
         fd.append('image', new Blob([new Uint8Array(o.reference.data)], { type: `image/${o.reference.ext === 'jpg' ? 'jpeg' : o.reference.ext}` }), `hivemind-chat-${o.chatId}.${o.reference.ext}`);
         fd.append('overwrite', 'true');
@@ -100,7 +157,13 @@ export async function makeImages(o: {
       for (let i = 0; i < o.prompts.length; i++) {
         if (o.signal.aborted) throw new Error('Stopped');
         o.onStatus(`Making picture ${i + 1} of ${o.prompts.length}…`);
-        const graph = kleinGraph(o.settings, o.prompts[i], randomInt(1, 2 ** 31), reference);
+        const st = o.style;
+        const graph = st
+          ? txt2imgWorkflow(
+              { model: st.model, prompt: o.prompts[i], ...(st.negative && { negative: st.negative }), width: st.width ?? 1216, height: st.height ?? 832, steps: st.steps, cfg: st.cfg, loras: st.loras },
+              randomInt(1, 2 ** 31),
+            )
+          : kleinGraph(o.settings, o.prompts[i], randomInt(1, 2 ** 31), reference);
         const queued = await json<{ prompt_id?: string; error?: unknown; node_errors?: unknown }>(
           await fetch(`${base}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph, client_id: 'hivemind-chat' }), signal: o.signal }),
           'prompt',

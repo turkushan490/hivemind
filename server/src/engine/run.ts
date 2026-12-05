@@ -728,6 +728,7 @@ export async function runGraph(
           mayUse(primary);
           // A LoRA that isn't allowed fails the block (ComfyUI would load any name it has).
           if (node.config.lora && deps.access && !deps.access.lora(primary.providerId, node.config.lora)) throw refused(`the LoRA ${node.config.lora}`);
+          for (const l of node.config.loras ?? []) if (deps.access && !deps.access.lora(primary.providerId, l.name)) throw refused(`the LoRA ${l.name}`);
           const p = await deps.resolve(primary.providerId);
           if (!p.adapter.image) throw new Error(`${primary.model} cannot make images — pick an image model (ComfyUI or an image API)`);
           if (!deps.services?.saveFile) throw new Error('Saving images is not available here');
@@ -735,7 +736,7 @@ export async function runGraph(
           if (p.local && p.exclusive !== false) await deps.services.freeGpu?.(p.hostKey, primary.providerId).catch(() => {});
           const c = node.config;
           const images = await p.adapter.image(
-            { model: primary.model, prompt, negative: c.negative, width: c.width ?? 1024, height: c.height ?? 1024, steps: c.steps, cfg: c.cfg, lora: c.lora, loraStrength: c.loraStrength, batch: c.batch, folder: c.saveFolder?.trim() || (graph as { name?: string }).name },
+            { model: primary.model, prompt, negative: c.negative, width: c.width ?? 1024, height: c.height ?? 1024, steps: c.steps, cfg: c.cfg, lora: c.lora, loraStrength: c.loraStrength, loras: c.loras, batch: c.batch, folder: c.saveFolder?.trim() || (graph as { name?: string }).name },
             signal,
             (note) => {
               markReady();

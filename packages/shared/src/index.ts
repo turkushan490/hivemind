@@ -196,6 +196,8 @@ export interface NodeConfig {
   cfg?: number;
   lora?: string;
   loraStrength?: number;
+  /** More LoRAs after `lora` (style, lighting, detail…), chained in this order. */
+  loras?: { name: string; strength?: number }[];
   negative?: string;
   /** Image block: the folder under HiveMind/ in ComfyUI's output (e.g. "DM/characters"); empty = the workflow's name. */
   saveFolder?: string;

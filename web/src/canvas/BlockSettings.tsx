@@ -1008,12 +1008,14 @@ function ImageSettings(p: Props) {
       )}
       {isComfy && loras && (
         <div className="space-y-1">
-          <Label>LoRA {c.lora && <span className="font-normal text-fuchsia-300">· {c.lora.split('/').pop()}</span>}</Label>
+          <Label>
+            LoRAs {c.lora && <span className="font-normal text-fuchsia-300">· {[c.lora, ...(c.loras ?? []).map((l) => l.name)].map((n) => n.split('/').pop()).join(' + ')}</span>}
+          </Label>
           <input className="input py-1 text-xs" placeholder={`Search ${loras.length} LoRAs…`} value={loraQ} onChange={(e) => setLoraQ(e.target.value)} />
           {loraQ && (
             <div className="max-h-40 overflow-y-auto rounded-md border border-[#30363d]">
               {shownLoras.map((l) => (
-                <button key={l} className="block w-full truncate px-2 py-1 text-left text-xs hover:bg-[#21262d]" onClick={() => (p.onChange({ lora: l }), setLoraQ(''))}>
+                <button key={l} className="block w-full truncate px-2 py-1 text-left text-xs hover:bg-[#21262d]" onClick={() => (p.onChange(!c.lora ? { lora: l } : l === c.lora || c.loras?.some((x) => x.name === l) ? {} : { loras: [...(c.loras ?? []), { name: l, strength: 1 }] }), setLoraQ(''))}>
                   {l}
                 </button>
               ))}
@@ -1023,11 +1025,38 @@ function ImageSettings(p: Props) {
             <div className="flex items-center gap-2 text-xs">
               <span className="text-slate-400">Strength {c.loraStrength ?? 1}</span>
               <input type="range" className="flex-1" min={0} max={1.5} step={0.05} value={c.loraStrength ?? 1} onChange={(e) => p.onChange({ loraStrength: Number(e.target.value) })} />
-              <button className="text-red-400" onClick={() => p.onChange({ lora: undefined, loraStrength: undefined })}>
+              <button
+                className="text-red-400"
+                onClick={() => {
+                  const [next, ...rest] = c.loras ?? [];
+                  p.onChange(next ? { lora: next.name, loraStrength: next.strength, loras: rest.length ? rest : undefined } : { lora: undefined, loraStrength: undefined });
+                }}
+              >
                 remove
               </button>
             </div>
           )}
+          {(c.loras ?? []).map((l, i) => (
+            <div key={l.name} className="space-y-0.5 text-xs">
+              <div className="truncate text-fuchsia-300">+ {l.name.split('/').pop()}</div>
+              <div className="flex items-center gap-2">
+                <span className="text-slate-400">Strength {l.strength ?? 1}</span>
+                <input
+                  type="range"
+                  className="flex-1"
+                  min={-2}
+                  max={2}
+                  step={0.05}
+                  value={l.strength ?? 1}
+                  onChange={(e) => p.onChange({ loras: (c.loras ?? []).map((x, j) => (j === i ? { ...x, strength: Number(e.target.value) } : x)) })}
+                />
+                <button className="text-red-400" onClick={() => p.onChange({ loras: (c.loras ?? []).filter((_, j) => j !== i).length ? (c.loras ?? []).filter((_, j) => j !== i) : undefined })}>
+                  remove
+                </button>
+              </div>
+            </div>
+          ))}
+          {c.lora && <p className="text-[11px] text-slate-500">Search again to add more LoRAs (style, lighting, detail); they are used in this order.</p>}
         </div>
       )}
       <label className="block space-y-1">

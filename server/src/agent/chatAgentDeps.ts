@@ -20,7 +20,7 @@ import { readOwnFile } from '../services/files.js';
 import { isUnlocked } from '../services/unlock.js';
 import type { ChatAgentDeps, Picture, TurnContext, WorkflowDesign } from './chatAgent.js';
 import { getChatModelSettings } from './chatModelSettings.js';
-import { makeImages } from './chatImages.js';
+import { listImageModels, loraInfo, makeImages } from './chatImages.js';
 import { chatTools } from './chatTools.js';
 import { fileProgressStore } from '../services/chatProgress.js';
 
@@ -190,6 +190,8 @@ export function defaultChatDeps(): ChatAgentDeps {
       const size = (i?.mi as { size?: number; sizeBytes?: number } | undefined)?.size ?? (i?.mi as { sizeBytes?: number } | undefined)?.sizeBytes;
       return typeof size === 'number' && size > 0 ? size : undefined;
     },
+    imageModels: (ownerId) => listImageModels(need(ownerId), getChatModelSettings(ownerId).images.providerId),
+    loraInfo: (ownerId, name) => loraInfo(need(ownerId), getChatModelSettings(ownerId).images.providerId, name),
     makeImages: (o) =>
       makeImages({
         user: need(o.ownerId),
@@ -197,6 +199,7 @@ export function defaultChatDeps(): ChatAgentDeps {
         settings: getChatModelSettings(o.ownerId).images,
         prompts: o.prompts,
         ...(o.reference && { reference: o.reference }),
+        ...(o.style && { style: o.style }),
         hidden: o.chat.lock === 'unlocked',
         signal: o.signal,
         onStatus: o.onStatus,

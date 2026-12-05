@@ -170,6 +170,11 @@ export interface ImageRequest {
   cfg?: number;
   lora?: string;
   loraStrength?: number;
+  /** More LoRAs, chained after `lora` in this order (character, style, lighting…). */
+  loras?: { name: string; strength?: number }[];
+  /** ComfyUI sampler / scheduler names; default per model family. */
+  sampler?: string;
+  scheduler?: string;
   /** How many pictures in one job (1-8); default 1. */
   batch?: number;
   /** Where a kept copy goes in ComfyUI's output: HiveMind/<folder>/ (the block's folder, else the workflow's name). */

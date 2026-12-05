@@ -2,6 +2,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { comfyAdapter, savePrefix, txt2imgWorkflow } from '../src/providers/comfyui.js';
 
 describe('ComfyUI workflow', () => {
+  it('chains several LoRAs in order and uses euler a for Illustrious models', () => {
+    const g = txt2imgWorkflow(
+      { model: 'realgood/waiIllustriousSDXL_v170.safetensors', prompt: 'snorlax', width: 1216, height: 832, lora: 'char/a.safetensors', loraStrength: 0.85, loras: [{ name: 'style/light.safetensors', strength: 1.5 }, { name: 'style/detail.safetensors' }] },
+      1,
+    ) as any;
+    expect(g['10'].inputs).toMatchObject({ model: ['4', 0], clip: ['4', 1], lora_name: 'char/a.safetensors', strength_model: 0.85 });
+    expect(g['11'].inputs).toMatchObject({ model: ['10', 0], clip: ['10', 1], lora_name: 'style/light.safetensors', strength_clip: 1.5 });
+    expect(g['12'].inputs).toMatchObject({ model: ['11', 0], lora_name: 'style/detail.safetensors', strength_model: 1 });
+    expect(g['3'].inputs).toMatchObject({ model: ['12', 0], sampler_name: 'euler_ancestral', scheduler: 'normal', steps: 28, cfg: 5.5 });
+    expect(g['6'].inputs.clip).toEqual(['12', 1]);
+  });
   it('uses SDXL defaults, and few steps for turbo / Z-Image models', () => {
     const sdxl = txt2imgWorkflow({ model: 'irl/epicrealismXL.safetensors', prompt: 'a cat', width: 1024, height: 1024 }, 1) as any;
     expect(sdxl['3'].inputs).toMatchObject({ steps: 25, cfg: 6, sampler_name: 'dpmpp_2m', scheduler: 'karras' });

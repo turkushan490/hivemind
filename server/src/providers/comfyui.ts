@@ -5,6 +5,8 @@ import { checkResponse, ProviderError, type GeneratedImage, type ImageRequest, t
 /** Sensible defaults per model family: distilled/turbo models want few steps and low guidance. */
 function defaults(model: string) {
   if (/z-?image|zimage|turbo|distill|lightning|lcm|hyper|4step|8step/i.test(model)) return { steps: 8, cfg: 1, sampler: 'euler', scheduler: 'simple' };
+  // Illustrious / NoobAI / Pony SDXL anime models: euler a, ~28 steps, low-ish guidance.
+  if (/illustrious|noob|pony|wai/i.test(model)) return { steps: 28, cfg: 5.5, sampler: 'euler_ancestral', scheduler: 'normal' };
   return { steps: 25, cfg: 6, sampler: 'dpmpp_2m', scheduler: 'karras' };
 }
 
@@ -17,9 +19,18 @@ function defaults(model: string) {
 export function txt2imgWorkflow(req: ImageRequest, seed: number, keep = false) {
   if (isJeveration(req.model)) return jeverationWorkflow(req, seed, keep);
   const d = defaults(req.model);
-  const lora = req.lora ? { '10': { class_type: 'LoraLoader', inputs: { model: ['4', 0], clip: ['4', 1], lora_name: req.lora, strength_model: req.loraStrength ?? 1, strength_clip: req.loraStrength ?? 1 } } } : {};
-  const model = req.lora ? ['10', 0] : ['4', 0];
-  const clip = req.lora ? ['10', 1] : ['4', 1];
+  // LoRAs chain: checkpoint → LoRA 10 → LoRA 11 → … (each takes the model and clip of the one before).
+  const chain = [...(req.lora ? [{ name: req.lora, strength: req.loraStrength }] : []), ...(req.loras ?? [])].filter((l) => l.name?.trim()).slice(0, 8);
+  const lora: Record<string, unknown> = {};
+  let model: [string, number] = ['4', 0];
+  let clip: [string, number] = ['4', 1];
+  chain.forEach((l, i) => {
+    const id = String(10 + i);
+    const w = l.strength ?? 1;
+    lora[id] = { class_type: 'LoraLoader', inputs: { model, clip, lora_name: l.name, strength_model: w, strength_clip: w } };
+    model = [id, 0];
+    clip = [id, 1];
+  });
   return {
     '4': { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: req.model } },
     ...lora,
@@ -32,8 +43,8 @@ export function txt2imgWorkflow(req: ImageRequest, seed: number, keep = false) {
         seed,
         steps: req.steps ?? d.steps,
         cfg: req.cfg ?? d.cfg,
-        sampler_name: d.sampler,
-        scheduler: d.scheduler,
+        sampler_name: req.sampler || d.sampler,
+        scheduler: req.scheduler || d.scheduler,
         denoise: 1,
         model,
         positive: ['6', 0],

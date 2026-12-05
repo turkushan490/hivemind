@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { agentHistory, buttonText, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { agentHistory, buttonText, imageModelList, NO_TOOLS, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
 const SETTINGS: ChatModelSettings = {
@@ -494,6 +494,70 @@ describe('chat agent — tools', () => {
     expect(done(evs).message.text).not.toContain('✅');
     expect(done(evs).message.text).toContain('Wrote index.html.');
   });
+  it('a model whose tool calls never arrive hands the work to a model that can, and is remembered', async () => {
+    const log: string[] = [];
+    const used: string[] = [];
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (modelId === 'p/plan') {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+        yield { type: 'done' };
+        return;
+      }
+      used.push(modelId);
+      if (modelId === 'p/normal') yield { type: 'token', text: '✅ Creating the Project Now\n\n[Tools that really ran for this answer: Creating project X ✓]' };
+      else if (!req.messages.some((m) => m.role === 'tool')) yield { type: 'tool_call', index: 0, id: 'w', name: 'write_file', arguments: '{"project":"G","path":"index.html","content":"x"}' };
+      else yield { type: 'token', text: 'Wrote index.html for real.' };
+      yield { type: 'done' };
+    };
+    try {
+      const evs = await turn('make the site', deps({ stream, tools: () => projectTools(log) }));
+      expect(log).toEqual(['write index.html']);
+      expect(used.filter((m) => m === 'p/normal')).toHaveLength(3);
+      expect(evs.some((e) => e.type === 'watch' && /handing the work to hard/.test(e.note))).toBe(true);
+      expect(evs.filter((e) => e.type === 'model').map((e) => (e as { model: string }).model)).toEqual(['p/normal', 'p/hard']);
+      expect(done(evs).message.text).toBe('Wrote index.html for real.');
+      expect(done(evs).message.meta?.model).toBe('p/hard');
+      // The next turn that needs tools goes straight to the model that can call them.
+      used.length = 0;
+      const next = await turn('add a page', deps({ stream, tools: () => projectTools(log) }));
+      expect(used[0]).toBe('p/hard');
+      expect(next.some((e) => e.type === 'watch' && /cannot call tools/.test(e.note))).toBe(true);
+    } finally {
+      NO_TOOLS.clear();
+    }
+  });
+  it('the tools note is never shown, also when a model repeats it', () => {
+    expect(stripToolNote('Done.\n\n[Tools that really ran for this answer: Creating project X ✓]')).toBe('Done.');
+    expect(stripToolNote('Done.\n\n(HiveMind note, not to be repeated: tools that really ran for this answer: a ✓)')).toBe('Done.');
+    expect(stripToolNote('Plain [link](x) text')).toBe('Plain [link](x) text');
+  });
+  it('make_pictures can use a checkpoint with LoRAs; list_image_models finds them by name', async () => {
+    const all = { checkpoints: ['realgood/waiIllustriousSDXL_v170.safetensors', 'flux/klein.safetensors'], loras: ['char/Snorlax.safetensors', 'char/good/Snorlax__-_Pokemon_Illustrious.safetensors', 'style/Dramatic Lighting Slider.safetensors'] };
+    const list = imageModelList(all, 'snorlax');
+    expect(list).toContain('Snorlax__-_Pokemon_Illustrious');
+    expect(list).not.toContain('Dramatic');
+    expect(imageModelList(all, 'light')).toContain('Dramatic Lighting Slider');
+    expect(pictureStyle({ prompts: ['x'] })).toBeUndefined();
+    expect(pictureStyle({ model: 'm.safetensors', loras: [{ name: 'a', strength: 0.8 }, 'b', { name: '' }], negative: 'nsfw', width: 1217 })).toEqual({
+      model: 'm.safetensors',
+      loras: [{ name: 'a', strength: 0.8 }, { name: 'b' }],
+      negative: 'nsfw',
+      width: 1216,
+    });
+    const styles: unknown[] = [];
+    const m = toolModel([
+      [{ name: 'list_image_models', arguments: '{"search":"snorlax"}' }],
+      [{ name: 'make_pictures', arguments: JSON.stringify({ prompts: ['snorlax, sleeping'], model: all.checkpoints[0], loras: [{ name: all.loras[1], strength: 0.85 }] }) }],
+    ]);
+    const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
+      styles.push(o.style);
+      o.onImage({ path: 'chats/c1/picture-1.png', name: 'picture-1.png', prompt: o.prompts[0] });
+    };
+    const evs = await turn('build a snorlax site', deps({ stream: m.stream, tools: () => projectTools([]), makeImages, imageModels: async () => all }));
+    expect(styles).toEqual([{ model: all.checkpoints[0], loras: [{ name: all.loras[1], strength: 0.85 }] }]);
+    expect(m.reqs.some((r) => r.messages.some((x) => x.role === 'tool' && /Snorlax__-_Pokemon_Illustrious/.test(String(x.content))))).toBe(true);
+    expect(evs.filter((e) => e.type === 'image')).toHaveLength(1);
+  });
   it('never asks a second question in a row: the answer to a question is acted on', async () => {
     const asked = { ...msg('assistant', 'What kind of people?'), meta: { buttons: ['General', 'Pros'] } } as ChatTurnMessage;
     const m = fakeModels({ plan: '{"level":"normal","action":"ask","question":"Which age?","buttons":["Young","Old"]}', answers: ['Going ahead.'] });
@@ -581,7 +645,7 @@ describe('chat agent — tools', () => {
     };
     const prev = { ...msg('assistant', 'Made your site.'), events: [{ type: 'tool', name: 'Writing index.html', status: 'start' }, { type: 'tool', name: 'Writing index.html', status: 'done' }] } as ChatTurnMessage;
     await turn('change the title please', deps({ stream }), { history: [msg('user', 'make a site'), prev] });
-    expect(reqs.at(-1)!.messages.some((x) => x.role === 'assistant' && /Tools that really ran for this answer: Writing index.html ✓/.test(String(x.content)))).toBe(true);
+    expect(reqs.at(-1)!.messages.some((x) => x.role === 'assistant' && /tools that really ran for this answer: Writing index.html ✓/i.test(String(x.content)))).toBe(true);
   });
   it('ultra mode: helpers work out the parts first, the main model gets their notes', async () => {
     const reqs: ChatRequest[] = [];

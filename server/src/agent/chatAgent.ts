@@ -68,7 +68,20 @@ export interface ChatAgentDeps {
   /** Unload a model from the GPU (true when it was a GPU model and is gone now). */
   freeGpu?(ownerId: string, modelId: string): Promise<boolean>;
   /** Make pictures from prompts (reference = keep that character). */
-  makeImages?(o: { ownerId: string; chat: Chat; prompts: string[]; reference?: Picture; signal: AbortSignal; onStatus: (t: string) => void; onImage: (img: { path: string; name: string; prompt: string }) => void }): Promise<unknown>;
+  makeImages?(o: {
+    ownerId: string;
+    chat: Chat;
+    prompts: string[];
+    reference?: Picture;
+    style?: import('./chatImages.js').PictureStyle;
+    signal: AbortSignal;
+    onStatus: (t: string) => void;
+    onImage: (img: { path: string; name: string; prompt: string }) => void;
+  }): Promise<unknown>;
+  /** The checkpoints and LoRAs on ComfyUI the owner may use (for the agent's list_image_models tool). */
+  imageModels?(ownerId: string): Promise<{ checkpoints: string[]; loras: string[] }>;
+  /** A LoRA's base model and trigger words. */
+  loraInfo?(ownerId: string, name: string): Promise<string>;
   designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
   loopGuard?(): LoopChecker;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
@@ -366,6 +379,54 @@ Write each prompt the way the attached skills say (if any). Describe the charact
   return parts.join('\n\n');
 }
 
+/** Old answers (and models copying them) carry a "[Tools that really ran…]" line: never show or keep it. */
+export const stripToolNote = (t: string) => t.replace(/\n*[[(]?(?:HiveMind note, not to be repeated[^\n]*|Tools that really ran[^\]\n]*\]?)/gi, '').trimEnd();
+
+/** Models whose tool calls never arrive (their server drops them): the next turn that needs tools goes to another model. */
+export const NO_TOOLS = new Set<string>();
+
+/** make_pictures' optional checkpoint + LoRAs (+ negative and size) from the tool arguments. */
+export function pictureStyle(a: Record<string, unknown>): import('./chatImages.js').PictureStyle | undefined {
+  const model = typeof a.model === 'string' ? a.model.trim() : '';
+  if (!model) return undefined;
+  const raw = Array.isArray(a.loras) ? a.loras : typeof a.loras === 'string' && a.loras.trim() ? [a.loras] : [];
+  const loras = raw
+    .map((l) => (typeof l === 'string' ? { name: l.trim() } : { name: String((l as { name?: unknown })?.name ?? '').trim(), strength: Number((l as { strength?: unknown })?.strength) }))
+    .filter((l) => l.name)
+    .map((l) => ({ name: l.name, ...(Number.isFinite(l.strength) && { strength: Math.max(-3, Math.min(3, l.strength as number)) }) }))
+    .slice(0, 6);
+  const size = (v: unknown) => (typeof v === 'number' && v >= 256 && v <= 2048 ? Math.round(v / 8) * 8 : undefined);
+  return {
+    model,
+    ...(loras.length && { loras }),
+    ...(typeof a.negative === 'string' && a.negative.trim() && { negative: a.negative.trim() }),
+    ...(size(a.width) && { width: size(a.width) }),
+    ...(size(a.height) && { height: size(a.height) }),
+  };
+}
+
+/** The list_image_models answer: matching checkpoints and LoRAs (all words must be in the name), short. */
+export function imageModelList(all: { checkpoints: string[]; loras: string[] }, search: string): string {
+  const words = search.toLowerCase().split(/[\s,]+/).filter(Boolean);
+  const hit = (n: string) => words.every((w) => n.toLowerCase().replace(/[_-]/g, ' ').includes(w) || n.toLowerCase().includes(w));
+  const any = (n: string) => words.some((w) => n.toLowerCase().includes(w));
+  const pick = (list: string[]) => {
+    if (!words.length) return list;
+    const exact = list.filter(hit);
+    return exact.length ? exact : list.filter(any);
+  };
+  const ck = pick(all.checkpoints);
+  const lo = pick(all.loras);
+  const show = (list: string[], max: number) => (list.length ? `${list.slice(0, max).map((n) => `- ${n}`).join('\n')}${list.length > max ? `\n…and ${list.length - max} more (search with more words)` : ''}` : '- none found');
+  return [
+    `Checkpoints${words.length ? ` matching "${search}"` : ''} (${ck.length} of ${all.checkpoints.length}):`,
+    show(words.length ? ck : all.checkpoints, words.length ? 30 : 60),
+    `LoRAs${words.length ? ` matching "${search}"` : ''} (${lo.length} of ${all.loras.length}):`,
+    show(words.length ? lo : [], 40) + (words.length ? '' : ' (search by name to see LoRAs, e.g. a character name, "light", "detail")'),
+    'Tip: a LoRA only works with a checkpoint of its family (Illustrious/Pony/SDXL/Flux…); lora_info tells which and gives its trigger words.',
+  ].join('\n');
+}
+
 function historyMessages(history: ChatTurnMessage[]): ChatMessage[] {
   const out: ChatMessage[] = [];
   for (const m of history) {
@@ -376,7 +437,9 @@ function historyMessages(history: ChatTurnMessage[]): ChatMessage[] {
       // not learn to just write "✅ index.html created" without calling a tool.
       const events = (m as { events?: ChatEvent[] }).events ?? [];
       const used = events.filter((e): e is Extract<ChatEvent, { type: 'tool' }> => e.type === 'tool' && e.status !== 'start').map((e) => `${e.name} ${e.status === 'error' ? '✕' : '✓'}`);
-      out.push({ role: 'assistant', content: used.length ? `${m.text}\n\n[Tools that really ran for this answer: ${used.join('; ')}]` : m.text });
+      // Kept inside the answer (Qwen/colibri refuse a later system message); it is stripped if a model repeats it.
+      const text = stripToolNote(m.text);
+      out.push({ role: 'assistant', content: used.length ? `${text}\n\n(HiveMind note, not to be repeated: tools that really ran for this answer: ${used.join('; ')})` : text });
     }
   }
   return out;
@@ -831,10 +894,20 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     }
 
     // 3. Answer (+ tools, + 4. check and redo).
-    const guard: LoopChecker = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
+    let guard: LoopChecker = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
     // Plan-first mode builds only after an OK to the plan (the user's short yes to the previous answer).
     const okToPlan = mode === 'plan' && /^\s*(y(es|ep|a)?|ja|ok(ay)?|go( ahead)?|do it|doe maar|sure|prima|goed)\b/i.test(text) && text.length < 80;
     const tools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures }) : [];
+    // A model that could not call tools earlier: work that needs tools goes straight to one that can.
+    const toolModel = (not: string) => [settings[lock].normal, settings[lock].hard, settings[lock].easy].find((m): m is string => !!m && m !== not && !NO_TOOLS.has(m));
+    if (tools.length && NO_TOOLS.has(model) && !pinned) {
+      const other = toolModel(model);
+      if (other) {
+        yield { type: 'watch', level: 'info', note: `${model.split('/').slice(1).join('/') || model} cannot call tools here — ${other.split('/').slice(1).join('/') || other} does this work` };
+        model = other;
+        yield { type: 'model', model, level, reason: 'this work needs tools and the first model cannot call them', mode };
+      }
+    }
     // Jobs that run NEXT to the agent (pictures in ComfyUI): it starts them, keeps working, and is told when they are done.
     type BgJob = { id: string; name: string; status: 'running' | 'done' | 'error'; pictures: ChatPicture[]; detail?: string; promise: Promise<void> };
     const bgJobs: BgJob[] = [];
@@ -851,14 +924,30 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             function: {
               name: 'make_pictures',
               description:
-                'Make real pictures with the image model (ComfyUI). Runs in the BACKGROUND: you get a job id at once and can keep working (write files…); you are told when the pictures are done and get their numbers for copy_chat_picture. Never write scripts that pretend to make pictures — use this.',
-              parameters: { type: 'object', properties: { prompts: { type: 'array', items: { type: 'string' }, description: 'One detailed picture prompt per picture (1-8)' } }, required: ['prompts'] },
+                'Make real pictures with ComfyUI. Runs in the BACKGROUND: you get a job id at once and can keep working (write files…); you are told when the pictures are done and get their numbers for copy_chat_picture. Never write scripts that pretend to make pictures — use this. Without "model" the default picture model draws it. For a known character, creature or style: first call list_image_models with its name, then give "model" (a checkpoint of the same family as the LoRA, e.g. an Illustrious checkpoint for an Illustrious LoRA) and "loras" (the character LoRA ~0.8-1, plus lighting/detail LoRAs), put the LoRA trigger words in every prompt, and give a "negative".',
+              parameters: {
+                type: 'object',
+                properties: {
+                  prompts: { type: 'array', items: { type: 'string' }, description: 'One detailed picture prompt per picture (1-8). With a checkpoint: comma-separated tags, the trigger words first, then looks, place, light.' },
+                  model: { type: 'string', description: 'Optional exact checkpoint name from list_image_models' },
+                  loras: {
+                    type: 'array',
+                    items: { type: 'object', properties: { name: { type: 'string' }, strength: { type: 'number' } }, required: ['name'] },
+                    description: 'Optional LoRAs (exact names from list_image_models) with strength, used in this order',
+                  },
+                  negative: { type: 'string', description: 'What must not be in the picture (with a checkpoint)' },
+                  width: { type: 'number' },
+                  height: { type: 'number' },
+                },
+                required: ['prompts'],
+              },
             },
           },
           label: (a) => `Starting ${Array.isArray(a.prompts) ? a.prompts.length : 1} picture(s) in the background`,
           run: async (a) => {
             const prompts = (Array.isArray(a.prompts) ? a.prompts : [a.prompts]).map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 8);
             if (!prompts.length) throw new Error('Give at least one prompt');
+            const style = pictureStyle(a);
             const job: BgJob = { id: `job${bgJobs.length + 1}`, name: `${prompts.length} picture${prompts.length > 1 ? 's' : ''}`, status: 'running', pictures: [], promise: Promise.resolve() };
             bgJobs.push(job);
             bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: 'waiting for the GPU' });
@@ -867,6 +956,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 ownerId,
                 chat,
                 prompts,
+                ...(style && { style }),
                 signal,
                 onStatus: (t) => bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: t }),
                 onImage: (img) => {
@@ -890,9 +980,42 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'error', detail: e.message });
               },
             );
-            return { text: `Started ${job.id}: ${prompts.length} picture(s) in ComfyUI, in the background. Keep working on the rest; you will be told when they are done and which picture numbers they got.` };
+            return { text: `Started ${job.id}: ${prompts.length} picture(s) in ComfyUI${style ? ` with ${style.model}${style.loras?.length ? ` + ${style.loras.map((l) => l.name).join(' + ')}` : ''}` : ''}, in the background. Keep working on the rest; you will be told when they are done and which picture numbers they got.` };
           },
         },
+        ...(deps.imageModels
+          ? [
+              {
+                def: {
+                  type: 'function' as const,
+                  function: {
+                    name: 'list_image_models',
+                    description:
+                      'Search the picture checkpoints and LoRAs on ComfyUI by words in their name (e.g. "snorlax", "pikachu", "light", "detail", "illustrious"). Use it before make_pictures for any known character, creature, place or style, and look for lighting/detail LoRAs to make pictures look better.',
+                    parameters: { type: 'object', properties: { search: { type: 'string', description: 'Words to look for; empty = an overview' } }, required: [] },
+                  },
+                },
+                label: (a: Record<string, unknown>) => `Looking for picture models${a.search ? ` (${String(a.search)})` : ''}`,
+                run: async (a: Record<string, unknown>) => ({ text: imageModelList(await deps.imageModels!(ownerId), String(a.search ?? '')) }),
+              },
+            ]
+          : []),
+        ...(deps.loraInfo
+          ? [
+              {
+                def: {
+                  type: 'function' as const,
+                  function: {
+                    name: 'lora_info',
+                    description: "A LoRA's base model (pick a checkpoint of that family) and its trigger words.",
+                    parameters: { type: 'object', properties: { name: { type: 'string', description: 'Exact LoRA name from list_image_models' } }, required: ['name'] },
+                  },
+                },
+                label: (a: Record<string, unknown>) => `Reading LoRA ${String(a.name ?? '').split('/').pop()}`,
+                run: async (a: Record<string, unknown>) => ({ text: await deps.loraInfo!(ownerId, String(a.name ?? '').trim()) }),
+              },
+            ]
+          : []),
         {
           def: { type: 'function', function: { name: 'check_jobs', description: 'See how the background jobs (pictures) are doing.', parameters: { type: 'object', properties: {}, required: [] } } },
           label: () => 'Checking the background jobs',
@@ -940,11 +1063,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let genMs: number | undefined;
       let looped = false;
       const t0 = Date.now();
-      const short = model.split('/').slice(1).join('/') || model;
+      let short = model.split('/').slice(1).join('/') || model;
       let convo = messages;
       let brokenCalls = 0;
       let toolsRan = 0;
       let fakeWork = 0;
+      let handedOver = false;
       let cutOffs = 0;
       let numCtx = CHAT_CONTEXT;
       let lastIn = 0;
@@ -1144,6 +1268,26 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             },
           ];
           continue;
+        }
+        // Still only claims after two reminders: this model's tool calls never arrive. Hand the work to a model that can.
+        if (!signal.aborted && !calls.size && tools.length && !toolsRan && fakeWork >= 2 && !handedOver && (looped || CLAIMS_WORK.test(stepText))) {
+          const other = toolModel(model);
+          if (other) {
+            handedOver = true;
+            NO_TOOLS.add(model);
+            yield { type: 'watch', level: 'warn', note: `${short} wrote that it did the work but never called a tool (its tool calls do not arrive) — handing the work to ${other.split('/').slice(1).join('/') || other}` };
+            model = other;
+            short = model.split('/').slice(1).join('/') || model;
+            yield { type: 'model', model, level, reason: 'handed over: the first model could not call tools', mode };
+            fakeWork = 0;
+            answer = '';
+            // The same fake text three times also trips the loop guard: the new model starts with a clean one.
+            looped = false;
+            guard = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
+            convo = [...convo, { role: 'user', content: 'Nothing has been created yet. Do the work now by calling the tools, one at a time. Only describe what the tool results say.' }];
+            yield { type: 'redo', note: 'the model could not use tools — another model does the work now' };
+            continue;
+          }
         }
         // It says it made files but called no tool at all: nothing exists. Tell it and let it do the work for real.
         if (!signal.aborted && !looped && !calls.size && tools.length && !toolsRan && fakeWork < 2 && CLAIMS_WORK.test(stepText)) {
@@ -1408,7 +1552,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       message: {
         id: randomUUID(),
         role: 'assistant',
-        text: answer,
+        text: stripToolNote(answer),
         ...(madeImages.length && { images: madeImages.map((i) => i.path) }),
         createdAt: new Date().toISOString(),
         meta: { model, level, ...(verified !== undefined && { verified }), ...(stats && { stats }) },
@@ -1430,7 +1574,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       message: {
         id: randomUUID(),
         role: 'assistant',
-        text: answer,
+        text: stripToolNote(answer),
         ...(madeImages.length && { images: madeImages.map((i) => i.path) }),
         createdAt: new Date().toISOString(),
         meta: { ...(model && { model }), level, error: message, ...(stats && { stats }) },

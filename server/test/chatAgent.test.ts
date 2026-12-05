@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { agentHistory, buttonText, chatAgentTurn, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { agentHistory, buttonText, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
 const SETTINGS: ChatModelSettings = {
@@ -617,5 +617,26 @@ describe('chat agent — history and waiting', () => {
     for await (const v of ticking(slow(), 10)) out.push(v);
     expect(out.filter((v) => (v as { type?: string }).type === 'tick').length).toBeGreaterThanOrEqual(2);
     expect(out.at(-1)).toBe('x');
+  });
+});
+
+describe('chat agent — room in a long tool loop', () => {
+  it('shortens files already written and old results, keeps the last step whole', () => {
+    const big = Array.from({ length: 200 }, (_, i) => `line ${i}`).join('\n');
+    const call = (id: string) => ({ id, name: 'write_file', arguments: JSON.stringify({ project: 'p', path: `${id}.html`, content: big }) });
+    const msgs: ChatRequest['messages'] = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: 'build it' },
+      { role: 'assistant', content: '', toolCalls: [call('a')] },
+      { role: 'tool', content: 'x'.repeat(2000), toolCallId: 'a' },
+      { role: 'assistant', content: '', toolCalls: [call('b')] },
+      { role: 'tool', content: 'y'.repeat(2000), toolCallId: 'b' },
+    ];
+    const out = compactSteps(msgs, 2);
+    expect(JSON.parse(out[2].toolCalls![0].arguments).content).toMatch(/^\(200 lines — already written/);
+    expect(out[3].content.length).toBeLessThan(400);
+    expect(out[4]).toBe(msgs[4]);
+    expect(out[5]).toBe(msgs[5]);
+    expect(out[1]).toBe(msgs[1]);
   });
 });

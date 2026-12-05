@@ -402,6 +402,37 @@ export function foldSystem(messages: ChatMessage[]): ChatMessage[] {
   return head.length ? [{ role: 'system', content: head.join('\n\n') }, ...out] : out;
 }
 
+/**
+ * Room for a long tool loop: the files the model already wrote (whole contents as tool-call arguments) and old tool
+ * results are cut down to a short note, except the last step. They exist in the project; read_file shows them again.
+ * Without this a site build fills the window and the model loses the start of the conversation (the request itself).
+ */
+export function compactSteps(messages: ChatMessage[], from: number): ChatMessage[] {
+  let lastAssistant = -1;
+  for (let i = messages.length - 1; i >= from; i--) if (messages[i].role === 'assistant' && messages[i].toolCalls?.length) {
+    lastAssistant = i;
+    break;
+  }
+  return messages.map((m, i) => {
+    if (i < from || (lastAssistant >= 0 && i >= lastAssistant)) return m;
+    if (m.role === 'tool' && m.content.length > 400) return { ...m, content: `${m.content.slice(0, 300)}\n…(older result shortened to save room)` };
+    if (m.role === 'assistant' && m.toolCalls?.length) {
+      const toolCalls = m.toolCalls.map((c) => {
+        if (c.arguments.length < 600) return c;
+        try {
+          const a = JSON.parse(c.arguments) as Record<string, unknown>;
+          if (typeof a.content === 'string') a.content = `(${a.content.split('\n').length} lines — already written; read_file shows them)`;
+          return { ...c, arguments: JSON.stringify(a) };
+        } catch {
+          return c;
+        }
+      });
+      return { ...m, toolCalls };
+    }
+    return m;
+  });
+}
+
 /** An answer that says it made or wrote files, projects or links. */
 const CLAIMS_WORK = /✅|\b(i(?:'ve| have)?\s+(?:created|made|written|built|wrote|added|copied|updated|saved)|(?:was|were|has been|have been)\s+(?:created|made|written|built|added|copied|saved)|what was created|files? created|live preview|\/api\/projects\/preview\/)/i;
 
@@ -836,7 +867,15 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let fakeWork = 0;
       let cutOffs = 0;
       let numCtx = CHAT_CONTEXT;
+      let lastIn = 0;
+      const loopFrom = messages.length;
       for (let step = 1; step <= maxSteps; step++) {
+        // The window is filling up: shorten what earlier steps wrote, and give it more room once.
+        if (lastIn > numCtx * 0.6) {
+          convo = compactSteps(convo, loopFrom);
+          if (numCtx === CHAT_CONTEXT && lastIn > numCtx * 0.8) numCtx = CHAT_CONTEXT * 2;
+          yield { type: 'status', text: `Step ${step}: making room — earlier files are shortened in its memory (they stay in the project)…` };
+        }
         const split = new ThinkSplitter();
         let stepText = '';
         const pieces = function* (parts: { kind: 'text' | 'think' | 'reclass'; text: string }[]): Generator<ChatEvent> {
@@ -947,6 +986,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               genMs = (genMs ?? 0) + (chunk.genMs ?? 0);
               if (chunk.stopped === 'length') cutOff = true;
               stepIn = chunk.inputTokens ?? 0;
+              lastIn = stepIn + (chunk.outputTokens ?? 0);
               stepOut = chunk.outputTokens ?? 0;
             } else if (chunk.type === 'note') {
               yield { type: 'status', text: chunk.text };

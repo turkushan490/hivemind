@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { agentHistory, buttonText, imageModelList, NO_TOOLS, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { agentHistory, buttonText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
 const SETTINGS: ChatModelSettings = {
@@ -374,6 +374,35 @@ describe('chat agent — tools', () => {
     expect(evs.filter((e) => e.type === 'image')).toHaveLength(2);
     expect(done(evs).message.images).toEqual(['chats/c1/picture-1.png', 'chats/c1/picture-2.png']);
     expect(m.reqs.some((r) => r.messages.some((x) => x.role === 'user' && /background jobs are finished[\s\S]*pictures 1, 2/.test(String(x.content))))).toBe(true);
+  });
+  it('every new picture is checked by a model that can see; a wrong one is reported so the agent makes it again', async () => {
+    const seen: { subject: string; images: number }[] = [];
+    const m = toolModel([
+      [{ name: 'make_pictures', arguments: '{"prompts":["snorlax sleeping","snorlax eating"],"subject":"exactly one Snorlax, dark teal with a cream belly"}' }],
+    ]);
+    const stream: ChatAgentDeps['stream'] = async function* (o, id, req, sig) {
+      if (id === 'p/eye') {
+        const user = req.messages.find((x) => x.role === 'user')!;
+        seen.push({ subject: String(user.content), images: user.images?.length ?? 0 });
+        const second = /snorlax eating/.test(String(user.content));
+        yield { type: 'token', text: second ? '{"ok":false,"problems":["a small second Snorlax inside the belly"],"seen":"two Snorlax"}' : '{"ok":true,"problems":[],"seen":"one Snorlax sleeping"}' };
+        yield { type: 'done' };
+        return;
+      }
+      yield* m.stream(o, id, req, sig);
+    };
+    const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
+      o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/picture-${i + 1}.png`, name: `picture-${i + 1}.png`, prompt: pr }));
+    };
+    const evs = await turn('build a snorlax site', deps({ stream, tools: () => projectTools([]), makeImages, pictures: (_o, paths) => paths.map(() => ({ data: Buffer.from('png'), ext: 'png' })) }));
+    expect(seen).toHaveLength(2);
+    expect(seen.every((x) => x.images === 1 && /exactly one Snorlax/.test(x.subject))).toBe(true);
+    expect(evs.some((e) => e.type === 'watch' && e.level === 'warn' && /picture 2: ✕ WRONG — a small second Snorlax inside the belly/.test(e.note))).toBe(true);
+    expect(evs.some((e) => e.type === 'job' && e.status === 'done' && /1 wrong/.test(e.detail ?? ''))).toBe(true);
+    const note = m.reqs.flatMap((r) => r.messages).find((x) => x.role === 'user' && /background jobs are finished/.test(String(x.content)));
+    expect(String(note?.content)).toMatch(/picture 1: ✓ checked[\s\S]*picture 2: ✕ WRONG[\s\S]*make it again with make_pictures/);
+    expect(parseVerdict('<think>hmm</think> {"ok":true,"problems":["extra paw"]}')).toEqual({ ok: false, problems: ['extra paw'] });
+    expect(parseVerdict('no json')).toEqual({ problems: [] });
   });
   it('watchdog: a step that gives nothing back is stopped and tried again in small steps', async () => {
     let n = 0;

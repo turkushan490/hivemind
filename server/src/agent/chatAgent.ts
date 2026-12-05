@@ -385,6 +385,42 @@ export const stripToolNote = (t: string) => t.replace(/\n*[[(]?(?:HiveMind note,
 /** Models whose tool calls never arrive (their server drops them): the next turn that needs tools goes to another model. */
 export const NO_TOOLS = new Set<string>();
 
+const PICTURE_CHECK = `You check a picture an image model just made, before it is used. Look at it closely, like a strict art director.
+Answer ONLY with JSON: {"ok":true|false,"problems":["short problem", ...],"seen":"one sentence: what is really in the picture"}
+"ok" is false when ANY of these is true:
+- the main subject is missing, or does not look like it should (wrong shape, colours, species, character, face);
+- there are more of the main subject than asked (two when one was asked), or a second, smaller copy of it inside, on or beside its body;
+- bodies are merged, cut in half, or melt into the background;
+- extra or missing limbs, heads, faces, eyes, ears, paws or fingers;
+- text, letters, watermarks or signatures;
+- anything not safe for work.
+Do not judge the art style or taste. If it is fine, "problems" is [].`;
+
+/** One picture checked by a model that can see: is it right, or what is wrong with it. */
+export interface PictureVerdict {
+  ok?: boolean;
+  problems: string[];
+  seen?: string;
+}
+
+export function parseVerdict(raw: string): PictureVerdict {
+  const m = raw.replace(/<think>[\s\S]*?<\/think>/g, '').match(/\{[\s\S]*\}/);
+  try {
+    const j = JSON.parse(m?.[0] ?? '') as { ok?: unknown; problems?: unknown; seen?: unknown };
+    const problems = Array.isArray(j.problems) ? j.problems.map((x) => String(x).trim()).filter(Boolean).slice(0, 6) : [];
+    return { ok: typeof j.ok === 'boolean' ? j.ok && !problems.length : problems.length ? false : undefined, problems, ...(typeof j.seen === 'string' && j.seen.trim() && { seen: j.seen.trim().slice(0, 300) }) };
+  } catch {
+    return { problems: [] };
+  }
+}
+
+export const verdictText = (n: number, v: PictureVerdict) =>
+  v.ok === true
+    ? `picture ${n}: ✓ checked, looks right${v.seen ? ` (${v.seen})` : ''}`
+    : v.ok === false
+      ? `picture ${n}: ✕ WRONG — ${v.problems.join('; ') || 'does not show what was asked'}${v.seen ? ` (the checker sees: ${v.seen})` : ''}. Do NOT use it: make it again with make_pictures (change the prompt so this cannot happen) and let it be checked again.`
+      : `picture ${n}: ? could not be checked`;
+
 /** make_pictures' optional checkpoint + LoRAs (+ negative and size) from the tool arguments. */
 export function pictureStyle(a: Record<string, unknown>): import('./chatImages.js').PictureStyle | undefined {
   const model = typeof a.model === 'string' ? a.model.trim() : '';
@@ -909,13 +945,46 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       }
     }
     // Jobs that run NEXT to the agent (pictures in ComfyUI): it starts them, keeps working, and is told when they are done.
-    type BgJob = { id: string; name: string; status: 'running' | 'done' | 'error'; pictures: ChatPicture[]; detail?: string; promise: Promise<void> };
+    type BgJob = { id: string; name: string; status: 'running' | 'done' | 'error'; pictures: ChatPicture[]; detail?: string; checks: string[]; told?: boolean; promise: Promise<void> };
     const bgJobs: BgJob[] = [];
     const bgEvents: ChatEvent[] = [];
+    // What the agent hears about finished jobs (with the picture checks): once per job, as soon as it is done.
+    const jobReport = (list: BgJob[]) => {
+      for (const j of list) j.told = true;
+      return `Your background jobs are finished:\n${list.map((j) => `- ${j.id} (${j.name}): ${j.status} — ${j.detail ?? ''}${j.checks.length ? `\n  ${j.checks.join('\n  ')}` : ''}`).join('\n')}\nUse ONLY pictures that passed the check: copy them in with copy_chat_picture. Make every WRONG picture again with make_pictures (a better prompt, the same model and LoRAs) and wait for its check. Then finish with a short summary that says which pictures were remade.`;
+    };
+    const untold = () => bgJobs.filter((j) => j.status !== 'running' && !j.told);
     const drain = function* (): Generator<ChatEvent> {
       while (bgEvents.length) yield bgEvents.shift()!;
     };
     const makeImages = deps.makeImages;
+    // Every picture the agent makes is looked at by a model that can see (the picture reader), so a wrong picture
+    // (a second Snorlax inside the first, wrong colours, extra paws…) is caught and made again instead of used.
+    const checker = settings.pictureReader?.[lock] || planner;
+    const checkPicture = async (pic: ChatPicture, subject: string): Promise<PictureVerdict> => {
+      if (!deps.pictures) return { problems: [] };
+      const images = deps.pictures(ownerId, [pic.path]);
+      if (!images.length) return { problems: [] };
+      const raw = await collect(
+        deps,
+        ownerId,
+        checker,
+        {
+          model: checker,
+          think: false,
+          temperature: 0.1,
+          maxTokens: 400,
+          messages: [
+            { role: 'system', content: PICTURE_CHECK },
+            { role: 'user', content: `It must show: ${subject || pic.prompt || 'what the prompt says'}
+The prompt it was made from: ${(pic.prompt ?? '').slice(0, 1200)}
+Check this picture.`, images },
+          ],
+        },
+        signal,
+      ).catch(() => '');
+      return parseVerdict(raw);
+    };
     if (tools.length && makeImages) {
       tools.push(
         {
@@ -936,6 +1005,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                     description: 'Optional LoRAs (exact names from list_image_models) with strength, used in this order',
                   },
                   negative: { type: 'string', description: 'What must not be in the picture (with a checkpoint)' },
+                  subject: {
+                    type: 'string',
+                    description: 'What MUST be in every picture and how it really looks, for the picture check (e.g. "exactly one Snorlax: a huge round dark-teal Pokémon with a cream belly and face, closed eyes, small fangs, pointy ears")',
+                  },
                   width: { type: 'number' },
                   height: { type: 'number' },
                 },
@@ -948,7 +1021,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             const prompts = (Array.isArray(a.prompts) ? a.prompts : [a.prompts]).map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 8);
             if (!prompts.length) throw new Error('Give at least one prompt');
             const style = pictureStyle(a);
-            const job: BgJob = { id: `job${bgJobs.length + 1}`, name: `${prompts.length} picture${prompts.length > 1 ? 's' : ''}`, status: 'running', pictures: [], promise: Promise.resolve() };
+            const subject = typeof a.subject === 'string' ? a.subject.trim().slice(0, 600) : '';
+            const job: BgJob = { id: `job${bgJobs.length + 1}`, name: `${prompts.length} picture${prompts.length > 1 ? 's' : ''}`, status: 'running', pictures: [], checks: [], promise: Promise.resolve() };
+            const checking: Promise<void>[] = [];
             bgJobs.push(job);
             bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: 'waiting for the GPU' });
             job.promise = Promise.resolve(
@@ -964,14 +1039,27 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   const pic = { n: chatPictures.length + 1, path: img.path, prompt: img.prompt };
                   chatPictures.push(pic);
                   job.pictures.push(pic);
+                  checking.push(
+                    checkPicture(pic, subject).then((v) => {
+                      const line = verdictText(pic.n, v);
+                      job.checks.push(line);
+                      bgEvents.push({ type: 'watch', level: v.ok === false ? 'warn' : 'info', note: `Picture check — ${line.split('. Do NOT')[0]}` });
+                    }),
+                  );
                   bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt });
                   bgEvents.push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
                 },
               }),
-            ).then(
+            )
+              .then(async () => {
+                bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: 'checking the pictures' });
+                await Promise.all(checking);
+              })
+              .then(
               () => {
                 job.status = 'done';
-                job.detail = `pictures ${job.pictures.map((x) => x.n).join(', ')}`;
+                const bad = job.checks.filter((c) => c.includes('✕')).length;
+                job.detail = `pictures ${job.pictures.map((x) => x.n).join(', ')}${job.checks.length ? ` — ${bad ? `${bad} wrong` : 'all checked OK'}` : ''}`;
                 bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'done', detail: job.detail });
               },
               (e: Error) => {
@@ -983,6 +1071,31 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             return { text: `Started ${job.id}: ${prompts.length} picture(s) in ComfyUI${style ? ` with ${style.model}${style.loras?.length ? ` + ${style.loras.map((l) => l.name).join(' + ')}` : ''}` : ''}, in the background. Keep working on the rest; you will be told when they are done and which picture numbers they got.` };
           },
         },
+        ...(deps.pictures
+          ? [
+              {
+                def: {
+                  type: 'function' as const,
+                  function: {
+                    name: 'check_picture',
+                    description:
+                      'Let a model that can see look at a picture made in this chat (by its number) and say if it really shows what it should — e.g. before using an older picture. New pictures from make_pictures are checked automatically.',
+                    parameters: {
+                      type: 'object',
+                      properties: { picture: { type: 'number' }, subject: { type: 'string', description: 'What must be in it and how it really looks' } },
+                      required: ['picture'],
+                    },
+                  },
+                },
+                label: (a: Record<string, unknown>) => `Checking picture ${String(a.picture ?? '')}`,
+                run: async (a: Record<string, unknown>) => {
+                  const pic = chatPictures.find((x) => x.n === Number(a.picture));
+                  if (!pic) throw new Error(`There is no picture ${String(a.picture)} (this chat has ${chatPictures.length})`);
+                  return { text: verdictText(pic.n, await checkPicture(pic, typeof a.subject === 'string' ? a.subject : '')) };
+                },
+              },
+            ]
+          : []),
         ...(deps.imageModels
           ? [
               {
@@ -1019,7 +1132,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         {
           def: { type: 'function', function: { name: 'check_jobs', description: 'See how the background jobs (pictures) are doing.', parameters: { type: 'object', properties: {}, required: [] } } },
           label: () => 'Checking the background jobs',
-          run: async () => ({ text: bgJobs.length ? bgJobs.map((j) => `- ${j.id} (${j.name}): ${j.status}${j.detail ? ` — ${j.detail}` : ''}`).join('\n') : 'No background jobs.' }),
+          run: async () => ({ text: bgJobs.length ? bgJobs.map((j) => `- ${j.id} (${j.name}): ${j.status}${j.detail ? ` — ${j.detail}` : ''}${j.checks.length ? `\n  ${j.checks.join('\n  ')}` : ''}`).join('\n') : 'No background jobs.' }),
         },
       );
     }
@@ -1322,11 +1435,11 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           continue;
         }
         // It is done talking but its background jobs (pictures) still run: wait for them, then tell it what came out.
-        if (!signal.aborted && !looped && !calls.size && jobWaits < 3 && bgJobs.some((j) => j.status === 'running')) {
+        if (!signal.aborted && !looped && !calls.size && jobWaits < 4 && (bgJobs.some((j) => j.status === 'running') || untold().length)) {
           jobWaits++;
           yield where('pictures', step);
           const running = bgJobs.filter((j) => j.status === 'running');
-          yield { type: 'status', text: `Waiting for ${running.length} background job${running.length > 1 ? 's' : ''} (pictures) to finish…` };
+          if (running.length) yield { type: 'status', text: `Waiting for ${running.length} background job${running.length > 1 ? 's' : ''} (pictures) to finish…` };
           const all = Promise.all(running.map((j) => j.promise));
           let over = false;
           void all.then(() => (over = true));
@@ -1341,7 +1454,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             { role: 'assistant', content: stepText },
             {
               role: 'user',
-              content: `Your background jobs are finished:\n${running.map((j) => `- ${j.id} (${j.name}): ${j.status} — ${j.detail ?? ''}`).join('\n')}\nIf these pictures belong in the project, copy them in with copy_chat_picture and use them; then finish with a short summary.`,
+              content: jobReport(untold()),
             },
           ];
           if (stepText.trim() && !answer.endsWith('\n\n')) {
@@ -1427,6 +1540,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           convo.push({ role: 'tool', content: result.slice(0, 8000), toolCallId: j.c.id, toolName: j.c.name });
         }
         yield* drain();
+        // A job that finished while it worked: it hears the result (and the picture checks) right away.
+        if (untold().length) nudges.push(jobReport(untold()));
         if (nudges.length) convo.push({ role: 'user', content: nudges.splice(0).join('\n') });
         if (lastIn > numCtx * 0.9) yield { type: 'watch', level: 'warn', note: `Its memory is ${Math.round((lastIn / numCtx) * 100)}% full — older steps get shortened` };
         if (step === maxSteps) {

@@ -243,7 +243,7 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-8; "5 different positions" = 5).
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
 - "don't make images", "only update the prompt" = action "answer", never "images".
-- level "easy": greetings, small talk, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions. "hard": long reasoning, code, analysis, difficult tasks.
+- level "easy": greetings, small talk, thanks, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts. "hard": long reasoning, code, websites/projects/apps, analysis, research, difficult or multi-step tasks. "keep going"/"continue" = the same level as the task it continues.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.`;
 
 /** A small model sometimes writes buttons as objects ({"label":"Portfolio"}) instead of strings. */
@@ -406,8 +406,13 @@ const CLAIMS_WORK = /✅|\b(i(?:'ve| have)?\s+(?:created|made|written|built|wrot
 /** The context window a chat turn asks for (Ollama's num_ctx; others ignore it). */
 export const CHAT_CONTEXT = 32768;
 
-const MODE_LEVEL: Record<ChatMode, ChatLevel> = { fast: 'easy', normal: 'normal', deep: 'hard', ultra: 'hard', plan: 'normal' };
-const MODE_LABEL: Record<ChatMode, string> = { fast: 'Fast', normal: 'Normal', deep: 'Deep thinking', ultra: 'Ultra', plan: 'Plan first' };
+const MODE_LEVEL: Record<ChatMode, ChatLevel> = { auto: 'normal', fast: 'easy', normal: 'normal', deep: 'hard', ultra: 'hard', plan: 'normal' };
+const MODE_LABEL: Record<ChatMode, string> = { auto: 'Auto', fast: 'Fast', normal: 'Normal', deep: 'Deep thinking', ultra: 'Ultra', plan: 'Plan first' };
+/** "keep going", "continue", "ga door"…: the previous answer goes on from where it stopped instead of starting over. */
+export const KEEP_GOING = /^\s*(please\s+)?(keep going|go on|continue|carry on|proceed|finish( it)?|ga (maar )?(door|verder)|verder|doorgaan|ga door)\b/i;
+export const isKeepGoing = (text: string) => text.length < 160 && KEEP_GOING.test(text);
+/** Auto mode: what each level means, shown to the user with the pick. */
+const AUTO_LEVEL: Record<ChatLevel, string> = { easy: 'fast', normal: 'normal', hard: 'deep' };
 const PLAN_NOTE = `PLAN-FIRST MODE: do NOT use tools and do not build anything yet. Write a short numbered plan of what you will make and how (files, steps, models), then ask the user "Shall I go ahead?". When the user's message is an OK to a plan you wrote ("yes", "go", "do it"), carry out that plan with your tools.`;
 
 /** The pictures made earlier in this chat, numbered in order, with the prompt each came from. */
@@ -603,7 +608,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // A retry of the same message (stopped, failed, or cut off by a restart) goes on from what was already done.
     const progressKey = `${chat.id}:${input.message.id}`;
     const before = deps.progress?.load(progressKey);
-    const progress: TurnProgress = { ...(before?.helpers && { helpers: before.helpers }), tools: [...(before?.tools ?? [])] };
+    // "keep going" after a stop: the tools the stopped message already ran count as done for this one too.
+    const keepGoing = isKeepGoing(text);
+    const lastAssistant = [...input.history].reverse().find((m) => m.role === 'assistant');
+    const prevUser = [...input.history].reverse().find((m) => m.role === 'user' && m.id !== input.message.id);
+    const stopped = keepGoing && !before && prevUser ? deps.progress?.load(`${chat.id}:${prevUser.id}`) : undefined;
+    const progress: TurnProgress = { ...(before?.helpers && { helpers: before.helpers }), tools: [...(before?.tools ?? stopped?.tools ?? [])] };
     const keep = () => {
       try {
         deps.progress?.save(progressKey, progress);
@@ -646,9 +656,15 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
     // normal level, deep/ultra = hard level). The model does not jump between messages, so the chat stays consistent.
     const pinned = [...input.attachments].reverse().find((a) => a.kind === 'model');
-    level = MODE_LEVEL[mode];
+    // Auto: the planner's level for this message ("keep going" stays on the level of the work it continues).
+    const autoLevel: ChatLevel = keepGoing && lastAssistant?.meta?.level ? lastAssistant.meta.level : plan.level;
+    level = mode === 'auto' ? autoLevel : MODE_LEVEL[mode];
     model = pinned?.id || settings[lock][level] || settings[lock].normal || planner;
-    let reason = pinned ? `you attached ${pinned.name}` : `${MODE_LABEL[mode]} mode: ${plan.why}`;
+    let reason = pinned
+      ? `you attached ${pinned.name}`
+      : mode === 'auto'
+        ? `Auto picked ${AUTO_LEVEL[level]} (${level} model): ${keepGoing && lastAssistant?.meta?.level ? 'continuing the previous answer' : plan.why}`
+        : `${MODE_LABEL[mode]} mode: ${plan.why}`;
     if (!pinned && deps.available && !(await deps.available(ownerId, model).catch(() => false))) {
       reason = `${model} isn't available, used the desk model (${level}: ${plan.why})`;
       model = planner;
@@ -656,8 +672,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     yield { type: 'model', model, level, reason, mode };
 
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
-    const lastAssistant = [...input.history].reverse().find((m) => m.role === 'assistant');
-    if (plan.action === 'ask' && lastAssistant?.meta?.buttons?.length) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
+    if (plan.action === 'ask' && (keepGoing || lastAssistant?.meta?.buttons?.length)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
     if (plan.action === 'ask' && plan.question) {
       yield { type: 'ask', question: plan.question, buttons: plan.buttons ?? [] };
       answer = plan.question;
@@ -773,16 +788,24 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const okToPlan = mode === 'plan' && /^\s*(y(es|ep|a)?|ja|ok(ay)?|go( ahead)?|do it|doe maar|sure|prima|goed)\b/i.test(text) && text.length < 80;
     const tools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures }) : [];
     const toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
-    const maxSteps = mode === 'fast' ? 6 : mode === 'normal' ? 12 : 20;
-    const think = mode === 'fast' ? false : mode === 'deep' || mode === 'ultra' ? true : undefined;
+    // Auto works like the mode its level stands for: easy = fast, normal = normal, hard = deep.
+    const like: ChatMode = mode === 'auto' ? (level === 'easy' ? 'fast' : level === 'hard' ? 'deep' : 'normal') : mode;
+    const maxSteps = like === 'fast' ? 6 : like === 'normal' || like === 'plan' ? 12 : 20;
+    const think = like === 'fast' ? false : like === 'deep' || like === 'ultra' ? true : undefined;
     // Tools that already ran for this message before a stop/crash/restart: shown again, and the model goes on from there.
-    const doneBefore = before?.tools ?? [];
+    const doneBefore = progress.tools.slice();
     for (const t of doneBefore) yield { type: 'tool', name: t.label, status: 'done', detail: 'done before the retry', ...(t.link && { link: t.link }) };
     const resumeNote = doneBefore.length
       ? `\n\nTHIS REQUEST WAS INTERRUPTED and is being continued. These tool calls already ran and their results stand (the files exist):\n${doneBefore.map((t) => `- ${t.label}: ${t.result}`).join('\n')}\nDo not redo them. Go on with what is still missing, then answer.`
       : '';
+    // "keep going": continue the previous answer from its last words, never write it again from the start.
+    const tail = (lastAssistant?.text ?? '').trimEnd().slice(-400);
+    const continueNote =
+      keepGoing && tail
+        ? `\n\nTHE USER SAYS "KEEP GOING": your previous answer (the last assistant message) stopped before it was finished. Continue it from exactly where it stopped. Do NOT start over, do NOT repeat what it already says or redo work it already did — begin with the next words, section or step. It ended with:\n«${tail}»`
+        : '';
     const base: ChatMessage[] = [
-      { role: 'system', content: systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) + resumeNote },
+      { role: 'system', content: systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) + resumeNote + continueNote },
       ...historyMessages(input.history),
       // Right before the message: small models drift into the language of an earlier answer otherwise.
       { role: 'system', content: 'Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.' },
@@ -809,6 +832,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let brokenCalls = 0;
       let toolsRan = 0;
       let fakeWork = 0;
+      let cutOffs = 0;
+      let numCtx = CHAT_CONTEXT;
       for (let step = 1; step <= maxSteps; step++) {
         const split = new ThinkSplitter();
         let stepText = '';
@@ -836,13 +861,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           model,
           messages: foldSystem(convo),
           // Desk models already run with a far bigger window: asking for 32k would reload them smaller.
-          ...(!/(^|\/)hivemind-desk-/i.test(model) && { numCtx: CHAT_CONTEXT }),
+          ...(!/(^|\/)hivemind-desk-/i.test(model) && { numCtx }),
           ...(think !== undefined && { think }),
           ...(tools.length && { tools: tools.map((t) => t.def) }),
         };
         const waitStart = Date.now();
         let lastSaid = 0;
         let brokenCall = '';
+        let cutOff = false;
+        let stepIn = 0;
+        let stepOut = 0;
         let lastChunk = Date.now();
         try {
           for await (const chunk of ticking(deps.stream(ownerId, model, req, signal), 5000)) {
@@ -904,6 +932,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               if (chunk.outputTokens) outTokens = (step > 1 ? outTokens : 0) + chunk.outputTokens;
               inTokens = chunk.inputTokens;
               genMs = (genMs ?? 0) + (chunk.genMs ?? 0);
+              if (chunk.stopped === 'length') cutOff = true;
+              stepIn = chunk.inputTokens ?? 0;
+              stepOut = chunk.outputTokens ?? 0;
             } else if (chunk.type === 'note') {
               yield { type: 'status', text: chunk.text };
             } else if (chunk.type === 'loading') {
@@ -946,6 +977,22 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           ];
           answer = '';
           yield { type: 'redo', note: 'it said it made files without using a tool — doing it for real now' };
+          continue;
+        }
+        // The answer ran out of room (length limit / full context window): go on from where it stopped, never restart.
+        if (!signal.aborted && !looped && !calls.size && cutOff && stepText.trim() && cutOffs < 3) {
+          cutOffs++;
+          // The window was (nearly) full: give the rest more room.
+          if (numCtx === CHAT_CONTEXT && stepIn + stepOut >= CHAT_CONTEXT * 0.85) numCtx = CHAT_CONTEXT * 2;
+          yield { type: 'status', text: `The answer ran out of room — continuing where it stopped (${cutOffs} of 3)…` };
+          convo = [
+            ...convo,
+            { role: 'assistant', content: stepText },
+            {
+              role: 'user',
+              content: `You were cut off mid-answer. Continue EXACTLY where you stopped — do not repeat anything, do not start over, no intro. Your text ended with:\n«${stepText.trimEnd().slice(-300)}»`,
+            },
+          ];
           continue;
         }
         if (signal.aborted || looped || !calls.size) break;
@@ -1132,6 +1179,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // Finished: a later retry of this message starts fresh.
     try {
       deps.progress?.clear(`${chat.id}:${input.message.id}`);
+      if (stopped && prevUser) deps.progress?.clear(`${chat.id}:${prevUser.id}`);
     } catch {
       /* nothing to clear */
     }

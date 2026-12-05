@@ -17,10 +17,12 @@ export interface ChatAttachment {
 /**
  * How hard the chat works (picked with "/", kept on the chat as a 'mode' attachment). One main model per chat:
  * fast = the easy-level model, no thinking; normal = the normal-level model; deep = the hard-level model with
- * thinking and more room; ultra = deep plus helpers that each work out one part first, checked by the main model.
+ * thinking and more room; ultra = deep plus helpers that each work out one part first, checked by the main model;
+ * auto = the planner (desk model) picks easy/normal/hard for each message.
  */
-export type ChatMode = 'fast' | 'normal' | 'deep' | 'ultra' | 'plan';
+export type ChatMode = 'auto' | 'fast' | 'normal' | 'deep' | 'ultra' | 'plan';
 export const CHAT_MODES: { id: ChatMode; label: string; hint: string }[] = [
+  { id: 'auto', label: 'Auto', hint: 'the desk model picks fast, normal or deep for each message' },
   { id: 'plan', label: 'Plan first', hint: 'writes a plan and waits for your OK before it does anything' },
   { id: 'fast', label: 'Fast', hint: 'small quick model, no thinking' },
   { id: 'normal', label: 'Normal', hint: 'the normal model (default)' },
@@ -29,7 +31,7 @@ export const CHAT_MODES: { id: ChatMode; label: string; hint: string }[] = [
 ];
 export const chatModeOf = (attachments: ChatAttachment[]): ChatMode => {
   const id = [...attachments].reverse().find((a) => a.kind === 'mode')?.id;
-  return id === 'fast' || id === 'deep' || id === 'ultra' || id === 'plan' ? id : 'normal';
+  return id === 'auto' || id === 'fast' || id === 'deep' || id === 'ultra' || id === 'plan' ? id : 'normal';
 };
 
 /** Something a chat made (a workflow, a file, a picture, a skill): offered for deletion with the chat. */

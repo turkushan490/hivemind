@@ -450,6 +450,54 @@ describe('chat agent — tools', () => {
       { role: 'user', content: 'u' },
     ]);
   });
+  it('auto mode: the planner picks the level (and model) for each message', async () => {
+    const auto = [{ kind: 'mode', id: 'auto', name: 'Auto' }] as ChatAttachment[];
+    const hard = await turn('build me a website', deps({ stream: fakeModels({ plan: '{"level":"hard","action":"answer","why":"code"}' }).stream }), { attachments: auto });
+    expect(hard.find((e) => e.type === 'model')).toMatchObject({ model: 'p/hard', level: 'hard', mode: 'auto' });
+    expect((hard.find((e) => e.type === 'model') as { reason: string }).reason).toMatch(/^Auto picked deep/);
+    const easy = await turn('hi!', deps({ stream: fakeModels({ plan: '{"level":"easy","action":"answer","why":"greeting"}' }).stream }), { attachments: auto });
+    expect(easy.find((e) => e.type === 'model')).toMatchObject({ model: 'p/easy', level: 'easy' });
+    // "keep going" stays on the level of the answer it continues.
+    const prev = { ...msg('assistant', 'Part one of the site'), meta: { level: 'hard' } } as ChatTurnMessage;
+    const cont = await turn('keep going', deps({ stream: fakeModels({ plan: '{"level":"easy","action":"answer","why":"short"}' }).stream }), { attachments: auto, history: [msg('user', 'build it'), prev] });
+    expect(cont.find((e) => e.type === 'model')).toMatchObject({ model: 'p/hard', level: 'hard' });
+  });
+  it('"keep going" continues the last answer from its last words instead of starting over', async () => {
+    const reqs: ChatRequest[] = [];
+    const m = fakeModels({ answers: ['the rest'] });
+    const stream: ChatAgentDeps['stream'] = async function* (o, id, req, sig) {
+      reqs.push(req);
+      yield* m.stream(o, id, req, sig);
+    };
+    await turn('ga door', deps({ stream }), { history: [msg('user', 'write a long guide'), msg('assistant', 'Step 1 done. Step 2: install the')] });
+    const sys = String(reqs.at(-1)!.messages[0].content);
+    expect(sys).toMatch(/KEEP GOING/);
+    expect(sys).toMatch(/Step 2: install the»/);
+  });
+  it('an answer cut off by the length limit goes on where it stopped', async () => {
+    const reqs: ChatRequest[] = [];
+    let n = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (o, id, req, sig) {
+      if (String(req.messages[0]?.content ?? '').startsWith('You plan ONE turn')) {
+        yield* fakeModels().stream(o, id, req, sig);
+        return;
+      }
+      reqs.push(req);
+      n++;
+      if (n === 1) {
+        yield { type: 'token', text: 'First half, ' } as StreamChunk;
+        yield { type: 'done', inputTokens: 30000, outputTokens: 2000, stopped: 'length' } as StreamChunk;
+      } else {
+        yield { type: 'token', text: 'second half.' } as StreamChunk;
+        yield { type: 'done', inputTokens: 100, outputTokens: 10 } as StreamChunk;
+      }
+    };
+    const evs = await turn('write a long story', deps({ stream }));
+    expect(done(evs).message.text).toBe('First half, second half.');
+    expect(evs.some((e) => e.type === 'status' && /ran out of room/.test(e.text))).toBe(true);
+    expect(String(reqs[1].messages.at(-1)!.content)).toMatch(/cut off mid-answer[\s\S]*First half,»/);
+    expect(reqs[1].numCtx).toBe(65536);
+  });
   it('earlier answers tell the model which tools really ran', async () => {
     const reqs: ChatRequest[] = [];
     const m = fakeModels({ answers: ['ok'] });

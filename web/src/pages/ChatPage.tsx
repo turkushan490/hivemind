@@ -551,7 +551,7 @@ export function ChatPage({ active }: { active: boolean }) {
                       onClick={() => addAttachment({ kind: 'mode', id: m.id, name: m.label })}
                       className={`rounded-md border px-2 py-1 text-left text-xs ${on ? 'border-indigo-500 bg-indigo-600/25 text-slate-100' : 'border-[#30363d] text-slate-400 hover:bg-[#161b22]'}`}
                     >
-                      {m.id === 'ultra' ? '⚡ ' : m.id === 'deep' ? '🧠 ' : m.id === 'fast' ? '🐇 ' : m.id === 'plan' ? '📝 ' : '● '}
+                      {m.id === 'ultra' ? '⚡ ' : m.id === 'deep' ? '🧠 ' : m.id === 'fast' ? '🐇 ' : m.id === 'plan' ? '📝 ' : m.id === 'auto' ? '🤖 ' : '● '}
                       {m.label}
                     </button>
                   );

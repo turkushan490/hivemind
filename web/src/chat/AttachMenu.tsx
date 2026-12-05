@@ -73,7 +73,7 @@ export const KINDS: KindDef[] = [
 export const MODE_SEARCH: Record<string, string> = { think: 'deep', build: 'normal', export: 'zip', save: 'markdown', md: 'markdown', compact: 'compact' };
 
 /** Words after "/" that open the mode menu straight away ("/ultra", "/think", "/compact"…). */
-const MODE_WORDS = ['ultra', 'deep', 'think', 'fast', 'plan', 'build', 'normal', 'compact', 'md', 'zip', 'export', 'save'];
+const MODE_WORDS = ['auto', 'ultra', 'deep', 'think', 'fast', 'plan', 'build', 'normal', 'compact', 'md', 'zip', 'export', 'save'];
 
 /** The kind a typed "/word" points at ("/sk" → skill), if any. */
 export const kindForSlash = (word: string): KindDef | undefined =>

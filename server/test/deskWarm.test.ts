@@ -52,3 +52,19 @@ describe('a GPU desk model re-warms after an Ollama restart', () => {
     expect(await warm.keepWarmTick()).toEqual([]);
   });
 });
+
+describe('keep-warm waits while the GPU is in use', () => {
+  it('does not reload a GPU model while ComfyUI (or another job) holds that GPU', async () => {
+    const { holdHost } = await import('../src/engine/run.js');
+    const release = await holdHost('gpu.test', { label: 'Chat pictures' });
+    try {
+      expect(await warm.keepWarmTick()).toEqual([]);
+      expect(o.warms).toEqual([]);
+    } finally {
+      release();
+    }
+    await new Promise((r) => setTimeout(r, 0)); // the lock lets go a tick later
+    expect(await warm.keepWarmTick()).toEqual(['hivebot-desk']);
+  });
+});
+

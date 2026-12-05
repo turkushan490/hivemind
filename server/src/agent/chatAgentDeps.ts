@@ -10,7 +10,8 @@ import { builderSystemPrompt, builderUserPrompt, parseReply, toGraph } from '../
 import type { ChatMessage, ChatRequest, StreamChunk } from '../providers/types.js';
 import type { User } from '../api/auth.js';
 import { allowedFor } from '../services/access.js';
-import { allowedModelsOf, resolverFor, usableRows } from '../api/providers.js';
+import { allowedModelsOf, gpuFreerFor, resolverFor, usableRows } from '../api/providers.js';
+import { holdHost, hostBusy, hostHolder } from '../engine/run.js';
 import { splitModelId } from '../services/v1Models.js';
 import { skillsForRun } from '../services/skills.js';
 import { read as readMemory, tree as memoryTree } from '../services/memoryFiles.js';
@@ -36,8 +37,26 @@ const hiddenOk = (user: User, chat: Chat) => chat.lock === 'unlocked' && isUnloc
 async function* streamModel(ownerId: string, modelId: string, req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamChunk> {
   const split = splitModelId(modelId);
   if (!split) throw new Error(`No model set (got "${modelId || '(empty)'}") — pick one in Settings → Chat.`);
-  const provider = await resolverFor(need(ownerId))(split.providerId);
-  yield* provider.adapter.stream({ ...req, model: split.model }, signal);
+  const user = need(ownerId);
+  const provider = await resolverFor(user)(split.providerId);
+  // CPU-only servers, cloud models and servers that run side by side need no turn on the GPU.
+  if (!provider.local || provider.exclusive === false) {
+    yield* provider.adapter.stream({ ...req, model: split.model }, signal);
+    return;
+  }
+  // A GPU model takes its turn on that machine's GPU like a workflow does: it waits while ComfyUI (pictures),
+  // training or another model works, and frees the GPU (other servers unload) before it loads — and a picture job
+  // later frees it again, so the two never fight over the memory.
+  const busy = hostBusy(provider.hostKey) ? (hostHolder(provider.hostKey) ?? 'another job') : undefined;
+  if (busy) yield { type: 'note', text: `Waiting for the GPU — ${busy} is using it…` };
+  const release = await holdHost(provider.hostKey, { signal, label: 'Chat' });
+  try {
+    const bytes = (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes;
+    await gpuFreerFor(user)(provider.hostKey, split.providerId, { model: split.model, ...(bytes && { bytes }) }).catch(() => {});
+    yield* provider.adapter.stream({ ...req, model: split.model }, signal);
+  } finally {
+    release();
+  }
 }
 
 const CAP = 24_000;

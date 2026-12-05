@@ -356,6 +356,33 @@ describe('chat agent — tools', () => {
     expect(evs.some((e) => e.type === 'status' && /tool call came out broken/.test(e.text))).toBe(true);
     expect(inner.reqs.at(-1)!.numCtx).toBe(32768);
   });
+  it('independent tool calls in one step run at the same time; same-file calls keep their order', async () => {
+    let inFlight = 0;
+    let most = 0;
+    const order: string[] = [];
+    const slow: AgentTool[] = [
+      {
+        def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } },
+        label: (a) => `Writing ${String(a.path)}`,
+        run: async (a) => {
+          inFlight++;
+          most = Math.max(most, inFlight);
+          await new Promise((r) => setTimeout(r, 40));
+          inFlight--;
+          order.push(String(a.path));
+          return { text: 'ok' };
+        },
+      },
+    ];
+    const three = [{ name: 'write_file', arguments: '{"project":"G","path":"a.html"}' }, { name: 'write_file', arguments: '{"project":"G","path":"b.css"}' }, { name: 'write_file', arguments: '{"project":"G","path":"c.js"}' }];
+    const evs = await turn('write the three files', deps({ stream: toolModel([three]).stream, tools: () => slow }));
+    expect(most).toBe(3);
+    expect(evs.some((e) => e.type === 'status' && /3 tool calls at the same time/.test(e.text))).toBe(true);
+    most = 0;
+    const same = [{ name: 'write_file', arguments: '{"project":"G","path":"a.html"}' }, { name: 'write_file', arguments: '{"project":"G","path":"a.html","content":"2"}' }];
+    await turn('write a twice', deps({ stream: toolModel([same]).stream, tools: () => slow }));
+    expect(most).toBe(1);
+  });
   it('the same tool call twice in a row is not run again', async () => {
     const log: string[] = [];
     const same = [{ name: 'create_project', arguments: '{"name":"A"}' }];

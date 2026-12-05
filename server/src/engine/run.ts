@@ -207,6 +207,19 @@ export async function withHostLock<T>(key: string, fn: () => Promise<T>, opts: {
   }
 }
 
+/** Whether someone holds this host's GPU right now (a held lock may have no label). */
+export const hostBusy = (key: string): boolean => !!queues.get(key)?.busy;
+
+/**
+ * Takes this host's GPU like withHostLock, for work that is not one promise (a stream): resolves with a release
+ * function once it is this caller's turn. Always call release (in a finally).
+ */
+export function holdHost(key: string, opts: { signal?: AbortSignal; label?: string; priority?: number } = {}): Promise<() => void> {
+  return new Promise((resolve, reject) => {
+    void withHostLock(key, () => new Promise<void>((release) => resolve(release)), opts).catch(reject);
+  });
+}
+
 /** Context size within what Ollama accepts; a block without one gets the run limit on local models, else the model's own default. */
 const numCtxOf = (node: CanvasNode, limits: RunLimits, isLocal: boolean) => {
   const n = node.config.numCtx;

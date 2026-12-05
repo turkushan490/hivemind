@@ -2,7 +2,8 @@ import type { CanvasGraph } from '@hivemind/shared';
 import { db } from '../db/index.js';
 import { describe } from '../errors.js';
 import { sameModel } from '../events/runs.js';
-import { adapterFor, originOf, type ProviderRow } from '../api/providers.js';
+import { adapterFor, hostOf, originOf, type ProviderRow } from '../api/providers.js';
+import { hostBusy } from '../engine/run.js';
 import { runLimits } from './runLimits.js';
 
 /**
@@ -81,6 +82,9 @@ export async function keepWarmTick(): Promise<string[]> {
     const byServer = new Map<string, Target[]>();
     for (const t of warmTargets()) byServer.set(originOf(t.row.base_url), [...(byServer.get(originOf(t.row.base_url)) ?? []), t]);
     for (const targets of byServer.values()) {
+      // A GPU server waits while its GPU is in use (ComfyUI making pictures, training, a chat or workflow model):
+      // reloading now would take the memory that job needs. The next tick tries again.
+      if (!targets[0].row.cpu_only && hostBusy(hostOf(targets[0].row.base_url))) continue;
       const adapter = adapterFor(targets[0].row);
       let loaded: { model: string }[];
       try {

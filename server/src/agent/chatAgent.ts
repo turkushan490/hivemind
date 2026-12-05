@@ -311,7 +311,7 @@ export function promptBlocks(text: string): string[] {
 
 const BASE = `You are the chat agent of HiveMind, the user's own AI app running on their own server with local AI models (Ollama, colibri, ComfyUI for pictures) and optional cloud models.
 HiveMind has: Chat (this), Workflows (canvases of blocks that run models, search, files, pictures…), Projects (folders of files the user opens on the Projects page, with a live preview for websites), Skills (rule files attached with "/"), Memory, Files and Models.
-You can DO things with your tools: create projects, write and read files in them, copy pictures made in this chat into a project, make workflows, and give the user links to open or download files. When the user asks for a project, website, file or workflow, use the tools and do it — never tell the user to run mkdir or copy files themselves. After using tools, say briefly what you made and give the links.
+You can DO things with your tools: create projects, write and read files in them, copy pictures made in this chat into a project, make workflows, and give the user links to open or download files. When the user asks for a project, website, file or workflow, use the tools and do it — never tell the user to run mkdir or copy files themselves. After using tools, say briefly what you made and give the links. Tool calls that don't depend on each other (e.g. copying several pictures, or writing different files once the project exists) can go together in one step: they run at the same time.
 ALWAYS answer in the same language as the user's latest message (English when unsure), never another language. Be direct and useful.
 The conversation so far is above: when the user refers to "it", "that", "the images you made" or "change X to Y", they mean your earlier answers — change exactly that, keep everything else the same, don't start over.`;
 
@@ -957,36 +957,57 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           answer += '\n\n';
           yield { type: 'token', text: '\n\n' };
         }
-        for (const c of list) {
-          const tool = toolByName.get(c.name);
+        // Several tool calls in one step don't depend on each other (the model only sees their results next step): they
+        // run at the same time. Calls on the same file, or a project being made, keep their order.
+        const jobs = list.map((c) => {
           let args: Record<string, unknown> = {};
           try {
             args = JSON.parse(c.arguments || '{}') as Record<string, unknown>;
           } catch {
             /* bad JSON: the tool says what it misses */
           }
+          const tool = toolByName.get(c.name);
           const v = guard.tool(c.name, args);
+          const fixed = v.loop ? 'You already did exactly this. Do not repeat it: go on with the next step or finish.' : !tool ? `There is no tool "${c.name}".` : undefined;
+          return { c, args, tool, fixed, name: tool && fixed === undefined ? tool.label(args) : '' };
+        });
+        const runnable = jobs.filter((j) => j.fixed === undefined);
+        const paths = runnable.map((j) => `${String(j.args.project ?? '')}|${String(j.args.path ?? '')}`);
+        const together = runnable.length > 1 && !runnable.some((j) => j.c.name === 'create_project') && new Set(paths).size === paths.length;
+        if (together) yield { type: 'status', text: `Running ${runnable.length} tool calls at the same time…` };
+        const runOne = async (j: (typeof jobs)[number]) => {
+          try {
+            return { ok: true as const, r: await j.tool!.run(j.args, signal) };
+          } catch (e) {
+            if (signal.aborted) throw e;
+            return { ok: false as const, e: e as Error };
+          }
+        };
+        const outcomes = new Map<(typeof jobs)[number], Awaited<ReturnType<typeof runOne>>>();
+        if (together) {
+          for (const j of runnable) yield { type: 'tool', name: j.name, status: 'start' };
+          const all = await Promise.all(runnable.map(runOne));
+          runnable.forEach((j, i) => outcomes.set(j, all[i]));
+        }
+        for (const j of jobs) {
           let result: string;
-          if (v.loop) result = 'You already did exactly this. Do not repeat it: go on with the next step or finish.';
-          else if (!tool) result = `There is no tool "${c.name}".`;
+          if (j.fixed !== undefined) result = j.fixed;
           else {
-            const name = tool.label(args);
-            yield { type: 'tool', name, status: 'start' };
-            try {
-              const r = await tool.run(args, signal);
+            if (!together) yield { type: 'tool', name: j.name, status: 'start' };
+            const o = outcomes.get(j) ?? (await runOne(j));
+            if (o.ok) {
               toolsRan++;
-              result = r.text;
-              progress.tools.push({ label: name, result: r.text.slice(0, 400), ...(r.link && { link: r.link }) });
+              result = o.r.text;
+              progress.tools.push({ label: j.name, result: o.r.text.slice(0, 400), ...(o.r.link && { link: o.r.link }) });
               keep();
-              yield { type: 'tool', name, status: 'done', ...(r.link && { link: r.link }) };
-              if (r.artifact) yield { type: 'artifact', artifact: r.artifact };
-            } catch (e) {
-              if (signal.aborted) throw e;
-              result = `Failed: ${(e as Error).message}`;
-              yield { type: 'tool', name, status: 'error', detail: (e as Error).message };
+              yield { type: 'tool', name: j.name, status: 'done', ...(o.r.link && { link: o.r.link }) };
+              if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
+            } else {
+              result = `Failed: ${o.e.message}`;
+              yield { type: 'tool', name: j.name, status: 'error', detail: o.e.message };
             }
           }
-          convo.push({ role: 'tool', content: result.slice(0, 8000), toolCallId: c.id, toolName: c.name });
+          convo.push({ role: 'tool', content: result.slice(0, 8000), toolCallId: j.c.id, toolName: j.c.name });
         }
         if (step === maxSteps) {
           yield { type: 'status', text: `Stopped after ${maxSteps} tool steps.` };

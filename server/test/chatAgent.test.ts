@@ -232,6 +232,27 @@ describe('chat agent — pictures', () => {
     const evs = await turn('make 2 images', deps({ stream: m.stream, makeImages: async () => {} }));
     expect(evs.filter((e) => e.type === 'redo')).toHaveLength(1);
   });
+  it('pictures: once the prompts are written the GPU model goes off the GPU and the desk model checks them', async () => {
+    const m = fakeModels({ plan: '{"action":"images","count":1}', answers: ['```prompt\nShe smiles\n```'] });
+    const freed: string[] = [];
+    const order: string[] = [];
+    const evs = await turn('make an image of her', deps({
+      stream: m.stream,
+      context: async () => SKILL,
+      freeGpu: async (_o, id) => {
+        freed.push(id);
+        order.push('free');
+        return true;
+      },
+      makeImages: async () => void order.push('images'),
+    }));
+    expect(freed).toEqual(['p/normal']);
+    expect(order).toEqual(['free', 'images']);
+    expect(evs.some((e) => e.type === 'status' && /off the GPU/.test(e.text))).toBe(true);
+    // The skill check ran on the desk model, not the GPU model.
+    const check = m.reqs.find((r) => String(r.req.messages[0]?.content ?? '').startsWith("You check an assistant's answer"));
+    expect(check?.modelId).toBe('p/plan');
+  });
 });
 
 describe('chat agent — failures keep what was written', () => {

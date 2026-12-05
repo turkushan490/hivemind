@@ -63,6 +63,8 @@ export interface ChatAgentDeps {
   canSee?(ownerId: string, modelId: string): Promise<boolean>;
   /** Whether a model is there to use (installed, provider on). */
   available?(ownerId: string, modelId: string): Promise<boolean>;
+  /** Unload a model from the GPU (true when it was a GPU model and is gone now). */
+  freeGpu?(ownerId: string, modelId: string): Promise<boolean>;
   /** Make pictures from prompts (reference = keep that character). */
   makeImages?(o: { ownerId: string; chat: Chat; prompts: string[]; reference?: Picture; signal: AbortSignal; onStatus: (t: string) => void; onImage: (img: { path: string; name: string; prompt: string }) => void }): Promise<unknown>;
   designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
@@ -311,7 +313,7 @@ export function promptBlocks(text: string): string[] {
 
 const BASE = `You are the chat agent of HiveMind, the user's own AI app running on their own server with local AI models (Ollama, colibri, ComfyUI for pictures) and optional cloud models.
 HiveMind has: Chat (this), Workflows (canvases of blocks that run models, search, files, pictures…), Projects (folders of files the user opens on the Projects page, with a live preview for websites), Skills (rule files attached with "/"), Memory, Files and Models.
-You can DO things with your tools: create projects, write and read files in them, copy pictures made in this chat into a project, make workflows, and give the user links to open or download files. When the user asks for a project, website, file or workflow, use the tools and do it — never tell the user to run mkdir or copy files themselves. After using tools, say briefly what you made and give the links. Tool calls that don't depend on each other (e.g. copying several pictures, or writing different files once the project exists) can go together in one step: they run at the same time.
+You can DO things with your tools: create projects, write and read files in them, copy pictures made in this chat into a project, make workflows, and give the user links to open or download files. When the user asks for a project, website, file or workflow, use the tools and do it — never tell the user to run mkdir or copy files themselves. After using tools, say briefly what you made and give the links. Tool calls that don't depend on each other (e.g. copying several pictures, or writing different files once the project exists) can go together in one step: they run at the same time. Write big files in parts (write_file with the first part, then append_file, each at most about 150 lines): one huge tool call shows nothing for minutes.
 ALWAYS answer in the same language as the user's latest message (English when unsure), never another language. Be direct and useful.
 The conversation so far is above: when the user refers to "it", "that", "the images you made" or "change X to Y", they mean your earlier answers — change exactly that, keep everything else the same, don't start over.`;
 
@@ -869,6 +871,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         let lastSaid = 0;
         let brokenCall = '';
         let cutOff = false;
+        let loading = false;
         let stepIn = 0;
         let stepOut = 0;
         let lastChunk = Date.now();
@@ -882,6 +885,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               if (phase && quiet >= 10) yield { type: 'status', text: `Step ${step}: still writing with ${short}… ${quiet}s · ${total} in total (a whole file for a tool shows up when it is done)` };
               if (!phase) {
                 const secs = Math.round((Date.now() - waitStart) / 1000);
+                // Past the prompt reading, a silent model is writing a tool call: Ollama only hands it over when it is complete.
+                if (step > 1 || attempt > 1 || (secs > 60 && !loading)) {
+                  if (secs >= 20)
+                    yield {
+                      type: 'status',
+                      text: `Step ${step}: ${short} is working — probably writing a file for a tool call, which only shows up once it is finished… ${took(secs * 1000)} · ${total} in total`,
+                    };
+                  else yield { type: 'status', text: `Step ${step}: reading the tool results and working out the next move… ${secs}s · ${total} in total` };
+                  continue;
+                }
                 yield {
                   type: 'status',
                   text:
@@ -938,6 +951,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             } else if (chunk.type === 'note') {
               yield { type: 'status', text: chunk.text };
             } else if (chunk.type === 'loading') {
+              loading = true;
               yield { type: 'status', text: `Loading ${short}${sizeNote}… big models can take a few minutes, please wait` };
             }
           }
@@ -1068,16 +1082,23 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       const blocks = plan.action === 'images' ? promptBlocks(answer) : [];
       const problems: string[] = [];
       if (plan.action === 'images' && blocks.length < plan.count) problems.push(`Write exactly ${plan.count} prompts, each in its own \`\`\`prompt block (found ${blocks.length}).`);
+      // Pictures: once the prompts are written the big GPU model is done — it goes off the GPU so ComfyUI gets all of it,
+      // and the small desk model (CPU) does the rest (the skill check).
+      let checker = model;
+      if (plan.action === 'images' && !problems.length && deps.freeGpu && model !== planner && deps.makeImages) {
+        yield { type: 'status', text: `Prompts written — turning ${short} off the GPU so the pictures get all of it; the desk model (CPU) does the rest…` };
+        if (await deps.freeGpu(ownerId, model).catch(() => false)) checker = planner;
+      }
       if (checkSkills) {
-        yield { type: 'status', text: 'Checking the answer against your skills…' };
+        yield { type: 'status', text: checker === model ? 'Checking the answer against your skills…' : 'Checking the prompts against your skills with the desk model (CPU)…' };
         try {
           // The answering model checks (it is loaded and understands the rules far better than the small planner).
           const raw = await collect(
             deps,
             ownerId,
-            model,
+            checker,
             {
-              model,
+              model: checker,
               json: true,
               think: false,
               temperature: 0,

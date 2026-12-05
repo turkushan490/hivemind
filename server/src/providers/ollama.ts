@@ -13,6 +13,8 @@ export const DESK_KEEP_ALIVE = '8760h';
 export const isDeskModel = (model: string) => /^hivemind-desk-[a-z0-9._-]+(:latest)?$/i.test(model);
 /** hivebot-desk is the same model file as the desk models. Ollama keeps one runner per file, so on the CPU Ollama it
  * must ask for the same context size, or it and hivemind-desk-cpu push each other out on every call. */
+/** Models whose chat template refuses our system message ("System message must be at the beginning"): folded right away. */
+const foldsSystem = new Set<string>();
 const sharesDeskRunner = (model: string, cpuOnly?: boolean) => !!cpuOnly && /^hivebot-desk(:latest)?$/i.test(model);
 
 export const localName = (model: string) => model.trim().replace(/^(?:https?:\/\/)?(?:www\.)?(?:ollama\.com|registry\.ollama\.ai)\//i, '');
@@ -149,7 +151,7 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
             },
           }),
         });
-      let res = await chat(req.messages);
+      let res = await chat(foldsSystem.has(model) ? foldSystem(req.messages) : req.messages);
       if (!res.ok && !cpu) {
         const detail = await res.clone().text().catch(() => '');
         if (gpuFull(detail)) {
@@ -162,7 +164,10 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
       if (!res.ok && req.messages.some((m) => m.role === 'system')) {
         // Some GGUF chat templates choke on system messages ("System message must be at the beginning").
         const detail = await res.clone().text().catch(() => '');
-        if (/system/i.test(detail)) res = await chat(foldSystem(req.messages));
+        if (/system/i.test(detail)) {
+          foldsSystem.add(model);
+          res = await chat(foldSystem(req.messages));
+        }
       }
       if (res.status === 404) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };

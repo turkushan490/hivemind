@@ -336,3 +336,18 @@ describe('project folders on disk', () => {
     expect(zip.rawPayload.toString('latin1')).not.toContain('.git/config');
   });
 });
+
+describe('chat tools', () => {
+  it('append_file writes a big file in parts', async () => {
+    const p = await newProject('a', 'Parts');
+    const { chatTools } = await import('../src/agent/chatTools.js');
+    const user = db.prepare("SELECT * FROM users WHERE id = 'a'").get() as unknown as Parameters<typeof chatTools>[0]['user'];
+    const now = new Date().toISOString();
+    const tools = chatTools({ user, chat: { id: 'c', title: 'T', lock: 'locked', preset: 'agent', attachments: [], artifacts: [], createdAt: now, updatedAt: now }, model: 'x', chatPictures: [] });
+    const run = (name: string, args: Record<string, unknown>) => tools.find((t) => t.def.function.name === name)!.run(args, new AbortController().signal);
+    await run('write_file', { project: p.id, path: 'index.html', content: '<h1>One</h1>' });
+    const r = await run('append_file', { project: p.id, path: 'index.html', content: '<p>Two</p>\n<p>Three</p>' });
+    expect(r.text).toMatch(/Added 2 lines to index.html \(now 3 lines\)/);
+    expect((await read('a', p.id, 'index.html')).text).toBe('<h1>One</h1>\n<p>Two</p>\n<p>Three</p>');
+  });
+});

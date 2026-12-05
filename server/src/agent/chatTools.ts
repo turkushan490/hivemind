@@ -101,7 +101,7 @@ export function chatTools(o: {
     {
       def: fn(
         'write_file',
-        'Write a whole text file into a project (made or replaced; folders are made). For websites write index.html, style.css, script.js… with complete, working content.',
+        'Write a text file into a project (made or replaced; folders are made). Keep one call SHORT (at most about 150 lines): write a big file as a first part here and add the rest with append_file calls, so the user sees progress. For websites write index.html, style.css, script.js… with working content.',
         { project: PROJECT, path: { type: 'string', description: 'e.g. index.html or css/style.css' }, content: { type: 'string' } },
         ['project', 'path', 'content'],
       ),
@@ -112,6 +112,25 @@ export function chatTools(o: {
         const change = writeProjectFile(p, path, typeof a.content === 'string' ? a.content : String(a.content ?? ''), { byBlock: true });
         record(p.id, change);
         return { text: `Wrote ${change.path} (${change.status}). Link: ${previewUrl(p.id, change.path)}`, link: previewUrl(p.id, change.path) };
+      },
+    },
+    {
+      def: fn(
+        'append_file',
+        'Add text to the end of a file in a project (made if missing). Use it to write a big file in parts of at most about 150 lines after a first write_file.',
+        { project: PROJECT, path: { type: 'string', description: 'e.g. index.html' }, content: { type: 'string' } },
+        ['project', 'path', 'content'],
+      ),
+      label: (a) => `Adding to ${String(a.path ?? '')}`,
+      run: async (a) => {
+        const p = project(a.project);
+        const path = str(a.path, 'the file path');
+        const add = typeof a.content === 'string' ? a.content : String(a.content ?? '');
+        const old = readProjectText(p, path) ?? '';
+        const all = old && !old.endsWith('\n') && !add.startsWith('\n') ? `${old}\n${add}` : old + add;
+        const change = writeProjectFile(p, path, all, { byBlock: true });
+        record(p.id, change);
+        return { text: `Added ${add.split('\n').length} lines to ${change.path} (now ${all.split('\n').length} lines). Link: ${previewUrl(p.id, change.path)}`, link: previewUrl(p.id, change.path) };
       },
     },
     {

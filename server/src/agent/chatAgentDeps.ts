@@ -59,6 +59,16 @@ async function* streamModel(ownerId: string, modelId: string, req: ChatRequest, 
   }
 }
 
+/** Take a GPU model off the GPU right away (a CPU or cloud model: nothing to do). */
+async function freeGpu(ownerId: string, modelId: string): Promise<boolean> {
+  const split = splitModelId(modelId);
+  if (!split) return false;
+  const provider = await resolverFor(need(ownerId))(split.providerId);
+  if (!provider.local || provider.exclusive === false || !provider.adapter.unload) return false;
+  await provider.adapter.unload(split.model);
+  return true;
+}
+
 const CAP = 24_000;
 const cut = (s: string, n = CAP) => (s.length > n ? `${s.slice(0, n)}\n…(cut off)` : s);
 
@@ -174,6 +184,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     designWorkflow,
     tools: (o) => chatTools({ user: need(o.ownerId), chat: o.chat, model: o.model, chatPictures: o.chatPictures, designWorkflow }),
     progress: fileProgressStore(),
+    freeGpu,
     modelSize: async (ownerId, modelId) => {
       const i = await info(ownerId, modelId).catch(() => undefined);
       const size = (i?.mi as { size?: number; sizeBytes?: number } | undefined)?.size ?? (i?.mi as { sizeBytes?: number } | undefined)?.sizeBytes;

@@ -110,8 +110,8 @@ export async function streamTurn(
     if (!closed) res.write(`data: ${JSON.stringify(ev)}\n\n`);
     // Tokens are many and small: a page that attaches later gets them merged into a few events.
     const last = liveTurn.events[liveTurn.events.length - 1];
-    if (ev.type === 'token' && last?.type === 'token') last.text += ev.text;
-    else liveTurn.events.push(ev.type === 'token' ? { ...ev } : ev);
+    if ((ev.type === 'token' || ev.type === 'thinking') && last?.type === ev.type) last.text += ev.text;
+    else liveTurn.events.push(ev.type === 'token' || ev.type === 'thinking' ? { ...ev } : ev);
     for (const s of liveTurn.subs) s(ev);
   };
   send({ type: 'user', message: userMsg });
@@ -146,7 +146,10 @@ export async function streamTurn(
         doneMessage = ev.message;
         continue; // sent below, once it is saved
       }
-      events.push(ev);
+      // Tokens and thinking come one word at a time: saved merged (a long answer was thousands of tiny events).
+      const prev = events[events.length - 1];
+      if ((ev.type === 'token' || ev.type === 'thinking') && prev?.type === ev.type) prev.text += ev.text;
+      else events.push(ev.type === 'token' || ev.type === 'thinking' ? { ...ev } : ev);
       if (ev.type === 'model') live.set({ model: ev.model, state: 'writing' });
       else if (ev.type === 'status') live.set({ state: /picture/i.test(ev.text) ? 'calling a tool' : /load/i.test(ev.text) ? 'loading the model' : 'thinking' });
       else if (ev.type === 'token') live.write(ev.text);

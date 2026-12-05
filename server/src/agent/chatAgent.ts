@@ -222,10 +222,23 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 {"level":"easy|normal|hard","action":"answer|images|ask","count":1,"skills":true,"question":"","buttons":[],"why":"short reason"}
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-8; "5 different positions" = 5).
-- action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When in doubt: "answer".
+- action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
 - "don't make images", "only update the prompt" = action "answer", never "images".
 - level "easy": greetings, small talk, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions. "hard": long reasoning, code, analysis, difficult tasks.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.`;
+
+/** A small model sometimes writes buttons as objects ({"label":"Portfolio"}) instead of strings. */
+export function buttonText(b: unknown): string {
+  if (typeof b === 'string') return b.trim();
+  if (typeof b === 'number' || typeof b === 'boolean') return String(b);
+  if (b && typeof b === 'object') {
+    const o = b as Record<string, unknown>;
+    for (const k of ['label', 'text', 'title', 'name', 'value', 'option', 'answer']) if (typeof o[k] === 'string' && (o[k] as string).trim()) return (o[k] as string).trim();
+    const first = Object.values(o).find((v) => typeof v === 'string' && v.trim());
+    return typeof first === 'string' ? first.trim() : '';
+  }
+  return '';
+}
 
 function parsePlan(raw: string, fallback: Plan): Plan {
   const j = lastJson(raw) as Partial<Plan> & { count?: unknown };
@@ -243,7 +256,7 @@ function parsePlan(raw: string, fallback: Plan): Plan {
       level,
       action,
       count,
-      ...(action === 'ask' && { question: String(j.question).slice(0, 300), buttons: (Array.isArray(j.buttons) ? j.buttons : []).map(String).filter(Boolean).slice(0, 5) }),
+      ...(action === 'ask' && { question: String(j.question).slice(0, 300), buttons: (Array.isArray(j.buttons) ? j.buttons : []).map(buttonText).filter(Boolean).slice(0, 5) }),
       // Pictures always follow the skills; otherwise the planner says whether they fit.
       ...(j.skills === false && action !== 'images' && { skills: false }),
       why: typeof j.why === 'string' && j.why.trim() ? j.why.trim().slice(0, 200) : 'planned by the desk model',
@@ -335,10 +348,41 @@ function historyMessages(history: ChatTurnMessage[]): ChatMessage[] {
   for (const m of history) {
     if (m.role === 'summary') out.push({ role: 'system', content: `Summary of the earlier conversation:\n${m.text}` });
     else if (m.role === 'user') out.push({ role: 'user', content: m.text || '(sent a picture)' });
-    else if (m.role === 'assistant' && m.text.trim()) out.push({ role: 'assistant', content: m.text });
+    else if (m.role === 'assistant' && m.text.trim()) {
+      // The answer text alone hides what really happened: say which tools ran (or that none did), so the model does
+      // not learn to just write "✅ index.html created" without calling a tool.
+      const events = (m as { events?: ChatEvent[] }).events ?? [];
+      const used = events.filter((e): e is Extract<ChatEvent, { type: 'tool' }> => e.type === 'tool' && e.status !== 'start').map((e) => `${e.name} ${e.status === 'error' ? '✕' : '✓'}`);
+      out.push({ role: 'assistant', content: used.length ? `${m.text}\n\n[Tools that really ran for this answer: ${used.join('; ')}]` : m.text });
+    }
   }
   return out;
 }
+
+/**
+ * Many chat templates (Qwen, colibri, llama.cpp) accept a system message only at the very start. Later system notes
+ * (a summary, the language reminder) go in front of the next user message instead; with no user message after them,
+ * at the end of the first system message.
+ */
+export function foldSystem(messages: ChatMessage[]): ChatMessage[] {
+  const head: string[] = [];
+  let i = 0;
+  for (; i < messages.length && messages[i].role === 'system'; i++) head.push(messages[i].content);
+  const out: ChatMessage[] = [];
+  let pending: string[] = [];
+  for (const m of messages.slice(i)) {
+    if (m.role === 'system') pending.push(m.content);
+    else if (m.role === 'user' && pending.length) {
+      out.push({ ...m, content: `(${pending.join('\n\n')})\n\n${m.content}` });
+      pending = [];
+    } else out.push(m);
+  }
+  head.push(...pending);
+  return head.length ? [{ role: 'system', content: head.join('\n\n') }, ...out] : out;
+}
+
+/** An answer that says it made or wrote files, projects or links. */
+const CLAIMS_WORK = /✅|\b(i(?:'ve| have)?\s+(?:created|made|written|built|wrote|added|copied|updated|saved)|(?:was|were|has been|have been)\s+(?:created|made|written|built|added|copied|saved)|what was created|files? created|live preview|\/api\/projects\/preview\/)/i;
 
 /** The context window a chat turn asks for (Ollama's num_ctx; others ignore it). */
 export const CHAT_CONTEXT = 32768;
@@ -581,6 +625,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     }
     yield { type: 'model', model, level, reason };
 
+    // The previous turn already asked: the user's answer is acted on, never followed by another question.
+    const lastAssistant = [...input.history].reverse().find((m) => m.role === 'assistant');
+    if (plan.action === 'ask' && lastAssistant?.meta?.buttons?.length) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
     if (plan.action === 'ask' && plan.question) {
       yield { type: 'ask', question: plan.question, buttons: plan.buttons ?? [] };
       answer = plan.question;
@@ -644,11 +691,11 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               model,
               think: true,
               maxTokens: 3000,
-              messages: [
+              messages: foldSystem([
                 { role: 'system', content: `${BASE}\n\nYou are one helper of several. Work out ONLY your part, thoroughly and concretely (code, text, facts, steps). No intro, no tools.` },
                 ...historyMessages(input.history).slice(-8),
                 { role: 'user', content: `The user's request: ${text}\n\nYOUR PART: ${parts[i]}` },
-              ],
+              ]),
             },
             signal,
           );
@@ -696,6 +743,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       const short = model.split('/').slice(1).join('/') || model;
       let convo = messages;
       let brokenCalls = 0;
+      let toolsRan = 0;
+      let fakeWork = 0;
       for (let step = 1; step <= maxSteps; step++) {
         const split = new ThinkSplitter();
         let stepText = '';
@@ -721,7 +770,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         // fills up — the output is then cut off mid tool call. 32k fits a 9B model on a 16 GB card.
         const req: ChatRequest = {
           model,
-          messages: convo,
+          messages: foldSystem(convo),
           // Desk models already run with a far bigger window: asking for 32k would reload them smaller.
           ...(!/(^|\/)hivemind-desk-/i.test(model) && { numCtx: CHAT_CONTEXT }),
           ...(think !== undefined && { think }),
@@ -810,6 +859,22 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           ];
           continue;
         }
+        // It says it made files but called no tool at all: nothing exists. Tell it and let it do the work for real.
+        if (!signal.aborted && !looped && !calls.size && tools.length && !toolsRan && fakeWork < 2 && CLAIMS_WORK.test(stepText)) {
+          fakeWork++;
+          convo = [
+            ...convo,
+            { role: 'assistant', content: stepText },
+            {
+              role: 'user',
+              content:
+                'You did not call any tool, so nothing was created or changed — the files and links you listed do not exist. Do the work now by calling the tools (create_project, write_file, copy_chat_picture, file_link…), one at a time. Only describe what the tool results say.',
+            },
+          ];
+          answer = '';
+          yield { type: 'redo', note: 'it said it made files without using a tool — doing it for real now' };
+          continue;
+        }
         if (signal.aborted || looped || !calls.size) break;
 
         // The model asked for tools: run them, hand back the results, and let it go on.
@@ -836,6 +901,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             yield { type: 'tool', name, status: 'start' };
             try {
               const r = await tool.run(args, signal);
+              toolsRan++;
               result = r.text;
               yield { type: 'tool', name, status: 'done', ...(r.link && { link: r.link }) };
               if (r.artifact) yield { type: 'artifact', artifact: r.artifact };

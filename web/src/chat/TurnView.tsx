@@ -126,6 +126,17 @@ export function StatsLine({ stats }: { stats: ChatStats }) {
   );
 }
 
+/** Older answers saved buttons as objects ({label: "…"}): show their text, never "[object Object]". */
+const buttonLabel = (b: unknown): string => {
+  if (typeof b === 'string') return b;
+  if (b && typeof b === 'object') {
+    const o = b as Record<string, unknown>;
+    const v = ['label', 'text', 'title', 'name', 'value'].map((k) => o[k]).find((x) => typeof x === 'string') ?? Object.values(o).find((x) => typeof x === 'string');
+    return typeof v === 'string' ? v : '';
+  }
+  return b == null ? '' : String(b);
+};
+
 /** One assistant turn: model, live status, thinking, chips, notices, the answer, pictures, ask buttons, stats, actions. */
 export function TurnView({
   events,
@@ -205,10 +216,11 @@ export function TurnView({
       )}
       {s.ask && (
         <div className="space-y-1.5">
-          {s.ask.question && <div className="text-sm text-slate-200">{s.ask.question}</div>}
+          {/* The question is usually the answer text too: show it once. */}
+          {s.ask.question && s.ask.question.trim() !== s.text.trim() && <div className="text-sm text-slate-200">{s.ask.question}</div>}
           {/* The options under each other, numbered, full width (long answers stay readable). */}
           <ol className="flex flex-col gap-1.5">
-            {s.ask.buttons.map((b, i) => (
+            {s.ask.buttons.map(buttonLabel).filter(Boolean).map((b, i) => (
               <li key={`${i}-${b}`}>
                 <button
                   disabled={!onAnswer}

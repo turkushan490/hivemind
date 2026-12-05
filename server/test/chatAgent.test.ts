@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { agentHistory, chatAgentTurn, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type TurnContext } from '../src/agent/chatAgent.js';
+import { agentHistory, buttonText, chatAgentTurn, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type TurnContext } from '../src/agent/chatAgent.js';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
 const SETTINGS: ChatModelSettings = {
@@ -148,7 +148,7 @@ describe('chat agent — conversation, skills and checking', () => {
     const m = fakeModels({ answers: ['a dog on a sofa'] });
     await turn('change cat to dog', deps({ stream: m.stream }), { history: [msg('user', 'describe a cat on a sofa'), msg('assistant', 'a cat on a sofa')] });
     const req = m.reqs.find((r) => isAnswer(r, 'p/normal'))!.req;
-    expect(req.messages.map((x) => x.role)).toEqual(['system', 'user', 'assistant', 'system', 'user']);
+    expect(req.messages.map((x) => x.role)).toEqual(['system', 'user', 'assistant', 'user']);
     expect(req.messages[2].content).toBe('a cat on a sofa');
   });
   it('puts attached skills in the system prompt as rules', async () => {
@@ -371,6 +371,68 @@ describe('chat agent — tools', () => {
     const m = toolModel([[{ name: 'create_project', arguments: '{"name":"Site"}' }]]);
     await turn('yes', deps({ stream: m.stream, tools: () => projectTools(log) }), { attachments: [{ kind: 'mode', id: 'plan', name: 'Plan first' }] });
     expect(log).toEqual(['create Site']);
+  });
+  it('an answer that claims files were made without calling a tool is sent back to do the work', async () => {
+    const log: string[] = [];
+    let calls = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (modelId === 'p/plan') {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+        yield { type: 'done' };
+        return;
+      }
+      calls++;
+      if (calls === 1) yield { type: 'token', text: '### Step 1: Create the Project\n\n**What was created:**\n- ✅ `index.html`' };
+      else if (calls === 2) yield { type: 'tool_call', index: 0, id: 'w', name: 'write_file', arguments: '{"project":"G","path":"index.html","content":"<h1>x</h1>"}' };
+      else yield { type: 'token', text: 'Wrote index.html.' };
+      yield { type: 'done' };
+    };
+    const evs = await turn('make the site', deps({ stream, tools: () => projectTools(log) }));
+    expect(log).toEqual(['write index.html']);
+    expect(evs.some((e) => e.type === 'redo' && /without using a tool/.test(e.note))).toBe(true);
+    expect(done(evs).message.text).not.toContain('✅');
+    expect(done(evs).message.text).toContain('Wrote index.html.');
+  });
+  it('never asks a second question in a row: the answer to a question is acted on', async () => {
+    const asked = { ...msg('assistant', 'What kind of people?'), meta: { buttons: ['General', 'Pros'] } } as ChatTurnMessage;
+    const m = fakeModels({ plan: '{"level":"normal","action":"ask","question":"Which age?","buttons":["Young","Old"]}', answers: ['Going ahead.'] });
+    const evs = await turn('General', deps({ stream: m.stream }), { history: [msg('user', 'research it'), asked] });
+    expect(evs.some((e) => e.type === 'ask')).toBe(false);
+    expect(done(evs).message.text).toBe('Going ahead.');
+  });
+  it('ask buttons written as objects become their text, not [object Object]', async () => {
+    const m = fakeModels({ plan: '{"level":"easy","action":"ask","question":"Which?","buttons":[{"label":"Portfolio"},{"text":"Blog"},"Theme"]}' });
+    const evs = await turn('make something interesting', deps({ stream: m.stream }));
+    expect((evs.find((e) => e.type === 'ask') as { buttons: string[] }).buttons).toEqual(['Portfolio', 'Blog', 'Theme']);
+    expect(buttonText({ option: 'x' })).toBe('x');
+  });
+  it('only one system message, at the start (colibri/Qwen refuse a later one)', async () => {
+    const reqs: ChatRequest[] = [];
+    const m = fakeModels({ answers: ['ok'] });
+    const stream: ChatAgentDeps['stream'] = async function* (o, id, req, sig) {
+      reqs.push(req);
+      yield* m.stream(o, id, req, sig);
+    };
+    const summary = { ...msg('summary', 'earlier stuff') } as ChatTurnMessage;
+    await turn('hello there friend', deps({ stream }), { history: [summary, msg('user', 'a'), msg('assistant', 'b')] });
+    for (const r of reqs) expect(r.messages.slice(1).some((x) => x.role === 'system')).toBe(false);
+    const answerReq = reqs.at(-1)!;
+    expect(String(answerReq.messages.at(-1)!.content)).toMatch(/^\(Reply in the same language/);
+    expect(foldSystem([{ role: 'system', content: 'a' }, { role: 'user', content: 'u' }, { role: 'system', content: 'late' }])).toEqual([
+      { role: 'system', content: 'a\n\nlate' },
+      { role: 'user', content: 'u' },
+    ]);
+  });
+  it('earlier answers tell the model which tools really ran', async () => {
+    const reqs: ChatRequest[] = [];
+    const m = fakeModels({ answers: ['ok'] });
+    const stream: ChatAgentDeps['stream'] = async function* (o, id, req, sig) {
+      reqs.push(req);
+      yield* m.stream(o, id, req, sig);
+    };
+    const prev = { ...msg('assistant', 'Made your site.'), events: [{ type: 'tool', name: 'Writing index.html', status: 'start' }, { type: 'tool', name: 'Writing index.html', status: 'done' }] } as ChatTurnMessage;
+    await turn('change the title please', deps({ stream }), { history: [msg('user', 'make a site'), prev] });
+    expect(reqs.at(-1)!.messages.some((x) => x.role === 'assistant' && /Tools that really ran for this answer: Writing index.html ✓/.test(String(x.content)))).toBe(true);
   });
   it('ultra mode: helpers work out the parts first, the main model gets their notes', async () => {
     const reqs: ChatRequest[] = [];

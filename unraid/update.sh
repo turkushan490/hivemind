@@ -21,6 +21,17 @@ if [ "$old" = "$new" ]; then
   exit 0
 fi
 
+# Never cut off a chat answer that is being written (a restart kills it): wait until none is busy, at most 30 minutes.
+busy() {
+  docker exec "$NAME" node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/api/health').then(r=>r.json()).then(h=>console.log(h.busy?.chats??0)).catch(()=>console.log(0))" 2>/dev/null || echo 0
+}
+for _ in $(seq 1 180); do
+  n=$(busy)
+  [ "${n:-0}" = "0" ] && break
+  echo "Waiting: $n chat answer(s) still being written…"
+  sleep 10
+done
+
 # Stop it cleanly first: rebuild_container force-removes a running container, which HiveMind would
 # report as a crash at the next start.
 docker stop -t 30 "$NAME" >/dev/null 2>&1 || true

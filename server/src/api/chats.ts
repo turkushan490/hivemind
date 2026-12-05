@@ -86,6 +86,8 @@ const liveTurns = new Map<string, { events: LiveEvent[]; subs: Set<(ev: LiveEven
 
 /** Is an answer of this chat running right now? (A shared link's guest waits until it is done.) */
 export const turnRunning = (chatId: string) => running.has(chatId);
+/** How many chat answers are being written right now (an update waits for 0 before it restarts HiveMind). */
+export const runningTurns = () => running.size;
 
 /**
  * Streams one turn. `opts.user` = whose chat it is (a shared link's guest runs the owner's chat with its settings);

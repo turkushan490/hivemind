@@ -1,10 +1,11 @@
-import type { ChatEvent, ChatLevel, ChatStats } from '@hivemind/shared';
+import type { ChatEvent, ChatLevel, ChatMode, ChatStats } from '@hivemind/shared';
+import { CHAT_MODES } from '@hivemind/shared';
 import { useState } from 'react';
 import { AnswerView, fileUrl } from '../components/AnswerView';
 
 /** Collapses a turn's event stream into what the page shows. */
 interface Shaped {
-  model?: { model: string; level: ChatLevel; reason: string };
+  model?: { model: string; level: ChatLevel; reason: string; mode?: ChatMode };
   status?: string;
   thinking: string;
   text: string;
@@ -32,7 +33,7 @@ export function shape(events: ChatEvent[]): Shaped {
         s.status = ev.text;
         break;
       case 'model':
-        s.model = { model: ev.model, level: ev.level, reason: ev.reason };
+        s.model = { model: ev.model, level: ev.level, reason: ev.reason, ...(ev.mode && { mode: ev.mode }) };
         break;
       case 'redo':
         // The answer so far broke a rule and is written again: start the text over.
@@ -165,7 +166,8 @@ export function TurnView({
         {s.model && (
           <span className="inline-flex items-center gap-1 rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-xs text-slate-300" title={`${s.model.model}\n${s.model.reason}`}>
             <span className="text-indigo-300">◆</span> {shortModel(s.model.model)}
-            <span className="text-slate-500">· {s.model.level}</span>
+            {/* The mode you picked (Ultra = the hard-level model plus helpers), with the model level it uses. */}
+            <span className="text-slate-500">· {s.model.mode && s.model.mode !== 'normal' ? `${CHAT_MODES.find((m) => m.id === s.model!.mode)?.label ?? s.model.mode} (${s.model.level} model)` : s.model.level}</span>
           </span>
         )}
         {live && s.status && !s.error && <span className="animate-pulse text-xs text-slate-400">{s.status}</span>}

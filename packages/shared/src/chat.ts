@@ -94,7 +94,7 @@ export interface ChatStats {
 export type ChatEvent =
   | { type: 'token'; text: string }
   | { type: 'thinking'; text: string }
-  | { type: 'model'; model: string; level: ChatLevel; reason: string }
+  | { type: 'model'; model: string; level: ChatLevel; reason: string; mode?: ChatMode }
   | { type: 'tool'; name: string; status: 'start' | 'done' | 'error'; detail?: string; link?: string }
   | { type: 'workflow'; id: string; name: string; status: 'made' | 'running' | 'done' | 'error'; runId?: string }
   | { type: 'artifact'; artifact: ChatArtifact }

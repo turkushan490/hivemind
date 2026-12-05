@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { agentHistory, buttonText, chatAgentTurn, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type TurnContext } from '../src/agent/chatAgent.js';
+import { agentHistory, buttonText, chatAgentTurn, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
 const SETTINGS: ChatModelSettings = {
@@ -448,6 +448,54 @@ describe('chat agent — tools', () => {
     expect(String(reqs.at(-1)!.messages[0].content)).toMatch(/<part n="1" task="layout">\nhelper work/);
     expect(reqs.at(-1)!.think).toBe(true);
     expect(done(evs).message.text).toBe('final');
+  });
+});
+
+describe('chat agent — a retry goes on where it stopped', () => {
+  const memoryStore = () => {
+    const m = new Map<string, TurnProgress>();
+    const store: ProgressStore = { load: (k) => (m.has(k) ? structuredClone(m.get(k)) : undefined), save: (k, p) => void m.set(k, structuredClone(p)), clear: (k) => void m.delete(k) };
+    return { m, store };
+  };
+  it('keeps finished ultra helpers and tools, and only does what is left', async () => {
+    const { m, store } = memoryStore();
+    const log: string[] = [];
+    const helperCalls: string[] = [];
+    let crash = true;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      const sys = String(req.messages[0].content);
+      if (modelId === 'p/plan') yield { type: 'token', text: '{"level":"hard","action":"answer"}' };
+      else if (sys.startsWith('Split the user')) yield { type: 'token', text: '{"parts":["layout","css"]}' };
+      else if (/one helper of several/.test(sys)) {
+        helperCalls.push(String(req.messages.at(-1)!.content));
+        yield { type: 'token', text: 'helper work' };
+      } else if (crash) {
+        // The first time: one file gets written, then the turn dies (a restart, a stop).
+        if (!req.messages.some((x) => x.role === 'tool')) yield { type: 'tool_call', index: 0, id: 'a', name: 'write_file', arguments: '{"path":"index.html"}' };
+        else throw new Error('connection lost');
+      } else {
+        if (/THIS REQUEST WAS INTERRUPTED[\s\S]*Writing index.html/.test(sys) && !req.messages.some((x) => x.role === 'tool')) yield { type: 'tool_call', index: 0, id: 'b', name: 'write_file', arguments: '{"path":"style.css"}' };
+        else yield { type: 'token', text: 'All done.' };
+      }
+      yield { type: 'done' };
+    };
+    const tools = (): AgentTool[] => [
+      { def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } }, label: (a) => `Writing ${String(a.path)}`, run: async (a) => (log.push(String(a.path)), { text: `Wrote ${String(a.path)}`, link: `/p/${String(a.path)}` }) },
+    ];
+    const user = msg('user', 'build the site');
+    const run = () => collect({ ownerId: 'u1', chat: chat(), history: [], message: user, attachments: [{ kind: 'mode', id: 'ultra', name: 'Ultra' }], signal: new AbortController().signal }, deps({ stream, tools, progress: store }));
+    const first = await run();
+    expect(first.some((e) => e.type === 'error')).toBe(true);
+    expect(helperCalls).toHaveLength(2);
+    expect(log).toEqual(['index.html']);
+    crash = false;
+    const second = await run();
+    expect(helperCalls).toHaveLength(2); // the helpers did not run again
+    expect(log).toEqual(['index.html', 'style.css']); // index.html was not written again
+    expect(second.some((e) => e.type === 'tool' && e.name === 'Writing index.html' && e.detail === 'done before the retry')).toBe(true);
+    expect(second.some((e) => e.type === 'model' && e.mode === 'ultra')).toBe(true);
+    expect(done(second).message.text).toContain('All done.');
+    expect(m.size).toBe(0); // finished: nothing kept
   });
 });
 

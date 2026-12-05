@@ -21,6 +21,7 @@ import type { ChatAgentDeps, Picture, TurnContext, WorkflowDesign } from './chat
 import { getChatModelSettings } from './chatModelSettings.js';
 import { makeImages } from './chatImages.js';
 import { chatTools } from './chatTools.js';
+import { fileProgressStore } from '../services/chatProgress.js';
 
 const userById = (id: string): User | undefined => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as User | undefined;
 const need = (id: string): User => {
@@ -153,6 +154,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     available,
     designWorkflow,
     tools: (o) => chatTools({ user: need(o.ownerId), chat: o.chat, model: o.model, chatPictures: o.chatPictures, designWorkflow }),
+    progress: fileProgressStore(),
     modelSize: async (ownerId, modelId) => {
       const i = await info(ownerId, modelId).catch(() => undefined);
       const size = (i?.mi as { size?: number; sizeBytes?: number } | undefined)?.size ?? (i?.mi as { sizeBytes?: number } | undefined)?.sizeBytes;

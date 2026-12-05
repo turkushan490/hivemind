@@ -71,7 +71,26 @@ export interface ChatAgentDeps {
   tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[] }): AgentTool[];
   /** Size in bytes of a model (to tell the user how big a load is), if known. */
   modelSize?(ownerId: string, modelId: string): Promise<number | undefined>;
+  /** Where a turn keeps what it already did, so a retry after a stop, crash or restart goes on instead of starting over. */
+  progress?: ProgressStore;
 }
+
+/** What a turn already did for one user message: the ultra helpers' parts and notes, and the tools that ran. */
+export interface TurnProgress {
+  helpers?: { parts: string[]; notes: Record<number, string> };
+  tools: { label: string; result: string; link?: string }[];
+}
+export interface ProgressStore {
+  load(key: string): TurnProgress | undefined;
+  save(key: string, p: TurnProgress): void;
+  clear(key: string): void;
+}
+
+/** A short "1m 05s" for waits. */
+const took = (ms: number) => {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+};
 
 /** A picture made earlier in this chat (numbered 1, 2, 3… in the order they were made). */
 export interface ChatPicture {
@@ -581,6 +600,17 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const pictures = picturePaths.length && deps.pictures ? deps.pictures(ownerId, picturePaths.slice(0, 4)) : [];
     const chatPictures = picturesMadeIn(input.history);
     const mode: ChatMode = chatModeOf(input.attachments);
+    // A retry of the same message (stopped, failed, or cut off by a restart) goes on from what was already done.
+    const progressKey = `${chat.id}:${input.message.id}`;
+    const before = deps.progress?.load(progressKey);
+    const progress: TurnProgress = { ...(before?.helpers && { helpers: before.helpers }), tools: [...(before?.tools ?? [])] };
+    const keep = () => {
+      try {
+        deps.progress?.save(progressKey, progress);
+      } catch {
+        /* progress is a nice-to-have */
+      }
+    };
 
     // 1. Plan.
     yield { type: 'status', text: 'Reading your message…' };
@@ -623,7 +653,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       reason = `${model} isn't available, used the desk model (${level}: ${plan.why})`;
       model = planner;
     }
-    yield { type: 'model', model, level, reason };
+    yield { type: 'model', model, level, reason, mode };
 
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
     const lastAssistant = [...input.history].reverse().find((m) => m.role === 'assistant');
@@ -676,30 +706,58 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // 2b. Ultra: helpers each work out one part first (same main model), the main model then checks and finishes.
     let helperNotes = '';
     if (mode === 'ultra' && plan.action === 'answer') {
-      yield { type: 'status', text: 'Ultra: splitting the job for the helpers…' };
-      const parts = await splitIntoParts(deps, ownerId, model, text, recentConversation(input.history), signal).catch(() => [] as string[]);
+      // A retry of the same message keeps the parts and the helpers that already finished.
+      const saved = progress.helpers?.parts.length ? progress.helpers : undefined;
+      if (!saved) yield { type: 'status', text: 'Ultra: splitting the job for the helpers…' };
+      const parts = saved ? saved.parts : await splitIntoParts(deps, ownerId, model, text, recentConversation(input.history), signal).catch(() => [] as string[]);
+      const helpers = { parts, notes: { ...(saved?.notes ?? {}) } as Record<number, string> };
+      progress.helpers = helpers;
+      keep();
+      const kept = Object.keys(helpers.notes).length;
+      if (kept) yield { type: 'status', text: `Ultra: ${kept} of ${parts.length} helper parts were already done before — going on with the rest` };
       const notes: string[] = [];
+      const partNote = (i: number, note: string) => `<part n="${i + 1}" task="${parts[i].replace(/"/g, "'")}">\n${note}\n</part>`;
       for (let i = 0; i < parts.length; i++) {
         const name = `Helper ${i + 1} of ${parts.length}: ${parts[i].slice(0, 60)}`;
+        if (helpers.notes[i] !== undefined) {
+          notes.push(partNote(i, helpers.notes[i]));
+          yield { type: 'tool', name, status: 'done', detail: 'done before the retry' };
+          continue;
+        }
         yield { type: 'tool', name, status: 'start' };
         try {
-          const out = await collect(
-            deps,
-            ownerId,
+          // Streamed (not collected) so the user sees the helper work: characters written and time.
+          const hStart = Date.now();
+          let out = '';
+          let lastSay = 0;
+          const helperReq: ChatRequest = {
             model,
-            {
-              model,
-              think: true,
-              maxTokens: 3000,
-              messages: foldSystem([
-                { role: 'system', content: `${BASE}\n\nYou are one helper of several. Work out ONLY your part, thoroughly and concretely (code, text, facts, steps). No intro, no tools.` },
-                ...historyMessages(input.history).slice(-8),
-                { role: 'user', content: `The user's request: ${text}\n\nYOUR PART: ${parts[i]}` },
-              ]),
-            },
-            signal,
-          );
-          notes.push(`<part n="${i + 1}" task="${parts[i].replace(/"/g, "'")}">\n${ThinkSplitter.strip(out).slice(0, 6000)}\n</part>`);
+            think: true,
+            maxTokens: 3000,
+            messages: foldSystem([
+              { role: 'system', content: `${BASE}\n\nYou are one helper of several. Work out ONLY your part, thoroughly and concretely (code, text, facts, steps). No intro, no tools.` },
+              ...historyMessages(input.history).slice(-8),
+              { role: 'user', content: `The user's request: ${text}\n\nYOUR PART: ${parts[i]}` },
+            ]),
+          };
+          for await (const c of ticking(deps.stream(ownerId, model, helperReq, signal), 3000)) {
+            if (c.type === 'token') out += c.text;
+            const seen = c.type === 'token' || c.type === 'thinking' ? c.text.length : 0;
+            if (seen || c.type === 'tick') {
+              if (Date.now() - lastSay < 3000) continue;
+              lastSay = Date.now();
+              yield {
+                type: 'status',
+                text: out
+                  ? `Helper ${i + 1} of ${parts.length} is writing… ${out.length.toLocaleString('en')} characters · ${took(Date.now() - hStart)}`
+                  : `Helper ${i + 1} of ${parts.length} is thinking… ${took(Date.now() - hStart)}`,
+              };
+            }
+          }
+          const note = ThinkSplitter.strip(out).slice(0, 6000);
+          notes.push(partNote(i, note));
+          helpers.notes[i] = note;
+          keep();
           yield { type: 'tool', name, status: 'done' };
         } catch (e) {
           if (signal.aborted) throw e;
@@ -717,8 +775,14 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     const maxSteps = mode === 'fast' ? 6 : mode === 'normal' ? 12 : 20;
     const think = mode === 'fast' ? false : mode === 'deep' || mode === 'ultra' ? true : undefined;
+    // Tools that already ran for this message before a stop/crash/restart: shown again, and the model goes on from there.
+    const doneBefore = before?.tools ?? [];
+    for (const t of doneBefore) yield { type: 'tool', name: t.label, status: 'done', detail: 'done before the retry', ...(t.link && { link: t.link }) };
+    const resumeNote = doneBefore.length
+      ? `\n\nTHIS REQUEST WAS INTERRUPTED and is being continued. These tool calls already ran and their results stand (the files exist):\n${doneBefore.map((t) => `- ${t.label}: ${t.result}`).join('\n')}\nDo not redo them. Go on with what is still missing, then answer.`
+      : '';
     const base: ChatMessage[] = [
-      { role: 'system', content: systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) },
+      { role: 'system', content: systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) + resumeNote },
       ...historyMessages(input.history),
       // Right before the message: small models drift into the language of an earlier answer otherwise.
       { role: 'system', content: 'Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.' },
@@ -777,6 +841,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           ...(tools.length && { tools: tools.map((t) => t.def) }),
         };
         const waitStart = Date.now();
+        let lastSaid = 0;
         let brokenCall = '';
         let lastChunk = Date.now();
         try {
@@ -785,7 +850,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             if (chunk.type === 'tick') {
               // Writing a long tool call (a whole file) streams nothing until it is done: say it is still busy.
               const quiet = Math.round((Date.now() - lastChunk) / 1000);
-              if (phase && quiet >= 10) yield { type: 'status', text: `Still writing with ${short}… ${quiet}s (a whole file for a tool shows up when it is done)` };
+              const total = took(Date.now() - startedAt);
+              if (phase && quiet >= 10) yield { type: 'status', text: `Step ${step}: still writing with ${short}… ${quiet}s · ${total} in total (a whole file for a tool shows up when it is done)` };
               if (!phase) {
                 const secs = Math.round((Date.now() - waitStart) / 1000);
                 yield {
@@ -793,7 +859,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   text:
                     step === 1 && attempt === 1
                       ? `Loading ${short}${sizeNote} and reading the conversation… ${secs}s — big models can take a few minutes, please wait`
-                      : `Working on the next step… ${secs}s`,
+                      : `Step ${step}: reading the tool results and working out the next move… ${secs}s · ${total} in total`,
                 };
               }
               continue;
@@ -827,6 +893,13 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               if (chunk.arguments) c.arguments += chunk.arguments;
               if (chunk.extra) c.extra = chunk.extra;
               calls.set(chunk.index, c);
+              // Providers that stream the arguments (colibri, OpenAI-style): show which file and how far it is.
+              if (Date.now() - lastSaid >= 2000) {
+                lastSaid = Date.now();
+                const file = /"path"\s*:\s*"([^"]{1,120})"/.exec(c.arguments)?.[1];
+                const kb = (c.arguments.length / 1024).toFixed(1);
+                yield { type: 'status', text: `Step ${step}: ${c.name ? `${c.name}${file ? ` ${file}` : ''}` : 'a tool call'}… ${kb} KB written · ${took(Date.now() - startedAt)} in total` };
+              }
             } else if (chunk.type === 'done') {
               if (chunk.outputTokens) outTokens = (step > 1 ? outTokens : 0) + chunk.outputTokens;
               inTokens = chunk.inputTokens;
@@ -903,6 +976,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               const r = await tool.run(args, signal);
               toolsRan++;
               result = r.text;
+              progress.tools.push({ label: name, result: r.text.slice(0, 400), ...(r.link && { link: r.link }) });
+              keep();
               yield { type: 'tool', name, status: 'done', ...(r.link && { link: r.link }) };
               if (r.artifact) yield { type: 'artifact', artifact: r.artifact };
             } catch (e) {
@@ -1033,6 +1108,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         meta: { model, level, ...(verified !== undefined && { verified }), ...(stats && { stats }) },
       },
     };
+    // Finished: a later retry of this message starts fresh.
+    try {
+      deps.progress?.clear(`${chat.id}:${input.message.id}`);
+    } catch {
+      /* nothing to clear */
+    }
   } catch (err) {
     const message = signal.aborted ? 'Stopped.' : (err as Error).message || 'The chat agent failed.';
     yield { type: 'error', message };

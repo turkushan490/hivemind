@@ -11,6 +11,9 @@ import { checkResponse, foldSystem, ollamaMessages, ProviderError, type ChatRequ
 export const DESK_NUM_CTX = 131072;
 export const DESK_KEEP_ALIVE = '8760h';
 export const isDeskModel = (model: string) => /^hivemind-desk-[a-z0-9._-]+(:latest)?$/i.test(model);
+/** hivebot-desk is the same model file as the desk models. Ollama keeps one runner per file, so on the CPU Ollama it
+ * must ask for the same context size, or it and hivemind-desk-cpu push each other out on every call. */
+const sharesDeskRunner = (model: string, cpuOnly?: boolean) => !!cpuOnly && /^hivebot-desk(:latest)?$/i.test(model);
 
 export const localName = (model: string) => model.trim().replace(/^(?:https?:\/\/)?(?:www\.)?(?:ollama\.com|registry\.ollama\.ai)\//i, '');
 
@@ -57,6 +60,7 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
 
     async warm(model: string, keep: string, numCtx?: number) {
       if (isDeskModel(localName(model))) (keep = DESK_KEEP_ALIVE), (numCtx = DESK_NUM_CTX);
+      else if (sharesDeskRunner(localName(model), cfg.cpuOnly)) numCtx = DESK_NUM_CTX;
       const res = await fetch(`${base}/api/generate`, {
         method: 'POST',
         signal: AbortSignal.timeout(300_000),
@@ -105,6 +109,7 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
       // The desk models stay loaded on the CPU at their one context size: every caller (/v1, chat, canvases) gets the same,
       // or Ollama reloads them (and a call without keep_alive would cut their keep-alive to 5 minutes).
       if (isDeskModel(model)) req = { ...req, numCtx: DESK_NUM_CTX, keepAlive: DESK_KEEP_ALIVE };
+      else if (sharesDeskRunner(model, cfg.cpuOnly)) req = { ...req, numCtx: DESK_NUM_CTX };
       // Tell the UI when the model still has to be loaded into VRAM.
       try {
         const ps = await fetch(`${base}/api/ps`, { signal });

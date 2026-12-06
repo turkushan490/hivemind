@@ -209,8 +209,15 @@ export interface Verdict {
 export interface PictureJobDeps {
   /** Make ONE picture with these settings (ComfyUI); resolves when it is saved. */
   render(prompt: string, style: PictureStyle | undefined): Promise<JobPicture>;
-  /** Let the vision model (CPU) check one picture. */
+  /** Let the vision model check one picture. */
   check(pic: JobPicture): Promise<Verdict>;
+  /**
+   * Check several pictures in one go: the vision model loads on the GPU once for all of them (ComfyUI lets go of it
+   * first). Used when the checker and ComfyUI do not both fit in the GPU memory.
+   */
+  checkAll?(pics: JobPicture[]): Promise<Verdict[]>;
+  /** After the test picture: whether the checker can check picture N while ComfyUI renders N+1 (both fit on the GPU). */
+  together?(): Promise<boolean>;
   /** A watch note for the user. */
   note(text: string, warn?: boolean): void;
   signal: AbortSignal;
@@ -280,8 +287,10 @@ export function withLearned(prompt: string, triggers: string[], fix: Set<string>
 
 /**
  * Makes `prompts.length` good pictures: one test picture first (2+ pictures), changed and tried again until it passes
- * (3 tries); then the rest, the check of each picture running while the next one renders; a wrong picture is made
- * again for its slot with what was learned; it stops at the asked number of good pictures (or the render budget).
+ * (3 tries); then the rest — the check of each picture running while the next one renders when both fit on the GPU,
+ * else in turns: render a batch, check the whole batch in one load of the checker, render the remakes, check those;
+ * a wrong picture is made again for its slot with what was learned; it stops at the asked number of good pictures (or
+ * the render budget).
  */
 export async function runPictureJob(
   o: { prompts: string[]; style?: PictureStyle; triggers?: string[]; testTries?: number; fix?: { prompt: Set<string>; negative: Set<string> } },
@@ -323,12 +332,13 @@ export async function runPictureJob(
   let start = 0;
   if (want >= 2) {
     for (let t = 1; t <= tries && !d.signal.aborted; t++) {
+      d.note(`Rendering the test picture${t > 1 ? ` (try ${t} of ${tries})` : ''}…`);
       const pic = await d.render(withLearned(o.prompts[0], triggers, fix.prompt), style);
       renders++;
       const v = await d.check(pic).catch((): Verdict => ({ problems: [] }));
       if (v.ok !== false) {
         passed(0, pic);
-        d.note(`Test picture ${pic.n} passed${t > 1 ? ` on try ${t}` : ''} — making the other ${want - 1} with these settings, each checked while the next one renders`);
+        d.note(`Test picture ${pic.n} passed${t > 1 ? ` on try ${t}` : ''} — making the other ${want - 1} with these settings`);
         break;
       }
       const change = learn(0, pic, v);
@@ -341,15 +351,50 @@ export async function runPictureJob(
     start = 1;
   }
 
-  // 2. The rest: ComfyUI renders the next picture while the vision model (CPU) checks the last one.
   const queue = Array.from({ length: want - start }, (_, i) => i + start);
   // Each picture gets 3 tries at most, like the test picture.
   const tried = new Map<number, number>();
+  const goodCount = () => good.filter(Boolean).length;
+  const done = () => ({ good: good.filter((p): p is JobPicture => !!p), bad: [...failed.values()], replaced, learned, style });
+  const wrong = (slot: number, pic: JobPicture, v: Verdict) => {
+    const change = learn(slot, pic, v);
+    if (renders < budget && (tried.get(slot) ?? 0) < tries) {
+      queue.push(slot);
+      d.note(`Picture ${pic.n} is wrong (${v.problems.join('; ') || 'does not show what was asked'}) — remaking it: ${change}`, true);
+    }
+  };
+
+  // 2a. The checker and ComfyUI do not both fit on the GPU: they take turns. Render a batch, then check all of it in one
+  // load of the checker, then render the remakes, and so on.
+  const overlap = !queue.length || !d.checkAll || !d.together ? true : await d.together().catch(() => false);
+  if (!overlap) {
+    while (!d.signal.aborted && goodCount() < want && queue.length && renders < budget) {
+      const n = Math.min(queue.length, budget - renders, want - goodCount());
+      d.note(`Rendering ${n} picture${n > 1 ? 's' : ''}…`);
+      const batch: { slot: number; pic: JobPicture }[] = [];
+      for (let i = 0; i < n && !d.signal.aborted; i++) {
+        const slot = queue.shift()!;
+        tried.set(slot, (tried.get(slot) ?? 0) + 1);
+        batch.push({ slot, pic: await d.render(withLearned(o.prompts[slot], triggers, fix.prompt), style) });
+        renders++;
+      }
+      if (!batch.length || d.signal.aborted) break;
+      const vs = await d.checkAll!(batch.map((b) => b.pic)).catch((): Verdict[] => []);
+      batch.forEach((b, i) => {
+        const v = vs[i] ?? { problems: [] };
+        if (v.ok !== false) passed(b.slot, b.pic);
+        else wrong(b.slot, b.pic, v);
+      });
+    }
+    return done();
+  }
+
+  // 2b. Both fit (or the checker needs no GPU): ComfyUI renders the next picture while the checker looks at the last one.
   const pending = new Set<Promise<void>>();
   while (!d.signal.aborted && (queue.length || pending.size)) {
-    if (good.filter(Boolean).length >= want) break;
+    if (goodCount() >= want) break;
     // Enough pictures are being checked to reach the count: wait for those checks before rendering more.
-    if (!queue.length || renders >= budget || good.filter(Boolean).length + pending.size >= want) {
+    if (!queue.length || renders >= budget || goodCount() + pending.size >= want) {
       if (!pending.size) break;
       await Promise.race(pending);
       continue;
@@ -361,17 +406,10 @@ export async function runPictureJob(
     const c: Promise<void> = d
       .check(pic)
       .catch((): Verdict => ({ problems: [] }))
-      .then((v) => {
-        if (v.ok !== false) return passed(slot, pic);
-        const change = learn(slot, pic, v);
-        if (renders < budget && (tried.get(slot) ?? 0) < tries) {
-          queue.push(slot);
-          d.note(`Picture ${pic.n} is wrong (${v.problems.join('; ') || 'does not show what was asked'}) — making it again: ${change}`, true);
-        }
-      })
+      .then((v) => (v.ok !== false ? passed(slot, pic) : wrong(slot, pic, v)))
       .finally(() => pending.delete(c));
     pending.add(c);
   }
   await Promise.all(pending);
-  return { good: good.filter((p): p is JobPicture => !!p), bad: [...failed.values()], replaced, learned, style };
+  return done();
 }

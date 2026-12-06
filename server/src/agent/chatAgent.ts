@@ -142,6 +142,18 @@ export interface ChatAgentDeps {
   pollMs?: number;
   /** Unload a model from the GPU (true when it was a GPU model and is gone now). */
   freeGpu?(ownerId: string, modelId: string): Promise<boolean>;
+  /**
+   * Where the picture checker runs: 'none' — it needs no turn on ComfyUI's GPU (cloud, CPU server, desk model);
+   * 'beside' — it fits next to ComfyUI's loaded checkpoint (it checks picture N while N+1 renders); 'swap' — they take turns.
+   */
+  checkerRoom?(ownerId: string, modelId: string): Promise<'none' | 'beside' | 'swap'>;
+  /**
+   * The checker's turn on the GPU: the GPU lock (waiting at most waitMs, never interrupting ComfyUI jobs that are not
+   * ours), ComfyUI frees its memory, the checker loads on the GPU; release() unloads it (keep_alive 0) for ComfyUI.
+   */
+  checkerTurn?(ownerId: string, modelId: string, o: { signal: AbortSignal; waitMs: number; note: (t: string) => void }): Promise<CheckerTurn>;
+  /** How long a picture check waits for the GPU before it asks the user (default 10 minutes). */
+  gpuWaitMs?: number;
   /** Make pictures from prompts (reference = keep that character). */
   makeImages?(o: {
     ownerId: string;
@@ -151,6 +163,8 @@ export interface ChatAgentDeps {
     style?: import('./chatImages.js').PictureStyle;
     /** More single pictures follow: ComfyUI keeps the checkpoint loaded (releaseImages at the end). */
     keepLoaded?: boolean;
+    /** The picture checker sits next to ComfyUI on the GPU (it checks while this renders): do not unload it. */
+    shareGpu?: boolean;
     /** The chat picture number of the first picture (its file name: picture-<n>.png). */
     firstNumber?: number;
     signal: AbortSignal;
@@ -534,6 +548,31 @@ export interface PictureVerdict {
   ok?: boolean;
   problems: string[];
   seen?: string;
+  /** Not checked: the GPU could not be had (the user is asked: wait, the CPU, or skip). */
+  busy?: boolean;
+  /** Not checked because the user chose to skip the check. */
+  skipped?: boolean;
+}
+
+/** The picture checker's turn on the GPU (see ChatAgentDeps.checkerTurn). */
+export type CheckerTurn = { kind: 'none' } | { kind: 'busy'; holder: string } | { kind: 'gpu'; release(): Promise<void> };
+
+/** The question when the GPU stays busy for the picture checks. */
+export const GPU_QUESTION = 'GPU busy — wait, check on the CPU (slow), or skip the check?';
+/** The "not finished" line for pictures the GPU could not check. */
+export const gpuBusyLine = (holder: string, pics: number[]) =>
+  `the GPU stayed busy (${holder}), so picture${pics.length > 1 ? 's' : ''} ${pics.join(', ')} could not be checked — the checker does not run on the CPU without asking`;
+
+/** The buttons when the GPU stays busy for the picture checks: never grind on the CPU without asking. */
+export const GPU_CHOICES = ['Wait for the GPU', 'Check on the CPU (slow)', 'Skip the check'];
+
+/** The user's answer to the GPU question (the last assistant message asked it), else undefined. */
+export function gpuChoice(lastAssistant: { meta?: { buttons?: string[] } } | undefined, answer: string): 'wait' | 'cpu' | 'skip' | undefined {
+  if (!lastAssistant?.meta?.buttons?.includes(GPU_CHOICES[1])) return undefined;
+  if (/\bcpu\b/i.test(answer)) return 'cpu';
+  if (/\bskip\b|without (the )?check|no check|don'?t check/i.test(answer)) return 'skip';
+  if (/\bwait\b|gpu|keep going|continue/i.test(answer)) return 'wait';
+  return undefined;
 }
 
 export function parseVerdict(raw: string, sfw = true): PictureVerdict {
@@ -556,7 +595,11 @@ const CODER_SYSTEM = `You are an expert web and game developer. Write the ONE fi
 const SITE_REVIEW = `You test a website by looking at screenshots of it (desktop, phone, after clicking menu links, a game while it is played). Name every problem a visitor would notice, one short line each, starting with the screenshot number: text or headings hidden under a bar, a top bar or header that is much too big, overlapping or cut-off parts, missing or broken images, unreadable text (bad contrast, too small), empty areas, a layout broken on the phone, a game screen that is empty or shows nothing playable. Do not praise and do not describe what is fine. If nothing is wrong, answer exactly: no visible problems.`;
 
 export const verdictText = (n: number, v: PictureVerdict) =>
-  v.ok === true
+  v.skipped
+    ? `picture ${n}: check skipped (the user chose to skip the check) — use it as it is`
+    : v.busy
+      ? `picture ${n}: ? NOT checked — the GPU stayed busy, and the checker never runs on the CPU without asking. Do not call it right or wrong and do not check it again now: the user is asked whether to wait, check on the CPU (slow) or skip the check.`
+      : v.ok === true
     ? `picture ${n}: ✓ checked, looks right${v.seen ? ` (${v.seen})` : ''}`
     : v.ok === false
       ? `picture ${n}: ✕ WRONG — ${v.problems.join('; ') || 'does not show what was asked'}${v.seen ? ` (the checker sees: ${v.seen})` : ''}. Do NOT use it: make it again with make_pictures and "redo": ${n} (that keeps its model, LoRAs, negative and subject — only write a better prompt that fixes this) and let it be checked again.`
@@ -1149,6 +1192,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // "keep going" after a stop: the tools the stopped message already ran count as done for this one too.
     const keepGoing = !cont && isKeepGoing(text);
     const lastAssistant = [...input.history].reverse().find((m) => m.role === 'assistant');
+    // The answer to "GPU busy — wait, check on the CPU (slow), or skip the check?" from the turn before.
+    const gpuAnswer = !cont && !input.job ? gpuChoice(lastAssistant, text) : undefined;
     const prevUser = [...input.history].reverse().find((m) => m.role === 'user' && m.id !== input.message.id);
     const stopped = keepGoing && !before && prevUser ? deps.progress?.load(`${chat.id}:${prevUser.id}`) : undefined;
     const progress: TurnProgress = { ...(before?.helpers && { helpers: before.helpers }), tools: [...(before?.tools ?? stopped?.tools ?? [])] };
@@ -1536,17 +1581,74 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       chat.lock !== 'unlocked' ||
       ctx.skills.some((sk) => /\bsfw\b|safe for work/i.test(sk.name)) ||
       [text, ...input.history.filter((m) => m.role === 'user').slice(-6).map((m) => m.text)].some((t) => /\bsfw\b|safe for work|not nsfw|no nsfw/i.test(t ?? ''));
-    // One check at a time: the checker runs on the CPU, and 7 checks at once (all renders done in 9 minutes) shared
-    // the cores so badly that one check took 22 minutes and the job outlived the turn (Snorlax chat, 2026-12-06).
+    // One check at a time: 7 checks at once (all renders done in 9 minutes) shared the cores so badly that one check
+    // took 22 minutes and the job outlived the turn (Snorlax chat, 2026-12-06).
     let checkChain: Promise<unknown> = Promise.resolve();
-    const checkPicture = (pic: ChatPicture, subject: string, refN?: number): Promise<PictureVerdict> => {
-      const run = checkChain.then(() => checkPictureNow(pic, subject, refN));
+    // The checker runs on the GPU, taking turns with ComfyUI — never a big vision model on the CPU without asking: an
+    // 8b checker sat on the CPU for hours while the GPU was idle (Snorlax chat, 2026-12-06). 'beside': it fits next to
+    // ComfyUI's checkpoint and checks while the next picture renders.
+    let beside = false;
+    let besideUsed = false;
+    // The GPU could not be had: what held it, and the pictures left unchecked (the user is asked at the end).
+    let gpuRefused: string | undefined;
+    const gpuBusyPics = new Set<number>();
+    const gpuWait = gpuAnswer === 'wait' ? 60 * 60_000 : (deps.gpuWaitMs ?? 10 * 60_000);
+    const checkPictures = (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void): Promise<PictureVerdict[]> => {
+      const run = checkChain.then(() => checkPicturesNow(pics, subject, refN, note));
       checkChain = run.catch(() => undefined);
       return run;
     };
-    const checkPictureNow = async (pic: ChatPicture, subject: string, refN?: number): Promise<PictureVerdict> => {
+    const checkPicture = (pic: ChatPicture, subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void) =>
+      checkPictures([pic], subject, refN, note).then((v) => v[0] ?? { problems: [] });
+    const checkPicturesNow = async (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void): Promise<PictureVerdict[]> => {
+      if (!deps.pictures || signal.aborted || !pics.length) return pics.map(() => ({ problems: [] }));
+      if (gpuAnswer === 'skip') return pics.map(() => ({ ok: true, problems: [], skipped: true }));
+      const list = pics.map((p) => p.n).join(', ');
+      const plural = pics.length > 1;
+      let how: { cpu?: true; gpuHeld?: true; gpuOnly?: true } = {};
+      let held: Extract<CheckerTurn, { kind: 'gpu' }> | undefined;
+      if (gpuAnswer === 'cpu') {
+        how = { cpu: true };
+        note(`Checking picture${plural ? 's' : ''} ${list} on the CPU, as you asked (slow)…`);
+      } else if (beside) {
+        how = { gpuHeld: true, gpuOnly: true };
+        besideUsed = true;
+      } else if (deps.checkerTurn && (deps.isGpuModel ? await deps.isGpuModel(ownerId, checker).catch(() => true) : true)) {
+        note(`Swapping the GPU to the checker (${short(checker)}) — ComfyUI lets go of it…`);
+        // A long wait for the GPU still shows (and counts as) progress, so the job is not given up on while it waits.
+        const since = Date.now();
+        const beat = setInterval(() => note(`Still waiting for the GPU for the check — ${Math.round((Date.now() - since) / 60_000)} min…`), 60_000);
+        const t = await deps.checkerTurn(ownerId, checker, { signal, waitMs: gpuRefused ? 30_000 : gpuWait, note: (x) => note(x) }).finally(() => clearInterval(beat));
+        if (t.kind === 'busy') {
+          gpuRefused = t.holder;
+          for (const p of pics) gpuBusyPics.add(p.n);
+          note(`GPU busy (${t.holder}) — picture${plural ? 's' : ''} ${list} not checked; the checker does not run on the CPU without asking you`, true);
+          return pics.map(() => ({ problems: [], busy: true }));
+        }
+        if (t.kind === 'gpu') {
+          held = t;
+          how = { gpuHeld: true, gpuOnly: true };
+        }
+      }
+      try {
+        const out: PictureVerdict[] = [];
+        for (let i = 0; i < pics.length; i++) {
+          if (signal.aborted) break;
+          note(`Checking picture ${pics[i].n}${plural ? ` (${i + 1} of ${pics.length})` : ''}…`);
+          const v = await checkOne(pics[i], subject, refN, how);
+          if (v.ok !== undefined) gpuBusyPics.delete(pics[i].n);
+          out.push(v);
+        }
+        return [...out, ...pics.slice(out.length).map(() => ({ problems: [] }))];
+      } finally {
+        if (held) {
+          await held.release().catch(() => {});
+          note('Checker unloaded — the GPU goes back to ComfyUI');
+        }
+      }
+    };
+    const checkOne = async (pic: ChatPicture, subject: string, refN: number | undefined, how: { cpu?: true; gpuHeld?: true; gpuOnly?: true }): Promise<PictureVerdict> => {
       if (!deps.pictures) return { problems: [] };
-      if (signal.aborted) return { problems: [] };
       const images = deps.pictures(ownerId, [pic.path]);
       if (!images.length) return { problems: [] };
       const refPic = (refN ? chatPictures.find((x) => x.n === refN) : undefined) ?? (goodRef && goodRef.n !== pic.n ? goodRef : undefined);
@@ -1576,8 +1678,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             maxTokens,
             // Two pictures + the prompt + the answer: Ollama's default 4k window cut them off ("the checker gave no answer").
             numCtx: 8192,
-            // On the CPU: it checks picture N while ComfyUI draws picture N+1 on the GPU.
-            cpu: true,
+            // On the GPU in its own turn: a short keep_alive, it is unloaded right after the checks anyway.
+            ...(how.gpuHeld && { keepAlive: '2m' }),
+            ...how,
             messages: [
               { role: 'system', content: PICTURE_CHECK },
               {
@@ -1593,9 +1696,18 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       // — not after a time-out (no answer at all): that would only hold the job another few minutes.
       const first = await ask(2000, '');
       let v = parseVerdict(first, sfw);
-      if (v.ok === undefined && first.trim() && !signal.aborted) v =parseVerdict(await ask(3000, '\nKeep any thinking very short and answer with the JSON at once.'), sfw);
+      if (v.ok === undefined && first.trim() && !signal.aborted) v = parseVerdict(await ask(3000, '\nKeep any thinking very short and answer with the JSON at once.'), sfw);
       if (v.ok === true && !goodRef) goodRef = pic;
       return v;
+    };
+    // Whether the checker can check while ComfyUI renders (decided after the test picture, when the checkpoint is loaded).
+    const checkTogether = async (note: (t: string, warn?: boolean) => void): Promise<boolean> => {
+      if (gpuAnswer || !deps.checkerRoom || !deps.pictures) return true;
+      const room = await deps.checkerRoom(ownerId, checker).catch(() => 'swap' as const);
+      beside = room === 'beside';
+      if (room === 'beside') note(`The checker fits on the GPU next to ComfyUI — each picture is checked while the next one renders`);
+      if (room === 'swap') note(`The checker and ComfyUI do not both fit on the GPU — they take turns: render a batch, swap, check it, swap back`);
+      return room !== 'swap';
     };
     // What the picture checks taught this turn: every next picture (also of a later job) starts with it.
     const pictureFix = { prompt: new Set<string>(), negative: new Set<string>() };
@@ -1650,6 +1762,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             ...(st && { style: st }),
             ...(!st && o.reference && { reference: o.reference }),
             keepLoaded: true,
+            ...(beside && { shareGpu: true }),
             firstNumber: chatPictures.length + 1,
             signal,
             onStatus: o.onStatus,
@@ -1663,15 +1776,29 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         });
       const check = deps.pictures
         ? async (pic: ChatPicture) => {
-            const v = await checkPicture(pic, o.subject, o.refN);
+            const v = await checkPicture(pic, o.subject, o.refN, o.note);
             o.onCheck(pic, v);
             return v;
           }
         : async () => ({ ok: true, problems: [] as string[] });
+      const checkAll = deps.pictures
+        ? async (pics: ChatPicture[]) => {
+            const vs = await checkPictures(pics, o.subject, o.refN, o.note);
+            pics.forEach((p, i) => o.onCheck(p, vs[i] ?? { problems: [] }));
+            return vs;
+          }
+        : undefined;
       try {
-        return await runPictureJob({ prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix }, { render, check, note: o.note, signal });
+        return await runPictureJob(
+          { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix },
+          { render, check, ...(checkAll && { checkAll, together: () => checkTogether(o.note) }), note: o.note, signal },
+        );
       } finally {
+        beside = false;
         await deps.releaseImages?.(ownerId).catch(() => {});
+        // The checker sat next to ComfyUI: it goes off the GPU now too.
+        if (besideUsed) await deps.freeGpu?.(ownerId, checker).catch(() => false);
+        besideUsed = false;
       }
     };
     if (tools.length && makeImages) {
@@ -1682,7 +1809,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             function: {
               name: 'make_pictures',
               description:
-                'Make real pictures with ComfyUI. Runs in the BACKGROUND: you get a job id at once and can keep working (write files…); you are told when the pictures are done and get their numbers for copy_chat_picture. Never write scripts that pretend to make pictures — use this. Without "model" the job itself picks the LoRA that fits the subject (character or style name) and a checkpoint of the family of that LoRA, with its trigger words (and downloads a missing character LoRA when it can) — so you may leave "model" out. With 2+ prompts it makes ONE test picture first, checks it and fixes the settings, then makes the rest (each checked while the next renders) and remakes wrong ones itself. Give "subject" (how it must look) for the check. To choose yourself: list_image_models, then "model" (same family as the LoRA) and "loras" (~0.8-1), trigger words in every prompt, and a "negative".',
+                'Make real pictures with ComfyUI. Runs in the BACKGROUND: you get a job id at once and can keep working (write files…); you are told when the pictures are done and get their numbers for copy_chat_picture. Never write scripts that pretend to make pictures — use this. Without "model" the job itself picks the LoRA that fits the subject (character or style name) and a checkpoint of the family of that LoRA, with its trigger words (and downloads a missing character LoRA when it can) — so you may leave "model" out. With 2+ prompts it makes ONE test picture first, checks it and fixes the settings, then makes the rest (checked on the GPU in turns with ComfyUI) and remakes wrong ones itself. Give "subject" (how it must look) for the check. To choose yourself: list_image_models, then "model" (same family as the LoRA) and "loras" (~0.8-1), trigger words in every prompt, and a "negative".',
               parameters: {
                 type: 'object',
                 properties: {
@@ -1757,7 +1884,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 noteVerdict(pic.n, v);
                 const line = verdictText(pic.n, v);
                 job.checks.push(line);
-                bgEvents.push({ type: 'watch', level: v.ok === false ? 'warn' : 'info', note: `Picture check by ${checker.split('/').pop()} (vision model on the CPU — the writing model cannot see pictures) — ${line.split('. Do NOT')[0]}` });
+                bgEvents.push({ type: 'watch', level: v.ok === false ? 'warn' : 'info', note: `Picture check by ${checker.split('/').pop()} (vision model — the writing model cannot see pictures) — ${line.split('. Do NOT')[0].split('. Do not')[0]}` });
               },
             }).then(
               (r) => {
@@ -1783,7 +1910,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               },
             );
             return {
-              text: `Started ${job.id}: ${prompts.length} picture(s) in ComfyUI${style ? ` with ${style.model}${style.loras?.length ? ` + ${style.loras.map((l) => `${l.name} ${l.strength ?? 1}`).join(' + ')}` : ''}` : ' with the default model'}${pickNote ? ` (${pickNote})` : ''}, in the background.${prompts.length > 1 ? ' It makes ONE test picture first and checks it, then the rest — each checked while the next one renders; wrong ones are made again by the job itself.' : ''} Keep working on the rest; you will be told when they are done and which picture numbers passed.`,
+              text: `Started ${job.id}: ${prompts.length} picture(s) in ComfyUI${style ? ` with ${style.model}${style.loras?.length ? ` + ${style.loras.map((l) => `${l.name} ${l.strength ?? 1}`).join(' + ')}` : ''}` : ' with the default model'}${pickNote ? ` (${pickNote})` : ''}, in the background.${prompts.length > 1 ? ' It makes ONE test picture first and checks it, then the rest — the vision model checks them on the GPU in turns with ComfyUI; wrong ones are made again by the job itself.' : ''} Keep working on the rest; you will be told when they are done and which picture numbers passed.`,
             };
           },
         },
@@ -1811,7 +1938,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 run: async (a: Record<string, unknown>) => {
                   const pic = chatPictures.find((x) => x.n === Number(a.picture));
                   if (!pic) throw new Error(`There is no picture ${String(a.picture)} (this chat has ${chatPictures.length})`);
-                  const v = await checkPicture(pic, typeof a.subject === 'string' ? a.subject : '', Number(a.reference) || undefined);
+                  const v = await checkPicture(pic, typeof a.subject === 'string' ? a.subject : '', Number(a.reference) || undefined, (t, warn) =>
+                    bgEvents.push({ type: 'watch', level: warn ? 'warn' : 'info', note: t }),
+                  );
                   noteVerdict(pic.n, v);
                   if (v.ok === false) bgEvents.push({ type: 'watch', level: 'warn', note: `Picture check by ${checker.split("/").pop()} (vision model — the writing model cannot see pictures) — picture ${pic.n}: ✕ WRONG — ${v.problems.join('; ')}` });
                   return { text: verdictText(pic.n, v) };
@@ -1883,8 +2012,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           plan.action === 'images' ? ` — make only the ${plan.count} missing picture${plan.count > 1 ? 's' : ''}` : ''
         }. Check the files first when you are not sure how far it got. Then say briefly what you finished now.`
       : '';
+    // The user answered the GPU question: check the pictures the last answer could not check, the way they chose.
+    const gpuNote = gpuAnswer
+      ? `\n\nTHE USER ANSWERED THE GPU QUESTION: ${gpuAnswer === 'wait' ? 'wait for the GPU' : gpuAnswer === 'cpu' ? 'check on the CPU (slow is fine)' : 'skip the picture check'}. Your last answer says which pictures could not be checked: call check_picture for each of them now${gpuAnswer === 'skip' ? ' (the check is skipped, so they count as fine)' : ''}, then go on with whatever was still left of the task.`
+      : '';
     const base: ChatMessage[] = [
-      { role: 'system', content: systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) + resumeNote + continueNote + contNote },
+      { role: 'system', content: systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) + resumeNote + continueNote + contNote + gpuNote },
       ...historyMessages(input.history),
       // Right before the message: small models drift into the language of an earlier answer otherwise.
       { role: 'system', content: 'Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.' },
@@ -2304,7 +2437,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           continue;
         }
         // It wants to finish while some pictures could not be checked: check them first, never guess the outcome.
-        if (!signal.aborted && !looped && !calls.size && tools.length && checkNudges < 1 && uncheckedPics.size && !bgJobs.some((j) => j.status === 'running') && step < limit) {
+        if (!signal.aborted && !looped && !calls.size && tools.length && checkNudges < 1 && [...uncheckedPics].some((n) => !gpuBusyPics.has(n)) && !bgJobs.some((j) => j.status === 'running') && step < limit) {
           checkNudges++;
           const list = [...uncheckedPics].join(', ');
           yield { type: 'watch', level: 'warn', note: `Picture${uncheckedPics.size > 1 ? 's' : ''} ${list} could not be checked — sending the agent back to check ${uncheckedPics.size > 1 ? 'them' : 'it'} first` };
@@ -2525,14 +2658,22 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         else if (untold().length) leftOver = 'the finished background jobs were not looked at yet';
         else if (!endedClean && !summarised) leftOver = 'it ran out of steps';
       }
+      // Pictures the GPU could not check: never ground through on the CPU — the user decides.
+      const gpuLeft = gpuRefused ? [...uncheckedPics].filter((n) => gpuBusyPics.has(n)) : [];
+      if (gpuLeft.length && !signal.aborted && !leftOver) leftOver = gpuBusyLine(gpuRefused!, gpuLeft);
       if (leftOver && !signal.aborted) {
         yield { type: 'watch', level: 'warn', note: `Not finished: ${leftOver} — ▶ Continue picks it up` };
         const line = `${answer.trim() ? '\n\n' : ''}**Not finished:** ${leftOver}. Press ▶ Continue to pick it up.`;
         answer += line;
         yield { type: 'token', text: line };
         // Never just stop: ask a short question with buttons.
-        stuckButtons = stuckChoices(leftOver);
-        yield { type: 'ask', question: `I got stuck: ${leftOver}. How should I go on?`, buttons: stuckButtons };
+        if (gpuLeft.length) {
+          stuckButtons = GPU_CHOICES;
+          yield { type: 'ask', question: GPU_QUESTION, buttons: stuckButtons };
+        } else {
+          stuckButtons = stuckChoices(leftOver);
+          yield { type: 'ask', question: `I got stuck: ${leftOver}. How should I go on?`, buttons: stuckButtons };
+        }
       }
       stats = stat(model, t0, firstAt, outTokens, inTokens, genMs || undefined);
       if (signal.aborted) throw new Error('Stopped');
@@ -2613,6 +2754,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         };
         let finished = false;
         let failure: Error | undefined;
+        let gpuAsk = '';
         const note = (t: string, warn?: boolean) => push({ type: 'watch', level: warn ? 'warn' : 'info', note: t });
         // The same smart way as the agent's pictures: the LoRA that fits the subject and its checkpoint family (FLUX
         // Klein only to keep the look of an attached picture), one test picture first, checks while the next renders.
@@ -2632,10 +2774,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt });
               push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
             },
-            onCheck: (pic, v) => note(`Picture check by ${checker.split('/').pop()} (vision model on the CPU) — ${verdictText(pic.n, v).split('. Do NOT')[0]}`, v.ok === false),
+            onCheck: (pic, v) => note(`Picture check by ${checker.split('/').pop()} (vision model) — ${verdictText(pic.n, v).split('. Do NOT')[0].split('. Do not')[0]}`, v.ok === false),
           });
           if (r.testFailed) throw new Error(`The test picture failed every try (${r.bad.map((b) => b.problems.join('; ')).join(' | ')}) — the rest was not made. Try another LoRA, checkpoint or prompt.`);
           if (r.bad.length) note(`Not finished: ${r.bad.length} picture${r.bad.length > 1 ? 's' : ''} still did not pass the check (${r.bad.map((b) => b.pic.n).join(', ')}) — ▶ Continue picks it up`, true);
+          const gpuLeft = [...r.good].filter((p) => gpuBusyPics.has(p.n)).map((p) => p.n);
+          if (gpuRefused && gpuLeft.length) gpuAsk = gpuBusyLine(gpuRefused, gpuLeft);
         })()
           .catch((e: Error) => {
             failure = e;
@@ -2655,6 +2799,13 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           throw failure;
         }
         yield { type: 'tool', name: label, status: 'done' };
+        if (gpuAsk) {
+          const line = `${answer.trim() ? '\n\n' : ''}**Not finished:** ${gpuAsk}.`;
+          answer += line;
+          yield { type: 'token', text: line };
+          stuckButtons = GPU_CHOICES;
+          yield { type: 'ask', question: GPU_QUESTION, buttons: stuckButtons };
+        }
       }
     }
 

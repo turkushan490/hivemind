@@ -152,7 +152,8 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
           }),
         });
       let res = await chat(foldsSystem.has(model) ? foldSystem(req.messages) : req.messages);
-      if (!res.ok && !cpu) {
+      // gpuOnly (the picture checker): never silently on the CPU — the error goes up and the chat asks the user.
+      if (!res.ok && !cpu && !req.gpuOnly) {
         const detail = await res.clone().text().catch(() => '');
         if (gpuFull(detail)) {
           cpu = true;

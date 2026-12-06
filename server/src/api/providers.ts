@@ -257,7 +257,7 @@ export const originOf = (url: string) => {
 };
 
 /** Room a loading model needs beyond its file size (its context and working memory). */
-const GPU_MARGIN = 1.5 * 1024 ** 3;
+export const GPU_MARGIN = 1.5 * 1024 ** 3;
 
 /**
  * Gives back GPU memory on one machine for the AI server about to use it: the other enabled local AI servers there

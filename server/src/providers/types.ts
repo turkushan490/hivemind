@@ -109,6 +109,10 @@ export interface ChatRequest {
   topP?: number;
   /** Run on the CPU only (Ollama num_gpu 0): it then needs no turn on the GPU (the picture checker while ComfyUI draws). */
   cpu?: boolean;
+  /** The caller already holds this GPU's turn (the picture checker taking turns with ComfyUI): no waiting, no freeing. */
+  gpuHeld?: boolean;
+  /** Never fall back to the CPU: a GPU too full to load the model is an error (a big model on the CPU is far too slow). */
+  gpuOnly?: boolean;
 }
 
 export type StreamChunk =

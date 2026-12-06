@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { creativeAsk, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { creativeAsk, gpuChoice, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
 import { RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
@@ -1427,6 +1427,130 @@ describe('chat agent — the CPU desk model directs (GPU models only for their s
     const notes = evs.filter((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch').map((e) => e.note);
     expect(notes.some((n) => /NOT checked/.test(n))).toBe(true);
     expect(evs.some((e) => e.type === 'job' && e.status === 'done')).toBe(true);
+  });
+
+  /** A fake GPU studio: ComfyUI renders, the checker takes its turn on the GPU (or not), every step in one log. */
+  function gpuStudio(o: { room?: 'none' | 'beside' | 'swap'; busy?: string; eye?: (n: number) => string } = {}) {
+    const log: string[] = [];
+    const eyeReqs: ChatRequest[] = [];
+    let turns = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (isPlan(req)) {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      } else if (modelId === 'p/eye') {
+        eyeReqs.push(req);
+        log.push('check');
+        yield { type: 'token', text: o.eye ? o.eye(eyeReqs.length) : '{"ok":true,"problems":[]}' };
+      } else if (!req.messages.some((x) => x.role === 'tool')) {
+        yield { type: 'tool_call', index: 0, id: 'a', name: 'make_pictures', arguments: '{"prompts":["snorlax eating","snorlax sleeping","snorlax yawning"],"model":"x.safetensors","subject":"one Snorlax"}' };
+      } else yield { type: 'token', text: 'Done: the pictures are made.' };
+      yield { type: 'done' };
+    };
+    const shared: boolean[] = [];
+    const makeImages: ChatAgentDeps['makeImages'] = async (mo) => {
+      shared.push(!!mo.shareGpu);
+      log.push('render');
+      mo.prompts.forEach((pr, i) => mo.onImage({ path: `chats/c1/p-${(mo.firstNumber ?? 1) + i}.png`, name: `p-${i}.png`, prompt: pr }));
+    };
+    const freed: string[] = [];
+    const d = deps({
+      stream,
+      tools: () => tools([]),
+      makeImages,
+      pollMs: 5,
+      pictures: (_o, paths) => paths.map(() => ({ data: Buffer.from('png'), ext: 'png' })),
+      isGpuModel: async () => true,
+      checkerRoom: async () => o.room ?? 'swap',
+      checkerTurn: async () => {
+        turns++;
+        if (o.busy) return { kind: 'busy', holder: o.busy };
+        log.push('swap in');
+        return { kind: 'gpu', release: async () => void log.push('swap out') };
+      },
+      freeGpu: async (_o, m) => (freed.push(m), true),
+    });
+    return { d, log, eyeReqs, shared, freed, turns: () => turns };
+  }
+  const watchNotes = (evs: ChatEvent[]) => evs.filter((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch').map((e) => e.note);
+
+  it('checks take turns with ComfyUI on the GPU: render 1, swap, check, swap back, render the rest, swap, check them in one load', async () => {
+    const g = gpuStudio({ room: 'swap' });
+    const evs = await turn('make the farm site with a cat, a dog and a cow', g.d);
+    expect(g.log).toEqual(['render', 'swap in', 'check', 'swap out', 'render', 'render', 'swap in', 'check', 'check', 'swap out']);
+    // Never on the CPU: every check runs in the GPU turn it was given, and never falls back to the CPU.
+    expect(g.eyeReqs).toHaveLength(3);
+    expect(g.eyeReqs.every((r) => !r.cpu && r.gpuHeld && r.gpuOnly && r.keepAlive === '2m')).toBe(true);
+    const notes = watchNotes(evs);
+    const at = (rx: RegExp) => notes.findIndex((n) => rx.test(n));
+    expect(at(/Rendering the test picture/)).toBeGreaterThanOrEqual(0);
+    expect(at(/Swapping the GPU to the checker \(eye\)/)).toBeGreaterThan(at(/Rendering the test picture/));
+    expect(at(/do not both fit on the GPU — they take turns/)).toBeGreaterThan(0);
+    expect(at(/Rendering 2 pictures…/)).toBeGreaterThan(at(/they take turns/));
+    expect(at(/Checking picture 2 \(1 of 2\)…/)).toBeGreaterThan(at(/Rendering 2 pictures/));
+    expect(at(/Checking picture 3 \(2 of 2\)…/)).toBeGreaterThan(at(/Checking picture 2 \(1 of 2\)/));
+    expect(at(/Checker unloaded — the GPU goes back to ComfyUI/)).toBeGreaterThan(0);
+    expect(notes.some((n) => /vision model on the CPU/.test(n))).toBe(false);
+    expect(g.shared.every((x) => !x)).toBe(true);
+  });
+
+  it('a wrong picture in the batch is said and remade, then checked again in its own GPU turn', async () => {
+    let checks = 0;
+    const g = gpuStudio({ room: 'swap', eye: () => (++checks === 3 ? '{"ok":false,"problems":["not Snorlax: a person in a costume"]}' : '{"ok":true,"problems":[]}') });
+    const evs = await turn('make the farm site with a cat, a dog and a cow', g.d);
+    expect(watchNotes(evs).some((n) => /Picture 3 is wrong \(not Snorlax: a person in a costume\) — remaking it/.test(n))).toBe(true);
+    expect(g.log.slice(-4)).toEqual(['render', 'swap in', 'check', 'swap out']);
+  });
+
+  it('when the checker fits next to ComfyUI it checks while the next picture renders, and is unloaded at the end', async () => {
+    const g = gpuStudio({ room: 'beside' });
+    const evs = await turn('make the farm site with a cat, a dog and a cow', g.d);
+    // The test picture still takes a GPU turn; after it the checker stays beside ComfyUI (no more swaps).
+    expect(g.turns()).toBe(1);
+    expect(g.eyeReqs.slice(1).every((r) => r.gpuHeld && r.gpuOnly && !r.cpu)).toBe(true);
+    expect(g.shared.slice(1).every(Boolean)).toBe(true);
+    expect(g.freed).toEqual(['p/eye']);
+    expect(watchNotes(evs).some((n) => /fits on the GPU next to ComfyUI/.test(n))).toBe(true);
+  });
+
+  it('the GPU stays busy: no check on the CPU, the chat says so and asks wait / CPU / skip', async () => {
+    const g = gpuStudio({ room: 'swap', busy: 'a training job' });
+    const evs = await turn('make the farm site with a cat, a dog and a cow', g.d);
+    expect(g.eyeReqs).toHaveLength(0);
+    expect(watchNotes(evs).some((n) => /GPU busy \(a training job\) — picture 1 not checked; the checker does not run on the CPU without asking you/.test(n))).toBe(true);
+    const ask = evs.find((e) => e.type === 'ask') as Extract<ChatEvent, { type: 'ask' }>;
+    expect(ask.question).toBe('GPU busy — wait, check on the CPU (slow), or skip the check?');
+    expect(ask.buttons).toEqual(['Wait for the GPU', 'Check on the CPU (slow)', 'Skip the check']);
+    const done = evs.find((e) => e.type === 'done') as Extract<ChatEvent, { type: 'done' }>;
+    expect(done.message.text).toMatch(/the GPU stayed busy \(a training job\), so pictures 1, 2, 3 could not be checked/);
+    expect(done.message.meta?.buttons).toEqual(['Wait for the GPU', 'Check on the CPU (slow)', 'Skip the check']);
+  });
+
+  it('the user answers "Check on the CPU (slow)": the check runs on the CPU then, without taking a GPU turn', async () => {
+    const g = gpuStudio({ room: 'swap', busy: 'a training job' });
+    const stream: ChatAgentDeps['stream'] = async function* (o, modelId, req, sig) {
+      if (!isPlan(req) && modelId !== 'p/eye' && !req.messages.some((x) => x.role === 'tool')) {
+        yield { type: 'tool_call', index: 0, id: 'c', name: 'check_picture', arguments: '{"picture":1,"subject":"one Snorlax"}' };
+        yield { type: 'done' };
+        return;
+      }
+      yield* g.d.stream(o, modelId, req, sig);
+    };
+    const history = [
+      msg('user', 'make snorlax pictures'),
+      { ...msg('assistant', 'Not finished: the GPU stayed busy', ['chats/c1/p-1.png']), meta: { buttons: ['Wait for the GPU', 'Check on the CPU (slow)', 'Skip the check'], stuck: true } },
+    ];
+    await turn('Check on the CPU (slow)', { ...g.d, stream }, { history });
+    expect(g.turns()).toBe(0);
+    expect(g.eyeReqs).toHaveLength(1);
+    expect(g.eyeReqs[0].cpu).toBe(true);
+  });
+
+  it('reads the answer to the GPU question', () => {
+    const asked = { meta: { buttons: ['Wait for the GPU', 'Check on the CPU (slow)', 'Skip the check'] } };
+    expect(gpuChoice(asked, 'Check on the CPU (slow)')).toBe('cpu');
+    expect(gpuChoice(asked, 'Skip the check')).toBe('skip');
+    expect(gpuChoice(asked, 'Wait for the GPU')).toBe('wait');
+    expect(gpuChoice({ meta: { buttons: ['Keep going'] } }, 'use the cpu')).toBeUndefined();
   });
 });
 

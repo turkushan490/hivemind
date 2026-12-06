@@ -119,7 +119,7 @@ describe('making pictures: test first, check while the next renders', () => {
     // The batch only started after the test picture passed (picture 2), and with the settings that worked.
     expect(s.log.indexOf('render 3 start')).toBeGreaterThan(s.log.indexOf('check 2 end'));
     expect(s.renders.slice(1).every((x) => x.style?.loras?.[0].strength === 1.05)).toBe(true);
-    expect(s.notes[0]).toMatch(/Test picture 1 \(try 1 of 3\) is wrong: does not look like Snorlax.*character LoRA stronger \(1.05\)/);
+    expect(s.notes.find((t) => /is wrong/.test(t))).toMatch(/Test picture 1 \(try 1 of 3\) is wrong: does not look like Snorlax.*character LoRA stronger \(1.05\)/);
     expect(r.good.map((p) => p.n)).toEqual([2, 3, 4]);
     expect(r.replaced.map((p) => p.n)).toEqual([1]);
   });
@@ -147,6 +147,37 @@ describe('making pictures: test first, check while the next renders', () => {
     expect(s.renders[3].style?.negative).toMatch(/duplicate.*extra limbs/);
     expect(r.learned[0]).toMatch(/picture 3: a second smaller Snorlax on its belly → prompt \+ "solo, single character"/);
     expect(r.bad).toEqual([]);
+  });
+  it('checker and ComfyUI do not both fit on the GPU: render a batch, then check the whole batch in one go', async () => {
+    const s = fakeStudio((p) => (p.n === 3 ? { ok: false, problems: ['not Snorlax'] } : { ok: true, problems: [] }));
+    const batches: number[][] = [];
+    const r = await runPictureJob(
+      { prompts: ['a', 'b', 'c', 'd'], style: STYLE },
+      {
+        ...s.deps,
+        together: async () => false,
+        checkAll: async (pics) => {
+          batches.push(pics.map((p) => p.n));
+          s.log.push(`checkAll ${pics.map((p) => p.n).join(',')}`);
+          return pics.map((p) => (p.n === 3 ? { ok: false, problems: ['not Snorlax'] } : { ok: true, problems: [] }));
+        },
+      },
+    );
+    // Test picture 1 alone, then 2-4 rendered before any of them is checked, then the remake of 3 (picture 5).
+    expect(batches).toEqual([[2, 3, 4], [5]]);
+    expect(s.log.indexOf('render 4 end')).toBeLessThan(s.log.indexOf('checkAll 2,3,4'));
+    expect(s.log.indexOf('render 5 start')).toBeGreaterThan(s.log.indexOf('checkAll 2,3,4'));
+    expect(r.good.map((p) => p.n)).toEqual([1, 2, 5, 4]);
+    expect(s.notes).toContain('Rendering 3 pictures…');
+    expect(s.notes.some((t) => /Picture 3 is wrong \(not Snorlax\) — remaking it/.test(t))).toBe(true);
+    expect(s.notes).toContain('Rendering 1 picture…');
+  });
+  it('both fit: the batch check is not used, each picture is checked while the next one renders', async () => {
+    const s = fakeStudio(() => ({ ok: true, problems: [] }), 25, 40);
+    let batch = 0;
+    await runPictureJob({ prompts: ['a', 'b', 'c'], style: STYLE }, { ...s.deps, together: async () => true, checkAll: async (p) => (batch++, p.map(() => ({ ok: true, problems: [] }))) });
+    expect(batch).toBe(0);
+    expect(s.log.indexOf('render 3 start')).toBeLessThan(s.log.indexOf('check 2 end'));
   });
   it('what one job learned is used by the next job of the turn from its first picture', async () => {
     const fix = { prompt: new Set<string>(), negative: new Set<string>() };

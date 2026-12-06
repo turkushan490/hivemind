@@ -45,7 +45,7 @@ export function kleinGraph(s: ImageSettings, prompt: string, seed: number, refer
   return g;
 }
 
-const baseUrlOf = (providerId: string): string => {
+export const baseUrlOf = (providerId: string): string => {
   const row = db.prepare("SELECT base_url, enabled FROM providers WHERE id = ? AND kind = 'comfyui'").get(providerId) as { base_url: string; enabled: number } | undefined;
   if (!row) throw new Error(`No ComfyUI provider "${providerId}" — add ComfyUI in Settings → Providers, or pick it in Settings → Chat → Pictures`);
   if (!row.enabled) throw new Error('The ComfyUI provider is turned off (Settings → Providers)');
@@ -170,6 +170,14 @@ export async function freeComfy(providerId: string): Promise<void> {
   await fetch(`${baseUrlOf(providerId)}/free`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }), signal: AbortSignal.timeout(20_000) }).catch(() => {});
 }
 
+/** How many jobs ComfyUI runs or has waiting (anyone's): undefined when it cannot be asked. */
+export async function comfyQueue(providerId: string): Promise<number | undefined> {
+  const res = await fetch(`${baseUrlOf(providerId)}/queue`, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+  if (!res?.ok) return undefined;
+  const q = (await res.json().catch(() => ({}))) as { queue_running?: unknown[]; queue_pending?: unknown[] };
+  return (q.queue_running?.length ?? 0) + (q.queue_pending?.length ?? 0);
+}
+
 export interface MadeImage {
   path: string;
   name: string;
@@ -190,6 +198,8 @@ export async function makeImages(o: {
   hidden: boolean;
   /** Keep the checkpoint in ComfyUI after this call (more single pictures follow; freeComfy at the end). */
   keepLoaded?: boolean;
+  /** The picture checker fits on the GPU next to ComfyUI and checks while this renders: leave it loaded. */
+  shareGpu?: boolean;
   /** The number of the first picture's file name (picture-<n>.png). */
   firstNumber?: number;
   signal: AbortSignal;
@@ -202,7 +212,7 @@ export async function makeImages(o: {
   await withHostLock(
     provider.hostKey,
     async () => {
-      await gpuFreerFor(o.user)(provider.hostKey, o.settings.providerId).catch(() => {});
+      if (!o.shareGpu) await gpuFreerFor(o.user)(provider.hostKey, o.settings.providerId).catch(() => {});
       if (o.style) {
         const { checkpoints, loras } = await listImageModels(o.user, o.settings.providerId);
         if (!checkpoints.includes(o.style.model)) throw new Error(`There is no checkpoint "${o.style.model}" on ComfyUI — use list_image_models to find the exact name`);

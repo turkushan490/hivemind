@@ -10,7 +10,7 @@ import { builderSystemPrompt, builderUserPrompt, parseReply, toGraph } from '../
 import type { ChatMessage, ChatRequest, StreamChunk } from '../providers/types.js';
 import type { User } from '../api/auth.js';
 import { allowedFor } from '../services/access.js';
-import { allowedModelsOf, gpuFreerFor, resolverFor, usableRows } from '../api/providers.js';
+import { allowedModelsOf, GPU_MARGIN, gpuFreerFor, resolverFor, usableRows } from '../api/providers.js';
 import { holdHost, hostBusy, hostHolder } from '../engine/run.js';
 import { splitModelId } from '../services/v1Models.js';
 import { skillsForRun } from '../services/skills.js';
@@ -18,9 +18,10 @@ import { read as readMemory, tree as memoryTree } from '../services/memoryFiles.
 import { getProject, projectTree, readProjectText } from '../services/projects.js';
 import { readOwnFile } from '../services/files.js';
 import { isUnlocked } from '../services/unlock.js';
-import type { ChatAgentDeps, Picture, TurnContext, WorkflowDesign } from './chatAgent.js';
+import type { ChatAgentDeps, CheckerTurn, Picture, TurnContext, WorkflowDesign } from './chatAgent.js';
 import { getChatModelSettings } from './chatModelSettings.js';
-import { freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
+import { comfyQueue, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
+import { sameModel } from '../events/runs.js';
 import { findAndDownloadLora } from './loraDownload.js';
 import { comfyDir } from '../lab/imageLora.js';
 import { token as hfToken } from '../lab/hf.js';
@@ -45,7 +46,8 @@ async function* streamModel(ownerId: string, modelId: string, req: ChatRequest, 
   const provider = await resolverFor(user)(split.providerId);
   // CPU-only servers, cloud models and servers that run side by side need no turn on the GPU.
   // A CPU-only call (the picture checker) runs next to ComfyUI: it never waits for or takes the GPU.
-  if (!provider.local || provider.exclusive === false || req.cpu) {
+  // gpuHeld: the picture checker's own turn on the GPU (checkerTurn holds it, or it fits next to ComfyUI).
+  if (!provider.local || provider.exclusive === false || req.cpu || req.gpuHeld) {
     yield* provider.adapter.stream({ ...req, model: split.model }, signal);
     return;
   }
@@ -89,6 +91,113 @@ async function freeGpu(ownerId: string, modelId: string): Promise<boolean> {
   if (!provider.local || provider.exclusive === false || !provider.adapter.unload) return false;
   await provider.adapter.unload(split.model);
   return true;
+}
+
+/** The picture checker's context size: every call and the load use the same, or Ollama loads it twice. */
+export const CHECKER_CTX = 8192;
+const isDesk = (model: string) => /(^|\/)hivemind-desk-/i.test(model);
+
+/**
+ * Where the picture checker runs: 'none' — it needs no turn on ComfyUI's GPU (cloud, a CPU server, the desk model, or
+ * another GPU); 'beside' — it fits in the GPU memory ComfyUI leaves free with its checkpoint loaded (it checks while
+ * the next picture renders); 'swap' — it does not fit: the two take turns.
+ */
+async function checkerRoom(ownerId: string, modelId: string): Promise<'none' | 'beside' | 'swap'> {
+  const split = splitModelId(modelId);
+  if (!split) return 'none';
+  const user = need(ownerId);
+  const resolve = resolverFor(user);
+  const provider = await resolve(split.providerId);
+  if (!provider.local || provider.exclusive === false || isDesk(split.model)) return 'none';
+  const comfyId = getChatModelSettings(ownerId).images.providerId;
+  const comfy = comfyId ? await resolve(comfyId).catch(() => undefined) : undefined;
+  if (!comfy || comfy.hostKey !== provider.hostKey) return 'none';
+  const bytes = (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes;
+  const free = await comfy.adapter.vramFree?.().catch(() => undefined);
+  // Room for the weights, their context and what ComfyUI needs while it samples.
+  return bytes && free !== undefined && free >= bytes * 1.15 + 2 * GPU_MARGIN ? 'beside' : 'swap';
+}
+
+/**
+ * The picture checker's turn on the GPU, taking turns with ComfyUI: wait for the GPU lock (at most waitMs), wait while
+ * ComfyUI runs jobs that are not ours (never interrupt them), let ComfyUI free its memory, load the checker on the GPU
+ * with a short keep_alive and make sure it really is on the GPU. release() unloads it (keep_alive 0) and frees the lock.
+ */
+async function checkerTurn(ownerId: string, modelId: string, o: { signal: AbortSignal; waitMs: number; note: (t: string) => void }): Promise<CheckerTurn> {
+  const split = splitModelId(modelId);
+  if (!split) return { kind: 'none' };
+  const user = need(ownerId);
+  const resolve = resolverFor(user);
+  const provider = await resolve(split.providerId);
+  if (!provider.local || provider.exclusive === false || isDesk(split.model)) return { kind: 'none' };
+  const until = Date.now() + o.waitMs;
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  o.signal.addEventListener('abort', stop, { once: true });
+  const timer = setTimeout(stop, o.waitMs);
+  const holder = hostBusy(provider.hostKey) ? (hostHolder(provider.hostKey) ?? 'another job') : undefined;
+  if (holder) o.note(`Waiting for the GPU — ${holder} is using it…`);
+  let release: (() => void) | undefined;
+  try {
+    release = await holdHost(provider.hostKey, { signal: ctl.signal, label: 'Picture check' });
+  } catch {
+    if (o.signal.aborted) throw new Error('Stopped');
+    return { kind: 'busy', holder: holder ?? 'another job' };
+  } finally {
+    clearTimeout(timer);
+    o.signal.removeEventListener('abort', stop);
+  }
+  const give = release;
+  try {
+    // ComfyUI jobs that are not ours (ours never run while we hold the lock): wait for them, never interrupt them.
+    const comfyId = getChatModelSettings(ownerId).images.providerId;
+    const comfy = comfyId ? await resolve(comfyId).catch(() => undefined) : undefined;
+    const sameGpu = !!comfy && comfy.hostKey === provider.hostKey;
+    if (sameGpu) {
+      let told = false;
+      for (;;) {
+        const jobs = await comfyQueue(comfyId);
+        if (!jobs) break;
+        if (o.signal.aborted) throw new Error('Stopped');
+        if (Date.now() > until) {
+          give();
+          return { kind: 'busy', holder: `ComfyUI is running ${jobs} job${jobs > 1 ? 's' : ''} that ${jobs > 1 ? 'are' : 'is'} not ours` };
+        }
+        if (!told) o.note(`ComfyUI is running ${jobs} job${jobs > 1 ? 's' : ''} that ${jobs > 1 ? 'are' : 'is'} not ours — waiting for ${jobs > 1 ? 'them' : 'it'}, never interrupting…`);
+        told = true;
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+      await freeComfy(comfyId);
+    }
+    const bytes = (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes;
+    await gpuFreerFor(user)(provider.hostKey, split.providerId, { model: split.model, ...(bytes && { bytes }) }).catch(() => {});
+    // Load it now with the checks' own context, and look where it went: a checker on the CPU is never used silently.
+    if (provider.adapter.warm && provider.adapter.loaded) {
+      await provider.adapter.warm(split.model, '2m', CHECKER_CTX);
+      const me = (await provider.adapter.loaded().catch(() => [])).find((m) => sameModel(m.model, split.model));
+      if (me && me.vramBytes === 0) {
+        await provider.adapter.unload?.(split.model).catch(() => {});
+        give();
+        return { kind: 'busy', holder: 'the GPU memory is taken by something else (the checker would only fit on the CPU)' };
+      }
+    }
+  } catch (e) {
+    give();
+    if (o.signal.aborted) throw e;
+    return { kind: 'busy', holder: `the checker could not be loaded on the GPU (${(e as Error).message.slice(0, 160)})` };
+  }
+  return {
+    kind: 'gpu',
+    release: async () => {
+      try {
+        await provider.adapter.unload?.(split.model);
+      } catch {
+        /* it expires by itself (keep_alive 2m) */
+      } finally {
+        give();
+      }
+    },
+  };
 }
 
 const CAP = 24_000;
@@ -207,6 +316,8 @@ export function defaultChatDeps(): ChatAgentDeps {
     tools: (o) => chatTools({ user: need(o.ownerId), chat: o.chat, model: o.model, chatPictures: o.chatPictures, designWorkflow, reviewShots: o.reviewShots, writeCode: o.writeCode }),
     progress: fileProgressStore(),
     freeGpu,
+    checkerRoom,
+    checkerTurn,
     gpuBusy,
     isGpuModel,
     modelSize: async (ownerId, modelId) => {
@@ -241,6 +352,7 @@ export function defaultChatDeps(): ChatAgentDeps {
         ...(o.style && { style: o.style }),
         hidden: o.chat.lock === 'unlocked',
         ...(o.keepLoaded && { keepLoaded: true }),
+        ...(o.shareGpu && { shareGpu: true }),
         ...(o.firstNumber && { firstNumber: o.firstNumber }),
         signal: o.signal,
         onStatus: o.onStatus,

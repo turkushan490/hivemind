@@ -1,7 +1,7 @@
 // Chat header buttons next to the lock: Export (zip / Markdown), Move to trash, and the side-panel toggle.
 import { useEffect, useRef, useState } from 'react';
 import { exportChat, type ChatExportKind } from './chatApi';
-import { MapView } from '../map/MapView';
+import { MapView } from '../map/Map3D';
 
 const ICON = { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' } as const;
 

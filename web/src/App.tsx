@@ -26,7 +26,7 @@ import { useStored } from './stored';
 import { useIsPhone } from './phone';
 import { LabPage } from './lab/LabPage';
 import { fitTabs } from './navFit';
-import { MapView } from './map/MapView';
+import { MapView } from './map/Map3D';
 
 interface Me {
   id: string;

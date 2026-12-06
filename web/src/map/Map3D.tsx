@@ -169,6 +169,8 @@ class World {
   private introEnd = 0;
   private introOpen = false;
   private fit = 300;
+  private lineBase = 0.12;
+  private glowBase = 0.25;
   private userMoved = false;
   private dolly: { t0: number; t1: number } | null = null;
   private fly: { t: number; tf: THREE.Vector3; tt: THREE.Vector3; cf: THREE.Vector3; ct: THREE.Vector3 } | null = null;
@@ -202,7 +204,8 @@ class World {
     });
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.8, 0.5, 0.08);
+    // Soft bloom on the bright centres only (a strong one turns a busy map into one white cloud).
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.45, 0.4, 0.3);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     // Far stars, for depth.
@@ -366,7 +369,8 @@ class World {
         b.dur = 3.4 * 0.85 * 1.25;
       }
       this.introEnd = Math.max(now, ...order.map((b) => b.t0 + b.dur));
-      for (const b of order) b.twinkle = this.introEnd + 0.25 + Math.random() * 1.4;
+      // One small blink of everything when it is all open: that is how you see it is finished.
+      for (const b of order) b.twinkle = this.introEnd + 0.3 + Math.random() * 0.5;
       for (const e of edges) e.t0 = e.tree ? 0 : this.introEnd + 0.2;
       this.introOpen = true;
       this.userMoved = false;
@@ -379,8 +383,10 @@ class World {
       for (const b of fresh) {
         b.t0 = now + 0.4 + (b.depth - minDepth) * 1.0;
         b.dur = 2.9;
-        b.twinkle = b.t0 + b.dur + 0.3 + Math.random() * 0.6;
       }
+      // The new ones blink once together when the last of them has landed.
+      const done = Math.max(...[...fresh].map((b) => b.t0 + b.dur));
+      for (const b of fresh) b.twinkle = done + 0.3 + Math.random() * 0.4;
       for (const e of edges) e.t0 = e.tree ? 0 : Math.max(e.a.t0 + e.a.dur, e.b.t0 + e.b.dur) + 0.2;
     }
     // One set of line segments for every connection.
@@ -391,8 +397,12 @@ class World {
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(edges.length * 6), 3));
-    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(edges.length * 6), 3));
-    this.lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    // Colour with its own see-through value per end (normal blending: many lines don't add up to white).
+    g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(edges.length * 8), 4));
+    this.lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }));
+    // The busier the map, the fainter each line, so it stays readable.
+    this.lineBase = Math.max(0.05, Math.min(0.16, 3 / Math.sqrt(Math.max(1, edges.length))));
+    this.glowBase = Math.max(0.1, Math.min(0.3, 4 / Math.sqrt(Math.max(1, order.length))));
     this.scene.add(this.lines);
   }
 
@@ -487,23 +497,21 @@ class World {
       }
       b.op = e;
       b.vis += ((b.show ? 1 : 0) - b.vis) * 0.12;
-      // The sparkle: when it lands, and once more when the whole map is open — bigger with more connections.
-      const land = p > 0 ? Math.exp(-(((t - b.t0 - b.dur) * 3) ** 2)) : 0;
-      const tw = Math.exp(-(((t - b.twinkle) * 4) ** 2));
-      const flash = (land * 0.8 + tw * 0.6) * b.spark;
+      // The sparkle: one small blink when the whole map is open — a little bigger with more connections.
+      const flash = Math.exp(-(((t - b.twinkle) * 5) ** 2)) * 0.45 * b.spark;
       const d = s ? (b === s ? 1.3 : s.nb.has(b.n.id) ? 1 : 0.08) : h ? (b === h || h.nb.has(b.n.id) ? 1 : 0.3) : 1;
       const dm = d * (this.search && !b.match ? 0.15 : 1) * b.vis;
       const sc = (0.3 + 0.7 * e) * (b === s ? 1 + 0.12 * Math.sin(t * 3.3) : 1);
-      const halo = 1 + Math.min(0.9, Math.log2(1 + b.deg) * 0.13);
+      const halo = 1 + Math.min(0.7, Math.log2(1 + b.deg) * 0.1);
       b.glow.position.copy(b.cur);
-      b.glow.scale.setScalar(b.size * 4.2 * sc * halo * (1 + flash * 0.4));
-      b.glow.material.opacity = Math.min(1, (0.4 * b.op + flash * 0.3) * dm);
+      b.glow.scale.setScalar(b.size * 3.2 * sc * halo * (1 + flash * 0.3));
+      b.glow.material.opacity = Math.min(1, (this.glowBase * halo * b.op + flash * 0.15) * dm);
       b.dot.position.copy(b.cur);
       b.dot.scale.setScalar(b.size * 1.2 * sc);
       b.dot.material.opacity = Math.min(1, b.op * dm);
       b.star.position.copy(b.cur);
-      b.star.scale.setScalar(b.size * (3.5 + 2.5 * b.spark) * (0.7 + 0.5 * flash));
-      b.star.material.opacity = Math.min(1, flash * 0.9 * dm);
+      b.star.scale.setScalar(b.size * (2.5 + 1.5 * b.spark) * (0.7 + 0.5 * flash));
+      b.star.material.opacity = Math.min(1, flash * 0.7 * dm);
       b.star.material.rotation = t * 0.4 + b.depth;
     }
     if (this.lines) {
@@ -514,14 +522,15 @@ class World {
       this.edges.forEach((ed, i) => {
         const op = (ed.tree ? ed.b.op ** 2.5 : ease(clamp((t - ed.t0) / 2.4))) * Math.min(ed.a.vis, ed.b.vis);
         const touch = s ? ed.a === s || ed.b === s : h ? ed.a === h || ed.b === h : false;
-        const on = s ? (touch ? 1.7 : 0.05) : h ? (touch ? 1.2 : 0.18) : 0.42;
+        const base = this.lineBase;
+        const on = s ? (touch ? 0.85 : base * 0.25) : h ? (touch ? 0.6 : base * 0.5) : base;
         const k = op * on * (this.search && !(ed.a.match && ed.b.match) ? 0.3 : 1);
         const a = ed.a.cur;
         const b = ed.b.cur;
         pa.set([a.x, a.y, a.z, b.x, b.y, b.z], i * 6);
         const ca1 = ed.a.glow.material.color;
         const cb = ed.b.glow.material.color;
-        ca.set([ca1.r * k, ca1.g * k, ca1.b * k, cb.r * k, cb.g * k, cb.b * k], i * 6);
+        ca.set([ca1.r, ca1.g, ca1.b, k, cb.r, cb.g, cb.b, k], i * 8);
       });
       pos.needsUpdate = true;
       col.needsUpdate = true;

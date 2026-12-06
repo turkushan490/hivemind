@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { creativeAsk, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
 import { RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
@@ -112,7 +112,7 @@ describe('chat agent — planning and models', () => {
   });
   it('a broken planner falls back to keywords', async () => {
     const m = fakeModels({ plan: 'not json', answers: ['```prompt\na cat\n```'] });
-    const evs = await turn('make an image of a cat', deps({ stream: m.stream, makeImages: async () => undefined }));
+    const evs = await turn('make an image of a cat, cartoon style', deps({ stream: m.stream, makeImages: async () => undefined }));
     expect(evs.some((e) => e.type === 'tool' && /Making 1 picture/.test(e.name))).toBe(true);
   });
   it('"don\'t make image, only update the prompt" never makes pictures, even when the planner says so', async () => {
@@ -328,7 +328,7 @@ describe('chat agent — pictures', () => {
   });
   it('too few prompts is a broken rule: it writes them again', async () => {
     const m = fakeModels({ plan: '{"action":"images","count":2}', answers: ['```prompt\none\n```', '```prompt\none\n```\n```prompt\ntwo\n```'] });
-    const evs = await turn('make 2 images', deps({ stream: m.stream, makeImages: async () => {} }));
+    const evs = await turn('make 2 images, pixel art', deps({ stream: m.stream, makeImages: async () => {} }));
     expect(evs.filter((e) => e.type === 'redo')).toHaveLength(1);
   });
   it('pictures: once the prompts are written the GPU model goes off the GPU and the desk model checks them', async () => {
@@ -584,7 +584,7 @@ describe('chat agent — tools', () => {
   }
   const watches = (evs: ChatEvent[]) => evs.filter((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch').map((e) => e.note);
 
-  it('a final answer while its picture job still runs: the turn waits for the job, then goes on with the next step', async () => {
+  it('a final answer while its picture job still runs: the director sends it on with the rest, then the turn waits for the job and goes on', async () => {
     const log: string[] = [];
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
@@ -593,6 +593,7 @@ describe('chat agent — tools', () => {
       // The Snorlax chat: it ends its turn with a promise while the pictures still render.
       'The pictures are rendering in the background. I will check each one when they are done.',
       [{ name: 'write_file', arguments: '{"project":"p","path":"game.html","content":"x"}' }],
+      'game.html is written; the pictures are still coming.',
       'Done: both pictures passed the check and game.html uses them.',
     ]);
     const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
@@ -600,14 +601,16 @@ describe('chat agent — tools', () => {
       log.push('pictures done');
       o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/picture-${i + 1}.png`, name: `picture-${i + 1}.png`, prompt: pr }));
     };
-    const run = turn('build my snorlax game', deps({ stream: m.stream, tools: () => projectTools(log), makeImages, pollMs: 5 }));
-    setTimeout(() => release(), 60);
+    const run = turn('build my snorlax game: catch berries with the arrow keys', deps({ stream: m.stream, tools: () => projectTools(log), makeImages, pollMs: 5 }));
+    setTimeout(() => release(), 300);
     const evs = await run;
+    // The director did not let it sit idle: it went on with the game while the pictures rendered.
+    expect(watches(evs).some((n) => /Director: job\d still draws/.test(n))).toBe(true);
+    expect(String(m.reqs[2].messages.at(-1)!.content)).toMatch(/do not wait for it/);
+    expect(log.indexOf('write game.html')).toBeLessThan(log.indexOf('pictures done'));
+    // Then it waited for the job, heard the outcome and was told to go on.
     expect(watches(evs).some((n) => /wanted to finish while job\d still ran — waiting/.test(n))).toBe(true);
-    // After the wait it heard the outcome and was told to go on — and it did (wrote the file, then finished).
-    const after = m.reqs[2].messages.at(-1)!;
-    expect(String(after.content)).toMatch(/background jobs are finished[\s\S]*Do the next step now/);
-    expect(log.indexOf('pictures done')).toBeLessThan(log.indexOf('write game.html'));
+    expect(String(m.reqs[4].messages.at(-1)!.content)).toMatch(/background jobs are finished[\s\S]*Do the next step now/);
     expect(done(evs).message.text).toContain('Done: both pictures passed');
     expect(done(evs).message.text).not.toContain('Not finished');
     expect(turnUnfinished({ ...done(evs).message, events: evs })).toBeUndefined();
@@ -666,7 +669,7 @@ describe('chat agent — tools', () => {
       checkpoints: ['flux1-dev.safetensors', 'waiIllustriousSDXL.safetensors'],
       loras: [{ name: 'char/Snorlax__-_Pokemon_Illustrious.safetensors', family: 'illustrious', triggers: ['snorlax'] }],
     });
-    const evs = await turn('build my snorlax game', deps({ stream: m.stream, tools: () => projectTools([]), makeImages, imageCatalog, pollMs: 5 }));
+    const evs = await turn('build my snorlax game: catch berries with the arrow keys', deps({ stream: m.stream, tools: () => projectTools([]), makeImages, imageCatalog, pollMs: 5 }));
     expect(styles[0]).toMatchObject({ model: 'waiIllustriousSDXL.safetensors', loras: [{ name: 'char/Snorlax__-_Pokemon_Illustrious.safetensors', strength: 0.9 }] });
     expect(watches(evs).some((n) => /🎨 LoRA Snorlax__-_Pokemon_Illustrious\.safetensors \(strength 0\.9\) fits "snorlax".*waiIllustriousSDXL/.test(n))).toBe(true);
   });
@@ -1322,5 +1325,182 @@ describe('chat agent — ▶ Continue of a dictated request', () => {
     );
     expect(evs.some((e) => e.type === 'ask')).toBe(false);
     expect(done(evs).message.text).toBe('Did the rest.');
+  });
+});
+
+describe('chat agent — the CPU desk model directs (GPU models only for their steps)', () => {
+  const tools = (log: string[]): AgentTool[] => [
+    {
+      def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } },
+      label: (a) => `Writing ${String(a.path)}`,
+      run: async (a) => (log.push(`write ${String(a.path)}`), { text: `Wrote ${String(a.path)}` }),
+    },
+  ];
+  const isPlan = (req: ChatRequest) => String(req.messages[0]?.content ?? '').startsWith('You plan ONE turn');
+
+  it('a GPU model unloaded mid-turn: the director (desk model, CPU) carries the turn on with what was already done', async () => {
+    const log: string[] = [];
+    const seen: { modelId: string; req: ChatRequest }[] = [];
+    let gpuCalls = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      seen.push({ modelId, req });
+      if (modelId === 'p/plan' && isPlan(req)) {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      } else if (modelId === 'p/normal') {
+        gpuCalls++;
+        if (gpuCalls === 1) yield { type: 'tool_call', index: 0, id: 'a', name: 'write_file', arguments: '{"path":"index.html"}' };
+        // ComfyUI took the GPU: Ollama unloaded the model in the middle of the next step.
+        else throw new Error('Ollama: model unloaded (connection reset)');
+      } else if (modelId === 'p/plan') {
+        yield { type: 'token', text: 'Done: index.html is written and the rest is finished.' };
+      }
+      yield { type: 'done' };
+    };
+    const evs = await turn('fix the website', deps({ stream, tools: () => tools(log), isGpuModel: async (_o, id) => id === 'p/normal' }));
+    expect(evs.some((e) => e.type === 'error')).toBe(false);
+    const notes = evs.filter((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch').map((e) => e.note);
+    expect(notes.some((n) => /stopped mid-step .*the director .* carries the turn on/.test(n))).toBe(true);
+    expect(done(evs).message.text).toContain('Done: index.html is written');
+    expect(log).toEqual(['write index.html']); // nothing was done twice
+    // The director got the same conversation: the tool result of the GPU model's step is in it.
+    const directed = seen.find((x) => x.modelId === 'p/plan' && !isPlan(x.req))!;
+    expect(directed.req.messages.some((x) => x.role === 'tool')).toBe(true);
+  });
+
+  it('without a GPU model behind it, a broken stream still fails the turn (nothing pretends to go on)', async () => {
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (isPlan(req)) yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      else throw new Error('connection lost');
+      yield { type: 'done' };
+    };
+    const evs = await turn('fix the website', deps({ stream, tools: () => tools([]) }));
+    expect(evs.some((e) => e.type === 'error')).toBe(true);
+  });
+
+  it('while the GPU is busy (ComfyUI draws), the step runs on the desk model instead of waiting', async () => {
+    const used: string[] = [];
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (isPlan(req)) yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      else {
+        used.push(modelId);
+        yield { type: 'token', text: 'Done.' };
+      }
+      yield { type: 'done' };
+    };
+    const evs = await turn('fix the website', deps({ stream, tools: () => tools([]), gpuBusy: async () => true }));
+    expect(used[0]).toBe('p/plan');
+    expect(evs.some((e) => e.type === 'watch' && /Director: the GPU is busy/.test(e.note))).toBe(true);
+  });
+
+  it('picture checks run one at a time, and a check that hangs makes the picture "not checked" instead of holding the job', async () => {
+    let active = 0;
+    let most = 0;
+    let checks = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req, signal) {
+      if (isPlan(req)) {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      } else if (modelId === 'p/eye') {
+        checks++;
+        active++;
+        most = Math.max(most, active);
+        try {
+          // The second check hangs until its time limit stops it.
+          if (checks === 2) await new Promise((_r, rej) => signal.addEventListener('abort', () => rej(new Error('aborted')), { once: true }));
+          await new Promise((r) => setTimeout(r, 20));
+          yield { type: 'token', text: '{"ok":true,"problems":[]}' };
+        } finally {
+          active--;
+        }
+      } else if (!req.messages.some((x) => x.role === 'tool')) {
+        yield { type: 'tool_call', index: 0, id: 'a', name: 'make_pictures', arguments: '{"prompts":["a cat","a dog","a cow"],"model":"x.safetensors"}' };
+      } else yield { type: 'token', text: 'Done: the pictures are made.' };
+      yield { type: 'done' };
+    };
+    const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
+      o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/p-${(o.firstNumber ?? 1) + i}.png`, name: `p-${i}.png`, prompt: pr }));
+    };
+    const evs = await turn('make the farm site with a cat, a dog and a cow', deps({
+      stream, tools: () => tools([]), makeImages, pollMs: 5, checkMs: 100,
+      pictures: (_o, paths) => paths.map(() => ({ data: Buffer.from('png'), ext: 'png' })),
+    }));
+    expect(most).toBe(1);
+    const notes = evs.filter((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch').map((e) => e.note);
+    expect(notes.some((n) => /NOT checked/.test(n))).toBe(true);
+    expect(evs.some((e) => e.type === 'job' && e.status === 'done')).toBe(true);
+  });
+});
+
+describe('chat agent — talks with the user', () => {
+  const planOf = (action: 'images' | 'answer', extra = {}) => ({ level: 'normal' as const, action, count: 3, why: 't', ...extra });
+
+  it('a picture request asks the size and style first; a settled one does not ask again', () => {
+    const q = creativeAsk({ text: 'make 3 pictures of snorlax', plan: planOf('images'), earlier: [], picturesMade: 0, pictureAttached: false, skills: 0 })!;
+    expect(q.question).toMatch(/Size[\s\S]*Style[\s\S]*Transparent/);
+    expect(q.buttons).toContain('64×64 pixel art, transparent background');
+    expect(q.buttons).toContain('Pick for me');
+    expect(creativeAsk({ text: 'make 3 pixel art pictures of snorlax at 64x64', plan: planOf('images'), earlier: [], picturesMade: 0, pictureAttached: false, skills: 0 })).toBeUndefined();
+    // Settled earlier in the chat, or by pictures already made: no question.
+    expect(creativeAsk({ text: 'make 3 pictures of snorlax', plan: planOf('images'), earlier: ['everything in pixel art please'], picturesMade: 0, pictureAttached: false, skills: 0 })).toBeUndefined();
+    expect(creativeAsk({ text: 'make 3 more pictures', plan: planOf('images'), earlier: [], picturesMade: 4, pictureAttached: false, skills: 0 })).toBeUndefined();
+    expect(creativeAsk({ text: 'make 3 pictures, pick for me', plan: planOf('images'), earlier: [], picturesMade: 0, pictureAttached: false, skills: 0 })).toBeUndefined();
+  });
+
+  it('a game request asks what the game is (rules, controls, goal, look)', () => {
+    const q = creativeAsk({ text: 'make me a snorlax game', plan: planOf('answer'), earlier: [], picturesMade: 0, pictureAttached: false, skills: 0 })!;
+    expect(q.question).toMatch(/Rules[\s\S]*Controls[\s\S]*Look/);
+    expect(q.buttons).toContain('Pick for me');
+    expect(creativeAsk({ text: 'make me a snorlax game where you catch berries with the arrow keys', plan: planOf('answer'), earlier: [], picturesMade: 0, pictureAttached: false, skills: 0 })).toBeUndefined();
+  });
+
+  it('in a turn: the picture question comes with buttons, nothing is made, and the answer is acted on without asking again', async () => {
+    let made = 0;
+    const m = fakeModels({ plan: '{"level":"normal","action":"images","count":3}', answers: ['```prompt\na\n```\n```prompt\nb\n```\n```prompt\nc\n```'] });
+    const evs = await turn('make 3 pictures of snorlax', deps({ stream: m.stream, makeImages: async () => void made++ }));
+    const ask = evs.find((e) => e.type === 'ask') as Extract<ChatEvent, { type: 'ask' }>;
+    expect(ask.question).toMatch(/how should they look/);
+    expect(made).toBe(0);
+    const history = [msg('user', 'make 3 pictures of snorlax'), done(evs).message];
+    const next = await turn('Pick for me', deps({ stream: m.stream, makeImages: async () => void made++ }), { history });
+    expect(next.some((e) => e.type === 'ask')).toBe(false);
+  });
+
+  it('says the plan before tool work, and progress lines as parts start and finish', async () => {
+    const plan = '{"level":"normal","action":"answer","steps":["Write the game page","Test it in the browser"]}';
+    let calls = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, _m, req) {
+      if (String(req.messages[0]?.content ?? '').startsWith('You plan ONE turn')) yield { type: 'token', text: plan };
+      else if (calls++ === 0) yield { type: 'tool_call', index: 0, id: 'a', name: 'write_file', arguments: '{"path":"site/game.html"}' };
+      else yield { type: 'token', text: 'Done: game.html is written.' };
+      yield { type: 'done' };
+    };
+    const tools: AgentTool[] = [{ def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } }, label: () => 'Writing game.html', run: async () => ({ text: 'Wrote it' }) }];
+    const evs = await turn('fix the menu of the website', deps({ stream, tools: () => tools }));
+    const says = evs.filter((e): e is Extract<ChatEvent, { type: 'say' }> => e.type === 'say');
+    expect(says[0].text).toBe("I'm going to: 1) Write the game page 2) Test it in the browser");
+    expect(evs.indexOf(says[0])).toBeLessThan(evs.findIndex((e) => e.type === 'tool'));
+    expect(says.map((x) => x.text)).toEqual(expect.arrayContaining(['Writing game.html…', 'game.html written.']));
+    expect(planLine({ level: 'normal', action: 'answer', count: 1, why: '' })).toBeUndefined();
+    expect(progressLine('make_pictures', { prompts: ['a', 'b', 'c'] }, 'start', { pictures: 2 })).toBe('Now making 3 pictures in the background (2 made so far)…');
+    expect(progressLine('read_file', {}, 'start', { pictures: 0 })).toBeUndefined();
+  });
+
+  it('stuck: it asks a short question with buttons instead of just ending, and ▶ Continue still shows', async () => {
+    const steps = ["I'll make the pictures next.", 'Next I will write the game file.', 'Then I will test it.'];
+    let i = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, _m, req) {
+      if (String(req.messages[0]?.content ?? '').startsWith('You plan ONE turn')) yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      else if (i++ === 0) yield { type: 'tool_call', index: 0, id: 'a', name: 'write_file', arguments: '{"path":"a.html"}' };
+      else yield { type: 'token', text: steps[Math.min(i - 2, 2)] };
+      yield { type: 'done' };
+    };
+    const tools: AgentTool[] = [{ def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } }, label: () => 'Writing a.html', run: async () => ({ text: 'Wrote it' }) }];
+    const evs = await turn('fix the website menu', deps({ stream, tools: () => tools }));
+    const ask = evs.find((e) => e.type === 'ask') as Extract<ChatEvent, { type: 'ask' }>;
+    expect(ask.question).toMatch(/^I got stuck: /);
+    expect(ask.buttons[0]).toBe('Keep going');
+    const message = done(evs).message;
+    expect(message.meta?.buttons).toEqual(ask.buttons);
+    expect(turnUnfinished({ ...message, events: evs })).toMatch(/^It stopped with work left/);
+    expect(stuckChoices('job1 still ran')).toContain('Skip the pictures for now and finish the rest');
   });
 });

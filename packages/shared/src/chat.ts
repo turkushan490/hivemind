@@ -55,6 +55,8 @@ export interface ChatTurnMessage {
     level?: ChatLevel;
     /** Quick-answer buttons the assistant offered with a question. */
     buttons?: string[];
+    /** The buttons ask how to go on after a turn that could not finish (▶ Continue still shows). */
+    stuck?: boolean;
     /** Asked first about a messy request: the user's original message, the tasks understood, and the files each may write. */
     askedFor?: string;
     askedTasks?: string[];
@@ -81,7 +83,7 @@ export const RESTART_STOP = 'Stopped: HiveMind restarted while this answer was b
  */
 export function turnUnfinished(m: { role?: string; text?: string; images?: string[]; meta?: ChatTurnMessage['meta']; events?: ChatEvent[] }): string | undefined {
   if (m.role && m.role !== 'assistant') return undefined;
-  if (m.meta?.buttons?.length) return undefined;
+  if (m.meta?.buttons?.length && !m.meta.stuck) return undefined;
   if (m.meta?.error) return m.meta.error;
   const events = m.events ?? [];
   if (events.some((e) => e.type === 'watch' && /^(Job \d+: )?Used all \d+ tool steps/.test(e.note))) return 'It used all its tool steps before the work was finished.';
@@ -146,6 +148,8 @@ export type ChatEvent =
   | { type: 'job'; id: string; name: string; status: 'running' | 'done' | 'error'; detail?: string }
   /** The watchdog saw something wrong (stuck, looping, memory full) and what it did about it. */
   | { type: 'watch'; level: 'info' | 'warn'; note: string }
+  /** A short line the agent tells the user while it works: its plan before building, and progress as parts start/finish. */
+  | { type: 'say'; text: string }
   | { type: 'done'; message: ChatTurnMessage }
   | { type: 'error'; message: string };
 

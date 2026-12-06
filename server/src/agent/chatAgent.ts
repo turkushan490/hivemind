@@ -130,6 +130,14 @@ export interface ChatAgentDeps {
   stallMs?: number;
   /** How long a turn waits for its own background jobs before it ends as unfinished (default 45 minutes). */
   jobWaitMs?: number;
+  /** A background job that shows no progress (no picture, no check) for this long is given up on (default 20 minutes). */
+  jobIdleMs?: number;
+  /** Time limit of one picture check (default 6 minutes): then the picture counts as "not checked". */
+  checkMs?: number;
+  /** Whether a model's GPU is in use by something else right now (ComfyUI drawing, training): the director (CPU) steps in. */
+  gpuBusy?(ownerId: string, modelId: string): Promise<boolean>;
+  /** Whether a model runs on a shared GPU (it can be unloaded for ComfyUI): when it breaks off, the director takes over. */
+  isGpuModel?(ownerId: string, modelId: string): Promise<boolean>;
   /** How often that wait looks at the jobs (default 1 s; tests use less). */
   pollMs?: number;
   /** Unload a model from the GPU (true when it was a GPU model and is gone now). */
@@ -220,6 +228,8 @@ export interface Plan {
   tasks?: string[];
   /** Per task: the files it may write (same order as tasks; empty when the planner did not say). */
   files?: string[][];
+  /** For work with tools: the steps it will take, in order (said to the user before building). */
+  steps?: string[];
   why: string;
 }
 
@@ -360,7 +370,7 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
-{"level":"easy|normal|hard","action":"answer|images|ask","count":1,"skills":true,"unclear":"","tasks":[],"files":[],"question":"","buttons":[],"why":"short reason"}
+{"level":"easy|normal|hard","action":"answer|images|ask","count":1,"skills":true,"unclear":"","tasks":[],"files":[],"steps":[],"question":"","buttons":[],"why":"short reason"}
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-8; "5 different positions" = 5).
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
@@ -370,7 +380,8 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.
 - unclear: when the message is messy (dictated speech, run-on sentences, misheard names like "form facts" for "Fun Facts"), mixes several requests in a confusing order, or it is not clear WHAT is wrong or WHAT exactly to do: say in one short line what is unclear; otherwise "". When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question repeats back what you understood as a short numbered list of tasks and asks whether that is right (and asks about the unclear part), buttons like "Yes, do all of it", "Only 1", "Only 2". Not when the assistant's last message was already a question.
 - tasks: for work with tools (fixing or building a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task in the user's meaning ("make the game work", not "make the game run at the same time"). One problem, or anything else: [].
-- files: one list per task (same order): the files that task will change, e.g. [["index.html","style.css"],["game.html","game.js"]]. Unknown: [].`;
+- files: one list per task (same order): the files that task will change, e.g. [["index.html","style.css"],["game.html","game.js"]]. Unknown: [].
+- steps: for "answer" work with tools (build or change a game, site, app, files, pictures for it): 2-6 short steps in order, in plain words the user understands, e.g. ["Make the berry and Snorlax sprites","Write the game logic","Test it in the browser"]. Anything else: [].`;
 
 /** A small model sometimes writes buttons as objects ({"label":"Portfolio"}) instead of strings. */
 export function buttonText(b: unknown): string {
@@ -400,6 +411,7 @@ function parsePlan(raw: string, fallback: Plan): Plan {
     if (action === 'ask' && !(typeof j.question === 'string' && j.question.trim()) && !unclear) action = 'answer';
     const tasks = Array.isArray(j.tasks) ? j.tasks.map(String).map((x) => x.trim()).filter(Boolean).slice(0, 3) : [];
     const files = tasks.length && Array.isArray(j.files) ? tasks.map((_, i) => (Array.isArray(j.files![i]) ? (j.files![i] as unknown[]).map(String).map(normFile).filter(Boolean).slice(0, 8) : [])) : [];
+    const steps = action === 'answer' && Array.isArray(j.steps) ? j.steps.map(buttonText).map((x) => x.trim()).filter(Boolean).slice(0, 6) : [];
     const n = Number(j.count);
     const count = action === 'images' ? Math.max(1, Math.min(8, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
     return {
@@ -409,6 +421,7 @@ function parsePlan(raw: string, fallback: Plan): Plan {
       ...(unclear && { unclear }),
       ...(tasks.length && { tasks }),
       ...(files.some((f) => f.length) && { files }),
+      ...(steps.length && { steps }),
       ...(action === 'ask' && { question: String(j.question ?? '').slice(0, 400), buttons: (Array.isArray(j.buttons) ? j.buttons : []).map(buttonText).filter(Boolean).slice(0, 5) }),
       // Pictures always follow the skills; otherwise the planner says whether they fit.
       ...(j.skills === false && action !== 'images' && { skills: false }),
@@ -819,6 +832,77 @@ export function guardJobWrites(tools: AgentTool[], theirs: { job: number; file: 
   );
 }
 
+// What a picture or game request can already settle, so the chat never asks about it again.
+const SIZE_SET = /\b\d{2,4}\s*[x×]\s*\d{2,4}\b|\b\d{2,4}\s*px\b|\bresolution\b|\b(tiny|small|big|large|wallpaper|portrait|landscape|square|icon|sprite ?sheet)\b/i;
+const STYLE_SET = /\b(pixel(ated| ?art)?|8-?bit|16-?bit|cartoon|anime|manga|chibi|realistic|photo\w*|watercolou?r|oil paint\w*|sketch|3d|low ?poly|vector|flat|comic|line ?art|style|look like|same (look|style) as|like the (others|last|earlier))\b/i;
+const PICK_FOR_ME = /\b(pick|choose|decide) (it )?(for me|yourself)\b|\bup to you\b|\byou (pick|choose|decide)\b|\bsurprise me\b|\bdoesn'?t matter\b|\bwhatever\b/i;
+const GAME_ASK = /\b(make|build|create|write|code|program|develop)\b[^.?!\n]{0,60}\bgame\b/i;
+const GAME_SET = /\b(rules?|controls?|arrow keys|wasd|mouse|click|tap|swipe|goal|win|lose|score|points|levels?|lives|enemies|platform\w*|puzzle|shooter|runner|snake|tetris|breakout|pong|match-?3|clicker|catch|dodge|jump)\b/i;
+
+/**
+ * Creative or unclear work asks first (once): pictures without a size or style, a game without rules/controls/goal.
+ * Sensible defaults are buttons ("Pick for me" goes ahead with them). Returns undefined when the chat already settled it.
+ */
+export function creativeAsk(o: {
+  text: string;
+  plan: Plan;
+  /** The user's earlier messages in this chat (newest last). */
+  earlier: string[];
+  picturesMade: number;
+  pictureAttached: boolean;
+  skills: number;
+}): { question: string; buttons: string[]; why: string } | undefined {
+  const t = o.text.trim();
+  const all = [...o.earlier.slice(-8), t].join('\n');
+  if (PICK_FOR_ME.test(t) || SELF_WORK.test(t)) return undefined;
+  // A picture-only request (pictures inside code work follow the look of that project or game).
+  const wantsPictures = o.plan.action === 'images';
+  // Earlier pictures, an attached picture or a picture skill already set the look.
+  if (wantsPictures && !o.picturesMade && !o.pictureAttached && !o.skills && !SIZE_SET.test(all) && !STYLE_SET.test(all)) {
+    const counted = countIn(t) !== undefined;
+    return {
+      why: 'the size and style of the pictures are not settled',
+      question: `Before I make the pictures, how should they look?\n- Size: e.g. 64×64 sprite, 512×512, 1024×1024\n- Style: pixel art, cartoon, realistic…${counted ? '' : '\n- How many?'}\n- Transparent background (for a game) or a normal one?`,
+      buttons: ['64×64 pixel art, transparent background', '512×512 cartoon, transparent background', '1024×1024 detailed, normal background', 'Pick for me'],
+    };
+  }
+  if (GAME_ASK.test(t) && !GAME_SET.test(all) && t.length < 400) {
+    return {
+      why: 'what the game should be is not settled',
+      question: 'What should the game be?\n- Rules and goal (what do you do, how do you win or lose?)\n- Controls (arrow keys, mouse, touch)\n- Look (pixel art, cartoon, simple shapes)',
+      buttons: ['Simple arcade: arrow keys, collect points, avoid enemies, pixel art', 'Puzzle game with the mouse, cartoon look', 'Pick for me'],
+    };
+  }
+  return undefined;
+}
+
+/** The plan said before building: "I'm going to: 1) … 2) … 3) …". */
+export function planLine(plan: Plan): string | undefined {
+  const steps = plan.steps?.length ? plan.steps : (plan.tasks?.length ?? 0) >= 2 ? plan.tasks! : [];
+  if (!steps.length) return undefined;
+  return `I'm going to: ${steps.map((x, i) => `${i + 1}) ${x.replace(/[.\s]+$/, '')}`).join(' ')}`;
+}
+
+/** Progress lines for the tools that matter to the user (not every read or list). */
+export function progressLine(name: string, args: Record<string, unknown>, phase: 'start' | 'done', n: { pictures: number }): string | undefined {
+  const file = typeof args.path === 'string' ? args.path.split('/').pop() : '';
+  if (name === 'make_pictures') {
+    const k = Array.isArray(args.prompts) ? args.prompts.length : 1;
+    return phase === 'start' ? `Now making ${k} picture${k > 1 ? 's' : ''} in the background${n.pictures ? ` (${n.pictures} made so far)` : ''}…` : undefined;
+  }
+  if (/^(write_code|write_file)$/.test(name)) return phase === 'start' ? `Writing ${file || 'a file'}…` : `${file || 'File'} written.`;
+  if (name === 'replace_in_file') return phase === 'done' ? `Fixed ${file || 'a file'}.` : undefined;
+  if (name === 'test_site') return phase === 'start' ? 'Testing it in the browser now…' : 'Browser test done.';
+  if (name === 'copy_chat_picture') return phase === 'done' ? `Picture copied in${file ? ` as ${file}` : ''}.` : undefined;
+  return undefined;
+}
+
+/** The buttons when a turn could not finish: go on, go on without the part that blocks, or stop. */
+export function stuckChoices(leftOver: string): string[] {
+  const jobs = /job\d|picture/i.test(leftOver);
+  return ['Keep going', jobs ? 'Skip the pictures for now and finish the rest' : 'Do the most important part first', 'Stop here and tell me what you have'];
+}
+
 /** Whether a message looks dictated: long, with almost no punctuation. */
 export const looksDictated = (text: string) => text.length > 180 && (text.match(/[.!?]/g)?.length ?? 0) < text.length / 150;
 
@@ -1044,6 +1128,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
   let stats: ChatStats | undefined;
   const madeImages: { path: string; name: string; prompt: string }[] = [];
   let verified: boolean | undefined;
+  // A turn that could not finish asks what to do (buttons) instead of just ending.
+  let stuckButtons: string[] | undefined;
   try {
     const settings = await deps.settings(ownerId);
     const planner = settings.planner?.[lock] || settings[lock].easy;
@@ -1178,6 +1264,26 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, buttons } },
       };
       return;
+    }
+
+    // Creative work asks first (once): the size and style of pictures, what a game should be. Never when the chat
+    // already settled it, after a question, when told to find it out itself, or on a Continue.
+    if (!input.job && !cont && !asked && !keepGoing && !lastAsked) {
+      const c = creativeAsk({
+        text,
+        plan,
+        earlier: input.history.filter((m) => m.role === 'user').map((m) => m.text ?? ''),
+        picturesMade: chatPictures.length,
+        pictureAttached: pictures.length > 0,
+        skills: ctx.skills.length,
+      });
+      if (c) {
+        yield { type: 'watch', level: 'info', note: `❓ Asking first — ${c.why}. Why: creative work goes the way you want it, not the way a guess goes.` };
+        yield { type: 'ask', question: c.question, buttons: c.buttons };
+        answer = c.question;
+        yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, buttons: c.buttons, askedFor: text.slice(0, 6000) } } };
+        return;
+      }
     }
 
     // 2a. Separate problems at the same time: each gets its own agent run (own steps, own browser test), side by side.
@@ -1430,13 +1536,35 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       chat.lock !== 'unlocked' ||
       ctx.skills.some((sk) => /\bsfw\b|safe for work/i.test(sk.name)) ||
       [text, ...input.history.filter((m) => m.role === 'user').slice(-6).map((m) => m.text)].some((t) => /\bsfw\b|safe for work|not nsfw|no nsfw/i.test(t ?? ''));
-    const checkPicture = async (pic: ChatPicture, subject: string, refN?: number): Promise<PictureVerdict> => {
+    // One check at a time: the checker runs on the CPU, and 7 checks at once (all renders done in 9 minutes) shared
+    // the cores so badly that one check took 22 minutes and the job outlived the turn (Snorlax chat, 2026-12-06).
+    let checkChain: Promise<unknown> = Promise.resolve();
+    const checkPicture = (pic: ChatPicture, subject: string, refN?: number): Promise<PictureVerdict> => {
+      const run = checkChain.then(() => checkPictureNow(pic, subject, refN));
+      checkChain = run.catch(() => undefined);
+      return run;
+    };
+    const checkPictureNow = async (pic: ChatPicture, subject: string, refN?: number): Promise<PictureVerdict> => {
       if (!deps.pictures) return { problems: [] };
+      if (signal.aborted) return { problems: [] };
       const images = deps.pictures(ownerId, [pic.path]);
       if (!images.length) return { problems: [] };
       const refPic = (refN ? chatPictures.find((x) => x.n === refN) : undefined) ?? (goodRef && goodRef.n !== pic.n ? goodRef : undefined);
       const ref = refPic ? deps.pictures(ownerId, [refPic.path]) : pictures.slice(0, 1);
-      const ask = (maxTokens: number, extra: string) =>
+      // Each check has a time limit: a checker that hangs makes the picture "not checked" instead of holding the job.
+      const ask = async (maxTokens: number, extra: string) => {
+        const ctl = new AbortController();
+        const stop = () => ctl.abort();
+        signal.addEventListener('abort', stop, { once: true });
+        const timer = setTimeout(stop, deps.checkMs ?? 6 * 60_000);
+        try {
+          return await askOnce(maxTokens, extra, ctl.signal);
+        } finally {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', stop);
+        }
+      };
+      const askOnce = (maxTokens: number, extra: string, sig: AbortSignal) =>
         collect(
           deps,
           ownerId,
@@ -1446,6 +1574,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             think: false,
             temperature: 0.1,
             maxTokens,
+            // Two pictures + the prompt + the answer: Ollama's default 4k window cut them off ("the checker gave no answer").
+            numCtx: 8192,
             // On the CPU: it checks picture N while ComfyUI draws picture N+1 on the GPU.
             cpu: true,
             messages: [
@@ -1457,11 +1587,13 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               },
             ],
           },
-          signal,
+          sig,
         ).catch(() => '');
-      // Vision models that think anyway (qwen3-vl) can spend a small budget before the JSON: room enough, and one retry.
-      let v = parseVerdict(await ask(2000, ''), sfw);
-      if (v.ok === undefined && !signal.aborted) v = parseVerdict(await ask(3000, '\nKeep any thinking very short and answer with the JSON at once.'), sfw);
+      // Vision models that think anyway (qwen3-vl) can spend a small budget before the JSON: room enough, and one retry
+      // — not after a time-out (no answer at all): that would only hold the job another few minutes.
+      const first = await ask(2000, '');
+      let v = parseVerdict(first, sfw);
+      if (v.ok === undefined && first.trim() && !signal.aborted) v =parseVerdict(await ask(3000, '\nKeep any thinking very short and answer with the JSON at once.'), sfw);
       if (v.ok === true && !goodRef) goodRef = pic;
       return v;
     };
@@ -1642,6 +1774,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   ? `the test picture failed every try (${r.bad.map((b) => `picture ${b.pic.n}: ${b.problems.join('; ')}`).join(' | ')}) — the rest was NOT made; try another LoRA, checkpoint or prompt`
                   : `good pictures (passed the check): ${r.good.map((p) => p.n).join(', ') || 'none'}${r.bad.length ? ` — still wrong: ${r.bad.map((b) => b.pic.n).join(', ')}` : ''}${r.replaced.length ? ` — remade and no longer needed: ${r.replaced.map((p) => p.n).join(', ')}` : ''}`;
                 bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'done', detail: job.detail });
+                bgEvents.push({ type: 'say', text: r.testFailed ? `The pictures of ${job.id} did not come out right — looking at what to change.` : `Pictures done (${job.id}): ${r.good.length} good${r.bad.length ? `, ${r.bad.length} still wrong` : ''}.` });
               },
               (e: Error) => {
                 job.status = 'error';
@@ -1768,6 +1901,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const size = deps.modelSize ? await deps.modelSize(ownerId, model).catch(() => undefined) : undefined;
     const sizeNote = size ? ` (${(size / 1024 ** 3).toFixed(1)} GB)` : '';
     let messages = base;
+    // Say the plan before building (tool work only, not on a Continue: that one says what is left).
+    const said = tools.length && !cont ? planLine(plan) : undefined;
+    if (said) yield { type: 'say', text: said };
     // Continue of a picture turn whose prompts are all written: no model call, only the missing pictures are made.
     if (reusePrompts) {
       answer = `Making the ${reusePrompts.length} missing picture${reusePrompts.length > 1 ? 's' : ''} (${cont!.madeImages} ${cont!.madeImages === 1 ? 'was' : 'were'} already made) with the prompts written before.`;
@@ -1797,6 +1933,11 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let stalls = 0;
       let failsInRow = 0;
       let jobWaits = 0;
+      // The director sends it back to the rest of the work once while its pictures render (it never just sits waiting).
+      let jobWorkNudges = 0;
+      // Steps the director (CPU desk model) ran because the GPU model was busy or gone.
+      let directorSteps = 0;
+      let directorNext = false;
       // A final answer that only promises the next steps is sent back to do them (at most twice).
       let promiseNudges = 0;
       // Steps can run a little past maxSteps while it waits for its own jobs or is told to do what it promised.
@@ -1853,13 +1994,24 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         };
         const calls = new Map<number, ToolCall>();
         let phase: '' | 'thinking' | 'writing' = '';
+        // The director: the always-loaded CPU desk model takes the step when the GPU model's GPU is busy (ComfyUI draws)
+        // or the GPU model failed/was unloaded in this step — the turn never waits on or dies with a GPU model.
+        const canDirect = !!planner && planner !== model && !NO_TOOLS.has(planner);
+        let stepModel = model;
+        if (canDirect && (directorNext || (deps.gpuBusy && (await deps.gpuBusy(ownerId, model).catch(() => false))))) {
+          stepModel = planner;
+          directorSteps++;
+          yield { type: 'watch', level: 'info', note: `🧭 Director: ${directorNext ? `${short} is gone from the GPU` : 'the GPU is busy (pictures)'} — step ${step} runs on the desk model (CPU, ${planner.split('/').pop()}); ${short} comes back for the steps that need it` };
+        }
+        directorNext = false;
+        let gpuGone = '';
         // Room to work: many local models ship with an 8k window, which a chat with tools (whole files as arguments)
         // fills up — the output is then cut off mid tool call. 32k fits a 9B model on a 16 GB card.
         const req: ChatRequest = {
-          model,
+          model: stepModel,
           messages: foldSystem(convo),
           // Desk models already run with a far bigger window: asking for 32k would reload them smaller.
-          ...(!/(^|\/)hivemind-desk-/i.test(model) && { numCtx }),
+          ...(!/(^|\/)hivemind-desk-/i.test(stepModel) && { numCtx }),
           ...(think !== undefined && { think }),
           ...(tools.length && { tools: tools.map((t) => t.def) }),
         };
@@ -1878,7 +2030,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         const onStop = () => stepCtl.abort();
         signal.addEventListener('abort', onStop, { once: true });
         try {
-          for await (const chunk of ticking(deps.stream(ownerId, model, req, stepCtl.signal), 5000)) {
+          for await (const chunk of ticking(deps.stream(ownerId, stepModel, req, stepCtl.signal), 5000)) {
             if (signal.aborted) break;
             if (chunk.type === 'tick') {
               yield* drain();
@@ -1976,6 +2128,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           const m = (e as Error).message;
           if (stalled && !signal.aborted) {
             /* the watchdog ended it: handled below */
+          } else if (
+            !signal.aborted && !/invalid tool call|unexpected end of JSON|tool call arguments/i.test(m) && stepModel !== planner && canDirect && directorSteps < 12 &&
+            !!deps.isGpuModel && (await deps.isGpuModel(ownerId, stepModel).catch(() => false))
+          ) {
+            // The GPU model broke off (unloaded for ComfyUI, out of memory, connection gone): the director takes over.
+            gpuGone = m;
           } else if (signal.aborted || !/invalid tool call|unexpected end of JSON|tool call arguments/i.test(m) || brokenCalls >= 3) throw e;
           else {
             brokenCalls++;
@@ -1985,6 +2143,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           signal.removeEventListener('abort', onStop);
         }
         yield* pieces(split.flush());
+        if (gpuGone) {
+          // What this step already wrote is dropped; the director does the step again from the same conversation
+          // (so prompts and files written earlier stay as they are — nothing is written twice).
+          answer = answer.slice(0, answer.length - stepText.length);
+          if (stepText) yield { type: 'redo', note: '' };
+          yield { type: 'watch', level: 'warn', note: `${short} stopped mid-step (${gpuGone.slice(0, 160)}) — the director (desk model, CPU) carries the turn on` };
+          directorNext = true;
+          step--;
+          continue;
+        }
         if (stalled) {
           stalls++;
           const mins = Math.round(stallMs / 60_000);
@@ -2067,6 +2235,25 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           ];
           continue;
         }
+        // The director: it wants to stop while the pictures render, but the request has more than pictures (a game, a site,
+        // code): go on with that part now instead of sitting idle for the whole picture job (Snorlax chat, 2026-12-06).
+        if (
+          !signal.aborted && !looped && !calls.size && jobWorkNudges < 1 && step < limit &&
+          bgJobs.some((j) => j.status === 'running') &&
+          tools.some((t) => /^(write_code|write_file|replace_in_file)$/.test(t.def.function.name)) &&
+          CODE_WORK.test(text)
+        ) {
+          jobWorkNudges++;
+          const ids = bgJobs.filter((j) => j.status === 'running').map((j) => j.id).join(', ');
+          yield { type: 'watch', level: 'info', note: `🧭 Director: ${ids} still draws in the background — sending the agent on with the rest of the request meanwhile` };
+          yield { type: 'say', text: `The pictures are being made in the background (${ids}) — meanwhile I'm going on with the rest.` };
+          convo = [
+            ...convo,
+            ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText }] : []),
+            { role: 'user', content: `${ids} is still making the pictures in the background — do not wait for it. Go on NOW with the other parts of the request (the code, the game logic, the files) with the tools. You will be told when the pictures are done; then copy them in with copy_chat_picture.` },
+          ];
+          continue;
+        }
         // It is done talking but its background jobs (pictures) still run: the turn never ends there. It waits for them
         // (with progress), hears what came out (and the picture checks), and gets the steps to go on with the task.
         if (!signal.aborted && !looped && !calls.size && jobWaits < 8 && (bgJobs.some((j) => j.status === 'running') || untold().length)) {
@@ -2082,10 +2269,20 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           void Promise.allSettled(running.map((j) => j.promise)).then(() => (over = true));
           const since = Date.now();
           let shown = since;
-          const maxWait = deps.jobWaitMs ?? 45 * 60_000;
+          // A job that keeps making progress (pictures, checks) is waited for, up to the hard cap; one that shows
+          // nothing for jobIdleMs is given up on. (A flat 45 minutes ended the Snorlax turn while checks still came in.)
+          const maxWait = deps.jobWaitMs ?? 3 * 60 * 60_000;
+          const idleMax = deps.jobIdleMs ?? 20 * 60_000;
+          let lastProgress = Date.now();
+          let idle = false;
           while (!over && !signal.aborted && Date.now() - since < maxWait) {
             await new Promise((r) => setTimeout(r, deps.pollMs ?? 1000));
+            if (bgEvents.some((e) => e.type !== 'status')) lastProgress = Date.now();
             yield* drain();
+            if (Date.now() - lastProgress > idleMax) {
+              idle = true;
+              break;
+            }
             if (Date.now() - shown >= 15_000) {
               shown = Date.now();
               const still = bgJobs.filter((j) => j.status === 'running');
@@ -2095,7 +2292,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           yield* drain();
           if (signal.aborted) break;
           if (!over) {
-            leftOver = `${bgJobs.filter((j) => j.status === 'running').map((j) => j.id).join(', ')} still ran after ${Math.round(maxWait / 60_000)} minutes`;
+            const ids = bgJobs.filter((j) => j.status === 'running').map((j) => j.id).join(', ');
+            leftOver = idle ? `${ids} showed no progress for ${Math.round(idleMax / 60_000)} minutes` : `${ids} still ran after ${Math.round(maxWait / 60_000)} minutes`;
             break;
           }
           convo = [...convo, ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText }] : []), { role: 'user', content: `${jobReport(untold())}\nDo the next step now with the tools — do not only say what you will do.` }];
@@ -2230,7 +2428,11 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         };
         const outcomes = new Map<(typeof jobs)[number], Awaited<ReturnType<typeof runOne>>>();
         if (together) {
-          for (const j of runnable) yield { type: 'tool', name: j.name, status: 'start' };
+          for (const j of runnable) {
+            yield { type: 'tool', name: j.name, status: 'start' };
+            const say = progressLine(j.c.name, j.args, 'start', { pictures: chatPictures.length });
+            if (say) yield { type: 'say', text: say };
+          }
           const all = await Promise.all(runnable.map(runOne));
           runnable.forEach((j, i) => outcomes.set(j, all[i]));
         }
@@ -2238,7 +2440,11 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           let result: string;
           if (j.fixed !== undefined) result = j.fixed;
           else {
-            if (!together) yield { type: 'tool', name: j.name, status: 'start' };
+            if (!together) {
+              yield { type: 'tool', name: j.name, status: 'start' };
+              const say = progressLine(j.c.name, j.args, 'start', { pictures: chatPictures.length });
+              if (say) yield { type: 'say', text: say };
+            }
             const o = outcomes.get(j) ?? (await runOne(j));
             if (o.ok) {
               toolsRan++;
@@ -2246,6 +2452,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               progress.tools.push({ label: j.name, result: o.r.text.slice(0, 400), ...(o.r.link && { link: o.r.link }) });
               keep();
               yield { type: 'tool', name: j.name, status: 'done', ...(o.r.link && { link: o.r.link }) };
+              const said = progressLine(j.c.name, j.args, 'done', { pictures: chatPictures.length });
+              if (said) yield { type: 'say', text: said };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
               failsInRow = 0;
               if (/^(write_file|append_file|replace_in_file|copy_chat_picture)$/.test(j.c.name)) {
@@ -2322,6 +2530,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         const line = `${answer.trim() ? '\n\n' : ''}**Not finished:** ${leftOver}. Press ▶ Continue to pick it up.`;
         answer += line;
         yield { type: 'token', text: line };
+        // Never just stop: ask a short question with buttons.
+        stuckButtons = stuckChoices(leftOver);
+        yield { type: 'ask', question: `I got stuck: ${leftOver}. How should I go on?`, buttons: stuckButtons };
       }
       stats = stat(model, t0, firstAt, outTokens, inTokens, genMs || undefined);
       if (signal.aborted) throw new Error('Stopped');
@@ -2455,7 +2666,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         text: stripToolNote(answer),
         ...(madeImages.length && { images: madeImages.map((i) => i.path) }),
         createdAt: new Date().toISOString(),
-        meta: { model, level, ...(verified !== undefined && { verified }), ...(stats && { stats }) },
+        meta: { model, level, ...(verified !== undefined && { verified }), ...(stats && { stats }), ...(stuckButtons && { buttons: stuckButtons, stuck: true }) },
       },
     };
     // Finished: a later retry of this message starts fresh.

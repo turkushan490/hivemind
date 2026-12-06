@@ -12,6 +12,8 @@ interface Shaped {
   chips: { key: string; kind: 'tool' | 'workflow' | 'job'; label: string; status: string; detail?: string; link?: string }[];
   notices: { kind: 'loop' | 'verify' | 'redo' | 'watch'; text: string; ok?: boolean }[];
   images: { path: string; name: string; prompt?: string }[];
+  /** What the agent told the user while working (plan, progress), in order. */
+  says: string[];
   ask?: { question: string; buttons: string[] };
   stats?: ChatStats;
   error?: string;
@@ -19,7 +21,7 @@ interface Shaped {
 }
 
 export function shape(events: ChatEvent[]): Shaped {
-  const s: Shaped = { thinking: '', text: '', chips: [], notices: [], images: [], done: false };
+  const s: Shaped = { thinking: '', text: '', chips: [], notices: [], images: [], says: [], done: false };
   const chipAt = (key: string) => s.chips.find((c) => c.key === key);
   for (const ev of events) {
     switch (ev.type) {
@@ -66,6 +68,9 @@ export function shape(events: ChatEvent[]): Shaped {
       }
       case 'watch':
         s.notices.push({ kind: 'watch', text: ev.note, ok: ev.level === 'info' });
+        break;
+      case 'say':
+        s.says.push(ev.text);
         break;
       case 'image':
         s.images.push({ path: ev.path, name: ev.name, prompt: ev.prompt });
@@ -211,6 +216,14 @@ export function TurnView({
           {n.text}
         </div>
       ))}
+      {/* What the agent told the user while working: its plan first, then a line as each part starts or finishes. */}
+      {s.says.length > 0 && (
+        <div className="space-y-0.5 border-l-2 border-indigo-500/40 pl-2 text-sm text-slate-200">
+          {s.says.map((t, i) => (
+            <div key={i} className="whitespace-pre-wrap">{t}</div>
+          ))}
+        </div>
+      )}
       {s.text ? <AnswerView text={s.text} compact /> : live && !s.error && <span className="text-sm text-slate-500">…</span>}
       {s.images.length > 0 && (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">

@@ -1,0 +1,270 @@
+// Heretic (github.com/p-e-w/heretic, AGPL-3.0): removes a model's refusals ("uncensors" it) by directional ablation with
+// an automatic parameter search. It runs as a background job INSIDE this container in its own Python environment
+// (/opt/heretic-venv, which reuses the image's PyTorch — see the Dockerfile), under /data/heretic/<job>:
+//   1. wait until no chat runs and the GPU is free (the shared GPU lock: ComfyUI, training, chats keep their turn);
+//   2. heretic <model> → a merged Hugging Face model (safetensors) in model/;
+//   3. llama.cpp's convert_hf_to_gguf.py → one GGUF (q8_0) — the merged safetensors are removed after that;
+//   4. the GGUF goes into the chosen Ollama server under the new name, so it can be picked like any other model.
+// What Heretic cannot do: it needs a transformers (safetensors) model — no GGUF in — and all weights must fit in VRAM +
+// RAM together (no disk offload); 4-bit loading (bitsandbytes) is its only quantized mode.
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { config } from '../config.js';
+
+export const HERETIC_DIR = join(config.dataDir, 'heretic');
+/** Heretic's own Python (its newer transformers stay out of the training stack). */
+const PYTHON = () => [process.env.HERETIC_PYTHON, '/opt/heretic-venv/bin/python'].find((p) => p && existsSync(p));
+/** The training stack's Python runs llama.cpp's converter (the transformers it was written for). */
+const CONVERT_PYTHON = () => [process.env.TRAINER_PYTHON, '/opt/unsloth-venv/bin/python'].find((p) => p && existsSync(p));
+const CONVERT = () => [process.env.LLAMA_CPP_CONVERT, '/opt/unsloth/llama.cpp/convert_hf_to_gguf.py'].find((p) => p && existsSync(p));
+
+export type HereticState = 'waiting' | 'running' | 'converting' | 'importing' | 'done' | 'error' | 'cancelled' | 'interrupted';
+const ACTIVE: HereticState[] = ['waiting', 'running', 'converting', 'importing'];
+export interface HereticJob {
+  id: string;
+  ownerId: string;
+  owner: string;
+  /** Hugging Face model id ("org/name") or a folder under the data folder with a transformers model. */
+  model: string;
+  /** The Ollama name of the result. */
+  name: string;
+  providerId: string;
+  trials: number;
+  /** Load in 4 bits (bitsandbytes): about a quarter of the memory, a little less exact. */
+  fourBit: boolean;
+  state: HereticState;
+  note: string;
+  trial?: number;
+  createdAt: string;
+  startedAt?: string;
+  endedAt?: string;
+  error?: string;
+}
+
+/** Whether this image carries Heretic (its packages and llama.cpp's converter). */
+export function hereticAvailable(): { ok: boolean; why?: string } {
+  if (!PYTHON()) return { ok: false, why: 'Heretic is not installed in this HiveMind (/opt/heretic-venv is missing): the Docker image has it, the Windows app does not — update to the latest image.' };
+  if (!CONVERT() || !CONVERT_PYTHON()) return { ok: false, why: "llama.cpp's convert_hf_to_gguf.py is missing, so the result can't become a GGUF." };
+  return { ok: true };
+}
+
+/** "org/name" on Hugging Face, or a folder inside the data folder. */
+export function validModelSource(model: string): boolean {
+  if (model.includes('..')) return false;
+  if (/^[A-Za-z0-9][\w.-]{0,95}\/[\w.-]{1,95}$/.test(model)) return true;
+  return model.startsWith(`${config.dataDir}/`) && existsSync(join(model, 'config.json'));
+}
+
+const jobs = new Map<string, HereticJob>();
+const aborts = new Map<string, AbortController>();
+const dirOf = (id: string) => join(HERETIC_DIR, id);
+const save = (j: HereticJob) => {
+  mkdirSync(dirOf(j.id), { recursive: true });
+  writeFileSync(join(dirOf(j.id), 'job.json'), JSON.stringify(j, null, 2));
+};
+const set = (j: HereticJob, patch: Partial<HereticJob>) => {
+  Object.assign(j, patch);
+  save(j);
+};
+
+/** Jobs from earlier runs of the server: one that was busy when it stopped is "interrupted" (start it again). */
+export function loadHereticJobs() {
+  if (!existsSync(HERETIC_DIR)) return;
+  for (const id of readdirSync(HERETIC_DIR)) {
+    try {
+      const j = JSON.parse(readFileSync(join(dirOf(id), 'job.json'), 'utf8')) as HereticJob;
+      if (ACTIVE.includes(j.state)) Object.assign(j, { state: 'interrupted', note: 'HiveMind restarted while it ran — start it again (it begins anew).' });
+      jobs.set(j.id, j);
+    } catch {
+      /* not a job folder */
+    }
+  }
+}
+
+export const listHereticJobs = (ownerId?: string) => [...jobs.values()].filter((j) => !ownerId || j.ownerId === ownerId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+export const activeHereticJobs = (ownerId?: string) => listHereticJobs(ownerId).filter((j) => ACTIVE.includes(j.state));
+
+/** What a job needs from the rest of HiveMind (tests pass fakes). */
+export interface HereticDeps {
+  /** Chats running right now: Heretic never starts next to one. */
+  chatsBusy(): number;
+  /** Take the shared GPU (waits while ComfyUI, training or a model has it); returns the release. */
+  holdGpu(signal: AbortSignal): Promise<() => void>;
+  /** Unload the models on that GPU before Heretic loads its model. */
+  freeGpu(): Promise<void>;
+  /** Run a program; every output line goes to onLine. Resolves with the exit code. */
+  run(cmd: string, args: string[], o: { cwd: string; env: Record<string, string>; signal: AbortSignal; onLine: (line: string) => void }): Promise<number>;
+  /** Put the GGUF into Ollama under this name. */
+  importGguf(file: string, name: string, signal: AbortSignal): Promise<void>;
+  /** Poll interval while it waits for chats to end (default 15 s). */
+  pollMs?: number;
+  /** Which Python runs Heretic (default: /opt/heretic-venv). */
+  python?: string;
+  /** Which Python runs the converter (default: the training stack's). */
+  convertPython?: string;
+  /** llama.cpp's converter (default: the image's). */
+  convert?: string;
+}
+
+/** The Heretic command line: fully non-interactive (every question it would ask is answered up front). */
+export function hereticArgs(j: Pick<HereticJob, 'model' | 'trials' | 'fourBit'>, outDir: string): string[] {
+  return [
+    '-m', 'heretic', j.model,
+    '--n-trials', String(j.trials),
+    '--n-startup-trials', String(Math.max(1, Math.min(30, Math.round(j.trials * 0.3)))),
+    // GPU first, the rest in RAM (accelerate's device_map); Heretic can't use disk offload.
+    '--device-map', 'auto',
+    ...(j.fourBit ? ['--quantization', 'bnb_4bit'] : []),
+    '--study-checkpoint-dir', 'checkpoints',
+    '--checkpoint-action', 'restart',
+    '--trial-index', '0',
+    '--export-strategy', 'merge',
+    '--model-action', 'save',
+    '--save-directory', outDir,
+  ];
+}
+
+/** "Running trial 12 of 100" (and similar progress lines): the trial number, or undefined. */
+export function trialOf(line: string): { n: number; of?: number } | undefined {
+  const m = /\btrial\s*#?\s*(\d+)(?:\s*(?:of|\/)\s*(\d+))?/i.exec(line);
+  return m ? { n: Number(m[1]), ...(m[2] && { of: Number(m[2]) }) } : undefined;
+}
+
+export function startHeretic(
+  o: { ownerId: string; owner: string; model: string; name: string; providerId: string; trials?: number; fourBit?: boolean },
+  deps: HereticDeps,
+): HereticJob {
+  const model = o.model.trim();
+  if (!validModelSource(model))
+    throw Object.assign(new Error('Give a Hugging Face model id like "Qwen/Qwen3-4B-Instruct-2507", or a model folder inside the data folder (with config.json). A GGUF can not be uncensored: Heretic needs the transformers (safetensors) model.'), { statusCode: 400 });
+  if (!/^[a-z0-9][a-z0-9._-]{0,60}(:[a-z0-9][a-z0-9._-]{0,40})?$/.test(o.name)) throw Object.assign(new Error('The new model name may use a-z, 0-9, . _ - (and one :tag)'), { statusCode: 400 });
+  if (activeHereticJobs().length) throw Object.assign(new Error('An uncensor job is already running — one at a time (it needs the whole GPU).'), { statusCode: 409 });
+  const j: HereticJob = {
+    id: randomUUID(),
+    ownerId: o.ownerId,
+    owner: o.owner,
+    model,
+    name: o.name,
+    providerId: o.providerId,
+    trials: Math.max(10, Math.min(500, Math.round(o.trials ?? 100))),
+    fourBit: !!o.fourBit,
+    state: 'waiting',
+    note: 'Waiting for a free GPU…',
+    createdAt: new Date().toISOString(),
+  };
+  jobs.set(j.id, j);
+  save(j);
+  const abort = new AbortController();
+  aborts.set(j.id, abort);
+  void runHeretic(j, deps, abort.signal).finally(() => aborts.delete(j.id));
+  return j;
+}
+
+export function cancelHeretic(id: string, ownerId: string): boolean {
+  const j = jobs.get(id);
+  if (!j || j.ownerId !== ownerId) return false;
+  aborts.get(id)?.abort();
+  if (ACTIVE.includes(j.state)) set(j, { state: 'cancelled', note: 'Cancelled', endedAt: new Date().toISOString() });
+  return true;
+}
+
+export async function runHeretic(j: HereticJob, deps: HereticDeps, signal: AbortSignal): Promise<void> {
+  const dir = dirOf(j.id);
+  const out = join(dir, 'model');
+  const lines: string[] = [];
+  const log = (line: string) => {
+    lines.push(line);
+    if (lines.length > 400) lines.shift();
+  };
+  let release: (() => void) | undefined;
+  try {
+    // 1. Never next to a running chat, never through ComfyUI or training: wait for both.
+    while (deps.chatsBusy() > 0 && !signal.aborted) {
+      if (j.note !== 'Waiting until no chat is running…') set(j, { note: 'Waiting until no chat is running…' });
+      await new Promise((r) => setTimeout(r, deps.pollMs ?? 15_000));
+    }
+    if (signal.aborted) return;
+    set(j, { note: 'Waiting for a free GPU…' });
+    release = await deps.holdGpu(signal);
+    await deps.freeGpu().catch(() => {});
+    set(j, { state: 'running', startedAt: new Date().toISOString(), note: `Heretic is searching (0 of ${j.trials} trials)…` });
+    const python = deps.python ?? PYTHON();
+    const convert = deps.convert ?? CONVERT();
+    const convertPython = deps.convertPython ?? CONVERT_PYTHON() ?? python;
+    if (!python || !convert) throw new Error(hereticAvailable().why ?? 'Heretic is not installed in this image');
+    const env: Record<string, string> = {
+      ...(process.env as Record<string, string>),
+      HF_HOME: process.env.HF_HOME || join(config.dataDir, 'trainer-cache', 'huggingface'),
+      PYTHONUNBUFFERED: '1',
+      TERM: 'dumb',
+    };
+    const code = await deps.run(python, hereticArgs(j, out), {
+      cwd: dir,
+      env,
+      signal,
+      onLine: (line) => {
+        log(line);
+        const t = trialOf(line);
+        if (t && t.n !== j.trial) set(j, { trial: t.n, note: `Heretic is searching (trial ${t.n} of ${t.of ?? j.trials})…` });
+      },
+    });
+    // The GPU is free again as soon as Heretic is done: converting runs on the CPU.
+    release();
+    release = undefined;
+    if (signal.aborted) return;
+    if (code !== 0 || !existsSync(join(out, 'config.json')))
+      throw new Error(`Heretic stopped (exit ${code}): ${lines.filter((l) => /error|exception|out of memory|offload/i.test(l)).slice(-3).join(' | ') || lines.slice(-2).join(' | ') || 'no output'}`);
+
+    // 3. One GGUF (q8_0: llama.cpp's converter writes it directly, close to the original quality).
+    set(j, { state: 'converting', note: 'Converting the result to GGUF…' });
+    const gguf = join(dir, `${j.name.replace(/[:/]/g, '-')}.q8_0.gguf`);
+    const conv = await deps.run(convertPython || python, [convert, out, '--outfile', gguf, '--outtype', 'q8_0'], { cwd: dir, env, signal, onLine: log });
+    if (signal.aborted) return;
+    if (conv !== 0 || !existsSync(gguf)) throw new Error(`Converting to GGUF failed (exit ${conv}): ${lines.slice(-2).join(' | ')}`);
+    rmSync(out, { recursive: true, force: true });
+
+    // 4. Into Ollama: picked like any other model from now on.
+    set(j, { state: 'importing', note: `Importing into Ollama as ${j.name}…` });
+    await deps.importGguf(gguf, j.name, signal);
+    set(j, { state: 'done', note: `Ready: ${j.name} — pick it like any other model.`, endedAt: new Date().toISOString() });
+  } catch (e) {
+    if (signal.aborted) return;
+    set(j, { state: 'error', error: (e as Error).message.slice(0, 1000), note: (e as Error).message.slice(0, 300), endedAt: new Date().toISOString() });
+  } finally {
+    release?.();
+    try {
+      writeFileSync(join(dir, 'heretic.log'), lines.join('\n'));
+    } catch {
+      /* the folder is gone */
+    }
+  }
+}
+
+/** The real "run a program": output lines (stdout + stderr, also \r progress lines) to onLine. */
+export function runProcess(cmd: string, args: string[], o: { cwd: string; env: Record<string, string>; signal: AbortSignal; onLine: (line: string) => void }): Promise<number> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const kill = () => child.kill('SIGTERM');
+    o.signal.addEventListener('abort', kill, { once: true });
+    let rest = '';
+    const feed = (b: Buffer) => {
+      rest += b.toString('utf8');
+      const parts = rest.split(/[\r\n]+/);
+      rest = parts.pop() ?? '';
+      for (const p of parts) if (p.trim()) o.onLine(p.replace(/\x1b\[[0-9;]*[A-Za-z]/g, ''));
+    };
+    child.stdout.on('data', feed);
+    child.stderr.on('data', feed);
+    child.on('error', (e) => {
+      o.onLine(`could not start: ${e.message}`);
+      resolve(-1);
+    });
+    child.on('close', (code) => {
+      if (rest.trim()) o.onLine(rest);
+      o.signal.removeEventListener('abort', kill);
+      resolve(code ?? -1);
+    });
+  });
+}

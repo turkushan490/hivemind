@@ -68,6 +68,105 @@ export function Models({ active, canEdit = true }: { active: boolean; canEdit?: 
     <div className="space-y-4">
       <ModelTagsPanel active={active} canEdit={canEdit} />
       <Downloads active={active} />
+      {canEdit && <Uncensor active={active} />}
+    </div>
+  );
+}
+
+interface HereticJobView {
+  id: string;
+  model: string;
+  name: string;
+  state: string;
+  note: string;
+  trial?: number;
+  trials: number;
+  error?: string;
+}
+
+/**
+ * "Uncensor (Heretic)": a Hugging Face (safetensors) model or a model folder in /data → Heretic removes its refusals in
+ * the background (it waits for a free GPU and for chats to end) → GGUF → into Ollama under the new name.
+ */
+function Uncensor({ active }: { active: boolean }) {
+  const [info, setInfo] = useState<{ available: { ok: boolean; why?: string }; jobs: HereticJobView[] }>();
+  const [hosts, setHosts] = useState<ProviderInfo[]>([]);
+  const [model, setModel] = useState('');
+  const [name, setName] = useState('');
+  const [hostId, setHostId] = useState('');
+  const [trials, setTrials] = useState(100);
+  const [fourBit, setFourBit] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const load = () => api<typeof info>('/api/heretic', { quiet: true }).then(setInfo, () => setInfo(undefined));
+  useEffect(() => {
+    if (!active) return;
+    void load();
+    void api<ProviderInfo[]>('/api/providers', { quiet: true }).then((l) => setHosts(l.filter((p) => p.kind === 'ollama' && p.enabled && !p.cpuOnly)), () => {});
+    const t = setInterval(() => void load(), 5000);
+    return () => clearInterval(t);
+  }, [active]);
+  if (!info) return null;
+  const suggested = model.split('/').pop()?.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 50);
+  const start = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api('/api/heretic', { body: { model: model.trim(), name: (name || `${suggested}-heretic`).trim(), providerId: hostId || hosts[0]?.id, trials, fourBit } });
+      toast('Uncensoring started — it waits for a free GPU. Follow it here or on the Activity page.', 'ok');
+      void load();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="card space-y-3">
+      <div>
+        <h3 className="font-semibold">Uncensor (Heretic)</h3>
+        <p className="text-xs text-slate-400">
+          Removes a model's refusals with <a className="underline" href="https://github.com/p-e-w/heretic" target="_blank" rel="noreferrer">Heretic</a>, then converts it to GGUF and adds it to Ollama. It needs the
+          Hugging Face (safetensors) model, not a GGUF. The whole model must fit in GPU memory + RAM together (4-bit loading takes about a quarter). It runs in the background, waits for a free GPU and never starts while a chat runs; a 4B model takes about 30–60 minutes.
+        </p>
+      </div>
+      {!info.available.ok && <div className="text-sm text-amber-300">{info.available.why}</div>}
+      {info.available.ok && (
+        <form className="grid gap-2 sm:grid-cols-2" onSubmit={start}>
+          <input className="input" placeholder="Hugging Face model, e.g. Qwen/Qwen3-4B-Instruct-2507" value={model} onChange={(e) => setModel(e.target.value)} required />
+          <input className="input" placeholder={suggested ? `${suggested}-heretic` : 'new model name'} value={name} onChange={(e) => setName(e.target.value)} />
+          <select className="input" value={hostId} onChange={(e) => setHostId(e.target.value)}>
+            {hosts.map((h) => (
+              <option key={h.id} value={h.id}>
+                Into {h.name}
+              </option>
+            ))}
+          </select>
+          <div className="flex items-center gap-3 text-sm">
+            <label className="flex items-center gap-1">
+              Trials <input className="input w-20" type="number" min={10} max={500} value={trials} onChange={(e) => setTrials(Number(e.target.value) || 100)} />
+            </label>
+            <label className="flex items-center gap-1" title="Load the model in 4 bits: a quarter of the memory, for big models">
+              <input type="checkbox" checked={fourBit} onChange={(e) => setFourBit(e.target.checked)} /> 4-bit
+            </label>
+            <button className="btn ml-auto" disabled={busy || !model.trim()}>
+              Uncensor
+            </button>
+          </div>
+        </form>
+      )}
+      {info.jobs.length > 0 && (
+        <ul className="space-y-1 text-sm">
+          {info.jobs.map((j) => (
+            <li key={j.id} className="flex items-center gap-2">
+              <span className="font-mono text-xs">{j.name}</span>
+              <span className={j.state === 'error' ? 'text-red-300' : j.state === 'done' ? 'text-emerald-300' : 'text-slate-300'}>{j.note}</span>
+              {['waiting', 'running', 'converting', 'importing'].includes(j.state) && (
+                <button className="ml-auto text-xs text-red-300 hover:underline" onClick={() => void api(`/api/heretic/${j.id}`, { method: 'DELETE' }).then(load)}>
+                  Cancel
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

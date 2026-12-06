@@ -77,6 +77,19 @@ RUN /opt/unsloth-venv/bin/pip install --no-cache-dir --quiet --target /opt/voice
 # /data/whisper/fast from Settings → Voice.
 RUN /opt/unsloth-venv/bin/pip install --no-cache-dir --quiet --target /opt/voice-lib --no-deps faster-whisper==1.2.1 ctranslate2==4.9.0  && rm -rf /opt/voice-lib/bin && PYTHONPATH=/opt/voice-lib:/opt/kokoro-lib /opt/unsloth-venv/bin/python -c 'import sys, types; sys.modules.setdefault("av", types.ModuleType("av")); import yaml, tqdm, onnxruntime, ctranslate2, faster_whisper; print("fast speech ok", ctranslate2.__version__, faster_whisper.__version__)'
 COPY server/voice/worker.py ./server/voice/worker.py
+# Heretic (AGPL-3.0, github.com/p-e-w/heretic): Settings → Models → "Uncensor (Heretic)". Its own venv, so its newer
+# transformers never touch the training stack; a .pth puts the training stack's packages BEHIND it, so pip sees the
+# image's PyTorch/CUDA as installed and does not download a second one. Optional: if it can't be installed, the image
+# still builds and the page says Heretic is missing.
+ARG HERETIC_VERSION=2.1.0
+RUN ( /opt/unsloth-venv/bin/python -m venv /opt/heretic-venv \
+   && SP_BASE=$(/opt/unsloth-venv/bin/python -c 'import site; print(site.getsitepackages()[0])') \
+   && SP_NEW=$(/opt/heretic-venv/bin/python -c 'import site; print(site.getsitepackages()[0])') \
+   && echo "$SP_BASE" > "$SP_NEW/zz-training-stack.pth" \
+   && /opt/heretic-venv/bin/pip install --no-cache-dir --quiet "heretic-llm==${HERETIC_VERSION}" \
+   && /opt/heretic-venv/bin/python -c 'import torch, transformers, accelerate, optuna, lm_eval, questionary, heretic; print("heretic ok", transformers.__version__, "torch", torch.__version__)' \
+   && du -sh /opt/heretic-venv ) \
+ || (rm -rf /opt/heretic-venv && echo 'heretic: NOT installed in this image')
 # The Shell block's sandbox (HiveBot H18): build and run code, make Windows .exe files without Windows. Go and the .NET 8
 # SDK cross-build for Windows, Wine (64-bit) + Xvfb start an .exe headless, PowerShell 7 for pwsh scripts.
 ARG PWSH_VERSION=7.4.6

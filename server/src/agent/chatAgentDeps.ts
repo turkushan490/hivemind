@@ -64,6 +64,23 @@ async function* streamModel(ownerId: string, modelId: string, req: ChatRequest, 
   }
 }
 
+/** A GPU model whose GPU something else holds right now (ComfyUI drawing, training, another model): the director steps in. */
+async function gpuBusy(ownerId: string, modelId: string): Promise<boolean> {
+  const split = splitModelId(modelId);
+  if (!split) return false;
+  const provider = await resolverFor(need(ownerId))(split.providerId);
+  if (!provider.local || provider.exclusive === false) return false;
+  return hostBusy(provider.hostKey);
+}
+
+/** A model on a local server that shares its GPU (not CPU-only, not side by side): ComfyUI can unload it. */
+async function isGpuModel(ownerId: string, modelId: string): Promise<boolean> {
+  const split = splitModelId(modelId);
+  if (!split) return false;
+  const provider = await resolverFor(need(ownerId))(split.providerId);
+  return !!provider.local && provider.exclusive !== false && !/(^|\/)hivemind-desk-/i.test(split.model);
+}
+
 /** Take a GPU model off the GPU right away (a CPU or cloud model: nothing to do). */
 async function freeGpu(ownerId: string, modelId: string): Promise<boolean> {
   const split = splitModelId(modelId);
@@ -190,6 +207,8 @@ export function defaultChatDeps(): ChatAgentDeps {
     tools: (o) => chatTools({ user: need(o.ownerId), chat: o.chat, model: o.model, chatPictures: o.chatPictures, designWorkflow, reviewShots: o.reviewShots, writeCode: o.writeCode }),
     progress: fileProgressStore(),
     freeGpu,
+    gpuBusy,
+    isGpuModel,
     modelSize: async (ownerId, modelId) => {
       const i = await info(ownerId, modelId).catch(() => undefined);
       const size = (i?.mi as { size?: number; sizeBytes?: number } | undefined)?.size ?? (i?.mi as { sizeBytes?: number } | undefined)?.sizeBytes;

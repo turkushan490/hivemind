@@ -22,11 +22,16 @@ describe('HiveMind map and chat Markdown copies', () => {
       ] as never,
     });
     store.appendMessage('u1', open.id, { role: 'user', text: 'hi' });
+    const { db } = await import('../src/db/index.js');
+    await import('../src/services/skills.js');
+    db.prepare("INSERT INTO skills (id, owner_id, name, folder, hidden) VALUES ('s1', 'u1', 'Normal skill', 'skills/s1', 0), ('s2', 'u1', 'Locked skill', 'skills/s2', 1)").run();
     const all = (await app.inject({ method: 'GET', url: '/api/map', headers: bearer() })).json() as { nodes: { id: string; kind: string; lock?: string; info: string }[]; links: unknown[]; tree: { label: string }[] };
     expect(all.nodes.find((n) => n.id === `chat:${locked.id}`)?.lock).toBe('locked');
     // Unlock mode is off: the unlocked area is not on the map at all.
     expect(all.nodes.some((n) => n.id === `chat:${open.id}` || n.id === 'hub:unlocked')).toBe(false);
     expect((await app.inject({ method: 'GET', url: `/api/chats/${open.id}/map`, headers: bearer() })).statusCode).toBe(403);
+    expect(all.nodes.some((n) => n.id === 'skill:s1')).toBe(true);
+    expect(all.nodes.some((n) => n.id === 'skill:s2')).toBe(false);
     expect(all.nodes.some((n) => n.id === 'model:ollama/qwen3.5:4b')).toBe(true);
     expect(all.nodes.some((n) => n.id === 'tool:Browser tests' && n.kind === 'helper')).toBe(true);
     expect(all.tree.map((t) => t.label)).toEqual(['Locked chats', 'Projects', 'Workflows', 'Models', 'Skills']);

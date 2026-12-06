@@ -293,9 +293,11 @@ export function hiveMap(user: User): HiveMap {
     const id = add({ id: `workflow:${w.id}`, label: w.name, kind: 'workflow', size: 7, info: `Workflow "${w.name}"${w.folder ? ` in ${w.folder}` : ''}`, link: `/?tab=canvas&canvas=${w.id}` });
     links.push({ source: hubs.workflows, target: id, weight: 1 });
   }
-  const skills = db.prepare('SELECT id, name, description FROM skills WHERE owner_id = ? ORDER BY name').all(user.id) as { id: string; name: string; description: string }[];
+  // Locked (hidden) skills belong to the unlocked area: only while unlocked, and only their name.
+  const hasHidden = (db.prepare('PRAGMA table_info(skills)').all() as { name: string }[]).some((c) => c.name === 'hidden');
+  const skills = db.prepare(`SELECT id, name, description${hasHidden ? ', hidden' : ', 0 AS hidden'} FROM skills WHERE owner_id = ?${hasHidden && !open ? ' AND (hidden IS NULL OR hidden = 0)' : ''} ORDER BY name`).all(user.id) as { id: string; name: string; description: string; hidden: number | null }[];
   for (const s of skills) {
-    const id = add({ id: `skill:${s.id}`, label: s.name, kind: 'skill', size: 6, info: `Skill "${s.name}"${s.description ? ` — ${s.description.slice(0, 160)}` : ''}`, link: '/?tab=skills' });
+    const id = add({ id: `skill:${s.id}`, label: s.name, kind: 'skill', size: 6, ...(s.hidden && { lock: 'unlocked' as const }), info: s.hidden ? `Locked skill "${s.name}" (unlocked area)` : `Skill "${s.name}"${s.description ? ` — ${s.description.slice(0, 160)}` : ''}`, link: '/?tab=skills' });
     links.push({ source: hubs.skills, target: id, weight: 1 });
   }
   const month = (iso: string) => iso.slice(0, 7);

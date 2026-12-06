@@ -431,7 +431,7 @@ export const verdictText = (n: number, v: PictureVerdict) =>
     ? `picture ${n}: ✓ checked, looks right${v.seen ? ` (${v.seen})` : ''}`
     : v.ok === false
       ? `picture ${n}: ✕ WRONG — ${v.problems.join('; ') || 'does not show what was asked'}${v.seen ? ` (the checker sees: ${v.seen})` : ''}. Do NOT use it: make it again with make_pictures and "redo": ${n} (that keeps its model, LoRAs, negative and subject — only write a better prompt that fixes this) and let it be checked again.`
-      : `picture ${n}: ? could not be checked`;
+      : `picture ${n}: ? NOT checked (the checker gave no answer) — nobody knows yet whether it is right. Never tell the user it passed or failed: call check_picture for it again, and only use it once it passed.`;
 
 const CREATURE = /pok[eé]mon|creature|animal|monster|beast|dragon|\bcat\b|\bdog\b|snorlax|pikachu/i;
 const SFW_NEG = 'nsfw, nude, naked, nipples, areola, genitals, penis, pussy, sex, sexual, suggestive, erotic, cum, fluids, drool, navel, cleavage, underwear, lingerie';
@@ -565,6 +565,20 @@ export function compactSteps(messages: ChatMessage[], from: number): ChatMessage
     }
     return m;
   });
+}
+
+/** Files a final answer says were changed (a claim word on the same line) that no tool wrote this turn. */
+export function falseFileClaims(text: string, written: Set<string>): string[] {
+  const out = new Set<string>();
+  for (const line of stripToolNote(text).split('\n')) {
+    if (!/\b(updated|replaced|copied|written|wrote|saved|created|added|changed|modified|regenerated)\b/i.test(line)) continue;
+    if (/\b(not|never|remain|remains|unchanged|as they were|kept)\b/i.test(line)) continue;
+    for (const m of line.matchAll(/(?:^|[\s`'"(*])((?:[\w-]+\/)*[\w-]+\.(?:png|jpe?g|webp|gif|html?|css|js|ts|json|md))\b/gi)) {
+      const f = m[1].toLowerCase();
+      if (![...written].some((w) => w === f || w.endsWith('/' + f))) out.add(m[1]);
+    }
+  }
+  return [...out].slice(0, 8);
 }
 
 /** An answer that says it made or wrote files, projects or links. */
@@ -1008,7 +1022,11 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     let lastStyle: { style?: import('./chatImages.js').PictureStyle; subject: string } | undefined;
     // Pictures that failed their check and were not remade yet: the agent may not finish while there are any.
     const wrongPics = new Map<number, string>();
+    // Pictures the checker could not judge: the agent must check them again before it calls them right or wrong.
+    const uncheckedPics = new Set<number>();
     const noteVerdict = (n: number, v: PictureVerdict) => {
+      if (v.ok === undefined) uncheckedPics.add(n);
+      else uncheckedPics.delete(n);
       if (v.ok === false) wrongPics.set(n, v.problems.join('; ') || 'does not show what was asked');
       else if (v.ok === true) wrongPics.delete(n);
     };
@@ -1026,27 +1044,30 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       if (!images.length) return { problems: [] };
       const refPic = (refN ? chatPictures.find((x) => x.n === refN) : undefined) ?? (goodRef && goodRef.n !== pic.n ? goodRef : undefined);
       const ref = refPic ? deps.pictures(ownerId, [refPic.path]) : pictures.slice(0, 1);
-      const raw = await collect(
-        deps,
-        ownerId,
-        checker,
-        {
-          model: checker,
-          think: false,
-          temperature: 0.1,
-          maxTokens: 500,
-          messages: [
-            { role: 'system', content: PICTURE_CHECK },
-            {
-              role: 'user',
-              content: `${ref.length ? 'The FIRST image is the REFERENCE: it shows the subject the way it really looks. The LAST image is the NEW picture to check.\n' : 'There is no reference picture: judge the NEW picture on its own.\n'}It must show: ${subject || pic.prompt || 'what the prompt says'}\nThe prompt it was made from: ${(pic.prompt ?? '').slice(0, 1200)}\n${sfw ? 'These pictures MUST be safe for work: any nudity or sexual content makes it wrong.' : 'This chat allows adult content: do not fail a picture for nudity (still report "nsfw" honestly).'} Check the NEW picture.`,
-              images: [...ref, ...images],
-            },
-          ],
-        },
-        signal,
-      ).catch(() => '');
-      const v = parseVerdict(raw, sfw);
+      const ask = (maxTokens: number, extra: string) =>
+        collect(
+          deps,
+          ownerId,
+          checker,
+          {
+            model: checker,
+            think: false,
+            temperature: 0.1,
+            maxTokens,
+            messages: [
+              { role: 'system', content: PICTURE_CHECK },
+              {
+                role: 'user',
+                content: `${ref.length ? 'The FIRST image is the REFERENCE: it shows the subject the way it really looks. The LAST image is the NEW picture to check.\n' : 'There is no reference picture: judge the NEW picture on its own.\n'}It must show: ${subject || pic.prompt || 'what the prompt says'}\nThe prompt it was made from: ${(pic.prompt ?? '').slice(0, 1200)}\n${sfw ? 'These pictures MUST be safe for work: any nudity or sexual content makes it wrong.' : 'This chat allows adult content: do not fail a picture for nudity (still report "nsfw" honestly).'} Check the NEW picture.${extra}`,
+                images: [...ref, ...images],
+              },
+            ],
+          },
+          signal,
+        ).catch(() => '');
+      // Vision models that think anyway (qwen3-vl) can spend a small budget before the JSON: room enough, and one retry.
+      let v = parseVerdict(await ask(2000, ''), sfw);
+      if (v.ok === undefined && !signal.aborted) v = parseVerdict(await ask(3000, '\nKeep any thinking very short and answer with the JSON at once.'), sfw);
       if (v.ok === true && !goodRef) goodRef = pic;
       return v;
     };
@@ -1281,6 +1302,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let jobWaits = 0;
       let remakeNudges = 0;
       const writes = new Map<string, number>();
+      // Every project path a tool really wrote this turn: a final answer that claims other files is told to fix that.
+      const written = new Set<string>();
+      let checkNudges = 0;
+      let claimNudges = 0;
       const nudges: string[] = [];
       const skillNames = ctx.skills.map((s) => s.name);
       const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && { step, maxSteps }), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
@@ -1529,6 +1554,36 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           continue;
         }
         // It is done talking but its background jobs (pictures) still run: wait for them, then tell it what came out.
+        // It wants to finish while some pictures could not be checked: check them first, never guess the outcome.
+        if (!signal.aborted && !looped && !calls.size && tools.length && checkNudges < 1 && uncheckedPics.size && !bgJobs.some((j) => j.status === 'running') && step < maxSteps) {
+          checkNudges++;
+          const list = [...uncheckedPics].join(', ');
+          yield { type: 'watch', level: 'warn', note: `Picture${uncheckedPics.size > 1 ? 's' : ''} ${list} could not be checked — sending the agent back to check ${uncheckedPics.size > 1 ? 'them' : 'it'} first` };
+          convo = [
+            ...convo,
+            ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText }] : []),
+            { role: 'user', content: `Not done yet: picture${uncheckedPics.size > 1 ? 's' : ''} ${list} could NOT be checked, so nobody knows if ${uncheckedPics.size > 1 ? 'they are' : 'it is'} right. Call check_picture for each one now. Remake the wrong ones, copy the good ones in with copy_chat_picture, then write the summary — only what the tool results say.` },
+          ];
+          answer = '';
+          yield { type: 'redo', note: 'some pictures were not checked — checking them first' };
+          continue;
+        }
+        // The final answer says it changed files that no tool wrote this turn: make it do the work or tell the truth.
+        if (!signal.aborted && !looped && !calls.size && tools.length && toolsRan && claimNudges < 1 && step < maxSteps) {
+          const claimed = falseFileClaims(stepText, written);
+          if (claimed.length) {
+            claimNudges++;
+            yield { type: 'watch', level: 'warn', note: `It said it changed ${claimed.join(', ')}, but no tool wrote ${claimed.length > 1 ? 'those files' : 'that file'} — told it to do it or say it was not done` };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              { role: 'user', content: `Watchdog: your answer says you changed ${claimed.join(', ')}, but no tool wrote ${claimed.length > 1 ? 'those files' : 'that file'} in this turn — that is not true. Do that work now with the tools (write_file, copy_chat_picture…) and also do every part of the task you skipped, or else tell the user plainly that it was NOT done. Only describe what the tool results say.` },
+            ];
+            answer = '';
+            yield { type: 'redo', note: 'it claimed file changes that never happened — fixing that' };
+            continue;
+          }
+        }
         // It wants to finish while pictures failed their check and were never remade: send it back to remake them.
         if (!signal.aborted && !looped && !calls.size && tools.length && remakeNudges < 2 && wrongPics.size && !bgJobs.some((j) => j.status === 'running') && step < maxSteps) {
           remakeNudges++;
@@ -1630,6 +1685,11 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               yield { type: 'tool', name: j.name, status: 'done', ...(o.r.link && { link: o.r.link }) };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
               failsInRow = 0;
+              if (/^(write_file|append_file|copy_chat_picture)$/.test(j.c.name)) {
+                const m = /(?:to|Wrote|Added \d+ lines to) ([^\s]+?\.[a-z0-9]+)\b/i.exec(o.r.text);
+                const path = typeof j.args.path === 'string' && j.args.path.trim() ? j.args.path.trim() : m?.[1];
+                if (path) written.add(path.replace(/^\.?\//, '').toLowerCase());
+              }
               if (j.c.name === 'write_file') {
                 const key = `${String(j.args.project ?? '')}|${String(j.args.path ?? '')}`;
                 const n = (writes.get(key) ?? 0) + 1;

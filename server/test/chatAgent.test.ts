@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { agentHistory, buttonText, guardCreature, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { agentHistory, buttonText, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
 const SETTINGS: ChatModelSettings = {
@@ -654,6 +654,21 @@ describe('chat agent — tools', () => {
     expect(stripToolNote('Done.\n\n[Tools that really ran for this answer: Creating project X ✓]')).toBe('Done.');
     expect(stripToolNote('Done.\n\n(HiveMind note, not to be repeated: tools that really ran for this answer: a ✓)')).toBe('Done.');
     expect(stripToolNote('Plain [link](x) text')).toBe('Plain [link](x) text');
+  });
+  it('finds files the answer claims to have changed that no tool wrote', () => {
+    const answer = [
+      'images/sleeping.png: Updated with the verified result.',
+      '- images/picture-24.png: Replaced with the new version.',
+      'The website files (index.html, game.html) remain as they were.',
+      'Copied picture 3 to images/eating.png.',
+    ].join('\n');
+    expect(falseFileClaims(answer, new Set(['images/eating.png']))).toEqual(['images/sleeping.png', 'images/picture-24.png']);
+    expect(falseFileClaims(answer, new Set(['images/eating.png', 'images/sleeping.png', 'images/picture-24.png']))).toEqual([]);
+  });
+  it('an unchecked picture is never reported as passed or failed', () => {
+    const t = verdictText(24, { problems: [] });
+    expect(t).toMatch(/NOT checked/);
+    expect(t).toMatch(/check_picture/);
   });
   it('make_pictures can use a checkpoint with LoRAs; list_image_models finds them by name', async () => {
     const all = { checkpoints: ['realgood/waiIllustriousSDXL_v170.safetensors', 'flux/klein.safetensors'], loras: ['char/Snorlax.safetensors', 'char/good/Snorlax__-_Pokemon_Illustrious.safetensors', 'style/Dramatic Lighting Slider.safetensors'] };

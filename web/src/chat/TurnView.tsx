@@ -156,12 +156,15 @@ export function TurnView({
   live,
   onAnswer,
   onRetry,
+  onContinue,
   onOpenImage,
 }: {
   events: ChatEvent[];
   live?: boolean;
   onAnswer?: (answer: string) => void;
   onRetry?: () => void;
+  /** Set when this answer stopped before it was finished: picks it up without redoing what is done. */
+  onContinue?: () => void;
   onOpenImage?: (path: string) => void;
 }) {
   const s = shape(events);
@@ -221,6 +224,11 @@ export function TurnView({
       {s.error && (
         <div className="flex items-start gap-2 rounded-md border border-red-800 bg-red-950/40 p-2 text-xs text-red-200">
           <span className="flex-1">{s.error}</span>
+          {onContinue && !live && (
+            <button className="shrink-0 rounded border border-emerald-700 px-2 py-0.5 text-emerald-200 hover:bg-emerald-900/40" onClick={onContinue} title="Go on from where it stopped — keeps what is already done">
+              ▶ Continue
+            </button>
+          )}
           {onRetry && !live && (
             <button className="shrink-0 rounded border border-red-700 px-2 py-0.5 hover:bg-red-900/50" onClick={onRetry}>
               ↻ Try again
@@ -258,8 +266,13 @@ export function TurnView({
                 {copied ? '✓ Copied' : '⧉ Copy'}
               </button>
             )}
+            {onContinue && !s.error && (
+              <button className="rounded px-1.5 py-0.5 text-xs text-emerald-400/80 hover:bg-[#21262d] hover:text-emerald-200" onClick={onContinue} title="Go on from where it stopped — keeps what is already done">
+                ▶ Continue
+              </button>
+            )}
             {onRetry && !s.error && (
-              <button className="rounded px-1.5 py-0.5 text-xs text-slate-500 hover:bg-[#21262d] hover:text-slate-200" onClick={onRetry} title="Answer this again">
+              <button className="rounded px-1.5 py-0.5 text-xs text-slate-500 hover:bg-[#21262d] hover:text-slate-200" onClick={onRetry} title="Answer this again from scratch">
                 ↻ Retry
               </button>
             )}

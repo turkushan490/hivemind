@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { agentHistory, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { agentHistory, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
 const SETTINGS: ChatModelSettings = {
@@ -1020,5 +1021,180 @@ describe('chat agent — room in a long tool loop', () => {
     expect(out[4]).toBe(msgs[4]);
     expect(out[5]).toBe(msgs[5]);
     expect(out[1]).toBe(msgs[1]);
+  });
+});
+
+// The request of 2026-12-06 that "made one image, then stopped": a game change that also asked for pictures was
+// planned as a picture-only turn (no tools), wrote 16 prompts, made only 1 picture and never touched the code.
+const GAME_ASK =
+  "Okay, the game is functioning now, but I want the game to be feeding Snorlax, the food. Like I grab a feeder and he gets happy or unhappy depending on the food and it's going to be a random. And I need to score like 10 plus food. Every time I feed him one, he should get plus two and he should be happy. If there's images needed for this, make images also.";
+
+describe('chat agent — pictures that are part of code work', () => {
+  it('a game change that also wants pictures is a tool turn, not a picture-only turn', () => {
+    expect(picturesForWork(GAME_ASK)).toBe(true);
+    const p = heuristicPlan(GAME_ASK, false);
+    expect(p.action).toBe('answer');
+    expect(p.why).toBe('pictures for the work');
+    // Plain picture requests stay picture turns.
+    expect(heuristicPlan('make 4 pictures of snorlax playing a game', false).action).toBe('images');
+    expect(heuristicPlan('make an image of a cat', false).action).toBe('images');
+  });
+  it('even when the planner says "images", the agent with its tools does the work (no picture-only turn)', async () => {
+    let made = 0;
+    const m = fakeModels({ plan: '{"level":"normal","action":"images","count":1}', answers: ['I added the feeding mechanic.'] });
+    const evs = await turn(GAME_ASK, deps({ stream: m.stream, makeImages: async () => void made++ }));
+    expect(made).toBe(0);
+    expect(evs.some((e) => e.type === 'tool' && /Making \d+ picture/.test(e.name))).toBe(false);
+    expect(done(evs).message.text).toBe('I added the feeding mechanic.');
+  });
+});
+
+describe('chat agent — ▶ Continue', () => {
+  const stopped = (text: string, events: ChatEvent[], meta: ChatTurnMessage['meta'] = {}, images?: string[]) => ({ ...msg('assistant', text, images), meta, events });
+
+  it('builds the done-summary from the stopped turn: tools, links, failures, pictures, error, how it ended', () => {
+    const turnMsg = stopped(
+      'I wrote the page and started on the game',
+      [
+        { type: 'tool', name: 'Writing index.html', status: 'start' },
+        { type: 'tool', name: 'Writing index.html', status: 'done', link: '/api/projects/preview/x/index.html' },
+        { type: 'tool', name: 'Testing Snorlax Web in a browser', status: 'done' },
+        { type: 'tool', name: 'Testing Snorlax Web in a browser', status: 'done' },
+        { type: 'tool', name: 'Writing js/game.js', status: 'error', detail: 'disk full' },
+        { type: 'image', path: 'chats/c1/picture-1.png', name: 'picture-1.png', prompt: 'a berry' },
+        { type: 'error', message: 'Stopped.' },
+      ],
+      { error: 'Stopped.' },
+    );
+    const c = continueFrom(msg('user', 'rebuild the site'), turnMsg);
+    expect(c.request).toBe('rebuild the site');
+    expect(c.reason).toBe('Stopped.');
+    expect(c.madeImages).toBe(1);
+    expect(c.summary).toContain('- Writing index.html — /api/projects/preview/x/index.html');
+    expect(c.summary).toContain('Testing Snorlax Web in a browser (2x)');
+    expect(c.summary).toContain('Writing js/game.js: disk full');
+    expect(c.summary).toContain('picture-1.png — a berry');
+    expect(c.summary).toContain('«I wrote the page and started on the game»');
+  });
+
+  it('knows why a turn is unfinished (error, out of steps, fewer pictures than prompts) and when it is done', () => {
+    expect(turnUnfinished({ role: 'assistant', meta: { error: RESTART_STOP } })).toBe(RESTART_STOP);
+    expect(turnUnfinished({ role: 'assistant', events: [{ type: 'watch', level: 'info', note: 'Used all 20 tool steps — it writes a summary' }] })).toMatch(/tool steps/);
+    expect(turnUnfinished({ role: 'assistant', text: '```prompt\na\n```\n```prompt\nb\n```', images: ['p1.png'] })).toMatch(/made 1 of the 2/);
+    expect(turnUnfinished({ role: 'assistant', text: 'All done.', events: [{ type: 'tool', name: 'Writing a', status: 'done' }] })).toBeUndefined();
+    expect(turnUnfinished({ role: 'assistant', meta: { buttons: ['Yes'] } })).toBeUndefined();
+  });
+
+  it('a continue turn never asks first or splits into jobs, gets the summary, and works on what is left', async () => {
+    const m = fakeModels({
+      plan: '{"level":"normal","action":"ask","unclear":"messy","question":"Which one?","buttons":["A","B"],"tasks":["fix menu","fix game"]}',
+      answers: ['Finished the game part.'],
+    });
+    const prevUser = msg('user', 'fix the menu and make the game work');
+    const prev = stopped('Fixed the menu.', [{ type: 'tool', name: 'Writing index.html', status: 'done' }, { type: 'watch', level: 'info', note: 'Used all 20 tool steps — it writes a summary of what it did and what is left' }]);
+    const from = continueFrom(prevUser, prev);
+    const evs = await collect(
+      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: { ...msg('user', '▶ Continue'), meta: { continueFrom: prev.id } }, attachments: [], signal: new AbortController().signal, continueFrom: from },
+      deps({ stream: m.stream }),
+    );
+    expect(evs.some((e) => e.type === 'ask')).toBe(false);
+    expect(evs.some((e) => e.type === 'job')).toBe(false);
+    const answer = m.reqs.find((r) => isAnswer(r, 'p/normal'))!;
+    const sys = String(answer.req.messages[0].content);
+    expect(sys).toContain('THE USER PRESSED "CONTINUE"');
+    expect(sys).toContain('- Writing index.html');
+    expect(sys).toContain('«fix the menu and make the game work»');
+    expect(sys).toMatch(/Do ONLY what is still left/);
+    expect(String(answer.req.messages.at(-1)!.content)).toMatch(/Continue: finish the request that stopped/);
+    expect(done(evs).message.text).toBe('Finished the game part.');
+  });
+
+  it('a picture turn that made 1 of 4: continue makes only the 3 missing pictures with the prompts it already wrote', async () => {
+    const m = fakeModels({ plan: '{"level":"normal","action":"images","count":4}' });
+    const prevUser = msg('user', 'make 4 pictures of a cat');
+    const prev = stopped(
+      ['one', 'two', 'three', 'four'].map((p) => `\`\`\`prompt\ncat ${p}\n\`\`\``).join('\n'),
+      [{ type: 'image', path: 'chats/c1/picture-1.png', name: 'picture-1.png', prompt: 'cat one' }, { type: 'tool', name: 'Making 4 pictures', status: 'error', detail: 'ComfyUI went away' }],
+      { error: 'ComfyUI went away' },
+      ['chats/c1/picture-1.png'],
+    );
+    let got: string[] = [];
+    const evs = await collect(
+      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: [], signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
+      deps({
+        stream: m.stream,
+        makeImages: async (o) => {
+          got = o.prompts;
+          o.prompts.forEach((p, i) => o.onImage({ path: `chats/c1/picture-${i + 2}.png`, name: `picture-${i + 2}.png`, prompt: p }));
+        },
+      }),
+    );
+    expect(got).toEqual(['cat two', 'cat three', 'cat four']);
+    // No answer model call: the prompts were already written.
+    expect(m.reqs.filter((r) => r.modelId !== 'p/plan')).toHaveLength(0);
+    expect(evs.some((e) => e.type === 'tool' && e.name === 'Making 3 pictures')).toBe(true);
+    expect(done(evs).message.images).toEqual(['chats/c1/picture-2.png', 'chats/c1/picture-3.png', 'chats/c1/picture-4.png']);
+  });
+
+  it('without enough prompts written, continue asks for prompts for only the missing pictures', async () => {
+    const m = fakeModels({ plan: '{"level":"normal","action":"images","count":3}', answers: ['```prompt\ndog b\n```\n```prompt\ndog c\n```'] });
+    const prevUser = msg('user', 'make 3 pictures of a dog');
+    const prev = stopped('```prompt\ndog a\n```', [{ type: 'image', path: 'chats/c1/picture-1.png', name: 'picture-1.png' }, { type: 'error', message: 'Stopped.' }], { error: 'Stopped.' }, ['chats/c1/picture-1.png']);
+    let got: string[] = [];
+    await collect(
+      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: [], signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
+      deps({ stream: m.stream, makeImages: async (o) => void (got = o.prompts) }),
+    );
+    expect(got).toEqual(['dog b', 'dog c']);
+    const sys = String(m.reqs.find((r) => isAnswer(r, 'p/normal'))!.req.messages[0].content);
+    expect(sys).toMatch(/Write exactly 2 image prompts/);
+    expect(sys).toMatch(/make only the 2 missing pictures/);
+  });
+
+  it('all pictures already made: continue says so and makes nothing', async () => {
+    let made = 0;
+    const m = fakeModels({ plan: '{"level":"normal","action":"images","count":2}' });
+    const prevUser = msg('user', 'make 2 pictures');
+    const prev = stopped('```prompt\na\n```\n```prompt\nb\n```', [], { error: 'Stopped.' }, ['p1.png', 'p2.png']);
+    const evs = await collect(
+      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: [], signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
+      deps({ stream: m.stream, makeImages: async () => void made++ }),
+    );
+    expect(made).toBe(0);
+    expect(done(evs).message.text).toMatch(/already made/);
+  });
+});
+
+describe('chat agent — stopped by a restart', () => {
+  it('an answer stopped by HiveMind restarting is saved with the restart reason, so the chat offers Continue', async () => {
+    const ac = new AbortController();
+    const stream: ChatAgentDeps['stream'] = async function* (_o, _m, req) {
+      if (String(req.messages[0]?.content ?? '').startsWith('You plan ONE turn')) {
+        yield { type: 'token', text: '{"action":"answer"}' } as StreamChunk;
+        return;
+      }
+      yield { type: 'token', text: 'Half an answer' } as StreamChunk;
+      ac.abort(RESTART_STOP);
+      throw new Error('aborted');
+    };
+    const evs = await collect({ ownerId: 'u1', chat: chat(), history: [], message: msg('user', 'write a long story'), attachments: [], signal: ac.signal }, deps({ stream }));
+    const d = done(evs).message;
+    expect(d.meta?.error).toBe(RESTART_STOP);
+    expect(turnUnfinished(d)).toBe(RESTART_STOP);
+  });
+});
+
+describe('chat agent — ▶ Continue of a dictated request', () => {
+  it('does not ask first again, even though the original request looks dictated', async () => {
+    const m = fakeModels({ plan: '{"level":"normal","action":"answer"}', answers: ['Did the rest.'] });
+    const dictatedAsk = 'ok so we gonna fix the menu thing and then the game thing and also make the scroll work and after that check if the pictures load and then maybe change the colors a bit and test it all together please'.repeat(2);
+    const prevUser = msg('user', dictatedAsk);
+    const prev = { ...msg('assistant', 'Fixed the menu.'), meta: { error: 'Stopped.' }, events: [{ type: 'tool', name: 'Writing index.html', status: 'done' }] as ChatEvent[] };
+    const evs = await collect(
+      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: [], signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
+      deps({ stream: m.stream }),
+    );
+    expect(evs.some((e) => e.type === 'ask')).toBe(false);
+    expect(done(evs).message.text).toBe('Did the rest.');
   });
 });

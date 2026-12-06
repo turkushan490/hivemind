@@ -165,7 +165,10 @@ export interface NodeContext {
   outgoing: { id: string; label: string; type: NodeType }[];
   /** Streams one model call; token events are emitted by the engine. Defaults to the block's own model. */
   /** opts.quiet: its tokens are not shown (a check). opts.fresh: its answer replaces the text shown so far. */
-  callModel(messages: ChatMessage[], model?: ModelRef, opts?: { json?: boolean; quiet?: boolean; fresh?: boolean }): Promise<string>;
+  /** opts.roomFactor: this call may write that many times the block's token limit (at most 32768), e.g. 2 after a cut-off. */
+  callModel(messages: ChatMessage[], model?: ModelRef, opts?: { json?: boolean; quiet?: boolean; fresh?: boolean; roomFactor?: number }): Promise<string>;
+  /** Whether the last callModel answer stopped at the token limit (cut off), and at which limit. */
+  lastCutOff?(): { cut: boolean; limit?: number };
   /** Settings → Access: may the person who runs this use that model? (Auto model only picks allowed ones.) */
   allowedModel?(model: ModelRef): boolean;
   /** Router: only these outgoing blocks run; the others are skipped. */
@@ -247,8 +250,41 @@ export function parseJson(text: string): unknown {
 }
 
 /**
+ * parseJson, and when that fails the usual small-model slips are mended before giving up: thinking text before the
+ * JSON (<think>…</think>), a sentence around it, a code fence in the middle, trailing commas. Never invents content:
+ * a JSON that was cut off stays invalid. Throws the first parser's message.
+ */
+export function parseJsonLoose(text: string): unknown {
+  try {
+    return parseJson(text);
+  } catch (err) {
+    let t = text.includes('</think>') ? text.slice(text.lastIndexOf('</think>') + 8) : text;
+    t = fenced(t, ['json', '']) ?? t;
+    const start = t.search(/[[{]/);
+    const close = t[start] === '[' ? ']' : '}';
+    const end = t.lastIndexOf(close);
+    if (start >= 0 && end > start) {
+      const body = t.slice(start, end + 1);
+      for (const candidate of [body, body.replace(/,\s*([}\]])/g, '$1')]) {
+        try {
+          return JSON.parse(candidate);
+        } catch {
+          /* next */
+        }
+      }
+    }
+    throw err;
+  }
+}
+
+/** The biggest room a retry after a cut-off asks for (tokens), as a multiple of the block's limit. */
+const ROOM_STEPS = [2, 4];
+
+/**
  * JSON mode: asks for JSON (with the block's schema in the system prompt), checks it, and asks once more
  * with the parser's error when it isn't valid. Returns the normalised JSON text.
+ * An answer that was cut off at the token limit is not "fixed" with the same small limit (it would be cut off at the
+ * same place again): it is asked again with 2x, then 4x the room.
  */
 export async function jsonCall(ctx: NodeContext, messages: ChatMessage[], model?: ModelRef, opts: { fresh?: boolean } = {}): Promise<string> {
   const schema = ctx.node.config.jsonSchema?.trim();
@@ -263,8 +299,26 @@ export async function jsonCall(ctx: NodeContext, messages: ChatMessage[], model?
     return ctx.callModel(asked, model, opts);
   });
   try {
-    return JSON.stringify(parseJson(reply));
+    return JSON.stringify(parseJsonLoose(reply));
   } catch (err) {
+    let cut = ctx.lastCutOff?.();
+    if (cut?.cut) {
+      // Cut off: the whole answer again with more room (not the broken one back, that only fills the context).
+      for (const factor of ROOM_STEPS) {
+        ctx.progress(`The JSON was cut off at the ${cut.limit ? `${cut.limit}-token` : 'token'} limit — asking again with ${factor}x the room`);
+        const longer = await ctx.callModel(asked, model, { json: true, fresh: true, roomFactor: factor });
+        try {
+          return JSON.stringify(parseJsonLoose(longer));
+        } catch {
+          cut = ctx.lastCutOff?.();
+          if (!cut?.cut) break;
+        }
+      }
+      const limit = ctx.node.config.maxTokens;
+      throw new Error(
+        `Invalid JSON after repair: the answer is longer than the block's token limit${limit ? ` (${limit}, also tried ${Math.min(32768, limit * ROOM_STEPS[ROOM_STEPS.length - 1])})` : ''} and was cut off — raise "Max tokens" on this block or ask for a shorter answer`,
+      );
+    }
     ctx.progress('Answer was not valid JSON — asking for a fix');
     const fixed = await ctx.callModel(
       [...asked, { role: 'assistant', content: reply }, { role: 'user', content: `Your last answer was not valid JSON: ${(err as Error).message}. Reply with only the corrected JSON.` }],
@@ -272,9 +326,9 @@ export async function jsonCall(ctx: NodeContext, messages: ChatMessage[], model?
       { json: true, fresh: true },
     );
     try {
-      return JSON.stringify(parseJson(fixed));
-    } catch {
-      throw new Error('Invalid JSON after repair');
+      return JSON.stringify(parseJsonLoose(fixed));
+    } catch (e2) {
+      throw new Error(`Invalid JSON after repair: ${(e2 as Error).message.slice(0, 160)}${ctx.lastCutOff?.().cut ? ' (the answer was cut off at the token limit)' : ''}`);
     }
   }
 }

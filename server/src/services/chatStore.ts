@@ -254,6 +254,21 @@ export function listMessages(ownerId: string, chatId: string): StoredMessage[] {
   return rows.map(msgRowToMessage);
 }
 
+/**
+ * Chats (not in the trash) whose LAST message is a user message sent since `sinceIso`: a question without an answer.
+ * Used once at start, when no turn can be running: those answers were cut off by a crash or a hard restart.
+ */
+export function danglingUserMessages(sinceIso: string): { ownerId: string; chatId: string; messageId: string }[] {
+  const rows = db
+    .prepare(
+      `SELECT c.owner_id AS ownerId, c.id AS chatId, m.id AS messageId FROM chats c
+       JOIN chat_messages m ON m.seq = (SELECT MAX(seq) FROM chat_messages WHERE chat_id = c.id)
+       WHERE c.deleted_at IS NULL AND m.role = 'user' AND m.created_at >= ?`,
+    )
+    .all(sinceIso) as unknown as { ownerId: string; chatId: string; messageId: string }[];
+  return rows.map((r) => ({ ownerId: r.ownerId, chatId: r.chatId, messageId: r.messageId }));
+}
+
 export interface AppendMessage {
   id?: string;
   role: ChatTurnMessage['role'];

@@ -157,6 +157,41 @@ describe('chat store + API', () => {
     expect((await app.inject({ method: 'GET', url: `/api/chats/${c.id}/export.md` })).statusCode).toBe(401);
   });
 
+  it('▶ Continue keeps the stopped answer, stores a "▶ Continue" message pointing at it, and runs a new turn', async () => {
+    const c = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
+    const { appendMessage } = await import('../src/services/chatStore.js');
+    appendMessage('a', c.id, { role: 'user', text: 'build the game' });
+    const stopped = appendMessage('a', c.id, { role: 'assistant', text: 'Wrote index.html', meta: { error: 'Stopped.' }, events: [{ type: 'tool', name: 'Writing index.html', status: 'done' }] });
+    const res = await api('a', 'POST', `/api/chats/${c.id}/continue`, { messageId: stopped.id });
+    expect(res.statusCode).toBe(200);
+    expect(sseEvents(res.body).some((e) => (e as { type: string }).type === 'user')).toBe(true);
+    const after = (await api('a', 'GET', `/api/chats/${c.id}`)).json() as { messages: { id: string; role: string; text: string; meta?: { continueFrom?: string } }[] };
+    // The stopped answer is still there (Retry would have deleted it), followed by the Continue message.
+    expect(after.messages.slice(0, 3).map((m) => m.text)).toEqual(['build the game', 'Wrote index.html', '▶ Continue']);
+    expect(after.messages[2].meta?.continueFrom).toBe(stopped.id);
+    // Nothing to continue in a chat without answers.
+    const empty = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
+    expect((await api('a', 'POST', `/api/chats/${empty.id}/continue`, {})).statusCode).toBe(404);
+  });
+
+  it('a question cut off by a crash or hard restart gets a stopped answer (with the tools that ran) so it can be continued', async () => {
+    const c = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
+    const { appendMessage } = await import('../src/services/chatStore.js');
+    const { closeInterruptedTurns } = await import('../src/api/chats.js');
+    const { RESTART_STOP, turnUnfinished } = await import('@hivemind/shared');
+    const q = appendMessage('a', c.id, { role: 'user', text: 'make the site' });
+    const n = closeInterruptedTurns((key) => (key === `${c.id}:${q.id}` ? { tools: [{ label: 'Writing index.html', link: '/x' }] } : undefined), (id) => id === c.id);
+    expect(n).toBe(1);
+    const after = (await api('a', 'GET', `/api/chats/${c.id}`)).json() as { messages: { role: string; meta?: { error?: string }; events?: ChatEvent[] }[] };
+    const last = after.messages.at(-1)!;
+    expect(last.role).toBe('assistant');
+    expect(last.meta?.error).toBe(RESTART_STOP);
+    expect(last.events?.[0]).toMatchObject({ type: 'tool', name: 'Writing index.html', status: 'done', link: '/x' });
+    expect(turnUnfinished(last)).toBe(RESTART_STOP);
+    // Run again: nothing left to mark.
+    expect(closeInterruptedTurns(undefined, (id) => id === c.id)).toBe(0);
+  });
+
   it('cascades messages when a chat is deleted', async () => {
     const c = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
     const { appendMessage } = await import('../src/services/chatStore.js');

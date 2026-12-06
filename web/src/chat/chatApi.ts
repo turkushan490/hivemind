@@ -81,11 +81,14 @@ export const compactChat = (chatId: string) => api<{ message: StoredMessage }>(`
 /** Answer the last (or the given) user message again. */
 export const retryTurn = (chatId: string, onEvent: (ev: TurnEvent) => void, messageId?: string) => runTurn(chatId, { messageId }, onEvent, 'retry');
 
+/** Pick up an answer that stopped (failed, out of steps, cut off by a restart): keeps it, does only what is left. */
+export const continueTurn = (chatId: string, onEvent: (ev: TurnEvent) => void, messageId?: string) => runTurn(chatId, { messageId }, onEvent, 'continue');
+
 export function runTurn(
   chatId: string,
   input: { text?: string; images?: string[]; messageId?: string },
   onEvent: (ev: TurnEvent) => void,
-  path: 'turn' | 'retry' = 'turn',
+  path: 'turn' | 'retry' | 'continue' = 'turn',
 ): { done: Promise<void>; abort: () => void } {
   return readTurn(`/api/chats/${chatId}/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }, onEvent);
 }

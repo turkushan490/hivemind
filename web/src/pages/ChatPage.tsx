@@ -1,5 +1,5 @@
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock } from '@hivemind/shared';
-import { CHAT_MODES, chatModeOf } from '@hivemind/shared';
+import { CHAT_MODES, chatModeOf, turnUnfinished } from '@hivemind/shared';
 import { AgentPanel } from '../chat/AgentPanel';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '../notify';
@@ -23,6 +23,7 @@ import {
   PRESETS,
   restoreChat,
   retryTurn,
+  continueTurn,
   runTurn,
   stopTurn,
   trashChat,
@@ -309,6 +310,14 @@ export function ChatPage({ active }: { active: boolean }) {
     });
     const c = current;
     void stream(c, (on) => retryTurn(c.id, on, messageId));
+  };
+
+  /** ▶ Continue: keeps the stopped answer and its results; a new turn does only what is left. */
+  const continueFrom = (messageId: string) => {
+    if (!current || busy) return;
+    const c = current;
+    setMessages((m) => [...m, { id: `tmp-${Date.now()}`, role: 'user', text: '▶ Continue', createdAt: new Date().toISOString() } as StoredMessage]);
+    void stream(c, (on) => continueTurn(c.id, on, messageId));
   };
 
   const patchCurrent = async (body: Parameters<typeof patchChat>[1]) => {
@@ -728,6 +737,7 @@ export function ChatPage({ active }: { active: boolean }) {
                   events={[...(m.events ?? []), { type: 'done', message: m }]}
                   onAnswer={busy ? undefined : send}
                   onRetry={!busy && m.id === lastAssistantId && lastUserId ? () => retry(lastUserId) : undefined}
+                  onContinue={!busy && m.id === lastAssistantId && turnUnfinished(m) ? () => continueFrom(m.id) : undefined}
                   onOpenImage={setLightbox}
                 />
               </div>

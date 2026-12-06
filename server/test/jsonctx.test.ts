@@ -1,7 +1,7 @@
 import type { RunEvent } from '@hivemind/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runGraph } from '../src/engine/run.js';
-import { parseJson } from '../src/nodes/index.js';
+import { parseJson, parseJsonLoose } from '../src/nodes/index.js';
 import { ollamaAdapter } from '../src/providers/ollama.js';
 import { chatFrom } from '../src/services/openaiCompat.js';
 import { chain, fakeProvider, node } from './helpers.js';
@@ -33,7 +33,54 @@ describe('JSON mode', () => {
   it('fails after two bad answers', async () => {
     const p = fakeProvider(() => 'nope');
     const { events } = await run(chain(node('i', 'input'), node('l', 'llm', { model: M, json: true })), p);
-    expect(events.find((e) => e.type === 'error')?.error).toBe('Invalid JSON after repair');
+    expect(events.find((e) => e.type === 'error')?.error).toMatch(/^Invalid JSON after repair/);
+  });
+
+  // Night "memory sort" (2026-12-06): the new index.md was longer than the block's 2000 tokens, the JSON was cut off,
+  // and the "fix" call had the same 2000 tokens, so it was cut off at the same place: "Invalid JSON after repair".
+  const cutter = (fullLength: number) => {
+    const calls: { maxTokens?: number; messages: unknown[] }[] = [];
+    const full = JSON.stringify({ path: 'index.md', text: 'x'.repeat(fullLength) });
+    const p = {
+      ...fakeProvider(),
+      calls,
+      adapter: {
+        listModels: async () => [],
+        async *stream(req: { maxTokens?: number; messages: unknown[] }) {
+          calls.push(req);
+          const room = req.maxTokens ?? Infinity;
+          const cut = full.length > room;
+          yield { type: 'token' as const, text: cut ? full.slice(0, room) : full };
+          yield { type: 'done' as const, outputTokens: Math.min(full.length, room), ...(cut && { stopped: 'length' as const }) };
+        },
+      },
+    };
+    return p as unknown as ReturnType<typeof fakeProvider> & { calls: typeof calls };
+  };
+
+  it('a JSON answer cut off at the token limit is asked again with more room, not "fixed" with the same limit', async () => {
+    const p = cutter(3000);
+    const { result, events } = await run(chain(node('i', 'input'), node('l', 'llm', { model: M, json: true, maxTokens: 2000 })), p);
+    expect(JSON.parse(result.final!).path).toBe('index.md');
+    expect(p.calls.map((c) => c.maxTokens)).toEqual([2000, 4000]);
+    // The cut-off answer is not sent back to be "fixed".
+    expect(JSON.stringify(p.calls[1].messages)).not.toMatch(/not valid JSON/);
+    expect(events.some((e) => e.type === 'node_progress' && /cut off at the 2000-token limit/.test(e.note ?? ''))).toBe(true);
+  });
+
+  it('tries 4x the room, then says plainly that the answer is longer than the limit', async () => {
+    const p = cutter(50_000);
+    const { events } = await run(chain(node('i', 'input'), node('l', 'llm', { model: M, json: true, maxTokens: 2000 })), p);
+    expect(p.calls.map((c) => c.maxTokens)).toEqual([2000, 4000, 8000]);
+    expect(events.find((e) => e.type === 'error')?.error).toMatch(/longer than the block's token limit \(2000, also tried 8000\).*Max tokens/);
+  });
+
+  it('mends thinking text, a sentence around the JSON and trailing commas without asking again', async () => {
+    const p = fakeProvider(() => '<think>let me see</think>Sure! Here it is: {"a": [1, 2,], "b": "c",} hope that helps');
+    const { result } = await run(chain(node('i', 'input'), node('l', 'llm', { model: M, json: true })), p);
+    expect(result.final).toBe('{"a":[1,2],"b":"c"}');
+    expect(p.calls).toHaveLength(1);
+    expect(() => parseJsonLoose('{"path":"index.md","text":"# Mem')).toThrow();
   });
 
   it('asks once without JSON mode when the model loops in it', async () => {

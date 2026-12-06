@@ -10,6 +10,8 @@ import { describe, logError } from './errors.js';
 import { startScheduler } from './services/schedules.js';
 import { seedBuiltinSkills } from './services/skills.js';
 import { closeStaleRuns } from './events/runs.js';
+import { closeInterruptedTurns, stopAllTurns } from './api/chats.js';
+import { fileProgressStore } from './services/chatProgress.js';
 import { resumeStoppedRuns } from './api/runs.js';
 import { lockDataDir } from './services/build.js';
 import { isPackaged, openBrowser } from './packaging.js';
@@ -71,6 +73,8 @@ const stop = async () => {
   // Open live streams (a browser following a run) keep the server from closing: never wait past Docker's limit.
   // Running runs stop here and go on after the restart (their progress is stored after every block).
   setTimeout(() => process.exit(0), 5000).unref();
+  // Chat answers being written stop now and are saved as "stopped by the restart", so the chat shows ▶ Continue.
+  await stopAllTurns(3500).catch(() => 0);
   await app.close().catch(() => {});
   process.exit(0);
 };
@@ -82,6 +86,12 @@ process.once('SIGHUP', stop);
 
 // Runs left on "running" by the previous process never finish: closed before the server takes requests.
 closeStaleRuns();
+// Chat answers cut off by a crash or a hard restart (never saved): marked stopped, so the chat offers ▶ Continue.
+try {
+  closeInterruptedTurns((key) => fileProgressStore().load(key));
+} catch (e) {
+  logError({ source: 'server', message: `Closing interrupted chat turns: ${(e as Error).message}` });
+}
 // Project builds run as their own user: the data folder (database, secret key, files) is closed to it first.
 lockDataDir();
 

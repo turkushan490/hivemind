@@ -470,9 +470,11 @@ export async function runGraph(
         deps.emit({ ...base, type: 'model_ready', warm: !loading });
       };
 
+      // Whether the block's last model call stopped at its token limit (JSON mode then asks again with more room).
+      let lastCut: { cut: boolean; limit?: number } = { cut: false };
       // live.quiet: no token events (a check the person needn't see). live.fresh: the first token says the text so far is
       // replaced (a corrected answer).
-      const call = async (messages: ChatMessage[], ref: ModelRef, think?: boolean | 'high', json?: boolean, noImages = false, retried = false, live: { quiet?: boolean; fresh?: boolean } = {}): Promise<string> => {
+      const call = async (messages: ChatMessage[], ref: ModelRef, think?: boolean | 'high', json?: boolean, noImages = false, retried = false, live: { quiet?: boolean; fresh?: boolean; roomFactor?: number } = {}): Promise<string> => {
         const p = await deps.resolve(ref.providerId);
         const asked = messages;
         // A model that can't see gets the picture reader's description of each picture in place of the picture.
@@ -517,7 +519,10 @@ export async function runGraph(
         let callGen: number | undefined;
         let callIn = 0;
         let callCostUsd: number | undefined;
-        const maxTokens = maxTokensOf(node, limits, p.local);
+        const cap = maxTokensOf(node, limits, p.local);
+        // A retry after a cut-off may write more (2x, 4x the block's limit, at most 32768).
+        const maxTokens = cap && live.roomFactor && live.roomFactor > 1 ? Math.min(32768, Math.round(cap * live.roomFactor)) : cap;
+        lastCut = { cut: false, limit: maxTokens };
         const limitSecs = maxSecondsOf(node, limits, p);
         // The clock starts here, once the GPU is held: time in the queue doesn't count.
         const timer = callTimer(signal, limitSecs);
@@ -591,6 +596,7 @@ export async function runGraph(
                 nodeCost = (nodeCost ?? 0) + c;
                 callCostUsd = (callCostUsd ?? 0) + c;
               }
+              if (chunk.stopped === 'length') lastCut = { cut: true, limit: maxTokens };
               if (chunk.stopped === 'length') deps.emit({ ...base, type: 'node_progress', note: maxTokens ? `Stopped at the ${maxTokens}-token limit` : 'Stopped at the token limit' });
             }
           }
@@ -650,7 +656,7 @@ export async function runGraph(
         callModel: async (messages, ref, opts) => {
           const m = ref ?? primary;
           const json = opts?.json;
-          const live = { quiet: opts?.quiet, fresh: opts?.fresh };
+          const live = { quiet: opts?.quiet, fresh: opts?.fresh, roomFactor: opts?.roomFactor };
           if (!m) throw new Error('This block has no model');
           mayUse(m);
           const p = await deps.resolve(m.providerId);
@@ -661,6 +667,7 @@ export async function runGraph(
             return withHostLock(p.hostKey, () => call(messages, m, node.config.think, json, false, false, live), { signal, label: lockLabel, priority: deps.priority });
           return call(messages, m, node.config.think, json, false, false, live);
         },
+        lastCutOff: () => lastCut,
         decide: async (req, ref) => {
           const m = ref ?? primary;
           if (!m) throw new Error('Pick a decision model for this block');

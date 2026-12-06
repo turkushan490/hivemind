@@ -2,7 +2,8 @@
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
 import type { Chat, ChatArtifact, ChatEvent, ChatTurnMessage } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { agentHistory, chatAgentTurn, historyTokens, summarizeHistory } from '../agent/chatAgent.js';
+import { agentHistory, chatAgentTurn, continueFrom, historyTokens, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
+import { RESTART_STOP } from '@hivemind/shared';
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { logError } from '../errors.js';
 import { startLiveCall } from '../services/activity.js';
@@ -15,6 +16,7 @@ import {
   addArtifacts,
   appendMessage,
   createChat,
+  danglingUserMessages,
   deleteChat,
   deleteMessagesFrom,
   getChat,
@@ -90,6 +92,45 @@ export const turnRunning = (chatId: string) => running.has(chatId);
 /** How many chat answers are being written right now (an update waits for 0 before it restarts HiveMind). */
 export const runningTurns = () => running.size;
 
+/** One promise per running turn, settled once its answer (also a broken-off one) is saved. */
+const saving = new Set<Promise<void>>();
+
+/**
+ * HiveMind is stopping (docker stop/restart, update): every running answer stops now and is saved as stopped by the
+ * restart — with what it already did — so the chat shows "▶ Continue" instead of a turn that never ends. Waits at
+ * most `ms` for the saves.
+ */
+export async function stopAllTurns(ms = 4000): Promise<number> {
+  const n = running.size;
+  for (const c of running.values()) c.abort(RESTART_STOP);
+  if (saving.size) await Promise.race([Promise.allSettled([...saving]), new Promise((r) => setTimeout(r, ms).unref())]);
+  return n;
+}
+
+/**
+ * At start: a chat whose last message is a question without an answer was cut off by a crash or a hard restart (the
+ * answer is only saved at the end). It gets a stopped answer — with the tools that already ran, from the stored
+ * progress — so the chat shows "▶ Continue". Only the last 7 days. Returns how many were marked.
+ */
+export function closeInterruptedTurns(load?: (key: string) => { tools: { label: string; link?: string }[] } | undefined, only?: (chatId: string) => boolean): number {
+  let n = 0;
+  for (const d of danglingUserMessages(new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString())) {
+    if (only && !only(d.chatId)) continue;
+    try {
+      const tools = load?.(`${d.chatId}:${d.messageId}`)?.tools ?? [];
+      const events: ChatEvent[] = [
+        ...tools.map((t): ChatEvent => ({ type: 'tool', name: t.label, status: 'done', ...(t.link && { link: t.link }) })),
+        { type: 'error', message: RESTART_STOP },
+      ];
+      appendMessage(d.ownerId, d.chatId, { role: 'assistant', text: '', meta: { error: RESTART_STOP }, events });
+      n++;
+    } catch (e) {
+      logError({ source: 'server', message: `Marking a chat turn cut off by the restart: ${(e as Error).message}` });
+    }
+  }
+  return n;
+}
+
 /**
  * Streams one turn. `opts.user` = whose chat it is (a shared link's guest runs the owner's chat with its settings);
  * `opts.onCutOff` lets a shared link end the stream at once when it is turned off or deleted.
@@ -100,7 +141,7 @@ export async function streamTurn(
   chat: Chat,
   userMsg: ChatTurnMessage,
   history: ChatTurnMessage[],
-  opts: { user?: User; onCutOff?: (stop: () => void) => () => void } = {},
+  opts: { user?: User; onCutOff?: (stop: () => void) => () => void; continueFrom?: ContinueFrom } = {},
 ) {
   const user = opts.user ?? req.user!;
   reply.hijack();
@@ -121,6 +162,9 @@ export async function streamTurn(
 
   const controller = new AbortController();
   running.set(chat.id, controller);
+  let markSaved = () => {};
+  const savedTurn = new Promise<void>((r) => (markSaved = r));
+  saving.add(savedTurn);
   // The page went away (reload, closed tab): the answer goes on and is saved; the page can attach again.
   res.on('close', () => {
     closed = true;
@@ -144,7 +188,10 @@ export async function streamTurn(
   const newArtifacts: ChatArtifact[] = [];
   let doneMessage: ChatTurnMessage | undefined;
   try {
-    for await (const ev of chatAgentTurn({ ownerId: user.id, chat, history, message: userMsg, attachments: chat.attachments, signal: controller.signal }, defaultChatDeps())) {
+    for await (const ev of chatAgentTurn(
+      { ownerId: user.id, chat, history, message: userMsg, attachments: chat.attachments, signal: controller.signal, ...(opts.continueFrom && { continueFrom: opts.continueFrom }) },
+      defaultChatDeps(),
+    )) {
       if (ev.type === 'done') {
         doneMessage = ev.message;
         continue; // sent below, once it is saved
@@ -172,20 +219,25 @@ export async function streamTurn(
     release?.();
   }
 
-  // The answer (also a broken-off one) with its events, so it survives a reload and can be retried.
-  if (doneMessage) {
-    const saved = appendMessage(user.id, chat.id, {
-      id: doneMessage.id,
-      role: 'assistant',
-      text: doneMessage.text,
-      ...(doneMessage.images?.length && { images: doneMessage.images }),
-      ...(doneMessage.meta && { meta: doneMessage.meta }),
-      events,
-    });
-    send({ type: 'done', message: saved });
-    mirrorChat(user, chat.id);
+  // The answer (also a broken-off one) with its events, so it survives a reload and can be retried or continued.
+  try {
+    if (doneMessage) {
+      const saved = appendMessage(user.id, chat.id, {
+        id: doneMessage.id,
+        role: 'assistant',
+        text: doneMessage.text,
+        ...(doneMessage.images?.length && { images: doneMessage.images }),
+        ...(doneMessage.meta && { meta: doneMessage.meta }),
+        events,
+      });
+      send({ type: 'done', message: saved });
+      mirrorChat(user, chat.id);
+    }
+    if (newArtifacts.length) addArtifacts(user.id, chat.id, newArtifacts);
+  } finally {
+    markSaved();
+    saving.delete(savedTurn);
   }
-  if (newArtifacts.length) addArtifacts(user.id, chat.id, newArtifacts);
   if (liveTurns.get(chat.id) === liveTurn) liveTurns.delete(chat.id);
   for (const s of liveTurn.subs) s(null);
   if (!closed) {
@@ -427,6 +479,37 @@ export function chatRoutes(app: FastifyInstance) {
       if (idx < 0) return reply.code(404).send({ error: 'No message to answer again' });
       if (idx + 1 < all.length) deleteMessagesFrom(user.id, chat.id, all[idx + 1].id);
       return streamTurn(req, reply, chat, all[idx], agentHistory(all.slice(0, idx)));
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /**
+   * Continue: picks up an answer that stopped, failed, ran out of steps or was cut off by a restart. Unlike retry it
+   * keeps that answer and its results (files, pictures, tool results); a new turn ("▶ Continue") gets a summary of what
+   * was done and does only what is left. Body: {messageId?} = the assistant answer to continue; default the last one.
+   */
+  app.post('/api/chats/:id/continue', { preHandler: requireUser }, async (req, reply) => {
+    const user = req.user!;
+    const id = (req.params as { id: string }).id;
+    const want = String(((req.body ?? {}) as { messageId?: unknown }).messageId ?? '');
+    try {
+      const chat = getChat(user.id, id);
+      if (running.has(chat.id)) return reply.code(409).send({ error: 'Wait until the answer is done' });
+      const all = listMessages(user.id, chat.id);
+      const idx = want ? all.findIndex((m) => m.id === want && m.role === 'assistant') : all.map((m) => m.role).lastIndexOf('assistant');
+      if (idx < 0) return reply.code(404).send({ error: 'No answer to continue' });
+      // The request it answered: the user message before it (past earlier "▶ Continue" messages, to the real request).
+      let at = idx - 1;
+      while (at >= 0 && (all[at].role !== 'user' || all[at].meta?.continueFrom)) at--;
+      if (at < 0) return reply.code(404).send({ error: 'The question of that answer is gone' });
+      // That request was the answer to a question asked first: the work is the original message plus that answer.
+      const askedBy = at > 0 && all[at - 1].role === 'assistant' ? all[at - 1].meta?.askedFor : undefined;
+      const request = askedBy ? { text: `${askedBy}\n\n(Asked what I understood; the user answered: ${all[at].text})` } : all[at];
+      const from = continueFrom(request, all[idx]);
+      const history = agentHistory(all);
+      const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: '▶ Continue', meta: { continueFrom: all[idx].id } });
+      return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history, { continueFrom: from });
     } catch (e) {
       return bad(reply, e);
     }

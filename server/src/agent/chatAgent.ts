@@ -13,7 +13,7 @@
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
-import { chatModeOf, chatPreset } from '@hivemind/shared';
+import { chatModeOf, chatPreset, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -27,6 +27,66 @@ export interface ChatTurnInput {
   signal: AbortSignal;
   /** Set when this turn is one of several jobs running at the same time (no planning, no asking, no new jobs). */
   job?: { index: number; of: number; task: string; level: ChatLevel; mine?: string[]; theirs?: { job: number; file: string }[] };
+  /** A "▶ Continue" turn: picks up an earlier turn that stopped, failed or ran out of steps (see continueFrom()). */
+  continueFrom?: ContinueFrom;
+}
+
+/** What a Continue turn knows about the turn it picks up (built from that turn's stored events). */
+export interface ContinueFrom {
+  /** The assistant turn that stopped. */
+  turnId: string;
+  /** The user's original request. */
+  request: string;
+  /** Why it did not finish. */
+  reason: string;
+  /** What it already did, as lines for the agent. */
+  summary: string;
+  /** Pictures it made, and the ```prompt blocks it wrote (a picture turn then makes only the missing ones). */
+  madeImages: number;
+  prompts: string[];
+}
+
+/**
+ * The done-summary for a Continue turn, from the stopped turn's stored events: the tools that ran (with their links),
+ * tools that failed, pictures made, jobs, the last error, and how its answer ended.
+ */
+export function continueFrom(request: Pick<ChatTurnMessage, 'text'>, turn: ChatTurnMessage & { events?: ChatEvent[] }): ContinueFrom {
+  const events = turn.events ?? [];
+  const done = new Map<string, { n: number; link?: string }>();
+  const failed = new Map<string, string>();
+  const jobs = new Map<string, { name: string; status: string; detail?: string }>();
+  for (const e of events) {
+    if (e.type === 'tool' && e.status === 'done') {
+      const d = done.get(e.name);
+      done.set(e.name, { n: (d?.n ?? 0) + 1, link: e.link ?? d?.link });
+      failed.delete(e.name);
+    } else if (e.type === 'tool' && e.status === 'error') failed.set(e.name, e.detail ?? 'failed');
+    else if (e.type === 'job') jobs.set(e.id, { name: e.name, status: e.status, detail: e.detail });
+  }
+  const pics = events.filter((e): e is Extract<ChatEvent, { type: 'image' }> => e.type === 'image');
+  const madeImages = pics.length || turn.images?.length || 0;
+  const prompts = promptBlocks(turn.text ?? '');
+  const reason = turnUnfinished({ ...turn, role: 'assistant', events }) ?? 'It stopped before the work was finished.';
+  const lines: string[] = [`Why it stopped: ${reason}`];
+  if (done.size)
+    lines.push(
+      `Tools that finished (their results stand — the files exist):\n${[...done.entries()]
+        .slice(0, 40)
+        .map(([name, d]) => `- ${name}${d.n > 1 ? ` (${d.n}x)` : ''}${d.link ? ` — ${d.link}` : ''}`)
+        .join('\n')}`,
+    );
+  if (failed.size) lines.push(`Tools that failed:\n${[...failed.entries()].slice(0, 12).map(([name, why]) => `- ${name}: ${why.slice(0, 200)}`).join('\n')}`);
+  if (jobs.size) lines.push(`Jobs:\n${[...jobs.values()].map((j) => `- ${j.name}: ${j.status}${j.detail ? ` (${j.detail.slice(0, 160)})` : ''}`).join('\n')}`);
+  if (madeImages)
+    lines.push(
+      `Pictures already made: ${madeImages}${prompts.length > madeImages ? ` of the ${prompts.length} it wrote prompts for` : ''}${
+        pics.length ? `\n${pics.map((p) => `- ${p.name}${p.prompt ? ` — ${p.prompt.replace(/\s+/g, ' ').slice(0, 120)}` : ''}`).join('\n')}` : ''
+      }`,
+    );
+  const tail = stripToolNote(turn.text ?? '').trim().slice(-500);
+  if (tail) lines.push(`Its answer so far ended with:\n«${tail}»`);
+  if (!done.size && !madeImages) lines.push('No tool finished and no picture was made before it stopped.');
+  return { turnId: turn.id, request: request.text, reason, summary: lines.join('\n\n'), madeImages, prompts };
 }
 
 export interface LoopChecker {
@@ -258,13 +318,30 @@ export const SELF_WORK = /\b(check|verify|test|find out|look (?:it )?up|look at|
 /** Whether the user says NOT to make pictures ("don't make image yet, only update the prompt"). */
 export const saysNoPictures = (text: string) => NO_PICTURES.test(text);
 
+/** Pictures only as a side part ("if images are needed, make them too", "add images as well"). */
+const PICTURES_IF_NEEDED = /\bif\b[^.?!\n]{0,40}\b(images?|pictures?|graphics|sprites?|icons?|art(work)?)\b[^.?!\n]{0,25}\b(needed|necessary|required|need(s|ed)?|useful)\b|\b(images?|pictures?|graphics|sprites?)\s+(also|too|as well)\b|\b(also|too|as well)\s+(make|create|generate|add)\s+(some\s+|the\s+)?(images?|pictures?|graphics|sprites?)\b/i;
+/** Building or changing code: a game, site, app, files. */
+const CODE_WORK = /\b(html|css|javascript|typescript|\.js|code|bug|feature|mechanic|score|website|web ?page|project|game|app|script|function|button|menu|level|fix(es|ed)?)\b/i;
+
+/**
+ * The pictures belong to a bigger piece of work (a game or site to build or change, "make images also if needed"): the
+ * turn is a tool turn where the agent writes the code AND makes the pictures with make_pictures — never a picture-only
+ * turn, which has no tools and would only make one picture (the request of 2026-12-06 that stopped after 1 image).
+ */
+export function picturesForWork(text: string): boolean {
+  const t = text.trim();
+  if (!CODE_WORK.test(t)) return false;
+  return PICTURES_IF_NEEDED.test(t) || t.length > 240;
+}
+
 export function heuristicPlan(text: string, hasSkills: boolean): Plan {
   const t = text.trim();
-  const images = PICTURE_ASK.test(t) && !saysNoPictures(t);
+  const forWork = PICTURE_ASK.test(t) && picturesForWork(t);
+  const images = PICTURE_ASK.test(t) && !saysNoPictures(t) && !forWork;
   const count = countIn(t) ?? 1;
   const hard = /\b(prove|architect\w*|refactor|debug\w*|algorithm|concurren\w*|security|vulnerab\w*|benchmark|distributed|step[- ]by[- ]step)\b/i.test(t) || t.length > 1500;
   const easy = !hasSkills && !images && (t.length <= 24 || /^(hi|hey|hello|yo|thanks|thank you|ok|okay|yes|no|sure|cool)\b/i.test(t));
-  return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, why: saysNoPictures(t) ? 'no pictures' : 'keywords' };
+  return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, why: saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
@@ -273,6 +350,7 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-8; "5 different positions" = 5).
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
 - "don't make images", "only update the prompt" = action "answer", never "images".
+- Pictures as PART of building or changing a site, game, app or files ("add a feeding mechanic … if images are needed make them too") = action "answer": the assistant writes the code and makes the pictures with its make_pictures tool. "images" is only for a request that is just pictures.
 - level "easy": greetings, small talk, thanks, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts. "hard": long reasoning, code, websites/projects/apps, analysis, research, difficult or multi-step tasks. "keep going"/"continue" = the same level as the task it continues.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.
 - unclear: when the message is messy (dictated speech, run-on sentences, misheard names like "form facts" for "Fun Facts"), mixes several requests in a confusing order, or it is not clear WHAT is wrong or WHAT exactly to do: say in one short line what is unclear; otherwise "". When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question repeats back what you understood as a short numbered list of tasks and asks whether that is right (and asks about the unclear part), buttons like "Yes, do all of it", "Only 1", "Only 2". Not when the assistant's last message was already a question.
@@ -301,6 +379,8 @@ function parsePlan(raw: string, fallback: Plan): Plan {
     // The keyword check is surer about "make pictures" than a small model: trust it when they disagree.
     if (fallback.action === 'images') action = 'images';
     if (fallback.why === 'no pictures' && action === 'images') action = 'answer';
+    // Code work that also needs pictures: the agent with its tools (it makes the pictures with make_pictures).
+    if (fallback.why === 'pictures for the work' && action === 'images') action = 'answer';
     const unclear = typeof j.unclear === 'string' ? j.unclear.trim().slice(0, 240) : '';
     if (action === 'ask' && !(typeof j.question === 'string' && j.question.trim()) && !unclear) action = 'answer';
     const tasks = Array.isArray(j.tasks) ? j.tasks.map(String).map((x) => x.trim()).filter(Boolean).slice(0, 3) : [];
@@ -913,7 +993,9 @@ async function collect(deps: ChatAgentDeps, ownerId: string, model: string, req:
  */
 export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps): AsyncGenerator<ChatEvent> {
   const { ownerId, chat, signal } = input;
-  const text = input.message.text ?? '';
+  const cont = input.continueFrom;
+  // A Continue turn works on the original request (its own message is just "▶ Continue").
+  const text = cont ? cont.request : input.message.text ?? '';
   const lock = chat.lock === 'unlocked' ? 'unlocked' : 'locked';
   let answer = '';
   let model = '';
@@ -939,7 +1021,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const progressKey = `${chat.id}:${input.message.id}`;
     const before = deps.progress?.load(progressKey);
     // "keep going" after a stop: the tools the stopped message already ran count as done for this one too.
-    const keepGoing = isKeepGoing(text);
+    const keepGoing = !cont && isKeepGoing(text);
     const lastAssistant = [...input.history].reverse().find((m) => m.role === 'assistant');
     const prevUser = [...input.history].reverse().find((m) => m.role === 'user' && m.id !== input.message.id);
     const stopped = keepGoing && !before && prevUser ? deps.progress?.load(`${chat.id}:${prevUser.id}`) : undefined;
@@ -956,7 +1038,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     yield { type: 'agent', phase: 'planning' };
     yield { type: 'status', text: 'Reading your message…' };
     // The answer to a question asked first: the work is the original message plus this answer.
-    const asked = !input.job && lastAssistant?.meta?.askedFor ? lastAssistant.meta : undefined;
+    const asked = !input.job && !cont && lastAssistant?.meta?.askedFor ? lastAssistant.meta : undefined;
     const workText = asked ? `${asked.askedFor}\n\n(Asked what I understood; the user answered: ${text})` : text;
     const lastAsked = !!lastAssistant && (!!lastAssistant.meta?.buttons?.length || /\?\s*$/.test(lastAssistant.text.trim()));
     const fallback = heuristicPlan(workText, ctx.skills.length > 0);
@@ -989,6 +1071,24 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     } catch {
       plan = fallback;
     }
+    // Continue: never ask first and never split into new jobs — one agent picks up what is left.
+    let reusePrompts: string[] | undefined;
+    if (cont) {
+      plan = { level: plan.level, action: plan.action === 'images' ? 'images' : 'answer', count: plan.count, ...(plan.skills === false && { skills: false }), why: `continuing a turn that stopped (${plan.why})` };
+      if (plan.action === 'images') {
+        // Only the missing pictures: the prompts it already wrote are used again when there are enough of them.
+        const wanted = Math.max(plan.count, Math.min(8, cont.prompts.length));
+        const missing = wanted - cont.madeImages;
+        if (missing <= 0) {
+          answer = `All ${wanted} picture${wanted > 1 ? 's were' : ' was'} already made in the earlier answer — nothing left to make.`;
+          yield { type: 'token', text: answer };
+          yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { level } } };
+          return;
+        }
+        if (cont.prompts.length >= wanted) reusePrompts = cont.prompts.slice(cont.madeImages, wanted);
+        plan = { ...plan, count: missing };
+      }
+    }
 
     // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
     // normal level, deep/ultra = hard level). The model does not jump between messages, so the chat stays consistent.
@@ -1012,7 +1112,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     if (plan.action === 'ask' && (keepGoing || lastAsked || asked)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
     // A messy (dictated or unclear) request is never guessed at: always ask first, with the tasks understood as a list.
     // Not a small model's call — the planner missed it in a live chat and the run went off on the wrong task.
-    if (!input.job && !asked && !keepGoing && !lastAsked && (dictated || plan.unclear)) {
+    if (!input.job && !cont && !asked && !keepGoing && !lastAsked && (dictated || plan.unclear)) {
       const q = askFirst(text, plan);
       yield { type: 'watch', level: 'info', note: `❓ Asking first — ${plan.unclear || 'the message looks dictated (long, almost no punctuation)'}. Why: guessing at a messy request wastes a long run on the wrong thing.` };
       yield { type: 'ask', question: q.question, buttons: q.buttons };
@@ -1515,12 +1615,22 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       keepGoing && tail
         ? `\n\nTHE USER SAYS "KEEP GOING": your previous answer (the last assistant message) stopped before it was finished. Continue it from exactly where it stopped. Do NOT start over, do NOT repeat what it already says or redo work it already did — begin with the next words, section or step. It ended with:\n«${tail}»`
         : '';
+    // "▶ Continue": what the stopped turn already did, and only the rest to do.
+    const contNote = cont
+      ? `\n\nTHE USER PRESSED "CONTINUE": your earlier answer to the request below stopped before it was finished. Its results stand. What it already did:\n${cont.summary}\n\nThe original request:\n«${cont.request.slice(0, 3000)}»\n\nDo ONLY what is still left. Do not redo finished parts: do not write files again that were written unless they are broken or unfinished, do not make pictures again that were made${
+          plan.action === 'images' ? ` — make only the ${plan.count} missing picture${plan.count > 1 ? 's' : ''}` : ''
+        }. Check the files first when you are not sure how far it got. Then say briefly what you finished now.`
+      : '';
     const base: ChatMessage[] = [
-      { role: 'system', content: systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) + resumeNote + continueNote },
+      { role: 'system', content: systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) + resumeNote + continueNote + contNote },
       ...historyMessages(input.history),
       // Right before the message: small models drift into the language of an earlier answer otherwise.
       { role: 'system', content: 'Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.' },
-      { role: 'user', content: withLanguage(text || '(see the picture)', text), ...(sendPictures.length && { images: sendPictures }) },
+      {
+        role: 'user',
+        content: cont ? withLanguage('Continue: finish the request that stopped — only what is still left, nothing that was already done.', text) : withLanguage(text || '(see the picture)', text),
+        ...(sendPictures.length && { images: sendPictures }),
+      },
     ];
     const rules = ctx.skills.map((s) => `<skill name="${s.name}">\n${s.text}\n</skill>`).join('\n\n');
     // A plain question ("what colour is his cap?") with a prompt skill attached is not checked against it.
@@ -1529,7 +1639,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const size = deps.modelSize ? await deps.modelSize(ownerId, model).catch(() => undefined) : undefined;
     const sizeNote = size ? ` (${(size / 1024 ** 3).toFixed(1)} GB)` : '';
     let messages = base;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    // Continue of a picture turn whose prompts are all written: no model call, only the missing pictures are made.
+    if (reusePrompts) {
+      answer = `Making the ${reusePrompts.length} missing picture${reusePrompts.length > 1 ? 's' : ''} (${cont!.madeImages} ${cont!.madeImages === 1 ? 'was' : 'were'} already made) with the prompts written before.`;
+      yield { type: 'token', text: answer };
+    }
+    for (let attempt = 1; attempt <= (reusePrompts ? 0 : 3); attempt++) {
       yield { type: 'status', text: attempt > 1 ? `Writing it again (try ${attempt} of 3)…` : 'Writing…' };
       answer = '';
       let firstAt: number | undefined;
@@ -2082,7 +2197,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
 
     // 5. Make the pictures.
     if (plan.action === 'images') {
-      const prompts = promptBlocks(answer).slice(0, plan.count).map(resolvePromptVars).filter(Boolean);
+      const prompts = (reusePrompts ?? promptBlocks(answer).slice(0, plan.count)).map(resolvePromptVars).filter(Boolean);
       const label = `Making ${prompts.length} picture${prompts.length > 1 ? 's' : ''}`;
       if (!deps.makeImages) yield { type: 'status', text: 'Pictures are not set up on this server (Settings → Chat → Pictures).' };
       else if (prompts.length) {
@@ -2150,7 +2265,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       /* nothing to clear */
     }
   } catch (err) {
-    const message = signal.aborted ? 'Stopped.' : (err as Error).message || 'The chat agent failed.';
+    // Stopped by a HiveMind restart (stopAllTurns): said so, so the chat offers "▶ Continue".
+    const message = signal.aborted ? (signal.reason === RESTART_STOP ? RESTART_STOP : 'Stopped.') : (err as Error).message || 'The chat agent failed.';
     yield { type: 'error', message };
     // The answer so far is kept (with what went wrong), so nothing the model already wrote is lost.
     yield {

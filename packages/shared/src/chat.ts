@@ -67,7 +67,30 @@ export interface ChatTurnMessage {
     error?: string;
     /** A 'summary' message (the chat was compacted): it stands for every message up to this id. */
     compactedUpTo?: string;
+    /** A user "▶ Continue" message: the id of the assistant turn it picks up. */
+    continueFrom?: string;
   };
+}
+
+/** The turn's error when HiveMind restarted while it was working (it can be continued). */
+export const RESTART_STOP = 'Stopped: HiveMind restarted while this answer was being written.';
+
+/**
+ * Why an assistant turn did not finish (so it can be continued), or undefined when it finished: it broke off with an
+ * error, was stopped, ran out of tool steps, or was cut off by a restart.
+ */
+export function turnUnfinished(m: { role?: string; text?: string; images?: string[]; meta?: ChatTurnMessage['meta']; events?: ChatEvent[] }): string | undefined {
+  if (m.role && m.role !== 'assistant') return undefined;
+  if (m.meta?.buttons?.length) return undefined;
+  if (m.meta?.error) return m.meta.error;
+  const events = m.events ?? [];
+  if (events.some((e) => e.type === 'watch' && /^(Job \d+: )?Used all \d+ tool steps/.test(e.note))) return 'It used all its tool steps before the work was finished.';
+  if (events.some((e) => e.type === 'tool' && e.status === 'error' && /^Making \d+ pictures?/.test(e.name))) return 'Making the pictures failed.';
+  // A picture turn that wrote more prompts than it made pictures.
+  const prompts = (m.text ?? '').match(/```prompt\b/gi)?.length ?? 0;
+  const made = m.images?.length ?? events.filter((e) => e.type === 'image').length;
+  if (made > 0 && prompts > made) return `It made ${made} of the ${prompts} pictures it wrote prompts for.`;
+  return undefined;
 }
 
 export interface Chat {

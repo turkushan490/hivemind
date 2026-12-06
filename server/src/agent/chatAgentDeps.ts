@@ -20,7 +20,11 @@ import { readOwnFile } from '../services/files.js';
 import { isUnlocked } from '../services/unlock.js';
 import type { ChatAgentDeps, Picture, TurnContext, WorkflowDesign } from './chatAgent.js';
 import { getChatModelSettings } from './chatModelSettings.js';
-import { listImageModels, loraInfo, makeImages } from './chatImages.js';
+import { freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
+import { findAndDownloadLora } from './loraDownload.js';
+import { comfyDir } from '../lab/imageLora.js';
+import { token as hfToken } from '../lab/hf.js';
+import { civitaiKey } from '../api/chatSettings.js';
 import { chatTools } from './chatTools.js';
 import { fileProgressStore } from '../services/chatProgress.js';
 
@@ -40,7 +44,8 @@ async function* streamModel(ownerId: string, modelId: string, req: ChatRequest, 
   const user = need(ownerId);
   const provider = await resolverFor(user)(split.providerId);
   // CPU-only servers, cloud models and servers that run side by side need no turn on the GPU.
-  if (!provider.local || provider.exclusive === false) {
+  // A CPU-only call (the picture checker) runs next to ComfyUI: it never waits for or takes the GPU.
+  if (!provider.local || provider.exclusive === false || req.cpu) {
     yield* provider.adapter.stream({ ...req, model: split.model }, signal);
     return;
   }
@@ -199,6 +204,14 @@ export function defaultChatDeps(): ChatAgentDeps {
     },
     imageModels: (ownerId) => listImageModels(need(ownerId), getChatModelSettings(ownerId).images.providerId),
     loraInfo: (ownerId, name) => loraInfo(need(ownerId), getChatModelSettings(ownerId).images.providerId, name),
+    imageCatalog: (ownerId, request) => loraEntries(need(ownerId), getChatModelSettings(ownerId).images.providerId, request),
+    releaseImages: (ownerId) => freeComfy(getChatModelSettings(ownerId).images.providerId),
+    downloadLora: async (ownerId, o) => {
+      const dir = comfyDir();
+      // Without ComfyUI's folder in the container there is nowhere to put a LoRA.
+      if (!dir) throw new Error("ComfyUI's folder is not mounted in HiveMind (/comfyui), so a LoRA cannot be added");
+      return findAndDownloadLora({ subject: o.subject, family: o.family, comfyDir: dir, sfw: o.sfw, hfToken: hfToken(), civitaiKey: civitaiKey(ownerId), signal: o.signal });
+    },
     makeImages: (o) =>
       makeImages({
         user: need(o.ownerId),
@@ -208,6 +221,8 @@ export function defaultChatDeps(): ChatAgentDeps {
         ...(o.reference && { reference: o.reference }),
         ...(o.style && { style: o.style }),
         hidden: o.chat.lock === 'unlocked',
+        ...(o.keepLoaded && { keepLoaded: true }),
+        ...(o.firstNumber && { firstNumber: o.firstNumber }),
         signal: o.signal,
         onStatus: o.onStatus,
         onImage: o.onImage,

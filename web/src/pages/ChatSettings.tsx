@@ -170,7 +170,7 @@ function ImageSettings({ settings, providers, save }: { settings: ChatModelSetti
   return (
     <div className="space-y-2 border-t border-[#30363d] pt-3">
       <div className="text-sm">
-        <span className="font-medium">Pictures</span> <span className="text-xs text-slate-500">when you ask the chat for images it writes the prompts and makes them with FLUX.2 Klein on ComfyUI (keeps the look of a picture you attach)</span>
+        <span className="font-medium">Pictures</span> <span className="text-xs text-slate-500">the chat picks the LoRA that fits the subject and a checkpoint of that LoRA's family on ComfyUI; FLUX.2 Klein (below) draws when you attach a picture to keep its look, or when no LoRA family fits</span>
       </div>
       <label className="block space-y-0.5 text-xs text-slate-400">
         ComfyUI
@@ -193,6 +193,42 @@ function ImageSettings({ settings, providers, save }: { settings: ChatModelSetti
         {num('width', 'Width')}
         {num('height', 'Height')}
       </div>
+      <CivitaiKey />
     </div>
+  );
+}
+
+/** Optional Civitai API key: the chat downloads a missing character/style LoRA from Civitai or Hugging Face. */
+function CivitaiKey() {
+  const [has, setHas] = useState<boolean>();
+  const [key, setKey] = useState('');
+  useEffect(() => {
+    api<{ hasKey: boolean }>('/api/chat/civitai', { quiet: true }).then((r) => setHas(r.hasKey), () => setHas(false));
+  }, []);
+  const store = async (value: string) => {
+    try {
+      const r = await api<{ hasKey: boolean }>('/api/chat/civitai', { method: 'PUT', body: { key: value } });
+      setHas(r.hasKey);
+      setKey('');
+      toast(r.hasKey ? 'Civitai key saved' : 'Civitai key removed', 'ok');
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+  return (
+    <label className="block space-y-0.5 text-xs text-slate-400">
+      Civitai API key (optional — when no installed LoRA fits a character, the chat downloads one from Civitai or Hugging Face; some Civitai LoRAs need a key)
+      <div className="flex gap-2">
+        <input type="password" autoComplete="off" className="input w-full text-sm" placeholder={has ? '•••••• (set — type a new one to replace it)' : 'not set'} value={key} onChange={(e) => setKey(e.target.value)} />
+        <button className="btn text-xs" disabled={!key.trim()} onClick={() => void store(key)}>
+          Save
+        </button>
+        {has && (
+          <button className="btn text-xs" onClick={() => void store('')}>
+            Remove
+          </button>
+        )}
+      </div>
+    </label>
   );
 }

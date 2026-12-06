@@ -3,11 +3,31 @@
 import type { FastifyInstance } from 'fastify';
 import { DEFAULT_CHAT_MODEL_SETTINGS, getChatModelSettings, setChatModelSettings } from '../agent/chatModelSettings.js';
 import { requireUser } from './auth.js';
+import { getSetting, setSetting } from '../db/index.js';
+import { decrypt, encrypt } from '../crypto.js';
+
+/** The owner's optional Civitai API key (for LoRAs that need a login to download), stored encrypted. */
+export function civitaiKey(ownerId: string): string | undefined {
+  const raw = getSetting(`chat.civitaiKey.${ownerId}`);
+  try {
+    return raw ? decrypt(raw) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function chatSettingsRoutes(app: FastifyInstance) {
   app.get('/api/chat/settings', { preHandler: requireUser }, async (req) => getChatModelSettings(req.user!.id));
 
   app.put('/api/chat/settings', { preHandler: requireUser }, async (req) => setChatModelSettings(req.user!.id, req.body ?? {}));
+
+  // Civitai API key: never sent back, only whether one is set. An empty key removes it.
+  app.get('/api/chat/civitai', { preHandler: requireUser }, async (req) => ({ hasKey: !!civitaiKey(req.user!.id) }));
+  app.put('/api/chat/civitai', { preHandler: requireUser }, async (req) => {
+    const key = String(((req.body ?? {}) as { key?: unknown }).key ?? '').trim().slice(0, 200);
+    setSetting(`chat.civitaiKey.${req.user!.id}`, key ? encrypt(key) : '');
+    return { hasKey: !!key };
+  });
 
   // "Back to defaults" (an empty field can't do it: empty means "keep what is there").
   app.post('/api/chat/settings/reset', { preHandler: requireUser }, async (req) => setChatModelSettings(req.user!.id, structuredClone(DEFAULT_CHAT_MODEL_SETTINGS)));

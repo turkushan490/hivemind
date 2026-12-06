@@ -107,6 +107,8 @@ export interface ChatRequest {
   toolChoice?: unknown;
   stop?: string | string[];
   topP?: number;
+  /** Run on the CPU only (Ollama num_gpu 0): it then needs no turn on the GPU (the picture checker while ComfyUI draws). */
+  cpu?: boolean;
 }
 
 export type StreamChunk =

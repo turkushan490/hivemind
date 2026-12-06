@@ -14,6 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
 import { chatModeOf, chatPreset, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
+import { autoStyle, mainFamily, namedSubject, runPictureJob } from './picturePlan.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -140,10 +141,20 @@ export interface ChatAgentDeps {
     prompts: string[];
     reference?: Picture;
     style?: import('./chatImages.js').PictureStyle;
+    /** More single pictures follow: ComfyUI keeps the checkpoint loaded (releaseImages at the end). */
+    keepLoaded?: boolean;
+    /** The chat picture number of the first picture (its file name: picture-<n>.png). */
+    firstNumber?: number;
     signal: AbortSignal;
     onStatus: (t: string) => void;
     onImage: (img: { path: string; name: string; prompt: string }) => void;
   }): Promise<unknown>;
+  /** ComfyUI lets go of the GPU after a picture job. */
+  releaseImages?(ownerId: string): Promise<void>;
+  /** Checkpoints and LoRAs with each LoRA's base family and trigger words (to pick the LoRA that fits a request). */
+  imageCatalog?(ownerId: string, request: string): Promise<{ checkpoints: string[]; loras: import('./picturePlan.js').LoraEntry[] }>;
+  /** Find a LoRA for a character/style on Civitai / Hugging Face and put it in ComfyUI (undefined: nothing fits). */
+  downloadLora?(ownerId: string, o: { subject: string; family: import('./picturePlan.js').Family; sfw: boolean; signal: AbortSignal }): Promise<import('./loraDownload.js').DownloadedLora | undefined>;
   /** The checkpoints and LoRAs on ComfyUI the owner may use (for the agent's list_image_models tool). */
   imageModels?(ownerId: string): Promise<{ checkpoints: string[]; loras: string[] }>;
   /** Remembers models whose tool calls never arrive, across restarts. */
@@ -708,6 +719,9 @@ export function promisesMoreWork(text: string, toolNames: string[] = []): boolea
   const sentences = tail.split(/(?<=[.!?…])\s+|\n+/).filter((s) => s.trim()).slice(-3);
   return sentences.some((s) => FUTURE_WORK.test(s) && !OFFER.test(s)) || /[:…]\s*$/.test(t);
 }
+
+/** A request where a missing character/style LoRA is worth a download (not "a picture of a castle"). */
+const LORA_WORTHY = /\b(character|pok[eé]mon|anime|manga|cartoon|game|style|lora|from|hero|villain|mascot|series|show|movie|comic)\b/i;
 
 const CLAIMS_WORK = /✅|\b(i(?:'ve| have)?\s+(?:created|made|written|built|wrote|added|copied|updated|saved)|(?:was|were|has been|have been)\s+(?:created|made|written|built|added|copied|saved)|what was created|files? created|live preview|\/api\/projects\/preview\/)/i;
 
@@ -1432,6 +1446,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             think: false,
             temperature: 0.1,
             maxTokens,
+            // On the CPU: it checks picture N while ComfyUI draws picture N+1 on the GPU.
+            cpu: true,
             messages: [
               { role: 'system', content: PICTURE_CHECK },
               {
@@ -1449,6 +1465,83 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       if (v.ok === true && !goodRef) goodRef = pic;
       return v;
     };
+    // What the picture checks taught this turn: every next picture (also of a later job) starts with it.
+    const pictureFix = { prompt: new Set<string>(), negative: new Set<string>() };
+    /**
+     * No model named: the LoRA that fits the subject and a checkpoint of its family (never FLUX by default). A named
+     * character no installed LoRA fits: one is looked for on Civitai / Hugging Face first.
+     */
+    const pickPictureStyle = async (request: string, o: { reference?: boolean; note: (t: string, warn?: boolean) => void }) => {
+      if (!deps.imageCatalog) return undefined;
+      const cat = await deps.imageCatalog(ownerId, request).catch(() => undefined);
+      if (!cat) return undefined;
+      const named = namedSubject(request);
+      let auto = autoStyle({ request, checkpoints: cat.checkpoints, loras: cat.loras, reference: o.reference, ...(named && { named }) });
+      const fam = mainFamily(cat.loras, cat.checkpoints);
+      if (auto.missing && !o.reference && deps.downloadLora && fam && fam !== 'flux' && LORA_WORTHY.test(request)) {
+        o.note(`No installed LoRA fits "${auto.missing}" — looking on Civitai and Hugging Face for a ${fam} LoRA (.safetensors only)…`);
+        const got = await deps.downloadLora(ownerId, { subject: auto.missing, family: fam, sfw, signal }).catch((e: Error) => {
+          o.note(`Could not get a LoRA for "${auto.missing}": ${e.message}`, true);
+          return undefined;
+        });
+        if (got) {
+          o.note(`Downloaded LoRA ${got.name.split('/').pop()} (${(got.sizeBytes / 1024 ** 2).toFixed(0)} MB) from ${got.page}${got.triggers.length ? ` — trigger words: ${got.triggers.join(', ')}` : ''}`);
+          auto = autoStyle({ request, checkpoints: cat.checkpoints, loras: [...cat.loras, { name: got.name, family: got.family, triggers: got.triggers }], reference: o.reference });
+        } else if (!signal.aborted) o.note(`No ${fam} LoRA for "${auto.missing}" found on Civitai or Hugging Face`);
+      }
+      o.note(`🎨 ${auto.note}`);
+      return auto;
+    };
+    /**
+     * One picture job: a test picture first, then the rest with the check of each picture running while the next one
+     * renders; wrong ones are made again with what was learned, until the asked number of good pictures is there.
+     */
+    const runPictures = async (o: {
+      prompts: string[];
+      style?: import('./chatImages.js').PictureStyle;
+      triggers: string[];
+      subject: string;
+      refN?: number;
+      reference?: Picture;
+      note: (t: string, warn?: boolean) => void;
+      onStatus: (t: string) => void;
+      onPicture: (pic: ChatPicture, img: { path: string; name: string; prompt: string }, style?: import('./chatImages.js').PictureStyle) => void;
+      onCheck: (pic: ChatPicture, v: PictureVerdict) => void;
+    }) => {
+      const render = (prompt: string, st: import('./chatImages.js').PictureStyle | undefined) =>
+        new Promise<ChatPicture>((resolve, reject) => {
+          let got: ChatPicture | undefined;
+          deps.makeImages!({
+            ownerId,
+            chat,
+            prompts: [prompt],
+            ...(st && { style: st }),
+            ...(!st && o.reference && { reference: o.reference }),
+            keepLoaded: true,
+            firstNumber: chatPictures.length + 1,
+            signal,
+            onStatus: o.onStatus,
+            onImage: (img) => {
+              madeImages.push(img);
+              got = { n: chatPictures.length + 1, path: img.path, prompt: img.prompt };
+              chatPictures.push(got);
+              o.onPicture(got, img, st);
+            },
+          }).then(() => (got ? resolve(got) : reject(new Error('ComfyUI gave no picture'))), reject);
+        });
+      const check = deps.pictures
+        ? async (pic: ChatPicture) => {
+            const v = await checkPicture(pic, o.subject, o.refN);
+            o.onCheck(pic, v);
+            return v;
+          }
+        : async () => ({ ok: true, problems: [] as string[] });
+      try {
+        return await runPictureJob({ prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix }, { render, check, note: o.note, signal });
+      } finally {
+        await deps.releaseImages?.(ownerId).catch(() => {});
+      }
+    };
     if (tools.length && makeImages) {
       tools.push(
         {
@@ -1457,7 +1550,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             function: {
               name: 'make_pictures',
               description:
-                'Make real pictures with ComfyUI. Runs in the BACKGROUND: you get a job id at once and can keep working (write files…); you are told when the pictures are done and get their numbers for copy_chat_picture. Never write scripts that pretend to make pictures — use this. Without "model" the default picture model draws it. For a known character, creature or style: first call list_image_models with its name, then give "model" (a checkpoint of the same family as the LoRA, e.g. an Illustrious checkpoint for an Illustrious LoRA) and "loras" (the character LoRA ~0.8-1, plus lighting/detail LoRAs), put the LoRA trigger words in every prompt, and give a "negative".',
+                'Make real pictures with ComfyUI. Runs in the BACKGROUND: you get a job id at once and can keep working (write files…); you are told when the pictures are done and get their numbers for copy_chat_picture. Never write scripts that pretend to make pictures — use this. Without "model" the job itself picks the LoRA that fits the subject (character or style name) and a checkpoint of the family of that LoRA, with its trigger words (and downloads a missing character LoRA when it can) — so you may leave "model" out. With 2+ prompts it makes ONE test picture first, checks it and fixes the settings, then makes the rest (each checked while the next renders) and remakes wrong ones itself. Give "subject" (how it must look) for the check. To choose yourself: list_image_models, then "model" (same family as the LoRA) and "loras" (~0.8-1), trigger words in every prompt, and a "negative".',
               parameters: {
                 type: 'object',
                 properties: {
@@ -1496,50 +1589,58 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             if (Number(a.redo)) wrongPics.delete(Number(a.redo));
             const subject = (typeof a.subject === 'string' && a.subject.trim() ? a.subject.trim() : base?.subject ?? '').slice(0, 600);
             const refN = Number(a.reference) || undefined;
-            const guarded = guardCreature(base?.style ?? given, subject, prompts, sfw);
-            const style = guarded.style;
-            prompts.splice(0, prompts.length, ...guarded.prompts);
-            lastStyle = { style, subject };
             const job: BgJob = { id: `job${bgJobs.length + 1}`, name: `${prompts.length} picture${prompts.length > 1 ? 's' : ''}`, status: 'running', pictures: [], checks: [], promise: Promise.resolve() };
-            const checking: Promise<void>[] = [];
             bgJobs.push(job);
-            bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: 'waiting for the GPU' });
-            job.promise = Promise.resolve(
-              makeImages({
-                ownerId,
-                chat,
-                prompts,
-                ...(style && { style }),
-                signal,
-                onStatus: (t) => bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: t }),
-                onImage: (img) => {
-                  madeImages.push(img);
-                  const pic = { n: chatPictures.length + 1, path: img.path, prompt: img.prompt };
-                  chatPictures.push(pic);
-                  job.pictures.push(pic);
-                  recipes.set(pic.n, { style, subject });
-                  checking.push(
-                    checkPicture(pic, subject, refN).then((v) => {
-                      noteVerdict(pic.n, v);
-                      const line = verdictText(pic.n, v);
-                      job.checks.push(line);
-                      bgEvents.push({ type: 'watch', level: v.ok === false ? 'warn' : 'info', note: `Picture check by ${checker.split("/").pop()} (vision model — the writing model cannot see pictures) — ${line.split('. Do NOT')[0]}` });
-                    }),
-                  );
-                  bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt });
-                  bgEvents.push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
-                },
-              }),
-            )
-              .then(async () => {
-                bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: 'checking the pictures' });
-                await Promise.all(checking);
-              })
-              .then(
-              () => {
+            bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: 'picking the model and LoRA' });
+            const note = (t: string, warn?: boolean) => bgEvents.push({ type: 'watch', level: warn ? 'warn' : 'info', note: `${job.id}: ${t}` });
+            // No model named and no recipe to keep: the LoRA that fits the subject decides the checkpoint (never FLUX by default).
+            let picked = base?.style ?? given;
+            let triggers: string[] = [];
+            let pickNote = '';
+            if (!picked) {
+              const auto = await pickPictureStyle(`${subject} ${prompts.join(' ')} ${text}`.slice(0, 4000), { note });
+              if (auto?.style) picked = auto.style;
+              triggers = auto?.triggers ?? [];
+              pickNote = auto?.note ?? '';
+            }
+            const guarded = guardCreature(picked, subject, prompts, sfw);
+            prompts.splice(0, prompts.length, ...guarded.prompts);
+            const style = guarded.style;
+            lastStyle = { style, subject };
+            job.promise = runPictures({
+              prompts,
+              style,
+              triggers,
+              subject,
+              refN,
+              note,
+              onStatus: (t) => bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: t }),
+              onPicture: (pic, img, st) => {
+                job.pictures.push(pic);
+                recipes.set(pic.n, { style: st, subject });
+                bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt });
+                bgEvents.push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
+              },
+              onCheck: (pic, v) => {
+                noteVerdict(pic.n, v);
+                const line = verdictText(pic.n, v);
+                job.checks.push(line);
+                bgEvents.push({ type: 'watch', level: v.ok === false ? 'warn' : 'info', note: `Picture check by ${checker.split('/').pop()} (vision model on the CPU — the writing model cannot see pictures) — ${line.split('. Do NOT')[0]}` });
+              },
+            }).then(
+              (r) => {
+                // A wrong picture the job already made again (and that passed) is no longer a problem.
+                for (const p of r.replaced) {
+                  wrongPics.delete(p.n);
+                  uncheckedPics.delete(p.n);
+                }
+                if (r.style) lastStyle = { style: r.style, subject };
+                for (const p of [...r.good, ...r.bad.map((b) => b.pic)]) recipes.set(p.n, { style: r.style ?? style, subject });
+                if (r.learned.length) job.checks.push(`What the checks taught (already used for the next pictures): ${r.learned.join(' | ')}`);
                 job.status = 'done';
-                const bad = job.checks.filter((c) => c.includes('✕')).length;
-                job.detail = `pictures ${job.pictures.map((x) => x.n).join(', ')}${job.checks.length ? ` — ${bad ? `${bad} wrong` : 'all checked OK'}` : ''}`;
+                job.detail = r.testFailed
+                  ? `the test picture failed every try (${r.bad.map((b) => `picture ${b.pic.n}: ${b.problems.join('; ')}`).join(' | ')}) — the rest was NOT made; try another LoRA, checkpoint or prompt`
+                  : `good pictures (passed the check): ${r.good.map((p) => p.n).join(', ') || 'none'}${r.bad.length ? ` — still wrong: ${r.bad.map((b) => b.pic.n).join(', ')}` : ''}${r.replaced.length ? ` — remade and no longer needed: ${r.replaced.map((p) => p.n).join(', ')}` : ''}`;
                 bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'done', detail: job.detail });
               },
               (e: Error) => {
@@ -1548,7 +1649,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'error', detail: e.message });
               },
             );
-            return { text: `Started ${job.id}: ${prompts.length} picture(s) in ComfyUI${style ? ` with ${style.model}${style.loras?.length ? ` + ${style.loras.map((l) => l.name).join(' + ')}` : ''}` : ''}, in the background. Keep working on the rest; you will be told when they are done and which picture numbers they got.` };
+            return {
+              text: `Started ${job.id}: ${prompts.length} picture(s) in ComfyUI${style ? ` with ${style.model}${style.loras?.length ? ` + ${style.loras.map((l) => `${l.name} ${l.strength ?? 1}`).join(' + ')}` : ''}` : ' with the default model'}${pickNote ? ` (${pickNote})` : ''}, in the background.${prompts.length > 1 ? ' It makes ONE test picture first and checks it, then the rest — each checked while the next one renders; wrong ones are made again by the job itself.' : ''} Keep working on the rest; you will be told when they are done and which picture numbers passed.`,
+            };
           },
         },
         ...(deps.pictures
@@ -1964,7 +2067,44 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           ];
           continue;
         }
-        // It is done talking but its background jobs (pictures) still run: wait for them, then tell it what came out.
+        // It is done talking but its background jobs (pictures) still run: the turn never ends there. It waits for them
+        // (with progress), hears what came out (and the picture checks), and gets the steps to go on with the task.
+        if (!signal.aborted && !looped && !calls.size && jobWaits < 8 && (bgJobs.some((j) => j.status === 'running') || untold().length)) {
+          jobWaits++;
+          roomForMore(step);
+          yield where('pictures', step);
+          const running = bgJobs.filter((j) => j.status === 'running');
+          if (running.length) {
+            yield { type: 'status', text: `Waiting for ${running.length} background job${running.length > 1 ? 's' : ''} (pictures) to finish before going on…` };
+            yield { type: 'watch', level: 'info', note: `It wanted to finish while ${running.map((j) => j.id).join(', ')} still ran — waiting for ${running.length > 1 ? 'them' : 'it'}, then it checks the pictures and goes on` };
+          }
+          let over = false;
+          void Promise.allSettled(running.map((j) => j.promise)).then(() => (over = true));
+          const since = Date.now();
+          let shown = since;
+          const maxWait = deps.jobWaitMs ?? 45 * 60_000;
+          while (!over && !signal.aborted && Date.now() - since < maxWait) {
+            await new Promise((r) => setTimeout(r, deps.pollMs ?? 1000));
+            yield* drain();
+            if (Date.now() - shown >= 15_000) {
+              shown = Date.now();
+              const still = bgJobs.filter((j) => j.status === 'running');
+              yield { type: 'status', text: `Waiting for ${still.map((j) => `${j.id}${j.detail ? ` (${j.detail.slice(0, 60)})` : ''}`).join(', ')} — ${Math.round((Date.now() - since) / 1000)} s…` };
+            }
+          }
+          yield* drain();
+          if (signal.aborted) break;
+          if (!over) {
+            leftOver = `${bgJobs.filter((j) => j.status === 'running').map((j) => j.id).join(', ')} still ran after ${Math.round(maxWait / 60_000)} minutes`;
+            break;
+          }
+          convo = [...convo, ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText }] : []), { role: 'user', content: `${jobReport(untold())}\nDo the next step now with the tools — do not only say what you will do.` }];
+          if (stepText.trim() && !answer.endsWith('\n\n')) {
+            answer += '\n\n';
+            yield { type: 'token', text: '\n\n' };
+          }
+          continue;
+        }
         // It wants to finish while some pictures could not be checked: check them first, never guess the outcome.
         if (!signal.aborted && !looped && !calls.size && tools.length && checkNudges < 1 && uncheckedPics.size && !bgJobs.some((j) => j.status === 'running') && step < limit) {
           checkNudges++;
@@ -2024,44 +2164,6 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           ];
           answer = '';
           yield { type: 'redo', note: 'pictures failed their check — remaking them first' };
-          continue;
-        }
-        // It is done talking but its background jobs (pictures) still run: the turn never ends there. It waits for them
-        // (with progress), hears what came out (and the picture checks), and gets the steps to go on with the task.
-        if (!signal.aborted && !looped && !calls.size && jobWaits < 8 && (bgJobs.some((j) => j.status === 'running') || untold().length)) {
-          jobWaits++;
-          roomForMore(step);
-          yield where('pictures', step);
-          const running = bgJobs.filter((j) => j.status === 'running');
-          if (running.length) {
-            yield { type: 'status', text: `Waiting for ${running.length} background job${running.length > 1 ? 's' : ''} (pictures) to finish before going on…` };
-            yield { type: 'watch', level: 'info', note: `It wanted to finish while ${running.map((j) => j.id).join(', ')} still ran — waiting for ${running.length > 1 ? 'them' : 'it'}, then it checks the pictures and goes on` };
-          }
-          let over = false;
-          void Promise.allSettled(running.map((j) => j.promise)).then(() => (over = true));
-          const since = Date.now();
-          let shown = since;
-          const maxWait = deps.jobWaitMs ?? 45 * 60_000;
-          while (!over && !signal.aborted && Date.now() - since < maxWait) {
-            await new Promise((r) => setTimeout(r, deps.pollMs ?? 1000));
-            yield* drain();
-            if (Date.now() - shown >= 15_000) {
-              shown = Date.now();
-              const still = bgJobs.filter((j) => j.status === 'running');
-              yield { type: 'status', text: `Waiting for ${still.map((j) => `${j.id}${j.detail ? ` (${j.detail.slice(0, 60)})` : ''}`).join(', ')} — ${Math.round((Date.now() - since) / 1000)} s…` };
-            }
-          }
-          yield* drain();
-          if (signal.aborted) break;
-          if (!over) {
-            leftOver = `${bgJobs.filter((j) => j.status === 'running').map((j) => j.id).join(', ')} still ran after ${Math.round(maxWait / 60_000)} minutes`;
-            break;
-          }
-          convo = [...convo, ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText }] : []), { role: 'user', content: `${jobReport(untold())}\nDo the next step now with the tools — do not only say what you will do.` }];
-          if (stepText.trim() && !answer.endsWith('\n\n')) {
-            answer += '\n\n';
-            yield { type: 'token', text: '\n\n' };
-          }
           continue;
         }
         // The answer only promises more work ("I'll check the pictures, then…") or writes a tool call as text: nothing
@@ -2300,20 +2402,30 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         };
         let finished = false;
         let failure: Error | undefined;
-        const job = deps
-          .makeImages({
-            ownerId,
-            chat,
-            prompts,
+        const note = (t: string, warn?: boolean) => push({ type: 'watch', level: warn ? 'warn' : 'info', note: t });
+        // The same smart way as the agent's pictures: the LoRA that fits the subject and its checkpoint family (FLUX
+        // Klein only to keep the look of an attached picture), one test picture first, checks while the next renders.
+        const job = (async () => {
+          const auto = await pickPictureStyle(`${text}\n${prompts.join('\n')}`.slice(0, 4000), { reference: !!pictures[0], note });
+          const subject = text.slice(0, 600);
+          const guarded = guardCreature(auto?.style, subject, prompts, sfw);
+          const r = await runPictures({
+            prompts: guarded.prompts,
+            style: guarded.style,
+            triggers: auto?.triggers ?? [],
+            subject,
             ...(pictures[0] && { reference: pictures[0] }),
-            signal,
+            note,
             onStatus: (t) => push({ type: 'status', text: t }),
-            onImage: (img) => {
-              madeImages.push(img);
+            onPicture: (_pic, img) => {
               push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt });
               push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
             },
-          })
+            onCheck: (pic, v) => note(`Picture check by ${checker.split('/').pop()} (vision model on the CPU) — ${verdictText(pic.n, v).split('. Do NOT')[0]}`, v.ok === false),
+          });
+          if (r.testFailed) throw new Error(`The test picture failed every try (${r.bad.map((b) => b.problems.join('; ')).join(' | ')}) — the rest was not made. Try another LoRA, checkpoint or prompt.`);
+          if (r.bad.length) note(`Not finished: ${r.bad.length} picture${r.bad.length > 1 ? 's' : ''} still did not pass the check (${r.bad.map((b) => b.pic.n).join(', ')}) — ▶ Continue picks it up`, true);
+        })()
           .catch((e: Error) => {
             failure = e;
           })

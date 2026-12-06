@@ -126,7 +126,7 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
 
       // H36.1: a GPU too full to load the model (ComfyUI holds it) → the same call once more on the CPU.
       // A desk model never goes on the GPU, also when an old block still names the GPU server.
-      let cpu = !!cfg.cpuOnly || isDeskModel(model);
+      let cpu = !!cfg.cpuOnly || isDeskModel(model) || !!req.cpu;
       const chat = (messages: ChatRequest['messages']) =>
         fetch(`${base}/api/chat`, {
           method: 'POST',

@@ -298,22 +298,23 @@ describe('chat agent — pictures', () => {
   it("makes one picture per prompt, keeping the user's picture as reference, with resolved variables", async () => {
     const answer = 'Here:\n```prompt\n${main=mechanic} crouching, ${main} holds a wrench\n```\n```prompt\n${main=mechanic} standing\n```';
     const m = fakeModels({ plan: '{"level":"normal","action":"images","count":2}', answers: [answer] });
-    let got: { prompts: string[]; reference?: unknown } | undefined;
+    const got: { prompts: string[]; reference?: unknown }[] = [];
     const evs = await turn(
       'make 2 pictures of him in different poses',
       deps({
         stream: m.stream,
         pictures: () => [PIC],
         canSee: async () => true,
+        // One picture per call now: a test picture first, then the rest.
         makeImages: async (o) => {
-          got = o;
-          o.prompts.forEach((p, i) => o.onImage({ path: `chats/c1/picture-${i + 1}.png`, name: `picture-${i + 1}.png`, prompt: p }));
+          got.push(o);
+          o.prompts.forEach((p, i) => o.onImage({ path: `chats/c1/picture-${(o.firstNumber ?? 1) + i}.png`, name: `picture-${(o.firstNumber ?? 1) + i}.png`, prompt: p }));
         },
       }),
       { images: ['chats/c1/a.png'] },
     );
-    expect(got?.prompts).toEqual(['mechanic crouching, mechanic holds a wrench', 'mechanic standing']);
-    expect(got?.reference).toBe(PIC);
+    expect(got.flatMap((g) => g.prompts)).toEqual(['mechanic crouching, mechanic holds a wrench', 'mechanic standing']);
+    expect(got.every((g) => g.reference === PIC)).toBe(true);
     expect(evs.filter((e) => e.type === 'image')).toHaveLength(2);
     expect(done(evs).message.images).toEqual(['chats/c1/picture-1.png', 'chats/c1/picture-2.png']);
   });
@@ -459,7 +460,7 @@ describe('chat agent — tools', () => {
     const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
       log.push('pictures started');
       await gate;
-      o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/picture-${i + 1}.png`, name: `picture-${i + 1}.png`, prompt: pr }));
+      o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/picture-${(o.firstNumber ?? 1) + i}.png`, name: `picture-${(o.firstNumber ?? 1) + i}.png`, prompt: pr }));
     };
     const run = turn('build a snorlax site', deps({ stream: m.stream, tools: () => projectTools(log), makeImages }));
     setTimeout(() => {
@@ -471,7 +472,7 @@ describe('chat agent — tools', () => {
     expect(evs.filter((e) => e.type === 'job').map((e) => (e as { status: string }).status)).toContain('done');
     expect(evs.filter((e) => e.type === 'image')).toHaveLength(2);
     expect(done(evs).message.images).toEqual(['chats/c1/picture-1.png', 'chats/c1/picture-2.png']);
-    expect(m.reqs.some((r) => r.messages.some((x) => x.role === 'user' && /background jobs are finished[\s\S]*pictures 1, 2/.test(String(x.content))))).toBe(true);
+    expect(m.reqs.some((r) => r.messages.some((x) => x.role === 'user' && /background jobs are finished[\s\S]*good pictures \(passed the check\): 1, 2/.test(String(x.content))))).toBe(true);
   });
   it('every new picture is checked by a model that can see; a wrong one is reported so the agent makes it again', async () => {
     const seen: { subject: string; images: number }[] = [];
@@ -489,14 +490,20 @@ describe('chat agent — tools', () => {
       }
       yield* m.stream(o, id, req, sig);
     };
+    const prompts: string[] = [];
     const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
-      o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/picture-${i + 1}.png`, name: `picture-${i + 1}.png`, prompt: pr }));
+      prompts.push(...o.prompts);
+      o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/picture-${(o.firstNumber ?? 1) + i}.png`, name: `picture-${(o.firstNumber ?? 1) + i}.png`, prompt: pr }));
     };
     const evs = await turn('build a snorlax site', deps({ stream, tools: () => projectTools([]), makeImages, pictures: (_o, paths) => paths.map(() => ({ data: Buffer.from('png'), ext: 'png' })) }));
-    expect(seen).toHaveLength(2);
-    expect(seen.every((x) => x.images === 1 && /exactly one Snorlax/.test(x.subject))).toBe(true);
+    // The test picture passes; the second keeps failing: the job makes it again itself (3 tries), with what it learned.
+    expect(seen).toHaveLength(4);
+    expect(seen.every((x) => /exactly one Snorlax/.test(x.subject))).toBe(true);
+    // The test picture that passed is the reference for every later check (reference + new picture).
+    expect(seen.map((x) => x.images)).toEqual([1, 2, 2, 2]);
+    expect(prompts.slice(2).every((p) => /solo, single character/.test(p))).toBe(true);
     expect(evs.some((e) => e.type === 'watch' && e.level === 'warn' && /picture 2: ✕ WRONG — a small second Snorlax inside the belly/.test(e.note))).toBe(true);
-    expect(evs.some((e) => e.type === 'job' && e.status === 'done' && /1 wrong/.test(e.detail ?? ''))).toBe(true);
+    expect(evs.some((e) => e.type === 'job' && e.status === 'done' && /good pictures \(passed the check\): 1 — still wrong: 4/.test(e.detail ?? ''))).toBe(true);
     const note = m.reqs.flatMap((r) => r.messages).find((x) => x.role === 'user' && /background jobs are finished/.test(String(x.content)));
     expect(String(note?.content)).toMatch(/picture 1: ✓ checked[\s\S]*picture 2: ✕ WRONG[\s\S]*make it again with make_pictures/);
     expect(parseVerdict('<think>hmm</think> {"ok":true,"problems":["extra paw"]}')).toEqual({ ok: false, problems: ['extra paw'] });
@@ -647,6 +654,21 @@ describe('chat agent — tools', () => {
     expect(watches(evs).some((n) => /only said|Not finished/.test(n))).toBe(false);
     expect(m.reqs).toHaveLength(2);
     expect(done(evs).message.text).toBe("Done: the project is made. If you want, I'll add sounds next.");
+  });
+  it('make_pictures without a model: the LoRA that fits the subject and its checkpoint family, never FLUX by default', async () => {
+    const styles: unknown[] = [];
+    const m = scriptModel([[{ name: 'make_pictures', arguments: '{"prompts":["snorlax eating"],"subject":"one Snorlax"}' }], 'Done: picture 1 passed.']);
+    const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
+      styles.push(o.style);
+      o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/picture-${(o.firstNumber ?? 1) + i}.png`, name: 'x.png', prompt: pr }));
+    };
+    const imageCatalog: ChatAgentDeps['imageCatalog'] = async () => ({
+      checkpoints: ['flux1-dev.safetensors', 'waiIllustriousSDXL.safetensors'],
+      loras: [{ name: 'char/Snorlax__-_Pokemon_Illustrious.safetensors', family: 'illustrious', triggers: ['snorlax'] }],
+    });
+    const evs = await turn('build my snorlax game', deps({ stream: m.stream, tools: () => projectTools([]), makeImages, imageCatalog, pollMs: 5 }));
+    expect(styles[0]).toMatchObject({ model: 'waiIllustriousSDXL.safetensors', loras: [{ name: 'char/Snorlax__-_Pokemon_Illustrious.safetensors', strength: 0.9 }] });
+    expect(watches(evs).some((n) => /🎨 LoRA Snorlax__-_Pokemon_Illustrious\.safetensors \(strength 0\.9\) fits "snorlax".*waiIllustriousSDXL/.test(n))).toBe(true);
   });
   it('tells promises from finished answers', () => {
     expect(promisesMoreWork("If any don't match, I'll regenerate only those with refined prompts before proceeding with game file updates.")).toBe(true);
@@ -1228,8 +1250,8 @@ describe('chat agent — ▶ Continue', () => {
       deps({
         stream: m.stream,
         makeImages: async (o) => {
-          got = o.prompts;
-          o.prompts.forEach((p, i) => o.onImage({ path: `chats/c1/picture-${i + 2}.png`, name: `picture-${i + 2}.png`, prompt: p }));
+          got.push(...o.prompts);
+          o.prompts.forEach((p, i) => o.onImage({ path: `chats/c1/picture-${(o.firstNumber ?? 1) + i}.png`, name: `picture-${(o.firstNumber ?? 1) + i}.png`, prompt: p }));
         },
       }),
     );
@@ -1247,7 +1269,7 @@ describe('chat agent — ▶ Continue', () => {
     let got: string[] = [];
     await collect(
       { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: [], signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
-      deps({ stream: m.stream, makeImages: async (o) => void (got = o.prompts) }),
+      deps({ stream: m.stream, makeImages: async (o) => (got.push(...o.prompts), o.prompts.forEach((p) => o.onImage({ path: `p-${p}.png`, name: 'x.png', prompt: p }))) }),
     );
     expect(got).toEqual(['dog b', 'dog c']);
     const sys = String(m.reqs.find((r) => isAnswer(r, 'p/normal'))!.req.messages[0].content);

@@ -1,0 +1,357 @@
+// How the chat agent makes pictures well, without a bigger model:
+// 1. pick the LoRA that fits the subject (a character or style name) and a checkpoint of THAT LoRA's base family —
+//    never FLUX unless the LoRA is a FLUX LoRA (FLUX Klein has none of the user's LoRAs);
+// 2. make ONE test picture first and check it; change the settings until it passes (3 tries);
+// 3. then make the rest, checking picture N while ComfyUI renders N+1, re-making the wrong ones with what was learned,
+//    and stop as soon as the asked number of good pictures is there.
+// Pure: ComfyUI, the vision model and the downloads come in as functions, so tests run with fakes.
+import type { PictureStyle } from './chatImages.js';
+
+/** The base model family of a checkpoint or LoRA. LoRAs only work on a checkpoint of their own family. */
+export type Family = 'flux' | 'pony' | 'illustrious' | 'sd3' | 'sd15' | 'sdxl' | 'other';
+
+const FAMILY_RX: [Family, RegExp][] = [
+  ['flux', /flux|klein/i],
+  ['pony', /pony|pdxl|\bpny\b/i],
+  ['illustrious', /illustrious|noob|ilxl|\bil(?:lu)?xl\b|(?:^|[-_ .])il(?:[-_ .]|$)/i],
+  ['sd3', /\bsd[-_ ]?3/i],
+  ['sd15', /sd[-_ ]?1\.?5|\bsd_?v1\b|\bv1-5\b|\b1\.5\b/i],
+  ['sdxl', /sdxl|(?:^|[-_ .\d])xl(?:[-_ .\d]|$)|[a-z]XL/],
+];
+
+/** The family from the first hint that names one (file name first, then the LoRA's metadata). */
+export function familyOf(...hints: (string | undefined)[]): Family {
+  for (const h of hints) {
+    if (!h) continue;
+    for (const [f, rx] of FAMILY_RX) if (rx.test(h)) return f;
+  }
+  return 'other';
+}
+
+/** SDXL-based families can loosely share LoRAs when a family has no checkpoint of its own. */
+const XL_LIKE = new Set<Family>(['sdxl', 'illustrious', 'pony']);
+
+export interface LoraEntry {
+  name: string;
+  family: Family;
+  /** Trigger words (from the LoRA's training tags), most used first. */
+  triggers: string[];
+}
+
+/** Words in a name that say nothing about the subject. */
+const GENERIC = new Set(
+  'pokemon pokémon illustrious noobai noob pony sdxl sd15 flux klein lora loras lycoris locon model models version final style styles character characters concept anime the and for with from v1 v2 v3 v4 v5 v10 xl il safetensors char chars good best new old test epoch'.split(' '),
+);
+/** Words of a request that are not a subject. */
+const STOP = new Set(
+  'make makes making picture pictures image images photo photos draw drawing render some more few one two three four five six seven eight nine ten please can you could would want need like look looks looking that this those these them they with without from into onto about very really also only each every all any its his her their our your for and the but not are was were been have has had will just than then there here what which who when where why how game asset assets sprite sprites expression expressions happy sad angry sleeping eating background white black blue red green cute small big large round'.split(
+    ' ',
+  ),
+);
+
+/** Lowercase name words: "char/Snorlax__-_Pokemon_Illustrious.safetensors" → snorlax, pokemon, illustrious. */
+export function nameWords(name: string): string[] {
+  return name
+    .replace(/\.(safetensors|ckpt|pt|bin)$/i, '')
+    .split(/[\\/]/)
+    .pop()!
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9à-ÿ]+/)
+    .filter((w) => w.length >= 3 && !/^\d+$/.test(w));
+}
+
+const subjectWords = (text: string) => new Set(text.toLowerCase().split(/[^a-z0-9à-ÿ]+/).filter((w) => w.length >= 3 && !STOP.has(w)));
+
+export interface LoraMatch {
+  lora: LoraEntry;
+  /** The words of the request it matched. */
+  words: string[];
+  score: number;
+}
+
+/**
+ * LoRAs whose name or trigger words name the request's subject ("snorlax", "pixel art"), best first. Generic words
+ * (pokemon, illustrious, style…) never count, so a Pikachu request does not pick the Snorlax LoRA.
+ */
+export function matchLoras(request: string, loras: LoraEntry[]): LoraMatch[] {
+  const words = subjectWords(request);
+  const text = ` ${request.toLowerCase().replace(/[^a-z0-9à-ÿ]+/g, ' ')} `;
+  const out: LoraMatch[] = [];
+  for (const lora of loras) {
+    const hit = new Set<string>();
+    let score = 0;
+    for (const w of nameWords(lora.name))
+      if (!GENERIC.has(w) && words.has(w) && !hit.has(w)) {
+        hit.add(w);
+        score += 2;
+      }
+    for (const t of lora.triggers.slice(0, 8)) {
+      const tt = t.toLowerCase().replace(/[^a-z0-9à-ÿ]+/g, ' ').trim();
+      if (tt.length >= 4 && !GENERIC.has(tt) && !STOP.has(tt) && text.includes(` ${tt} `) && !hit.has(tt)) {
+        hit.add(tt);
+        score += 1;
+      }
+    }
+    if (score) out.push({ lora, words: [...hit], score });
+  }
+  return out.sort((a, b) => b.score - a.score || a.lora.name.length - b.lora.name.length);
+}
+
+/** Of the installed checkpoints, one of this family (plain models first: no inpaint/refiner/turbo variants). */
+export function checkpointFor(family: Family, checkpoints: string[]): { name: string; exact: boolean } | undefined {
+  const plain = (c: string) => !/inpaint|refiner|lightning|turbo|hyper|lcm|vae/i.test(c);
+  const sorted = [...checkpoints].sort((a, b) => Number(plain(b)) - Number(plain(a)) || a.localeCompare(b));
+  const exact = sorted.find((c) => familyOf(c) === family);
+  if (exact) return { name: exact, exact: true };
+  if (XL_LIKE.has(family)) {
+    const near = sorted.find((c) => XL_LIKE.has(familyOf(c)));
+    if (near) return { name: near, exact: false };
+  }
+  return undefined;
+}
+
+/** The family most LoRAs are for, among families that have an installed checkpoint (the user's "main" family). */
+export function mainFamily(loras: LoraEntry[], checkpoints: string[]): Family | undefined {
+  const counts = new Map<Family, number>();
+  for (const l of loras) if (l.family !== 'other' && checkpointFor(l.family, checkpoints)?.exact) counts.set(l.family, (counts.get(l.family) ?? 0) + 1);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+}
+
+/** A helper LoRA (lighting, detail, a drawing style), not a character. */
+const HELPER = /light|detail|style|quality|enhanc|slider|tweak|add[-_ ]?more|hands?\b|eyes?\b|pixel|sketch|lineart|background/i;
+
+export interface AutoStyle {
+  style?: PictureStyle;
+  /** The trigger words to put first in every prompt. */
+  triggers: string[];
+  /** What it picked and why, for a watch note. */
+  note: string;
+  /** A named subject that no installed LoRA fits (a candidate for a download). */
+  missing?: string;
+}
+
+const short = (n: string) => n.split(/[\\/]/).pop()!;
+
+/**
+ * The checkpoint + LoRAs for a request when the agent did not name a model: the LoRA that fits the subject and a
+ * checkpoint of its base family; no fitting LoRA → a checkpoint of the family most LoRAs are for. FLUX only for a
+ * FLUX LoRA, or when there is nothing else (or a reference picture must be kept, which only FLUX Klein can).
+ */
+export function autoStyle(o: { request: string; checkpoints: string[]; loras: LoraEntry[]; reference?: boolean; named?: string }): AutoStyle {
+  const matches = matchLoras(o.request, o.loras);
+  const usable = matches.filter((m) => checkpointFor(m.lora.family, o.checkpoints));
+  const main = usable.find((m) => !HELPER.test(short(m.lora.name))) ?? usable[0];
+  if (main) {
+    const ck = checkpointFor(main.lora.family, o.checkpoints)!;
+    // One helper LoRA that the request also names ("pixel art", "lighting"), of a family that fits the checkpoint.
+    const helper = usable.find((m) => m !== main && HELPER.test(short(m.lora.name)) && (m.lora.family === main.lora.family || (XL_LIKE.has(m.lora.family) && XL_LIKE.has(main.lora.family))));
+    const loras = [{ name: main.lora.name, strength: 0.9 }, ...(helper ? [{ name: helper.lora.name, strength: 0.6 }] : [])];
+    const triggers = [...new Set([...main.lora.triggers.slice(0, 2), ...(helper?.lora.triggers.slice(0, 1) ?? [])])].filter(Boolean);
+    return {
+      style: { model: ck.name, loras },
+      triggers,
+      note: `LoRA ${short(main.lora.name)} (strength 0.9) fits "${main.words.join(', ')}"${helper ? ` + ${short(helper.lora.name)} (0.6) for "${helper.words.join(', ')}"` : ''} — a ${main.lora.family} LoRA, so the checkpoint is ${short(ck.name)} (${ck.exact ? 'same family' : `close family: no ${main.lora.family} checkpoint installed`})${triggers.length ? `; trigger words: ${triggers.join(', ')}` : ''}`,
+    };
+  }
+  const missing = o.named;
+  const why = matches.length ? `the fitting LoRA (${short(matches[0].lora.name)}) has no checkpoint of its family installed` : `no installed LoRA fits${missing ? ` "${missing}"` : ' this request'}`;
+  if (o.reference) return { triggers: [], note: `${why} — FLUX Klein draws it, because only it keeps the character of your reference picture`, ...(missing && { missing }) };
+  const fam = mainFamily(o.loras, o.checkpoints);
+  const ck = fam ? checkpointFor(fam, o.checkpoints) : undefined;
+  if (ck && fam !== 'flux')
+    return { style: { model: ck.name }, triggers: [], note: `${why} — using ${short(ck.name)}, a ${fam} checkpoint (the family most of your LoRAs are for), not FLUX`, ...(missing && { missing }) };
+  return { triggers: [], note: `${why} — the default picture model draws it`, ...(missing && { missing }) };
+}
+
+/** A character / creature / style name in the request that a LoRA could exist for ("Snorlax", "Hatsune Miku"). */
+export function namedSubject(request: string): string | undefined {
+  const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No)$/;
+  for (const m of request.matchAll(/\b([A-Z][\w'-]{2,}(?:\s+[A-Z][\w'-]{2,})?)/g)) {
+    const name = m[1].trim();
+    const first = name.split(/\s+/)[0];
+    if (skip.test(first) || STOP.has(first.toLowerCase())) continue;
+    return name;
+  }
+  return undefined;
+}
+
+export interface JobPicture {
+  n: number;
+  path: string;
+  prompt?: string;
+}
+export interface Verdict {
+  ok?: boolean;
+  problems: string[];
+}
+
+export interface PictureJobDeps {
+  /** Make ONE picture with these settings (ComfyUI); resolves when it is saved. */
+  render(prompt: string, style: PictureStyle | undefined): Promise<JobPicture>;
+  /** Let the vision model (CPU) check one picture. */
+  check(pic: JobPicture): Promise<Verdict>;
+  /** A watch note for the user. */
+  note(text: string, warn?: boolean): void;
+  signal: AbortSignal;
+}
+
+export interface PictureJobResult {
+  good: JobPicture[];
+  /** Pictures that failed and were not replaced. */
+  bad: { pic: JobPicture; problems: string[] }[];
+  /** Pictures that failed but were replaced by a good one (no longer needed). */
+  replaced: JobPicture[];
+  learned: string[];
+  style?: PictureStyle;
+  /** The test picture never passed: the batch was not made. */
+  testFailed?: boolean;
+}
+
+const has = (problems: string[], rx: RegExp) => problems.some((p) => rx.test(p));
+
+/**
+ * What a failed check teaches: a stronger character LoRA when it does not look like the character, a weaker one when
+ * bodies melt or double, and tags for the prompt and the negative. Returns the changed settings and a short note.
+ */
+export function learnFrom(problems: string[], style: PictureStyle | undefined, fix: { prompt: Set<string>; negative: Set<string> }): { style?: PictureStyle; note: string } {
+  const changes: string[] = [];
+  let st = style ? { ...style, ...(style.loras && { loras: style.loras.map((l) => ({ ...l })) }) } : undefined;
+  const main = st?.loras?.[0];
+  if (has(problems, /does not look|doesn'?t look|wrong (?:character|species|shape|colou?r)|not the same|missing|different|costume|person|human/i)) {
+    if (main && (main.strength ?? 1) < 1.2) {
+      main.strength = Math.round(Math.min(1.2, (main.strength ?? 1) + 0.15) * 100) / 100;
+      changes.push(`character LoRA stronger (${main.strength})`);
+    }
+    fix.prompt.add('accurate character design');
+    if (has(problems, /costume|person|human/i)) {
+      fix.negative.add('human');
+      fix.negative.add('costume');
+      fix.prompt.add('no humans');
+    }
+  }
+  if (has(problems, /extra|merged|melt|cut in half|second|copy|duplicate|two |more of|limbs|heads?\b|paws?\b/i)) {
+    if (main && (main.strength ?? 1) > 1.0) {
+      main.strength = Math.round(((main.strength ?? 1) - 0.1) * 100) / 100;
+      changes.push(`character LoRA a bit weaker (${main.strength})`);
+    }
+    for (const t of ['solo', 'single character']) fix.prompt.add(t);
+    for (const t of ['duplicate', 'multiple views', 'extra limbs', 'merged bodies']) fix.negative.add(t);
+  }
+  if (has(problems, /text|letters|watermark|signature/i)) for (const t of ['text', 'watermark', 'signature']) fix.negative.add(t);
+  if (has(problems, /nsfw|nud|sexual/i)) for (const t of ['nsfw', 'nude']) fix.negative.add(t);
+  if (st && fix.negative.size) {
+    const neg = new Set((st.negative ?? '').split(',').map((s) => s.trim()).filter(Boolean));
+    for (const t of fix.negative) neg.add(t);
+    st = { ...st, negative: [...neg].join(', ') };
+  }
+  if (fix.prompt.size) changes.push(`prompt + "${[...fix.prompt].join(', ')}"`);
+  if (fix.negative.size && st) changes.push(`negative + "${[...fix.negative].join(', ')}"`);
+  return { style: st, note: changes.join('; ') || 'a new seed' };
+}
+
+/** The prompt with the trigger words first and what was learned at the end. */
+export function withLearned(prompt: string, triggers: string[], fix: Set<string>): string {
+  const low = prompt.toLowerCase();
+  const head = triggers.filter((t) => t && !low.includes(t.toLowerCase()));
+  const tail = [...fix].filter((t) => !low.includes(t.toLowerCase()));
+  return [...head, prompt, ...tail].join(', ');
+}
+
+/**
+ * Makes `prompts.length` good pictures: one test picture first (2+ pictures), changed and tried again until it passes
+ * (3 tries); then the rest, the check of each picture running while the next one renders; a wrong picture is made
+ * again for its slot with what was learned; it stops at the asked number of good pictures (or the render budget).
+ */
+export async function runPictureJob(
+  o: { prompts: string[]; style?: PictureStyle; triggers?: string[]; testTries?: number; fix?: { prompt: Set<string>; negative: Set<string> } },
+  d: PictureJobDeps,
+): Promise<PictureJobResult> {
+  const want = o.prompts.length;
+  const triggers = o.triggers ?? [];
+  const tries = o.testTries ?? 3;
+  // What earlier jobs of this turn learned is used from the first picture on.
+  const fix = o.fix ?? { prompt: new Set<string>(), negative: new Set<string>() };
+  let style = o.style;
+  const learned: string[] = [];
+  const good: (JobPicture | undefined)[] = new Array(want).fill(undefined);
+  const failed = new Map<number, { pic: JobPicture; problems: string[] }>();
+  const replaced: JobPicture[] = [];
+  let renders = 0;
+  // Room for a few re-makes, never an endless loop.
+  const budget = want + Math.max(2, Math.ceil(want / 2)) + (want >= 2 ? tries - 1 : 0);
+  const learn = (slot: number, pic: JobPicture, v: Verdict) => {
+    const problems = v.problems.length ? v.problems : ['does not show what was asked'];
+    const l = learnFrom(problems, style, fix);
+    style = l.style ?? style;
+    learned.push(`picture ${pic.n}: ${problems.join('; ')} → ${l.note}`);
+    const old = failed.get(slot);
+    if (old) replaced.push(old.pic);
+    failed.set(slot, { pic, problems });
+    return l.note;
+  };
+  const passed = (slot: number, pic: JobPicture) => {
+    good[slot] = pic;
+    const old = failed.get(slot);
+    if (old) {
+      replaced.push(old.pic);
+      failed.delete(slot);
+    }
+  };
+
+  // 1. The test picture: the settings are only trusted once one picture passed.
+  let start = 0;
+  if (want >= 2) {
+    for (let t = 1; t <= tries && !d.signal.aborted; t++) {
+      const pic = await d.render(withLearned(o.prompts[0], triggers, fix.prompt), style);
+      renders++;
+      const v = await d.check(pic).catch((): Verdict => ({ problems: [] }));
+      if (v.ok !== false) {
+        passed(0, pic);
+        d.note(`Test picture ${pic.n} passed${t > 1 ? ` on try ${t}` : ''} — making the other ${want - 1} with these settings, each checked while the next one renders`);
+        break;
+      }
+      const change = learn(0, pic, v);
+      d.note(`Test picture ${pic.n} (try ${t} of ${tries}) is wrong: ${v.problems.join('; ') || 'does not show what was asked'}${t < tries ? ` — changing: ${change}` : ''}`, true);
+    }
+    if (!good[0]) {
+      if (!d.signal.aborted) d.note(`The test picture failed ${tries} times — not making the other ${want - 1} with settings that do not work`, true);
+      return { good: [], bad: [...failed.values()], replaced, learned, style, testFailed: true };
+    }
+    start = 1;
+  }
+
+  // 2. The rest: ComfyUI renders the next picture while the vision model (CPU) checks the last one.
+  const queue = Array.from({ length: want - start }, (_, i) => i + start);
+  // Each picture gets 3 tries at most, like the test picture.
+  const tried = new Map<number, number>();
+  const pending = new Set<Promise<void>>();
+  while (!d.signal.aborted && (queue.length || pending.size)) {
+    if (good.filter(Boolean).length >= want) break;
+    // Enough pictures are being checked to reach the count: wait for those checks before rendering more.
+    if (!queue.length || renders >= budget || good.filter(Boolean).length + pending.size >= want) {
+      if (!pending.size) break;
+      await Promise.race(pending);
+      continue;
+    }
+    const slot = queue.shift()!;
+    tried.set(slot, (tried.get(slot) ?? 0) + 1);
+    const pic = await d.render(withLearned(o.prompts[slot], triggers, fix.prompt), style);
+    renders++;
+    const c: Promise<void> = d
+      .check(pic)
+      .catch((): Verdict => ({ problems: [] }))
+      .then((v) => {
+        if (v.ok !== false) return passed(slot, pic);
+        const change = learn(slot, pic, v);
+        if (renders < budget && (tried.get(slot) ?? 0) < tries) {
+          queue.push(slot);
+          d.note(`Picture ${pic.n} is wrong (${v.problems.join('; ') || 'does not show what was asked'}) — making it again: ${change}`, true);
+        }
+      })
+      .finally(() => pending.delete(c));
+    pending.add(c);
+  }
+  await Promise.all(pending);
+  return { good: good.filter((p): p is JobPicture => !!p), bad: [...failed.values()], replaced, learned, style };
+}

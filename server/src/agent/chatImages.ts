@@ -10,6 +10,7 @@ import { gpuFreerFor, resolverFor } from '../api/providers.js';
 import { writeUnique } from '../services/files.js';
 import { allowedFor } from '../services/access.js';
 import { txt2imgWorkflow } from '../providers/comfyui.js';
+import { familyOf, matchLoras, type LoraEntry } from './picturePlan.js';
 
 export type ImageSettings = ChatModelSettings['images'];
 
@@ -93,13 +94,27 @@ export async function listImageModels(user: User, providerId: string): Promise<{
   };
 }
 
-/** What a LoRA was trained on (base model) and its most used training tags: the trigger words to put in the prompt. */
-export async function loraInfo(user: User, providerId: string, name: string): Promise<string> {
-  const { loras } = await listImageModels(user, providerId);
-  if (!loras.includes(name)) throw new Error(`There is no LoRA "${name}" — use list_image_models to find the exact name`);
-  const res = await fetch(`${baseUrlOf(providerId)}/view_metadata/loras?${new URLSearchParams({ filename: name })}`, { signal: AbortSignal.timeout(20_000) });
-  const meta = res.ok ? ((await res.json().catch(() => ({}))) as Record<string, string>) : {};
-  const base = meta.ss_base_model_version || meta['modelspec.architecture'] || meta.ss_sd_model_name || 'unknown';
+/** A LoRA name as the model wrote it → the exact name on ComfyUI (the folder may be left out, case may differ). */
+export function exactLora(name: string, loras: string[]): string | undefined {
+  if (loras.includes(name)) return name;
+  const base = (n: string) => n.split(/[\\/]/).pop()!.toLowerCase().replace(/\.safetensors$/, '');
+  const want = base(name);
+  return loras.find((l) => base(l) === want) ?? loras.find((l) => l.toLowerCase().includes(want) && want.length >= 5);
+}
+
+/** A LoRA's stored training info: base model hints and its most used training tags. */
+interface LoraMeta {
+  hints: string[];
+  tags: string[];
+}
+const metaCache = new Map<string, LoraMeta>();
+
+async function loraMeta(providerId: string, name: string): Promise<LoraMeta> {
+  const key = `${providerId}|${name}`;
+  const hit = metaCache.get(key);
+  if (hit) return hit;
+  const res = await fetch(`${baseUrlOf(providerId)}/view_metadata/loras?${new URLSearchParams({ filename: name })}`, { signal: AbortSignal.timeout(20_000) }).catch(() => undefined);
+  const meta = res?.ok ? ((await res.json().catch(() => ({}))) as Record<string, string>) : {};
   const counts = new Map<string, number>();
   try {
     for (const tags of Object.values(JSON.parse(meta.ss_tag_frequency || '{}') as Record<string, Record<string, number>>))
@@ -107,10 +122,52 @@ export async function loraInfo(user: User, providerId: string, name: string): Pr
   } catch {
     /* no tag list */
   }
-  const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([t]) => t);
+  const out = {
+    hints: [meta.ss_sd_model_name, meta.ss_base_model_version, meta['modelspec.architecture']].filter((x): x is string => typeof x === 'string' && !!x),
+    tags: [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([t]) => t),
+  };
+  if (res?.ok) metaCache.set(key, out);
+  return out;
+}
+
+/**
+ * Every LoRA with its base family and trigger words: the family from the file name (folders included), else from its
+ * metadata (fetched only for LoRAs the name says nothing about, or that a request names — then cached).
+ */
+export async function loraEntries(user: User, providerId: string, request = ''): Promise<{ checkpoints: string[]; loras: LoraEntry[] }> {
+  const { checkpoints, loras } = await listImageModels(user, providerId);
+  const named = new Set(matchLoras(request, loras.map((name) => ({ name, family: 'other' as const, triggers: [] }))).map((m) => m.lora.name));
+  const entries: LoraEntry[] = [];
+  // Eight at a time: the first call reads the headers of many files on ComfyUI, later calls use the cache.
+  for (let i = 0; i < loras.length; i += 8)
+    entries.push(
+      ...(await Promise.all(
+        loras.slice(i, i + 8).map(async (name) => {
+          const fromName = familyOf(name);
+          const need = named.has(name) || (fromName === 'other' && metaCache.size < 400);
+          const meta = need ? await loraMeta(providerId, name) : metaCache.get(`${providerId}|${name}`);
+          return { name, family: fromName !== 'other' ? fromName : familyOf(...(meta?.hints ?? [])), triggers: meta?.tags.slice(0, 8) ?? [] };
+        }),
+      )),
+    );
+  return { checkpoints, loras: entries };
+}
+
+/** What a LoRA was trained on (base model) and its most used training tags: the trigger words to put in the prompt. */
+export async function loraInfo(user: User, providerId: string, asked: string): Promise<string> {
+  const { loras } = await listImageModels(user, providerId);
+  const name = exactLora(asked, loras);
+  if (!name) throw new Error(`There is no LoRA "${asked}" — use list_image_models to find the exact name`);
+  const meta = await loraMeta(providerId, name);
+  const family = familyOf(name, ...meta.hints);
   return `${name}
-Base model: ${base}
-${top.length ? `Most used training tags (use the fitting ones as trigger words): ${top.join(', ')}` : 'No training tags stored: use the character or style name as the trigger word.'}`;
+Base model: ${meta.hints[0] ?? 'unknown'} (family: ${family} — use a ${family} checkpoint)
+${meta.tags.length ? `Most used training tags (use the fitting ones as trigger words): ${meta.tags.join(', ')}` : 'No training tags stored: use the character or style name as the trigger word.'}`;
+}
+
+/** ComfyUI lets go of the GPU (after a picture job that kept its checkpoint loaded between pictures). */
+export async function freeComfy(providerId: string): Promise<void> {
+  await fetch(`${baseUrlOf(providerId)}/free`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }), signal: AbortSignal.timeout(20_000) }).catch(() => {});
 }
 
 export interface MadeImage {
@@ -131,6 +188,10 @@ export async function makeImages(o: {
   reference?: { data: Buffer; ext: string };
   style?: PictureStyle;
   hidden: boolean;
+  /** Keep the checkpoint in ComfyUI after this call (more single pictures follow; freeComfy at the end). */
+  keepLoaded?: boolean;
+  /** The number of the first picture's file name (picture-<n>.png). */
+  firstNumber?: number;
   signal: AbortSignal;
   onStatus: (text: string) => void;
   onImage: (img: MadeImage) => void;
@@ -145,7 +206,10 @@ export async function makeImages(o: {
       if (o.style) {
         const { checkpoints, loras } = await listImageModels(o.user, o.settings.providerId);
         if (!checkpoints.includes(o.style.model)) throw new Error(`There is no checkpoint "${o.style.model}" on ComfyUI — use list_image_models to find the exact name`);
-        for (const l of o.style.loras ?? []) if (!loras.includes(l.name)) throw new Error(`There is no LoRA "${l.name}" on ComfyUI — use list_image_models to find the exact name`);
+        // A LoRA named without its folder (or another case) is the one ComfyUI has.
+        const fixed = (o.style.loras ?? []).map((l) => ({ ...l, name: exactLora(l.name, loras) ?? l.name }));
+        for (const l of fixed) if (!loras.includes(l.name)) throw new Error(`There is no LoRA "${l.name}" on ComfyUI — use list_image_models to find the exact name`);
+        o = { ...o, style: { ...o.style, loras: fixed } };
       } else await checkFiles(base, o.settings, o.signal);
       let reference: string | undefined;
       if (o.reference && !o.style) {
@@ -190,14 +254,14 @@ export async function makeImages(o: {
         }
         const f = files[0];
         const data = Buffer.from(await (await fetch(`${base}/view?${new URLSearchParams({ filename: f.filename, subfolder: f.subfolder, type: f.type })}`, { signal: o.signal })).arrayBuffer());
-        const name = `picture-${i + 1}.png`;
+        const name = `picture-${(o.firstNumber ?? 1) + i}.png`;
         const path = writeUnique(`chats/${o.chatId}/${name}`, data, o.user.id, { hidden: o.hidden });
         const img = { path, name, prompt: o.prompts[i] };
         made.push(img);
         o.onImage(img);
       }
       // Done: ComfyUI lets go of the GPU, so the chat model (and the picture checker) load fully on it again.
-      await fetch(`${base}/free`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) }).catch(() => {});
+      if (!o.keepLoaded) await fetch(`${base}/free`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) }).catch(() => {});
     },
     { signal: o.signal, label: 'Chat pictures' },
   );

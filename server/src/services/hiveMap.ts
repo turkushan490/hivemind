@@ -8,8 +8,9 @@ import { getChat, listChats } from './chatStore.js';
 import { listProjects, projectTree } from './projects.js';
 import { mirrorPath } from './chatMirror.js';
 import { isUnlocked } from './unlock.js';
+import { tree as memoryTree } from './memoryFiles.js';
 
-export type MapKind = 'core' | 'hub' | 'chat' | 'model' | 'tool' | 'project' | 'file' | 'workflow' | 'skill' | 'picture' | 'decision' | 'helper';
+export type MapKind = 'core' | 'hub' | 'chat' | 'model' | 'tool' | 'project' | 'file' | 'workflow' | 'skill' | 'picture' | 'decision' | 'helper' | 'memory' | 'agent' | 'conversation' | 'mdfile';
 export interface MapNode {
   id: string;
   label: string;
@@ -223,6 +224,17 @@ export function hiveMap(user: User): HiveMap {
     projects: add({ id: 'hub:projects', label: 'Projects', kind: 'hub', size: 18, info: 'Your projects (websites, apps, files)', link: '/?tab=projects' }),
     workflows: add({ id: 'hub:workflows', label: 'Workflows', kind: 'hub', size: 18, info: 'Your workflows (hidden ones are not shown)', link: '/?tab=canvas' }),
     skills: add({ id: 'hub:skills', label: 'Skills', kind: 'hub', size: 16, info: 'Your skills', link: '/?tab=skills' }),
+    memory: add({ id: 'hub:memory', label: 'Memory', kind: 'hub', size: 18, info: 'Your memory files: written by you, created by an agent, or merged by an agent (deleted ones in the archive are left out)', link: '/?tab=memory' }),
+    agents: add({ id: 'hub:agents', label: 'Agents', kind: 'hub', size: 18, info: 'Every agent on its own: workflow agent blocks and the agents that created or merged memory' }),
+  };
+  /** One agent bubble per name (made the first time something links to it). */
+  const agent = (name: string, info: string, link?: string) => {
+    const id = `agent:${name}`;
+    if (!nodes.some((n) => n.id === id)) {
+      add({ id, label: name, kind: 'agent', size: 8, info, ...(link && { link }) });
+      links.push({ source: hubs.agents, target: id, weight: 2 });
+    }
+    return id;
   };
   for (const h of Object.values(hubs)) links.push({ source: core, target: h, weight: 4 });
   const modelUse = new Map<string, { answers: number; tokens: number; calls: number; decision: boolean }>();
@@ -237,6 +249,17 @@ export function hiveMap(user: User): HiveMap {
     const lock = c.lock === 'unlocked' ? 'unlocked' : 'locked';
     add({ id, label: c.title, kind: 'chat', size: 4 + Math.min(14, Math.sqrt(n) * 2), lock, info: `Chat "${c.title}" (${lock}) — ${n} messages, ${u.models.size} model${u.models.size === 1 ? '' : 's'}, ${[...u.tools.values()].reduce((a, t) => a + t.n, 0)} tool calls, ${u.files.size} files${u.pictures ? `, ${u.pictures} pictures` : ''}. Last ${c.updatedAt.slice(0, 10)}. Saved as ${mirrorPath(user, c)}`, link: `/?tab=chat&chat=${c.id}` });
     links.push({ source: (lock === 'unlocked' ? hubs.unlocked : hubs.locked) ?? hubs.locked, target: id, weight: 1 });
+    // Each chat apart: its conversation (the messages), its Markdown copy, and the files it made.
+    add({ id: `${id}:conv`, label: 'Conversation', kind: 'conversation', size: 4 + Math.min(10, Math.sqrt(n)), lock, info: `The conversation of "${c.title}": ${n} messages`, link: `/?tab=chat&chat=${c.id}` });
+    links.push({ source: id, target: `${id}:conv`, weight: 3 });
+    add({ id: `${id}:md`, label: 'MD copy', kind: 'mdfile', size: 4, lock, info: `"${c.title}" saved as Markdown: ${mirrorPath(user, c)} (kept up to date)`, link: `/api/chats/${c.id}/export.md` });
+    links.push({ source: id, target: `${id}:md`, weight: 3 });
+    for (const f of [...u.files.values()].slice(0, 15)) {
+      const fid = `file:${f.project}/${f.path}`;
+      if (!nodes.some((x) => x.id === fid)) add({ id: fid, label: f.path.split('/').pop() || f.path, kind: 'file', size: 4 + Math.min(8, f.n), lock, info: `${f.path} — made by the agent in "${c.title}" (${f.n} write${f.n === 1 ? '' : 's'})`, link: f.link });
+      links.push({ source: id, target: fid, weight: 2 });
+      links.push({ source: fid, target: `project:${f.project}`, weight: 1 });
+    }
     pictures += u.pictures;
     for (const [m, s] of u.models) {
       const mu = modelUse.get(m) ?? { answers: 0, tokens: 0, calls: 0, decision: false };
@@ -288,10 +311,33 @@ export function hiveMap(user: User): HiveMap {
     links.push({ source: hubs.projects, target: id, weight: 2 });
     for (const c of projectChats.get(p.id) ?? []) links.push({ source: c, target: id, weight: 2 });
   }
-  const workflows = db.prepare('SELECT id, name, folder FROM canvases WHERE owner_id = ? AND (hidden IS NULL OR hidden = 0) ORDER BY folder, name').all(user.id) as { id: string; name: string; folder: string | null }[];
+  const workflows = db.prepare('SELECT id, name, folder, graph FROM canvases WHERE owner_id = ? AND (hidden IS NULL OR hidden = 0) ORDER BY folder, name').all(user.id) as { id: string; name: string; folder: string | null; graph: string | null }[];
+  const skillLinks: { from: string; name: string }[] = [];
+  const blockTree = new Map<string, TreeItem[]>();
   for (const w of workflows) {
     const id = add({ id: `workflow:${w.id}`, label: w.name, kind: 'workflow', size: 7, info: `Workflow "${w.name}"${w.folder ? ` in ${w.folder}` : ''}`, link: `/?tab=canvas&canvas=${w.id}` });
     links.push({ source: hubs.workflows, target: id, weight: 1 });
+    // Every agent block of the workflow on its own, linked to its model and skills.
+    let graph: { nodes?: { id: string; type: string; label?: string; config?: { model?: { providerId: string; model: string }; skills?: string[] } }[] } = {};
+    try {
+      graph = JSON.parse(w.graph || '{}');
+    } catch {
+      /* broken graph: just the workflow */
+    }
+    const blocks: TreeItem[] = [];
+    for (const b of (graph.nodes ?? []).filter((x) => x.config?.model?.model).slice(0, 40)) {
+      const bid = add({ id: `block:${w.id}:${b.id}`, label: b.label || b.type, kind: 'agent', size: 5, info: `Agent "${b.label || b.type}" (${b.type}) in workflow "${w.name}" — model ${b.config!.model!.model}${b.config?.skills?.length ? `, skills: ${b.config.skills.join(', ')}` : ''}`, link: `/?tab=canvas&canvas=${w.id}` });
+      links.push({ source: id, target: bid, weight: 2 }, { source: hubs.agents, target: bid, weight: 1 });
+      const key = `${b.config!.model!.providerId}/${b.config!.model!.model}`;
+      if (!nodes.some((x) => x.id === `model:${key}`)) {
+        add({ id: `model:${key}`, label: shortModel(key), kind: decisionProviders.has(b.config!.model!.providerId) ? 'decision' : 'model', size: 5, info: `Model ${key}: set in workflow agents, not used yet`, link: '/?tab=settings' });
+        links.push({ source: hubs.models, target: `model:${key}`, weight: 2 });
+      }
+      links.push({ source: bid, target: `model:${key}`, weight: 2 });
+      for (const sk of b.config?.skills ?? []) if (sk !== 'auto' && sk !== 'force') skillLinks.push({ from: bid, name: sk });
+      blocks.push({ label: `${b.label || b.type} → ${shortModel(key)}`, nodeId: bid });
+    }
+    blockTree.set(w.id, blocks);
   }
   // Locked (hidden) skills belong to the unlocked area: only while unlocked, and only their name.
   const hasHidden = (db.prepare('PRAGMA table_info(skills)').all() as { name: string }[]).some((c) => c.name === 'hidden');
@@ -299,6 +345,31 @@ export function hiveMap(user: User): HiveMap {
   for (const s of skills) {
     const id = add({ id: `skill:${s.id}`, label: s.name, kind: 'skill', size: 6, ...(s.hidden && { lock: 'unlocked' as const }), info: s.hidden ? `Locked skill "${s.name}" (unlocked area)` : `Skill "${s.name}"${s.description ? ` — ${s.description.slice(0, 160)}` : ''}`, link: '/?tab=skills' });
     links.push({ source: hubs.skills, target: id, weight: 1 });
+  }
+  const skillByName = new Map(skills.map((s) => [s.name, `skill:${s.id}`]));
+  for (const l of skillLinks) if (skillByName.has(l.name)) links.push({ source: l.from, target: skillByName.get(l.name)!, weight: 1 });
+  // Memory: the normal memory files only (never the hidden memory), without the deleted ones in the archive.
+  // Each file is linked to who made it: you, or the agent that created or merged it.
+  let mem: ReturnType<typeof memoryTree> = [];
+  try {
+    mem = memoryTree(user.id).filter((f) => !f.path.startsWith('archive/')).slice(0, 400);
+  } catch {
+    /* no memory yet */
+  }
+  const memTree = new Map<string, TreeItem[]>();
+  for (const f of mem) {
+    const folder = f.path.includes('/') ? f.path.split('/').slice(0, -1).join('/') : '(top)';
+    const fid = `memdir:${folder}`;
+    if (!nodes.some((x) => x.id === fid)) {
+      add({ id: fid, label: folder, kind: 'memory', size: 9, info: `Memory folder ${folder}`, link: '/?tab=memory' });
+      links.push({ source: hubs.memory, target: fid, weight: 2 });
+    }
+    const by = f.by && f.by !== 'owner' ? f.by : '';
+    const how = !by ? 'written by you' : /merg|consolid|night|dedup/i.test(by) ? `merged by ${by}` : `created by ${by}`;
+    const id = add({ id: `mem:${f.path}`, label: f.title || f.path.split('/').pop()!, kind: 'memory', size: 4 + Math.min(8, Math.sqrt(f.size / 400)), info: `Memory ${f.path} — ${how}, ${(f.at ?? '').slice(0, 10)}, ${f.size.toLocaleString('en')} bytes`, link: '/?tab=memory' });
+    links.push({ source: fid, target: id, weight: 2 });
+    if (by) links.push({ source: id, target: agent(by, `Agent "${by}": created or merged memory files`), weight: 2 });
+    (memTree.get(folder) ?? memTree.set(folder, []).get(folder)!).push({ label: `${f.path.split('/').pop()} (${how})`, nodeId: id });
   }
   const month = (iso: string) => iso.slice(0, 7);
   const chatTree = (lock: 'locked' | 'unlocked'): TreeItem[] => {
@@ -322,7 +393,8 @@ export function hiveMap(user: User): HiveMap {
         return { label: p.name, nodeId: `project:${p.id}`, children: files };
       }),
     },
-    { label: 'Workflows', nodeId: hubs.workflows, children: workflows.map((w) => ({ label: w.folder ? `${w.folder} / ${w.name}` : w.name, nodeId: `workflow:${w.id}`, link: `/?tab=canvas&canvas=${w.id}` })) },
+    { label: 'Workflows', nodeId: hubs.workflows, children: workflows.map((w) => ({ label: w.folder ? `${w.folder} / ${w.name}` : w.name, nodeId: `workflow:${w.id}`, link: `/?tab=canvas&canvas=${w.id}`, children: blockTree.get(w.id) })) },
+    { label: 'Memory', nodeId: hubs.memory, children: [...memTree.entries()].map(([folder, items]) => ({ label: folder, nodeId: `memdir:${folder}`, children: items })) },
     { label: 'Models', nodeId: hubs.models, children: [...modelUse.keys()].map((m) => ({ label: shortModel(m), nodeId: `model:${m}` })) },
     { label: 'Skills', nodeId: hubs.skills, children: skills.map((s) => ({ label: s.name, nodeId: `skill:${s.id}` })) },
   ];
@@ -339,6 +411,7 @@ export function hiveMap(user: User): HiveMap {
       { label: 'models', value: modelUse.size },
       { label: 'projects', value: projectNames.size },
       { label: 'workflows', value: workflows.length },
+      { label: 'memory files', value: mem.length },
       { label: 'pictures', value: pictures },
     ],
   };

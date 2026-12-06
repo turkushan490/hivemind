@@ -55,6 +55,10 @@ export interface ChatTurnMessage {
     level?: ChatLevel;
     /** Quick-answer buttons the assistant offered with a question. */
     buttons?: string[];
+    /** Asked first about a messy request: the user's original message, the tasks understood, and the files each may write. */
+    askedFor?: string;
+    askedTasks?: string[];
+    askedFiles?: string[][];
     workflows?: { id: string; name: string }[];
     verified?: boolean;
     /** How the answer went: tokens out, seconds, tokens per second. */

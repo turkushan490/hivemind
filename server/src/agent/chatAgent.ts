@@ -26,7 +26,7 @@ export interface ChatTurnInput {
   attachments: ChatAttachment[];
   signal: AbortSignal;
   /** Set when this turn is one of several jobs running at the same time (no planning, no asking, no new jobs). */
-  job?: { index: number; of: number; task: string; level: ChatLevel };
+  job?: { index: number; of: number; task: string; level: ChatLevel; mine?: string[]; theirs?: { job: number; file: string }[] };
 }
 
 export interface LoopChecker {
@@ -143,6 +143,8 @@ export interface Plan {
   unclear?: string;
   /** Separate problems that can be worked on at the same time, each by its own job. */
   tasks?: string[];
+  /** Per task: the files it may write (same order as tasks; empty when the planner did not say). */
+  files?: string[][];
   why: string;
 }
 
@@ -266,7 +268,7 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
-{"level":"easy|normal|hard","action":"answer|images|ask","count":1,"skills":true,"unclear":"","tasks":[],"question":"","buttons":[],"why":"short reason"}
+{"level":"easy|normal|hard","action":"answer|images|ask","count":1,"skills":true,"unclear":"","tasks":[],"files":[],"question":"","buttons":[],"why":"short reason"}
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-8; "5 different positions" = 5).
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
@@ -274,7 +276,8 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 - level "easy": greetings, small talk, thanks, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts. "hard": long reasoning, code, websites/projects/apps, analysis, research, difficult or multi-step tasks. "keep going"/"continue" = the same level as the task it continues.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.
 - unclear: when the message is messy (dictated speech, run-on sentences, misheard names like "form facts" for "Fun Facts"), mixes several requests in a confusing order, or it is not clear WHAT is wrong or WHAT exactly to do: say in one short line what is unclear; otherwise "". When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question repeats back what you understood as a short numbered list of tasks and asks whether that is right (and asks about the unclear part), buttons like "Yes, do all of it", "Only 1", "Only 2". Not when the assistant's last message was already a question.
-- tasks: for work with tools (fixing or building a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task. One problem, or anything else: [].`;
+- tasks: for work with tools (fixing or building a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task in the user's meaning ("make the game work", not "make the game run at the same time"). One problem, or anything else: [].
+- files: one list per task (same order): the files that task will change, e.g. [["index.html","style.css"],["game.html","game.js"]]. Unknown: [].`;
 
 /** A small model sometimes writes buttons as objects ({"label":"Portfolio"}) instead of strings. */
 export function buttonText(b: unknown): string {
@@ -301,6 +304,7 @@ function parsePlan(raw: string, fallback: Plan): Plan {
     const unclear = typeof j.unclear === 'string' ? j.unclear.trim().slice(0, 240) : '';
     if (action === 'ask' && !(typeof j.question === 'string' && j.question.trim()) && !unclear) action = 'answer';
     const tasks = Array.isArray(j.tasks) ? j.tasks.map(String).map((x) => x.trim()).filter(Boolean).slice(0, 3) : [];
+    const files = tasks.length && Array.isArray(j.files) ? tasks.map((_, i) => (Array.isArray(j.files![i]) ? (j.files![i] as unknown[]).map(String).map(normFile).filter(Boolean).slice(0, 8) : [])) : [];
     const n = Number(j.count);
     const count = action === 'images' ? Math.max(1, Math.min(8, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
     return {
@@ -309,6 +313,7 @@ function parsePlan(raw: string, fallback: Plan): Plan {
       count,
       ...(unclear && { unclear }),
       ...(tasks.length && { tasks }),
+      ...(files.some((f) => f.length) && { files }),
       ...(action === 'ask' && { question: String(j.question ?? '').slice(0, 400), buttons: (Array.isArray(j.buttons) ? j.buttons : []).map(buttonText).filter(Boolean).slice(0, 5) }),
       // Pictures always follow the skills; otherwise the planner says whether they fit.
       ...(j.skills === false && action !== 'images' && { skills: false }),
@@ -637,10 +642,105 @@ export function recentConversation(history: ChatTurnMessage[], turns = 8): strin
     .join('\n');
 }
 
-/** The task one parallel job gets: its own problem, what the others do, and how to work (test, read, fix, test). */
-export function jobPrompt(text: string, tasks: string[], i: number): string {
+/** A project file path as compared between jobs: no leading ./ or /, forward slashes, lower case. */
+export function normFile(p: string): string {
+  return p.trim().replace(/\\/g, '/').replace(/^(\.\/|\/)+/, '').toLowerCase();
+}
+
+/** The files a job's task may write: the planner's list, else files named in the task, else a guess from what it is about. */
+export function taskFiles(task: string, given?: string[]): string[] {
+  if (given?.length) return [...new Set(given.map(normFile).filter(Boolean))];
+  const named = [...task.matchAll(/\b[\w./-]+\.(?:html?|js|mjs|css|json)\b/gi)].map((m) => normFile(m[0]));
+  if (named.length) return [...new Set(named)];
+  if (/\b(game|play(?:er|ing)?|canvas|level|score)\b/i.test(task)) return ['game.html', 'game.js'];
+  if (/\b(scroll\w*|menu|nav\w*|page|header|footer|button|link|section|layout|style|css|text|facts?)\b/i.test(task)) return ['index.html', 'style.css', 'script.js'];
+  return [];
+}
+
+/** Whether two file paths are the same file ("game.js" matches "js/game.js"). */
+function sameFile(a: string, b: string): boolean {
+  if (a === b) return true;
+  const base = (p: string) => p.split('/').pop()!;
+  return (!a.includes('/') || !b.includes('/')) && base(a) === base(b);
+}
+
+/** Tasks that share a file go into one group (run one after another); groups run at the same time. */
+export function jobGroups(files: string[][]): number[][] {
+  const group = files.map((_, i) => i);
+  const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
+  for (let i = 0; i < files.length; i++)
+    for (let k = i + 1; k < files.length; k++) if (files[i].some((a) => files[k].some((b) => sameFile(a, b)))) group[root(k)] = root(i);
+  const out = new Map<number, number[]>();
+  files.forEach((_, i) => out.set(root(i), [...(out.get(root(i)) ?? []), i]));
+  return [...out.values()];
+}
+
+/**
+ * Wraps the writing tools of a job: a write to a file another job (running at the same time) owns is refused with a
+ * clear error, so two jobs never overwrite each other's work.
+ */
+export function guardJobWrites(tools: AgentTool[], theirs: { job: number; file: string }[]): AgentTool[] {
+  if (!theirs.length) return tools;
+  return tools.map((t) =>
+    /^(write_file|append_file|replace_in_file|write_code)$/.test(t.def.function.name)
+      ? {
+          ...t,
+          run: async (a, signal) => {
+            const path = normFile(String(a.path ?? ''));
+            const owner = path && theirs.find((o) => sameFile(o.file, path));
+            if (owner)
+              throw new Error(
+                `${path} belongs to job ${owner.job}, which is changing it at the same time — you may not write it. Do your job in your own files; if your job really needs a change in ${path}, do NOT make it: say so in your summary.`,
+              );
+            return t.run(a, signal);
+          },
+        }
+      : t,
+  );
+}
+
+/** Whether a message looks dictated: long, with almost no punctuation. */
+export const looksDictated = (text: string) => text.length > 180 && (text.match(/[.!?]/g)?.length ?? 0) < text.length / 150;
+
+/** The question asked before a messy request: the tasks understood as a numbered list, and buttons to confirm. */
+export function askFirst(text: string, plan: Plan): { question: string; buttons: string[]; tasks: string[] } {
+  const tasks = plan.tasks ?? [];
+  const unclear = plan.unclear ? `\n\nNot sure about: ${plan.unclear}` : '';
+  if (tasks.length >= 2)
+    return {
+      question: `Before I start, so I get it right — I understood these tasks:\n${tasks.map((t, i) => `${i + 1}. ${t}`).join('\n')}${unclear}\n\nIs that right? Pick one, or tell me what to change.`,
+      buttons: ['Yes, do all of it', ...tasks.map((_, i) => `Only ${i + 1}`)].slice(0, 5),
+      tasks,
+    };
+  if (!tasks.length && plan.question?.trim()) return { question: plan.question.trim(), buttons: plan.buttons?.length ? plan.buttons : ['Yes, go ahead'], tasks };
+  const one = tasks[0] ?? text.replace(/\s+/g, ' ').trim().slice(0, 240);
+  return { question: `Before I start, so I get it right — I understood:\n1. ${one}${unclear}\n\nIs that right, or what should I do exactly?`, buttons: ['Yes, go ahead'], tasks };
+}
+
+/** The tasks the user confirmed with their answer: all ("yes"), some ("Only 2", "only 1 and 3"), or undefined (typed something else). */
+export function confirmedTasks(tasks: string[], answer: string): number[] | undefined {
+  const a = answer.trim().toLowerCase();
+  const only = a.match(/^(?:only|just|alleen)\b(.*)$/);
+  if (only) {
+    const picked = [...new Set([...only[1].matchAll(/\d+/g)].map((m) => Number(m[0]) - 1))].filter((i) => i >= 0 && i < tasks.length);
+    return picked.length ? picked.sort((x, y) => x - y) : undefined;
+  }
+  if (/^(yes|yeah|yep|ja|ok(ay)?|sure|go( ahead)?|do (it|all|both)|all|both|correct|right|klopt)\b/.test(a) && a.length < 60 && !/\bbut\b|\bmaar\b/.test(a)) return tasks.map((_, i) => i);
+  return undefined;
+}
+
+/** The task one parallel job gets: its own problem, what the others do, its files, and how to work (test, read, fix, test). */
+export function jobPrompt(text: string, tasks: string[], i: number, files?: { mine: string[]; theirs: { job: number; file: string }[] }): string {
   const others = tasks.filter((_, k) => k !== i);
-  return `Your job (${i + 1} of ${tasks.length}): ${tasks[i]}\n\nOther jobs are working at the same time on: ${others.join('; ')} — leave those to them and don't change the files they need unless your job needs it.\nThe user's whole message was: "${text.slice(0, 1500)}"\n\nWork like this: test the site with test_site to see the problem, read the file that causes it, fix the exact bug (replace_in_file for a few lines), then test again until it passes. Finish with 2-3 sentences: what was wrong, what you changed, what the test showed.`;
+  const mine = files?.mine.length ? `\nYour files (the ones you may change): ${files.mine.join(', ')}.` : '';
+  const theirs = files?.theirs.length ? `\nFiles of the other jobs — you may NOT write them (a write is refused): ${files.theirs.map((o) => `${o.file} (job ${o.job})`).join(', ')}.` : '';
+  const alongside = others.length ? `\n\nOther jobs work on: ${others.join('; ')} — leave those to them.` : '';
+  return `Your job (${i + 1} of ${tasks.length}): ${tasks[i]}${alongside}${mine}${theirs}\nThe user's whole message was: "${text.slice(0, 1500)}"\n\nWork like this: test the site with test_site to see the problem, read the file that causes it, fix the exact lines (replace_in_file for a few lines — never rewrite a whole file with write_file), then test again until it passes. Finish with 2-3 sentences: what was wrong, what you changed, what the test showed.`;
+}
+
+/** Runs agent turns one after another as one stream (tasks that share a file), tagging each event with its run's number. */
+async function* inOrder<T>(runs: { n: number; start: () => AsyncGenerator<T> }[]): AsyncGenerator<[number, T]> {
+  for (const r of runs) for await (const ev of r.start()) yield [r.n, ev];
 }
 
 /** Runs several agent turns at the same time and passes on their events as they come, tagged with whose they are. */
@@ -855,9 +955,13 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // 1. Plan.
     yield { type: 'agent', phase: 'planning' };
     yield { type: 'status', text: 'Reading your message…' };
-    const fallback = heuristicPlan(text, ctx.skills.length > 0);
+    // The answer to a question asked first: the work is the original message plus this answer.
+    const asked = !input.job && lastAssistant?.meta?.askedFor ? lastAssistant.meta : undefined;
+    const workText = asked ? `${asked.askedFor}\n\n(Asked what I understood; the user answered: ${text})` : text;
+    const lastAsked = !!lastAssistant && (!!lastAssistant.meta?.buttons?.length || /\?\s*$/.test(lastAssistant.text.trim()));
+    const fallback = heuristicPlan(workText, ctx.skills.length > 0);
     let plan = fallback;
-    const dictated = text.length > 180 && (text.match(/[.!?]/g)?.length ?? 0) < text.length / 150;
+    const dictated = !asked && looksDictated(text);
     if (input.job) plan = { level: input.job.level, action: 'answer', count: 1, why: `job ${input.job.index} of ${input.job.of}` };
     else try {
       const recent = recentConversation(input.history);
@@ -875,7 +979,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             { role: 'system', content: PLANNER_SYSTEM },
             {
               role: 'user',
-              content: `Conversation so far (oldest first):\n${recent || '(none)'}\n\nNEW MESSAGE to plan: ${text.slice(0, 3000)}\nPictures attached: ${pictures.length}\nPictures made earlier in this chat: ${chatPictures.length}\nSkills attached: ${ctx.skills.map((s) => `${s.name} (${skillAbout(s.text)})`).join('; ') || 'none'}${dictated ? '\nThis message looks dictated (long, almost no punctuation): read it carefully — if anything is unclear, ask first.' : ''}`,
+              content: `Conversation so far (oldest first):\n${recent || '(none)'}\n\nNEW MESSAGE to plan: ${workText.slice(0, 3000)}\nPictures attached: ${pictures.length}\nPictures made earlier in this chat: ${chatPictures.length}\nSkills attached: ${ctx.skills.map((s) => `${s.name} (${skillAbout(s.text)})`).join('; ') || 'none'}${dictated ? '\nThis message looks dictated (long, almost no punctuation): read it carefully, fix misheard words, and list its separate tasks in "tasks" in the user\'s meaning.' : ''}${asked ? `\nThe assistant already asked; the tasks it understood were: ${(asked.askedTasks ?? []).map((t, i) => `${i + 1}. ${t}`).join(' ') || '(one task)'}. Do NOT ask again ("answer"); use the user's answer.` : ''}`,
             },
           ],
         },
@@ -905,7 +1009,21 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     yield { type: 'model', model, level, reason, mode };
 
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
-    if (plan.action === 'ask' && (keepGoing || lastAssistant?.meta?.buttons?.length)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
+    if (plan.action === 'ask' && (keepGoing || lastAsked || asked)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
+    // A messy (dictated or unclear) request is never guessed at: always ask first, with the tasks understood as a list.
+    // Not a small model's call — the planner missed it in a live chat and the run went off on the wrong task.
+    if (!input.job && !asked && !keepGoing && !lastAsked && (dictated || plan.unclear)) {
+      const q = askFirst(text, plan);
+      yield { type: 'watch', level: 'info', note: `❓ Asking first — ${plan.unclear || 'the message looks dictated (long, almost no punctuation)'}. Why: guessing at a messy request wastes a long run on the wrong thing.` };
+      yield { type: 'ask', question: q.question, buttons: q.buttons };
+      answer = q.question;
+      const askedFiles = q.tasks.map((t, i) => taskFiles(t, plan.files?.[i]));
+      yield {
+        type: 'done',
+        message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, buttons: q.buttons, askedFor: text.slice(0, 6000), ...(q.tasks.length && { askedTasks: q.tasks, askedFiles }) } },
+      };
+      return;
+    }
     // "check it yourself / find out / tell me which": the agent works it out with its tools, it never asks back.
     // (Not when the request itself is unclear: then it asks what is meant first.)
     if (plan.action === 'ask' && SELF_WORK.test(text) && !plan.unclear) plan = { ...plan, action: 'answer', why: `${plan.why} (told to find it out itself: going ahead)` };
@@ -923,16 +1041,38 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     }
 
     // 2a. Separate problems at the same time: each gets its own agent run (own steps, own browser test), side by side.
-    const jobTasks = plan.tasks ?? [];
-    if (!input.job && plan.action === 'answer' && jobTasks.length >= 2 && level !== 'easy' && deps.tools) {
-      yield { type: 'watch', level: 'info', note: `🔀 ${jobTasks.length} separate problems — each gets its own job, running at the same time: ${jobTasks.map((t, i) => `${i + 1}) ${t}`).join(' · ')}. Why: they don't depend on each other, so they are worked on and tested at once instead of one after the other.` };
+    // The user confirmed the tasks listed in the question: those (all, or the ones picked) become the jobs.
+    let jobTasks = plan.tasks ?? [];
+    let jobFiles = jobTasks.map((t, i) => taskFiles(t, plan.files?.[i]));
+    const confirmed = asked?.askedTasks?.length ? confirmedTasks(asked.askedTasks, text) : undefined;
+    if (asked?.askedTasks && confirmed) {
+      jobTasks = confirmed.map((i) => asked.askedTasks![i]);
+      jobFiles = confirmed.map((i) => asked.askedFiles?.[i] ?? taskFiles(asked.askedTasks![i]));
+    }
+    const jobLevel: ChatLevel = confirmed && level === 'easy' ? 'normal' : level;
+    if (!input.job && (plan.action === 'answer' || confirmed) && (jobTasks.length >= 2 || (confirmed && jobTasks.length)) && jobLevel !== 'easy' && deps.tools) {
+      // Tasks that change the same file run one after another (else they overwrite each other); the rest at the same time.
+      const groups = jobGroups(jobFiles);
+      const theirsOf = (i: number) => groups.filter((g) => !g.includes(i)).flatMap((g) => g.flatMap((k) => jobFiles[k].map((file) => ({ job: k + 1, file }))));
+      const chained = groups.filter((g) => g.length > 1);
+      yield {
+        type: 'watch',
+        level: 'info',
+        note: `🔀 ${jobTasks.length} ${confirmed ? 'confirmed task' : 'separate problem'}${jobTasks.length > 1 ? 's' : ''} — each gets its own job: ${jobTasks.map((t, i) => `${i + 1}) ${t}${jobFiles[i].length ? ` [${jobFiles[i].join(', ')}]` : ''}`).join(' · ')}.${chained.length ? ` Jobs ${chained.map((g) => g.map((i) => i + 1).join(' and ')).join('; ')} change the same files, so they run one after the other.` : ''} Why: separate problems are worked on and tested at once; each job may only write its own files so they never overwrite each other.`,
+      };
       const name = (i: number) => `Job ${i + 1}: ${jobTasks[i].slice(0, 80)}`;
-      const runs = jobTasks.map((task, i) =>
-        chatAgentTurn({ ...input, message: { ...input.message, id: `${input.message.id}-job${i + 1}`, text: jobPrompt(text, jobTasks, i) }, job: { index: i + 1, of: jobTasks.length, task, level } }, deps),
-      );
-      for (let i = 0; i < jobTasks.length; i++) yield { type: 'job', id: `job${i + 1}`, name: name(i), status: 'running' };
+      const start = (i: number) => () => {
+        const files = { mine: jobFiles[i], theirs: theirsOf(i) };
+        return chatAgentTurn(
+          { ...input, message: { ...input.message, id: `${input.message.id}-job${i + 1}`, text: jobPrompt(workText, jobTasks, i, files) }, job: { index: i + 1, of: jobTasks.length, task: jobTasks[i], level: jobLevel, ...files } },
+          deps,
+        );
+      };
+      const runs = groups.map((g) => inOrder(g.map((i) => ({ n: i, start: start(i) }))));
+      for (const g of groups)
+        for (const [k, i] of g.entries()) yield { type: 'job', id: `job${i + 1}`, name: name(i), status: 'running', ...(k > 0 && { detail: `waits for job ${g[k - 1] + 1} (same files)` }) };
       const results = jobTasks.map(() => '');
-      for await (const [i, ev] of mergeRuns(runs)) {
+      for await (const [, [i, ev]] of mergeRuns(runs)) {
         const tag = `Job ${i + 1}`;
         if (ev.type === 'done') {
           results[i] = ev.message.text;
@@ -1080,7 +1220,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       write: (prompt: string, sig: AbortSignal) =>
         collect(deps, ownerId, coder ?? model, { model: coder ?? model, think: false, temperature: 0.2, maxTokens: 16000, messages: [{ role: 'system', content: CODER_SYSTEM }, { role: 'user', content: prompt }] }, sig),
     };
-    const tools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, writeCode }) : [];
+    const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, writeCode }) : [];
+    // A job running next to others may not write their files.
+    const tools = input.job?.theirs?.length ? guardJobWrites(allTools, input.job.theirs) : allTools;
     // A model that could not call tools earlier: work that needs tools goes straight to one that can.
     if (!NO_TOOLS.size && deps.noTools) {
       try {

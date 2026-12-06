@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { agentHistory, buttonText, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { agentHistory, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
 const SETTINGS: ChatModelSettings = {
@@ -158,6 +158,85 @@ describe('chat agent — planning and models', () => {
     expect(m.reqs.filter((r) => String(r.req.messages[0]?.content ?? '').startsWith('You plan ONE turn'))).toHaveLength(1);
     expect(m.reqs.some((r) => r.req.messages.some((x) => String(x.content).includes('Your job (2 of 2): make the game work')))).toBe(true);
     expect(done(evs).message.text).toContain('Job 1 — fix the menu scrolling');
+  });
+
+  const DICTATED =
+    "Hey, we're gonna fix a few things first of all check because the game is working This is second thing the most important thing is if I click on form facts You can see that it's scrolling all the way down Fix the scrolling thing first and then update it and after that Make the game run these things at the same time That's separately";
+  it('a dictated message always asks first, even when the planner says "answer" and lists tasks', async () => {
+    expect(looksDictated(DICTATED)).toBe(true);
+    const m = fakeModels({ plan: '{"level":"hard","action":"answer","unclear":"","tasks":["fix the Fun Facts scrolling","make the game work"],"files":[["index.html"],["game.html","game.js"]]}' });
+    const evs = await turn(DICTATED, deps({ stream: m.stream, tools: () => [] }));
+    const ask = evs.find((e) => e.type === 'ask') as Extract<ChatEvent, { type: 'ask' }>;
+    expect(ask.question).toMatch(/1\. fix the Fun Facts scrolling\n2\. make the game work/);
+    expect(ask.buttons).toEqual(['Yes, do all of it', 'Only 1', 'Only 2']);
+    expect(evs.some((e) => e.type === 'job')).toBe(false);
+    const meta = done(evs).message.meta!;
+    expect(meta.askedFor).toBe(DICTATED);
+    expect(meta.askedTasks).toEqual(['fix the Fun Facts scrolling', 'make the game work']);
+    expect(meta.askedFiles).toEqual([['index.html'], ['game.html', 'game.js']]);
+  });
+  it('the answer turn does not ask again and runs the confirmed tasks with the original message', async () => {
+    const m = fakeModels({ plan: '{"level":"easy","action":"ask","unclear":"still messy","question":"Sure?","buttons":["Yes"]}', answers: ['fixed it'] });
+    const original = msg('user', DICTATED);
+    const question = { ...msg('assistant', 'Before I start… Is that right?'), meta: { buttons: ['Yes, do all of it', 'Only 1', 'Only 2'], askedFor: DICTATED, askedTasks: ['fix the Fun Facts scrolling', 'make the game work'], askedFiles: [['index.html'], ['game.html', 'game.js']] } };
+    const all = await turn('Yes, do all of it', deps({ stream: m.stream, tools: () => [] }), { history: [original, question] });
+    expect(all.some((e) => e.type === 'ask')).toBe(false);
+    expect((all.filter((e) => e.type === 'job' && e.status === 'running') as { id: string }[]).map((j) => j.id)).toEqual(['job1', 'job2']);
+    expect(m.reqs.some((r) => r.req.messages.some((x) => /Your job \(1 of 2\): fix the Fun Facts scrolling[\s\S]*game\.html \(job 2\)[\s\S]*form facts/.test(String(x.content))))).toBe(true);
+    expect(m.reqs.some((r) => r.req.messages.some((x) => String(x.content).includes('Your job (2 of 2): make the game work')))).toBe(true);
+    // The planner saw the original message with the answer.
+    expect(String(m.reqs[0].req.messages[1].content)).toMatch(/form facts[\s\S]*the user answered: Yes, do all of it/);
+
+    const m2 = fakeModels({ plan: '{"level":"hard","action":"answer"}', answers: ['fixed it'] });
+    const only = await turn('Only 2', deps({ stream: m2.stream, tools: () => [] }), { history: [original, question] });
+    expect(only.some((e) => e.type === 'ask')).toBe(false);
+    expect(done(only).message.text).toContain('Job 1 — make the game work');
+    expect(done(only).message.text).not.toContain('Fun Facts');
+  });
+  it('picks the confirmed tasks from the answer', () => {
+    const t = ['a', 'b', 'c'];
+    expect(confirmedTasks(t, 'Yes, do all of it')).toEqual([0, 1, 2]);
+    expect(confirmedTasks(t, 'Only 2')).toEqual([1]);
+    expect(confirmedTasks(t, 'only 1 and 3')).toEqual([0, 2]);
+    expect(confirmedTasks(t, 'no, the game is fine, only fix the menu')).toBeUndefined();
+  });
+  it('a job may not write a file another job owns: a clear tool error', async () => {
+    const wrote: string[] = [];
+    const base: AgentTool[] = ['write_file', 'replace_in_file', 'read_file'].map((name) => ({ def: { type: 'function', function: { name, parameters: { type: 'object', properties: {} } } }, label: () => name, run: async (a) => (wrote.push(`${name} ${String(a.path)}`), { text: 'ok' }) }));
+    const guarded = guardJobWrites(base, [{ job: 1, file: 'index.html' }]);
+    const sig = new AbortController().signal;
+    await expect(guarded[0].run({ project: 'p', path: './index.html', content: 'x' }, sig)).rejects.toThrow(/index\.html belongs to job 1/);
+    await expect(guarded[1].run({ project: 'p', path: 'index.html', find: 'a', replace: 'b' }, sig)).rejects.toThrow(/may not write it/);
+    await guarded[0].run({ project: 'p', path: 'game.js', content: 'x' }, sig);
+    await guarded[2].run({ project: 'p', path: 'index.html' }, sig);
+    expect(wrote).toEqual(['write_file game.js', 'read_file index.html']);
+    expect(taskFiles('make the game work')).toEqual(['game.html', 'game.js']);
+    expect(taskFiles('fix the Fun Facts scrolling')).toContain('index.html');
+  });
+  it('tasks that need the same file run one after another, the rest at the same time', async () => {
+    expect(jobGroups([['index.html'], ['game.html', 'game.js'], ['index.html', 'style.css']])).toEqual([[0, 2], [1]]);
+    expect(jobGroups([['js/game.js'], ['game.js']])).toEqual([[0, 1]]);
+    // Two tasks on index.html: job 2 only starts once job 1 is done.
+    const order: string[] = [];
+    let open = 0;
+    let most = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, _modelId, req) {
+      const sys = String(req.messages[0]?.content ?? '');
+      const text = sys.startsWith('You plan ONE turn') ? '{"level":"normal","action":"answer","tasks":["fix the menu","fix the footer"],"files":[["index.html"],["index.html"]]}' : 'fixed';
+      const job = req.messages.map((x) => String(x.content)).join(' ').match(/Your job \((\d) of 2\)/)?.[1];
+      if (job && !order.includes(`start ${job}`)) order.push(`start ${job}`);
+      open++;
+      most = Math.max(most, open);
+      await new Promise((r) => setTimeout(r, 10));
+      yield { type: 'token', text } as StreamChunk;
+      open--;
+      yield { type: 'done' } as StreamChunk;
+    };
+    const evs = await turn('fix the menu and the footer', deps({ stream, tools: () => [] }));
+    expect(evs.find((e) => e.type === 'job' && e.id === 'job2' && e.status === 'running')).toMatchObject({ detail: 'waits for job 1 (same files)' });
+    expect(evs.some((e) => e.type === 'watch' && /Jobs 1 and 2 change the same files/.test(e.note))).toBe(true);
+    expect(most).toBe(1);
+    expect(order).toEqual(['start 1', 'start 2']);
   });
 });
 

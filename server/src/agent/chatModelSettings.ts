@@ -27,6 +27,7 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
   // Qwen3-VL compares pictures well (reference vs new) and is quick between picture jobs.
   pictureChecker: { locked: 'ollama/huihui_ai/qwen3-vl-abliterated:8b', unlocked: 'ollama/huihui_ai/qwen3-vl-abliterated:8b' },
   planner: { locked: 'ollama-cpu/hivemind-desk-cpu:latest', unlocked: 'ollama-cpu/hivemind-desk-unlocked:latest' },
+  fastStep: { locked: 'ollama/qwen3.5:4b', unlocked: 'ollama/qwen3.5:4b' },
   images: {
     providerId: 'comfyui',
     unet: 'flux-2-klein-9b-fp8.safetensors',
@@ -58,6 +59,7 @@ export function normalizeChatModelSettings(raw: unknown, base: ChatModelSettings
     pictureReader: pair(o.pictureReader, base.pictureReader),
     pictureChecker: pair(o.pictureChecker, base.pictureChecker ?? DEFAULT_CHAT_MODEL_SETTINGS.pictureChecker),
     planner: pair(o.planner, base.planner ?? DEFAULT_CHAT_MODEL_SETTINGS.planner),
+    fastStep: { locked: typeof o.fastStep?.locked === 'string' ? o.fastStep.locked.trim() : (base.fastStep ?? DEFAULT_CHAT_MODEL_SETTINGS.fastStep!).locked, unlocked: typeof o.fastStep?.unlocked === 'string' ? o.fastStep.unlocked.trim() : (base.fastStep ?? DEFAULT_CHAT_MODEL_SETTINGS.fastStep!).unlocked },
     images: {
       providerId: str(im.providerId) || bi.providerId,
       unet: str(im.unet) || bi.unet,

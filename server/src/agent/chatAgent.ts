@@ -87,7 +87,7 @@ export interface ChatAgentDeps {
   designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
   loopGuard?(): LoopChecker;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
-  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[] }): AgentTool[];
+  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
   /** Size in bytes of a model (to tell the user how big a load is), if known. */
   modelSize?(ownerId: string, modelId: string): Promise<number | undefined>;
   /** Where a turn keeps what it already did, so a retry after a stop, crash or restart goes on instead of starting over. */
@@ -333,7 +333,7 @@ export function promptBlocks(text: string): string[] {
 
 const BASE = `You are the chat agent of HiveMind, the user's own AI app running on their own server with local AI models (Ollama, colibri, ComfyUI for pictures) and optional cloud models.
 HiveMind has: Chat (this), Workflows (canvases of blocks that run models, search, files, pictures…), Projects (folders of files the user opens on the Projects page, with a live preview for websites), Skills (rule files attached with "/"), Memory, Files and Models.
-You can DO things with your tools: create projects, write and read files in them, copy pictures made in this chat into a project, make workflows, and give the user links to open or download files. When the user asks for a project, website, file or workflow, use the tools and do it — never tell the user to run mkdir or copy files themselves. After using tools, say briefly what you made and give the links. Tool calls that don't depend on each other (e.g. copying several pictures, or writing different files once the project exists) can go together in one step: they run at the same time. Write big files in parts (write_file with the first part, then append_file, each at most about 150 lines): one huge tool call shows nothing for minutes. To change a part of an existing file (an image src, colours, a few lines) use replace_in_file — never write_file with only the changed part, that deletes the rest of the file.
+You can DO things with your tools: create projects, write and read files in them, copy pictures made in this chat into a project, make workflows, and give the user links to open or download files. When the user asks for a project, website, file or workflow, use the tools and do it — never tell the user to run mkdir or copy files themselves. After using tools, say briefly what you made and give the links. Tool calls that don't depend on each other (e.g. copying several pictures, or writing different files once the project exists) can go together in one step: they run at the same time. Write big files in parts (write_file with the first part, then append_file, each at most about 150 lines): one huge tool call shows nothing for minutes. To change a part of an existing file (an image src, colours, a few lines) use replace_in_file — never write_file with only the changed part, that deletes the rest of the file. After making or changing a website or game, ALWAYS open it with test_site, fix what it reports and test again: a site is only done when the test passes.
 ALWAYS answer in the same language as the user's latest message (English when unsure), never another language. Be direct and useful.
 The conversation so far is above: when the user refers to "it", "that", "the images you made" or "change X to Y", they mean your earlier answers — change exactly that, keep everything else the same, don't start over.`;
 
@@ -425,6 +425,10 @@ export function parseVerdict(raw: string, sfw = true): PictureVerdict {
     return { problems: [] };
   }
 }
+
+const CODER_SYSTEM = `You are an expert web and game developer. Write the ONE file you are asked for and output ONLY its complete content — no explanation, no markdown fences. Keep everything that already works; change only what the task asks. The code must work as it is: real game loops, real event handlers, links to files that exist.`;
+
+const SITE_REVIEW = `You test a website by looking at screenshots of it (desktop, phone, after clicking menu links, a game while it is played). Name every problem a visitor would notice, one short line each, starting with the screenshot number: text or headings hidden under a bar, a top bar or header that is much too big, overlapping or cut-off parts, missing or broken images, unreadable text (bad contrast, too small), empty areas, a layout broken on the phone, a game screen that is empty or shows nothing playable. Do not praise and do not describe what is fine. If nothing is wrong, answer exactly: no visible problems.`;
 
 export const verdictText = (n: number, v: PictureVerdict) =>
   v.ok === true
@@ -982,7 +986,29 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     let guard: LoopChecker = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
     // Plan-first mode builds only after an OK to the plan (the user's short yes to the previous answer).
     const okToPlan = mode === 'plan' && /^\s*(y(es|ep|a)?|ja|ok(ay)?|go( ahead)?|do it|doe maar|sure|prima|goed)\b/i.test(text) && text.length < 80;
-    const tools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures }) : [];
+    // test_site: a vision model looks at the screenshots the browser took and says what a visitor would see wrong.
+    const reviewShots = async (shots: { name: string; data: Buffer }[], what: string, sig: AbortSignal) => {
+      const viewer = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || planner;
+      const raw = await collect(deps, ownerId, viewer, {
+        model: viewer,
+        think: false,
+        temperature: 0.1,
+        maxTokens: 1500,
+        messages: [
+          { role: 'system', content: SITE_REVIEW },
+          { role: 'user', content: `The screenshots, in order: ${shots.map((s, i) => `${i + 1}. ${s.name}`).join('; ')}.${what ? `\nThe site should be: ${what.slice(0, 600)}` : ''}\nList what looks wrong.`, images: shots.map((s) => ({ data: s.data, ext: 'png' })) },
+        ],
+      }, sig);
+      return raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim().slice(0, 2500);
+    };
+    // The coding model when a fast model runs the steps (set below): write_code hands it one whole file at a time.
+    let coder: string | undefined;
+    const writeCode = {
+      model: () => coder,
+      write: (prompt: string, sig: AbortSignal) =>
+        collect(deps, ownerId, coder ?? model, { model: coder ?? model, think: false, temperature: 0.2, maxTokens: 16000, messages: [{ role: 'system', content: CODER_SYSTEM }, { role: 'user', content: prompt }] }, sig),
+    };
+    const tools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, writeCode }) : [];
     // A model that could not call tools earlier: work that needs tools goes straight to one that can.
     if (!NO_TOOLS.size && deps.noTools) {
       try {
@@ -1000,6 +1026,18 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         yield { type: 'model', model, level, reason: 'this work needs tools and the first model cannot call them', mode };
       }
     }
+    // A team instead of one model: the fast model runs the small steps (look around, copy, check, test) and hands every
+    // code file to the coding model (write_code). Every handoff is shown with its reason.
+    const fast = settings.fastStep?.[lock];
+    const short = (m: string) => m.split('/').slice(1).join('/') || m;
+    if (tools.length && fast && !pinned && level !== 'easy' && fast !== model && !NO_TOOLS.has(fast) && !NO_TOOLS.has(model) && !!deps.available && (await deps.available(ownerId, fast).catch(() => false))) {
+      coder = model;
+      model = fast;
+      for (let i = tools.length - 1; i >= 0; i--) if (/^(write_file|append_file|replace_in_file)$/.test(tools[i].def.function.name)) tools.splice(i, 1);
+      const eyes = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || planner;
+      yield { type: 'watch', level: 'info', note: `🔀 Team for this task — ${short(fast)} (fast) plans, looks around, copies files and runs the tests · ${short(coder)} (coding model) writes every code file · ${short(eyes)} (vision) checks pictures and screenshots. Why: small steps don't need the big model, code does, and only the vision model can see.` };
+      yield { type: 'model', model, level, reason: `fast model for the steps; ${short(coder)} writes the code`, mode };
+    } else for (let i = tools.length - 1; i >= 0; i--) if (tools[i].def.function.name === 'write_code') tools.splice(i, 1);
     // Jobs that run NEXT to the agent (pictures in ComfyUI): it starts them, keeps working, and is told when they are done.
     type BgJob = { id: string; name: string; status: 'running' | 'done' | 'error'; pictures: ChatPicture[]; detail?: string; checks: string[]; told?: boolean; promise: Promise<void> };
     const bgJobs: BgJob[] = [];
@@ -1145,7 +1183,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                       noteVerdict(pic.n, v);
                       const line = verdictText(pic.n, v);
                       job.checks.push(line);
-                      bgEvents.push({ type: 'watch', level: v.ok === false ? 'warn' : 'info', note: `Picture check — ${line.split('. Do NOT')[0]}` });
+                      bgEvents.push({ type: 'watch', level: v.ok === false ? 'warn' : 'info', note: `Picture check by ${checker.split("/").pop()} (vision model — the writing model cannot see pictures) — ${line.split('. Do NOT')[0]}` });
                     }),
                   );
                   bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt });
@@ -1199,7 +1237,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   if (!pic) throw new Error(`There is no picture ${String(a.picture)} (this chat has ${chatPictures.length})`);
                   const v = await checkPicture(pic, typeof a.subject === 'string' ? a.subject : '', Number(a.reference) || undefined);
                   noteVerdict(pic.n, v);
-                  if (v.ok === false) bgEvents.push({ type: 'watch', level: 'warn', note: `Picture check — picture ${pic.n}: ✕ WRONG — ${v.problems.join('; ')}` });
+                  if (v.ok === false) bgEvents.push({ type: 'watch', level: 'warn', note: `Picture check by ${checker.split("/").pop()} (vision model — the writing model cannot see pictures) — picture ${pic.n}: ✕ WRONG — ${v.problems.join('; ')}` });
                   return { text: verdictText(pic.n, v) };
                 },
               },
@@ -1305,6 +1343,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       // Every project path a tool really wrote this turn: a final answer that claims other files is told to fix that.
       const written = new Set<string>();
       let checkNudges = 0;
+      // A website changed after its last browser test, or the last test found problems: it may not finish like that.
+      let siteDirty = false;
+      let siteProblems = false;
+      let siteNudges = 0;
       let claimNudges = 0;
       const nudges: string[] = [];
       const skillNames = ctx.skills.map((s) => s.name);
@@ -1568,6 +1610,20 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           yield { type: 'redo', note: 'some pictures were not checked — checking them first' };
           continue;
         }
+        // A website was made or changed but never opened in the browser, or its last test found problems: test / fix first.
+        if (!signal.aborted && !looped && !calls.size && tools.some((t) => t.def.function.name === 'test_site') && siteNudges < 3 && (siteDirty || siteProblems) && step < maxSteps) {
+          siteNudges++;
+          const why = siteDirty ? 'the website was changed but not tested in the browser' : 'the last browser test found problems';
+          yield { type: 'watch', level: 'warn', note: `Not done: ${why} — sending the agent back to ${siteDirty ? 'test' : 'fix'} it` };
+          convo = [
+            ...convo,
+            ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText }] : []),
+            { role: 'user', content: siteDirty ? 'Not done yet: you made or changed the website but never opened it. Call test_site now (say in "what" what the site and the game should do), fix every problem it reports with replace_in_file, and test again. Only then write the summary — only what the test found.' : 'Not done yet: the last test_site found problems. Fix each one with replace_in_file (read the file first), then call test_site again. Only then write the summary.' },
+          ];
+          answer = '';
+          yield { type: 'redo', note: siteDirty ? 'the site was not tested — testing it first' : 'the site test found problems — fixing them first' };
+          continue;
+        }
         // The final answer says it changed files that no tool wrote this turn: make it do the work or tell the truth.
         if (!signal.aborted && !looped && !calls.size && tools.length && toolsRan && claimNudges < 1 && step < maxSteps) {
           const claimed = falseFileClaims(stepText, written);
@@ -1689,6 +1745,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 const m = /(?:to|Wrote|Added \d+ lines to) ([^\s]+?\.[a-z0-9]+)\b/i.exec(o.r.text);
                 const path = typeof j.args.path === 'string' && j.args.path.trim() ? j.args.path.trim() : m?.[1];
                 if (path) written.add(path.replace(/^\.?\//, '').toLowerCase());
+                if (path && /\.(html?|css|js)$/i.test(path)) siteDirty = true;
+              }
+              if (j.c.name === 'test_site') {
+                siteDirty = false;
+                const vision = o.r.text.split('(vision check):')[1]?.trim() ?? '';
+                siteProblems = /PROBLEMS \(/.test(o.r.text) || (!!vision && !/no visible problems/i.test(vision));
               }
               if (j.c.name === 'write_file') {
                 const key = `${String(j.args.project ?? '')}|${String(j.args.path ?? '')}`;

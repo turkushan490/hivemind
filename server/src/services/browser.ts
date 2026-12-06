@@ -308,3 +308,194 @@ async function testSite(page: Page, base: string, start: string, consoleLines: s
   }
   return [`Test of ${report.length} page${report.length === 1 ? '' : 's'}:`, ...report, broken.length ? `Broken links: ${broken.join(', ')}` : 'Broken links: none'].join('\n');
 }
+
+// Code that runs inside the page (page.evaluate): the browser has these, the server build has no DOM types.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+declare const document: any, getComputedStyle: any, innerWidth: number;
+
+export interface SiteInspection {
+  /** Problems found, one short line each (empty = none found). */
+  problems: string[];
+  /** What was tested, for the report. */
+  notes: string[];
+  shots: { name: string; data: Buffer }[];
+}
+
+/**
+ * The chat agent's site test (test_site): opens every page of a served project like a visitor would — desktop and
+ * phone width — and checks what a person would notice: console errors, files that don't load, broken images, a top
+ * bar that is too tall or covers a section after its menu link is clicked, sideways scrolling on a phone, buttons
+ * that do nothing, and whether a canvas game really moves and reacts to keys / mouse. No model needed; the
+ * screenshots go to a vision model afterwards.
+ */
+export async function inspectSite(start: string, o: { signal?: AbortSignal; onStep?: (n: string) => void; maxPages?: number } = {}): Promise<SiteInspection> {
+  const pw = await import('playwright-core').catch(() => {
+    throw new Error('The browser is not installed in this HiveMind image');
+  });
+  const exe = existsSync(pw.chromium.executablePath()) ? undefined : chromiumPath();
+  const browser = await pw.chromium.launch({ headless: true, ...(exe && { executablePath: exe }), args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  const abort = () => void browser.close().catch(() => {});
+  o.signal?.addEventListener('abort', abort, { once: true });
+  const problems: string[] = [];
+  const notes: string[] = [];
+  const shots: { name: string; data: Buffer }[] = [];
+  const prefix = start.replace(/[^/]*$/, '');
+  const short = (u: string) => u.replace(prefix, '') || 'index.html';
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    let pageName = '';
+    page.on('console', (m) => {
+      if (m.type() === 'error') problems.push(`${pageName}: console error: ${m.text().slice(0, 200)}`);
+    });
+    page.on('pageerror', (e) => problems.push(`${pageName}: JavaScript error: ${e.message.slice(0, 200)}`));
+    page.on('response', (r) => {
+      if (r.status() >= 400 && r.url().startsWith(prefix)) problems.push(`${pageName}: ${short(r.url())} does not load (HTTP ${r.status()})`);
+    });
+    const queue = [start];
+    const seen = new Set<string>();
+    while (queue.length && seen.size < (o.maxPages ?? 6)) {
+      if (o.signal?.aborted) throw new Error('Cancelled');
+      const u = queue.shift()!.split('#')[0];
+      if (seen.has(u)) continue;
+      seen.add(u);
+      pageName = short(u);
+      o.onStep?.(`Testing ${pageName}`);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const res = await page.goto(u, { waitUntil: 'load' }).catch(() => undefined);
+      if (!res || res.status() >= 400) {
+        problems.push(`${pageName}: the page does not open${res ? ` (HTTP ${res.status()})` : ''}`);
+        continue;
+      }
+      await page.waitForTimeout(400);
+      shots.push({ name: `${pageName} (desktop)`, data: await page.screenshot() });
+      for (const l of await page.$$eval('a[href]', (as) => as.map((a) => (a as any).href)).catch(() => [] as string[])) {
+        const clean = l.split('#')[0];
+        if (clean.startsWith(prefix) && /\.html?$|\/$/.test(clean) && !seen.has(clean)) queue.push(clean);
+      }
+      // Broken images.
+      const badImgs = await page.$$eval('img', (is) => is.filter((i) => (i as any).complete && (i as any).naturalWidth === 0).map((i) => (i as any).getAttribute('src') || '(no src)')).catch(() => [] as string[]);
+      for (const b of badImgs) problems.push(`${pageName}: image ${b} does not show`);
+      // A fixed / sticky top bar: how tall is it?
+      const bar = await page.evaluate(() => {
+        for (const el of Array.from(document.querySelectorAll('body *')) as any[]) {
+          const cs = getComputedStyle(el);
+          if ((cs.position === 'fixed' || cs.position === 'sticky') && el.getBoundingClientRect().top <= 1 && el.getBoundingClientRect().width > innerWidth * 0.6) return { h: Math.round(el.getBoundingClientRect().height), tag: el.tagName.toLowerCase() };
+        }
+        return null;
+      }).catch(() => null);
+      if (bar && bar.h > 800 * 0.16) problems.push(`${pageName}: the top bar (${bar.tag}, stays on screen) is ${bar.h}px tall — ${Math.round((bar.h / 800) * 100)}% of the screen; make it slimmer`);
+      // Menu links to a part of the page (#fun-facts): after the jump, is the heading hidden under the top bar?
+      const anchors = await page.$$eval('a[href^="#"]', (as) => as.map((a) => ({ href: a.getAttribute('href') || '', text: (a.textContent || '').trim().slice(0, 30) })).filter((a) => a.href.length > 1)).catch(() => [] as { href: string; text: string }[]);
+      for (const a of anchors.slice(0, 8)) {
+        const target = await page.$(a.href).catch(() => null);
+        if (!target) {
+          problems.push(`${pageName}: menu link "${a.text}" points to ${a.href}, but there is no element with that id`);
+          continue;
+        }
+        await page.click(`a[href="${a.href}"]`, { timeout: 3000 }).catch(() => {});
+        await page.waitForTimeout(700);
+        const hidden = await page.evaluate((sel) => {
+          const t = document.querySelector(sel);
+          if (!t) return 0;
+          const top = t.getBoundingClientRect().top;
+          let cover = 0;
+          for (const el of Array.from(document.querySelectorAll('body *')) as any[]) {
+            const cs = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            if ((cs.position === 'fixed' || cs.position === 'sticky') && r.top <= 1 && r.width > innerWidth * 0.6) cover = Math.max(cover, r.bottom);
+          }
+          return cover > top + 8 ? Math.round(cover - top) : 0;
+        }, a.href).catch(() => 0);
+        if (hidden) {
+          problems.push(`${pageName}: after clicking "${a.text}" the top of ${a.href} is hidden ${hidden}px under the top bar (fix: scroll-margin-top on the sections, or a slimmer bar)`);
+          shots.push({ name: `${pageName} after clicking ${a.text}`, data: await page.screenshot() });
+        }
+      }
+      await page.goto(u, { waitUntil: 'load' }).catch(() => {});
+      // Buttons: does each one do something?
+      const dead: string[] = [];
+      for (const b of (await page.getByRole('button').all().catch(() => [])).slice(0, 12)) {
+        const name = ((await b.innerText().catch(() => '')) || (await b.getAttribute('aria-label').catch(() => '')) || '').trim().slice(0, 30);
+        if (!name || RISKY.test(name) || !(await b.isVisible().catch(() => false))) continue;
+        const before = await snapshot(page);
+        await b.click({ timeout: 2000 }).catch(() => {});
+        await page.waitForTimeout(500);
+        if (page.url().split('#')[0] !== u) await page.goto(u, { waitUntil: 'load' }).catch(() => {});
+        else if ((await snapshot(page)) === before) dead.push(name);
+      }
+      if (dead.length) problems.push(`${pageName}: these buttons seem to do nothing: ${dead.join(', ')}`);
+      // A canvas game: does it move, and does it react to the player?
+      if (await page.$('canvas')) {
+        await page.goto(u, { waitUntil: 'load' }).catch(() => {});
+        const game = await playCanvas(page);
+        notes.push(`${pageName}: game — ${game.note}`);
+        if (game.problem) problems.push(`${pageName}: ${game.problem}`);
+        shots.push({ name: `${pageName} while playing`, data: await page.screenshot() });
+      }
+      // Phone width: sideways scrolling, and a screenshot.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(u, { waitUntil: 'load' }).catch(() => {});
+      await page.waitForTimeout(300);
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth).catch(() => 0);
+      if (wide > 8) problems.push(`${pageName}: on a phone the page is ${wide}px too wide (it scrolls sideways)`);
+      shots.push({ name: `${pageName} (phone)`, data: await page.screenshot() });
+    }
+    notes.unshift(`Tested ${seen.size} page${seen.size === 1 ? '' : 's'} (${[...seen].map(short).join(', ')}) at desktop and phone width`);
+    return { problems: [...new Set(problems)].slice(0, 25), notes, shots: shots.slice(0, 8) };
+  } finally {
+    o.signal?.removeEventListener('abort', abort);
+    await browser.close().catch(() => {});
+  }
+}
+
+/** The visible state of a page: its HTML plus a small fingerprint of every canvas (a game draws, the HTML stays). */
+async function snapshot(page: Page): Promise<string> {
+  return page
+    .evaluate(() => {
+      const c = Array.from(document.querySelectorAll('canvas')).map((cv) => {
+        try {
+          const d = (cv as any).toDataURL('image/png');
+          let h = 0;
+          for (let i = 0; i < d.length; i += 7) h = (h * 31 + d.charCodeAt(i)) | 0;
+          return h;
+        } catch {
+          return 0;
+        }
+      });
+      return document.body.innerHTML.length + ':' + document.body.innerText + ':' + c.join(',');
+    })
+    .catch(() => '');
+}
+
+/** Plays a canvas game for a few seconds: start buttons, arrow keys, space, the mouse. Did it move, did the score change? */
+async function playCanvas(page: Page): Promise<{ note: string; problem?: string }> {
+  const score = () => page.evaluate(() => (document.body.innerText.match(/(score|punten|points)\s*[:=]?\s*\d+/i) || [''])[0]).catch(() => '');
+  const s0 = await score();
+  const a = await snapshot(page);
+  await page.waitForTimeout(1200);
+  const idleMoves = (await snapshot(page)) !== a;
+  const start = page.getByRole('button', { name: /start|play|begin|speel|go\b/i }).first();
+  const started = (await start.count().catch(() => 0)) > 0 && (await start.isVisible().catch(() => false));
+  if (started) await start.click({ timeout: 2000 }).catch(() => {});
+  const canvas = page.locator('canvas').first();
+  await canvas.click({ timeout: 2000 }).catch(() => {});
+  const b = await snapshot(page);
+  const box = await canvas.boundingBox().catch(() => null);
+  for (let i = 0; i < 6; i++) {
+    for (const k of ['ArrowLeft', 'ArrowRight']) {
+      await page.keyboard.down(k);
+      await page.waitForTimeout(220);
+      await page.keyboard.up(k);
+    }
+    await page.keyboard.press('Space');
+    if (box) await page.mouse.move(box.x + (box.width * ((i % 3) + 1)) / 4, box.y + box.height * 0.8);
+  }
+  await page.waitForTimeout(800);
+  const playing = (await snapshot(page)) !== b;
+  const s1 = await score();
+  const note = `${started ? 'clicked its start button, ' : ''}moves by itself: ${idleMoves ? 'yes' : 'no'}; reacts to keys/mouse: ${playing ? 'yes' : 'no'}${s0 || s1 ? `; score "${s0 || '?'}" → "${s1 || '?'}"` : ''}`;
+  if (!idleMoves && !playing) return { note, problem: 'the game does not move or react at all (nothing changes on the canvas after start, arrow keys, space and the mouse)' };
+  return { note };
+}

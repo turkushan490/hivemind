@@ -512,6 +512,30 @@ describe('chat agent — tools', () => {
     const last = m.reqs.at(-1)!;
     expect(last.messages.filter((x) => x.role === 'tool').map((x) => x.content)).toEqual(['Created project (id p1)', 'Wrote it']);
   });
+  it('a fast model runs the steps and hands each code file to the coding model; the team and its reasons are shown', async () => {
+    const used: string[] = [];
+    const m = toolModel([[{ name: 'write_code', arguments: '{"project":"G","path":"index.html","task":"a fan page"}' }]]);
+    const stream: ChatAgentDeps['stream'] = async function* (o, modelId, req, signal) {
+      if (modelId !== 'p/plan') used.push(`${modelId}${req.tools?.length ? '+tools' : ''}`);
+      if (modelId === 'p/normal' && !req.tools?.length) {
+        yield { type: 'token', text: '```html\n<h1>Snorlax</h1>\n```' };
+        yield { type: 'done' };
+        return;
+      }
+      yield* m.stream(o, modelId, req, signal);
+    };
+    let wrote = '';
+    const tools = (o: { writeCode?: { write: (p: string, s: AbortSignal) => Promise<string> } }): AgentTool[] => [
+      { def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } }, label: () => 'Writing', run: async () => ({ text: 'x' }) },
+      { def: { type: 'function', function: { name: 'write_code', parameters: { type: 'object', properties: {} } } }, label: () => 'Coder writes', run: async (_a, s) => ((wrote = await o.writeCode!.write('task', s)), { text: 'The coding model wrote index.html' }) },
+    ];
+    const evs = await turn('make a website', deps({ stream, tools, available: async () => true, settings: () => ({ ...SETTINGS, fastStep: { locked: 'p/fast', unlocked: 'p/fast' } }) }));
+    expect(used[0]).toBe('p/fast+tools');
+    expect(used).toContain('p/normal');
+    expect(wrote).toContain('<h1>Snorlax</h1>');
+    expect(m.reqs.find((r) => r.tools?.length)!.tools!.map((t) => t.function.name)).toEqual(['write_code']);
+    expect(evs.some((e) => e.type === 'watch' && /Team for this task — fast \(fast\).*normal \(coding model\) writes every code file.*Why:/.test(e.note))).toBe(true);
+  });
   it('a cut-off tool call (Ollama 500 "invalid tool call arguments") is retried, not the end of the answer', async () => {
     const log: string[] = [];
     let failed = 0;

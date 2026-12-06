@@ -182,7 +182,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     canSee,
     available,
     designWorkflow,
-    tools: (o) => chatTools({ user: need(o.ownerId), chat: o.chat, model: o.model, chatPictures: o.chatPictures, designWorkflow }),
+    tools: (o) => chatTools({ user: need(o.ownerId), chat: o.chat, model: o.model, chatPictures: o.chatPictures, designWorkflow, reviewShots: o.reviewShots, writeCode: o.writeCode }),
     progress: fileProgressStore(),
     freeGpu,
     modelSize: async (ownerId, modelId) => {

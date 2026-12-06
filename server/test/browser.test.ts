@@ -74,3 +74,29 @@ describe('Browser block (H19)', () => {
     expect(r.screenshots.length).toBe(2);
   }, 90_000);
 });
+
+describe('test_site inspection', () => {
+  it('finds a tall top bar that hides a section, a dead button, a missing image and a frozen game; a moving game passes', async () => {
+    if (!ok) return;
+    const { inspectSite } = await import('../src/services/browser.js');
+    PAGES['/site/index.html'] = `<html><body style="margin:0"><header style="position:sticky;top:0;height:220px;background:#0aa"><nav><a href="#facts">Fun Facts</a></nav></header>
+      <div style="height:1500px"></div><section id="facts"><h2>Facts</h2></section><div style="height:1500px"></div>
+      <img src="/site/nope.png"><button>Dead</button><a href="/site/game.html">Game</a></body></html>`;
+    PAGES['/site/game.html'] = `<html><body><canvas width="200" height="100"></canvas><button>Start</button></body></html>`;
+    PAGES['/site2/index.html'] = `<html><body><p>Score: <span id="s">0</span></p><canvas width="200" height="100"></canvas><script>
+      const c=document.querySelector('canvas').getContext('2d');let x=0,s=0;
+      addEventListener('keydown',e=>{if(e.key==='ArrowRight'){x+=10;s++;document.getElementById('s').textContent=s}});
+      (function f(){c.clearRect(0,0,200,100);c.fillRect((x+=1)%200,40,20,20);requestAnimationFrame(f)})();</script></body></html>`;
+    const r = await inspectSite(`${base}site/index.html`);
+    const all = r.problems.join('\n');
+    expect(all).toMatch(/top bar .* 220px tall/);
+    expect(all).toMatch(/after clicking "Fun Facts" the top of #facts is hidden/);
+    expect(all).toMatch(/nope\.png/);
+    expect(all).toMatch(/buttons seem to do nothing: Dead/);
+    expect(all).toMatch(/game\.html: the game does not move or react/);
+    expect(r.shots.length).toBeGreaterThan(2);
+    const g = await inspectSite(`${base}site2/index.html`);
+    expect(g.problems.filter((p) => /game/.test(p))).toEqual([]);
+    expect(g.notes.join('\n')).toMatch(/reacts to keys\/mouse: yes/);
+  }, 90_000);
+});

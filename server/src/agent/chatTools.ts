@@ -28,6 +28,10 @@ export function chatTools(o: {
   model: string;
   chatPictures: ChatPicture[];
   designWorkflow?: (x: { ownerId: string; modelId: string; message: string; signal: AbortSignal }) => Promise<WorkflowDesign>;
+  /** A vision model looks at the test screenshots and lists what looks wrong (test_site). */
+  reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>;
+  /** The coding model writes one whole file from a task (write_code); the fast step model plans, looks and tests. */
+  writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> };
 }): AgentTool[] {
   const { user, chat } = o;
   // Models copy what they saw earlier: a name, an id, or a preview link (/api/projects/preview/<id>.<time>.<sig>/…).
@@ -173,6 +177,64 @@ export function chatTools(o: {
         const change = writeProjectFile(p, path, next, { byBlock: true });
         record(p.id, change);
         return { text: `Changed ${count} place${count > 1 ? 's' : ''} in ${change.path} (now ${next.split('\n').length} lines). Link: ${previewUrl(p.id, change.path)}`, link: previewUrl(p.id, change.path) };
+      },
+    },
+    ...(o.writeCode
+      ? [
+          {
+            def: fn(
+              'write_code',
+              'Hand one code file to the CODING model: it writes the WHOLE file (a new file, or the current file changed the way you ask) and saves it. Use it for every HTML, CSS, JavaScript or other code file — you plan, look around and test, the coder writes. In "task" say exactly what the file must contain or what to change, and paste the test problems it must fix.',
+              { project: PROJECT, path: { type: 'string', description: 'e.g. index.html or js/game.js' }, task: { type: 'string', description: 'What the file must be / what to change' } },
+              ['project', 'path', 'task'],
+            ),
+            label: (a: Record<string, unknown>) => `${(o.writeCode!.model() ?? 'coder').split('/').pop()} writes ${String(a.path ?? '')} (the coding model writes every code file)`,
+            run: async (a: Record<string, unknown>, signal: AbortSignal) => {
+              const p = project(a.project);
+              const path = str(a.path, 'the file path');
+              const task = str(a.task, 'the task');
+              const old = readProjectText(p, path);
+              const files = projectTree(p).map((f) => f.path).slice(0, 60).join(', ');
+              const prompt = `Project "${p.name}" has these files: ${files}\nWrite the file: ${path}\n${old ? `Its current content (keep what works, change what the task says):\n${old.slice(0, 40000)}` : 'It is a new file.'}\n\nTask: ${task}`;
+              let code = (await o.writeCode!.write(prompt, signal)).replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+              const fence = /^```[\w-]*\n([\s\S]*?)\n```\s*$/.exec(code);
+              if (fence) code = fence[1];
+              if (!code.trim()) throw new Error('The coding model gave back nothing — try again with a clearer task');
+              if (old && old.length >= 1000 && code.length < old.length * 0.2) throw new Error(`The coding model returned only a small part of ${path} (${code.length} of ${old.length} characters): ask again and say it must return the WHOLE file`);
+              const change = writeProjectFile(p, path, code.endsWith('\n') ? code : `${code}\n`, { byBlock: true });
+              record(p.id, change);
+              return { text: `The coding model wrote ${change.path} (${code.split('\n').length} lines, ${change.status}). Test it with test_site. Link: ${previewUrl(p.id, change.path)}`, link: previewUrl(p.id, change.path) };
+            },
+          } satisfies AgentTool,
+        ]
+      : []),
+    {
+      def: fn(
+        'test_site',
+        'Open a website project in a real browser and test it like a visitor: every page at desktop and phone width, every menu link and button clicked, a canvas game played (start, arrow keys, space, mouse), console errors, files and images that do not load, a top bar that is too big or covers sections — and a vision model looks at the screenshots. ALWAYS run it after you made or changed a website or game, fix every problem it reports (replace_in_file), and run it again until it passes. Only tell the user what this test really found.',
+        { project: PROJECT, page: { type: 'string', description: 'The page to start on (default index.html)' }, what: { type: 'string', description: 'What the site should do, e.g. "fan page with a menu; game.html is a game where you catch falling berries"' } },
+        ['project'],
+      ),
+      label: (a) => `Testing ${String(a.project ?? '')} in a browser`,
+      run: async (a, signal) => {
+        const p = project(a.project);
+        const { inspectSite, serveDir } = await import('../services/browser.js');
+        const { rootOf } = await import('../services/projects.js');
+        const served = await serveDir(rootOf(p));
+        try {
+          const start = `${served.url}${(typeof a.page === 'string' && a.page.trim() ? a.page.trim() : 'index.html').replace(/^\/+/, '')}`;
+          const r = await inspectSite(start, { signal });
+          const what = typeof a.what === 'string' ? a.what : '';
+          const seen = o.reviewShots && r.shots.length ? await o.reviewShots(r.shots, what, signal).catch(() => '') : '';
+          const lines = [
+            ...r.notes,
+            r.problems.length ? `PROBLEMS (${r.problems.length}) — fix every one, then run test_site again:\n${r.problems.map((x) => `- ${x}`).join('\n')}` : 'Browser checks: no problems found.',
+            ...(seen ? [`What the screenshots show (vision check):\n${seen}`] : []),
+          ];
+          return { text: lines.join('\n'), link: previewUrl(p.id, 'index.html') };
+        } finally {
+          served.close();
+        }
       },
     },
     {

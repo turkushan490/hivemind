@@ -199,6 +199,8 @@ export interface ChatModelSettings {
   pictureReader: { locked: string; unlocked: string };
   /** Checks every picture the agent makes (right subject, compared with a reference picture, safe for work). */
   pictureChecker: { locked: string; unlocked: string };
+  /** The fast model that runs the small agent steps (look around, copy, test) and hands code files to the coder. Empty = one model does everything. */
+  fastStep?: { locked: string; unlocked: string };
   /** The fast desk model that plans each turn (which level, what to do) and checks the answer. */
   planner: { locked: string; unlocked: string };
   /** Making pictures: a ComfyUI provider and the FLUX.2 Klein files (edit with a reference picture, or from text). */

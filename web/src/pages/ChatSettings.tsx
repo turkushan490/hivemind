@@ -98,6 +98,23 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
           </div>
           <div className="space-y-1">
             <div className="text-sm">
+              <span className="font-medium">Fast step model</span>{' '}
+              <span className="text-xs text-slate-500">runs the small agent steps (look around, copy, test) and hands every code file to the coding model — empty: one model does everything. Must be able to call tools.</span>
+            </div>
+            <ModelPicker
+              key={`${lock}-fast`}
+              models={models}
+              providers={providers}
+              value={settings.fastStep?.[lock] || undefined}
+              defaultOpen={false}
+              optional
+              storeKey="chatsettings.picker"
+              placeholder="Off (one model does everything)"
+              onChangeId={(id) => void save({ fastStep: { locked: settings.fastStep?.locked ?? '', unlocked: settings.fastStep?.unlocked ?? '', [lock]: id ?? '' } })}
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="text-sm">
               <span className="font-medium">Planner</span> <span className="text-xs text-slate-500">reads each message and picks the level and whether to make pictures (keep it a small, always-loaded CPU model)</span>
             </div>
             <ModelPicker

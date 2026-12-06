@@ -4,7 +4,7 @@ import { db } from '../db/index.js';
 import { activeRuns, isFullAdmin } from '../events/runs.js';
 import { apiCalls, liveCalls } from '../services/activity.js';
 import { requireUser } from './auth.js';
-import { activeHereticJobs } from '../lab/heretic.js';
+import { activeHereticJobs, hereticProgress } from '../lab/heretic.js';
 
 /** Training states that hold (or are about to take) the GPU. */
 const TRAINING_NOW = ['starting', 'waiting', 'loading', 'training', 'exporting', 'importing'];
@@ -27,7 +27,16 @@ export function activityRoutes(app: FastifyInstance) {
     ).map((t): ActiveTraining => ({ id: t.id, name: t.name, base: t.base, state: t.state, owner: t.username, startedAt: t.started_at }));
     // Heretic (uncensoring a model) holds the GPU like training does: shown with it, its trial count as the state.
     for (const h of activeHereticJobs(all ? undefined : user.id))
-      training.push({ id: h.id, name: `${h.name} (uncensoring with Heretic)`, base: h.model, state: `${h.state}: ${h.note}`, owner: h.owner, startedAt: h.startedAt ?? h.createdAt });
+      training.push({
+        id: h.id,
+        name: `${h.name} (uncensoring with Heretic)`,
+        base: h.source ?? h.model,
+        state: `${h.state}: ${h.note}`,
+        owner: h.owner,
+        startedAt: h.startedAt ?? h.createdAt,
+        kind: 'heretic',
+        pct: hereticProgress(h).pct,
+      });
     return { runs: activeRuns(user), training, apiCalls: liveCalls(all ? undefined : user.id) };
   });
 

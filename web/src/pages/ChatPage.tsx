@@ -154,6 +154,17 @@ export function ChatPage({ active }: { active: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
+  // Another page made a chat for you ("Use in chat"): list it and open it. A page that mounts later reads chatv2.current.
+  const openRef = useRef<(id: string) => void>(() => {});
+  useEffect(() => {
+    const on = (e: Event) => {
+      const id = (e as CustomEvent<{ id?: string }>).detail?.id;
+      if (id) openRef.current(id);
+    };
+    window.addEventListener('hm:open-chat', on);
+    return () => window.removeEventListener('hm:open-chat', on);
+  }, []);
+
   useEffect(() => {
     if (!chats || current) return;
     const pick = chats.find((c) => c.id === currentId) ?? chats[0];
@@ -206,6 +217,11 @@ export function ChatPage({ active }: { active: boolean }) {
     } catch {
       void loadChats();
     }
+  };
+
+  openRef.current = (id: string) => {
+    void loadChats();
+    void openChat(id);
   };
 
   const startChat = async (preset: string, lock: ChatLock) => {

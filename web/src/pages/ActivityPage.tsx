@@ -15,7 +15,19 @@ const since = (ms: number) => {
  * What is running now and what came in through the API. Polls every 3 seconds while open. An admin sees
  * everything, anyone else only their own.
  */
-export function ActivityPage({ active, isAdmin, onOpenLab, onFollow }: { active: boolean; isAdmin: boolean; onOpenLab: () => void; onFollow: (runId: string, title: string) => void }) {
+export function ActivityPage({
+  active,
+  isAdmin,
+  onOpenLab,
+  onOpenUncensor,
+  onFollow,
+}: {
+  active: boolean;
+  isAdmin: boolean;
+  onOpenLab: () => void;
+  onOpenUncensor: () => void;
+  onFollow: (runId: string, title: string) => void;
+}) {
   const [now, setNow] = useState<ActivityRunning | null>(null);
   const [calls, setCalls] = useState<ApiCall[]>([]);
   const [token, setToken] = useState('');
@@ -145,13 +157,18 @@ export function ActivityPage({ active, isAdmin, onOpenLab, onFollow }: { active:
         ))}
         {now?.training.map((t) => (
           <div key={t.id} className="card flex flex-wrap items-center gap-2 text-sm">
-            <span className="font-medium">Training {t.name}</span>
+            <span className="font-medium">{t.kind === 'heretic' ? t.name : `Training ${t.name}`}</span>
             <span className="text-xs text-slate-400">{t.base}</span>
             <span className="rounded bg-[#21262d] px-1.5 text-xs text-slate-300">{t.state}</span>
+            {t.pct !== undefined && (
+              <span className="h-1.5 w-24 overflow-hidden rounded bg-[#21262d]" title={`${t.pct}%`}>
+                <span className="block h-full bg-indigo-500" style={{ width: `${t.pct}%` }} />
+              </span>
+            )}
             {isAdmin && <span className="text-xs text-slate-400">by {t.owner}</span>}
             {Number.isFinite(parseDb(t.startedAt)) && <span className="text-xs text-slate-500">{since(parseDb(t.startedAt))}</span>}
-            <button className="ml-auto text-xs text-indigo-400 hover:underline" onClick={onOpenLab}>
-              Open Lab
+            <button className="ml-auto text-xs text-indigo-400 hover:underline" onClick={t.kind === 'heretic' ? onOpenUncensor : onOpenLab}>
+              {t.kind === 'heretic' ? 'Open Uncensoring models' : 'Open Lab'}
             </button>
           </div>
         ))}

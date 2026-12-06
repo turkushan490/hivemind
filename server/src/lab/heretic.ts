@@ -30,6 +30,10 @@ export interface HereticJob {
   model: string;
   /** The Ollama name of the result. */
   name: string;
+  /** The model picked in the dropdown (an Ollama name like qwen3.5:9b), when model is the repo found for it. */
+  source?: string;
+  /** How the repo was found ("Qwen's repo for qwen3.5:9b"). */
+  via?: string;
   providerId: string;
   trials: number;
   /** Load in 4 bits (bitsandbytes): about a quarter of the memory, a little less exact. */
@@ -37,6 +41,8 @@ export interface HereticJob {
   state: HereticState;
   note: string;
   trial?: number;
+  /** When the first trial began (for the ETA: the time per trial so far). */
+  trialsStartedAt?: string;
   createdAt: string;
   startedAt?: string;
   endedAt?: string;
@@ -58,6 +64,8 @@ export function validModelSource(model: string): boolean {
 }
 
 const jobs = new Map<string, HereticJob>();
+/** The output of running jobs (the last 400 lines); finished jobs have it in heretic.log. */
+const liveLogs = new Map<string, string[]>();
 const aborts = new Map<string, AbortController>();
 const dirOf = (id: string) => join(HERETIC_DIR, id);
 const save = (j: HereticJob) => {
@@ -85,6 +93,42 @@ export function loadHereticJobs() {
 
 export const listHereticJobs = (ownerId?: string) => [...jobs.values()].filter((j) => !ownerId || j.ownerId === ownerId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 export const activeHereticJobs = (ownerId?: string) => listHereticJobs(ownerId).filter((j) => ACTIVE.includes(j.state));
+export const getHereticJob = (id: string) => jobs.get(id);
+
+/** A job's output so far: live while it runs, else its heretic.log. */
+export function hereticLog(id: string): string | undefined {
+  const live = liveLogs.get(id);
+  if (live) return live.join('\n');
+  const f = join(dirOf(id), 'heretic.log');
+  return existsSync(f) ? readFileSync(f, 'utf8') : jobs.has(id) ? '' : undefined;
+}
+
+const PHASES: Partial<Record<HereticState, [number, string]>> = {
+  waiting: [1, 'Waiting for a free GPU'],
+  running: [2, 'Heretic: download, then the trial search'],
+  converting: [3, 'Converting to GGUF'],
+  importing: [4, 'Importing into Ollama'],
+};
+
+/** The progress bar: percent, the step ("2 of 4 …"), elapsed time and an ETA in seconds once the trials have a pace. */
+export function hereticProgress(j: HereticJob, now = Date.now()): { pct: number; step?: string; elapsedSec?: number; etaSec?: number } {
+  const started = j.startedAt ? Date.parse(j.startedAt) : undefined;
+  const elapsedSec = started ? Math.round(((j.endedAt ? Date.parse(j.endedAt) : now) - started) / 1000) : undefined;
+  if (j.state === 'done') return { pct: 100, elapsedSec };
+  const phase = PHASES[j.state];
+  if (!phase) return { pct: 0, elapsedSec };
+  const step = `${phase[0]} of 4: ${phase[1]}`;
+  // After the trials: converting and importing take a few minutes.
+  const tail = 5 * 60;
+  if (j.state === 'waiting') return { pct: 0, step, elapsedSec };
+  if (j.state === 'converting') return { pct: 90, step, elapsedSec, etaSec: tail };
+  if (j.state === 'importing') return { pct: 96, step, elapsedSec, etaSec: 60 };
+  const done = j.trial ?? 0;
+  const pct = Math.round(3 + (85 * Math.min(done, j.trials)) / j.trials);
+  if (!done || !j.trialsStartedAt) return { pct, step, elapsedSec };
+  const per = (now - Date.parse(j.trialsStartedAt)) / 1000 / done;
+  return { pct, step, elapsedSec, etaSec: Math.round(per * Math.max(0, j.trials - done) + tail) };
+}
 
 /** What a job needs from the rest of HiveMind (tests pass fakes). */
 export interface HereticDeps {
@@ -98,6 +142,8 @@ export interface HereticDeps {
   run(cmd: string, args: string[], o: { cwd: string; env: Record<string, string>; signal: AbortSignal; onLine: (line: string) => void }): Promise<number>;
   /** Put the GGUF into Ollama under this name. */
   importGguf(file: string, name: string, signal: AbortSignal): Promise<void>;
+  /** After the import: refresh the model lists, so the new model can be picked everywhere right away. */
+  imported?(name: string): void;
   /** Poll interval while it waits for chats to end (default 15 s). */
   pollMs?: number;
   /** Which Python runs Heretic (default: /opt/heretic-venv). */
@@ -133,7 +179,7 @@ export function trialOf(line: string): { n: number; of?: number } | undefined {
 }
 
 export function startHeretic(
-  o: { ownerId: string; owner: string; model: string; name: string; providerId: string; trials?: number; fourBit?: boolean },
+  o: { ownerId: string; owner: string; model: string; name: string; providerId: string; trials?: number; fourBit?: boolean; source?: string; via?: string },
   deps: HereticDeps,
 ): HereticJob {
   const model = o.model.trim();
@@ -147,6 +193,8 @@ export function startHeretic(
     owner: o.owner,
     model,
     name: o.name,
+    ...(o.source && o.source !== model && { source: o.source.slice(0, 200) }),
+    ...(o.via && { via: o.via.slice(0, 200) }),
     providerId: o.providerId,
     trials: Math.max(10, Math.min(500, Math.round(o.trials ?? 100))),
     fourBit: !!o.fourBit,
@@ -174,6 +222,7 @@ export async function runHeretic(j: HereticJob, deps: HereticDeps, signal: Abort
   const dir = dirOf(j.id);
   const out = join(dir, 'model');
   const lines: string[] = [];
+  liveLogs.set(j.id, lines);
   const log = (line: string) => {
     lines.push(line);
     if (lines.length > 400) lines.shift();
@@ -207,7 +256,8 @@ export async function runHeretic(j: HereticJob, deps: HereticDeps, signal: Abort
       onLine: (line) => {
         log(line);
         const t = trialOf(line);
-        if (t && t.n !== j.trial) set(j, { trial: t.n, note: `Heretic is searching (trial ${t.n} of ${t.of ?? j.trials})…` });
+        if (t && t.n !== j.trial)
+          set(j, { trial: t.n, ...(!j.trialsStartedAt && { trialsStartedAt: new Date().toISOString() }), note: `Heretic is searching (trial ${t.n} of ${t.of ?? j.trials})…` });
       },
     });
     // The GPU is free again as soon as Heretic is done: converting runs on the CPU.
@@ -228,6 +278,7 @@ export async function runHeretic(j: HereticJob, deps: HereticDeps, signal: Abort
     // 4. Into Ollama: picked like any other model from now on.
     set(j, { state: 'importing', note: `Importing into Ollama as ${j.name}…` });
     await deps.importGguf(gguf, j.name, signal);
+    deps.imported?.(j.name);
     set(j, { state: 'done', note: `Ready: ${j.name} — pick it like any other model.`, endedAt: new Date().toISOString() });
   } catch (e) {
     if (signal.aborted) return;
@@ -239,6 +290,7 @@ export async function runHeretic(j: HereticJob, deps: HereticDeps, signal: Abort
     } catch {
       /* the folder is gone */
     }
+    liveLogs.delete(j.id);
   }
 }
 

@@ -1077,6 +1077,10 @@ export interface ActiveTraining {
   state: string;
   owner: string;
   startedAt: string;
+  /** "heretic": uncensoring a model (Models → Uncensoring models), not a training job. */
+  kind?: 'heretic';
+  /** 0-100, when the job knows it. */
+  pct?: number;
 }
 
 export interface ActivityRunning {

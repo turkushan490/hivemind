@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useIsPhone } from '../phone';
 import { PictureReaderPanel } from './PictureReader';
 import { useStored } from '../stored';
@@ -52,6 +52,11 @@ export function Settings({ role, meId, active, onWizard }: { role: Role; meId: s
   const [stored, setSection] = useStored<Section>('settings.section', 'providers');
   const isAdmin = role === 'admin';
   const section: Section = stored in SECTIONS && shown(role, stored) ? stored : role === 'viewer' ? 'tokens' : 'providers';
+  useEffect(() => {
+    const open = () => setSection('models');
+    window.addEventListener('hm:open-uncensor', open);
+    return () => window.removeEventListener('hm:open-uncensor', open);
+  }, [setSection]);
   const panel = (s: Section, node: ReactNode) => shown(role, s) && <div hidden={section !== s}>{node}</div>;
   // Phone: the sections as a list; a tap opens one full screen, Back returns to the list.
   const phone = useIsPhone();
@@ -83,7 +88,7 @@ export function Settings({ role, meId, active, onWizard }: { role: Role; meId: s
         {/* All sections stay mounted, so switching never loses a search or a half-typed key. */}
         {panel('providers', <Providers isAdmin={isAdmin} />)}
         {panel('unlock', <UnlockPinPanel />)}
-        {panel('models', <Models active={active && section === 'models'} />)}
+        {panel('models', <Models active={active && section === 'models'} isAdmin={isAdmin} />)}
         {panel('chat', <ChatSettingsPanel active={active && section === 'chat'} />)}
         {panel('colibri', <ColibriPanel active={active && section === 'colibri'} />)}
         {panel('robots', <RobotsPanel active={active && section === 'robots'} />)}

@@ -84,6 +84,10 @@ export const kindForSlash = (word: string): KindDef | undefined =>
 
 /** Every /v1 model entry, loaded once per page. */
 let v1Cache: Promise<ModelPickerItem[]> | undefined;
+/** After a model was added (an uncensoring job finished): the next picker fetches the list again. */
+export const forgetV1Items = () => {
+  v1Cache = undefined;
+};
 export const v1Items = () =>
   (v1Cache ??= api<{ data: ModelPickerItem[] }>('/v1/models', { quiet: true })
     .then((r) => r.data ?? [])

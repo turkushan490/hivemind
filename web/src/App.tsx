@@ -71,6 +71,13 @@ export function App() {
   // Tabs stay mounted once opened, so switching never loses what you picked or a running council.
   const [opened, setOpened] = useState<Set<Tab>>(() => new Set([tab]));
   useEffect(() => setOpened((o) => (o.has(tab) ? o : new Set(o).add(tab))), [tab]);
+  // "Use in chat" (Models → Uncensoring models): the Chat page opens the new chat itself.
+  useEffect(() => {
+    const open = () => setTab('chat');
+    window.addEventListener('hm:open-chat', open);
+    return () => window.removeEventListener('hm:open-chat', open);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [unseen, setUnseen] = useState(0);
   const [waiting, setWaiting] = useState(0);
   // Activity → Follow on canvas: the Workflow tab shows that run live.
@@ -381,6 +388,15 @@ export function App() {
               active={tab === 'activity'}
               isAdmin={me.role === 'admin'}
               onOpenLab={() => setTab('lab')}
+              onOpenUncensor={() => {
+                // Settings may not be open yet: it reads these when it mounts; open ones hear the event.
+                try {
+                  localStorage.setItem('hm.settings.section', JSON.stringify('models'));
+                  localStorage.setItem('hm.models.tab', JSON.stringify('uncensor'));
+                } catch {}
+                setTab('settings');
+                setTimeout(() => window.dispatchEvent(new Event('hm:open-uncensor')), 0);
+              }}
               onFollow={(runId, title) => {
                 setFollowRequest((f) => ({ runId, title, n: (f?.n ?? 0) + 1 }));
                 setTab('canvas');

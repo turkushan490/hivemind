@@ -374,6 +374,13 @@ export async function inspectSite(start: string, o: { signal?: AbortSignal; onSt
         const clean = l.split('#')[0];
         if (clean.startsWith(prefix) && /\.html?$|\/$/.test(clean) && !seen.has(clean)) queue.push(clean);
       }
+      for (const name of scriptPages(await page.content().catch(() => ''))) {
+        const clean = new URL(name, u).href.split('#')[0];
+        if (clean.startsWith(prefix) && !seen.has(clean) && !queue.includes(clean)) queue.push(clean);
+      }
+      // A white page: no text, no pictures and no canvas with anything drawn on it.
+      const look = await looks(page);
+      if (look.text < 3 && !look.media && !look.drawn) problems.push(`${pageName}: the page shows nothing — a blank (white) screen${look.canvases ? ': its canvas stays empty' : ''}. Look at the console errors and the script that should draw it`);
       // Broken images.
       const badImgs = await page.$$eval('img', (is) => is.filter((i) => (i as any).complete && (i as any).naturalWidth === 0).map((i) => (i as any).getAttribute('src') || '(no src)')).catch(() => [] as string[]);
       for (const b of badImgs) problems.push(`${pageName}: image ${b} does not show`);
@@ -422,8 +429,12 @@ export async function inspectSite(start: string, o: { signal?: AbortSignal; onSt
         const before = await snapshot(page);
         await b.click({ timeout: 2000 }).catch(() => {});
         await page.waitForTimeout(500);
-        if (page.url().split('#')[0] !== u) await page.goto(u, { waitUntil: 'load' }).catch(() => {});
-        else if ((await snapshot(page)) === before) dead.push(name);
+        const now = page.url().split('#')[0];
+        if (now !== u) {
+          // The button opened another page of the site (a "Play" button to game.html): test that page too.
+          if (now.startsWith(prefix) && !seen.has(now) && !queue.includes(now)) queue.push(now);
+          await page.goto(u, { waitUntil: 'load' }).catch(() => {});
+        } else if ((await snapshot(page)) === before) dead.push(name);
       }
       if (dead.length) problems.push(`${pageName}: these buttons seem to do nothing: ${dead.join(', ')}`);
       // A canvas game: does it move, and does it react to the player?
@@ -432,6 +443,8 @@ export async function inspectSite(start: string, o: { signal?: AbortSignal; onSt
         const game = await playCanvas(page);
         notes.push(`${pageName}: game — ${game.note}`);
         if (game.problem) problems.push(`${pageName}: ${game.problem}`);
+        const after = await looks(page);
+        if (after.canvases && !after.drawn) problems.push(`${pageName}: the game canvas stays empty (one flat colour) even after start, keys and the mouse — nothing is drawn`);
         shots.push({ name: `${pageName} while playing`, data: await page.screenshot() });
       }
       // Phone width: sideways scrolling, and a screenshot.
@@ -448,6 +461,49 @@ export async function inspectSite(start: string, o: { signal?: AbortSignal; onSt
     o.signal?.removeEventListener('abort', abort);
     await browser.close().catch(() => {});
   }
+}
+
+/** Page names a script or an onclick opens ("game.html" in location.href = 'game.html'). */
+export function scriptPages(html: string): string[] {
+  const out = new Set<string>();
+  for (const m of html.matchAll(/(?:location(?:\.href)?\s*=|location\.(?:assign|replace)\(|window\.open\()\s*['"`]([\w./-]+\.html?)['"`]/g)) if (!/^\w+:/.test(m[1])) out.add(m[1]);
+  return [...out];
+}
+
+/** What a visitor sees: visible text, pictures, and canvases with something drawn (one flat colour = nothing). */
+async function looks(page: Page): Promise<{ text: number; media: number; canvases: number; drawn: number }> {
+  return page
+    .evaluate(() => {
+      const visible = (el: any) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 20 && r.height > 20;
+      };
+      const text = ((document.body && document.body.innerText) || '').trim().length;
+      const media = (Array.from(document.querySelectorAll('img, video, svg')) as any[]).filter((el) => visible(el) && (el.tagName !== 'IMG' || el.naturalWidth > 0)).length;
+      const canvases = (Array.from(document.querySelectorAll('canvas')) as any[]).filter((c) => c.width > 0 && c.height > 0 && visible(c));
+      let drawn = 0;
+      for (const cv of canvases) {
+        try {
+          // A WebGL canvas has no 2d context: it can't be read here, so it counts as drawn.
+          const ctx = cv.getContext('2d');
+          if (!ctx) {
+            drawn++;
+            continue;
+          }
+          const d = ctx.getImageData(0, 0, cv.width, cv.height).data;
+          const step = Math.max(1, Math.floor(d.length / 4 / 5000)) * 4;
+          for (let i = step; i < d.length; i += step)
+            if (Math.abs(d[i] - d[0]) > 8 || Math.abs(d[i + 1] - d[1]) > 8 || Math.abs(d[i + 2] - d[2]) > 8 || Math.abs(d[i + 3] - d[3]) > 8) {
+              drawn++;
+              break;
+            }
+        } catch {
+          drawn++; // tainted by a picture from elsewhere: something was drawn
+        }
+      }
+      return { text, media, canvases: canvases.length, drawn };
+    })
+    .catch(() => ({ text: 1000, media: 0, canvases: 0, drawn: 0 }));
 }
 
 /** The visible state of a page: its HTML plus a small fingerprint of every canvas (a game draws, the HTML stays). */

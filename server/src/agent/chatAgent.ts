@@ -2657,6 +2657,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         if (still.length) leftOver = `${still.map((j) => j.id).join(', ')} ${still.length > 1 ? 'were' : 'was'} still running`;
         else if (untold().length) leftOver = 'the finished background jobs were not looked at yet';
         else if (!endedClean && !summarised) leftOver = 'it ran out of steps';
+        // A site whose last browser test failed (console errors, a blank page) is never "done".
+        else if (siteProblems && !siteDirty) leftOver = 'the last browser test still found problems (see test_site above), so the site does not work yet';
       }
       // Pictures the GPU could not check: never ground through on the CPU — the user decides.
       const gpuLeft = gpuRefused ? [...uncheckedPics].filter((n) => gpuBusyPics.has(n)) : [];

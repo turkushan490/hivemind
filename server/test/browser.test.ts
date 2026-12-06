@@ -99,4 +99,27 @@ describe('test_site inspection', () => {
     expect(g.problems.filter((p) => /game/.test(p))).toEqual([]);
     expect(g.notes.join('\n')).toMatch(/reacts to keys\/mouse: yes/);
   }, 90_000);
+
+  it('a game opened by a Play button (no link) is tested too, and a white page with a broken script is never a pass', async () => {
+    if (!ok) return;
+    const { inspectSite } = await import('../src/services/browser.js');
+    PAGES['/snack/index.html'] = `<html><body><h1>Snack catcher</h1><button onclick="location.href='game.html'">Play</button></body></html>`;
+    // The real failure: a colour built from an undefined variable ("undefinedaa") throws in addColorStop and nothing draws.
+    PAGES['/snack/game.html'] = `<html><body style="margin:0"><canvas id="c" width="400" height="300"></canvas><script>
+      const ctx=document.getElementById('c').getContext('2d');const pal={};
+      function frame(){const g=ctx.createLinearGradient(0,0,0,300);g.addColorStop(0,pal.sky+'aa');ctx.fillStyle=g;ctx.fillRect(0,0,400,300);requestAnimationFrame(frame)}
+      frame();</script></body></html>`;
+    const r = await inspectSite(`${base}snack/index.html`);
+    const all = r.problems.join('\n');
+    expect(r.notes[0]).toMatch(/game\.html/);
+    expect(all).toMatch(/game\.html: .*(JavaScript error|console error)/);
+    expect(all).toMatch(/game\.html: the page shows nothing — a blank \(white\) screen/);
+  }, 90_000);
+});
+
+describe('scriptPages', () => {
+  it('finds the pages a script opens', async () => {
+    const { scriptPages } = await import('../src/services/browser.js');
+    expect(scriptPages(`<button onclick="location.href='game.html'">Play</button><script>window.open("help.html");location = 'https://x.y/a.html'</script>`)).toEqual(['game.html', 'help.html']);
+  });
 });

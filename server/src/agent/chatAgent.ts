@@ -985,6 +985,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // How each picture of this turn was made, so a remake ("redo": n) keeps the working model, LoRAs and negative.
     const recipes = new Map<number, { style?: import('./chatImages.js').PictureStyle; subject: string }>();
     let lastStyle: { style?: import('./chatImages.js').PictureStyle; subject: string } | undefined;
+    // Pictures that failed their check and were not remade yet: the agent may not finish while there are any.
+    const wrongPics = new Map<number, string>();
+    const noteVerdict = (n: number, v: PictureVerdict) => {
+      if (v.ok === false) wrongPics.set(n, v.problems.join('; ') || 'does not show what was asked');
+      else if (v.ok === true) wrongPics.delete(n);
+    };
     const checkPicture = async (pic: ChatPicture, subject: string): Promise<PictureVerdict> => {
       if (!deps.pictures) return { problems: [] };
       const images = deps.pictures(ownerId, [pic.path]);
@@ -1050,6 +1056,9 @@ Check this picture.`, images },
             if (Number(a.redo) && !redo && !chatPictures.some((x) => x.n === Number(a.redo))) throw new Error(`There is no picture ${String(a.redo)} to redo`);
             const given = pictureStyle(a);
             const base = redo ?? (given ? undefined : lastStyle);
+            if (Number(a.redo) && !redo && !given && !lastStyle)
+              throw new Error(`Picture ${String(a.redo)} was made in an earlier message, so its recipe is not known here: give "model" and "loras" too (list_image_models finds them), plus "redo"`);
+            if (Number(a.redo)) wrongPics.delete(Number(a.redo));
             const subject = (typeof a.subject === 'string' && a.subject.trim() ? a.subject.trim() : base?.subject ?? '').slice(0, 600);
             const guarded = guardCreature(base?.style ?? given, subject, prompts);
             const style = guarded.style;
@@ -1075,6 +1084,7 @@ Check this picture.`, images },
                   recipes.set(pic.n, { style, subject });
                   checking.push(
                     checkPicture(pic, subject).then((v) => {
+                      noteVerdict(pic.n, v);
                       const line = verdictText(pic.n, v);
                       job.checks.push(line);
                       bgEvents.push({ type: 'watch', level: v.ok === false ? 'warn' : 'info', note: `Picture check — ${line.split('. Do NOT')[0]}` });
@@ -1125,7 +1135,10 @@ Check this picture.`, images },
                 run: async (a: Record<string, unknown>) => {
                   const pic = chatPictures.find((x) => x.n === Number(a.picture));
                   if (!pic) throw new Error(`There is no picture ${String(a.picture)} (this chat has ${chatPictures.length})`);
-                  return { text: verdictText(pic.n, await checkPicture(pic, typeof a.subject === 'string' ? a.subject : '')) };
+                  const v = await checkPicture(pic, typeof a.subject === 'string' ? a.subject : '');
+                  noteVerdict(pic.n, v);
+                  if (v.ok === false) bgEvents.push({ type: 'watch', level: 'warn', note: `Picture check — picture ${pic.n}: ✕ WRONG — ${v.problems.join('; ')}` });
+                  return { text: verdictText(pic.n, v) };
                 },
               },
             ]
@@ -1225,6 +1238,7 @@ Check this picture.`, images },
       let stalls = 0;
       let failsInRow = 0;
       let jobWaits = 0;
+      let remakeNudges = 0;
       const writes = new Map<string, number>();
       const nudges: string[] = [];
       const skillNames = ctx.skills.map((s) => s.name);
@@ -1469,6 +1483,23 @@ Check this picture.`, images },
           continue;
         }
         // It is done talking but its background jobs (pictures) still run: wait for them, then tell it what came out.
+        // It wants to finish while pictures failed their check and were never remade: send it back to remake them.
+        if (!signal.aborted && !looped && !calls.size && tools.length && remakeNudges < 2 && wrongPics.size && !bgJobs.some((j) => j.status === 'running') && step < maxSteps) {
+          remakeNudges++;
+          const list = [...wrongPics.entries()].map(([n, why]) => `- picture ${n}: ${why}`).join('\n');
+          yield { type: 'watch', level: 'warn', note: `${wrongPics.size} picture${wrongPics.size > 1 ? 's' : ''} failed the check and ${wrongPics.size > 1 ? 'were' : 'was'} not remade — sending the agent back to remake ${wrongPics.size > 1 ? 'them' : 'it'}` };
+          convo = [
+            ...convo,
+            ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText }] : []),
+            {
+              role: 'user',
+              content: `Not done yet: these pictures failed their check and you did not remake them:\n${list}\nRemake each one now with make_pictures and "redo" (give "model" and "loras" too for pictures from an earlier message), wait for the check, then copy the good ones into the project with copy_chat_picture. Only then write the summary.`,
+            },
+          ];
+          answer = '';
+          yield { type: 'redo', note: 'pictures failed their check — remaking them first' };
+          continue;
+        }
         if (!signal.aborted && !looped && !calls.size && jobWaits < 4 && (bgJobs.some((j) => j.status === 'running') || untold().length)) {
           jobWaits++;
           yield where('pictures', step);

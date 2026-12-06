@@ -85,7 +85,8 @@ export function shape(events: ChatEvent[]): Shaped {
       case 'done': {
         s.done = true;
         const m = ev.message;
-        if (!s.text.trim()) s.text = m.text;
+        // The saved text is the clean final answer (notes a model repeated are stripped): it wins over the streamed words.
+        if (m.text.trim() || !s.text.trim()) s.text = m.text;
         if (m.meta?.buttons?.length && !s.ask) s.ask = { question: '', buttons: m.meta.buttons };
         if (m.meta?.model && !s.model) s.model = { model: m.meta.model, level: m.meta.level ?? 'normal', reason: '' };
         if (m.meta?.stats && !s.stats) s.stats = m.meta.stats;

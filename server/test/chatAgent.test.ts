@@ -422,6 +422,31 @@ describe('chat agent — tools', () => {
     expect(calls[1]).toEqual({ prompts: ['snorlax sleeping on a hill, full body, no humans, solo'], style: calls[0].style });
     expect(guardCreature({ model: 'x' }, 'a red car', ['a car']).prompts).toEqual(['a car']);
   });
+  it('it may not finish while a picture failed its check and was not remade', async () => {
+    const made: unknown[] = [];
+    const m = toolModel([
+      [{ name: 'check_picture', arguments: '{"picture":1,"subject":"one Snorlax"}' }],
+      [],
+      [{ name: 'make_pictures', arguments: '{"prompts":["snorlax, better"],"redo":1,"model":"wai.safetensors"}' }],
+    ]);
+    const stream: ChatAgentDeps['stream'] = async function* (o, id, req, sig) {
+      if (id === 'p/eye') {
+        const isOld = /checked picture|Check this picture/.test(JSON.stringify(req.messages)) && !/better/.test(JSON.stringify(req.messages));
+        yield { type: 'token', text: isOld ? '{"ok":false,"problems":["two Snorlax"]}' : '{"ok":true,"problems":[]}' };
+        yield { type: 'done' };
+        return;
+      }
+      yield* m.stream(o, id, req, sig);
+    };
+    const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
+      made.push(o.style);
+      o.onImage({ path: 'chats/c1/picture-2.png', name: 'picture-2.png', prompt: o.prompts[0] });
+    };
+    const pics = [msg('assistant', 'here', ['chats/c1/picture-1.png'])];
+    const evs = await turn('check picture 1 yourself and fix it', deps({ stream, tools: () => projectTools([]), makeImages, pictures: (_o, p) => p.map(() => ({ data: Buffer.from('x'), ext: 'png' })) }), { history: pics });
+    expect(evs.some((e) => e.type === 'watch' && /failed the check and was not remade/.test(e.note))).toBe(true);
+    expect(made).toHaveLength(1);
+  });
   it('out of tool steps: it still writes a final summary (without tools)', async () => {
     const steps = Array.from({ length: 12 }, (_, i) => [{ name: 'write_file', arguments: `{"project":"p","path":"f${i}.html","content":"x"}` }]);
     const m = toolModel(steps);

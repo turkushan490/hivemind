@@ -25,6 +25,8 @@ export interface ChatTurnInput {
   message: ChatTurnMessage;
   attachments: ChatAttachment[];
   signal: AbortSignal;
+  /** Set when this turn is one of several jobs running at the same time (no planning, no asking, no new jobs). */
+  job?: { index: number; of: number; task: string; level: ChatLevel };
 }
 
 export interface LoopChecker {
@@ -137,6 +139,10 @@ export interface Plan {
   buttons?: string[];
   /** Whether the attached skills fit this message (false: a plain question — no skill check). */
   skills?: boolean;
+  /** What is not clear about the request (messy, dictated, several things mixed): then it asks first. */
+  unclear?: string;
+  /** Separate problems that can be worked on at the same time, each by its own job. */
+  tasks?: string[];
   why: string;
 }
 
@@ -260,13 +266,15 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
-{"level":"easy|normal|hard","action":"answer|images|ask","count":1,"skills":true,"question":"","buttons":[],"why":"short reason"}
+{"level":"easy|normal|hard","action":"answer|images|ask","count":1,"skills":true,"unclear":"","tasks":[],"question":"","buttons":[],"why":"short reason"}
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-8; "5 different positions" = 5).
-- action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out. When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
+- action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
 - "don't make images", "only update the prompt" = action "answer", never "images".
 - level "easy": greetings, small talk, thanks, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts. "hard": long reasoning, code, websites/projects/apps, analysis, research, difficult or multi-step tasks. "keep going"/"continue" = the same level as the task it continues.
-- question/buttons only for "ask": a short question and 2-5 short answer buttons.`;
+- question/buttons only for "ask": a short question and 2-5 short answer buttons.
+- unclear: when the message is messy (dictated speech, run-on sentences, misheard names like "form facts" for "Fun Facts"), mixes several requests in a confusing order, or it is not clear WHAT is wrong or WHAT exactly to do: say in one short line what is unclear; otherwise "". When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question repeats back what you understood as a short numbered list of tasks and asks whether that is right (and asks about the unclear part), buttons like "Yes, do all of it", "Only 1", "Only 2". Not when the assistant's last message was already a question.
+- tasks: for work with tools (fixing or building a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task. One problem, or anything else: [].`;
 
 /** A small model sometimes writes buttons as objects ({"label":"Portfolio"}) instead of strings. */
 export function buttonText(b: unknown): string {
@@ -290,14 +298,18 @@ function parsePlan(raw: string, fallback: Plan): Plan {
     // The keyword check is surer about "make pictures" than a small model: trust it when they disagree.
     if (fallback.action === 'images') action = 'images';
     if (fallback.why === 'no pictures' && action === 'images') action = 'answer';
-    if (action === 'ask' && !(typeof j.question === 'string' && j.question.trim())) action = 'answer';
+    const unclear = typeof j.unclear === 'string' ? j.unclear.trim().slice(0, 240) : '';
+    if (action === 'ask' && !(typeof j.question === 'string' && j.question.trim()) && !unclear) action = 'answer';
+    const tasks = Array.isArray(j.tasks) ? j.tasks.map(String).map((x) => x.trim()).filter(Boolean).slice(0, 3) : [];
     const n = Number(j.count);
     const count = action === 'images' ? Math.max(1, Math.min(8, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
     return {
       level,
       action,
       count,
-      ...(action === 'ask' && { question: String(j.question).slice(0, 300), buttons: (Array.isArray(j.buttons) ? j.buttons : []).map(buttonText).filter(Boolean).slice(0, 5) }),
+      ...(unclear && { unclear }),
+      ...(tasks.length && { tasks }),
+      ...(action === 'ask' && { question: String(j.question ?? '').slice(0, 400), buttons: (Array.isArray(j.buttons) ? j.buttons : []).map(buttonText).filter(Boolean).slice(0, 5) }),
       // Pictures always follow the skills; otherwise the planner says whether they fit.
       ...(j.skills === false && action !== 'images' && { skills: false }),
       why: typeof j.why === 'string' && j.why.trim() ? j.why.trim().slice(0, 200) : 'planned by the desk model',
@@ -333,7 +345,7 @@ export function promptBlocks(text: string): string[] {
 
 const BASE = `You are the chat agent of HiveMind, the user's own AI app running on their own server with local AI models (Ollama, colibri, ComfyUI for pictures) and optional cloud models.
 HiveMind has: Chat (this), Workflows (canvases of blocks that run models, search, files, pictures…), Projects (folders of files the user opens on the Projects page, with a live preview for websites), Skills (rule files attached with "/"), Memory, Files and Models.
-You can DO things with your tools: create projects, write and read files in them, copy pictures made in this chat into a project, make workflows, and give the user links to open or download files. When the user asks for a project, website, file or workflow, use the tools and do it — never tell the user to run mkdir or copy files themselves. After using tools, say briefly what you made and give the links. Tool calls that don't depend on each other (e.g. copying several pictures, or writing different files once the project exists) can go together in one step: they run at the same time. Write big files in parts (write_file with the first part, then append_file, each at most about 150 lines): one huge tool call shows nothing for minutes. To change a part of an existing file (an image src, colours, a few lines) use replace_in_file — never write_file with only the changed part, that deletes the rest of the file. After making or changing a website or game, ALWAYS open it with test_site, fix what it reports and test again: a site is only done when the test passes.
+You can DO things with your tools: create projects, write and read files in them, copy pictures made in this chat into a project, make workflows, and give the user links to open or download files. When the user asks for a project, website, file or workflow, use the tools and do it — never tell the user to run mkdir or copy files themselves. After using tools, say briefly what you made and give the links. Tool calls that don't depend on each other (e.g. copying several pictures, or writing different files once the project exists) can go together in one step: they run at the same time. Write big files in parts (write_file with the first part, then append_file, each at most about 150 lines): one huge tool call shows nothing for minutes. To change a part of an existing file (an image src, colours, a few lines) use replace_in_file — never write_file with only the changed part, that deletes the rest of the file. After making or changing a website or game, ALWAYS open it with test_site, fix what it reports and test again: a site is only done when the test passes. To fix a bug: read the file first, find the exact lines that are wrong and change only those (replace_in_file); rewrite a whole file only when it is small or broken beyond repair, and never write the same file twice in a row without reading it and testing in between.
 ALWAYS answer in the same language as the user's latest message (English when unsure), never another language. Be direct and useful.
 The conversation so far is above: when the user refers to "it", "that", "the images you made" or "change X to Y", they mean your earlier answers — change exactly that, keep everything else the same, don't start over.`;
 
@@ -625,6 +637,27 @@ export function recentConversation(history: ChatTurnMessage[], turns = 8): strin
     .join('\n');
 }
 
+/** The task one parallel job gets: its own problem, what the others do, and how to work (test, read, fix, test). */
+export function jobPrompt(text: string, tasks: string[], i: number): string {
+  const others = tasks.filter((_, k) => k !== i);
+  return `Your job (${i + 1} of ${tasks.length}): ${tasks[i]}\n\nOther jobs are working at the same time on: ${others.join('; ')} — leave those to them and don't change the files they need unless your job needs it.\nThe user's whole message was: "${text.slice(0, 1500)}"\n\nWork like this: test the site with test_site to see the problem, read the file that causes it, fix the exact bug (replace_in_file for a few lines), then test again until it passes. Finish with 2-3 sentences: what was wrong, what you changed, what the test showed.`;
+}
+
+/** Runs several agent turns at the same time and passes on their events as they come, tagged with whose they are. */
+export async function* mergeRuns<T>(runs: AsyncGenerator<T>[]): AsyncGenerator<[number, T]> {
+  const step = (i: number) => runs[i].next().then((r) => ({ i, r }));
+  const pending = new Map(runs.map((_, i) => [i, step(i)] as const));
+  while (pending.size) {
+    const { i, r } = await Promise.race(pending.values());
+    if (r.done) {
+      pending.delete(i);
+      continue;
+    }
+    pending.set(i, step(i));
+    yield [i, r.value];
+  }
+}
+
 /** Ultra: the main model splits the job into 2-4 parts for the helpers (empty when it is not worth splitting). */
 async function splitIntoParts(deps: ChatAgentDeps, ownerId: string, model: string, text: string, recent: string, signal: AbortSignal): Promise<string[]> {
   const raw = await collect(
@@ -824,7 +857,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     yield { type: 'status', text: 'Reading your message…' };
     const fallback = heuristicPlan(text, ctx.skills.length > 0);
     let plan = fallback;
-    try {
+    const dictated = text.length > 180 && (text.match(/[.!?]/g)?.length ?? 0) < text.length / 150;
+    if (input.job) plan = { level: input.job.level, action: 'answer', count: 1, why: `job ${input.job.index} of ${input.job.of}` };
+    else try {
       const recent = recentConversation(input.history);
       const raw = await collect(
         deps,
@@ -840,7 +875,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             { role: 'system', content: PLANNER_SYSTEM },
             {
               role: 'user',
-              content: `Conversation so far (oldest first):\n${recent || '(none)'}\n\nNEW MESSAGE to plan: ${text.slice(0, 3000)}\nPictures attached: ${pictures.length}\nPictures made earlier in this chat: ${chatPictures.length}\nSkills attached: ${ctx.skills.map((s) => `${s.name} (${skillAbout(s.text)})`).join('; ') || 'none'}`,
+              content: `Conversation so far (oldest first):\n${recent || '(none)'}\n\nNEW MESSAGE to plan: ${text.slice(0, 3000)}\nPictures attached: ${pictures.length}\nPictures made earlier in this chat: ${chatPictures.length}\nSkills attached: ${ctx.skills.map((s) => `${s.name} (${skillAbout(s.text)})`).join('; ') || 'none'}${dictated ? '\nThis message looks dictated (long, almost no punctuation): read it carefully — if anything is unclear, ask first.' : ''}`,
             },
           ],
         },
@@ -872,14 +907,51 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
     if (plan.action === 'ask' && (keepGoing || lastAssistant?.meta?.buttons?.length)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
     // "check it yourself / find out / tell me which": the agent works it out with its tools, it never asks back.
-    if (plan.action === 'ask' && SELF_WORK.test(text)) plan = { ...plan, action: 'answer', why: `${plan.why} (told to find it out itself: going ahead)` };
-    if (plan.action === 'ask' && plan.question) {
-      yield { type: 'ask', question: plan.question, buttons: plan.buttons ?? [] };
-      answer = plan.question;
+    // (Not when the request itself is unclear: then it asks what is meant first.)
+    if (plan.action === 'ask' && SELF_WORK.test(text) && !plan.unclear) plan = { ...plan, action: 'answer', why: `${plan.why} (told to find it out itself: going ahead)` };
+    if (plan.action === 'ask' && (plan.question || plan.unclear)) {
+      const question = plan.question || `Before I start, so I get it right: ${plan.unclear}`;
+      const buttons = plan.buttons?.length ? plan.buttons : ['Yes, go ahead'];
+      if (plan.unclear) yield { type: 'watch', level: 'info', note: `❓ Asking first — ${plan.unclear}. Why: guessing at a messy request wastes a long run on the wrong thing.` };
+      yield { type: 'ask', question, buttons };
+      answer = question;
       yield {
         type: 'done',
-        message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, ...(plan.buttons?.length && { buttons: plan.buttons }) } },
+        message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, buttons } },
       };
+      return;
+    }
+
+    // 2a. Separate problems at the same time: each gets its own agent run (own steps, own browser test), side by side.
+    const jobTasks = plan.tasks ?? [];
+    if (!input.job && plan.action === 'answer' && jobTasks.length >= 2 && level !== 'easy' && deps.tools) {
+      yield { type: 'watch', level: 'info', note: `🔀 ${jobTasks.length} separate problems — each gets its own job, running at the same time: ${jobTasks.map((t, i) => `${i + 1}) ${t}`).join(' · ')}. Why: they don't depend on each other, so they are worked on and tested at once instead of one after the other.` };
+      const name = (i: number) => `Job ${i + 1}: ${jobTasks[i].slice(0, 80)}`;
+      const runs = jobTasks.map((task, i) =>
+        chatAgentTurn({ ...input, message: { ...input.message, id: `${input.message.id}-job${i + 1}`, text: jobPrompt(text, jobTasks, i) }, job: { index: i + 1, of: jobTasks.length, task, level } }, deps),
+      );
+      for (let i = 0; i < jobTasks.length; i++) yield { type: 'job', id: `job${i + 1}`, name: name(i), status: 'running' };
+      const results = jobTasks.map(() => '');
+      for await (const [i, ev] of mergeRuns(runs)) {
+        const tag = `Job ${i + 1}`;
+        if (ev.type === 'done') {
+          results[i] = ev.message.text;
+          const failed = ev.message.meta?.error;
+          yield { type: 'job', id: `job${i + 1}`, name: name(i), status: failed ? 'error' : 'done', ...(failed && { detail: failed }) };
+        } else if (ev.type === 'tool') yield { ...ev, name: `${tag} · ${ev.name}` };
+        else if (ev.type === 'status') yield { ...ev, text: `${tag}: ${ev.text}` };
+        else if (ev.type === 'watch') yield { ...ev, note: `${tag}: ${ev.note}` };
+        else if (ev.type === 'error') yield { type: 'watch', level: 'warn', note: `${tag} failed: ${ev.message}` };
+        else if (ev.type === 'image' || ev.type === 'artifact' || ev.type === 'verify') yield ev;
+      }
+      answer = jobTasks.map((t, i) => `**Job ${i + 1} — ${t}**\n${stripToolNote(results[i]).trim() || '(no summary)'}`).join('\n\n');
+      yield { type: 'token', text: answer };
+      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level } } };
+      try {
+        deps.progress?.clear(progressKey);
+      } catch {
+        /* nothing to clear */
+      }
       return;
     }
 
@@ -1286,7 +1358,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     // Auto works like the mode its level stands for: easy = fast, normal = normal, hard = deep.
     const like: ChatMode = mode === 'auto' ? (level === 'easy' ? 'fast' : level === 'hard' ? 'deep' : 'normal') : mode;
-    const maxSteps = like === 'fast' ? 6 : like === 'normal' || like === 'plan' ? 12 : 20;
+    // Site and code work needs room: test, read, fix, test again (12 ran out on two small fixes).
+    const maxSteps = like === 'fast' ? 8 : like === 'normal' || like === 'plan' ? 20 : 30;
     const think = like === 'fast' ? false : like === 'deep' || like === 'ultra' ? true : undefined;
     // Tools that already ran for this message before a stop/crash/restart: shown again, and the model goes on from there.
     const doneBefore = progress.tools.slice();

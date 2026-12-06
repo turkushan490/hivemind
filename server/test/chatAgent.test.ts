@@ -142,6 +142,23 @@ describe('chat agent — planning and models', () => {
     expect(evs.find((e) => e.type === 'ask')).toMatchObject({ question: 'Which room?', buttons: ['Kitchen', 'Bedroom'] });
     expect(done(evs).message.meta?.buttons).toEqual(['Kitchen', 'Bedroom']);
   });
+  it('asks first when a messy request is unclear, even when it says "check" and "fix"', async () => {
+    const m = fakeModels({ plan: '{"level":"hard","action":"ask","unclear":"what form facts means","question":"I understood: 1) fix the Fun Facts scrolling 2) make the game work. Right?","buttons":["Yes, do all of it"]}' });
+    const evs = await turn('check because the game is working fix the form facts scrolling all the way down', deps({ stream: m.stream }));
+    expect(evs.find((e) => e.type === 'ask')).toMatchObject({ buttons: ['Yes, do all of it'] });
+    expect(evs.some((e) => e.type === 'watch' && e.note.startsWith('❓ Asking first'))).toBe(true);
+  });
+  it('runs separate problems as jobs at the same time and sums them up', async () => {
+    const m = fakeModels({ plan: '{"level":"normal","action":"answer","tasks":["fix the menu scrolling","make the game work"]}', answers: ['fixed it'] });
+    const evs = await turn('fix the scrolling and the game', deps({ stream: m.stream, tools: () => [] }));
+    const jobs = evs.filter((e) => e.type === 'job') as Extract<ChatEvent, { type: 'job' }>[];
+    expect(jobs.filter((j) => j.status === 'running').map((j) => j.id)).toEqual(['job1', 'job2']);
+    expect(jobs.filter((j) => j.status === 'done')).toHaveLength(2);
+    // Each job is its own turn with its own task, and no job plans again.
+    expect(m.reqs.filter((r) => String(r.req.messages[0]?.content ?? '').startsWith('You plan ONE turn'))).toHaveLength(1);
+    expect(m.reqs.some((r) => r.req.messages.some((x) => String(x.content).includes('Your job (2 of 2): make the game work')))).toBe(true);
+    expect(done(evs).message.text).toContain('Job 1 — fix the menu scrolling');
+  });
 });
 
 describe('chat agent — conversation, skills and checking', () => {
@@ -457,7 +474,7 @@ describe('chat agent — tools', () => {
     expect(made).toHaveLength(1);
   });
   it('out of tool steps: it still writes a final summary (without tools)', async () => {
-    const steps = Array.from({ length: 12 }, (_, i) => [{ name: 'write_file', arguments: `{"project":"p","path":"f${i}.html","content":"x"}` }]);
+    const steps = Array.from({ length: 20 }, (_, i) => [{ name: 'write_file', arguments: `{"project":"p","path":"f${i}.html","content":"x"}` }]);
     const m = toolModel(steps);
     const stream: ChatAgentDeps['stream'] = async function* (o, id, req, sig) {
       if (id !== 'p/plan' && !req.tools?.length) {

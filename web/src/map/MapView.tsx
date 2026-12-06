@@ -145,8 +145,9 @@ export function MapView({ chatId, onClose }: { chatId?: string; onClose?: () => 
         .cooldownTime(8000)
         .nodeCanvasObject((obj, ctx, scale) => {
           const n = obj as MapNode;
+          if (!Number.isFinite(n.x) || !Number.isFinite(n.y)) return;
           const c = colorOf(n);
-          const r = Math.sqrt(Math.max(1, n.size)) * 2.2;
+          const r = Math.sqrt(Math.max(1, Number(n.size) || 1)) * 2.2;
           const hov = hoverId.current;
           const dim = (hov && hov !== n.id && !neighboursRef.current.get(hov)?.has(n.id)) || (searchRef.current && !n.label.toLowerCase().includes(searchRef.current));
           ctx.globalAlpha = dim ? 0.15 : 1;
@@ -188,6 +189,7 @@ export function MapView({ chatId, onClose }: { chatId?: string; onClose?: () => 
         })
         .nodePointerAreaPaint((obj, color, ctx) => {
           const n = obj as MapNode;
+          if (!Number.isFinite(n.x) || !Number.isFinite(n.y)) return;
           ctx.fillStyle = color;
           ctx.beginPath();
           ctx.arc(n.x!, n.y!, Math.sqrt(Math.max(1, n.size)) * 2.6, 0, 2 * Math.PI);
@@ -201,12 +203,17 @@ export function MapView({ chatId, onClose }: { chatId?: string; onClose?: () => 
         })
         .onNodeClick((obj) => open((obj as MapNode).link))
         .onBackgroundClick(() => (focus.current = null));
-      (g.d3Force('charge') as unknown as { strength: (v: number) => void } | undefined)?.strength(-60);
+      (g.d3Force('charge') as unknown as { strength: (v: number) => void; distanceMax: (v: number) => void } | undefined)?.strength(-40);
+      (g.d3Force('charge') as unknown as { distanceMax?: (v: number) => void } | undefined)?.distanceMax?.(260);
+      let fitted = false;
+      g.onEngineStop(() => {
+        if (!fitted) g.zoomToFit(700, 70);
+        fitted = true;
+      });
       graph.current = g;
       const el = box.current;
       g.width(el.clientWidth).height(el.clientHeight);
       new ResizeObserver(() => g.width(el.clientWidth).height(el.clientHeight)).observe(el);
-      setTimeout(() => g.zoomToFit(600, 80), 1500);
     }
     const old = new Map((graph.current.graphData().nodes as MapNode[]).map((n) => [n.id, n]));
     graph.current.graphData({

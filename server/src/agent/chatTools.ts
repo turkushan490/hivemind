@@ -101,15 +101,27 @@ export function chatTools(o: {
     {
       def: fn(
         'write_file',
-        'Write a text file into a project (made or replaced; folders are made). Keep one call SHORT (at most about 150 lines): write a big file as a first part here and add the rest with append_file calls, so the user sees progress. For websites write index.html, style.css, script.js… with working content.',
-        { project: PROJECT, path: { type: 'string', description: 'e.g. index.html or css/style.css' }, content: { type: 'string' } },
+        'Write a WHOLE text file into a project (made or replaced; folders are made). The content becomes the entire file — to change only a part of an existing file use replace_in_file instead. Keep one call SHORT (at most about 150 lines): write a big file as a first part here and add the rest with append_file calls, so the user sees progress. For websites write index.html, style.css, script.js… with working content.',
+        {
+          project: PROJECT,
+          path: { type: 'string', description: 'e.g. index.html or css/style.css' },
+          content: { type: 'string' },
+          overwrite: { type: 'boolean', description: 'Only when you really mean to replace an existing file with much shorter content' },
+        },
         ['project', 'path', 'content'],
       ),
       label: (a) => `Writing ${String(a.path ?? '')}`,
       run: async (a) => {
         const p = project(a.project);
         const path = str(a.path, 'the file path');
-        const change = writeProjectFile(p, path, typeof a.content === 'string' ? a.content : String(a.content ?? ''), { byBlock: true });
+        const content = typeof a.content === 'string' ? a.content : String(a.content ?? '');
+        // A snippet written over a whole file (to "change one line") wipes the rest of it: refuse and point at replace_in_file.
+        const old = readProjectText(p, path);
+        if (old && a.overwrite !== true && old.length >= 1000 && content.length < old.length * 0.2)
+          throw new Error(
+            `This would replace all of ${path} (${old.length} characters) with only ${content.length} characters and delete the rest. To change a part of it use replace_in_file (exact old text → new text). Only if you really want the whole file to become this short text, call write_file again with "overwrite": true.`,
+          );
+        const change = writeProjectFile(p, path, content, { byBlock: true });
         record(p.id, change);
         return { text: `Wrote ${change.path} (${change.status}). Link: ${previewUrl(p.id, change.path)}`, link: previewUrl(p.id, change.path) };
       },
@@ -131,6 +143,36 @@ export function chatTools(o: {
         const change = writeProjectFile(p, path, all, { byBlock: true });
         record(p.id, change);
         return { text: `Added ${add.split('\n').length} lines to ${change.path} (now ${all.split('\n').length} lines). Link: ${previewUrl(p.id, change.path)}`, link: previewUrl(p.id, change.path) };
+      },
+    },
+    {
+      def: fn(
+        'replace_in_file',
+        'Change a part of an existing text file in a project: the exact old text becomes the new text, the rest of the file stays as it is. Read the file first and copy the old text exactly (a few whole lines). Use this for small changes (an image src, colours, a line of code) instead of rewriting the file.',
+        {
+          project: PROJECT,
+          path: { type: 'string', description: 'e.g. index.html' },
+          find: { type: 'string', description: 'The exact text that is in the file now' },
+          replace: { type: 'string', description: 'The text to put in its place (empty deletes it)' },
+          all: { type: 'boolean', description: 'Replace every place it occurs (default: it must occur once)' },
+        },
+        ['project', 'path', 'find', 'replace'],
+      ),
+      label: (a) => `Changing ${String(a.path ?? '')}`,
+      run: async (a) => {
+        const p = project(a.project);
+        const path = str(a.path, 'the file path');
+        const find = str(a.find, 'the old text');
+        const repl = typeof a.replace === 'string' ? a.replace : String(a.replace ?? '');
+        const old = readProjectText(p, path);
+        if (old === undefined) throw new Error(`${path} is not a text file in this project (or it does not exist)`);
+        const count = old.split(find).length - 1;
+        if (!count) throw new Error(`That old text is not in ${path}. Read the file again with read_file and copy the text exactly (spaces and line breaks too).`);
+        if (count > 1 && a.all !== true) throw new Error(`That old text occurs ${count} times in ${path}: give more lines around it so it occurs once, or set "all": true.`);
+        const next = a.all === true ? old.split(find).join(repl) : old.replace(find, () => repl);
+        const change = writeProjectFile(p, path, next, { byBlock: true });
+        record(p.id, change);
+        return { text: `Changed ${count} place${count > 1 ? 's' : ''} in ${change.path} (now ${next.split('\n').length} lines). Link: ${previewUrl(p.id, change.path)}`, link: previewUrl(p.id, change.path) };
       },
     },
     {

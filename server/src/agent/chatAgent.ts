@@ -333,7 +333,7 @@ export function promptBlocks(text: string): string[] {
 
 const BASE = `You are the chat agent of HiveMind, the user's own AI app running on their own server with local AI models (Ollama, colibri, ComfyUI for pictures) and optional cloud models.
 HiveMind has: Chat (this), Workflows (canvases of blocks that run models, search, files, pictures…), Projects (folders of files the user opens on the Projects page, with a live preview for websites), Skills (rule files attached with "/"), Memory, Files and Models.
-You can DO things with your tools: create projects, write and read files in them, copy pictures made in this chat into a project, make workflows, and give the user links to open or download files. When the user asks for a project, website, file or workflow, use the tools and do it — never tell the user to run mkdir or copy files themselves. After using tools, say briefly what you made and give the links. Tool calls that don't depend on each other (e.g. copying several pictures, or writing different files once the project exists) can go together in one step: they run at the same time. Write big files in parts (write_file with the first part, then append_file, each at most about 150 lines): one huge tool call shows nothing for minutes.
+You can DO things with your tools: create projects, write and read files in them, copy pictures made in this chat into a project, make workflows, and give the user links to open or download files. When the user asks for a project, website, file or workflow, use the tools and do it — never tell the user to run mkdir or copy files themselves. After using tools, say briefly what you made and give the links. Tool calls that don't depend on each other (e.g. copying several pictures, or writing different files once the project exists) can go together in one step: they run at the same time. Write big files in parts (write_file with the first part, then append_file, each at most about 150 lines): one huge tool call shows nothing for minutes. To change a part of an existing file (an image src, colours, a few lines) use replace_in_file — never write_file with only the changed part, that deletes the rest of the file.
 ALWAYS answer in the same language as the user's latest message (English when unsure), never another language. Be direct and useful.
 The conversation so far is above: when the user refers to "it", "that", "the images you made" or "change X to Y", they mean your earlier answers — change exactly that, keep everything else the same, don't start over.`;
 
@@ -1685,7 +1685,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               yield { type: 'tool', name: j.name, status: 'done', ...(o.r.link && { link: o.r.link }) };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
               failsInRow = 0;
-              if (/^(write_file|append_file|copy_chat_picture)$/.test(j.c.name)) {
+              if (/^(write_file|append_file|replace_in_file|copy_chat_picture)$/.test(j.c.name)) {
                 const m = /(?:to|Wrote|Added \d+ lines to) ([^\s]+?\.[a-z0-9]+)\b/i.exec(o.r.text);
                 const path = typeof j.args.path === 'string' && j.args.path.trim() ? j.args.path.trim() : m?.[1];
                 if (path) written.add(path.replace(/^\.?\//, '').toLowerCase());

@@ -350,4 +350,24 @@ describe('chat tools', () => {
     expect(r.text).toMatch(/Added 2 lines to index.html \(now 3 lines\)/);
     expect((await read('a', p.id, 'index.html')).text).toBe('<h1>One</h1>\n<p>Two</p>\n<p>Three</p>');
   });
+  it('replace_in_file changes a part; write_file refuses to wipe a file with a snippet', async () => {
+    const p = await newProject('a', 'Edits');
+    const { chatTools } = await import('../src/agent/chatTools.js');
+    const user = db.prepare("SELECT * FROM users WHERE id = 'a'").get() as unknown as Parameters<typeof chatTools>[0]['user'];
+    const now = new Date().toISOString();
+    const tools = chatTools({ user, chat: { id: 'c', title: 'T', lock: 'locked', preset: 'agent', attachments: [], artifacts: [], createdAt: now, updatedAt: now }, model: 'x', chatPictures: [] });
+    const run = (name: string, args: Record<string, unknown>) => tools.find((t) => t.def.function.name === name)!.run(args, new AbortController().signal);
+    const page = `<html><body>\n<img id="hero" src="">\n${'<p>filler text</p>\n'.repeat(80)}</body></html>`;
+    await run('write_file', { project: p.id, path: 'index.html', content: page });
+    await expect(run('write_file', { project: p.id, path: 'index.html', content: '<img id="hero" src="images/a.png">' })).rejects.toThrow(/replace_in_file/);
+    const r = await run('replace_in_file', { project: p.id, path: 'index.html', find: '<img id="hero" src="">', replace: '<img id="hero" src="images/a.png">' });
+    expect(r.text).toMatch(/Changed 1 place in index.html/);
+    const text = (await read('a', p.id, 'index.html')).text;
+    expect(text).toContain('src="images/a.png"');
+    expect(text.length).toBeGreaterThan(1000);
+    await expect(run('replace_in_file', { project: p.id, path: 'index.html', find: '<p>filler text</p>', replace: '' })).rejects.toThrow(/80 times/);
+    await expect(run('replace_in_file', { project: p.id, path: 'index.html', find: 'nope', replace: 'x' })).rejects.toThrow(/not in index.html/);
+    await run('write_file', { project: p.id, path: 'index.html', content: '<p>new</p>', overwrite: true });
+    expect((await read('a', p.id, 'index.html')).text).toBe('<p>new</p>');
+  });
 });

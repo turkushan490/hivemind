@@ -197,6 +197,8 @@ export interface ChatModelSettings {
   unlocked: Record<ChatLevel, string>;
   /** Reads pictures for a model that can't see them. */
   pictureReader: { locked: string; unlocked: string };
+  /** Checks every picture the agent makes (right subject, compared with a reference picture, safe for work). */
+  pictureChecker: { locked: string; unlocked: string };
   /** The fast desk model that plans each turn (which level, what to do) and checks the answer. */
   planner: { locked: string; unlocked: string };
   /** Making pictures: a ComfyUI provider and the FLUX.2 Klein files (edit with a reference picture, or from text). */

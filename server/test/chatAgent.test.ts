@@ -9,6 +9,7 @@ const SETTINGS: ChatModelSettings = {
   locked: { easy: 'p/easy', normal: 'p/normal', hard: 'p/hard' },
   unlocked: { easy: 'p/uneasy', normal: 'p/unnormal', hard: 'p/unhard' },
   pictureReader: { locked: 'p/eye', unlocked: 'p/eye' },
+  pictureChecker: { locked: 'p/eye', unlocked: 'p/eye' },
   planner: { locked: 'p/plan', unlocked: 'p/unplan' },
 };
 
@@ -417,10 +418,18 @@ describe('chat agent — tools', () => {
     };
     await turn('build a snorlax site', deps({ stream: m.stream, tools: () => projectTools([]), makeImages }));
     expect(calls).toHaveLength(2);
-    const neg = `nsfw, human, 1girl, 1boy, person, people, humanoid, costume, cosplay, kigurumi, mascot suit, human face`;
-    expect(calls[0]).toEqual({ prompts: ['snorlax sleeping, no humans, solo'], style: { model: 'wai.safetensors', loras: [{ name: 'snorlax.safetensors', strength: 0.85 }], negative: neg } });
-    expect(calls[1]).toEqual({ prompts: ['snorlax sleeping on a hill, full body, no humans, solo'], style: calls[0].style });
-    expect(guardCreature({ model: 'x' }, 'a red car', ['a car']).prompts).toEqual(['a car']);
+    expect(calls[0]).toEqual({
+      prompts: ['snorlax sleeping, no humans, solo, sfw'],
+      style: { model: 'wai.safetensors', loras: [{ name: 'snorlax.safetensors', strength: 0.85 }], negative: expect.stringMatching(/^nsfw, nsfw, nude.*lingerie, human, 1girl.*costume/) },
+    });
+    expect(calls[1]).toEqual({ prompts: ['snorlax sleeping on a hill, full body, no humans, solo, sfw'], style: calls[0].style });
+    // An unlocked (adult) chat: no SFW words added, the creature guard stays.
+    const adult = guardCreature({ model: 'x' }, 'snorlax', ['snorlax'], false);
+    expect(adult.prompts).toEqual(['snorlax, no humans, solo']);
+    expect(adult.style?.negative).not.toMatch(/nude/);
+    expect(guardCreature({ model: 'x' }, 'a red car', ['a car']).prompts).toEqual(['a car, sfw']);
+    expect(parseVerdict('{"nsfw":true,"ok":false,"problems":["nudity"]}', false)).toEqual({ ok: true, problems: [] });
+    expect(parseVerdict('{"nsfw":true,"ok":true,"problems":[]}')).toMatchObject({ ok: false, problems: ['NOT SAFE FOR WORK (nudity or sexual content)'] });
   });
   it('it may not finish while a picture failed its check and was not remade', async () => {
     const made: unknown[] = [];
@@ -431,7 +440,7 @@ describe('chat agent — tools', () => {
     ]);
     const stream: ChatAgentDeps['stream'] = async function* (o, id, req, sig) {
       if (id === 'p/eye') {
-        const isOld = /checked picture|Check this picture/.test(JSON.stringify(req.messages)) && !/better/.test(JSON.stringify(req.messages));
+        const isOld = !/better/.test(JSON.stringify(req.messages));
         yield { type: 'token', text: isOld ? '{"ok":false,"problems":["two Snorlax"]}' : '{"ok":true,"problems":[]}' };
         yield { type: 'done' };
         return;

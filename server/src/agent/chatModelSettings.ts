@@ -24,6 +24,8 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
     hard: 'colibri/qwen36-35b-opus-abliterated',
   },
   pictureReader: { locked: 'ollama-cpu/hivemind-desk-cpu:latest', unlocked: 'ollama-cpu/hivemind-desk-unlocked:latest' },
+  // Qwen3-VL compares pictures well (reference vs new) and is quick between picture jobs.
+  pictureChecker: { locked: 'ollama/huihui_ai/qwen3-vl-abliterated:8b', unlocked: 'ollama/huihui_ai/qwen3-vl-abliterated:8b' },
   planner: { locked: 'ollama-cpu/hivemind-desk-cpu:latest', unlocked: 'ollama-cpu/hivemind-desk-unlocked:latest' },
   images: {
     providerId: 'comfyui',
@@ -54,6 +56,7 @@ export function normalizeChatModelSettings(raw: unknown, base: ChatModelSettings
     locked: set(o.locked, base.locked),
     unlocked: set(o.unlocked, base.unlocked),
     pictureReader: pair(o.pictureReader, base.pictureReader),
+    pictureChecker: pair(o.pictureChecker, base.pictureChecker ?? DEFAULT_CHAT_MODEL_SETTINGS.pictureChecker),
     planner: pair(o.planner, base.planner ?? DEFAULT_CHAT_MODEL_SETTINGS.planner),
     images: {
       providerId: str(im.providerId) || bi.providerId,

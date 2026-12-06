@@ -81,6 +81,23 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
           </div>
           <div className="space-y-1">
             <div className="text-sm">
+              <span className="font-medium">Picture checker</span>{' '}
+              <span className="text-xs text-slate-500">looks at every picture the agent makes (right character, compared with a reference, safe for work) — a vision model</span>
+            </div>
+            <ModelPicker
+              key={`${lock}-checker`}
+              models={models}
+              providers={providers}
+              value={settings.pictureChecker[lock] || undefined}
+              defaultOpen={false}
+              optional
+              storeKey="chatsettings.picker"
+              placeholder="Automatic (pick a model)"
+              onChangeId={(id) => void save({ pictureChecker: { ...settings.pictureChecker, [lock]: id } })}
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="text-sm">
               <span className="font-medium">Planner</span> <span className="text-xs text-slate-500">reads each message and picks the level and whether to make pictures (keep it a small, always-loaded CPU model)</span>
             </div>
             <ModelPicker

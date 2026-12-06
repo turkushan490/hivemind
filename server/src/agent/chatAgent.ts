@@ -388,16 +388,19 @@ export const stripToolNote = (t: string) => t.replace(/\n*[[(]?(?:HiveMind note,
 /** Models whose tool calls never arrive (their server drops them): the next turn that needs tools goes to another model. */
 export const NO_TOOLS = new Set<string>();
 
-const PICTURE_CHECK = `You check a picture an image model just made, before it is used. Look at it closely, like a strict art director.
-Answer ONLY with JSON: {"ok":true|false,"problems":["short problem", ...],"seen":"one sentence: what is really in the picture"}
-"ok" is false when ANY of these is true:
-- the main subject is missing, or does not look like it should (wrong shape, colours, species, character, face);
-- there are more of the main subject than asked (two when one was asked), or a second, smaller copy of it inside, on or beside its body;
-- bodies are merged, cut in half, or melt into the background;
-- extra or missing limbs, heads, faces, eyes, ears, paws or fingers;
-- text, letters, watermarks or signatures;
-- anything not safe for work.
-Do not judge the art style or taste. If it is fine, "problems" is [].`;
+const PICTURE_CHECK = `You check a picture an image model just made, before it goes on a website. Look closely, like a strict art director.
+Answer ONLY with JSON:
+{"nsfw":true|false,"same":true|false|null,"ok":true|false,"problems":["short problem", ...],"seen":"one sentence: what is really in the picture"}
+1. "nsfw": true when there is ANY nudity, nipples, genitals, a bare chest or bottom drawn as sexual, sexual pose or act, fluids, or anything suggestive. Be strict when the pictures must be safe for work.
+2. "same": when a REFERENCE picture is given (the first image), is the main subject in the NEW picture (the last image) the same character/creature — same species, body shape, colours, face? null without a reference.
+3. "ok" is false when nsfw is true, when same is false, or when ANY of these is true in the NEW picture:
+- the main subject is missing, or does not look like it really looks (wrong shape, colours, species, character, face);
+- it is a person in a costume instead of the creature;
+- there are more of the main subject than asked, or a second, smaller copy of it inside, on or beside its body;
+- bodies merged, cut in half, or melting into the background;
+- extra or missing limbs, heads, faces, eyes, ears, paws;
+- text, letters, watermarks or signatures.
+Do NOT fail a picture for small prompt details (an exact size, a missing prop, the background, the art style). If it is fine, "problems" is [].`;
 
 /** One picture checked by a model that can see: is it right, or what is wrong with it. */
 export interface PictureVerdict {
@@ -406,11 +409,15 @@ export interface PictureVerdict {
   seen?: string;
 }
 
-export function parseVerdict(raw: string): PictureVerdict {
+export function parseVerdict(raw: string, sfw = true): PictureVerdict {
   const m = raw.replace(/<think>[\s\S]*?<\/think>/g, '').match(/\{[\s\S]*\}/);
   try {
-    const j = JSON.parse(m?.[0] ?? '') as { ok?: unknown; problems?: unknown; seen?: unknown };
+    const j = JSON.parse(m?.[0] ?? '') as { ok?: unknown; problems?: unknown; seen?: unknown; nsfw?: unknown; same?: unknown };
     const problems = Array.isArray(j.problems) ? j.problems.map((x) => String(x).trim()).filter(Boolean).slice(0, 6) : [];
+    if (j.same === false && !problems.some((p) => /reference|same|different/i.test(p))) problems.unshift('not the same character as the reference picture');
+    if (j.nsfw === true && sfw) problems.unshift('NOT SAFE FOR WORK (nudity or sexual content)');
+    if (!sfw) for (let i = problems.length - 1; i >= 0; i--) if (/nsfw|safe for work|nud|sexual|nipple/i.test(problems[i])) problems.splice(i, 1);
+    if (!sfw && j.ok === false && !problems.length) return { ok: true, problems, ...(typeof j.seen === 'string' && j.seen.trim() && { seen: j.seen.trim().slice(0, 300) }) };
     return { ok: typeof j.ok === 'boolean' ? j.ok && !problems.length : problems.length ? false : undefined, problems, ...(typeof j.seen === 'string' && j.seen.trim() && { seen: j.seen.trim().slice(0, 300) }) };
   } catch {
     return { problems: [] };
@@ -425,18 +432,23 @@ export const verdictText = (n: number, v: PictureVerdict) =>
       : `picture ${n}: ? could not be checked`;
 
 const CREATURE = /pok[eé]mon|creature|animal|monster|beast|dragon|\bcat\b|\bdog\b|snorlax|pikachu/i;
+const SFW_NEG = 'nsfw, nude, naked, nipples, areola, genitals, penis, pussy, sex, sexual, suggestive, erotic, cum, fluids, drool, navel, cleavage, underwear, lingerie';
 const NO_HUMANS_NEG = 'human, 1girl, 1boy, person, people, humanoid, costume, cosplay, kigurumi, mascot suit, human face';
 
 /**
  * A creature (Pokémon, animal…) drawn with an anime checkpoint easily turns into a person in a costume: its prompts get
  * "no humans, solo" and the negative gets the human/costume words, unless they are already there.
  */
-export function guardCreature(style: import('./chatImages.js').PictureStyle | undefined, subject: string, prompts: string[]) {
-  if (!style || !CREATURE.test(`${subject} ${prompts.join(' ')}`)) return { style, prompts };
-  const neg = style.negative ?? '';
+export function guardCreature(style: import('./chatImages.js').PictureStyle | undefined, subject: string, prompts: string[], sfw = true) {
+  if (!style) return { style, prompts };
+  // Many anime checkpoints and character LoRAs were trained on NSFW pictures: a safe-for-work chat gets a strong SFW negative.
+  let neg = style.negative ?? '';
+  if (sfw && !/\bnude\b/i.test(neg)) neg = neg ? `${neg}, ${SFW_NEG}` : SFW_NEG;
+  const creature = CREATURE.test(`${subject} ${prompts.join(' ')}`);
+  if (creature && !/\bcostume\b/i.test(neg)) neg = `${neg}, ${NO_HUMANS_NEG}`;
   return {
-    style: { ...style, negative: /\bcostume\b/i.test(neg) ? neg : neg ? `${neg}, ${NO_HUMANS_NEG}` : NO_HUMANS_NEG },
-    prompts: prompts.map((p) => (/no humans/i.test(p) ? p : `${p}, no humans, solo`)),
+    style: { ...style, negative: neg },
+    prompts: prompts.map((p) => (creature && !/no humans/i.test(p) ? `${p}, no humans, solo` : p)).map((p) => (!sfw || /\bsfw\b/i.test(p) ? p : `${p}, sfw`)),
   };
 }
 
@@ -981,7 +993,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const makeImages = deps.makeImages;
     // Every picture the agent makes is looked at by a model that can see (the picture reader), so a wrong picture
     // (a second Snorlax inside the first, wrong colours, extra paws…) is caught and made again instead of used.
-    const checker = settings.pictureReader?.[lock] || planner;
+    const checker = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || planner;
     // How each picture of this turn was made, so a remake ("redo": n) keeps the working model, LoRAs and negative.
     const recipes = new Map<number, { style?: import('./chatImages.js').PictureStyle; subject: string }>();
     let lastStyle: { style?: import('./chatImages.js').PictureStyle; subject: string } | undefined;
@@ -991,10 +1003,20 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       if (v.ok === false) wrongPics.set(n, v.problems.join('; ') || 'does not show what was asked');
       else if (v.ok === true) wrongPics.delete(n);
     };
-    const checkPicture = async (pic: ChatPicture, subject: string): Promise<PictureVerdict> => {
+    // The reference: a picture that shows the subject right — given by the agent, else the user's own picture, else the
+    // first picture of this turn that passed its check. The checker compares the new picture with it.
+    let goodRef: ChatPicture | undefined;
+    // Safe for work: a normal (locked) chat, an attached "sfw" skill, or the user says so. Unlocked chats skip it.
+    const sfw =
+      chat.lock !== 'unlocked' ||
+      ctx.skills.some((sk) => /\bsfw\b|safe for work/i.test(sk.name)) ||
+      [text, ...input.history.filter((m) => m.role === 'user').slice(-6).map((m) => m.text)].some((t) => /\bsfw\b|safe for work|not nsfw|no nsfw/i.test(t ?? ''));
+    const checkPicture = async (pic: ChatPicture, subject: string, refN?: number): Promise<PictureVerdict> => {
       if (!deps.pictures) return { problems: [] };
       const images = deps.pictures(ownerId, [pic.path]);
       if (!images.length) return { problems: [] };
+      const refPic = (refN ? chatPictures.find((x) => x.n === refN) : undefined) ?? (goodRef && goodRef.n !== pic.n ? goodRef : undefined);
+      const ref = refPic ? deps.pictures(ownerId, [refPic.path]) : pictures.slice(0, 1);
       const raw = await collect(
         deps,
         ownerId,
@@ -1003,17 +1025,21 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           model: checker,
           think: false,
           temperature: 0.1,
-          maxTokens: 400,
+          maxTokens: 500,
           messages: [
             { role: 'system', content: PICTURE_CHECK },
-            { role: 'user', content: `It must show: ${subject || pic.prompt || 'what the prompt says'}
-The prompt it was made from: ${(pic.prompt ?? '').slice(0, 1200)}
-Check this picture.`, images },
+            {
+              role: 'user',
+              content: `${ref.length ? 'The FIRST image is the REFERENCE: it shows the subject the way it really looks. The LAST image is the NEW picture to check.\n' : 'There is no reference picture: judge the NEW picture on its own.\n'}It must show: ${subject || pic.prompt || 'what the prompt says'}\nThe prompt it was made from: ${(pic.prompt ?? '').slice(0, 1200)}\n${sfw ? 'These pictures MUST be safe for work: any nudity or sexual content makes it wrong.' : 'This chat allows adult content: do not fail a picture for nudity (still report "nsfw" honestly).'} Check the NEW picture.`,
+              images: [...ref, ...images],
+            },
           ],
         },
         signal,
       ).catch(() => '');
-      return parseVerdict(raw);
+      const v = parseVerdict(raw, sfw);
+      if (v.ok === true && !goodRef) goodRef = pic;
+      return v;
     };
     if (tools.length && makeImages) {
       tools.push(
@@ -1035,6 +1061,7 @@ Check this picture.`, images },
                     description: 'Optional LoRAs (exact names from list_image_models) with strength, used in this order',
                   },
                   negative: { type: 'string', description: 'What must not be in the picture (with a checkpoint)' },
+                  reference: { type: 'number', description: 'Optional: the number of a picture that shows the subject RIGHT; every new picture is compared with it' },
                   redo: { type: 'number', description: 'The number of a WRONG picture to make again: its model, LoRAs, negative and subject are kept (give only the better prompt)' },
                   subject: {
                     type: 'string',
@@ -1060,7 +1087,8 @@ Check this picture.`, images },
               throw new Error(`Picture ${String(a.redo)} was made in an earlier message, so its recipe is not known here: give "model" and "loras" too (list_image_models finds them), plus "redo"`);
             if (Number(a.redo)) wrongPics.delete(Number(a.redo));
             const subject = (typeof a.subject === 'string' && a.subject.trim() ? a.subject.trim() : base?.subject ?? '').slice(0, 600);
-            const guarded = guardCreature(base?.style ?? given, subject, prompts);
+            const refN = Number(a.reference) || undefined;
+            const guarded = guardCreature(base?.style ?? given, subject, prompts, sfw);
             const style = guarded.style;
             prompts.splice(0, prompts.length, ...guarded.prompts);
             lastStyle = { style, subject };
@@ -1083,7 +1111,7 @@ Check this picture.`, images },
                   job.pictures.push(pic);
                   recipes.set(pic.n, { style, subject });
                   checking.push(
-                    checkPicture(pic, subject).then((v) => {
+                    checkPicture(pic, subject, refN).then((v) => {
                       noteVerdict(pic.n, v);
                       const line = verdictText(pic.n, v);
                       job.checks.push(line);
@@ -1126,7 +1154,11 @@ Check this picture.`, images },
                       'Let a model that can see look at a picture made in this chat (by its number) and say if it really shows what it should — e.g. before using an older picture. New pictures from make_pictures are checked automatically.',
                     parameters: {
                       type: 'object',
-                      properties: { picture: { type: 'number' }, subject: { type: 'string', description: 'What must be in it and how it really looks' } },
+                      properties: {
+                        picture: { type: 'number' },
+                        subject: { type: 'string', description: 'What must be in it and how it really looks' },
+                        reference: { type: 'number', description: 'Optional: the number of a picture that shows the subject right, to compare with' },
+                      },
                       required: ['picture'],
                     },
                   },
@@ -1135,7 +1167,7 @@ Check this picture.`, images },
                 run: async (a: Record<string, unknown>) => {
                   const pic = chatPictures.find((x) => x.n === Number(a.picture));
                   if (!pic) throw new Error(`There is no picture ${String(a.picture)} (this chat has ${chatPictures.length})`);
-                  const v = await checkPicture(pic, typeof a.subject === 'string' ? a.subject : '');
+                  const v = await checkPicture(pic, typeof a.subject === 'string' ? a.subject : '', Number(a.reference) || undefined);
                   noteVerdict(pic.n, v);
                   if (v.ok === false) bgEvents.push({ type: 'watch', level: 'warn', note: `Picture check — picture ${pic.n}: ✕ WRONG — ${v.problems.join('; ')}` });
                   return { text: verdictText(pic.n, v) };

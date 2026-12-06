@@ -196,6 +196,8 @@ export async function makeImages(o: {
         made.push(img);
         o.onImage(img);
       }
+      // Done: ComfyUI lets go of the GPU, so the chat model (and the picture checker) load fully on it again.
+      await fetch(`${base}/free`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) }).catch(() => {});
     },
     { signal: o.signal, label: 'Chat pictures' },
   );

@@ -528,8 +528,14 @@ export const MIGRATIONS: string[] = [
   `,
 ];
 
-export const db = new DatabaseSync(join(config.dataDir, 'hivemind.db'));
-db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+// Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a
+// `docker exec` query) crashed the server at start with "database is locked" and left it down (2026-12-06).
+export function openDb(file: string, waitMs = 15_000): DatabaseSync {
+  const d = new DatabaseSync(file, { timeout: waitMs });
+  d.exec(`PRAGMA busy_timeout = ${Math.round(waitMs)}; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;`);
+  return d;
+}
+export const db = openDb(join(config.dataDir, 'hivemind.db'));
 
 const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
 for (let i = version; i < MIGRATIONS.length; i++) {

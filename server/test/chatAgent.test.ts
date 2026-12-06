@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { agentHistory, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
 import { RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
@@ -552,6 +552,110 @@ describe('chat agent — tools', () => {
     const evs = await turn('check picture 1 yourself and fix it', deps({ stream, tools: () => projectTools([]), makeImages, pictures: (_o, p) => p.map(() => ({ data: Buffer.from('x'), ext: 'png' })) }), { history: pics });
     expect(evs.some((e) => e.type === 'watch' && /failed the check and was not remade/.test(e.note))).toBe(true);
     expect(made).toHaveLength(1);
+  });
+  /** A model that plays a script: each step is tool calls or a text answer (the last step repeats). */
+  function scriptModel(steps: ({ name: string; arguments: string }[] | string)[]) {
+    const reqs: ChatRequest[] = [];
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (modelId === 'p/plan') {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+        yield { type: 'done' };
+        return;
+      }
+      if (modelId === 'p/eye') {
+        yield { type: 'token', text: '{"ok":true,"problems":[],"what":"a snorlax"}' };
+        yield { type: 'done' };
+        return;
+      }
+      reqs.push(req);
+      const now = steps[Math.min(reqs.length - 1, steps.length - 1)];
+      if (typeof now === 'string') yield { type: 'token', text: now };
+      else for (const [i, c] of now.entries()) yield { type: 'tool_call', index: i, id: `s${reqs.length}${i}`, name: c.name, arguments: c.arguments };
+      yield { type: 'done', outputTokens: 5 };
+    };
+    return { stream, reqs };
+  }
+  const watches = (evs: ChatEvent[]) => evs.filter((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch').map((e) => e.note);
+
+  it('a final answer while its picture job still runs: the turn waits for the job, then goes on with the next step', async () => {
+    const log: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const m = scriptModel([
+      [{ name: 'make_pictures', arguments: '{"prompts":["a snorlax eating","a snorlax sleeping"]}' }],
+      // The Snorlax chat: it ends its turn with a promise while the pictures still render.
+      'The pictures are rendering in the background. I will check each one when they are done.',
+      [{ name: 'write_file', arguments: '{"project":"p","path":"game.html","content":"x"}' }],
+      'Done: both pictures passed the check and game.html uses them.',
+    ]);
+    const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
+      await gate;
+      log.push('pictures done');
+      o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/picture-${i + 1}.png`, name: `picture-${i + 1}.png`, prompt: pr }));
+    };
+    const run = turn('build my snorlax game', deps({ stream: m.stream, tools: () => projectTools(log), makeImages, pollMs: 5 }));
+    setTimeout(() => release(), 60);
+    const evs = await run;
+    expect(watches(evs).some((n) => /wanted to finish while job\d still ran — waiting/.test(n))).toBe(true);
+    // After the wait it heard the outcome and was told to go on — and it did (wrote the file, then finished).
+    const after = m.reqs[2].messages.at(-1)!;
+    expect(String(after.content)).toMatch(/background jobs are finished[\s\S]*Do the next step now/);
+    expect(log.indexOf('pictures done')).toBeLessThan(log.indexOf('write game.html'));
+    expect(done(evs).message.text).toContain('Done: both pictures passed');
+    expect(done(evs).message.text).not.toContain('Not finished');
+    expect(turnUnfinished({ ...done(evs).message, events: evs })).toBeUndefined();
+  });
+  it('an answer that only promises the next steps is sent back to do them now', async () => {
+    const log: string[] = [];
+    const m = scriptModel([
+      [{ name: 'create_project', arguments: '{"name":"snorlax"}' }],
+      'Found the Snorlax LoRA. Now checking its base checkpoint and trigger words, then I will make the pictures before proceeding with the game files.',
+      [{ name: 'write_file', arguments: '{"project":"p","path":"index.html","content":"x"}' }],
+      'Done: index.html is written.',
+    ]);
+    const evs = await turn('build it', deps({ stream: m.stream, tools: () => projectTools(log) }));
+    expect(watches(evs)).toContain('Its answer only said what it will do next — told it to do it now (1 of 2)');
+    expect(String(m.reqs[2].messages.at(-1)!.content)).toMatch(/Nothing happens after your answer/);
+    expect(log).toContain('write index.html');
+    const text = done(evs).message.text;
+    expect(text).toContain('Done: index.html is written.');
+    expect(text).not.toContain('Now checking its base checkpoint');
+  });
+  it('a tool call written as text (a ```bash block) counts as a promise, not as done work', async () => {
+    const m = scriptModel([
+      '**Checking which LoRAs are available...**\n\n```bash\nlist_image_models "Snorlax"\n```',
+      [{ name: 'write_file', arguments: '{"project":"p","path":"a.html","content":"x"}' }],
+      'Done.',
+    ]);
+    const extra: AgentTool = { def: { type: 'function', function: { name: 'list_image_models', parameters: { type: 'object', properties: {} } } }, label: () => 'Looking', run: async () => ({ text: 'none' }) };
+    const evs = await turn('build it', deps({ stream: m.stream, tools: () => [...projectTools([]), extra] }));
+    expect(watches(evs).some((n) => n.startsWith('Its answer only said what it will do next'))).toBe(true);
+    expect(done(evs).message.text).toBe('Done.');
+  });
+  it('still only promises after 2 nudges: the turn ends and says plainly what is left, so Continue shows', async () => {
+    const m = scriptModel([[{ name: 'create_project', arguments: '{"name":"x"}' }], "I'll make the pictures next.", 'Next I will write the game file.', 'Then I will test it.']);
+    const evs = await turn('build it', deps({ stream: m.stream, tools: () => projectTools([]) }));
+    expect(watches(evs).filter((n) => n.startsWith('Its answer only said'))).toHaveLength(2);
+    expect(watches(evs)).toContain('Not finished: it still described work it had not done — ▶ Continue picks it up');
+    const msg = done(evs).message;
+    expect(msg.text).toMatch(/\*\*Not finished:\*\* it still described work it had not done\. Press ▶ Continue/);
+    expect(turnUnfinished({ ...msg, events: evs })).toMatch(/^It stopped with work left: it still described work/);
+  });
+  it('a real final answer ends the turn normally (an offer to the user is not a promise)', async () => {
+    const m = scriptModel([[{ name: 'create_project', arguments: '{"name":"x"}' }], "Done: the project is made. If you want, I'll add sounds next."]);
+    const evs = await turn('build it', deps({ stream: m.stream, tools: () => projectTools([]) }));
+    expect(watches(evs).some((n) => /only said|Not finished/.test(n))).toBe(false);
+    expect(m.reqs).toHaveLength(2);
+    expect(done(evs).message.text).toBe("Done: the project is made. If you want, I'll add sounds next.");
+  });
+  it('tells promises from finished answers', () => {
+    expect(promisesMoreWork("If any don't match, I'll regenerate only those with refined prompts before proceeding with game file updates.")).toBe(true);
+    expect(promisesMoreWork('Getting the exact name of the Snorlax LoRA file.')).toBe(true);
+    expect(promisesMoreWork('Let me check the jobs again:')).toBe(true);
+    expect(promisesMoreWork('Run check_jobs() now', ['check_jobs'])).toBe(true);
+    expect(promisesMoreWork('Made 4 pictures; all passed the check. Let me know if you want more.')).toBe(false);
+    expect(promisesMoreWork('Done: wrote index.html and game.js. The game works in the browser.')).toBe(false);
+    expect(promisesMoreWork('')).toBe(false);
   });
   it('out of tool steps: it still writes a final summary (without tools)', async () => {
     const steps = Array.from({ length: 20 }, (_, i) => [{ name: 'write_file', arguments: `{"project":"p","path":"f${i}.html","content":"x"}` }]);

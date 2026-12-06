@@ -127,6 +127,10 @@ export interface ChatAgentDeps {
   available?(ownerId: string, modelId: string): Promise<boolean>;
   /** Watchdog: a step that gives nothing back for this long is stopped and tried again (default 12 minutes). */
   stallMs?: number;
+  /** How long a turn waits for its own background jobs before it ends as unfinished (default 45 minutes). */
+  jobWaitMs?: number;
+  /** How often that wait looks at the jobs (default 1 s; tests use less). */
+  pollMs?: number;
   /** Unload a model from the GPU (true when it was a GPU model and is gone now). */
   freeGpu?(ownerId: string, modelId: string): Promise<boolean>;
   /** Make pictures from prompts (reference = keep that character). */
@@ -683,6 +687,28 @@ export function falseFileClaims(text: string, written: Set<string>): string[] {
 }
 
 /** An answer that says it made or wrote files, projects or links. */
+/** Future work it says it will do ("I'll check…", "then I will…", "before proceeding…", "Now checking…"). */
+const FUTURE_WORK =
+  /\b(?:i'?ll|i will|i'?m going to|i am going to|let me(?! know)|next,? i\b|then i\b|now i\b|before proceeding|once (?:i have|that|this|they|it|generation|the \w+ (?:is|are)) [^.!?\n]{0,60}\b(?:done|complete[sd]?|finish(?:ed|es)?|ready|back)|after (?:generation|that|this) (?:completes|is done|finishes))|(?:^|[.!:\n]\s*)(?:now\s+)?(?:checking|getting|looking|starting|generating|making|regenerating|reading|fetching|searching|copying|updating)\b[^.!?\n]{0,80}(?:[.…:]|$)/im;
+/** An offer, not a promise: "if you want, I'll…", "let me know…", "I can … if you like". */
+const OFFER = /\b(?:if you(?:'d)? (?:like|want|prefer)|let me know|just say|want me to|shall i|should i|would you like)\b/i;
+
+/**
+ * The final answer only PROMISES the next steps (or writes a tool call as text instead of calling it) while the work
+ * is not done: the turn must not end there (the Snorlax chat of 2026-12-06: "I'll check each picture… before
+ * proceeding" — and nothing ever happened). Looks at the end of the answer, where the "what's next" sits.
+ */
+export function promisesMoreWork(text: string, toolNames: string[] = []): boolean {
+  const t = stripToolNote(text).trim();
+  if (!t) return false;
+  // A tool call written as text (`list_image_models "Snorlax"`, a ```bash block with a tool name): it never ran.
+  if (toolNames.some((n) => new RegExp(`(?:^|[\\s\`(])${n}\\s*(?:\\(|"|'|\\{|$)`, 'm').test(t))) return true;
+  const tail = t.slice(-500);
+  // The last sentences that look ahead; an offer to the user ("if you want, I'll…") is a fine way to end.
+  const sentences = tail.split(/(?<=[.!?…])\s+|\n+/).filter((s) => s.trim()).slice(-3);
+  return sentences.some((s) => FUTURE_WORK.test(s) && !OFFER.test(s)) || /[:…]\s*$/.test(t);
+}
+
 const CLAIMS_WORK = /✅|\b(i(?:'ve| have)?\s+(?:created|made|written|built|wrote|added|copied|updated|saved)|(?:was|were|has been|have been)\s+(?:created|made|written|built|added|copied|saved)|what was created|files? created|live preview|\/api\/projects\/preview\/)/i;
 
 /** The context window a chat turn asks for (Ollama's num_ctx; others ignore it). */
@@ -1668,6 +1694,19 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let stalls = 0;
       let failsInRow = 0;
       let jobWaits = 0;
+      // A final answer that only promises the next steps is sent back to do them (at most twice).
+      let promiseNudges = 0;
+      // Steps can run a little past maxSteps while it waits for its own jobs or is told to do what it promised.
+      let limit = maxSteps;
+      const roomForMore = (step: number) => {
+        if (step >= limit && limit < maxSteps + 4) limit = step + 1;
+        return step < limit;
+      };
+      // Why the turn ended with work still left (shown as "Not finished: …", so the chat offers ▶ Continue).
+      let leftOver = '';
+      // It ended with a real final answer (not the step limit), or wrote the out-of-steps summary.
+      let endedClean = false;
+      let summarised = false;
       let remakeNudges = 0;
       const writes = new Map<string, number>();
       // Every project path a tool really wrote this turn: a final answer that claims other files is told to fix that.
@@ -1680,8 +1719,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let claimNudges = 0;
       const nudges: string[] = [];
       const skillNames = ctx.skills.map((s) => s.name);
-      const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && { step, maxSteps }), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
-      for (let step = 1; step <= maxSteps; step++) {
+      const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && { step, maxSteps: limit }), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
+      for (let step = 1; step <= limit; step++) {
         yield* drain();
         yield where('waiting', step);
         // The window is filling up: shorten what earlier steps wrote, and give it more room once.
@@ -1927,7 +1966,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         }
         // It is done talking but its background jobs (pictures) still run: wait for them, then tell it what came out.
         // It wants to finish while some pictures could not be checked: check them first, never guess the outcome.
-        if (!signal.aborted && !looped && !calls.size && tools.length && checkNudges < 1 && uncheckedPics.size && !bgJobs.some((j) => j.status === 'running') && step < maxSteps) {
+        if (!signal.aborted && !looped && !calls.size && tools.length && checkNudges < 1 && uncheckedPics.size && !bgJobs.some((j) => j.status === 'running') && step < limit) {
           checkNudges++;
           const list = [...uncheckedPics].join(', ');
           yield { type: 'watch', level: 'warn', note: `Picture${uncheckedPics.size > 1 ? 's' : ''} ${list} could not be checked — sending the agent back to check ${uncheckedPics.size > 1 ? 'them' : 'it'} first` };
@@ -1941,7 +1980,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           continue;
         }
         // A website was made or changed but never opened in the browser, or its last test found problems: test / fix first.
-        if (!signal.aborted && !looped && !calls.size && tools.some((t) => t.def.function.name === 'test_site') && siteNudges < 3 && (siteDirty || siteProblems) && step < maxSteps) {
+        if (!signal.aborted && !looped && !calls.size && tools.some((t) => t.def.function.name === 'test_site') && siteNudges < 3 && (siteDirty || siteProblems) && step < limit) {
           siteNudges++;
           const why = siteDirty ? 'the website was changed but not tested in the browser' : 'the last browser test found problems';
           yield { type: 'watch', level: 'warn', note: `Not done: ${why} — sending the agent back to ${siteDirty ? 'test' : 'fix'} it` };
@@ -1955,7 +1994,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           continue;
         }
         // The final answer says it changed files that no tool wrote this turn: make it do the work or tell the truth.
-        if (!signal.aborted && !looped && !calls.size && tools.length && toolsRan && claimNudges < 1 && step < maxSteps) {
+        if (!signal.aborted && !looped && !calls.size && tools.length && toolsRan && claimNudges < 1 && step < limit) {
           const claimed = falseFileClaims(stepText, written);
           if (claimed.length) {
             claimNudges++;
@@ -1971,7 +2010,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           }
         }
         // It wants to finish while pictures failed their check and were never remade: send it back to remake them.
-        if (!signal.aborted && !looped && !calls.size && tools.length && remakeNudges < 2 && wrongPics.size && !bgJobs.some((j) => j.status === 'running') && step < maxSteps) {
+        if (!signal.aborted && !looped && !calls.size && tools.length && remakeNudges < 2 && wrongPics.size && !bgJobs.some((j) => j.status === 'running') && step < limit) {
           remakeNudges++;
           const list = [...wrongPics.entries()].map(([n, why]) => `- picture ${n}: ${why}`).join('\n');
           yield { type: 'watch', level: 'warn', note: `${wrongPics.size} picture${wrongPics.size > 1 ? 's' : ''} failed the check and ${wrongPics.size > 1 ? 'were' : 'was'} not remade — sending the agent back to remake ${wrongPics.size > 1 ? 'them' : 'it'}` };
@@ -1987,35 +2026,71 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           yield { type: 'redo', note: 'pictures failed their check — remaking them first' };
           continue;
         }
-        if (!signal.aborted && !looped && !calls.size && jobWaits < 4 && (bgJobs.some((j) => j.status === 'running') || untold().length)) {
+        // It is done talking but its background jobs (pictures) still run: the turn never ends there. It waits for them
+        // (with progress), hears what came out (and the picture checks), and gets the steps to go on with the task.
+        if (!signal.aborted && !looped && !calls.size && jobWaits < 8 && (bgJobs.some((j) => j.status === 'running') || untold().length)) {
           jobWaits++;
+          roomForMore(step);
           yield where('pictures', step);
           const running = bgJobs.filter((j) => j.status === 'running');
-          if (running.length) yield { type: 'status', text: `Waiting for ${running.length} background job${running.length > 1 ? 's' : ''} (pictures) to finish…` };
-          const all = Promise.all(running.map((j) => j.promise));
+          if (running.length) {
+            yield { type: 'status', text: `Waiting for ${running.length} background job${running.length > 1 ? 's' : ''} (pictures) to finish before going on…` };
+            yield { type: 'watch', level: 'info', note: `It wanted to finish while ${running.map((j) => j.id).join(', ')} still ran — waiting for ${running.length > 1 ? 'them' : 'it'}, then it checks the pictures and goes on` };
+          }
           let over = false;
-          void all.then(() => (over = true));
-          while (!over && !signal.aborted) {
-            await new Promise((r) => setTimeout(r, 1000));
+          void Promise.allSettled(running.map((j) => j.promise)).then(() => (over = true));
+          const since = Date.now();
+          let shown = since;
+          const maxWait = deps.jobWaitMs ?? 45 * 60_000;
+          while (!over && !signal.aborted && Date.now() - since < maxWait) {
+            await new Promise((r) => setTimeout(r, deps.pollMs ?? 1000));
             yield* drain();
+            if (Date.now() - shown >= 15_000) {
+              shown = Date.now();
+              const still = bgJobs.filter((j) => j.status === 'running');
+              yield { type: 'status', text: `Waiting for ${still.map((j) => `${j.id}${j.detail ? ` (${j.detail.slice(0, 60)})` : ''}`).join(', ')} — ${Math.round((Date.now() - since) / 1000)} s…` };
+            }
           }
           yield* drain();
           if (signal.aborted) break;
-          convo = [
-            ...convo,
-            { role: 'assistant', content: stepText },
-            {
-              role: 'user',
-              content: jobReport(untold()),
-            },
-          ];
+          if (!over) {
+            leftOver = `${bgJobs.filter((j) => j.status === 'running').map((j) => j.id).join(', ')} still ran after ${Math.round(maxWait / 60_000)} minutes`;
+            break;
+          }
+          convo = [...convo, ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText }] : []), { role: 'user', content: `${jobReport(untold())}\nDo the next step now with the tools — do not only say what you will do.` }];
           if (stepText.trim() && !answer.endsWith('\n\n')) {
             answer += '\n\n';
             yield { type: 'token', text: '\n\n' };
           }
           continue;
         }
-        if (signal.aborted || looped || !calls.size) break;
+        // The answer only promises more work ("I'll check the pictures, then…") or writes a tool call as text: nothing
+        // happens after a final answer, so it is told to do it now (twice at most), with a step or two more if needed.
+        if (!signal.aborted && !looped && !calls.size && tools.length && promisesMoreWork(stepText, tools.map((t) => t.def.function.name))) {
+          if (promiseNudges < 2 && roomForMore(step)) {
+            promiseNudges++;
+            yield { type: 'watch', level: 'warn', note: `Its answer only said what it will do next — told it to do it now (${promiseNudges} of 2)` };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              {
+                role: 'user',
+                content:
+                  'Nothing happens after your answer: you wrote what you WILL do (or wrote a tool call as text), but no tool ran. Do it now: call the tool for the next step (a real tool call, not text). Only when everything is really done, write the final answer — what you did, without promises.',
+              },
+            ];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'it only promised the next steps — doing them now' };
+            // The page starts its text over on a redo: what earlier steps wrote stays.
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+          leftOver = 'it still described work it had not done';
+        }
+        if (signal.aborted || looped || !calls.size) {
+          endedClean = !calls.size;
+          break;
+        }
         yield where('tools', step);
 
         // The model asked for tools: run them, hand back the results, and let it go on.
@@ -2107,9 +2182,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         if (untold().length) nudges.push(jobReport(untold()));
         if (nudges.length) convo.push({ role: 'user', content: nudges.splice(0).join('\n') });
         if (lastIn > numCtx * 0.9) yield { type: 'watch', level: 'warn', note: `Its memory is ${Math.round((lastIn / numCtx) * 100)}% full — older steps get shortened` };
-        if (step === maxSteps) {
-          yield { type: 'status', text: `Out of tool steps (${maxSteps}) — writing the summary…` };
-          yield { type: 'watch', level: 'info', note: `Used all ${maxSteps} tool steps — it writes a summary of what it did and what is left` };
+        if (step === limit) {
+          summarised = true;
+          yield { type: 'status', text: `Out of tool steps (${limit}) — writing the summary…` };
+          yield { type: 'watch', level: 'info', note: `Used all ${limit} tool steps — it writes a summary of what it did and what is left` };
           // Out of steps: one last answer without tools, so the user always hears what was done and what is left.
           if (untold().length) convo.push({ role: 'user', content: jobReport(untold()) });
           convo.push({
@@ -2131,6 +2207,19 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             }
           }
         }
+      }
+      // Work is still left when the turn ends: say so plainly, so the user knows and ▶ Continue picks it up.
+      if (!signal.aborted && tools.length && !leftOver) {
+        const still = bgJobs.filter((j) => j.status === 'running');
+        if (still.length) leftOver = `${still.map((j) => j.id).join(', ')} ${still.length > 1 ? 'were' : 'was'} still running`;
+        else if (untold().length) leftOver = 'the finished background jobs were not looked at yet';
+        else if (!endedClean && !summarised) leftOver = 'it ran out of steps';
+      }
+      if (leftOver && !signal.aborted) {
+        yield { type: 'watch', level: 'warn', note: `Not finished: ${leftOver} — ▶ Continue picks it up` };
+        const line = `${answer.trim() ? '\n\n' : ''}**Not finished:** ${leftOver}. Press ▶ Continue to pick it up.`;
+        answer += line;
+        yield { type: 'token', text: line };
       }
       stats = stat(model, t0, firstAt, outTokens, inTokens, genMs || undefined);
       if (signal.aborted) throw new Error('Stopped');

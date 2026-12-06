@@ -86,6 +86,9 @@ export function turnUnfinished(m: { role?: string; text?: string; images?: strin
   const events = m.events ?? [];
   if (events.some((e) => e.type === 'watch' && /^(Job \d+: )?Used all \d+ tool steps/.test(e.note))) return 'It used all its tool steps before the work was finished.';
   if (events.some((e) => e.type === 'tool' && e.status === 'error' && /^Making \d+ pictures?/.test(e.name))) return 'Making the pictures failed.';
+  // The agent ended with work left (jobs still running, only promised the next steps): it said so in a watch note.
+  const left = events.find((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch' && /^(Job \d+: )?Not finished: /.test(e.note));
+  if (left) return `It stopped with work left: ${left.note.replace(/^(Job \d+: )?Not finished: /, '').replace(/ — ▶ Continue picks it up$/, '')}.`;
   // A picture turn that wrote more prompts than it made pictures.
   const prompts = (m.text ?? '').match(/```prompt\b/gi)?.length ?? 0;
   const made = m.images?.length ?? events.filter((e) => e.type === 'image').length;

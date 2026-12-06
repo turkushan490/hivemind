@@ -24,10 +24,12 @@ describe('HiveMind map and chat Markdown copies', () => {
     store.appendMessage('u1', open.id, { role: 'user', text: 'hi' });
     const all = (await app.inject({ method: 'GET', url: '/api/map', headers: bearer() })).json() as { nodes: { id: string; kind: string; lock?: string; info: string }[]; links: unknown[]; tree: { label: string }[] };
     expect(all.nodes.find((n) => n.id === `chat:${locked.id}`)?.lock).toBe('locked');
-    expect(all.nodes.find((n) => n.id === `chat:${open.id}`)?.lock).toBe('unlocked');
+    // Unlock mode is off: the unlocked area is not on the map at all.
+    expect(all.nodes.some((n) => n.id === `chat:${open.id}` || n.id === 'hub:unlocked')).toBe(false);
+    expect((await app.inject({ method: 'GET', url: `/api/chats/${open.id}/map`, headers: bearer() })).statusCode).toBe(403);
     expect(all.nodes.some((n) => n.id === 'model:ollama/qwen3.5:4b')).toBe(true);
     expect(all.nodes.some((n) => n.id === 'tool:Browser tests' && n.kind === 'helper')).toBe(true);
-    expect(all.tree.map((t) => t.label)).toEqual(['Locked chats', 'Unlocked chats', 'Projects', 'Workflows', 'Models', 'Skills']);
+    expect(all.tree.map((t) => t.label)).toEqual(['Locked chats', 'Projects', 'Workflows', 'Models', 'Skills']);
     const one = (await app.inject({ method: 'GET', url: `/api/chats/${locked.id}/map`, headers: bearer() })).json() as { nodes: { id: string; kind: string; info: string }[]; tree: { label: string; children?: { label: string }[] }[] };
     expect(one.nodes.find((n) => n.kind === 'core')?.info).toMatch(/Saved as chats-md\/user_u1\/locked\//);
     expect(one.nodes.some((n) => n.kind === 'file' && n.id.endsWith('index.html'))).toBe(true);

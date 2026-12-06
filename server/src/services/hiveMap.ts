@@ -7,6 +7,7 @@ import type { User } from '../api/auth.js';
 import { getChat, listChats } from './chatStore.js';
 import { listProjects, projectTree } from './projects.js';
 import { mirrorPath } from './chatMirror.js';
+import { isUnlocked } from './unlock.js';
 
 export type MapKind = 'core' | 'hub' | 'chat' | 'model' | 'tool' | 'project' | 'file' | 'workflow' | 'skill' | 'picture' | 'decision' | 'helper';
 export interface MapNode {
@@ -34,6 +35,8 @@ export interface TreeItem {
 }
 export interface HiveMap {
   title: string;
+  /** Unlock mode is on: the unlocked area (unlocked chats) is part of the map. Off: only the normal area. */
+  unlocked: boolean;
   nodes: MapNode[];
   links: MapLink[];
   tree: TreeItem[];
@@ -128,6 +131,8 @@ const rowsOf = (ownerId: string, chatId?: string): Row[] =>
 /** The map of one chat: the chat in the middle, its models, tools, files, pictures and helper models around it. */
 export function chatMap(user: User, chatId: string): HiveMap {
   const chat = getChat(user.id, chatId);
+  // An unlocked chat belongs to the unlocked area: its map only while unlock mode is on.
+  if (chat.lock === 'unlocked' && !isUnlocked(user)) throw Object.assign(new Error('Turn on unlock mode first'), { statusCode: 403 });
   const rows = rowsOf(user.id, chat.id);
   const u = usageOf(rows);
   const projects = new Map(listProjects(user).map((p) => [p.id, p.name]));
@@ -182,6 +187,7 @@ export function chatMap(user: User, chatId: string): HiveMap {
   const tokens = [...u.models.values()].reduce((a, s) => a + s.tokens, 0);
   return {
     title: chat.title,
+    unlocked: isUnlocked(user),
     nodes,
     links: links.filter((l) => nodes.some((n) => n.id === l.target) && nodes.some((n) => n.id === l.source)),
     tree,
@@ -198,8 +204,11 @@ export function chatMap(user: User, chatId: string): HiveMap {
 
 /** The map of the whole HiveMind: locked and unlocked chats, models, tools, projects, workflows, skills, Jev. */
 export function hiveMap(user: User): HiveMap {
-  const chats = listChats(user.id);
-  const rows = rowsOf(user.id);
+  // Unlock mode off: the map is the normal area only — no unlocked chats, nothing they used, no hidden workflow runs.
+  const open = isUnlocked(user);
+  const chats = listChats(user.id).filter((c) => open || c.lock !== 'unlocked');
+  const allowed = new Set(chats.map((c) => c.id));
+  const rows = rowsOf(user.id).filter((r) => allowed.has(r.chat_id));
   const byChat = new Map<string, Row[]>();
   for (const r of rows) (byChat.get(r.chat_id) ?? byChat.set(r.chat_id, []).get(r.chat_id)!).push(r);
   const nodes: MapNode[] = [];
@@ -208,7 +217,7 @@ export function hiveMap(user: User): HiveMap {
   const core = add({ id: 'core', label: 'HiveMind', kind: 'core', size: 34, info: 'Your HiveMind: every chat, model, tool, project, workflow and skill, and how they connect' });
   const hubs = {
     locked: add({ id: 'hub:locked', label: 'Locked chats', kind: 'hub', size: 20, info: 'Safe-for-work chats', link: '/?tab=chat', lock: 'locked' }),
-    unlocked: add({ id: 'hub:unlocked', label: 'Unlocked chats', kind: 'hub', size: 20, info: 'Unlocked chats (adult content allowed)', link: '/?tab=chat', lock: 'unlocked' }),
+    ...(open && { unlocked: add({ id: 'hub:unlocked', label: 'Unlocked chats', kind: 'hub', size: 20, info: 'Unlocked chats (the unlocked area)', link: '/?tab=chat', lock: 'unlocked' }) }),
     models: add({ id: 'hub:models', label: 'Models', kind: 'hub', size: 20, info: 'Every model that answered a chat or ran in a workflow', link: '/?tab=settings' }),
     tools: add({ id: 'hub:tools', label: 'Agent tools', kind: 'hub', size: 18, info: 'What the chat agent did with its tools' }),
     projects: add({ id: 'hub:projects', label: 'Projects', kind: 'hub', size: 18, info: 'Your projects (websites, apps, files)', link: '/?tab=projects' }),
@@ -227,7 +236,7 @@ export function hiveMap(user: User): HiveMap {
     const n = (byChat.get(c.id) ?? []).length;
     const lock = c.lock === 'unlocked' ? 'unlocked' : 'locked';
     add({ id, label: c.title, kind: 'chat', size: 4 + Math.min(14, Math.sqrt(n) * 2), lock, info: `Chat "${c.title}" (${lock}) — ${n} messages, ${u.models.size} model${u.models.size === 1 ? '' : 's'}, ${[...u.tools.values()].reduce((a, t) => a + t.n, 0)} tool calls, ${u.files.size} files${u.pictures ? `, ${u.pictures} pictures` : ''}. Last ${c.updatedAt.slice(0, 10)}. Saved as ${mirrorPath(user, c)}`, link: `/?tab=chat&chat=${c.id}` });
-    links.push({ source: hubs[lock], target: id, weight: 1 });
+    links.push({ source: (lock === 'unlocked' ? hubs.unlocked : hubs.locked) ?? hubs.locked, target: id, weight: 1 });
     pictures += u.pictures;
     for (const [m, s] of u.models) {
       const mu = modelUse.get(m) ?? { answers: 0, tokens: 0, calls: 0, decision: false };
@@ -246,7 +255,8 @@ export function hiveMap(user: User): HiveMap {
   }
   // Workflow runs: which models ran how often (decision models like Jev included).
   const decisionProviders = new Set((db.prepare("SELECT id FROM providers WHERE kind = 'decision'").all() as { id: string }[]).map((p) => p.id));
-  for (const r of db.prepare('SELECT provider_id, model, COUNT(*) AS n, SUM(input_tokens + output_tokens) AS t FROM run_usage WHERE owner_id = ? GROUP BY provider_id, model').all(user.id) as { provider_id: string; model: string; n: number; t: number }[]) {
+  const usageSql = `SELECT provider_id, model, COUNT(*) AS n, SUM(input_tokens + output_tokens) AS t FROM run_usage WHERE owner_id = ?${open ? '' : ' AND run_id NOT IN (SELECT r.id FROM runs r JOIN canvases c ON c.id = r.canvas_id WHERE c.hidden = 1)'} GROUP BY provider_id, model`;
+  for (const r of db.prepare(usageSql).all(user.id) as { provider_id: string; model: string; n: number; t: number }[]) {
     const key = `${r.provider_id}/${r.model}`;
     const mu = modelUse.get(key) ?? { answers: 0, tokens: 0, calls: 0, decision: false };
     mu.calls += r.n;
@@ -296,7 +306,7 @@ export function hiveMap(user: User): HiveMap {
   };
   const tree: TreeItem[] = [
     { label: 'Locked chats', nodeId: hubs.locked, children: chatTree('locked') },
-    { label: 'Unlocked chats', nodeId: hubs.unlocked, children: chatTree('unlocked') },
+    ...(open ? [{ label: 'Unlocked chats', nodeId: hubs.unlocked, children: chatTree('unlocked') }] : []),
     {
       label: 'Projects',
       nodeId: hubs.projects,
@@ -317,6 +327,7 @@ export function hiveMap(user: User): HiveMap {
   const ids = new Set(nodes.map((n) => n.id));
   return {
     title: 'HiveMind',
+    unlocked: open,
     nodes,
     links: links.filter((l) => ids.has(l.source) && ids.has(l.target)),
     tree,

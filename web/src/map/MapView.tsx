@@ -29,6 +29,7 @@ interface TreeItem {
 }
 interface HiveMapData {
   title: string;
+  unlocked: boolean;
   nodes: MapNode[];
   links: MapLink[];
   tree: TreeItem[];
@@ -251,13 +252,13 @@ export function MapView({ chatId, onClose }: { chatId?: string; onClose?: () => 
       <div ref={box} className="absolute inset-0" />
       <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-wrap items-center gap-3 px-4 py-3" style={{ fontFamily: MONO }}>
         <span className="text-sm font-semibold tracking-[0.2em] text-sky-300">◆ {(data?.title ?? (chatId ? 'CHAT' : 'HIVEMIND')).toUpperCase().slice(0, 40)} · MAP</span>
-        <div className="pointer-events-auto flex overflow-hidden rounded-md border border-sky-900/70 text-xs">
+        {data?.unlocked && <div className="pointer-events-auto flex overflow-hidden rounded-md border border-sky-900/70 text-xs">
           {(['all', 'locked', 'unlocked'] as const).map((v) => (
             <button key={v} onClick={() => setLockView(v)} className={`px-2.5 py-1 uppercase tracking-wider ${lockView === v ? 'bg-sky-500/20 text-sky-200' : 'text-slate-400 hover:text-slate-200'}`}>
               {v}
             </button>
           ))}
-        </div>
+        </div>}
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search the map…" className="pointer-events-auto w-44 rounded-md border border-sky-900/70 bg-black/30 px-2 py-1 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500" />
         <div className="ml-auto flex flex-wrap gap-3 text-[11px] text-slate-400">
           {data?.stats.map((s) => (

@@ -400,6 +400,9 @@ class World {
     // Colour with its own see-through value per end (normal blending: many lines don't add up to white).
     g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(edges.length * 8), 4));
     this.lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }));
+    // The lines move every frame, so their bounds are never right: without this, three.js skips drawing them as soon
+    // as the camera looks away from the middle (the picked bubble's lines vanished, only the flowing lights stayed).
+    this.lines.frustumCulled = false;
     // The busier the map, the fainter each line, so it stays readable.
     this.lineBase = Math.max(0.05, Math.min(0.16, 3 / Math.sqrt(Math.max(1, edges.length))));
     this.glowBase = Math.max(0.1, Math.min(0.3, 4 / Math.sqrt(Math.max(1, order.length))));
@@ -523,14 +526,17 @@ class World {
         const op = (ed.tree ? ed.b.op ** 2.5 : ease(clamp((t - ed.t0) / 2.4))) * Math.min(ed.a.vis, ed.b.vis);
         const touch = s ? ed.a === s || ed.b === s : h ? ed.a === h || ed.b === h : false;
         const base = this.lineBase;
-        const on = s ? (touch ? 0.85 : base * 0.25) : h ? (touch ? 0.6 : base * 0.5) : base;
+        const on = s ? (touch ? 1 : base * 0.25) : h ? (touch ? 0.6 : base * 0.5) : base;
         const k = op * on * (this.search && !(ed.a.match && ed.b.match) ? 0.3 : 1);
         const a = ed.a.cur;
         const b = ed.b.cur;
         pa.set([a.x, a.y, a.z, b.x, b.y, b.z], i * 6);
         const ca1 = ed.a.glow.material.color;
         const cb = ed.b.glow.material.color;
-        ca.set([ca1.r, ca1.g, ca1.b, k, cb.r, cb.g, cb.b, k], i * 8);
+        // The picked bubble's lines: a little whiter, so the light can be seen running over them.
+        const w = s && touch ? 0.3 : 0;
+        const mix = (c: number) => c + (1 - c) * w;
+        ca.set([mix(ca1.r), mix(ca1.g), mix(ca1.b), k, mix(cb.r), mix(cb.g), mix(cb.b), k], i * 8);
       });
       pos.needsUpdate = true;
       col.needsUpdate = true;
@@ -545,7 +551,7 @@ class World {
           const tt = (t / 2.4 + k / 3 + o.depth * 0.13) % 1;
           const sp = this.sparks[u];
           sp.position.lerpVectors(s.cur, o.cur, tt);
-          sp.scale.setScalar(1.6);
+          sp.scale.setScalar(1.3);
           sp.material.color.copy(o.glow.material.color);
           sp.material.opacity = Math.sin(tt * Math.PI) * o.op * o.vis;
         }

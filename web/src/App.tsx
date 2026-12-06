@@ -26,6 +26,7 @@ import { useStored } from './stored';
 import { useIsPhone } from './phone';
 import { LabPage } from './lab/LabPage';
 import { fitTabs } from './navFit';
+import { MapView } from './map/MapView';
 
 interface Me {
   id: string;
@@ -33,10 +34,10 @@ interface Me {
   role: 'admin' | 'user' | 'viewer';
 }
 
-const TABS = { use: 'Use', chat: 'Chat', canvas: 'Workflow', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', machines: 'Machines', run: 'Quick council', stats: 'Stats', lab: 'Lab', activity: 'Activity', settings: 'Settings', shares: 'Shared links', problems: 'Problems' } as const;
+const TABS = { use: 'Use', chat: 'Chat', canvas: 'Workflow', map: 'Map', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', machines: 'Machines', run: 'Quick council', stats: 'Stats', lab: 'Lab', activity: 'Activity', settings: 'Settings', shares: 'Shared links', problems: 'Problems' } as const;
 type Tab = keyof typeof TABS;
 /** Viewers only use canvases and the typed chat. */
-const VIEWER_TABS: Tab[] = ['use', 'chat', 'activity', 'settings', 'problems'];
+const VIEWER_TABS: Tab[] = ['use', 'chat', 'map', 'activity', 'settings', 'problems'];
 /** Phone: these four sit in the bottom bar; the rest are under "More". */
 const PHONE_TABS: Tab[] = ['use', 'hivebot', 'canvas', 'activity', 'settings'];
 
@@ -304,6 +305,11 @@ export function App() {
             </button>
           )}
         </header>
+        {tab === 'map' && (
+          <div className="h-[calc(100vh-3.5rem)]">
+            <MapView />
+          </div>
+        )}
         {opened.has('use') && (
           <div hidden={tab !== 'use'}>
             <UsePage active={tab === 'use'} viewer={me.role === 'viewer'} onProblem={() => setUnseen((n) => n + 1)} onBuild={() => setTab('canvas')} />

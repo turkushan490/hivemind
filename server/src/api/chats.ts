@@ -7,6 +7,7 @@ import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { logError } from '../errors.js';
 import { startLiveCall } from '../services/activity.js';
 import { buildChatExport, safeName } from '../services/chatExport.js';
+import { mirrorChat, unmirrorChat } from '../services/chatMirror.js';
 import { createZip } from '../services/zip.js';
 import { readOwnFile, writeUnique } from '../services/files.js';
 import { requireUser, type User } from './auth.js';
@@ -182,6 +183,7 @@ export async function streamTurn(
       events,
     });
     send({ type: 'done', message: saved });
+    mirrorChat(user, chat.id);
   }
   if (newArtifacts.length) addArtifacts(user.id, chat.id, newArtifacts);
   if (liveTurns.get(chat.id) === liveTurn) liveTurns.delete(chat.id);
@@ -339,6 +341,7 @@ export function chatRoutes(app: FastifyInstance) {
       // An unlocked chat can never be shared: its links go.
       if (chat.lock === 'unlocked') deleteSharesOfChat(id);
       if (body.attachments !== undefined) chat = setAttachments(req.user!.id, id, body.attachments);
+      if (body.title !== undefined || body.lock !== undefined) mirrorChat(req.user!, id);
       return chat;
     } catch (e) {
       return bad(reply, e);
@@ -368,7 +371,9 @@ export function chatRoutes(app: FastifyInstance) {
     try {
       const q = req.query as { artifacts?: string; only?: string };
       const only = q.only !== undefined ? q.only.split(',').filter(Boolean) : undefined;
-      return { ok: true, ...deleteChat(req.user!.id, (req.params as { id: string }).id, { deleteArtifacts: q.artifacts === '1' || only !== undefined, ...(only && { only }) }) };
+      const gone = deleteChat(req.user!.id, (req.params as { id: string }).id, { deleteArtifacts: q.artifacts === '1' || only !== undefined, ...(only && { only }) });
+      if (only === undefined) unmirrorChat(req.user!, (req.params as { id: string }).id);
+      return { ok: true, ...gone };
     } catch (e) {
       return bad(reply, e);
     }

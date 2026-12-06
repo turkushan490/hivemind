@@ -1,6 +1,7 @@
 // Chat header buttons next to the lock: Export (zip / Markdown), Move to trash, and the side-panel toggle.
 import { useEffect, useRef, useState } from 'react';
 import { exportChat, type ChatExportKind } from './chatApi';
+import { MapView } from '../map/MapView';
 
 const ICON = { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' } as const;
 
@@ -117,5 +118,31 @@ export function PanelToggle({ open, onToggle }: { open: boolean; onToggle: () =>
     <button className={`btn-ghost px-2 py-1 ${open ? 'text-slate-100' : 'text-slate-400'}`} title={label} aria-label={label} aria-pressed={open} onClick={onToggle}>
       <PanelRightIcon open={open} />
     </button>
+  );
+}
+
+/** Opens the map of this chat: its models, tools, files and pictures, and why it switched models. */
+export function MapButton({ chatId }: { chatId: string }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [open]);
+  return (
+    <>
+      <button className="btn-ghost flex items-center gap-1.5 px-2 py-1 text-xs" title="The map of this chat: models, tools, files and why it switched" onClick={() => setOpen(true)}>
+        <span aria-hidden>◆</span>
+        <span className="hidden sm:inline">Map</span>
+      </button>
+      {open && (
+        <div className="fixed inset-0 z-50 bg-black/70 p-3 backdrop-blur-sm" onClick={() => setOpen(false)}>
+          <div className="h-full w-full overflow-hidden rounded-xl border border-sky-900/60 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <MapView chatId={chatId} onClose={() => setOpen(false)} />
+          </div>
+        </div>
+      )}
+    </>
   );
 }

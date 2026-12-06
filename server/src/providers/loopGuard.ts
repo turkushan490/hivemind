@@ -81,7 +81,12 @@ export class LoopGuard {
       if (count >= CONSECUTIVE) return { loop: true, note: `repeated "${clip(last)}" ${count}×` };
     }
 
-    // 2. A short fragment echoed as a growing tail (no sentence boundaries, e.g. "ha ha ha …").
+    // 2. Lines that only differ in their numbers, in a repeating pattern ("Step 37: Redo picture 33", "Step 38: Check
+    // picture 33", "Step 39: Redo picture 34"…): a model counting up a made-up list forever.
+    const counting = this.countingCycle();
+    if (counting) return { loop: true, note: `kept writing "${clip(counting)}" with only the numbers changing` };
+
+    // 3. A short fragment echoed as a growing tail (no sentence boundaries, e.g. "ha ha ha …").
     const tail = this.repeatingTail(this.recent);
     if (tail) return { loop: true, note: `repeated "${clip(tail.unit)}" ${tail.reps}×` };
 
@@ -114,6 +119,21 @@ export class LoopGuard {
     if (!unit) return;
     this.lines.push(unit);
     if (this.lines.length > UNIT_HISTORY) this.lines.shift();
+  }
+
+  /** A cycle of 1-4 lines that repeats with only its numbers changing (8× for one line, 4× for longer cycles). */
+  private countingCycle(): string | null {
+    const shape = this.lines.map((l) => l.replace(/\d+/g, '#').replace(/^#+\s*/, ''));
+    const n = shape.length;
+    for (let p = 1; p <= 4; p++) {
+      const reps = p === 1 ? 8 : 4;
+      if (n < p * reps) continue;
+      let same = true;
+      for (let i = 0; i < p * (reps - 1) && same; i++) same = shape[n - 1 - i] === shape[n - 1 - i - p];
+      // Only when the numbers really change (identical lines are rule 1) and the lines carry words.
+      if (same && /\p{L}{3}/u.test(shape[n - 1]) && /#/.test(shape[n - 1]) && this.lines[n - 1] !== this.lines[n - 1 - p]) return this.lines[n - 1];
+    }
+    return null;
   }
 
   /** Smallest repeating period at the end of `s`, if it repeats enough to look stuck. */

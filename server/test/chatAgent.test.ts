@@ -625,6 +625,31 @@ describe('chat agent — tools', () => {
       NO_TOOLS.clear();
     }
   });
+  it('a model writing an endless made-up step list (no tools) is handed over at once, and that is remembered', async () => {
+    const saved: string[][] = [];
+    const log: string[] = [];
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (modelId === 'p/plan') {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+        yield { type: 'done' };
+        return;
+      }
+      if (modelId === 'p/normal') {
+        for (let i = 1; i <= 30; i++) yield { type: 'token', text: `## Step ${i}: Regenerate Picture ${i + 20}\n` };
+      } else if (!req.messages.some((m) => m.role === 'tool')) yield { type: 'tool_call', index: 0, id: 'w', name: 'write_file', arguments: '{"project":"G","path":"index.html","content":"x"}' };
+      else yield { type: 'token', text: 'Done for real.' };
+      yield { type: 'done' };
+    };
+    try {
+      const evs = await turn('fix the site', deps({ stream, tools: () => projectTools(log), noTools: { load: () => [], save: (m) => saved.push(m) } }));
+      expect(log).toEqual(['write index.html']);
+      expect(evs.some((e) => e.type === 'watch' && /handing the work to hard/.test(e.note))).toBe(true);
+      expect(saved.at(-1)).toEqual(['p/normal']);
+      expect(done(evs).message.text).toBe('Done for real.');
+    } finally {
+      NO_TOOLS.clear();
+    }
+  });
   it('the tools note is never shown, also when a model repeats it', () => {
     expect(stripToolNote('Done.\n\n[Tools that really ran for this answer: Creating project X ✓]')).toBe('Done.');
     expect(stripToolNote('Done.\n\n(HiveMind note, not to be repeated: tools that really ran for this answer: a ✓)')).toBe('Done.');

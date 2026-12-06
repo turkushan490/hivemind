@@ -80,6 +80,8 @@ export interface ChatAgentDeps {
   }): Promise<unknown>;
   /** The checkpoints and LoRAs on ComfyUI the owner may use (for the agent's list_image_models tool). */
   imageModels?(ownerId: string): Promise<{ checkpoints: string[]; loras: string[] }>;
+  /** Remembers models whose tool calls never arrive, across restarts. */
+  noTools?: { load(): string[]; save(models: string[]): void };
   /** A LoRA's base model and trigger words. */
   loraInfo?(ownerId: string, name: string): Promise<string>;
   designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
@@ -968,6 +970,13 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const okToPlan = mode === 'plan' && /^\s*(y(es|ep|a)?|ja|ok(ay)?|go( ahead)?|do it|doe maar|sure|prima|goed)\b/i.test(text) && text.length < 80;
     const tools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures }) : [];
     // A model that could not call tools earlier: work that needs tools goes straight to one that can.
+    if (!NO_TOOLS.size && deps.noTools) {
+      try {
+        for (const m of deps.noTools.load()) NO_TOOLS.add(m);
+      } catch {
+        /* nothing saved */
+      }
+    }
     const toolModel = (not: string) => [settings[lock].normal, settings[lock].hard, settings[lock].easy].find((m): m is string => !!m && m !== not && !NO_TOOLS.has(m));
     if (tools.length && NO_TOOLS.has(model) && !pinned) {
       const other = toolModel(model);
@@ -1463,11 +1472,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           continue;
         }
         // Still only claims after two reminders: this model's tool calls never arrive. Hand the work to a model that can.
-        if (!signal.aborted && !calls.size && tools.length && !toolsRan && fakeWork >= 2 && !handedOver && (looped || CLAIMS_WORK.test(stepText))) {
+        if (!signal.aborted && !calls.size && tools.length && !toolsRan && !handedOver && ((fakeWork >= 2 && (looped || CLAIMS_WORK.test(stepText))) || (looped && step === 1))) {
           const other = toolModel(model);
           if (other) {
             handedOver = true;
             NO_TOOLS.add(model);
+            try {
+              deps.noTools?.save([...NO_TOOLS]);
+            } catch {
+              /* remembered for this run only */
+            }
             yield { type: 'watch', level: 'warn', note: `${short} wrote that it did the work but never called a tool (its tool calls do not arrive) — handing the work to ${other.split('/').slice(1).join('/') || other}` };
             model = other;
             short = model.split('/').slice(1).join('/') || model;

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 import type { Chat, ChatAttachment } from '@hivemind/shared';
 import { seesPictures } from '@hivemind/shared';
-import { db } from '../db/index.js';
+import { db, getSetting, setSetting } from '../db/index.js';
 import { builderSystemPrompt, builderUserPrompt, parseReply, toGraph } from '../builder/index.js';
 import type { ChatMessage, ChatRequest, StreamChunk } from '../providers/types.js';
 import type { User } from '../api/auth.js';
@@ -189,6 +189,13 @@ export function defaultChatDeps(): ChatAgentDeps {
       const i = await info(ownerId, modelId).catch(() => undefined);
       const size = (i?.mi as { size?: number; sizeBytes?: number } | undefined)?.size ?? (i?.mi as { sizeBytes?: number } | undefined)?.sizeBytes;
       return typeof size === 'number' && size > 0 ? size : undefined;
+    },
+    noTools: {
+      load: () => {
+        const raw = getSetting('chat.noToolsModels');
+        return raw ? (JSON.parse(raw) as string[]).filter((m) => typeof m === 'string').slice(0, 50) : [];
+      },
+      save: (models) => setSetting('chat.noToolsModels', JSON.stringify(models.slice(0, 50))),
     },
     imageModels: (ownerId) => listImageModels(need(ownerId), getChatModelSettings(ownerId).images.providerId),
     loraInfo: (ownerId, name) => loraInfo(need(ownerId), getChatModelSettings(ownerId).images.providerId, name),

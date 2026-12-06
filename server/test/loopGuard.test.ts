@@ -20,6 +20,19 @@ describe('LoopGuard — streamed text', () => {
     expect(v.loop).toBe(false);
   });
 
+  it('flags a made-up list that keeps counting up with only the numbers changing', () => {
+    const g = new LoopGuard();
+    const lines: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const n = 21 + i * 2;
+      lines.push(`## Step ${17 + i * 4}: Regenerate Picture ${n} (Yawning)\n`, `## Step ${18 + i * 4}: Regenerate Picture ${n + 1} (Playing)\n`, `## Step ${19 + i * 4}: Check Picture ${n} (Yawning)\n`, `## Step ${20 + i * 4}: Check Picture ${n + 1} (Playing)\n`);
+    }
+    expect(feed(g, lines)).toMatchObject({ loop: true });
+  });
+  it('a normal numbered list or summary is not a loop', () => {
+    const g = new LoopGuard();
+    expect(feed(g, ['1. Create index.html\n', '2. Write style.css\n', '3. Add the game\n', '- picture 5: ✓ checked\n', '- picture 6: ✓ checked\n', '- picture 7: ✕ wrong, extra paw\n', '- picture 8: ✓ checked\n']).loop).toBe(false);
+  });
   it('flags the same sentence repeated 3× in a row', () => {
     const g = new LoopGuard();
     expect(g.push('Buy now. ').loop).toBe(false);

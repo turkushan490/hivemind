@@ -40,7 +40,7 @@ export interface LoraEntry {
 
 /** Words in a name that say nothing about the subject. */
 const GENERIC = new Set(
-  'pokemon pokémon illustrious noobai noob pony sdxl sd15 flux klein lora loras lycoris locon model models version final style styles character characters concept anime the and for with from v1 v2 v3 v4 v5 v10 xl il safetensors char chars good best new old test epoch'.split(' '),
+  'pokemon pokémon illustrious noobai noob pony sdxl sd15 flux klein lora loras lycoris locon model models version final style styles character characters concept anime art artist realistic realism photo photorealistic the and for with from v1 v2 v3 v4 v5 v10 xl il safetensors char chars good best new old test epoch'.split(' '),
 );
 /** Words of a request that are not a subject. */
 const STOP = new Set(
@@ -98,10 +98,29 @@ export function matchLoras(request: string, loras: LoraEntry[]): LoraMatch[] {
   return out.sort((a, b) => b.score - a.score || a.lora.name.length - b.lora.name.length);
 }
 
-/** Of the installed checkpoints, one of this family (plain models first: no inpaint/refiner/turbo variants). */
-export function checkpointFor(family: Family, checkpoints: string[]): { name: string; exact: boolean } | undefined {
-  const plain = (c: string) => !/inpaint|refiner|lightning|turbo|hyper|lcm|vae/i.test(c);
-  const sorted = [...checkpoints].sort((a, b) => Number(plain(b)) - Number(plain(a)) || a.localeCompare(b));
+const DRAWN = /cartoon|anime|manga|pixel|pok[eé]mon|chibi|sprite|game asset|illustration|drawn|drawing|comic|kawaii|cute/i;
+const PHOTO = /\bphoto|realistic|real life|photoreal/i;
+
+/** How well a checkpoint suits a request: plain full models first, a drawn look for drawn requests, SFW-named in SFW chats. */
+function suits(c: string, request: string, sfw: boolean): number {
+  let n = 0;
+  if (/inpaint|refiner|vae/i.test(c)) n -= 10;
+  // Few-step distilled models need their own steps/CFG: not with the normal settings.
+  if (/dmd|lightning|turbo|hyper|lcm/i.test(c)) n -= 4;
+  const real = /realis|\breal\b|photo|(?:^|\/)irl\//i.test(c);
+  if (real && DRAWN.test(request) && !PHOTO.test(request)) n -= 3;
+  if (real && PHOTO.test(request)) n += 2;
+  if (sfw && /porn|nsfw|hentai|unholy|lewd|xxx/i.test(c)) n -= 3;
+  return n;
+}
+
+/** Of the installed checkpoints, the best one of this family for the request. */
+export function checkpointFor(family: Family, checkpoints: string[], o: { request?: string; sfw?: boolean } = {}): { name: string; exact: boolean } | undefined {
+  // An unknown family never "matches" an unknown checkpoint (that could be anything, even a segmentation model).
+  if (family === 'other') return undefined;
+  // A checkpoint that says its family in its name ("waiIllustriousSDXL") is the family's plain model.
+  const score = (c: string) => suits(c, o.request ?? '', o.sfw ?? true) + (c.toLowerCase().includes(family) ? 1 : 0);
+  const sorted = [...checkpoints].sort((a, b) => score(b) - score(a) || a.localeCompare(b));
   const exact = sorted.find((c) => familyOf(c) === family);
   if (exact) return { name: exact, exact: true };
   if (XL_LIKE.has(family)) {
@@ -138,12 +157,13 @@ const short = (n: string) => n.split(/[\\/]/).pop()!;
  * checkpoint of its base family; no fitting LoRA → a checkpoint of the family most LoRAs are for. FLUX only for a
  * FLUX LoRA, or when there is nothing else (or a reference picture must be kept, which only FLUX Klein can).
  */
-export function autoStyle(o: { request: string; checkpoints: string[]; loras: LoraEntry[]; reference?: boolean; named?: string }): AutoStyle {
+export function autoStyle(o: { request: string; checkpoints: string[]; loras: LoraEntry[]; reference?: boolean; named?: string; sfw?: boolean }): AutoStyle {
+  const pick = { request: o.request, sfw: o.sfw ?? true };
   const matches = matchLoras(o.request, o.loras);
   const usable = matches.filter((m) => checkpointFor(m.lora.family, o.checkpoints));
   const main = usable.find((m) => !HELPER.test(short(m.lora.name))) ?? usable[0];
   if (main) {
-    const ck = checkpointFor(main.lora.family, o.checkpoints)!;
+    const ck = checkpointFor(main.lora.family, o.checkpoints, pick)!;
     // One helper LoRA that the request also names ("pixel art", "lighting"), of a family that fits the checkpoint.
     const helper = usable.find((m) => m !== main && HELPER.test(short(m.lora.name)) && (m.lora.family === main.lora.family || (XL_LIKE.has(m.lora.family) && XL_LIKE.has(main.lora.family))));
     const loras = [{ name: main.lora.name, strength: 0.9 }, ...(helper ? [{ name: helper.lora.name, strength: 0.6 }] : [])];
@@ -151,14 +171,14 @@ export function autoStyle(o: { request: string; checkpoints: string[]; loras: Lo
     return {
       style: { model: ck.name, loras },
       triggers,
-      note: `LoRA ${short(main.lora.name)} (strength 0.9) fits "${main.words.join(', ')}"${helper ? ` + ${short(helper.lora.name)} (0.6) for "${helper.words.join(', ')}"` : ''} — a ${main.lora.family} LoRA, so the checkpoint is ${short(ck.name)} (${ck.exact ? 'same family' : `close family: no ${main.lora.family} checkpoint installed`})${triggers.length ? `; trigger words: ${triggers.join(', ')}` : ''}`,
+      note: `LoRA ${short(main.lora.name)} (strength 0.9) fits "${main.words.join(', ')}"${helper ? ` + ${short(helper.lora.name)} (0.6) for "${helper.words.join(', ')}"` : ''} — made for ${main.lora.family}, so the checkpoint is ${short(ck.name)} (${ck.exact ? 'same family' : `close family: no ${main.lora.family} checkpoint installed`})${triggers.length ? `; trigger words: ${triggers.join(', ')}` : ''}`,
     };
   }
   const missing = o.named;
   const why = matches.length ? `the fitting LoRA (${short(matches[0].lora.name)}) has no checkpoint of its family installed` : `no installed LoRA fits${missing ? ` "${missing}"` : ' this request'}`;
   if (o.reference) return { triggers: [], note: `${why} — FLUX Klein draws it, because only it keeps the character of your reference picture`, ...(missing && { missing }) };
   const fam = mainFamily(o.loras, o.checkpoints);
-  const ck = fam ? checkpointFor(fam, o.checkpoints) : undefined;
+  const ck = fam ? checkpointFor(fam, o.checkpoints, pick) : undefined;
   if (ck && fam !== 'flux')
     return { style: { model: ck.name }, triggers: [], note: `${why} — using ${short(ck.name)}, a ${fam} checkpoint (the family most of your LoRAs are for), not FLUX`, ...(missing && { missing }) };
   return { triggers: [], note: `${why} — the default picture model draws it`, ...(missing && { missing }) };

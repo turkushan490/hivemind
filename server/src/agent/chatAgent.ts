@@ -1476,7 +1476,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       const cat = await deps.imageCatalog(ownerId, request).catch(() => undefined);
       if (!cat) return undefined;
       const named = namedSubject(request);
-      let auto = autoStyle({ request, checkpoints: cat.checkpoints, loras: cat.loras, reference: o.reference, ...(named && { named }) });
+      let auto = autoStyle({ request, checkpoints: cat.checkpoints, loras: cat.loras, reference: o.reference, sfw, ...(named && { named }) });
       const fam = mainFamily(cat.loras, cat.checkpoints);
       if (auto.missing && !o.reference && deps.downloadLora && fam && fam !== 'flux' && LORA_WORTHY.test(request)) {
         o.note(`No installed LoRA fits "${auto.missing}" — looking on Civitai and Hugging Face for a ${fam} LoRA (.safetensors only)…`);
@@ -1486,7 +1486,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         });
         if (got) {
           o.note(`Downloaded LoRA ${got.name.split('/').pop()} (${(got.sizeBytes / 1024 ** 2).toFixed(0)} MB) from ${got.page}${got.triggers.length ? ` — trigger words: ${got.triggers.join(', ')}` : ''}`);
-          auto = autoStyle({ request, checkpoints: cat.checkpoints, loras: [...cat.loras, { name: got.name, family: got.family, triggers: got.triggers }], reference: o.reference });
+          auto = autoStyle({ request, checkpoints: cat.checkpoints, loras: [...cat.loras, { name: got.name, family: got.family, triggers: got.triggers }], reference: o.reference, sfw });
         } else if (!signal.aborted) o.note(`No ${fam} LoRA for "${auto.missing}" found on Civitai or Hugging Face`);
       }
       o.note(`🎨 ${auto.note}`);

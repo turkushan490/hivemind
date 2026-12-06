@@ -39,7 +39,7 @@ describe('picking the LoRA and the checkpoint family', () => {
       { name: 'style/pixel_art_illustrious.safetensors', strength: 0.6 },
     ]);
     expect(a.triggers).toContain('snorlax');
-    expect(a.note).toMatch(/Snorlax__-_Pokemon_Illustrious.*illustrious LoRA.*waiIllustriousSDXL_v140.*same family/);
+    expect(a.note).toMatch(/Snorlax__-_Pokemon_Illustrious.*made for illustrious.*waiIllustriousSDXL_v140.*same family/);
   });
   it('FLUX only for a FLUX LoRA', () => {
     expect(autoStyle({ request: 'gandalf on a hill', checkpoints: CKPTS, loras: LORAS }).style?.model).toBe('flux1-dev-fp8.safetensors');
@@ -52,6 +52,22 @@ describe('picking the LoRA and the checkpoint family', () => {
     expect(none.missing).toBe('Bulbasaur');
     expect(none.note).toMatch(/no installed LoRA fits "Bulbasaur".*not FLUX/);
     expect(autoStyle({ request: 'him at the beach', checkpoints: CKPTS, loras: LORAS, reference: true }).style).toBeUndefined();
+  });
+  it('within a family: a plain drawn model for a drawn request (not a few-step realism or NSFW-named one), never an unknown model', () => {
+    const real = [
+      'irl/Realism By Stable Yogi Illustrious V5.5 CIV DMD2.safetensors',
+      'realgood/UnholyDesireMixSinisterAesthetic_V9_Illustrious.safetensors',
+      'realgood/indigoFurryMixXL_cknoobEPS11.safetensors',
+      'realgood/waiIllustriousSDXL_v170.safetensors',
+      'sam3.1_multiplex_fp16.safetensors',
+    ];
+    const loras: LoraEntry[] = [
+      { name: 'char/Snorlax.safetensors', family: 'other', triggers: [] },
+      { name: 'char/good/Snorlax__-_Pokemon_Illustrious.safetensors', family: 'illustrious', triggers: [] },
+      { name: 'Manster_Manlyster_Art_Style.safetensors', family: 'other', triggers: [] },
+    ];
+    const a = autoStyle({ request: 'make 4 pixel art pictures of Snorlax', checkpoints: real, loras, sfw: true });
+    expect(a.style).toEqual({ model: 'realgood/waiIllustriousSDXL_v170.safetensors', loras: [{ name: 'char/good/Snorlax__-_Pokemon_Illustrious.safetensors', strength: 0.9 }] });
   });
   it('finds the named subject of a request', () => {
     expect(namedSubject('make 4 pictures of Snorlax eating')).toBe('Snorlax');

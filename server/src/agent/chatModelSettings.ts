@@ -30,7 +30,10 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
   // checker unloads → GPU back to ComfyUI. Abliterated so it can see and judge wrongly-made NSFW pictures too.
   pictureChecker: { locked: 'ollama/huihui_ai/qwen3-vl-abliterated:30b-a3b-instruct-q4_K_M', unlocked: 'ollama/huihui_ai/qwen3-vl-abliterated:30b-a3b-instruct-q4_K_M' },
   planner: { locked: 'ollama-cpu/hivemind-desk-cpu:latest', unlocked: 'ollama-cpu/hivemind-desk-unlocked:latest' },
-  fastStep: { locked: 'ollama/qwen3.5:4b', unlocked: 'ollama/qwen3.5:4b' },
+  // Uncensored, non-thinking, native tool calls, fast — a good fast-step for the agent's small steps (the base qwen3.5:4b
+  // was a thinking model: slow to first token and it refused NSFW in unlocked chats). Abliterated, so unlocked work is
+  // never blocked; it only runs mechanical steps (look, copy, test), not the final content.
+  fastStep: { locked: 'ollama/huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M', unlocked: 'ollama/huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M' },
   images: {
     providerId: 'comfyui',
     unet: 'flux-2-klein-9b-fp8.safetensors',

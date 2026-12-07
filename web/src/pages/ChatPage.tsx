@@ -118,6 +118,14 @@ export function ChatPage({ active }: { active: boolean }) {
   const [dragging, setDragging] = useState(false);
   const [height, setHeight] = useState<number>(600);
   const abort = useRef<(() => void) | null>(null);
+  // Auto-continue: a turn that stops for a transient reason (GPU busy, out of tool steps, a stall) is picked up again on
+  // its own, up to a few times, so picture/game work keeps going without a manual ▶ Continue each time. A manual Stop,
+  // and a real question to the user, both block it.
+  const AUTO_CONTINUE_MAX = 4;
+  const autoChain = useRef(0);
+  const userStopped = useRef(false);
+  const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [autoWaiting, setAutoWaiting] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -182,8 +190,20 @@ export function ChatPage({ active }: { active: boolean }) {
     if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   };
 
+  /** Cancel a pending auto-continue (clears the timer; does not by itself block the next one). */
+  const cancelAuto = useCallback(() => {
+    if (autoTimer.current) {
+      clearTimeout(autoTimer.current);
+      autoTimer.current = null;
+    }
+    setAutoWaiting(false);
+  }, []);
+
   /** Stop on the server, so it still saves and sends what it wrote; cut the line only when it doesn't answer. */
   const stop = (hard = false) => {
+    // A manual stop is the user taking over: never auto-continue what they stopped.
+    userStopped.current = true;
+    cancelAuto();
     const cut = abort.current;
     if (!cut) return;
     const id = current?.id;
@@ -201,6 +221,10 @@ export function ChatPage({ active }: { active: boolean }) {
 
   const openChat = async (id: string) => {
     if (busy) stop(true);
+    // Opening a chat is a fresh context: allow auto-continue again (e.g. resume a turn the restart cut off).
+    autoChain.current = 0;
+    userStopped.current = false;
+    cancelAuto();
     try {
       const { chat, messages } = await getChat(id);
       setCurrent(chat);
@@ -281,6 +305,10 @@ export function ChatPage({ active }: { active: boolean }) {
   }, []);
 
   const sendNow = async (text: string, images: string[]) => {
+    // A new message is fresh intent: clear any auto-continue block and budget.
+    autoChain.current = 0;
+    userStopped.current = false;
+    cancelAuto();
     let chat = current;
     if (!chat) {
       try {
@@ -319,6 +347,9 @@ export function ChatPage({ active }: { active: boolean }) {
 
   const retry = (messageId?: string) => {
     if (!current || busy) return;
+    autoChain.current = 0;
+    userStopped.current = false;
+    cancelAuto();
     // Drop the old answer from view right away; the server drops it too.
     setMessages((m) => {
       const idx = messageId ? m.findIndex((x) => x.id === messageId) : m.map((x) => x.role).lastIndexOf('user');
@@ -328,13 +359,49 @@ export function ChatPage({ active }: { active: boolean }) {
     void stream(c, (on) => retryTurn(c.id, on, messageId));
   };
 
-  /** ▶ Continue: keeps the stopped answer and its results; a new turn does only what is left. */
-  const continueFrom = (messageId: string) => {
+  /** ▶ Continue: keeps the stopped answer and its results; a new turn does only what is left. `auto` = fired by the
+   * auto-continue watcher below, not by a click (a click is fresh intent and resets the budget). */
+  const continueFrom = (messageId: string, auto = false) => {
     if (!current || busy) return;
+    if (!auto) {
+      autoChain.current = 0;
+      userStopped.current = false;
+    }
+    cancelAuto();
     const c = current;
-    setMessages((m) => [...m, { id: `tmp-${Date.now()}`, role: 'user', text: '▶ Continue', createdAt: new Date().toISOString() } as StoredMessage]);
+    setMessages((m) => [...m, { id: `tmp-${Date.now()}`, role: 'user', text: auto ? '▶ Continue (auto)' : '▶ Continue', createdAt: new Date().toISOString() } as StoredMessage]);
     void stream(c, (on) => continueTurn(c.id, on, messageId));
   };
+
+  // Keeps going on its own: when a turn stops for a transient reason (so ▶ Continue would show) and the user did not stop
+  // it, pick it up again after a short pause — up to AUTO_CONTINUE_MAX times — so picture/game work does not need a manual
+  // click each time. A real question to the user is NOT "unfinished" (turnUnfinished is false), so this never talks over
+  // one; a finished turn resets the budget; a queued user message wins over auto-continue.
+  useEffect(() => {
+    if (busy || live || queue.length) return;
+    const last = messages.at(-1);
+    if (!last || last.role !== 'assistant') return;
+    if (!turnUnfinished(last)) {
+      autoChain.current = 0;
+      return;
+    }
+    if (userStopped.current || autoChain.current >= AUTO_CONTINUE_MAX) return;
+    setAutoWaiting(true);
+    autoTimer.current = setTimeout(() => {
+      autoTimer.current = null;
+      setAutoWaiting(false);
+      autoChain.current += 1;
+      continueFrom(last.id, true);
+    }, 10_000);
+    return () => {
+      if (autoTimer.current) {
+        clearTimeout(autoTimer.current);
+        autoTimer.current = null;
+      }
+      setAutoWaiting(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, live, messages, queue]);
 
   const patchCurrent = async (body: Parameters<typeof patchChat>[1]) => {
     if (!current) return;
@@ -758,6 +825,22 @@ export function ChatPage({ active }: { active: boolean }) {
                 />
               </div>
             ),
+          )}
+          {/* Auto-continue is waiting to pick a stopped turn back up; the user can stop it and continue by hand instead. */}
+          {autoWaiting && (
+            <div className="flex items-center gap-2 text-xs text-amber-300/90">
+              <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-amber-400" />
+              Continuing automatically ({autoChain.current + 1}/{AUTO_CONTINUE_MAX})…
+              <button
+                className="rounded border border-[#30363d] px-2 py-0.5 text-slate-300 hover:bg-[#21262d]"
+                onClick={() => {
+                  userStopped.current = true;
+                  cancelAuto();
+                }}
+              >
+                Stop
+              </button>
+            </div>
           )}
           {/* A question that never got an answer (the server restarted, the line broke): ask it again in one click. */}
           {!busy && !live && messages.at(-1)?.role === 'user' && !messages.at(-1)!.id.startsWith('tmp-') && (

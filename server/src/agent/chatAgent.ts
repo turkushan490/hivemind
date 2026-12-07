@@ -1592,7 +1592,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // The GPU could not be had: what held it, and the pictures left unchecked (the user is asked at the end).
     let gpuRefused: string | undefined;
     const gpuBusyPics = new Set<number>();
-    const gpuWait = gpuAnswer === 'wait' ? 60 * 60_000 : (deps.gpuWaitMs ?? 10 * 60_000);
+    // Why it used to stop: with no answer yet it waited only 10 min for the GPU, then gave up and asked. Default to a long
+    // wait (like "wait") so the checker keeps an eye on the GPU and picks up when ComfyUI lets go, instead of ending the
+    // turn; explicit cpu/skip already returned above, and web auto-continue is the backstop if the wait still runs out.
+    const gpuWait = gpuAnswer === 'wait' ? 60 * 60_000 : (deps.gpuWaitMs ?? 30 * 60_000);
     const checkPictures = (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void): Promise<PictureVerdict[]> => {
       const run = checkChain.then(() => checkPicturesNow(pics, subject, refN, note));
       checkChain = run.catch(() => undefined);

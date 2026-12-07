@@ -1,6 +1,7 @@
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock } from '@hivemind/shared';
 import { CHAT_MODES, chatModeOf, turnUnfinished } from '@hivemind/shared';
 import { AgentPanel } from '../chat/AgentPanel';
+import { UsagePanel } from '../chat/UsagePanel';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '../notify';
 import { useIsPhone } from '../phone';
@@ -618,6 +619,7 @@ export function ChatPage({ active }: { active: boolean }) {
         </button>
       )}
       {section('Agent', <AgentPanel events={live} skills={current.attachments.filter((a) => a.kind === 'skill').map((a) => a.name)} />)}
+      {section('Usage', <UsagePanel messages={messages} live={live} attachments={current.attachments} />)}
       {section(
         'Model',
         <>

@@ -422,6 +422,48 @@ export function buttonText(b: unknown): string {
   return '';
 }
 
+/** The first top-level {...} in a string that parses as JSON (scans balanced braces, ignoring ones inside strings). */
+function firstJsonObject(s: string): Record<string, unknown> | undefined {
+  for (let start = s.indexOf('{'); start >= 0; start = s.indexOf('{', start + 1)) {
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < s.length; i++) {
+      const ch = s[i];
+      if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; continue; }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}' && --depth === 0) {
+        try { return JSON.parse(s.slice(start, i + 1)) as Record<string, unknown>; } catch { break; }
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Some capable models (the Qwen2.5-Coder family, llama…) write a tool call as plain TEXT instead of a real tool call, so
+ * HiveMind used to ignore it and the agent stalled (Model test flagged these as "tool-call as text"). This rescues one:
+ * if the text holds a {"name":<a real tool>,"arguments":{…}} — bare, fenced in ```json/```tool_call, or wrapped in
+ * <tool_call>…</tool_call> — it is turned into a real call. Only tool names that are actually offered match, so prose
+ * mentioning a tool name is never mistaken for a call.
+ */
+export function toolCallFromText(text: string, toolNames: Set<string>): { id: string; name: string; arguments: string } | undefined {
+  if (!toolNames.size) return undefined;
+  const candidates: string[] = [];
+  for (const m of text.matchAll(/```(?:json|tool_call|tool)?\s*([\s\S]*?)```/gi)) candidates.push(m[1]);
+  for (const m of text.matchAll(/<tool_call>\s*([\s\S]*?)<\/tool_call>/gi)) candidates.push(m[1]);
+  candidates.push(text);
+  for (const c of candidates) {
+    const obj = firstJsonObject(c);
+    if (!obj) continue;
+    const call = (obj.tool_call ?? obj.function ?? obj) as Record<string, unknown>;
+    const name = typeof call.name === 'string' ? call.name : undefined;
+    if (!name || !toolNames.has(name)) continue;
+    const args = call.arguments ?? call.parameters ?? (obj.arguments ?? obj.parameters) ?? {};
+    return { id: `txt_${Date.now()}`, name, arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}) };
+  }
+  return undefined;
+}
+
 function parsePlan(raw: string, fallback: Plan): Plan {
   const j = lastJson(raw) as Partial<Plan> & { count?: unknown };
   if (!Object.keys(j).length) return fallback;
@@ -2416,6 +2458,18 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             },
           ];
           continue;
+        }
+        // A model that wrote its tool call as TEXT instead of a real tool call (Qwen2.5-Coder…): turn that text into a
+        // real call so the agent runs it, instead of ignoring the model and stalling. The streamed JSON is dropped from
+        // the answer (redo) — the tool result is what matters.
+        if (!signal.aborted && !calls.size && tools.length && stepText.trim()) {
+          const fromText = toolCallFromText(stepText, new Set(tools.map((t) => t.def.function.name)));
+          if (fromText) {
+            calls.set(0, fromText);
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: '' };
+            yield { type: 'watch', level: 'info', note: `${short} wrote its tool call as text — running it as ${fromText.name}` };
+          }
         }
         // Still only claims after two reminders: this model's tool calls never arrive. Hand the work to a model that can.
         if (!signal.aborted && !calls.size && tools.length && !toolsRan && !handedOver && ((fakeWork >= 2 && (looped || CLAIMS_WORK.test(stepText))) || (looped && step === 1))) {

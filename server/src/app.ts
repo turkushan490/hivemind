@@ -9,6 +9,7 @@ import { builderRoutes } from './api/builder.js';
 import { chatRoutes } from './api/chat.js';
 import { mapRoutes } from './api/map.js';
 import { chatSettingsRoutes } from './api/chatSettings.js';
+import { modelBenchRoutes } from './api/modelBench.js';
 import { modelTagRoutes } from './api/modelTags.js';
 import { chatRoutes as chatsRoutes, runningTurns } from './api/chats.js';
 import { colibriRoutes } from './api/colibri.js';
@@ -136,6 +137,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   chatRoutes(app);
   mapRoutes(app);
   chatSettingsRoutes(app);
+  modelBenchRoutes(app);
   modelTagRoutes(app);
   fileRoutes(app);
   exportRoutes(app);

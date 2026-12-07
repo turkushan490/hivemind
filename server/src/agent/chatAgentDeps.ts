@@ -39,7 +39,7 @@ const need = (id: string): User => {
 const hiddenOk = (user: User, chat: Chat) => chat.lock === 'unlocked' && isUnlocked(user as Parameters<typeof isUnlocked>[0]);
 
 /** Stream one "providerId/model" through the real provider adapter (same path /v1 uses). */
-async function* streamModel(ownerId: string, modelId: string, req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamChunk> {
+export async function* streamModel(ownerId: string, modelId: string, req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamChunk> {
   const split = splitModelId(modelId);
   if (!split) throw new Error(`No model set (got "${modelId || '(empty)'}") — pick one in Settings → Chat.`);
   const user = need(ownerId);

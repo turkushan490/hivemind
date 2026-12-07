@@ -22,6 +22,7 @@ import { Stats } from './pages/Stats';
 import { SetupWizard } from './pages/SetupWizard';
 import { UsePage } from './pages/UsePage';
 import { ChatPage } from './pages/ChatPage';
+import { ModelBenchPage } from './pages/ModelBenchPage';
 import { useStored } from './stored';
 import { useIsPhone } from './phone';
 import { LabPage } from './lab/LabPage';
@@ -34,7 +35,7 @@ interface Me {
   role: 'admin' | 'user' | 'viewer';
 }
 
-const TABS = { use: 'Use', chat: 'Chat', canvas: 'Workflow', map: 'Map', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', machines: 'Machines', run: 'Quick council', stats: 'Stats', lab: 'Lab', activity: 'Activity', settings: 'Settings', shares: 'Shared links', problems: 'Problems' } as const;
+const TABS = { use: 'Use', chat: 'Chat', canvas: 'Workflow', map: 'Map', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', machines: 'Machines', run: 'Quick council', stats: 'Stats', lab: 'Lab', modelbench: 'Model test', activity: 'Activity', settings: 'Settings', shares: 'Shared links', problems: 'Problems' } as const;
 type Tab = keyof typeof TABS;
 /** Viewers only use canvases and the typed chat. */
 const VIEWER_TABS: Tab[] = ['use', 'chat', 'map', 'activity', 'settings', 'problems'];
@@ -375,6 +376,11 @@ export function App() {
         {opened.has('hivebot') && (
           <div hidden={tab !== 'hivebot'}>
             <HiveBotPage active={tab === 'hivebot'} />
+          </div>
+        )}
+        {opened.has('modelbench') && (
+          <div hidden={tab !== 'modelbench'}>
+            <ModelBenchPage active={tab === 'modelbench'} />
           </div>
         )}
         {opened.has('active') && (

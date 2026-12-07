@@ -882,6 +882,24 @@ const AUTO_LEVEL: Record<ChatLevel, string> = { easy: 'fast', normal: 'normal', 
 const PLAN_NOTE = `PLAN-FIRST MODE: do NOT use tools and do not build anything yet. Write a short numbered plan of what you will make and how (files, steps, models), then ask the user "Shall I go ahead?". When the user's message is an OK to a plan you wrote ("yes", "go", "do it"), carry out that plan with your tools.`;
 const WAIT_NOTE = `WAIT-FOR-PERMISSION MODE: before you use any tool or build anything, say in one or two lines what you are about to do, then ask "OK to go ahead?" and stop. Do NOT act yet. When the user's message is an OK ("yes", "go", "do it"), carry it out with your tools. A plain question with no action needed may be answered directly.`;
 
+/**
+ * A readable record of what a tool step did, so the user can open the step and see it: the arguments that matter (the
+ * search query, the file, the URL, the image prompt) and a slice of what the tool gave back. Kept short.
+ */
+export function stepDetail(name: string, args: Record<string, unknown>, result: string): string {
+  const lines: string[] = [];
+  const show: Record<string, string> = {
+    query: 'Searched for', q: 'Searched for', search: 'Searched for', url: 'Opened', path: 'File', project: 'Project',
+    prompt: 'Prompt', model: 'Model', checkpoint: 'Checkpoint', name: 'Name', command: 'Ran', content: 'Wrote',
+  };
+  for (const [k, label] of Object.entries(show)) {
+    const v = args[k];
+    if (typeof v === 'string' && v.trim()) lines.push(`${label}: ${v.trim().replace(/\s+/g, ' ').slice(0, k === 'content' ? 600 : 300)}`);
+  }
+  const body = (result ?? '').toString().trim().slice(0, 1400);
+  return [lines.join('\n'), body && `→ ${body}`].filter(Boolean).join('\n\n').slice(0, 1800);
+}
+
 /** The pictures made earlier in this chat, numbered in order, with the prompt each came from. */
 export function picturesMadeIn(history: ChatTurnMessage[]): ChatPicture[] {
   const out: ChatPicture[] = [];
@@ -1594,7 +1612,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           notes.push(partNote(i, note));
           helpers.notes[i] = note;
           keep();
-          yield { type: 'tool', name, status: 'done' };
+          yield { type: 'tool', name, status: 'done', detail: note.slice(0, 1800) };
         } catch (e) {
           if (signal.aborted) throw e;
           yield { type: 'tool', name, status: 'error', detail: (e as Error).message };
@@ -2784,7 +2802,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               result = o.r.text;
               progress.tools.push({ label: j.name, result: o.r.text.slice(0, 400), ...(o.r.link && { link: o.r.link }) });
               keep();
-              yield { type: 'tool', name: j.name, status: 'done', ...(o.r.link && { link: o.r.link }) };
+              yield { type: 'tool', name: j.name, status: 'done', detail: stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }) };
               const said = progressLine(j.c.name, j.args, 'done', { pictures: chatPictures.length });
               if (said) yield { type: 'say', text: said };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };

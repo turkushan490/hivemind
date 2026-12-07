@@ -13,7 +13,7 @@
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
-import { chatModeOf, chatPreset, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
+import { chatBehaviorOf, chatModeOf, chatPreset, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { autoStyle, mainFamily, namedSubject, runPictureJob } from './picturePlan.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
@@ -541,7 +541,8 @@ ${chatPictures
         .map((p) => `${p.n}. ${p.path.split('/').pop()}${p.prompt ? ` — ${p.prompt.replace(/\s+/g, ' ').slice(0, 120)}` : ''}`)
         .join('\n')}`,
     );
-  if (chatModeOf(chat.attachments) === 'plan') parts.push(PLAN_NOTE);
+  if (chatBehaviorOf(chat.attachments) === 'plan') parts.push(PLAN_NOTE);
+  else if (chatBehaviorOf(chat.attachments) === 'wait') parts.push(WAIT_NOTE);
   if (helperNotes) parts.push(`Your helpers already worked out these parts. Use them, check them, fix what is wrong, and write the final answer:
 
 ${helperNotes}`);
@@ -879,6 +880,7 @@ export const isKeepGoing = (text: string) => text.length < 160 && KEEP_GOING.tes
 /** Auto mode: what each level means, shown to the user with the pick. */
 const AUTO_LEVEL: Record<ChatLevel, string> = { easy: 'fast', normal: 'normal', hard: 'deep' };
 const PLAN_NOTE = `PLAN-FIRST MODE: do NOT use tools and do not build anything yet. Write a short numbered plan of what you will make and how (files, steps, models), then ask the user "Shall I go ahead?". When the user's message is an OK to a plan you wrote ("yes", "go", "do it"), carry out that plan with your tools.`;
+const WAIT_NOTE = `WAIT-FOR-PERMISSION MODE: before you use any tool or build anything, say in one or two lines what you are about to do, then ask "OK to go ahead?" and stop. Do NOT act yet. When the user's message is an OK ("yes", "go", "do it"), carry it out with your tools. A plain question with no action needed may be answered directly.`;
 
 /** The pictures made earlier in this chat, numbered in order, with the prompt each came from. */
 export function picturesMadeIn(history: ChatTurnMessage[]): ChatPicture[] {
@@ -1273,6 +1275,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const pictures = picturePaths.length && deps.pictures ? deps.pictures(ownerId, picturePaths.slice(0, 4)) : [];
     const chatPictures = picturesMadeIn(input.history);
     const mode: ChatMode = chatModeOf(input.attachments);
+    // The behaviour is separate from the model: auto = just do it, wait = confirm first, ask = ask when unsure, plan =
+    // full plan first. (Old chats that pinned 'plan' as a mode read as the plan behaviour.)
+    const behavior = chatBehaviorOf(input.attachments);
     // A retry of the same message (stopped, failed, or cut off by a restart) goes on from what was already done.
     const progressKey = `${chat.id}:${input.message.id}`;
     const before = deps.progress?.load(progressKey);
@@ -1370,11 +1375,17 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     if (priorLevel) autoLevel = maxLevel(autoLevel, priorLevel);
     level = mode === 'auto' ? autoLevel : MODE_LEVEL[mode];
     if (priorLevel) level = maxLevel(level, priorLevel);
+    // Auto also decides whether to go "ultra" (the deep model PLUS helpers that each work out a part). Only for a
+    // genuinely big coding job, since ultra is slow — a normal question must never be dragged through the helper flow.
+    const autoBig = coding && level === 'hard' && /\b(rebuild|re-?build|from scratch|whole|entire|complete|the (whole|entire|full) (site|app|project|game|thing)|everything|all (of it|three|the))\b/i.test(workText);
+    // The effective MODEL-mode: for a pinned mode it is that; for Auto it is what Auto chose this message (so the UI
+    // shows "fast/normal/deep/ultra", never a vague "auto", and the ultra/steps/thinking logic below reads one value).
+    const effMode: ChatMode = mode === 'auto' ? (autoBig ? 'ultra' : level === 'easy' ? 'fast' : level === 'hard' ? 'deep' : 'normal') : mode;
     model = pinned?.id || settings[lock][level] || settings[lock].normal || planner;
     let reason = pinned
       ? `you attached ${pinned.name}`
       : mode === 'auto'
-        ? `Auto picked ${AUTO_LEVEL[level]} (${level} model): ${priorLevel ? 'continuing the previous answer' : coding ? 'a coding task needs the strong model' : plan.why}`
+        ? `Auto picked ${effMode === 'ultra' ? 'ultra (deep + helpers)' : AUTO_LEVEL[level]} (${level} model): ${priorLevel ? 'continuing the previous answer' : autoBig ? 'a big rebuild — splitting it for the helpers' : coding ? 'a coding task needs the strong model' : plan.why}`
         : priorLevel
           ? `${MODE_LABEL[mode]} mode, kept on the ${level} model to continue the previous answer`
           : `${MODE_LABEL[mode]} mode: ${plan.why}`;
@@ -1382,15 +1393,17 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       reason = `${model} isn't available, used the desk model (${level}: ${plan.why})`;
       model = planner;
     }
-    yield { type: 'model', model, level, reason, mode };
+    yield { type: 'model', model, level, reason, mode: effMode };
 
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
     if (plan.action === 'ask' && (keepGoing || lastAsked || asked)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
     // A messy (dictated or unclear) request is never guessed at: always ask first, with the tasks understood as a list.
-    // Not a small model's call — the planner missed it in a live chat and the run went off on the wrong task.
-    if (!input.job && !cont && !asked && !keepGoing && !lastAsked && (dictated || plan.unclear)) {
+    // In "Ask questions" behaviour the bar is lower: anything that is more than a short, plain message gets a question
+    // first. Not a small model's call — the planner missed it in a live chat and the run went off on the wrong task.
+    const askBehavior = behavior === 'ask' && (coding || plan.unclear || workText.trim().length > 48);
+    if (!input.job && !cont && !asked && !keepGoing && !lastAsked && (dictated || plan.unclear || askBehavior)) {
       const q = askFirst(text, plan);
-      yield { type: 'watch', level: 'info', note: `❓ Asking first — ${plan.unclear || 'the message looks dictated (long, almost no punctuation)'}. Why: guessing at a messy request wastes a long run on the wrong thing.` };
+      yield { type: 'watch', level: 'info', note: `❓ Asking first — ${plan.unclear || (askBehavior ? 'you set “Ask questions”, so I check before a bigger job' : 'the message looks dictated (long, almost no punctuation)')}. Why: guessing wastes a long run on the wrong thing.` };
       yield { type: 'ask', question: q.question, buttons: q.buttons };
       answer = q.question;
       const askedFiles = q.tasks.map((t, i) => taskFiles(t, plan.files?.[i]));
@@ -1528,7 +1541,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
 
     // 2b. Ultra: helpers each work out one part first (same main model), the main model then checks and finishes.
     let helperNotes = '';
-    if (mode === 'ultra' && plan.action === 'answer') {
+    if (effMode === 'ultra' && plan.action === 'answer') {
       // A retry of the same message keeps the parts and the helpers that already finished.
       const saved = progress.helpers?.parts.length ? progress.helpers : undefined;
       if (!saved) yield { type: 'status', text: 'Ultra: splitting the job for the helpers…' };
@@ -1593,7 +1606,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // 3. Answer (+ tools, + 4. check and redo).
     let guard: LoopChecker = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
     // Plan-first mode builds only after an OK to the plan (the user's short yes to the previous answer).
-    const okToPlan = mode === 'plan' && /^\s*(y(es|ep|a)?|ja|ok(ay)?|go( ahead)?|do it|doe maar|sure|prima|goed)\b/i.test(text) && text.length < 80;
+    const okToPlan = (behavior === 'plan' || behavior === 'wait') && /^\s*(y(es|ep|a)?|ja|ok(ay)?|go( ahead)?|do it|doe maar|sure|prima|goed)\b/i.test(text) && text.length < 80;
     // test_site: a vision model looks at the screenshots the browser took and says what a visitor would see wrong.
     const reviewShots = async (shots: { name: string; data: Buffer }[], what: string, sig: AbortSignal) => {
       const viewer = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || planner;
@@ -2100,8 +2113,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       );
     }
     let toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
-    // Auto works like the mode its level stands for: easy = fast, normal = normal, hard = deep.
-    const like: ChatMode = mode === 'auto' ? (level === 'easy' ? 'fast' : level === 'hard' ? 'deep' : 'normal') : mode;
+    // The model-mode Auto actually chose (easy=fast, normal, hard=deep, big job=ultra) or the pinned one.
+    const like: ChatMode = effMode;
     // Site and code work needs room: test, read, fix, test again (12 ran out on two small fixes).
     const maxSteps = like === 'fast' ? 8 : like === 'normal' || like === 'plan' ? 20 : 30;
     const think = like === 'fast' ? false : like === 'deep' || like === 'ultra' ? true : undefined;

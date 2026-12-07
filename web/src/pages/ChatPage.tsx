@@ -1,5 +1,5 @@
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock } from '@hivemind/shared';
-import { CHAT_MODES, chatModeOf, turnUnfinished } from '@hivemind/shared';
+import { CHAT_BEHAVIORS, CHAT_MODES, chatBehaviorOf, chatModeOf, turnUnfinished } from '@hivemind/shared';
 import { AgentPanel } from '../chat/AgentPanel';
 import { UsagePanel } from '../chat/UsagePanel';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -115,6 +115,7 @@ export function ChatPage({ active }: { active: boolean }) {
   const [showLeft, setShowLeft] = useState(!phone);
   const [showRight, setShowRight] = useStored('chatv2.right', true);
   const [modelOpen, setModelOpen] = useState(false);
+  const [behaviorOpen, setBehaviorOpen] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [height, setHeight] = useState<number>(600);
@@ -465,8 +466,8 @@ export function ChatPage({ active }: { active: boolean }) {
     if (!current) return;
     if (a.kind === 'mode' && a.id.startsWith('cmd:')) return void runCommand(a.id.slice(4));
     if (current.attachments.some((x) => x.kind === a.kind && x.id === a.id)) return;
-    // One model and one mode at a time: a new one replaces the old one.
-    const rest = a.kind === 'model' || a.kind === 'mode' ? current.attachments.filter((x) => x.kind !== a.kind) : current.attachments;
+    // One model, one mode and one behaviour at a time: a new one replaces the old one.
+    const rest = a.kind === 'model' || a.kind === 'mode' || a.kind === 'behavior' ? current.attachments.filter((x) => x.kind !== a.kind) : current.attachments;
     void patchCurrent({ attachments: [...rest, a] });
   };
   const removeAttachment = (a: ChatAttachment) => {
@@ -528,7 +529,8 @@ export function ChatPage({ active }: { active: boolean }) {
 
   if (chats === null) return <div ref={root} />;
   const model = current?.attachments.find((a) => a.kind === 'model');
-  const others = current?.attachments.filter((a) => a.kind !== 'model') ?? [];
+  // 'behavior' has its own button by Send; don't also list it among the attached chips.
+  const others = current?.attachments.filter((a) => a.kind !== 'model' && a.kind !== 'behavior') ?? [];
   const lastUserId = [...messages].reverse().find((m) => m.role === 'user')?.id;
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
 
@@ -951,6 +953,46 @@ export function ChatPage({ active }: { active: boolean }) {
               autoFocus={!phone}
             />
             <MicButton onText={(t) => setInput((v) => (v.trim() ? `${v.trimEnd()} ${t}` : t))} />
+            {current && (
+              <div className="relative shrink-0">
+                {(() => {
+                  const b = chatBehaviorOf(current.attachments);
+                  const bIcon = (id: string) => (id === 'wait' ? '✋' : id === 'ask' ? '❓' : id === 'plan' ? '📝' : '🤖');
+                  const bItem = CHAT_BEHAVIORS.find((x) => x.id === b)!;
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        className={`btn-ghost h-11 whitespace-nowrap px-3 ${b !== 'auto' ? 'text-indigo-300' : ''}`}
+                        title={`Behaviour: ${bItem.label} — ${bItem.hint}. Click to change (this only sets how it behaves, not which model).`}
+                        onClick={() => setBehaviorOpen((o) => !o)}
+                      >
+                        {bIcon(b)} {b === 'auto' ? 'Auto' : bItem.label.split(' ')[0]} ▾
+                      </button>
+                      {behaviorOpen && (
+                        <div className="absolute bottom-12 right-0 z-50 w-60 rounded-md border border-[#30363d] bg-[#0d1117] p-1 shadow-xl">
+                          <div className="px-2 py-1 text-[10px] uppercase tracking-wide text-slate-500">How it behaves</div>
+                          {CHAT_BEHAVIORS.map((x) => (
+                            <button
+                              key={x.id}
+                              type="button"
+                              className={`block w-full rounded px-2 py-1.5 text-left text-xs ${x.id === b ? 'bg-indigo-600/25 text-slate-100' : 'text-slate-300 hover:bg-[#161b22]'}`}
+                              onClick={() => {
+                                addAttachment({ kind: 'behavior', id: x.id, name: x.label });
+                                setBehaviorOpen(false);
+                              }}
+                            >
+                              <div className="font-medium">{bIcon(x.id)} {x.label}</div>
+                              <div className="text-[11px] text-slate-500">{x.hint}</div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
+            )}
             {busy && (
               <button type="button" className="btn h-11 shrink-0 bg-red-600 px-4 hover:bg-red-500" onClick={() => stop()} title="Stop this answer">
                 ■ Stop

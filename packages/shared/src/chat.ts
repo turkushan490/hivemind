@@ -9,21 +9,21 @@ export type ChatLevel = 'easy' | 'normal' | 'hard';
 
 /** Something attached to a chat with "/". It stays on the chat (every later turn gets it) until removed. */
 export interface ChatAttachment {
-  kind: 'skill' | 'project' | 'memory' | 'model' | 'workflow' | 'file' | 'mode';
+  kind: 'skill' | 'project' | 'memory' | 'model' | 'workflow' | 'file' | 'mode' | 'behavior';
   id: string;
   name: string;
 }
 
 /**
- * How hard the chat works (picked with "/", kept on the chat as a 'mode' attachment). One main model per chat:
- * fast = the easy-level model, no thinking; normal = the normal-level model; deep = the hard-level model with
+ * The MODEL the chat uses (picked with "/" or the ◆ model button, kept as a 'mode' attachment). One main model per
+ * chat: fast = the easy-level model, no thinking; normal = the normal-level model; deep = the hard-level model with
  * thinking and more room; ultra = deep plus helpers that each work out one part first, checked by the main model;
- * auto = the planner (desk model) picks easy/normal/hard for each message.
+ * auto = the chat picks fast/normal/deep (and ultra for a big job) by itself each message — it ONLY picks the model,
+ * it does not decide to answer or ask; that is the behaviour, below. 'plan' is kept only to read old chats.
  */
 export type ChatMode = 'auto' | 'fast' | 'normal' | 'deep' | 'ultra' | 'plan';
 export const CHAT_MODES: { id: ChatMode; label: string; hint: string }[] = [
-  { id: 'auto', label: 'Auto', hint: 'the desk model picks fast, normal or deep for each message' },
-  { id: 'plan', label: 'Plan first', hint: 'writes a plan and waits for your OK before it does anything' },
+  { id: 'auto', label: 'Auto', hint: 'picks fast, normal, deep (or ultra for a big job) for each message by itself' },
   { id: 'fast', label: 'Fast', hint: 'small quick model, no thinking' },
   { id: 'normal', label: 'Normal', hint: 'the normal model (default)' },
   { id: 'deep', label: 'Deep thinking', hint: 'strongest model, thinks longer' },
@@ -32,6 +32,27 @@ export const CHAT_MODES: { id: ChatMode; label: string; hint: string }[] = [
 export const chatModeOf = (attachments: ChatAttachment[]): ChatMode => {
   const id = [...attachments].reverse().find((a) => a.kind === 'mode')?.id;
   return id === 'auto' || id === 'fast' || id === 'deep' || id === 'ultra' || id === 'plan' ? id : 'normal';
+};
+
+/**
+ * How the chat BEHAVES before it does the work (picked with the button next to send, kept as a 'behavior' attachment),
+ * independent of which model runs: auto = just do the job; wait = say what it will do in a line and wait for your OK
+ * before touching tools/building; ask = ask a question first whenever the request is not completely clear; plan =
+ * write a full numbered plan and wait for your OK.
+ */
+export type ChatBehavior = 'auto' | 'wait' | 'ask' | 'plan';
+export const CHAT_BEHAVIORS: { id: ChatBehavior; label: string; hint: string }[] = [
+  { id: 'auto', label: 'Auto', hint: 'just does the job' },
+  { id: 'wait', label: 'Wait for permission', hint: 'says what it will do and waits for your OK before building' },
+  { id: 'ask', label: 'Ask questions', hint: 'asks a question first whenever it is unsure' },
+  { id: 'plan', label: 'Plan first', hint: 'writes a full plan and waits for your OK' },
+];
+export const chatBehaviorOf = (attachments: ChatAttachment[]): ChatBehavior => {
+  const id = [...attachments].reverse().find((a) => a.kind === 'behavior')?.id;
+  if (id === 'auto' || id === 'wait' || id === 'ask' || id === 'plan') return id;
+  // Old chats carried plan-first as a 'mode' attachment: read it as the plan behaviour.
+  if ([...attachments].reverse().find((a) => a.kind === 'mode')?.id === 'plan') return 'plan';
+  return 'auto';
 };
 
 /** Something a chat made (a workflow, a file, a picture, a skill): offered for deletion with the chat. */

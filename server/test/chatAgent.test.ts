@@ -986,7 +986,8 @@ describe('chat agent — tools', () => {
   it('auto mode: the planner picks the level (and model) for each message', async () => {
     const auto = [{ kind: 'mode', id: 'auto', name: 'Auto' }] as ChatAttachment[];
     const hard = await turn('build me a website', deps({ stream: fakeModels({ plan: '{"level":"hard","action":"answer","why":"code"}' }).stream }), { attachments: auto });
-    expect(hard.find((e) => e.type === 'model')).toMatchObject({ model: 'p/hard', level: 'hard', mode: 'auto' });
+    // Auto now reports the tier it chose (deep for a hard task), not a vague "auto", so the user sees the pick.
+    expect(hard.find((e) => e.type === 'model')).toMatchObject({ model: 'p/hard', level: 'hard', mode: 'deep' });
     expect((hard.find((e) => e.type === 'model') as { reason: string }).reason).toMatch(/^Auto picked deep/);
     const easy = await turn('hi!', deps({ stream: fakeModels({ plan: '{"level":"easy","action":"answer","why":"greeting"}' }).stream }), { attachments: auto });
     expect(easy.find((e) => e.type === 'model')).toMatchObject({ model: 'p/easy', level: 'easy' });

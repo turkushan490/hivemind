@@ -24,8 +24,11 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
     hard: 'colibri/qwen36-35b-opus-abliterated',
   },
   pictureReader: { locked: 'ollama-cpu/hivemind-desk-cpu:latest', unlocked: 'ollama-cpu/hivemind-desk-unlocked:latest' },
-  // Qwen3-VL compares pictures well (reference vs new) and is quick between picture jobs.
-  pictureChecker: { locked: 'ollama/huihui_ai/qwen3-vl-abliterated:8b', unlocked: 'ollama/huihui_ai/qwen3-vl-abliterated:8b' },
+  // A big, uncensored, local vision model: strong enough to actually judge whether the picture looks like its subject
+  // (the 8b passed bad ones — Snorlax that did not look like Snorlax). At ~19.6GB it never fits beside ComfyUI on the
+  // 16GB T4, so the check always swaps the GPU the proper way: ComfyUI unloads → checker loads on the GPU → check →
+  // checker unloads → GPU back to ComfyUI. Abliterated so it can see and judge wrongly-made NSFW pictures too.
+  pictureChecker: { locked: 'ollama/huihui_ai/qwen3-vl-abliterated:30b-a3b-instruct-q4_K_M', unlocked: 'ollama/huihui_ai/qwen3-vl-abliterated:30b-a3b-instruct-q4_K_M' },
   planner: { locked: 'ollama-cpu/hivemind-desk-cpu:latest', unlocked: 'ollama-cpu/hivemind-desk-unlocked:latest' },
   fastStep: { locked: 'ollama/qwen3.5:4b', unlocked: 'ollama/qwen3.5:4b' },
   images: {

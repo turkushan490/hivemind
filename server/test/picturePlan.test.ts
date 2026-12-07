@@ -45,13 +45,18 @@ describe('picking the LoRA and the checkpoint family', () => {
     expect(autoStyle({ request: 'gandalf on a hill', checkpoints: CKPTS, loras: LORAS }).style?.model).toBe('flux1-dev-fp8.safetensors');
     expect(autoStyle({ request: 'ahri smiling', checkpoints: CKPTS, loras: LORAS }).style?.model).toBe('ponyDiffusionV6XL.safetensors');
   });
-  it('no LoRA fits: the family most LoRAs are for (not FLUX); a reference picture keeps FLUX Klein', () => {
+  it('no LoRA fits: the house default is the WAI Illustrious anime model (not FLUX); a reference picture keeps FLUX Klein', () => {
     expect(mainFamily(LORAS, CKPTS)).toBe('illustrious');
     const none = autoStyle({ request: 'a castle at night', checkpoints: CKPTS, loras: LORAS, named: 'Bulbasaur' });
     expect(none.style).toEqual({ model: 'illustrious/waiIllustriousSDXL_v140.safetensors' });
     expect(none.missing).toBe('Bulbasaur');
-    expect(none.note).toMatch(/no installed LoRA fits "Bulbasaur".*not FLUX/);
+    expect(none.note).toMatch(/no installed LoRA fits "Bulbasaur".*standard anime model/);
     expect(autoStyle({ request: 'him at the beach', checkpoints: CKPTS, loras: LORAS, reference: true }).style).toBeUndefined();
+  });
+  it('a photo/realistic request is allowed a realistic checkpoint instead of the anime default', () => {
+    // "realistic" asks for a photo, so the anime house default steps aside and the user's main family is used.
+    const photo = autoStyle({ request: 'a realistic castle at night', checkpoints: CKPTS, loras: LORAS });
+    expect(photo.style?.model).toBe('illustrious/waiIllustriousSDXL_v140.safetensors');
   });
   it('within a family: a plain drawn model for a drawn request (not a few-step realism or NSFW-named one), never an unknown model', () => {
     const real = [

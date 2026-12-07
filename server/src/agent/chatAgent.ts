@@ -1586,10 +1586,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           let lastSay = 0;
           const helperReq: ChatRequest = {
             model,
-            think: true,
+            // No hidden thinking: a helper's whole job is to WRITE its part, so thinking first only adds minutes of
+            // latency per helper on a big model (the main model does the real reasoning when it checks and integrates).
+            think: false,
             maxTokens: 3000,
             messages: foldSystem([
-              { role: 'system', content: `${BASE}\n\nYou are one helper of several. Work out ONLY your part, thoroughly and concretely (code, text, facts, steps). No intro, no tools.` },
+              { role: 'system', content: `${BASE}\n\nYou are one helper of several. Write out ONLY your part, straight away, concretely (code, text, facts, steps) — no hidden reasoning, no intro, no tools. Just the worked-out part.` },
               ...historyMessages(input.history).slice(-8),
               { role: 'user', content: `The user's request: ${text}\n\nYOUR PART: ${parts[i]}` },
             ]),
@@ -1604,7 +1606,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 type: 'status',
                 text: out
                   ? `Helper ${i + 1} of ${parts.length} is writing… ${out.length.toLocaleString('en')} characters · ${took(Date.now() - hStart)}`
-                  : `Helper ${i + 1} of ${parts.length} is thinking… ${took(Date.now() - hStart)}`,
+                  : `Helper ${i + 1} of ${parts.length} is starting… ${took(Date.now() - hStart)}`,
               };
             }
           }

@@ -373,12 +373,24 @@ export function picturesForWork(text: string): boolean {
   return PICTURES_IF_NEEDED.test(t) || t.length > 240;
 }
 
+/**
+ * A coding / rebuild / fix task: it always needs the strong model, even when the message is tiny (a "make it again"
+ * redo of a whole project). Detected from the words; the chat agent also looks at the context (attachments, code
+ * blocks, earlier file edits) on top of this.
+ */
+const CODING_TASK =
+  /\b(re-?build|rebuild|rebuilt|fix|fixes|fixed|fixing|broke|broken|\bbug\b|bugs|debug\w*|refactor\w*|implement\w*|\bcode\b|coding|website|web ?page|webpage|\bsite\b|project|game|\bapp\b|script|function|component|compile|deploy|frontend|backend|\berror\b|errors|build|builds|building|\bredo\b|make it (?:work|again)|try again|html|css|javascript|typescript)\b|\.(?:html?|css|js|ts|jsx|tsx|py|json|java|go|rb|php|cpp|rs)\b/i;
+export function isCodingTask(text: string): boolean {
+  return CODING_TASK.test(text.trim());
+}
+
 export function heuristicPlan(text: string, hasSkills: boolean): Plan {
   const t = text.trim();
   const forWork = PICTURE_ASK.test(t) && picturesForWork(t);
   const images = PICTURE_ASK.test(t) && !saysNoPictures(t) && !forWork;
   const count = countIn(t) ?? 1;
-  const hard = /\b(prove|architect\w*|refactor|debug\w*|algorithm|concurren\w*|security|vulnerab\w*|benchmark|distributed|step[- ]by[- ]step)\b/i.test(t) || t.length > 1500;
+  // A coding/rebuild/fix task is hard work for the strong model, however short the message is.
+  const hard = isCodingTask(t) || /\b(prove|architect\w*|refactor|debug\w*|algorithm|concurren\w*|security|vulnerab\w*|benchmark|distributed|step[- ]by[- ]step)\b/i.test(t) || t.length > 1500;
   const easy = !hasSkills && !images && (t.length <= 24 || /^(hi|hey|hello|yo|thanks|thank you|ok|okay|yes|no|sure|cool)\b/i.test(t));
   return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, why: saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
 }
@@ -781,8 +793,39 @@ const LORA_WORTHY = /\b(character|pok[eé]mon|anime|manga|cartoon|game|style|lor
 
 const CLAIMS_WORK = /✅|\b(i(?:'ve| have)?\s+(?:created|made|written|built|wrote|added|copied|updated|saved)|(?:was|were|has been|have been)\s+(?:created|made|written|built|added|copied|saved)|what was created|files? created|live preview|\/api\/projects\/preview\/)/i;
 
+/**
+ * The answer CLAIMS it tested, ran, verified, checked, built, fixed or rebuilt something (the 2026-12 "I fixed it…
+ * testing now…" that called ZERO tools). On a code task that needs tools, such a claim with no tool call means nothing
+ * really happened.
+ */
+const CLAIMED_ACTION = /\b(?:i'?ll|i will|let me|now|i'?m|going to|then)?\s*(test|run|verify|check|build|fix|rebuild|debug)(?:ing|s|ed|'?s)?\b/i;
+export function claimsUntakenAction(text: string): boolean {
+  const t = stripToolNote(text).trim();
+  return !!t && CLAIMED_ACTION.test(t);
+}
+/** The verb the answer claimed ("test", "fix", …), for the "it said it would <x> but ran nothing" note. */
+export function claimedActionWord(text: string): string {
+  const m = CLAIMED_ACTION.exec(stripToolNote(text));
+  return m ? m[1].toLowerCase() : 'do it';
+}
+
+/** easy < normal < hard: the higher of two levels (a turn never silently drops below the one it continues). */
+const LEVEL_RANK: Record<ChatLevel, number> = { easy: 0, normal: 1, hard: 2 };
+export function maxLevel(a: ChatLevel, b: ChatLevel): ChatLevel {
+  return LEVEL_RANK[a] >= LEVEL_RANK[b] ? a : b;
+}
+
+/** The stronger tier to retry a bad result on (the chat's hard model), or undefined when the model is already it. */
+export function strongerModel(settings: ChatModelSettings, lock: 'locked' | 'unlocked', current: string): string | undefined {
+  const hard = settings[lock].hard;
+  return hard && hard !== current ? hard : undefined;
+}
+
 /** The context window a chat turn asks for (Ollama's num_ctx; others ignore it). */
 export const CHAT_CONTEXT = 32768;
+
+/** Above this many estimated prompt tokens (~75% of the window) the older history is summarised to make room. */
+export const COMPACT_THRESHOLD = Math.round(CHAT_CONTEXT * 0.75);
 
 const MODE_LEVEL: Record<ChatMode, ChatLevel> = { auto: 'normal', fast: 'easy', normal: 'normal', deep: 'hard', ultra: 'hard', plan: 'normal' };
 const MODE_LABEL: Record<ChatMode, string> = { auto: 'Auto', fast: 'Fast', normal: 'Normal', deep: 'Deep thinking', ultra: 'Ultra', plan: 'Plan first' };
@@ -1261,18 +1304,36 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       }
     }
 
+    // A — RIGHT MODEL FOR THE JOB, AND DON'T DOWNGRADE. A coding/rebuild/fix task needs the strong model, however short
+    // the message is (a "make it again" redo of a whole project). Detected from the words, from what is attached (code
+    // files, a project, a workflow), from code blocks in the message, or from file edits earlier in the chat.
+    const coding =
+      isCodingTask(workText) ||
+      input.attachments.some((a) => a.kind === 'project' || a.kind === 'file' || a.kind === 'workflow') ||
+      /```/.test(text) ||
+      input.history.some((m) => m.role === 'assistant' && ((m as { events?: ChatEvent[] }).events ?? []).some((e) => e.type === 'tool' && /\b(file|project|code|site|html|css|js)\b/i.test(e.name)));
+
     // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
     // normal level, deep/ultra = hard level). The model does not jump between messages, so the chat stays consistent.
     const pinned = [...input.attachments].reverse().find((a) => a.kind === 'model');
     // Auto: the planner's level for this message ("keep going" stays on the level of the work it continues).
-    const autoLevel: ChatLevel = keepGoing && lastAssistant?.meta?.level ? lastAssistant.meta.level : plan.level;
+    let autoLevel: ChatLevel = keepGoing && lastAssistant?.meta?.level ? lastAssistant.meta.level : plan.level;
+    // In Auto, a coding task is at least "hard": a short message must never route a whole project to a tiny model.
+    if (coding) autoLevel = maxLevel(autoLevel, 'hard');
+    // A Continue/redo inherits the level of the turn it picks up when that was higher — a project never silently drops
+    // to a 4B mid-stream. This holds in every mode, not just Auto.
+    const priorLevel = (cont || keepGoing) && lastAssistant?.meta?.level ? lastAssistant.meta.level : undefined;
+    if (priorLevel) autoLevel = maxLevel(autoLevel, priorLevel);
     level = mode === 'auto' ? autoLevel : MODE_LEVEL[mode];
+    if (priorLevel) level = maxLevel(level, priorLevel);
     model = pinned?.id || settings[lock][level] || settings[lock].normal || planner;
     let reason = pinned
       ? `you attached ${pinned.name}`
       : mode === 'auto'
-        ? `Auto picked ${AUTO_LEVEL[level]} (${level} model): ${keepGoing && lastAssistant?.meta?.level ? 'continuing the previous answer' : plan.why}`
-        : `${MODE_LABEL[mode]} mode: ${plan.why}`;
+        ? `Auto picked ${AUTO_LEVEL[level]} (${level} model): ${priorLevel ? 'continuing the previous answer' : coding ? 'a coding task needs the strong model' : plan.why}`
+        : priorLevel
+          ? `${MODE_LABEL[mode]} mode, kept on the ${level} model to continue the previous answer`
+          : `${MODE_LABEL[mode]} mode: ${plan.why}`;
     if (!pinned && deps.available && !(await deps.available(ownerId, model).catch(() => false))) {
       reason = `${model} isn't available, used the desk model (${level}: ${plan.why})`;
       model = planner;
@@ -1512,8 +1573,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         collect(deps, ownerId, coder ?? model, { model: coder ?? model, think: false, temperature: 0.2, maxTokens: 16000, messages: [{ role: 'system', content: CODER_SYSTEM }, { role: 'user', content: prompt }] }, sig),
     };
     const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, writeCode }) : [];
-    // A job running next to others may not write their files.
-    const tools = input.job?.theirs?.length ? guardJobWrites(allTools, input.job.theirs) : allTools;
+    // A job running next to others may not write their files. ('let': an escalation (B) rebuilds the tools for the stronger model.)
+    let tools = input.job?.theirs?.length ? guardJobWrites(allTools, input.job.theirs) : allTools;
     // A model that could not call tools earlier: work that needs tools goes straight to one that can.
     if (!NO_TOOLS.size && deps.noTools) {
       try {
@@ -1991,7 +2052,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         },
       );
     }
-    const toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+    let toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     // Auto works like the mode its level stands for: easy = fast, normal = normal, hard = deep.
     const like: ChatMode = mode === 'auto' ? (level === 'easy' ? 'fast' : level === 'hard' ? 'deep' : 'normal') : mode;
     // Site and code work needs room: test, read, fix, test again (12 ran out on two small fixes).
@@ -2019,9 +2080,29 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const gpuNote = gpuAnswer
       ? `\n\nTHE USER ANSWERED THE GPU QUESTION: ${gpuAnswer === 'wait' ? 'wait for the GPU' : gpuAnswer === 'cpu' ? 'check on the CPU (slow is fine)' : 'skip the picture check'}. Your last answer says which pictures could not be checked: call check_picture for each of them now${gpuAnswer === 'skip' ? ' (the check is skipped, so they count as fine)' : ''}, then go on with whatever was still left of the task.`
       : '';
+    // D — AUTO-COMPRESS CONTEXT. When the history plus what is attached would fill most of the model's window, summarise
+    // the older messages (summarizeHistory already exists) and fold them into one 'summary' message so the live prompt
+    // stays under budget. The last couple of messages stay whole (the user usually refers to them).
+    let turnHistory = input.history;
+    {
+      const attachChars = ctx.skills.reduce((n, s) => n + s.text.length, 0) + ctx.notes.reduce((n, nt) => n + nt.text.length, 0);
+      const estTokens = historyTokens(turnHistory) + Math.round((text.length + attachChars) / 4);
+      if (estTokens > COMPACT_THRESHOLD && turnHistory.length > 2) {
+        const recent = turnHistory.slice(-2);
+        const older = turnHistory.slice(0, -2);
+        if (older.length) {
+          yield { type: 'status', text: 'The conversation got long — summarising the earlier messages to make room…' };
+          const summaryText = await summarizeHistory(deps, ownerId, planner, older, signal).catch(() => '');
+          if (summaryText.trim()) {
+            turnHistory = [{ id: randomUUID(), role: 'summary', text: summaryText, createdAt: new Date().toISOString() }, ...recent];
+            yield { type: 'watch', level: 'info', note: `Memory was about ${Math.round(estTokens / 1024)}k tokens — summarised ${older.length} earlier message${older.length > 1 ? 's' : ''} to stay under ${Math.round(COMPACT_THRESHOLD / 1024)}k` };
+          }
+        }
+      }
+    }
     const base: ChatMessage[] = [
       { role: 'system', content: systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) + resumeNote + continueNote + contNote + gpuNote },
-      ...historyMessages(input.history),
+      ...historyMessages(turnHistory),
       // Right before the message: small models drift into the language of an earlier answer otherwise.
       { role: 'system', content: 'Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.' },
       {
@@ -2036,7 +2117,6 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const mustCheck = checkSkills || plan.action === 'images';
     const size = deps.modelSize ? await deps.modelSize(ownerId, model).catch(() => undefined) : undefined;
     const sizeNote = size ? ` (${(size / 1024 ** 3).toFixed(1)} GB)` : '';
-    let messages = base;
     // Say the plan before building (tool work only, not on a Continue: that one says what is left).
     const said = tools.length && !cont ? planLine(plan) : undefined;
     if (said) yield { type: 'say', text: said };
@@ -2045,6 +2125,22 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       answer = `Making the ${reusePrompts.length} missing picture${reusePrompts.length > 1 ? 's' : ''} (${cont!.madeImages} ${cont!.madeImages === 1 ? 'was' : 'were'} already made) with the prompts written before.`;
       yield { type: 'token', text: answer };
     }
+    // B — ESCALATE ON A BAD RESULT. Run the answer; if it fails the skill check or claims work it never ran (see C),
+    // retry ONCE on the stronger tier. One escalation only, so cost cannot run away; a pinned model is never swapped.
+    const strongerTier = pinned ? undefined : strongerModel(settings, lock, model);
+    let escalated = false;
+    escalation: for (;;) {
+      const canEscalate = !escalated && !!strongerTier && strongerTier !== model && !NO_TOOLS.has(strongerTier);
+      // Set when the answer ended claiming an action (test/run/fix/build…) while no tool ran at all (C).
+      let claimedNoTools = false;
+      let messages = base;
+      if (!reusePrompts) {
+        answer = '';
+        verified = undefined;
+        stuckButtons = undefined;
+      }
+      // Each tier starts with a clean loop guard: the stronger model's repeats are judged on their own, not against the first.
+      if (escalated) guard = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
     for (let attempt = 1; attempt <= (reusePrompts ? 0 : 3); attempt++) {
       yield { type: 'status', text: attempt > 1 ? `Writing it again (try ${attempt} of 3)…` : 'Writing…' };
       answer = '';
@@ -2097,6 +2193,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let siteProblems = false;
       let siteNudges = 0;
       let claimNudges = 0;
+      // C — it claimed it tested/ran/fixed/built something while calling NO tool: once, we make it actually do it.
+      let ranNothingNudges = 0;
       const nudges: string[] = [];
       const skillNames = ctx.skills.map((s) => s.name);
       const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && { step, maxSteps: limit }), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
@@ -2523,6 +2621,33 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           }
           leftOver = 'it still described work it had not done';
         }
+        // C — REAL COMPLETION CHECK. A coding task that ends its turn claiming it tested, ran, verified, fixed or built
+        // something while it called NO tool at all: nothing happened (the 2026-12 "I fixed it… testing now"). Re-prompt it
+        // ONCE to actually run the tool (test_site for a site); if it still runs nothing, mark it unfinished so the
+        // escalation (B) / ▶ Continue picks it up. Runs after the promise check above, which owns the tool-call-as-text case.
+        if (!signal.aborted && !looped && !calls.size && tools.length && !toolsRan && coding && !leftOver && claimsUntakenAction(stepText)) {
+          if (ranNothingNudges < 1 && roomForMore(step)) {
+            ranNothingNudges++;
+            const hasTest = tools.some((t) => t.def.function.name === 'test_site');
+            yield { type: 'watch', level: 'warn', note: `It wrote that it would ${claimedActionWord(stepText)} something but called no tool — telling it to actually do it now` };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              {
+                role: 'user',
+                content: `You wrote that you tested, ran, fixed or built something, but you called no tool, so nothing actually happened. Do it now with real tool calls${
+                  hasTest ? ': write or change the files, then call test_site to check the site and fix what it reports' : ''
+                }. Write the final answer only once the tools have really done the work — no promises.`,
+              },
+            ];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'it claimed work it never ran — doing it for real now' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+          leftOver = `it said it would ${claimedActionWord(stepText)} but ran nothing`;
+          claimedNoTools = true;
+        }
         if (signal.aborted || looped || !calls.size) {
           endedClean = !calls.size;
           break;
@@ -2666,7 +2791,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       // Pictures the GPU could not check: never ground through on the CPU — the user decides.
       const gpuLeft = gpuRefused ? [...uncheckedPics].filter((n) => gpuBusyPics.has(n)) : [];
       if (gpuLeft.length && !signal.aborted && !leftOver) leftOver = gpuBusyLine(gpuRefused!, gpuLeft);
-      if (leftOver && !signal.aborted) {
+      // A claim-of-work-it-never-ran (C) that a stronger model could get right: escalate (B) instead of ending here, so
+      // the user does not even see the dead-end. (A busy GPU or out-of-steps is not a model problem — never escalate those.)
+      const escalateNow = canEscalate && claimedNoTools && !gpuLeft.length;
+      if (leftOver && !signal.aborted && !escalateNow) {
         yield { type: 'watch', level: 'warn', note: `Not finished: ${leftOver} — ▶ Continue picks it up` };
         const line = `${answer.trim() ? '\n\n' : ''}**Not finished:** ${leftOver}. Press ▶ Continue to pick it up.`;
         answer += line;
@@ -2740,6 +2868,27 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         { role: 'assistant', content: answer },
         { role: 'user', content: `Your answer breaks the rules:\n- ${problems.join('\n- ')}\nWrite the WHOLE answer again so it follows the attached skills exactly. Only the new answer, no apology.` },
       ];
+    }
+      // B — the result was bad (failed the skill check, or claimed work it never ran): retry once on the stronger model.
+      const bad = verified === false || claimedNoTools;
+      if (!signal.aborted && canEscalate && bad) {
+        escalated = true;
+        const from = short(model);
+        model = strongerTier!;
+        coder = undefined;
+        // Rebuild the tools for the new model and drop the team's write_code handoff (one strong model does it all now).
+        if (tools.length && deps.tools) {
+          let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, writeCode });
+          if (input.job?.theirs?.length) rebuilt = guardJobWrites(rebuilt, input.job.theirs);
+          for (let i = rebuilt.length - 1; i >= 0; i--) if (rebuilt[i].def.function.name === 'write_code') rebuilt.splice(i, 1);
+          tools = rebuilt;
+          toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+        }
+        yield { type: 'watch', level: 'warn', note: `That was not right on ${from} — retrying on the stronger model ${short(model)}` };
+        yield { type: 'model', model, level, reason: `that was not right — retrying on ${short(model)}`, mode };
+        continue escalation;
+      }
+      break;
     }
     if (stats) yield { type: 'stats', stats };
 

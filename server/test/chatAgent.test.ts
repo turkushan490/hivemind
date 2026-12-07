@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { creativeAsk, gpuChoice, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { creativeAsk, gpuChoice, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, isCodingTask, maxLevel, strongerModel, claimsUntakenAction, COMPACT_THRESHOLD, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
 import { RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
@@ -1626,5 +1626,115 @@ describe('chat agent — talks with the user', () => {
     expect(message.meta?.buttons).toEqual(ask.buttons);
     expect(turnUnfinished({ ...message, events: evs })).toMatch(/^It stopped with work left/);
     expect(stuckChoices('job1 still ran')).toContain('Skip the pictures for now and finish the rest');
+  });
+});
+
+describe('chat agent — the four coupled fixes (right model, escalate, real completion, compact)', () => {
+  const codeTools = (log: string[] = []): AgentTool[] => [
+    { def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } }, label: (a) => `Writing ${String(a.path)}`, run: async (a) => (log.push(`write ${String(a.path)}`), { text: 'Wrote it' }) },
+    { def: { type: 'function', function: { name: 'test_site', parameters: { type: 'object', properties: {} } } }, label: () => 'Testing the site', run: async () => (log.push('test'), { text: 'test_site: no visible problems' }) },
+  ];
+  const models = (evs: ChatEvent[]) => evs.filter((e): e is Extract<ChatEvent, { type: 'model' }> => e.type === 'model').map((e) => e.model);
+  const notes = (evs: ChatEvent[]) => evs.filter((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch').map((e) => e.note);
+
+  // A — right model for the job, and don't downgrade.
+  it('A: a short coding/rebuild message picks the strong model in Auto, and a Continue never downgrades', async () => {
+    expect(isCodingTask('make it again')).toBe(true);
+    expect(isCodingTask('rebuild my project')).toBe(true);
+    expect(isCodingTask('what is the weather today')).toBe(false);
+    expect(maxLevel('easy', 'hard')).toBe('hard');
+    expect(maxLevel('hard', 'normal')).toBe('hard');
+
+    // The planner rates a short redo "normal", but a rebuild always gets the strong (hard) model in Auto.
+    const auto = [{ kind: 'mode', id: 'auto', name: 'Auto' }] as ChatAttachment[];
+    const m = fakeModels({ plan: '{"level":"normal","action":"answer","why":"short"}', answers: ['ok'] });
+    const evs = await turn('make it again', deps({ stream: m.stream }), { attachments: auto });
+    expect(evs.find((e) => e.type === 'model')).toMatchObject({ model: 'p/hard', level: 'hard' });
+
+    // A Continue inherits the prior turn's higher level even when the fresh plan is lower (and the request is not coding).
+    const prevUser = msg('user', 'write me a long poem');
+    const prev = { ...msg('assistant', 'Half the poem'), meta: { level: 'hard' as const } };
+    const c = fakeModels({ plan: '{"level":"easy","action":"answer","why":"short"}', answers: ['the rest of the poem'] });
+    const cevs = await collect(
+      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: [], signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
+      deps({ stream: c.stream }),
+    );
+    expect(cevs.find((e) => e.type === 'model')).toMatchObject({ level: 'hard', model: 'p/hard' });
+  });
+
+  // B — escalate on a bad result (failed verification).
+  it('B: a failed skill check escalates once to the stronger model', async () => {
+    expect(strongerModel(SETTINGS, 'locked', 'p/normal')).toBe('p/hard');
+    expect(strongerModel(SETTINGS, 'locked', 'p/hard')).toBeUndefined();
+    const m = fakeModels({ answers: ['bad'], verify: ['{"ok":false,"problems":["still wrong"]}'] });
+    const evs = await turn('make a prompt', deps({ stream: m.stream, context: async () => SKILL }));
+    expect(models(evs)).toEqual(['p/normal', 'p/hard']); // escalated exactly once
+    expect(notes(evs).some((n) => /retrying on the stronger model hard/.test(n))).toBe(true);
+    expect(done(evs).message.meta?.model).toBe('p/hard');
+  });
+
+  // B — escalate on a bad result (claimed work but no tool call).
+  it('B: a claim of work with no tool call escalates once to the stronger model', async () => {
+    let n = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId) {
+      if (modelId === 'p/plan') {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+        yield { type: 'done' };
+        return;
+      }
+      yield { type: 'token', text: `I fixed the project and I'm testing it now (step ${n++}).` };
+      yield { type: 'done' };
+    };
+    const evs = await turn('rebuild my project', deps({ stream, tools: () => codeTools() }));
+    expect(models(evs)).toEqual(['p/normal', 'p/hard']);
+    expect(notes(evs).filter((n) => /retrying on the stronger model/.test(n))).toHaveLength(1);
+    expect(done(evs).message.text).toMatch(/Not finished/);
+  });
+
+  // C — real completion check: a "testing now" with no tool call is re-prompted, then unfinished.
+  it('C: a "testing now" claim with no tool call is re-prompted and ends unfinished', async () => {
+    expect(claimsUntakenAction('All good — testing it now.')).toBe(true);
+    expect(claimsUntakenAction('Here is a poem about the sea.')).toBe(false);
+    const seen: string[] = [];
+    let n = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (modelId === 'p/plan') {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+        yield { type: 'done' };
+        return;
+      }
+      seen.push(String(req.messages.at(-1)!.content));
+      yield { type: 'token', text: `All good — testing it now (step ${n++}).` };
+      yield { type: 'done' };
+    };
+    // Deep mode runs on the strongest model already, so there is nothing stronger to escalate to: it ends unfinished.
+    const evs = await turn('fix the game', deps({ stream, tools: () => codeTools() }), { attachments: [{ kind: 'mode', id: 'deep', name: 'Deep thinking' }] });
+    expect(notes(evs).some((n) => /called no tool — telling it to actually do it now/.test(n))).toBe(true);
+    expect(seen.some((c) => /you called no tool, so nothing actually happened/.test(c))).toBe(true);
+    expect(notes(evs).some((n) => /Not finished: it said it would test but ran nothing/.test(n))).toBe(true);
+    expect(done(evs).message.text).toMatch(/Not finished/);
+    expect(models(evs)).toHaveLength(1); // no escalation: already the strongest
+  });
+
+  // D — auto-compress context.
+  it('D: a big history is summarised so the live prompt stays under budget', async () => {
+    const big = Array.from({ length: 24 }, (_, i) => msg(i % 2 ? 'assistant' : 'user', 'x'.repeat(6000) + ` message ${i}`));
+    const reqs: { modelId: string; req: ChatRequest }[] = [];
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      reqs.push({ modelId, req });
+      const sys = String(req.messages[0]?.content ?? '');
+      if (sys.startsWith('You plan ONE turn')) yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      else if (sys.startsWith('Summarise this conversation')) yield { type: 'token', text: 'Short summary of the earlier chat.' };
+      else yield { type: 'token', text: 'answer' };
+      yield { type: 'done' };
+    };
+    const evs = await turn('what should we do next', deps({ stream }), { history: big });
+    // The summariser ran.
+    expect(reqs.some((r) => String(r.req.messages[0]?.content ?? '').startsWith('Summarise this conversation'))).toBe(true);
+    expect(notes(evs).some((n) => /summarised \d+ earlier messages/.test(n))).toBe(true);
+    // The assembled answer prompt is well under the threshold (not the ~36k tokens the raw history would be).
+    const answerReq = reqs.find((r) => isAnswer(r, 'p/normal'))!.req;
+    const estTokens = answerReq.messages.reduce((n, mm) => n + String(mm.content).length, 0) / 4;
+    expect(estTokens).toBeLessThan(COMPACT_THRESHOLD);
   });
 });

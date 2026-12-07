@@ -2869,7 +2869,15 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       }
       stats = stat(model, t0, firstAt, outTokens, inTokens, genMs || undefined);
       if (signal.aborted) throw new Error('Stopped');
-      if (!answer.trim()) throw new Error(`${model} gave an empty answer${looped ? ' (it was looping)' : ''}`);
+      if (!answer.trim()) {
+        // An empty answer is a model failure. Escalate to the stronger tier once (B) instead of dead-ending on a weak
+        // model the user would just keep re-continuing (the Snorlax loop). Only error out when there is nothing stronger.
+        if (canEscalate && !escalated) {
+          verified = false;
+          break;
+        }
+        throw new Error(`${model} gave an empty answer${looped ? ' (it was looping)' : ''}`);
+      }
 
       // Pictures need prompts: a missing block is a broken rule even without a skill.
       const blocks = plan.action === 'images' ? promptBlocks(answer) : [];

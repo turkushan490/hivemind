@@ -101,15 +101,20 @@ export function matchLoras(request: string, loras: LoraEntry[]): LoraMatch[] {
 const DRAWN = /cartoon|anime|manga|pixel|pok[eé]mon|chibi|sprite|game asset|illustration|drawn|drawing|comic|kawaii|cute/i;
 const PHOTO = /\bphoto|realistic|real life|photoreal/i;
 
-/** How well a checkpoint suits a request: plain full models first, a drawn look for drawn requests, SFW-named in SFW chats. */
+/** How well a checkpoint suits a request: the house look is drawn/anime (WAI Illustrious) unless a photo is asked for. */
 function suits(c: string, request: string, sfw: boolean): number {
   let n = 0;
   if (/inpaint|refiner|vae/i.test(c)) n -= 10;
   // Few-step distilled models need their own steps/CFG: not with the normal settings.
-  if (/dmd|lightning|turbo|hyper|lcm/i.test(c)) n -= 4;
+  if (/dmd|lightning|turbo|hyper|lcm|distill|\d+\s?step/i.test(c)) n -= 4;
   const real = /realis|\breal\b|photo|(?:^|\/)irl\//i.test(c);
-  if (real && DRAWN.test(request) && !PHOTO.test(request)) n -= 3;
-  if (real && PHOTO.test(request)) n += 2;
+  const wantsPhoto = PHOTO.test(request);
+  // The default look is drawn/anime. A realistic checkpoint is only chosen when the request actually asks for a photo;
+  // otherwise it is penalised so an anime/illustrious model wins by default (the user does not want realistic images).
+  if (real && !wantsPhoto) n -= 3;
+  if (real && wantsPhoto) n += 2;
+  // WAI Illustrious (and other illustrious/noob anime bases) are the house standard for any drawn / default request.
+  if (/wai|illustrious|noob/i.test(c) && !wantsPhoto) n += 2;
   if (sfw && /porn|nsfw|hentai|unholy|lewd|xxx/i.test(c)) n -= 3;
   return n;
 }
@@ -177,6 +182,12 @@ export function autoStyle(o: { request: string; checkpoints: string[]; loras: Lo
   const missing = o.named;
   const why = matches.length ? `the fitting LoRA (${short(matches[0].lora.name)}) has no checkpoint of its family installed` : `no installed LoRA fits${missing ? ` "${missing}"` : ' this request'}`;
   if (o.reference) return { triggers: [], note: `${why} — FLUX Klein draws it, because only it keeps the character of your reference picture`, ...(missing && { missing }) };
+  // No LoRA fits: the house default is WAI Illustrious (anime), unless the request asks for a photo — then the user's
+  // main family (which may be a realistic checkpoint) is used instead.
+  if (!PHOTO.test(o.request)) {
+    const house = checkpointFor('illustrious', o.checkpoints, pick);
+    if (house) return { style: { model: house.name }, triggers: [], note: `${why} — using ${short(house.name)}, the standard anime model (say “photo” or “realistic” for a photoreal model instead)`, ...(missing && { missing }) };
+  }
   const fam = mainFamily(o.loras, o.checkpoints);
   const ck = fam ? checkpointFor(fam, o.checkpoints, pick) : undefined;
   if (ck && fam !== 'flux')

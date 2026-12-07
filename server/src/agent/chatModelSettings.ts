@@ -24,11 +24,11 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
     hard: 'colibri/qwen36-35b-opus-abliterated',
   },
   pictureReader: { locked: 'ollama-cpu/hivemind-desk-cpu:latest', unlocked: 'ollama-cpu/hivemind-desk-unlocked:latest' },
-  // A big, uncensored, local vision model: strong enough to actually judge whether the picture looks like its subject
-  // (the 8b passed bad ones — Snorlax that did not look like Snorlax). At ~19.6GB it never fits beside ComfyUI on the
-  // 16GB T4, so the check always swaps the GPU the proper way: ComfyUI unloads → checker loads on the GPU → check →
-  // checker unloads → GPU back to ComfyUI. Abliterated so it can see and judge wrongly-made NSFW pictures too.
-  pictureChecker: { locked: 'ollama/huihui_ai/qwen3-vl-abliterated:30b-a3b-instruct-q4_K_M', unlocked: 'ollama/huihui_ai/qwen3-vl-abliterated:30b-a3b-instruct-q4_K_M' },
+  // An uncensored, local vision model that RELIABLY fits the GPU. The 30b-a3b (19.6GB) does not fit the 16GB T4 — it
+  // spills to CPU and hangs ("stuck"), so the check never finishes and pictures pass unchecked. At ~6.1GB the 8b loads
+  // in seconds after ComfyUI unloads, judges the picture, and unloads again. Abliterated so it can also see and judge
+  // wrongly-made NSFW pictures. Swap flow: ComfyUI unloads → checker loads → check → checker unloads → GPU back.
+  pictureChecker: { locked: 'ollama/huihui_ai/qwen3-vl-abliterated:8b', unlocked: 'ollama/huihui_ai/qwen3-vl-abliterated:8b' },
   planner: { locked: 'ollama-cpu/hivemind-desk-cpu:latest', unlocked: 'ollama-cpu/hivemind-desk-unlocked:latest' },
   // Uncensored, non-thinking, native tool calls, fast — a good fast-step for the agent's small steps (the base qwen3.5:4b
   // was a thinking model: slow to first token and it refused NSFW in unlocked chats). Abliterated, so unlocked work is

@@ -124,6 +124,9 @@ export function ChatPage({ active }: { active: boolean }) {
   // and a real question to the user, both block it.
   const AUTO_CONTINUE_MAX = 4;
   const autoChain = useRef(0);
+  // Signature of the last turn we auto-continued (text size · tools done · error): if the next turn matches it, the
+  // continue made no progress — stop auto-continuing instead of repeating the same failure forever.
+  const lastSig = useRef('');
   const userStopped = useRef(false);
   const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [autoWaiting, setAutoWaiting] = useState(false);
@@ -387,6 +390,15 @@ export function ChatPage({ active }: { active: boolean }) {
       return;
     }
     if (userStopped.current || autoChain.current >= AUTO_CONTINUE_MAX) return;
+    // No-progress guard: if this stopped turn looks exactly like the one we already auto-continued (same text size, same
+    // number of finished tools, same error), another continue would just repeat it — stop and let the user take over.
+    const toolsDone = (last.events ?? []).filter((e) => e.type === 'tool' && e.status === 'done').length;
+    const sig = `${(last.text ?? '').trim().length}:${toolsDone}:${last.meta?.error ?? ''}`;
+    if (autoChain.current > 0 && sig === lastSig.current) {
+      autoChain.current = AUTO_CONTINUE_MAX; // block further auto-continue; the ▶ Continue button still works
+      return;
+    }
+    lastSig.current = sig;
     setAutoWaiting(true);
     autoTimer.current = setTimeout(() => {
       autoTimer.current = null;

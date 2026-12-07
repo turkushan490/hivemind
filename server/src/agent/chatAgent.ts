@@ -448,7 +448,9 @@ function parsePlan(raw: string, fallback: Plan): Plan {
       ...(tasks.length && { tasks }),
       ...(files.some((f) => f.length) && { files }),
       ...(steps.length && { steps }),
-      ...(action === 'ask' && { question: String(j.question ?? '').slice(0, 400), buttons: (Array.isArray(j.buttons) ? j.buttons : []).map(buttonText).filter(Boolean).slice(0, 5) }),
+      // Ask with a real question — else fall back to the "unclear" note so a mis-formatted question still ASKS the user
+      // instead of the agent answering itself (only downgraded to 'answer' above when there is neither).
+      ...(action === 'ask' && { question: (String(j.question ?? '').trim() || unclear || 'Could you say a bit more about what you want?').slice(0, 400), buttons: (Array.isArray(j.buttons) ? j.buttons : []).map(buttonText).filter(Boolean).slice(0, 5) }),
       // Pictures always follow the skills; otherwise the planner says whether they fit.
       ...(j.skills === false && action !== 'images' && { skills: false }),
       why: typeof j.why === 'string' && j.why.trim() ? j.why.trim().slice(0, 200) : 'planned by the desk model',
@@ -1594,9 +1596,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     }
     // A team instead of one model: the fast model runs the small steps (look around, copy, check, test) and hands every
     // code file to the coding model (write_code). Every handoff is shown with its reason.
+    // Only for 'normal' light tool work — never for a 'hard'/coding task: a weak fast model as the BRAIN was why the
+    // agent stalled and looped (it drove the whole loop on a 4b). Hard tasks keep the strong model in the driver's seat;
+    // it both reasons and writes the files itself (it is tool-capable — see the Model test).
     const fast = settings.fastStep?.[lock];
     const short = (m: string) => m.split('/').slice(1).join('/') || m;
-    if (tools.length && fast && !pinned && level !== 'easy' && fast !== model && !NO_TOOLS.has(fast) && !NO_TOOLS.has(model) && !!deps.available && (await deps.available(ownerId, fast).catch(() => false))) {
+    if (tools.length && fast && !pinned && level === 'normal' && fast !== model && !NO_TOOLS.has(fast) && !NO_TOOLS.has(model) && !!deps.available && (await deps.available(ownerId, fast).catch(() => false))) {
       coder = model;
       model = fast;
       for (let i = tools.length - 1; i >= 0; i--) if (/^(write_file|append_file|replace_in_file)$/.test(tools[i].def.function.name)) tools.splice(i, 1);

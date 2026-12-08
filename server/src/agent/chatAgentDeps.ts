@@ -20,7 +20,7 @@ import { readOwnFile } from '../services/files.js';
 import { isUnlocked } from '../services/unlock.js';
 import type { ChatAgentDeps, CheckerTurn, Picture, TurnContext, WorkflowDesign } from './chatAgent.js';
 import { getChatModelSettings } from './chatModelSettings.js';
-import { comfyQueue, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
+import { baseUrlOf, comfyQueue, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
 import { sameModel } from '../events/runs.js';
 import { findAndDownloadLora } from './loraDownload.js';
 import { comfyDir } from '../lab/imageLora.js';
@@ -338,9 +338,11 @@ export function defaultChatDeps(): ChatAgentDeps {
     releaseImages: (ownerId) => freeComfy(getChatModelSettings(ownerId).images.providerId),
     downloadLora: async (ownerId, o) => {
       const dir = comfyDir();
-      // Without ComfyUI's folder in the container there is nowhere to put a LoRA.
-      if (!dir) throw new Error("ComfyUI's folder is not mounted in HiveMind (/comfyui), so a LoRA cannot be added");
-      return findAndDownloadLora({ subject: o.subject, family: o.family, comfyDir: dir, sfw: o.sfw, hfToken: hfToken(), civitaiKey: civitaiKey(ownerId), signal: o.signal });
+      // With ComfyUI's folder mounted (/comfyui) HiveMind downloads the file itself; otherwise it hands the Civitai id
+      // to the LoRA Manager extension inside ComfyUI, which fetches it there — so a LoRA can be added either way.
+      const comfyUrl = dir ? undefined : baseUrlOf(getChatModelSettings(ownerId).images.providerId);
+      if (!dir && !comfyUrl) throw new Error("ComfyUI's folder is not mounted in HiveMind and no ComfyUI provider is set, so a LoRA cannot be added");
+      return findAndDownloadLora({ subject: o.subject, family: o.family, ...(dir ? { comfyDir: dir } : { comfyUrl }), sfw: o.sfw, hfToken: hfToken(), civitaiKey: civitaiKey(ownerId), signal: o.signal });
     },
     makeImages: (o) =>
       makeImages({

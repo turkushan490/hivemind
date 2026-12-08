@@ -243,4 +243,34 @@ describe('getting a missing LoRA', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  it('no mounted folder: hands the Civitai id to LoRA Manager and waits for it to finish', async () => {
+    const calls: string[] = [];
+    const fetch2 = (async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      calls.push(`${init?.method ?? 'GET'} ${u}`);
+      if (u.startsWith('https://civitai.com/api/v1/models'))
+        return Response.json({
+          items: [{ id: 2, name: 'Bulbasaur - Pokemon', stats: { thumbsUpCount: 300 }, modelVersions: [{ id: 99, baseModel: 'Illustrious', trainedWords: ['bulbasaur'], files: [{ name: 'bulba_il.safetensors', type: 'Model', metadata: { format: 'SafeTensor' }, sizeKB: 1, downloadUrl: 'https://civitai.com/dl/2' }] }] }],
+        });
+      if (u.startsWith('https://huggingface.co/api/models')) return Response.json([]);
+      if (u.endsWith('/api/lm/download-model')) return Response.json({ success: true, download_id: 'd1' });
+      if (u.endsWith('/api/lm/download-progress/d1')) return Response.json({ success: true, status: 'completed', progress: 100 });
+      return new Response('no', { status: 404 });
+    }) as typeof fetch;
+    const got = await findAndDownloadLora({ subject: 'Bulbasaur', family: 'illustrious', comfyUrl: 'http://comfy:9000/', sfw: true, fetch: fetch2 });
+    expect(got).toMatchObject({ name: 'bulba_il.safetensors', family: 'illustrious', triggers: ['bulbasaur'], source: 'civitai' });
+    // It POSTed the Civitai version id to LoRA Manager and then polled progress — no file was written by HiveMind.
+    expect(calls.some((c) => c === 'POST http://comfy:9000/api/lm/download-model')).toBe(true);
+    expect(calls.some((c) => c.includes('/api/lm/download-progress/d1'))).toBe(true);
+  });
+  it('no mounted folder and only a Hugging Face result: a clear error (LoRA Manager needs a Civitai id)', async () => {
+    const fetch2 = (async (url: string | URL) => {
+      const u = String(url);
+      if (u.startsWith('https://civitai.com/api/v1/models')) return Response.json({ items: [] });
+      if (u.startsWith('https://huggingface.co/api/models'))
+        return Response.json([{ id: 'someone/Bulbasaur-IL', likes: 10, tags: ['base_model:Illustrious'], cardData: { instance_prompt: 'bulbasaur' }, siblings: [{ rfilename: 'bulbasaur.safetensors' }] }]);
+      return new Response('no', { status: 404 });
+    }) as typeof fetch;
+    await expect(findAndDownloadLora({ subject: 'Bulbasaur', family: 'illustrious', comfyUrl: 'http://comfy:9000', sfw: true, fetch: fetch2 })).rejects.toThrow(/only Civitai LoRAs can be added through LoRA Manager/);
+  });
 });

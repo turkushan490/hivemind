@@ -370,4 +370,29 @@ describe('chat tools', () => {
     await run('write_file', { project: p.id, path: 'index.html', content: '<p>new</p>', overwrite: true });
     expect((await read('a', p.id, 'index.html')).text).toBe('<p>new</p>');
   });
+  it('search_web and install_lora run when their deps are given', async () => {
+    const { chatTools } = await import('../src/agent/chatTools.js');
+    const user = db.prepare("SELECT * FROM users WHERE id = 'a'").get() as unknown as Parameters<typeof chatTools>[0]['user'];
+    const now = new Date().toISOString();
+    let loraFamily = '';
+    const tools = chatTools({
+      user,
+      chat: { id: 'c', title: 'T', lock: 'locked', preset: 'agent', attachments: [], artifacts: [], createdAt: now, updatedAt: now },
+      model: 'x',
+      chatPictures: [],
+      searchWeb: async (q) => [{ title: `About ${q}`, url: 'https://example.com/mew', snippet: 'A psychic Pokémon.' }],
+      installLora: async (x) => {
+        loraFamily = x.family ?? 'illustrious';
+        return { name: 'mew.safetensors', page: 'https://civitai.com/models/1', sizeBytes: 100, triggers: ['mew'], family: 'illustrious', source: 'civitai' };
+      },
+    });
+    const run = (name: string, args: Record<string, unknown>) => tools.find((t) => t.def.function.name === name)!.run(args, new AbortController().signal);
+    const web = await run('search_web', { query: 'Mew pokemon' });
+    expect(web.text).toMatch(/About Mew pokemon/);
+    expect(web.text).toContain('https://example.com/mew');
+    const lora = await run('install_lora', { subject: 'Mew pokemon' });
+    expect(lora.text).toMatch(/Installed LoRA "mew\.safetensors"/);
+    expect(lora.text).toMatch(/Trigger words: mew/);
+    expect(loraFamily).toBe('illustrious');
+  });
 });

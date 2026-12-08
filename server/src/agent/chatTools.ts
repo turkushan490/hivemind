@@ -32,6 +32,10 @@ export function chatTools(o: {
   reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>;
   /** The coding model writes one whole file from a task (write_code); the fast step model plans, looks and tests. */
   writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> };
+  /** Search the open web (titles, links, snippets) so the agent can look things up and find reference images. */
+  searchWeb?: (query: string, signal: AbortSignal) => Promise<{ title: string; url: string; snippet: string }[]>;
+  /** Find a LoRA for a subject on Civitai/Hugging Face and install it into ComfyUI (via LoRA Manager when needed). */
+  installLora?: (x: { subject: string; family?: import('./picturePlan.js').Family; signal: AbortSignal }) => Promise<import('./loraDownload.js').DownloadedLora | undefined>;
 }): AgentTool[] {
   const { user, chat } = o;
   // Models copy what they saw earlier: a name, an id, or a preview link (/api/projects/preview/<id>.<time>.<sig>/…).
@@ -301,6 +305,53 @@ export function chatTools(o: {
           link: '/?tab=canvas',
           artifact: { kind: 'workflow', id, name },
         };
+      },
+    });
+  }
+
+  if (o.searchWeb) {
+    const searchWeb = o.searchWeb;
+    tools.push({
+      def: fn(
+        'search_web',
+        'Search the open web and get back a list of results (title, link, short snippet). Use it to look things up, check facts, and find reference pages or images online before you write or make pictures. Say what you searched for.',
+        { query: { type: 'string', description: 'What to search for' } },
+        ['query'],
+      ),
+      label: (a) => `Searching the web for ${String(a.query ?? '')}`.trim(),
+      run: async (a, signal) => {
+        const query = str(a.query, 'a search query');
+        const hits = await searchWeb(query, signal);
+        if (!hits.length) return { text: `No web results for "${query}".` };
+        const text = hits
+          .slice(0, 8)
+          .map((h, i) => `${i + 1}. ${h.title}\n   ${h.url}${h.snippet ? `\n   ${h.snippet}` : ''}`)
+          .join('\n');
+        return { text: `Web results for "${query}":\n${text}` };
+      },
+    });
+  }
+
+  if (o.installLora) {
+    const installLora = o.installLora;
+    tools.push({
+      def: fn(
+        'install_lora',
+        'Find a LoRA for a character or style on Civitai / Hugging Face and install it into ComfyUI so the next picture can use it. Give the subject (e.g. "Mew pokemon"). The family defaults to illustrious (the standard anime model); use pony/sdxl/flux only if the picture needs that base. Returns the installed LoRA name and its trigger words.',
+        {
+          subject: { type: 'string', description: 'The character or style to find a LoRA for, e.g. "Mew pokemon"' },
+          family: { type: 'string', description: 'Base family: illustrious (default), pony, sdxl, sd15, flux' },
+        },
+        ['subject'],
+      ),
+      label: (a) => `Finding and installing a LoRA for ${String(a.subject ?? '')}`.trim(),
+      run: async (a, signal) => {
+        const subject = str(a.subject, 'the subject for the LoRA');
+        const fam = typeof a.family === 'string' && a.family.trim() ? (a.family.trim().toLowerCase() as import('./picturePlan.js').Family) : undefined;
+        const got = await installLora({ subject, ...(fam && { family: fam }), signal });
+        if (!got) return { text: `No LoRA that fits "${subject}" was found on Civitai or Hugging Face.` };
+        const triggers = got.triggers.length ? ` Trigger words: ${got.triggers.join(', ')}.` : '';
+        return { text: `Installed LoRA "${got.name}" (${got.family}) from ${got.page}.${triggers} The next picture can use it.`, link: got.page };
       },
     });
   }

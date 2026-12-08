@@ -1838,9 +1838,14 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         ).catch(() => '');
       // Vision models that think anyway (qwen3-vl) can spend a small budget before the JSON: room enough, and one retry
       // — not after a time-out (no answer at all): that would only hold the job another few minutes.
+      const t0 = Date.now();
       const first = await ask(2000, '');
       let v = parseVerdict(first, sfw);
-      if (v.ok === undefined && first.trim() && !signal.aborted) v = parseVerdict(await ask(3000, '\nKeep any thinking very short and answer with the JSON at once.'), sfw);
+      // Retry once when there is no verdict: on an unparseable answer, OR an empty one that came back well under the time
+      // limit — a cold model load or a transient glitch, not a real time-out (that eats most of checkMs, and retrying it
+      // only doubles the wait). This is the "the checker gave no answer" case the user hit: a fast empty now tries again.
+      if (v.ok === undefined && !signal.aborted && (first.trim() || Date.now() - t0 < (deps.checkMs ?? 6 * 60_000) / 2))
+        v = parseVerdict(await ask(3000, '\nKeep any thinking very short and answer with the JSON at once.'), sfw);
       if (v.ok === true && !goodRef) goodRef = pic;
       return v;
     };

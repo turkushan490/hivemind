@@ -23,13 +23,16 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
     normal: 'ollama/zfujicute/OmniCoder-Qwen3.5-9B-Claude-4.6-Opus-Uncensored-v2-GGUF:latest',
     hard: 'colibri/qwen36-35b-opus-abliterated',
   },
-  pictureReader: { locked: 'ollama-cpu/hivemind-desk-cpu:latest', unlocked: 'ollama-cpu/hivemind-desk-unlocked:latest' },
+  // On the GPU Ollama, not the CPU one: the CPU desk model is far too slow to read a picture. The ~4.4GB desk model
+  // fits beside an SDXL checkpoint on the 16GB T4 (or Ollama offloads gracefully), so it runs on the GPU when it can.
+  pictureReader: { locked: 'ollama/hivemind-desk-cpu:latest', unlocked: 'ollama/hivemind-desk-unlocked:latest' },
   // An uncensored, local vision model that RELIABLY fits the GPU. The 30b-a3b (19.6GB) does not fit the 16GB T4 — it
   // spills to CPU and hangs ("stuck"), so the check never finishes and pictures pass unchecked. At ~6.1GB the 8b loads
   // in seconds after ComfyUI unloads, judges the picture, and unloads again. Abliterated so it can also see and judge
   // wrongly-made NSFW pictures. Swap flow: ComfyUI unloads → checker loads → check → checker unloads → GPU back.
   pictureChecker: { locked: 'ollama/huihui_ai/qwen3-vl-abliterated:8b', unlocked: 'ollama/huihui_ai/qwen3-vl-abliterated:8b' },
-  planner: { locked: 'ollama-cpu/hivemind-desk-cpu:latest', unlocked: 'ollama-cpu/hivemind-desk-unlocked:latest' },
+  // The planner decides the whole plan and which tools to run every message, so it must be fast: GPU Ollama, not CPU.
+  planner: { locked: 'ollama/hivemind-desk-cpu:latest', unlocked: 'ollama/hivemind-desk-unlocked:latest' },
   // Uncensored, non-thinking, native tool calls, fast — a good fast-step for the agent's small steps (the base qwen3.5:4b
   // was a thinking model: slow to first token and it refused NSFW in unlocked chats). Abliterated, so unlocked work is
   // never blocked; it only runs mechanical steps (look, copy, test), not the final content.

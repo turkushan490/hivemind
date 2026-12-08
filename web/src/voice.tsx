@@ -108,6 +108,9 @@ type MicState = 'idle' | 'recording' | 'busy';
 export function MicButton({ onText, disabled, className = '', size = 'md' }: { onText: (text: string) => void; disabled?: boolean; className?: string; size?: 'sm' | 'md' }) {
   const voice = useVoice();
   const [state, setState] = useState<MicState>('idle');
+  // Once live microphone access is blocked (plain http, a refused permission, or an iOS home-screen app that can't reach
+  // the mic), fall back to the phone's own voice recorder: the next tap opens the file input instead of getUserMedia.
+  const [needFile, setNeedFile] = useState(false);
   const [secs, setSecs] = useState(0);
   const rec = useRef<MediaRecorder | null>(null);
   const file = useRef<HTMLInputElement>(null);
@@ -133,7 +136,8 @@ export function MicButton({ onText, disabled, className = '', size = 'md' }: { o
     if (!voice?.sttReady) return toast('Speech to text is not set up yet: Settings → Voice', 'info');
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       // Browsers only allow the microphone on https:// or localhost; a phone can still record an audio file.
-      toast('The browser blocks the microphone on plain http. Pick or record an audio file instead — or open HiveMind over https.', 'info');
+      setNeedFile(true);
+      toast('The browser blocks the microphone on plain http. Tap again to record an audio clip instead — or open HiveMind over https.', 'info');
       return file.current?.click();
     }
     let stream: MediaStream;
@@ -141,10 +145,19 @@ export function MicButton({ onText, disabled, className = '', size = 'md' }: { o
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (err) {
       const name = (err as Error).name;
-      const msg =
-        name === 'NotAllowedError' ? 'Microphone access was refused. Allow it in the browser’s site settings.' : name === 'NotFoundError' ? 'No microphone found.' : `Microphone error: ${(err as Error).message}`;
-      toast(msg);
-      if (name !== 'NotAllowedError' && name !== 'NotFoundError') reportProblem(msg, (err as Error).stack);
+      // On a phone the microphone is often refused even over https (permission denied, or an installed home-screen app
+      // that can't reach it). Switch this button to the phone's own voice recorder so the user can still dictate.
+      const blocked = name === 'NotAllowedError' || name === 'NotFoundError' || name === 'NotReadableError' || name === 'SecurityError';
+      const msg = blocked
+        ? 'The browser would not open the microphone. Tap again to record a voice clip with your phone’s recorder instead (or allow the mic in the site settings).'
+        : `Microphone error: ${(err as Error).message}`;
+      toast(msg, blocked ? 'info' : undefined);
+      if (blocked) {
+        setNeedFile(true);
+        file.current?.click();
+      } else {
+        reportProblem(msg, (err as Error).stack);
+      }
       return;
     }
     const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find((t) => MediaRecorder.isTypeSupported(t));
@@ -181,7 +194,10 @@ export function MicButton({ onText, disabled, className = '', size = 'md' }: { o
 
   const click = () => {
     if (state === 'recording') return rec.current?.state === 'recording' && rec.current.stop();
-    if (state === 'idle') start();
+    if (state !== 'idle') return;
+    // Live mic blocked earlier: this tap is a real user gesture, so the file-capture recorder opens reliably.
+    if (needFile) return file.current?.click();
+    start();
   };
 
   const dim = size === 'sm' ? 'h-7 min-w-7 text-xs' : 'h-12 min-w-12';
@@ -191,7 +207,7 @@ export function MicButton({ onText, disabled, className = '', size = 'md' }: { o
         type="button"
         disabled={disabled || state === 'busy'}
         onClick={click}
-        title={state === 'recording' ? 'Stop and use what you said' : voice?.sttReady ? 'Speak your question' : 'Speech to text: set it up in Settings → Voice'}
+        title={state === 'recording' ? 'Stop and use what you said' : needFile ? 'Record a voice clip with your phone' : voice?.sttReady ? 'Speak your question' : 'Speech to text: set it up in Settings → Voice'}
         aria-label={state === 'recording' ? 'Stop recording' : 'Speak'}
         className={`nodrag relative inline-flex shrink-0 items-center justify-center gap-1 rounded-md border px-2 transition ${dim} ${
           state === 'recording' ? 'hm-breathe border-red-500 bg-red-500/20 text-red-200' : 'border-[#30363d] bg-[#161b22] text-slate-300 hover:border-indigo-500 hover:text-white'

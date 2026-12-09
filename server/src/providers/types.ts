@@ -111,7 +111,10 @@ export interface ChatRequest {
   cpu?: boolean;
   /** The caller already holds this GPU's turn (the picture checker taking turns with ComfyUI): no waiting, no freeing. */
   gpuHeld?: boolean;
-  /** Never fall back to the CPU: a GPU too full to load the model is an error (a big model on the CPU is far too slow). */
+  /**
+   * Never fall back to the CPU, and force EVERY layer onto the GPU (Ollama num_gpu 99): a GPU too full to load the model
+   * is an error, not a silent partial-CPU load that crawls (the picture checker — see the ollama adapter).
+   */
   gpuOnly?: boolean;
 }
 

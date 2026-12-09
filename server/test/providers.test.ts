@@ -80,6 +80,19 @@ describe('ollama adapter', () => {
     const chunks = await collect(ollamaAdapter({ id: 'o', kind: 'ollama', preset: 'ollama', baseUrl: 'http://ollama:11434' }).stream(req, signal));
     expect(chunks).toEqual([{ type: 'loading' }, { type: 'token', text: 'Hi' }, { type: 'token', text: '!' }, { type: 'done', inputTokens: 3, outputTokens: 2 }]);
   });
+  it('forces every layer onto the GPU (num_gpu 99) for a gpuOnly request, and not otherwise', async () => {
+    const bodies: any[] = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/api/ps')) return Response.json({ models: [{ name: 'm' }] });
+      bodies.push(JSON.parse(init!.body as string));
+      return streamed('{"message":{"content":"{\\"ok\\":true}"},"done":true}\n');
+    });
+    const a = ollamaAdapter({ id: 'o', kind: 'ollama', preset: 'ollama', baseUrl: 'http://o' });
+    await collect(a.stream({ ...req, gpuOnly: true }, signal));
+    await collect(a.stream(req, signal));
+    expect(bodies[0].options.num_gpu).toBe(99);
+    expect(bodies[1].options.num_gpu).toBeUndefined();
+  });
 });
 
 describe('ollama system-message fallback', () => {

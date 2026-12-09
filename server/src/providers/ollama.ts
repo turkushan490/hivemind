@@ -146,6 +146,11 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
               ...(req.numCtx !== undefined && { num_ctx: req.numCtx }),
               ...(req.topP !== undefined && { top_p: req.topP }),
               ...(req.stop !== undefined && { stop: Array.isArray(req.stop) ? req.stop : [req.stop] }),
+              // gpuOnly (the picture checker): force EVERY layer onto the GPU. When ComfyUI held the GPU as the model
+              // loaded, Ollama quietly leaves most layers on the CPU even after VRAM frees — so a 6GB checker that fits
+              // the 16GB T4 ran ~⅔ on the CPU and took tens of minutes per picture. num_gpu 99 (capped to the model's
+              // real layer count) keeps it fully on the GPU: a check is seconds, not 40 minutes. ComfyUI is freed first.
+              ...(req.gpuOnly && !cpu && { num_gpu: 99 }),
               // CPU only: no layers on the GPU.
               ...(cpu && { num_gpu: 0 }),
             },

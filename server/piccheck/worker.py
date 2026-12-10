@@ -153,7 +153,8 @@ def run_clip(job, pics, refs, clock, results, device):
     if not os.path.isdir(cache):
         log("Downloading OpenCLIP ViT-bigG-14 (once, ~10 GB)…")
     model, pre, tok = clock.timed("load", load)
-    dtype = next(model.parameters()).dtype
+    # open_clip's fp16 keeps some parameters in fp32: the pixels go in as fp16 on the GPU.
+    dtype = torch.float16 if device == "cuda" else torch.float32
 
     def embed(path):
         with torch.inference_mode():

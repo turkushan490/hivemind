@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { creativeAsk, gpuChoice, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, isCodingTask, maxLevel, strongerModel, claimsUntakenAction, COMPACT_THRESHOLD, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { intentsOf, intentNote, creativeAsk, gpuChoice, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, isCodingTask, maxLevel, strongerModel, claimsUntakenAction, COMPACT_THRESHOLD, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { TodoList } from '../src/agent/todo.js';
 import { RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
 
@@ -694,7 +695,7 @@ describe('chat agent — tools', () => {
       }
       yield* m.stream(o, id, req, sig);
     };
-    const evs = await turn('build a big site', deps({ stream, tools: () => projectTools([]) }));
+    const evs = await turn('build a big site', deps({ stream, maxSteps: 20, tools: () => projectTools([]) }));
     const last = m.reqs.at(-1)!;
     expect(last.tools).toBeUndefined();
     expect(String(last.messages.at(-1)!.content)).toMatch(/used all your tool steps/);
@@ -759,7 +760,7 @@ describe('chat agent — tools', () => {
     expect(used[0]).toBe('p/fast+tools');
     expect(used).toContain('p/normal');
     expect(wrote).toContain('<h1>Snorlax</h1>');
-    expect(m.reqs.find((r) => r.tools?.length)!.tools!.map((t) => t.function.name)).toEqual(['write_code']);
+    expect(m.reqs.find((r) => r.tools?.length)!.tools!.map((t) => t.function.name)).toEqual(['write_code', 'todo']);
     expect(evs.some((e) => e.type === 'watch' && /Team for this task — fast \(fast\).*normal \(coding model\) writes every code file.*Why:/.test(e.note))).toBe(true);
   });
   it('a cut-off tool call (Ollama 500 "invalid tool call arguments") is retried, not the end of the answer', async () => {
@@ -1737,5 +1738,79 @@ describe('chat agent — the four coupled fixes (right model, escalate, real com
     const answerReq = reqs.find((r) => isAnswer(r, 'p/normal'))!.req;
     const estTokens = answerReq.messages.reduce((n, mm) => n + String(mm.content).length, 0) / 4;
     expect(estTokens).toBeLessThan(COMPACT_THRESHOLD);
+  });
+});
+
+describe('chat agent — understanding and open-ended steps', () => {
+  it('reads intents like a person (several at once), never a default project', () => {
+    expect(intentsOf('what is a mew?')).toEqual(['answer']);
+    expect(intentsOf('make a picture of mew')).toEqual(['picture']);
+    expect(intentsOf('make 5 pictures of mew in different poses')).toContain('pictures');
+    expect(intentsOf('build me a website for my bakery')).toContain('project');
+    expect(intentsOf('fix the bug in game.js')).toContain('code');
+    expect(intentsOf('search the latest ollama version')).toContain('search');
+    expect(intentsOf('how does this game work?')).not.toContain('project');
+    expect(intentNote(['answer'])).toMatch(/NOT a project/);
+    expect(intentNote(['project'])).not.toMatch(/NOT a project/);
+  });
+
+  it('the planner intents reach the system prompt', async () => {
+    const m = fakeModels({ plan: '{"level":"normal","action":"answer","intents":["search"],"why":"t"}' });
+    await turn('tell me about mew', deps({ stream: m.stream }));
+    const sys = String(m.reqs.find((r) => r.modelId === 'p/normal')!.req.messages[0].content);
+    expect(sys).toMatch(/WHAT THE USER WANTS[^\n]*search/);
+  });
+
+  it('keeps a to-do list: plan line, added steps, steps done', () => {
+    const t = new TodoList();
+    expect(t.set([{ text: 'Write it', status: 'todo' }, { text: 'Test it', status: 'todo' }])).toBe(0);
+    expect(t.take()[0]).toMatch(/^My to-do list: 1\) Write it 2\) Test it/);
+    expect(t.set([{ text: 'Write it', status: 'done' }, { text: 'Test it', status: 'doing' }, { text: 'Fix the menu', status: 'todo' }])).toBe(1);
+    const lines = t.take();
+    expect(lines.join('\n')).toMatch(/Added 1 step: Fix the menu/);
+    expect(lines.join('\n')).toMatch(/✓ Write it \(1 of 3 done\)/);
+    expect(t.open().map((i) => i.text)).toEqual(['Test it', 'Fix the menu']);
+    t.set([{ text: 'x', status: 'completed' }]);
+    expect(t.items[0].status).toBe('done');
+  });
+
+  it('no fixed step count: it stops after 3 steps without progress and asks', async () => {
+    const reqs: ChatRequest[] = [];
+    const stream: ChatAgentDeps['stream'] = async function* (_o, id, req) {
+      reqs.push(req);
+      if (id === 'p/plan') {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      } else if (req.tools?.length) yield { type: 'tool_call', index: 0, id: `c${reqs.length}`, name: 'write_file', arguments: `{"path":"a${reqs.length}.html"}` };
+      else yield { type: 'token', text: 'I got stuck on writing the file. 1) try again 2) skip it' };
+      yield { type: 'done' };
+    };
+    const broken: AgentTool[] = [{ def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } }, label: () => 'Writing', run: async () => { throw new Error('disk full'); } }];
+    const evs = await turn('build a site', deps({ stream, tools: () => broken }));
+    expect(evs.some((e) => e.type === 'watch' && /No progress 3 steps in a row/.test(e.note))).toBe(true);
+    expect(reqs.filter((r) => r.tools?.length)).toHaveLength(3);
+    expect(String(reqs.at(-1)!.messages.at(-1)!.content)).toMatch(/no progress in your last 3 steps/);
+    expect(done(evs).message.text).toContain('I got stuck');
+  });
+
+  it('a slow planner never leaves the user waiting in silence: the keyword plan goes ahead', async () => {
+    const m = fakeModels();
+    const stream: ChatAgentDeps['stream'] = async function* (o, id, req, sig) {
+      if (id === 'p/plan') {
+        await new Promise((r) => sig.addEventListener('abort', r));
+        return;
+      }
+      yield* m.stream(o, id, req, sig);
+    };
+    const evs = await turn('what is a mew?', deps({ stream, plannerMs: 30 }));
+    expect(evs.some((e) => e.type === 'watch' && /planner .* took over/.test(e.note))).toBe(true);
+    expect(done(evs).message.text).toBe('hello');
+  });
+
+  it('"go ahead" after the question round: it starts and asks nothing more', async () => {
+    const m = fakeModels({ plan: '{"level":"normal","action":"ask","question":"Which colour?","why":"t"}' });
+    const evs = await turn('go ahead', deps({ stream: m.stream }), { history: [msg('user', 'make a logo'), msg('assistant', 'Which colour should it be?')] });
+    expect(evs.some((e) => e.type === 'ask')).toBe(false);
+    const sys = String(m.reqs.find((r) => r.modelId === 'p/normal')!.req.messages[0].content);
+    expect(sys).toMatch(/SAID GO AHEAD/);
   });
 });

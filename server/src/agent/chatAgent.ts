@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
 import { chatBehaviorOf, chatModeOf, chatPreset, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { autoStyle, mainFamily, namedSubject, runPictureJob } from './picturePlan.js';
+import { TodoList, todoTool } from './todo.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -128,6 +129,10 @@ export interface ChatAgentDeps {
   available?(ownerId: string, modelId: string): Promise<boolean>;
   /** Watchdog: a step that gives nothing back for this long is stopped and tried again (default 12 minutes). */
   stallMs?: number;
+  /** How long the planner may take before the keyword plan goes ahead (default 45 s). */
+  plannerMs?: number;
+  /** Emergency cap on tool steps against endless loops (default 150). The real stop is "done" or 3 steps without progress. */
+  maxSteps?: number;
   /** How long a turn waits for its own background jobs before it ends as unfinished (default 45 minutes). */
   jobWaitMs?: number;
   /** A background job that shows no progress (no picture, no check) for this long is given up on (default 20 minutes). */
@@ -244,7 +249,42 @@ export interface Plan {
   files?: string[][];
   /** For work with tools: the steps it will take, in order (said to the user before building). */
   steps?: string[];
+  /** What the user wants, like a person would read it (several can apply). Never a default "project". */
+  intents?: Intent[];
   why: string;
+}
+
+/** answer = explain/tell; picture = one picture; pictures = a series or assets; project = a project or site; search = look
+ *  something up; code = change code; question = the user wants to be asked / offered a choice. */
+export type Intent = 'answer' | 'picture' | 'pictures' | 'project' | 'search' | 'code' | 'question';
+export const INTENTS: readonly Intent[] = ['answer', 'picture', 'pictures', 'project', 'search', 'code', 'question'];
+
+const SEARCH_ASK = /\b(search|look (?:it |this |that )?up|google|find (?:out|me|info)|latest|news|prices?|current(?:ly)?|today|this week|who is|zoek(?:en)? (?:op|uit)|opzoeken)\b/i;
+const PROJECT_ASK = /\b(project|website|web ?site|web ?page|landing page|portfolio)\b|\b(?:make|build|create|write|code|maak|bouw)\b[^.?!\n]{0,40}\b(?:game|app|site|page|tool|spel)\b/i;
+const CODE_ASK = /\b(fix|bug|debug\w*|refactor\w*|the code|function|script|error|crash\w*|doesn'?t work|broken)\b|\.(?:html?|css|js|ts|py)\b/i;
+const SERIES_ASK = /\b(series|set of|sprites?|sprite ?sheet|assets?|icons|tiles|frames|poses|positions|several|multiple)\b/i;
+
+/** The intents of a message from its words (the planner's fallback, and a check on a small planner). */
+export function intentsOf(text: string): Intent[] {
+  const t = text.trim();
+  const out: Intent[] = [];
+  if (PICTURE_ASK.test(t) && !saysNoPictures(t)) out.push((countIn(t) ?? 1) > 1 || SERIES_ASK.test(t) ? 'pictures' : 'picture');
+  if (PROJECT_ASK.test(t)) out.push('project');
+  if (CODE_ASK.test(t)) out.push('code');
+  if (SEARCH_ASK.test(t)) out.push('search');
+  if (!out.length || /\?\s*$/.test(t) || /^(what|why|how|who|when|where|explain|tell me|wat|waarom|hoe|wie|wanneer|waar|leg uit)\b/i.test(t)) out.unshift('answer');
+  return [...new Set(out)];
+}
+
+/** What the system prompt says about the intents: work only toward what was asked — never a project by default. */
+export function intentNote(intents: Intent[] | undefined): string {
+  if (!intents?.length) return '';
+  const lines = [`WHAT THE USER WANTS (read like a person would): ${intents.join(', ')}.`];
+  if (!intents.includes('project') && !intents.includes('code'))
+    lines.push(`This is NOT a project: do not create a project or write files unless the user asks for them. Answer here in the chat${intents.includes('search') ? '' : '.'}`);
+  if (intents.includes('search')) lines.push('Look it up with your web tools first (web_search, then fetch_page for the best results) and say where the facts came from.');
+  if (intents.includes('code') && !intents.includes('project')) lines.push('Change the existing code the user means (read it first); do not start a new project.');
+  return lines.join(' ');
 }
 
 /** What a skill is for, in one line: its front-matter description, else its first words. */
@@ -392,11 +432,12 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
   // A coding/rebuild/fix task is hard work for the strong model, however short the message is.
   const hard = isCodingTask(t) || /\b(prove|architect\w*|refactor|debug\w*|algorithm|concurren\w*|security|vulnerab\w*|benchmark|distributed|step[- ]by[- ]step)\b/i.test(t) || t.length > 1500;
   const easy = !hasSkills && !images && (t.length <= 24 || /^(hi|hey|hello|yo|thanks|thank you|ok|okay|yes|no|sure|cool)\b/i.test(t));
-  return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, why: saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
+  return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, intents: intentsOf(t), why: saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
-{"level":"easy|normal|hard","action":"answer|images|ask","count":1,"skills":true,"unclear":"","tasks":[],"files":[],"steps":[],"question":"","buttons":[],"why":"short reason"}
+{"level":"easy|normal|hard","action":"answer|images|ask","intents":["answer"],"count":1,"skills":true,"unclear":"","tasks":[],"files":[],"steps":[],"question":"","buttons":[],"why":"short reason"}
+- intents: what the user REALLY wants, read like a person would; several can apply. "answer" (explain, tell, chat), "picture" (one picture), "pictures" (a series, sprites, assets), "project" (a project, website, app or game to build), "search" (look something up, fresh facts), "code" (change existing code or files), "question" (the user wants to be asked / offered a choice). Never "project" unless they ask to build or keep something; a question about a game is "answer", not "project".
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-8; "5 different positions" = 5).
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
@@ -482,10 +523,14 @@ function parsePlan(raw: string, fallback: Plan): Plan {
     const steps = action === 'answer' && Array.isArray(j.steps) ? j.steps.map(buttonText).map((x) => x.trim()).filter(Boolean).slice(0, 6) : [];
     const n = Number(j.count);
     const count = action === 'images' ? Math.max(1, Math.min(8, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
+    const said = Array.isArray(j.intents) ? (j.intents as unknown[]).map((x) => String(x).toLowerCase().trim()).filter((x): x is Intent => (INTENTS as readonly string[]).includes(x)) : [];
+    // The planner's reading, plus what the words clearly say (a small planner misses "search" or a picture series).
+    const intents = [...new Set([...(said.length ? said : []), ...(fallback.intents ?? []).filter((x) => x !== 'answer' || !said.length)])];
     return {
       level,
       action,
       count,
+      ...(intents.length && { intents }),
       ...(unclear && { unclear }),
       ...(tasks.length && { tasks }),
       ...(files.some((f) => f.length) && { files }),
@@ -548,6 +593,8 @@ ${chatPictures
 ${helperNotes}`);
   const preset = chatPreset(chat.preset);
   if (preset) parts.push(`Mode: ${preset.label}. ${preset.hint}`);
+  const wants = intentNote(plan.intents);
+  if (wants) parts.push(wants);
   parts.push(
     chat.lock === 'unlocked'
       ? 'This chat is UNLOCKED: no content limits beyond what the user asks for.'
@@ -877,6 +924,10 @@ const MODE_LABEL: Record<ChatMode, string> = { auto: 'Auto', fast: 'Fast', norma
 /** "keep going", "continue", "ga door"…: the previous answer goes on from where it stopped instead of starting over. */
 export const KEEP_GOING = /^\s*(please\s+)?(keep going|go on|continue|carry on|proceed|finish( it)?|ga (maar )?(door|verder)|verder|doorgaan|ga door)\b/i;
 export const isKeepGoing = (text: string) => text.length < 160 && KEEP_GOING.test(text);
+/** "go ahead" after the question round: start, and ask nothing more this turn. */
+const GO_AHEAD = /^\s*(yes|yep|yeah|ok(ay)?|sure|go( ahead| for it)?|do it|start|begin|sounds good|yes,? (go ahead|do (all of )?it)|ja|prima|goed|doe (het|maar)|ga (je gang|maar|door)|begin maar|start maar)\b/i;
+export const isGoAhead = (text: string) => text.length < 200 && GO_AHEAD.test(text);
+export const GO_AHEAD_NOTE = '\n\nTHE USER SAID GO AHEAD after your questions: start the work now. Do NOT ask any more questions this turn — where something is still open, pick the sensible choice yourself and say which.';
 /** Auto mode: what each level means, shown to the user with the pick. */
 const AUTO_LEVEL: Record<ChatLevel, string> = { easy: 'fast', normal: 'normal', hard: 'deep' };
 const PLAN_NOTE = `PLAN-FIRST MODE: do NOT use tools and do not build anything yet. Write a short numbered plan of what you will make and how (files, steps, models), then ask the user "Shall I go ahead?". When the user's message is an OK to a plan you wrote ("yes", "go", "do it"), carry out that plan with your tools.`;
@@ -1328,7 +1379,13 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     if (input.job) plan = { level: input.job.level, action: 'answer', count: 1, why: `job ${input.job.index} of ${input.job.of}` };
     else try {
       const recent = recentConversation(input.history);
-      const raw = await collect(
+      // The planner never makes the user wait in silence: a status every few seconds, and after plannerMs the keyword
+      // plan goes ahead (a cold or slow planner model was the long silent wait before the first step).
+      const planCtl = new AbortController();
+      const stopPlan = () => planCtl.abort();
+      signal.addEventListener('abort', stopPlan, { once: true });
+      const planT0 = Date.now();
+      const planned = collect(
         deps,
         ownerId,
         planner,
@@ -1346,12 +1403,30 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             },
           ],
         },
-        signal,
-      );
-      plan = parsePlan(raw, fallback);
-    } catch {
+        planCtl.signal,
+      ).then((raw) => ({ raw }), (e: Error) => ({ err: e }));
+      const plannerMs = deps.plannerMs ?? 45_000;
+      let got: { raw: string } | { err: Error } | undefined;
+      while (!got) {
+        const left = plannerMs - (Date.now() - planT0);
+        if (left <= 0) break;
+        got = await Promise.race([planned, new Promise<undefined>((r) => setTimeout(() => r(undefined), Math.min(5000, left)))]);
+        if (!got && !signal.aborted) yield { type: 'status', text: `Reading your message… (${planner.split('/').pop()} is ${Date.now() - planT0 > 12_000 ? 'still loading' : 'thinking'}, ${took(Date.now() - planT0)})` };
+      }
+      signal.removeEventListener('abort', stopPlan);
+      if (got && 'raw' in got) plan = parsePlan(got.raw, fallback);
+      else {
+        planCtl.abort();
+        if (signal.aborted) throw new Error('stopped');
+        yield { type: 'watch', level: 'info', note: `🧭 The planner (${planner.split('/').pop()}) ${got ? 'failed' : `took over ${Math.round(plannerMs / 1000)}s`} — went ahead on the keyword plan (${(fallback.intents ?? []).join(', ')}). Why: never keep you waiting in silence.` };
+      }
+    } catch (e) {
+      if (signal.aborted) throw e;
       plan = fallback;
     }
+    // "go ahead" after the question round: start now, no more questions.
+    const goAhead = !input.job && !cont && lastAsked && isGoAhead(text);
+    if (goAhead) yield { type: 'say', text: 'Starting now.' };
     // Continue: never ask first and never split into new jobs — one agent picks up what is left.
     let reusePrompts: string[] | undefined;
     if (cont) {
@@ -2140,8 +2215,14 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     let toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     // The model-mode Auto actually chose (easy=fast, normal, hard=deep, big job=ultra) or the pinned one.
     const like: ChatMode = effMode;
-    // Site and code work needs room: test, read, fix, test again (12 ran out on two small fixes).
-    const maxSteps = like === 'fast' ? 8 : like === 'normal' || like === 'plan' ? 20 : 30;
+    // No fixed step count per mode: the agent keeps its own to-do list and stops when it is done, or after 3 steps in a
+    // row without progress (then it asks). This is only an emergency cap against endless loops.
+    const maxSteps = deps.maxSteps ?? 150;
+    const todo = new TodoList();
+    if (tools.length && !toolByName.has('todo')) {
+      tools = [...tools, todoTool(todo)];
+      toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+    }
     const think = like === 'fast' ? false : like === 'deep' || like === 'ultra' ? true : undefined;
     // Tools that already ran for this message before a stop/crash/restart: shown again, and the model goes on from there.
     const doneBefore = progress.tools.slice();
@@ -2186,7 +2267,14 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       }
     }
     const base: ChatMessage[] = [
-      { role: 'system', content: systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) + resumeNote + continueNote + contNote + gpuNote },
+      {
+        role: 'system',
+        content:
+          systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) +
+          resumeNote + continueNote + contNote + gpuNote +
+          (goAhead ? GO_AHEAD_NOTE : '') +
+          (tools.length ? '\n\nWORK LIKE THIS: first call todo with your steps (as many as the work needs). Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
+      },
       ...historyMessages(turnHistory),
       // Right before the message: small models drift into the language of an earlier answer otherwise.
       { role: 'system', content: 'Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.' },
@@ -2259,6 +2347,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let promiseNudges = 0;
       // Steps can run a little past maxSteps while it waits for its own jobs or is told to do what it promised.
       let limit = maxSteps;
+      // Steps in a row that changed nothing (only failures or repeats, no to-do step done): at 3 it stops and asks.
+      let stale = 0;
+      let stuckStop = false;
+      const seenCalls = new Set<string>();
       const roomForMore = (step: number) => {
         if (step >= limit && limit < maxSteps + 4) limit = step + 1;
         return step < limit;
@@ -2785,6 +2877,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           }
         };
         const outcomes = new Map<(typeof jobs)[number], Awaited<ReturnType<typeof runOne>>>();
+        let stepProgress = false;
+        const openBefore = todo.open().length;
+        const doneBefore = todo.items.filter((i) => i.status === 'done').length;
         if (together) {
           for (const j of runnable) {
             yield { type: 'tool', name: j.name, status: 'start' };
@@ -2813,7 +2908,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               const said = progressLine(j.c.name, j.args, 'done', { pictures: chatPictures.length });
               if (said) yield { type: 'say', text: said };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
+              for (const line of todo.take()) yield { type: 'say', text: line };
               failsInRow = 0;
+              // Progress: a call that did something new (the to-do list itself only counts when a step got done).
+              const sig = `${j.c.name}|${JSON.stringify(j.args)}`;
+              if (j.c.name !== 'todo' && !seenCalls.has(sig)) stepProgress = true;
+              seenCalls.add(sig);
               if (/^(write_file|append_file|replace_in_file|copy_chat_picture)$/.test(j.c.name)) {
                 const m = /(?:to|Wrote|Added \d+ lines to) ([^\s]+?\.[a-z0-9]+)\b/i.exec(o.r.text);
                 const path = typeof j.args.path === 'string' && j.args.path.trim() ? j.args.path.trim() : m?.[1];
@@ -2840,7 +2940,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               if (++failsInRow === 3) {
                 yield { type: 'watch', level: 'warn', note: '3 tool calls in a row failed — told it to read the errors and change its approach' };
                 nudges.push('Watchdog: your last 3 tool calls failed. Read the error messages, change your approach (other arguments or another tool), or tell the user what is blocking you.');
-              }
+              } else if (toolByName.has('todo')) nudges.push(`That step failed (${j.c.name}). Add a step to your to-do list to fix it or to try another way, then carry on.`);
             }
           }
           convo.push({ role: 'tool', content: result.slice(0, 8000), toolCallId: j.c.id, toolName: j.c.name });
@@ -2850,16 +2950,27 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         if (untold().length) nudges.push(jobReport(untold()));
         if (nudges.length) convo.push({ role: 'user', content: nudges.splice(0).join('\n') });
         if (lastIn > numCtx * 0.9) yield { type: 'watch', level: 'warn', note: `Its memory is ${Math.round((lastIn / numCtx) * 100)}% full — older steps get shortened` };
-        if (step === limit) {
+        if (todo.items.filter((i) => i.status === 'done').length > doneBefore || todo.open().length > openBefore) stepProgress = true;
+        // Background jobs still at work are progress too (it is waiting on them, not stuck).
+        if (bgJobs.some((b) => b.status === 'running')) stepProgress = true;
+        stale = stepProgress ? 0 : stale + 1;
+        if (stale >= 3 && step < limit) {
+          stuckStop = true;
+          leftOver = 'it made no progress 3 steps in a row (the same calls again, or every step failed) — tell me how to go on';
+          yield { type: 'watch', level: 'warn', note: `No progress 3 steps in a row — it stops and asks you instead of going round in circles${todo.open().length ? ` (open: ${todo.open().map((i) => i.text).join('; ').slice(0, 200)})` : ''}` };
+        }
+        if (step === limit || stuckStop) {
           summarised = true;
-          yield { type: 'status', text: `Out of tool steps (${limit}) — writing the summary…` };
-          yield { type: 'watch', level: 'info', note: `Used all ${limit} tool steps — it writes a summary of what it did and what is left` };
+          yield { type: 'status', text: stuckStop ? 'Stuck — writing what it did and where it got stuck…' : `Emergency stop after ${limit} tool steps — writing the summary…` };
+          if (!stuckStop) yield { type: 'watch', level: 'info', note: `Used all ${limit} tool steps — it writes a summary of what it did and what is left` };
           // Out of steps: one last answer without tools, so the user always hears what was done and what is left.
           if (untold().length) convo.push({ role: 'user', content: jobReport(untold()) });
           convo.push({
             role: 'user',
             content:
-              'You have used all your tool steps for this message. Do NOT call tools. Write the final answer for the user now: what you really did (only what the tool results show), what was wrong and why (e.g. which pictures failed their check), and what is still left to do. Short.',
+              stuckStop
+                ? 'You made no progress in your last 3 steps. Do NOT call tools. Write the final answer for the user now: what you really did (only what the tool results show), where you got stuck and why, and ask the user one short question about how to go on (with 2-3 numbered options). Short.'
+                : 'You have used all your tool steps for this message. Do NOT call tools. Write the final answer for the user now: what you really did (only what the tool results show), what was wrong and why (e.g. which pictures failed their check), and what is still left to do. Short.',
           });
           if (answer.trim() && !answer.endsWith('\n\n')) {
             answer += '\n\n';
@@ -2874,6 +2985,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               yield { type: 'token', text: p.text };
             }
           }
+          if (stuckStop) break;
         }
       }
       // Work is still left when the turn ends: say so plainly, so the user knows and ▶ Continue picks it up.
@@ -2986,7 +3098,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, writeCode });
           if (input.job?.theirs?.length) rebuilt = guardJobWrites(rebuilt, input.job.theirs);
           for (let i = rebuilt.length - 1; i >= 0; i--) if (rebuilt[i].def.function.name === 'write_code') rebuilt.splice(i, 1);
-          tools = rebuilt;
+          tools = [...rebuilt, todoTool(todo)];
           toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
         }
         yield { type: 'watch', level: 'warn', note: `That was not right on ${from} — retrying on the stronger model ${short(model)}` };

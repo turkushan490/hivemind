@@ -627,6 +627,20 @@ function KindSettings(p: Props) {
           </label>
         </div>
       );
+    case 'checkPicture':
+      return (
+        <div className="space-y-2">
+          <label className="block space-y-1">
+            <Label>What the pictures must show (optional)</Label>
+            <input className="input" placeholder="Mew, a small pink cat-like pokemon" value={p.config.prompt ?? ''} onChange={(e) => p.onChange({ prompt: e.target.value || undefined })} />
+          </label>
+          <label className="block space-y-1">
+            <Label>Reference pictures (optional, one file path per line)</Label>
+            <textarea className="input min-h-16" value={p.config.folder ?? ''} onChange={(e) => p.onChange({ folder: e.target.value || undefined })} />
+            <span className="text-xs text-slate-500">With references or a text each picture gets a score (CLIP similarity + tags). Runs on the GPU in its turn with ComfyUI.</span>
+          </label>
+        </div>
+      );
     case 'speak':
       return (
         <div className="space-y-2">

@@ -17,7 +17,9 @@ import { splitModelId } from '../services/v1Models.js';
 import { skillsForRun } from '../services/skills.js';
 import { read as readMemory, tree as memoryTree } from '../services/memoryFiles.js';
 import { getProject, projectTree, readProjectText } from '../services/projects.js';
-import { readOwnFile } from '../services/files.js';
+import { ownPath, readOwnFile, writeUnique } from '../services/files.js';
+import { checkPictureBatch, pictureCheckInstalled, runWorker, type GpuTurn, type PictureCheckDeps } from '../services/pictureCheck.js';
+import { downloadImages, searchImages } from '../services/imageSearch.js';
 import { isUnlocked } from '../services/unlock.js';
 import type { ChatAgentDeps, CheckerTurn, Picture, TurnContext, WorkflowDesign } from './chatAgent.js';
 import { getChatModelSettings } from './chatModelSettings.js';
@@ -120,6 +122,71 @@ async function checkerRoom(ownerId: string, modelId: string): Promise<'none' | '
   // Room for the weights, their context and what ComfyUI needs while it samples.
   return bytes && free !== undefined && free >= bytes * 1.15 + 2 * GPU_MARGIN ? 'beside' : 'swap';
 }
+
+/**
+ * The local Picture check's turn on the GPU it shares with ComfyUI: the same GPU lock as ComfyUI jobs (waiting at most
+ * waitMs), then ComfyUI jobs that are not ours are waited for (never interrupted), ComfyUI frees its memory and the
+ * models on that GPU's servers are unloaded. release() gives the lock back (the worker process has ended by then).
+ */
+async function pictureGpuTurn(user: User, o: { signal: AbortSignal; waitMs: number; note: (t: string) => void }): Promise<GpuTurn> {
+  const comfyId = getChatModelSettings(user.id).images.providerId;
+  const comfy = comfyId ? await resolverFor(user)(comfyId).catch(() => undefined) : undefined;
+  const key = comfy?.hostKey ?? 'hivemind-gpu';
+  const until = Date.now() + o.waitMs;
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  o.signal.addEventListener('abort', stop, { once: true });
+  const timer = setTimeout(stop, o.waitMs);
+  const holder = hostBusy(key) ? (hostHolder(key) ?? 'another job') : undefined;
+  if (holder) o.note(`Waiting for the GPU — ${holder} is using it…`);
+  let give: () => void;
+  try {
+    give = await holdHost(key, { signal: ctl.signal, label: 'Picture check' });
+  } catch {
+    if (o.signal.aborted) throw new Error('Stopped');
+    return { kind: 'busy', holder: holder ?? 'another job' };
+  } finally {
+    clearTimeout(timer);
+    o.signal.removeEventListener('abort', stop);
+  }
+  try {
+    if (comfy && comfyId) {
+      let told = false;
+      for (;;) {
+        const jobs = await comfyQueue(comfyId);
+        if (!jobs) break;
+        if (o.signal.aborted) throw new Error('Stopped');
+        if (Date.now() > until) {
+          give();
+          return { kind: 'busy', holder: `ComfyUI is running ${jobs} job${jobs > 1 ? 's' : ''} that ${jobs > 1 ? 'are' : 'is'} not ours` };
+        }
+        if (!told) o.note(`ComfyUI is running ${jobs} job${jobs > 1 ? 's' : ''} that ${jobs > 1 ? 'are' : 'is'} not ours — waiting, never interrupting…`);
+        told = true;
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+      await freeComfy(comfyId);
+      await gpuFreerFor(user)(key, comfyId).catch(() => {});
+    }
+  } catch (e) {
+    give();
+    throw e;
+  }
+  return { kind: 'gpu', release: async () => give() };
+}
+
+/** The local Picture check for this owner: one worker process per batch, under the shared GPU lock. */
+export function pictureCheckDepsFor(user: User): PictureCheckDeps {
+  return { run: runWorker, gpuTurn: (o) => pictureGpuTurn(user, o) };
+}
+
+/** A batch of the owner's own files (paths as stored), checked locally. */
+export function checkOwnPictures(user: User, batch: Parameters<typeof checkPictureBatch>[0], o: Parameters<typeof checkPictureBatch>[2]) {
+  const abs = (ps: string[] | undefined) => (ps ?? []).map((p) => ownPath(user, p, { run: true }));
+  return checkPictureBatch({ ...batch, pictures: abs(batch.pictures), refs: abs(batch.refs) }, pictureCheckDepsFor(user), o);
+}
+
+/** checkOwnPictures for an owner id (the workflow block "Check picture"). */
+export const checkPicturesOf = (ownerId: string, batch: Parameters<typeof checkPictureBatch>[0], o: Parameters<typeof checkPictureBatch>[2]) => checkOwnPictures(need(ownerId), batch, o);
 
 /**
  * The picture checker's turn on the GPU, taking turns with ComfyUI: wait for the GPU lock (at most waitMs), wait while
@@ -403,6 +470,15 @@ export function defaultChatDeps(): ChatAgentDeps {
         },
       }),
     progress: fileProgressStore(),
+    pictureCheck: {
+      ready: pictureCheckInstalled,
+      check: (ownerId, batch, o) => checkOwnPictures(need(ownerId), batch, o),
+      references: async (ownerId, chat, subject, count, signal) => {
+        const user = need(ownerId);
+        const got = await downloadImages(await searchImages(subject, { signal }), count, { signal });
+        return got.map((g, i) => writeUnique(`chats/${chat.id}/reference-${i + 1}.${g.ext}`, g.data, user.id, { hidden: chat.lock === 'unlocked' }));
+      },
+    },
     freeGpu,
     checkerRoom,
     checkerTurn,

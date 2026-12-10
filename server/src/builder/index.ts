@@ -99,6 +99,7 @@ const BLOCKS: Record<NodeType, string> = {
   voiceDataset: 'VOICE: after Audio prep: writes down what is said in each clip and keeps them in the voice "dataset" (default hivebot-voice-{{vars.character}}).',
   voiceClone: 'VOICE: after Voice dataset: builds the voice "voice" (default clone:{{vars.character}}) from the best "count" (3) clips.',
   speak: 'VOICE: says "prompt" (one sentence per line) or the text wired in, in "voice" (a built-in voice like bm_george, or clone:<name>), as audio files in the run.',
+  checkPicture: `PICTURES: checks ALL pictures wired in (the Image block's hm-file links) in one batch inside HiveMind (CLIP + Danbooru tags + caption, uncensored): optional "prompt" = what they must show, "folder" = reference picture paths (one per line); answers a score and verdict per picture.`,
 };
 
 const ref = (m: ModelInfo) => `${m.providerId}|${m.model}`;

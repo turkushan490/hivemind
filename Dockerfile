@@ -77,6 +77,13 @@ RUN /opt/unsloth-venv/bin/pip install --no-cache-dir --quiet --target /opt/voice
 # /data/whisper/fast from Settings → Voice.
 RUN /opt/unsloth-venv/bin/pip install --no-cache-dir --quiet --target /opt/voice-lib --no-deps faster-whisper==1.2.1 ctranslate2==4.9.0  && rm -rf /opt/voice-lib/bin && PYTHONPATH=/opt/voice-lib:/opt/kokoro-lib /opt/unsloth-venv/bin/python -c 'import sys, types; sys.modules.setdefault("av", types.ModuleType("av")); import yaml, tqdm, onnxruntime, ctranslate2, faster_whisper; print("fast speech ok", ctranslate2.__version__, faster_whisper.__version__)'
 COPY server/voice/worker.py ./server/voice/worker.py
+# Picture check (chat + the Check picture block): OpenCLIP ViT-bigG-14, the WD14 eva02 tagger (timm) and JoyCaption
+# (LLaVA, 4-bit via the stack's bitsandbytes) with the transformers in /opt/voice-lib. Only small pure-Python packages
+# here (a few MB); the models (~25 GB) download into /data/models/picture-check the first time a picture is checked.
+RUN /opt/unsloth-venv/bin/pip install --no-cache-dir --quiet --target /opt/piccheck-lib --no-deps open_clip_torch==2.32.0 timm==1.0.15 ftfy==6.3.1 wcwidth==0.2.13 \
+ && rm -rf /opt/piccheck-lib/bin && du -sh /opt/piccheck-lib \
+ && PYTHONPATH=/opt/piccheck-lib:/opt/voice-lib /opt/unsloth-venv/bin/python -c 'import open_clip, timm, ftfy, bitsandbytes, transformers; from transformers import LlavaForConditionalGeneration, BitsAndBytesConfig; print("picture check ok", open_clip.__version__, timm.__version__, transformers.__version__)'
+COPY server/piccheck/worker.py ./server/piccheck/worker.py
 # Heretic (AGPL-3.0, github.com/p-e-w/heretic): Settings → Models → "Uncensor (Heretic)". Its own venv, so its newer
 # transformers never touch the training stack; a .pth puts the training stack's packages BEHIND it, so pip sees the
 # image's PyTorch/CUDA as installed and does not download a second one. Optional: if it can't be installed, the image

@@ -501,6 +501,10 @@ export function startRun(opts: {
         skills: skillsForRun(fileUser, { hidden: run.hidden }),
         // Voice blocks: the person who runs it (not viewers, not limited API tokens).
         ...(!opts.user?.scope && fileUser.role !== 'viewer' && { voice: voiceServicesFor(fileUser) }),
+        ...(!opts.user?.scope &&
+          fileUser.role !== 'viewer' && {
+            pictureCheck: (b, o) => import('../agent/chatAgentDeps.js').then((m) => m.checkPicturesOf(fileUser.id, b, o)),
+          }),
         logProblem: (message) => logError({ source: 'run', message, userId: opts.ownerId, runId: id }),
       },
     }, run.abort.signal, opts.vars ?? {}, opts.chat)

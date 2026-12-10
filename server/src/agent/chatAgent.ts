@@ -15,6 +15,8 @@ import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
 import { chatBehaviorOf, chatModeOf, chatPreset, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { autoStyle, mainFamily, namedSubject, runPictureJob } from './picturePlan.js';
+import { commonTags, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
+import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
@@ -189,6 +191,17 @@ export interface ChatAgentDeps {
   imageCatalog?(ownerId: string, request: string): Promise<{ checkpoints: string[]; loras: import('./picturePlan.js').LoraEntry[] }>;
   /** Find a LoRA for a character/style on Civitai / Hugging Face and put it in ComfyUI (undefined: nothing fits). */
   downloadLora?(ownerId: string, o: { subject: string; family: import('./picturePlan.js').Family; sfw: boolean; signal: AbortSignal }): Promise<import('./loraDownload.js').DownloadedLora | undefined>;
+  /**
+   * The local Picture check inside HiveMind (OpenCLIP bigG + WD14 tags + JoyCaption, uncensored, no cloud): a LIST of
+   * pictures per call — one GPU turn, one load, all pictures, then always unloaded. 'busy': the GPU could not be had.
+   * Paths are chat (owner) paths.
+   */
+  pictureCheck?: {
+    ready(): boolean;
+    check(ownerId: string, batch: PictureCheckBatch, o: { signal: AbortSignal; waitMs: number; note(t: string): void }): Promise<PictureCheckOut | { busy: string }>;
+    /** A free picture search (no key) for the subject; up to `count` real pictures saved in the chat folder (their paths). */
+    references?(ownerId: string, chat: Chat, subject: string, count: number, signal: AbortSignal): Promise<string[]>;
+  };
   /** The checkpoints and LoRAs on ComfyUI the owner may use (for the agent's list_image_models tool). */
   imageModels?(ownerId: string): Promise<{ checkpoints: string[]; loras: string[] }>;
   /** Remembers models whose tool calls never arrive, across restarts. */
@@ -670,6 +683,8 @@ export interface PictureVerdict {
   busy?: boolean;
   /** Not checked because the user chose to skip the check. */
   skipped?: boolean;
+  /** The local picture check's score (0..100, how alike the references / the text). */
+  score?: number;
 }
 
 /** The picture checker's turn on the GPU (see ChatAgentDeps.checkerTurn). */
@@ -718,9 +733,9 @@ export const verdictText = (n: number, v: PictureVerdict) =>
     : v.busy
       ? `picture ${n}: ? NOT checked — the GPU stayed busy, and the checker never runs on the CPU without asking. Do not call it right or wrong and do not check it again now: the user is asked whether to wait, check on the CPU (slow) or skip the check.`
       : v.ok === true
-    ? `picture ${n}: ✓ checked, looks right${v.seen ? ` (${v.seen})` : ''}`
+    ? `picture ${n}: ✓ checked, looks right${v.score !== undefined ? ` (${v.score}% alike)` : ''}${v.seen ? ` (${v.seen})` : ''}`
     : v.ok === false
-      ? `picture ${n}: ✕ WRONG — ${v.problems.join('; ') || 'does not show what was asked'}${v.seen ? ` (the checker sees: ${v.seen})` : ''}. Do NOT use it: make it again with make_pictures and "redo": ${n} (that keeps its model, LoRAs, negative and subject — only write a better prompt that fixes this) and let it be checked again.`
+      ? `picture ${n}: ✕ WRONG${v.score !== undefined ? ` (${v.score}% alike)` : ''} — ${v.problems.join('; ') || 'does not show what was asked'}${v.seen ? ` (the checker sees: ${v.seen})` : ''}. Do NOT use it: make it again with make_pictures and "redo": ${n} (that keeps its model, LoRAs, negative and subject — only write a better prompt that fixes this) and let it be checked again.`
       : `picture ${n}: ? NOT checked (the checker gave no answer) — nobody knows yet whether it is right. Never tell the user it passed or failed: call check_picture for it again, and only use it once it passed.`;
 
 const CREATURE = /pok[eé]mon|creature|animal|monster|beast|dragon|\bcat\b|\bdog\b|snorlax|pikachu/i;
@@ -1855,7 +1870,70 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     };
     const checkPicture = (pic: ChatPicture, subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void) =>
       checkPictures([pic], subject, refN, note).then((v) => v[0] ?? { problems: [] });
+    // References found with find_references this turn: their chat paths and the tags most of them share.
+    let refSet: { subject: string; paths: string[]; common: CommonTag[]; prompt: string } | undefined;
     const checkPicturesNow = async (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void): Promise<PictureVerdict[]> => {
+      if (signal.aborted || !pics.length) return pics.map(() => ({ problems: [] }));
+      if (gpuAnswer === 'skip') return pics.map(() => ({ ok: true, problems: [], skipped: true }));
+      if (deps.pictureCheck?.ready()) {
+        const v = await checkLocal(pics, subject, refN, note);
+        if (v) return v;
+      }
+      return checkPicturesVision(pics, subject, refN, note);
+    };
+    /**
+     * The local picture check: the whole list in ONE batch (one load, then unloaded) against the references — CLIP
+     * similarity, tag overlap, a caption. A score in doubt (60-80%) gets a second look from the vision model (qwen3-vl).
+     * undefined: the local check failed, the vision model checks instead.
+     */
+    const checkLocal = async (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void): Promise<PictureVerdict[] | undefined> => {
+      const pc = deps.pictureCheck!;
+      const refPic = refN ? chatPictures.find((x) => x.n === refN) : undefined;
+      const refs = refPic ? [refPic.path] : refSet?.paths.length ? refSet.paths : goodRef && !pics.some((p) => p.n === goodRef!.n) ? [goodRef.path] : [];
+      const text = (subject || refSet?.subject || pics[0].prompt || '').slice(0, 300);
+      const plural = pics.length > 1;
+      note(`Picture check (CLIP + tags + caption, in HiveMind): picture${plural ? 's' : ''} ${pics.map((p) => p.n).join(', ')} in one batch${refs.length ? ` against ${refs.length} reference${refs.length > 1 ? 's' : ''}` : ''}…`);
+      let out: PictureCheckOut | { busy: string };
+      try {
+        out = await pc.check(ownerId, { pictures: pics.map((p) => p.path), refs, text, ...(gpuAnswer === 'cpu' && { cpu: true }) }, { signal, waitMs: gpuRefused ? 30_000 : gpuWait, note: (t) => note(t) });
+      } catch (e) {
+        if (signal.aborted) throw e;
+        note(`The local picture check failed (${(e as Error).message.slice(0, 200)}) — the vision model checks instead`, true);
+        return undefined;
+      }
+      if ('busy' in out) {
+        gpuRefused = out.busy;
+        for (const p of pics) gpuBusyPics.add(p.n);
+        note(`GPU busy (${out.busy}) — picture${plural ? 's' : ''} ${pics.map((p) => p.n).join(', ')} not checked; the checker does not run on the CPU without asking you`, true);
+        return pics.map(() => ({ problems: [], busy: true }));
+      }
+      const t = out.timing;
+      const per = t.perPictureS.length ? t.perPictureS.reduce((a, b) => a + b, 0) / t.perPictureS.length : 0;
+      note(`Checked in one batch on the ${t.device === 'cuda' ? 'GPU' : 'CPU'}: load ${t.loadS}s, ${per.toFixed(1)}s per picture, then unloaded (${t.unloadS}s)`);
+      const verdicts: PictureVerdict[] = [];
+      const doubt: number[] = [];
+      pics.forEach((p, i) => {
+        const lv = judgeLocal(out.results[i] ?? {}, { common: refSet?.common, sfw });
+        note(verdictLine(p.n, lv), lv.ok === false);
+        if (lv.doubt) doubt.push(i);
+        verdicts.push({ ...(lv.ok !== undefined && { ok: lv.ok }), problems: lv.problems, score: lv.score, ...(lv.seen && { seen: lv.seen }) });
+      });
+      // In doubt: the vision model takes a second look, all of them in one turn on the GPU.
+      const second = doubt.length && deps.pictures ? await checkPicturesVision(doubt.map((i) => pics[i]), subject, refN, note) : [];
+      doubt.forEach((i, k) => {
+        const v = verdicts[i];
+        const s = second[k];
+        if (s?.busy) verdicts[i] = { ...s, score: v.score };
+        else if (s && s.ok !== undefined) verdicts[i] = { ...v, ok: s.ok, problems: s.ok ? [] : [...new Set([...s.problems, ...v.problems])], seen: s.seen ?? v.seen };
+        else verdicts[i] = { ...v, ok: (v.score ?? 0) >= 70, ...((v.score ?? 0) < 70 && !v.problems.length && { problems: ['does not look enough like the references'] }) };
+      });
+      pics.forEach((p, i) => {
+        if (verdicts[i].ok !== undefined) gpuBusyPics.delete(p.n);
+        if (verdicts[i].ok === true && !goodRef) goodRef = p;
+      });
+      return verdicts;
+    };
+    const checkPicturesVision = async (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void): Promise<PictureVerdict[]> => {
       if (!deps.pictures || signal.aborted || !pics.length) return pics.map(() => ({ problems: [] }));
       if (gpuAnswer === 'skip') return pics.map(() => ({ ok: true, problems: [], skipped: true }));
       const list = pics.map((p) => p.n).join(', ');
@@ -1975,6 +2053,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     };
     // Whether the checker can check while ComfyUI renders (decided after the test picture, when the checkpoint is loaded).
     const checkTogether = async (note: (t: string, warn?: boolean) => void): Promise<boolean> => {
+      // The local picture check runs on its own between renders: render a batch, check it in one load, unload.
+      if (deps.pictureCheck?.ready()) return false;
       if (gpuAnswer || !deps.checkerRoom || !deps.pictures) return true;
       const room = await deps.checkerRoom(ownerId, checker).catch(() => 'swap' as const);
       beside = room === 'beside';
@@ -2082,7 +2162,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             function: {
               name: 'make_pictures',
               description:
-                'Make real pictures with ComfyUI. Runs in the BACKGROUND: you get a job id at once and can keep working (write files…); you are told when the pictures are done and get their numbers for copy_chat_picture. Never write scripts that pretend to make pictures — use this. Without "model" the job itself picks the LoRA that fits the subject (character or style name) and a checkpoint of the family of that LoRA, with its trigger words (and downloads a missing character LoRA when it can) — so you may leave "model" out. With 2+ prompts it makes ONE test picture first, checks it and fixes the settings, then makes the rest (checked on the GPU in turns with ComfyUI) and remakes wrong ones itself. Give "subject" (how it must look) for the check. To choose yourself: list_image_models, then "model" (same family as the LoRA) and "loras" (~0.8-1), trigger words in every prompt, and a "negative".',
+                'Make real pictures with ComfyUI. For a known character, creature or style call find_references FIRST (when you have it) and use the prompt it gives. Runs in the BACKGROUND: you get a job id at once and can keep working (write files…); you are told when the pictures are done and get their numbers for copy_chat_picture. Never write scripts that pretend to make pictures — use this. Without "model" the job itself picks the LoRA that fits the subject (character or style name) and a checkpoint of the family of that LoRA, with its trigger words (and downloads a missing character LoRA when it can) — so you may leave "model" out. With 2+ prompts it makes ONE test picture first, checks it and fixes the settings, then makes the rest (checked on the GPU in turns with ComfyUI) and remakes wrong ones itself. Give "subject" (how it must look) for the check. To choose yourself: list_image_models, then "model" (same family as the LoRA) and "loras" (~0.8-1), trigger words in every prompt, and a "negative".',
               parameters: {
                 type: 'object',
                 properties: {
@@ -2157,7 +2237,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 noteVerdict(pic.n, v);
                 const line = verdictText(pic.n, v);
                 job.checks.push(line);
-                bgEvents.push({ type: 'watch', level: v.ok === false ? 'warn' : 'info', note: `Picture check by ${checker.split('/').pop()} (vision model — the writing model cannot see pictures) — ${line.split('. Do NOT')[0].split('. Do not')[0]}` });
+                bgEvents.push({ type: 'watch', level: v.ok === false ? 'warn' : 'info', note: `Picture check by ${v.score !== undefined ? 'the local checker (CLIP + tags + caption)' : `${checker.split('/').pop()} (vision model — the writing model cannot see pictures)`} — ${line.split('. Do NOT')[0].split('. Do not')[0]}` });
               },
             }).then(
               (r) => {
@@ -2187,7 +2267,55 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             };
           },
         },
-        ...(deps.pictures
+        ...(deps.pictureCheck?.references
+          ? [
+              {
+                def: {
+                  type: 'function' as const,
+                  function: {
+                    name: 'find_references',
+                    description:
+                      'BEFORE make_pictures of a known character, creature, object or style: a free web picture search finds ~10 reference pictures of the subject, saves them in this chat and reads them all at once with the local picture check (Danbooru tags + a caption). Returns the tags most of them share and a ready prompt (Illustrious-style tags) to use in make_pictures. New pictures are then checked against these references automatically (CLIP similarity, tag overlap).',
+                    parameters: {
+                      type: 'object',
+                      properties: {
+                        subject: { type: 'string', description: 'What to search for, e.g. "Mew pokemon" or "Hatsune Miku"' },
+                        count: { type: 'number', description: 'How many references (3-12, default 10)' },
+                      },
+                      required: ['subject'],
+                    },
+                  },
+                },
+                label: (a: Record<string, unknown>) => `Finding reference pictures of ${String(a.subject ?? '')}`,
+                run: async (a: Record<string, unknown>) => {
+                  const subject = String(a.subject ?? '').trim();
+                  if (!subject) throw new Error('Say what to find reference pictures of');
+                  const pc = deps.pictureCheck!;
+                  const watch = (t: string, warn?: boolean) => bgEvents.push({ type: 'watch', level: warn ? 'warn' : 'info', note: t });
+                  const paths = await pc.references!(ownerId, chat, subject, Math.max(3, Math.min(12, Number(a.count) || 10)), signal);
+                  if (!paths.length) return { text: `No reference pictures found for "${subject}" — write the prompt from what you know.` };
+                  watch(`${paths.length} reference pictures of ${subject} saved in the chat — reading them in one batch (tags + caption)…`);
+                  const out = await pc.check(ownerId, { pictures: paths, text: subject, want: { tags: true, caption: true } }, { signal, waitMs: gpuWait, note: (t) => watch(t) });
+                  const names = paths.map((p) => p.split('/').pop()).join(', ');
+                  if ('busy' in out) return { text: `${paths.length} reference pictures saved (${names}), but the GPU stayed busy (${out.busy}), so they could not be read — write the prompt from what you know.` };
+                  const common = commonTags(out.results);
+                  const prompt = promptFromTags(subject, common, { sfw });
+                  refSet = { subject, paths, common, prompt };
+                  const t = out.timing;
+                  const per = t.perPictureS.length ? t.perPictureS.reduce((x, y) => x + y, 0) / t.perPictureS.length : 0;
+                  watch(`References read: load ${t.loadS}s, ${per.toFixed(1)}s per picture, unloaded — shared tags: ${common.slice(0, 12).map((c) => tagText(c.tag)).join(', ')}`);
+                  const seen = out.results.map((r) => r.caption).filter(Boolean).slice(0, 2).map((c) => c!.slice(0, 300));
+                  return {
+                    text: `${paths.length} reference pictures of ${subject} saved in this chat (${names}) and read in one batch. Tags most of them share: ${common
+                      .slice(0, 25)
+                      .map((c) => `${tagText(c.tag)} ${Math.round(c.share * 100)}%`)
+                      .join(', ')}.${seen.length ? `\nWhat two of them show: ${seen.join(' | ')}` : ''}\nUSE THIS PROMPT in make_pictures (add the pose, scene or expression that was asked; keep the look tags): ${prompt}\nEvery new picture is checked against these references automatically.`,
+                  };
+                },
+              },
+            ]
+          : []),
+        ...(deps.pictures || deps.pictureCheck
           ? [
               {
                 def: {
@@ -2195,28 +2323,38 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   function: {
                     name: 'check_picture',
                     description:
-                      'Let a model that can see look at a picture made in this chat (by its number) and say if it really shows what it should — e.g. before using an older picture. New pictures from make_pictures are checked automatically.',
+                      'Check pictures made in this chat (by number) — do they really show what they should (e.g. before using older pictures). Give ALL pictures of a set in ONE call ("pictures": [3,4,5,6]): they are checked together in one load of the checker. New pictures from make_pictures are checked automatically.',
                     parameters: {
                       type: 'object',
                       properties: {
-                        picture: { type: 'number' },
+                        pictures: { type: 'array', items: { type: 'number' }, description: 'All the picture numbers to check, in one call' },
+                        picture: { type: 'number', description: 'One picture number (prefer "pictures")' },
                         subject: { type: 'string', description: 'What must be in it and how it really looks' },
                         reference: { type: 'number', description: 'Optional: the number of a picture that shows the subject right, to compare with' },
                       },
-                      required: ['picture'],
+                      required: [],
                     },
                   },
                 },
-                label: (a: Record<string, unknown>) => `Checking picture ${String(a.picture ?? '')}`,
+                label: (a: Record<string, unknown>) => `Checking picture${Array.isArray(a.pictures) && a.pictures.length > 1 ? 's' : ''} ${(Array.isArray(a.pictures) ? a.pictures : [a.picture]).map(String).join(', ')}`,
                 run: async (a: Record<string, unknown>) => {
-                  const pic = chatPictures.find((x) => x.n === Number(a.picture));
-                  if (!pic) throw new Error(`There is no picture ${String(a.picture)} (this chat has ${chatPictures.length})`);
-                  const v = await checkPicture(pic, typeof a.subject === 'string' ? a.subject : '', Number(a.reference) || undefined, (t, warn) =>
+                  const nums = [...new Set([...(Array.isArray(a.pictures) ? a.pictures : []), ...(a.picture !== undefined ? [a.picture] : [])].map(Number).filter((n) => Number.isFinite(n)))];
+                  if (!nums.length) throw new Error('Give "pictures": the numbers of the pictures to check');
+                  const pics = nums.map((n) => {
+                    const pic = chatPictures.find((x) => x.n === n);
+                    if (!pic) throw new Error(`There is no picture ${n} (this chat has ${chatPictures.length})`);
+                    return pic;
+                  });
+                  const vs = await checkPictures(pics, typeof a.subject === 'string' ? a.subject : '', Number(a.reference) || undefined, (t, warn) =>
                     bgEvents.push({ type: 'watch', level: warn ? 'warn' : 'info', note: t }),
                   );
-                  noteVerdict(pic.n, v);
-                  if (v.ok === false) bgEvents.push({ type: 'watch', level: 'warn', note: `Picture check by ${checker.split("/").pop()} (vision model — the writing model cannot see pictures) — picture ${pic.n}: ✕ WRONG — ${v.problems.join('; ')}` });
-                  return { text: verdictText(pic.n, v) };
+                  const lines = pics.map((pic, i) => {
+                    const v = vs[i] ?? { problems: [] };
+                    noteVerdict(pic.n, v);
+                    if (v.ok === false) bgEvents.push({ type: 'watch', level: 'warn', note: `Picture check — picture ${pic.n}: ✕ WRONG — ${v.problems.join('; ')}` });
+                    return verdictText(pic.n, v);
+                  });
+                  return { text: lines.join('\n') };
                 },
               },
             ]

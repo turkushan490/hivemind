@@ -1547,6 +1547,58 @@ describe('chat agent — the CPU desk model directs (GPU models only for their s
     expect(g.eyeReqs[0].cpu).toBe(true);
   });
 
+  /** The local picture check as a fake: every call is one batch (one load + one unload in the real worker). */
+  const localCheck = (clipText: number, log?: string[]) => {
+    const batches: string[][] = [];
+    const pictureCheck: NonNullable<ChatAgentDeps['pictureCheck']> = {
+      ready: () => true,
+      check: async (_o, b) => {
+        batches.push(b.pictures);
+        log?.push(`batch ${b.pictures.length}`);
+        return { results: b.pictures.map(() => ({ tags: { snorlax: 0.9 }, clipText })), timing: { device: 'cuda' as const, loadS: 4, perPictureS: b.pictures.map(() => 0.5), unloadS: 0.2 } };
+      },
+    };
+    return { pictureCheck, batches };
+  };
+
+  it('with the local picture check: the test picture, then the rest in ONE batch, a score line per picture, no vision model', async () => {
+    const g = gpuStudio({ room: 'beside' });
+    const lc = localCheck(0.33, g.log);
+    const evs = await turn('make the farm site with a cat, a dog and a cow', { ...g.d, pictureCheck: lc.pictureCheck });
+    expect(lc.batches).toEqual([['chats/c1/p-1.png'], ['chats/c1/p-2.png', 'chats/c1/p-3.png']]);
+    expect(g.log).toEqual(['render', 'batch 1', 'render', 'render', 'batch 2']);
+    expect(g.eyeReqs).toHaveLength(0);
+    const notes = watchNotes(evs);
+    expect(notes.some((n) => /^job1: Picture 1: 100% alike \(looks right\)/.test(n))).toBe(true);
+    expect(notes.some((n) => /Checked in one batch on the GPU: load 4s, 0\.5s per picture, then unloaded/.test(n))).toBe(true);
+  });
+
+  it('a score in doubt gets a second look from the vision model, all doubtful pictures of a batch at once', async () => {
+    const g = gpuStudio({ room: 'swap' });
+    const lc = localCheck(0.27);
+    await turn('make the farm site with a cat, a dog and a cow', { ...g.d, pictureCheck: lc.pictureCheck });
+    expect(lc.batches.map((b) => b.length)).toEqual([1, 2]);
+    // Two GPU turns of the vision model: one for the test picture, one for both doubtful pictures of the batch.
+    expect(g.turns()).toBe(2);
+    expect(g.eyeReqs).toHaveLength(3);
+  });
+
+  it('check_picture with several pictures checks them in ONE call of the local checker', async () => {
+    const g = gpuStudio({ room: 'swap' });
+    const lc = localCheck(0.33);
+    const stream: ChatAgentDeps['stream'] = async function* (o, modelId, req, sig) {
+      if (!isPlan(req) && modelId !== 'p/eye' && !req.messages.some((x) => x.role === 'tool')) {
+        yield { type: 'tool_call', index: 0, id: 'c', name: 'check_picture', arguments: '{"pictures":[1,2,3],"subject":"one Snorlax"}' };
+        yield { type: 'done' };
+        return;
+      }
+      yield* g.d.stream(o, modelId, req, sig);
+    };
+    const history = [msg('user', 'make snorlax pictures'), msg('assistant', 'Here they are', ['chats/c1/p-1.png', 'chats/c1/p-2.png', 'chats/c1/p-3.png'])];
+    await turn('are they right?', { ...g.d, stream, pictureCheck: lc.pictureCheck }, { history });
+    expect(lc.batches).toEqual([['chats/c1/p-1.png', 'chats/c1/p-2.png', 'chats/c1/p-3.png']]);
+  });
+
   it('reads the answer to the GPU question', () => {
     const asked = { meta: { buttons: ['Wait for the GPU', 'Check on the CPU (slow)', 'Skip the check'] } };
     expect(gpuChoice(asked, 'Check on the CPU (slow)')).toBe('cpu');

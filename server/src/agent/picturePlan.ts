@@ -268,6 +268,11 @@ export function learnFrom(problems: string[], style: PictureStyle | undefined, f
       fix.prompt.add('no humans');
     }
   }
+  // The picture check names the reference tags it misses ('missing "long tail"'): they go into the prompt.
+  for (const p of problems) {
+    const tag = p.match(/^missing "([^"]{2,40})"$/)?.[1];
+    if (tag) fix.prompt.add(tag.replace(/([()])/g, '\\$1'));
+  }
   if (has(problems, /extra|merged|melt|cut in half|second|copy|duplicate|two |more of|limbs|heads?\b|paws?\b/i)) {
     if (main && (main.strength ?? 1) > 1.0) {
       main.strength = Math.round(((main.strength ?? 1) - 0.1) * 100) / 100;

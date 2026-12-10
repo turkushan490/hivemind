@@ -60,4 +60,7 @@ export const FEATURES: readonly string[] = [
   'speak',
   // A voice name with a cloned voice of its own ("jarvis" -> clone:jarvis) speaks in it without a setting.
   'autoCloneVoice',
+  // The local Picture check (OpenCLIP + WD14 tags + JoyCaption, in one batch): the block Check picture, the chat's
+  // find_references / batched check_picture, and POST /api/picture-check.
+  'checkPicture',
 ];

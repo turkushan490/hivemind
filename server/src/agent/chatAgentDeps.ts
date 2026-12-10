@@ -1,6 +1,7 @@
 // Real wiring for the chat agent (chatAgent.ts stays pure and testable; this module holds the DB/provider imports).
 // Locked chats only ever see normal data; an unlocked chat of an unlocked owner may also use their locked skills,
 // hidden memory and hidden files — exactly like a hidden workflow's run.
+import { forgetFact, memoryIndex, readableSpaces, readFact, saveFact } from '../services/chatMemory.js';
 import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 import type { Chat, ChatAttachment } from '@hivemind/shared';
@@ -359,6 +360,19 @@ async function tagged(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat'
 }
 
 /** The production ChatAgentDeps. Tests inject their own instead. */
+const chatMemory: NonNullable<ChatAgentDeps['chatMemory']> = {
+  index: (ownerId, lock) => memoryIndex(ownerId, lock),
+  read: (ownerId, lock, file) => {
+    for (const s of readableSpaces(lock)) {
+      const f = readFact(ownerId, s, file);
+      if (f) return `# ${f.name}\n${f.description ? `${f.description}\n` : ''}\n${f.body}`;
+    }
+    return undefined;
+  },
+  save: (ownerId, lock, f) => saveFact(ownerId, lock, f).file,
+  forget: (ownerId, lock, file) => readableSpaces(lock).some((s) => forgetFact(ownerId, s, file)),
+};
+
 export function defaultChatDeps(): ChatAgentDeps {
   return {
     settings: (ownerId) => getChatModelSettings(ownerId),
@@ -369,6 +383,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     available,
     tagged,
     designWorkflow,
+    chatMemory,
     tools: (o) =>
       chatTools({
         user: need(o.ownerId),

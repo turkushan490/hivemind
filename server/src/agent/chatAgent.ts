@@ -201,6 +201,13 @@ export interface ChatAgentDeps {
   tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
   /** Size in bytes of a model (to tell the user how big a load is), if known. */
   modelSize?(ownerId: string, modelId: string): Promise<number | undefined>;
+  /** The chat's own memory (one fact per file + an index): a locked chat sees the locked facts, an unlocked chat both. */
+  chatMemory?: {
+    index(ownerId: string, lock: 'locked' | 'unlocked'): string;
+    read(ownerId: string, lock: 'locked' | 'unlocked', file: string): string | undefined;
+    save(ownerId: string, lock: 'locked' | 'unlocked', f: { name: string; description: string; body: string }): string;
+    forget(ownerId: string, lock: 'locked' | 'unlocked', file: string): boolean;
+  };
   /** Where a turn keeps what it already did, so a retry after a stop, crash or restart goes on instead of starting over. */
   progress?: ProgressStore;
 }
@@ -2257,6 +2264,15 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     let toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     // The model-mode Auto actually chose (easy=fast, normal, hard=deep, big job=ultra) or the pinned one.
     const like: ChatMode = effMode;
+    // The chat memory index, read at the start of every turn (only the spaces this chat may see).
+    let memoryNote = '';
+    try {
+      const idx = deps.chatMemory?.index(ownerId, lock) ?? '';
+      memoryNote = `\n\nCHAT MEMORY — facts about the user you saved in earlier chats (read one with memory_read when it matters):\n${idx || '(nothing saved yet)'}\nSave a NEW lasting fact with memory_save when the user tells you something worth keeping (their name, what they mean by a phrase, a preference, a correction). One fact per memory; never save passing details of this task.`;
+      if (!deps.chatMemory) memoryNote = '';
+    } catch {
+      memoryNote = '';
+    }
     // No fixed step count per mode: the agent keeps its own to-do list and stops when it is done, or after 3 steps in a
     // row without progress (then it asks). This is only an emergency cap against endless loops.
     const maxSteps = deps.maxSteps ?? 150;
@@ -2280,7 +2296,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         return { text: 'Asked. Stop now — the user answers next.' };
       },
     };
-    const extraTools = () => [todoTool(todo), ...(input.job ? [] : [askTool])];
+    const memTools: AgentTool[] = deps.chatMemory ? memoryTools(deps.chatMemory, ownerId, lock) : [];
+    const extraTools = () => [todoTool(todo), ...(input.job ? [] : [askTool]), ...memTools];
     if (tools.length && !toolByName.has('todo')) {
       tools = [...tools, ...extraTools()];
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
@@ -2335,6 +2352,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) +
           resumeNote + continueNote + contNote + gpuNote +
           (goAhead ? GO_AHEAD_NOTE : '') +
+          memoryNote +
           (tools.length ? '\n\nWORK LIKE THIS: first call todo with your steps (as many as the work needs). Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },
       ...historyMessages(turnHistory),
@@ -3298,4 +3316,26 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       },
     };
   }
+}
+
+/** The chat memory tools: save a fact, read one, forget one (always in this chat's own spaces). */
+export function memoryTools(mem: NonNullable<ChatAgentDeps['chatMemory']>, ownerId: string, lock: 'locked' | 'unlocked'): AgentTool[] {
+  const def = (name: string, description: string, properties: Record<string, unknown>, required: string[]): ToolDef => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
+  return [
+    {
+      def: def('memory_save', 'Save ONE lasting fact about the user in the chat memory (it is shown to you in every later chat). Same name = update it.', { name: { type: 'string', description: 'Short title, e.g. "User name"' }, description: { type: 'string', description: 'One line: what this fact is for' }, fact: { type: 'string' } }, ['name', 'fact']),
+      label: (a) => `Remembering: ${String(a.name ?? '')}`,
+      run: async (a) => ({ text: `Saved as ${mem.save(ownerId, lock, { name: String(a.name ?? ''), description: String(a.description ?? ''), body: String(a.fact ?? '') })}.` }),
+    },
+    {
+      def: def('memory_read', 'Read one fact from the chat memory (the file name from the CHAT MEMORY list).', { file: { type: 'string' } }, ['file']),
+      label: (a) => `Reading memory ${String(a.file ?? '')}`,
+      run: async (a) => ({ text: mem.read(ownerId, lock, String(a.file ?? '').trim()) ?? 'There is no such memory.' }),
+    },
+    {
+      def: def('memory_forget', 'Remove a fact from the chat memory when it is wrong or the user asks you to forget it.', { file: { type: 'string' } }, ['file']),
+      label: (a) => `Forgetting ${String(a.file ?? '')}`,
+      run: async (a) => ({ text: mem.forget(ownerId, lock, String(a.file ?? '').trim()) ? 'Forgotten.' : 'There is no such memory.' }),
+    },
+  ];
 }

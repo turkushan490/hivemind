@@ -123,4 +123,5 @@ const { nightTick } = await import('./services/nightWork.js');
 (await import('./services/keepWarm.js')).startKeepWarm();
 // ComfyUI on a leash (rollout R3b): an idle ComfyUI lets go of its GPU memory after a few minutes.
 (await import('./services/comfyLeash.js')).startComfyLeash();
+(await import('./services/chatMemory.js')).startChatMemoryTidy();
 setInterval(() => void nightTick(), 15 * 60_000).unref();

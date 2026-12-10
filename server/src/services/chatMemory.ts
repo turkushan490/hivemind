@@ -1,0 +1,177 @@
+// Chat memory: what the chat itself remembers about the user (their name, what "make a picture" means to them, their
+// likes), like Claude's memory. One Markdown file per fact plus an index (MEMORY.md), apart from the bots' memory.
+// Two spaces: "locked" (safe for work) and "unlocked". The unlocked space lives in its own folder, outside every other
+// memory root, so nothing else (bots, workflows, the normal memory API) can reach it. A locked chat sees only the
+// locked memories; an unlocked chat sees both.
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { config } from '../config.js';
+
+export type ChatMemorySpace = 'locked' | 'unlocked';
+export interface ChatMemoryFact {
+  file: string;
+  space: ChatMemorySpace;
+  name: string;
+  description: string;
+  body: string;
+  at: string;
+}
+
+const INDEX = 'MEMORY.md';
+const err = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
+
+function root(userId: string, space: ChatMemorySpace): string {
+  if (!/^[\w-]+$/.test(userId)) throw err(400, 'Bad user');
+  const base = space === 'unlocked' ? join(config.dataDir, 'chat-memory-unlocked', userId) : join(config.dataDir, 'chat-memory', userId);
+  mkdirSync(base, { recursive: true });
+  return base;
+}
+
+/** The spaces a chat may read: a locked chat only the locked one, an unlocked chat both. */
+export const readableSpaces = (lock: 'locked' | 'unlocked'): ChatMemorySpace[] => (lock === 'unlocked' ? ['unlocked', 'locked'] : ['locked']);
+
+/** A fact's file name from its name: lower-case words joined by "-". */
+export const slugOf = (name: string) =>
+  name
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^\w\s-]/g, '')
+    .trim()
+    .replace(/[\s_]+/g, '-')
+    .replace(/-+/g, '-')
+    .slice(0, 60) || 'fact';
+
+const checkFile = (file: string) => {
+  if (!/^[a-z0-9][a-z0-9-]{0,80}\.md$/.test(file) || file === INDEX) throw err(400, 'Bad memory file name');
+  return file;
+};
+
+function parse(file: string, space: ChatMemorySpace, text: string, at: string): ChatMemoryFact {
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
+  const head = fm?.[1] ?? '';
+  const get = (k: string) => new RegExp(`^${k}:\\s*(.*)$`, 'm').exec(head)?.[1]?.trim() ?? '';
+  return { file, space, name: get('name') || file.replace(/\.md$/, ''), description: get('description'), body: (fm ? text.slice(fm[0].length) : text).trim(), at };
+}
+
+const render = (f: { name: string; description: string; body: string }) => `---\nname: ${f.name.replace(/\n/g, ' ')}\ndescription: ${f.description.replace(/\n/g, ' ')}\n---\n\n${f.body.trim()}\n`;
+
+export function listFacts(userId: string, space: ChatMemorySpace): ChatMemoryFact[] {
+  const base = root(userId, space);
+  return readdirSync(base)
+    .filter((f) => f.endsWith('.md') && f !== INDEX)
+    .map((f) => {
+      const full = join(base, f);
+      return parse(f, space, readFileSync(full, 'utf8'), statSync(full).mtime.toISOString());
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function readFact(userId: string, space: ChatMemorySpace, file: string): ChatMemoryFact | undefined {
+  const full = join(root(userId, space), checkFile(file));
+  if (!existsSync(full)) return undefined;
+  return parse(file, space, readFileSync(full, 'utf8'), statSync(full).mtime.toISOString());
+}
+
+/** The index: one line per fact. Rebuilt after every change. */
+function rebuildIndex(userId: string, space: ChatMemorySpace) {
+  const lines = listFacts(userId, space).map((f) => `- [${f.name}](${f.file})${f.description ? ` — ${f.description}` : ''}`);
+  writeFileSync(join(root(userId, space), INDEX), lines.length ? `${lines.join('\n')}\n` : '');
+}
+
+/** Save a fact (same name = update it). */
+export function saveFact(userId: string, space: ChatMemorySpace, f: { name: string; description?: string; body: string; file?: string }): ChatMemoryFact {
+  const name = f.name.replace(/\s+/g, ' ').trim().slice(0, 100);
+  const body = f.body.trim().slice(0, 4000);
+  if (!name || !body) throw err(400, 'A memory needs a name and the fact itself');
+  const file = f.file ? checkFile(f.file) : `${slugOf(name)}.md`;
+  writeFileSync(join(root(userId, space), file), render({ name, description: (f.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 200), body }));
+  rebuildIndex(userId, space);
+  return readFact(userId, space, file)!;
+}
+
+export function forgetFact(userId: string, space: ChatMemorySpace, file: string): boolean {
+  const full = join(root(userId, space), checkFile(file));
+  if (!existsSync(full)) return false;
+  rmSync(full, { force: true });
+  rebuildIndex(userId, space);
+  return true;
+}
+
+/** The index lines a chat sees at the start of every turn (only its readable spaces). */
+export function memoryIndex(userId: string, lock: 'locked' | 'unlocked'): string {
+  return readableSpaces(lock)
+    .flatMap((s) => listFacts(userId, s).map((f) => `- ${f.file}${lock === 'unlocked' ? ` (${s})` : ''}: ${f.name}${f.description ? ` — ${f.description}` : ''}`))
+    .slice(0, 200)
+    .join('\n');
+}
+
+const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/**
+ * The nightly merge/clean (like the bots' memory): facts with the same name or the same text are merged into the
+ * newest one (keeping any line only the older one had), empty ones go, and the index is rebuilt. Returns how many
+ * files were removed.
+ */
+export function tidySpace(userId: string, space: ChatMemorySpace): number {
+  const facts = listFacts(userId, space).sort((a, b) => b.at.localeCompare(a.at) || b.file.localeCompare(a.file));
+  const keep = new Map<string, ChatMemoryFact>();
+  let removed = 0;
+  for (const f of facts) {
+    const byName = `n:${norm(f.name)}`;
+    const byBody = `b:${norm(f.body)}`;
+    const newer = keep.get(byName) ?? keep.get(byBody);
+    if (!f.body.trim() || newer) {
+      if (newer && f.body.trim()) {
+        const extra = f.body.split('\n').filter((l) => norm(l) && !norm(newer.body).includes(norm(l)));
+        if (extra.length) {
+          newer.body = `${newer.body}\n${extra.join('\n')}`;
+          writeFileSync(join(root(userId, space), newer.file), render(newer));
+        }
+      }
+      rmSync(join(root(userId, space), f.file), { force: true });
+      removed++;
+      continue;
+    }
+    keep.set(byName, f);
+    keep.set(byBody, f);
+  }
+  rebuildIndex(userId, space);
+  return removed;
+}
+
+/** Every user that has a chat memory (for the nightly tidy). */
+export function chatMemoryUsers(): { userId: string; space: ChatMemorySpace }[] {
+  const out: { userId: string; space: ChatMemorySpace }[] = [];
+  for (const [dir, space] of [['chat-memory', 'locked'], ['chat-memory-unlocked', 'unlocked']] as const) {
+    const base = join(config.dataDir, dir);
+    if (!existsSync(base)) continue;
+    for (const u of readdirSync(base)) if (/^[\w-]+$/.test(u)) out.push({ userId: u, space });
+  }
+  return out;
+}
+
+let timer: NodeJS.Timeout | undefined;
+/** Runs the tidy once a night (around 04:00 server time). */
+export function startChatMemoryTidy() {
+  if (timer) return;
+  const wait = () => {
+    const now = new Date();
+    const at = new Date(now);
+    at.setHours(4, 0, 0, 0);
+    if (at <= now) at.setDate(at.getDate() + 1);
+    return at.getTime() - now.getTime();
+  };
+  const run = () => {
+    for (const { userId, space } of chatMemoryUsers()) {
+      try {
+        tidySpace(userId, space);
+      } catch {
+        /* one user's broken file never stops the rest */
+      }
+    }
+    timer = setTimeout(run, wait());
+    timer.unref?.();
+  };
+  timer = setTimeout(run, wait());
+  timer.unref?.();
+}

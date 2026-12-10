@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
 import { useUnlock } from '../unlock';
+import { ChatMemoryPanel } from '../components/ChatMemoryPanel';
 
 interface MemFile {
   path: string;
@@ -26,6 +27,8 @@ export function MemoryPage({ active }: { active: boolean }) {
   // Unlock mode on: a switch shows the hidden memory instead; locked, it is gone.
   const unlock = useUnlock();
   const [hiddenOn, setHiddenOn] = useState(false);
+  // The chat's own memory (its own section, apart from the characters' memory).
+  const [chatMem, setChatMem] = useState(false);
   const hidden = unlock.unlocked && hiddenOn;
   useEffect(() => {
     if (!unlock.unlocked) {
@@ -97,6 +100,7 @@ export function MemoryPage({ active }: { active: boolean }) {
     setResults(r.results);
   };
 
+  if (chatMem) return <ChatMemoryPanel unlocked={unlock.unlocked} onBack={() => setChatMem(false)} />;
   return (
     <div className="mx-auto max-w-6xl space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -115,6 +119,7 @@ export function MemoryPage({ active }: { active: boolean }) {
           <input type="checkbox" checked={guest} onChange={(e) => { setGuest(e.target.checked); setSel(undefined); setText(''); setDirty(false); }} /> Guest memory
         </label>
         <button className="btn-ghost text-sm" onClick={newFile}>New file</button>
+        <button className="btn-ghost text-sm" onClick={() => setChatMem(true)}>💬 Chat memory</button>
       </div>
       <div className="flex gap-1">
         <input className="input" placeholder="Search memory…" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && runSearch()} />

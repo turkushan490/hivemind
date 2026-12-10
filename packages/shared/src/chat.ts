@@ -88,6 +88,8 @@ export interface ChatTurnMessage {
     stats?: ChatStats;
     /** The turn broke off: what went wrong (the partial answer is kept in text). */
     error?: string;
+    /** The user pressed Stop on this turn: final — nothing auto-continues it (only ▶ Continue or a new message). */
+    userStopped?: boolean;
     /** A 'summary' message (the chat was compacted): it stands for every message up to this id. */
     compactedUpTo?: string;
     /** A user "▶ Continue" message: the id of the assistant turn it picks up. */

@@ -14,6 +14,7 @@ import { readOwnFile, writeUnique } from '../services/files.js';
 import { requireUser, type User } from './auth.js';
 import {
   addArtifacts,
+  appendLateEvents,
   appendMessage,
   createChat,
   danglingUserMessages,
@@ -79,6 +80,8 @@ export async function savePictures(user: User, chat: Chat, items: string[]): Pro
 /** Runs the agent for a user message and streams the events; the answer is always saved. */
 /** The turn running per chat, so Stop can end it on the server (which then still saves and sends the answer). */
 const running = new Map<string, AbortController>();
+/** Turns the user stopped with Stop (not a restart or a shared link cut-off): saved as userStopped, never auto-continued. */
+const userStops = new WeakSet<AbortController>();
 
 /**
  * What a running turn has sent so far, so a page that reloads (or a second tab) can attach again and see the rest:
@@ -187,9 +190,23 @@ export async function streamTurn(
   const events: ChatEvent[] = [];
   const newArtifacts: ChatArtifact[] = [];
   let doneMessage: ChatTurnMessage | undefined;
+  // Pictures a background job finishes after this turn ended: added to the saved answer (and the chat's files) then.
+  let savedId: string | undefined;
+  const lateEarly: ChatEvent[] = [];
+  const lateSink = (late: ChatEvent[]) => {
+    try {
+      if (!savedId) return void lateEarly.push(...late); // the answer is not saved yet: joins it right after saving
+      appendLateEvents(user.id, chat.id, savedId, late);
+      const arts = late.flatMap((e) => (e.type === 'artifact' ? [e.artifact] : []));
+      if (arts.length) addArtifacts(user.id, chat.id, arts);
+      mirrorChat(user, chat.id);
+    } catch (e) {
+      logError({ source: 'server', message: `Chat: adding late pictures failed: ${(e as Error).message}`, userId: user.id });
+    }
+  };
   try {
     for await (const ev of chatAgentTurn(
-      { ownerId: user.id, chat, history, message: userMsg, attachments: chat.attachments, signal: controller.signal, ...(opts.continueFrom && { continueFrom: opts.continueFrom }) },
+      { ownerId: user.id, chat, history, message: userMsg, attachments: chat.attachments, signal: controller.signal, ...(opts.continueFrom && { continueFrom: opts.continueFrom }), onLate: (late) => lateSink(late) },
       defaultChatDeps(),
     )) {
       if (ev.type === 'done') {
@@ -227,9 +244,11 @@ export async function streamTurn(
         role: 'assistant',
         text: doneMessage.text,
         ...(doneMessage.images?.length && { images: doneMessage.images }),
-        ...(doneMessage.meta && { meta: doneMessage.meta }),
+        ...((doneMessage.meta || userStops.has(controller)) && { meta: { ...doneMessage.meta, ...(userStops.has(controller) && { userStopped: true }) } }),
         events,
       });
+      savedId = saved.id;
+      if (lateEarly.length) lateSink(lateEarly.splice(0));
       send({ type: 'done', message: saved });
       mirrorChat(user, chat.id);
     }
@@ -238,6 +257,7 @@ export async function streamTurn(
     markSaved();
     saving.delete(savedTurn);
   }
+  userStops.delete(controller);
   if (liveTurns.get(chat.id) === liveTurn) liveTurns.delete(chat.id);
   for (const s of liveTurn.subs) s(null);
   if (!closed) {
@@ -276,6 +296,7 @@ export function chatRoutes(app: FastifyInstance) {
     try {
       const chat = getChat(req.user!.id, (req.params as { id: string }).id);
       const c = running.get(chat.id);
+      if (c) userStops.add(c);
       c?.abort();
       return { stopped: !!c };
     } catch (e) {

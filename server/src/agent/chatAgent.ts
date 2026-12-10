@@ -31,6 +31,11 @@ export interface ChatTurnInput {
   job?: { index: number; of: number; task: string; level: ChatLevel; mine?: string[]; theirs?: { job: number; file: string }[] };
   /** A "▶ Continue" turn: picks up an earlier turn that stopped, failed or ran out of steps (see continueFrom()). */
   continueFrom?: ContinueFrom;
+  /**
+   * Background jobs that still run when the turn ends (out of steps, stopped, given up waiting) go on making pictures:
+   * what they make after the turn is over comes here once they settle, to be added to the saved answer.
+   */
+  onLate?(events: ChatEvent[]): void;
 }
 
 /** What a Continue turn knows about the turn it picks up (built from that turn's stored events). */
@@ -1866,7 +1871,20 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         }
       }
     };
+    // Picture checks running right now: they share the GPU Ollama with the writing model, which then waits (Ollama
+    // swaps models) — that wait is not a stuck model, and the user is told why it waits.
+    let checksRunning = 0;
+    let checkEndedAt = 0;
     const checkOne = async (pic: ChatPicture, subject: string, refN: number | undefined, how: { cpu?: true; gpuHeld?: true; gpuOnly?: true }): Promise<PictureVerdict> => {
+      checksRunning++;
+      try {
+        return await checkOneNow(pic, subject, refN, how);
+      } finally {
+        checksRunning--;
+        checkEndedAt = Date.now();
+      }
+    };
+    const checkOneNow = async (pic: ChatPicture, subject: string, refN: number | undefined, how: { cpu?: true; gpuHeld?: true; gpuOnly?: true }): Promise<PictureVerdict> => {
       if (!deps.pictures) return { problems: [] };
       const images = deps.pictures(ownerId, [pic.path]);
       if (!images.length) return { problems: [] };
@@ -2446,7 +2464,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             if (chunk.type === 'tick') {
               yield* drain();
               // Nothing at all for too long (and not waiting for the GPU): the model is stuck — stop this step.
-              if (!waitingGpu && Date.now() - lastChunk > stallMs) {
+              // A picture check holding the GPU Ollama makes this step wait: not a stall (counted from when it ended).
+              if (!waitingGpu && !checksRunning && Date.now() - Math.max(lastChunk, checkEndedAt) > stallMs) {
                 stalled = true;
                 stepCtl.abort();
                 break;
@@ -2454,7 +2473,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               // Writing a long tool call (a whole file) streams nothing until it is done: say it is still busy.
               const quiet = Math.round((Date.now() - lastChunk) / 1000);
               const total = took(Date.now() - startedAt);
-              if (phase && quiet >= 10) yield { type: 'status', text: `Step ${step}: still writing with ${short}… ${quiet}s · ${total} in total (a whole file for a tool shows up when it is done)` };
+              if (checksRunning && quiet >= 10) yield { type: 'status', text: `Step ${step}: waiting — the picture checker is using the GPU; ${short} goes on when it is done… ${quiet}s · ${total} in total` };
+              else if (phase && quiet >= 10) yield { type: 'status', text: `Step ${step}: still writing with ${short}… ${quiet}s · ${total} in total (a whole file for a tool shows up when it is done)` };
               if (!phase) {
                 const secs = Math.round((Date.now() - waitStart) / 1000);
                 // Past the prompt reading, a silent model is writing a tool call: Ollama only hands it over when it is complete.
@@ -2987,6 +3007,15 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           }
           if (stuckStop) break;
         }
+      }
+      // Jobs still drawing when the turn ends finish on their own: their pictures (and checks) must still reach the chat.
+      const lateJobs = bgJobs.filter((j) => j.status === 'running');
+      if (lateJobs.length && input.onLate) {
+        const sink = input.onLate;
+        void Promise.allSettled(lateJobs.map((j) => j.promise)).then(() => {
+          const late = bgEvents.splice(0).filter((e) => e.type === 'image' || e.type === 'artifact' || e.type === 'watch' || (e.type === 'job' && e.status !== 'running'));
+          if (late.length) sink(late);
+        });
       }
       // Work is still left when the turn ends: say so plainly, so the user knows and ▶ Continue picks it up.
       if (!signal.aborted && tools.length && !leftOver) {

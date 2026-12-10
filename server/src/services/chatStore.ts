@@ -279,6 +279,22 @@ export interface AppendMessage {
 }
 
 /** Appends a message and bumps the chat. The first user message names an as-yet-unnamed chat. */
+/**
+ * Adds events that came in after a turn was saved (pictures a background job finished after the turn ended) to that
+ * stored answer: image events also join its pictures, so they show in the chat instead of only lying in the folder.
+ */
+export function appendLateEvents(ownerId: string, chatId: string, messageId: string, add: ChatEvent[]): boolean {
+  ownRow(ownerId, chatId);
+  const row = db.prepare('SELECT images, events FROM chat_messages WHERE id = ? AND chat_id = ?').get(messageId, chatId) as { images: string | null; events: string | null } | undefined;
+  if (!row || !add.length) return false;
+  const events = [...parseList<ChatEvent>(row.events), ...add];
+  const images = parseList<string>(row.images);
+  for (const e of add) if (e.type === 'image' && !images.includes(e.path)) images.push(e.path);
+  db.prepare('UPDATE chat_messages SET images = ?, events = ? WHERE id = ?').run(images.length ? JSON.stringify(images) : null, JSON.stringify(events), messageId);
+  touch(chatId);
+  return true;
+}
+
 export function appendMessage(ownerId: string, chatId: string, msg: AppendMessage): StoredMessage {
   const row = ownRow(ownerId, chatId);
   const id = msg.id ?? newId();

@@ -1,5 +1,5 @@
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock } from '@hivemind/shared';
-import { CHAT_BEHAVIORS, CHAT_MODES, chatBehaviorOf, chatModeOf, turnUnfinished } from '@hivemind/shared';
+import { CHAT_BEHAVIORS, CHAT_MODES, chatBehaviorOf, chatModeOf, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { AgentPanel } from '../chat/AgentPanel';
 import { UsagePanel } from '../chat/UsagePanel';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -129,6 +129,9 @@ export function ChatPage({ active }: { active: boolean }) {
   // continue made no progress — stop auto-continuing instead of repeating the same failure forever.
   const lastSig = useRef('');
   const userStopped = useRef(false);
+  const streamSeq = useRef(0);
+  /** The last turn as it was when the chat was opened: never auto-continued (see openChat). */
+  const noAutoFor = useRef('');
   const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [autoWaiting, setAutoWaiting] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -224,14 +227,35 @@ export function ChatPage({ active }: { active: boolean }) {
     setTimeout(() => abort.current === cut && cut(), 8000);
   };
 
+  /** Leave the shown chat: cut its line (its answer goes on and is saved on the server) and forget its live state now, so
+   * nothing of it shows in, or is sent to, the chat being opened. */
+  const leaveChat = (next: string) => {
+    const cut = abort.current;
+    abort.current = null;
+    cut?.();
+    streamSeq.current++;
+    openId.current = next;
+    setBusy(false);
+    setLive(null);
+    setQueue([]);
+    cancelAuto();
+  };
+
   const openChat = async (id: string) => {
-    if (busy) stop(true);
+    // Leave the shown chat: cut its line (its answer goes on and is saved on the server) and forget its live state now,
+    // so nothing of it shows in, or is sent to, the chat being opened.
+    leaveChat(id);
     // Opening a chat is a fresh context: allow auto-continue again (e.g. resume a turn the restart cut off).
     autoChain.current = 0;
     userStopped.current = false;
     cancelAuto();
     try {
       const { chat, messages } = await getChat(id);
+      if (openId.current !== id) return; // another chat was clicked meanwhile: that one wins
+      // A turn that was already over when you open the chat is not picked up on its own (you may have stopped it, or
+      // seen it fail): only one cut off by a HiveMind restart is. ▶ Continue or a new message restarts the rest.
+      const end = messages.at(-1);
+      noAutoFor.current = end?.role === 'assistant' && end.meta?.error !== RESTART_STOP ? end.id : '';
       setCurrent(chat);
       setMessages(messages);
       setCurrentId(id);
@@ -258,6 +282,7 @@ export function ChatPage({ active }: { active: boolean }) {
     try {
       const chat = await createChat(preset, lock);
       await loadChats();
+      leaveChat(chat.id);
       setCurrent(chat);
       setMessages([]);
       setLive(null);
@@ -272,11 +297,17 @@ export function ChatPage({ active }: { active: boolean }) {
 
   /** Streams one turn (new message or retry) into `live`, then folds it into the stored messages. */
   const stream = useCallback(async (chat: Chat, start: (onEvent: (ev: TurnEvent) => void) => { done: Promise<void>; abort: () => void }) => {
+    // Every stream has its own number: once another chat is opened (or another stream starts) this one may no longer
+    // touch what is shown — its late events, its saved answer and its end belong to its own chat, not the one on screen.
+    const seq = ++streamSeq.current;
+    const mine = () => streamSeq.current === seq;
+    openId.current = chat.id;
     setBusy(true);
     stick.current = true;
     const events: ChatEvent[] = [];
     setLive([]);
     const turn = start((ev) => {
+      if (!mine()) return;
       if (ev.type === 'user') {
         // The stored user message (pictures saved as files) replaces the one shown while sending.
         setMessages((m) => [...m.filter((x) => !x.id.startsWith('tmp-') && x.id !== ev.message.id), ev.message]);
@@ -289,13 +320,17 @@ export function ChatPage({ active }: { active: boolean }) {
     try {
       await turn.done;
     } catch (e) {
-      if ((e as Error).name !== 'AbortError') toast(`Chat: ${(e as Error).message}`);
+      if ((e as Error).name !== 'AbortError' && mine()) toast(`Chat: ${(e as Error).message}`);
     } finally {
+      if (!mine()) {
+        void loadChats();
+        return; // another chat is shown now: leave its live answer, busy state and Stop alone
+      }
       abort.current = null;
       try {
         const { chat: fresh, messages } = await getChat(chat.id);
         // The user may have opened another chat meanwhile: only refresh the one that is shown.
-        if (openId.current === fresh.id) {
+        if (openId.current === fresh.id && mine()) {
           setCurrent(fresh);
           setMessages(messages);
         }
@@ -303,8 +338,10 @@ export function ChatPage({ active }: { active: boolean }) {
       } catch {
         /* keep what is shown */
       }
-      setLive(null);
-      setBusy(false);
+      if (mine()) {
+        setLive(null);
+        setBusy(false);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -390,7 +427,7 @@ export function ChatPage({ active }: { active: boolean }) {
       autoChain.current = 0;
       return;
     }
-    if (userStopped.current || autoChain.current >= AUTO_CONTINUE_MAX) return;
+    if (last.id === noAutoFor.current || last.meta?.userStopped || userStopped.current || autoChain.current >= AUTO_CONTINUE_MAX) return;
     // No-progress guard: if this stopped turn looks exactly like the one we already auto-continued (same text size, same
     // number of finished tools, same error), another continue would just repeat it — stop and let the user take over.
     const toolsDone = (last.events ?? []).filter((e) => e.type === 'tool' && e.status === 'done').length;

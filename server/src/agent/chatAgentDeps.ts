@@ -20,6 +20,8 @@ import { readOwnFile } from '../services/files.js';
 import { isUnlocked } from '../services/unlock.js';
 import type { ChatAgentDeps, CheckerTurn, Picture, TurnContext, WorkflowDesign } from './chatAgent.js';
 import { getChatModelSettings } from './chatModelSettings.js';
+import { onlineInfo, typeTagsOf } from '../services/modelTypeTags.js';
+import { getBench } from './modelBench.js';
 import { baseUrlOf, comfyQueue, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
 import { sameModel } from '../events/runs.js';
 import { findAndDownloadLora } from './loraDownload.js';
@@ -332,6 +334,30 @@ async function searchWeb(query: string, signal: AbortSignal): Promise<{ title: s
   return out;
 }
 
+/**
+ * Local models with a type tag, best first: by their Model test score for that kind of work, then the smaller (faster)
+ * one. "code" only counts models the Model test saw write working code — a name alone is not enough to hand it files.
+ */
+async function tagged(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]> {
+  const user = need(ownerId);
+  const access = allowedFor(user);
+  const online = onlineInfo();
+  const bench = new Map(getBench().results.map((r) => [r.model, r]));
+  const rows = usableRows(user, access).filter((r) => r.enabled && r.local && !/comfyui|decision/i.test(r.preset));
+  const found: { id: string; score: number; size: number }[] = [];
+  for (const row of rows) {
+    for (const info of await allowedModelsOf(row, access).catch(() => [])) {
+      const id = `${row.id}/${info.model}`;
+      if (!typeTagsOf({ providerId: row.id, model: info.model, preset: row.preset, info }, online).includes(tag)) continue;
+      const r = bench.get(id);
+      const score = tag === 'code' ? (r?.scores.code?.pct ?? -1) : tag === 'tools' ? (r?.scores.tools?.pct ?? 0) : (r?.pct ?? 0);
+      if (tag === 'code' && score < 60) continue;
+      found.push({ id, score, size: info.sizeBytes ?? 1e12 });
+    }
+  }
+  return found.sort((a, b) => b.score - a.score || a.size - b.size).map((f) => f.id);
+}
+
 /** The production ChatAgentDeps. Tests inject their own instead. */
 export function defaultChatDeps(): ChatAgentDeps {
   return {
@@ -341,6 +367,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     pictures,
     canSee,
     available,
+    tagged,
     designWorkflow,
     tools: (o) =>
       chatTools({

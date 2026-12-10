@@ -4,7 +4,10 @@
 import type { FastifyInstance } from 'fastify';
 import { getSetting, setSetting } from '../db/index.js';
 import { requireUser } from './auth.js';
-import { usableRow } from './providers.js';
+import { allowedModelsOf, usableRow, usableRows } from './providers.js';
+import { allowedFor } from '../services/access.js';
+import { checkOnline, onlineInfo, typeTagsOf, type OnlineInfo, type TypeTag } from '../services/modelTypeTags.js';
+import type { User } from './auth.js';
 
 const TAGS_KEY = 'model.tags';
 const MAX_TAGS = 12;
@@ -80,4 +83,54 @@ export function modelTagRoutes(app: FastifyInstance) {
     const tags = saveModelTags(b.providerId, b.model.trim(), b.tags);
     return { providerId: b.providerId, model: b.model.trim(), tags };
   });
+
+  /** Type tags (code, chat, vision, tools…) of every model this user may use, with what the online check found. */
+  app.get('/api/model-tags/types', { preHandler: requireUser }, async (req) => allTypeTags(req.user!));
+
+  /** Check online: { providerId, model } for one model, or {} for all (in the background; GET …/types shows progress). */
+  app.post('/api/model-tags/check', { preHandler: requireUser }, async (req, reply) => {
+    if (req.user!.role === 'viewer') return reply.code(403).send({ error: 'Viewers cannot check models' });
+    const b = (req.body ?? {}) as { providerId?: unknown; model?: unknown };
+    const list = await modelList(req.user!);
+    if (typeof b.providerId === 'string' && typeof b.model === 'string') {
+      const m = list.find((x) => x.providerId === b.providerId && x.model === b.model);
+      if (!m) return reply.code(404).send({ error: 'Not found' });
+      const online = await checkOnline(m.providerId, m.model, m.info.modifiedAt);
+      return { key: tagKey(m.providerId, m.model), online, tags: typeTagsOf({ ...m }) };
+    }
+    if (!checking) {
+      checking = { done: 0, total: list.length };
+      void (async () => {
+        for (const m of list) {
+          await checkOnline(m.providerId, m.model, m.info.modifiedAt).catch(() => undefined);
+          checking!.done++;
+          await new Promise((r) => setTimeout(r, 400)); // polite to ollama.com / Hugging Face
+        }
+        checking = null;
+      })();
+    }
+    return { checking };
+  });
 }
+
+let checking: { done: number; total: number } | null = null;
+
+type Listed = { providerId: string; model: string; preset: string; info: import('@hivemind/shared').ModelInfo };
+async function modelList(user: User): Promise<Listed[]> {
+  const access = allowedFor(user);
+  const rows = usableRows(user, access).filter((r) => r.enabled);
+  const lists = await Promise.allSettled(rows.map(async (r) => (await allowedModelsOf(r, access)).map((info) => ({ providerId: r.id, model: info.model, preset: r.preset, info }))));
+  return lists.flatMap((l) => (l.status === 'fulfilled' ? l.value : []));
+}
+
+/** Every model's type tags, keyed "providerId/model". */
+export async function allTypeTags(user: User): Promise<{ models: Record<string, { tags: TypeTag[]; online?: OnlineInfo }>; checking: typeof checking }> {
+  const online = onlineInfo();
+  const models: Record<string, { tags: TypeTag[]; online?: OnlineInfo }> = {};
+  for (const m of await modelList(user)) {
+    const key = tagKey(m.providerId, m.model);
+    models[key] = { tags: typeTagsOf(m, online), ...(online[key] && { online: online[key] }) };
+  }
+  return { models, checking };
+}
+

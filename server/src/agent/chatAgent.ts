@@ -132,6 +132,8 @@ export interface ChatAgentDeps {
   canSee?(ownerId: string, modelId: string): Promise<boolean>;
   /** Whether a model is there to use (installed, provider on). */
   available?(ownerId: string, modelId: string): Promise<boolean>;
+  /** Local models with this type tag (Settings → Models → Tags), best first (by the Model test). */
+  tagged?(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]>;
   /** Watchdog: a step that gives nothing back for this long is stopped and tried again (default 12 minutes). */
   stallMs?: number;
   /** How long the planner may take before the keyword plan goes ahead (default 45 s). */
@@ -1709,7 +1711,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const okToPlan = (behavior === 'plan' || behavior === 'wait') && /^\s*(y(es|ep|a)?|ja|ok(ay)?|go( ahead)?|do it|doe maar|sure|prima|goed)\b/i.test(text) && text.length < 80;
     // test_site: a vision model looks at the screenshots the browser took and says what a visitor would see wrong.
     const reviewShots = async (shots: { name: string; data: Buffer }[], what: string, sig: AbortSignal) => {
-      const viewer = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || planner;
+      const viewer = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || visionTagged || planner;
       const raw = await collect(deps, ownerId, viewer, {
         model: viewer,
         think: false,
@@ -1724,6 +1726,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     };
     // The coding model when a fast model runs the steps (set below): write_code hands it one whole file at a time.
     let coder: string | undefined;
+    // Nothing set as the picture checker/reader: the best local model tagged "vision" looks at pictures (not the planner,
+    // which cannot see).
+    const visionTagged = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] ? undefined : (await deps.tagged?.(ownerId, 'vision').catch(() => []))?.[0];
     const writeCode = {
       model: () => coder,
       write: (prompt: string, sig: AbortSignal) =>
@@ -1757,10 +1762,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const fast = settings.fastStep?.[lock];
     const short = (m: string) => m.split('/').slice(1).join('/') || m;
     if (tools.length && fast && !pinned && level === 'normal' && fast !== model && !NO_TOOLS.has(fast) && !NO_TOOLS.has(model) && !!deps.available && (await deps.available(ownerId, fast).catch(() => false))) {
-      coder = model;
+      // The coding model: the one chosen, unless it has no "code" tag and a tested model tagged "code" is there.
+      const codeTagged = (await deps.tagged?.(ownerId, 'code').catch(() => [])) ?? [];
+      coder = !codeTagged.length || codeTagged.includes(model) ? model : ((await deps.available(ownerId, codeTagged[0]).catch(() => false)) ? codeTagged[0] : model);
       model = fast;
       for (let i = tools.length - 1; i >= 0; i--) if (/^(write_file|append_file|replace_in_file)$/.test(tools[i].def.function.name)) tools.splice(i, 1);
-      const eyes = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || planner;
+      const eyes = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || visionTagged || planner;
       yield { type: 'watch', level: 'info', note: `🔀 Team for this task — ${short(fast)} (fast) plans, looks around, copies files and runs the tests · ${short(coder)} (coding model) writes every code file · ${short(eyes)} (vision) checks pictures and screenshots. Why: small steps don't need the big model, code does, and only the vision model can see.` };
       yield { type: 'model', model, level, reason: `fast model for the steps; ${short(coder)} writes the code`, mode };
     } else for (let i = tools.length - 1; i >= 0; i--) if (tools[i].def.function.name === 'write_code') tools.splice(i, 1);
@@ -1780,7 +1787,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const makeImages = deps.makeImages;
     // Every picture the agent makes is looked at by a model that can see (the picture reader), so a wrong picture
     // (a second Snorlax inside the first, wrong colours, extra paws…) is caught and made again instead of used.
-    const checker = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || planner;
+    const checker = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || visionTagged || planner;
     // How each picture of this turn was made, so a remake ("redo": n) keeps the working model, LoRAs and negative.
     const recipes = new Map<number, { style?: import('./chatImages.js').PictureStyle; subject: string }>();
     let lastStyle: { style?: import('./chatImages.js').PictureStyle; subject: string } | undefined;

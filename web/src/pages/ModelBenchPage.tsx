@@ -1,46 +1,65 @@
-// Model test: one button runs every local model through a coding + tool-calling probe and scores it 0-100%, then shows
-// a ranked leaderboard with a bar per model and the raw results. Backed by /api/models/bench (see server agent/modelBench).
-import { useCallback, useEffect, useState } from 'react';
+// Model test: runs the local models through separate benchmarks (coding, tool calling, chat, memory of the earlier
+// conversation, long context), each with its own score, at a chosen difficulty — plus load time, time to first token,
+// tokens per second and total time. A sortable table with a column per benchmark. Backed by /api/models/bench.
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 
-type ToolMode = 'native' | 'text' | 'none' | 'timeout' | 'error';
+const BENCHES = [
+  { key: 'code', label: 'Coding', hint: 'writes a function; the code is run against tests' },
+  { key: 'tools', label: 'Tools', hint: 'calls the right tool with the right arguments' },
+  { key: 'chat', label: 'Chat', hint: 'a question with one right answer: quality + speed' },
+  { key: 'memory', label: 'Memory', hint: 'a follow-up that needs the earlier turns of the conversation' },
+  { key: 'long', label: 'Long context', hint: 'a fact at the very start of a long text' },
+] as const;
+type Bench = (typeof BENCHES)[number]['key'];
+type Difficulty = 'easy' | 'normal' | 'hard';
+interface Score {
+  pct: number;
+  ms: number;
+  note: string;
+  sample: string;
+}
 interface Res {
   model: string;
-  tool: ToolMode;
-  validArgs: boolean;
-  hasCode: boolean;
-  chars: number;
-  firstMs: number;
-  maxGapMs: number;
+  at: string;
+  difficulty: Difficulty;
+  loadMs: number | null;
+  firstMs: number | null;
+  tps: number | null;
   totalMs: number;
-  stalled: boolean;
-  timeout: boolean;
+  tool?: 'native' | 'text' | 'none';
+  scores: Partial<Record<Bench, Score>>;
   pct: number;
-  note: string;
-  codeSample: string;
-  toolSample: string;
+  error?: string;
 }
 interface State {
   status: 'idle' | 'running' | 'done';
   total: number;
   done: number;
   current: string;
+  phase: string;
   startedAt: string | null;
   finishedAt: string | null;
+  difficulty: Difficulty;
+  benchmarks: Bench[];
   results: Res[];
+  skipped: { model: string; why: string }[];
 }
+type SortKey = 'model' | 'pct' | Bench | 'loadMs' | 'firstMs' | 'tps' | 'totalMs' | 'at';
 
 const short = (m: string) => m.split('/').slice(1).join('/') || m;
 const provider = (m: string) => m.split('/')[0];
-const secs = (n: number) => (n ? `${(n / 1000).toFixed(1)}s` : '—');
+const secs = (n: number | null | undefined) => (n ? (n >= 60_000 ? `${Math.floor(n / 60_000)}m ${Math.round((n % 60_000) / 1000)}s` : `${(n / 1000).toFixed(1)}s`) : '—');
+const pctColor = (p: number) => (p >= 70 ? 'text-emerald-400' : p >= 40 ? 'text-amber-400' : 'text-red-400');
 const barColor = (p: number) => (p >= 70 ? 'bg-emerald-500' : p >= 40 ? 'bg-amber-500' : 'bg-red-500');
-const toolColor = (t: ToolMode) => (t === 'native' ? 'text-emerald-400' : t === 'text' ? 'text-amber-400' : 'text-red-400');
-const toolLabel = (r: Res) => (r.tool === 'native' ? (r.validArgs ? 'native ✓' : 'native (bad args)') : r.tool);
 
 export function ModelBenchPage({ active }: { active: boolean }) {
   const [st, setSt] = useState<State | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [difficulty, setDifficulty] = useState<Difficulty>('normal');
+  const [pick, setPick] = useState<Bench[]>(BENCHES.map((b) => b.key));
+  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'pct', desc: true });
 
   const load = useCallback(async () => {
     try {
@@ -54,7 +73,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
     if (active) void load();
   }, [active, load]);
 
-  // While a run is going, poll so progress + the live leaderboard keep updating.
+  // While a run is going, poll so progress and the table keep updating.
   useEffect(() => {
     if (!active || st?.status !== 'running') return;
     const t = setInterval(() => void load(), 3000);
@@ -64,42 +83,101 @@ export function ModelBenchPage({ active }: { active: boolean }) {
   const run = async () => {
     setBusy(true);
     try {
-      const s = await api<State>('/api/models/bench/run', { method: 'POST' });
-      setSt(s);
+      setSt(await api<State>('/api/models/bench/run', { method: 'POST', body: { difficulty, benchmarks: pick } }));
     } catch {
-      /* ignore */
+      /* toast shown */
     } finally {
       setBusy(false);
     }
   };
+  const stop = async () => {
+    try {
+      setSt(await api<State>('/api/models/bench/stop', { method: 'POST' }));
+    } catch {
+      /* toast shown */
+    }
+  };
 
   const running = st?.status === 'running';
-  const results = st?.results ?? [];
-  const best = results[0]?.pct ?? 0;
+  const results = useMemo(() => {
+    const val = (r: Res): number | string => {
+      const k = sort.key;
+      if (k === 'model') return short(r.model).toLowerCase();
+      if (k === 'at') return r.at || '';
+      if (k === 'pct' || k === 'loadMs' || k === 'firstMs' || k === 'tps' || k === 'totalMs') return r[k] ?? -1;
+      return r.scores[k]?.pct ?? -1;
+    };
+    return [...(st?.results ?? [])].sort((a, b) => {
+      const x = val(a);
+      const y = val(b);
+      const c = typeof x === 'string' ? x.localeCompare(String(y)) : x - (y as number);
+      return sort.desc ? -c : c;
+    });
+  }, [st?.results, sort]);
+
+  const head = (key: SortKey, label: string, title?: string) => (
+    <th
+      key={key}
+      className="cursor-pointer select-none whitespace-nowrap px-2 py-1.5 text-right font-medium hover:text-slate-200 first:text-left"
+      title={title}
+      onClick={() => setSort((s) => ({ key, desc: s.key === key ? !s.desc : key !== 'model' }))}
+    >
+      {label}
+      {sort.key === key ? (sort.desc ? ' ↓' : ' ↑') : ''}
+    </th>
+  );
 
   return (
-    <div className="mx-auto max-w-5xl">
-      <div className="mb-3 flex flex-wrap items-center gap-3">
-        <div>
-          <h2 className="text-lg font-semibold">Model test</h2>
-          <p className="text-sm text-slate-400">
-            Runs every local model through a coding probe and a tool-calling probe, and scores each 0–100% — how much of the
-            agent’s job it can actually do. Nothing leaves the server.
-          </p>
-        </div>
-        <button className="btn ml-auto whitespace-nowrap" onClick={run} disabled={busy || running}>
-          {running ? 'Running…' : busy ? 'Starting…' : results.length ? 'Run again' : 'Run full benchmark'}
-        </button>
+    <div className="mx-auto max-w-6xl">
+      <div className="mb-3">
+        <h2 className="text-lg font-semibold">Model test</h2>
+        <p className="text-sm text-slate-400">
+          Runs the local models through separate benchmarks, each with its own score, and measures load time, time to first token and tokens per second. It runs in the background and waits while a chat
+          answers or ComfyUI holds the GPU. Nothing leaves the server.
+        </p>
       </div>
 
-      {/* progress */}
+      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm">
+        <label className="flex items-center gap-2">
+          Difficulty
+          <select className="input py-0.5" value={difficulty} onChange={(e) => setDifficulty(e.target.value as Difficulty)} disabled={running}>
+            <option value="easy">Easy</option>
+            <option value="normal">Normal</option>
+            <option value="hard">Hard</option>
+          </select>
+        </label>
+        {BENCHES.map((b) => (
+          <label key={b.key} className="flex items-center gap-1.5" title={b.hint}>
+            <input
+              type="checkbox"
+              checked={pick.includes(b.key)}
+              disabled={running}
+              onChange={(e) => setPick((p) => (e.target.checked ? [...p, b.key] : p.filter((x) => x !== b.key)))}
+            />
+            {b.label}
+          </label>
+        ))}
+        {running ? (
+          <button className="btn ml-auto" onClick={stop}>
+            Stop
+          </button>
+        ) : (
+          <button className="btn ml-auto whitespace-nowrap" onClick={run} disabled={busy || !pick.length}>
+            {busy ? 'Starting…' : 'Run test'}
+          </button>
+        )}
+      </div>
+
       {running && st && (
         <div className="mb-3 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm">
-          <div className="mb-1 flex justify-between text-slate-300">
+          <div className="mb-1 flex justify-between gap-2 text-slate-300">
             <span>
-              Testing {st.done}/{st.total || '…'} models
+              Testing {st.done}/{st.total || '…'} models · {st.difficulty}
             </span>
-            <span className="truncate pl-2 text-slate-500">{st.current ? short(st.current) : ''}</span>
+            <span className="truncate text-slate-500">
+              {st.current ? short(st.current) : ''}
+              {st.phase ? ` — ${st.phase}` : ''}
+            </span>
           </div>
           <div className="h-1.5 overflow-hidden rounded bg-[#30363d]">
             <div className="h-full bg-sky-500 transition-all" style={{ width: st.total ? `${Math.round((st.done / st.total) * 100)}%` : '0%' }} />
@@ -107,66 +185,99 @@ export function ModelBenchPage({ active }: { active: boolean }) {
         </div>
       )}
 
-      {/* legend */}
-      <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
-        <span><b className="text-emerald-400">native</b> = real tool calls (works in the agent)</span>
-        <span><b className="text-amber-400">text</b> = prints the call as text (HiveMind ignores → stalls)</span>
-        <span><b className="text-red-400">none</b> = no tool call</span>
-        <span>score ≥70 good · 40–69 weak · &lt;40 unusable</span>
-      </div>
-
-      {!results.length && !running && (
-        <div className="rounded-md border border-[#30363d] bg-[#161b22] px-4 py-8 text-center text-sm text-slate-500">
-          No results yet. Press <b className="text-slate-300">Run full benchmark</b> — it takes a while (every model is loaded, probed and scored) and you can leave this page; results are saved.
+      {!!st?.skipped?.length && (
+        <div className="mb-2 text-xs text-slate-500">
+          Left out:{' '}
+          {st.skipped.map((s) => (
+            <span key={s.model} className="mr-3" title={s.why}>
+              {s.model} — {s.why}
+            </span>
+          ))}
         </div>
       )}
 
-      {/* leaderboard */}
+      {!results.length && !running && (
+        <div className="rounded-md border border-[#30363d] bg-[#161b22] px-4 py-8 text-center text-sm text-slate-500">
+          No results yet. Pick the benchmarks and a difficulty and press <b className="text-slate-300">Run test</b>. It takes a while; you can leave this page, the results are saved.
+        </div>
+      )}
+
       {results.length > 0 && (
-        <div className="space-y-1">
-          {st?.finishedAt && !running && (
-            <div className="mb-1 text-xs text-slate-500">
-              {results.length} models · finished {new Date(st.finishedAt).toLocaleString()}
-            </div>
-          )}
-          {results.map((r, i) => {
-            const isOpen = open === r.model;
-            return (
-              <div key={r.model} className="rounded-md border border-[#30363d] bg-[#161b22]">
-                <button className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-sm" onClick={() => setOpen(isOpen ? null : r.model)}>
-                  <span className="w-6 shrink-0 text-right text-slate-500">{i + 1}</span>
-                  <span className="w-36 shrink-0 truncate sm:w-56" title={r.model}>
-                    <span className="text-slate-200">{short(r.model)}</span>
-                    <span className="ml-1 text-[10px] text-slate-600">{provider(r.model)}</span>
-                  </span>
-                  {/* bar */}
-                  <span className="relative hidden h-4 flex-1 overflow-hidden rounded bg-[#0d1117] sm:block">
-                    <span className={`absolute inset-y-0 left-0 ${barColor(r.pct)}`} style={{ width: `${r.pct}%` }} />
-                  </span>
-                  <span className="w-10 shrink-0 text-right font-semibold text-slate-100">{r.pct}%</span>
-                  <span className={`w-28 shrink-0 text-right text-xs ${toolColor(r.tool)}`}>{toolLabel(r)}</span>
-                  <span className="hidden w-16 shrink-0 text-right text-xs text-slate-400 md:inline">{r.hasCode ? 'code ✓' : 'code ✗'}</span>
-                  <span className="hidden w-20 shrink-0 text-right text-xs text-slate-500 md:inline" title="time to first token">{secs(r.firstMs)}</span>
-                </button>
-                {isOpen && (
-                  <div className="border-t border-[#30363d] px-3 py-2 text-xs">
-                    <div className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-slate-400">
-                      <span>tool: <b className={toolColor(r.tool)}>{toolLabel(r)}</b></span>
-                      <span>code: {r.hasCode ? 'yes' : 'no'} ({r.chars} chars)</span>
-                      <span>first token: {secs(r.firstMs)}</span>
-                      <span>biggest pause: {secs(r.maxGapMs)}</span>
-                      <span>total: {secs(r.totalMs)}</span>
-                      {r.note && <span className="text-amber-400">⚠ {r.note}</span>}
-                    </div>
-                    <div className="mb-1 text-slate-500">tool-call output:</div>
-                    <pre className="mb-2 max-h-28 overflow-auto rounded bg-[#0d1117] p-2 text-[11px] whitespace-pre-wrap text-slate-300">{r.toolSample || '(nothing)'}</pre>
-                    <div className="mb-1 text-slate-500">coding output (first 600 chars):</div>
-                    <pre className="max-h-40 overflow-auto rounded bg-[#0d1117] p-2 text-[11px] whitespace-pre-wrap text-slate-300">{r.codeSample || '(nothing)'}</pre>
-                  </div>
-                )}
-              </div>
-            );
-          })}
+        <div className="overflow-x-auto rounded-md border border-[#30363d] bg-[#161b22]">
+          <table className="w-full text-xs">
+            <thead className="border-b border-[#30363d] text-slate-400">
+              <tr>
+                {head('model', 'Model')}
+                {head('pct', 'Score', 'average of the benchmarks run')}
+                {BENCHES.map((b) => head(b.key, b.label, b.hint))}
+                {head('loadMs', 'Load', 'cold load time, as the server reports it')}
+                {head('firstMs', 'First token', 'time to the first token of the first call (includes loading)')}
+                {head('tps', 'tok/s', 'tokens per second while writing')}
+                {head('totalMs', 'Total', 'time for all its benchmarks')}
+                {head('at', 'Tested')}
+              </tr>
+            </thead>
+            <tbody>
+              {results.map((r) => {
+                const isOpen = open === r.model;
+                return [
+                  <tr key={r.model} className="cursor-pointer border-b border-[#21262d] hover:bg-[#1c2129]" onClick={() => setOpen(isOpen ? null : r.model)}>
+                    <td className="max-w-[16rem] truncate px-2 py-1.5" title={r.model}>
+                      <span className="text-slate-200">{short(r.model)}</span>
+                      <span className="ml-1 text-[10px] text-slate-600">{provider(r.model)}</span>
+                    </td>
+                    <td className="px-2 py-1.5 text-right">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="hidden h-1.5 w-12 overflow-hidden rounded bg-[#0d1117] sm:inline-block">
+                          <span className={`block h-full ${barColor(r.pct)}`} style={{ width: `${r.pct}%` }} />
+                        </span>
+                        <b className="text-slate-100">{r.pct}%</b>
+                      </span>
+                    </td>
+                    {BENCHES.map((b) => {
+                      const s = r.scores[b.key];
+                      return (
+                        <td key={b.key} className={`px-2 py-1.5 text-right ${s ? pctColor(s.pct) : 'text-slate-600'}`} title={s?.note}>
+                          {s ? `${s.pct}%` : '—'}
+                          {b.key === 'tools' && r.tool === 'text' && <span className="ml-1 text-amber-400">(text)</span>}
+                        </td>
+                      );
+                    })}
+                    <td className="px-2 py-1.5 text-right text-slate-400">{secs(r.loadMs)}</td>
+                    <td className="px-2 py-1.5 text-right text-slate-400">{secs(r.firstMs)}</td>
+                    <td className="px-2 py-1.5 text-right text-slate-400">{r.tps ?? '—'}</td>
+                    <td className="px-2 py-1.5 text-right text-slate-400">{secs(r.totalMs)}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-right text-slate-500" title={r.difficulty}>
+                      {r.at ? new Date(r.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '—'} · {r.difficulty}
+                    </td>
+                  </tr>,
+                  isOpen && (
+                    <tr key={`${r.model}-x`} className="border-b border-[#21262d]">
+                      <td colSpan={BENCHES.length + 7} className="px-3 py-2">
+                        {r.error && <div className="mb-2 text-red-400">⚠ {r.error}</div>}
+                        <div className="grid gap-2 md:grid-cols-2">
+                          {BENCHES.filter((b) => r.scores[b.key]).map((b) => {
+                            const s = r.scores[b.key]!;
+                            return (
+                              <div key={b.key}>
+                                <div className="mb-1 text-slate-400">
+                                  <b className={pctColor(s.pct)}>
+                                    {b.label} {s.pct}%
+                                  </b>{' '}
+                                  · {s.note} · {secs(s.ms)}
+                                </div>
+                                <pre className="max-h-32 overflow-auto rounded bg-[#0d1117] p-2 text-[11px] whitespace-pre-wrap text-slate-300">{s.sample || '(nothing)'}</pre>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </td>
+                    </tr>
+                  ),
+                ];
+              })}
+            </tbody>
+          </table>
         </div>
       )}
     </div>

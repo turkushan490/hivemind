@@ -8,6 +8,7 @@ import type { User } from '../api/auth.js';
 import { readOwnFile } from '../services/files.js';
 import { createProject, findProject, listProjects, previewUrl, projectTree, readProjectText, recordChanges, writeProjectFile } from '../services/projects.js';
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
+import { moreTools } from './moreTools.js';
 
 const str = (v: unknown, what: string): string => {
   const s = typeof v === 'string' ? v.trim() : '';
@@ -30,6 +31,8 @@ export function chatTools(o: {
   designWorkflow?: (x: { ownerId: string; modelId: string; message: string; signal: AbortSignal }) => Promise<WorkflowDesign>;
   /** A vision model looks at the test screenshots and lists what looks wrong (test_site). */
   reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>;
+  /** A vision model answers a question about pictures (look_at). */
+  lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>;
   /** The coding model writes one whole file from a task (write_code); the fast step model plans, looks and tests. */
   writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> };
   /** Search the open web (titles, links, snippets) so the agent can look things up and find reference images. */
@@ -355,5 +358,6 @@ export function chatTools(o: {
       },
     });
   }
+  tools.push(...moreTools({ user, chatPictures: o.chatPictures, project, ...(o.lookAt && { lookAt: o.lookAt }) }));
   return tools;
 }

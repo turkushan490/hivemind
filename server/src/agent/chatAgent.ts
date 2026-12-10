@@ -198,7 +198,7 @@ export interface ChatAgentDeps {
   designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
   loopGuard?(): LoopChecker;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
-  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
+  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
   /** Size in bytes of a model (to tell the user how big a load is), if known. */
   modelSize?(ownerId: string, modelId: string): Promise<number | undefined>;
   /** Where a turn keeps what it already did, so a retry after a stop, crash or restart goes on instead of starting over. */
@@ -1338,6 +1338,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
   let verified: boolean | undefined;
   // A turn that could not finish asks what to do (buttons) instead of just ending.
   let stuckButtons: string[] | undefined;
+  // The agent asked the user itself (ask_user): the question's choices go on the final message.
+  let askedUser: { question: string; buttons: string[] } | undefined;
   try {
     const settings = await deps.settings(ownerId);
     const planner = settings.planner?.[lock] || settings[lock].easy;
@@ -1724,6 +1726,21 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       }, sig);
       return raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim().slice(0, 2500);
     };
+    // look_at: the picture checker (GPU, local) answers the agent's own question about a picture.
+    const lookAt = async (images: Buffer[], question: string, sig: AbortSignal) => {
+      const viewer = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || planner;
+      const raw = await collect(deps, ownerId, viewer, {
+        model: viewer,
+        think: false,
+        temperature: 0.1,
+        maxTokens: 800,
+        messages: [
+          { role: 'system', content: 'You look at pictures for an assistant and answer its question about them: concrete, short, honest (say when you cannot tell). Describe what you really see.' },
+          { role: 'user', content: question.slice(0, 1000), images: images.map((data) => ({ data, ext: 'png' })) },
+        ],
+      }, sig);
+      return raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim().slice(0, 2000) || 'The viewer gave no answer.';
+    };
     // The coding model when a fast model runs the steps (set below): write_code hands it one whole file at a time.
     let coder: string | undefined;
     // Nothing set as the picture checker/reader: the best local model tagged "vision" looks at pictures (not the planner,
@@ -1734,7 +1751,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       write: (prompt: string, sig: AbortSignal) =>
         collect(deps, ownerId, coder ?? model, { model: coder ?? model, think: false, temperature: 0.2, maxTokens: 16000, messages: [{ role: 'system', content: CODER_SYSTEM }, { role: 'user', content: prompt }] }, sig),
     };
-    const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, writeCode }) : [];
+    const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode }) : [];
     // A job running next to others may not write their files. ('let': an escalation (B) rebuilds the tools for the stronger model.)
     let tools = input.job?.theirs?.length ? guardJobWrites(allTools, input.job.theirs) : allTools;
     // A model that could not call tools earlier: work that needs tools goes straight to one that can.
@@ -2244,8 +2261,28 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // row without progress (then it asks). This is only an emergency cap against endless loops.
     const maxSteps = deps.maxSteps ?? 150;
     const todo = new TodoList();
+    // ask_user: the agent asks the user itself (a question + choices) and the turn ends there; never after "go ahead".
+    const askTool: AgentTool = {
+      def: {
+        type: 'function',
+        function: {
+          name: 'ask_user',
+          description: 'Ask the user ONE question when you really cannot go on without their answer (a choice only they can make). Give 2-4 short options. Your turn ends after it; the user answers next. Do not ask what you can find out yourself.',
+          parameters: { type: 'object', properties: { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' } } }, required: ['question'] },
+        },
+      },
+      label: () => 'Asking you a question',
+      run: async (a) => {
+        if (goAhead) return { text: 'The user already said go ahead: do NOT ask. Pick the sensible choice yourself, say which, and carry on.' };
+        const question = String(a.question ?? '').trim().slice(0, 600);
+        if (!question) throw new Error('Give the question');
+        askedUser = { question, buttons: (Array.isArray(a.options) ? a.options : []).map(buttonText).filter(Boolean).slice(0, 4) };
+        return { text: 'Asked. Stop now — the user answers next.' };
+      },
+    };
+    const extraTools = () => [todoTool(todo), ...(input.job ? [] : [askTool])];
     if (tools.length && !toolByName.has('todo')) {
-      tools = [...tools, todoTool(todo)];
+      tools = [...tools, ...extraTools()];
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     }
     const think = like === 'fast' ? false : like === 'deep' || like === 'ultra' ? true : undefined;
@@ -2976,6 +3013,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         // A job that finished while it worked: it hears the result (and the picture checks) right away.
         if (untold().length) nudges.push(jobReport(untold()));
         if (nudges.length) convo.push({ role: 'user', content: nudges.splice(0).join('\n') });
+        // It asked the user something: the turn ends here with the question and its choices.
+        if (askedUser) {
+          const q = askedUser;
+          const sep = answer.trim() ? '\n\n' : '';
+          answer += `${sep}${q.question}`;
+          yield { type: 'token', text: `${sep}${q.question}` };
+          yield { type: 'ask', question: q.question, buttons: q.buttons.length ? q.buttons : ['Yes, go ahead'] };
+          endedClean = true;
+          break;
+        }
         if (lastIn > numCtx * 0.9) yield { type: 'watch', level: 'warn', note: `Its memory is ${Math.round((lastIn / numCtx) * 100)}% full — older steps get shortened` };
         if (todo.items.filter((i) => i.status === 'done').length > doneBefore || todo.open().length > openBefore) stepProgress = true;
         // Background jobs still at work are progress too (it is waiting on them, not stuck).
@@ -3131,10 +3178,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         coder = undefined;
         // Rebuild the tools for the new model and drop the team's write_code handoff (one strong model does it all now).
         if (tools.length && deps.tools) {
-          let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, writeCode });
+          let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode });
           if (input.job?.theirs?.length) rebuilt = guardJobWrites(rebuilt, input.job.theirs);
           for (let i = rebuilt.length - 1; i >= 0; i--) if (rebuilt[i].def.function.name === 'write_code') rebuilt.splice(i, 1);
-          tools = [...rebuilt, todoTool(todo)];
+          tools = [...rebuilt, ...extraTools()];
           toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
         }
         yield { type: 'watch', level: 'warn', note: `That was not right on ${from} — retrying on the stronger model ${short(model)}` };
@@ -3224,7 +3271,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         text: stripToolNote(answer),
         ...(madeImages.length && { images: madeImages.map((i) => i.path) }),
         createdAt: new Date().toISOString(),
-        meta: { model, level, ...(verified !== undefined && { verified }), ...(stats && { stats }), ...(stuckButtons && { buttons: stuckButtons, stuck: true }) },
+        meta: { model, level, ...(verified !== undefined && { verified }), ...(stats && { stats }), ...(stuckButtons ? { buttons: stuckButtons, stuck: true } : askedUser && { buttons: askedUser.buttons.length ? askedUser.buttons : ['Yes, go ahead'], askedFor: text.slice(0, 6000) }) },
       },
     };
     // Finished: a later retry of this message starts fresh.

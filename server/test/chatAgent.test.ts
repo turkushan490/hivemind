@@ -760,7 +760,7 @@ describe('chat agent — tools', () => {
     expect(used[0]).toBe('p/fast+tools');
     expect(used).toContain('p/normal');
     expect(wrote).toContain('<h1>Snorlax</h1>');
-    expect(m.reqs.find((r) => r.tools?.length)!.tools!.map((t) => t.function.name)).toEqual(['write_code', 'todo']);
+    expect(m.reqs.find((r) => r.tools?.length)!.tools!.map((t) => t.function.name)).toEqual(['write_code', 'todo', 'ask_user']);
     expect(evs.some((e) => e.type === 'watch' && /Team for this task — fast \(fast\).*normal \(coding model\) writes every code file.*Why:/.test(e.note))).toBe(true);
   });
   it('a cut-off tool call (Ollama 500 "invalid tool call arguments") is retried, not the end of the answer', async () => {
@@ -1804,6 +1804,22 @@ describe('chat agent — understanding and open-ended steps', () => {
     const evs = await turn('what is a mew?', deps({ stream, plannerMs: 30 }));
     expect(evs.some((e) => e.type === 'watch' && /planner .* took over/.test(e.note))).toBe(true);
     expect(done(evs).message.text).toBe('hello');
+  });
+
+  it('ask_user: it asks the user itself, the turn ends with the question and its choices', async () => {
+    const reqs: ChatRequest[] = [];
+    const stream: ChatAgentDeps['stream'] = async function* (_o, id, req) {
+      reqs.push(req);
+      if (id === 'p/plan') yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      else if (req.tools?.length) yield { type: 'tool_call', index: 0, id: 'a1', name: 'ask_user', arguments: '{"question":"Pixel art or cartoon?","options":["Pixel art","Cartoon"]}' };
+      yield { type: 'done' };
+    };
+    const one: AgentTool[] = [{ def: { type: 'function', function: { name: 'list_files', parameters: { type: 'object', properties: {} } } }, label: () => 'Looking', run: async () => ({ text: '' }) }];
+    const evs = await turn('fix the menu of my site', deps({ stream, tools: () => one }));
+    expect(evs.find((e) => e.type === 'ask')).toMatchObject({ question: 'Pixel art or cartoon?', buttons: ['Pixel art', 'Cartoon'] });
+    expect(reqs.filter((r) => r.tools?.length)).toHaveLength(1);
+    expect(done(evs).message.meta).toMatchObject({ buttons: ['Pixel art', 'Cartoon'] });
+    expect(done(evs).message.meta?.stuck).toBeUndefined();
   });
 
   it('"go ahead" after the question round: it starts and asks nothing more', async () => {

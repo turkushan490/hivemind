@@ -377,6 +377,7 @@ export function defaultChatDeps(): ChatAgentDeps {
         chatPictures: o.chatPictures,
         designWorkflow,
         reviewShots: o.reviewShots,
+        lookAt: o.lookAt,
         writeCode: o.writeCode,
         searchWeb,
         installLora: async (x) => {

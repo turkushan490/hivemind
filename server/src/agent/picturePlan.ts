@@ -195,6 +195,105 @@ export function autoStyle(o: { request: string; checkpoints: string[]; loras: Lo
   return { triggers: [], note: `${why} — the default picture model draws it`, ...(missing && { missing }) };
 }
 
+/** A model name as stored in the settings ("waiIllustriousSDXL_v170") → the installed file, matching loosely. */
+export function findModel(name: string, list: string[]): string | undefined {
+  const want = name.trim().toLowerCase().replace(/\.(safetensors|ckpt|gguf)$/, '');
+  if (!want) return undefined;
+  const base = (n: string) => short(n).toLowerCase().replace(/\.(safetensors|ckpt|gguf)$/, '');
+  return list.find((n) => n === name) ?? list.find((n) => base(n) === want) ?? list.find((n) => base(n).includes(want) || (want.length >= 6 && n.toLowerCase().includes(want)));
+}
+
+/** FLUX.2 diffusion models (the unet + text encoder + VAE workflow); FLUX.1 needs other encoders and is left out. */
+const FLUX2 = /flux[-_ .]?2|klein/i;
+
+/** A FLUX.2 diffusion model as a style, with its text encoder and VAE found by name (else the stored files). */
+export function flux2Style(unet: string, o: { clips?: string[]; vaes?: string[]; clip?: string; vae?: string }): PictureStyle {
+  const clip = o.clips?.find((c) => /qwen[-_ ]?3[-_ ]?8b/i.test(c)) ?? o.clips?.find((c) => /qwen/i.test(c)) ?? o.clip;
+  const vae = o.vaes?.find((v) => /flux[-_ ]?2/i.test(v)) ?? o.vae;
+  return { model: unet, arch: 'flux2', ...(clip && { clip }), ...(vae && { vae }) };
+}
+
+/** The family a style draws with: a FLUX.2 diffusion model is flux, a checkpoint goes by its name. */
+export const familyOfStyle = (s: PictureStyle): Family => (s.arch === 'flux2' ? 'flux' : familyOf(s.model));
+
+export interface PictureCandidates extends AutoStyle {
+  /** Best first: the first is used, the next ones when a model fails (error, missing file, wrong pictures twice). */
+  list: PictureStyle[];
+}
+
+/**
+ * Every installed picture model that fits a request, best first — no fixed default. The first is the LoRA's family
+ * (a LoRA forces its family), else the preferred model (WAI Illustrious), else the best checkpoint for the request;
+ * FLUX.2 first only to keep the look of an attached picture. Then the next candidates: other checkpoints of the same
+ * family (keeping the LoRAs), the preferred one, close SDXL families, the rest, and FLUX.2 last.
+ */
+export function pictureCandidates(o: {
+  request: string;
+  checkpoints: string[];
+  unets?: string[];
+  clips?: string[];
+  vaes?: string[];
+  loras: LoraEntry[];
+  /** The settings' preferred model (default WAI Illustrious). */
+  preferred?: string;
+  /** false: always the preferred model first (LoRAs only when they fit its family). */
+  agentChooses?: boolean;
+  /** A model the agent named itself: tried first. */
+  given?: PictureStyle;
+  reference?: boolean;
+  named?: string;
+  sfw?: boolean;
+  /** The stored FLUX.2 encoder/VAE files, when none is found by name. */
+  flux?: { clip?: string; vae?: string };
+  max?: number;
+}): PictureCandidates {
+  const sfw = o.sfw ?? true;
+  const auto = autoStyle({ request: o.request, checkpoints: o.checkpoints, loras: o.loras, reference: o.reference, sfw, ...(o.named && { named: o.named }) });
+  const preferred = o.preferred ? findModel(o.preferred, o.checkpoints) : undefined;
+  const fluxUnets = (o.unets ?? []).filter((u) => FLUX2.test(u) && !/inpaint|fill|controlnet|depth|canny/i.test(u));
+  const flux = fluxUnets.map((u) => flux2Style(u, { clips: o.clips, vaes: o.vaes, ...o.flux }));
+  const loras = auto.style?.loras;
+  const lFam = auto.style?.loras?.length ? familyOf(auto.style.model) : undefined;
+  const wantsPhoto = PHOTO.test(o.request);
+  let note = auto.note;
+  let first: PictureStyle | undefined = o.given ?? auto.style;
+  if (!o.given) {
+    if (o.agentChooses === false && preferred) {
+      // Fixed model: the preferred one, with the fitting LoRA only when it is of the same (or a close SDXL) family.
+      const pf = familyOf(preferred);
+      const fits = lFam && (lFam === pf || (XL_LIKE.has(lFam) && XL_LIKE.has(pf)));
+      first = { model: preferred, ...(fits && loras && { loras }) };
+      note = `using the preferred model ${short(preferred)} (the agent does not choose)${loras && !fits ? ` — the fitting LoRA is for ${lFam}, so it is left out` : ''}`;
+    } else if (o.reference && flux.length) {
+      first = flux[0];
+    } else if (!auto.style?.loras?.length && preferred && !(wantsPhoto && !/realis|photo/i.test(preferred))) {
+      // No LoRA fits: the preferred model (WAI Illustrious) draws it.
+      first = { model: preferred };
+      note = `${auto.note.split(' — ')[0]} — using ${short(preferred)}, the preferred picture model`;
+    }
+  }
+  const out: PictureStyle[] = [];
+  const add = (s: PictureStyle | undefined) => {
+    if (s && !out.some((x) => x.model === s.model && (x.arch ?? 'checkpoint') === (s.arch ?? 'checkpoint'))) out.push(s);
+  };
+  add(first);
+  const fam = first ? familyOfStyle(first) : lFam;
+  const pick = { request: o.request, sfw };
+  const ranked = [...o.checkpoints].filter((c) => !/inpaint|refiner|vae/i.test(c)).sort((a, b) => suits(b, o.request, sfw) - suits(a, o.request, sfw) || a.localeCompare(b));
+  // Same family as the first (the LoRA keeps working on these).
+  if (fam && fam !== 'flux') for (const c of ranked) if (familyOf(c) === fam) add({ model: c, ...(loras && lFam === fam && { loras }) });
+  if (preferred) add({ model: preferred, ...(loras && lFam && XL_LIKE.has(lFam) && XL_LIKE.has(familyOf(preferred)) && { loras }) });
+  if (fam && XL_LIKE.has(fam)) for (const c of ranked) if (XL_LIKE.has(familyOf(c))) add({ model: c, ...(loras && lFam && XL_LIKE.has(lFam) && { loras }) });
+  const best = checkpointFor('illustrious', o.checkpoints, pick)?.name;
+  if (best) add({ model: best });
+  for (const c of ranked) if (suits(c, o.request, sfw) >= 0 && familyOf(c) !== 'flux' && familyOf(c) !== 'other') add({ model: c });
+  for (const f of flux) add(f);
+  return { ...auto, note, list: out.slice(0, o.max ?? 6) };
+}
+
+/** "waiIllustriousSDXL_v170 (illustrious checkpoint)" / "flux-2-klein-9b (FLUX.2 unet workflow)". */
+export const styleLabel = (s: PictureStyle) => `${short(s.model).replace(/\.safetensors$/, '')} (${s.arch === 'flux2' ? 'FLUX.2 unet workflow' : `${familyOf(s.model) === 'other' ? 'checkpoint' : `${familyOf(s.model)} checkpoint`}`})`;
+
 /** A character / creature / style name in the request that a LoRA could exist for ("Snorlax", "Hatsune Miku"). */
 export function namedSubject(request: string): string | undefined {
   const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No)$/;
@@ -231,6 +330,11 @@ export interface PictureJobDeps {
   together?(): Promise<boolean>;
   /** A watch note for the user. */
   note(text: string, warn?: boolean): void;
+  /**
+   * The model failed (an error, a missing file, or two wrong pictures in a row): the next candidate, with the workflow
+   * of its family (it says so in one line itself) — undefined: there is none left.
+   */
+  fallback?(why: string, failed: PictureStyle | undefined): PictureStyle | undefined;
   signal: AbortSignal;
 }
 
@@ -323,12 +427,36 @@ export async function runPictureJob(
   const failed = new Map<number, { pic: JobPicture; problems: string[] }>();
   const replaced: JobPicture[] = [];
   let renders = 0;
+  // Two wrong pictures in a row on one model: the next model is tried (with the fallback).
+  let wrongInRow = 0;
+  let extraTries = 0;
+  const switchModel = (why: string): boolean => {
+    const next = d.fallback?.(why, style);
+    if (!next) return false;
+    style = next;
+    wrongInRow = 0;
+    return true;
+  };
+  /** One render; a model that fails (error, missing file) is swapped for the next candidate by itself. */
+  const render = async (prompt: string): Promise<JobPicture> => {
+    for (;;) {
+      try {
+        return await d.render(prompt, style);
+      } catch (e) {
+        if (d.signal.aborted || !switchModel(`failed: ${(e as Error).message.slice(0, 160)}`)) throw e;
+      }
+    }
+  };
   // Room for a few re-makes, never an endless loop.
   const budget = want + Math.max(2, Math.ceil(want / 2)) + (want >= 2 ? tries - 1 : 0);
   const learn = (slot: number, pic: JobPicture, v: Verdict) => {
     const problems = v.problems.length ? v.problems : ['does not show what was asked'];
     const l = learnFrom(problems, style, fix);
     style = l.style ?? style;
+    if (++wrongInRow >= 2 && switchModel('made 2 wrong pictures in a row')) {
+      extraTries++;
+      return `${l.note}; another model`;
+    }
     learned.push(`picture ${pic.n}: ${problems.join('; ')} → ${l.note}`);
     const old = failed.get(slot);
     if (old) replaced.push(old.pic);
@@ -336,6 +464,7 @@ export async function runPictureJob(
     return l.note;
   };
   const passed = (slot: number, pic: JobPicture) => {
+    wrongInRow = 0;
     good[slot] = pic;
     const old = failed.get(slot);
     if (old) {
@@ -347,9 +476,11 @@ export async function runPictureJob(
   // 1. The test picture: the settings are only trusted once one picture passed.
   let start = 0;
   if (want >= 2) {
-    for (let t = 1; t <= tries && !d.signal.aborted; t++) {
-      d.note(`Rendering the test picture${t > 1 ? ` (try ${t} of ${tries})` : ''}…`);
-      const pic = await d.render(withLearned(o.prompts[0], triggers, fix.prompt), style);
+    // A model switch gives the new model its own tries (at most two switches' worth).
+    const maxTries = () => tries + Math.min(extraTries, 2) * 2;
+    for (let t = 1; t <= maxTries() && !d.signal.aborted; t++) {
+      d.note(`Rendering the test picture${t > 1 ? ` (try ${t} of ${maxTries()})` : ''}…`);
+      const pic = await render(withLearned(o.prompts[0], triggers, fix.prompt));
       renders++;
       const v = await d.check(pic).catch((): Verdict => ({ problems: [] }));
       if (v.ok !== false) {
@@ -358,7 +489,7 @@ export async function runPictureJob(
         break;
       }
       const change = learn(0, pic, v);
-      d.note(`Test picture ${pic.n} (try ${t} of ${tries}) is wrong: ${v.problems.join('; ') || 'does not show what was asked'}${t < tries ? ` — changing: ${change}` : ''}`, true);
+      d.note(`Test picture ${pic.n} (try ${t} of ${maxTries()}) is wrong: ${v.problems.join('; ') || 'does not show what was asked'}${t < maxTries() ? ` — changing: ${change}` : ''}`, true);
     }
     if (!good[0]) {
       if (!d.signal.aborted) d.note(`The test picture failed ${tries} times — not making the other ${want - 1} with settings that do not work`, true);
@@ -391,7 +522,7 @@ export async function runPictureJob(
       for (let i = 0; i < n && !d.signal.aborted; i++) {
         const slot = queue.shift()!;
         tried.set(slot, (tried.get(slot) ?? 0) + 1);
-        batch.push({ slot, pic: await d.render(withLearned(o.prompts[slot], triggers, fix.prompt), style) });
+        batch.push({ slot, pic: await render(withLearned(o.prompts[slot], triggers, fix.prompt)) });
         renders++;
       }
       if (!batch.length || d.signal.aborted) break;
@@ -417,7 +548,7 @@ export async function runPictureJob(
     }
     const slot = queue.shift()!;
     tried.set(slot, (tried.get(slot) ?? 0) + 1);
-    const pic = await d.render(withLearned(o.prompts[slot], triggers, fix.prompt), style);
+    const pic = await render(withLearned(o.prompts[slot], triggers, fix.prompt));
     renders++;
     const c: Promise<void> = d
       .check(pic)

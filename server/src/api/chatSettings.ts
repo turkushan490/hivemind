@@ -5,6 +5,8 @@ import { DEFAULT_CHAT_MODEL_SETTINGS, getChatModelSettings, setChatModelSettings
 import { requireUser } from './auth.js';
 import { getSetting, setSetting } from '../db/index.js';
 import { decrypt, encrypt } from '../crypto.js';
+import { listImageModels } from '../agent/chatImages.js';
+import { familyOf } from '../agent/picturePlan.js';
 
 /** The owner's optional Civitai API key (for LoRAs that need a login to download), stored encrypted. */
 export function civitaiKey(ownerId: string): string | undefined {
@@ -20,6 +22,21 @@ export function chatSettingsRoutes(app: FastifyInstance) {
   app.get('/api/chat/settings', { preHandler: requireUser }, async (req) => getChatModelSettings(req.user!.id));
 
   app.put('/api/chat/settings', { preHandler: requireUser }, async (req) => setChatModelSettings(req.user!.id, req.body ?? {}));
+
+  // Every installed picture model on the chat's ComfyUI (for "Preferred picture model"): checkpoints and FLUX.2 unets.
+  app.get('/api/chat/picture-models', { preHandler: requireUser }, async (req, reply) => {
+    try {
+      const m = await listImageModels(req.user!, getChatModelSettings(req.user!.id).images.providerId);
+      return {
+        models: [
+          ...m.checkpoints.map((name) => ({ name, kind: 'checkpoint' as const, family: familyOf(name) })),
+          ...(m.unets ?? []).filter((u) => /flux[-_ .]?2|klein/i.test(u)).map((name) => ({ name, kind: 'unet' as const, family: 'flux' as const })),
+        ],
+      };
+    } catch (e) {
+      return reply.code(502).send({ error: (e as Error).message });
+    }
+  });
 
   // Civitai API key: never sent back, only whether one is set. An empty key removes it.
   app.get('/api/chat/civitai', { preHandler: requireUser }, async (req) => ({ hasKey: !!civitaiKey(req.user!.id) }));

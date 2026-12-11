@@ -14,7 +14,7 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
 import { chatBehaviorOf, chatModeOf, chatPreset, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
-import { autoStyle, mainFamily, namedSubject, runPictureJob } from './picturePlan.js';
+import { mainFamily, namedSubject, pictureCandidates, runPictureJob, styleLabel, type PictureCandidates } from './picturePlan.js';
 import { commonTags, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
@@ -188,7 +188,7 @@ export interface ChatAgentDeps {
   /** ComfyUI lets go of the GPU after a picture job. */
   releaseImages?(ownerId: string): Promise<void>;
   /** Checkpoints and LoRAs with each LoRA's base family and trigger words (to pick the LoRA that fits a request). */
-  imageCatalog?(ownerId: string, request: string): Promise<{ checkpoints: string[]; loras: import('./picturePlan.js').LoraEntry[] }>;
+  imageCatalog?(ownerId: string, request: string): Promise<{ checkpoints: string[]; unets?: string[]; clips?: string[]; vaes?: string[]; loras: import('./picturePlan.js').LoraEntry[] }>;
   /** Find a LoRA for a character/style on Civitai / Hugging Face and put it in ComfyUI (undefined: nothing fits). */
   downloadLora?(ownerId: string, o: { subject: string; family: import('./picturePlan.js').Family; sfw: boolean; signal: AbortSignal }): Promise<import('./loraDownload.js').DownloadedLora | undefined>;
   /**
@@ -1875,7 +1875,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const checkPicturesNow = async (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void): Promise<PictureVerdict[]> => {
       if (signal.aborted || !pics.length) return pics.map(() => ({ problems: [] }));
       if (gpuAnswer === 'skip') return pics.map(() => ({ ok: true, problems: [], skipped: true }));
-      if (deps.pictureCheck?.ready()) {
+      if (deps.pictureCheck?.ready() && settings.pictureCheck?.enabled !== false) {
         const v = await checkLocal(pics, subject, refN, note);
         if (v) return v;
       }
@@ -1913,7 +1913,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       const verdicts: PictureVerdict[] = [];
       const doubt: number[] = [];
       pics.forEach((p, i) => {
-        const lv = judgeLocal(out.results[i] ?? {}, { common: refSet?.common, sfw });
+        const lv = judgeLocal(out.results[i] ?? {}, { common: refSet?.common, sfw, ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
         note(verdictLine(p.n, lv), lv.ok === false);
         if (lv.doubt) doubt.push(i);
         verdicts.push({ ...(lv.ok !== undefined && { ok: lv.ok }), problems: lv.problems, score: lv.score, ...(lv.seen && { seen: lv.seen }) });
@@ -2054,7 +2054,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // Whether the checker can check while ComfyUI renders (decided after the test picture, when the checkpoint is loaded).
     const checkTogether = async (note: (t: string, warn?: boolean) => void): Promise<boolean> => {
       // The local picture check runs on its own between renders: render a batch, check it in one load, unload.
-      if (deps.pictureCheck?.ready()) return false;
+      if (deps.pictureCheck?.ready() && settings.pictureCheck?.enabled !== false) return false;
       if (gpuAnswer || !deps.checkerRoom || !deps.pictures) return true;
       const room = await deps.checkerRoom(ownerId, checker).catch(() => 'swap' as const);
       beside = room === 'beside';
@@ -2068,14 +2068,31 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
      * No model named: the LoRA that fits the subject and a checkpoint of its family (never FLUX by default). A named
      * character no installed LoRA fits: one is looked for on Civitai / Hugging Face first.
      */
-    const pickPictureStyle = async (request: string, o: { reference?: boolean; note: (t: string, warn?: boolean) => void }) => {
+    const pickPictureStyle = async (request: string, o: { reference?: boolean; given?: import('./chatImages.js').PictureStyle; note: (t: string, warn?: boolean) => void }): Promise<PictureCandidates | undefined> => {
       if (!deps.imageCatalog) return undefined;
       const cat = await deps.imageCatalog(ownerId, request).catch(() => undefined);
       if (!cat) return undefined;
       const named = namedSubject(request);
-      let auto = autoStyle({ request, checkpoints: cat.checkpoints, loras: cat.loras, reference: o.reference, sfw, ...(named && { named }) });
+      const im = settings.images;
+      const candidates = (loras = cat.loras) =>
+        pictureCandidates({
+          request,
+          checkpoints: cat.checkpoints,
+          unets: cat.unets,
+          clips: cat.clips,
+          vaes: cat.vaes,
+          loras,
+          preferred: im?.preferred,
+          agentChooses: im?.agentChooses !== false,
+          ...(o.given && { given: o.given }),
+          reference: o.reference,
+          sfw,
+          ...(named && { named }),
+          flux: { clip: im?.clip, vae: im?.vae },
+        });
+      let auto = candidates();
       const fam = mainFamily(cat.loras, cat.checkpoints);
-      if (auto.missing && !o.reference && deps.downloadLora && fam && fam !== 'flux' && LORA_WORTHY.test(request)) {
+      if (auto.missing && !o.given && !o.reference && deps.downloadLora && fam && fam !== 'flux' && LORA_WORTHY.test(request)) {
         o.note(`No installed LoRA fits "${auto.missing}" — looking on Civitai and Hugging Face for a ${fam} LoRA (.safetensors only)…`);
         const got = await deps.downloadLora(ownerId, { subject: auto.missing, family: fam, sfw, signal }).catch((e: Error) => {
           o.note(`Could not get a LoRA for "${auto.missing}": ${e.message}`, true);
@@ -2083,10 +2100,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         });
         if (got) {
           o.note(`Downloaded LoRA ${got.name.split('/').pop()} (${(got.sizeBytes / 1024 ** 2).toFixed(0)} MB) from ${got.page}${got.triggers.length ? ` — trigger words: ${got.triggers.join(', ')}` : ''}`);
-          auto = autoStyle({ request, checkpoints: cat.checkpoints, loras: [...cat.loras, { name: got.name, family: got.family, triggers: got.triggers }], reference: o.reference, sfw });
+          auto = candidates([...cat.loras, { name: got.name, family: got.family, triggers: got.triggers }]);
         } else if (!signal.aborted) o.note(`No ${fam} LoRA for "${auto.missing}" found on Civitai or Hugging Face`);
       }
-      o.note(`🎨 ${auto.note}`);
+      o.note(`🎨 ${o.given ? `${styleLabel(o.given)} as asked` : auto.note}${auto.list.length > 1 ? ` (if it fails: ${auto.list.slice(1, 3).map(styleLabel).join(', ')})` : ''}`);
       return auto;
     };
     /**
@@ -2096,6 +2113,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const runPictures = async (o: {
       prompts: string[];
       style?: import('./chatImages.js').PictureStyle;
+      /** The next models to switch to when this one fails (best first, the used one included). */
+      candidates?: import('./chatImages.js').PictureStyle[];
       triggers: string[];
       subject: string;
       refN?: number;
@@ -2113,7 +2132,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             chat,
             prompts: [prompt],
             ...(st && { style: st }),
-            ...(!st && o.reference && { reference: o.reference }),
+            ...((!st || st.arch === 'flux2') && o.reference && { reference: o.reference }),
             keepLoaded: true,
             ...(beside && { shareGpu: true }),
             firstNumber: chatPictures.length + 1,
@@ -2141,10 +2160,19 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             return vs;
           }
         : undefined;
+      // Switching just works: the next candidate (its own family's workflow) when a model errors or makes wrong pictures.
+      const tried = new Set<string>(o.style ? [o.style.model] : []);
+      const fallback = (why: string, failed: import('./chatImages.js').PictureStyle | undefined) => {
+        const next = (o.candidates ?? []).find((c) => !tried.has(c.model));
+        if (!next) return undefined;
+        tried.add(next.model);
+        o.note(`${failed ? styleLabel(failed).split(' (')[0] : 'The picture model'} ${why} — switching to ${styleLabel(next)}`, true);
+        return guardCreature(next, o.subject, [], sfw).style ?? next;
+      };
       try {
         return await runPictureJob(
           { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix },
-          { render, check, ...(checkAll && { checkAll, together: () => checkTogether(o.note) }), note: o.note, signal },
+          { render, check, ...(checkAll && { checkAll, together: () => checkTogether(o.note) }), note: o.note, fallback, signal },
         );
       } finally {
         beside = false;
@@ -2209,9 +2237,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             let picked = base?.style ?? given;
             let triggers: string[] = [];
             let pickNote = '';
+            // Every fitting installed model, best first: a model that fails is swapped for the next one by itself.
+            const auto = await pickPictureStyle(`${subject} ${prompts.join(' ')} ${text}`.slice(0, 4000), { note, ...(picked && { given: picked }) });
             if (!picked) {
-              const auto = await pickPictureStyle(`${subject} ${prompts.join(' ')} ${text}`.slice(0, 4000), { note });
-              if (auto?.style) picked = auto.style;
+              picked = auto?.list[0] ?? auto?.style;
               triggers = auto?.triggers ?? [];
               pickNote = auto?.note ?? '';
             }
@@ -2222,6 +2251,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             job.promise = runPictures({
               prompts,
               style,
+              ...(auto?.list && { candidates: auto.list }),
               triggers,
               subject,
               refN,
@@ -3371,10 +3401,11 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         const job = (async () => {
           const auto = await pickPictureStyle(`${text}\n${prompts.join('\n')}`.slice(0, 4000), { reference: !!pictures[0], note });
           const subject = text.slice(0, 600);
-          const guarded = guardCreature(auto?.style, subject, prompts, sfw);
+          const guarded = guardCreature(auto?.list[0] ?? auto?.style, subject, prompts, sfw);
           const r = await runPictures({
             prompts: guarded.prompts,
             style: guarded.style,
+            ...(auto?.list && { candidates: auto.list }),
             triggers: auto?.triggers ?? [],
             subject,
             ...(pictures[0] && { reference: pictures[0] }),

@@ -5,7 +5,7 @@
 // killed). Never one load per picture. On the GPU it takes its turn with the shared GPU lock (never interrupting
 // ComfyUI jobs that are not ours); the CPU only when the user chose it.
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config.js';
@@ -62,6 +62,61 @@ export interface PictureCheckDeps {
 
 export const PICTURE_CHECK_MODELS = () => join(config.dataDir, 'models', 'picture-check');
 
+/** The three models, their folder under PICTURE_CHECK_MODELS and what each does (for the Picture check card). */
+export const PICTURE_CHECK_PARTS = [
+  { id: 'clip', name: 'OpenCLIP ViT-bigG-14', folder: 'openclip', does: 'How alike a picture is to the reference pictures and to the text (similarity).' },
+  { id: 'tags', name: 'WD14 eva02-large v3', folder: 'wd-eva02-large-tagger-v3', does: 'Danbooru tags (character, looks, rating): what is missing compared with the references.' },
+  { id: 'caption', name: 'JoyCaption Beta One (4-bit)', folder: 'joycaption-beta-one', does: 'A plain-language caption of what the picture shows.' },
+] as const;
+
+/** A finished batch, for the Picture check card: how long it took and the scores. */
+export interface PictureCheckRecord {
+  at: string;
+  pictures: number;
+  refs: number;
+  device: 'cuda' | 'cpu';
+  loadS: number;
+  perPictureS: number;
+  unloadS: number;
+  /** The worker process ended and the GPU memory it held is free again. */
+  unloadOk: boolean;
+  peakVramMb?: number;
+  /** Per picture: the best CLIP similarity to a reference (0..1) and to the text. */
+  scores: { ref?: number; text?: number }[];
+  error?: string;
+}
+
+const recent: PictureCheckRecord[] = [];
+let current: { phase: 'waiting' | 'checking'; pictures: number; since: string } | undefined;
+
+/** The last batches (newest first) and what is running now. */
+export const pictureCheckActivity = () => ({ recent: [...recent], ...(current && { current: { ...current } }) });
+
+function remember(r: PictureCheckRecord) {
+  recent.unshift(r);
+  recent.splice(10);
+}
+
+const folderBytes = (dir: string): number => {
+  let n = 0;
+  try {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      n += e.isDirectory() ? folderBytes(p) : e.isFile() ? statSync(p).size : 0;
+    }
+  } catch {
+    /* not there */
+  }
+  return n;
+};
+
+/** Which of the three models are downloaded (they download once, on the first check) and their size on disk. */
+export const pictureCheckModels = () =>
+  PICTURE_CHECK_PARTS.map((m) => {
+    const bytes = folderBytes(join(PICTURE_CHECK_MODELS(), m.folder));
+    return { ...m, downloaded: bytes > 50 * 1024 ** 2, bytes };
+  });
+
 /**
  * Checks a list of pictures in ONE batch: one GPU turn, one load, all pictures, one unload. `busy` (nothing checked)
  * when the GPU could not be had in waitMs — the caller asks the user, the checker never moves to the CPU by itself.
@@ -74,21 +129,52 @@ export async function checkPictureBatch(
   const note = o.note ?? (() => {});
   if (!batch.pictures.length) return { results: [], timing: { device: batch.cpu ? 'cpu' : 'cuda', loadS: 0, perPictureS: [], unloadS: 0 } };
   let turn: GpuTurn | undefined;
+  const since = new Date().toISOString();
   if (!batch.cpu) {
-    turn = await deps.gpuTurn({ signal: o.signal, waitMs: o.waitMs ?? 30 * 60_000, note });
-    if (turn.kind === 'busy') return { busy: turn.holder };
+    current = { phase: 'waiting', pictures: batch.pictures.length, since };
+    try {
+      turn = await deps.gpuTurn({ signal: o.signal, waitMs: o.waitMs ?? 30 * 60_000, note });
+    } catch (e) {
+      current = undefined;
+      throw e;
+    }
+    if (turn.kind === 'busy') {
+      current = undefined;
+      return { busy: turn.holder };
+    }
   }
+  current = { phase: 'checking', pictures: batch.pictures.length, since };
   const t0 = Date.now();
   try {
-    const out = await deps.run({ ...batch, device: batch.cpu ? 'cpu' : 'cuda', models: PICTURE_CHECK_MODELS() }, { signal: o.signal, note });
+    let out: PictureCheckOut;
+    try {
+      out = await deps.run({ ...batch, device: batch.cpu ? 'cpu' : 'cuda', models: PICTURE_CHECK_MODELS() }, { signal: o.signal, note });
+    } catch (e) {
+      remember({ at: since, pictures: batch.pictures.length, refs: batch.refs?.length ?? 0, device: batch.cpu ? 'cpu' : 'cuda', loadS: 0, perPictureS: 0, unloadS: 0, unloadOk: true, scores: [], error: (e as Error).message.slice(0, 300) });
+      throw e;
+    }
     const t = out.timing;
     const per = t.perPictureS.length ? t.perPictureS.reduce((a, b) => a + b, 0) / t.perPictureS.length : 0;
+    remember({
+      at: since,
+      pictures: batch.pictures.length,
+      refs: batch.refs?.length ?? 0,
+      device: t.device,
+      loadS: t.loadS,
+      perPictureS: Math.round(per * 100) / 100,
+      unloadS: t.unloadS,
+      // The process has ended; on the GPU it also reports what it still held just before exiting.
+      unloadOk: t.vramAfterMb === undefined || t.vramAfterMb < 512,
+      ...(t.peakVramMb !== undefined && { peakVramMb: t.peakVramMb }),
+      scores: out.results.map((r) => ({ ...(r.clipRefs?.length && { ref: Math.round(Math.max(...r.clipRefs) * 1000) / 1000 }), ...(r.clipText !== undefined && { text: Math.round(r.clipText * 1000) / 1000 }) })),
+    });
     (deps.log ?? console.log)(
       `[picture-check] ${batch.pictures.length} picture(s), ${batch.refs?.length ?? 0} ref(s) on ${t.device}: load ${t.loadS}s, ${per.toFixed(2)}s per picture, unload ${t.unloadS}s` +
         `${t.peakVramMb !== undefined ? `, peak ${t.peakVramMb} MB, after ${t.vramAfterMb ?? 0} MB` : ''} — ${((Date.now() - t0) / 1000).toFixed(1)}s in all`,
     );
     return out;
   } finally {
+    current = undefined;
     // The worker process has ended (its GPU memory is free): the GPU goes back to ComfyUI.
     if (turn?.kind === 'gpu') await turn.release().catch(() => {});
   }

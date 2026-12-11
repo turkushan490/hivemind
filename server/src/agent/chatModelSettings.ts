@@ -6,6 +6,9 @@ import { db } from '../db/index.js';
 
 const LEVELS: ChatLevel[] = ['easy', 'normal', 'hard'];
 
+/** The house picture model: WAI Illustrious (SDXL checkpoint) — the user's LoRAs are made for it. */
+export const DEFAULT_PICTURE_MODEL = 'waiIllustriousSDXL_v170';
+
 /**
  * The owner's choices (2026-12): easy = the always-loaded CPU desk model, normal = OmniCoder, hard = Colibri's
  * qwen36-35b-opus-abliterated. Locked chats use the same models with a strict "stay safe" instruction (the owner
@@ -39,6 +42,8 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
   fastStep: { locked: 'ollama/huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M', unlocked: 'ollama/huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M' },
   images: {
     providerId: 'comfyui',
+    preferred: DEFAULT_PICTURE_MODEL,
+    agentChooses: true,
     unet: 'flux-2-klein-9b-fp8.safetensors',
     clip: 'qwen_3_8b_fp8mixed.safetensors',
     vae: 'flux2-vae.safetensors',
@@ -46,6 +51,7 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
     width: 832,
     height: 1216,
   },
+  pictureCheck: { enabled: true, pass: 80, doubt: 60 },
 };
 
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim().slice(0, 300) : '');
@@ -71,6 +77,9 @@ export function normalizeChatModelSettings(raw: unknown, base: ChatModelSettings
     fastStep: { locked: typeof o.fastStep?.locked === 'string' ? o.fastStep.locked.trim() : (base.fastStep ?? DEFAULT_CHAT_MODEL_SETTINGS.fastStep!).locked, unlocked: typeof o.fastStep?.unlocked === 'string' ? o.fastStep.unlocked.trim() : (base.fastStep ?? DEFAULT_CHAT_MODEL_SETTINGS.fastStep!).unlocked },
     images: {
       providerId: str(im.providerId) || bi.providerId,
+      // An old row (fixed FLUX.2 Klein setup, no `preferred`) migrates to WAI Illustrious + the agent choosing.
+      preferred: str(im.preferred) || bi.preferred || DEFAULT_PICTURE_MODEL,
+      agentChooses: typeof im.agentChooses === 'boolean' ? im.agentChooses : (bi.agentChooses ?? true),
       unet: str(im.unet) || bi.unet,
       clip: str(im.clip) || bi.clip,
       vae: str(im.vae) || bi.vae,
@@ -78,6 +87,12 @@ export function normalizeChatModelSettings(raw: unknown, base: ChatModelSettings
       width: int(im.width, 256, 2048, bi.width),
       height: int(im.height, 256, 2048, bi.height),
     },
+    pictureCheck: (() => {
+      const pc = (o.pictureCheck ?? {}) as Partial<NonNullable<ChatModelSettings['pictureCheck']>>;
+      const bp = base.pictureCheck ?? DEFAULT_CHAT_MODEL_SETTINGS.pictureCheck!;
+      const pass = int(pc.pass, 1, 100, bp.pass);
+      return { enabled: typeof pc.enabled === 'boolean' ? pc.enabled : bp.enabled, pass, doubt: Math.min(int(pc.doubt, 0, 99, bp.doubt), pass - 1) };
+    })(),
   };
 }
 

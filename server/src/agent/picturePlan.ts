@@ -231,6 +231,8 @@ export interface PictureJobDeps {
   together?(): Promise<boolean>;
   /** A watch note for the user. */
   note(text: string, warn?: boolean): void;
+  /** A wrong picture: what the next try changes (shown under the picture). */
+  learned?(pic: JobPicture, change: string): void;
   signal: AbortSignal;
 }
 
@@ -330,6 +332,7 @@ export async function runPictureJob(
     const l = learnFrom(problems, style, fix);
     style = l.style ?? style;
     learned.push(`picture ${pic.n}: ${problems.join('; ')} → ${l.note}`);
+    d.learned?.(pic, l.note);
     const old = failed.get(slot);
     if (old) replaced.push(old.pic);
     failed.set(slot, { pic, problems });

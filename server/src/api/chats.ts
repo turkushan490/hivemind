@@ -1,6 +1,7 @@
 // HiveMind Chat API (own chat, not HiveBot): the chat list, one chat with its messages, and the streaming turn
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
 import type { Chat, ChatArtifact, ChatEvent, ChatTurnMessage } from '@hivemind/shared';
+import { createStamper, turnTiming } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { agentHistory, chatAgentTurn, continueFrom, historyTokens, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
 import { RESTART_STOP } from '@hivemind/shared';
@@ -204,11 +205,17 @@ export async function streamTurn(
       logError({ source: 'server', message: `Chat: adding late pictures failed: ${(e as Error).message}`, userId: user.id });
     }
   };
+  const stamp = createStamper();
   try {
     for await (const ev of chatAgentTurn(
       { ownerId: user.id, chat, history, message: userMsg, attachments: chat.attachments, signal: controller.signal, ...(opts.continueFrom && { continueFrom: opts.continueFrom }), onLate: (late) => lateSink(late) },
       defaultChatDeps(),
     )) {
+      // Every step gets its time (and a silent wait after a result its own "idle" line), stored with the events.
+      for (const idle of stamp(ev)) {
+        events.push(idle);
+        send(idle);
+      }
       if (ev.type === 'done') {
         doneMessage = ev.message;
         continue; // sent below, once it is saved
@@ -236,6 +243,13 @@ export async function streamTurn(
     release?.();
   }
 
+  // The turn's timing at the end: total, per phase, the biggest wait.
+  const timing = turnTiming(events);
+  if (timing) {
+    const ev: ChatEvent = { type: 'timing', timing, at: Date.now() };
+    events.push(ev);
+    send(ev);
+  }
   // The answer (also a broken-off one) with its events, so it survives a reload and can be retried or continued.
   try {
     if (doneMessage) {

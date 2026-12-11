@@ -149,8 +149,46 @@ export interface ChatStats {
 
 export type AgentPhase = 'planning' | 'loading' | 'thinking' | 'writing' | 'tools' | 'waiting' | 'checking' | 'pictures' | 'finishing';
 
+/**
+ * When an event happened (stamped by the server, see stampEvent in timing.ts): `at` on every event but tokens; a step
+ * (tool, job, status, watch, say, agent phase) also gets startedAt/endedAt/durationMs once the next step began.
+ */
+export interface EventTiming {
+  at?: number;
+  startedAt?: number;
+  endedAt?: number;
+  durationMs?: number;
+}
+
+/** One picture's check, shown under the picture in the chat (not only in the Watchdog panel). */
+export interface PictureVerdictEvent {
+  type: 'verdict';
+  /** The picture's number in the chat. */
+  n: number;
+  path?: string;
+  ok?: boolean;
+  /** The local check's score (0..100). */
+  score?: number;
+  problems: string[];
+  /** What the vision model saw. */
+  seen?: string;
+  /** Who judged it last: the local check (CLIP + tags) or the vision model. */
+  by?: 'local' | 'vision';
+  /** What it changes for the next try (or "kept"). */
+  next?: string;
+  /** The score and the vision model disagree (the vision model says it is right, the score is low): the user decides. */
+  disagree?: boolean;
+}
+
+/** The time a turn took, at its end: total, per phase, and the biggest wait. */
+export interface TurnTiming {
+  totalMs: number;
+  phases: { phase: string; ms: number }[];
+  biggestWait?: { what: string; ms: number };
+}
+
 /** What one agent turn streams to the Chat page (server-sent events, one JSON per event). */
-export type ChatEvent =
+export type ChatEvent = (
   | { type: 'token'; text: string }
   | { type: 'thinking'; text: string }
   | { type: 'model'; model: string; level: ChatLevel; reason: string; mode?: ChatMode }
@@ -173,8 +211,12 @@ export type ChatEvent =
   | { type: 'watch'; level: 'info' | 'warn'; note: string }
   /** A short line the agent tells the user while it works: its plan before building, and progress as parts start/finish. */
   | { type: 'say'; text: string }
+  | PictureVerdictEvent
+  | { type: 'timing'; timing: TurnTiming }
   | { type: 'done'; message: ChatTurnMessage }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string }
+) &
+  EventTiming;
 
 // ---- Presets: the kinds of chat you can start (Chat page "New chat" menu) ----
 

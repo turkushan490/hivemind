@@ -1,7 +1,8 @@
-import type { ChatEvent, ChatLevel, ChatMode, ChatStats } from '@hivemind/shared';
-import { CHAT_MODES } from '@hivemind/shared';
+import type { ChatEvent, ChatLevel, ChatMode, ChatStats, PictureVerdictEvent, TurnTiming } from '@hivemind/shared';
+import { CHAT_MODES, fmtDuration } from '@hivemind/shared';
 import { useState } from 'react';
 import { AnswerView, fileUrl } from '../components/AnswerView';
+import { StepTime, stepTimes, stepTimeText, TimingSummary, useNow, VerdictLine } from './Timing';
 
 /** Collapses a turn's event stream into what the page shows. */
 interface Shaped {
@@ -9,8 +10,12 @@ interface Shaped {
   status?: string;
   thinking: string;
   text: string;
-  chips: { key: string; kind: 'tool' | 'workflow' | 'job'; label: string; status: string; detail?: string; link?: string }[];
-  notices: { kind: 'loop' | 'verify' | 'redo' | 'watch'; text: string; ok?: boolean }[];
+  chips: { key: string; kind: 'tool' | 'workflow' | 'job'; label: string; status: string; detail?: string; link?: string; start?: number; end?: number }[];
+  notices: { kind: 'loop' | 'verify' | 'redo' | 'watch'; text: string; ok?: boolean; ev?: ChatEvent }[];
+  /** The newest verdict of each picture, by its path. */
+  verdicts: Map<string, PictureVerdictEvent>;
+  timing?: TurnTiming;
+  statusAt?: number;
   images: { path: string; name: string; prompt?: string }[];
   /** What the agent told the user while working (plan, progress), in order. */
   says: string[];
@@ -21,7 +26,7 @@ interface Shaped {
 }
 
 export function shape(events: ChatEvent[]): Shaped {
-  const s: Shaped = { thinking: '', text: '', chips: [], notices: [], images: [], says: [], done: false };
+  const s: Shaped = { thinking: '', text: '', chips: [], notices: [], images: [], says: [], verdicts: new Map(), done: false };
   const chipAt = (key: string) => s.chips.find((c) => c.key === key);
   for (const ev of events) {
     switch (ev.type) {
@@ -33,6 +38,7 @@ export function shape(events: ChatEvent[]): Shaped {
         break;
       case 'status':
         s.status = ev.text;
+        s.statusAt = ev.at;
         break;
       case 'model':
         s.model = { model: ev.model, level: ev.level, reason: ev.reason, ...(ev.mode && { mode: ev.mode }) };
@@ -47,8 +53,10 @@ export function shape(events: ChatEvent[]): Shaped {
       case 'tool': {
         const key = `tool:${ev.name}`;
         const c = chipAt(key);
-        if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail), (c.link = ev.link ?? c.link));
-        else s.chips.push({ key, kind: 'tool', label: ev.name, status: ev.status, detail: ev.detail, ...(ev.link && { link: ev.link }) });
+        const start = ev.status === 'start' ? ev.at : (ev.startedAt ?? c?.start);
+        const end = ev.status === 'start' ? undefined : (ev.endedAt ?? ev.at);
+        if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail), (c.link = ev.link ?? c.link), (c.start = start), (c.end = end));
+        else s.chips.push({ key, kind: 'tool', label: ev.name, status: ev.status, detail: ev.detail, ...(ev.link && { link: ev.link }), start, end });
         break;
       }
       case 'workflow': {
@@ -62,12 +70,19 @@ export function shape(events: ChatEvent[]): Shaped {
         const key = `job:${ev.id}`;
         const c = chipAt(key);
         const label = `🖼 ${ev.name} (background)`;
-        if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail));
-        else s.chips.push({ key, kind: 'job', label, status: ev.status, detail: ev.detail });
+        const end = ev.status === 'running' ? undefined : (ev.endedAt ?? ev.at);
+        if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail), (c.start = ev.startedAt !== undefined && end ? ev.startedAt : (c.start ?? ev.at)), (c.end = end));
+        else s.chips.push({ key, kind: 'job', label, status: ev.status, detail: ev.detail, start: ev.at, end });
         break;
       }
       case 'watch':
-        s.notices.push({ kind: 'watch', text: ev.note, ok: ev.level === 'info' });
+        s.notices.push({ kind: 'watch', text: ev.note, ok: ev.level === 'info', ev });
+        break;
+      case 'verdict':
+        if (ev.path) s.verdicts.set(ev.path, ev);
+        break;
+      case 'timing':
+        s.timing = ev.timing;
         break;
       case 'say':
         s.says.push(ev.text);
@@ -173,9 +188,13 @@ export function TurnView({
   onOpenImage?: (path: string) => void;
 }) {
   const s = shape(events);
+  const times = stepTimes(events);
+  // Live: every second (running timers); an older turn only for its "2 min ago".
+  const now = useNow(live ? 1000 : events.some((e) => e.at !== undefined) ? 30_000 : false);
   const [copied, setCopied] = useState(false);
   const [openChip, setOpenChip] = useState<string | null>(null);
   const [showPrompts, setShowPrompts] = useState(false);
+  const [draft, setDraft] = useState<string | null>(null);
   const copy = () => {
     void navigator.clipboard?.writeText(s.text).then(() => {
       setCopied(true);
@@ -192,14 +211,20 @@ export function TurnView({
             <span className="text-slate-500">· {s.model.mode && s.model.mode !== 'normal' ? `${CHAT_MODES.find((m) => m.id === s.model!.mode)?.label ?? s.model.mode} (${s.model.level} model)` : s.model.level}</span>
           </span>
         )}
-        {live && s.status && !s.error && <span className="animate-pulse text-xs text-slate-400">{s.status}</span>}
+        {live && s.status && !s.error && (
+          <span className="animate-pulse text-xs text-slate-400">
+            {s.status}
+            {s.statusAt !== undefined && <span className="tabular-nums text-slate-500"> · ⏱ {fmtDuration(now - s.statusAt)}</span>}
+          </span>
+        )}
       </div>
       {s.thinking && <Thinking text={s.thinking} live={live && !s.text} />}
       {s.chips.length > 0 && (
         <div className="space-y-1.5">
           <div className="flex flex-wrap gap-1.5">
             {s.chips.map((c) => {
-              const canOpen = !!c.detail && c.kind !== 'workflow';
+              const canOpen = (!!c.detail || c.start !== undefined) && c.kind !== 'workflow';
+              const running = c.status === 'start' || c.status === 'running';
               const isOpen = openChip === c.key;
               return (
                 <span
@@ -207,7 +232,7 @@ export function TurnView({
                   role={canOpen ? 'button' : undefined}
                   onClick={canOpen ? () => setOpenChip(isOpen ? null : c.key) : undefined}
                   className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${TONE[c.status] ?? 'border-[#30363d] text-slate-300'} ${canOpen ? 'cursor-pointer hover:brightness-125' : ''} ${isOpen ? 'ring-1 ring-indigo-400/60' : ''}`}
-                  title={canOpen ? 'Click to see what this step did' : c.detail}
+                  title={`${canOpen ? 'Click to see what this step did' : (c.detail ?? '')}${c.start !== undefined ? `\n${stepTimeText(c.start, c.end, now, running)}` : ''}`}
                 >
                   {c.kind === 'workflow' ? '⚙️' : c.kind === 'job' ? '' : '🛠️'}{' '}
                   {c.link ? (
@@ -218,23 +243,31 @@ export function TurnView({
                     c.label
                   )}
                   {c.status === 'start' || c.status === 'running' ? <span className="animate-pulse">…</span> : c.status === 'error' ? ` ✕ ${c.detail ?? ''}` : ' ✓'}
+                  {c.start !== undefined && <span className="tabular-nums text-[10px] opacity-70">{c.end !== undefined ? fmtDuration(c.end - c.start) : running ? `⏱ ${fmtDuration(now - c.start)}` : ''}</span>}
                   {canOpen && <span className="ml-0.5 text-[10px] opacity-70">{isOpen ? '▾' : '▸'}</span>}
                 </span>
               );
             })}
           </div>
           {/* The open step's detail — what it searched, the file it wrote, the image prompt, the helper's notes. */}
-          {openChip && s.chips.find((c) => c.key === openChip)?.detail && (
-            <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-[#30363d] bg-[#0d1117] p-2 text-[11px] text-slate-300">
-              {s.chips.find((c) => c.key === openChip)!.detail}
-            </pre>
-          )}
+          {openChip &&
+            (() => {
+              const c = s.chips.find((x) => x.key === openChip);
+              if (!c || (!c.detail && c.start === undefined)) return null;
+              return (
+                <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-[#30363d] bg-[#0d1117] p-2 text-[11px] text-slate-300">
+                  {c.start !== undefined && <div className="mb-1 text-[10px] text-slate-500">{stepTimeText(c.start, c.end, now, c.status === 'start' || c.status === 'running')}</div>}
+                  {c.detail}
+                </pre>
+              );
+            })()}
         </div>
       )}
       {s.notices.map((n, i) => (
         <div key={i} className={`text-xs ${n.kind === 'verify' ? (n.ok ? 'text-emerald-300' : 'text-amber-300') : n.kind === 'redo' ? 'text-amber-300/80' : n.kind === 'watch' ? (n.ok ? 'text-sky-300/80' : 'text-amber-300') : 'text-slate-400'}`}>
           {n.kind === 'verify' ? (n.ok ? '✓ ' : '⚠ ') : n.kind === 'redo' ? '↻ Writing it again: ' : n.kind === 'watch' ? '👁 Watchdog: ' : '↻ '}
           {n.text}
+          {n.ev && times.get(n.ev) && <StepTime start={times.get(n.ev)!.start} end={times.get(n.ev)!.end} running={live} now={now} />}
         </div>
       ))}
       {/* What the agent told the user while working: its plan first, then a line as each part starts or finishes. */}
@@ -250,9 +283,12 @@ export function TurnView({
         <div className="space-y-1.5">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
             {s.images.map((im) => (
-              <button key={im.path} className="group relative overflow-hidden rounded-lg border border-[#30363d] bg-black" onClick={() => onOpenImage?.(im.path)} title={im.prompt}>
-                <img src={fileUrl(im.path)} alt={im.name} className="aspect-[3/4] w-full object-cover transition group-hover:opacity-90" loading="lazy" />
-              </button>
+              <div key={im.path} className="overflow-hidden rounded-lg border border-[#30363d] bg-black">
+                <button className="group relative block w-full" onClick={() => onOpenImage?.(im.path)} title={im.prompt}>
+                  <img src={fileUrl(im.path)} alt={im.name} className="aspect-[3/4] w-full object-cover transition group-hover:opacity-90" loading="lazy" />
+                </button>
+                {s.verdicts.get(im.path) && <VerdictLine v={s.verdicts.get(im.path)!} />}
+              </div>
             ))}
           </div>
           {/* The prompt each picture was made from (what was actually sent to the image model). */}
@@ -302,7 +338,7 @@ export function TurnView({
               <li key={`${i}-${b}`}>
                 <button
                   disabled={!onAnswer}
-                  onClick={() => onAnswer?.(b)}
+                  onClick={() => (b.endsWith('…') ? setDraft(b.replace(/\s*…$/, ' ')) : onAnswer?.(b))}
                   className="flex w-full items-start gap-2.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-3 py-2 text-left text-sm text-indigo-100 hover:border-indigo-400/70 hover:bg-indigo-500/25 disabled:opacity-50"
                 >
                   <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-500/30 text-xs font-semibold text-indigo-100">{i + 1}</span>
@@ -311,8 +347,23 @@ export function TurnView({
               </li>
             ))}
           </ol>
+          {/* "Remake with …": the user writes what should change. */}
+          {draft !== null && onAnswer && (
+            <form
+              className="flex gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (draft.trim()) onAnswer(draft.trim());
+                setDraft(null);
+              }}
+            >
+              <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} className="min-w-0 flex-1 rounded-md border border-[#30363d] bg-[#0d1117] px-2 py-1 text-sm text-slate-200" />
+              <button className="rounded-md border border-indigo-500/50 px-2 text-sm text-indigo-100 hover:bg-indigo-500/20">Send</button>
+            </form>
+          )}
         </div>
       )}
+      {s.timing && !live && <TimingSummary timing={s.timing} />}
       {!live && (s.text || s.stats) && (
         <div className="flex flex-wrap items-center gap-3 pt-1">
           {s.stats && <StatsLine stats={s.stats} />}

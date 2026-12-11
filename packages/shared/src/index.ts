@@ -1414,3 +1414,4 @@ export interface StatsReport {
 }
 
 export * from './chat.js';
+export * from './timing.js';

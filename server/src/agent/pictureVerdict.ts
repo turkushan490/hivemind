@@ -117,11 +117,13 @@ export function judgeLocal(
     score = Math.min(score, low - 1);
   }
   const verdict: LocalVerdict = { score, problems, add, ...(r.caption && { seen: r.caption.slice(0, 400) }), ...(!refs.length && !key.length && { textOnly: true }) };
+  // No reference pictures and no reference tags: the prompt text is all there is to go by. That is never a pass — the
+  // Gengar site showed "matches the prompt text 100%" as a pass (R24, 2026-12-11). Doubt: the vision model decides.
+  if (!refs.length && !key.length) return { ...verdict, doubt: true, problems: [...new Set([...problems, 'no reference pictures to compare with'])] };
   if (!weight) return { ...verdict, doubt: true };
   if (score >= pass && !faults.size) return { ...verdict, ok: true };
   // Only the text to go by (no reference pictures, no reference tags): CLIP text similarity is flat and low for a
   // right picture too (a correct Gengar scored 51%), so a low score alone never says "wrong": the vision model decides.
-  if (!refs.length && !key.length && score < low && !faults.size && !problems.length) return { ...verdict, doubt: true, problems: ['no reference pictures to compare with'] };
   if (score < low) return { ...verdict, ok: false, ...(!problems.length && { problems: ['does not look like the references'] }) };
   return { ...verdict, doubt: true };
 }
@@ -132,6 +134,7 @@ export function verdictLine(n: number, v: LocalVerdict): string {
   const miss = v.problems.length ? `, ${v.problems.slice(0, 3).join(', ')}` : '';
   const fix = v.ok !== true && v.add.length ? ` → adding '${v.add.slice(0, 3).join("', '")}'` : '';
   // No references: "100% alike" said nothing (2026-12-11) — it only matched the prompt text.
-  if (v.textOnly) return `Picture ${n}: matches the prompt text ${v.score}% — no reference pictures to compare with (${what})${miss}${fix}`;
+  // No percentage and no "passed": without references a score says nothing about the subject (R24).
+  if (v.textOnly) return `Picture ${n}: no reference pictures to compare with — not a pass (${what})${miss}${fix}`;
   return `Picture ${n}: ${v.score}% alike (${what})${miss}${fix}`;
 }

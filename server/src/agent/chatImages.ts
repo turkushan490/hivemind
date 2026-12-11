@@ -268,60 +268,78 @@ export async function makeImages(o: {
         fd.append('overwrite', 'true');
         reference = (await json<{ name: string }>(await fetch(`${base}/upload/image`, { method: 'POST', body: fd, signal: o.signal }), 'upload')).name;
       }
-      for (let i = 0; i < o.prompts.length; i++) {
-        if (o.signal.aborted) throw new Error('Stopped');
-        o.onStatus(`Making picture ${i + 1} of ${o.prompts.length}…`);
-        const st = o.style;
-        const graph = st && st.arch !== 'flux2'
-          ? txt2imgWorkflow(
-              { model: st.model, prompt: o.prompts[i], ...(st.negative && { negative: st.negative }), width: st.width ?? 1216, height: st.height ?? 832, steps: st.steps, cfg: st.cfg, loras: st.loras },
-              randomInt(1, 2 ** 31),
-            )
-          : kleinGraph(
-              st ? { ...o.settings, unet: st.model, clip: st.clip ?? o.settings.clip, vae: st.vae ?? o.settings.vae, ...(st.steps && { steps: st.steps }), width: st.width ?? o.settings.width, height: st.height ?? o.settings.height } : o.settings,
-              o.prompts[i],
-              randomInt(1, 2 ** 31),
-              reference,
-            );
-        const queued = await json<{ prompt_id?: string; error?: unknown; node_errors?: unknown }>(
-          await fetch(`${base}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph, client_id: 'hivemind-chat' }), signal: o.signal }),
-          'prompt',
-        );
-        if (!queued.prompt_id) throw new Error(`ComfyUI refused the picture job: ${JSON.stringify(queued.node_errors ?? queued.error).slice(0, 300)}`);
-        const started = Date.now();
-        let times: { start?: number; end?: number } = {};
-        let files: { filename: string; subfolder: string; type: string }[] = [];
-        for (;;) {
-          if (o.signal.aborted) {
-            await fetch(`${base}/interrupt`, { method: 'POST' }).catch(() => {});
-            throw new Error('Stopped');
-          }
-          if (Date.now() - started > 15 * 60_000) throw new Error('ComfyUI took longer than 15 minutes for one picture');
-          await new Promise((r) => setTimeout(r, 1500));
-          const hist = await json<Record<string, { status?: { status_str?: string; messages?: unknown[] }; outputs?: Record<string, { images?: typeof files }> }>>(
-            await fetch(`${base}/history/${queued.prompt_id}`, { signal: o.signal }),
-            'history',
+      // The pictures still waiting in ComfyUI's queue (removed when this job fails or is stopped).
+      const pending = new Set<string>();
+      const jobs: { id: string; i: number; submitted: number }[] = [];
+      try {
+        // R25: every picture goes into ComfyUI's queue first, so ComfyUI renders them back to back on the loaded model
+        // (before, each one waited for the one before: "Making picture 1 of 1" ×5, 28 s each, on the Gengar site).
+        for (let i = 0; i < o.prompts.length; i++) {
+          if (o.signal.aborted) throw new Error('Stopped');
+          const st = o.style;
+          const graph = st && st.arch !== 'flux2'
+            ? txt2imgWorkflow(
+                { model: st.model, prompt: o.prompts[i], ...(st.negative && { negative: st.negative }), width: st.width ?? 1216, height: st.height ?? 832, steps: st.steps, cfg: st.cfg, loras: st.loras },
+                randomInt(1, 2 ** 31),
+              )
+            : kleinGraph(
+                st ? { ...o.settings, unet: st.model, clip: st.clip ?? o.settings.clip, vae: st.vae ?? o.settings.vae, ...(st.steps && { steps: st.steps }), width: st.width ?? o.settings.width, height: st.height ?? o.settings.height } : o.settings,
+                o.prompts[i],
+                randomInt(1, 2 ** 31),
+                reference,
+              );
+          const queued = await json<{ prompt_id?: string; error?: unknown; node_errors?: unknown }>(
+            await fetch(`${base}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph, client_id: 'hivemind-chat' }), signal: o.signal }),
+            'prompt',
           );
-          const h = hist[queued.prompt_id];
-          if (!h) continue;
-          if (h.status?.status_str === 'error') throw new Error(`ComfyUI failed on picture ${i + 1}: ${JSON.stringify(h.status.messages ?? '').slice(-400)}`);
-          files = Object.values(h.outputs ?? {}).flatMap((x) => x.images ?? []);
-          if (files.length) {
-            times = comfyTimes(h.status?.messages);
-            break;
-          }
+          if (!queued.prompt_id) throw new Error(`ComfyUI refused the picture job: ${JSON.stringify(queued.node_errors ?? queued.error).slice(0, 300)}`);
+          jobs.push({ id: queued.prompt_id, i, submitted: Date.now() });
+          pending.add(queued.prompt_id);
         }
-        const f = files[0];
-        const d0 = Date.now();
-        const data = Buffer.from(await (await fetch(`${base}/view?${new URLSearchParams({ filename: f.filename, subfolder: f.subfolder, type: f.type })}`, { signal: o.signal })).arrayBuffer());
-        const total = d0 - started;
-        const render = times.start && times.end ? times.end - times.start : undefined;
-        o.onStatus(`⏱ picture ${i + 1}: ${render !== undefined ? `queue + model load ${secs(Math.max(0, total - render))} · render ${secs(render)}` : `ComfyUI ${secs(total)}`} · download ${secs(Date.now() - d0)}`);
-        const name = `picture-${(o.firstNumber ?? 1) + i}.png`;
-        const path = writeUnique(`chats/${o.chatId}/${name}`, data, o.user.id, { hidden: o.hidden });
-        const img = { path, name, prompt: o.prompts[i] };
-        made.push(img);
-        o.onImage(img);
+        o.onStatus(`Queued ${jobs.length} picture${jobs.length > 1 ? 's' : ''} in ComfyUI — rendering them one after another`);
+        for (const job of jobs) {
+          const { i } = job;
+          o.onStatus(`Making picture ${i + 1} of ${o.prompts.length}…`);
+          const started = job.submitted;
+          let times: { start?: number; end?: number } = {};
+          let files: { filename: string; subfolder: string; type: string }[] = [];
+          for (;;) {
+            if (o.signal.aborted) {
+              await fetch(`${base}/interrupt`, { method: 'POST' }).catch(() => {});
+              throw new Error('Stopped');
+            }
+            if (Date.now() - started > 15 * 60_000) throw new Error('ComfyUI took longer than 15 minutes for one picture');
+            await new Promise((r) => setTimeout(r, 1500));
+            const hist = await json<Record<string, { status?: { status_str?: string; messages?: unknown[] }; outputs?: Record<string, { images?: typeof files }> }>>(
+              await fetch(`${base}/history/${job.id}`, { signal: o.signal }),
+              'history',
+            );
+            const h = hist[job.id];
+            if (!h) continue;
+            if (h.status?.status_str === 'error') throw new Error(`ComfyUI failed on picture ${i + 1}: ${JSON.stringify(h.status.messages ?? '').slice(-400)}`);
+            files = Object.values(h.outputs ?? {}).flatMap((x) => x.images ?? []);
+            if (files.length) {
+              times = comfyTimes(h.status?.messages);
+              break;
+            }
+          }
+          pending.delete(job.id);
+          const f = files[0];
+          const d0 = Date.now();
+          const data = Buffer.from(await (await fetch(`${base}/view?${new URLSearchParams({ filename: f.filename, subfolder: f.subfolder, type: f.type })}`, { signal: o.signal })).arrayBuffer());
+          const total = d0 - started;
+          const render = times.start && times.end ? times.end - times.start : undefined;
+          o.onStatus(`⏱ picture ${i + 1}: ${render !== undefined ? `queue + model load ${secs(Math.max(0, total - render))} · render ${secs(render)}` : `ComfyUI ${secs(total)}`} · download ${secs(Date.now() - d0)}`);
+          const name = `picture-${(o.firstNumber ?? 1) + i}.png`;
+          const path = writeUnique(`chats/${o.chatId}/${name}`, data, o.user.id, { hidden: o.hidden });
+          const img = { path, name, prompt: o.prompts[i] };
+          made.push(img);
+          o.onImage(img);
+        }
+      } catch (e) {
+        // Stopped or failed: the pictures still waiting in ComfyUI's queue are removed, not rendered for nothing.
+        if (pending.size) await fetch(`${base}/queue`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ delete: [...pending] }) }).catch(() => {});
+        throw e;
       }
       // Done: ComfyUI lets go of the GPU, so the chat model (and the picture checker) load fully on it again.
       const free0 = Date.now();

@@ -1525,7 +1525,8 @@ describe('chat agent — the CPU desk model directs (GPU models only for their s
   it('checks take turns with ComfyUI on the GPU: render 1, swap, check, swap back, render the rest, swap, check them in one load', async () => {
     const g = gpuStudio({ room: 'swap' });
     const evs = await turn('make the farm site with a cat, a dog and a cow', g.d);
-    expect(g.log).toEqual(['render', 'swap in', 'check', 'swap out', 'render', 'render', 'swap in', 'check', 'check', 'swap out']);
+    // R25: the two pictures after the test picture are ONE ComfyUI queue (one 'render'), then one GPU turn for their checks.
+    expect(g.log).toEqual(['render', 'swap in', 'check', 'swap out', 'render', 'swap in', 'check', 'check', 'swap out']);
     // Never on the CPU: every check runs in the GPU turn it was given, and never falls back to the CPU.
     expect(g.eyeReqs).toHaveLength(3);
     expect(g.eyeReqs.every((r) => !r.cpu && r.gpuHeld && r.gpuOnly && r.keepAlive === '2m')).toBe(true);
@@ -1534,7 +1535,7 @@ describe('chat agent — the CPU desk model directs (GPU models only for their s
     expect(at(/Rendering the test picture/)).toBeGreaterThanOrEqual(0);
     expect(at(/Swapping the GPU to the checker \(eye\)/)).toBeGreaterThan(at(/Rendering the test picture/));
     expect(at(/do not both fit on the GPU — they take turns/)).toBeGreaterThan(0);
-    expect(at(/Rendering 2 pictures…/)).toBeGreaterThan(at(/they take turns/));
+    expect(at(/Rendering 2 pictures/)).toBeGreaterThan(at(/they take turns/));
     expect(at(/Checking picture 2 \(1 of 2\)…/)).toBeGreaterThan(at(/Rendering 2 pictures/));
     expect(at(/Checking picture 3 \(2 of 2\)…/)).toBeGreaterThan(at(/Checking picture 2 \(1 of 2\)/));
     expect(at(/Checker unloaded — the GPU goes back to ComfyUI/)).toBeGreaterThan(0);
@@ -1613,10 +1614,13 @@ describe('chat agent — the CPU desk model directs (GPU models only for their s
     const lc = localCheck(0.33, g.log);
     const evs = await turn('make the farm site with a cat, a dog and a cow', { ...g.d, pictureCheck: lc.pictureCheck });
     expect(lc.batches).toEqual([['chats/c1/p-1.png'], ['chats/c1/p-2.png', 'chats/c1/p-3.png']]);
-    expect(g.log).toEqual(['render', 'batch 1', 'render', 'render', 'batch 2']);
-    expect(g.eyeReqs).toHaveLength(0);
+    // R25: the rest is one queue (one 'render'). R24: no reference pictures, so a text score is never a pass — the vision
+    // model takes a second look at each picture (its GPU turns are in the log), it does not pass them on the text alone.
+    expect(g.log).toEqual(['render', 'batch 1', 'swap in', 'check', 'swap out', 'render', 'batch 2', 'swap in', 'check', 'check', 'swap out']);
+    expect(g.eyeReqs).toHaveLength(3);
     const notes = watchNotes(evs);
-    expect(notes.some((n) => /^job1: Picture 1: matches the prompt text 100% — no reference pictures to compare with \(looks right\)/.test(n))).toBe(true);
+    expect(notes.some((n) => /^job1: Picture 1: no reference pictures to compare with — not a pass/.test(n))).toBe(true);
+    expect(notes.some((n) => /matches the prompt text/.test(n))).toBe(false);
     expect(notes.some((n) => /Checked in one batch on the GPU: load 4s, 0\.5s per picture, then unloaded/.test(n))).toBe(true);
   });
 
@@ -1927,5 +1931,118 @@ describe('chat agent — understanding and open-ended steps', () => {
     expect(evs.some((e) => e.type === 'ask')).toBe(false);
     const sys = String(m.reqs.find((r) => r.modelId === 'p/normal')!.req.messages[0].content);
     expect(sys).toMatch(/SAID GO AHEAD/);
+  });
+});
+
+// Round 4 (v1.0.78), from the Gengar-site run of 2026-12-11: R22 (a runaway tool call is stopped) and R24 (a named
+// character's references are fetched before its first picture).
+describe('round 4 — runaway tool calls and references before the first picture', () => {
+  const planOnly = (req: ChatRequest) => String(req.messages[0]?.content ?? '').startsWith('You plan ONE turn');
+  const writeFile = (log: string[]): AgentTool[] => [
+    {
+      def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } },
+      label: (a) => `Writing ${String(a.path)}`,
+      run: async (a) => (log.push(`write ${String(a.path)}`), { text: 'Wrote it' }),
+    },
+  ];
+
+  it('R22 — a write_file that streams past the size cap is not run, the user is told why, and the step is asked again in small pieces', async () => {
+    const log: string[] = [];
+    let calls = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, _m, req) {
+      if (planOnly(req)) {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      } else {
+        calls++;
+        // The runaway: argument chunks that never end. Before, every chunk reset the stall watchdog, so it ran for 22 minutes.
+        if (calls === 1) for (let i = 0; i < 2000; i++) yield { type: 'tool_call', index: 0, id: 'a', name: 'write_file', arguments: (i === 0 ? '{"path":"big.html","content":"' : '') + `line ${i}: value ${i * 7}, compute ${i * 13}\\n` };
+        else if (calls === 2) yield { type: 'tool_call', index: 0, id: 'b', name: 'write_file', arguments: '{"path":"index.html","content":"hi"}' };
+        else yield { type: 'token', text: 'Done.' };
+      }
+      yield { type: 'done' };
+    };
+    const evs = await turn('build a small page', deps({ stream, tools: () => writeFile(log) }));
+    expect(log).toEqual(['write index.html']);
+    const notes = evs.filter((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch').map((e) => e.note);
+    expect(notes.some((n) => /the write_file call has grown to \d+ KB .*stopped it and asked for smaller pieces \(1 of 2\)/.test(n))).toBe(true);
+    expect(done(evs).message.text).toBe('Done.');
+  });
+
+  it('R22 — a tool call still streaming after its time limit is stopped on the next tick, not run', async () => {
+    const log: string[] = [];
+    let calls = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, _m, req) {
+      if (planOnly(req)) {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      } else {
+        calls++;
+        if (calls === 1) {
+          // A call that starts and then goes quiet-but-open past its limit (the watchdog ticks every 5 s).
+          yield { type: 'tool_call', index: 0, id: 'a', name: 'write_file', arguments: '{"path":"slow.html","content":"a"' };
+          await new Promise((r) => setTimeout(r, 5300));
+          yield { type: 'tool_call', index: 0, id: 'a', name: 'write_file', arguments: ', "more":"b"}' };
+        } else if (calls === 2) yield { type: 'tool_call', index: 0, id: 'b', name: 'write_file', arguments: '{"path":"index.html","content":"hi"}' };
+        else yield { type: 'token', text: 'Done.' };
+      }
+      yield { type: 'done' };
+    };
+    const evs = await turn('build a small page', deps({ stream, tools: () => writeFile(log), toolCallMaxMs: 1000 }));
+    expect(log).toEqual(['write index.html']);
+    const notes = evs.filter((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch').map((e) => e.note);
+    expect(notes.some((n) => /the write_file call has been writing for \d+ s without finishing .*stopped it/.test(n))).toBe(true);
+  }, 20_000);
+
+  it('R24 — make_pictures of a named character fetches its references before the first picture, and the check compares with them', async () => {
+    const order: string[] = [];
+    const pictureCheck = {
+      ready: () => true,
+      references: async (_o: string, _c: Chat, subject: string) => (order.push(`refs ${subject}`), [`chats/c1/ref-1.png`, `chats/c1/ref-2.png`]),
+      check: async (_o: string, b: { pictures: string[] }) => ({
+        results: b.pictures.map(() => ({ tags: { gengar: 0.9 }, clipText: 0.3, clipRefs: [0.85, 0.84] })),
+        timing: { device: 'cuda' as const, loadS: 1, perPictureS: b.pictures.map(() => 0.5), unloadS: 0 },
+      }),
+    } as unknown as NonNullable<ChatAgentDeps['pictureCheck']>;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, _m, req) {
+      if (planOnly(req)) yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      else if (!req.messages.some((x) => x.role === 'tool')) {
+        yield { type: 'tool_call', index: 0, id: 'a', name: 'make_pictures', arguments: '{"prompts":["Gengar from below, anime style"],"model":"x.safetensors"}' };
+      } else yield { type: 'token', text: '```prompt\nGengar from below, anime style\n```\nDone: the picture is made.' };
+      yield { type: 'done' };
+    };
+    const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
+      order.push('render');
+      o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/picture-${(o.firstNumber ?? 1) + i}.png`, name: `picture-${(o.firstNumber ?? 1) + i}.png`, prompt: pr }));
+    };
+    // Size and style settled in the request, so the turn makes the picture instead of asking first.
+    const evs = await turn('make a Gengar picture in anime style, 1216 by 832, from below', deps({ stream, tools: () => writeFile([]), makeImages, pictureCheck, pollMs: 5 }));
+    expect(order).toEqual(['refs Gengar', 'render']);
+    const notes = evs.filter((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch').map((e) => e.note);
+    expect(notes.some((n) => /Finding reference pictures of Gengar before the first picture/.test(n))).toBe(true);
+    expect(notes.some((n) => /matches the prompt text/.test(n))).toBe(false);
+  });
+
+  it('R24 — the make_pictures tool path does the same: references first, then the pictures', async () => {
+    const order: string[] = [];
+    const pictureCheck = {
+      ready: () => true,
+      references: async (_o: string, _c: Chat, subject: string) => (order.push(`refs ${subject}`), ['chats/c1/ref-1.png']),
+      check: async (_o: string, b: { pictures: string[] }) => ({
+        results: b.pictures.map(() => ({ tags: { gengar: 0.9 }, clipText: 0.3, clipRefs: [0.85] })),
+        timing: { device: 'cuda' as const, loadS: 1, perPictureS: b.pictures.map(() => 0.5), unloadS: 0 },
+      }),
+    } as unknown as NonNullable<ChatAgentDeps['pictureCheck']>;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, _m, req) {
+      if (planOnly(req)) yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+      else if (!req.messages.some((x) => x.role === 'tool')) yield { type: 'tool_call', index: 0, id: 'a', name: 'make_pictures', arguments: '{"prompts":["Gengar from below, anime style"],"model":"x.safetensors"}' };
+      else yield { type: 'token', text: 'Done: the site has its picture.' };
+      yield { type: 'done' };
+    };
+    const makeImages: ChatAgentDeps['makeImages'] = async (o) => {
+      order.push('render');
+      o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/picture-${(o.firstNumber ?? 1) + i}.png`, name: `picture-${(o.firstNumber ?? 1) + i}.png`, prompt: pr }));
+    };
+    // The name comes from the prompt (the request itself names no character).
+    await turn('make the farm site with a cat, a dog and a cow', deps({ stream, tools: () => writeFile([]), makeImages, pictureCheck, pollMs: 5 }));
+    expect(order).toEqual(['refs Gengar', 'render']);
   });
 });

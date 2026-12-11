@@ -49,6 +49,12 @@ const GENERIC = new Set(
  */
 for (const w of 'body bodies male female man men woman women girl girls boy boys hair hairy hairier muscle muscular skin face faces hand hands eye eyes pose poses smooth smoother booster boost lighting light lights shadow shadows detail details detailed detailer enhancer enhance enhanced quality sharp sharpen color colors colour colours contrast slider sliders comfy comfyui minimax aesthetic cinematic beautiful pretty hires highres high low add more less better improve improved fix fixer tweak helper general generic universal background backgrounds render rendering texture textures film photo realism'.split(' '))
   GENERIC.add(w);
+/**
+ * Technical tokens of a LoRA file name ("vp1", "alpha1", "rank4", "reverse", "full"): they name no subject. Without this
+ * a request that said "reverse" put contrastslider_vp1_reverse_alpha1.0_rank4_full on every Gengar picture (R23, 2026-12-11).
+ */
+const TECH = /^(?:vp|alpha|rank|fp|bf|epoch|ep|lr)\d*$|^(?:reverse|full)$/;
+const isGeneric = (w: string) => GENERIC.has(w) || TECH.test(w);
 /** Words of a request that are not a subject. */
 const STOP = new Set(
   'make makes making picture pictures image images photo photos draw drawing render some more few one two three four five six seven eight nine ten please can you could would want need like look looks looking that this those these them they with without from into onto about very really also only each every all any its his her their our your for and the but not are was were been have has had will just than then there here what which who when where why how game asset assets sprite sprites expression expressions happy sad angry sleeping eating background white black blue red green cute small big large round'.split(
@@ -89,14 +95,14 @@ export function matchLoras(request: string, loras: LoraEntry[]): LoraMatch[] {
     const hit = new Set<string>();
     let score = 0;
     for (const w of nameWords(lora.name))
-      if (!GENERIC.has(w) && words.has(w) && !hit.has(w)) {
+      if (!isGeneric(w) && words.has(w) && !hit.has(w)) {
         hit.add(w);
         score += 2;
       }
     for (const t of lora.triggers.slice(0, 8)) {
       const tt = t.toLowerCase().replace(/[^a-z0-9à-ÿ]+/g, ' ').trim();
       // A trigger counts only when it names something: at least one word that is not a generic look/quality word.
-      const names = tt.split(' ').some((w) => w.length >= 3 && !GENERIC.has(w) && !STOP.has(w));
+      const names = tt.split(' ').some((w) => w.length >= 3 && !isGeneric(w) && !STOP.has(w));
       if (tt.length >= 4 && names && !GENERIC.has(tt) && !STOP.has(tt) && text.includes(` ${tt} `) && !hit.has(tt)) {
         hit.add(tt);
         score += 1;
@@ -153,6 +159,11 @@ export function mainFamily(loras: LoraEntry[], checkpoints: string[]): Family | 
 
 /** A helper LoRA (lighting, detail, a drawing style), not a character. */
 const HELPER = /light|detail|style|quality|enhanc|slider|tweak|add[-_ ]?more|hands?\b|eyes?\b|pixel|sketch|lineart|background/i;
+/**
+ * A slider or booster is a generic knob, never a subject: it is added to a picture only when the request names it
+ * ("slider"). contrastslider_* was on every Gengar picture of the site run (R23, 2026-12-11).
+ */
+const KNOB = /slider|booster|enhancer|detailer|tweak/i;
 
 export interface AutoStyle {
   style?: PictureStyle;
@@ -181,7 +192,7 @@ export function autoStyle(o: { request: string; checkpoints: string[]; loras: Lo
   if (main) {
     const ck = checkpointFor(main.lora.family, o.checkpoints, pick)!;
     // One helper LoRA that the request also names ("pixel art", "lighting"), of a family that fits the checkpoint.
-    const helper = usable.find((m) => m !== main && HELPER.test(short(m.lora.name)) && (m.lora.family === main.lora.family || (XL_LIKE.has(m.lora.family) && XL_LIKE.has(main.lora.family))));
+    const helper = usable.find((m) => m !== main && HELPER.test(short(m.lora.name)) && (!KNOB.test(short(m.lora.name)) || KNOB.test(o.request)) && (m.lora.family === main.lora.family || (XL_LIKE.has(m.lora.family) && XL_LIKE.has(main.lora.family))));
     const loras = [{ name: main.lora.name, strength: 0.9 }, ...(helper ? [{ name: helper.lora.name, strength: 0.6 }] : [])];
     const triggers = [...new Set([...main.lora.triggers.slice(0, 2), ...(helper?.lora.triggers.slice(0, 1) ?? [])])].filter(Boolean);
     return {
@@ -395,6 +406,12 @@ export interface Verdict {
 export interface PictureJobDeps {
   /** Make ONE picture with these settings (ComfyUI); resolves when it is saved. */
   render(prompt: string, style: PictureStyle | undefined): Promise<JobPicture>;
+  /**
+   * Make several pictures in ONE ComfyUI queue (they come back to back on the loaded model), in the order of the
+   * prompts. It resolves with the pictures made so far: fewer than asked when a picture failed after some were made;
+   * it rejects only when none was made. Used for the rest of the batch when the checker takes its turns on the GPU.
+   */
+  renderMany?(prompts: string[], style: PictureStyle | undefined): Promise<JobPicture[]>;
   /** Let the vision model check one picture. */
   check(pic: JobPicture): Promise<Verdict>;
   /**
@@ -539,6 +556,24 @@ export async function runPictureJob(
       }
     }
   };
+  /**
+   * A batch of renders: one ComfyUI queue when the job can (renderMany: the pictures come back to back on the loaded
+   * model), else one after the other. A model that fails with nothing made is swapped like a single render.
+   */
+  const renderBatch = async (prompts: string[]): Promise<JobPicture[]> => {
+    if (!d.renderMany) {
+      const out: JobPicture[] = [];
+      for (const p of prompts) out.push(await render(p));
+      return out;
+    }
+    for (;;) {
+      try {
+        return await d.renderMany(prompts, style);
+      } catch (e) {
+        if (d.signal.aborted || !switchModel(`failed: ${(e as Error).message.slice(0, 160)}`)) throw e;
+      }
+    }
+  };
   const learn = (slot: number, pic: JobPicture, v: Verdict) => {
     const problems = v.problems.length ? v.problems : ['does not show what was asked'];
     const l = learnFrom(problems, style, fix);
@@ -624,16 +659,16 @@ export async function runPictureJob(
   if (!overlap) {
     while (!d.signal.aborted && goodCount() < want && queue.length && renders < budget) {
       const n = Math.min(queue.length, budget - renders, want - goodCount());
-      d.note(`Rendering ${n} picture${n > 1 ? 's' : ''}…`);
-      const batch: { slot: number; pic: JobPicture }[] = [];
-      for (let i = 0; i < n && !d.signal.aborted; i++) {
-        const slot = queue.shift()!;
-        tried.set(slot, (tried.get(slot) ?? 0) + 1);
-        batch.push({ slot, pic: await render(withLearned(o.prompts[slot], triggers, fix.prompt)) });
-        renders++;
-      }
-      if (!batch.length || d.signal.aborted) break;
-      const vs = await d.checkAll!(batch.map((b) => b.pic)).catch((): Verdict[] => []);
+      d.note(`Rendering ${n} picture${n > 1 ? 's' : ''}${n > 1 && d.renderMany ? ' in one ComfyUI queue' : ''}…`);
+      const slots = queue.splice(0, n);
+      for (const slot of slots) tried.set(slot, (tried.get(slot) ?? 0) + 1);
+      const pics = await renderBatch(slots.map((slot) => withLearned(o.prompts[slot], triggers, fix.prompt)));
+      renders += pics.length;
+      // Not rendered (the queue stopped at a failure): they go back to the front, in their order.
+      queue.unshift(...slots.slice(pics.length));
+      if (!pics.length || d.signal.aborted) break;
+      const batch = pics.map((pic, i) => ({ slot: slots[i], pic }));
+      const vs = await d.checkAll!(pics).catch((): Verdict[] => []);
       batch.forEach((b, i) => {
         const v = vs[i] ?? { problems: [] };
         if (v.ok === true) passed(b.slot, b.pic);

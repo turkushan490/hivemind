@@ -12,7 +12,7 @@ import type { ChatMessage, ChatRequest, StreamChunk } from '../providers/types.j
 import type { User } from '../api/auth.js';
 import { allowedFor } from '../services/access.js';
 import { allowedModelsOf, colibriGpuHost, GPU_MARGIN, gpuFreerFor, resolverFor, usableRows } from '../api/providers.js';
-import { holdHost, hostBusy, hostHolder } from '../engine/run.js';
+import { holdHost, hostBusy, hostHolder, hostWaitingFor } from '../engine/run.js';
 import { splitModelId } from '../services/v1Models.js';
 import { skillsForRun } from '../services/skills.js';
 import { read as readMemory, tree as memoryTree } from '../services/memoryFiles.js';
@@ -61,7 +61,7 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
   // later frees it again, so the two never fight over the memory.
   const busy = hostBusy(provider.hostKey) ? (hostHolder(provider.hostKey) ?? 'another job') : undefined;
   if (busy) yield { type: 'note', text: `Waiting for the GPU — ${busy} is using it…` };
-  const release = await holdHost(provider.hostKey, { signal, label: 'Chat' });
+  const release = await holdHost(provider.hostKey, { signal, label: 'Chat', model: `chat:${modelId}` });
   try {
     const bytes = (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes;
     await gpuFreerFor(user)(provider.hostKey, split.providerId, { model: split.model, ...(bytes && { bytes }) }).catch(() => {});
@@ -97,6 +97,9 @@ async function freeGpu(ownerId: string, modelId: string): Promise<boolean> {
   await provider.adapter.unload(split.model);
   return true;
 }
+
+/** Seconds for a timed status line ("1.4s"). */
+const secsOf = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
 /** The picture checker's context size: every call and the load use the same, or Ollama loads it twice. */
 export const CHECKER_CTX = 8192;
@@ -141,7 +144,7 @@ async function pictureGpuTurn(user: User, o: { signal: AbortSignal; waitMs: numb
   if (holder) o.note(`Waiting for the GPU — ${holder} is using it…`);
   let give: () => void;
   try {
-    give = await holdHost(key, { signal: ctl.signal, label: 'Picture check' });
+    give = await holdHost(key, { signal: ctl.signal, label: 'Picture check', model: 'picture-check' });
   } catch {
     if (o.signal.aborted) throw new Error('Stopped');
     return { kind: 'busy', holder: holder ?? 'another job' };
@@ -164,8 +167,10 @@ async function pictureGpuTurn(user: User, o: { signal: AbortSignal; waitMs: numb
         told = true;
         await new Promise((r) => setTimeout(r, 3000));
       }
+      const f0 = Date.now();
       await freeComfy(comfyId);
       await gpuFreerFor(user)(key, comfyId, { bytes: 10500 * 1024 ** 2 }).catch(() => {});
+      o.note(`⏱ freed the GPU for the Picture check (ComfyUI and the chat models unloaded) in ${secsOf(Date.now() - f0)}`);
     }
   } catch (e) {
     give();
@@ -221,7 +226,7 @@ async function checkerTurn(ownerId: string, modelId: string, o: { signal: AbortS
   if (holder) o.note(`Waiting for the GPU — ${holder} is using it…`);
   let release: (() => void) | undefined;
   try {
-    release = await holdHost(provider.hostKey, { signal: ctl.signal, label: 'Picture check' });
+    release = await holdHost(provider.hostKey, { signal: ctl.signal, label: 'Picture check', model: `checker:${modelId}` });
   } catch {
     if (o.signal.aborted) throw new Error('Stopped');
     return { kind: 'busy', holder: holder ?? 'another job' };
@@ -249,8 +254,11 @@ async function checkerTurn(ownerId: string, modelId: string, o: { signal: AbortS
         told = true;
         await new Promise((r) => setTimeout(r, 3000));
       }
+      const f0 = Date.now();
       await freeComfy(comfyId);
+      o.note(`⏱ ComfyUI freed its VRAM in ${secsOf(Date.now() - f0)}`);
     }
+    const l0 = Date.now();
     const bytes = (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes;
     await gpuFreerFor(user)(provider.hostKey, split.providerId, { model: split.model, ...(bytes && { bytes }) }).catch(() => {});
     // Load it now with the checks' own context, and look where it went: a checker on the CPU is never used silently.
@@ -263,6 +271,7 @@ async function checkerTurn(ownerId: string, modelId: string, o: { signal: AbortS
         return { kind: 'busy', holder: 'the GPU memory is taken by something else (the checker would only fit on the CPU)' };
       }
     }
+    o.note(`⏱ loaded the checker ${split.model} on the GPU in ${secsOf(Date.now() - l0)}`);
   } catch (e) {
     give();
     if (o.signal.aborted) throw e;
@@ -272,7 +281,14 @@ async function checkerTurn(ownerId: string, modelId: string, o: { signal: AbortS
     kind: 'gpu',
     release: async () => {
       try {
+        // More checks for this checker wait for the GPU: it stays loaded for them (they go next), no unload + reload.
+        if (hostWaitingFor(provider.hostKey, `checker:${modelId}`)) {
+          o.note(`Kept the checker loaded — more checks for it are queued`);
+          return;
+        }
+        const u0 = Date.now();
         await provider.adapter.unload?.(split.model);
+        o.note(`⏱ unloaded the checker in ${secsOf(Date.now() - u0)}`);
       } catch {
         /* it expires by itself (keep_alive 2m) */
       } finally {
@@ -517,7 +533,13 @@ export function defaultChatDeps(): ChatAgentDeps {
     imageModels: (ownerId) => listImageModels(need(ownerId), getChatModelSettings(ownerId).images.providerId),
     loraInfo: (ownerId, name) => loraInfo(need(ownerId), getChatModelSettings(ownerId).images.providerId, name),
     imageCatalog: (ownerId, request) => loraEntries(need(ownerId), getChatModelSettings(ownerId).images.providerId, request),
-    releaseImages: (ownerId) => freeComfy(getChatModelSettings(ownerId).images.providerId),
+    // ComfyUI frees its VRAM after a picture job — unless more pictures wait for the GPU: they go next, model loaded.
+    releaseImages: async (ownerId) => {
+      const id = getChatModelSettings(ownerId).images.providerId;
+      const comfy = id ? await resolverFor(need(ownerId))(id).catch(() => undefined) : undefined;
+      if (comfy && hostWaitingFor(comfy.hostKey, 'comfyui')) return;
+      await freeComfy(id);
+    },
     // Only through ComfyUI's own API (its LoRA Manager extension), into loras/HiveMind/ — never a folder path.
     downloadLora: (ownerId, o) =>
       findAndDownloadLora({ subject: o.subject, family: o.family, comfyUrl: baseUrlOf(getChatModelSettings(ownerId).images.providerId), sfw: o.sfw, hfToken: hfToken(), civitaiKey: civitaiKey(ownerId), signal: o.signal }),

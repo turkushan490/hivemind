@@ -328,7 +328,7 @@ export async function makeImages(o: {
       if (!o.keepLoaded) await fetch(`${base}/free`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) }).catch(() => {});
       if (!o.keepLoaded) o.onStatus(`⏱ ComfyUI let go of the GPU (${secs(Date.now() - free0)})`);
     },
-    { signal: o.signal, label: 'Chat pictures' },
+    { signal: o.signal, label: 'Chat pictures', model: 'comfyui' },
   );
   return made;
 }

@@ -119,6 +119,8 @@ interface Waiter {
   /** Arrival order, so jobs with the same priority stay first-come-first-served. */
   seq: number;
   label?: string;
+  /** The model it loads on the GPU (e.g. "comfyui", "checker:<id>"): jobs of the model already loaded go first. */
+  model?: string;
   /** Called when it is this job's turn (the GPU is now its to hold). */
   wake: () => void;
 }
@@ -127,6 +129,8 @@ interface HostQueue {
   busy: boolean;
   holder?: { label?: string; priority: number };
   waiters: Waiter[];
+  /** The model the last job loaded: still on the GPU, so the next job of that model needs no swap. */
+  lastModel?: string;
 }
 /** One queue per local host, so a 16 GB GPU never loads two models at once, and the most urgent job goes first. */
 const queues = new Map<string, HostQueue>();
@@ -147,8 +151,12 @@ export function hostQueue(key: string): { holder?: { label?: string; priority: n
 /** The text a cancelled run shows: the reason given to abort() ("Stopped by Unload"), else "Cancelled". */
 export const cancelText = (signal: AbortSignal): string => (typeof signal.reason === 'string' && signal.reason ? signal.reason : 'Cancelled');
 
-/** The next waiter to run: lowest priority number, ties broken by arrival order. Removed from the queue. */
-function takeBest(waiters: Waiter[]): Waiter | undefined {
+/**
+ * The next waiter to run: lowest priority number, ties broken by arrival order — but among the jobs of that best
+ * priority, one of the model that is loaded now goes first. So the work is grouped by model (all ComfyUI pictures,
+ * then all checks with the checker loaded once) instead of swapping the GPU for every item. Removed from the queue.
+ */
+function takeBest(waiters: Waiter[], loaded?: string): Waiter | undefined {
   if (!waiters.length) return undefined;
   let best = 0;
   for (let i = 1; i < waiters.length; i++) {
@@ -156,8 +164,17 @@ function takeBest(waiters: Waiter[]): Waiter | undefined {
     const b = waiters[best];
     if (w.priority < b.priority || (w.priority === b.priority && w.seq < b.seq)) best = i;
   }
+  if (loaded) {
+    const top = waiters[best].priority;
+    let same = -1;
+    for (let i = 0; i < waiters.length; i++) if (waiters[i].priority === top && waiters[i].model === loaded && (same < 0 || waiters[i].seq < waiters[same].seq)) same = i;
+    if (same >= 0) best = same;
+  }
   return waiters.splice(best, 1)[0];
 }
+
+/** Whether a job for this model waits for the host's GPU: then the model stays loaded for it (no unload + reload). */
+export const hostWaitingFor = (key: string, model: string): boolean => !!queues.get(key)?.waiters.some((w) => w.model === model);
 
 /**
  * Runs fn while holding this host's GPU. When the GPU is busy, the job waits; the moment it frees, the waiting job
@@ -165,14 +182,14 @@ function takeBest(waiters: Waiter[]): Waiter | undefined {
  * higher-priority job that arrives later still waits for the current one to finish, then jumps ahead of the rest.
  * With a signal, a cancel while waiting rejects at once with "Cancelled" and drops the job from the queue.
  */
-export async function withHostLock<T>(key: string, fn: () => Promise<T>, opts: { signal?: AbortSignal; label?: string; priority?: number } = {}): Promise<T> {
+export async function withHostLock<T>(key: string, fn: () => Promise<T>, opts: { signal?: AbortSignal; label?: string; priority?: number; model?: string } = {}): Promise<T> {
   const q = queues.get(key) ?? { busy: false, waiters: [] };
   queues.set(key, q);
   const priority = clampPriority(opts.priority);
   const { signal } = opts;
   if (q.busy) {
     await new Promise<void>((resolve, reject) => {
-      const waiter: Waiter = { priority, seq: arrivals++, label: opts.label, wake: () => {} };
+      const waiter: Waiter = { priority, seq: arrivals++, label: opts.label, model: opts.model, wake: () => {} };
       let onAbort: (() => void) | undefined;
       waiter.wake = () => {
         if (signal && onAbort) signal.removeEventListener('abort', onAbort);
@@ -197,7 +214,8 @@ export async function withHostLock<T>(key: string, fn: () => Promise<T>, opts: {
     return await fn();
   } finally {
     q.holder = undefined;
-    const next = takeBest(q.waiters);
+    if (opts.model) q.lastModel = opts.model;
+    const next = takeBest(q.waiters, q.lastModel);
     // Wake the next job (the GPU stays busy, now held by it); none waiting → free the host.
     if (next) next.wake();
     else {
@@ -214,7 +232,7 @@ export const hostBusy = (key: string): boolean => !!queues.get(key)?.busy;
  * Takes this host's GPU like withHostLock, for work that is not one promise (a stream): resolves with a release
  * function once it is this caller's turn. Always call release (in a finally).
  */
-export function holdHost(key: string, opts: { signal?: AbortSignal; label?: string; priority?: number } = {}): Promise<() => void> {
+export function holdHost(key: string, opts: { signal?: AbortSignal; label?: string; priority?: number; model?: string } = {}): Promise<() => void> {
   return new Promise((resolve, reject) => {
     void withHostLock(key, () => new Promise<void>((release) => resolve(release)), opts).catch(reject);
   });

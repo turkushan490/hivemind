@@ -852,6 +852,31 @@ export function disagreeQuestion(verdicts: Map<number, PictureVerdict>): string 
   return `The check and the vision model disagree — ${torn.map(([n, v]) => one(n, v)).join('; ')}. Keep it or remake?`;
 }
 
+/**
+ * The model's text claims checks that did not happen ("all other pictures passed checks" while they were "not checked
+ * (GPU busy)", 2026-12-11): the correction, from the real results; undefined when the text claims nothing wrong.
+ */
+export function falseCheckClaim(text: string, notChecked: number[]): string | undefined {
+  if (!notChecked.length) return undefined;
+  const says = /\b(all|every|each|other|rest)\b[^.\n]{0,60}\b(passed|checked|verified|look(?:s|ed)? (?:right|good|correct))\b|\b(passed|verified) (?:the |all )?(?:checks?|the picture check)\b/i.test(text);
+  return says ? `Not true: picture${notChecked.length > 1 ? 's' : ''} ${notChecked.join(', ')} ${notChecked.length > 1 ? 'were' : 'was'} NOT checked — the list below is what really happened.` : undefined;
+}
+
+/** Which picture went into which site file (copy_chat_picture), kept in code: the model lost track and caused 404s. */
+export class SiteFiles {
+  private files = new Map<string, number>();
+  copied(file: string, n: number): void {
+    this.files.set(file.replace(/^\.?\//, ''), n);
+  }
+  holds(file: string): number | undefined {
+    return this.files.get(file.replace(/^\.?\//, ''));
+  }
+  /** "images/gengar1.png = picture 10 · images/gengar2.png = picture 11" */
+  text(): string {
+    return [...this.files.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true })).map(([f, n]) => `${f} = picture ${n}`).join(' · ');
+  }
+}
+
 /** A picture's verdict as the chat shows it under the picture (score, good/wrong/doubt, what is wrong, what it changes). */
 export function verdictEvent(pic: { n: number; path: string }, v: PictureVerdict, next?: string): Extract<ChatEvent, { type: 'verdict' }> {
   return {
@@ -904,12 +929,13 @@ export function pictureSummary(
     const m = l.match(/^picture (\d+): .*? → (.+)$/);
     if (m) change.set(Number(m[1]), m[2]);
   }
-  const unchecked = new Set(r.unchecked.map((p) => p.n));
-  const good = new Set(r.good.map((p) => p.n));
+  // The LATEST verdict of each picture decides (a later check_picture can pass a picture the job could not check).
+  const unchecked = new Set(r.unchecked.map((p) => p.n).filter((n) => verdicts.get(n)?.ok === undefined));
+  const good = new Set([...r.good.map((p) => p.n), ...ns.filter((n) => verdicts.get(n)?.ok === true)].filter((n) => verdicts.get(n)?.ok !== false));
   const lines = ns.map((n) => {
     const v = verdicts.get(n);
     const score = v?.score !== undefined ? `${v.score}%` : '';
-    const what = good.has(n) ? '✓ good' : unchecked.has(n) || !v || v.ok === undefined ? `not checked${v?.busy ? ' (GPU busy)' : ''}` : '✕ wrong';
+    const what = good.has(n) ? '✓ good' : v?.ok === false ? '✕ wrong' : `not checked${v?.busy ? ' (GPU busy)' : ''}`;
     const why = v?.ok === false && v.problems.length ? `: ${v.problems.slice(0, 3).join(', ')}` : '';
     const fix = change.get(n) ? ` → next try: ${change.get(n)}` : '';
     const st = madeWith.get(n);
@@ -1446,6 +1472,54 @@ export function progressLine(name: string, args: Record<string, unknown>, phase:
   return undefined;
 }
 
+export type StuckPlan = NonNullable<NonNullable<ChatTurnMessage['meta']>['stuckPlan']>;
+
+/**
+ * Why a turn stopped as stuck ("no progress 3 steps in a row"), from what it really did: the step, the calls it repeated
+ * or the errors, the cause, and 2–3 options that each CHANGE something (a plain "Keep going" just ran the same loop again,
+ * 2026-12-11: copy_chat_picture images/gengar3.png four times). The next turn applies the option picked (stuckChoice).
+ */
+export function stuckDiagnosis(o: { step: number; tried: string[]; open: string[]; unchecked: number[]; siteFiles?: string }): { leftOver: string; question: string; plan: StuckPlan } {
+  const count = new Map<string, number>();
+  for (const t of o.tried) count.set(t, (count.get(t) ?? 0) + 1);
+  const [rep, times] = [...count.entries()].sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
+  const fails = o.tried.filter((t) => / failed: /.test(t));
+  const causes: string[] = [];
+  if (times >= 2) causes.push(`it did "${rep}" ${times} times — it was already done, so nothing changed`);
+  else if (fails.length && fails.length === o.tried.length) causes.push(`every step failed (last: ${fails[fails.length - 1].slice(0, 160)})`);
+  else causes.push('its last steps changed nothing');
+  if (o.unchecked.length) causes.push(`picture${o.unchecked.length > 1 ? 's' : ''} ${o.unchecked.join(', ')} could not be checked (GPU busy)`);
+  const cause = causes.join('; ');
+  const options: StuckPlan['options'] = [];
+  const repTool = rep.split(' ')[0];
+  if (o.siteFiles && /copy_chat_picture|test_site|write_file|replace_in_file/.test(o.tried.join(' ')))
+    options.push({
+      label: 'Use the site pictures as they are and test the site',
+      do: `The pictures are already in the project: ${o.siteFiles}. Do NOT copy pictures again. Make the page refer to exactly these file names (fix wrong ones with replace_in_file), then run test_site once and report what it shows.`,
+    });
+  if (o.unchecked.length) options.push({ label: GPU_CHOICES[1], do: `Check pictures ${o.unchecked.join(', ')} with the picture check on the CPU, then use only the ones that pass.` });
+  if (options.length < 2 && o.open[0])
+    options.push({ label: `Skip "${o.open[0].slice(0, 40)}" and finish the rest`, do: `Leave out the step "${o.open[0]}" (mark it skipped in the to-do list), finish everything else, then say what was skipped.` });
+  if (options.length < 2 && repTool)
+    options.push({ label: 'Try another way (no repeats)', do: `Do not call ${repTool} again with the same arguments. First look at the current state (list_files / read_file), then take a different step that moves the work on.` });
+  options.splice(2);
+  options.push({ label: 'Stop here and tell me what you have', do: 'Do not call tools. Write what is finished (only what the tool results show) and what is still left.' });
+  const where = `step ${o.step}${o.open[0] ? ` ("${o.open[0].slice(0, 80)}")` : ''}`;
+  const tried = [...count.entries()].slice(-4).map(([t, n]) => `${t}${n > 1 ? ` ×${n}` : ''}`).join('; ');
+  return {
+    leftOver: `it got stuck at ${where}: ${cause}`,
+    question: `Stuck at ${where}. It tried: ${tried || 'nothing new'}. Cause: ${cause}. What should I do?`,
+    plan: { step: o.step, tried: o.tried.slice(-6), cause, options },
+  };
+}
+
+/** The option the user picked after a stuck stop (▶ Continue takes the first one: never the same loop again). */
+export function stuckChoice(plan: StuckPlan | undefined, text: string, cont: boolean): StuckPlan['options'][number] | undefined {
+  if (!plan) return undefined;
+  const t = text.trim().toLowerCase();
+  return plan.options.find((o) => o.label.toLowerCase() === t) ?? (cont ? plan.options[0] : undefined);
+}
+
 /** The buttons when a turn could not finish: go on, go on without the part that blocks, or stop. */
 export function stuckChoices(leftOver: string): string[] {
   const jobs = /job\d|picture/i.test(leftOver);
@@ -1722,6 +1796,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
   let verified: boolean | undefined;
   // A turn that could not finish asks what to do (buttons) instead of just ending.
   let stuckButtons: string[] | undefined;
+  let stuckPlan: StuckPlan | undefined;
+  let stuckQuestion: string | undefined;
   // Set when a picture job never passed: "Try another model or LoRA" picks it up with these prompts.
   let pictureRetry: NonNullable<ChatTurnMessage['meta']>['pictureRetry'];
   // The agent asked the user itself (ask_user): the question's choices go on the final message.
@@ -1750,6 +1826,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const lastAssistant = [...input.history].reverse().find((m) => m.role === 'assistant');
     // The answer to "GPU busy — wait, check on the CPU (slow), or skip the check?" from the turn before.
     const gpuAnswer = !cont && !input.job ? gpuChoice(lastAssistant, text) : undefined;
+    const stuckLast = cont ? (input.history ?? []).find((m) => m.id === input.message.meta?.continueFrom)?.meta?.stuckPlan ?? lastAssistant?.meta?.stuckPlan : lastAssistant?.meta?.stuckPlan;
+    const stuckPick = stuckChoice(stuckLast, input.message.text ?? '', !!cont);
     // "Try another model or LoRA" after a picture job that never passed: the same prompts again, on models not used yet.
     const retry = !cont && !input.job && lastAssistant?.meta?.pictureRetry && RETRY_RX.test(text.trim()) ? lastAssistant.meta.pictureRetry : undefined;
     const prevUser = [...input.history].reverse().find((m) => m.role === 'user' && m.id !== input.message.id);
@@ -2864,6 +2942,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                     const v = vs[i] ?? { problems: [] };
                     noteVerdict(pic.n, v);
                     lastVerdicts.set(pic.n, v);
+                    // The latest check counts for the summary too (it said "not checked (GPU busy)" for pictures this
+                    // check had just passed, 2026-12-11).
+                    if (v.ok !== undefined || !turnVerdicts.has(pic.n)) turnVerdicts.set(pic.n, v);
                     bgEvents.push(verdictEvent(pic, v));
                     if (v.ok === false) bgEvents.push({ type: 'watch', level: 'warn', note: `Picture check — picture ${pic.n}: ✕ WRONG — ${v.problems.join('; ')}` });
                     return verdictText(pic.n, v);
@@ -2915,8 +2996,21 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     }
     // Order for a site with pictures: pictures → copy → write → test. Testing while the pictures are still being made
     // gave 404s and an index.html written before the pictures existed (2026-12-11).
+    const siteFiles = new SiteFiles();
     tools = tools.map((t) =>
-      t.def.function.name !== 'test_site'
+      t.def.function.name === 'copy_chat_picture'
+        ? {
+            ...t,
+            run: async (a: Record<string, unknown>, sig: AbortSignal) => {
+              const n = Number(a.picture);
+              const file = String(a.path ?? '');
+              if (file && siteFiles.holds(file) === n) return { text: `${file} already holds picture ${n} — nothing to copy. Site pictures: ${siteFiles.text()}` };
+              const out = await t.run(a, sig);
+              if (file && Number.isFinite(n)) siteFiles.copied(file, n);
+              return { ...out, text: `${out.text}\nSite pictures now (use exactly these file names in the page): ${siteFiles.text()}` };
+            },
+          }
+        : t.def.function.name !== 'test_site'
         ? t
         : {
             ...t,
@@ -3036,6 +3130,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         content:
           systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) +
           resumeNote + continueNote + contNote + gpuNote +
+          (stuckPick && stuckLast
+            ? `\n\nTHE USER CHOSE "${stuckPick.label}" after the last answer got stuck at step ${stuckLast.step} (${stuckLast.cause}; it had tried: ${stuckLast.tried.join('; ')}). Do exactly this now: ${stuckPick.do} Do NOT repeat the calls that got stuck.`
+            : '') +
           (goAhead ? GO_AHEAD_NOTE : '') +
           memoryNote +
           (tools.length && !readOnly ? '\n\nWORK LIKE THIS: first call todo with your steps (as many as the work needs). Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
@@ -3078,6 +3175,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         answer = '';
         verified = undefined;
         stuckButtons = undefined;
+        stuckPlan = undefined;
+        stuckQuestion = undefined;
       }
       // Each tier starts with a clean loop guard: the stronger model's repeats are judged on their own, not against the first.
       if (escalated) guard = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
@@ -3120,6 +3219,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let stale = 0;
       let stuckStop = false;
       const seenCalls = new Set<string>();
+      // What each step really did (for the reason when it gets stuck).
+      const tried: string[] = [];
       const roomForMore = (step: number) => {
         if (step >= limit && limit < maxSteps + 4) limit = step + 1;
         return step < limit;
@@ -3704,6 +3805,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
               for (const line of todo.take()) yield { type: 'say', text: line };
               failsInRow = 0;
+              tried.push(`${j.c.name}${typeof j.args.path === 'string' ? ` ${j.args.path}` : ''}${typeof j.args.picture === 'number' ? ` (picture ${j.args.picture})` : ''}`);
               // Progress: a call that did something new (the to-do list itself only counts when a step got done).
               const sig = `${j.c.name}|${JSON.stringify(j.args)}`;
               if (j.c.name !== 'todo' && !seenCalls.has(sig)) stepProgress = true;
@@ -3732,6 +3834,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               const why = reasonOf(o.e);
               result = `Failed: ${why}`;
               yield { type: 'tool', name: j.name, status: 'error', detail: why, ...timeOf(j) };
+              tried.push(`${j.c.name} failed: ${String(why).replace(/\s+/g, ' ').slice(0, 120)}`);
               if (++failsInRow === 3) {
                 yield { type: 'watch', level: 'warn', note: '3 tool calls in a row failed — told it to read the errors and change its approach' };
                 nudges.push('Watchdog: your last 3 tool calls failed. Read the error messages, change your approach (other arguments or another tool), or tell the user what is blocking you.');
@@ -3761,7 +3864,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         stale = stepProgress ? 0 : stale + 1;
         if (stale >= 3 && step < limit) {
           stuckStop = true;
-          leftOver = 'it made no progress 3 steps in a row (the same calls again, or every step failed) — tell me how to go on';
+          const diag = stuckDiagnosis({
+            step,
+            tried: tried.slice(-8),
+            open: todo.open().map((i) => i.text),
+            unchecked: [...new Set([...turnVerdicts.keys(), ...turnMadeWith.keys()])].filter((n) => turnVerdicts.get(n)?.ok === undefined),
+            siteFiles: siteFiles.text() || undefined,
+          });
+          stuckPlan = diag.plan;
+          stuckQuestion = diag.question;
+          leftOver = diag.leftOver;
           yield { type: 'watch', level: 'warn', note: `No progress 3 steps in a row — it stops and asks you instead of going round in circles${todo.open().length ? ` (open: ${todo.open().map((i) => i.text).join('; ').slice(0, 200)})` : ''}` };
         }
         if (step === limit || stuckStop) {
@@ -3827,8 +3939,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           stuckButtons = GPU_CHOICES;
           yield { type: 'ask', question: GPU_QUESTION, buttons: stuckButtons };
         } else {
-          stuckButtons = stuckChoices(leftOver);
-          yield { type: 'ask', question: `I got stuck: ${leftOver}. How should I go on?`, buttons: stuckButtons };
+          stuckButtons = stuckPlan ? stuckPlan.options.map((o) => o.label) : stuckChoices(leftOver);
+          yield { type: 'ask', question: stuckQuestion ?? `I got stuck: ${leftOver}. How should I go on?`, buttons: stuckButtons };
         }
       }
       {
@@ -3945,7 +4057,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         switched: picJobs.flatMap((j) => j.r.switched),
       };
       const sum = pictureSummary(all, turnVerdicts, turnMadeWith, picJobs.reduce((a, j) => a + j.want, 0));
-      const line = `${answer.trim() ? '\n\n' : ''}${sum.text}`;
+      const notChecked = [...new Set([...turnVerdicts.keys(), ...turnMadeWith.keys()])].filter((n) => turnVerdicts.get(n)?.ok === undefined);
+      const claim = falseCheckClaim(answer, notChecked);
+      const line = `${answer.trim() ? '\n\n' : ''}${claim ? `⚠ ${claim}\n` : ''}${sum.text}`;
       answer += line;
       yield { type: 'token', text: line };
       if (sum.ask && !stuckButtons) {
@@ -4073,7 +4187,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         text: stripToolNote(answer),
         ...(madeImages.length && { images: madeImages.map((i) => i.path) }),
         createdAt: new Date().toISOString(),
-        meta: { model, level, ...(verified !== undefined && { verified }), ...(stats && { stats }), ...(pictureRetry && { pictureRetry }), ...(stuckButtons ? { buttons: stuckButtons, stuck: true } : askedUser && { buttons: askedUser.buttons.length ? askedUser.buttons : ['Yes, go ahead'], askedFor: text.slice(0, 6000) }) },
+        meta: { model, level, ...(verified !== undefined && { verified }), ...(stats && { stats }), ...(pictureRetry && { pictureRetry }), ...(stuckPlan && stuckButtons && { stuckPlan }),
+          ...(stuckButtons ? { buttons: stuckButtons, stuck: true } : askedUser && { buttons: askedUser.buttons.length ? askedUser.buttons : ['Yes, go ahead'], askedFor: text.slice(0, 6000) }) },
       },
     };
     // Finished: a later retry of this message starts fresh.

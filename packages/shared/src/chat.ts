@@ -78,6 +78,8 @@ export interface ChatTurnMessage {
     buttons?: string[];
     /** The buttons ask how to go on after a turn that could not finish (▶ Continue still shows). */
     stuck?: boolean;
+    /** Why it got stuck and the choices offered (each changes something); the next turn applies the one picked. */
+    stuckPlan?: { step: number; tried: string[]; cause: string; options: { label: string; do: string }[] };
     /** Asked first about a messy request: the user's original message, the tasks understood, and the files each may write. */
     askedFor?: string;
     askedTasks?: string[];

@@ -173,9 +173,11 @@ const short = (n: string) => n.split(/[\\/]/).pop()!;
  */
 export function autoStyle(o: { request: string; checkpoints: string[]; loras: LoraEntry[]; reference?: boolean; named?: string; sfw?: boolean }): AutoStyle {
   const pick = { request: o.request, sfw: o.sfw ?? true };
-  const matches = matchLoras(o.request, o.loras);
+  // A LoRA is used only when it fits the SUBJECT (and never an NSFW one in a safe-for-work picture): a word match in a long
+  // site request put "View_Between_Legs_Fellatio + contrastslider" on every Gengar picture, 2026-12-11.
+  const matches = matchLoras(o.request, o.loras).filter((m) => !(pick.sfw && NSFW_NAME.test(m.lora.name)));
   const usable = matches.filter((m) => checkpointFor(m.lora.family, o.checkpoints));
-  const main = usable.find((m) => !HELPER.test(short(m.lora.name))) ?? usable[0];
+  const main = usable.find((m) => !HELPER.test(short(m.lora.name)) && loraNamesSubject(m.lora, o.named));
   if (main) {
     const ck = checkpointFor(main.lora.family, o.checkpoints, pick)!;
     // One helper LoRA that the request also names ("pixel art", "lighting"), of a family that fits the checkpoint.
@@ -351,6 +353,12 @@ export function pictureCandidates(o: {
 }
 
 /** LoRA file names that say they are sexual: never in a safe-for-work picture list. */
+/** The LoRA names the subject (its file name or a trigger holds a word of it); with no known subject any match counts. */
+export function loraNamesSubject(l: LoraEntry, named?: string): boolean {
+  const subj = (named ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+  return !subj.length || subj.some((w) => `${short(l.name)} ${(l.triggers ?? []).join(' ')}`.toLowerCase().includes(w));
+}
+
 const NSFW_NAME = /fellatio|blowjob|nude|naked|nsfw|sex|porn|hentai|cum|pussy|penis|breasts?|nipples?|between[_ -]?legs|lewd|ahegao/i;
 
 /** One model + LoRA recipe (two candidates with the same model but other LoRAs are different tries). */

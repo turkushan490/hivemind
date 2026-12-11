@@ -127,3 +127,27 @@ html {
 .hm-picked { animation: hm-pick 1.8s ease-in-out infinite; border-radius: 6px; }
 @keyframes hm-zap { 0% { opacity: 0; transform: scale(0.6); } 40% { opacity: 1; transform: scale(1.15); } 100% { opacity: 1; transform: none; } }
 .hm-zap { animation: hm-zap 0.5s ease-out both; }
+
+/* Phone chat header: every action is a 40 px tap target (Lock, Map, Export, Share, Trash, Agent panel). */
+.hm-phone-actions button {
+  min-height: 40px;
+  min-width: 40px;
+  justify-content: center;
+}
+.hm-phone-actions button {
+  white-space: nowrap;
+}
+/* Phone: every control is a 40 px tap target (step rows, Copy, Continue / Try again, choices, menus, inputs). */
+@media (max-width: 767px) {
+  button,
+  select,
+  summary,
+  [role='button'],
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']):not([type='color']),
+  .hm-tap {
+    min-height: 40px;
+  }
+  .react-flow__controls-button {
+    min-width: 40px;
+  }
+}

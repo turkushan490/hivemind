@@ -4200,7 +4200,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     }
   } catch (err) {
     // Stopped by a HiveMind restart (stopAllTurns): said so, so the chat offers "▶ Continue".
-    const message = signal.aborted ? (signal.reason === RESTART_STOP ? RESTART_STOP : 'Stopped.') : (err as Error).message || 'The chat agent failed.';
+    const message = signal.aborted ? (typeof signal.reason === 'string' && signal.reason ? signal.reason : 'Stopped by HiveMind (no reason was given).') : (err as Error).message || 'The chat agent failed.';
     yield { type: 'error', message };
     // The answer so far is kept (with what went wrong), so nothing the model already wrote is lost.
     yield {

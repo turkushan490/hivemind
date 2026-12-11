@@ -74,7 +74,7 @@ export function MemoryButton() {
 
   return (
     <div className="relative" ref={box}>
-      <button className="btn-ghost flex items-center gap-2" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+      <button className="btn-ghost hm-tap flex items-center gap-2" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <span className={`h-2 w-2 rounded-full ${count ? 'bg-amber-400' : 'bg-slate-600'}`} />
         {count ? `${count} loaded · ${gb(total)}${onGpu ? ` · GPU ${gb(onGpu)}` : ''}` : 'Memory free'}
       </button>

@@ -83,11 +83,12 @@ export const compactChat = (chatId: string) => api<{ message: StoredMessage }>(`
 export const retryTurn = (chatId: string, onEvent: (ev: TurnEvent) => void, messageId?: string) => runTurn(chatId, { messageId }, onEvent, 'retry');
 
 /** Pick up an answer that stopped (failed, out of steps, cut off by a restart): keeps it, does only what is left. */
-export const continueTurn = (chatId: string, onEvent: (ev: TurnEvent) => void, messageId?: string) => runTurn(chatId, { messageId }, onEvent, 'continue');
+export const continueTurn = (chatId: string, onEvent: (ev: TurnEvent) => void, messageId?: string, auto = false) =>
+  runTurn(chatId, { messageId, ...(auto && { auto: true }) }, onEvent, 'continue');
 
 export function runTurn(
   chatId: string,
-  input: { text?: string; images?: string[]; messageId?: string },
+  input: { text?: string; images?: string[]; messageId?: string; auto?: boolean },
   onEvent: (ev: TurnEvent) => void,
   path: 'turn' | 'retry' | 'continue' = 'turn',
 ): { done: Promise<TurnEnd>; abort: () => void } {

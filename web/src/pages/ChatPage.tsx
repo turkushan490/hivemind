@@ -450,7 +450,7 @@ export function ChatPage({ active }: { active: boolean }) {
     cancelAuto();
     const c = current;
     setMessages((m) => [...m, { id: `tmp-${Date.now()}`, role: 'user', text: auto ? '▶ Continue (auto)' : '▶ Continue', createdAt: new Date().toISOString() } as StoredMessage]);
-    void stream(c, (on) => continueTurn(c.id, on, messageId));
+    void stream(c, (on) => continueTurn(c.id, on, messageId, auto));
   };
 
   // Keeps going on its own: when a turn stops for a transient reason (so ▶ Continue would show) and the user did not stop
@@ -817,7 +817,7 @@ export function ChatPage({ active }: { active: boolean }) {
       {(showLeft || !phone) && left}
 
       <main
-        className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#30363d] bg-[#0d1117]"
+        className={`relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#30363d] bg-[#0d1117] ${phone ? 'hm-phone-tap' : ''}`}
         onDragOver={(e) => {
           e.preventDefault();
           if (!dragging) setDragging(true);
@@ -835,25 +835,27 @@ export function ChatPage({ active }: { active: boolean }) {
       >
         {dragging && <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-lg border-2 border-dashed border-indigo-400 bg-indigo-500/10 text-indigo-100">Drop the picture here</div>}
         {/* Header */}
-        <div className="flex shrink-0 items-center gap-2 border-b border-[#30363d] px-3 py-2">
+        {/* On a phone: the title on its own row, the actions in a second row of 40 px buttons (they ran off the screen). */}
+        <div className={`flex shrink-0 items-center gap-2 border-b border-[#30363d] px-3 py-2 ${phone ? 'flex-wrap' : ''}`}>
           {phone && (
-            <button className="btn-ghost px-2 text-sm" onClick={() => setShowLeft(true)}>
+            <button className="btn-ghost min-h-10 min-w-10 px-2 text-sm" aria-label="Chats" onClick={() => setShowLeft(true)}>
               ☰
             </button>
           )}
           {current ? (
             <>
-              <button className="min-w-0 truncate text-sm font-medium text-slate-100 hover:underline" onClick={rename} title="Rename">
+              <button className={`min-w-0 truncate text-sm font-medium text-slate-100 hover:underline ${phone ? 'flex-1 text-left' : ''}`} onClick={rename} title="Rename">
                 {presetOf(current.preset).glyph} {current.title}
               </button>
               <span className="shrink-0 rounded-full border border-[#30363d] px-2 py-0.5 text-xs text-slate-400">{presetOf(current.preset).label}</span>
-              <div className="ml-auto flex shrink-0 items-center gap-2">
+              <div className={phone ? 'hm-phone-actions flex w-full items-center justify-between gap-1' : 'ml-auto flex shrink-0 items-center gap-2'}>
                 <button
                   onClick={() => patchCurrent({ lock: current.lock === 'locked' ? 'unlocked' : 'locked' })}
                   className={`rounded-full border px-3 py-1 text-xs ${current.lock === 'unlocked' ? 'border-amber-500/50 bg-amber-500/15 text-amber-200' : 'border-[#30363d] text-slate-300'}`}
                   title={current.lock === 'unlocked' ? 'Unlocked: uncensored models plus your hidden skills, memory and files' : 'Locked: safe for work, normal data only'}
+                  aria-label={current.lock === 'unlocked' ? 'Unlocked' : 'Locked'}
                 >
-                  {current.lock === 'unlocked' ? '🔓 Unlocked' : '🔒 Locked'}
+                  {phone ? (current.lock === 'unlocked' ? '🔓' : '🔒') : current.lock === 'unlocked' ? '🔓 Unlocked' : '🔒 Locked'}
                 </button>
                 <MapButton chatId={current.id} />
                 <ExportMenu chatId={current.id} />
@@ -982,7 +984,8 @@ export function ChatPage({ active }: { active: boolean }) {
               ))}
             </div>
           )}
-          <div className="flex items-end gap-2">
+          {/* On a phone the message box gets its own full-width row; +, mic, Auto and Send go in the row below it. */}
+          <div className={`flex items-end gap-2 ${phone ? 'flex-wrap' : ''}`}>
             <div className="relative">
               <button type="button" className="btn-ghost h-11 px-3" title="Attach (skill, project, memory note, file, workflow, model)" onClick={() => setMenu((m) => (m ? null : { search: '' }))}>
                 ＋
@@ -1001,7 +1004,7 @@ export function ChatPage({ active }: { active: boolean }) {
             </div>
             <textarea
               ref={box}
-              className="input max-h-48 min-h-11 flex-1 resize-none py-2.5"
+              className={`input max-h-48 min-h-11 flex-1 resize-none py-2.5 ${phone ? 'order-first w-full basis-full' : ''}`}
               rows={1}
               placeholder={busy ? 'Type your next message — it goes out when this answer is done…' : 'Message… (“/” to attach, drop or paste a picture)'}
               value={input}
@@ -1075,7 +1078,7 @@ export function ChatPage({ active }: { active: boolean }) {
                 ■ Stop
               </button>
             )}
-            <button className="btn h-11 shrink-0 px-5" disabled={!input.trim() && !pending.length}>
+            <button className={`btn h-11 shrink-0 px-5 ${phone ? 'ml-auto' : ''}`} disabled={!input.trim() && !pending.length}>
               {busy ? 'Queue' : 'Send'}
             </button>
           </div>

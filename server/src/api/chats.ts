@@ -83,6 +83,27 @@ export async function savePictures(user: User, chat: Chat, items: string[]): Pro
 const running = new Map<string, AbortController>();
 /** Turns the user stopped with Stop (not a restart or a shared link cut-off): saved as userStopped, never auto-continued. */
 const userStops = new WeakSet<AbortController>();
+/** When each running turn started (a stop says how long after the start it came). */
+const startedAt = new WeakMap<AbortController, number>();
+
+/**
+ * The stop reason a turn is saved and shown with — never a bare "Stopped." (a ▶ Continue showed "Stopped." after 3.3 s
+ * and nobody could tell who stopped it, 2026-12-11).
+ */
+export function stopReason(by: 'user' | 'new-message' | 'link', o: { ms?: number; phone?: boolean } = {}): string {
+  const after = o.ms !== undefined ? ` after ${(o.ms / 1000).toFixed(1)} s` : '';
+  if (by === 'user') return `Stopped by you (the Stop button${o.phone ? ' on a phone' : ''})${after}.`;
+  if (by === 'new-message') return `Stopped${after}: a new message came in while it was still working — that message is the new task.`;
+  return `Stopped${after}: the shared link was stopped.`;
+}
+const stopBy = new WeakMap<AbortController, 'user' | 'new-message' | 'link'>();
+function stopTurnNow(c: AbortController, by: 'user' | 'new-message' | 'link', phone?: boolean): void {
+  if (c.signal.aborted) return;
+  if (by !== 'link') userStops.add(c);
+  stopBy.set(c, by);
+  const t = startedAt.get(c);
+  c.abort(stopReason(by, { ...(t !== undefined && { ms: Date.now() - t }), phone }));
+}
 
 /**
  * What a running turn has sent so far, so a page that reloads (or a second tab) can attach again and see the rest:
@@ -108,8 +129,7 @@ const savedOf = new Map<string, Promise<void>>();
 export async function stopRunningTurn(chatId: string, maxMs = 15_000): Promise<boolean> {
   const c = running.get(chatId);
   if (!c) return false;
-  userStops.add(c);
-  c.abort();
+  stopTurnNow(c, 'new-message');
   const saved = savedOf.get(chatId);
   if (saved) await Promise.race([saved, new Promise<void>((r) => setTimeout(r, maxMs).unref?.())]);
   return true;
@@ -182,6 +202,7 @@ export async function streamTurn(
 
   const controller = new AbortController();
   running.set(chat.id, controller);
+  startedAt.set(controller, Date.now());
   let markSaved = () => {};
   const savedTurn = new Promise<void>((r) => (markSaved = r));
   saving.add(savedTurn);
@@ -192,7 +213,7 @@ export async function streamTurn(
   });
   // A shared link that stops cuts its guest off: the answer stops and the stream ends (the broken-off answer is saved).
   const release = opts.onCutOff?.(() => {
-    controller.abort();
+    stopTurnNow(controller, 'link');
     if (!closed) {
       send({ type: 'error', message: 'This shared link was stopped' });
       closed = true;
@@ -275,7 +296,7 @@ export async function streamTurn(
         role: 'assistant',
         text: doneMessage.text,
         ...(doneMessage.images?.length && { images: doneMessage.images }),
-        ...((doneMessage.meta || userStops.has(controller)) && { meta: { ...doneMessage.meta, ...(userStops.has(controller) && { userStopped: true }) } }),
+        ...((doneMessage.meta || userStops.has(controller)) && { meta: { ...doneMessage.meta, ...(userStops.has(controller) && { userStopped: true }), ...(stopBy.has(controller) && { stoppedBy: stopBy.get(controller) }) } }),
         events,
       });
       savedId = saved.id;
@@ -328,8 +349,7 @@ export function chatRoutes(app: FastifyInstance) {
     try {
       const chat = getChat(req.user!.id, (req.params as { id: string }).id);
       const c = running.get(chat.id);
-      if (c) userStops.add(c);
-      c?.abort();
+      if (c) stopTurnNow(c, 'user', /Mobi|Android|iPhone/i.test(String(req.headers['user-agent'] ?? '')));
       return { stopped: !!c };
     } catch (e) {
       return bad(reply, e);
@@ -548,6 +568,7 @@ export function chatRoutes(app: FastifyInstance) {
     const user = req.user!;
     const id = (req.params as { id: string }).id;
     const want = String(((req.body ?? {}) as { messageId?: unknown }).messageId ?? '');
+    const auto = ((req.body ?? {}) as { auto?: unknown }).auto === true;
     try {
       const chat = getChat(user.id, id);
       if (running.has(chat.id)) return reply.code(409).send({ error: 'Wait until the answer is done' });
@@ -563,7 +584,7 @@ export function chatRoutes(app: FastifyInstance) {
       const request = askedBy ? { text: `${askedBy}\n\n(Asked what I understood; the user answered: ${all[at].text})` } : all[at];
       const from = continueFrom(request, all[idx]);
       const history = agentHistory(all);
-      const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: '▶ Continue', meta: { continueFrom: all[idx].id } });
+      const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: auto ? '▶ Continue (auto)' : '▶ Continue', meta: { continueFrom: all[idx].id, ...(auto && { auto: true }) } });
       return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history, { continueFrom: from });
     } catch (e) {
       return bad(reply, e);

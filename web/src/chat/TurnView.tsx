@@ -317,8 +317,9 @@ export function TurnView({
         </div>
       )}
       {s.error && (
-        <div className="flex items-start gap-2 rounded-md border border-red-800 bg-red-950/40 p-2 text-xs text-red-200">
-          <span className="flex-1">{s.error}</span>
+        <div className="flex flex-wrap items-start gap-2 rounded-md border border-red-800 bg-red-950/40 p-2 text-xs text-red-200">
+          {/* The reason wraps above the buttons when it is long (a phone squeezed it to one word per line). */}
+          <span className="min-w-[12rem] flex-1">{s.error}</span>
           {onContinue && !live && (
             <button className="shrink-0 rounded border border-emerald-700 px-2 py-0.5 text-emerald-200 hover:bg-emerald-900/40" onClick={onContinue} title="Go on from where it stopped — keeps what is already done">
               ▶ Continue

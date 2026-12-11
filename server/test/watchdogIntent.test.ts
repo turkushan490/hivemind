@@ -168,3 +168,17 @@ describe('Auto level for small messages (fix list 30)', () => {
     expect(await level('fix the bug in the menu script', '{"level":"normal","action":"answer","intents":["code"]}')).toBe('hard');
   });
 });
+
+describe('the shown step count is the plan, not the budget (fix list 26/26b)', () => {
+  it('step N of the to-do list, else of the planner steps, else just the step', async () => {
+    const { shownStep, stepBudget } = await import('../src/agent/chatAgent.js');
+    expect(shownStep(8, [{ status: 'done' }, { status: 'done' }, { status: 'open' }, { status: 'open' }], 0)).toEqual({ step: 3, maxSteps: 4 });
+    expect(shownStep(2, [], 5)).toEqual({ step: 2, maxSteps: 5 });
+    expect(shownStep(8, [], 0)).toEqual({ step: 8 });
+    expect(shownStep(8, [], 0)).not.toHaveProperty('maxSteps');
+    // Budget: open steps with room each plus a margin, never past the safety cap; more steps extend it.
+    expect(stepBudget(1, 3, 150)).toBeLessThan(30);
+    expect(stepBudget(5, 5, 150)).toBeGreaterThan(stepBudget(5, 3, 150));
+    expect(stepBudget(1, 100, 150)).toBe(150);
+  });
+});

@@ -94,7 +94,7 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
         </div>
         <div className={`mt-1 font-medium ${phase.tone}`}>
           {phase.label}
-          {where?.step ? ` · step ${where.step} of ${where.maxSteps}` : ''}
+          {where?.step ? ` · step ${where.step}${where.maxSteps ? ` of ${where.maxSteps}` : ''}` : ''}
           {running > 1 ? ` · ${running} tools at once` : ''}
         </div>
         {model && (

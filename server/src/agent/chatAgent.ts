@@ -267,6 +267,22 @@ export interface ChatPicture {
   prompt?: string;
 }
 
+/** Model calls a plan step may take (read, write, test, fix) and the margin on top of the open steps. */
+const CALLS_PER_STEP = 6;
+const STEP_MARGIN = 3;
+/** The step budget from the plan: the open to-do steps (with room for each) plus a small margin, under the safety cap. */
+export const stepBudget = (step: number, open: number, cap: number) => Math.min(cap, step + open * CALLS_PER_STEP + STEP_MARGIN);
+
+/**
+ * The step shown to the user ("step 3 of 4"): the plan's own count — the to-do list when there is one, else the
+ * planner's steps — never the safety cap ("step 8 of 150"). No plan: just the step number.
+ */
+export function shownStep(step: number, todo: { status: string }[], planSteps: number): { step: number; maxSteps?: number } {
+  if (todo.length) return { step: Math.min(todo.filter((i) => i.status === 'done').length + 1, todo.length), maxSteps: todo.length };
+  if (planSteps) return { step: Math.min(step, planSteps), maxSteps: planSteps };
+  return { step };
+}
+
 /** The pictures made in this chat, in ONE call (a list question never reads them one by one). */
 export function listPicturesTool(pics: ChatPicture[]): AgentTool {
   return {
@@ -2971,8 +2987,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let ranNothingNudges = 0;
       const nudges: string[] = [];
       const skillNames = ctx.skills.map((s) => s.name);
-      const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && { step, maxSteps: limit }), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
+      const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && shownStep(step, todo.items, plan.steps?.length ?? 0)), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
+      // The step budget follows the plan: once the to-do list is there, its open steps plus a small margin (extended
+      // when steps are added, e.g. to fix a failed one). maxSteps stays only the safety cap, never shown.
+      let todoSig = '';
       for (let step = 1; step <= limit; step++) {
+        const sig = todo.items.map((i) => i.status).join(',');
+        if (todo.items.length && sig !== todoSig) {
+          todoSig = sig;
+          limit = stepBudget(step, todo.open().length, maxSteps);
+        }
         yield* drain();
         yield where('waiting', step);
         // The window is filling up: shorten what earlier steps wrote, and give it more room once.

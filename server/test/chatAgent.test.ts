@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { intentsOf, intentNote, creativeAsk, gpuChoice, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, isCodingTask, maxLevel, strongerModel, claimsUntakenAction, COMPACT_THRESHOLD, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { intentsOf, intentNote, creativeAsk, gpuChoice, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, onlyComplexity, needsHardWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, isCodingTask, maxLevel, strongerModel, claimsUntakenAction, COMPACT_THRESHOLD, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
 import { TodoList } from '../src/agent/todo.js';
 import { RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
@@ -147,7 +147,7 @@ describe('chat agent — planning and models', () => {
   it('asks first when a messy request is unclear, even when it says "check" and "fix"', async () => {
     const m = fakeModels({ plan: '{"level":"hard","action":"ask","unclear":"what form facts means","question":"I understood: 1) fix the Fun Facts scrolling 2) make the game work. Right?","buttons":["Yes, do all of it"]}' });
     const evs = await turn('check because the game is working fix the form facts scrolling all the way down', deps({ stream: m.stream }));
-    expect(evs.find((e) => e.type === 'ask')).toMatchObject({ buttons: ['Yes, do all of it'] });
+    expect(evs.find((e) => e.type === 'ask')).toMatchObject({ buttons: ['Pick for me', 'Yes, do all of it'] });
     expect(evs.some((e) => e.type === 'watch' && e.note.startsWith('❓ Asking first'))).toBe(true);
   });
   it('runs separate problems as jobs at the same time and sums them up', async () => {
@@ -164,18 +164,65 @@ describe('chat agent — planning and models', () => {
 
   const DICTATED =
     "Hey, we're gonna fix a few things first of all check because the game is working This is second thing the most important thing is if I click on form facts You can see that it's scrolling all the way down Fix the scrolling thing first and then update it and after that Make the game run these things at the same time That's separately";
-  it('a dictated message always asks first, even when the planner says "answer" and lists tasks', async () => {
+  it('a dictated but clear message does not ask: it starts on the tasks at once', async () => {
     expect(looksDictated(DICTATED)).toBe(true);
-    const m = fakeModels({ plan: '{"level":"hard","action":"answer","unclear":"","tasks":["fix the Fun Facts scrolling","make the game work"],"files":[["index.html"],["game.html","game.js"]]}' });
+    const m = fakeModels({ plan: '{"level":"normal","action":"answer","unclear":"","tasks":["fix the Fun Facts scrolling","make the game work"],"files":[["index.html"],["game.html","game.js"]]}', answers: ['fixed it'] });
+    const evs = await turn(DICTATED, deps({ stream: m.stream, tools: () => [] }));
+    expect(evs.some((e) => e.type === 'ask')).toBe(false);
+    expect((evs.filter((e) => e.type === 'job' && e.status === 'running') as { id: string }[]).map((j) => j.id)).toEqual(['job1', 'job2']);
+  });
+  it('a dictated message with a genuinely unclear point asks, with the tasks in its own words', async () => {
+    const m = fakeModels({ plan: '{"level":"hard","action":"answer","unclear":"what form facts means","tasks":["fix the Fun Facts scrolling","make the game work"],"files":[["index.html"],["game.html","game.js"]]}' });
     const evs = await turn(DICTATED, deps({ stream: m.stream, tools: () => [] }));
     const ask = evs.find((e) => e.type === 'ask') as Extract<ChatEvent, { type: 'ask' }>;
     expect(ask.question).toMatch(/1\. fix the Fun Facts scrolling\n2\. make the game work/);
+    expect(ask.question).toMatch(/Open point: what form facts means/);
+    expect(ask.question).not.toContain('first of all check because');
     expect(ask.buttons).toEqual(['Yes, do all of it', 'Only 1', 'Only 2']);
     expect(evs.some((e) => e.type === 'job')).toBe(false);
     const meta = done(evs).message.meta!;
     expect(meta.askedFor).toBe(DICTATED);
     expect(meta.askedTasks).toEqual(['fix the Fun Facts scrolling', 'make the game work']);
     expect(meta.askedFiles).toEqual([['index.html'], ['game.html', 'game.js']]);
+  });
+
+  const GENGAR =
+    "Okay, I want you to make an image of a Gengar image and check it if you made it correctly. Check online what Gengar looks like and compare it and use ConfuY, make it 512 by 512 by using wai . And if you don't have a Lora, dowlaod a new Lora and put it in and make it";
+  it('a clear many-step picture job (Gengar) never asks, runs on normal, and says its plan first', async () => {
+    expect(picturesForWork(GENGAR)).toBe(true);
+    expect(heuristicPlan(GENGAR, false)).toMatchObject({ level: 'normal', action: 'answer' });
+    const m = fakeModels({
+      plan: '{"level":"hard","action":"ask","unclear":"The request is complex and involves multiple external actions","question":"Is that right?","buttons":["Yes, go ahead"],"steps":["Find reference pictures of Gengar online","Find or download a Gengar LoRA for WAI","Make it in ComfyUI with WAI at 512x512","Check it against the references"],"why":"multi-step task"}',
+      answers: ['Made it.'],
+    });
+    const dummy: AgentTool = { def: { type: 'function', function: { name: 'web_search', parameters: { type: 'object', properties: {} } } }, label: () => 'Searching', run: async () => ({ text: 'ok' }) };
+    const evs = await turn(GENGAR, deps({ stream: m.stream, tools: () => [dummy] }), { attachments: [{ kind: 'mode', id: 'auto', name: 'Auto' }] });
+    expect(evs.some((e) => e.type === 'ask')).toBe(false);
+    const model = evs.find((e) => e.type === 'model') as Extract<ChatEvent, { type: 'model' }>;
+    expect(model.level).toBe('normal');
+    expect(model.model).toBe('p/normal');
+    expect(model.reason).toMatch(/^Auto picked .*a clear job of tool steps/);
+    expect(evs.some((e) => e.type === 'watch' && /Auto: normal, not hard/.test(e.note))).toBe(true);
+    expect(evs.some((e) => e.type === 'say' && /^I'm going to: 1\) Find reference pictures of Gengar online 2\) Find or download a Gengar LoRA/.test(e.text))).toBe(true);
+  });
+  it('a truly vague message asks the open point with option buttons, never pasting the message back', async () => {
+    const vague = 'make the thing better like we talked about but different';
+    const m = fakeModels({ plan: '{"level":"normal","action":"ask","unclear":"which thing to change and what better means","question":"","buttons":["The homepage","The game"],"steps":["Change the part you mean","Show you the result"]}' });
+    const evs = await turn(vague, deps({ stream: m.stream, tools: () => [] }));
+    const ask = evs.find((e) => e.type === 'ask') as Extract<ChatEvent, { type: 'ask' }>;
+    expect(ask.question).not.toContain(vague);
+    expect(ask.question).toMatch(/1\. Change the part you mean/);
+    expect(ask.question).toMatch(/which thing to change and what better means\?/);
+    expect(ask.buttons).toEqual(['The homepage', 'The game', 'Pick for me', 'Yes, go ahead']);
+  });
+  it('"complex / several steps" is never a reason to ask; a concrete open point is', () => {
+    expect(onlyComplexity('The request is complex and involves multiple external actions')).toBe(true);
+    expect(onlyComplexity('the message looks dictated, long run-on sentences')).toBe(true);
+    expect(onlyComplexity('what form facts means')).toBe(false);
+    expect(onlyComplexity('several things, but which page is meant is not clear')).toBe(false);
+    expect(onlyComplexity('')).toBe(false);
+    expect(needsHardWork('refactor the login code')).toBe(true);
+    expect(needsHardWork(GENGAR)).toBe(false);
   });
   it('the answer turn does not ask again and runs the confirmed tasks with the original message', async () => {
     const m = fakeModels({ plan: '{"level":"easy","action":"ask","unclear":"still messy","question":"Sure?","buttons":["Yes"]}', answers: ['fixed it'] });

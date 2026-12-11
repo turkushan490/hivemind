@@ -426,6 +426,8 @@ export const saysNoPictures = (text: string) => NO_PICTURES.test(text);
 
 /** Pictures only as a side part ("if images are needed, make them too", "add images as well"). */
 const PICTURES_IF_NEEDED = /\bif\b[^.?!\n]{0,40}\b(images?|pictures?|graphics|sprites?|icons?|art(work)?)\b[^.?!\n]{0,25}\b(needed|necessary|required|need(s|ed)?|useful)\b|\b(images?|pictures?|graphics|sprites?)\s+(also|too|as well)\b|\b(also|too|as well)\s+(make|create|generate|add)\s+(some\s+|the\s+)?(images?|pictures?|graphics|sprites?)\b/i;
+/** Work around a picture that needs tools: search online, download a model/LoRA, ComfyUI, check or compare the result. */
+const PICTURE_TOOL_WORK = /\b(download\w*|dowlo\w*|loras?|comfy\s*ui|comfyui|confu\s*y|online|look (?:it |this |that )?up|search\w*|compare|references?|check (?:it|if|whether|that|them|the (?:picture|image)s?))\b/i;
 /** Building or changing code: a game, site, app, files. */
 const CODE_WORK = /\b(html|css|javascript|typescript|\.js|code|bug|feature|mechanic|score|website|web ?page|project|game|app|script|function|button|menu|level|fix(es|ed)?)\b/i;
 
@@ -436,6 +438,9 @@ const CODE_WORK = /\b(html|css|javascript|typescript|\.js|code|bug|feature|mecha
  */
 export function picturesForWork(text: string): boolean {
   const t = text.trim();
+  // Pictures with tool work around them (look it up online, download a LoRA, use ComfyUI, check the result): a tool turn,
+  // the picture-only turn cannot search, download or check (the Gengar request of 2026-12-11).
+  if (PICTURE_TOOL_WORK.test(t)) return true;
   if (!CODE_WORK.test(t)) return false;
   return PICTURES_IF_NEEDED.test(t) || t.length > 240;
 }
@@ -451,14 +456,31 @@ export function isCodingTask(text: string): boolean {
   return CODING_TASK.test(text.trim());
 }
 
+/** Heavy reasoning, coding or a long analysis: the only work that needs the "hard" level. A clear job of several tool
+ *  steps (search, download, make a picture, check it) is "normal" — the number of steps never makes it hard. */
+export function needsHardWork(text: string): boolean {
+  const t = text.trim();
+  return isCodingTask(t) || /\b(prove|proof|architect\w*|refactor|debug\w*|algorithm|concurren\w*|security|vulnerab\w*|benchmark|distributed|step[- ]by[- ]step|analy[sz]\w*|in[- ]depth|deep dive|essay|thesis|math\w*|calculat\w*|derive|reason (?:it|this) (?:out|through))\b/i.test(t) || t.length > 1500;
+}
+
+/** An "unclear" note that only says the job is big (complex, several steps, many actions, dictated): never a reason to
+ *  ask — only a genuinely unclear WHAT, a contradiction or a missing choice is. */
+export function onlyComplexity(note: string): boolean {
+  const n = note.trim();
+  if (!n) return false;
+  const big = /\b(complex\w*|complicated|multiple|several|many|a lot|lots|multi-?step|steps|actions|external|involves|ambitious|large|big|long|dictated|run-?on|punctuation|messy)\b/i.test(n);
+  const concrete = /\b(which|whether|means?|meant|misheard|contradict\w*|conflict\w*|size|style|resolution|not (?:clear|sure) (?:what|which|where|who)|what (?:exactly )?(?:is|to|should)|either|or the)\b|["“'‘].+["”'’]/i.test(n);
+  return big && !concrete;
+}
+
 export function heuristicPlan(text: string, hasSkills: boolean): Plan {
   const t = text.trim();
   const forWork = PICTURE_ASK.test(t) && picturesForWork(t);
   const images = PICTURE_ASK.test(t) && !saysNoPictures(t) && !forWork;
   const count = countIn(t) ?? 1;
   // A coding/rebuild/fix task is hard work for the strong model, however short the message is.
-  const hard = isCodingTask(t) || /\b(prove|architect\w*|refactor|debug\w*|algorithm|concurren\w*|security|vulnerab\w*|benchmark|distributed|step[- ]by[- ]step)\b/i.test(t) || t.length > 1500;
-  const easy = !hasSkills && !images && (t.length <= 24 || /^(hi|hey|hello|yo|thanks|thank you|ok|okay|yes|no|sure|cool)\b/i.test(t));
+  const hard = needsHardWork(t);
+  const easy = !hasSkills && !images && (t.length <= 24 || (t.length <= 60 && /^(hi|hey|hello|yo|thanks|thank you|ok|okay|yes|no|sure|cool)\b/i.test(t)));
   return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, intents: intentsOf(t), why: saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
 }
 
@@ -470,9 +492,9 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
 - "don't make images", "only update the prompt" = action "answer", never "images".
 - Pictures as PART of building or changing a site, game, app or files ("add a feeding mechanic … if images are needed make them too") = action "answer": the assistant writes the code and makes the pictures with its make_pictures tool. "images" is only for a request that is just pictures.
-- level "easy": greetings, small talk, thanks, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts. "hard": long reasoning, code, websites/projects/apps, analysis, research, difficult or multi-step tasks. "keep going"/"continue" = the same level as the task it continues.
+- level "easy": greetings, small talk, thanks, quick questions, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts, and clear jobs of several tool steps (look something up, download a model or LoRA, make a picture in ComfyUI, check it). "hard": ONLY heavy reasoning, code, websites/projects/apps, long analysis. The number of steps never makes a task hard. "keep going"/"continue" = the same level as the task it continues.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.
-- unclear: when the message is messy (dictated speech, run-on sentences, misheard names like "form facts" for "Fun Facts"), mixes several requests in a confusing order, or it is not clear WHAT is wrong or WHAT exactly to do: say in one short line what is unclear; otherwise "". When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question repeats back what you understood as a short numbered list of tasks and asks whether that is right (and asks about the unclear part), buttons like "Yes, do all of it", "Only 1", "Only 2". Not when the assistant's last message was already a question.
+- unclear: ONLY when something is genuinely unclear or missing: it is not clear WHAT is wrong or WHAT to do (e.g. a misheard name like "form facts" you cannot place), two asks contradict each other, or a needed choice is not given (e.g. size or style of pictures when the message does not say them). Say the concrete open point in one short line; otherwise "". NEVER unclear because the request is complex, long, has several steps or actions, or is dictated (no punctuation, run-on sentences) — read it, fix misheard words ("ConfuY" = ComfyUI, "wai" = the WAI model) and do it. When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question lists the tasks in your OWN short words (never paste the message) and asks about the open point, buttons with useful options plus "Pick for me" and "Yes, go ahead". Not when the assistant's last message was already a question.
 - tasks: for work with tools (fixing or building a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task in the user's meaning ("make the game work", not "make the game run at the same time"). One problem, or anything else: [].
 - files: one list per task (same order): the files that task will change, e.g. [["index.html","style.css"],["game.html","game.js"]]. Unknown: [].
 - steps: for "answer" work with tools (build or change a game, site, app, files, pictures for it): 2-6 short steps in order, in plain words the user understands, e.g. ["Make the berry and Snorlax sprites","Write the game logic","Test it in the browser"]. Anything else: [].`;
@@ -543,11 +565,14 @@ function parsePlan(raw: string, fallback: Plan): Plan {
     if (fallback.why === 'no pictures' && action === 'images') action = 'answer';
     // Code work that also needs pictures: the agent with its tools (it makes the pictures with make_pictures).
     if (fallback.why === 'pictures for the work' && action === 'images') action = 'answer';
-    const unclear = typeof j.unclear === 'string' ? j.unclear.trim().slice(0, 240) : '';
-    if (action === 'ask' && !(typeof j.question === 'string' && j.question.trim()) && !unclear) action = 'answer';
+    const said0 = typeof j.unclear === 'string' ? j.unclear.trim().slice(0, 240) : '';
+    // "Complex / several actions" is never unclear: a clear request is done, not asked about.
+    const unclear = onlyComplexity(said0) ? '' : said0;
+    const q0 = typeof j.question === 'string' ? j.question.trim() : '';
+    if (action === 'ask' && (!q0 || (said0 && !unclear) || onlyComplexity(q0)) && !unclear) action = 'answer';
     const tasks = Array.isArray(j.tasks) ? j.tasks.map(String).map((x) => x.trim()).filter(Boolean).slice(0, 3) : [];
     const files = tasks.length && Array.isArray(j.files) ? tasks.map((_, i) => (Array.isArray(j.files![i]) ? (j.files![i] as unknown[]).map(String).map(normFile).filter(Boolean).slice(0, 8) : [])) : [];
-    const steps = action === 'answer' && Array.isArray(j.steps) ? j.steps.map(buttonText).map((x) => x.trim()).filter(Boolean).slice(0, 6) : [];
+    const steps = (action === 'answer' || action === 'ask') && Array.isArray(j.steps) ? j.steps.map(buttonText).map((x) => x.trim()).filter(Boolean).slice(0, 6) : [];
     const n = Number(j.count);
     const count = action === 'images' ? Math.max(1, Math.min(8, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
     const said = Array.isArray(j.intents) ? (j.intents as unknown[]).map((x) => String(x).toLowerCase().trim()).filter((x): x is Intent => (INTENTS as readonly string[]).includes(x)) : [];
@@ -1136,19 +1161,42 @@ export function stuckChoices(leftOver: string): string[] {
 /** Whether a message looks dictated: long, with almost no punctuation. */
 export const looksDictated = (text: string) => text.length > 180 && (text.match(/[.!?]/g)?.length ?? 0) < text.length / 150;
 
-/** The question asked before a messy request: the tasks understood as a numbered list, and buttons to confirm. */
+const YES_BUTTON = /^(yes|yep|ok(ay)?|sure|go ahead|do (it|all))\b/i;
+/** The answer buttons for a question: the planner's options, then "Pick for me" and "Yes, go ahead" (at most 5). */
+export function askButtons(options: string[] | undefined): string[] {
+  const opts = (options ?? []).map((b) => b.trim()).filter(Boolean);
+  const out = opts.filter((b) => !/^pick for me$/i.test(b) && !YES_BUTTON.test(b)).slice(0, 3);
+  out.push('Pick for me');
+  out.push(opts.find((b) => YES_BUTTON.test(b)) ?? 'Yes, go ahead');
+  return out;
+}
+
+/** Whether a text is (most of) the user's own message pasted back instead of said in own words. */
+const pastedBack = (said: string, text: string) => {
+  const norm = (x: string) => x.toLowerCase().replace(/\s+/g, ' ').trim();
+  const a = norm(said), b = norm(text);
+  return a.length > 40 && (b.includes(a) || a.includes(b.slice(0, 120)));
+};
+
+/**
+ * The question asked before a genuinely unclear request: the tasks in its OWN short words (never the message pasted
+ * back), the open point, and buttons to answer (options, "Pick for me", "Yes, go ahead").
+ */
 export function askFirst(text: string, plan: Plan): { question: string; buttons: string[]; tasks: string[] } {
-  const tasks = plan.tasks ?? [];
-  const unclear = plan.unclear ? `\n\nNot sure about: ${plan.unclear}` : '';
+  const tasks = (plan.tasks ?? []).filter((t) => !pastedBack(t, text));
+  const open = plan.unclear ? `\n\nOpen point: ${plan.unclear.replace(/[.\s]+$/, '')}.` : '';
   if (tasks.length >= 2)
     return {
-      question: `Before I start, so I get it right — I understood these tasks:\n${tasks.map((t, i) => `${i + 1}. ${t}`).join('\n')}${unclear}\n\nIs that right? Pick one, or tell me what to change.`,
+      question: `Before I start — the tasks as I understand them:\n${tasks.map((t, i) => `${i + 1}. ${t}`).join('\n')}${open}\n\nIs that right? Pick one, or tell me what to change.`,
       buttons: ['Yes, do all of it', ...tasks.map((_, i) => `Only ${i + 1}`)].slice(0, 5),
       tasks,
     };
-  if (!tasks.length && plan.question?.trim()) return { question: plan.question.trim(), buttons: plan.buttons?.length ? plan.buttons : ['Yes, go ahead'], tasks };
-  const one = tasks[0] ?? text.replace(/\s+/g, ' ').trim().slice(0, 240);
-  return { question: `Before I start, so I get it right — I understood:\n1. ${one}${unclear}\n\nIs that right, or what should I do exactly?`, buttons: ['Yes, go ahead'], tasks };
+  const q = plan.question?.trim();
+  if (!tasks.length && q && q !== plan.unclear && !pastedBack(q, text)) return { question: q, buttons: askButtons(plan.buttons), tasks };
+  const steps = (tasks.length ? tasks : plan.steps ?? []).filter((t) => !pastedBack(t, text));
+  const list = steps.length ? `I'm going to:\n${steps.map((t, i) => `${i + 1}. ${t}`).join('\n')}\n\n` : '';
+  const ask = plan.unclear ? `One thing first: ${plan.unclear.replace(/[.?\s]+$/, '')}?` : 'Anything I should know first (a size, a style, what to focus on), or shall I go ahead?';
+  return { question: `${list}${ask}`, buttons: askButtons(plan.buttons), tasks };
 }
 
 /** The tasks the user confirmed with their answer: all ("yes"), some ("Only 2", "only 1 and 3"), or undefined (typed something else). */
@@ -1406,6 +1454,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const lastAsked = !!lastAssistant && (!!lastAssistant.meta?.buttons?.length || /\?\s*$/.test(lastAssistant.text.trim()));
     const fallback = heuristicPlan(workText, ctx.skills.length > 0);
     let plan = fallback;
+    // Dictated (long, few periods) is only a hint to read carefully — never a reason to ask by itself.
     const dictated = !asked && looksDictated(text);
     if (input.job) plan = { level: input.job.level, action: 'answer', count: 1, why: `job ${input.job.index} of ${input.job.of}` };
     else try {
@@ -1430,7 +1479,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             { role: 'system', content: PLANNER_SYSTEM },
             {
               role: 'user',
-              content: `Conversation so far (oldest first):\n${recent || '(none)'}\n\nNEW MESSAGE to plan: ${workText.slice(0, 3000)}\nPictures attached: ${pictures.length}\nPictures made earlier in this chat: ${chatPictures.length}\nSkills attached: ${ctx.skills.map((s) => `${s.name} (${skillAbout(s.text)})`).join('; ') || 'none'}${dictated ? '\nThis message looks dictated (long, almost no punctuation): read it carefully, fix misheard words, and list its separate tasks in "tasks" in the user\'s meaning.' : ''}${asked ? `\nThe assistant already asked; the tasks it understood were: ${(asked.askedTasks ?? []).map((t, i) => `${i + 1}. ${t}`).join(' ') || '(one task)'}. Do NOT ask again ("answer"); use the user's answer.` : ''}`,
+              content: `Conversation so far (oldest first):\n${recent || '(none)'}\n\nNEW MESSAGE to plan: ${workText.slice(0, 3000)}\nPictures attached: ${pictures.length}\nPictures made earlier in this chat: ${chatPictures.length}\nSkills attached: ${ctx.skills.map((s) => `${s.name} (${skillAbout(s.text)})`).join('; ') || 'none'}${dictated ? '\nThis message looks dictated (long, almost no punctuation): read it carefully, fix misheard words, and list its separate tasks in "tasks" in the user\'s meaning. Dictated is NOT unclear: only ask about a concrete open point.' : ''}${asked ? `\nThe assistant already asked; the tasks it understood were: ${(asked.askedTasks ?? []).map((t, i) => `${i + 1}. ${t}`).join(' ') || '(one task)'}. Do NOT ask again ("answer"); use the user's answer.` : ''}`,
             },
           ],
         },
@@ -1497,6 +1546,14 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // to a 4B mid-stream. This holds in every mode, not just Auto.
     const priorLevel = (cont || keepGoing) && lastAssistant?.meta?.level ? lastAssistant.meta.level : undefined;
     if (priorLevel) autoLevel = maxLevel(autoLevel, priorLevel);
+    // "hard" only for heavy reasoning, code or a long analysis: a clear job of several tool steps is "normal" (the
+    // planner put a clear Gengar picture job on the deep model because it had several steps).
+    const clearJob = mode === 'auto' && !input.job && autoLevel === 'hard' && !coding && !priorLevel && !needsHardWork(workText);
+    if (clearJob) {
+      autoLevel = 'normal';
+      plan = { ...plan, why: `a clear job of tool steps — normal is enough, hard is for heavy reasoning or code (planner: ${plan.why})` };
+      yield { type: 'watch', level: 'info', note: `🎚️ Auto: normal, not hard — a clear job of several tool steps, no heavy reasoning or code. Why: the deep model is slow and the steps are the work, not the thinking.` };
+    }
     level = mode === 'auto' ? autoLevel : MODE_LEVEL[mode];
     if (priorLevel) level = maxLevel(level, priorLevel);
     // Auto also decides whether to go "ultra" (the deep model PLUS helpers that each work out a part). Only for a
@@ -1521,13 +1578,15 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
 
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
     if (plan.action === 'ask' && (keepGoing || lastAsked || asked)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
-    // A messy (dictated or unclear) request is never guessed at: always ask first, with the tasks understood as a list.
+    // A genuinely unclear request is never guessed at: ask first, the tasks in own words and the open point as a question.
+    // A clear request — however long, dictated or many-stepped — starts at once (2026-12-11: a clear Gengar request got
+    // "Before I start … the request is complex" with the whole message pasted back).
     // In "Ask questions" behaviour the bar is lower: anything that is more than a short, plain message gets a question
     // first. Not a small model's call — the planner missed it in a live chat and the run went off on the wrong task.
     const askBehavior = behavior === 'ask' && (coding || plan.unclear || workText.trim().length > 48);
-    if (!input.job && !cont && !asked && !keepGoing && !lastAsked && (dictated || plan.unclear || askBehavior)) {
+    if (!input.job && !cont && !asked && !keepGoing && !lastAsked && (plan.unclear || askBehavior)) {
       const q = askFirst(text, plan);
-      yield { type: 'watch', level: 'info', note: `❓ Asking first — ${plan.unclear || (askBehavior ? 'you set “Ask questions”, so I check before a bigger job' : 'the message looks dictated (long, almost no punctuation)')}. Why: guessing wastes a long run on the wrong thing.` };
+      yield { type: 'watch', level: 'info', note: `❓ Asking first — ${plan.unclear || 'you set “Ask questions”, so I check before a bigger job'}. Why: guessing wastes a long run on the wrong thing.` };
       yield { type: 'ask', question: q.question, buttons: q.buttons };
       answer = q.question;
       const askedFiles = q.tasks.map((t, i) => taskFiles(t, plan.files?.[i]));

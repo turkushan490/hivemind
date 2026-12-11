@@ -2495,9 +2495,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // The reference: a picture that shows the subject right — given by the agent, else the user's own picture, else the
     // first picture of this turn that passed its check. The checker compares the new picture with it.
     let goodRef: ChatPicture | undefined;
-    // Safe for work: a normal (locked) chat, an attached "sfw" skill, or the user says so. Unlocked chats skip it.
+    // Safe for work only when the user asks for it (an attached "sfw" skill, or the user says so). No automatic limits:
+    // per-mode (locked/unlocked) restrictions are planned later.
     const sfw =
-      chat.lock !== 'unlocked' ||
       ctx.skills.some((sk) => /\bsfw\b|safe for work/i.test(sk.name)) ||
       [text, ...input.history.filter((m) => m.role === 'user').slice(-6).map((m) => m.text)].some((t) => /\bsfw\b|safe for work|not nsfw|no nsfw/i.test(t ?? ''));
     // One check at a time: 7 checks at once (all renders done in 9 minutes) shared the cores so badly that one check

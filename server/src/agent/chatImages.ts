@@ -4,7 +4,7 @@
 import { randomInt } from 'node:crypto';
 import type { ChatModelSettings } from '@hivemind/shared';
 import { db } from '../db/index.js';
-import { withHostLock } from '../engine/run.js';
+import { hostQueue, withHostLock } from '../engine/run.js';
 import type { User } from '../api/auth.js';
 import { gpuFreerFor, resolverFor } from '../api/providers.js';
 import { writeUnique } from '../services/files.js';
@@ -209,10 +209,20 @@ export async function makeImages(o: {
   const base = baseUrlOf(o.settings.providerId);
   const provider = await resolverFor(o.user)(o.settings.providerId);
   const made: MadeImage[] = [];
+  // The phases nobody saw: the wait for the GPU lock (and on whom), freeing the GPU, ComfyUI's queue, the render, the download.
+  const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+  const lockAsked = Date.now();
+  const holder = hostQueue(provider.hostKey).holder?.label;
   await withHostLock(
     provider.hostKey,
     async () => {
-      if (!o.shareGpu) await gpuFreerFor(o.user)(provider.hostKey, o.settings.providerId).catch(() => {});
+      const lockMs = Date.now() - lockAsked;
+      if (lockMs >= 1000) o.onStatus(`⏱ waited ${secs(lockMs)} for the GPU lock${holder ? ` (held by ${holder})` : ''}`);
+      if (!o.shareGpu) {
+        const f0 = Date.now();
+        await gpuFreerFor(o.user)(provider.hostKey, o.settings.providerId).catch(() => {});
+        if (Date.now() - f0 >= 500) o.onStatus(`⏱ freed the GPU for ComfyUI (unloaded the chat models) in ${secs(Date.now() - f0)}`);
+      }
       if (o.style) {
         const { checkpoints, loras } = await listImageModels(o.user, o.settings.providerId);
         if (!checkpoints.includes(o.style.model)) throw new Error(`There is no checkpoint "${o.style.model}" on ComfyUI — use list_image_models to find the exact name`);
@@ -244,6 +254,7 @@ export async function makeImages(o: {
         );
         if (!queued.prompt_id) throw new Error(`ComfyUI refused the picture job: ${JSON.stringify(queued.node_errors ?? queued.error).slice(0, 300)}`);
         const started = Date.now();
+        let times: { start?: number; end?: number } = {};
         let files: { filename: string; subfolder: string; type: string }[] = [];
         for (;;) {
           if (o.signal.aborted) {
@@ -260,10 +271,17 @@ export async function makeImages(o: {
           if (!h) continue;
           if (h.status?.status_str === 'error') throw new Error(`ComfyUI failed on picture ${i + 1}: ${JSON.stringify(h.status.messages ?? '').slice(-400)}`);
           files = Object.values(h.outputs ?? {}).flatMap((x) => x.images ?? []);
-          if (files.length) break;
+          if (files.length) {
+            times = comfyTimes(h.status?.messages);
+            break;
+          }
         }
         const f = files[0];
+        const d0 = Date.now();
         const data = Buffer.from(await (await fetch(`${base}/view?${new URLSearchParams({ filename: f.filename, subfolder: f.subfolder, type: f.type })}`, { signal: o.signal })).arrayBuffer());
+        const total = d0 - started;
+        const render = times.start && times.end ? times.end - times.start : undefined;
+        o.onStatus(`⏱ picture ${i + 1}: ${render !== undefined ? `queue + model load ${secs(Math.max(0, total - render))} · render ${secs(render)}` : `ComfyUI ${secs(total)}`} · download ${secs(Date.now() - d0)}`);
         const name = `picture-${(o.firstNumber ?? 1) + i}.png`;
         const path = writeUnique(`chats/${o.chatId}/${name}`, data, o.user.id, { hidden: o.hidden });
         const img = { path, name, prompt: o.prompts[i] };
@@ -271,9 +289,23 @@ export async function makeImages(o: {
         o.onImage(img);
       }
       // Done: ComfyUI lets go of the GPU, so the chat model (and the picture checker) load fully on it again.
+      const free0 = Date.now();
       if (!o.keepLoaded) await fetch(`${base}/free`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) }).catch(() => {});
+      if (!o.keepLoaded) o.onStatus(`⏱ ComfyUI let go of the GPU (${secs(Date.now() - free0)})`);
     },
     { signal: o.signal, label: 'Chat pictures' },
   );
   return made;
+}
+
+/** When ComfyUI started and ended a job, from its history messages ([["execution_start", {timestamp}], …]). */
+export function comfyTimes(messages: unknown): { start?: number; end?: number } {
+  const out: { start?: number; end?: number } = {};
+  if (!Array.isArray(messages)) return out;
+  for (const m of messages) {
+    if (!Array.isArray(m) || typeof m[1]?.timestamp !== 'number') continue;
+    if (m[0] === 'execution_start') out.start = m[1].timestamp;
+    if (m[0] === 'execution_success' || m[0] === 'execution_error') out.end = m[1].timestamp;
+  }
+  return out;
 }

@@ -1,6 +1,8 @@
 import type { AgentPhase, ChatEvent } from '@hivemind/shared';
 import { CHAT_MODES } from '@hivemind/shared';
+import { fmtDuration } from '@hivemind/shared';
 import { useEffect, useRef, useState } from 'react';
+import { StepTime, stepTimes } from './Timing';
 
 const PHASE: Record<AgentPhase, { label: string; tone: string }> = {
   planning: { label: 'Reading your message', tone: 'text-sky-300' },
@@ -62,8 +64,13 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
   const thinking = since.filter((e) => e.type === 'thinking').map((e) => (e as { text: string }).text).join('');
   const tail = (writing.trim() ? writing : thinking).slice(-420);
   // Tools: the newest state of each, newest first.
-  const tools = new Map<string, { status: string; detail?: string; link?: string }>();
-  for (const e of events) if (e.type === 'tool') tools.set(e.name, { status: e.status, detail: e.detail, link: e.link ?? tools.get(e.name)?.link });
+  const tools = new Map<string, { status: string; detail?: string; link?: string; start?: number; end?: number }>();
+  for (const e of events)
+    if (e.type === 'tool')
+      tools.set(e.name, { status: e.status, detail: e.detail, link: e.link ?? tools.get(e.name)?.link, start: e.status === 'start' ? e.at : (e.startedAt ?? tools.get(e.name)?.start), end: e.status === 'start' ? undefined : (e.endedAt ?? e.at) });
+  const times = stepTimes(events);
+  const jobStart = new Map<string, number>();
+  for (const e of events) if (e.type === 'job' && e.at !== undefined && !jobStart.has(e.id)) jobStart.set(e.id, e.at);
   const toolList = [...tools.entries()].reverse();
   const running = toolList.filter(([, t]) => t.status === 'start').length;
   const jobs = new Map<string, Extract<ChatEvent, { type: 'job' }>>();
@@ -95,7 +102,12 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
             ◆ {shortModel(model.model)} {modeLabel ? `· ${modeLabel}` : ''} ({model.level})
           </div>
         )}
-        {status && <div className="mt-1 text-slate-300">{status.text}</div>}
+        {status && (
+          <div className="mt-1 text-slate-300">
+            {status.text}
+            {status.at !== undefined && <span className="tabular-nums text-slate-500"> · ⏱ {fmtDuration(now - status.at)}</span>}
+          </div>
+        )}
         {quiet > 60_000 && <div className="mt-1 text-amber-300">No new output for {clock(quiet)} — the watchdog steps in at 12 minutes.</div>}
       </div>
 
@@ -151,6 +163,9 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
                 ) : (
                   <span className="min-w-0 truncate text-slate-300">{name}</span>
                 )}
+                {t.start !== undefined && (
+                  <span className="ml-auto shrink-0 tabular-nums text-[10px] text-slate-500">{t.end !== undefined ? fmtDuration(t.end - t.start) : `⏱ ${fmtDuration(now - t.start)}`}</span>
+                )}
               </li>
             ))}
           </ul>
@@ -167,6 +182,7 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
               <li key={j.id} className={j.status === 'running' ? 'text-pink-200' : j.status === 'error' ? 'text-red-300' : 'text-emerald-300'}>
                 {j.status === 'running' ? <span className="animate-pulse">● </span> : j.status === 'error' ? '✕ ' : '✓ '}🖼 {j.name}
                 {j.detail ? <span className="text-slate-500"> — {j.detail}</span> : null}
+                <StepTime start={j.startedAt ?? jobStart.get(j.id)} end={j.status === 'running' ? undefined : (j.endedAt ?? j.at)} running={j.status === 'running'} now={now} />
               </li>
             ))}
           </ul>
@@ -180,6 +196,7 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
             {watch.slice(-5).map((w, i) => (
               <li key={i} className={w.level === 'warn' ? 'text-amber-300' : 'text-sky-300/80'}>
                 👁 {w.note}
+                {times.get(w) && <StepTime start={times.get(w)!.start} end={times.get(w)!.end} running now={now} />}
               </li>
             ))}
           </ul>

@@ -710,6 +710,49 @@ export interface PictureVerdict {
   skipped?: boolean;
   /** The local picture check's score (0..100, how alike the references / the text). */
   score?: number;
+  /** Who judged it last: the local check or the vision model. */
+  by?: 'local' | 'vision';
+  /** The vision model says it is right but the score is low: kept, and the user decides (keep or remake). */
+  disagree?: boolean;
+}
+
+/** The buttons when the score and the vision model disagree about a picture. */
+export const DISAGREE_CHOICES = ['Keep it', 'Remake', 'Remake with …'];
+
+/** The question when the score and the vision model disagree about pictures of this turn (else undefined). */
+export function disagreeQuestion(verdicts: Map<number, PictureVerdict>): string | undefined {
+  const torn = [...verdicts.entries()].filter(([, v]) => v.disagree && v.ok === true);
+  if (!torn.length) return undefined;
+  const one = (n: number, v: PictureVerdict) => `picture ${n}: the vision model says it is right${v.seen ? ` (${v.seen.slice(0, 120)})` : ''}, but the score is low (${v.score ?? '?'}%)`;
+  return `The check and the vision model disagree — ${torn.map(([n, v]) => one(n, v)).join('; ')}. Keep it or remake?`;
+}
+
+/** A picture's verdict as the chat shows it under the picture (score, good/wrong/doubt, what is wrong, what it changes). */
+export function verdictEvent(pic: { n: number; path: string }, v: PictureVerdict, next?: string): Extract<ChatEvent, { type: 'verdict' }> {
+  return {
+    type: 'verdict',
+    n: pic.n,
+    path: pic.path,
+    ...(v.ok !== undefined && { ok: v.ok }),
+    ...(v.score !== undefined && { score: v.score }),
+    problems: v.problems,
+    ...(v.seen && { seen: v.seen }),
+    ...(v.by && { by: v.by }),
+    ...(v.disagree && { disagree: true }),
+    next:
+      next ??
+      (v.skipped
+        ? 'check skipped — used as it is'
+        : v.busy
+          ? 'not checked (GPU busy) — you are asked what to do'
+          : v.disagree
+            ? 'kept for now — you decide: keep it or remake'
+            : v.ok === true
+              ? 'kept'
+              : v.ok === false
+                ? 'made again with a better prompt'
+                : 'checked again before it is used'),
+  };
 }
 
 /** The picture checker's turn on the GPU (see ChatAgentDeps.checkerTurn). */
@@ -1873,6 +1916,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     type BgJob = { id: string; name: string; status: 'running' | 'done' | 'error'; pictures: ChatPicture[]; detail?: string; checks: string[]; told?: boolean; promise: Promise<void> };
     const bgJobs: BgJob[] = [];
     const bgEvents: ChatEvent[] = [];
+    // They wait in a queue until the agent drains it: each keeps the time it really happened (the step timings).
+    bgEvents.push = (...evs: ChatEvent[]) => Array.prototype.push.apply(bgEvents, evs.map((e) => ((e.at ??= Date.now()), e)));
     // What the agent hears about finished jobs (with the picture checks): once per job, as soon as it is done.
     const jobReport = (list: BgJob[]) => {
       for (const j of list) j.told = true;
@@ -1893,6 +1938,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const wrongPics = new Map<number, string>();
     // Pictures the checker could not judge: the agent must check them again before it calls them right or wrong.
     const uncheckedPics = new Set<number>();
+    // The newest verdict of each picture (its line under the picture in the chat).
+    const lastVerdicts = new Map<number, PictureVerdict>();
     const noteVerdict = (n: number, v: PictureVerdict) => {
       if (v.ok === undefined) uncheckedPics.add(n);
       else uncheckedPics.delete(n);
@@ -1975,7 +2022,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         const lv = judgeLocal(out.results[i] ?? {}, { common: refSet?.common, sfw });
         note(verdictLine(p.n, lv), lv.ok === false);
         if (lv.doubt) doubt.push(i);
-        verdicts.push({ ...(lv.ok !== undefined && { ok: lv.ok }), problems: lv.problems, score: lv.score, ...(lv.seen && { seen: lv.seen }) });
+        verdicts.push({ ...(lv.ok !== undefined && { ok: lv.ok }), problems: lv.problems, score: lv.score, ...(lv.seen && { seen: lv.seen }), by: 'local' });
       });
       // In doubt: the vision model takes a second look, all of them in one turn on the GPU.
       const second = doubt.length && deps.pictures ? await checkPicturesVision(doubt.map((i) => pics[i]), subject, refN, note) : [];
@@ -1983,7 +2030,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         const v = verdicts[i];
         const s = second[k];
         if (s?.busy) verdicts[i] = { ...s, score: v.score };
-        else if (s && s.ok !== undefined) verdicts[i] = { ...v, ok: s.ok, problems: s.ok ? [] : [...new Set([...s.problems, ...v.problems])], seen: s.seen ?? v.seen };
+        // The vision model says it IS right while the score stays low: never remade silently — kept, and the user is asked.
+        else if (s && s.ok !== undefined)
+          verdicts[i] = { ...v, ok: s.ok, problems: s.ok ? [] : [...new Set([...s.problems, ...v.problems])], seen: s.seen ?? v.seen, by: 'vision', ...(s.ok && (v.score ?? 0) < 70 && { disagree: true }) };
         else verdicts[i] = { ...v, ok: (v.score ?? 0) >= 70, ...((v.score ?? 0) < 70 && !v.problems.length && { problems: ['does not look enough like the references'] }) };
       });
       pics.forEach((p, i) => {
@@ -2163,6 +2212,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       onStatus: (t: string) => void;
       onPicture: (pic: ChatPicture, img: { path: string; name: string; prompt: string }, style?: import('./chatImages.js').PictureStyle) => void;
       onCheck: (pic: ChatPicture, v: PictureVerdict) => void;
+      /** A wrong picture: what the next try changes. */
+      onLearned?: (pic: ChatPicture, change: string) => void;
     }) => {
       const render = (prompt: string, st: import('./chatImages.js').PictureStyle | undefined) =>
         new Promise<ChatPicture>((resolve, reject) => {
@@ -2203,7 +2254,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       try {
         return await runPictureJob(
           { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix },
-          { render, check, ...(checkAll && { checkAll, together: () => checkTogether(o.note) }), note: o.note, signal },
+          { render, check, ...(checkAll && { checkAll, together: () => checkTogether(o.note) }), note: o.note, signal, ...(o.onLearned && { learned: o.onLearned }) },
         );
       } finally {
         beside = false;
@@ -2285,7 +2336,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               subject,
               refN,
               note,
-              onStatus: (t) => bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: t }),
+              onStatus: (t) => (t.startsWith('⏱') ? note(t) : bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: t })),
               onPicture: (pic, img, st) => {
                 job.pictures.push(pic);
                 recipes.set(pic.n, { style: st, subject });
@@ -2294,10 +2345,13 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               },
               onCheck: (pic, v) => {
                 noteVerdict(pic.n, v);
+                lastVerdicts.set(pic.n, v);
+                bgEvents.push(verdictEvent(pic, v));
                 const line = verdictText(pic.n, v);
                 job.checks.push(line);
                 bgEvents.push({ type: 'watch', level: v.ok === false ? 'warn' : 'info', note: `Picture check by ${v.score !== undefined ? 'the local checker (CLIP + tags + caption)' : `${checker.split('/').pop()} (vision model — the writing model cannot see pictures)`} — ${line.split('. Do NOT')[0].split('. Do not')[0]}` });
               },
+              onLearned: (pic, change) => bgEvents.push(verdictEvent(pic, lastVerdicts.get(pic.n) ?? { ok: false, problems: [] }, `next try: ${change}`)),
             }).then(
               (r) => {
                 // A wrong picture the job already made again (and that passed) is no longer a problem.
@@ -2410,6 +2464,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   const lines = pics.map((pic, i) => {
                     const v = vs[i] ?? { problems: [] };
                     noteVerdict(pic.n, v);
+                    lastVerdicts.set(pic.n, v);
+                    bgEvents.push(verdictEvent(pic, v));
                     if (v.ok === false) bgEvents.push({ type: 'watch', level: 'warn', note: `Picture check — picture ${pic.n}: ✕ WRONG — ${v.problems.join('; ')}` });
                     return verdictText(pic.n, v);
                   });
@@ -2708,6 +2764,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         let brokenCall = '';
         let cutOff = false;
         let loading = false;
+        let loadAt: number | undefined;
         let stepIn = 0;
         let stepOut = 0;
         let lastChunk = Date.now();
@@ -2758,6 +2815,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             }
             lastChunk = Date.now();
             if (chunk.type !== 'note') waitingGpu = false;
+            if (loadAt !== undefined && chunk.type !== 'note') {
+              yield { type: 'watch', level: 'info', note: `⏱ ${short} loaded and read the conversation in ${((Date.now() - loadAt) / 1000).toFixed(1)} s` };
+              loadAt = undefined;
+            }
             if (chunk.type === 'thinking') {
               firstAt ??= Date.now();
               if (!phase) {
@@ -2808,6 +2869,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               yield { type: 'status', text: chunk.text };
             } else if (chunk.type === 'loading') {
               loading = true;
+              loadAt ??= Date.now();
               yield where('loading', step);
               yield { type: 'status', text: `Loading ${short}${sizeNote}… big models can take a few minutes, please wait` };
             }
@@ -3315,6 +3377,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           yield { type: 'ask', question: `I got stuck: ${leftOver}. How should I go on?`, buttons: stuckButtons };
         }
       }
+      {
+        // The score and the vision model disagree about a picture: it was kept, never remade silently — the user decides.
+        const torn = !stuckButtons && !askedUser && !signal.aborted ? disagreeQuestion(lastVerdicts) : undefined;
+        if (torn) {
+          askedUser = { question: torn, buttons: DISAGREE_CHOICES };
+          answer += `${answer.trim() ? '\n\n' : ''}${torn}`;
+          yield { type: 'token', text: `${answer.trim() === torn ? '' : '\n\n'}${torn}` };
+          yield { type: 'ask', question: torn, buttons: DISAGREE_CHOICES };
+        }
+      }
       stats = stat(model, t0, firstAt, outTokens, inTokens, genMs || undefined);
       if (signal.aborted) throw new Error('Stopped');
       if (!answer.trim()) {
@@ -3418,6 +3490,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         const queue: ChatEvent[] = [];
         let wake: (() => void) | undefined;
         const push = (ev: ChatEvent) => {
+          ev.at ??= Date.now();
           queue.push(ev);
           wake?.();
         };
@@ -3443,7 +3516,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt });
               push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
             },
-            onCheck: (pic, v) => note(`Picture check by ${checker.split('/').pop()} (vision model) — ${verdictText(pic.n, v).split('. Do NOT')[0].split('. Do not')[0]}`, v.ok === false),
+            onCheck: (pic, v) => {
+              lastVerdicts.set(pic.n, v);
+              push(verdictEvent(pic, v));
+              note(`Picture check by ${checker.split('/').pop()} (vision model) — ${verdictText(pic.n, v).split('. Do NOT')[0].split('. Do not')[0]}`, v.ok === false);
+            },
+            onLearned: (pic, change) => push(verdictEvent(pic, lastVerdicts.get(pic.n) ?? { ok: false, problems: [] }, `next try: ${change}`)),
           });
           if (r.testFailed) throw new Error(`The test picture failed every try (${r.bad.map((b) => b.problems.join('; ')).join(' | ')}) — the rest was not made. Try another LoRA, checkpoint or prompt.`);
           if (r.bad.length) note(`Not finished: ${r.bad.length} picture${r.bad.length > 1 ? 's' : ''} still did not pass the check (${r.bad.map((b) => b.pic.n).join(', ')}) — ▶ Continue picks it up`, true);
@@ -3474,6 +3552,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           yield { type: 'token', text: line };
           stuckButtons = GPU_CHOICES;
           yield { type: 'ask', question: GPU_QUESTION, buttons: stuckButtons };
+        }
+        {
+          // The score and the vision model disagree about a picture: it was kept, never remade silently — the user decides.
+          const torn = !stuckButtons && !askedUser && !signal.aborted ? disagreeQuestion(lastVerdicts) : undefined;
+          if (torn) {
+            askedUser = { question: torn, buttons: DISAGREE_CHOICES };
+            answer += `${answer.trim() ? '\n\n' : ''}${torn}`;
+            yield { type: 'token', text: `${answer.trim() === torn ? '' : '\n\n'}${torn}` };
+            yield { type: 'ask', question: torn, buttons: DISAGREE_CHOICES };
+          }
         }
       }
     }

@@ -571,10 +571,11 @@ describe('chat agent — tools', () => {
     await turn('build a snorlax site', deps({ stream: m.stream, tools: () => projectTools([]), makeImages }));
     expect(calls).toHaveLength(2);
     expect(calls[0]).toEqual({
-      prompts: ['snorlax sleeping, no humans, solo, sfw'],
-      style: { model: 'wai.safetensors', loras: [{ name: 'snorlax.safetensors', strength: 0.85 }], negative: expect.stringMatching(/^nsfw, nsfw, nude.*lingerie, human, 1girl.*costume/) },
+      // No automatic safe-for-work: a locked chat gets no "sfw" tag or SFW negative unless the user asks.
+      prompts: ['snorlax sleeping, no humans, solo'],
+      style: { model: 'wai.safetensors', loras: [{ name: 'snorlax.safetensors', strength: 0.85 }], negative: expect.stringMatching(/^nsfw, human, 1girl.*costume/) },
     });
-    expect(calls[1]).toEqual({ prompts: ['snorlax sleeping on a hill, full body, no humans, solo, sfw'], style: calls[0].style });
+    expect(calls[1]).toEqual({ prompts: ['snorlax sleeping on a hill, full body, no humans, solo'], style: calls[0].style });
     // An unlocked (adult) chat: no SFW words added, the creature guard stays.
     const adult = guardCreature({ model: 'x' }, 'snorlax', ['snorlax'], false);
     expect(adult.prompts).toEqual(['snorlax, no humans, solo']);

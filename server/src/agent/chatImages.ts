@@ -208,6 +208,8 @@ export interface MadeImage {
   path: string;
   name: string;
   prompt: string;
+  /** The seed it was drawn with (R33: stored in its recipe). */
+  seed?: number;
 }
 
 /**
@@ -270,22 +272,23 @@ export async function makeImages(o: {
       }
       // The pictures still waiting in ComfyUI's queue (removed when this job fails or is stopped).
       const pending = new Set<string>();
-      const jobs: { id: string; i: number; submitted: number }[] = [];
+      const jobs: { id: string; i: number; submitted: number; seed: number }[] = [];
       try {
         // R25: every picture goes into ComfyUI's queue first, so ComfyUI renders them back to back on the loaded model
         // (before, each one waited for the one before: "Making picture 1 of 1" ×5, 28 s each, on the Gengar site).
         for (let i = 0; i < o.prompts.length; i++) {
           if (o.signal.aborted) throw new Error('Stopped');
           const st = o.style;
+          const seed = randomInt(1, 2 ** 31);
           const graph = st && st.arch !== 'flux2'
             ? txt2imgWorkflow(
                 { model: st.model, prompt: o.prompts[i], ...(st.negative && { negative: st.negative }), width: st.width ?? 1216, height: st.height ?? 832, steps: st.steps, cfg: st.cfg, loras: st.loras },
-                randomInt(1, 2 ** 31),
+                seed,
               )
             : kleinGraph(
                 st ? { ...o.settings, unet: st.model, clip: st.clip ?? o.settings.clip, vae: st.vae ?? o.settings.vae, ...(st.steps && { steps: st.steps }), width: st.width ?? o.settings.width, height: st.height ?? o.settings.height } : o.settings,
                 o.prompts[i],
-                randomInt(1, 2 ** 31),
+                seed,
                 reference,
               );
           const queued = await json<{ prompt_id?: string; error?: unknown; node_errors?: unknown }>(
@@ -293,7 +296,7 @@ export async function makeImages(o: {
             'prompt',
           );
           if (!queued.prompt_id) throw new Error(`ComfyUI refused the picture job: ${JSON.stringify(queued.node_errors ?? queued.error).slice(0, 300)}`);
-          jobs.push({ id: queued.prompt_id, i, submitted: Date.now() });
+          jobs.push({ id: queued.prompt_id, i, submitted: Date.now(), seed });
           pending.add(queued.prompt_id);
         }
         o.onStatus(`Queued ${jobs.length} picture${jobs.length > 1 ? 's' : ''} in ComfyUI — rendering them one after another`);
@@ -332,7 +335,7 @@ export async function makeImages(o: {
           o.onStatus(`⏱ picture ${i + 1}: ${render !== undefined ? `queue + model load ${secs(Math.max(0, total - render))} · render ${secs(render)}` : `ComfyUI ${secs(total)}`} · download ${secs(Date.now() - d0)}`);
           const name = `picture-${(o.firstNumber ?? 1) + i}.png`;
           const path = writeUnique(`chats/${o.chatId}/${name}`, data, o.user.id, { hidden: o.hidden });
-          const img = { path, name, prompt: o.prompts[i] };
+          const img = { path, name, prompt: o.prompts[i], seed: job.seed };
           made.push(img);
           o.onImage(img);
         }

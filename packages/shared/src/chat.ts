@@ -205,6 +205,25 @@ export interface TurnTiming {
 }
 
 /** What one agent turn streams to the Chat page (server-sent events, one JSON per event). */
+/**
+ * Exactly how a chat picture was made (R33): stored with its image event, so "go back to the old style" reuses it in
+ * one step and later pictures in the chat keep the model + LoRAs the user saw (R32).
+ */
+export interface PictureRecipe {
+  model: string;
+  arch?: 'checkpoint' | 'flux2';
+  clip?: string;
+  vae?: string;
+  loras?: { name: string; strength?: number }[];
+  negative?: string;
+  width?: number;
+  height?: number;
+  steps?: number;
+  cfg?: number;
+  seed?: number;
+  subject?: string;
+}
+
 export type ChatEvent = (
   | { type: 'token'; text: string }
   | { type: 'thinking'; text: string }
@@ -218,7 +237,7 @@ export type ChatEvent = (
   | { type: 'status'; text: string }
   /** The answer so far is thrown away and written again (it broke a skill rule); note says why. */
   | { type: 'redo'; note: string }
-  | { type: 'image'; path: string; name: string; prompt?: string }
+  | { type: 'image'; path: string; name: string; prompt?: string; recipe?: PictureRecipe }
   | { type: 'stats'; stats: ChatStats }
   /** Where the agent is (side panel): phase, step, and how full its memory window is. */
   | { type: 'agent'; phase: AgentPhase; step?: number; maxSteps?: number; ctxUsed?: number; ctxSize?: number; skills?: string[] }

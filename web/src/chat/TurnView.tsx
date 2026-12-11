@@ -288,7 +288,7 @@ export function TurnView({
             {s.images.map((im) => (
               <div key={im.path} className="overflow-hidden rounded-lg border border-[#30363d] bg-black">
                 <button className="group relative block w-full" onClick={() => onOpenImage?.(im.path)} title={im.prompt}>
-                  <img src={fileUrl(im.path)} alt={im.name} className="aspect-[3/4] w-full object-cover transition group-hover:opacity-90" loading="lazy" />
+                  <img src={fileUrl(im.path)} alt={im.name} className="aspect-[3/4] w-full object-cover transition group-hover:opacity-90" />
                 </button>
                 {s.verdicts.get(im.path) && <VerdictLine v={s.verdicts.get(im.path)!} />}
               </div>

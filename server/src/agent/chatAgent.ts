@@ -12,7 +12,7 @@
 //   5. make    — for pictures: each ```prompt block becomes a picture (FLUX.2 Klein, keeping the user's character).
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
 import { randomUUID } from 'node:crypto';
-import type { AgentPhase, Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
+import type { AgentPhase, Chat, PictureRecipe, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
 import { chatBehaviorOf, chatModeOf, chatPreset, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { reasonOf } from './chatTools.js';
 import { mainFamily, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, type PictureCandidates } from './picturePlan.js';
@@ -20,6 +20,8 @@ import { commonTags, judgeLocal, promptFromTags, tagText, verdictLine, type Comm
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
+import { chatRules, isSmallModel, LOCKED_NOTE } from './chatRules.js';
+import { ASKS_STYLE_SWITCH, lastRecipe, picturesStillNeeded, recipeLabel, recipeOf, STYLE_ONLY_EDIT, styleOfRecipe, switchNeedsAsk } from './pictureRecipe.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -241,6 +243,8 @@ export interface ChatAgentDeps {
   loopGuard?(): LoopChecker;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
   tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; scope?: ProjectScope; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
+  /** R29: the project this chat works on and how many pictures it already holds. */
+  projectPictures?(ownerId: string, scope: ProjectScope): { name: string; count: number } | undefined;
   /** Size in bytes of a model (to tell the user how big a load is), if known. */
   modelSize?(ownerId: string, modelId: string): Promise<number | undefined>;
   /** The chat's own memory (one fact per file + an index): a locked chat sees the locked facts, an unlocked chat both. */
@@ -276,6 +280,8 @@ export interface ChatPicture {
   n: number;
   path: string;
   prompt?: string;
+  /** R33: exactly how it was made (model, LoRAs + strengths, negative, size, seed), stored with its image event. */
+  recipe?: PictureRecipe;
 }
 
 /**
@@ -577,6 +583,16 @@ export function smallSite(text: string): boolean {
   return /\b(small|simple|little|quick|basic|tiny|mini|one[- ]page|single[- ]page)\b[^.?!\n]{0,40}\b(site|website|web ?page|page|gallery)\b/i.test(t) || /\b(site|website|web ?page|gallery)\s+(with|of|showing)\s+(\d+|a few|some|the)\b[^.?!\n]{0,40}\b(pictures?|images?|photos?)\b/i.test(t);
 }
 
+/**
+ * R31: a light change to a site that exists ("make it 6 pictures and use Blastoise colours", "change the title", "darker
+ * background"): normal level, never Deep thinking — no fix, rebuild, game logic or new feature, and a short message.
+ */
+export function lightSiteEdit(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 300 || /\b(fix|debug|bug|broken|rebuild|re-?build|refactor|from scratch|game|app|backend|api|database|login|shop|feature|mechanic|logic|script|javascript|animation)\b/i.test(t)) return false;
+  return /\b(colou?rs?|theme|font|title|heading|text|background|layout|spacing|style|darker|lighter|bigger|smaller|make it \w+ pictures?|\d+ pictures?|more pictures?|another picture|one more picture|add (?:a |one |\w+ )?pictures?|remove (?:a |one |the )?pictures?)\b/i.test(t);
+}
+
 /** Heavy reasoning, coding or a long analysis: the only work that needs the "hard" level. A clear job of several tool
  *  steps (search, download, make a picture, check it) is "normal" — the number of steps never makes it hard. */
 export function needsHardWork(text: string): boolean {
@@ -763,20 +779,19 @@ export function promptBlocks(text: string): string[] {
 
 // ---- Messages --------------------------------------------------------------------------------------
 
-const BASE = `You are the chat agent of HiveMind, the user's own AI app running on their own server with local AI models (Ollama, colibri, ComfyUI for pictures) and optional cloud models.
-HiveMind has: Chat (this), Workflows (canvases of blocks that run models, search, files, pictures…), Projects (folders of files the user opens on the Projects page, with a live preview for websites), Skills (rule files attached with "/"), Memory, Files and Models.
-You can DO things with your tools: create projects, write and read files in them, copy pictures made in this chat into a project, make workflows, and give the user links to open or download files. When the user asks for a project, website, file or workflow, use the tools and do it — never tell the user to run mkdir or copy files themselves. After using tools, say briefly what you made and give the links. Tool calls that don't depend on each other (e.g. copying several pictures, or writing different files once the project exists) can go together in one step: they run at the same time. Write big files in parts (write_file with the first part, then append_file, each at most about 150 lines): one huge tool call shows nothing for minutes. To change a part of an existing file (an image src, colours, a few lines) use replace_in_file — never write_file with only the changed part, that deletes the rest of the file. After making or changing a website or game, ALWAYS open it with test_site, fix what it reports and test again: a site is only done when the test passes. To fix a bug: read the file first, find the exact lines that are wrong and change only those (replace_in_file); rewrite a whole file only when it is small or broken beyond repair, and never write the same file twice in a row without reading it and testing in between.
-ALWAYS answer in the same language as the user's latest message (English when unsure), never another language. Be direct and useful.
-The conversation so far is above: when the user refers to "it", "that", "the images you made" or "change X to Y", they mean your earlier answers — change exactly that, keep everything else the same, don't start over.`;
-
-function systemPrompt(chat: Chat, ctx: TurnContext, plan: Plan, pictureNote: string, chatPictures: ChatPicture[] = [], helperNotes = ''): string {
-  const parts = [BASE];
+export function systemPrompt(chat: Chat, ctx: TurnContext, plan: Plan, pictureNote: string, chatPictures: ChatPicture[] = [], helperNotes = '', small = false): string {
+  // Brief 19: the behaviour rules — the short numbered ones for a small local model, the full ones otherwise.
+  const parts = [chatRules(small)];
   if (chatPictures.length)
     parts.push(
       `Pictures made earlier in this chat (refer to them by number; "all of them" = all ${chatPictures.length}):
 ${chatPictures
-        .map((p) => `${p.n}. ${p.path.split('/').pop()}${p.prompt ? ` — ${p.prompt.replace(/\s+/g, ' ').slice(0, 120)}` : ''}`)
-        .join('\n')}`,
+        .map((p) => `${p.n}. ${p.path.split('/').pop()}${p.recipe ? ` [made with ${recipeLabel(p.recipe)}]` : ''}${p.prompt ? ` — ${p.prompt.replace(/\s+/g, ' ').slice(0, 120)}` : ''}`)
+        .join('\n')}${
+        chatPictures.some((p) => p.recipe)
+          ? '\nTo make more in the same look, or to "go back to the old style", call make_pictures with "like": <that picture\'s number> — its exact recipe is reused in one step. Do not work out the old model yourself.'
+          : ''
+      }`,
     );
   if (chatBehaviorOf(chat.attachments) === 'plan') parts.push(PLAN_NOTE);
   else if (chatBehaviorOf(chat.attachments) === 'wait') parts.push(WAIT_NOTE);
@@ -787,11 +802,8 @@ ${helperNotes}`);
   if (preset) parts.push(`Mode: ${preset.label}. ${preset.hint}`);
   const wants = intentNote(plan.intents);
   if (wants) parts.push(wants);
-  parts.push(
-    chat.lock === 'unlocked'
-      ? 'This chat is UNLOCKED: no content limits beyond what the user asks for.'
-      : 'This chat is LOCKED: keep everything safe for work. Refuse sexual or graphic content and keep to normal data.',
-  );
+  // The lock is the user's own switch: a locked chat says so as their preference; an unlocked one adds nothing.
+  if (chat.lock !== 'unlocked') parts.push(LOCKED_NOTE);
   if (ctx.skills.length && plan.skills === false) {
     parts.push(
       `SKILLS attached to this chat (for when the user asks for what they are about — this message is not, so just answer it normally):\n\n${ctx.skills
@@ -1424,7 +1436,10 @@ export function picturesMadeIn(history: ChatTurnMessage[]): ChatPicture[] {
   for (const m of history) {
     if (m.role !== 'assistant' || !m.images?.length) continue;
     const events = ((m as { events?: ChatEvent[] }).events ?? []).filter((e): e is Extract<ChatEvent, { type: 'image' }> => e.type === 'image');
-    for (const path of m.images) out.push({ n: out.length + 1, path, ...(events.find((e) => e.path === path)?.prompt && { prompt: events.find((e) => e.path === path)!.prompt }) });
+    for (const path of m.images) {
+      const ev = events.find((e) => e.path === path);
+      out.push({ n: out.length + 1, path, ...(ev?.prompt && { prompt: ev.prompt }), ...(ev?.recipe && { recipe: ev.recipe }) });
+    }
   }
   return out;
 }
@@ -2065,7 +2080,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     let autoLevel: ChatLevel = keepGoing && priorLevel ? priorLevel : plan.level;
     // In Auto, a coding task is at least "hard" — not a new small site/page (the coder model writes its files): the
     // "6 Gengar pictures" site went to Deep thinking for 58 s + 4 min.
-    if (coding && !smallSite(workText)) autoLevel = maxLevel(autoLevel, 'hard');
+    if (coding && !smallSite(workText) && !lightSiteEdit(workText)) autoLevel = maxLevel(autoLevel, 'hard');
+    // R31: a light change to an existing site is normal work (16 572 chars of TwIL thinking for "6 pictures + colours").
+    if (mode === 'auto' && coding && !cont && !keepGoing && autoLevel === 'hard' && lightSiteEdit(workText)) {
+      autoLevel = 'normal';
+      yield { type: 'watch', level: 'info', note: '🎚️ Auto: normal, not hard — a light change to a site that exists (colours, text, pictures), no heavy reasoning.' };
+    }
     // A small site is still code with tools: never the easy model, which has no tools path for it and only narrated a
     // project, files and a link that did not exist (the Blastoise site, R26).
     if (coding && !keepGoing && (BUILD_WITH_PICTURES.test(workText) || PROJECT_ASK.test(workText))) autoLevel = maxLevel(autoLevel, 'normal');
@@ -2304,7 +2324,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             think: false,
             maxTokens: 3000,
             messages: foldSystem([
-              { role: 'system', content: `${BASE}\n\nYou are one helper of several. Write out ONLY your part, straight away, concretely (code, text, facts, steps) — no hidden reasoning, no intro, no tools. Just the worked-out part.` },
+              { role: 'system', content: `${chatRules(false)}\n\nYou are one helper of several. Write out ONLY your part, straight away, concretely (code, text, facts, steps) — no hidden reasoning, no intro, no tools. Just the worked-out part.` },
               ...historyMessages(input.history).slice(-8),
               { role: 'user', content: `The user's request: ${text}\n\nYOUR PART: ${parts[i]}` },
             ]),
@@ -2450,7 +2470,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const checker = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || visionTagged || planner;
     // How each picture of this turn was made, so a remake ("redo": n) keeps the working model, LoRAs and negative.
     const recipes = new Map<number, { style?: import('./chatImages.js').PictureStyle; subject: string }>();
-    let lastStyle: { style?: import('./chatImages.js').PictureStyle; subject: string } | undefined;
+    // R33: pictures of earlier messages keep their stored recipe, so "redo"/"like" work across messages in one step.
+    for (const p of chatPictures) if (p.recipe) recipes.set(p.n, { style: styleOfRecipe(p.recipe), subject: p.recipe.subject ?? '' });
+    // R32: the look the user last saw in this chat. New pictures keep it; a switch needs the user's OK.
+    const keptRecipe = lastRecipe(chatPictures);
+    let lastStyle: { style?: import('./chatImages.js').PictureStyle; subject: string } | undefined = keptRecipe
+      ? { style: styleOfRecipe(keptRecipe), subject: keptRecipe.subject ?? '' }
+      : undefined;
+    // R29: the project this chat works on, and how many pictures it holds already ("make it six" = only the missing ones).
+    const sitePictures = deps.projectPictures ? (() => { try { return deps.projectPictures!(ownerId, projectScope); } catch { return undefined; } })() : undefined;
+    let picturesLeft = picturesStillNeeded(text, sitePictures?.count);
     // Pictures that failed their check and were not remade yet: the agent may not finish while there are any.
     const wrongPics = new Map<number, string>();
     // Pictures the checker could not judge: the agent must check them again before it calls them right or wrong.
@@ -2753,7 +2782,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       reference?: Picture;
       note: (t: string, warn?: boolean) => void;
       onStatus: (t: string) => void;
-      onPicture: (pic: ChatPicture, img: { path: string; name: string; prompt: string }, style?: import('./chatImages.js').PictureStyle) => void;
+      onPicture: (pic: ChatPicture, img: { path: string; name: string; prompt: string; seed?: number }, style?: import('./chatImages.js').PictureStyle) => void;
       onCheck: (pic: ChatPicture, v: PictureVerdict) => void;
       /** A wrong picture: what the next try changes. */
       onLearned?: (pic: ChatPicture, change: string) => void;
@@ -2924,6 +2953,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   negative: { type: 'string', description: 'What must not be in the picture (with a checkpoint)' },
                   reference: { type: 'number', description: 'Optional: the number of a picture that shows the subject RIGHT; every new picture is compared with it' },
                   redo: { type: 'number', description: 'The number of a WRONG picture to make again: its model, LoRAs, negative and subject are kept (give only the better prompt)' },
+                  like: { type: 'number', description: 'The number of an earlier picture whose look to reuse exactly (its model, LoRAs, negative, size): for "the same style", "go back to the old style", "more like picture 3". One call, no searching.' },
                   subject: {
                     type: 'string',
                     description: 'What MUST be in every picture and how it really looks, for the picture check (e.g. "exactly one Snorlax: a huge round dark-teal Pokémon with a cream belly and face, closed eyes, small fangs, pointy ears")',
@@ -2940,9 +2970,25 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             const prompts = (Array.isArray(a.prompts) ? a.prompts : [a.prompts]).map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 8);
             if (!prompts.length) throw new Error('Give at least one prompt');
             // A remake keeps the recipe of the picture it replaces; without a model it keeps this turn's last recipe.
-            const redo = Number(a.redo) ? recipes.get(Number(a.redo)) : undefined;
+            // R29: the site already holds pictures and the user gave a total: only the missing ones are made.
+            if (picturesLeft !== undefined && !Number(a.redo)) {
+              if (picturesLeft <= 0)
+                throw new Error(`${sitePictures!.name} already has ${sitePictures!.count} pictures — as many as the user asked for. Make NO new pictures: use the ones it has${STYLE_ONLY_EDIT.test(text) ? ' (a colour/theme change needs no new pictures)' : ''}.`);
+              if (prompts.length > picturesLeft) {
+                prompts.splice(picturesLeft);
+                bgEvents.push({ type: 'watch', level: 'info', note: `${sitePictures!.name} already has ${sitePictures!.count} pictures: making only the ${picturesLeft} missing one${picturesLeft > 1 ? 's' : ''}, not ${prompts.length > 1 ? 'a new set' : 'more'}.` });
+              }
+              picturesLeft -= prompts.length;
+            }
+            const likeN = Number(a.like) || undefined;
+            const like = likeN ? recipes.get(likeN) : undefined;
+            if (likeN && !like) throw new Error(chatPictures.some((x) => x.n === likeN) ? `Picture ${likeN} has no stored recipe (made before recipes were kept): give "model" and "loras" (list_image_models)` : `There is no picture ${likeN}`);
+            const redo = Number(a.redo) ? recipes.get(Number(a.redo)) : like;
             if (Number(a.redo) && !redo && !chatPictures.some((x) => x.n === Number(a.redo))) throw new Error(`There is no picture ${String(a.redo)} to redo`);
             const given = pictureStyle(a);
+            // R32: never another model or LoRA set than the user saw, unless they asked for it.
+            const mustAsk = !like && !redo ? switchNeedsAsk(keptRecipe, given, text) : undefined;
+            if (mustAsk) throw new Error(mustAsk);
             const base = redo ?? (given ? undefined : lastStyle);
             if (Number(a.redo) && !redo && !given && !lastStyle)
               throw new Error(`Picture ${String(a.redo)} was made in an earlier message, so its recipe is not known here: give "model" and "loras" too (list_image_models finds them), plus "redo"`);
@@ -2983,7 +3029,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             job.promise = refsReady().then(() => runPictures({
               prompts,
               style,
-              ...(auto?.list && { candidates: auto.list }),
+              // R32: models are only swapped by themselves before the chat has a look the user saw (or one was given).
+              ...(auto?.list && !keptRecipe && !given && !redo && { candidates: auto.list }),
               triggers,
               subject,
               refN,
@@ -2993,7 +3040,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 if (st) turnMadeWith.set(pic.n, st);
                 job.pictures.push(pic);
                 recipes.set(pic.n, { style: st, subject });
-                bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt });
+                const recipe = recipeOf(st, { subject, ...(img.seed !== undefined && { seed: img.seed }) });
+                bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt, ...(recipe && { recipe }) });
                 bgEvents.push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
               },
               onCheck: (pic, v) => {
@@ -3189,7 +3237,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     let memoryNote = '';
     try {
       const idx = deps.chatMemory?.index(ownerId, lock) ?? '';
-      memoryNote = `\n\nCHAT MEMORY — facts about the user you saved in earlier chats (read one with memory_read when it matters):\n${idx || '(nothing saved yet)'}\nSave a NEW lasting fact with memory_save when the user tells you something worth keeping (their name, what they mean by a phrase, a preference, a correction). One fact per memory; never save passing details of this task.`;
+      memoryNote = `\n\nCHAT MEMORY — facts about the user you saved in earlier chats (read one with memory_read when it matters):\n${idx || '(nothing saved yet)'}\nSave a NEW lasting fact with memory_save only when the user tells you something worth keeping (their name, what they mean by a phrase, a preference, a correction, a decision). One fact per memory; when one already covers it, update that one. Never save tool output, search results, your own ideas or passing details of this task. Use a memory only when it changes the answer, without announcing it.`;
       if (!deps.chatMemory) memoryNote = '';
     } catch {
       memoryNote = '';
@@ -3285,18 +3333,20 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         }
       }
     }
+    const size = deps.modelSize ? await deps.modelSize(ownerId, model).catch(() => undefined) : undefined;
+    const smallRules = isSmallModel(model, size);
     const base: ChatMessage[] = [
       {
         role: 'system',
         content:
-          systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes) +
+          systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes, smallRules) +
           resumeNote + continueNote + contNote + gpuNote +
           (stuckPick && stuckLast
             ? `\n\nTHE USER CHOSE "${stuckPick.label}" after the last answer got stuck at step ${stuckLast.step} (${stuckLast.cause}; it had tried: ${stuckLast.tried.join('; ')}). Do exactly this now: ${stuckPick.do} Do NOT repeat the calls that got stuck.`
             : '') +
           (goAhead ? GO_AHEAD_NOTE : '') +
           memoryNote +
-          (tools.length && !readOnly ? '\n\nWORK LIKE THIS: first call todo with your steps (as many as the work needs). Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
+          (tools.length && !readOnly ? '\n\nWORK LIKE THIS: for work of three or more steps, first call todo with your steps; a single step needs no list. Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },
       ...historyMessages(turnHistory),
       // Right before the message: small models drift into the language of an earlier answer otherwise.
@@ -3311,7 +3361,6 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // A plain question ("what colour is his cap?") with a prompt skill attached is not checked against it.
     const checkSkills = ctx.skills.length > 0 && plan.skills !== false;
     const mustCheck = checkSkills || plan.action === 'images';
-    const size = deps.modelSize ? await deps.modelSize(ownerId, model).catch(() => undefined) : undefined;
     const sizeNote = size ? ` (${(size / 1024 ** 3).toFixed(1)} GB)` : '';
     // Say the plan before building (tool work only, not on a Continue: that one says what is left).
     const said = tools.length && !cont ? planLine(plan) : undefined;
@@ -3454,10 +3503,14 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         // or the GPU model failed/was unloaded in this step — the turn never waits on or dies with a GPU model.
         const canDirect = !!planner && planner !== model && !NO_TOOLS.has(planner);
         let stepModel = model;
-        if (canDirect && (directorNext || (deps.gpuBusy && (await deps.gpuBusy(ownerId, model).catch(() => false))))) {
+        // R31: while a picture batch of this turn still runs (render → check → render), the GPU is taken again every few
+        // seconds: the GPU model stays away until the batch is done instead of reloading (39–50 s) between its parts.
+        // Real code work (a game, a new site) stays on the main model: the desk model is too weak to write it.
+        const picturesRunning = bgJobs.some((j) => j.status === 'running') && (!CODE_WORK.test(text) || lightSiteEdit(text));
+        if (canDirect && (directorNext || picturesRunning || (deps.gpuBusy && (await deps.gpuBusy(ownerId, model).catch(() => false))))) {
           stepModel = planner;
           directorSteps++;
-          yield { type: 'watch', level: 'info', note: `🧭 Director: ${directorNext ? `${short} is gone from the GPU` : 'the GPU is busy (pictures)'} — step ${step} runs on the desk model (CPU, ${planner.split('/').pop()}); ${short} comes back for the steps that need it` };
+          yield { type: 'watch', level: 'info', note: `🧭 Director: ${directorNext ? `${short} is gone from the GPU` : picturesRunning ? 'pictures are still being made' : 'the GPU is busy (pictures)'} — step ${step} runs on the desk model (CPU, ${planner.split('/').pop()}); ${short} comes back for the steps that need it` };
         }
         directorNext = false;
         let gpuGone = '';
@@ -4331,11 +4384,14 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           }
           // "Try another model or LoRA": the models of the last try go to the end of the line.
           const list = auto?.list && retry ? [...auto.list.filter((c) => !retry.models.includes(c.model)), ...auto.list.filter((c) => retry.models.includes(c.model))] : auto?.list;
-          const guarded = guardCreature(list?.[0] ?? auto?.style, subject, prompts, sfw);
+          // R32: more pictures in a chat keep the look the user saw (no silent switch); "try another model" may switch.
+          const keep = !retry && keptRecipe && !ASKS_STYLE_SWITCH.test(request) ? styleOfRecipe(keptRecipe) : undefined;
+          if (keep) note(`Keeping the look of the pictures before: ${recipeLabel(keptRecipe!)}`);
+          const guarded = guardCreature(keep ?? list?.[0] ?? auto?.style, subject, prompts, sfw);
           const r = (result = await runPictures({
             prompts: guarded.prompts,
             style: guarded.style,
-            ...(list && { candidates: list }),
+            ...(list && !keep && { candidates: list }),
             ...(retry && { avoid: retry.models }),
             triggers: auto?.triggers ?? [],
             subject,
@@ -4344,7 +4400,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             onStatus: (t) => push({ type: 'status', text: t }),
             onPicture: (pic, img, st) => {
               if (st) madeWith.set(pic.n, st);
-              push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt });
+              const recipe = recipeOf(st, { subject, ...(img.seed !== undefined && { seed: img.seed }) });
+              push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt, ...(recipe && { recipe }) });
               push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
             },
             onCheck: (pic, v) => {

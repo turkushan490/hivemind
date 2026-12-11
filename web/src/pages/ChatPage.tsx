@@ -91,6 +91,9 @@ const isLink = (p: string) => p.startsWith('data:') || /^https?:/.test(p);
  * scrolls; the message box stays at the bottom and is always usable), and on the right what is attached to this
  * chat (model, skills, projects, memory, files, workflows) and what it made.
  */
+/** A live answer's stream with no event for this long is attached again when the tab comes back (R30). */
+export const STALE_STREAM_MS = 20_000;
+
 export function ChatPage({ active }: { active: boolean }) {
   const phone = useIsPhone();
   const [chats, setChats] = useState<Chat[] | null>(null);
@@ -121,6 +124,8 @@ export function ChatPage({ active }: { active: boolean }) {
   const [dragging, setDragging] = useState(false);
   const [height, setHeight] = useState<number>(600);
   const abort = useRef<(() => void) | null>(null);
+  /** When the open stream last brought an event (R30: a quiet stream after Alt-Tab is attached again). */
+  const lastEventAt = useRef(0);
   // Auto-continue: a turn that stops for a transient reason (GPU busy, out of tool steps, a stall) is picked up again on
   // its own, up to a few times, so picture/game work keeps going without a manual ▶ Continue each time. A manual Stop,
   // and a real question to the user, both block it.
@@ -316,8 +321,10 @@ export function ChatPage({ active }: { active: boolean }) {
     stick.current = true;
     const events: ChatEvent[] = [];
     setLive([]);
+    lastEventAt.current = Date.now();
     const turn = start((ev) => {
       if (!mine()) return;
+      lastEventAt.current = Date.now();
       if (ev.type === 'user') {
         // The stored user message (pictures saved as files) replaces the one shown while sending.
         setMessages((m) => [...m.filter((x) => !x.id.startsWith('tmp-') && x.id !== ev.message.id), ev.message]);
@@ -371,9 +378,15 @@ export function ChatPage({ active }: { active: boolean }) {
   // Back on the page (tab visible again, phone awake, network back): attach to an answer still running on the server.
   useEffect(() => {
     const back = () => {
-      if (document.visibilityState !== 'visible' || abort.current) return;
+      if (document.visibilityState !== 'visible') return;
       const c = current;
-      if (c && messagesRef.current.at(-1)?.role === 'user') void stream(c, (on) => attachTurn(c.id, on));
+      if (!c || messagesRef.current.at(-1)?.role !== 'user') return;
+      // R30: the stream is still open but has been quiet a while (a background tab, a proxy that stalls): attach again,
+      // which replays everything the server did meanwhile. The old stream is closed after (the run itself goes on).
+      const old = abort.current;
+      if (old && Date.now() - lastEventAt.current < STALE_STREAM_MS) return;
+      void stream(c, (on) => attachTurn(c.id, on));
+      old?.();
     };
     document.addEventListener('visibilitychange', back);
     window.addEventListener('online', back);

@@ -16,7 +16,8 @@ import { holdHost, holdHostShared, hostBusy, hostHolder, hostWaitingFor } from '
 import { splitModelId } from '../services/v1Models.js';
 import { skillsForRun } from '../services/skills.js';
 import { read as readMemory, tree as memoryTree } from '../services/memoryFiles.js';
-import { getProject, projectTree, readProjectText } from '../services/projects.js';
+import { getProject, listProjects, projectTree, readProjectText } from '../services/projects.js';
+import { isPictureFile } from './pictureRecipe.js';
 import { ownPath, readOwnFile, writeUnique } from '../services/files.js';
 import { checkPictureBatch, pictureCheckInstalled, runWorker, type GpuTurn, type PictureCheckDeps } from '../services/pictureCheck.js';
 import { downloadImages, searchImages } from '../services/imageSearch.js';
@@ -31,7 +32,7 @@ import { findAndDownloadLora } from './loraDownload.js';
 import { matchLoras } from './picturePlan.js';
 import { token as hfToken } from '../lab/hf.js';
 import { civitaiKey } from '../api/chatSettings.js';
-import { chatTools } from './chatTools.js';
+import { chatTools, projectInScope } from './chatTools.js';
 import { fileProgressStore } from '../services/chatProgress.js';
 
 const userById = (id: string): User | undefined => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as User | undefined;
@@ -550,6 +551,11 @@ export function defaultChatDeps(): ChatAgentDeps {
         const got = await downloadImages(await searchImages(subject, { signal }), count, { signal });
         return got.map((g, i) => writeUnique(`chats/${chat.id}/reference-${i + 1}.${g.ext}`, g.data, user.id, { hidden: chat.lock === 'unlocked' }));
       },
+    },
+    // R29: the pictures the project this chat works on already holds (the newest project in scope).
+    projectPictures: (ownerId, scope) => {
+      const p = listProjects(need(ownerId)).filter((x) => projectInScope(x, scope)).at(0);
+      return p ? { name: p.name, count: projectTree(p).filter((f) => isPictureFile(f.path)).length } : undefined;
     },
     freeGpu,
     checkerRoom,

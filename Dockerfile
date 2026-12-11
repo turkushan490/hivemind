@@ -56,18 +56,13 @@ RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 WORKDIR /app
 ENV NODE_ENV=production PORT=4820 DATA_DIR=/data WEB_DIR=/app/web HF_HOME=/data/trainer-cache/huggingface
 COPY --from=deps /app ./
-COPY --from=build /app/server/dist ./server/dist
-# Scripts of the built-in trainer (copied into the Lab folder at start, run with the image's Python).
-COPY --from=build /app/server/trainer ./server/trainer
 # Colibri: the engine builds (/opt/colibri/cpu, /opt/colibri/cuda) and HiveMind's bridge to its catalog and downloads.
 COPY --from=colibri /opt/colibri /opt/colibri
-COPY server/colibri/helper.py ./server/colibri/helper.py
 # Built-in speech-to-text: the whisper.cpp binary (Settings → Voice). Models download into /data/whisper on first use.
 COPY --from=whisper /opt/whisper /opt/whisper
 # Built-in voice: Kokoro (kokoro-onnx) in its own folder, so the training stack's packages stay as they are. The model
 # files (~350 MB) are downloaded into /data/kokoro the first time a voice is needed.
 RUN /opt/unsloth-venv/bin/pip install --no-cache-dir --quiet --target /opt/kokoro-lib kokoro-onnx==0.6.1  && rm -rf /opt/kokoro-lib/bin && PYTHONPATH=/opt/kokoro-lib /opt/unsloth-venv/bin/python -c 'import kokoro_onnx, soundfile; print("kokoro ok")'
-COPY server/kokoro/serve.py ./server/kokoro/serve.py
 # Voice engine for cloned voices (HiveBot's Voice trainer): Qwen3-TTS with the transformers it was made for, in its own
 # folder (the training stack keeps its own versions); onnxruntime and soundfile come from /opt/kokoro-lib. Its model
 # (~2.5 GB) is downloaded into /data/models/voice the first time a voice speaks.
@@ -76,14 +71,12 @@ RUN /opt/unsloth-venv/bin/pip install --no-cache-dir --quiet --target /opt/voice
 # decodes, the worker stands in for it); the GPU uses the CUDA 12 libraries PyTorch already ships. Models download into
 # /data/whisper/fast from Settings → Voice.
 RUN /opt/unsloth-venv/bin/pip install --no-cache-dir --quiet --target /opt/voice-lib --no-deps faster-whisper==1.2.1 ctranslate2==4.9.0  && rm -rf /opt/voice-lib/bin && PYTHONPATH=/opt/voice-lib:/opt/kokoro-lib /opt/unsloth-venv/bin/python -c 'import sys, types; sys.modules.setdefault("av", types.ModuleType("av")); import yaml, tqdm, onnxruntime, ctranslate2, faster_whisper; print("fast speech ok", ctranslate2.__version__, faster_whisper.__version__)'
-COPY server/voice/worker.py ./server/voice/worker.py
 # Picture check (chat + the Check picture block): OpenCLIP ViT-bigG-14, the WD14 eva02 tagger (timm) and JoyCaption
 # (LLaVA, 4-bit via the stack's bitsandbytes) with the transformers in /opt/voice-lib. Only small pure-Python packages
 # here (a few MB); the models (~25 GB) download into /data/models/picture-check the first time a picture is checked.
 RUN /opt/unsloth-venv/bin/pip install --no-cache-dir --quiet --target /opt/piccheck-lib --no-deps open_clip_torch==2.32.0 timm==1.0.15 ftfy==6.3.1 wcwidth==0.2.13 \
  && rm -rf /opt/piccheck-lib/bin && du -sh /opt/piccheck-lib \
  && PYTHONPATH=/opt/piccheck-lib:/opt/voice-lib /opt/unsloth-venv/bin/python -c 'import open_clip, timm, ftfy, bitsandbytes, transformers; from transformers import LlavaForConditionalGeneration, BitsAndBytesConfig; print("picture check ok", open_clip.__version__, timm.__version__, transformers.__version__)'
-COPY server/piccheck/worker.py ./server/piccheck/worker.py
 # Heretic (AGPL-3.0, github.com/p-e-w/heretic): Settings → Models → "Uncensor (Heretic)". Its own venv, so its newer
 # transformers never touch the training stack; a .pth puts the training stack's packages BEHIND it, so pip sees the
 # image's PyTorch/CUDA as installed and does not download a second one. Optional: if it can't be installed, the image
@@ -110,11 +103,19 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 # The Browser block (HiveBot H19): headless Chromium for Playwright, with the system libraries it needs.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN cd /app/server && npx --yes playwright-core@1.49.1 install --with-deps chromium && rm -rf /var/lib/apt/lists/* && ls /opt/ms-playwright
+RUN (ldconfig -p | grep -q 'libgomp.so.1' || (apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*))  && (cat /opt/colibri/build.json 2>/dev/null || echo 'colibri: not in this image')
+# HiveMind's own code last: a code change only rebuilds these small layers, never the heavy installs above.
+COPY --from=build /app/server/dist ./server/dist
+# Scripts of the built-in trainer (copied into the Lab folder at start, run with the image's Python).
+COPY --from=build /app/server/trainer ./server/trainer
+COPY server/colibri/helper.py ./server/colibri/helper.py
+COPY server/kokoro/serve.py ./server/kokoro/serve.py
+COPY server/voice/worker.py ./server/voice/worker.py
+COPY server/piccheck/worker.py ./server/piccheck/worker.py
 # Skills that come with HiveMind (the workflow guide), installed and shared at start.
 COPY server/skills ./server/skills
 # HiveBot's first rule files (names, listening): written into the owner's memory the first time HiveBot asks for them.
 COPY server/hivebot ./server/hivebot
-RUN (ldconfig -p | grep -q 'libgomp.so.1' || (apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*))  && (cat /opt/colibri/build.json 2>/dev/null || echo 'colibri: not in this image')
 COPY --from=build /app/web/dist ./web
 ARG APP_VERSION=dev
 ENV APP_VERSION=$APP_VERSION

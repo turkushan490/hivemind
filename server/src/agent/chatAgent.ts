@@ -534,7 +534,7 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
   const count = countIn(t) ?? 1;
   // A coding/rebuild/fix task is hard work for the strong model, however short the message is.
   const hard = needsHardWork(t);
-  const easy = !hasSkills && !images && (t.length <= 24 || (t.length <= 60 && /^(hi|hey|hello|yo|thanks|thank you|ok|okay|yes|no|sure|cool)\b/i.test(t)));
+  const easy = !hasSkills && !images && (MEMORY_ASK.test(t) || t.length <= 24 || (t.length <= 60 && /^(hi|hey|hello|yo|thanks|thank you|ok|okay|yes|no|sure|cool)\b/i.test(t)));
   return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, intents: intentsOf(t), why: saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
 }
 
@@ -1769,6 +1769,15 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       autoLevel = 'normal';
       plan = { ...plan, why: `a clear job of tool steps — normal is enough, hard is for heavy reasoning or code (planner: ${plan.why})` };
       yield { type: 'watch', level: 'info', note: `🎚️ Auto: normal, not hard — a clear job of several tool steps, no heavy reasoning or code. Why: the deep model is slow and the steps are the work, not the thinking.` };
+    }
+    // Auto: a plain answer, a list or a memory note ("from now on we call ComfyUI Comfy") is easy — never Deep thinking.
+    // Not when a skill is in play (prompt writing), and never for heavy reasoning or code.
+    const lightTurn =
+      mode === 'auto' && !input.job && !coding && !priorLevel && !keepGoing && autoLevel !== 'easy' && !needsHardWork(workText) &&
+      !(ctx.skills.length && plan.skills !== false) && (plan.intents?.includes('memory') || !!answerOnlyTools(plan, workText));
+    if (lightTurn) {
+      autoLevel = 'easy';
+      plan = { ...plan, why: `${plan.intents?.includes('memory') ? 'a memory note' : plan.intents?.includes('list') ? 'a list' : 'a plain answer'} — the easy level is enough (planner: ${plan.why})` };
     }
     level = mode === 'auto' ? autoLevel : MODE_LEVEL[mode];
     if (priorLevel) level = maxLevel(level, priorLevel);

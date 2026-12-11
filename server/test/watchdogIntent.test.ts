@@ -151,3 +151,20 @@ describe('a new message is the new intent (fix list 29)', () => {
     expect(await stopRunningTurn('no-such-chat')).toBe(false);
   });
 });
+
+describe('Auto level for small messages (fix list 30)', () => {
+  const auto = [{ kind: 'mode' as const, id: 'auto', name: 'Auto' }];
+  const level = async (text: string, plan: string) => {
+    const m = models(plan, ['ok']);
+    const out: ChatEvent[] = [];
+    for await (const ev of chatAgentTurn({ ownerId: 'u1', chat: chat(), history: [], message: msg(text), attachments: auto, signal: new AbortController().signal }, { settings: () => SETTINGS, stream: m.stream, tools: () => tools([]) })) out.push(ev);
+    return (out.find((e) => e.type === 'model') as Extract<ChatEvent, { type: 'model' }>).level;
+  };
+  it('a memory note, a question or a list is easy; a clear tool job is normal; code is hard', async () => {
+    expect(await level('From now on we call ComfyUI Comfy', '{"level":"hard","action":"answer","intents":["memory"]}')).toBe('easy');
+    expect(await level('Explain how LoRAs work', '{"level":"normal","action":"answer","intents":["answer"]}')).toBe('easy');
+    expect(await level('give me a list of our projects', '{"level":"normal","action":"answer","intents":["list"]}')).toBe('easy');
+    expect(await level('download a Gengar LoRA and make a picture with it', '{"level":"hard","action":"answer","intents":["picture"]}')).toBe('normal');
+    expect(await level('fix the bug in the menu script', '{"level":"normal","action":"answer","intents":["code"]}')).toBe('hard');
+  });
+});

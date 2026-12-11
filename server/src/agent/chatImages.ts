@@ -1,5 +1,6 @@
-// Pictures for the chat agent: FLUX.2 Klein on the owner's ComfyUI. With a reference picture (the one the user sent)
-// Klein keeps that character and changes only what the prompt asks (pose, place, …); without one it draws from text.
+// Pictures for the chat agent on the owner's ComfyUI: a checkpoint (SDXL / Illustrious / Pony…) with LoRAs, or a FLUX.2
+// diffusion model (unet + text encoder + VAE) — each with the workflow of its family. With a reference picture (the one
+// the user sent) FLUX.2 Klein keeps that character and changes only what the prompt asks (pose, place, …).
 // One job per prompt, each with its own seed, under the GPU host lock like every other local GPU job.
 import { randomInt } from 'node:crypto';
 import type { ChatModelSettings } from '@hivemind/shared';
@@ -69,7 +70,13 @@ async function checkFiles(base: string, s: ImageSettings, signal: AbortSignal) {
  * instead of the default Klein model. Pictures are then drawn from text only (no reference picture).
  */
 export interface PictureStyle {
+  /** A checkpoint name, or (arch 'flux2') a diffusion model in models/diffusion_models. */
   model: string;
+  /** Which workflow draws it: an SDXL/SD checkpoint graph (default) or the FLUX.2 unet + text encoder + VAE graph. */
+  arch?: 'checkpoint' | 'flux2';
+  /** FLUX.2 only: its text encoder and VAE files. */
+  clip?: string;
+  vae?: string;
   loras?: { name: string; strength?: number }[];
   negative?: string;
   width?: number;
@@ -83,14 +90,33 @@ async function optionsOf(base: string, node: string, input: string, signal?: Abo
   return (info[node]?.input?.required?.[input]?.[0] ?? []) as string[];
 }
 
-/** The checkpoints and LoRAs on the owner's ComfyUI that this user may use. */
-export async function listImageModels(user: User, providerId: string): Promise<{ checkpoints: string[]; loras: string[] }> {
+export interface ImageModels {
+  checkpoints: string[];
+  loras: string[];
+  /** Diffusion models (UNETLoader), text encoders and VAEs: for FLUX-style models that are not one checkpoint file. */
+  unets?: string[];
+  clips?: string[];
+  vaes?: string[];
+}
+
+/** The checkpoints, diffusion models and LoRAs on the owner's ComfyUI that this user may use (from object_info). */
+export async function listImageModels(user: User, providerId: string): Promise<ImageModels> {
   const base = baseUrlOf(providerId);
   const access = allowedFor(user);
-  const [checkpoints, loras] = await Promise.all([optionsOf(base, 'CheckpointLoaderSimple', 'ckpt_name'), optionsOf(base, 'LoraLoader', 'lora_name')]);
+  const soft = (p: Promise<string[]>) => p.catch(() => [] as string[]);
+  const [checkpoints, loras, unets, clips, vaes] = await Promise.all([
+    optionsOf(base, 'CheckpointLoaderSimple', 'ckpt_name'),
+    optionsOf(base, 'LoraLoader', 'lora_name'),
+    soft(optionsOf(base, 'UNETLoader', 'unet_name')),
+    soft(optionsOf(base, 'CLIPLoader', 'clip_name')),
+    soft(optionsOf(base, 'VAELoader', 'vae_name')),
+  ]);
   return {
     checkpoints: access.everything ? checkpoints : checkpoints.filter((c) => access.model(providerId, c)),
     loras: access.everything ? loras : loras.filter((l) => access.lora(providerId, l)),
+    unets: access.everything ? unets : unets.filter((c) => access.model(providerId, c)),
+    clips,
+    vaes,
   };
 }
 
@@ -134,8 +160,8 @@ async function loraMeta(providerId: string, name: string): Promise<LoraMeta> {
  * Every LoRA with its base family and trigger words: the family from the file name (folders included), else from its
  * metadata (fetched only for LoRAs the name says nothing about, or that a request names — then cached).
  */
-export async function loraEntries(user: User, providerId: string, request = ''): Promise<{ checkpoints: string[]; loras: LoraEntry[] }> {
-  const { checkpoints, loras } = await listImageModels(user, providerId);
+export async function loraEntries(user: User, providerId: string, request = ''): Promise<Omit<ImageModels, 'loras'> & { loras: LoraEntry[] }> {
+  const { checkpoints, loras, unets, clips, vaes } = await listImageModels(user, providerId);
   const named = new Set(matchLoras(request, loras.map((name) => ({ name, family: 'other' as const, triggers: [] }))).map((m) => m.lora.name));
   const entries: LoraEntry[] = [];
   // Eight at a time: the first call reads the headers of many files on ComfyUI, later calls use the cache.
@@ -150,7 +176,7 @@ export async function loraEntries(user: User, providerId: string, request = ''):
         }),
       )),
     );
-  return { checkpoints, loras: entries };
+  return { checkpoints, unets, clips, vaes, loras: entries };
 }
 
 /** What a LoRA was trained on (base model) and its most used training tags: the trigger words to put in the prompt. */
@@ -223,7 +249,10 @@ export async function makeImages(o: {
         await gpuFreerFor(o.user)(provider.hostKey, o.settings.providerId).catch(() => {});
         if (Date.now() - f0 >= 500) o.onStatus(`⏱ freed the GPU for ComfyUI (unloaded the chat models) in ${secs(Date.now() - f0)}`);
       }
-      if (o.style) {
+      if (o.style?.arch === 'flux2') {
+        const { unets } = await listImageModels(o.user, o.settings.providerId);
+        if (unets?.length && !unets.includes(o.style.model)) throw new Error(`There is no diffusion model "${o.style.model}" on ComfyUI`);
+      } else if (o.style) {
         const { checkpoints, loras } = await listImageModels(o.user, o.settings.providerId);
         if (!checkpoints.includes(o.style.model)) throw new Error(`There is no checkpoint "${o.style.model}" on ComfyUI — use list_image_models to find the exact name`);
         // A LoRA named without its folder (or another case) is the one ComfyUI has.
@@ -232,7 +261,8 @@ export async function makeImages(o: {
         o = { ...o, style: { ...o.style, loras: fixed } };
       } else await checkFiles(base, o.settings, o.signal);
       let reference: string | undefined;
-      if (o.reference && !o.style) {
+      const flux = !o.style || o.style.arch === 'flux2';
+      if (o.reference && flux) {
         const fd = new FormData();
         fd.append('image', new Blob([new Uint8Array(o.reference.data)], { type: `image/${o.reference.ext === 'jpg' ? 'jpeg' : o.reference.ext}` }), `hivemind-chat-${o.chatId}.${o.reference.ext}`);
         fd.append('overwrite', 'true');
@@ -242,12 +272,17 @@ export async function makeImages(o: {
         if (o.signal.aborted) throw new Error('Stopped');
         o.onStatus(`Making picture ${i + 1} of ${o.prompts.length}…`);
         const st = o.style;
-        const graph = st
+        const graph = st && st.arch !== 'flux2'
           ? txt2imgWorkflow(
               { model: st.model, prompt: o.prompts[i], ...(st.negative && { negative: st.negative }), width: st.width ?? 1216, height: st.height ?? 832, steps: st.steps, cfg: st.cfg, loras: st.loras },
               randomInt(1, 2 ** 31),
             )
-          : kleinGraph(o.settings, o.prompts[i], randomInt(1, 2 ** 31), reference);
+          : kleinGraph(
+              st ? { ...o.settings, unet: st.model, clip: st.clip ?? o.settings.clip, vae: st.vae ?? o.settings.vae, ...(st.steps && { steps: st.steps }), width: st.width ?? o.settings.width, height: st.height ?? o.settings.height } : o.settings,
+              o.prompts[i],
+              randomInt(1, 2 ** 31),
+              reference,
+            );
         const queued = await json<{ prompt_id?: string; error?: unknown; node_errors?: unknown }>(
           await fetch(`${base}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph, client_id: 'hivemind-chat' }), signal: o.signal }),
           'prompt',

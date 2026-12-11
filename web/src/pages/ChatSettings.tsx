@@ -2,6 +2,7 @@ import type { ChatLevel, ChatModelSettings, ModelInfo, ProviderInfo } from '@hiv
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { ModelPicker } from '../components/ModelPicker';
+import { PictureCheckCard } from '../components/PictureCheckCard';
 import { toast } from '../notify';
 import { useUnlock } from '../unlock';
 
@@ -81,8 +82,8 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
           </div>
           <div className="space-y-1">
             <div className="text-sm">
-              <span className="font-medium">Picture checker</span>{' '}
-              <span className="text-xs text-slate-500">looks at every picture the agent makes (right character, compared with a reference, safe for work) — a vision model</span>
+              <span className="font-medium">Picture checker when in doubt (vision model)</span>{' '}
+              <span className="text-xs text-slate-500">takes a second look when the Picture check below is in doubt, or checks every picture when the Picture check is off or not installed</span>
             </div>
             <ModelPicker
               key={`${lock}-checker`}
@@ -131,6 +132,7 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
           </div>
         </div>
       ))}
+      <PictureCheckCard active={active} />
       <ImageSettings settings={settings} providers={providers} save={save} />
       <div className="flex justify-end border-t border-[#30363d] pt-3">
         <button
@@ -150,27 +152,26 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
   );
 }
 
-/** How the chat makes pictures: ComfyUI provider + FLUX.2 Klein files, steps and size. */
+/** How the chat makes pictures: the ComfyUI provider, the preferred picture model and whether the agent chooses. */
 function ImageSettings({ settings, providers, save }: { settings: ChatModelSettings; providers: ProviderInfo[]; save: (p: Partial<ChatModelSettings>) => Promise<void> }) {
-  const [im, setIm] = useState(settings.images);
-  useEffect(() => setIm(settings.images), [settings.images]);
+  const im = settings.images;
+  const [models, setModels] = useState<{ name: string; kind: 'checkpoint' | 'unet'; family: string }[]>();
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    api<{ models: { name: string; kind: 'checkpoint' | 'unet'; family: string }[] }>('/api/chat/picture-models', { quiet: true }).then(
+      (r) => setModels(r.models),
+      (e: Error) => setErr(e.message),
+    );
+  }, [im.providerId]);
   const comfy = providers.filter((p) => p.kind === 'comfyui');
-  const text = (key: 'unet' | 'clip' | 'vae', label: string) => (
-    <label className="block space-y-0.5 text-xs text-slate-400">
-      {label}
-      <input className="input w-full text-sm" value={im[key]} onChange={(e) => setIm({ ...im, [key]: e.target.value })} onBlur={() => im[key] !== settings.images[key] && void save({ images: im })} />
-    </label>
-  );
-  const num = (key: 'steps' | 'width' | 'height', label: string) => (
-    <label className="block space-y-0.5 text-xs text-slate-400">
-      {label}
-      <input type="number" className="input w-full text-sm" value={im[key]} onChange={(e) => setIm({ ...im, [key]: Number(e.target.value) })} onBlur={() => im[key] !== settings.images[key] && void save({ images: im })} />
-    </label>
-  );
+  const installed = models?.some((m) => m.name === im.preferred || m.name.replace(/\.safetensors$/, '').endsWith(im.preferred));
   return (
     <div className="space-y-2 border-t border-[#30363d] pt-3">
       <div className="text-sm">
-        <span className="font-medium">Pictures</span> <span className="text-xs text-slate-500">the chat picks the LoRA that fits the subject and a checkpoint of that LoRA's family on ComfyUI; FLUX.2 Klein (below) draws when you attach a picture to keep its look, or when no LoRA family fits</span>
+        <span className="font-medium">Pictures</span>{' '}
+        <span className="text-xs text-slate-500">
+          no fixed model: the agent looks at every checkpoint, diffusion model and LoRA on ComfyUI and picks per request (a fitting LoRA decides the family); if a model fails or makes wrong pictures twice it switches to the next one by itself
+        </span>
       </div>
       <label className="block space-y-0.5 text-xs text-slate-400">
         ComfyUI
@@ -183,16 +184,22 @@ function ImageSettings({ settings, providers, save }: { settings: ChatModelSetti
           ))}
         </select>
       </label>
-      <div className="grid gap-2 sm:grid-cols-3">
-        {text('unet', 'Diffusion model')}
-        {text('clip', 'Text encoder')}
-        {text('vae', 'VAE')}
-      </div>
-      <div className="grid grid-cols-3 gap-2">
-        {num('steps', 'Steps')}
-        {num('width', 'Width')}
-        {num('height', 'Height')}
-      </div>
+      <label className="block space-y-0.5 text-xs text-slate-400">
+        Preferred picture model {models && !installed && <span className="text-amber-300">(not installed on this ComfyUI — the agent picks another)</span>}
+        <select className="input w-full text-sm" value={im.preferred} onChange={(e) => void save({ images: { ...im, preferred: e.target.value } })}>
+          {!models?.some((m) => m.name === im.preferred) && <option value={im.preferred}>{im.preferred}</option>}
+          {(models ?? []).map((m) => (
+            <option key={`${m.kind}:${m.name}`} value={m.name}>
+              {m.name} ({m.kind === 'unet' ? 'FLUX.2 diffusion model' : `${m.family === 'other' ? '' : `${m.family} `}checkpoint`})
+            </option>
+          ))}
+        </select>
+        {err && <span className="text-red-300">{err}</span>}
+      </label>
+      <label className="flex items-center gap-2 text-xs text-slate-300">
+        <input type="checkbox" checked={im.agentChooses} onChange={(e) => void save({ images: { ...im, agentChooses: e.target.checked } })} />
+        Let the agent choose (per request, by LoRA fit and family; off: always the preferred model)
+      </label>
       <CivitaiKey />
     </div>
   );

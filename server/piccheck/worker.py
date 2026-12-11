@@ -200,7 +200,7 @@ def run_caption(job, pics, clock, results, device):
             from transformers import BitsAndBytesConfig
 
             q = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.float16, llm_int8_skip_modules=["vision_tower", "multi_modal_projector"])
-            m = LlavaForConditionalGeneration.from_pretrained(folder, quantization_config=q, torch_dtype=torch.float16, device_map={"": 0})
+            m = LlavaForConditionalGeneration.from_pretrained(folder, quantization_config=q, torch_dtype=torch.float16, device_map={"": torch.cuda.current_device()})
         else:
             m = LlavaForConditionalGeneration.from_pretrained(folder, torch_dtype=torch.float32)
         return proc, m.eval()
@@ -241,10 +241,23 @@ def main():
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("no GPU visible in the HiveMind container (start it with --gpus=all)")
     if device == "cuda":
+        # The GPU with the most free memory; never load into a GPU that cannot hold the check (CUDA out of memory
+        # next to ComfyUI and Ollama): refuse with a clear "vram" error instead, so HiveMind frees the GPU or waits.
+        free_mb = [torch.cuda.mem_get_info(i)[0] / 2**20 for i in range(torch.cuda.device_count())]
+        gpu = max(range(len(free_mb)), key=lambda i: free_mb[i])
+        torch.cuda.set_device(gpu)
+        need = int(job.get("needMb") or 0)
+        if need and free_mb[gpu] < need:
+            emit({"event": "error", "code": "vram", "freeMb": round(free_mb[gpu]), "needMb": need,
+                  "text": f"not enough free GPU memory: {round(free_mb[gpu])} MB free, the check needs ~{need} MB"})
+            sys.exit(3)
         torch.cuda.reset_peak_memory_stats()
     results = [{} for _ in pics]
     clock = Clock(len(pics))
-    log(f"Checking {len(pics)} picture(s) against {len(refs)} reference(s) on the {device.upper()}…")
+    if refs:
+        log(f"Checking {len(pics)} picture(s) against {len(refs)} reference(s) on the {device.upper()}…")
+    else:
+        log(f"Reading {len(pics)} picture(s) (tags, caption{', text match' if job.get('text') else ''}) on the {device.upper()}…")
     if want.get("tags"):
         run_tagger(job, pics, clock, results, device)
     if want.get("clip") and (refs or job.get("text")):
@@ -262,5 +275,6 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as e:  # noqa: BLE001 — one clear line for HiveMind; the process ends either way (GPU freed)
-        emit({"event": "error", "text": f"{type(e).__name__}: {e}"[:600]})
+        oom = "out of memory" in str(e).lower() or type(e).__name__ == "OutOfMemoryError"
+        emit({"event": "error", **({"code": "vram"} if oom else {}), "text": f"{type(e).__name__}: {e}"[:600]})
         sys.exit(1)

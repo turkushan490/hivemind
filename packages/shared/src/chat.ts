@@ -94,6 +94,8 @@ export interface ChatTurnMessage {
     compactedUpTo?: string;
     /** A user "▶ Continue" message: the id of the assistant turn it picks up. */
     continueFrom?: string;
+    /** A picture job that never passed its check: what "Try another model or LoRA" needs (prompts, models used). */
+    pictureRetry?: { request: string; prompts: string[]; models: string[] };
   };
 }
 
@@ -302,6 +304,13 @@ export interface ChatModelSettings {
   fastStep?: { locked: string; unlocked: string };
   /** The fast desk model that plans each turn (which level, what to do) and checks the answer. */
   planner: { locked: string; unlocked: string };
-  /** Making pictures: a ComfyUI provider and the FLUX.2 Klein files (edit with a reference picture, or from text). */
-  images: { providerId: string; unet: string; clip: string; vae: string; steps: number; width: number; height: number };
+  /**
+   * Making pictures on a ComfyUI provider. No fixed model: `preferred` is tried first (default WAI Illustrious) and, with
+   * `agentChooses`, the agent picks per request from every installed checkpoint / diffusion model and LoRA, switching to
+   * the next fitting one by itself when a model fails. unet/clip/vae/steps are the FLUX.2 files, used only when a FLUX
+   * model is picked (to keep the look of an attached picture) and none are found by name.
+   */
+  images: { providerId: string; preferred: string; agentChooses: boolean; unet: string; clip: string; vae: string; steps: number; width: number; height: number };
+  /** The local Picture check (CLIP + WD14 tags + caption): on/off and its score bands (0-100). */
+  pictureCheck?: { enabled: boolean; pass: number; doubt: number };
 }

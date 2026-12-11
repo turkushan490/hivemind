@@ -69,6 +69,8 @@ export interface LocalVerdict {
   problems: string[];
   /** Tags to add to the prompt (what was missing). */
   add: string[];
+  /** Only the prompt text to compare with (no reference pictures, no reference tags): the score is no "alike". */
+  textOnly?: boolean;
   seen?: string;
 }
 
@@ -114,7 +116,7 @@ export function judgeLocal(
     problems.push(`nsfw (${r.rating}) in a safe-for-work chat`);
     score = Math.min(score, low - 1);
   }
-  const verdict: LocalVerdict = { score, problems, add, ...(r.caption && { seen: r.caption.slice(0, 400) }) };
+  const verdict: LocalVerdict = { score, problems, add, ...(r.caption && { seen: r.caption.slice(0, 400) }), ...(!refs.length && !key.length && { textOnly: true }) };
   if (!weight) return { ...verdict, doubt: true };
   if (score >= pass && !faults.size) return { ...verdict, ok: true };
   // Only the text to go by (no reference pictures, no reference tags): CLIP text similarity is flat and low for a
@@ -129,5 +131,7 @@ export function verdictLine(n: number, v: LocalVerdict): string {
   const what = v.ok === true ? 'looks right' : v.ok === false ? 'wrong' : 'in doubt';
   const miss = v.problems.length ? `, ${v.problems.slice(0, 3).join(', ')}` : '';
   const fix = v.ok !== true && v.add.length ? ` → adding '${v.add.slice(0, 3).join("', '")}'` : '';
+  // No references: "100% alike" said nothing (2026-12-11) — it only matched the prompt text.
+  if (v.textOnly) return `Picture ${n}: matches the prompt text ${v.score}% — no reference pictures to compare with (${what})${miss}${fix}`;
   return `Picture ${n}: ${v.score}% alike (${what})${miss}${fix}`;
 }

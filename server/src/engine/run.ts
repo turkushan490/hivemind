@@ -13,6 +13,8 @@ export interface ResolvedProvider {
   local: boolean;
   /** Local and not switched to parallel: one job at a time per host (VRAM). */
   exclusive?: boolean;
+  /** Parallel, but on this machine's GPU: a shared turn (never next to an exclusive job). */
+  sharesGpu?: boolean;
   hostKey: string;
   /** Seconds a call may take when the block sets none (slow providers like colibri); else the run limit. */
   callSeconds?: number;
@@ -131,6 +133,11 @@ interface HostQueue {
   waiters: Waiter[];
   /** The model the last job loaded: still on the GPU, so the next job of that model needs no swap. */
   lastModel?: string;
+  /** SHARED holders: models of a "parallel" Ollama that run side by side with each other — but never next to an
+   *  exclusive holder (picture check, ComfyUI, training): 2026-12-11 a vision call loaded a 27B model in the middle of
+   *  the picture check, which ran out of GPU memory. */
+  shared?: number;
+  sharedWaiters?: (() => void)[];
 }
 /** One queue per local host, so a 16 GB GPU never loads two models at once, and the most urgent job goes first. */
 const queues = new Map<string, HostQueue>();
@@ -187,7 +194,7 @@ export async function withHostLock<T>(key: string, fn: () => Promise<T>, opts: {
   queues.set(key, q);
   const priority = clampPriority(opts.priority);
   const { signal } = opts;
-  if (q.busy) {
+  if (q.busy || (q.shared ?? 0) > 0) {
     await new Promise<void>((resolve, reject) => {
       const waiter: Waiter = { priority, seq: arrivals++, label: opts.label, model: opts.model, wake: () => {} };
       let onAbort: (() => void) | undefined;
@@ -220,9 +227,56 @@ export async function withHostLock<T>(key: string, fn: () => Promise<T>, opts: {
     if (next) next.wake();
     else {
       q.busy = false;
-      if (queues.get(key) === q && !q.waiters.length) queues.delete(key);
+      // Shared holders that waited for this exclusive turn all go now.
+      const ws = q.sharedWaiters?.splice(0) ?? [];
+      q.shared = (q.shared ?? 0) + ws.length;
+      for (const w of ws) w();
+      if (queues.get(key) === q && !q.waiters.length && !q.shared) queues.delete(key);
     }
   }
+}
+
+/**
+ * A SHARED turn on this host's GPU (a "parallel" Ollama model): side by side with other shared holders, but it waits
+ * while an exclusive job holds the GPU or waits for it, and an exclusive job waits until the shared holders are done.
+ */
+export function holdHostShared(key: string, opts: { signal?: AbortSignal } = {}): Promise<() => void> {
+  const q = queues.get(key) ?? { busy: false, waiters: [] };
+  queues.set(key, q);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    q.shared = Math.max(0, (q.shared ?? 0) - 1);
+    if (q.shared) return;
+    const next = !q.busy ? takeBest(q.waiters, q.lastModel) : undefined;
+    if (next) {
+      q.busy = true;
+      next.wake();
+    } else if (queues.get(key) === q && !q.busy && !q.waiters.length && !q.sharedWaiters?.length) queues.delete(key);
+  };
+  if (!q.busy && !q.waiters.length) {
+    q.shared = (q.shared ?? 0) + 1;
+    return Promise.resolve(release);
+  }
+  return new Promise((resolve, reject) => {
+    const { signal } = opts;
+    let onAbort: (() => void) | undefined;
+    const go = () => {
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      resolve(release);
+    };
+    (q.sharedWaiters ??= []).push(go);
+    if (signal) {
+      onAbort = () => {
+        const i = q.sharedWaiters?.indexOf(go) ?? -1;
+        if (i >= 0) q.sharedWaiters!.splice(i, 1);
+        reject(new Error('Cancelled'));
+      };
+      if (signal.aborted) return onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
 }
 
 /** Whether someone holds this host's GPU right now (a held lock may have no label). */

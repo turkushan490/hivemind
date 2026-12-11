@@ -206,6 +206,9 @@ export function resolverFor(user: User) {
       // Parallel on: this server's models don't wait for each other. Colibri on the CPU holds no GPU.
       // CPU only (an Ollama set to num_gpu 0) holds no GPU either.
       exclusive: !!row.local && !row.parallel && !row.cpu_only && (!isColibri(row.preset) || gpuUsable()),
+      // Parallel on, but on this machine's GPU: its models run side by side with each other, never next to the picture
+      // check, ComfyUI or training (a shared turn on the GPU lock).
+      sharesGpu: !!row.local && !!row.parallel && !row.cpu_only && (!isColibri(row.preset) || gpuUsable()),
       // One GPU per machine: Ollama, ComfyUI and colibri on the same host share the lock.
       hostKey: gpuHostOf(row),
       // Colibri's giant models are slow: a block without its own limit gets the colibri one.

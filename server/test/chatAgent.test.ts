@@ -1040,7 +1040,7 @@ describe('chat agent — tools', () => {
     const easy = await turn('hi!', deps({ stream: fakeModels({ plan: '{"level":"easy","action":"answer","why":"greeting"}' }).stream }), { attachments: auto });
     expect(easy.find((e) => e.type === 'model')).toMatchObject({ model: 'p/easy', level: 'easy' });
     // "keep going" stays on the level of the answer it continues.
-    const prev = { ...msg('assistant', 'Part one of the site'), meta: { level: 'hard' } } as ChatTurnMessage;
+    const prev = { ...msg('assistant', 'Part one of the site'), meta: { level: 'hard', model: 'p/hard' } } as ChatTurnMessage;
     const cont = await turn('keep going', deps({ stream: fakeModels({ plan: '{"level":"easy","action":"answer","why":"short"}' }).stream }), { attachments: auto, history: [msg('user', 'build it'), prev] });
     expect(cont.find((e) => e.type === 'model')).toMatchObject({ model: 'p/hard', level: 'hard' });
   });
@@ -1616,7 +1616,7 @@ describe('chat agent — the CPU desk model directs (GPU models only for their s
     expect(g.log).toEqual(['render', 'batch 1', 'render', 'render', 'batch 2']);
     expect(g.eyeReqs).toHaveLength(0);
     const notes = watchNotes(evs);
-    expect(notes.some((n) => /^job1: Picture 1: 100% alike \(looks right\)/.test(n))).toBe(true);
+    expect(notes.some((n) => /^job1: Picture 1: matches the prompt text 100% — no reference pictures to compare with \(looks right\)/.test(n))).toBe(true);
     expect(notes.some((n) => /Checked in one batch on the GPU: load 4s, 0\.5s per picture, then unloaded/.test(n))).toBe(true);
   });
 
@@ -1754,7 +1754,7 @@ describe('chat agent — the four coupled fixes (right model, escalate, real com
 
     // A Continue inherits the prior turn's higher level even when the fresh plan is lower (and the request is not coding).
     const prevUser = msg('user', 'write me a long poem');
-    const prev = { ...msg('assistant', 'Half the poem'), meta: { level: 'hard' as const } };
+    const prev = { ...msg('assistant', 'Half the poem'), meta: { level: 'hard' as const, model: 'p/hard' } };
     const c = fakeModels({ plan: '{"level":"easy","action":"answer","why":"short"}', answers: ['the rest of the poem'] });
     const cevs = await collect(
       { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: [], signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },

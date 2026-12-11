@@ -76,7 +76,19 @@ export function chatTools(o: {
       label: () => 'Looking at your projects',
       run: async () => {
         const all = listProjects(user);
-        const list = all.filter(inScope);
+        // "Give me a list of all the projects we made with Comfy": a question about the projects lists them all, with
+        // how many pictures each holds (it said "no projects made with Comfy" while gengar-site existed, 2026-12-11).
+        const asksList = !!o.scope && /\b(list|all|which|what|show)\b[^.?!\n]{0,60}\bprojects?\b|\bprojects?\b[^.?!\n]{0,40}\b(we|i|you) (made|have|did)\b/i.test(o.scope.text.slice(0, 2000));
+        const list = asksList ? all : all.filter(inScope);
+        const pics = (p: { id: string }) => {
+          try {
+            return projectTree(p).filter((f) => /\.(png|jpe?g|webp)$/i.test(f.path)).length;
+          } catch {
+            return 0;
+          }
+        };
+        if (asksList)
+          return { text: list.length ? list.map((p) => `- ${p.name} (id ${p.id})${pics(p) ? ` — ${pics(p)} picture${pics(p) > 1 ? 's' : ''} (made with ComfyUI)` : ''}`).join('\n') : 'No projects yet.' };
         const others = all.length - list.length;
         return {
           text: `${list.length ? list.map((p) => `- ${p.name} (id ${p.id})`).join('\n') : 'No project belongs to this request yet (create_project for a new one).'}${others ? `\n(${others} other project${others > 1 ? 's are' : ' is'} not shown: not part of this request — open one only when the user names it.)` : ''}`,

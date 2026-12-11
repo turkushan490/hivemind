@@ -117,7 +117,9 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
         const ps = await fetch(`${base}/api/ps`, { signal });
         if (ps.ok) {
           const loaded = ((await ps.json()) as { models?: { name: string; context_length?: number }[] }).models ?? [];
-          const hit = loaded.find((m) => m.name === model);
+          // hivebot-desk runs in the desk model's runner on the CPU Ollama: /api/ps lists only the desk model, so it was
+          // "loading" on every step ("loaded and read the conversation in 28 s" many times a turn, 2026-12-11).
+          const hit = loaded.find((m) => m.name === model) ?? (sharesDeskRunner(model, cfg.cpuOnly) ? loaded.find((m) => isDeskModel(m.name)) : undefined);
           // Loaded with another context size: Ollama loads it again for this call.
           const reload = !!hit && !!req.numCtx && !!hit.context_length && hit.context_length !== req.numCtx;
           yield hit && !reload ? { type: 'warm' } : { type: 'loading' };

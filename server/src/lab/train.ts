@@ -201,7 +201,7 @@ export const trainerLogFile = (id: string) => join(TRAIN_DIR, id, 'train.log');
 function jobLog(id: string, line: string) {
   try {
     mkdirSync(join(TRAIN_DIR, id), { recursive: true });
-    appendFileSync(jobLogFile(id), `${new Date().toISOString().slice(11, 19)} ${line.replace(/\s+/g, ' ').slice(0, 2000)}\n`);
+    appendFileSync(jobLogFile(id), `${new Date().toLocaleTimeString('en-GB', { hour12: false })} ${line.replace(/\s+/g, ' ').slice(0, 2000)}\n`);
   } catch {}
 }
 

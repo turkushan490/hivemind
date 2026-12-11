@@ -9,20 +9,26 @@ const LEVELS: ChatLevel[] = ['easy', 'normal', 'hard'];
 /** The house picture model: WAI Illustrious (SDXL checkpoint) — the user's LoRAs are made for it. */
 export const DEFAULT_PICTURE_MODEL = 'waiIllustriousSDXL_v170';
 
+/** The easy level ANSWERS on the GPU fast model: the CPU desk model plans only (2026-12-11: an easy answer on the desk
+ *  ran at 9.7 tok/s, 1 min 24 s, and re-read the conversation 25–30 s per step). */
+export const FAST_ANSWER_MODEL = 'ollama/huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M';
+/** A CPU desk / planner model: never the model that answers at a level. */
+export const isDeskAnswerModel = (id: string) => /^ollama-cpu\/|(^|\/)(hivemind-desk-|hivebot-desk)/i.test(id);
+
 /**
- * The owner's choices (2026-12): easy = the always-loaded CPU desk model, normal = OmniCoder, hard = Colibri's
+ * The owner's choices (2026-12): easy = the GPU fast model (it was the CPU desk model), normal = OmniCoder, hard = Colibri's
  * qwen36-35b-opus-abliterated. Locked chats use the same models with a strict "stay safe" instruction (the owner
  * accepted one uncensored model with a locked instruction); the easy/planner model is the plain desk model there.
  * A model that isn't installed is skipped at run time (the agent falls back to the planner model and says so).
  */
 export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
   locked: {
-    easy: 'ollama-cpu/hivemind-desk-cpu:latest',
+    easy: FAST_ANSWER_MODEL,
     normal: 'ollama/zfujicute/OmniCoder-Qwen3.5-9B-Claude-4.6-Opus-Uncensored-v2-GGUF:latest',
     hard: 'colibri/qwen36-35b-opus-abliterated',
   },
   unlocked: {
-    easy: 'ollama-cpu/hivemind-desk-unlocked:latest',
+    easy: FAST_ANSWER_MODEL,
     normal: 'ollama/zfujicute/OmniCoder-Qwen3.5-9B-Claude-4.6-Opus-Uncensored-v2-GGUF:latest',
     hard: 'colibri/qwen36-35b-opus-abliterated',
   },
@@ -61,7 +67,12 @@ const int = (v: unknown, min: number, max: number, d: number) => (typeof v === '
 export function normalizeChatModelSettings(raw: unknown, base: ChatModelSettings = DEFAULT_CHAT_MODEL_SETTINGS): ChatModelSettings {
   const o = (raw ?? {}) as Partial<ChatModelSettings>;
   const set = (from: Record<ChatLevel, string> | undefined, fallback: Record<ChatLevel, string>): Record<ChatLevel, string> =>
-    Object.fromEntries(LEVELS.map((l) => [l, str(from?.[l]) || fallback[l]])) as Record<ChatLevel, string>;
+    Object.fromEntries(
+      LEVELS.map((l) => {
+        const id = str(from?.[l]) || fallback[l];
+        return [l, isDeskAnswerModel(id) ? (isDeskAnswerModel(fallback[l]) ? FAST_ANSWER_MODEL : fallback[l]) : id];
+      }),
+    ) as Record<ChatLevel, string>;
   const pair = (from: { locked?: string; unlocked?: string } | undefined, fallback: { locked: string; unlocked: string }) => ({
     locked: str(from?.locked) || fallback.locked,
     unlocked: str(from?.unlocked) || fallback.unlocked,

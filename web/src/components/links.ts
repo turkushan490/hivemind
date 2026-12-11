@@ -5,7 +5,8 @@ export type LinkPart = { text: string; href?: string };
 /** Only web links are made clickable (no javascript:, data:, file: …). */
 export const isWebUrl = (u: string) => /^https?:\/\/[^\s/$.?#][^\s]*$/i.test(u);
 
-const LINK_RE = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"'`]+)/gi;
+// A bare domain ("docs.comfy.org/changelog", "modeldrops.com/x") is a link too (opened as https).
+const LINK_RE = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"'`]+)|(?<![\w@./:-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|io|ai|dev|app|co|nl|de|uk|eu|info|me|tv|gg|xyz|site|page|so|sh)(?:\/[^\s<>"'`]*)?)(?![\w@-])/gi;
 
 /** Splits plain text into text and link parts; a bare URL loses trailing punctuation like "." or ")". */
 export function linkParts(text: string): LinkPart[] {
@@ -18,10 +19,11 @@ export function linkParts(text: string): LinkPart[] {
     let href = m[2];
     if (!href) {
       // "see https://x.com/a." / "(https://x.com/a)": the closing punctuation belongs to the sentence.
-      href = m[3].replace(/[.,;:!?'"]+$/, '');
+      href = (m[3] ?? m[4]).replace(/[.,;:!?'"]+$/, '');
       if (href.endsWith(')') && !href.includes('(')) href = href.slice(0, -1).replace(/[.,;:!?]+$/, '');
       end = start + href.length;
       label = href;
+      if (!m[3]) href = `https://${href}`;
     }
     if (!isWebUrl(href)) continue;
     if (start > last) out.push({ text: text.slice(last, start) });

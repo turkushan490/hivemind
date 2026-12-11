@@ -392,6 +392,14 @@ export function intentNote(intents: Intent[] | undefined): string {
 /** Tools that build, change or make things: not on a turn that only answers, lists or remembers. */
 const BUILD_TOOLS = new Set(['create_project', 'write_file', 'append_file', 'replace_in_file', 'write_code', 'test_site', 'copy_chat_picture', 'make_workflow', 'install_lora', 'make_pictures', 'find_references']);
 const SEARCH_TOOLS = new Set(['search_web', 'fetch_page']);
+/** The only tools a "find / download a LoRA" request needs. */
+export const LORA_DOWNLOAD_TOOLS = new Set(['search_web', 'fetch_page', 'install_lora', 'lora_info', 'list_image_models']);
+/** "Find a Nidoking LoRA, give me the link and download it" — a LoRA to download or install, not pictures to make. */
+export function loraDownloadAsk(text: string): boolean {
+  const t = text.trim();
+  if (PICTURE_ASK.test(t) || t.length > 600) return false;
+  return /\b(download|install|get|grab|fetch|find)\b[^.?!\n]{0,60}\blora\b|\blora\b[^.?!\n]{0,60}\b(download|install)\b/i.test(t) && /\b(download|install)\b/i.test(t);
+}
 
 /**
  * The tools a turn that only answers, lists or remembers may use: read-only ones (listing, reading, memory). Web search
@@ -546,6 +554,14 @@ export function isCodingTask(text: string): boolean {
   return CODING_TASK.test(text.trim());
 }
 
+/** A NEW small site or page ("Make a small site with 6 Gengar pictures"): files the coder model writes in a few steps —
+ *  normal level, not Deep thinking. Never a fix, rebuild, game or app, never a long spec. */
+export function smallSite(text: string): boolean {
+  const t = text.trim();
+  if (t.length > 400 || /\b(fix|debug|rebuild|re-?build|refactor|from scratch|game|app|backend|api|database|login|shop|bug)\b/i.test(t)) return false;
+  return /\b(small|simple|little|quick|basic|tiny|mini|one[- ]page|single[- ]page)\b[^.?!\n]{0,40}\b(site|website|web ?page|page|gallery)\b/i.test(t) || /\b(site|website|web ?page|gallery)\s+(with|of|showing)\s+(\d+|a few|some|the)\b[^.?!\n]{0,40}\b(pictures?|images?|photos?)\b/i.test(t);
+}
+
 /** Heavy reasoning, coding or a long analysis: the only work that needs the "hard" level. A clear job of several tool
  *  steps (search, download, make a picture, check it) is "normal" — the number of steps never makes it hard. */
 export function needsHardWork(text: string): boolean {
@@ -640,6 +656,25 @@ export function toolCallFromText(text: string, toolNames: Set<string>): { id: st
     if (!name || !toolNames.has(name)) continue;
     const args = call.arguments ?? call.parameters ?? (obj.arguments ?? obj.parameters) ?? {};
     return { id: `txt_${Date.now()}`, name, arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}) };
+  }
+  // ```tool write_file  (the name, then JSON or "key: value" lines) — TwIL wrote the site's files like this and looped
+  // ("kept writing png alt Gengar 4", 2026-12-11).
+  for (const m of text.matchAll(/```(?:tool|tool_call)[ \t]*\n?[ \t]*([a-z_][a-z0-9_]*)\b([\s\S]*?)```/gi)) {
+    const name = m[1];
+    if (!toolNames.has(name)) continue;
+    const rest = m[2].replace(/^\s*[(:]?/, '');
+    const obj = firstJsonObject(rest);
+    if (obj) return { id: `txt_${Date.now()}`, name, arguments: JSON.stringify((obj.arguments ?? obj.parameters ?? obj) as object) };
+    const args: Record<string, string> = {};
+    let key: string | undefined;
+    for (const line of rest.split('\n')) {
+      const kv = /^\s*([a-z_][a-z0-9_]*)\s*[:=]\s?(.*)$/i.exec(line);
+      if (kv && (!key || !/^(content|text|code|new|new_text)$/i.test(key) || /^(path|file|name|project|old|old_text)$/i.test(kv[1]))) {
+        key = kv[1];
+        args[key] = kv[2].replace(/^["']|["'],?$/g, '');
+      } else if (key) args[key] += `\n${line}`;
+    }
+    if (Object.keys(args).length) return { id: `txt_${Date.now()}`, name, arguments: JSON.stringify(args) };
   }
   return undefined;
 }
@@ -919,6 +954,20 @@ export const gpuBusyLine = (holder: string, pics: number[]) =>
 /** The buttons when the GPU stays busy for the picture checks: never grind on the CPU without asking. */
 export const GPU_CHOICES = ['Wait for the GPU', 'Check on the CPU (slow)', 'Skip the check'];
 
+/** Reference analysis per owner + subject (shared tags), so the same subject is read once per server run. */
+const REF_CACHE = new Map<string, { paths: string[]; common: CommonTag[] }>();
+export const refKey = (ownerId: string, subject: string) => `${ownerId}:${subject.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
+
+/** The pictures the last answer could NOT check (GPU busy): its verdict events / "NOT checked" notes, newest first out. */
+export function uncheckedPictures(last: { events?: ChatEvent[] } | undefined, pics: ChatPicture[]): ChatPicture[] {
+  const ns = new Set<number>();
+  for (const e of last?.events ?? []) {
+    if (e.type === 'verdict' && /not checked/i.test(String((e as { next?: string }).next ?? ''))) ns.add((e as { n: number }).n);
+    if (e.type === 'watch') for (const m of e.note.matchAll(/picture (\d+): \? NOT checked/gi)) ns.add(Number(m[1]));
+  }
+  return pics.filter((p) => ns.has(p.n));
+}
+
 /** The user's answer to the GPU question (the last assistant message asked it), else undefined. */
 export function gpuChoice(lastAssistant: { meta?: { buttons?: string[] } } | undefined, answer: string): 'wait' | 'cpu' | 'skip' | undefined {
   if (!lastAssistant?.meta?.buttons?.includes(GPU_CHOICES[1])) return undefined;
@@ -1000,6 +1049,23 @@ export function pictureStyle(a: Record<string, unknown>): import('./chatImages.j
 }
 
 /** The list_image_models answer: matching checkpoints and LoRAs (all words must be in the name), short. */
+/** "char (212): Gengar_Pokemon, Snorlax, Empoleon_Pokemon …" — LoRAs grouped by their folder. */
+export function loraFolders(loras: string[], examples = 4): string {
+  if (!loras.length) return '- none installed';
+  const by = new Map<string, string[]>();
+  for (const l of loras) {
+    const parts = l.split(/[\\/]/);
+    const folder = parts.length > 1 ? parts.slice(0, -1).join('/') : '(top folder)';
+    const name = parts[parts.length - 1].replace(/\.(safetensors|ckpt|pt)$/i, '');
+    (by.get(folder) ?? by.set(folder, []).get(folder)!).push(name);
+  }
+  return [...by.entries()]
+    .sort((a, b) => b[1].length - a[1].length)
+    .slice(0, 30)
+    .map(([f, ns]) => `- ${f} (${ns.length}): ${ns.slice(0, examples).join(', ')}${ns.length > examples ? ' …' : ''}`)
+    .join('\n');
+}
+
 export function imageModelList(all: { checkpoints: string[]; loras: string[] }, search: string): string {
   const words = search.toLowerCase().split(/[\s,]+/).filter(Boolean);
   const hit = (n: string) => words.every((w) => n.toLowerCase().replace(/[_-]/g, ' ').includes(w) || n.toLowerCase().includes(w));
@@ -1016,7 +1082,8 @@ export function imageModelList(all: { checkpoints: string[]; loras: string[] }, 
     `Checkpoints${words.length ? ` matching "${search}"` : ''} (${ck.length} of ${all.checkpoints.length}):`,
     show(words.length ? ck : all.checkpoints, words.length ? 30 : 60),
     `LoRAs${words.length ? ` matching "${search}"` : ''} (${lo.length} of ${all.loras.length}):`,
-    show(words.length ? lo : [], 40) + (words.length ? '' : ' (search by name to see LoRAs, e.g. a character name, "light", "detail")'),
+    // The overview lists LoRAs by folder (counts + examples): it said "none found" for 509 LoRAs (2026-12-11).
+    words.length ? show(lo, 40) : loraFolders(all.loras),
     'Tip: a LoRA only works with a checkpoint of its family (Illustrious/Pony/SDXL/Flux…); lora_info tells which and gives its trigger words.',
   ].join('\n');
 }
@@ -1696,6 +1763,33 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       }
     };
 
+    // A button answer to "GPU busy — wait, CPU or skip?" resumes the paused check in code: no planner, no new LLM turn
+    // (2026-12-11: "Wait for the GPU" became a new task on Deep thinking that re-read the site and fetched new references).
+    const unchecked = gpuAnswer ? uncheckedPictures(lastAssistant as { events?: ChatEvent[] } | undefined, chatPictures) : [];
+    if (gpuAnswer && unchecked.length && deps.pictureCheck) {
+      level = (lastAssistant?.meta?.level as ChatLevel | undefined) ?? 'easy';
+      const list = unchecked.map((p) => p.n).join(', ');
+      const lines: string[] = [];
+      if (gpuAnswer === 'skip') lines.push(`OK — the check is skipped for picture${unchecked.length > 1 ? 's' : ''} ${list}; they stay as they are.`);
+      else {
+        yield { type: 'status', text: gpuAnswer === 'cpu' ? `Checking picture${unchecked.length > 1 ? 's' : ''} ${list} on the CPU (slow)…` : `Waiting for the GPU to check picture${unchecked.length > 1 ? 's' : ''} ${list}…` };
+        const notes: string[] = [];
+        const subject = (unchecked[0].prompt ?? '').slice(0, 300);
+        const out = await deps.pictureCheck.check(ownerId, { pictures: unchecked.map((p) => p.path), refs: [], text: subject, ...(gpuAnswer === 'cpu' && { cpu: true }) }, { signal, waitMs: 60 * 60_000, note: (t) => notes.push(t) });
+        for (const n of notes) yield { type: 'watch', level: 'info', note: n };
+        if ('busy' in out) lines.push(`The GPU is still busy (${out.busy}) — picture${unchecked.length > 1 ? 's' : ''} ${list} stay unchecked.`);
+        else
+          unchecked.forEach((p, i) => {
+            const lv = judgeLocal(out.results[i] ?? {}, { sfw: chat.lock !== 'unlocked' });
+            lines.push(`- ${verdictLine(p.n, lv)}`);
+          });
+      }
+      answer = lines.join('\n');
+      yield { type: 'token', text: answer };
+      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { level } } };
+      return;
+    }
+
     // 1. Plan.
     yield { type: 'agent', phase: 'planning' };
     yield { type: 'status', text: 'Reading your message…' };
@@ -1762,7 +1856,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // Continue: never ask first and never split into new jobs — one agent picks up what is left.
     let reusePrompts: string[] | undefined = retry?.prompts.length ? retry.prompts : undefined;
     if (cont) {
-      plan = { level: plan.level, action: plan.action === 'images' ? 'images' : 'answer', count: plan.count, ...(plan.skills === false && { skills: false }), why: `continuing a turn that stopped (${plan.why})` };
+      plan = { ...plan, action: plan.action === 'images' ? 'images' : 'answer', why: `continuing a turn that stopped (${plan.why})` };
       if (plan.action === 'images') {
         // Only the missing pictures: the prompts it already wrote are used again when there are enough of them.
         const wanted = Math.max(plan.count, Math.min(8, cont.prompts.length));
@@ -1791,13 +1885,18 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // normal level, deep/ultra = hard level). The model does not jump between messages, so the chat stays consistent.
     const pinned = [...input.attachments].reverse().find((a) => a.kind === 'model');
     // Auto: the planner's level for this message ("keep going" stays on the level of the work it continues).
-    let autoLevel: ChatLevel = keepGoing && lastAssistant?.meta?.level ? lastAssistant.meta.level : plan.level;
-    // In Auto, a coding task is at least "hard": a short message must never route a whole project to a tiny model.
-    if (coding) autoLevel = maxLevel(autoLevel, 'hard');
-    // A Continue/redo inherits the level of the turn it picks up when that was higher — a project never silently drops
-    // to a 4B mid-stream. This holds in every mode, not just Auto.
-    const priorLevel = (cont || keepGoing) && lastAssistant?.meta?.level ? lastAssistant.meta.level : undefined;
-    if (priorLevel) autoLevel = maxLevel(autoLevel, priorLevel);
+    // The level of the turn a Continue / "keep going" picks up — only when that turn really ran a model (a turn stopped
+    // while "Reading your message…" saved the default level "normal", and Continue then skipped the plain-answer check:
+    // 2026-12-11 "explain LoRAs" ran 4 web searches and 4 pictures).
+    const priorLevel = (cont || keepGoing) && lastAssistant?.meta?.model && lastAssistant.meta.level ? lastAssistant.meta.level : undefined;
+    let autoLevel: ChatLevel = keepGoing && priorLevel ? priorLevel : plan.level;
+    // In Auto, a coding task is at least "hard" — not a new small site/page (the coder model writes its files): the
+    // "6 Gengar pictures" site went to Deep thinking for 58 s + 4 min.
+    if (coding && !smallSite(workText)) autoLevel = maxLevel(autoLevel, 'hard');
+    // A Continue picks up the work on the SAME level as the turn it continues: never lower (a project never drops to a 4B
+    // mid-stream) and never higher (the GPU question's Continue jumped from easy to Deep thinking).
+    if (cont && priorLevel) autoLevel = priorLevel;
+    else if (priorLevel) autoLevel = maxLevel(autoLevel, priorLevel);
     // "hard" only for heavy reasoning, code or a long analysis: a clear job of several tool steps is "normal" (the
     // planner put a clear Gengar picture job on the deep model because it had several steps).
     const clearJob = mode === 'auto' && !input.job && autoLevel === 'hard' && !coding && !priorLevel && !needsHardWork(workText);
@@ -1816,7 +1915,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       plan = { ...plan, why: `${plan.intents?.includes('memory') ? 'a memory note' : plan.intents?.includes('list') ? 'a list' : 'a plain answer'} — the easy level is enough (planner: ${plan.why})` };
     }
     level = mode === 'auto' ? autoLevel : MODE_LEVEL[mode];
-    if (priorLevel) level = maxLevel(level, priorLevel);
+    if (priorLevel) level = cont ? priorLevel : maxLevel(level, priorLevel);
     // Auto also decides whether to go "ultra" (the deep model PLUS helpers that each work out a part). Only for a
     // genuinely big coding job, since ultra is slow — a normal question must never be dragged through the helper flow.
     const autoBig = coding && level === 'hard' && /\b(rebuild|re-?build|from scratch|whole|entire|complete|the (whole|entire|full) (site|app|project|game|thing)|everything|all (of it|three|the))\b/i.test(workText);
@@ -2126,7 +2225,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     if (tools.length && NO_TOOLS.has(model) && !pinned) {
       const other = toolModel(model);
       if (other) {
-        yield { type: 'watch', level: 'info', note: `${model.split('/').slice(1).join('/') || model} cannot call tools here — ${other.split('/').slice(1).join('/') || other} does this work` };
+        // Said only on a turn that does tool work; a plain answer or list switches silently (the note showed on every turn, 2026-12-11).
+        if (coding || !answerOnlyTools(plan, workText)) yield { type: 'watch', level: 'info', note: `${model.split('/').slice(1).join('/') || model} cannot call tools here — ${other.split('/').slice(1).join('/') || other} does this work` };
         model = other;
         yield { type: 'model', model, level, reason: 'this work needs tools and the first model cannot call them', mode };
       }
@@ -2145,8 +2245,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       model = fast;
       for (let i = tools.length - 1; i >= 0; i--) if (/^(write_file|append_file|replace_in_file)$/.test(tools[i].def.function.name)) tools.splice(i, 1);
       const eyes = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || visionTagged || planner;
-      yield { type: 'watch', level: 'info', note: `🔀 Team for this task — ${short(fast)} (fast) plans, looks around, copies files and runs the tests · ${short(coder)} (coding model) writes every code file · ${short(eyes)} (vision) checks pictures and screenshots. Why: small steps don't need the big model, code does, and only the vision model can see.` };
-      yield { type: 'model', model, level, reason: `fast model for the steps; ${short(coder)} writes the code`, mode };
+      // The team note only when code is written — then it names the models that really do each part.
+      if (coding) yield { type: 'watch', level: 'info', note: `🔀 Team for this task — ${short(fast)} (fast) plans, looks around, copies files and runs the tests · ${short(coder)} (coding model) writes every code file · ${short(eyes)} (vision) checks pictures and screenshots. Why: small steps don't need the big model, code does, and only the vision model can see.` };
+      yield { type: 'model', model, level, reason: coding ? `fast model for the steps; ${short(coder)} writes the code` : 'fast model for the steps', mode };
     } else for (let i = tools.length - 1; i >= 0; i--) if (tools[i].def.function.name === 'write_code') tools.splice(i, 1);
     // Jobs that run NEXT to the agent (pictures in ComfyUI): it starts them, keeps working, and is told when they are done.
     type BgJob = { id: string; name: string; status: 'running' | 'done' | 'error'; pictures: ChatPicture[]; detail?: string; checks: string[]; told?: boolean; promise: Promise<void> };
@@ -2262,7 +2363,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         const lv = judgeLocal(out.results[i] ?? {}, { common: refSet?.common, sfw, ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
         note(verdictLine(p.n, lv), lv.ok === false);
         if (lv.doubt) doubt.push(i);
-        verdicts.push({ ...(lv.ok !== undefined && { ok: lv.ok }), problems: lv.problems, score: lv.score, ...(lv.seen && { seen: lv.seen }), by: 'local' });
+        verdicts.push({ ...(lv.ok !== undefined && { ok: lv.ok }), problems: lv.problems, ...(!lv.textOnly && { score: lv.score }), ...(lv.seen && { seen: lv.seen }), by: 'local' });
       });
       // In doubt: the vision model takes a second look, all of them in one turn on the GPU.
       const second = doubt.length && deps.pictures ? await checkPicturesVision(doubt.map((i) => pics[i]), subject, refN, note) : [];
@@ -2495,7 +2596,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               madeImages.push(img);
               got = { n: chatPictures.length + 1, path: img.path, prompt: img.prompt };
               chatPictures.push(got);
-              o.note(`⏱ Picture ${got.n} rendered in ${((Date.now() - t0) / 1000).toFixed(1)}s (ComfyUI${st ? `, ${styleLabel(st)}` : ''}) — started ${new Date(t0).toISOString().slice(11, 19)}`);
+              o.note(`⏱ Picture ${got.n} rendered in ${((Date.now() - t0) / 1000).toFixed(1)}s (ComfyUI${st ? `, ${styleLabel(st)}` : ''}) — started ${new Date(t0).toLocaleTimeString('en-GB', { hour12: false })}`);
               o.onPicture(got, img, st);
             },
           }).then(() => (got ? resolve(got) : reject(new Error('ComfyUI gave no picture'))), reject);
@@ -2691,9 +2792,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   // The search worked even when reading them fails: keep the references (new pictures are still
                   // compared with them by CLIP) and say plainly which step failed and why.
                   refSet = { subject, paths, common: [], prompt: '' };
+                  // Read once per subject: "Gengar" again is instant (3 min 22 s for 10 references, 2026-12-11).
+                  const known = REF_CACHE.get(refKey(ownerId, subject));
+                  if (known) {
+                    refSet = { subject, paths, common: known.common, prompt: promptFromTags(subject, known.common, { sfw }) };
+                    watch(`References of ${subject} already read earlier — shared tags: ${known.common.slice(0, 12).map((c) => tagText(c.tag)).join(', ')}`);
+                    return { text: `${paths.length} reference pictures of ${subject} saved in this chat (${names}); read before. Tags most of them share: ${known.common.slice(0, 25).map((c) => `${tagText(c.tag)} ${Math.round(c.share * 100)}%`).join(', ')}.\nUSE THIS PROMPT in make_pictures (add the pose, scene or expression that was asked; keep the look tags): ${refSet.prompt}\nEvery new picture is checked against these references automatically.` };
+                  }
                   let out: PictureCheckOut | { busy: string };
                   try {
-                    out = await pc.check(ownerId, { pictures: paths, text: subject, want: { tags: true, caption: true } }, { signal, waitMs: gpuWait, note: (t) => watch(t) });
+                    out = await pc.check(ownerId, { pictures: paths, text: subject, want: { tags: true, caption: true, captionMax: 2 } }, { signal, waitMs: gpuWait, note: (t) => watch(t) });
                   } catch (e) {
                     if (signal.aborted) throw e;
                     const why = (e as Error).message.replace(/^Picture check failed:\s*/, '').slice(0, 300);
@@ -2702,6 +2810,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   }
                   if ('busy' in out) return { text: `${paths.length} reference pictures of ${subject} found and saved (${names}), but reading them (tags + caption) could not start: ${out.busy}. Write the prompt from what you know; new pictures are still compared with these references.` };
                   const common = commonTags(out.results);
+                  if (common.length) REF_CACHE.set(refKey(ownerId, subject), { paths, common });
                   const prompt = promptFromTags(subject, common, { sfw });
                   refSet = { subject, paths, common, prompt };
                   const t = out.timing;
@@ -2804,6 +2913,20 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         },
       );
     }
+    // Order for a site with pictures: pictures → copy → write → test. Testing while the pictures are still being made
+    // gave 404s and an index.html written before the pictures existed (2026-12-11).
+    tools = tools.map((t) =>
+      t.def.function.name !== 'test_site'
+        ? t
+        : {
+            ...t,
+            run: async (a: Record<string, unknown>, sig: AbortSignal) => {
+              const busy = bgJobs.filter((j) => j.status === 'running');
+              if (busy.length) return { text: `Not yet: ${busy.map((j) => `${j.id} (${j.name})`).join(', ')} still running. Wait for it (check_jobs), copy the pictures in with copy_chat_picture, then write the page with their file names, then test.` };
+              return t.run(a, sig);
+            },
+          },
+    );
     let toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     // The model-mode Auto actually chose (easy=fast, normal, hard=deep, big job=ultra) or the pinned one.
     const like: ChatMode = effMode;
@@ -2856,6 +2979,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     if (readOnly && tools.length) {
       tools = tools.filter((t) => readOnly(t.def.function.name) && t.def.function.name !== 'todo');
       if (chatPictures.length) tools.push(listPicturesTool(chatPictures));
+      toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+    }
+    // "Find a Nidoking LoRA, give me the link and download it": search → link → install_lora → report. Nothing else (it
+    // searched a project called "HiveMind", saved a junk memory and fetched reference pictures, 2026-12-11).
+    if (loraDownloadAsk(workText) && tools.length && tools.some((t) => t.def.function.name === 'install_lora')) {
+      tools = tools.filter((t) => LORA_DOWNLOAD_TOOLS.has(t.def.function.name));
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     }
     const think = like === 'fast' ? false : like === 'deep' || like === 'ultra' ? true : undefined;

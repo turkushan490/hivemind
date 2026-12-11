@@ -106,6 +106,15 @@ export const RESTART_STOP = 'Stopped: HiveMind restarted while this answer was b
  * Why an assistant turn did not finish (so it can be continued), or undefined when it finished: it broke off with an
  * error, was stopped, ran out of tool steps, or was cut off by a restart.
  */
+/**
+ * The turn asks the user something with buttons (also "GPU busy — wait, CPU or skip?" and a stuck turn's choices): it
+ * waits for the answer — nothing may auto-continue over it (2026-12-11: the GPU question got an automatic ▶ Continue
+ * 10 s later, on Deep thinking). ▶ Continue by hand still shows for a stuck turn.
+ */
+export function asksUser(m: { meta?: ChatTurnMessage['meta']; events?: ChatEvent[] }): boolean {
+  return !!m.meta?.buttons?.length || (m.events ?? []).some((e) => e.type === 'ask' && !!(e as { buttons?: string[] }).buttons?.length);
+}
+
 export function turnUnfinished(m: { role?: string; text?: string; images?: string[]; meta?: ChatTurnMessage['meta']; events?: ChatEvent[] }): string | undefined {
   if (m.role && m.role !== 'assistant') return undefined;
   if (m.meta?.buttons?.length && !m.meta.stuck) return undefined;

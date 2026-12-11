@@ -1,5 +1,6 @@
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock } from '@hivemind/shared';
-import { CHAT_BEHAVIORS, CHAT_MODES, chatBehaviorOf, chatModeOf, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
+import { loadDraft, saveDraft, shouldReattach, stopTooSoon, type TurnEnd } from '../chat/turnLife';
+import { CHAT_BEHAVIORS, CHAT_MODES, chatBehaviorOf, chatModeOf, RESTART_STOP, asksUser, turnUnfinished } from '@hivemind/shared';
 import { AgentPanel } from '../chat/AgentPanel';
 import { UsagePanel } from '../chat/UsagePanel';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -133,6 +134,10 @@ export function ChatPage({ active }: { active: boolean }) {
   /** The last turn as it was when the chat was opened: never auto-continued (see openChat). */
   const noAutoFor = useRef('');
   const autoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sentAt = useRef(0);
+  const messagesRef = useRef<StoredMessage[]>([]);
+  const reattachTries = useRef(0);
+  const streamRef = useRef<((chat: Chat, start: (onEvent: (ev: TurnEvent) => void) => { done: Promise<TurnEnd>; abort: () => void }) => Promise<void>) | null>(null);
   const [autoWaiting, setAutoWaiting] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -209,6 +214,8 @@ export function ChatPage({ active }: { active: boolean }) {
 
   /** Stop on the server, so it still saves and sends what it wrote; cut the line only when it doesn't answer. */
   const stop = (hard = false) => {
+    // A tap on Stop right after Send is the same tap twice (Send turns into Stop at the same spot): ignored.
+    if (!hard && stopTooSoon(sentAt.current)) return;
     // A manual stop is the user taking over: never auto-continue what they stopped.
     userStopped.current = true;
     cancelAuto();
@@ -259,6 +266,9 @@ export function ChatPage({ active }: { active: boolean }) {
       setCurrent(chat);
       setMessages(messages);
       setCurrentId(id);
+      // Each chat keeps its own unsent text.
+      setInput(loadDraft(id));
+      reattachTries.current = 0;
       setLive(null);
       setQueue([]);
       setModelOpen(false);
@@ -296,7 +306,7 @@ export function ChatPage({ active }: { active: boolean }) {
   };
 
   /** Streams one turn (new message or retry) into `live`, then folds it into the stored messages. */
-  const stream = useCallback(async (chat: Chat, start: (onEvent: (ev: TurnEvent) => void) => { done: Promise<void>; abort: () => void }) => {
+  const stream = useCallback(async (chat: Chat, start: (onEvent: (ev: TurnEvent) => void) => { done: Promise<TurnEnd>; abort: () => void }) => {
     // Every stream has its own number: once another chat is opened (or another stream starts) this one may no longer
     // touch what is shown — its late events, its saved answer and its end belong to its own chat, not the one on screen.
     const seq = ++streamSeq.current;
@@ -317,10 +327,14 @@ export function ChatPage({ active }: { active: boolean }) {
       setLive([...events]);
     });
     abort.current = turn.abort;
+    sentAt.current = Date.now();
+    let end: TurnEnd = 'done';
     try {
-      await turn.done;
+      end = await turn.done;
     } catch (e) {
-      if ((e as Error).name !== 'AbortError' && mine()) toast(`Chat: ${(e as Error).message}`);
+      // A network error (sleep, Wi-Fi switch) is a dropped line: the answer goes on on the server.
+      if ((e as Error).name === 'TypeError') end = 'dropped';
+      else if ((e as Error).name !== 'AbortError' && mine()) toast(`Chat: ${(e as Error).message}`);
     } finally {
       if (!mine()) {
         void loadChats();
@@ -333,6 +347,13 @@ export function ChatPage({ active }: { active: boolean }) {
         if (openId.current === fresh.id && mine()) {
           setCurrent(fresh);
           setMessages(messages);
+          // The line dropped while the server still works on the answer: attach again (never looks stopped).
+          if (shouldReattach(end, messages.at(-1)?.role, reattachTries.current)) {
+            reattachTries.current++;
+            setTimeout(() => {
+              if (openId.current === fresh.id && !abort.current) void streamRef.current?.(fresh, (on) => attachTurn(fresh.id, on));
+            }, 2000);
+          } else if (end !== 'dropped') reattachTries.current = 0;
         }
         void loadChats();
       } catch {
@@ -345,6 +366,22 @@ export function ChatPage({ active }: { active: boolean }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  streamRef.current = stream;
+  messagesRef.current = messages;
+  // Back on the page (tab visible again, phone awake, network back): attach to an answer still running on the server.
+  useEffect(() => {
+    const back = () => {
+      if (document.visibilityState !== 'visible' || abort.current) return;
+      const c = current;
+      if (c && messagesRef.current.at(-1)?.role === 'user') void stream(c, (on) => attachTurn(c.id, on));
+    };
+    document.addEventListener('visibilitychange', back);
+    window.addEventListener('online', back);
+    return () => {
+      document.removeEventListener('visibilitychange', back);
+      window.removeEventListener('online', back);
+    };
+  }, [current, stream]);
 
   const sendNow = async (text: string, images: string[]) => {
     // A new message is fresh intent: clear any auto-continue block and budget.
@@ -373,6 +410,7 @@ export function ChatPage({ active }: { active: boolean }) {
     const images = pending.map((p) => p.src);
     if (!q && !images.length) return;
     setInput('');
+    saveDraft(current?.id ?? '', '');
     setPending([]);
     setMenu(null);
     if (box.current) box.current.style.height = 'auto';
@@ -427,7 +465,8 @@ export function ChatPage({ active }: { active: boolean }) {
       autoChain.current = 0;
       return;
     }
-    if (last.id === noAutoFor.current || last.meta?.userStopped || userStopped.current || autoChain.current >= AUTO_CONTINUE_MAX) return;
+    // A question with buttons waits for the user: never auto-continued (R14).
+    if (asksUser(last) || last.id === noAutoFor.current || last.meta?.userStopped || userStopped.current || autoChain.current >= AUTO_CONTINUE_MAX) return;
     // No-progress guard: if this stopped turn looks exactly like the one we already auto-continued (same text size, same
     // number of finished tools, same error), another continue would just repeat it — stop and let the user take over.
     const toolsDone = (last.events ?? []).filter((e) => e.type === 'tool' && e.status === 'done').length;
@@ -553,6 +592,7 @@ export function ChatPage({ active }: { active: boolean }) {
 
   const onType = (v: string) => {
     setInput(v);
+    saveDraft(current?.id ?? '', v);
     const s = slashAt(v);
     if (s) setMenu({ kind: s.kind, search: s.search, slashStart: s.start });
     else if (menu?.slashStart !== undefined) setMenu(null);

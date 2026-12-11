@@ -124,7 +124,7 @@ describe('making pictures: test first, check while the next renders', () => {
     // The batch only started after the test picture passed (picture 2), and with the settings that worked.
     expect(s.log.indexOf('render 3 start')).toBeGreaterThan(s.log.indexOf('check 2 end'));
     expect(s.renders.slice(1).every((x) => x.style?.loras?.[0].strength === 1.05)).toBe(true);
-    expect(s.notes.find((t) => /is wrong/.test(t))).toMatch(/Test picture 1 \(try 1 of 3\) is wrong: does not look like Snorlax.*character LoRA stronger \(1.05\)/);
+    expect(s.notes.find((t) => /is wrong/.test(t))).toMatch(/The test picture \(picture 1, try 1 of 3\) is wrong: does not look like Snorlax.*character LoRA stronger \(1.05\)/);
     expect(r.good.map((p) => p.n)).toEqual([2, 3, 4]);
     expect(r.replaced.map((p) => p.n)).toEqual([1]);
   });

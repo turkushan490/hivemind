@@ -226,6 +226,9 @@ export function modelNamedIn(request: string, checkpoints: string[]): string | u
   for (const c of checkpoints) {
     if (/inpaint|refiner|vae/i.test(c)) continue;
     const ws = [...new Set(nameWords(c))].filter((w) => !NOT_A_MODEL_NAME.test(w) && !STOP.has(w) && !GENERIC.has(w));
+    // A model is named by its FIRST distinctive word (its brand: "wai", "tales", "nova"): "Digital artwork of Gengar"
+    // picked talesOfDigitalDesire as "the model you asked for" (2026-12-11).
+    if (!ws.length || !text.includes(` ${ws[0]} `)) continue;
     const hits = ws.filter((w) => text.includes(` ${w} `)).length;
     if (hits && (!best || hits > best.hits)) best = { name: c, hits };
   }
@@ -322,7 +325,13 @@ export function pictureCandidates(o: {
   // Then the same model with another LoRA, and without one (a LoRA can be what makes it look wrong).
   if (first && first.arch !== 'flux2' && first.loras?.length) {
     const ff = familyOf(first.model);
-    const other = matchLoras(o.request, o.loras).find((m) => !first!.loras!.some((l) => l.name === m.lora.name) && !HELPER.test(short(m.lora.name)) && loraRunsOn(m.lora.family, ff));
+    // Another LoRA must name the subject too, and never an NSFW one in a safe-for-work list (a "View_Between_Legs_Fellatio"
+    // LoRA was the fallback for a Gengar site, 2026-12-11).
+    const subj = (o.named ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+    const namesSubject = (l: LoraEntry) => subj.length > 0 && subj.some((w) => `${short(l.name)} ${(l.triggers ?? []).join(' ')}`.toLowerCase().includes(w));
+    const other = matchLoras(o.request, o.loras).find(
+      (m) => !first!.loras!.some((l) => l.name === m.lora.name) && !HELPER.test(short(m.lora.name)) && loraRunsOn(m.lora.family, ff) && namesSubject(m.lora) && !(sfw && NSFW_NAME.test(m.lora.name)),
+    );
     if (other) add({ model: first.model, loras: [{ name: other.lora.name, strength: 0.9 }] });
     add({ model: first.model });
   }
@@ -340,6 +349,9 @@ export function pictureCandidates(o: {
   for (const f of flux) add(f);
   return { ...auto, note, list: out.slice(0, o.max ?? 6) };
 }
+
+/** LoRA file names that say they are sexual: never in a safe-for-work picture list. */
+const NSFW_NAME = /fellatio|blowjob|nude|naked|nsfw|sex|porn|hentai|cum|pussy|penis|breasts?|nipples?|between[_ -]?legs|lewd|ahegao/i;
 
 /** One model + LoRA recipe (two candidates with the same model but other LoRAs are different tries). */
 export const styleKey = (s: PictureStyle) => `${s.arch ?? 'checkpoint'}|${s.model}|${(s.loras ?? []).map((l) => l.name).join('+')}`;
@@ -568,11 +580,17 @@ export async function runPictureJob(
       if (v.ok !== false) {
         if (v.ok === true) passed(0, pic);
         else notChecked(0, pic);
-        d.note(`Test picture ${pic.n} passed${t > 1 ? ` on try ${t}` : ''} — making the other ${want - 1} with these settings`);
+        // Not checked (GPU busy) is never "passed": said as it is, and the user is asked at the end.
+        d.note(
+          v.ok === true
+            ? `The test picture (picture ${pic.n}) passed${t > 1 ? ` on try ${t}` : ''} — making the other ${want - 1} with these settings`
+            : `The test picture (picture ${pic.n}) could NOT be checked — making the other ${want - 1} unchecked; you are asked about the check at the end`,
+          v.ok !== true,
+        );
         break;
       }
       const change = learn(0, pic, v);
-      d.note(`Test picture ${pic.n} (try ${t} of ${maxTries()}) is wrong: ${v.problems.join('; ') || 'does not show what was asked'}${t < maxTries() ? ` — changing: ${change}` : ''}`, true);
+      d.note(`The test picture (picture ${pic.n}, try ${t} of ${maxTries()}) is wrong: ${v.problems.join('; ') || 'does not show what was asked'}${t < maxTries() ? ` — changing: ${change}` : ''}`, true);
     }
     if (!good[0]) {
       if (!d.signal.aborted) d.note(`The test picture failed ${tries} times — not making the other ${want - 1} with settings that do not work`, true);

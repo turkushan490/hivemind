@@ -1,3 +1,4 @@
+import type { TurnEnd } from './turnLife';
 // The web client for the HiveMind Chat API (own chat, not HiveBot): chats + their messages, and the streaming
 // turn endpoint whose server-sent events are the shared ChatEvent union.
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock, ChatTurnMessage } from '@hivemind/shared';
@@ -89,7 +90,7 @@ export function runTurn(
   input: { text?: string; images?: string[]; messageId?: string },
   onEvent: (ev: TurnEvent) => void,
   path: 'turn' | 'retry' | 'continue' = 'turn',
-): { done: Promise<void>; abort: () => void } {
+): { done: Promise<TurnEnd>; abort: () => void } {
   return readTurn(`/api/chats/${chatId}/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }, onEvent);
 }
 
@@ -99,11 +100,11 @@ export function runTurn(
  */
 export const attachTurn = (chatId: string, onEvent: (ev: TurnEvent) => void) => readTurn(`/api/chats/${chatId}/live`, { method: 'GET' }, onEvent);
 
-function readTurn(url: string, init: RequestInit, onEvent: (ev: TurnEvent) => void): { done: Promise<void>; abort: () => void } {
+function readTurn(url: string, init: RequestInit, onEvent: (ev: TurnEvent) => void): { done: Promise<TurnEnd>; abort: () => void } {
   const ctl = new AbortController();
-  const done = (async () => {
+  const done = (async (): Promise<TurnEnd> => {
     const res = await fetch(url, { ...init, signal: ctl.signal });
-    if (res.status === 204) return;
+    if (res.status === 204) return 'none';
     if (!res.ok || !res.body) {
       const e = await res.json().catch(() => ({}));
       throw new Error((e as { error?: string }).error ?? `HTTP ${res.status}`);
@@ -112,8 +113,13 @@ function readTurn(url: string, init: RequestInit, onEvent: (ev: TurnEvent) => vo
     const dec = new TextDecoder();
     let buf = '';
     for (;;) {
-      const { done: finished, value } = await reader.read();
-      if (finished) break;
+      // A read that fails (the phone slept, the network dropped) is a dropped line, not an error: the answer goes on.
+      const r = await reader.read().catch((e: Error) => {
+        if (e.name === 'AbortError') throw e;
+        return { done: true as const, value: undefined };
+      });
+      const { done: finished, value } = r;
+      if (finished) return 'dropped';
       buf += dec.decode(value, { stream: true });
       let i: number;
       while ((i = buf.indexOf('\n\n')) >= 0) {
@@ -121,7 +127,7 @@ function readTurn(url: string, init: RequestInit, onEvent: (ev: TurnEvent) => vo
         buf = buf.slice(i + 2);
         if (!line.startsWith('data:')) continue; // ': working' keep-alive comments
         const data = line.slice(5).trim();
-        if (data === '[DONE]') return;
+        if (data === '[DONE]') return 'done';
         try {
           onEvent(JSON.parse(data) as TurnEvent);
         } catch {

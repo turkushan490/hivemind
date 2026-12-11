@@ -12,7 +12,7 @@ import type { ChatMessage, ChatRequest, StreamChunk } from '../providers/types.j
 import type { User } from '../api/auth.js';
 import { allowedFor } from '../services/access.js';
 import { allowedModelsOf, colibriGpuHost, GPU_MARGIN, gpuFreerFor, resolverFor, usableRows } from '../api/providers.js';
-import { holdHost, hostBusy, hostHolder, hostWaitingFor } from '../engine/run.js';
+import { holdHost, holdHostShared, hostBusy, hostHolder, hostWaitingFor } from '../engine/run.js';
 import { splitModelId } from '../services/v1Models.js';
 import { skillsForRun } from '../services/skills.js';
 import { read as readMemory, tree as memoryTree } from '../services/memoryFiles.js';
@@ -52,8 +52,21 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
   // CPU-only servers, cloud models and servers that run side by side need no turn on the GPU.
   // A CPU-only call (the picture checker) runs next to ComfyUI: it never waits for or takes the GPU.
   // gpuHeld: the picture checker's own turn on the GPU (checkerTurn holds it, or it fits next to ComfyUI).
-  if (!provider.local || provider.exclusive === false || req.cpu || req.gpuHeld) {
+  if (!provider.local || req.cpu || req.gpuHeld || (provider.exclusive === false && !provider.sharesGpu)) {
     yield* provider.adapter.stream({ ...req, model: split.model }, signal);
+    return;
+  }
+  // A "parallel" Ollama on this GPU: side by side with its own models, but it waits for the picture check / ComfyUI /
+  // training (2026-12-11: test_site's vision model loaded a 27B in the middle of the picture check → out of memory).
+  if (provider.exclusive === false) {
+    const busy = hostBusy(provider.hostKey) ? (hostHolder(provider.hostKey) ?? 'another job') : undefined;
+    if (busy) yield { type: 'note', text: `Waiting for the GPU — ${busy} is using it…` };
+    const release = await holdHostShared(provider.hostKey, { signal });
+    try {
+      yield* provider.adapter.stream({ ...req, model: split.model }, signal);
+    } finally {
+      release();
+    }
     return;
   }
   // A GPU model takes its turn on that machine's GPU like a workflow does: it waits while ComfyUI (pictures),
@@ -98,6 +111,20 @@ async function freeGpu(ownerId: string, modelId: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * Waits (at most maxMs) until the GPU has `bytes` free, as the server reports it (ComfyUI /system_stats). The free
+ * amount at the end; undefined when the server cannot tell.
+ */
+export async function waitVramFree(adapter: { vramFree?(): Promise<number | undefined> }, bytes: number, o: { signal?: AbortSignal; maxMs?: number; stepMs?: number } = {}): Promise<number | undefined> {
+  if (!adapter.vramFree) return undefined;
+  const until = Date.now() + (o.maxMs ?? 20_000);
+  for (;;) {
+    const free = await adapter.vramFree().catch(() => undefined);
+    if (free === undefined || free >= bytes || Date.now() >= until || o.signal?.aborted) return free;
+    await new Promise((r) => setTimeout(r, o.stepMs ?? 500));
+  }
+}
+
 /** Seconds for a timed status line ("1.4s"). */
 const secsOf = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
@@ -116,7 +143,7 @@ async function checkerRoom(ownerId: string, modelId: string): Promise<'none' | '
   const user = need(ownerId);
   const resolve = resolverFor(user);
   const provider = await resolve(split.providerId);
-  if (!provider.local || provider.exclusive === false || isDesk(split.model)) return 'none';
+  if (!provider.local || (provider.exclusive === false && !provider.sharesGpu) || isDesk(split.model)) return 'none';
   const comfyId = getChatModelSettings(ownerId).images.providerId;
   const comfy = comfyId ? await resolve(comfyId).catch(() => undefined) : undefined;
   if (!comfy || comfy.hostKey !== provider.hostKey) return 'none';
@@ -170,7 +197,10 @@ async function pictureGpuTurn(user: User, o: { signal: AbortSignal; waitMs: numb
       const f0 = Date.now();
       await freeComfy(comfyId);
       await gpuFreerFor(user)(key, comfyId, { bytes: 10500 * 1024 ** 2 }).catch(() => {});
-      o.note(`⏱ freed the GPU for the Picture check (ComfyUI and the chat models unloaded) in ${secsOf(Date.now() - f0)}`);
+      // ComfyUI's /free only sets a flag and answers at once ("freed in 0.0s" while it still held its checkpoint):
+      // wait until its free VRAM really rose.
+      const free = await waitVramFree(comfy.adapter, 10500 * 1024 ** 2, { signal: o.signal });
+      o.note(`⏱ freed the GPU for the Picture check (ComfyUI and the chat models unloaded) in ${secsOf(Date.now() - f0)}${free !== undefined ? ` — ${Math.round(free / 1024 ** 2)} MB free` : ''}`);
     }
   } catch (e) {
     give();
@@ -192,6 +222,7 @@ export function pictureCheckDepsFor(user: User): PictureCheckDeps {
       if (comfyId) await freeComfy(comfyId).catch(() => {});
       const bytes = needMb * 1024 ** 2 * 4; // ask for more than needed: free everything, not just "enough"
       for (const key of new Set([comfy?.hostKey, colibriGpuHost()].filter((k): k is string => !!k))) await gpuFreerFor(user)(key, comfyId, { bytes }).catch(() => {});
+      if (comfy) await waitVramFree(comfy.adapter, needMb * 1024 ** 2);
     },
   };
 }

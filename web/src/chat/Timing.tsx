@@ -3,6 +3,7 @@
 import type { ChatEvent, PictureVerdictEvent, TurnTiming } from '@hivemind/shared';
 import { fmtDuration, laneOf } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
+import { elapsedSince } from './turnLife';
 
 /** The time now, updated every `everyMs` (relative times and running timers stay current); false: not updated. */
 export function useNow(everyMs: number | false = 1000): number {
@@ -27,8 +28,9 @@ const clockOf = (t: number) => new Date(t).toLocaleTimeString([], { hour: '2-dig
 /** "3.2 s · finished 00:41:07 · 2 min ago", or a running timer ("⏱ 12 s…") while the step is in progress. */
 export function stepTimeText(start: number | undefined, end: number | undefined, now: number, running: boolean): string {
   if (start === undefined) return '';
-  if (end === undefined) return running ? `⏱ ${fmtDuration(now - start)}…` : '';
-  return `${fmtDuration(end - start)} · finished ${clockOf(end)} · ${ago(now - end)}`;
+  // Server times vs the browser clock: never a negative timer ("⏱ -1.5 s" while loading).
+  if (end === undefined) return running ? `⏱ ${fmtDuration(elapsedSince(start, now))}…` : '';
+  return `${fmtDuration(Math.max(0, end - start))} · finished ${clockOf(end)} · ${ago(elapsedSince(end, now))}`;
 }
 
 export function StepTime({ start, end, running, now }: { start?: number; end?: number; running?: boolean; now: number }) {

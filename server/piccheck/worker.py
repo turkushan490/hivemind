@@ -263,7 +263,9 @@ def main():
     if want.get("clip") and (refs or job.get("text")):
         run_clip(job, pics, refs, clock, results, device)
     if want.get("caption"):
-        run_caption(job, pics, clock, results, device)
+        # References need tags + CLIP; a caption for at most `captionMax` of them (6.9 s each for 10 references).
+        n = int(want.get("captionMax") or 0)
+        run_caption(job, pics[:n] if n > 0 else pics, clock, results, device)
     timing = {"device": device, "loadS": round(clock.load, 2), "perPictureS": [round(x, 2) for x in clock.per], "unloadS": round(clock.unload, 2)}
     if device == "cuda":
         timing["peakVramMb"] = round(torch.cuda.max_memory_allocated() / 2**20)

@@ -39,7 +39,7 @@ export interface PictureCheckBatch {
   refs?: string[];
   /** What the pictures must show (CLIP text similarity). */
   text?: string;
-  want?: { tags?: boolean; caption?: boolean; clip?: boolean };
+  want?: { tags?: boolean; caption?: boolean; clip?: boolean; /** Caption only the first N pictures (references). */ captionMax?: number };
   /** Only when the user chose it ("GPU busy: … CPU (slow)"). */
   cpu?: boolean;
   /** The free GPU memory the worker needs before it loads anything (else it refuses with a "vram" error). */

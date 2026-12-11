@@ -26,4 +26,9 @@ describe('externalLinks', () => {
     expect(externalLinks('<a href="/api/files/raw?path=a">a</a>')).toBe('<a href="/api/files/raw?path=a">a</a>');
     expect(externalLinks('<pre><code>https://x.y</code></pre>')).toBe('<pre><code>https://x.y</code></pre>');
   });
+  it('links bare domains as https (R5: "docs.comfy.org/changelog" was not clickable)', () => {
+    const parts = linkParts('See docs.comfy.org/changelog and modeldrops.com/x. Mail me@x.com');
+    expect(parts.filter((p) => p.href).map((p) => p.href)).toEqual(['https://docs.comfy.org/changelog', 'https://modeldrops.com/x']);
+    expect(linkParts('version 1.2.3 is out').some((p) => p.href)).toBe(false);
+  });
 });

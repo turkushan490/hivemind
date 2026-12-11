@@ -42,6 +42,21 @@ export interface PictureCheckBatch {
   want?: { tags?: boolean; caption?: boolean; clip?: boolean };
   /** Only when the user chose it ("GPU busy: … CPU (slow)"). */
   cpu?: boolean;
+  /** The free GPU memory the worker needs before it loads anything (else it refuses with a "vram" error). */
+  needMb?: number;
+}
+
+/** Peak GPU memory of a batch (measured: 9.8 GB with the caption model, the stages load one after another). */
+export const vramNeedMb = (want?: PictureCheckBatch['want']) => (want && want.caption === false ? 7000 : 10500);
+
+/** The worker refused or ran out of GPU memory (ComfyUI, Ollama or another job still holds it). */
+export class VramError extends Error {
+  constructor(
+    message: string,
+    readonly freeMb?: number,
+  ) {
+    super(message);
+  }
 }
 
 export interface PictureCheckOut {
@@ -57,6 +72,8 @@ export interface PictureCheckDeps {
   run(job: PictureCheckBatch & { device: 'cuda' | 'cpu'; models: string }, o: { signal: AbortSignal; note(t: string): void }): Promise<PictureCheckOut>;
   /** Takes the shared GPU lock (waits at most waitMs); release() gives it back. */
   gpuTurn(o: { signal: AbortSignal; waitMs: number; note(t: string): void }): Promise<GpuTurn>;
+  /** With the GPU turn held: make every other GPU user on this machine let go (Ollama models, the voice engine, ComfyUI). */
+  freeGpu?(needMb: number): Promise<void>;
   log?(line: string): void;
 }
 
@@ -147,9 +164,24 @@ export async function checkPictureBatch(
   const t0 = Date.now();
   try {
     let out: PictureCheckOut;
+    const needMb = batch.cpu ? 0 : (batch.needMb ?? vramNeedMb(batch.want));
+    const job = { ...batch, device: batch.cpu ? ('cpu' as const) : ('cuda' as const), models: PICTURE_CHECK_MODELS(), ...(needMb && { needMb }) };
     try {
-      out = await deps.run({ ...batch, device: batch.cpu ? 'cpu' : 'cuda', models: PICTURE_CHECK_MODELS() }, { signal: o.signal, note });
+      try {
+        out = await deps.run(job, { signal: o.signal, note });
+      } catch (e) {
+        // Not enough free GPU memory (it never loads into a full GPU): everything else lets go, then one more try.
+        if (!(e instanceof VramError) || !deps.freeGpu || o.signal.aborted) throw e;
+        note(`Only ${e.freeMb ?? '?'} MB GPU memory free (the check needs ~${needMb} MB) — freeing the GPU (Ollama, ComfyUI) and trying again…`);
+        await deps.freeGpu(needMb).catch(() => {});
+        await new Promise((r) => setTimeout(r, 3000));
+        out = await deps.run(job, { signal: o.signal, note });
+      }
     } catch (e) {
+      if (e instanceof VramError) {
+        remember({ at: since, pictures: batch.pictures.length, refs: batch.refs?.length ?? 0, device: 'cuda', loadS: 0, perPictureS: 0, unloadS: 0, unloadOk: true, scores: [], error: e.message.slice(0, 300) });
+        return { busy: `not enough free GPU memory for the picture check (${e.message})` };
+      }
       remember({ at: since, pictures: batch.pictures.length, refs: batch.refs?.length ?? 0, device: batch.cpu ? 'cpu' : 'cuda', loadS: 0, perPictureS: 0, unloadS: 0, unloadOk: true, scores: [], error: (e as Error).message.slice(0, 300) });
       throw e;
     }
@@ -200,6 +232,7 @@ export function runWorker(job: PictureCheckBatch & { device: 'cuda' | 'cpu'; mod
     let err = '';
     let tail = '';
     let buf = '';
+    let vram: { freeMb?: number } | undefined;
     const kill = () => child.kill('SIGKILL');
     o.signal.addEventListener('abort', kill, { once: true });
     child.stdout.on('data', (d: Buffer) => {
@@ -210,9 +243,12 @@ export function runWorker(job: PictureCheckBatch & { device: 'cuda' | 'cpu'; mod
         buf = buf.slice(i + 1);
         if (!line.startsWith('{')) continue;
         try {
-          const m = JSON.parse(line) as { event: string; text?: string } & Partial<PictureCheckOut>;
+          const m = JSON.parse(line) as { event: string; text?: string; code?: string; freeMb?: number } & Partial<PictureCheckOut>;
           if (m.event === 'log' && m.text) o.note(m.text);
-          else if (m.event === 'error') err = m.text ?? 'failed';
+          else if (m.event === 'error') {
+            err = m.text ?? 'failed';
+            if (m.code === 'vram') vram = { freeMb: m.freeMb };
+          }
           else if (m.event === 'done' && m.results && m.timing) out = { results: m.results, timing: m.timing };
         } catch {
           /* not ours */
@@ -227,6 +263,7 @@ export function runWorker(job: PictureCheckBatch & { device: 'cuda' | 'cpu'; mod
       o.signal.removeEventListener('abort', kill);
       if (o.signal.aborted) return fail(new Error('Stopped'));
       if (out) return done(out);
+      if (vram) return fail(new VramError(err, vram.freeMb));
       fail(new Error(`Picture check failed: ${err || tail.trim().split('\n').slice(-3).join(' ') || `exit ${code}`}`.slice(0, 700)));
     });
     child.stdin.end(JSON.stringify(job) + '\n');

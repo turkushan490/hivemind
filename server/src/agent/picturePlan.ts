@@ -203,6 +203,29 @@ export function findModel(name: string, list: string[]): string | undefined {
   return list.find((n) => n === name) ?? list.find((n) => base(n) === want) ?? list.find((n) => base(n).includes(want) || (want.length >= 6 && n.toLowerCase().includes(want)));
 }
 
+/** Words of a checkpoint name that never say which model the user means ("sdxl", "anime", "v170"). */
+const NOT_A_MODEL_NAME = /^(?:v\d+\w*|sdxl|sd15|xl|il|ilxl|anime|realistic|real|photo|merge|mix|model|base|final|fp16|fp8|bf16|pruned|ema|noob|noobai|illustrious|pony|flux|dmd|lightning|turbo|hyper|lcm|nsfw|sfw|vae|inpaint|refiner|detail|style)$/;
+
+/**
+ * The checkpoint the user names in the request ("…512 by 512 by using wai" → waiIllustriousSDXL): a distinctive word
+ * of its file name said as a whole word. The user's choice always comes first — the old code picked Nova Orange
+ * because the Gengar LoRA said "sdxl", although the user asked for WAI.
+ */
+export function modelNamedIn(request: string, checkpoints: string[]): string | undefined {
+  const text = ` ${request.toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `;
+  let best: { name: string; hits: number } | undefined;
+  for (const c of checkpoints) {
+    if (/inpaint|refiner|vae/i.test(c)) continue;
+    const ws = [...new Set(nameWords(c))].filter((w) => !NOT_A_MODEL_NAME.test(w) && !STOP.has(w) && !GENERIC.has(w));
+    const hits = ws.filter((w) => text.includes(` ${w} `)).length;
+    if (hits && (!best || hits > best.hits)) best = { name: c, hits };
+  }
+  return best?.name;
+}
+
+/** LoRAs of these families run on each other's checkpoints (all SDXL underneath); pony LoRAs stay on pony. */
+const loraRunsOn = (lora: Family, ck: Family) => lora === ck || (lora !== 'pony' && ck !== 'pony' && XL_LIKE.has(lora) && XL_LIKE.has(ck));
+
 /** FLUX.2 diffusion models (the unet + text encoder + VAE workflow); FLUX.1 needs other encoders and is left out. */
 const FLUX2 = /flux[-_ .]?2|klein/i;
 
@@ -250,6 +273,7 @@ export function pictureCandidates(o: {
   const sfw = o.sfw ?? true;
   const auto = autoStyle({ request: o.request, checkpoints: o.checkpoints, loras: o.loras, reference: o.reference, sfw, ...(o.named && { named: o.named }) });
   const preferred = o.preferred ? findModel(o.preferred, o.checkpoints) : undefined;
+  const asked = modelNamedIn(o.request, o.checkpoints);
   const fluxUnets = (o.unets ?? []).filter((u) => FLUX2.test(u) && !/inpaint|fill|controlnet|depth|canny/i.test(u));
   const flux = fluxUnets.map((u) => flux2Style(u, { clips: o.clips, vaes: o.vaes, ...o.flux }));
   const loras = auto.style?.loras;
@@ -258,7 +282,12 @@ export function pictureCandidates(o: {
   let note = auto.note;
   let first: PictureStyle | undefined = o.given ?? auto.style;
   if (!o.given) {
-    if (o.agentChooses === false && preferred) {
+    if (asked) {
+      // The user named the model: it draws, with the fitting LoRA when that LoRA runs on it.
+      const fits = !!lFam && loraRunsOn(lFam, familyOf(asked));
+      first = { model: asked, ...(fits && loras && { loras }) };
+      note = `using ${short(asked)}, the model you asked for${loras ? (fits ? ` + LoRA ${loras.map((l) => short(l.name)).join(' + ')}` : ` — the fitting LoRA is for ${lFam}, so it is left out`) : ''}`;
+    } else if (o.agentChooses === false && preferred) {
       // Fixed model: the preferred one, with the fitting LoRA only when it is of the same (or a close SDXL) family.
       const pf = familyOf(preferred);
       const fits = lFam && (lFam === pf || (XL_LIKE.has(lFam) && XL_LIKE.has(pf)));
@@ -266,6 +295,10 @@ export function pictureCandidates(o: {
       note = `using the preferred model ${short(preferred)} (the agent does not choose)${loras && !fits ? ` — the fitting LoRA is for ${lFam}, so it is left out` : ''}`;
     } else if (o.reference && flux.length) {
       first = flux[0];
+    } else if (loras && lFam && preferred && auto.style?.model !== preferred && loraRunsOn(lFam, familyOf(preferred))) {
+      // The LoRA runs on the preferred model (WAI Illustrious; SDXL LoRAs too — it is SDXL underneath): that one draws.
+      first = { model: preferred, loras };
+      note = `${auto.note.split(' — ')[0]} — made for ${lFam}, so it runs on ${short(preferred)}, the preferred picture model`;
     } else if (!auto.style?.loras?.length && preferred && !(wantsPhoto && !/realis|photo/i.test(preferred))) {
       // No LoRA fits: the preferred model (WAI Illustrious) draws it.
       first = { model: preferred };
@@ -274,10 +307,18 @@ export function pictureCandidates(o: {
   }
   const out: PictureStyle[] = [];
   const add = (s: PictureStyle | undefined) => {
-    if (s && !out.some((x) => x.model === s.model && (x.arch ?? 'checkpoint') === (s.arch ?? 'checkpoint'))) out.push(s);
+    if (s && !out.some((x) => styleKey(x) === styleKey(s))) out.push(s);
   };
   add(first);
+  // Then the same model with another LoRA, and without one (a LoRA can be what makes it look wrong).
+  if (first && first.arch !== 'flux2' && first.loras?.length) {
+    const ff = familyOf(first.model);
+    const other = matchLoras(o.request, o.loras).find((m) => !first!.loras!.some((l) => l.name === m.lora.name) && !HELPER.test(short(m.lora.name)) && loraRunsOn(m.lora.family, ff));
+    if (other) add({ model: first.model, loras: [{ name: other.lora.name, strength: 0.9 }] });
+    add({ model: first.model });
+  }
   const fam = first ? familyOfStyle(first) : lFam;
+  if (preferred && first?.model !== preferred) add({ model: preferred, ...(loras && lFam && loraRunsOn(lFam, familyOf(preferred)) && { loras }) });
   const pick = { request: o.request, sfw };
   const ranked = [...o.checkpoints].filter((c) => !/inpaint|refiner|vae/i.test(c)).sort((a, b) => suits(b, o.request, sfw) - suits(a, o.request, sfw) || a.localeCompare(b));
   // Same family as the first (the LoRA keeps working on these).
@@ -291,12 +332,18 @@ export function pictureCandidates(o: {
   return { ...auto, note, list: out.slice(0, o.max ?? 6) };
 }
 
+/** One model + LoRA recipe (two candidates with the same model but other LoRAs are different tries). */
+export const styleKey = (s: PictureStyle) => `${s.arch ?? 'checkpoint'}|${s.model}|${(s.loras ?? []).map((l) => l.name).join('+')}`;
+
 /** "waiIllustriousSDXL_v170 (illustrious checkpoint)" / "flux-2-klein-9b (FLUX.2 unet workflow)". */
-export const styleLabel = (s: PictureStyle) => `${short(s.model).replace(/\.safetensors$/, '')} (${s.arch === 'flux2' ? 'FLUX.2 unet workflow' : `${familyOf(s.model) === 'other' ? 'checkpoint' : `${familyOf(s.model)} checkpoint`}`})`;
+export const styleLabel = (s: PictureStyle) =>
+  `${short(s.model).replace(/\.safetensors$/, '')} (${s.arch === 'flux2' ? 'FLUX.2 unet workflow' : `${familyOf(s.model) === 'other' ? 'checkpoint' : `${familyOf(s.model)} checkpoint`}`}${
+    s.arch === 'flux2' ? '' : s.loras?.length ? ` + LoRA ${s.loras.map((l) => short(l.name).replace(/\.safetensors$/, '')).join(' + ')}` : ', no LoRA'
+  })`;
 
 /** A character / creature / style name in the request that a LoRA could exist for ("Snorlax", "Hatsune Miku"). */
 export function namedSubject(request: string): string | undefined {
-  const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No)$/;
+  const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No|Check|Online|ComfyUI|Comfy|LoRA|Lora|Loras|LoRAs|WAI|Wai|Flux|FLUX|Illustrious|Pony|SDXL|Ask|Hey|If|Tell|Website|Site)$/i;
   for (const m of request.matchAll(/\b([A-Z][\w'-]{2,}(?:\s+[A-Z][\w'-]{2,})?)/g)) {
     const name = m[1].trim();
     const first = name.split(/\s+/)[0];
@@ -348,6 +395,10 @@ export interface PictureJobResult {
   style?: PictureStyle;
   /** The test picture never passed: the batch was not made. */
   testFailed?: boolean;
+  /** Pictures whose check gave no verdict (checker failed / GPU busy): made, but NOT counted as good. */
+  unchecked: JobPicture[];
+  /** The models it switched to (after errors or wrong pictures), in order. */
+  switched: string[];
 }
 
 const has = (problems: string[], rx: RegExp) => problems.some((p) => rx.test(p));
@@ -426,15 +477,25 @@ export async function runPictureJob(
   const good: (JobPicture | undefined)[] = new Array(want).fill(undefined);
   const failed = new Map<number, { pic: JobPicture; problems: string[] }>();
   const replaced: JobPicture[] = [];
+  const unchecked: JobPicture[] = [];
+  const switched: string[] = [];
+  // Each picture gets 3 tries at most per model, like the test picture.
+  const tried = new Map<number, number>();
   let renders = 0;
   // Two wrong pictures in a row on one model: the next model is tried (with the fallback).
   let wrongInRow = 0;
   let extraTries = 0;
+  // Room for a few re-makes, never an endless loop (a model switch adds room for the new model's own tries).
+  let budget = want + Math.max(2, Math.ceil(want / 2)) + (want >= 2 ? tries - 1 : 0);
   const switchModel = (why: string): boolean => {
     const next = d.fallback?.(why, style);
     if (!next) return false;
     style = next;
     wrongInRow = 0;
+    switched.push(next.model);
+    budget += Math.min(want, 2) + 1;
+    // The new model gets its own tries for every slot that is not good yet.
+    tried.clear();
     return true;
   };
   /** One render; a model that fails (error, missing file) is swapped for the next candidate by itself. */
@@ -447,21 +508,30 @@ export async function runPictureJob(
       }
     }
   };
-  // Room for a few re-makes, never an endless loop.
-  const budget = want + Math.max(2, Math.ceil(want / 2)) + (want >= 2 ? tries - 1 : 0);
   const learn = (slot: number, pic: JobPicture, v: Verdict) => {
     const problems = v.problems.length ? v.problems : ['does not show what was asked'];
     const l = learnFrom(problems, style, fix);
     style = l.style ?? style;
-    if (++wrongInRow >= 2 && switchModel('made 2 wrong pictures in a row')) {
-      extraTries++;
-      return `${l.note}; another model`;
-    }
-    learned.push(`picture ${pic.n}: ${problems.join('; ')} → ${l.note}`);
     const old = failed.get(slot);
     if (old) replaced.push(old.pic);
     failed.set(slot, { pic, problems });
+    if (++wrongInRow >= 2 && switchModel('made 2 wrong pictures in a row')) {
+      extraTries++;
+      learned.push(`picture ${pic.n}: ${problems.join('; ')} → another model: ${short(style?.model ?? '')}`);
+      return `${l.note}; switching to another model (${short(style?.model ?? '')}${style?.loras?.length ? ` + ${style.loras.map((x) => short(x.name)).join(' + ')}` : ', no LoRA'})`;
+    }
+    learned.push(`picture ${pic.n}: ${problems.join('; ')} → ${l.note}`);
     return l.note;
+  };
+  /** No verdict (the checker failed or the GPU stayed busy): kept, but never counted as a good picture. */
+  const notChecked = (slot: number, pic: JobPicture) => {
+    unchecked.push(pic);
+    good[slot] = pic;
+    const old = failed.get(slot);
+    if (old) {
+      replaced.push(old.pic);
+      failed.delete(slot);
+    }
   };
   const passed = (slot: number, pic: JobPicture) => {
     wrongInRow = 0;
@@ -484,7 +554,8 @@ export async function runPictureJob(
       renders++;
       const v = await d.check(pic).catch((): Verdict => ({ problems: [] }));
       if (v.ok !== false) {
-        passed(0, pic);
+        if (v.ok === true) passed(0, pic);
+        else notChecked(0, pic);
         d.note(`Test picture ${pic.n} passed${t > 1 ? ` on try ${t}` : ''} — making the other ${want - 1} with these settings`);
         break;
       }
@@ -493,16 +564,14 @@ export async function runPictureJob(
     }
     if (!good[0]) {
       if (!d.signal.aborted) d.note(`The test picture failed ${tries} times — not making the other ${want - 1} with settings that do not work`, true);
-      return { good: [], bad: [...failed.values()], replaced, learned, style, testFailed: true };
+      return { good: [], bad: [...failed.values()], replaced, learned, style, testFailed: true, unchecked, switched };
     }
     start = 1;
   }
 
   const queue = Array.from({ length: want - start }, (_, i) => i + start);
-  // Each picture gets 3 tries at most, like the test picture.
-  const tried = new Map<number, number>();
   const goodCount = () => good.filter(Boolean).length;
-  const done = () => ({ good: good.filter((p): p is JobPicture => !!p), bad: [...failed.values()], replaced, learned, style });
+  const done = (): PictureJobResult => ({ good: good.filter((p): p is JobPicture => !!p && !unchecked.includes(p)), bad: [...failed.values()], replaced, learned, style, unchecked, switched });
   const wrong = (slot: number, pic: JobPicture, v: Verdict) => {
     const change = learn(slot, pic, v);
     if (renders < budget && (tried.get(slot) ?? 0) < tries) {
@@ -529,7 +598,8 @@ export async function runPictureJob(
       const vs = await d.checkAll!(batch.map((b) => b.pic)).catch((): Verdict[] => []);
       batch.forEach((b, i) => {
         const v = vs[i] ?? { problems: [] };
-        if (v.ok !== false) passed(b.slot, b.pic);
+        if (v.ok === true) passed(b.slot, b.pic);
+        else if (v.ok === undefined) notChecked(b.slot, b.pic);
         else wrong(b.slot, b.pic, v);
       });
     }
@@ -553,7 +623,7 @@ export async function runPictureJob(
     const c: Promise<void> = d
       .check(pic)
       .catch((): Verdict => ({ problems: [] }))
-      .then((v) => (v.ok !== false ? passed(slot, pic) : wrong(slot, pic, v)))
+      .then((v) => (v.ok === true ? passed(slot, pic) : v.ok === undefined ? notChecked(slot, pic) : wrong(slot, pic, v)))
       .finally(() => pending.delete(c));
     pending.add(c);
   }

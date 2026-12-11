@@ -14,7 +14,8 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
 import { chatBehaviorOf, chatModeOf, chatPreset, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
-import { mainFamily, namedSubject, pictureCandidates, runPictureJob, styleLabel, type PictureCandidates } from './picturePlan.js';
+import { reasonOf } from './chatTools.js';
+import { mainFamily, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, type PictureCandidates } from './picturePlan.js';
 import { commonTags, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
@@ -38,6 +39,12 @@ export interface ChatTurnInput {
    * what they make after the turn is over comes here once they settle, to be added to the saved answer.
    */
   onLate?(events: ChatEvent[]): void;
+}
+
+/** The projects a turn may open: named in `text` (the request and the recent chat) or attached (`ids`). */
+export interface ProjectScope {
+  text: string;
+  ids: string[];
 }
 
 /** What a Continue turn knows about the turn it picks up (built from that turn's stored events). */
@@ -73,7 +80,18 @@ export function continueFrom(request: Pick<ChatTurnMessage, 'text'>, turn: ChatT
     else if (e.type === 'job') jobs.set(e.id, { name: e.name, status: e.status, detail: e.detail });
   }
   const pics = events.filter((e): e is Extract<ChatEvent, { type: 'image' }> => e.type === 'image');
-  const madeImages = pics.length || turn.images?.length || 0;
+  // Pictures whose LAST check said wrong are not "made": a Continue remakes them (it used to say "All 1 picture was
+  // already made — nothing left to make" after 3 wrong Gengar pictures).
+  const last = new Map<number, boolean>();
+  for (const e of events)
+    if (e.type === 'watch') {
+      const m = e.note.match(/\bPicture (\d+)(?::| is| \(| —)/i);
+      if (!m) continue;
+      if (/✕ WRONG|\(wrong\)| is wrong/i.test(e.note)) last.set(Number(m[1]), false);
+      else if (/✓|\(looks right\)|passed/i.test(e.note)) last.set(Number(m[1]), true);
+    }
+  const wrong = [...last.values()].filter((ok) => !ok).length;
+  const madeImages = Math.max(0, (pics.length || turn.images?.length || 0) - wrong);
   const prompts = promptBlocks(turn.text ?? '');
   const reason = turnUnfinished({ ...turn, role: 'assistant', events }) ?? 'It stopped before the work was finished.';
   const lines: string[] = [`Why it stopped: ${reason}`];
@@ -211,7 +229,7 @@ export interface ChatAgentDeps {
   designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
   loopGuard?(): LoopChecker;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
-  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
+  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; scope?: ProjectScope; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
   /** Size in bytes of a model (to tell the user how big a load is), if known. */
   modelSize?(ownerId: string, modelId: string): Promise<number | undefined>;
   /** The chat's own memory (one fact per file + an index): a locked chat sees the locked facts, an unlocked chat both. */
@@ -473,7 +491,7 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 - level "easy": greetings, small talk, thanks, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts. "hard": long reasoning, code, websites/projects/apps, analysis, research, difficult or multi-step tasks. "keep going"/"continue" = the same level as the task it continues.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.
 - unclear: when the message is messy (dictated speech, run-on sentences, misheard names like "form facts" for "Fun Facts"), mixes several requests in a confusing order, or it is not clear WHAT is wrong or WHAT exactly to do: say in one short line what is unclear; otherwise "". When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question repeats back what you understood as a short numbered list of tasks and asks whether that is right (and asks about the unclear part), buttons like "Yes, do all of it", "Only 1", "Only 2". Not when the assistant's last message was already a question.
-- tasks: for work with tools (fixing or building a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task in the user's meaning ("make the game work", not "make the game run at the same time"). One problem, or anything else: [].
+- tasks: for work with tools (fixing or building a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task in the user's meaning ("make the game work", not "make the game run at the same time"). Parts that depend on each other are ONE task, never separate: checking, verifying, styling or testing what another part makes ("make a site with 6 Gengar pictures", "check the pictures are Gengar", "make it Gengar styled" = one task). One problem, or anything else: [].
 - files: one list per task (same order): the files that task will change, e.g. [["index.html","style.css"],["game.html","game.js"]]. Unknown: [].
 - steps: for "answer" work with tools (build or change a game, site, app, files, pictures for it): 2-6 short steps in order, in plain words the user understands, e.g. ["Make the berry and Snorlax sprites","Write the game logic","Test it in the browser"]. Anything else: [].`;
 
@@ -691,6 +709,68 @@ export interface PictureVerdict {
 export type CheckerTurn = { kind: 'none' } | { kind: 'busy'; holder: string } | { kind: 'gpu'; release(): Promise<void> };
 
 /** The question when the GPU stays busy for the picture checks. */
+/** Spoken / mistyped names of ComfyUI ("ConfuY", "comfy ui", "konfyui") written as "ComfyUI". */
+export const comfyName = (t: string) => t.replace(/\b(?:c|k)o[mn]f[iy]?\s?u[iy]?\b|\bconf[uy]+\b|\bcomfy\s+ui\b/gi, 'ComfyUI');
+
+/**
+ * The lines under the pictures of a picture turn: per picture its score and verdict, what was wrong and what was changed
+ * (and with which model), then the picture to use — or, when none passed, a question: another model, keep the best, or
+ * stop. Never a silent "done": a picture below the pass mark is never called good.
+ */
+export function pictureSummary(
+  r: { good: { n: number }[]; bad: { pic: { n: number }; problems: string[] }[]; replaced: { n: number }[]; unchecked: { n: number }[]; learned: string[]; switched: string[] },
+  verdicts: Map<number, PictureVerdict>,
+  madeWith: Map<number, import('./chatImages.js').PictureStyle>,
+  want: number,
+): { text: string; ask?: string; best?: { n: number; score?: number } } {
+  const ns = [...new Set([...verdicts.keys(), ...madeWith.keys()])].sort((a, b) => a - b);
+  const change = new Map<number, string>();
+  for (const l of r.learned) {
+    const m = l.match(/^picture (\d+): .*? → (.+)$/);
+    if (m) change.set(Number(m[1]), m[2]);
+  }
+  const unchecked = new Set(r.unchecked.map((p) => p.n));
+  const good = new Set(r.good.map((p) => p.n));
+  const lines = ns.map((n) => {
+    const v = verdicts.get(n);
+    const score = v?.score !== undefined ? `${v.score}%` : '';
+    const what = good.has(n) ? '✓ good' : unchecked.has(n) || !v || v.ok === undefined ? `not checked${v?.busy ? ' (GPU busy)' : ''}` : '✕ wrong';
+    const why = v?.ok === false && v.problems.length ? `: ${v.problems.slice(0, 3).join(', ')}` : '';
+    const fix = change.get(n) ? ` → next try: ${change.get(n)}` : '';
+    const st = madeWith.get(n);
+    return `- Picture ${n} — ${[score, what].filter(Boolean).join(', ')}${why}${fix}${st ? ` _(${styleLabel(st)})_` : ''}`;
+  });
+  const scored = ns.map((n) => ({ n, score: verdicts.get(n)?.score })).filter((x) => x.score !== undefined) as { n: number; score: number }[];
+  const pick = (xs: { n: number; score?: number }[]) => [...xs].sort((a, b) => (b.score ?? -1) - (a.score ?? -1))[0];
+  const bestGood = pick([...good].map((n) => ({ n, score: verdicts.get(n)?.score })));
+  const closest = pick(scored);
+  const out = [`**Pictures** (checked against the references; ✓ = passed the check):`, ...lines];
+  if (r.switched.length) out.push(`Switched model after wrong pictures: ${r.switched.map((m) => m.split(/[\\/]/).pop()!.replace(/\.safetensors$/, '')).join(' → ')}.`);
+  if (good.size >= want) {
+    out.push(`**Use:** picture${good.size > 1 ? 's' : ''} ${[...good].join(', ')}${good.size > 1 && bestGood ? ` — the best is picture ${bestGood.n}${bestGood.score !== undefined ? ` (${bestGood.score}%)` : ''}` : ''}.${r.replaced.length ? ` Pictures ${r.replaced.map((p) => p.n).join(', ')} were wrong and made again.` : ''}`);
+    return { text: out.join('\n') };
+  }
+  if (!good.size && !r.bad.length && unchecked.size) {
+    out.push(`The pictures were made but could not be checked — look at them yourself.`);
+    return { text: out.join('\n') };
+  }
+  const best = bestGood ?? closest;
+  out.push(
+    good.size
+      ? `**Only ${good.size} of ${want} passed** (${[...good].join(', ')}).`
+      : `**None passed the check** after ${ns.length} tr${ns.length > 1 ? 'ies' : 'y'}${best ? ` — the closest is picture ${best.n}${best.score !== undefined ? ` (${best.score}%)` : ''}` : ''}.`,
+  );
+  return {
+    text: out.join('\n'),
+    ask: `${good.size ? `Only ${good.size} of ${want} pictures passed.` : `I couldn't get it right${best ? ` (closest: picture ${best.n}${best.score !== undefined ? `, ${best.score}%` : ''})` : ''}.`} Try again with another model or LoRA, keep the best one, or stop?`,
+    ...(best && { best }),
+  };
+}
+
+/** The buttons after a picture job whose pictures never passed the check. */
+export const RETRY_CHOICES = ['Try another model or LoRA', 'Keep the best one', 'Stop here'];
+const RETRY_RX = /^(?:try (?:again with )?(?:an)?other (?:model|lora)|another model|other model|andere? model)/i;
+
 export const GPU_QUESTION = 'GPU busy — wait, check on the CPU (slow), or skip the check?';
 /** The "not finished" line for pictures the GPU could not check. */
 export const gpuBusyLine = (holder: string, pics: number[]) =>
@@ -1163,6 +1243,25 @@ export function confirmedTasks(tasks: string[], answer: string): number[] | unde
   return undefined;
 }
 
+const PICTURE_TASK = /\b(?:pictures?|images?|photos?|drawings?|render|lora|illustrations?|art(?:work)?)\b/i;
+const FOLLOW_UP_TASK = /^(?:also\s+)?(?:verify|check|ensure|make sure|confirm|test|validate|review|compare|style|theme|polish|look)\b|\b(?:styled?|themed?)\b|\bis (?:really|correct)\b|\bare (?:really|correct)\b/i;
+
+/**
+ * Tasks that are not really separate: picture work (make, check, style the pictures) belongs together, and a task that
+ * checks, verifies or styles what another one makes is folded into it. Two independent fixes stay two jobs.
+ */
+export function mergeDependentTasks(tasks: string[]): string[] {
+  if (tasks.length < 2) return tasks;
+  // Pictures are involved: the whole request is one piece of work (the site needs the pictures; the check needs them).
+  if (tasks.some((t) => PICTURE_TASK.test(t)) && tasks.every((t) => PICTURE_TASK.test(t) || FOLLOW_UP_TASK.test(t))) return [tasks.join('; ')];
+  const out: string[] = [];
+  for (const t of tasks) {
+    if (out.length && FOLLOW_UP_TASK.test(t)) out[out.length - 1] = `${out[out.length - 1]}; ${t}`;
+    else out.push(t);
+  }
+  return out;
+}
+
 /** The task one parallel job gets: its own problem, what the others do, its files, and how to work (test, read, fix, test). */
 export function jobPrompt(text: string, tasks: string[], i: number, files?: { mine: string[]; theirs: { job: number; file: string }[] }): string {
   const others = tasks.filter((_, k) => k !== i);
@@ -1349,7 +1448,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
   const { ownerId, chat, signal } = input;
   const cont = input.continueFrom;
   // A Continue turn works on the original request (its own message is just "▶ Continue").
-  const text = cont ? cont.request : input.message.text ?? '';
+  // "ConfuY", "comfy ui", "confyui" are ComfyUI (the picture tool), never a model or LoRA to search for.
+  const text = comfyName(cont ? cont.request : (input.message.text ?? ''));
   const lock = chat.lock === 'unlocked' ? 'unlocked' : 'locked';
   let answer = '';
   let model = '';
@@ -1360,6 +1460,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
   let verified: boolean | undefined;
   // A turn that could not finish asks what to do (buttons) instead of just ending.
   let stuckButtons: string[] | undefined;
+  // Set when a picture job never passed: "Try another model or LoRA" picks it up with these prompts.
+  let pictureRetry: NonNullable<ChatTurnMessage['meta']>['pictureRetry'];
   // The agent asked the user itself (ask_user): the question's choices go on the final message.
   let askedUser: { question: string; buttons: string[] } | undefined;
   try {
@@ -1386,6 +1488,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const lastAssistant = [...input.history].reverse().find((m) => m.role === 'assistant');
     // The answer to "GPU busy — wait, check on the CPU (slow), or skip the check?" from the turn before.
     const gpuAnswer = !cont && !input.job ? gpuChoice(lastAssistant, text) : undefined;
+    // "Try another model or LoRA" after a picture job that never passed: the same prompts again, on models not used yet.
+    const retry = !cont && !input.job && lastAssistant?.meta?.pictureRetry && RETRY_RX.test(text.trim()) ? lastAssistant.meta.pictureRetry : undefined;
     const prevUser = [...input.history].reverse().find((m) => m.role === 'user' && m.id !== input.message.id);
     const stopped = keepGoing && !before && prevUser ? deps.progress?.load(`${chat.id}:${prevUser.id}`) : undefined;
     const progress: TurnProgress = { ...(before?.helpers && { helpers: before.helpers }), tools: [...(before?.tools ?? stopped?.tools ?? [])] };
@@ -1408,6 +1512,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     let plan = fallback;
     const dictated = !asked && looksDictated(text);
     if (input.job) plan = { level: input.job.level, action: 'answer', count: 1, why: `job ${input.job.index} of ${input.job.of}` };
+    else if (retry) plan = { level: 'normal', action: 'images', count: retry.prompts.length, why: 'trying another model or LoRA' };
     else try {
       const recent = recentConversation(input.history);
       // The planner never makes the user wait in silence: a status every few seconds, and after plannerMs the keyword
@@ -1459,7 +1564,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const goAhead = !input.job && !cont && lastAsked && isGoAhead(text);
     if (goAhead) yield { type: 'say', text: 'Starting now.' };
     // Continue: never ask first and never split into new jobs — one agent picks up what is left.
-    let reusePrompts: string[] | undefined;
+    let reusePrompts: string[] | undefined = retry?.prompts.length ? retry.prompts : undefined;
     if (cont) {
       plan = { level: plan.level, action: plan.action === 'images' ? 'images' : 'answer', count: plan.count, ...(plan.skills === false && { skills: false }), why: `continuing a turn that stopped (${plan.why})` };
       if (plan.action === 'images') {
@@ -1581,6 +1686,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     if (asked?.askedTasks && confirmed) {
       jobTasks = confirmed.map((i) => asked.askedTasks![i]);
       jobFiles = confirmed.map((i) => asked.askedFiles?.[i] ?? taskFiles(asked.askedTasks![i]));
+    }
+    // Parts that depend on each other (check/verify/style what another part makes, pictures for the site) are one job:
+    // three Gengar jobs each searched references, picked models and made pictures — triple work, and OOM on the GPU.
+    {
+      const merged = mergeDependentTasks(jobTasks);
+      if (merged.length < jobTasks.length) {
+        yield { type: 'watch', level: 'info', note: `🔗 ${jobTasks.length} parts depend on each other (${jobTasks.map((t, i) => `${i + 1}) ${t}`).join(' · ')}) — ${merged.length > 1 ? `${merged.length} jobs` : 'one job'} instead of ${jobTasks.length}. Why: checking or styling what another part makes is not a separate problem.` };
+        jobFiles = merged.map((t) => taskFiles(t));
+        jobTasks = merged;
+      }
     }
     const jobLevel: ChatLevel = confirmed && level === 'easy' ? 'normal' : level;
     if (!input.job && (plan.action === 'answer' || confirmed) && (jobTasks.length >= 2 || (confirmed && jobTasks.length)) && jobLevel !== 'easy' && deps.tools) {
@@ -1773,7 +1888,13 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       write: (prompt: string, sig: AbortSignal) =>
         collect(deps, ownerId, coder ?? model, { model: coder ?? model, think: false, temperature: 0.2, maxTokens: 16000, messages: [{ role: 'system', content: CODER_SYSTEM }, { role: 'user', content: prompt }] }, sig),
     };
-    const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode }) : [];
+    // The projects this request may touch: attached ones, ones it names, ones the chat worked on (and new ones it makes)
+    // — a new Gengar site went looking in "Mew_Pokemon_Site" and "main site make".
+    const projectScope: ProjectScope = {
+      text: [workText, ...input.history.slice(-12).map((m) => `${m.text}\n${((m as { events?: ChatEvent[] }).events ?? []).map((e) => (e.type === 'tool' ? `${e.name} ${e.link ?? ''}` : '')).join('\n')}`)].join('\n').slice(-40_000),
+      ids: input.attachments.filter((a) => a.kind === 'project').map((a) => (a as { id?: string }).id ?? '').filter(Boolean),
+    };
+    const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope }) : [];
     // A job running next to others may not write their files. ('let': an escalation (B) rebuilds the tools for the stronger model.)
     let tools = input.job?.theirs?.length ? guardJobWrites(allTools, input.job.theirs) : allTools;
     // A model that could not call tools earlier: work that needs tools goes straight to one that can.
@@ -1813,6 +1934,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // Jobs that run NEXT to the agent (pictures in ComfyUI): it starts them, keeps working, and is told when they are done.
     type BgJob = { id: string; name: string; status: 'running' | 'done' | 'error'; pictures: ChatPicture[]; detail?: string; checks: string[]; told?: boolean; promise: Promise<void> };
     const bgJobs: BgJob[] = [];
+    // Every picture job of this turn: its result, each picture's verdict and model — for the summary under the answer.
+    const picJobs: { r: Awaited<ReturnType<typeof runPictureJob>>; want: number; prompts: string[]; request: string }[] = [];
+    const turnVerdicts = new Map<number, PictureVerdict>();
+    const turnMadeWith = new Map<number, import('./chatImages.js').PictureStyle>();
     const bgEvents: ChatEvent[] = [];
     // What the agent hears about finished jobs (with the picture checks): once per job, as soon as it is done.
     const jobReport = (list: BgJob[]) => {
@@ -2115,6 +2240,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       style?: import('./chatImages.js').PictureStyle;
       /** The next models to switch to when this one fails (best first, the used one included). */
       candidates?: import('./chatImages.js').PictureStyle[];
+      /** Models the user asked not to use again ("Try another model or LoRA"). */
+      avoid?: string[];
       triggers: string[];
       subject: string;
       refN?: number;
@@ -2127,6 +2254,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       const render = (prompt: string, st: import('./chatImages.js').PictureStyle | undefined) =>
         new Promise<ChatPicture>((resolve, reject) => {
           let got: ChatPicture | undefined;
+          const t0 = Date.now();
           deps.makeImages!({
             ownerId,
             chat,
@@ -2142,6 +2270,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               madeImages.push(img);
               got = { n: chatPictures.length + 1, path: img.path, prompt: img.prompt };
               chatPictures.push(got);
+              o.note(`⏱ Picture ${got.n} rendered in ${((Date.now() - t0) / 1000).toFixed(1)}s (ComfyUI${st ? `, ${styleLabel(st)}` : ''}) — started ${new Date(t0).toISOString().slice(11, 19)}`);
               o.onPicture(got, img, st);
             },
           }).then(() => (got ? resolve(got) : reject(new Error('ComfyUI gave no picture'))), reject);
@@ -2161,11 +2290,13 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           }
         : undefined;
       // Switching just works: the next candidate (its own family's workflow) when a model errors or makes wrong pictures.
-      const tried = new Set<string>(o.style ? [o.style.model] : []);
+      // Keyed by model AND LoRAs: the same model without the LoRA (or with another one) is a new try.
+      const tried = new Set<string>(o.style ? [styleKey(o.style)] : []);
+      for (const m of o.avoid ?? []) for (const c of o.candidates ?? []) if (c.model === m) tried.add(styleKey(c));
       const fallback = (why: string, failed: import('./chatImages.js').PictureStyle | undefined) => {
-        const next = (o.candidates ?? []).find((c) => !tried.has(c.model));
+        const next = (o.candidates ?? []).find((c) => !tried.has(styleKey(c)));
         if (!next) return undefined;
-        tried.add(next.model);
+        tried.add(styleKey(next));
         o.note(`${failed ? styleLabel(failed).split(' (')[0] : 'The picture model'} ${why} — switching to ${styleLabel(next)}`, true);
         return guardCreature(next, o.subject, [], sfw).style ?? next;
       };
@@ -2258,12 +2389,14 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               note,
               onStatus: (t) => bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: t }),
               onPicture: (pic, img, st) => {
+                if (st) turnMadeWith.set(pic.n, st);
                 job.pictures.push(pic);
                 recipes.set(pic.n, { style: st, subject });
                 bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt });
                 bgEvents.push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
               },
               onCheck: (pic, v) => {
+                turnVerdicts.set(pic.n, v);
                 noteVerdict(pic.n, v);
                 const line = verdictText(pic.n, v);
                 job.checks.push(line);
@@ -2276,6 +2409,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   wrongPics.delete(p.n);
                   uncheckedPics.delete(p.n);
                 }
+                picJobs.push({ r, want: prompts.length, prompts: [...prompts], request: `${subject}\n${text}`.trim() });
                 if (r.style) lastStyle = { style: r.style, subject };
                 for (const p of [...r.good, ...r.bad.map((b) => b.pic)]) recipes.set(p.n, { style: r.style ?? style, subject });
                 if (r.learned.length) job.checks.push(`What the checks taught (already used for the next pictures): ${r.learned.join(' | ')}`);
@@ -2325,9 +2459,20 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   const paths = await pc.references!(ownerId, chat, subject, Math.max(3, Math.min(12, Number(a.count) || 10)), signal);
                   if (!paths.length) return { text: `No reference pictures found for "${subject}" — write the prompt from what you know.` };
                   watch(`${paths.length} reference pictures of ${subject} saved in the chat — reading them in one batch (tags + caption)…`);
-                  const out = await pc.check(ownerId, { pictures: paths, text: subject, want: { tags: true, caption: true } }, { signal, waitMs: gpuWait, note: (t) => watch(t) });
                   const names = paths.map((p) => p.split('/').pop()).join(', ');
-                  if ('busy' in out) return { text: `${paths.length} reference pictures saved (${names}), but the GPU stayed busy (${out.busy}), so they could not be read — write the prompt from what you know.` };
+                  // The search worked even when reading them fails: keep the references (new pictures are still
+                  // compared with them by CLIP) and say plainly which step failed and why.
+                  refSet = { subject, paths, common: [], prompt: '' };
+                  let out: PictureCheckOut | { busy: string };
+                  try {
+                    out = await pc.check(ownerId, { pictures: paths, text: subject, want: { tags: true, caption: true } }, { signal, waitMs: gpuWait, note: (t) => watch(t) });
+                  } catch (e) {
+                    if (signal.aborted) throw e;
+                    const why = (e as Error).message.replace(/^Picture check failed:\s*/, '').slice(0, 300);
+                    watch(`The ${paths.length} references were found and saved, but reading them (tags + caption) failed: ${why}`, true);
+                    return { text: `${paths.length} reference pictures of ${subject} found and saved in this chat (${names}). Reading them (tags + caption) failed: ${why}. Write the prompt from what you know (Danbooru tags); new pictures are still compared with these references.` };
+                  }
+                  if ('busy' in out) return { text: `${paths.length} reference pictures of ${subject} found and saved (${names}), but reading them (tags + caption) could not start: ${out.busy}. Write the prompt from what you know; new pictures are still compared with these references.` };
                   const common = commonTags(out.results);
                   const prompt = promptFromTags(subject, common, { sfw });
                   refSet = { subject, paths, common, prompt };
@@ -2543,7 +2688,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     if (said) yield { type: 'say', text: said };
     // Continue of a picture turn whose prompts are all written: no model call, only the missing pictures are made.
     if (reusePrompts) {
-      answer = `Making the ${reusePrompts.length} missing picture${reusePrompts.length > 1 ? 's' : ''} (${cont!.madeImages} ${cont!.madeImages === 1 ? 'was' : 'were'} already made) with the prompts written before.`;
+      answer = retry
+        ? `Trying again with another model or LoRA (not ${retry.models.map((m) => m.split('/').pop()).join(', ')}), with the same prompt${reusePrompts.length > 1 ? 's' : ''}.`
+        : `Making the ${reusePrompts.length} missing picture${reusePrompts.length > 1 ? 's' : ''} (${cont!.madeImages} ${cont!.madeImages === 1 ? 'was' : 'were'} already made) with the prompts written before.`;
       yield { type: 'token', text: answer };
     }
     // B — ESCALATE ON A BAD RESULT. Run the answer; if it fails the skill check or claims work it never ran (see C),
@@ -3118,7 +3265,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         const paths = runnable.map((j) => `${String(j.args.project ?? '')}|${String(j.args.path ?? '')}`);
         const together = runnable.length > 1 && !runnable.some((j) => j.c.name === 'create_project') && new Set(paths).size === paths.length;
         if (together) yield { type: 'status', text: `Running ${runnable.length} tool calls at the same time…` };
+        const began = new Map<(typeof jobs)[number], number>();
         const runOne = async (j: (typeof jobs)[number]) => {
+          if (!began.has(j)) began.set(j, Date.now());
           try {
             return { ok: true as const, r: await j.tool!.run(j.args, signal) };
           } catch (e) {
@@ -3126,13 +3275,18 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             return { ok: false as const, e: e as Error };
           }
         };
+        const timeOf = (j: (typeof jobs)[number]) => {
+          const t = began.get(j) ?? Date.now();
+          return { at: new Date(t).toISOString(), ms: Date.now() - t };
+        };
         const outcomes = new Map<(typeof jobs)[number], Awaited<ReturnType<typeof runOne>>>();
         let stepProgress = false;
         const openBefore = todo.open().length;
         const doneBefore = todo.items.filter((i) => i.status === 'done').length;
         if (together) {
           for (const j of runnable) {
-            yield { type: 'tool', name: j.name, status: 'start' };
+            began.set(j, Date.now());
+            yield { type: 'tool', name: j.name, status: 'start', at: new Date().toISOString() };
             const say = progressLine(j.c.name, j.args, 'start', { pictures: chatPictures.length });
             if (say) yield { type: 'say', text: say };
           }
@@ -3144,7 +3298,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           if (j.fixed !== undefined) result = j.fixed;
           else {
             if (!together) {
-              yield { type: 'tool', name: j.name, status: 'start' };
+              began.set(j, Date.now());
+              yield { type: 'tool', name: j.name, status: 'start', at: new Date().toISOString() };
               const say = progressLine(j.c.name, j.args, 'start', { pictures: chatPictures.length });
               if (say) yield { type: 'say', text: say };
             }
@@ -3154,7 +3309,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               result = o.r.text;
               progress.tools.push({ label: j.name, result: o.r.text.slice(0, 400), ...(o.r.link && { link: o.r.link }) });
               keep();
-              yield { type: 'tool', name: j.name, status: 'done', detail: stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }) };
+              yield { type: 'tool', name: j.name, status: 'done', detail: stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }), ...timeOf(j) };
               const said = progressLine(j.c.name, j.args, 'done', { pictures: chatPictures.length });
               if (said) yield { type: 'say', text: said };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
@@ -3185,8 +3340,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 }
               }
             } else {
-              result = `Failed: ${o.e.message}`;
-              yield { type: 'tool', name: j.name, status: 'error', detail: o.e.message };
+              const why = reasonOf(o.e);
+              result = `Failed: ${why}`;
+              yield { type: 'tool', name: j.name, status: 'error', detail: why, ...timeOf(j) };
               if (++failsInRow === 3) {
                 yield { type: 'watch', level: 'warn', note: '3 tool calls in a row failed — told it to read the errors and change its approach' };
                 nudges.push('Watchdog: your last 3 tool calls failed. Read the error messages, change your approach (other arguments or another tool), or tell the user what is blocking you.');
@@ -3364,7 +3520,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         coder = undefined;
         // Rebuild the tools for the new model and drop the team's write_code handoff (one strong model does it all now).
         if (tools.length && deps.tools) {
-          let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode });
+          let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope });
           if (input.job?.theirs?.length) rebuilt = guardJobWrites(rebuilt, input.job.theirs);
           for (let i = rebuilt.length - 1; i >= 0; i--) if (rebuilt[i].def.function.name === 'write_code') rebuilt.splice(i, 1);
           tools = [...rebuilt, ...extraTools()];
@@ -3377,6 +3533,28 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       break;
     }
     if (stats) yield { type: 'stats', stats };
+
+    // The agent's picture jobs: the same plain summary under its answer (which picture is good, what was wrong, what
+    // changed, the one to use) — and a question when none passed, never a quiet "nothing left to make".
+    if (plan.action !== 'images' && picJobs.length && !signal.aborted) {
+      const all = {
+        good: picJobs.flatMap((j) => j.r.good),
+        bad: picJobs.flatMap((j) => j.r.bad),
+        replaced: picJobs.flatMap((j) => j.r.replaced),
+        unchecked: picJobs.flatMap((j) => j.r.unchecked),
+        learned: picJobs.flatMap((j) => j.r.learned),
+        switched: picJobs.flatMap((j) => j.r.switched),
+      };
+      const sum = pictureSummary(all, turnVerdicts, turnMadeWith, picJobs.reduce((a, j) => a + j.want, 0));
+      const line = `${answer.trim() ? '\n\n' : ''}${sum.text}`;
+      answer += line;
+      yield { type: 'token', text: line };
+      if (sum.ask && !stuckButtons) {
+        stuckButtons = sum.best ? [RETRY_CHOICES[0], `Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`, RETRY_CHOICES[2]] : [RETRY_CHOICES[0], RETRY_CHOICES[2]];
+        pictureRetry = { request: picJobs[0].request.slice(0, 2000), prompts: picJobs.flatMap((j) => j.prompts).slice(0, 8), models: [...new Set([...turnMadeWith.values()].map((st) => st.model))] };
+        yield { type: 'ask', question: sum.ask, buttons: stuckButtons };
+      }
+    }
 
     // 5. Make the pictures.
     if (plan.action === 'images') {
@@ -3398,28 +3576,38 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         const note = (t: string, warn?: boolean) => push({ type: 'watch', level: warn ? 'warn' : 'info', note: t });
         // The same smart way as the agent's pictures: the LoRA that fits the subject and its checkpoint family (FLUX
         // Klein only to keep the look of an attached picture), one test picture first, checks while the next renders.
+        // Per picture: its verdict and the model it was made with — for the summary under the pictures.
+        const verdicts = new Map<number, PictureVerdict>();
+        const madeWith = new Map<number, import('./chatImages.js').PictureStyle>();
+        let result: Awaited<ReturnType<typeof runPictures>> | undefined;
+        const request = retry?.request ?? text;
         const job = (async () => {
-          const auto = await pickPictureStyle(`${text}\n${prompts.join('\n')}`.slice(0, 4000), { reference: !!pictures[0], note });
-          const subject = text.slice(0, 600);
-          const guarded = guardCreature(auto?.list[0] ?? auto?.style, subject, prompts, sfw);
-          const r = await runPictures({
+          const auto = await pickPictureStyle(`${request}\n${prompts.join('\n')}`.slice(0, 4000), { reference: !!pictures[0], note });
+          const subject = request.slice(0, 600);
+          // "Try another model or LoRA": the models of the last try go to the end of the line.
+          const list = auto?.list && retry ? [...auto.list.filter((c) => !retry.models.includes(c.model)), ...auto.list.filter((c) => retry.models.includes(c.model))] : auto?.list;
+          const guarded = guardCreature(list?.[0] ?? auto?.style, subject, prompts, sfw);
+          const r = (result = await runPictures({
             prompts: guarded.prompts,
             style: guarded.style,
-            ...(auto?.list && { candidates: auto.list }),
+            ...(list && { candidates: list }),
+            ...(retry && { avoid: retry.models }),
             triggers: auto?.triggers ?? [],
             subject,
             ...(pictures[0] && { reference: pictures[0] }),
             note,
             onStatus: (t) => push({ type: 'status', text: t }),
-            onPicture: (_pic, img) => {
+            onPicture: (pic, img, st) => {
+              if (st) madeWith.set(pic.n, st);
               push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt });
               push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
             },
-            onCheck: (pic, v) => note(`Picture check by ${checker.split('/').pop()} (vision model) — ${verdictText(pic.n, v).split('. Do NOT')[0].split('. Do not')[0]}`, v.ok === false),
-          });
-          if (r.testFailed) throw new Error(`The test picture failed every try (${r.bad.map((b) => b.problems.join('; ')).join(' | ')}) — the rest was not made. Try another LoRA, checkpoint or prompt.`);
-          if (r.bad.length) note(`Not finished: ${r.bad.length} picture${r.bad.length > 1 ? 's' : ''} still did not pass the check (${r.bad.map((b) => b.pic.n).join(', ')}) — ▶ Continue picks it up`, true);
-          const gpuLeft = [...r.good].filter((p) => gpuBusyPics.has(p.n)).map((p) => p.n);
+            onCheck: (pic, v) => {
+              verdicts.set(pic.n, v);
+              note(`Picture check by ${v.score !== undefined ? 'the local checker (CLIP + tags + caption)' : `${checker.split('/').pop()} (vision model)`} — ${verdictText(pic.n, v).split('. Do NOT')[0].split('. Do not')[0]}`, v.ok === false);
+            },
+          }));
+          const gpuLeft = [...r.good, ...r.unchecked].filter((p) => gpuBusyPics.has(p.n)).map((p) => p.n);
           if (gpuRefused && gpuLeft.length) gpuAsk = gpuBusyLine(gpuRefused, gpuLeft);
         })()
           .catch((e: Error) => {
@@ -3440,6 +3628,18 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           throw failure;
         }
         yield { type: 'tool', name: label, status: 'done' };
+        // Under the pictures, in plain words: each picture's score and verdict, what was changed, and the one to use.
+        if (result) {
+          const sum = pictureSummary(result, verdicts, madeWith, prompts.length);
+          const line = `${answer.trim() ? '\n\n' : ''}${sum.text}`;
+          answer += line;
+          yield { type: 'token', text: line };
+          if (sum.ask && !gpuAsk) {
+            stuckButtons = sum.best ? [RETRY_CHOICES[0], `Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`, RETRY_CHOICES[2]] : [RETRY_CHOICES[0], RETRY_CHOICES[2]];
+            pictureRetry = { request: request.slice(0, 2000), prompts: prompts.slice(0, 8), models: [...new Set([...madeWith.values()].map((st) => st.model))] };
+            yield { type: 'ask', question: sum.ask, buttons: stuckButtons };
+          }
+        }
         if (gpuAsk) {
           const line = `${answer.trim() ? '\n\n' : ''}**Not finished:** ${gpuAsk}.`;
           answer += line;
@@ -3458,7 +3658,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         text: stripToolNote(answer),
         ...(madeImages.length && { images: madeImages.map((i) => i.path) }),
         createdAt: new Date().toISOString(),
-        meta: { model, level, ...(verified !== undefined && { verified }), ...(stats && { stats }), ...(stuckButtons ? { buttons: stuckButtons, stuck: true } : askedUser && { buttons: askedUser.buttons.length ? askedUser.buttons : ['Yes, go ahead'], askedFor: text.slice(0, 6000) }) },
+        meta: { model, level, ...(verified !== undefined && { verified }), ...(stats && { stats }), ...(pictureRetry && { pictureRetry }), ...(stuckButtons ? { buttons: stuckButtons, stuck: true } : askedUser && { buttons: askedUser.buttons.length ? askedUser.buttons : ['Yes, go ahead'], askedFor: text.slice(0, 6000) }) },
       },
     };
     // Finished: a later retry of this message starts fresh.

@@ -94,6 +94,8 @@ export interface ChatTurnMessage {
     compactedUpTo?: string;
     /** A user "▶ Continue" message: the id of the assistant turn it picks up. */
     continueFrom?: string;
+    /** A picture job that never passed its check: what "Try another model or LoRA" needs (prompts, models used). */
+    pictureRetry?: { request: string; prompts: string[]; models: string[] };
   };
 }
 
@@ -154,7 +156,8 @@ export type ChatEvent =
   | { type: 'token'; text: string }
   | { type: 'thinking'; text: string }
   | { type: 'model'; model: string; level: ChatLevel; reason: string; mode?: ChatMode }
-  | { type: 'tool'; name: string; status: 'start' | 'done' | 'error'; detail?: string; link?: string }
+  /** at: when it started (ISO); ms: how long it took (on done/error) — every step shows its time. */
+  | { type: 'tool'; name: string; status: 'start' | 'done' | 'error'; detail?: string; link?: string; at?: string; ms?: number }
   | { type: 'workflow'; id: string; name: string; status: 'made' | 'running' | 'done' | 'error'; runId?: string }
   | { type: 'artifact'; artifact: ChatArtifact }
   | { type: 'ask'; question: string; buttons: string[] }

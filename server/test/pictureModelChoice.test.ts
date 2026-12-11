@@ -32,8 +32,11 @@ describe('picking the picture model', () => {
 
   it('an illustrious LoRA keeps working on the next illustrious checkpoint', () => {
     const c = pictureCandidates({ ...base, request: 'snorlax sleeping under a tree' });
-    expect(c.list.slice(0, 2).map((s) => s.model).sort()).toEqual(['illustrious/noobaiXL_v11.safetensors', 'waiIllustriousSDXL_v170.safetensors']);
-    expect(c.list.slice(0, 2).every((s) => s.loras?.[0].name === 'char/Snorlax_Pokemon_Illustrious.safetensors')).toBe(true);
+    const snorlax = 'char/Snorlax_Pokemon_Illustrious.safetensors';
+    expect(c.list[0]).toEqual({ model: 'waiIllustriousSDXL_v170.safetensors', loras: [{ name: snorlax, strength: 0.9 }] });
+    // Next: the same model without the LoRA (a LoRA can be what makes it look wrong), then the other illustrious one with it.
+    expect(c.list[1]).toEqual({ model: 'waiIllustriousSDXL_v170.safetensors' });
+    expect(c.list.find((s) => s.model === 'illustrious/noobaiXL_v11.safetensors')?.loras?.[0].name).toBe(snorlax);
   });
 
   it('a reference picture to keep → FLUX.2 first, with its own encoder and VAE', () => {

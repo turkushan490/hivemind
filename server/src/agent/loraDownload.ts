@@ -1,9 +1,6 @@
 // A character or style that no installed LoRA fits: find one on Hugging Face or Civitai for the right base family and
-// put it in ComfyUI's models/loras. Only .safetensors (checked by its header), never pickle files (.ckpt/.pt/.bin).
-import { createWriteStream, existsSync, mkdirSync, openSync, readSync, closeSync, renameSync, rmSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+// put it in ComfyUI's models/loras/HiveMind/ through ComfyUI's own API (LoRA Manager). Only .safetensors (checked by its header), never pickle files (.ckpt/.pt/.bin).
+import { openSync, readSync, closeSync } from 'node:fs';
 import { familyOf, type Family } from './picturePlan.js';
 
 export interface LoraCandidate {
@@ -31,7 +28,8 @@ export interface DownloadedLora {
   sizeBytes: number;
   triggers: string[];
   family: Family;
-  source: LoraCandidate['source'];
+  /** 'installed': it was already there (nothing downloaded). */
+  source: LoraCandidate['source'] | 'installed';
 }
 
 type Fetch = typeof fetch;
@@ -138,117 +136,145 @@ export function isSafetensors(path: string): boolean {
   }
 }
 
-const safeName = (s: string) =>
-  s
-    .replace(/\.safetensors$/i, '')
-    .replace(/[^\w.-]+/g, '_')
-    .replace(/_+/g, '_')
-    .slice(0, 80) + '.safetensors';
+/** The subfolder of ComfyUI's loras folder every LoRA HiveMind downloads goes into (easy to find and manage). */
+export const HIVEMIND_LORA_DIR = 'HiveMind';
 
-/**
- * Download a Civitai model into ComfyUI through its LoRA Manager extension (ComfyUI-Lora-Manager), over HTTP. Used when
- * HiveMind cannot reach ComfyUI's folder itself (separate containers): LoRA Manager runs inside ComfyUI, so it only
- * needs the Civitai version id and it saves the file to its own configured loras folder. Waits until it finishes.
- * `comfyUrl` is the ComfyUI base URL (where /api/lm/* lives). Returns true when the download completed.
- */
-export async function downloadViaLoraManager(
-  comfyUrl: string,
-  o: { modelId?: number; versionId?: number; fetch?: Fetch; signal?: AbortSignal; waitMs?: number },
-): Promise<{ ok: true } | { ok: false; error: string }> {
+interface LmOpts {
+  fetch?: Fetch;
+  signal?: AbortSignal;
+  /** How long to wait for the download (it keeps going inside ComfyUI after that). */
+  waitMs?: number;
+}
+
+/** The loras roots LoRA Manager knows (absolute paths inside ComfyUI's container), the first is the main one. */
+export async function loraRoots(comfyUrl: string, o: LmOpts = {}): Promise<string[]> {
   const f = o.fetch ?? fetch;
-  const base = comfyUrl.replace(/\/+$/, '');
-  if (!o.modelId && !o.versionId) return { ok: false, error: 'no Civitai id to download' };
-  const start = await f(`${base}/api/lm/download-model`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    // use_default_paths: LoRA Manager saves to the loras folder set in its own settings, so no path from us is needed.
-    body: JSON.stringify({ ...(o.modelId && { model_id: o.modelId }), ...(o.versionId && { model_version_id: o.versionId }), use_default_paths: true }),
-    ...(o.signal && { signal: o.signal }),
-  }).catch((e: Error) => ({ ok: false, status: 0, _err: e.message }) as unknown as Response);
-  if (!('ok' in start) || !start.ok) {
-    const code = (start as { status?: number }).status ?? 0;
-    return { ok: false, error: `LoRA Manager download: HTTP ${code}${code === 401 ? ' (this model needs a Civitai API key / purchase)' : ''}` };
-  }
-  const j = (await start.json().catch(() => ({}))) as { success?: boolean; error?: string; download_id?: string };
-  if (j.success === false) return { ok: false, error: j.error ?? 'LoRA Manager refused the download' };
-  const id = j.download_id;
-  if (!id) return { ok: true }; // started with no id to track — assume it is downloading
-  // Poll the progress until it finishes. The status word is not guaranteed, so treat 100% or a done/failed word as end.
-  const deadline = Date.now() + (o.waitMs ?? 240_000);
-  while (Date.now() < deadline) {
-    if (o.signal?.aborted) return { ok: false, error: 'cancelled' };
-    await new Promise((r) => setTimeout(r, 1500));
-    const p = (await f(`${base}/api/lm/download-progress/${id}`, { ...(o.signal && { signal: o.signal }) })
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null)) as { success?: boolean; progress?: number; status?: string; message?: string } | null;
-    if (!p) continue;
-    const st = (p.status ?? '').toLowerCase();
-    if (/(complete|finish|done|success)/.test(st) || p.progress === 100 || p.progress === 1) return { ok: true };
-    if (/(fail|error|cancel)/.test(st)) return { ok: false, error: p.message ?? `download ${st}` };
-  }
-  return { ok: true }; // still going after the wait — it keeps downloading in ComfyUI; the new LoRA shows up when ready
+  const res = await f(`${comfyUrl.replace(/\/+$/, '')}/api/lm/loras/roots`, { ...(o.signal && { signal: o.signal }) }).catch((e: Error) => {
+    throw new Error(`LoRA Manager is not reachable in ComfyUI (${e.message}) — install ComfyUI-Lora-Manager there`);
+  });
+  if (!res.ok) throw new Error(`LoRA Manager (in ComfyUI) answered HTTP ${res.status} on /api/lm/loras/roots${res.status === 404 ? ' — is ComfyUI-Lora-Manager installed?' : res.status === 403 ? ' — its host check refuses HiveMind: set LORA_MANAGER_ALLOWED_HOSTS in ComfyUI' : ''}`);
+  const j = (await res.json().catch(() => ({}))) as { roots?: string[] };
+  const roots = (j.roots ?? []).filter((r) => typeof r === 'string' && r);
+  if (!roots.length) throw new Error('LoRA Manager has no loras folder set (its settings in ComfyUI)');
+  return roots;
+}
+
+/** The LoRAs in loras/HiveMind/, as LoRA Manager lists them (for the Models page). */
+export async function hivemindLoras(comfyUrl: string, o: LmOpts = {}): Promise<{ name: string; file: string; baseModel?: string; triggers: string[]; sizeBytes?: number; modified?: string }[]> {
+  const f = o.fetch ?? fetch;
+  const q = new URLSearchParams({ folder: HIVEMIND_LORA_DIR, page_size: '100', page: '1', recursive: 'true' });
+  const res = await f(`${comfyUrl.replace(/\/+$/, '')}/api/lm/loras/list?${q}`, { ...(o.signal && { signal: o.signal }) });
+  if (!res.ok) throw new Error(`LoRA Manager: HTTP ${res.status}`);
+  const j = (await res.json()) as { items?: { model_name?: string; file_name: string; folder?: string; base_model?: string; file_size?: number; modified?: number | string; civitai?: { trainedWords?: string[] } }[] };
+  return (j.items ?? [])
+    .filter((i) => (i.folder ?? '').replace(/\\/g, '/').split('/')[0] === HIVEMIND_LORA_DIR)
+    .map((i) => ({
+      name: i.model_name || i.file_name,
+      file: `${(i.folder ?? HIVEMIND_LORA_DIR).replace(/\\/g, '/')}/${i.file_name}.safetensors`,
+      ...(i.base_model && { baseModel: i.base_model }),
+      triggers: (i.civitai?.trainedWords ?? []).slice(0, 6),
+      ...(i.file_size && { sizeBytes: i.file_size }),
+      ...(i.modified !== undefined && { modified: typeof i.modified === 'number' ? new Date(i.modified * 1000).toISOString() : String(i.modified) }),
+    }));
 }
 
 /**
- * Searches both sites for a LoRA of `family` that names `subject`, best rated first, and installs the best one. With a
- * reachable ComfyUI folder (`comfyDir`) it downloads the .safetensors itself into `models/loras/hivemind-downloads/`;
- * otherwise, if `comfyUrl` points at a ComfyUI with the LoRA Manager extension, it hands the Civitai id to LoRA Manager
- * which fetches it into ComfyUI directly. Undefined when nothing fits.
+ * Downloads a LoRA INTO ComfyUI through its LoRA Manager extension (HTTP only — HiveMind never touches ComfyUI's
+ * folders): a Civitai version with POST /api/lm/download-model, a Hugging Face file with /api/lm/download-model-source,
+ * both into `<loras root>/HiveMind/`. The Civitai POST only answers when the download is done, so HiveMind sends its own
+ * download id and reads the progress meanwhile.
+ */
+export async function downloadViaLoraManager(comfyUrl: string, c: Pick<LoraCandidate, 'source' | 'modelId' | 'versionId' | 'title' | 'file'>, o: LmOpts & { note?(t: string): void } = {}): Promise<{ ok: true; name?: string } | { ok: false; error: string }> {
+  const f = o.fetch ?? fetch;
+  const base = comfyUrl.replace(/\/+$/, '');
+  let root: string;
+  try {
+    root = (await loraRoots(base, o))[0];
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+  const post = (path: string, body: unknown) =>
+    f(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), ...(o.signal && { signal: o.signal }) })
+      .then(async (r) => ({ status: r.status, j: (await r.json().catch(() => ({}))) as { success?: boolean; error?: string; skipped?: boolean; message?: string; path?: string; file_name?: string } }))
+      .catch((e: Error) => ({ status: 0, j: { success: false, error: e.message } }));
+  const why = (status: number, j: { error?: string }) => `${j.error ?? `HTTP ${status}`}${status === 401 ? ' (this model needs a Civitai API key or purchase — set it in LoRA Manager)' : ''}`;
+  if (c.source === 'huggingface') {
+    const repo = c.title;
+    const r = await post('/api/lm/download-model-source', { platform: 'huggingface', repo, filename: c.file, model_root: root, relative_path: HIVEMIND_LORA_DIR, use_default_paths: false });
+    if (r.status >= 400 || r.j.success === false) return { ok: false, error: why(r.status, r.j) };
+    return { ok: true, name: `${HIVEMIND_LORA_DIR}/${c.file.split('/').pop()}` };
+  }
+  if (!c.modelId && !c.versionId) return { ok: false, error: 'no Civitai id to download' };
+  const id = `hivemind-${c.versionId ?? c.modelId}-${Date.now().toString(36)}`;
+  const started = post('/api/lm/download-model', {
+    ...(c.modelId && { model_id: c.modelId }),
+    ...(c.versionId && { model_version_id: c.versionId }),
+    model_root: root,
+    relative_path: HIVEMIND_LORA_DIR,
+    use_default_paths: false,
+    download_id: id,
+  });
+  // The POST resolves when the file is there; meanwhile show the progress, and stop waiting after waitMs.
+  let finished: Awaited<typeof started> | undefined;
+  void started.then((r) => (finished = r));
+  const deadline = Date.now() + (o.waitMs ?? 6 * 60_000);
+  let shown = -1;
+  while (!finished && Date.now() < deadline) {
+    if (o.signal?.aborted) return { ok: false, error: 'cancelled' };
+    await Promise.race([started, new Promise((r) => setTimeout(r, 2000))]);
+    if (finished) break;
+    const p = (await f(`${base}/api/lm/download-progress/${encodeURIComponent(id)}`, { ...(o.signal && { signal: o.signal }) })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)) as { progress?: number; status?: string } | null;
+    const pct = Math.round(p?.progress ?? -1);
+    if (pct >= 0 && pct >= shown + 20) {
+      shown = pct;
+      o.note?.(`Downloading the LoRA in ComfyUI (LoRA Manager): ${pct}%`);
+    }
+    if (p?.status === 'cancelled') return { ok: false, error: 'the download was cancelled in LoRA Manager' };
+  }
+  if (!finished) return { ok: true }; // still downloading inside ComfyUI; it shows up in loras/HiveMind when done
+  if (finished.status >= 400 || finished.j.success === false) {
+    // Already there: not an error — it is used as it is.
+    if (/already exists/i.test(finished.j.error ?? '')) return { ok: true };
+    return { ok: false, error: why(finished.status, finished.j) };
+  }
+  return { ok: true };
+}
+
+/**
+ * Searches both sites for a LoRA of `family` that names `subject`, best rated first, and installs the best one into
+ * ComfyUI's loras/HiveMind/ through LoRA Manager (ComfyUI's own API; HiveMind has no ComfyUI folder). Undefined when
+ * nothing fits.
  */
 export async function findAndDownloadLora(o: {
   subject: string;
   family: Family;
-  comfyDir?: string;
   comfyUrl?: string;
   sfw: boolean;
   hfToken?: string;
   civitaiKey?: string;
   fetch?: Fetch;
   signal?: AbortSignal;
+  note?(t: string): void;
 }): Promise<DownloadedLora | undefined> {
   const f = o.fetch ?? fetch;
+  if (!o.comfyUrl) throw new Error('No ComfyUI picture server is set (Settings → Chat → Pictures), so a LoRA cannot be added');
   const found = (
     await Promise.allSettled([searchCivitai(o.subject, o.family, { key: o.civitaiKey, sfw: o.sfw, fetch: f }), searchHuggingFace(o.subject, o.family, { token: o.hfToken, fetch: f })])
   ).flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
-  const best = found.filter((c) => !c.sizeBytes || c.sizeBytes <= MAX_BYTES).sort((a, b) => Number(b.triggers.length > 0) - Number(a.triggers.length > 0) || b.score - a.score)[0];
-  if (!best) return undefined;
-  // No mounted folder: let LoRA Manager (inside ComfyUI) fetch it. Only works for a Civitai pick (it needs the id).
-  if (!o.comfyDir) {
-    if (!o.comfyUrl) throw new Error("ComfyUI's folder is not mounted in HiveMind and no ComfyUI URL is set, so a LoRA cannot be added");
-    const civitai = best.source === 'civitai' ? best : found.find((c) => c.source === 'civitai' && c.versionId);
-    if (!civitai?.versionId) throw new Error(`Only Hugging Face results fit "${o.subject}", and without ComfyUI's folder mounted only Civitai LoRAs can be added through LoRA Manager`);
-    const r = await downloadViaLoraManager(o.comfyUrl, { modelId: civitai.modelId, versionId: civitai.versionId, fetch: f, ...(o.signal && { signal: o.signal }) });
-    if (!r.ok) throw new Error(`LoRA Manager could not download ${civitai.page}: ${r.error}`);
-    // LoRA Manager keeps the file's own name at its loras root; ComfyUI lists it by that name.
-    return { name: civitai.file, page: civitai.page, sizeBytes: civitai.sizeBytes ?? 0, triggers: civitai.triggers, family: civitai.family, source: 'civitai' };
-  }
-  const dir = join(o.comfyDir, 'models', 'loras', 'hivemind-downloads');
-  mkdirSync(dir, { recursive: true });
-  const file = safeName(best.source === 'civitai' ? `${best.title}_${best.file}` : best.file);
-  const target = join(dir, file);
-  if (!existsSync(target)) {
-    const headers: Record<string, string> = {};
-    if (best.source === 'huggingface' && o.hfToken) headers.authorization = `Bearer ${o.hfToken}`;
-    if (best.source === 'civitai' && o.civitaiKey) headers.authorization = `Bearer ${o.civitaiKey}`;
-    const res = await f(best.url, { headers, redirect: 'follow', ...(o.signal && { signal: o.signal }) });
-    if (!res.ok || !res.body) throw new Error(`Downloading ${best.page}: HTTP ${res.status}${res.status === 401 || res.status === 403 ? ' (this one needs an API key: Settings → Chat → Pictures)' : ''}`);
-    const len = Number(res.headers.get('content-length') ?? 0);
-    if (len > MAX_BYTES) throw new Error(`${best.page} is ${Math.round(len / 1024 ** 2)} MB — too big for a LoRA`);
-    const tmp = `${target}.part`;
-    let seen = 0;
-    const counted = Readable.fromWeb(res.body as import('node:stream/web').ReadableStream).on('data', (c: Buffer) => {
-      seen += c.length;
-      if (seen > MAX_BYTES) counted.destroy(new Error('too big for a LoRA'));
-    });
-    try {
-      await pipeline(counted, createWriteStream(tmp));
-      if (!isSafetensors(tmp)) throw new Error(`${best.page} did not send a .safetensors file — not used`);
-      renameSync(tmp, target);
-    } catch (e) {
-      rmSync(tmp, { force: true });
-      throw e;
+  const ranked = found.filter((c) => !c.sizeBytes || c.sizeBytes <= MAX_BYTES).sort((a, b) => Number(b.triggers.length > 0) - Number(a.triggers.length > 0) || b.score - a.score);
+  if (!ranked.length) return undefined;
+  const errors: string[] = [];
+  // The best one first; when LoRA Manager refuses it (paid, early access, gone), the next one.
+  for (const best of ranked.slice(0, 3)) {
+    const r = await downloadViaLoraManager(o.comfyUrl, best, { fetch: f, ...(o.signal && { signal: o.signal }), ...(o.note && { note: o.note }) });
+    if (r.ok) {
+      const file = r.name ?? `${HIVEMIND_LORA_DIR}/${best.file}`;
+      return { name: file, page: best.page, sizeBytes: best.sizeBytes ?? 0, triggers: best.triggers, family: best.family, source: best.source };
     }
+    errors.push(`${best.page}: ${r.error}`);
+    if (o.signal?.aborted) break;
   }
-  const { size } = statSync(target);
-  return { name: `hivemind-downloads/${file}`, page: best.page, sizeBytes: size, triggers: best.triggers, family: best.family, source: best.source };
+  throw new Error(`LoRA Manager could not download it — ${errors.join(' | ')}`);
 }

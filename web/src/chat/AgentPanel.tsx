@@ -62,8 +62,8 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
   const thinking = since.filter((e) => e.type === 'thinking').map((e) => (e as { text: string }).text).join('');
   const tail = (writing.trim() ? writing : thinking).slice(-420);
   // Tools: the newest state of each, newest first.
-  const tools = new Map<string, { status: string; detail?: string; link?: string }>();
-  for (const e of events) if (e.type === 'tool') tools.set(e.name, { status: e.status, detail: e.detail, link: e.link ?? tools.get(e.name)?.link });
+  const tools = new Map<string, { status: string; detail?: string; link?: string; at?: string; ms?: number }>();
+  for (const e of events) if (e.type === 'tool') tools.set(e.name, { status: e.status, detail: e.detail, link: e.link ?? tools.get(e.name)?.link, at: e.at ?? tools.get(e.name)?.at, ...(e.ms !== undefined && { ms: e.ms }) });
   const toolList = [...tools.entries()].reverse();
   const running = toolList.filter(([, t]) => t.status === 'start').length;
   const jobs = new Map<string, Extract<ChatEvent, { type: 'job' }>>();
@@ -151,6 +151,9 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
                 ) : (
                   <span className="min-w-0 truncate text-slate-300">{name}</span>
                 )}
+                <span className="ml-auto shrink-0 tabular-nums text-slate-500" title={t.at ? `started ${new Date(t.at).toLocaleTimeString()}` : undefined}>
+                  {t.ms !== undefined ? clock(t.ms) : t.status === 'start' && t.at ? `${clock(now - Date.parse(t.at))}…` : ''}
+                </span>
               </li>
             ))}
           </ul>

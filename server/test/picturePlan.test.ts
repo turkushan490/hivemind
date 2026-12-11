@@ -193,84 +193,56 @@ describe('making pictures: test first, check while the next renders', () => {
   });
 });
 
-describe('getting a missing LoRA', () => {
-  const safetensors = () => {
-    const head = Buffer.from('{"__metadata__":{}}');
-    const len = Buffer.alloc(8);
-    len.writeBigUInt64LE(BigInt(head.length));
-    return Buffer.concat([len, head, Buffer.alloc(64)]);
-  };
-  const fakeFetch = (body: Buffer, civitaiBase = 'Illustrious') =>
-    (async (url: string | URL) => {
+describe('getting a missing LoRA (only through ComfyUI: LoRA Manager, into loras/HiveMind)', () => {
+  const civitai = (base = 'Illustrious') =>
+    Response.json({
+      items: [
+        { id: 1, name: 'Bulbasaur (Pony)', stats: { thumbsUpCount: 900 }, modelVersions: [{ id: 11, baseModel: 'Pony', trainedWords: ['bulbasaur'], files: [{ name: 'bulba_pony.safetensors', type: 'Model', metadata: { format: 'SafeTensor' }, downloadUrl: 'https://civitai.com/dl/1' }] }] },
+        { id: 2, name: 'Bulbasaur - Pokemon', stats: { thumbsUpCount: 300 }, modelVersions: [{ id: 99, baseModel: base, trainedWords: ['bulbasaur'], files: [{ name: 'bulba.pt', type: 'Model', metadata: { format: 'PickleTensor' }, downloadUrl: 'https://civitai.com/dl/2pt' }, { name: 'bulba_il.safetensors', type: 'Model', metadata: { format: 'SafeTensor' }, sizeKB: 1, downloadUrl: 'https://civitai.com/dl/2' }] }] },
+      ],
+    });
+  const lm = (o: { hf?: boolean; refuse?: boolean } = {}) => {
+    const calls: { method: string; url: string; body?: Record<string, unknown> }[] = [];
+    const f = (async (url: string | URL, init?: RequestInit) => {
       const u = String(url);
-      if (u.startsWith('https://civitai.com/api/v1/models'))
-        return Response.json({
-          items: [
-            { id: 1, name: 'Bulbasaur (Pony)', stats: { thumbsUpCount: 900 }, modelVersions: [{ baseModel: 'Pony', trainedWords: ['bulbasaur'], files: [{ name: 'bulba_pony.safetensors', type: 'Model', metadata: { format: 'SafeTensor' }, downloadUrl: 'https://civitai.com/dl/1' }] }] },
-            { id: 2, name: 'Bulbasaur - Pokemon', stats: { thumbsUpCount: 300 }, modelVersions: [{ baseModel: civitaiBase, trainedWords: ['bulbasaur'], files: [{ name: 'bulba.pt', type: 'Model', metadata: { format: 'PickleTensor' }, downloadUrl: 'https://civitai.com/dl/2pt' }, { name: 'bulba_il.safetensors', type: 'Model', metadata: { format: 'SafeTensor' }, sizeKB: 1, downloadUrl: 'https://civitai.com/dl/2' }] }] },
-          ],
-        });
-      if (u.startsWith('https://huggingface.co/api/models')) return Response.json([]);
-      if (u === 'https://civitai.com/dl/2') return new Response(new Uint8Array(body), { headers: { 'content-length': String(body.length) } });
+      calls.push({ method: init?.method ?? 'GET', url: u, ...(init?.body && { body: JSON.parse(String(init.body)) }) });
+      if (u.startsWith('https://civitai.com/api/v1/models')) return o.hf ? Response.json({ items: [] }) : civitai();
+      if (u.startsWith('https://huggingface.co/api/models'))
+        return Response.json(o.hf ? [{ id: 'someone/Bulbasaur-IL', likes: 10, tags: ['base_model:Illustrious'], cardData: { instance_prompt: 'bulbasaur' }, siblings: [{ rfilename: 'bulbasaur.safetensors' }] }] : []);
+      if (u.endsWith('/api/lm/loras/roots')) return Response.json({ success: true, roots: ['/ComfyUI/models/loras'] });
+      if (u.endsWith('/api/lm/download-model')) return o.refuse ? Response.json({ success: false, error: 'Early access' }, { status: 401 }) : Response.json({ success: true });
+      if (u.endsWith('/api/lm/download-model-source')) return Response.json({ success: true, path: '/ComfyUI/models/loras/HiveMind/bulbasaur.safetensors' });
+      if (u.includes('/api/lm/download-progress/')) return Response.json({ success: true, progress: 100 });
+      if (u.startsWith('https://civitai.com/dl/')) throw new Error('HiveMind must never download the file itself');
       return new Response('no', { status: 404 });
     }) as typeof fetch;
-
-  it('downloads the best .safetensors LoRA of the right family into ComfyUI loras', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'hm-comfy-'));
-    try {
-      const got = await findAndDownloadLora({ subject: 'Bulbasaur', family: 'illustrious', comfyDir: dir, sfw: true, fetch: fakeFetch(safetensors()) });
-      expect(got).toMatchObject({ page: 'https://civitai.com/models/2', family: 'illustrious', triggers: ['bulbasaur'], source: 'civitai' });
-      expect(got!.name).toMatch(/^hivemind-downloads\/Bulbasaur_-_Pokemon_bulba_il\.safetensors$/);
-      expect(readdirSync(join(dir, 'models', 'loras', 'hivemind-downloads'))).toEqual(['Bulbasaur_-_Pokemon_bulba_il.safetensors']);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    return { f, calls };
+  };
+  it('hands the Civitai version to LoRA Manager: model_root from its roots, relative_path HiveMind, never a folder of ours', async () => {
+    const { f, calls } = lm();
+    const got = await findAndDownloadLora({ subject: 'Bulbasaur', family: 'illustrious', comfyUrl: 'http://comfy:9000/', sfw: true, fetch: f });
+    expect(got).toMatchObject({ name: 'HiveMind/bulba_il.safetensors', page: 'https://civitai.com/models/2', family: 'illustrious', triggers: ['bulbasaur'], source: 'civitai' });
+    const post = calls.find((c) => c.method === 'POST' && c.url === 'http://comfy:9000/api/lm/download-model');
+    expect(post?.body).toMatchObject({ model_id: 2, model_version_id: 99, model_root: '/ComfyUI/models/loras', relative_path: 'HiveMind', use_default_paths: false });
+    expect(String(post?.body?.download_id)).toMatch(/^hivemind-99-/);
+    expect(calls.some((c) => c.url.startsWith('https://civitai.com/dl/'))).toBe(false);
   });
-  it('never keeps a file that is not really safetensors (a pickle behind the name)', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'hm-comfy-'));
-    try {
-      await expect(findAndDownloadLora({ subject: 'Bulbasaur', family: 'illustrious', comfyDir: dir, sfw: true, fetch: fakeFetch(Buffer.from('\x80\x02cpickle\nstuff')) })).rejects.toThrow(/did not send a .safetensors file/);
-      expect(readdirSync(join(dir, 'models', 'loras', 'hivemind-downloads'))).toEqual([]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+  it('a Hugging Face LoRA goes through LoRA Manager too (download-model-source, same HiveMind folder)', async () => {
+    const { f, calls } = lm({ hf: true });
+    const got = await findAndDownloadLora({ subject: 'Bulbasaur', family: 'illustrious', comfyUrl: 'http://comfy:9000', sfw: true, fetch: f });
+    expect(got).toMatchObject({ name: 'HiveMind/bulbasaur.safetensors', source: 'huggingface' });
+    expect(calls.find((c) => c.url.endsWith('/api/lm/download-model-source'))?.body).toMatchObject({ platform: 'huggingface', repo: 'someone/Bulbasaur-IL', filename: 'bulbasaur.safetensors', model_root: '/ComfyUI/models/loras', relative_path: 'HiveMind' });
+  });
+  it('a refused download says plainly why', async () => {
+    const { f } = lm({ refuse: true });
+    await expect(findAndDownloadLora({ subject: 'Bulbasaur', family: 'illustrious', comfyUrl: 'http://comfy:9000', sfw: true, fetch: f })).rejects.toThrow(/Early access.*Civitai API key/);
   });
   it('nothing of the right family: no download', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'hm-comfy-'));
-    try {
-      expect(await findAndDownloadLora({ subject: 'Bulbasaur', family: 'flux', comfyDir: dir, sfw: true, fetch: fakeFetch(safetensors()) })).toBeUndefined();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    const { f, calls } = lm();
+    expect(await findAndDownloadLora({ subject: 'Bulbasaur', family: 'flux', comfyUrl: 'http://comfy:9000', sfw: true, fetch: f })).toBeUndefined();
+    expect(calls.some((c) => c.url.includes('/api/lm/'))).toBe(false);
   });
-  it('no mounted folder: hands the Civitai id to LoRA Manager and waits for it to finish', async () => {
-    const calls: string[] = [];
-    const fetch2 = (async (url: string | URL, init?: RequestInit) => {
-      const u = String(url);
-      calls.push(`${init?.method ?? 'GET'} ${u}`);
-      if (u.startsWith('https://civitai.com/api/v1/models'))
-        return Response.json({
-          items: [{ id: 2, name: 'Bulbasaur - Pokemon', stats: { thumbsUpCount: 300 }, modelVersions: [{ id: 99, baseModel: 'Illustrious', trainedWords: ['bulbasaur'], files: [{ name: 'bulba_il.safetensors', type: 'Model', metadata: { format: 'SafeTensor' }, sizeKB: 1, downloadUrl: 'https://civitai.com/dl/2' }] }] }],
-        });
-      if (u.startsWith('https://huggingface.co/api/models')) return Response.json([]);
-      if (u.endsWith('/api/lm/download-model')) return Response.json({ success: true, download_id: 'd1' });
-      if (u.endsWith('/api/lm/download-progress/d1')) return Response.json({ success: true, status: 'completed', progress: 100 });
-      return new Response('no', { status: 404 });
-    }) as typeof fetch;
-    const got = await findAndDownloadLora({ subject: 'Bulbasaur', family: 'illustrious', comfyUrl: 'http://comfy:9000/', sfw: true, fetch: fetch2 });
-    expect(got).toMatchObject({ name: 'bulba_il.safetensors', family: 'illustrious', triggers: ['bulbasaur'], source: 'civitai' });
-    // It POSTed the Civitai version id to LoRA Manager and then polled progress — no file was written by HiveMind.
-    expect(calls.some((c) => c === 'POST http://comfy:9000/api/lm/download-model')).toBe(true);
-    expect(calls.some((c) => c.includes('/api/lm/download-progress/d1'))).toBe(true);
-  });
-  it('no mounted folder and only a Hugging Face result: a clear error (LoRA Manager needs a Civitai id)', async () => {
-    const fetch2 = (async (url: string | URL) => {
-      const u = String(url);
-      if (u.startsWith('https://civitai.com/api/v1/models')) return Response.json({ items: [] });
-      if (u.startsWith('https://huggingface.co/api/models'))
-        return Response.json([{ id: 'someone/Bulbasaur-IL', likes: 10, tags: ['base_model:Illustrious'], cardData: { instance_prompt: 'bulbasaur' }, siblings: [{ rfilename: 'bulbasaur.safetensors' }] }]);
-      return new Response('no', { status: 404 });
-    }) as typeof fetch;
-    await expect(findAndDownloadLora({ subject: 'Bulbasaur', family: 'illustrious', comfyUrl: 'http://comfy:9000', sfw: true, fetch: fetch2 })).rejects.toThrow(/only Civitai LoRAs can be added through LoRA Manager/);
+  it('no ComfyUI set: a clear error, no folder fallback', async () => {
+    await expect(findAndDownloadLora({ subject: 'Bulbasaur', family: 'illustrious', sfw: true, fetch: lm().f })).rejects.toThrow(/No ComfyUI picture server/);
   });
 });

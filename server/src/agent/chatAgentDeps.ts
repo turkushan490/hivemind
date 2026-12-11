@@ -11,7 +11,7 @@ import { builderSystemPrompt, builderUserPrompt, parseReply, toGraph } from '../
 import type { ChatMessage, ChatRequest, StreamChunk } from '../providers/types.js';
 import type { User } from '../api/auth.js';
 import { allowedFor } from '../services/access.js';
-import { allowedModelsOf, GPU_MARGIN, gpuFreerFor, resolverFor, usableRows } from '../api/providers.js';
+import { allowedModelsOf, colibriGpuHost, GPU_MARGIN, gpuFreerFor, resolverFor, usableRows } from '../api/providers.js';
 import { holdHost, hostBusy, hostHolder } from '../engine/run.js';
 import { splitModelId } from '../services/v1Models.js';
 import { skillsForRun } from '../services/skills.js';
@@ -28,7 +28,7 @@ import { getBench } from './modelBench.js';
 import { baseUrlOf, comfyQueue, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
 import { sameModel } from '../events/runs.js';
 import { findAndDownloadLora } from './loraDownload.js';
-import { comfyDir } from '../lab/imageLora.js';
+import { matchLoras } from './picturePlan.js';
 import { token as hfToken } from '../lab/hf.js';
 import { civitaiKey } from '../api/chatSettings.js';
 import { chatTools } from './chatTools.js';
@@ -165,7 +165,7 @@ async function pictureGpuTurn(user: User, o: { signal: AbortSignal; waitMs: numb
         await new Promise((r) => setTimeout(r, 3000));
       }
       await freeComfy(comfyId);
-      await gpuFreerFor(user)(key, comfyId).catch(() => {});
+      await gpuFreerFor(user)(key, comfyId, { bytes: 10500 * 1024 ** 2 }).catch(() => {});
     }
   } catch (e) {
     give();
@@ -176,7 +176,19 @@ async function pictureGpuTurn(user: User, o: { signal: AbortSignal; waitMs: numb
 
 /** The local Picture check for this owner: one worker process per batch, under the shared GPU lock. */
 export function pictureCheckDepsFor(user: User): PictureCheckDeps {
-  return { run: runWorker, gpuTurn: (o) => pictureGpuTurn(user, o) };
+  return {
+    run: runWorker,
+    gpuTurn: (o) => pictureGpuTurn(user, o),
+    // The check runs on this machine's GPU: every GPU user of it lets go (Ollama models of every host key that is this
+    // machine, the voice engine, ComfyUI's loaded models) — a 2nd try after "not enough free GPU memory".
+    freeGpu: async (needMb) => {
+      const comfyId = getChatModelSettings(user.id).images.providerId;
+      const comfy = comfyId ? await resolverFor(user)(comfyId).catch(() => undefined) : undefined;
+      if (comfyId) await freeComfy(comfyId).catch(() => {});
+      const bytes = needMb * 1024 ** 2 * 4; // ask for more than needed: free everything, not just "enough"
+      for (const key of new Set([comfy?.hostKey, colibriGpuHost()].filter((k): k is string => !!k))) await gpuFreerFor(user)(key, comfyId, { bytes }).catch(() => {});
+    },
+  };
 }
 
 /** A batch of the owner's own files (paths as stored), checked locally. */
@@ -457,16 +469,22 @@ export function defaultChatDeps(): ChatAgentDeps {
         chat: o.chat,
         model: o.model,
         chatPictures: o.chatPictures,
+        ...(o.scope && { scope: o.scope }),
         designWorkflow,
         reviewShots: o.reviewShots,
         lookAt: o.lookAt,
         writeCode: o.writeCode,
         searchWeb,
         installLora: async (x) => {
-          const dir = comfyDir();
-          const comfyUrl = dir ? undefined : baseUrlOf(getChatModelSettings(o.ownerId).images.providerId);
-          if (!dir && !comfyUrl) throw new Error("ComfyUI's folder is not mounted in HiveMind and no ComfyUI provider is set, so a LoRA cannot be added");
-          return findAndDownloadLora({ subject: x.subject, family: x.family ?? 'illustrious', ...(dir ? { comfyDir: dir } : { comfyUrl }), sfw: o.chat.lock !== 'unlocked', hfToken: hfToken(), civitaiKey: civitaiKey(o.ownerId), signal: x.signal });
+          const user = need(o.ownerId);
+          const providerId = getChatModelSettings(o.ownerId).images.providerId;
+          // An installed LoRA that fits is used first — never a download of what is already there (it found
+          // Gengar_Pokemon-000006 and still tried to install a new one).
+          const cat = await loraEntries(user, providerId, x.subject).catch(() => undefined);
+          const have = cat ? matchLoras(x.subject, cat.loras)[0] : undefined;
+          if (have) return { name: have.lora.name, page: '', sizeBytes: 0, triggers: have.lora.triggers, family: have.lora.family, source: 'installed' as const };
+          // Only through ComfyUI's own API (LoRA Manager), into loras/HiveMind/ — HiveMind has no ComfyUI folder.
+          return findAndDownloadLora({ subject: x.subject, family: x.family ?? 'illustrious', comfyUrl: baseUrlOf(providerId), sfw: o.chat.lock !== 'unlocked', hfToken: hfToken(), civitaiKey: civitaiKey(o.ownerId), signal: x.signal });
         },
       }),
     progress: fileProgressStore(),
@@ -500,14 +518,9 @@ export function defaultChatDeps(): ChatAgentDeps {
     loraInfo: (ownerId, name) => loraInfo(need(ownerId), getChatModelSettings(ownerId).images.providerId, name),
     imageCatalog: (ownerId, request) => loraEntries(need(ownerId), getChatModelSettings(ownerId).images.providerId, request),
     releaseImages: (ownerId) => freeComfy(getChatModelSettings(ownerId).images.providerId),
-    downloadLora: async (ownerId, o) => {
-      const dir = comfyDir();
-      // With ComfyUI's folder mounted (/comfyui) HiveMind downloads the file itself; otherwise it hands the Civitai id
-      // to the LoRA Manager extension inside ComfyUI, which fetches it there — so a LoRA can be added either way.
-      const comfyUrl = dir ? undefined : baseUrlOf(getChatModelSettings(ownerId).images.providerId);
-      if (!dir && !comfyUrl) throw new Error("ComfyUI's folder is not mounted in HiveMind and no ComfyUI provider is set, so a LoRA cannot be added");
-      return findAndDownloadLora({ subject: o.subject, family: o.family, ...(dir ? { comfyDir: dir } : { comfyUrl }), sfw: o.sfw, hfToken: hfToken(), civitaiKey: civitaiKey(ownerId), signal: o.signal });
-    },
+    // Only through ComfyUI's own API (its LoRA Manager extension), into loras/HiveMind/ — never a folder path.
+    downloadLora: (ownerId, o) =>
+      findAndDownloadLora({ subject: o.subject, family: o.family, comfyUrl: baseUrlOf(getChatModelSettings(ownerId).images.providerId), sfw: o.sfw, hfToken: hfToken(), civitaiKey: civitaiKey(ownerId), signal: o.signal }),
     makeImages: (o) =>
       makeImages({
         user: need(o.ownerId),

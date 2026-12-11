@@ -1,5 +1,6 @@
 import type { HfFile, HfRepo, ModelInfo, OllamaLibraryModel, OllamaPick, OllamaTag, ProviderInfo, PullJob } from '@hivemind/shared';
 import { PictureCheckCard } from '../components/PictureCheckCard';
+import { HivemindLorasCard } from '../components/HivemindLorasCard';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
@@ -100,6 +101,9 @@ export function Models({ active, canEdit = true, isAdmin = false }: { active: bo
         <ModelTagsPanel active={active && shownTab === 'models'} canEdit={canEdit} />
         <div className="card">
           <PictureCheckCard active={active && shownTab === 'models'} />
+        </div>
+        <div className="card">
+          <HivemindLorasCard active={active && shownTab === 'models'} />
         </div>
         <Downloads active={active && shownTab === 'models'} />
       </div>

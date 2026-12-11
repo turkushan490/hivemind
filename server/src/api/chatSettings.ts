@@ -5,7 +5,8 @@ import { DEFAULT_CHAT_MODEL_SETTINGS, getChatModelSettings, setChatModelSettings
 import { requireUser } from './auth.js';
 import { getSetting, setSetting } from '../db/index.js';
 import { decrypt, encrypt } from '../crypto.js';
-import { listImageModels } from '../agent/chatImages.js';
+import { baseUrlOf, listImageModels } from '../agent/chatImages.js';
+import { HIVEMIND_LORA_DIR, hivemindLoras } from '../agent/loraDownload.js';
 import { familyOf } from '../agent/picturePlan.js';
 
 /** The owner's optional Civitai API key (for LoRAs that need a login to download), stored encrypted. */
@@ -33,6 +34,16 @@ export function chatSettingsRoutes(app: FastifyInstance) {
           ...(m.unets ?? []).filter((u) => /flux[-_ .]?2|klein/i.test(u)).map((name) => ({ name, kind: 'unet' as const, family: 'flux' as const })),
         ],
       };
+    } catch (e) {
+      return reply.code(502).send({ error: (e as Error).message });
+    }
+  });
+
+  // The LoRAs the agent downloaded: ComfyUI's loras/HiveMind/, listed by LoRA Manager (ComfyUI's API, no folder access).
+  app.get('/api/chat/hivemind-loras', { preHandler: requireUser }, async (req, reply) => {
+    try {
+      const url = baseUrlOf(getChatModelSettings(req.user!.id).images.providerId);
+      return { folder: HIVEMIND_LORA_DIR, loras: await hivemindLoras(url, { signal: AbortSignal.timeout(15_000) }) };
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
     }

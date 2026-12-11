@@ -38,12 +38,16 @@ export function chatTools(o: {
   /** Search the open web (titles, links, snippets) so the agent can look things up and find reference images. */
   searchWeb?: (query: string, signal: AbortSignal) => Promise<{ title: string; url: string; snippet: string }[]>;
   /** Find a LoRA for a subject on Civitai/Hugging Face and install it into ComfyUI (via LoRA Manager when needed). */
+  /** The projects this request may open (named, attached or worked on in this chat); undefined: all. */
+  scope?: import('./chatAgent.js').ProjectScope;
   installLora?: (x: { subject: string; family?: import('./picturePlan.js').Family; signal: AbortSignal }) => Promise<import('./loraDownload.js').DownloadedLora | undefined>;
 }): AgentTool[] {
   const { user, chat } = o;
+  // Projects made in this turn are in scope too.
+  const made = new Set<string>();
+  const inScope = (p: { id: string; name: string }) => !o.scope || made.has(p.id) || projectInScope(p, o.scope);
   // Models copy what they saw earlier: a name, an id, or a preview link (/api/projects/preview/<id>.<time>.<sig>/…).
-  const project = (v: unknown) => {
-    const raw = str(v, 'the project name');
+  const find = (raw: string) => {
     try {
       return findProject(user, raw);
     } catch (e) {
@@ -51,6 +55,12 @@ export function chatTools(o: {
       if (id && id !== raw) return findProject(user, id);
       throw e;
     }
+  };
+  const project = (v: unknown) => {
+    const p = find(str(v, 'the project name'));
+    if (!inScope(p))
+      throw new Error(`"${p.name}" is another project — not part of this request (the user did not name or attach it). Work only in the project of this request (create_project for a new one); ask the user if you really need another project.`);
+    return p;
   };
   const record = (projectId: string, change: Parameters<typeof recordChanges>[1][number]) => {
     try {
@@ -65,8 +75,12 @@ export function chatTools(o: {
       def: fn('list_projects', "List the user's projects (name and id).", {}, []),
       label: () => 'Looking at your projects',
       run: async () => {
-        const list = listProjects(user);
-        return { text: list.length ? list.map((p) => `- ${p.name} (id ${p.id})`).join('\n') : 'No projects yet.' };
+        const all = listProjects(user);
+        const list = all.filter(inScope);
+        const others = all.length - list.length;
+        return {
+          text: `${list.length ? list.map((p) => `- ${p.name} (id ${p.id})`).join('\n') : 'No project belongs to this request yet (create_project for a new one).'}${others ? `\n(${others} other project${others > 1 ? 's are' : ' is'} not shown: not part of this request — open one only when the user names it.)` : ''}`,
+        };
       },
     },
     {
@@ -82,11 +96,13 @@ export function chatTools(o: {
         // Same name again: reuse it instead of making a second one.
         try {
           const existing = findProject(user, name);
+          made.add(existing.id);
           return { text: `Project "${existing.name}" already exists (id ${existing.id}); use it.`, link: '/?tab=projects' };
         } catch {
           /* new */
         }
         const p = createProject(user, name, { ...(typeof a.description === 'string' && { description: a.description }) });
+        made.add(p.id);
         return { text: `Created project "${p.name}" (id ${p.id}).`, link: '/?tab=projects' };
       },
     },
@@ -227,10 +243,21 @@ export function chatTools(o: {
         const p = project(a.project);
         const { inspectSite, serveDir } = await import('../services/browser.js');
         const { rootOf } = await import('../services/projects.js');
-        const served = await serveDir(rootOf(p));
+        // Every failure says which step failed and why (it used to show only "Testing GengarSite in a browser ✕").
+        const step = async <T,>(what: string, f: () => Promise<T>): Promise<T> => {
+          try {
+            return await f();
+          } catch (e) {
+            if (signal.aborted) throw e;
+            throw new Error(`The browser test could not ${what}: ${reasonOf(e)}`);
+          }
+        };
+        const page = (typeof a.page === 'string' && a.page.trim() ? a.page.trim() : 'index.html').replace(/^\/+/, '');
+        if (!projectTree(p).some((f) => f.path === page)) throw new Error(`The browser test could not start: ${p.name} has no ${page} yet — write it first`);
+        const served = await step(`serve the project files of ${p.name}`, () => serveDir(rootOf(p)));
         try {
-          const start = `${served.url}${(typeof a.page === 'string' && a.page.trim() ? a.page.trim() : 'index.html').replace(/^\/+/, '')}`;
-          const r = await inspectSite(start, { signal });
+          const start = `${served.url}${page}`;
+          const r = await step(`open and test ${page} (browser)`, () => inspectSite(start, { signal }));
           const what = typeof a.what === 'string' ? a.what : '';
           const seen = o.reviewShots && r.shots.length ? await o.reviewShots(r.shots, what, signal).catch(() => '') : '';
           const lines = [
@@ -360,4 +387,24 @@ export function chatTools(o: {
   }
   tools.push(...moreTools({ user, chatPictures: o.chatPictures, project, ...(o.lookAt && { lookAt: o.lookAt }) }));
   return tools;
+}
+
+const norm = (t: string) => ` ${t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+
+/** A project belongs to the request: attached, its id appears, or its name is said ("mew pokemon site" = Mew_Pokemon_Site). */
+export function projectInScope(p: { id: string; name: string }, scope: { text: string; ids: string[] }): boolean {
+  if (scope.ids.includes(p.id) || scope.text.includes(p.id)) return true;
+  const name = norm(p.name).trim();
+  return name.length >= 3 && norm(scope.text).includes(` ${name} `);
+}
+
+/** Why something failed, never empty (an error without a message still says what it was). */
+export function reasonOf(e: unknown): string {
+  if (e instanceof Error) {
+    const m = e.message?.trim();
+    if (m) return m.split('\n')[0].slice(0, 400);
+    return `${e.name || 'Error'} without a message${(e as { code?: string }).code ? ` (${(e as { code?: string }).code})` : ''}`;
+  }
+  const t = String(e ?? '').trim();
+  return t || 'it failed without saying why';
 }

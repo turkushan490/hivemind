@@ -705,6 +705,23 @@ function VoiceSettingsPanel({ isAdmin, active }: { isAdmin: boolean; active: boo
               Whisper runs inside HiveMind on the processor — no server to set up. Download a model, then pick it. Bigger models are more accurate but slower and larger.
             </p>
             <WhisperLibrary isAdmin={isAdmin} selected={v.whisperModel ?? 'base'} onSelect={(id) => set({ sttEngine: 'builtin', whisperModel: id })} />
+            {v.fastStt && (
+              <label className="flex items-center gap-2">
+                <span className="w-28 shrink-0 text-slate-400">On the GPU</span>
+                <select className="input py-1" disabled={!isAdmin} value={v.sttGpuModel ?? 'large-v3-turbo'} onChange={(e) => set({ sttGpuModel: e.target.value })}>
+                  <option value="large-v3-turbo">Large v3 Turbo (faster-whisper, more accurate)</option>
+                  <option value="medium">Medium (faster-whisper)</option>
+                  <option value="large-v3">Large v3 (faster-whisper, needs ~4 GB)</option>
+                  <option value="off">Off: always the model above</option>
+                </select>
+              </label>
+            )}
+            {v.fastStt && (v.sttGpuModel ?? 'large-v3-turbo') !== 'off' && (
+              <p className="text-xs text-slate-500">
+                When the GPU has room, this model hears you instead (downloaded on first use, unloaded again when idle). Without a GPU, while it
+                downloads or when it fails, the model above is used.
+              </p>
+            )}
             {field('Language', 'sttLanguage', 'empty = detect; or en, nl, de…')}
           </>
         ) : (
@@ -729,6 +746,19 @@ function VoiceSettingsPanel({ isAdmin, active }: { isAdmin: boolean; active: boo
             {keyField('sttKey', s.hasSttKey)}
           </>
         )}
+        <label className="flex items-start gap-2">
+          <span className="w-28 shrink-0 pt-1 text-slate-400">Words to know</span>
+          <span className="flex-1 space-y-1">
+            <input
+              className="input py-1"
+              disabled={!isAdmin}
+              placeholder="names it mishears, comma separated: Bulbasaur, Pony, …"
+              value={v.sttWords ?? ''}
+              onChange={(e) => set({ sttWords: e.target.value })}
+            />
+            {!!v.sttWordsDefault?.length && <span className="block text-xs text-slate-500">Always included: {v.sttWordsDefault.join(', ')}</span>}
+          </span>
+        </label>
       </section>
 
       <section className="space-y-2 text-sm">

@@ -65,6 +65,8 @@ export function fastWhisperStatus(selected?: string) {
 }
 
 export const fastWhisperReady = (id: string) => fastSttAvailable() && isDownloaded(id);
+/** The last download of this model failed (it is not started again by itself; Settings → Voice can retry). */
+export const fastWhisperFailed = (id: string) => failures.has(id);
 
 /**
  * Downloads every file of the model's repository into data/whisper/fast/<id> (via <id>.part), with progress. Each
@@ -124,7 +126,7 @@ export function deleteFastWhisperModel(id: string): void {
 }
 
 /** Transcribes any audio with the chosen model in the voice worker. Returns the text. */
-export async function fastWhisperTranscribe(audio: Buffer, modelId: string, language?: string): Promise<string> {
+export async function fastWhisperTranscribe(audio: Buffer, modelId: string, language?: string, opts: { prompt?: string; gpuOnly?: boolean } = {}): Promise<string> {
   if (!fastSttAvailable()) throw new Error('The fast speech engine is not in this build');
   if (!isDownloaded(modelId)) throw new Error(`The "${modelId}" model is not downloaded yet (Settings → Voice)`);
   const warm = (await voiceWorkerStatus())?.stt === modelId;
@@ -134,7 +136,7 @@ export async function fastWhisperTranscribe(audio: Buffer, modelId: string, lang
   try {
     let r: Awaited<ReturnType<typeof workerTranscribe>>;
     try {
-      r = await workerTranscribe({ file, model: modelDir(modelId), name: modelId, language, device: voiceEngineSettings().device }, warm ? STT_TIMEOUT_MS : LOAD_TIMEOUT_MS);
+      r = await workerTranscribe({ file, model: modelDir(modelId), name: modelId, language, device: voiceEngineSettings().device, ...(opts.prompt && { prompt: opts.prompt }), ...(opts.gpuOnly && { gpuOnly: true }) }, warm ? STT_TIMEOUT_MS : LOAD_TIMEOUT_MS);
     } catch (err) {
       if (/took too long|TimeoutError|aborted/i.test((err as Error).message)) throw new Error(`Speech to text took too long (over ${Math.round((warm ? STT_TIMEOUT_MS : LOAD_TIMEOUT_MS) / 1000)} s) — say it again`);
       throw err;

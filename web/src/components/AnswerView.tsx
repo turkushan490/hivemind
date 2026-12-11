@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from '../notify';
+import { externalLinks } from './links';
 
 let fileRoute: ((path: string, inline: boolean) => string) | undefined;
 /** The shared-chat page (no login) opens files through its link instead of /api/files. */
@@ -23,7 +24,7 @@ export function findHtml(text?: string): string | undefined {
 function render(text: string): string {
   const html = marked.parse(text, { async: false, breaks: true }) as string;
   const withFiles = html.replace(/(src|href)="hm-file:([^"]+)"/g, (_, attr, p) => `${attr}="${fileUrl(decodeURIComponent(p))}"`);
-  return DOMPurify.sanitize(withFiles, { ADD_ATTR: ['target'] });
+  return externalLinks(DOMPurify.sanitize(withFiles, { ADD_ATTR: ['target'] }));
 }
 
 /**

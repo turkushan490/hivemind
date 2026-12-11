@@ -296,6 +296,14 @@ export interface VoiceSettings {
   /** The fast engine (faster-whisper) ships in this build, and its chosen model. */
   fastStt?: boolean;
   fastWhisperModel?: string;
+  /**
+   * With the built-in (whisper.cpp) engine: a faster-whisper model tried first on the GPU (float16) when there is one
+   * with room; downloaded on first use. "off" = never. whisper.cpp stays the fallback.
+   */
+  sttGpuModel?: string;
+  /** Extra words for speech to text to spell right (names), comma separated; added to sttWordsDefault. */
+  sttWords?: string;
+  sttWordsDefault?: string[];
   /** Text to speech: the browser's own voices, or an OpenAI-compatible /audio/speech server (OpenAI, Kokoro, Piper). */
   ttsMode: 'browser' | 'server' | 'builtin';
   ttsUrl?: string;

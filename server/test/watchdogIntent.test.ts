@@ -53,8 +53,10 @@ describe('watchdog nudges only for real build/picture work (fix list 28/34/37)',
   it('the LoRA explanation looks like a claim to the old detectors, but a question is not tool work', () => {
     expect(claimsMadeWork(LORA_ANSWER)).toBe(true);
     expect(promisesMoreWork(LORA_ANSWER)).toBe(true);
-    expect(wantsToolWork({ action: 'answer', intents: intentsOf('Explain how LoRAs work') })).toBe(false);
-    expect(wantsToolWork({ action: 'answer', intents: ['answer', 'search'] })).toBe(false);
+    expect(wantsToolWork({ action: 'answer', intents: intentsOf('Explain how LoRAs work') }, 'Explain how LoRAs work')).toBe(false);
+    expect(wantsToolWork({ action: 'answer', intents: ['answer', 'search'] }, 'what is new in ComfyUI?')).toBe(false);
+    // A confirmation or a plain order carries on work: still watched.
+    expect(wantsToolWork({ action: 'answer', intents: ['answer'] }, 'yes')).toBe(true);
     const list = 'what is Comfy, list the models and everything we made with it';
     expect(intentsOf(list)).toContain('list');
     expect(wantsToolWork({ action: 'answer', intents: ['list', 'project'] }, list)).toBe(false);
@@ -80,5 +82,45 @@ describe('watchdog nudges only for real build/picture work (fix list 28/34/37)',
     const m = models('{"level":"normal","action":"answer","intents":["pictures"]}', ['Now making 4 pictures…', 'Done: nothing more to do.']);
     const evs = await run('make 4 pictures of Gengar for my site and check them', { settings: () => SETTINGS, stream: m.stream, tools: () => tools([]) });
     expect(evs.some((e) => e.type === 'watch' && /told it to do it now/.test(e.note))).toBe(true);
+  });
+});
+
+describe('answers and lists use read-only tools (fix list 27/33/37)', () => {
+  it('a knowledge question or a list gets no build, picture or (unasked) search tools', async () => {
+    const { answerOnlyTools } = await import('../src/agent/chatAgent.js');
+    const q = answerOnlyTools({ action: 'answer', intents: ['answer'] }, 'Explain how LoRAs work')!;
+    expect(q('create_project')).toBe(false);
+    expect(q('make_pictures')).toBe(false);
+    expect(q('search_web')).toBe(false);
+    expect(q('list_projects')).toBe(true);
+    const text = 'what is Comfy, list the models and everything we made with it';
+    const l = answerOnlyTools({ action: 'answer', intents: intentsOf(text) }, text)!;
+    expect(l('list_image_models')).toBe(true);
+    expect(l('lora_info')).toBe(false);
+    expect(l('create_project')).toBe(false);
+    expect(answerOnlyTools({ action: 'answer', intents: ['answer', 'search'] }, 'latest ComfyUI news?')!('search_web')).toBe(true);
+    expect(answerOnlyTools({ action: 'answer', intents: ['project'] }, 'build a Gengar site')).toBeUndefined();
+  });
+  it('the list question calls list_projects once and never sees create_project', async () => {
+    const log: string[] = [];
+    const seen: string[][] = [];
+    let n = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (_o, _m, req) {
+      const sys = String(req.messages[0]?.content ?? '');
+      if (sys.startsWith('You plan ONE turn')) {
+        yield { type: 'token', text: '{"level":"normal","action":"answer","intents":["answer","project"]}' };
+      } else if (sys.startsWith("You check an assistant's answer")) yield { type: 'token', text: '{"ok":true,"problems":[]}' };
+      else {
+        seen.push((req.tools ?? []).map((t) => t.function.name));
+        if (n++ === 0) yield { type: 'tool_call', index: 0, id: 'a', name: 'list_projects', arguments: '{}' };
+        else yield { type: 'token', text: 'Projects: Gengar site, Mew site.' };
+      }
+      yield { type: 'done' };
+    };
+    await run('give me a list of our projects', { settings: () => SETTINGS, stream, tools: () => tools(log) });
+    expect(log).toEqual(['list']);
+    expect(seen[0]).toContain('list_projects');
+    expect(seen[0]).not.toContain('create_project');
+    expect(seen[0]).not.toContain('todo');
   });
 });

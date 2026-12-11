@@ -267,6 +267,15 @@ export interface ChatPicture {
   prompt?: string;
 }
 
+/** The pictures made in this chat, in ONE call (a list question never reads them one by one). */
+export function listPicturesTool(pics: ChatPicture[]): AgentTool {
+  return {
+    def: { type: 'function', function: { name: 'list_pictures', description: 'List every picture made in this chat (number, file, prompt) in one call.', parameters: { type: 'object', properties: {}, required: [] } } },
+    label: () => 'Listing the pictures made',
+    run: async () => ({ text: pics.length ? pics.map((p) => `picture ${p.n}: ${p.path}${p.prompt ? ` — ${p.prompt.slice(0, 160)}` : ''}`).join('\n') : 'No pictures were made in this chat.' }),
+  };
+}
+
 /** One tool the chat agent can call. */
 export interface AgentTool {
   def: ToolDef;
@@ -336,7 +345,27 @@ export function intentNote(intents: Intent[] | undefined): string {
     lines.push(`This is NOT a project: do not create a project or write files unless the user asks for them. Answer here in the chat${intents.includes('search') ? '' : '.'}`);
   if (intents.includes('search')) lines.push('Look it up with your web tools first (web_search, then fetch_page for the best results) and say where the facts came from.');
   if (intents.includes('code') && !intents.includes('project')) lines.push('Change the existing code the user means (read it first); do not start a new project.');
+  if (intents.includes('list'))
+    lines.push('Answer with a LIST: call each read-only listing tool you need ONCE (list_projects for projects, list_image_models for models and LoRAs, list_pictures for the pictures made) — never read files or LoRAs one by one, never create a project or make pictures.');
+  if (intents.includes('memory')) lines.push('Save it with memory_save, then confirm in ONE short line. Nothing else.');
+  if (!intents.some((i) => TOOL_WORK.includes(i)) && !intents.includes('search'))
+    lines.push('Answer straight away from what you know: no to-do list, no web search (only when the user asks for one or it is about recent facts).');
   return lines.join(' ');
+}
+
+/** Tools that build, change or make things: not on a turn that only answers, lists or remembers. */
+const BUILD_TOOLS = new Set(['create_project', 'write_file', 'append_file', 'replace_in_file', 'write_code', 'test_site', 'copy_chat_picture', 'make_workflow', 'install_lora', 'make_pictures', 'find_references']);
+const SEARCH_TOOLS = new Set(['search_web', 'fetch_page']);
+
+/**
+ * The tools a turn that only answers, lists or remembers may use: read-only ones (listing, reading, memory). Web search
+ * only when the user asked for it (or it is about recent facts: the "search" intent). Undefined = no limit.
+ */
+export function answerOnlyTools(plan: Pick<Plan, 'action' | 'intents'>, text: string): ((name: string) => boolean) | undefined {
+  if (plan.action !== 'answer' || !plan.intents?.length || wantsToolWork(plan, text)) return undefined;
+  const search = plan.intents.includes('search');
+  const list = plan.intents.includes('list');
+  return (name) => !BUILD_TOOLS.has(name) && (search || !SEARCH_TOOLS.has(name)) && !(list && name === 'lora_info');
 }
 
 /** What a skill is for, in one line: its front-matter description, else its first words. */
@@ -1080,8 +1109,13 @@ export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'>, text = '')
   // A list or a memory note is only tool work when the words themselves ask to build or make pictures.
   if (intents.includes('list') || intents.includes('memory')) return PROJECT_ASK.test(text) || (PICTURE_ASK.test(text) && !saysNoPictures(text) && !LIST_ASK.test(text));
   // The words ask to build, fix or make something ("build it", "fix the menu") even when the reading said "answer".
-  return intents.some((i) => TOOL_WORK.includes(i)) || isCodingTask(text) || PROJECT_ASK.test(text) || (PICTURE_ASK.test(text) && !saysNoPictures(text));
+  if (intents.some((i) => TOOL_WORK.includes(i)) || isCodingTask(text) || PROJECT_ASK.test(text) || (PICTURE_ASK.test(text) && !saysNoPictures(text))) return true;
+  // A question or "explain …" is answered; anything else ("yes", "write the three files", "go on") may carry on work.
+  return !ASKS_QUESTION.test(text.trim());
 }
+
+/** A message that asks something: ends with "?" or starts like a question / an ask to explain. */
+const ASKS_QUESTION = /\?\s*$|^(?:what|why|how|who|when|where|which|explain|tell me|describe|is|are|can|could|does|do|did|wat|waarom|hoe|wie|wanneer|waar|welke|leg uit)\b/i;
 
 /** An answer that really claims files, a project or pictures were made (the "made it without a tool" nudge). */
 export const claimsMadeWork = (text: string) => CLAIMS_WORK.test(stripToolNote(text));
@@ -2702,7 +2736,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   type: 'function' as const,
                   function: {
                     name: 'lora_info',
-                    description: "A LoRA's base model (pick a checkpoint of that family) and its trigger words.",
+                    description: "A LoRA's base model (pick a checkpoint of that family) and its trigger words. Only for the ONE LoRA you will use — never to go through LoRAs one by one (list_image_models lists them all at once).",
                     parameters: { type: 'object', properties: { name: { type: 'string', description: 'Exact LoRA name from list_image_models' } }, required: ['name'] },
                   },
                 },
@@ -2759,6 +2793,14 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       tools = [...tools, ...extraTools()];
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     }
+    // A plain answer, a list or a memory note: only read-only tools (2026-12-11: "explain LoRAs" ran 4 web searches,
+    // "list the models" made a project and 4 pictures). No to-do list either: it is one answer, not a job.
+    const readOnly = answerOnlyTools(plan, workText);
+    if (readOnly && tools.length) {
+      tools = tools.filter((t) => readOnly(t.def.function.name) && t.def.function.name !== 'todo');
+      if (chatPictures.length) tools.push(listPicturesTool(chatPictures));
+      toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+    }
     const think = like === 'fast' ? false : like === 'deep' || like === 'ultra' ? true : undefined;
     // Tools that already ran for this message before a stop/crash/restart: shown again, and the model goes on from there.
     const doneBefore = progress.tools.slice();
@@ -2810,7 +2852,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           resumeNote + continueNote + contNote + gpuNote +
           (goAhead ? GO_AHEAD_NOTE : '') +
           memoryNote +
-          (tools.length ? '\n\nWORK LIKE THIS: first call todo with your steps (as many as the work needs). Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
+          (tools.length && !readOnly ? '\n\nWORK LIKE THIS: first call todo with your steps (as many as the work needs). Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },
       ...historyMessages(turnHistory),
       // Right before the message: small models drift into the language of an earlier answer otherwise.

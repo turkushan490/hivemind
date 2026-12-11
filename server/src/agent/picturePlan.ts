@@ -42,6 +42,13 @@ export interface LoraEntry {
 const GENERIC = new Set(
   'pokemon pokémon illustrious noobai noob pony sdxl sd15 flux klein lora loras lycoris locon model models version final style styles character characters concept anime art artist realistic realism photo photorealistic the and for with from v1 v2 v3 v4 v5 v10 xl il safetensors char chars good best new old test epoch'.split(' '),
 );
+/**
+ * Look/quality words in LoRA names ("hairier_male_body", "Smooth_Booster", "lighting", "minimax_h3_comfy…"): they say
+ * how a picture looks, never WHO or WHAT it shows, so they never make a LoRA "fit" a request (2026-12-11: "body" picked
+ * a body LoRA and "comfy" seven unrelated ones).
+ */
+for (const w of 'body bodies male female man men woman women girl girls boy boys hair hairy hairier muscle muscular skin face faces hand hands eye eyes pose poses smooth smoother booster boost lighting light lights shadow shadows detail details detailed detailer enhancer enhance enhanced quality sharp sharpen color colors colour colours contrast slider sliders comfy comfyui minimax aesthetic cinematic beautiful pretty hires highres high low add more less better improve improved fix fixer tweak helper general generic universal background backgrounds render rendering texture textures film photo realism'.split(' '))
+  GENERIC.add(w);
 /** Words of a request that are not a subject. */
 const STOP = new Set(
   'make makes making picture pictures image images photo photos draw drawing render some more few one two three four five six seven eight nine ten please can you could would want need like look looks looking that this those these them they with without from into onto about very really also only each every all any its his her their our your for and the but not are was were been have has had will just than then there here what which who when where why how game asset assets sprite sprites expression expressions happy sad angry sleeping eating background white black blue red green cute small big large round'.split(
@@ -88,7 +95,9 @@ export function matchLoras(request: string, loras: LoraEntry[]): LoraMatch[] {
       }
     for (const t of lora.triggers.slice(0, 8)) {
       const tt = t.toLowerCase().replace(/[^a-z0-9à-ÿ]+/g, ' ').trim();
-      if (tt.length >= 4 && !GENERIC.has(tt) && !STOP.has(tt) && text.includes(` ${tt} `) && !hit.has(tt)) {
+      // A trigger counts only when it names something: at least one word that is not a generic look/quality word.
+      const names = tt.split(' ').some((w) => w.length >= 3 && !GENERIC.has(w) && !STOP.has(w));
+      if (tt.length >= 4 && names && !GENERIC.has(tt) && !STOP.has(tt) && text.includes(` ${tt} `) && !hit.has(tt)) {
         hit.add(tt);
         score += 1;
       }

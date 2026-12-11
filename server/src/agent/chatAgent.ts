@@ -2772,7 +2772,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   function: {
                     name: 'list_image_models',
                     description:
-                      'Search the picture checkpoints and LoRAs on ComfyUI by words in their name (e.g. "snorlax", "pikachu", "light", "detail", "illustrious"). Use it before make_pictures for any known character, creature, place or style, and look for lighting/detail LoRAs to make pictures look better.',
+                      'Search the picture checkpoints and LoRAs on ComfyUI by words in their name (e.g. "snorlax", "pikachu", "light", "detail", "illustrious"). Use it before make_pictures for any known character, creature, place or style. Use only a LoRA whose name or trigger names the SUBJECT (the character or style asked for) — never one picked by a generic word like body, smooth, lighting, detail or comfy. One call lists them all: never read LoRAs one by one.',
                     parameters: { type: 'object', properties: { search: { type: 'string', description: 'Words to look for; empty = an overview' } }, required: [] },
                   },
                 },

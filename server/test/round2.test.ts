@@ -87,7 +87,7 @@ describe('R16 — the GPU-question button resumes the check in code', () => {
     const evs = await run({ ownerId: 'u1', chat, history: [msg('user', 'make them anime'), prev], message: msg('user', 'Wait for the GPU'), attachments: [], signal: new AbortController().signal }, d);
     expect(d.calls).toEqual([]);
     expect(checked.length).toBe(1);
-    expect((evs.find((e) => e.type === 'done') as Extract<ChatEvent, { type: 'done' }>).message.text).toMatch(/Picture \d+: matches the prompt text/);
+    expect((evs.find((e) => e.type === 'done') as Extract<ChatEvent, { type: 'done' }>).message.text).toMatch(/Picture \d+: no reference pictures to compare with — not a pass/);
   });
   it('finds the unchecked pictures from verdict events and "? NOT checked" notes', () => {
     const pics = [1, 6, 7].map((n) => ({ n, path: `p${n}.png` }));
@@ -151,10 +151,10 @@ describe('R11 — the Gengar site', () => {
     const c = pictureCandidates({ request: 'Gengar pokemon, front view', checkpoints: CK, loras, preferred: 'waiIllustriousSDXL_v170', named: 'Gengar' });
     expect(c.list.some((s) => s.loras?.some((l) => /Fellatio/.test(l.name)))).toBe(false);
   });
-  it('"100% alike" is never said without references', () => {
+  it('"100% alike" and "100% matches" are never said without references (R24)', () => {
     const v = judgeLocal({ clipText: 0.4, caption: 'Gengar' }, {});
-    expect(verdictLine(1, v)).toMatch(/matches the prompt text 100% — no reference pictures/);
-    expect(verdictLine(1, v)).not.toMatch(/alike/);
+    expect(verdictLine(1, v)).toMatch(/no reference pictures to compare with — not a pass/);
+    expect(verdictLine(1, v)).not.toMatch(/alike|\d+%/);
   });
   it('a small site with pictures is not "a coding task needs the strong model"', () => {
     expect(smallSite('Make a small site with 6 Gengar pictures.')).toBe(true);

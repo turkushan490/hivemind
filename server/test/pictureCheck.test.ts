@@ -90,7 +90,8 @@ describe('picture check — verdicts and prompts', () => {
   });
 
   it('NSFW is only a problem in a safe-for-work chat; text and broken anatomy are faults', () => {
-    const r = { clipText: 0.33, tags: { cat: 0.9 }, rating: 'explicit' };
+    // With references (a score that says "alike"): text without references is never a pass (R24), so the test has them.
+    const r = { clipRefs: [0.86, 0.84, 0.8], clipText: 0.33, tags: { cat: 0.9 }, rating: 'explicit' };
     expect(judgeLocal(r, {}).ok).toBe(true);
     const sfw = judgeLocal(r, { sfw: true });
     expect(sfw.ok).toBe(false);

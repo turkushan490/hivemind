@@ -17,6 +17,7 @@ import { chatBehaviorOf, chatModeOf, chatPreset, RESTART_STOP, turnUnfinished } 
 import { reasonOf } from './chatTools.js';
 import { mainFamily, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, type PictureCandidates } from './picturePlan.js';
 import { commonTags, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
+import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
@@ -160,6 +161,10 @@ export interface ChatAgentDeps {
   tagged?(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]>;
   /** Watchdog: a step that gives nothing back for this long is stopped and tried again (default 12 minutes). */
   stallMs?: number;
+  /** A streamed tool call that has not finished after this long is stopped and the step tried in smaller pieces (default 2 minutes). */
+  toolCallMaxMs?: number;
+  /** A streamed tool call whose arguments grow past this many characters is stopped (default 60 000). */
+  toolArgMaxChars?: number;
   /** How long the planner may take before the keyword plan goes ahead (default 45 s). */
   plannerMs?: number;
   /** Emergency cap on tool steps against endless loops (default 150). The real stop is "done" or 3 steps without progress. */
@@ -2683,6 +2688,40 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             },
           }).then(() => (got ? resolve(got) : reject(new Error('ComfyUI gave no picture'))), reject);
         });
+      // R25: a batch goes to ComfyUI as ONE queue (one makeImages call, the pictures back to back on the loaded model)
+      // instead of one call per picture ("Making picture 1 of 1" ×5, 28 s each on the Gengar site, 2026-12-11).
+      const renderMany = (prompts: string[], st: import('./chatImages.js').PictureStyle | undefined) =>
+        new Promise<ChatPicture[]>((resolve, reject) => {
+          const made: ChatPicture[] = [];
+          deps.makeImages!({
+            ownerId,
+            chat,
+            prompts,
+            ...(st && { style: st }),
+            ...((!st || st.arch === 'flux2') && o.reference && { reference: o.reference }),
+            keepLoaded: true,
+            ...(beside && { shareGpu: true }),
+            firstNumber: chatPictures.length + 1,
+            signal,
+            onStatus: o.onStatus,
+            onImage: (img) => {
+              madeImages.push(img);
+              const got: ChatPicture = { n: chatPictures.length + 1, path: img.path, prompt: img.prompt };
+              chatPictures.push(got);
+              made.push(got);
+              o.note(`⏱ Picture ${got.n} rendered in one ComfyUI queue (${prompts.length} queued${st ? `, ${styleLabel(st)}` : ''})`);
+              o.onPicture(got, img, st);
+            },
+          }).then(
+            () => resolve(made),
+            (e: Error) => {
+              if (!made.length) return reject(e);
+              // Some pictures are kept; the rest go back to the job's queue and are tried again.
+              o.note(`The ComfyUI queue stopped after ${made.length} picture${made.length > 1 ? 's' : ''}: ${e.message.slice(0, 160)}`, true);
+              resolve(made);
+            },
+          );
+        });
       const check = deps.pictures
         ? async (pic: ChatPicture) => {
             const v = await checkPicture(pic, o.subject, o.refN, o.note);
@@ -2711,7 +2750,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       try {
         return await runPictureJob(
           { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix },
-          { render, check, ...(checkAll && { checkAll, together: () => checkTogether(o.note) }), note: o.note, fallback, signal, ...(o.onLearned && { learned: o.onLearned }) },
+          { render, renderMany, check, ...(checkAll && { checkAll, together: () => checkTogether(o.note) }), note: o.note, fallback, signal, ...(o.onLearned && { learned: o.onLearned }) },
         );
       } finally {
         beside = false;
@@ -2720,6 +2759,54 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         if (besideUsed) await deps.freeGpu?.(ownerId, checker).catch(() => false);
         besideUsed = false;
       }
+    };
+    /**
+     * The reference pictures of a subject: searched on the web and saved in this chat, then read (tags + caption) in one
+     * batch — or the tags read before (REF_CACHE). Sets refSet, which the picture check compares new pictures with.
+     * Returns the text for the model. Used by find_references and, before a named character's first picture (R24), by
+     * make_pictures itself: a site run made pictures with no references, and "100% — no reference pictures" passed.
+     */
+    const findRefs = async (subject: string, count: number, watch: (t: string, warn?: boolean) => void): Promise<string> => {
+      const pc = deps.pictureCheck!;
+      const paths = await pc.references!(ownerId, chat, subject, count, signal);
+      if (!paths.length) {
+        watch(`No reference pictures found for ${subject} — new pictures are checked against the prompt text only, which is not a pass`, true);
+        return `No reference pictures found for "${subject}" — write the prompt from what you know.`;
+      }
+      watch(`${paths.length} reference pictures of ${subject} saved in the chat — reading them in one batch (tags + caption)…`);
+      const names = paths.map((p) => p.split('/').pop()).join(', ');
+      // The search worked even when reading them fails: keep the references (new pictures are still
+      // compared with them by CLIP) and say plainly which step failed and why.
+      refSet = { subject, paths, common: [], prompt: '' };
+      // Read once per subject: "Gengar" again is instant (3 min 22 s for 10 references, 2026-12-11).
+      const known = REF_CACHE.get(refKey(ownerId, subject));
+      if (known) {
+        refSet = { subject, paths, common: known.common, prompt: promptFromTags(subject, known.common, { sfw }) };
+        watch(`References of ${subject} already read earlier — shared tags: ${known.common.slice(0, 12).map((c) => tagText(c.tag)).join(', ')}`);
+        return `${paths.length} reference pictures of ${subject} saved in this chat (${names}); read before. Tags most of them share: ${known.common.slice(0, 25).map((c) => `${tagText(c.tag)} ${Math.round(c.share * 100)}%`).join(', ')}.\nUSE THIS PROMPT in make_pictures (add the pose, scene or expression that was asked; keep the look tags): ${refSet.prompt}\nEvery new picture is checked against these references automatically.`;
+      }
+      let out: PictureCheckOut | { busy: string };
+      try {
+        out = await pc.check(ownerId, { pictures: paths, text: subject, want: { tags: true, caption: true, captionMax: 2 } }, { signal, waitMs: gpuWait, note: (t) => watch(t) });
+      } catch (e) {
+        if (signal.aborted) throw e;
+        const why = (e as Error).message.replace(/^Picture check failed:\s*/, '').slice(0, 300);
+        watch(`The ${paths.length} references were found and saved, but reading them (tags + caption) failed: ${why}`, true);
+        return `${paths.length} reference pictures of ${subject} found and saved in this chat (${names}). Reading them (tags + caption) failed: ${why}. Write the prompt from what you know (Danbooru tags); new pictures are still compared with these references.`;
+      }
+      if ('busy' in out) return `${paths.length} reference pictures of ${subject} found and saved (${names}), but reading them (tags + caption) could not start: ${out.busy}. Write the prompt from what you know; new pictures are still compared with these references.`;
+      const common = commonTags(out.results);
+      if (common.length) REF_CACHE.set(refKey(ownerId, subject), { paths, common });
+      const prompt = promptFromTags(subject, common, { sfw });
+      refSet = { subject, paths, common, prompt };
+      const t = out.timing;
+      const per = t.perPictureS.length ? t.perPictureS.reduce((x, y) => x + y, 0) / t.perPictureS.length : 0;
+      watch(`References read: load ${t.loadS}s, ${per.toFixed(1)}s per picture, unloaded — shared tags: ${common.slice(0, 12).map((c) => tagText(c.tag)).join(', ')}`);
+      const seen = out.results.map((r) => r.caption).filter(Boolean).slice(0, 2).map((c) => c!.slice(0, 300));
+      return `${paths.length} reference pictures of ${subject} saved in this chat (${names}) and read in one batch. Tags most of them share: ${common
+        .slice(0, 25)
+        .map((c) => `${tagText(c.tag)} ${Math.round(c.share * 100)}%`)
+        .join(', ')}.${seen.length ? `\nWhat two of them show: ${seen.join(' | ')}` : ''}\nUSE THIS PROMPT in make_pictures (add the pose, scene or expression that was asked; keep the look tags): ${prompt}\nEvery new picture is checked against these references automatically.`;
     };
     if (tools.length && makeImages) {
       tools.push(
@@ -2787,7 +2874,19 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             prompts.splice(0, prompts.length, ...guarded.prompts);
             const style = guarded.style;
             lastStyle = { style, subject };
-            job.promise = runPictures({
+            // R24: a named character's references are fetched (or read before) before its first picture, so the picture check
+            // compares with them. Without them a score only says "matches the prompt text", which is never a pass.
+            const refSubject = !refN && deps.pictureCheck?.references ? subject || namedSubject(`${prompts.join(' ')} ${text}`) : undefined;
+            const refsReady = async () => {
+              if (refSubject && refSet?.subject !== refSubject) {
+                note(`Finding reference pictures of ${refSubject} before the first picture…`);
+                await findRefs(refSubject, 10, note).catch((e: Error) => {
+                  if (signal.aborted) throw e;
+                  note(`The reference search failed (${e.message.slice(0, 160)}) — the pictures are checked against the prompt text only, which is not a pass`, true);
+                });
+              }
+            };
+            job.promise = refsReady().then(() => runPictures({
               prompts,
               style,
               ...(auto?.list && { candidates: auto.list }),
@@ -2813,7 +2912,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 bgEvents.push({ type: 'watch', level: v.ok === false ? 'warn' : 'info', note: `Picture check by ${v.score !== undefined ? 'the local checker (CLIP + tags + caption)' : `${checker.split('/').pop()} (vision model — the writing model cannot see pictures)`} — ${line.split('. Do NOT')[0].split('. Do not')[0]}` });
               },
               onLearned: (pic, change) => bgEvents.push(verdictEvent(pic, lastVerdicts.get(pic.n) ?? { ok: false, problems: [] }, `next try: ${change}`)),
-            }).then(
+            })).then(
               (r) => {
                 // A wrong picture the job already made again (and that passed) is no longer a problem.
                 for (const p of r.replaced) {
@@ -2865,46 +2964,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 run: async (a: Record<string, unknown>) => {
                   const subject = String(a.subject ?? '').trim();
                   if (!subject) throw new Error('Say what to find reference pictures of');
-                  const pc = deps.pictureCheck!;
                   const watch = (t: string, warn?: boolean) => bgEvents.push({ type: 'watch', level: warn ? 'warn' : 'info', note: t });
-                  const paths = await pc.references!(ownerId, chat, subject, Math.max(3, Math.min(12, Number(a.count) || 10)), signal);
-                  if (!paths.length) return { text: `No reference pictures found for "${subject}" — write the prompt from what you know.` };
-                  watch(`${paths.length} reference pictures of ${subject} saved in the chat — reading them in one batch (tags + caption)…`);
-                  const names = paths.map((p) => p.split('/').pop()).join(', ');
-                  // The search worked even when reading them fails: keep the references (new pictures are still
-                  // compared with them by CLIP) and say plainly which step failed and why.
-                  refSet = { subject, paths, common: [], prompt: '' };
-                  // Read once per subject: "Gengar" again is instant (3 min 22 s for 10 references, 2026-12-11).
-                  const known = REF_CACHE.get(refKey(ownerId, subject));
-                  if (known) {
-                    refSet = { subject, paths, common: known.common, prompt: promptFromTags(subject, known.common, { sfw }) };
-                    watch(`References of ${subject} already read earlier — shared tags: ${known.common.slice(0, 12).map((c) => tagText(c.tag)).join(', ')}`);
-                    return { text: `${paths.length} reference pictures of ${subject} saved in this chat (${names}); read before. Tags most of them share: ${known.common.slice(0, 25).map((c) => `${tagText(c.tag)} ${Math.round(c.share * 100)}%`).join(', ')}.\nUSE THIS PROMPT in make_pictures (add the pose, scene or expression that was asked; keep the look tags): ${refSet.prompt}\nEvery new picture is checked against these references automatically.` };
-                  }
-                  let out: PictureCheckOut | { busy: string };
-                  try {
-                    out = await pc.check(ownerId, { pictures: paths, text: subject, want: { tags: true, caption: true, captionMax: 2 } }, { signal, waitMs: gpuWait, note: (t) => watch(t) });
-                  } catch (e) {
-                    if (signal.aborted) throw e;
-                    const why = (e as Error).message.replace(/^Picture check failed:\s*/, '').slice(0, 300);
-                    watch(`The ${paths.length} references were found and saved, but reading them (tags + caption) failed: ${why}`, true);
-                    return { text: `${paths.length} reference pictures of ${subject} found and saved in this chat (${names}). Reading them (tags + caption) failed: ${why}. Write the prompt from what you know (Danbooru tags); new pictures are still compared with these references.` };
-                  }
-                  if ('busy' in out) return { text: `${paths.length} reference pictures of ${subject} found and saved (${names}), but reading them (tags + caption) could not start: ${out.busy}. Write the prompt from what you know; new pictures are still compared with these references.` };
-                  const common = commonTags(out.results);
-                  if (common.length) REF_CACHE.set(refKey(ownerId, subject), { paths, common });
-                  const prompt = promptFromTags(subject, common, { sfw });
-                  refSet = { subject, paths, common, prompt };
-                  const t = out.timing;
-                  const per = t.perPictureS.length ? t.perPictureS.reduce((x, y) => x + y, 0) / t.perPictureS.length : 0;
-                  watch(`References read: load ${t.loadS}s, ${per.toFixed(1)}s per picture, unloaded — shared tags: ${common.slice(0, 12).map((c) => tagText(c.tag)).join(', ')}`);
-                  const seen = out.results.map((r) => r.caption).filter(Boolean).slice(0, 2).map((c) => c!.slice(0, 300));
-                  return {
-                    text: `${paths.length} reference pictures of ${subject} saved in this chat (${names}) and read in one batch. Tags most of them share: ${common
-                      .slice(0, 25)
-                      .map((c) => `${tagText(c.tag)} ${Math.round(c.share * 100)}%`)
-                      .join(', ')}.${seen.length ? `\nWhat two of them show: ${seen.join(' | ')}` : ''}\nUSE THIS PROMPT in make_pictures (add the pose, scene or expression that was asked; keep the look tags): ${prompt}\nEvery new picture is checked against these references automatically.`,
-                  };
+                  return { text: await findRefs(subject, Math.max(3, Math.min(12, Number(a.count) || 10)), watch) };
                 },
               },
             ]
@@ -3206,6 +3267,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       // Watchdog: notices a stuck step, a file written again and again, tools that keep failing, a full memory.
       const stallMs = deps.stallMs ?? 12 * 60_000;
       let stalls = 0;
+      // R22: a tool call that runs away (time, size, repetition) is stopped and asked again in smaller pieces; at 3 it ends.
+      const toolMaxMs = deps.toolCallMaxMs ?? TOOL_CALL_MAX_MS;
+      const toolMaxChars = deps.toolArgMaxChars ?? TOOL_ARG_MAX_CHARS;
+      let runaways = 0;
+      // The answer that the turn has so far is capped (a text that goes on and on, cut off again and again — 96 KB, R22).
+      let answerCut = false;
       let failsInRow = 0;
       let jobWaits = 0;
       // The director sends it back to the rest of the work once while its pictures render (it never just sits waiting).
@@ -3319,6 +3386,10 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         let lastChunk = Date.now();
         let stalled = false;
         let waitingGpu = false;
+        // R22: why this step's streamed tool call was stopped (time, size or repetition), and when it started streaming.
+        let runaway = '';
+        let callStart = 0;
+        let argsChecked = 0;
         // Its own stop button: the watchdog can end a stuck step without ending the turn.
         const stepCtl = new AbortController();
         const onStop = () => stepCtl.abort();
@@ -3328,6 +3399,14 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             if (signal.aborted) break;
             if (chunk.type === 'tick') {
               yield* drain();
+              // A tool call still streaming after its time limit: stopped, whatever keeps arriving (R22 — the stall check
+              // below never fires while argument chunks keep coming, which is how 22 minutes went by).
+              const slow = calls.size && callStart ? toolCallRunaway('', Date.now() - callStart, { maxMs: toolMaxMs, maxChars: toolMaxChars }, false) : undefined;
+              if (slow) {
+                runaway = `${[...calls.values()][0]?.name || 'tool'} call ${slow}`;
+                stepCtl.abort();
+                break;
+              }
               // Nothing at all for too long (and not waiting for the GPU): the model is stuck — stop this step.
               // A picture check holding the GPU Ollama makes this step wait: not a stall (counted from when it ended).
               if (!waitingGpu && !checksRunning && Date.now() - Math.max(lastChunk, checkEndedAt) > stallMs) {
@@ -3391,6 +3470,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               }
               outTokens++;
               yield* pieces(split.push(chunk.text));
+              if (answer.length > ANSWER_MAX_CHARS) {
+                answerCut = true;
+                yield { type: 'loop', note: `the answer passed ${ANSWER_MAX_CHARS / 1000} KB — stopped it there` };
+                stepCtl.abort();
+                break;
+              }
             } else if (chunk.type === 'tool_call') {
               firstAt ??= Date.now();
               const c = calls.get(chunk.index) ?? { id: chunk.id || `call_${step}_${chunk.index}`, name: '', arguments: '' };
@@ -3398,6 +3483,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               if (chunk.arguments) c.arguments += chunk.arguments;
               if (chunk.extra) c.extra = chunk.extra;
               calls.set(chunk.index, c);
+              // R22: the arguments are checked as they stream — size at once, repetition each time they grew by 500 chars.
+              callStart ||= Date.now();
+              const grew = c.arguments.length - argsChecked >= 500;
+              if (grew) argsChecked = c.arguments.length;
+              const why = toolCallRunaway(c.arguments, Date.now() - callStart, { maxMs: toolMaxMs, maxChars: toolMaxChars }, grew);
+              if (why) {
+                runaway = `${c.name || 'tool'} call ${why}`;
+                stepCtl.abort();
+                break;
+              }
               // Providers that stream the arguments (colibri, OpenAI-style): show which file and how far it is.
               if (Date.now() - lastSaid >= 2000) {
                 lastSaid = Date.now();
@@ -3427,7 +3522,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           // The model wrote a tool call that is not valid JSON (often cut off): Ollama then fails the whole request.
           // Tell the model and let it try that step again, a few times.
           const m = (e as Error).message;
-          if (stalled && !signal.aborted) {
+          if ((stalled || runaway) && !signal.aborted) {
             /* the watchdog ended it: handled below */
           } else if (
             !signal.aborted && !/invalid tool call|unexpected end of JSON|tool call arguments/i.test(m) && stepModel !== planner && canDirect && directorSteps < 12 &&
@@ -3452,6 +3547,22 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           yield { type: 'watch', level: 'warn', note: `${short} stopped mid-step (${gpuGone.slice(0, 160)}) — the director (desk model, CPU) carries the turn on` };
           directorNext = true;
           step--;
+          continue;
+        }
+        if (runaway) {
+          // R22: what this step wrote is dropped, the tool call is not run, and the step is asked again in smaller pieces.
+          calls.clear();
+          answer = answer.slice(0, answer.length - stepText.length);
+          if (stepText) yield { type: 'redo', note: '' };
+          runaways++;
+          yield { type: 'watch', level: 'warn', note: `Step ${step}: the ${runaway} — stopped it and asked for smaller pieces (${runaways} of 2)` };
+          if (runaways > 2) throw new Error(`${short} kept writing tool calls that did not finish (${runaway}) — the watchdog ended the answer`);
+          yield { type: 'status', text: `Step ${step}: the tool call was stopped (${runaway}) — trying it again in smaller pieces…` };
+          convo = [
+            ...convo,
+            ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText.slice(-1500) }] : []),
+            { role: 'user', content: 'That tool call never finished: it ran on too long, grew too big or repeated itself. Go on with the task in SMALL steps: at most about 150 lines per write_file / append_file call, one tool call at a time.' },
+          ];
           continue;
         }
         if (stalled) {
@@ -3533,7 +3644,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           continue;
         }
         // The answer ran out of room (length limit / full context window): go on from where it stopped, never restart.
-        if (!signal.aborted && !looped && !calls.size && cutOff && stepText.trim() && cutOffs < 3) {
+        if (!signal.aborted && !looped && !answerCut && !calls.size && cutOff && stepText.trim() && cutOffs < 3) {
           cutOffs++;
           // The window was (nearly) full: give the rest more room.
           if (numCtx === CHAT_CONTEXT && stepIn + stepOut >= CHAT_CONTEXT * 0.85) numCtx = CHAT_CONTEXT * 2;
@@ -4104,6 +4215,15 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         const job = (async () => {
           const auto = await pickPictureStyle(`${request}\n${prompts.join('\n')}`.slice(0, 4000), { reference: !!pictures[0], note });
           const subject = request.slice(0, 600);
+          // R24: a named character's references are fetched (or read before) before its first picture, as in make_pictures.
+          const refSubject = !pictures[0] && deps.pictureCheck?.references ? namedSubject(`${request} ${prompts.join(' ')}`) : undefined;
+          if (refSubject && refSet?.subject !== refSubject) {
+            note(`Finding reference pictures of ${refSubject} before the first picture…`);
+            await findRefs(refSubject, 10, note).catch((e: Error) => {
+              if (signal.aborted) throw e;
+              note(`The reference search failed (${e.message.slice(0, 160)}) — the pictures are checked against the prompt text only, which is not a pass`, true);
+            });
+          }
           // "Try another model or LoRA": the models of the last try go to the end of the line.
           const list = auto?.list && retry ? [...auto.list.filter((c) => !retry.models.includes(c.model)), ...auto.list.filter((c) => retry.models.includes(c.model))] : auto?.list;
           const guarded = guardCreature(list?.[0] ?? auto?.style, subject, prompts, sfw);

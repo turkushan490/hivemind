@@ -22,6 +22,10 @@ import { TodoList, todoTool } from './todo.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
+/** Picture jobs that go on after their turn ended (pictures + checks still coming): an update must wait for them too. */
+let lateJobsRunning = 0;
+export const backgroundJobsRunning = () => lateJobsRunning;
+
 export interface ChatTurnInput {
   ownerId: string;
   chat: Chat;
@@ -3909,7 +3913,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       const lateJobs = bgJobs.filter((j) => j.status === 'running');
       if (lateJobs.length && input.onLate) {
         const sink = input.onLate;
+        lateJobsRunning += lateJobs.length;
         void Promise.allSettled(lateJobs.map((j) => j.promise)).then(() => {
+          lateJobsRunning -= lateJobs.length;
           const late = bgEvents.splice(0).filter((e) => e.type === 'image' || e.type === 'artifact' || e.type === 'watch' || (e.type === 'job' && e.status !== 'running'));
           if (late.length) sink(late);
         });

@@ -3,7 +3,7 @@
 import type { Chat, ChatArtifact, ChatEvent, ChatTurnMessage } from '@hivemind/shared';
 import { createStamper, turnTiming } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { agentHistory, chatAgentTurn, continueFrom, historyTokens, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
+import { agentHistory, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
 import { RESTART_STOP } from '@hivemind/shared';
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { logError } from '../errors.js';
@@ -115,7 +115,7 @@ const liveTurns = new Map<string, { events: LiveEvent[]; subs: Set<(ev: LiveEven
 /** Is an answer of this chat running right now? (A shared link's guest waits until it is done.) */
 export const turnRunning = (chatId: string) => running.has(chatId);
 /** How many chat answers are being written right now (an update waits for 0 before it restarts HiveMind). */
-export const runningTurns = () => running.size;
+export const runningTurns = () => running.size + backgroundJobsRunning();
 
 /** One promise per running turn, settled once its answer (also a broken-off one) is saved. */
 const saving = new Set<Promise<void>>();

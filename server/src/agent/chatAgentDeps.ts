@@ -501,6 +501,13 @@ const chatMemory: NonNullable<ChatAgentDeps['chatMemory']> = {
 
 export function defaultChatDeps(): ChatAgentDeps {
   return {
+    // A HiveMind link from an answer, opened on HiveMind itself (loopback): the status it gives (R26).
+    checkUrl: async (path) => {
+      const { config } = await import('../config.js');
+      const r = await fetch(`http://127.0.0.1:${config.port}${path}`, { redirect: 'follow', signal: AbortSignal.timeout(8000) });
+      await r.body?.cancel().catch(() => {});
+      return r.status;
+    },
     settings: (ownerId) => getChatModelSettings(ownerId),
     stream: streamModel,
     context,

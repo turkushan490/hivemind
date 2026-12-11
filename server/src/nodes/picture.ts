@@ -35,7 +35,7 @@ export const PICTURE_NODES: Record<'checkPicture', NodeDefinition> = {
       const scored = refs.length || text;
       const lines = out.results.map((r, i) => {
         const tags = Object.keys(r.tags ?? {}).slice(0, 25).join(', ');
-        const head = scored ? verdictLine(i + 1, judgeLocal(r, {})) : `Picture ${i + 1}`;
+        const head = scored ? verdictLine(i + 1, judgeLocal(r, { ...ctx.services.pictureBands?.() })) : `Picture ${i + 1}`;
         return `${head} — ${pictures[i]}\nTags: ${tags}${r.rating ? ` (rating: ${r.rating})` : ''}${r.caption ? `\nCaption: ${r.caption}` : ''}`;
       });
       const common = commonTags(out.results)

@@ -439,6 +439,12 @@ export function previewToken(projectId: string): string {
 export const previewUrl = (projectId: string, path = '') => `/api/projects/preview/${previewToken(projectId)}/${path}`;
 
 /**
+ * The project's stable site link: it never expires (a preview link dies after PREVIEW_HOURS, so a link the chat gave
+ * stopped working, R26). Online: anyone with it opens the site; offline: only someone logged in to HiveMind.
+ */
+export const siteUrl = (projectId: string, path = '') => `/api/projects/site/${encodeURIComponent(projectId)}/${path.split('/').map(encodeURIComponent).join('/')}`;
+
+/**
  * The cookie that lets an offline project's page load its own CSS, scripts and pictures: the page runs sandboxed, so
  * those requests do not carry the HiveMind login. Set when a logged-in user opens the page; per project, PREVIEW_HOURS.
  */

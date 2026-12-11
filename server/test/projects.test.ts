@@ -194,6 +194,23 @@ describe('projects', () => {
     expect((await app.inject({ method: 'GET', url: previewUrl, remoteAddress: '192.168.1.20' })).statusCode).toBe(401);
     expect((await app.inject({ method: 'GET', url: `${previewUrl}css/site.css`, remoteAddress: '192.168.1.20' })).statusCode).toBe(200);
   });
+
+  it('R26: the stable site link never expires, follows online/offline, and 404s for an unknown project', async () => {
+    const p = await newProject('a', 'Stable site');
+    await put('a', p.id, 'index.html', '<h1>Blastoise</h1>');
+    const { siteUrl } = (await api('a', 'GET', `/api/projects/${p.id}/tree`)).json() as { siteUrl: string };
+    expect(siteUrl).toBe(`/api/projects/site/${p.id}/`);
+    const stranger = { remoteAddress: '10.0.0.5', headers: { 'x-forwarded-proto': 'https' } };
+    expect((await app.inject({ method: 'GET', url: siteUrl, ...stranger })).statusCode).toBe(401);
+    const mine = await app.inject({ method: 'GET', url: siteUrl, remoteAddress: '10.0.0.5', headers: { 'x-forwarded-proto': 'https', ...bearer('a') } });
+    expect(mine.statusCode).toBe(200);
+    expect(mine.body).toContain('<h1>Blastoise</h1>');
+    expect(mine.headers['content-security-policy']).toMatch(/^sandbox allow-scripts/);
+    await api('a', 'PATCH', `/api/projects/${p.id}`, { online: true });
+    expect((await app.inject({ method: 'GET', url: siteUrl, ...stranger })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url: `${siteUrl}../../hivemind.db`, ...stranger })).statusCode).not.toBe(200);
+    expect((await app.inject({ method: 'GET', url: '/api/projects/site/nope123/', ...stranger })).statusCode).toBe(404);
+  });
 });
 
 describe('project blocks', () => {

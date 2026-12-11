@@ -159,6 +159,8 @@ export interface ChatAgentDeps {
   available?(ownerId: string, modelId: string): Promise<boolean>;
   /** Local models with this type tag (Settings → Models → Tags), best first (by the Model test). */
   tagged?(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]>;
+  /** Opens a HiveMind path ("/api/projects/site/<id>/") on HiveMind itself and gives the HTTP status (link check). */
+  checkUrl?(path: string): Promise<number>;
   /** Watchdog: a step that gives nothing back for this long is stopped and tried again (default 12 minutes). */
   stallMs?: number;
   /** A streamed tool call that has not finished after this long is stopped and the step tried in smaller pieces (default 2 minutes). */
@@ -399,7 +401,7 @@ export function intentNote(intents: Intent[] | undefined): string {
 }
 
 /** Tools that build, change or make things: not on a turn that only answers, lists or remembers. */
-const BUILD_TOOLS = new Set(['create_project', 'write_file', 'append_file', 'replace_in_file', 'write_code', 'test_site', 'copy_chat_picture', 'make_workflow', 'install_lora', 'make_pictures', 'find_references']);
+const BUILD_TOOLS = new Set(['create_project', 'write_file', 'append_file', 'replace_in_file', 'write_code', 'test_site', 'copy_chat_picture', 'copy_files', 'make_workflow', 'install_lora', 'make_pictures', 'find_references']);
 const SEARCH_TOOLS = new Set(['search_web', 'fetch_page']);
 /** The only tools a "find / download a LoRA" request needs. */
 export const LORA_DOWNLOAD_TOOLS = new Set(['search_web', 'fetch_page', 'install_lora', 'lora_info', 'list_image_models']);
@@ -537,6 +539,9 @@ const PICTURES_IF_NEEDED = /\bif\b[^.?!\n]{0,40}\b(images?|pictures?|graphics|sp
 const PICTURE_TOOL_WORK = /\b(download\w*|dowlo\w*|loras?|comfy\s*ui|comfyui|confu\s*y|online|look (?:it |this |that )?up|search\w*|compare|references?|check (?:it|if|whether|that|them|the (?:picture|image)s?))\b/i;
 /** Building or changing code: a game, site, app, files. */
 const CODE_WORK = /\b(html|css|javascript|typescript|\.js|code|bug|feature|mechanic|score|website|web ?page|project|game|app|script|function|button|menu|level|fix(es|ed)?)\b/i;
+/** Asks to BUILD something the pictures go into ("make a small website about Blastoise with 5 pictures"): that is a
+ *  site/project job with tools, never a picture-only turn (it narrated a project and a link that did not exist, R26). */
+const BUILD_WITH_PICTURES = /\b(make|build|create|design|code|write|put together|set up|maak|bouw)\s+(?:me\s+|us\s+)?(?:a|an|the|my|our|this|that|een|de|het)?\s*(?:[\w'-]+\s+){0,3}?(site|website|web ?page|webpage|landing page|homepage|gallery page|game|app|project|portfolio)\b/i;
 
 /**
  * The pictures belong to a bigger piece of work (a game or site to build or change, "make images also if needed"): the
@@ -548,6 +553,7 @@ export function picturesForWork(text: string): boolean {
   // Pictures with tool work around them (look it up online, download a LoRA, use ComfyUI, check the result): a tool turn,
   // the picture-only turn cannot search, download or check (the Gengar request of 2026-12-11).
   if (PICTURE_TOOL_WORK.test(t)) return true;
+  if (BUILD_WITH_PICTURES.test(t)) return true;
   if (!CODE_WORK.test(t)) return false;
   return PICTURES_IF_NEEDED.test(t) || t.length > 240;
 }
@@ -869,6 +875,84 @@ export function falseCheckClaim(text: string, notChecked: number[]): string | un
   if (!notChecked.length) return undefined;
   const says = /\b(all|every|each|other|rest)\b[^.\n]{0,60}\b(passed|checked|verified|look(?:s|ed)? (?:right|good|correct))\b|\b(passed|verified) (?:the |all )?(?:checks?|the picture check)\b/i.test(text);
   return says ? `Not true: picture${notChecked.length > 1 ? 's' : ''} ${notChecked.join(', ')} ${notChecked.length > 1 ? 'were' : 'was'} NOT checked — the list below is what really happened.` : undefined;
+}
+
+/** A link a model made up: a placeholder host ("your-hive-mind-server.com", example.com, yourdomain…). */
+const FAKE_HOST = /^(?:[\w-]+\.)*(?:your[\w-]*|example|yourdomain|my-?domain|domain|hive-?mind(?:-?server)?|hivemind-?server|server|localhost)(?:\.[a-z]{2,})?(?::\d+)?$/i;
+
+/** Where a URL points, for the link check: a HiveMind path to open, a fake link, or an outside link (left alone). */
+export function linkKind(url: string): { kind: 'hivemind'; path: string; project?: string } | { kind: 'fake' } | { kind: 'outside' } {
+  const u = url.trim();
+  if (u.startsWith('/')) {
+    const m = /^\/api\/projects\/(?:site\/([A-Za-z0-9_-]+)|preview\/([A-Za-z0-9_-]+)\.)/.exec(u);
+    if (m) return { kind: 'hivemind', path: u, project: m[1] ?? m[2] };
+    // "/projects/<id>" and the like: no such page is served.
+    if (/^\/(?:projects?|sites?)\//i.test(u)) return { kind: 'fake' };
+    return { kind: 'outside' };
+  }
+  let host = '';
+  let path = '';
+  try {
+    const p = new URL(u);
+    host = p.host;
+    path = p.pathname + p.search;
+  } catch {
+    return { kind: 'outside' };
+  }
+  if (FAKE_HOST.test(host)) {
+    const m = /^\/api\/projects\/(?:site\/([A-Za-z0-9_-]+)|preview\/([A-Za-z0-9_-]+)\.)/.exec(path);
+    return m ? { kind: 'hivemind', path, project: m[1] ?? m[2] } : { kind: 'fake' };
+  }
+  return { kind: 'outside' };
+}
+
+/**
+ * The answer's links, checked: a made-up link ("https://your-hive-mind-server.com/projects/…") becomes the real site
+ * link of this turn's project, or plain text when there is none; a HiveMind link that does not load (not HTTP 200) is
+ * removed. The site built this turn gets "Open the site" with its stable link, only after it loaded (R26).
+ */
+export async function checkAnswerLinks(text: string, siteProjects: string[], check?: (path: string) => Promise<number>): Promise<string> {
+  const status = new Map<string, number>();
+  const load = async (path: string) => {
+    if (!check) return 200;
+    if (!status.has(path)) status.set(path, await check(path).catch(() => 0));
+    return status.get(path)!;
+  };
+  // The site of this turn: the first project whose start page loads.
+  let site: string | undefined;
+  let siteFail: string | undefined;
+  for (const id of siteProjects) {
+    const url = `/api/projects/site/${id}/`;
+    const st = await load(url);
+    if (st === 200) {
+      site = url;
+      break;
+    }
+    siteFail = `the site link did not load (HTTP ${st || 'no answer'}), so no link is shown — open it from Projects`;
+  }
+  const fixed = new Map<string, string | null>();
+  const urls = new Set<string>();
+  for (const m of text.matchAll(/\[[^\]\n]*\]\(([^)\s]+)\)|(?<![(\w/])(https?:\/\/[^\s)\]>"'`]+|\/api\/projects\/[^\s)\]>"'`]+)/g)) urls.add((m[1] ?? m[2]).replace(/[.,;:!?]+$/, ''));
+  for (const u of urls) {
+    const k = linkKind(u);
+    if (k.kind === 'outside') continue;
+    if (k.kind === 'fake') {
+      fixed.set(u, site ?? null);
+      continue;
+    }
+    const st = await load(k.path);
+    if (st !== 200) fixed.set(u, k.project && site && siteProjects.includes(k.project) ? site : null);
+  }
+  let out = text;
+  for (const [u, to] of fixed) {
+    const esc = u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // [label](bad) → [label](good) or just the label; a bare bad link → the good one or nothing.
+    out = out.replace(new RegExp(`\\[([^\\]\\n]*)\\]\\(${esc}\\)`, 'g'), (_m, label: string) => (to ? `[${linkKind(label).kind === 'outside' ? label : to}](${to})` : linkKind(label).kind === 'outside' ? label : '(no working link)'));
+    out = out.replace(new RegExp(`(?<![(\\w/])${esc}`, 'g'), to ?? '(no working link)');
+  }
+  if (site && !out.includes(site)) out = `${out.trimEnd()}\n\n**Open the site:** [${site}](${site})`;
+  else if (!site && siteFail) out = `${out.trimEnd()}\n\n_${siteFail}._`;
+  return out;
 }
 
 /** Which picture went into which site file (copy_chat_picture), kept in code: the model lost track and caused 404s. */
@@ -1802,6 +1886,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
   const startedAt = Date.now();
   let stats: ChatStats | undefined;
   const madeImages: { path: string; name: string; prompt: string }[] = [];
+  // Projects whose site files this turn wrote or copied: their checked link goes under the answer (R26).
+  const siteProjects = new Set<string>();
   let verified: boolean | undefined;
   // A turn that could not finish asks what to do (buttons) instead of just ending.
   let stuckButtons: string[] | undefined;
@@ -1867,7 +1953,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         if ('busy' in out) lines.push(`The GPU is still busy (${out.busy}) — picture${unchecked.length > 1 ? 's' : ''} ${list} stay unchecked.`);
         else
           unchecked.forEach((p, i) => {
-            const lv = judgeLocal(out.results[i] ?? {}, { sfw: chat.lock !== 'unlocked' });
+            const lv = judgeLocal(out.results[i] ?? {}, { sfw: chat.lock !== 'unlocked', ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
             lines.push(`- ${verdictLine(p.n, lv)}`);
           });
       }
@@ -1980,6 +2066,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // In Auto, a coding task is at least "hard" — not a new small site/page (the coder model writes its files): the
     // "6 Gengar pictures" site went to Deep thinking for 58 s + 4 min.
     if (coding && !smallSite(workText)) autoLevel = maxLevel(autoLevel, 'hard');
+    // A small site is still code with tools: never the easy model, which has no tools path for it and only narrated a
+    // project, files and a link that did not exist (the Blastoise site, R26).
+    if (coding && !keepGoing && (BUILD_WITH_PICTURES.test(workText) || PROJECT_ASK.test(workText))) autoLevel = maxLevel(autoLevel, 'normal');
     // A Continue picks up the work on the SAME level as the turn it continues: never lower (a project never drops to a 4B
     // mid-stream) and never higher (the GPU question's Continue jumped from easy to Deep thinking).
     if (cont && priorLevel) autoLevel = priorLevel;
@@ -2454,14 +2543,19 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       });
       // In doubt: the vision model takes a second look, all of them in one turn on the GPU.
       const second = doubt.length && deps.pictures ? await checkPicturesVision(doubt.map((i) => pics[i]), subject, refN, note) : [];
+      // The bands from Settings → Picture check (good from "pass", wrong under "doubt"): never a number of its own here
+      // (a hardcoded 70 let a 75% picture through while the user's bar was higher, R28).
+      const bandPass = settings.pictureCheck?.pass ?? 80;
+      const bandLow = settings.pictureCheck?.doubt ?? 60;
       doubt.forEach((i, k) => {
         const v = verdicts[i];
         const s = second[k];
         if (s?.busy) verdicts[i] = { ...s, score: v.score };
         // The vision model says it IS right while the score stays low: never remade silently — kept, and the user is asked.
         else if (s && s.ok !== undefined)
-          verdicts[i] = { ...v, ok: s.ok, problems: s.ok ? [] : [...new Set([...s.problems, ...v.problems])], seen: s.seen ?? v.seen, by: 'vision', ...(s.ok && (v.score ?? 0) < 70 && { disagree: true }) };
-        else verdicts[i] = { ...v, ok: (v.score ?? 0) >= 70, ...((v.score ?? 0) < 70 && !v.problems.length && { problems: ['does not look enough like the references'] }) };
+          verdicts[i] = { ...v, ok: s.ok, problems: s.ok ? [] : [...new Set([...s.problems, ...v.problems])], seen: s.seen ?? v.seen, by: 'vision', ...(s.ok && (v.score ?? 0) < (bandLow + bandPass) / 2 && { disagree: true }) };
+        // No second look came back: in doubt is not a pass — only a score at the "good" bar counts.
+        else verdicts[i] = { ...v, ok: (v.score ?? 0) >= bandPass, ...((v.score ?? 0) < bandPass && { problems: [...new Set([...v.problems, `in doubt (${v.score ?? '?'}%, under the ${bandPass}% bar) and the vision model gave no answer`])] }) };
       });
       pics.forEach((p, i) => {
         if (verdicts[i].ok !== undefined) gpuBusyPics.delete(p.n);
@@ -3071,7 +3165,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               const file = String(a.path ?? '');
               if (file && siteFiles.holds(file) === n) return { text: `${file} already holds picture ${n} — nothing to copy. Site pictures: ${siteFiles.text()}` };
               const out = await t.run(a, sig);
-              if (file && Number.isFinite(n)) siteFiles.copied(file, n);
+              if (file && Number.isFinite(n) && a.pictures === undefined) siteFiles.copied(file, n);
+              // Several in one call ("all" / "1,2,3"): each lands on images/picture-<n>.<ext>.
+              else for (const m of out.text.matchAll(/((?:[\w-]+\/)*picture-(\d+)\.[a-z0-9]+)\b/gi)) siteFiles.copied(m[1], Number(m[2]));
               return { ...out, text: `${out.text}\nSite pictures now (use exactly these file names in the page): ${siteFiles.text()}` };
             },
           }
@@ -3925,6 +4021,15 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               const sig = `${j.c.name}|${JSON.stringify(j.args)}`;
               if (j.c.name !== 'todo' && !seenCalls.has(sig)) stepProgress = true;
               seenCalls.add(sig);
+              {
+                const lm = /\/api\/projects\/(?:site\/([A-Za-z0-9_-]+)|preview\/([A-Za-z0-9_-]+)\.)/.exec(o.r.link ?? '');
+                if (lm && /^(write_file|append_file|replace_in_file|write_code|copy_chat_picture|copy_files|test_site|file_link)$/.test(j.c.name)) siteProjects.add(lm[1] ?? lm[2]);
+              }
+              if (/^(copy_chat_picture|copy_files)$/.test(j.c.name))
+                for (const m of o.r.text.matchAll(/((?:[\w-]+\/)*[\w.-]+\.(?:html?|css|js|png|jpe?g|webp|gif|svg|json|md))\b/gi)) {
+                  written.add(m[1].toLowerCase());
+                  if (/\.(html?|css|js)$/i.test(m[1])) siteDirty = true;
+                }
               if (/^(write_file|append_file|replace_in_file|copy_chat_picture)$/.test(j.c.name)) {
                 const m = /(?:to|Wrote|Added \d+ lines to) ([^\s]+?\.[a-z0-9]+)\b/i.exec(o.r.text);
                 const path = typeof j.args.path === 'string' && j.args.path.trim() ? j.args.path.trim() : m?.[1];
@@ -4305,12 +4410,20 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       }
     }
 
+    // Links: only ones that really open. A made-up host or a dead HiveMind link is replaced by the checked site link or
+    // removed, and the site built this turn gets its link only after it loaded with HTTP 200 (R26).
+    let finalText = stripToolNote(answer);
+    try {
+      finalText = await checkAnswerLinks(finalText, [...siteProjects], deps.checkUrl);
+    } catch {
+      /* the answer stays as it is */
+    }
     yield {
       type: 'done',
       message: {
         id: randomUUID(),
         role: 'assistant',
-        text: stripToolNote(answer),
+        text: finalText,
         ...(madeImages.length && { images: madeImages.map((i) => i.path) }),
         createdAt: new Date().toISOString(),
         meta: { model, level, ...(verified !== undefined && { verified }), ...(stats && { stats }), ...(pictureRetry && { pictureRetry }), ...(stuckPlan && stuckButtons && { stuckPlan }),

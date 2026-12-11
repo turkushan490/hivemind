@@ -97,6 +97,8 @@ export interface NodeServices {
    * Check picture block: the local picture check (CLIP + tags + caption) for a list of the runner's own pictures, in
    * one batch (one load, then unloaded). Only for the person who runs it (not viewers or limited tokens).
    */
+  /** The Picture check bands from Settings (good from "pass", wrong under "doubt"). */
+  pictureBands?(): { pass: number; doubt: number } | undefined;
   pictureCheck?(
     batch: import('../services/pictureCheck.js').PictureCheckBatch,
     o: { signal: AbortSignal; waitMs?: number; note?(t: string): void },

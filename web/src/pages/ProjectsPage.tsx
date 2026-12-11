@@ -413,7 +413,7 @@ function ProjectView({ project, onChanged, onDeleted }: { project: Project; onCh
   };
   const setOnline = async () => {
     const online = !project.online;
-    if (online && !confirm(`Put "${project.name}" online? Anyone with a preview link can then open the site and its files without logging in.`)) return;
+    if (online && !confirm(`Put "${project.name}" online? Anyone with the site link can then open the site and its files without logging in.`)) return;
     await api(`/api/projects/${project.id}`, { method: 'PATCH', body: { online } })
       .then(() => toast(online ? 'Online: anyone with the link can open it' : 'Offline: only people logged in can open it', 'ok'))
       .catch((e: Error) => toast(e.message));
@@ -452,6 +452,10 @@ function ProjectView({ project, onChanged, onDeleted }: { project: Project; onCh
         >
           {project.online ? '🌐 Online — anyone with the link' : '🔒 Offline — login needed'}
         </button>
+        {/* The stable site link (never expires, unlike a preview link): the one to share once the project is online. */}
+        <a className="btn-ghost text-xs" href={`/api/projects/site/${encodeURIComponent(project.id)}/`} target="_blank" rel="noreferrer noopener" title="Open the site on its own link (this link does not expire)">
+          🔗 Site link
+        </a>
         <label className="btn-ghost cursor-pointer text-xs">
           Upload .zip
           <input type="file" accept=".zip" hidden onChange={(e) => e.target.files?.[0] && uploadZip(e.target.files[0])} />

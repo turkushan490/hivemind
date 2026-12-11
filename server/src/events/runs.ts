@@ -1,3 +1,4 @@
+import { getChatModelSettings } from '../agent/chatModelSettings.js';
 import type { ActiveBlock, ActiveRun, CanvasGraph, PauseAction, PauseInfo, ResumeRequest, RunEvent, RunStatus } from '@hivemind/shared';
 import * as ws from '../services/workspaces.js';
 import { config } from '../config.js';
@@ -504,6 +505,10 @@ export function startRun(opts: {
         ...(!opts.user?.scope &&
           fileUser.role !== 'viewer' && {
             pictureCheck: (b, o) => import('../agent/chatAgentDeps.js').then((m) => m.checkPicturesOf(fileUser.id, b, o)),
+            pictureBands: () => {
+              const pc = getChatModelSettings(fileUser.id).pictureCheck;
+              return pc && { pass: pc.pass, doubt: pc.doubt };
+            },
           }),
         logProblem: (message) => logError({ source: 'run', message, userId: opts.ownerId, runId: id }),
       },

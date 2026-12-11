@@ -14,6 +14,7 @@ import {
   makeFolder,
   moveProjectPath,
   previewUrl,
+  siteUrl,
   projectFolders,
   projectHistory,
   projectPath,
@@ -35,6 +36,7 @@ import { createProjectFolder, deleteProjectFolder, listProjectFolders, listProje
 import { createZip, readZip } from '../services/zip.js';
 import { authenticate, requireAdmin, requireUser } from './auth.js';
 import { config } from '../config.js';
+import { db } from '../db/index.js';
 import { listOutside, outsideFolders, saveOutsideFolders } from '../services/outsideFolders.js';
 
 const MIME: Record<string, string> = {
@@ -128,7 +130,7 @@ export function projectRoutes(app: FastifyInstance) {
   app.get('/api/projects/:id/tree', { preHandler: requireUser }, async (req, reply) =>
     safe(reply, () => {
       const p = getProject(req.user!, (req.params as Params).id);
-      return { files: projectTree(p), folders: projectFolders(p), previewUrl: previewUrl(p.id) };
+      return { files: projectTree(p), folders: projectFolders(p), previewUrl: previewUrl(p.id), siteUrl: siteUrl(p.id) };
     }),
   );
 
@@ -310,7 +312,7 @@ export function projectRoutes(app: FastifyInstance) {
       try {
         getProject(user, projectId);
         reply.setCookie(previewCookieName(projectId), previewCookie(projectId), {
-          path: '/api/projects/preview/',
+          path: '/api/projects/',
           httpOnly: true,
           secure: https,
           sameSite: https ? 'none' : 'lax',
@@ -333,6 +335,18 @@ export function projectRoutes(app: FastifyInstance) {
     const { token } = req.params as { token: string };
     const projectId = checkPreviewToken(token);
     if (!projectId) return reply.code(404).send('This preview link is not valid any more: open the preview again from the project');
+    return serveSite(req, reply, projectId);
+  });
+
+  // The stable site link (no expiry): online = anyone with it, offline = logged in (R26: chat links stopped working).
+  app.get('/api/projects/site/:id/*', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || !(db.prepare('SELECT 1 FROM projects WHERE id = ?').get(id))) return reply.code(404).send('No such project');
+    return serveSite(req, reply, id);
+  });
+  app.get('/api/projects/site/:id', async (req, reply) => reply.redirect(`/api/projects/site/${encodeURIComponent((req.params as { id: string }).id)}/`));
+
+  async function serveSite(req: import('fastify').FastifyRequest, reply: FastifyReply, projectId: string) {
     let rel = decodeURIComponent((req.params as { '*': string })['*'] ?? '').replace(/^\/+/, '');
     const root = { id: projectId };
     if (!isProjectOnline(projectId) && !mayOpenOffline(req, reply, projectId, rel)) {
@@ -363,5 +377,5 @@ export function projectRoutes(app: FastifyInstance) {
       // A sandbox without allow-same-origin: the page runs on its own, can't use the HiveMind login or read its pages.
       .header('content-security-policy', "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'")
       .send(createReadStream(full));
-  });
+  }
 }

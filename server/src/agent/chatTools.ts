@@ -6,7 +6,7 @@ import type { Chat } from '@hivemind/shared';
 import { db } from '../db/index.js';
 import type { User } from '../api/auth.js';
 import { readOwnFile } from '../services/files.js';
-import { createProject, findProject, listProjects, previewUrl, projectTree, readProjectText, recordChanges, writeProjectFile } from '../services/projects.js';
+import { createProject, findProject, listProjects, projectTree, readProjectFile, readProjectText, recordChanges, siteUrl, writeProjectFile } from '../services/projects.js';
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
 import { moreTools } from './moreTools.js';
 
@@ -46,12 +46,12 @@ export function chatTools(o: {
   // Projects made in this turn are in scope too.
   const made = new Set<string>();
   const inScope = (p: { id: string; name: string }) => !o.scope || made.has(p.id) || projectInScope(p, o.scope);
-  // Models copy what they saw earlier: a name, an id, or a preview link (/api/projects/preview/<id>.<time>.<sig>/…).
+  // Models copy what they saw earlier: a name, an id, a site link (/api/projects/site/<id>/…) or an old preview link.
   const find = (raw: string) => {
     try {
       return findProject(user, raw);
     } catch (e) {
-      const id = raw.replace(/^.*\/api\/projects\/preview\//, '').split(/[./]/)[0];
+      const id = raw.replace(/^.*\/api\/projects\/(?:preview|site)\//, '').split(/[./]/)[0];
       if (id && id !== raw) return findProject(user, id);
       throw e;
     }
@@ -140,7 +140,7 @@ export function chatTools(o: {
     {
       def: fn(
         'write_file',
-        'Write a WHOLE text file into a project (made or replaced; folders are made). The content becomes the entire file — to change only a part of an existing file use replace_in_file instead. Keep one call SHORT (at most about 150 lines): write a big file as a first part here and add the rest with append_file calls, so the user sees progress. For websites write index.html, style.css, script.js… with working content.',
+        'Write a WHOLE text file into a project (made or replaced; folders are made). Only for NEW content: to move or copy files that already exist (another project, chat pictures) use copy_files / copy_chat_picture — never type an existing file out again. The content becomes the entire file — to change only a part of an existing file use replace_in_file instead. Keep one call SHORT (at most about 150 lines): write a big file as a first part here and add the rest with append_file calls, so the user sees progress. For websites write index.html, style.css, script.js… with working content.',
         {
           project: PROJECT,
           path: { type: 'string', description: 'e.g. index.html or css/style.css' },
@@ -162,7 +162,7 @@ export function chatTools(o: {
           );
         const change = writeProjectFile(p, path, content, { byBlock: true });
         record(p.id, change);
-        return { text: `Wrote ${change.path} (${change.status}). Link: ${previewUrl(p.id, change.path)}`, link: previewUrl(p.id, change.path) };
+        return { text: `Wrote ${change.path} (${change.status}). Link: ${siteUrl(p.id, change.path)}`, link: siteUrl(p.id, change.path) };
       },
     },
     {
@@ -181,7 +181,7 @@ export function chatTools(o: {
         const all = old && !old.endsWith('\n') && !add.startsWith('\n') ? `${old}\n${add}` : old + add;
         const change = writeProjectFile(p, path, all, { byBlock: true });
         record(p.id, change);
-        return { text: `Added ${add.split('\n').length} lines to ${change.path} (now ${all.split('\n').length} lines). Link: ${previewUrl(p.id, change.path)}`, link: previewUrl(p.id, change.path) };
+        return { text: `Added ${add.split('\n').length} lines to ${change.path} (now ${all.split('\n').length} lines). Link: ${siteUrl(p.id, change.path)}`, link: siteUrl(p.id, change.path) };
       },
     },
     {
@@ -211,7 +211,7 @@ export function chatTools(o: {
         const next = a.all === true ? old.split(find).join(repl) : old.replace(find, () => repl);
         const change = writeProjectFile(p, path, next, { byBlock: true });
         record(p.id, change);
-        return { text: `Changed ${count} place${count > 1 ? 's' : ''} in ${change.path} (now ${next.split('\n').length} lines). Link: ${previewUrl(p.id, change.path)}`, link: previewUrl(p.id, change.path) };
+        return { text: `Changed ${count} place${count > 1 ? 's' : ''} in ${change.path} (now ${next.split('\n').length} lines). Link: ${siteUrl(p.id, change.path)}`, link: siteUrl(p.id, change.path) };
       },
     },
     ...(o.writeCode
@@ -238,7 +238,7 @@ export function chatTools(o: {
               if (old && old.length >= 1000 && code.length < old.length * 0.2) throw new Error(`The coding model returned only a small part of ${path} (${code.length} of ${old.length} characters): ask again and say it must return the WHOLE file`);
               const change = writeProjectFile(p, path, code.endsWith('\n') ? code : `${code}\n`, { byBlock: true });
               record(p.id, change);
-              return { text: `The coding model wrote ${change.path} (${code.split('\n').length} lines, ${change.status}). Test it with test_site. Link: ${previewUrl(p.id, change.path)}`, link: previewUrl(p.id, change.path) };
+              return { text: `The coding model wrote ${change.path} (${code.split('\n').length} lines, ${change.status}). Test it with test_site. Link: ${siteUrl(p.id, change.path)}`, link: siteUrl(p.id, change.path) };
             },
           } satisfies AgentTool,
         ]
@@ -277,7 +277,7 @@ export function chatTools(o: {
             r.problems.length ? `PROBLEMS (${r.problems.length}) — fix every one, then run test_site again:\n${r.problems.map((x) => `- ${x}`).join('\n')}` : 'Browser checks: no problems found.',
             ...(seen ? [`What the screenshots show (vision check):\n${seen}`] : []),
           ];
-          return { text: lines.join('\n'), link: previewUrl(p.id, 'index.html') };
+          return { text: lines.join('\n'), link: siteUrl(p.id, 'index.html') };
         } finally {
           served.close();
         }
@@ -290,21 +290,60 @@ export function chatTools(o: {
         {
           project: PROJECT,
           picture: { type: 'number', description: 'Number of the picture (1, 2, 3…)' },
-          path: { type: 'string', description: 'Where in the project, e.g. images/picture-1.png' },
+          pictures: { type: 'string', description: 'Several at once: "all", or numbers like "1,2,3" (one call instead of one per picture)' },
+          path: { type: 'string', description: 'Where in the project, e.g. images/picture-1.png (only for one picture)' },
         },
-        ['project', 'picture'],
+        ['project'],
       ),
-      label: (a) => `Copying picture ${String(a.picture ?? '')} into ${String(a.project ?? '')}`,
+      label: (a) => (a.pictures !== undefined && a.pictures !== '' ? `Copying pictures ${String(a.pictures)} into ${String(a.project ?? '')}` : `Copying picture ${String(a.picture ?? '')} into ${String(a.project ?? '')}`),
       run: async (a) => {
         const p = project(a.project);
-        const n = Number(a.picture);
-        const pic = o.chatPictures.find((x) => x.n === n);
-        if (!pic) throw new Error(`There is no picture ${String(a.picture)}: this chat has ${o.chatPictures.length} pictures (1-${o.chatPictures.length})`);
-        const ext = pic.path.split('.').pop() || 'png';
-        const path = typeof a.path === 'string' && a.path.trim() ? a.path.trim() : `images/picture-${n}.${ext}`;
-        const change = writeProjectFile(p, path, readOwnFile(user, pic.path, { run: true }));
-        record(p.id, change);
-        return { text: `Copied picture ${n} to ${change.path}.`, link: previewUrl(p.id, change.path) };
+        // Several pictures in one call (the Blastoise site spent 5 model steps copying one picture each, R27).
+        const many = pictureNumbers(a.pictures, o.chatPictures.map((x) => x.n));
+        const nums = many ?? [Number(a.picture)];
+        const done: string[] = [];
+        for (const n of nums) {
+          const pic = o.chatPictures.find((x) => x.n === n);
+          if (!pic) throw new Error(`There is no picture ${String(n)}: this chat has ${o.chatPictures.length} pictures (1-${o.chatPictures.length})`);
+          const ext = pic.path.split('.').pop() || 'png';
+          const path = !many && typeof a.path === 'string' && a.path.trim() ? a.path.trim() : `images/picture-${n}.${ext}`;
+          const change = writeProjectFile(p, path, readOwnFile(user, pic.path, { run: true }));
+          record(p.id, change);
+          done.push(change.path);
+        }
+        return { text: done.length > 1 ? `Copied ${done.length} pictures to ${done.join(', ')}.` : `Copied picture ${nums[0]} to ${done[0]}.`, link: siteUrl(p.id, done[0]) };
+      },
+    },
+    {
+      def: fn(
+        'copy_files',
+        'Copy files that already exist, byte for byte, from a project (a file, a folder, or the whole project) into a project. Use this to move a site into a new project or reuse files — never write an existing file out again with write_file.',
+        {
+          from_project: { type: 'string', description: 'Project name or id to copy from' },
+          from: { type: 'string', description: 'A file or folder in it, e.g. index.html or images/ (empty = everything)' },
+          project: { type: 'string', description: 'Project name or id to copy into' },
+          to: { type: 'string', description: 'Folder in the target project (empty = the same paths)' },
+        },
+        ['from_project', 'project'],
+      ),
+      label: (a) => `Copying ${String(a.from || 'all files')} from ${String(a.from_project ?? '')} into ${String(a.project ?? '')}`,
+      run: async (a) => {
+        // Reading another of the user's own projects is fine; writing stays in this request's projects.
+        const src = find(str(a.from_project, 'the project to copy from'));
+        const p = project(a.project);
+        const from = typeof a.from === 'string' ? a.from.trim().replace(/^\.?\/+/, '') : '';
+        const to = typeof a.to === 'string' ? a.to.trim().replace(/^\.?\/+|\/+$/g, '') : '';
+        const files = filesUnder(projectTree(src).map((f) => f.path), from);
+        if (!files.length) throw new Error(`Nothing at "${from || '/'}" in ${src.name}`);
+        if (src.id === p.id && !to) throw new Error('Copying a project onto itself changes nothing: give "to" (a folder)');
+        const done: string[] = [];
+        for (const rel of files.slice(0, 500)) {
+          const target = copyTarget(rel, from, to);
+          const change = writeProjectFile(p, target, readProjectFile(src, rel));
+          record(p.id, change);
+          done.push(change.path);
+        }
+        return { text: `Copied ${done.length} file${done.length > 1 ? 's' : ''} from ${src.name} to ${p.name}: ${done.slice(0, 20).join(', ')}${done.length > 20 ? ' …' : ''}`, link: siteUrl(p.id, done.find((x) => /(^|\/)index\.html$/.test(x)) ?? '') };
       },
     },
     {
@@ -318,7 +357,7 @@ export function chatTools(o: {
       run: async (a) => {
         const p = project(a.project);
         const path = typeof a.path === 'string' ? a.path.trim() : '';
-        const link = previewUrl(p.id, path);
+        const link = siteUrl(p.id, path);
         return { text: `Link: ${link}`, link };
       },
     },
@@ -419,4 +458,35 @@ export function reasonOf(e: unknown): string {
   }
   const t = String(e ?? '').trim();
   return t || 'it failed without saying why';
+}
+
+/** "all" or "1,2,3" → picture numbers (only ones that exist for "all"); undefined when no list was given. */
+export function pictureNumbers(v: unknown, have: number[]): number[] | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (Array.isArray(v)) return [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  const t = String(v).trim().toLowerCase();
+  if (/^(all|every|alle)\b/.test(t)) return [...have];
+  const out: number[] = [];
+  for (const m of t.matchAll(/(\d+)\s*(?:-|–|to)\s*(\d+)|(\d+)/g)) {
+    if (m[3]) out.push(Number(m[3]));
+    else for (let n = Number(m[1]); n <= Number(m[2]) && out.length < 50; n++) out.push(n);
+  }
+  return out.length ? [...new Set(out)] : undefined;
+}
+
+/** The files at a path: the file itself, or everything in that folder (empty = all). */
+export function filesUnder(all: string[], from: string): string[] {
+  const f = from.replace(/\/+$/, '');
+  if (!f) return all;
+  if (all.includes(f)) return [f];
+  return all.filter((x) => x.startsWith(`${f}/`));
+}
+
+/** Where a copied file lands: under "to", keeping its path below the copied folder (a single file keeps its name). */
+export function copyTarget(rel: string, from: string, to: string): string {
+  if (!to) return rel;
+  const f = from.replace(/\/+$/, '');
+  if (!f) return `${to}/${rel}`;
+  if (rel === f) return `${to}/${rel.split('/').pop()}`;
+  return `${to}/${rel.slice(f.length + 1)}`;
 }

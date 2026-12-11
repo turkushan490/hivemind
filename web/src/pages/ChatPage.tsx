@@ -29,6 +29,7 @@ import {
   runTurn,
   stopTurn,
   trashChat,
+  archiveChats,
   type StoredMessage,
   type TurnEvent,
 } from '../chat/chatApi';
@@ -99,6 +100,8 @@ export function ChatPage({ active }: { active: boolean }) {
   const [chats, setChats] = useState<Chat[] | null>(null);
   const [trash, setTrash] = useState<Chat[] | null>(null);
   const [showTrash, setShowTrash] = useState(false);
+  // Archive chats: pick chats (or all) and move them to Memory → chat-archive.
+  const [archivePick, setArchivePick] = useState<Set<string> | null>(null);
   const [filter, setFilter] = useState('');
   const [currentId, setCurrentId] = useStored('chatv2.current', '');
   const [current, setCurrent] = useState<Chat | null>(null);
@@ -573,6 +576,25 @@ export function ChatPage({ active }: { active: boolean }) {
     void loadChats();
     void loadTrash();
   };
+  const runArchive = async (all: boolean) => {
+    const pickIds = [...(archivePick ?? [])];
+    const count = all ? (chats ?? []).filter((c) => !c.pinned && c.id !== current?.id).length : pickIds.length;
+    if (!count) return toast(all ? 'Nothing to archive: pinned chats and the open one stay' : 'Tick the chats to archive first');
+    if (!confirm(`Archive ${count} chat${count === 1 ? '' : 's'}? Each gets a summary and a compressed copy in Memory → chat-archive (unlocked chats in the hidden memory) and leaves this list. Files and pictures stay; Restore brings a chat back.${all ? ' Pinned chats, the open one and any that is running stay.' : ''}`)) return;
+    try {
+      const r = await archiveChats(all ? { all: true, ...(current && { open: current.id }) } : { ids: pickIds });
+      if (current && r.archived.some((a) => a.id === current.id)) {
+        setCurrent(null);
+        setMessages([]);
+        setCurrentId('');
+      }
+      toast(`Archived ${r.archived.length} chat${r.archived.length === 1 ? '' : 's'}${r.skipped.length ? ` · kept ${r.skipped.length} (${r.skipped.map((x) => x.why).filter((w, i, a) => a.indexOf(w) === i).join(', ')})` : ''}`, 'ok');
+      setArchivePick(null);
+    } catch {
+      /* the api shows the error */
+    }
+    void loadChats();
+  };
   const onRestore = async (c: Chat) => {
     await restoreChat(c.id).catch(() => {});
     void loadChats();
@@ -664,11 +686,47 @@ export function ChatPage({ active }: { active: boolean }) {
         >
           Trash{trash?.length ? ` (${trash.length})` : ''}
         </button>
+        {!showTrash && (
+          <button className={`rounded px-2 py-1 ${archivePick ? 'bg-[#21262d] text-slate-100' : 'text-slate-400 hover:text-slate-200'}`} title="Archive chats: a summary + the whole chat compressed, in Memory" onClick={() => setArchivePick((p) => (p ? null : new Set()))}>
+            🗄 Archive
+          </button>
+        )}
       </div>
+      {archivePick && !showTrash && (
+        <div className="space-y-1 rounded-md border border-[#30363d] p-2 text-xs">
+          <p className="text-slate-400">Tick chats to archive, or archive all (pinned chats, the open one and running ones stay). Archived chats live in Memory → chat-archive.</p>
+          <div className="flex flex-wrap gap-1">
+            <button className="btn px-2 py-1 text-xs" disabled={!archivePick.size} onClick={() => void runArchive(false)}>
+              Archive selected ({archivePick.size})
+            </button>
+            <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void runArchive(true)}>
+              Archive all
+            </button>
+            <button className="btn-ghost px-2 py-1 text-xs" onClick={() => setArchivePick(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       <div className="min-h-0 flex-1 space-y-0.5 overflow-auto">
         {list.length === 0 && <div className="px-2 py-4 text-center text-xs text-slate-500">{showTrash ? 'Trash is empty.' : filter ? 'No chat matches.' : 'No chats yet.'}</div>}
         {list.map((c) => (
           <div key={c.id} className={`group flex items-center gap-1 rounded-md px-2 py-1.5 text-sm ${current?.id === c.id && !showTrash ? 'bg-[#21262d]' : 'hover:bg-[#161b22]'}`}>
+            {archivePick && !showTrash && (
+              <input
+                type="checkbox"
+                aria-label={`Archive ${c.title}`}
+                checked={archivePick.has(c.id)}
+                onChange={(e) =>
+                  setArchivePick((p) => {
+                    const n = new Set(p ?? []);
+                    if (e.target.checked) n.add(c.id);
+                    else n.delete(c.id);
+                    return n;
+                  })
+                }
+              />
+            )}
             <button className="min-w-0 flex-1 truncate text-left text-slate-200" onClick={() => !showTrash && openChat(c.id)} title={c.title}>
               <span className="mr-1 text-xs">{presetOf(c.preset).glyph}</span>
               {c.pinned && !showTrash && <span className="mr-1">📌</span>}

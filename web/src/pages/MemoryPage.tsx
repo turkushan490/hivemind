@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
 import { useUnlock } from '../unlock';
@@ -27,8 +27,16 @@ export function MemoryPage({ active }: { active: boolean }) {
   // Unlock mode on: a switch shows the hidden memory instead; locked, it is gone.
   const unlock = useUnlock();
   const [hiddenOn, setHiddenOn] = useState(false);
-  // The chat's own memory (its own section, apart from the characters' memory).
-  const [chatMem, setChatMem] = useState(false);
+  // The right side shows a file, the chat's own memory, or the archived chats (both pinned at the top of the tree).
+  // A link like ?tab=memory&chatmem=locked&fact=user-name.md (the chat's "saved to memory" line) opens that fact.
+  const [linked] = useState(() => {
+    const u = new URLSearchParams(location.search);
+    const space = u.get('chatmem');
+    return space === 'locked' || space === 'unlocked' ? { space, fact: u.get('fact') ?? undefined } : undefined;
+  });
+  const [view, setView] = useState<'files' | 'chatmem' | 'archive'>(linked ? 'chatmem' : 'files');
+  const [focusFact, setFocusFact] = useState(linked?.fact);
+  const wantHidden = useRef(linked?.space === 'unlocked');
   const hidden = unlock.unlocked && hiddenOn;
   useEffect(() => {
     if (!unlock.unlocked) {
@@ -36,6 +44,9 @@ export function MemoryPage({ active }: { active: boolean }) {
       setSel(undefined);
       setText('');
       setDirty(false);
+    } else if (wantHidden.current) {
+      wantHidden.current = false;
+      setHiddenOn(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unlock.unlocked]);
@@ -58,6 +69,7 @@ export function MemoryPage({ active }: { active: boolean }) {
 
   const open = async (path: string) => {
     if (dirty && !confirm('Discard your unsaved changes?')) return;
+    setView('files');
     const r = await api<{ files: { path: string; content?: string }[] }>(`/api/memory-files/read`, { body: { paths: [path], ...sp }, quiet: true }).catch(() => null);
     setSel(path);
     setText(r?.files[0]?.content ?? '');
@@ -94,13 +106,22 @@ export function MemoryPage({ active }: { active: boolean }) {
     await loadTree();
     open(path);
   };
+  const restoreChat = async () => {
+    if (!sel || !confirm('Bring this chat back to the chat list, whole? It leaves the archive.')) return;
+    const r = await api<{ chat: { title: string } }>(`/api/chat-archive/restore`, { body: { path: sel, space: hidden ? 'unlocked' : 'locked' } }).catch(() => null);
+    if (!r) return;
+    toast(`“${r.chat.title}” is back in the chat list`, 'ok');
+    setSel(undefined);
+    setText('');
+    setDirty(false);
+    loadTree();
+  };
   const runSearch = async () => {
     if (!q.trim()) return setResults(null);
     const r = await api<{ results: { path: string; snippet: string }[] }>(`/api/memory-files/search?q=${encodeURIComponent(q)}${spq}`, { quiet: true }).catch(() => ({ results: [] }));
     setResults(r.results);
   };
 
-  if (chatMem) return <ChatMemoryPanel unlocked={unlock.unlocked} onBack={() => setChatMem(false)} />;
   return (
     <div className="mx-auto max-w-6xl space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -119,7 +140,7 @@ export function MemoryPage({ active }: { active: boolean }) {
           <input type="checkbox" checked={guest} onChange={(e) => { setGuest(e.target.checked); setSel(undefined); setText(''); setDirty(false); }} /> Guest memory
         </label>
         <button className="btn-ghost text-sm" onClick={newFile}>New file</button>
-        <button className="btn-ghost text-sm" onClick={() => setChatMem(true)}>💬 Chat memory</button>
+        {!guest && <button className="btn-ghost text-sm" onClick={() => setView('chatmem')}>💬 Chat memory</button>}
       </div>
       <div className="flex gap-1">
         <input className="input" placeholder="Search memory…" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && runSearch()} />
@@ -129,6 +150,18 @@ export function MemoryPage({ active }: { active: boolean }) {
 
       <div className="grid gap-3 md:grid-cols-[18rem_1fr]">
         <div className="card max-h-[70vh] space-y-0.5 overflow-auto p-2">
+          {!guest && (
+            <div className="mb-1 space-y-0.5 border-b border-[#30363d] pb-1">
+              <button className={`block w-full rounded px-1 py-1 text-left text-sm hover:bg-[#21262d] ${view === 'chatmem' ? 'bg-[#21262d]' : ''}`} onClick={() => { setView('chatmem'); setFocusFact(undefined); }}>
+                💬 {hidden ? 'Chat memory (unlocked chats)' : 'Chat memory'}
+                <div className="truncate pl-5 text-xs text-slate-500">What the chat remembers about you</div>
+              </button>
+              <button className={`block w-full rounded px-1 py-1 text-left text-sm hover:bg-[#21262d] ${view === 'archive' ? 'bg-[#21262d]' : ''}`} onClick={() => setView('archive')}>
+                🗄 {hidden ? 'Archived unlocked chats' : 'Archived chats'}
+                <div className="truncate pl-5 text-xs text-slate-500">Summaries in chat-archive/ · Restore brings one back</div>
+              </button>
+            </div>
+          )}
           {results ? (
             results.length === 0 ? (
               <p className="p-2 text-sm text-slate-500">No matches.</p>
@@ -148,11 +181,18 @@ export function MemoryPage({ active }: { active: boolean }) {
         </div>
 
         <div className="card space-y-2">
-          {sel ? (
+          {view === 'chatmem' && !guest ? (
+            <ChatMemoryPanel key={hidden ? 'u' : 'l'} unlocked={unlock.unlocked} space={hidden ? 'unlocked' : 'locked'} focus={focusFact} />
+          ) : view === 'archive' && !guest ? (
+            <ArchivedChats key={hidden ? 'u' : 'l'} hidden={hidden} onOpen={(p) => void open(p)} onRestored={loadTree} />
+          ) : sel ? (
             <>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-sm">{sel}</span>
                 <span className="ml-auto flex gap-1">
+                  {/^chat-archive\/.+\.md$/.test(sel) && !guest && (
+                    <button className="btn-ghost text-emerald-300" title="Bring the whole chat back to the chat list" onClick={() => void restoreChat()}>↩ Restore chat</button>
+                  )}
                   <button className="btn" disabled={!dirty} onClick={save}>Save</button>
                   <button className="btn-ghost text-red-300" onClick={del}>{sel?.startsWith('archive/deleted/') ? 'Delete forever' : 'Delete'}</button>
                 </span>
@@ -179,6 +219,63 @@ export function MemoryPage({ active }: { active: boolean }) {
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+interface ArchivedChat {
+  id: string;
+  title: string;
+  path: string;
+  createdAt: string;
+  archivedAt: string;
+  messages: number;
+}
+
+/** Memory → Archived chats: every archived chat (summary to read, Restore to bring it back whole). */
+function ArchivedChats({ hidden, onOpen, onRestored }: { hidden: boolean; onOpen: (path: string) => void; onRestored: () => void }) {
+  const [list, setList] = useState<ArchivedChat[] | null>(null);
+  const load = useCallback(
+    () => api<{ chats: ArchivedChat[] }>(`/api/chat-archive${hidden ? '?space=unlocked' : ''}`, { quiet: true }).then((r) => setList(r.chats)).catch(() => setList([])),
+    [hidden],
+  );
+  useEffect(() => {
+    void load();
+  }, [load]);
+  const restore = async (c: ArchivedChat) => {
+    if (!confirm(`Bring “${c.title}” back to the chat list, whole?`)) return;
+    const r = await api(`/api/chat-archive/restore`, { body: { path: c.path, space: hidden ? 'unlocked' : 'locked' } }).catch(() => null);
+    if (!r) return;
+    toast(`“${c.title}” is back in the chat list`, 'ok');
+    void load();
+    onRestored();
+  };
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-baseline gap-2">
+        <h3 className="font-semibold">🗄 {hidden ? 'Archived unlocked chats' : 'Archived chats'}</h3>
+        <span className="text-xs text-slate-400">Archive chats from the chat list (🗄 Archive). Each keeps a summary here and the whole chat compressed; the chat can look things up in them.</span>
+      </div>
+      {list === null ? (
+        <p className="text-sm text-slate-500">Loading…</p>
+      ) : list.length === 0 ? (
+        <p className="text-sm text-slate-500">No archived chats yet.</p>
+      ) : (
+        <ul className="space-y-1.5">
+          {list.map((c) => (
+            <li key={c.path} className="flex items-center gap-2 rounded border border-[#30363d] px-3 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm">{c.title}</div>
+                <div className="truncate text-xs text-slate-500">
+                  {c.messages} messages · started {c.createdAt.slice(0, 10)} · archived {c.archivedAt.slice(0, 10)} · {c.path}
+                </div>
+              </div>
+              <button className="btn-ghost text-xs" onClick={() => onOpen(c.path)}>Summary</button>
+              <button className="btn-ghost text-xs text-emerald-300" onClick={() => void restore(c)}>↩ Restore</button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

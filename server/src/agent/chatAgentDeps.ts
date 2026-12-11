@@ -2,6 +2,7 @@
 // Locked chats only ever see normal data; an unlocked chat of an unlocked owner may also use their locked skills,
 // hidden memory and hidden files — exactly like a hidden workflow's run.
 import { forgetFact, memoryIndex, readableSpaces, readFact, saveFact } from '../services/chatMemory.js';
+import { readArchived, searchArchive } from '../services/chatArchive.js';
 import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 import type { Chat, ChatAttachment } from '@hivemind/shared';
@@ -518,6 +519,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     tagged,
     designWorkflow,
     chatMemory,
+    chatArchive: { search: (ownerId, lock, q) => searchArchive(ownerId, lock, q), read: (ownerId, lock, id) => readArchived(ownerId, lock, id) },
     tools: (o) =>
       chatTools({
         user: need(o.ownerId),

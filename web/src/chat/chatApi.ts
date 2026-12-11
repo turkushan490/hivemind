@@ -33,6 +33,9 @@ export const patchChat = (id: string, body: Partial<{ title: string; pinned: boo
   api<Chat>(`/api/chats/${id}`, { method: 'PATCH', body });
 export const trashChat = (id: string) => api<Chat>(`/api/chats/${id}/trash`, { method: 'POST' });
 export const restoreChat = (id: string) => api<Chat>(`/api/chats/${id}/restore`, { method: 'POST' });
+/** Archive chats (MD summary + the whole chat compressed, in Memory → chat-archive): by id, or all but pinned / open / running. */
+export const archiveChats = (body: { ids: string[] } | { all: true; open?: string }) =>
+  api<{ archived: { id: string; title: string; path: string; hidden: boolean }[]; skipped: { id: string; title: string; why: string }[] }>('/api/chats/archive', { body });
 /** Delete for good; `deleteArtifacts` = the artifact ids to delete from disk too (the rest stay). */
 export const deleteChat = (id: string, deleteArtifacts: string[] = []) =>
   api<{ ok: true; artifacts: ChatArtifact[] }>(`/api/chats/${id}?only=${encodeURIComponent(deleteArtifacts.join(','))}`, { method: 'DELETE' });

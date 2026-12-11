@@ -254,6 +254,11 @@ export interface ChatAgentDeps {
     save(ownerId: string, lock: 'locked' | 'unlocked', f: { name: string; description: string; body: string }): string;
     forget(ownerId: string, lock: 'locked' | 'unlocked', file: string): boolean;
   };
+  /** Archived chats (Archive chats): search the summaries then the full text, and read one whole. */
+  chatArchive?: {
+    search(ownerId: string, lock: 'locked' | 'unlocked', query: string): { id: string; title: string; path: string; where: string; snippet: string }[];
+    read(ownerId: string, lock: 'locked' | 'unlocked', idOrPath: string): string | undefined;
+  };
   /** Where a turn keeps what it already did, so a retry after a stop, crash or restart goes on instead of starting over. */
   progress?: ProgressStore;
 }
@@ -3237,7 +3242,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     let memoryNote = '';
     try {
       const idx = deps.chatMemory?.index(ownerId, lock) ?? '';
-      memoryNote = `\n\nCHAT MEMORY — facts about the user you saved in earlier chats (read one with memory_read when it matters):\n${idx || '(nothing saved yet)'}\nSave a NEW lasting fact with memory_save only when the user tells you something worth keeping (their name, what they mean by a phrase, a preference, a correction, a decision). One fact per memory; when one already covers it, update that one. Never save tool output, search results, your own ideas or passing details of this task. Use a memory only when it changes the answer, without announcing it.`;
+      memoryNote = `\n\nCHAT MEMORY — facts about the user you saved in earlier chats (read one with memory_read when it matters):\n${idx || '(nothing saved yet)'}\nSave a NEW lasting fact with memory_save only when the user tells you something worth keeping (their name, what they mean by a phrase, a preference, a correction, a decision). One fact per memory; when one already covers it, update that one. Never save tool output, search results, your own ideas or passing details of this task. Use a memory only when it changes the answer, without announcing it.${deps.chatArchive ? ' Older chats the user archived are not in this list: when they refer to an earlier chat or decision you do not see here, look it up with archive_search.' : ''}`;
       if (!deps.chatMemory) memoryNote = '';
     } catch {
       memoryNote = '';
@@ -3265,7 +3270,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         return { text: 'Asked. Stop now — the user answers next.' };
       },
     };
-    const memTools: AgentTool[] = deps.chatMemory ? memoryTools(deps.chatMemory, ownerId, lock) : [];
+    const memTools: AgentTool[] = [...(deps.chatMemory ? memoryTools(deps.chatMemory, ownerId, lock) : []), ...(deps.chatArchive ? archiveTools(deps.chatArchive, ownerId, lock) : [])];
     const extraTools = () => [todoTool(todo), ...(input.job ? [] : [askTool]), ...memTools];
     if (tools.length && !toolByName.has('todo')) {
       tools = [...tools, ...extraTools()];
@@ -4513,6 +4518,27 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
   }
 }
 
+/** The archive tools: find an archived chat (summaries first, then the full text) and read it (this chat's own spaces). */
+export function archiveTools(arc: NonNullable<ChatAgentDeps['chatArchive']>, ownerId: string, lock: 'locked' | 'unlocked'): AgentTool[] {
+  const def = (name: string, description: string, properties: Record<string, unknown>, required: string[]): ToolDef => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
+  return [
+    {
+      def: def('archive_search', 'Search the user\'s ARCHIVED chats (older chats moved out of the chat list) when they refer to an earlier chat or decision ("what did we decide about the Gengar site?"). Summaries are searched first, then the full text.', { query: { type: 'string', description: 'Key words, e.g. "Gengar site colours"' } }, ['query']),
+      label: (a) => `Searching archived chats: ${String(a.query ?? '')}`,
+      run: async (a) => {
+        const hits = arc.search(ownerId, lock, String(a.query ?? ''));
+        if (!hits.length) return { text: 'No archived chat matches.' };
+        return { text: hits.map((h) => `- "${h.title}" (id ${h.id}, matched in the ${h.where}): ${h.snippet}`).join('\n') + '\nRead one whole with archive_read (its id) when the snippet is not enough.' };
+      },
+    },
+    {
+      def: def('archive_read', 'Read one archived chat: its summary and the full conversation (the id from archive_search).', { id: { type: 'string' } }, ['id']),
+      label: (a) => `Reading archived chat ${String(a.id ?? '')}`,
+      run: async (a) => ({ text: arc.read(ownerId, lock, String(a.id ?? '').trim()) ?? 'There is no such archived chat.' }),
+    },
+  ];
+}
+
 /** The chat memory tools: save a fact, read one, forget one (always in this chat's own spaces). */
 export function memoryTools(mem: NonNullable<ChatAgentDeps['chatMemory']>, ownerId: string, lock: 'locked' | 'unlocked'): AgentTool[] {
   const def = (name: string, description: string, properties: Record<string, unknown>, required: string[]): ToolDef => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
@@ -4520,7 +4546,11 @@ export function memoryTools(mem: NonNullable<ChatAgentDeps['chatMemory']>, owner
     {
       def: def('memory_save', 'Save ONE lasting fact about the user in the chat memory (it is shown to you in every later chat). Same name = update it.', { name: { type: 'string', description: 'Short title, e.g. "User name"' }, description: { type: 'string', description: 'One line: what this fact is for' }, fact: { type: 'string' } }, ['name', 'fact']),
       label: (a) => `Remembering: ${String(a.name ?? '')}`,
-      run: async (a) => ({ text: `Saved as ${mem.save(ownerId, lock, { name: String(a.name ?? ''), description: String(a.description ?? ''), body: String(a.fact ?? '') })}.` }),
+      run: async (a) => {
+        const file = mem.save(ownerId, lock, { name: String(a.name ?? ''), description: String(a.description ?? ''), body: String(a.fact ?? '') });
+        // The "saved to memory" line links to the fact on the Memory page.
+        return { text: `Saved as ${file}.`, link: `/?tab=memory&chatmem=${lock}&fact=${encodeURIComponent(file)}` };
+      },
     },
     {
       def: def('memory_read', 'Read one fact from the chat memory (the file name from the CHAT MEMORY list).', { file: { type: 'string' } }, ['file']),

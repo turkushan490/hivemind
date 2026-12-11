@@ -36,6 +36,8 @@ function root(userId: string, guest: Space = false): string {
   mkdirSync(base, { recursive: true });
   return base;
 }
+/** The memory folder on disk (the chat archive keeps its compressed chats next to its .md files there). */
+export const memoryRoot = root;
 
 /** A safe absolute path for a relative memory path (no escaping the root, .md only for files). */
 function at(userId: string, rel: string, guest: Space = false): { full: string; rel: string; base: string } {

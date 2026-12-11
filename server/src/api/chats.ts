@@ -32,6 +32,8 @@ import {
   trashChat,
 } from '../services/chatStore.js';
 import { deleteSharesOfChat } from '../services/chatShares.js';
+import { archiveChat, listArchived, replaceSummary, restoreArchived, type ArchiveResult } from '../services/chatArchive.js';
+import { isUnlocked } from '../services/unlock.js';
 
 /** Turns a thrown {statusCode, message} (from the store) into the API's error reply. */
 function bad(reply: FastifyReply, e: unknown): FastifyReply {
@@ -114,6 +116,8 @@ const liveTurns = new Map<string, { events: LiveEvent[]; subs: Set<(ev: LiveEven
 
 /** Is an answer of this chat running right now? (A shared link's guest waits until it is done.) */
 export const turnRunning = (chatId: string) => running.has(chatId);
+/** A chat that is answering or still saving its answer: never archived. */
+const chatBusy = (chatId: string) => running.has(chatId) || liveTurns.has(chatId) || savedOf.has(chatId);
 /** How many chat answers are being written right now (an update waits for 0 before it restarts HiveMind). */
 export const runningTurns = () => running.size + backgroundJobsRunning();
 
@@ -334,6 +338,31 @@ async function compact(ownerId: string, chat: Chat, keep: number, signal: AbortS
   return appendMessage(ownerId, chat.id, { role: 'summary', text, meta: { model, compactedUpTo: last.id } });
 }
 
+/**
+ * After archiving: the desk model (planner) writes a real summary for each chat, one at a time. Busy, missing or slow
+ * (2 min): the plain extract stays. Never throws.
+ */
+async function betterSummaries(ownerId: string, done: ArchiveResult[]): Promise<void> {
+  try {
+    const deps = defaultChatDeps();
+    const settings = await deps.settings(ownerId);
+    for (const r of done) {
+      const lock = r.chat.lock === 'unlocked' ? 'unlocked' : 'locked';
+      const model = settings.planner?.[lock] || settings[lock].easy;
+      const history = agentHistory(r.messages);
+      if (!model || history.length < 2) continue;
+      try {
+        const text = await summarizeHistory(deps, ownerId, model, history, AbortSignal.timeout(120_000));
+        if (text.trim()) replaceSummary(ownerId, r.space, r.path, text, model);
+      } catch {
+        /* no model free: the plain extract stays */
+      }
+    }
+  } catch {
+    /* settings unreadable: the plain extracts stay */
+  }
+}
+
 /** Above this the chat compacts itself before answering (most local models have 32k-128k tokens of room). */
 const AUTO_COMPACT_TOKENS = 24_000;
 
@@ -402,6 +431,60 @@ export function chatRoutes(app: FastifyInstance) {
       const summary = await compact(user.id, chat, keep, AbortSignal.timeout(10 * 60_000));
       if (!summary) return reply.code(400).send({ error: 'Nothing to compact yet' });
       return { message: summary };
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /**
+   * Archive chats: each gets an MD summary + the full chat compressed in the memory folder (unlocked chats in the
+   * hidden memory), then leaves the chat list. Body: {ids?: string[]} or {all: true, open?: id} — "all" skips pinned
+   * chats, the open one and any that is running. A running chat is never archived. The summary is a plain extract at
+   * once; the desk model writes a better one afterwards when it is free (never blocks).
+   */
+  app.post('/api/chats/archive', { preHandler: requireUser }, async (req, reply) => {
+    const user = req.user!;
+    const b = (req.body ?? {}) as { ids?: unknown; all?: unknown; open?: unknown };
+    const pick: { id: string; title: string; pinned?: boolean }[] =
+      b.all === true ? listChats(user.id).filter((c) => !c.pinned && c.id !== String(b.open ?? '')) : Array.isArray(b.ids) ? b.ids.slice(0, 500).map((id) => ({ id: String(id), title: '' })) : [];
+    if (!pick.length) return reply.code(400).send({ error: 'No chats to archive' });
+    const archived: { id: string; title: string; path: string; hidden: boolean }[] = [];
+    const skipped: { id: string; title: string; why: string }[] = [];
+    const done: ArchiveResult[] = [];
+    for (const c of pick) {
+      if (chatBusy(c.id)) {
+        skipped.push({ id: c.id, title: c.title, why: 'it is running' });
+        continue;
+      }
+      try {
+        const r = archiveChat(user.id, c.id);
+        unmirrorChat(user, c.id);
+        done.push(r);
+        archived.push({ id: c.id, title: r.chat.title, path: r.path, hidden: r.space === 'hidden' });
+      } catch (e) {
+        skipped.push({ id: c.id, title: c.title, why: (e as Error).message });
+      }
+    }
+    if (done.length) void betterSummaries(user.id, done);
+    return { archived, skipped };
+  });
+
+  /** The archived chats: ?space=unlocked lists the hidden ones (only in unlock mode). */
+  app.get('/api/chat-archive', { preHandler: requireUser }, async (req, reply) => {
+    const hidden = (req.query as { space?: string }).space === 'unlocked';
+    if (hidden && (req.user!.scope || !isUnlocked(req.user!))) return reply.code(403).send({ error: 'Turn on unlock mode first' });
+    return { chats: listArchived(req.user!.id, hidden ? 'hidden' : false) };
+  });
+
+  /** Bring an archived chat back whole. Body: {path | id, space?: 'unlocked'}. */
+  app.post('/api/chat-archive/restore', { preHandler: requireUser }, async (req, reply) => {
+    const b = (req.body ?? {}) as { path?: unknown; id?: unknown; space?: unknown };
+    const hidden = b.space === 'unlocked';
+    if (hidden && (req.user!.scope || !isUnlocked(req.user!))) return reply.code(403).send({ error: 'Turn on unlock mode first' });
+    try {
+      const chat = restoreArchived(req.user!.id, hidden ? 'hidden' : false, String(b.path ?? b.id ?? ''));
+      mirrorChat(req.user!, chat.id);
+      return { chat };
     } catch (e) {
       return bad(reply, e);
     }

@@ -14,8 +14,9 @@ interface Fact {
  * Memory → Chat memory: what the chat remembers about you (one fact per file), apart from the characters' memory.
  * Locked facts are seen by every chat; unlocked facts only by unlocked chats, and only shown here in unlock mode.
  */
-export function ChatMemoryPanel({ unlocked, onBack }: { unlocked: boolean; onBack: () => void }) {
-  const [space, setSpace] = useState<'locked' | 'unlocked'>('locked');
+export function ChatMemoryPanel({ unlocked, onBack, space: fixed, focus }: { unlocked: boolean; onBack?: () => void; space?: 'locked' | 'unlocked'; focus?: string }) {
+  const [own, setSpace] = useState<'locked' | 'unlocked'>('locked');
+  const space = fixed ?? own;
   const [facts, setFacts] = useState<Fact[]>([]);
   const [edit, setEdit] = useState<{ file?: string; name: string; description: string; body: string } | undefined>();
   const [error, setError] = useState('');
@@ -51,12 +52,12 @@ export function ChatMemoryPanel({ unlocked, onBack }: { unlocked: boolean; onBac
   };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-3">
+    <div className={onBack ? 'mx-auto max-w-4xl space-y-3' : 'space-y-3'}>
       <div className="flex flex-wrap items-center gap-2">
-        <button className="btn-ghost text-sm" onClick={onBack}>← Characters’ memory</button>
+        {onBack && <button className="btn-ghost text-sm" onClick={onBack}>← Characters’ memory</button>}
         <h2 className="text-lg font-semibold">💬 Chat memory</h2>
         <span className="text-sm text-slate-400">What the chat remembers about you. It saves these itself and reads them at the start of every chat; tidied every night.</span>
-        {unlocked && (
+        {unlocked && !fixed && (
           <label className={`ml-auto flex items-center gap-1.5 rounded px-2 py-0.5 text-sm ${space === 'unlocked' ? 'bg-rose-500/20 text-rose-200' : 'text-slate-300'}`}>
             <input type="checkbox" checked={space === 'unlocked'} onChange={(e) => setSpace(e.target.checked ? 'unlocked' : 'locked')} /> 🔓 Unlocked chats’ memory
           </label>
@@ -81,7 +82,7 @@ export function ChatMemoryPanel({ unlocked, onBack }: { unlocked: boolean; onBac
       {!facts.length && !edit && <div className="text-sm text-slate-500">Nothing saved yet.</div>}
       <ul className="space-y-2">
         {facts.map((f) => (
-          <li key={f.file} className="rounded border border-[#30363d] p-3">
+          <li key={f.file} ref={f.file === focus ? (el) => el?.scrollIntoView({ block: 'center' }) : undefined} className={`rounded border p-3 ${f.file === focus ? 'border-sky-500/70 bg-sky-950/20' : 'border-[#30363d]'}`}>
             <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
                 <div className="font-medium">{f.name}</div>

@@ -301,19 +301,26 @@ export interface Plan {
 
 /** answer = explain/tell; picture = one picture; pictures = a series or assets; project = a project or site; search = look
  *  something up; code = change code; question = the user wants to be asked / offered a choice. */
-export type Intent = 'answer' | 'picture' | 'pictures' | 'project' | 'search' | 'code' | 'question';
-export const INTENTS: readonly Intent[] = ['answer', 'picture', 'pictures', 'project', 'search', 'code', 'question'];
+export type Intent = 'answer' | 'picture' | 'pictures' | 'project' | 'search' | 'code' | 'question' | 'list' | 'memory';
+export const INTENTS: readonly Intent[] = ['answer', 'picture', 'pictures', 'project', 'search', 'code', 'question', 'list', 'memory'];
 
 const SEARCH_ASK = /\b(search|look (?:it |this |that )?up|google|find (?:out|me|info)|latest|news|prices?|current(?:ly)?|today|this week|who is|zoek(?:en)? (?:op|uit)|opzoeken)\b/i;
 const PROJECT_ASK = /\b(project|website|web ?site|web ?page|landing page|portfolio)\b|\b(?:make|build|create|write|code|maak|bouw)\b[^.?!\n]{0,40}\b(?:game|app|site|page|tool|spel)\b/i;
 const CODE_ASK = /\b(fix|bug|debug\w*|refactor\w*|the code|function|script|error|crash\w*|doesn'?t work|broken)\b|\.(?:html?|css|js|ts|py)\b/i;
+/** "give me a list of …", "list the models", "which projects do we have": answered with read-only listing tools. */
+const LIST_ASK = /\b(?:give|show|send|make|write)\s+(?:me\s+)?(?:a|the)\s+list\b|\blist\s+(?:all|the|my|our|every|of|me)\b|^\s*list\b|\b(?:which|what)\s+(?:\w+\s+)?(?:models|projects|loras|checkpoints|pictures|images)\s+(?:do|did|are|have)\b|\bwhat (?:did|have) (?:we|i|you) made\b/i;
+/** "from now on we call X Y", "remember that …": save it to memory, confirm in one line. */
+const MEMORY_ASK = /\b(?:from now on|remember (?:that|this|my|me|:)|don'?t forget|keep in mind|onthoud|vanaf nu|voortaan)\b/i;
 const SERIES_ASK = /\b(series|set of|sprites?|sprite ?sheet|assets?|icons|tiles|frames|poses|positions|several|multiple)\b/i;
 
 /** The intents of a message from its words (the planner's fallback, and a check on a small planner). */
 export function intentsOf(text: string): Intent[] {
   const t = text.trim();
   const out: Intent[] = [];
-  if (PICTURE_ASK.test(t) && !saysNoPictures(t)) out.push((countIn(t) ?? 1) > 1 || SERIES_ASK.test(t) ? 'pictures' : 'picture');
+  if (MEMORY_ASK.test(t) && !PROJECT_ASK.test(t) && !PICTURE_ASK.test(t)) return ['memory'];
+  const listing = LIST_ASK.test(t);
+  if (listing) out.push('list');
+  if (PICTURE_ASK.test(t) && !saysNoPictures(t) && !listing) out.push((countIn(t) ?? 1) > 1 || SERIES_ASK.test(t) ? 'pictures' : 'picture');
   if (PROJECT_ASK.test(t)) out.push('project');
   if (CODE_ASK.test(t)) out.push('code');
   if (SEARCH_ASK.test(t)) out.push('search');
@@ -504,7 +511,7 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
 {"level":"easy|normal|hard","action":"answer|images|ask","intents":["answer"],"count":1,"skills":true,"unclear":"","tasks":[],"files":[],"steps":[],"question":"","buttons":[],"why":"short reason"}
-- intents: what the user REALLY wants, read like a person would; several can apply. "answer" (explain, tell, chat), "picture" (one picture), "pictures" (a series, sprites, assets), "project" (a project, website, app or game to build), "search" (look something up, fresh facts), "code" (change existing code or files), "question" (the user wants to be asked / offered a choice). Never "project" unless they ask to build or keep something; a question about a game is "answer", not "project".
+- intents: what the user REALLY wants, read like a person would; several can apply. "answer" (explain, tell, chat), "picture" (one picture), "pictures" (a series, sprites, assets), "project" (a project, website, app or game to build), "search" (look something up, fresh facts), "code" (change existing code or files), "question" (the user wants to be asked / offered a choice), "list" (a list of what exists: projects, models, LoRAs, pictures made), "memory" (remember / "from now on we call X Y"). Never "project" unless they ask to build or keep something; a question about a game is "answer", not "project"; "list the models and what we made" is "list", never "project" or "pictures".
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-8; "5 different positions" = 5).
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
@@ -1056,6 +1063,28 @@ export function promisesMoreWork(text: string, toolNames: string[] = []): boolea
   const sentences = tail.split(/(?<=[.!?…])\s+|\n+/).filter((s) => s.trim()).slice(-3);
   return sentences.some((s) => FUTURE_WORK.test(s) && !OFFER.test(s)) || /[:…]\s*$/.test(t);
 }
+
+/** Intents that are real tool work: building or changing something, or making pictures. */
+const TOOL_WORK: readonly Intent[] = ['picture', 'pictures', 'project', 'code'];
+
+/**
+ * Whether this turn is a build/picture task, so a "said it made files" / "only promised the next step" answer is a
+ * real problem worth a nudge. A plain answer to a question, a list or a memory note never is: the 2026-12-11 LoRA
+ * explanation got "Writing it again: it said it made files…" and the model then built a project nobody asked for.
+ */
+export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'>, text = ''): boolean {
+  if (plan.action === 'images') return true;
+  const intents = plan.intents;
+  // No reading of the message (a job of a split task, a continue): the old behaviour, it is tool work.
+  if (!intents?.length) return true;
+  // A list or a memory note is only tool work when the words themselves ask to build or make pictures.
+  if (intents.includes('list') || intents.includes('memory')) return PROJECT_ASK.test(text) || (PICTURE_ASK.test(text) && !saysNoPictures(text) && !LIST_ASK.test(text));
+  // The words ask to build, fix or make something ("build it", "fix the menu") even when the reading said "answer".
+  return intents.some((i) => TOOL_WORK.includes(i)) || isCodingTask(text) || PROJECT_ASK.test(text) || (PICTURE_ASK.test(text) && !saysNoPictures(text));
+}
+
+/** An answer that really claims files, a project or pictures were made (the "made it without a tool" nudge). */
+export const claimsMadeWork = (text: string) => CLAIMS_WORK.test(stripToolNote(text));
 
 /** A request where a missing character/style LoRA is worth a download (not "a picture of a castle"). */
 const LORA_WORTHY = /\b(character|pok[eé]mon|anime|manga|cartoon|game|style|lora|from|hero|villain|mascot|series|show|movie|comic)\b/i;
@@ -2855,6 +2884,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let directorNext = false;
       // A final answer that only promises the next steps is sent back to do them (at most twice).
       let promiseNudges = 0;
+      // Only a build/picture task is nudged for "said it made files" / "only promised": never a plain answer or a list.
+      const toolWork = wantsToolWork(plan, workText);
       // Steps can run a little past maxSteps while it waits for its own jobs or is told to do what it promised.
       let limit = maxSteps;
       // Steps in a row that changed nothing (only failures or repeats, no to-do step done): at 3 it stops and asks.
@@ -3120,7 +3151,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           }
         }
         // Still only claims after two reminders: this model's tool calls never arrive. Hand the work to a model that can.
-        if (!signal.aborted && !calls.size && tools.length && !toolsRan && !handedOver && ((fakeWork >= 2 && (looped || CLAIMS_WORK.test(stepText))) || (looped && step === 1))) {
+        if (!signal.aborted && !calls.size && tools.length && !toolsRan && !handedOver && toolWork && ((fakeWork >= 2 && (looped || CLAIMS_WORK.test(stepText))) || (looped && step === 1))) {
           const other = toolModel(model);
           if (other) {
             handedOver = true;
@@ -3145,7 +3176,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           }
         }
         // It says it made files but called no tool at all: nothing exists. Tell it and let it do the work for real.
-        if (!signal.aborted && !looped && !calls.size && tools.length && !toolsRan && fakeWork < 2 && CLAIMS_WORK.test(stepText)) {
+        if (!signal.aborted && !looped && !calls.size && tools.length && !toolsRan && fakeWork < 2 && toolWork && claimsMadeWork(stepText)) {
           fakeWork++;
           convo = [
             ...convo,
@@ -3307,7 +3338,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         }
         // The answer only promises more work ("I'll check the pictures, then…") or writes a tool call as text: nothing
         // happens after a final answer, so it is told to do it now (twice at most), with a step or two more if needed.
-        if (!signal.aborted && !looped && !calls.size && tools.length && promisesMoreWork(stepText, tools.map((t) => t.def.function.name))) {
+        if (!signal.aborted && !looped && !calls.size && tools.length && toolWork && promisesMoreWork(stepText, tools.map((t) => t.def.function.name))) {
           if (promiseNudges < 2 && roomForMore(step)) {
             promiseNudges++;
             yield { type: 'watch', level: 'warn', note: `Its answer only said what it will do next — told it to do it now (${promiseNudges} of 2)` };

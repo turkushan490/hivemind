@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import type { Chat, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
+import { chatAgentTurn, claimsMadeWork, intentsOf, promisesMoreWork, wantsToolWork, type AgentTool, type ChatAgentDeps } from '../src/agent/chatAgent.js';
+import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
+
+const SETTINGS: ChatModelSettings = {
+  ...DEFAULT_CHAT_MODEL_SETTINGS,
+  locked: { easy: 'p/easy', normal: 'p/normal', hard: 'p/hard' },
+  unlocked: { easy: 'p/easy', normal: 'p/normal', hard: 'p/hard' },
+  planner: { locked: 'p/plan', unlocked: 'p/plan' },
+};
+const now = new Date().toISOString();
+const chat = (preset = 'agent'): Chat => ({ id: 'c1', title: 'T', lock: 'locked', preset, attachments: [], artifacts: [], createdAt: now, updatedAt: now });
+const msg = (text: string): ChatTurnMessage => ({ id: `m-${Math.random()}`, role: 'user', text, createdAt: now });
+
+// The real answer of 2026-12-11 (shortened): a good explanation that the watchdog took for "made files without a tool".
+const LORA_ANSWER = `A LoRA (Low-Rank Adaptation) is a small add-on file for a picture model. Instead of training the whole model, only two small matrices per layer are trained, so the file is 10-200 MB instead of 6 GB.
+
+How it is made: you collect 20-50 pictures of a character or style, tag them, and train for a few thousand steps. The LoRA was created from those pictures and has been saved as a .safetensors file.
+
+How it is used: ComfyUI loads it next to a checkpoint with a strength of about 0.6-1.0, and the trigger words go in the prompt. ✅ Small, ✅ fast to train, ✅ easy to mix.
+
+Next, I'll show how strength changes the result:`;
+
+const tools = (log: string[]): AgentTool[] => [
+  { def: { type: 'function', function: { name: 'create_project', parameters: { type: 'object', properties: {} } } }, label: () => 'Creating project', run: async (a) => (log.push(`create ${String(a.name)}`), { text: 'Created' }) },
+  { def: { type: 'function', function: { name: 'list_projects', parameters: { type: 'object', properties: {} } } }, label: () => 'Listing projects', run: async () => (log.push('list'), { text: 'Gengar site, Mew site' }) },
+];
+
+function models(plan: string, answers: string[]) {
+  const reqs: string[] = [];
+  const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+    const sys = String(req.messages[0]?.content ?? '');
+    let text: string;
+    if (sys.startsWith('You plan ONE turn')) text = plan;
+    else if (sys.startsWith("You check an assistant's answer")) text = '{"ok":true,"problems":[]}';
+    else {
+      reqs.push(modelId);
+      text = answers.length > 1 ? answers.shift()! : answers[0];
+    }
+    yield { type: 'token', text };
+    yield { type: 'done' };
+  };
+  return { stream, reqs };
+}
+async function run(text: string, d: ChatAgentDeps, c = chat()): Promise<ChatEvent[]> {
+  const out: ChatEvent[] = [];
+  for await (const ev of chatAgentTurn({ ownerId: 'u1', chat: c, history: [], message: msg(text), attachments: [], signal: new AbortController().signal }, d)) out.push(ev);
+  return out;
+}
+
+describe('watchdog nudges only for real build/picture work (fix list 28/34/37)', () => {
+  it('the LoRA explanation looks like a claim to the old detectors, but a question is not tool work', () => {
+    expect(claimsMadeWork(LORA_ANSWER)).toBe(true);
+    expect(promisesMoreWork(LORA_ANSWER)).toBe(true);
+    expect(wantsToolWork({ action: 'answer', intents: intentsOf('Explain how LoRAs work') })).toBe(false);
+    expect(wantsToolWork({ action: 'answer', intents: ['answer', 'search'] })).toBe(false);
+    const list = 'what is Comfy, list the models and everything we made with it';
+    expect(intentsOf(list)).toContain('list');
+    expect(wantsToolWork({ action: 'answer', intents: ['list', 'project'] }, list)).toBe(false);
+    expect(wantsToolWork({ action: 'answer', intents: ['memory'] }, 'from now on we call ComfyUI Comfy')).toBe(false);
+  });
+  it('a picture or build request still is', () => {
+    expect(wantsToolWork({ action: 'answer', intents: intentsOf('make 4 pictures of Gengar') })).toBe(true);
+    expect(wantsToolWork({ action: 'answer', intents: ['project'] })).toBe(true);
+    expect(wantsToolWork({ action: 'images', intents: ['answer'] })).toBe(true);
+    expect(wantsToolWork({ action: 'answer' })).toBe(true);
+    expect(promisesMoreWork('Now making 4 pictures…')).toBe(true);
+  });
+  it('a plain answer to a question is never sent back to "do it for real" (no project appears)', async () => {
+    const log: string[] = [];
+    const m = models('{"level":"normal","action":"answer","intents":["answer"]}', [LORA_ANSWER, '[create_project]']);
+    const evs = await run('Explain how LoRAs work', { settings: () => SETTINGS, stream: m.stream, tools: () => tools(log) });
+    expect(evs.some((e) => e.type === 'redo')).toBe(false);
+    expect(evs.some((e) => e.type === 'watch' && /told it to do it now|without using a tool/.test(e.note))).toBe(false);
+    expect(log).toEqual([]);
+    expect(m.reqs).toHaveLength(1);
+  });
+  it('"Now making 4 pictures…" with nothing run is still caught on a picture request', async () => {
+    const m = models('{"level":"normal","action":"answer","intents":["pictures"]}', ['Now making 4 pictures…', 'Done: nothing more to do.']);
+    const evs = await run('make 4 pictures of Gengar for my site and check them', { settings: () => SETTINGS, stream: m.stream, tools: () => tools([]) });
+    expect(evs.some((e) => e.type === 'watch' && /told it to do it now/.test(e.note))).toBe(true);
+  });
+});

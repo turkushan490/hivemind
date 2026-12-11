@@ -267,6 +267,26 @@ export interface ChatPicture {
   prompt?: string;
 }
 
+/**
+ * A "Chat" chat (not Agent) never starts a project, pictures or other background work on its own: only when the
+ * message explicitly asks for it (2026-12-11: the badge said Chat, yet it made a project and 4 background pictures).
+ * Undefined = no limit (every other preset).
+ */
+export function chatPresetTools(preset: string, text: string): ((name: string) => boolean) | undefined {
+  if (preset !== 'chat') return undefined;
+  const project = PROJECT_ASK.test(text);
+  const pictures = PICTURE_ASK.test(text) && !saysNoPictures(text) && !LIST_ASK.test(text);
+  const workflow = /\bworkflows?\b/i.test(text) && /\b(make|build|create|maak|bouw)\b/i.test(text);
+  return (name) => {
+    if (name === 'create_project') return project;
+    if (name === 'make_pictures' || name === 'find_references' || name === 'install_lora') return pictures;
+    if (name === 'make_workflow') return workflow;
+    return true;
+  };
+}
+/** In a "Chat" chat: pictures only when the message itself asks for them. */
+export const chatPresetAllowsPictures = (preset: string, text: string) => preset !== 'chat' || (PICTURE_ASK.test(text) && !saysNoPictures(text) && !LIST_ASK.test(text));
+
 /** Model calls a plan step may take (read, write, test, fix) and the margin on top of the open steps. */
 const CALLS_PER_STEP = 6;
 const STEP_MARGIN = 3;
@@ -1819,6 +1839,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
 
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
     if (plan.action === 'ask' && (keepGoing || lastAsked || asked)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
+    // A "Chat" chat makes pictures only when the message asks for them, never because the planner guessed so.
+    if (plan.action === 'images' && !retry && !chatPresetAllowsPictures(chat.preset, workText)) plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (Chat mode: no pictures unless asked)` };
     // A genuinely unclear request is never guessed at: ask first, the tasks in own words and the open point as a question.
     // A clear request — however long, dictated or many-stepped — starts at once (2026-12-11: a clear Gengar request got
     // "Before I start … the request is complex" with the whole message pasted back).
@@ -2825,6 +2847,11 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     }
     // A plain answer, a list or a memory note: only read-only tools (2026-12-11: "explain LoRAs" ran 4 web searches,
     // "list the models" made a project and 4 pictures). No to-do list either: it is one answer, not a job.
+    const presetOk = chatPresetTools(chat.preset, workText);
+    if (presetOk && tools.length) {
+      tools = tools.filter((t) => presetOk(t.def.function.name));
+      toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+    }
     const readOnly = answerOnlyTools(plan, workText);
     if (readOnly && tools.length) {
       tools = tools.filter((t) => readOnly(t.def.function.name) && t.def.function.name !== 'todo');

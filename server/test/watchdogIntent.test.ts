@@ -182,3 +182,23 @@ describe('the shown step count is the plan, not the budget (fix list 26/26b)', (
     expect(stepBudget(1, 100, 150)).toBe(150);
   });
 });
+
+describe('Chat mode does not start projects or pictures by itself (fix list 36)', () => {
+  it('create_project and make_pictures only when the message asks for them', async () => {
+    const { chatPresetTools, chatPresetAllowsPictures } = await import('../src/agent/chatAgent.js');
+    const ask = chatPresetTools('chat', 'what is Comfy, list the models and everything we made with it')!;
+    expect(ask('create_project')).toBe(false);
+    expect(ask('make_pictures')).toBe(false);
+    expect(ask('list_projects')).toBe(true);
+    expect(chatPresetTools('chat', 'build a website for my Gengar pictures')!('create_project')).toBe(true);
+    expect(chatPresetTools('chat', 'make 2 pictures of Gengar')!('make_pictures')).toBe(true);
+    expect(chatPresetTools('agent', 'anything')).toBeUndefined();
+    expect(chatPresetAllowsPictures('chat', 'tell me about Gengar')).toBe(false);
+    expect(chatPresetAllowsPictures('agent', 'tell me about Gengar')).toBe(true);
+  });
+  it('a Chat chat whose planner guesses "images" answers instead', async () => {
+    const m = models('{"level":"normal","action":"images","count":4,"intents":["answer"]}', ['Gengar is a ghost Pokémon.']);
+    const evs = await run('tell me about Gengar', { settings: () => SETTINGS, stream: m.stream, makeImages: async () => undefined }, chat('chat'));
+    expect(evs.some((e) => e.type === 'tool' && /Making/.test(e.name))).toBe(false);
+  });
+});

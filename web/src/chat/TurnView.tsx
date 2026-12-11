@@ -3,6 +3,7 @@ import { CHAT_MODES, fmtDuration } from '@hivemind/shared';
 import { useState } from 'react';
 import { AnswerView, fileUrl } from '../components/AnswerView';
 import { StepTime, stepTimes, stepTimeText, TimingSummary, useNow, VerdictLine } from './Timing';
+import { LinkText } from '../components/LinkText';
 
 /** Collapses a turn's event stream into what the page shows. */
 interface Shaped {
@@ -274,7 +275,9 @@ export function TurnView({
       {s.says.length > 0 && (
         <div className="space-y-0.5 border-l-2 border-indigo-500/40 pl-2 text-sm text-slate-200">
           {s.says.map((t, i) => (
-            <div key={i} className="whitespace-pre-wrap">{t}</div>
+            <div key={i} className="whitespace-pre-wrap">
+              <LinkText text={t} />
+            </div>
           ))}
         </div>
       )}

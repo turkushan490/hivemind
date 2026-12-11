@@ -120,7 +120,7 @@ export function deleteWhisperModel(id: string): void {
  * Transcribes a 16 kHz mono WAV (the browser resamples before upload) with the chosen model. Returns the text.
  * Spawns whisper-cli with a per-request output file, reads its JSON, cleans up.
  */
-export async function whisperTranscribe(wav: Buffer, modelId: string, language?: string): Promise<string> {
+export async function whisperTranscribe(wav: Buffer, modelId: string, language?: string, prompt?: string): Promise<string> {
   const bin = whisperBin();
   if (!bin) throw new Error('The built-in speech engine is not in this build');
   if (!existsSync(modelFile(modelId))) throw new Error(`The "${modelId}" model is not downloaded yet (Settings → Voice)`);
@@ -140,6 +140,8 @@ export async function whisperTranscribe(wav: Buffer, modelId: string, language?:
   // -mc 0: each 30 s window starts fresh instead of building on the text before it — that is what made whisper get
   // stuck repeating one phrase ("a photo of a photo of …") on longer recordings.
   const args = ['-m', modelFile(modelId), '-f', wavPath, '-oj', '-of', base, '-nt', '-l', lang, '-t', threads, '-mc', '0'];
+  // A short word list (names like Nidoking, ComfyUI) steers the spelling of words whisper would otherwise mishear.
+  if (prompt) args.push('--prompt', prompt);
   const t0 = Date.now();
   let convertMs = 0;
   try {

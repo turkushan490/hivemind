@@ -326,15 +326,19 @@ def stt_load(path: str, name: str, device: str):
     return model
 
 
-def stt_run(model, audio: np.ndarray, language, vad: bool) -> tuple:
-    segments, info = model.transcribe(audio, language=language, beam_size=5, vad_filter=vad, condition_on_previous_text=False)
+def stt_run(model, audio: np.ndarray, language, vad: bool, prompt=None) -> tuple:
+    # initial_prompt: a short word list (names like Nidoking, ComfyUI) that steers the spelling; faster-whisper keeps
+    # only its last 223 tokens, HiveMind sends far less.
+    segments, info = model.transcribe(audio, language=language, beam_size=5, vad_filter=vad, condition_on_previous_text=False, initial_prompt=prompt or None)
     # The segments come lazily: joining them is where the work happens.
     return " ".join(s.text.strip() for s in segments).strip(), info
 
 
 def transcribe(body: dict) -> dict:
-    """Body: file (any audio), model (its folder), name (e.g. small), language (empty = detect), device (auto / cpu)."""
+    """Body: file (any audio), model (its folder), name (e.g. small), language (empty = detect), device (auto / cpu),
+    prompt (word hints), gpuOnly (refuse instead of running on the CPU: HiveMind then uses its smaller CPU model)."""
     name = str(body.get("name") or "small")
+    prompt = str(body.get("prompt") or "").strip() or None
     lang = str(body.get("language") or "").strip() or None
     if name.endswith(".en") or name.startswith("distil-"):
         lang = "en"
@@ -343,23 +347,34 @@ def transcribe(body: dict) -> dict:
         raise ValueError("the recording is shorter than 0.1 s")
     t = time.time()
     device = stt_device(str(body.get("device") or "auto"), name)
+    if body.get("gpuOnly") and device != "cuda":
+        try:
+            import ctranslate2
+
+            gpus = ctranslate2.get_cuda_device_count()
+        except Exception:
+            gpus = 0
+        raise RuntimeError(("no GPU room for " + name) if gpus else "no GPU in this container")
     note = ""
     try:
         model = stt_load(body["model"], name, device)
-        text, info = stt_run(model, audio, lang, True)
+        text, info = stt_run(model, audio, lang, True, prompt)
     except Exception as e:  # GPU libraries missing or out of GPU memory: the CPU, and the reason goes back to HiveMind
         if device != "cuda":
             raise
+        if body.get("gpuOnly"):
+            stt_unload()
+            raise RuntimeError(f"no GPU room for {name} ({str(e)[:200]})")
         note = f"the GPU did not work ({str(e)[:200]}), used the CPU"
         log(f"speech to text: {note}")
         stt_unload()
         device = "cpu"
         model = stt_load(body["model"], name, "cpu")
-        text, info = stt_run(model, audio, lang, True)
+        text, info = stt_run(model, audio, lang, True, prompt)
     # Voice activity detection drops silence (no made-up "Thank you." on a quiet clip), but can drop a very short, soft
     # word as well: nothing heard in a short clip gets one more try without it.
     if not text and audio.size < 16000 * 30:
-        text, info = stt_run(model, audio, lang, False)
+        text, info = stt_run(model, audio, lang, False, prompt)
     ms = int((time.time() - t) * 1000)
     log(f"speech to text: {audio.size / 16000:.1f}s audio in {ms}ms on {device} ({name})")
     return {"text": text, "language": info.language, "device": device, "seconds": round(audio.size / 16000, 2), "ms": ms, **({"note": note} if note else {})}

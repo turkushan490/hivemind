@@ -4,8 +4,8 @@ import { db, getSetting, setSetting } from '../db/index.js';
 import { ensureKokoro, KOKORO_VOICES, kokoroAvailable } from './kokoro.js';
 import { isCloneVoice, listClonedVoices, speakClone } from './voiceTraining.js';
 import { whisperAvailable, whisperTranscribe } from './whisper.js';
-import { fastWhisperReady, fastWhisperTranscribe } from './fastWhisper.js';
-import { fastSttAvailable } from './voiceTraining.js';
+import { downloadFastWhisperModel, FAST_WHISPER_MODELS, fastWhisperFailed, fastWhisperReady, fastWhisperTranscribe } from './fastWhisper.js';
+import { fastSttAvailable, voiceEngineSettings } from './voiceTraining.js';
 import { logError } from '../errors.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,6 +21,10 @@ interface Stored {
   sttEngine?: 'server' | 'builtin' | 'fast';
   whisperModel?: string;
   fastWhisperModel?: string;
+  /** builtin engine: faster-whisper model tried first on the GPU (default large-v3-turbo); "off" = never. */
+  sttGpuModel?: string;
+  /** User word hints, comma separated. */
+  sttWords?: string;
   sttUrl?: string;
   sttKey?: string;
   sttModel?: string;
@@ -37,6 +41,55 @@ interface Stored {
 const KEY = 'voice';
 /** The fast engine's model when none was picked yet. */
 const FAST_DEFAULT = 'large-v3-turbo';
+
+/** Names Whisper tends to mishear ("Nidoking" → "Neo King"), always passed as a hint. */
+export const DEFAULT_STT_WORDS = ['Nidoking', 'Gengar', 'Pokémon', 'ComfyUI', 'Comfy', 'LoRA', 'WAI', 'Illustrious', 'HiveMind', 'Ollama', 'Flux'];
+/**
+ * Whisper reads at most 223 prompt tokens (half its text context); names cost 2-3 letters a token, so 350 letters stay
+ * well under it. The user's own words come first, so they are the ones kept when the list is long.
+ */
+const PROMPT_MAX = 350;
+
+/** The word hint for speech to text (initial_prompt / --prompt / prompt): "Nidoking, Gengar, …." */
+export function sttPrompt(userWords?: string): string {
+  const seen = new Set<string>();
+  let out = '';
+  for (const raw of [...(userWords ?? '').split(/[,;\n]/), ...DEFAULT_STT_WORDS]) {
+    const w = raw.replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!w || seen.has(w.toLowerCase())) continue;
+    seen.add(w.toLowerCase());
+    const next = out ? `${out}, ${w}` : w;
+    if (next.length > PROMPT_MAX) break;
+    out = next;
+  }
+  return out && `${out}.`;
+}
+
+/** Learned once: this container has no GPU, so the GPU model is not tried again (until a restart). */
+let noGpu = false;
+
+/**
+ * With the built-in engine: the better faster-whisper model on the GPU first (float16, in the voice worker, which
+ * unloads it after Voice engine → keep minutes). undefined = not used this time (no GPU, no room, or not downloaded
+ * yet: the download starts in the background), and whisper.cpp with its model answers as before.
+ */
+async function tryGpuModel(audio: Buffer, s: Stored, lang: string | undefined, prompt: string): Promise<string | undefined> {
+  const id = s.sttGpuModel || FAST_DEFAULT;
+  if (id === 'off' || noGpu || !fastSttAvailable() || voiceEngineSettings().device === 'cpu') return;
+  if (!FAST_WHISPER_MODELS.some((m) => m.id === id)) return;
+  if (!fastWhisperReady(id)) {
+    if (!fastWhisperFailed(id)) downloadFastWhisperModel(id).catch((err) => logError({ source: 'voice', message: `Fast Whisper download (${id}): ${(err as Error).message}` }));
+    return;
+  }
+  try {
+    return await fastWhisperTranscribe(audio, id, lang, { prompt, gpuOnly: true });
+  } catch (err) {
+    const msg = (err as Error).message;
+    if (/no GPU in this container/.test(msg)) noGpu = true;
+    else if (!/no GPU room/.test(msg)) logError({ source: 'voice', message: `Speech to text on the GPU (${id}) failed, used whisper.cpp: ${msg}` });
+    return;
+  }
+}
 
 function load(): Stored {
   try {
@@ -62,6 +115,9 @@ export function voiceSettings(): VoiceSettings {
     builtinStt: whisperAvailable(),
     fastStt: fastSttAvailable(),
     fastWhisperModel: s.fastWhisperModel,
+    sttGpuModel: s.sttGpuModel || FAST_DEFAULT,
+    sttWords: s.sttWords,
+    sttWordsDefault: DEFAULT_STT_WORDS,
     sttUrl: s.sttUrl,
     sttModel: s.sttModel,
     sttLanguage: s.sttLanguage,
@@ -109,6 +165,8 @@ export function saveVoiceSettings(patch: Partial<Omit<VoiceSettings, 'hasSttKey'
     sttEngine: patch.sttEngine === 'server' || patch.sttEngine === 'builtin' || patch.sttEngine === 'fast' ? patch.sttEngine : s.sttEngine,
     whisperModel: text(patch.whisperModel, s.whisperModel),
     fastWhisperModel: text(patch.fastWhisperModel, s.fastWhisperModel),
+    sttGpuModel: patch.sttGpuModel === 'off' || FAST_WHISPER_MODELS.some((m) => m.id === patch.sttGpuModel) ? patch.sttGpuModel : s.sttGpuModel,
+    sttWords: patch.sttWords !== undefined ? patch.sttWords.slice(0, 2000).trim() || undefined : s.sttWords,
     sttUrl: patch.sttUrl !== undefined ? cleanUrl(patch.sttUrl) : s.sttUrl,
     sttKey: key(patch.sttKey, s.sttKey),
     sttModel: text(patch.sttModel, s.sttModel),
@@ -182,31 +240,35 @@ export async function transcribe(audio: Buffer, mime: string, userId: string, la
   const s = load();
   if (audio.length < 100) throw new Error('The recording is empty');
   const lang = cleanLanguage(language) ?? s.sttLanguage;
+  const prompt = sttPrompt(s.sttWords);
   // Built-in whisper.cpp: the browser sends a 16 kHz mono WAV; run it locally with the chosen model.
   const engine = s.sttEngine ?? (whisperAvailable() ? 'builtin' : 'server');
   if (engine === 'fast') {
     const model = s.fastWhisperModel || FAST_DEFAULT;
     try {
-      return await fastWhisperTranscribe(audio, model, lang);
+      return await fastWhisperTranscribe(audio, model, lang, { prompt });
     } catch (err) {
       // A recording that took too long is not tried again (it would take even longer); anything else falls back to
       // whisper.cpp when it has a model, and the reason is logged so the fast engine's problem stays visible.
       const cpp = s.whisperModel || 'base';
       if (/took too long/.test((err as Error).message) || !builtinSttReady(s)) throw err;
       logError({ source: 'voice', message: `Fast speech to text failed, used whisper.cpp (${cpp}) instead: ${(err as Error).message}` });
-      return whisperTranscribe(audio, cpp, lang);
+      return whisperTranscribe(audio, cpp, lang, prompt);
     }
   }
   if (engine === 'builtin') {
     if (!whisperAvailable()) throw new Error('The built-in speech engine is not in this build — pick a server in Settings → Voice');
     const model = s.whisperModel || 'base';
-    return whisperTranscribe(audio, model, lang);
+    const onGpu = await tryGpuModel(audio, s, lang, prompt);
+    if (onGpu !== undefined) return onGpu;
+    return whisperTranscribe(audio, model, lang, prompt);
   }
   if (!s.sttUrl) throw new Error('Speech to text is not set up: pick the built-in engine or a server in Settings → Voice');
   const form = new FormData();
   form.append('file', new Blob([new Uint8Array(audio)], { type: mime.split(';')[0] }), `speech.${audioExt(mime)}`);
   form.append('model', s.sttModel || 'whisper-1');
   if (lang) form.append('language', lang);
+  if (prompt) form.append('prompt', prompt);
   form.append('response_format', 'json');
   const apiKey = keyFor(s.sttUrl, s.sttKey, userId);
   const res = await call(`${s.sttUrl}/audio/transcriptions`, { method: 'POST', headers: apiKey ? { authorization: `Bearer ${apiKey}` } : undefined, body: form }, 'speech-to-text');

@@ -29,6 +29,7 @@ http.createServer((req, res) => {
     if (req.url === '/transcribe') {
       if (b.language === 'fail') { res.statusCode = 500; return res.end(JSON.stringify({ error: 'cuda boom' })); }
       loaded = b.name;
+      if (b.gpuOnly) return res.end(JSON.stringify({ text: 'gpu|' + b.name + '|' + b.prompt, device: 'cuda', seconds: 1, ms: 30 }));
       const text = [b.name, b.device, fs.existsSync(b.file), fs.existsSync(b.model + '/model.bin')].join('|');
       return res.end(JSON.stringify({ text, device: 'cpu', seconds: 1.5, ms: 40, ...(b.name === 'small' && { note: 'the GPU did not work (no cuBLAS), used the CPU' }) }));
     }
@@ -159,6 +160,14 @@ describe('fast speech to text (faster-whisper)', () => {
     expect((await transcribe()).statusCode).toBe(200);
     const { db } = await import('../src/db/index.js');
     expect((db.prepare("SELECT message FROM error_log WHERE source = 'voice' ORDER BY id DESC").get() as { message: string }).message).toMatch(/GPU did not work/);
+  });
+
+  it('tries the better model on the GPU first with the built-in engine, with the word hints', async () => {
+    await app.inject({ method: 'PUT', url: '/api/settings/voice', headers: bearer(), payload: { sttEngine: 'builtin', sttGpuModel: 'base', sttWords: 'Bulbasaur, nidoking' } });
+    const res = await transcribe();
+    expect(res.statusCode).toBe(200);
+    expect(res.json().text).toBe('gpu|base|Bulbasaur, nidoking, Gengar, Pokémon, ComfyUI, Comfy, LoRA, WAI, Illustrious, HiveMind, Ollama, Flux.');
+    await app.inject({ method: 'PUT', url: '/api/settings/voice', headers: bearer(), payload: { sttEngine: 'fast', sttGpuModel: 'off', sttWords: '' } });
   });
 
   // The stand-in whisper.cpp is a #!/bin/sh script, which Windows can't spawn (and Node blocks .cmd/.bat without a

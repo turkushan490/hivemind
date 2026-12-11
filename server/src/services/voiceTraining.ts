@@ -186,7 +186,10 @@ export async function voiceWorkerStatus(): Promise<{ loaded?: string | null; stt
 }
 
 /** Speech to text in the worker (starts it when needed). */
-export async function workerTranscribe(body: { file: string; model: string; name: string; language?: string; device: 'auto' | 'cpu' }, timeoutMs: number) {
+export async function workerTranscribe(
+  body: { file: string; model: string; name: string; language?: string; device: 'auto' | 'cpu'; prompt?: string; gpuOnly?: boolean },
+  timeoutMs: number,
+) {
   const res = await call('/transcribe', body, timeoutMs, true);
   return (await res.json()) as { text: string; language?: string; device: string; seconds: number; ms: number; note?: string };
 }

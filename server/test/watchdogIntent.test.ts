@@ -124,3 +124,30 @@ describe('answers and lists use read-only tools (fix list 27/33/37)', () => {
     expect(seen[0]).not.toContain('todo');
   });
 });
+
+describe('a new message is the new intent (fix list 29)', () => {
+  it('an answer stopped by a new message tells the model its old task is dropped', async () => {
+    const sent: string[] = [];
+    const stream: ChatAgentDeps['stream'] = async function* (_o, _m, req) {
+      const sys = String(req.messages[0]?.content ?? '');
+      if (sys.startsWith('You plan ONE turn')) yield { type: 'token', text: '{"level":"easy","action":"answer","intents":["memory"]}' };
+      else if (sys.startsWith("You check an assistant's answer")) yield { type: 'token', text: '{"ok":true,"problems":[]}' };
+      else {
+        sent.push(req.messages.map((x) => String(x.content)).join('\n'));
+        yield { type: 'token', text: 'Saved: ComfyUI is Comfy from now on.' };
+      }
+      yield { type: 'done' };
+    };
+    const history: ChatTurnMessage[] = [
+      { id: 'u0', role: 'user', text: 'make 4 Nidoking pictures', createdAt: now },
+      { id: 'a0', role: 'assistant', text: 'Making the Nidoking pictures', createdAt: now, meta: { userStopped: true } },
+    ];
+    const out: ChatEvent[] = [];
+    for await (const ev of chatAgentTurn({ ownerId: 'u1', chat: chat(), history, message: msg('from now on we call ComfyUI Comfy'), attachments: [], signal: new AbortController().signal }, { settings: () => SETTINGS, stream })) out.push(ev);
+    expect(sent[0]).toMatch(/stopped by the user; its unfinished task is dropped/);
+  });
+  it('nothing running: nothing to stop', async () => {
+    const { stopRunningTurn } = await import('../src/api/chats.js');
+    expect(await stopRunningTurn('no-such-chat')).toBe(false);
+  });
+});

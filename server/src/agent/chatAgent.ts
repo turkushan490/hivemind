@@ -997,7 +997,12 @@ function historyMessages(history: ChatTurnMessage[]): ChatMessage[] {
       const used = events.filter((e): e is Extract<ChatEvent, { type: 'tool' }> => e.type === 'tool' && e.status !== 'start').map((e) => `${e.name} ${e.status === 'error' ? '✕' : '✓'}`);
       // Kept inside the answer (Qwen/colibri refuse a later system message); it is stripped if a model repeats it.
       const text = stripToolNote(m.text);
-      out.push({ role: 'assistant', content: used.length ? `${text}\n\n(HiveMind note, not to be repeated: tools that really ran for this answer: ${used.join('; ')})` : text });
+      const notes = [
+        ...(used.length ? [`tools that really ran for this answer: ${used.join('; ')}`] : []),
+        // Stopped (also by a new message): its unfinished task and any nudge in it are over — the newest message rules.
+        ...(m.meta?.userStopped ? ['this answer was stopped by the user; its unfinished task is dropped — do only what the newest user message asks'] : []),
+      ];
+      out.push({ role: 'assistant', content: notes.length ? `${text}\n\n(HiveMind note, not to be repeated: ${notes.join('. ')})` : text });
     }
   }
   return out;

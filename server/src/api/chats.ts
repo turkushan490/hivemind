@@ -98,6 +98,22 @@ export const runningTurns = () => running.size;
 
 /** One promise per running turn, settled once its answer (also a broken-off one) is saved. */
 const saving = new Set<Promise<void>>();
+/** Per chat: the promise of its running turn's save (a new message waits for the old turn to be saved). */
+const savedOf = new Map<string, Promise<void>>();
+
+/**
+ * A new user message while an answer still runs: that answer (and any watchdog nudge or retry in it) stops now — the
+ * new message is the new intent. Waits (at most maxMs) until the stopped answer is saved, so the history is complete.
+ */
+export async function stopRunningTurn(chatId: string, maxMs = 15_000): Promise<boolean> {
+  const c = running.get(chatId);
+  if (!c) return false;
+  userStops.add(c);
+  c.abort();
+  const saved = savedOf.get(chatId);
+  if (saved) await Promise.race([saved, new Promise<void>((r) => setTimeout(r, maxMs).unref?.())]);
+  return true;
+}
 
 /**
  * HiveMind is stopping (docker stop/restart, update): every running answer stops now and is saved as stopped by the
@@ -169,6 +185,7 @@ export async function streamTurn(
   let markSaved = () => {};
   const savedTurn = new Promise<void>((r) => (markSaved = r));
   saving.add(savedTurn);
+  savedOf.set(chat.id, savedTurn);
   // The page went away (reload, closed tab): the answer goes on and is saved; the page can attach again.
   res.on('close', () => {
     closed = true;
@@ -270,6 +287,7 @@ export async function streamTurn(
   } finally {
     markSaved();
     saving.delete(savedTurn);
+    if (savedOf.get(chat.id) === savedTurn) savedOf.delete(chat.id);
   }
   userStops.delete(controller);
   if (liveTurns.get(chat.id) === liveTurn) liveTurns.delete(chat.id);
@@ -486,6 +504,8 @@ export function chatRoutes(app: FastifyInstance) {
     } catch (e) {
       return bad(reply, e);
     }
+    // The previous answer still runs (a nudge or retry of the old task): it stops, this message is the new intent.
+    await stopRunningTurn(chat.id);
     let history = agentHistory(listMessages(user.id, chat.id));
     // Long chat: compact it first so the model keeps room to think (the old messages stay visible).
     if (historyTokens(history) > AUTO_COMPACT_TOKENS) {

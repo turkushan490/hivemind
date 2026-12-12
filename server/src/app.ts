@@ -13,7 +13,8 @@ import { chatSettingsRoutes } from './api/chatSettings.js';
 import { modelBenchRoutes } from './api/modelBench.js';
 import { modelTagRoutes } from './api/modelTags.js';
 import { pictureCheckRoutes } from './api/pictureCheck.js';
-import { chatIdleSeconds, chatRoutes as chatsRoutes, runningTurns } from './api/chats.js';
+import { chatIdleSeconds, chatRoutes as chatsRoutes, lastAnyWorkEndedAt, runningTurns } from './api/chats.js';
+import { processStartedAt, workRunning } from './services/workTracker.js';
 import { colibriRoutes } from './api/colibri.js';
 import { robotRoutes } from './api/robots.js';
 import { exportRoutes } from './api/exports.js';
@@ -122,7 +123,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   app.addHook('preHandler', scopeGuard);
 
   // features: what clients like DungeonMind can rely on (see features.ts).
-  app.get('/api/health', async () => ({ ok: true, version: process.env.APP_VERSION || 'dev', release: process.env.APP_RELEASE || 'dev', features: [...FEATURES], busy: { chats: runningTurns(), idleSeconds: chatIdleSeconds() } }));
+  app.get('/api/health', async () => ({ ok: true, version: process.env.APP_VERSION || 'dev', release: process.env.APP_RELEASE || 'dev', features: [...FEATURES], busy: { chats: runningTurns(), work: workRunning(), idleSeconds: chatIdleSeconds(), lastWorkEndedAt: new Date(lastAnyWorkEndedAt()).toISOString() }, startedAt: new Date(processStartedAt).toISOString(), pid: process.pid }));
 
   authRoutes(app);
   providerRoutes(app);

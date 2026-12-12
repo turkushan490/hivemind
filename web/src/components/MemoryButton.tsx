@@ -1,6 +1,7 @@
 import type { LoadedModel, ProviderMemory } from '@hivemind/shared';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { useIsPhone } from '../phone';
 import { toast } from '../notify';
 
 const gb = (b: number) => `${(b / 1024 ** 3).toFixed(1)} GB`;
@@ -29,6 +30,7 @@ function until(m: LoadedModel): string {
 /** Header button: what Ollama holds in RAM/VRAM, and a way to clear it. */
 export function MemoryButton() {
   const [open, setOpen] = useState(false);
+  const phone = useIsPhone();
   const [mem, setMem] = useState<ProviderMemory[]>([]);
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -76,10 +78,12 @@ export function MemoryButton() {
     <div className="relative" ref={box}>
       <button className="btn-ghost hm-tap flex items-center gap-2" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <span className={`h-2 w-2 rounded-full ${count ? 'bg-amber-400' : 'bg-slate-600'}`} />
-        {count ? `${count} loaded · ${gb(total)}${onGpu ? ` · GPU ${gb(onGpu)}` : ''}` : 'Memory free'}
+        {/* P2: on a phone a small chip in the header row ("2 · 9.3 GB"), never a row of its own. */}
+        {phone ? (count ? `${count} · ${gb(total)}` : 'Free') : count ? `${count} loaded · ${gb(total)}${onGpu ? ` · GPU ${gb(onGpu)}` : ''}` : 'Memory free'}
       </button>
       {open && (
-        <div className="absolute right-0 z-40 mt-2 w-96 space-y-3 rounded-lg border border-[#30363d] bg-[#161b22] p-3 shadow-xl">
+        // P1: on a phone the popover opens inside the screen (right-aligned, at most the screen width).
+        <div className={`${phone ? 'fixed inset-x-2 top-14 max-h-[70vh] overflow-y-auto' : 'absolute right-0 mt-2 w-96'} z-40 space-y-3 rounded-lg border border-[#30363d] bg-[#161b22] p-3 shadow-xl`}>
           <div className="flex items-center">
             <h3 className="font-semibold">Loaded models</h3>
             <button className="btn ml-auto bg-red-600 hover:bg-red-500" disabled={busy || count === 0} onClick={() => unload()}>
@@ -98,7 +102,7 @@ export function MemoryButton() {
               {p.models.map((m) => (
                 <div key={m.model}>
                   <div className="flex items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate" title={m.model}>
+                    <span className="line-clamp-2 min-w-0 flex-1 break-all" title={m.model}>
                       {m.model}
                     </span>
                     {m.vramBytes > 0 && m.vramBytes < m.sizeBytes * 0.98 && (

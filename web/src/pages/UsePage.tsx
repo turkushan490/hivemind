@@ -127,14 +127,15 @@ export function UsePage({ active, viewer, onProblem, onBuild }: { active: boolea
 
       {routed && <div className="hm-zap -mb-2 text-xs text-indigo-300">{routed}</div>}
       {/* Phone: the question box sits at the bottom, like a chat app; answers show above it. */}
-      <form onSubmit={ask} className={`flex items-end gap-2 ${phone ? 'fixed inset-x-0 bottom-14 z-30 border-t border-[#30363d] bg-[#0d1117] p-2' : ''}`}>
+      <form onSubmit={ask} className={`flex items-end gap-2 ${phone ? 'fixed inset-x-0 bottom-[var(--hm-bar)] z-30 border-t border-[#30363d] bg-[#0d1117] p-2 pb-3' : ''}`}>
         <QuestionBox
           big
           value={question}
           onChange={setQuestion}
           onSubmit={() => void ask()}
           attachments={attachments}
-          placeholder={`Ask “${canvas?.name}”… (📎 pictures, PDFs, files, audio)`}
+          // P4: a short one-line placeholder on a phone (the 2-line one was cut).
+          placeholder={phone ? `Ask “${canvas?.name ?? '…'}”…` : `Ask “${canvas?.name}”… (📎 pictures, PDFs, files, audio)`}
           autoFocus={!phone}
         />
         <MicButton

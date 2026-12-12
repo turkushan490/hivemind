@@ -11,6 +11,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { forceLink, forceManyBody, forceSimulation } from 'd3-force-3d';
+import { useIsPhone } from '../phone';
 
 type Kind = 'core' | 'hub' | 'chat' | 'model' | 'tool' | 'project' | 'file' | 'workflow' | 'skill' | 'picture' | 'decision' | 'helper' | 'memory' | 'agent' | 'conversation' | 'mdfile';
 interface MapNode {
@@ -141,6 +142,8 @@ interface Body {
   dot: THREE.Sprite;
   star: THREE.Sprite;
   label?: HTMLDivElement;
+  /** The label width in px, measured once. */
+  labelW?: number;
 }
 interface Edge {
   a: Body;
@@ -582,6 +585,11 @@ class World {
   private drawLabels(s: Body | undefined) {
     const w = this.el.clientWidth;
     const h = this.el.clientHeight;
+    // P11: labels that would sit on top of each other: the more important one stays (picked, hovered, HiveMind and the
+    // groups, then the rest), the other is hidden for this frame ("LOCKED CHATS" ran over "MODELS").
+    const placed: { x: number; y: number; w: number; h: number }[] = [];
+    const rank = (b: Body) => (b === s ? 4 : b.n.id === this.hov ? 3 : b.n.kind === 'core' ? 2 : b.n.kind === 'hub' ? 1 : 0);
+    const shown: { b: Body; x: number; y: number }[] = [];
     for (const b of this.order) {
       const big = b.n.kind === 'core' || b.n.kind === 'hub';
       const show = b.op > 0.5 && b.vis > 0.5 && (big || b === s || (!!s && s.nb.has(b.n.id)) || b.n.id === this.hov || (!!this.search && b.match));
@@ -602,10 +610,23 @@ class World {
         b.label.style.display = 'none';
         continue;
       }
-      b.label.style.display = '';
-      b.label.style.left = `${((this.v.x + 1) / 2) * w}px`;
-      b.label.style.top = `${((1 - this.v.y) / 2) * h}px`;
-      b.label.style.opacity = String(Math.min(1, b.op));
+      shown.push({ b, x: ((this.v.x + 1) / 2) * w, y: ((1 - this.v.y) / 2) * h });
+    }
+    shown.sort((p, q) => rank(q.b) - rank(p.b));
+    for (const { b, x, y } of shown) {
+      const el = b.label!;
+      if (el.style.display === 'none') el.style.display = '';
+      // Measured once (the text never changes); the label sits centred under the bubble (translate -50%, +10px).
+      const lw = (b.labelW ||= el.offsetWidth || 60);
+      const r = { x: x - lw / 2 - 3, y: y + 7, w: lw + 6, h: 19 };
+      if (placed.some((p) => r.x < p.x + p.w && p.x < r.x + r.w && r.y < p.y + p.h && p.y < r.y + r.h)) {
+        el.style.display = 'none';
+        continue;
+      }
+      placed.push(r);
+      el.style.left = `${x}px`;
+      el.style.top = `${y}px`;
+      el.style.opacity = String(Math.min(1, b.op));
     }
   }
 
@@ -633,7 +654,11 @@ export function MapView({ chatId, onClose }: { chatId?: string; onClose?: () => 
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [lockView, setLockView] = useState<'all' | 'locked' | 'unlocked'>('all');
   const [search, setSearch] = useState('');
-  const [treeOpen, setTreeOpen] = useState(true);
+  // P10: on a phone the tree starts closed (it covered most of the map) and opens as a bottom sheet.
+  const phone = useIsPhone();
+  const phoneRef = useRef(phone);
+  phoneRef.current = phone;
+  const [treeOpen, setTreeOpen] = useState(() => !(typeof window !== 'undefined' && window.matchMedia?.('(max-width: 767px)').matches));
   const [selected, setSelected] = useState<MapNode | null>(null);
   const [intro, setIntro] = useState(false);
 
@@ -648,6 +673,8 @@ export function MapView({ chatId, onClose }: { chatId?: string; onClose?: () => 
         (n, again) => {
           if (n && again) open(n.link);
           else setSelected(n ? (dataRef.current?.nodes.find((x) => x.id === n.id) ?? n) : null);
+          // P11: a tap on the map closes the tree sheet on a phone (it stayed on top of the map).
+          if (phoneRef.current) setTreeOpen(false);
         },
         () => setIntro(false),
       );
@@ -717,6 +744,8 @@ export function MapView({ chatId, onClose }: { chatId?: string; onClose?: () => 
     const n = id ? data?.nodes.find((x) => x.id === id) : undefined;
     if (n) setSelected(n);
     else if (link) open(link);
+    // P11: picking an item closes the tree sheet on a phone, so the map shows it.
+    if (n && phone) setTreeOpen(false);
   };
 
   const newCount = pending ? pending.nodes.length - (data?.nodes.length ?? 0) : 0;
@@ -726,7 +755,7 @@ export function MapView({ chatId, onClose }: { chatId?: string; onClose?: () => 
       <div ref={box} className="absolute inset-0" />
       <div ref={labelBox} className="pointer-events-none absolute inset-0 z-[5] overflow-hidden" />
       <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-wrap items-center gap-3 px-4 py-3" style={{ fontFamily: MONO }}>
-        <span className="text-sm font-semibold tracking-[0.2em] text-sky-300">◆ {(data?.title ?? (chatId ? 'CHAT' : 'HIVEMIND')).toUpperCase().slice(0, 40)} · MAP</span>
+        <span className={`font-semibold text-sky-300 ${phone ? "text-xs tracking-wider" : "text-sm tracking-[0.2em]"}`}>◆ {(data?.title ?? (chatId ? 'CHAT' : 'HIVEMIND')).toUpperCase().slice(0, 40)} · MAP</span>
         {data?.unlocked && (
           <div className="pointer-events-auto flex overflow-hidden rounded-md border border-sky-900/70 text-xs">
             {(['all', 'locked', 'unlocked'] as const).map((v) => (
@@ -736,13 +765,19 @@ export function MapView({ chatId, onClose }: { chatId?: string; onClose?: () => 
             ))}
           </div>
         )}
-        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search the map…" className="pointer-events-auto w-44 rounded-md border border-sky-900/70 bg-black/30 px-2 py-1 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500" />
+        {phone && (
+          // P10: the TREE button sits next to the search box, never on it.
+          <button onClick={() => setTreeOpen((v) => !v)} className={`pointer-events-auto rounded-md border px-2.5 py-1 text-xs uppercase tracking-widest ${treeOpen ? 'border-sky-500 bg-sky-500/20 text-sky-200' : 'border-sky-900/70 text-sky-300'}`} aria-expanded={treeOpen}>
+            {treeOpen ? '▾' : '▸'} Tree
+          </button>
+        )}
+        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search the map…" className="pointer-events-auto min-w-0 flex-1 rounded-md sm:w-44 sm:flex-none border border-sky-900/70 bg-black/30 px-2 py-1 text-xs text-slate-200 placeholder-slate-500 outline-none focus:border-sky-500" />
         {pending && (
           <button onClick={applyUpdate} className="pointer-events-auto animate-pulse rounded-md border border-emerald-400/70 bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold uppercase tracking-wider text-emerald-200 shadow-[0_0_14px_rgba(52,211,153,0.5)]" title="Add what is new since the map opened">
             ⟳ Update · {newCount > 0 ? `${newCount} new` : 'new'}
           </button>
         )}
-        <div className="ml-auto flex flex-wrap gap-3 text-[11px] text-slate-400">
+        <div className={`ml-auto flex-wrap gap-3 text-[11px] text-slate-400 ${phone ? 'hidden' : 'flex'}`}>
           {data?.stats.map((s) => (
             <span key={s.label}>
               <span className="text-slate-100">{s.value.toLocaleString('en')}</span> {s.label}
@@ -755,12 +790,13 @@ export function MapView({ chatId, onClose }: { chatId?: string; onClose?: () => 
           </button>
         )}
       </div>
-      <div className="absolute bottom-3 left-3 z-10 flex max-w-[70%] flex-wrap gap-1.5 text-[11px]">
+      {/* P11: on a phone the legend is one row that scrolls sideways, and it hides while the tree sheet is open. */}
+      <div className={`absolute z-10 gap-1.5 text-[11px] ${phone ? `inset-x-2 bottom-2 flex-nowrap overflow-x-auto pb-1 ${treeOpen ? 'hidden' : 'flex'}` : 'bottom-3 left-3 flex max-w-[70%] flex-wrap'}`}>
         {LEGEND.filter((l) => data?.nodes.some((n) => legendKey(n) === l.key)).map((l) => (
           <button
             key={l.key}
             onClick={() => setHidden((h) => (h.has(l.key) ? new Set([...h].filter((x) => x !== l.key)) : new Set([...h, l.key])))}
-            className={`flex items-center gap-1.5 rounded-full border border-white/10 bg-black/40 px-2 py-0.5 ${hidden.has(l.key) ? 'opacity-35' : ''}`}
+            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/10 bg-black/40 px-2 py-0.5 ${hidden.has(l.key) ? 'opacity-35' : ''}`}
             title={hidden.has(l.key) ? 'Show' : 'Hide'}
           >
             <span className="h-2 w-2 rounded-full" style={{ background: COLORS[l.key], boxShadow: `0 0 6px ${COLORS[l.key]}` }} />
@@ -768,9 +804,24 @@ export function MapView({ chatId, onClose }: { chatId?: string; onClose?: () => 
           </button>
         ))}
       </div>
-      <div className="pointer-events-none absolute bottom-3 right-3 z-10 text-[10px] uppercase tracking-widest text-slate-500" style={{ fontFamily: MONO }}>
+      <div className={`pointer-events-none absolute bottom-3 right-3 z-10 text-[10px] uppercase tracking-widest text-slate-500 ${phone ? 'hidden' : ''}`} style={{ fontFamily: MONO }}>
         left-drag = rotate · right-drag = move · scroll = zoom · click = connections · click again = open
       </div>
+      {phone ? (
+        treeOpen && (
+          <div className="absolute inset-x-0 bottom-0 z-20 flex max-h-[55%] flex-col rounded-t-xl border border-sky-900/50 bg-[#060a14]/95 backdrop-blur" data-testid="map-tree-sheet">
+            <div className="flex items-center px-3 py-1 text-[11px] uppercase tracking-widest text-sky-300">
+              Tree
+              <button onClick={() => setTreeOpen(false)} className="ml-auto px-3 text-slate-400" aria-label="Close the tree">
+                ✕
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto px-1 pb-2 text-sm" style={{ fontFamily: MONO }}>
+              {data?.tree.map((t) => <TreeRow key={t.label} item={t} depth={0} onPick={centerOn} />)}
+            </div>
+          </div>
+        )
+      ) : (
       <div className={`absolute bottom-12 left-3 top-14 z-10 flex flex-col rounded-lg border border-sky-900/50 bg-[#060a14]/85 backdrop-blur ${treeOpen ? 'w-64' : 'w-auto self-start'}`} style={treeOpen ? undefined : { bottom: 'auto' }}>
         <button onClick={() => setTreeOpen((v) => !v)} className="flex items-center gap-2 px-3 py-2 text-left text-[11px] uppercase tracking-widest text-sky-300">
           {treeOpen ? '▾' : '▸'} Tree
@@ -781,12 +832,13 @@ export function MapView({ chatId, onClose }: { chatId?: string; onClose?: () => 
           </div>
         )}
       </div>
+      )}
       {intro && data && (
-        <button onClick={() => world.current?.skip()} className="absolute bottom-12 right-3 z-20 rounded-md border border-sky-700 bg-black/50 px-3 py-1 text-xs uppercase tracking-widest text-sky-200 hover:border-sky-400" style={{ fontFamily: MONO }}>
+        <button onClick={() => world.current?.skip()} className={`absolute right-3 z-20 rounded-md ${phone ? 'top-14' : 'bottom-12'} border border-sky-700 bg-black/50 px-3 py-1 text-xs uppercase tracking-widest text-sky-200 hover:border-sky-400`} style={{ fontFamily: MONO }}>
           Skip ⏭
         </button>
       )}
-      {selected && <ConnectionsPanel node={selected} nodes={data?.nodes ?? []} neighbours={[...(neighbours.get(selected.id) ?? [])]} onPick={(id) => centerOn(id)} onClose={() => setSelected(null)} />}
+      {selected && <ConnectionsPanel phone={phone} node={selected} nodes={data?.nodes ?? []} neighbours={[...(neighbours.get(selected.id) ?? [])]} onPick={(id) => centerOn(id)} onClose={() => setSelected(null)} />}
       {!data && !error && <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-400">Drawing the map…</div>}
       {error && <div className="absolute inset-0 flex items-center justify-center text-sm text-red-300">Could not load the map: {error}</div>}
     </div>
@@ -813,7 +865,7 @@ function TreeRow({ item, depth, onPick }: { item: TreeItem; depth: number; onPic
 }
 
 /** The picked bubble: what it is, how many connections, each one (click to go there), and Open. */
-function ConnectionsPanel({ node, nodes, neighbours, onPick, onClose }: { node: MapNode; nodes: MapNode[]; neighbours: string[]; onPick: (id: string) => void; onClose: () => void }) {
+function ConnectionsPanel({ node, nodes, neighbours, onPick, onClose, phone }: { node: MapNode; nodes: MapNode[]; neighbours: string[]; onPick: (id: string) => void; onClose: () => void; phone?: boolean }) {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const groups = new Map<string, MapNode[]>();
   for (const id of neighbours) {
@@ -822,7 +874,8 @@ function ConnectionsPanel({ node, nodes, neighbours, onPick, onClose }: { node: 
   }
   const c = colorOf(node);
   return (
-    <div className="absolute bottom-12 right-3 top-14 z-20 flex w-72 flex-col rounded-lg border bg-[#060a14]/90 text-xs backdrop-blur" style={{ borderColor: `${c}66`, fontFamily: MONO }}>
+    // P11: on a phone a small card at the bottom (a tap on the map closes it), not a panel over half the map.
+    <div className={`absolute z-20 flex flex-col rounded-lg border bg-[#060a14]/90 text-xs backdrop-blur ${phone ? 'inset-x-2 bottom-2 max-h-[40%]' : 'bottom-12 right-3 top-14 w-72'}`} style={{ borderColor: `${c}66`, fontFamily: MONO }}>
       <div className="flex items-start gap-2 border-b border-white/5 px-3 py-2">
         <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: c, boxShadow: `0 0 8px ${c}` }} />
         <div className="min-w-0 flex-1">

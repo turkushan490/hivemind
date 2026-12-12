@@ -9,7 +9,7 @@ const STYLE = {
 export function Toasts() {
   const toasts = useToasts();
   return (
-    <div className="fixed right-4 bottom-4 z-50 flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2">
+    <div className="hm-above-bar fixed right-4 bottom-4 z-[60] flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2">
       {toasts.map((t) => (
         <div key={t.id} role={t.kind === 'error' ? 'alert' : 'status'} className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-sm shadow-lg ${STYLE[t.kind]}`}>
           <span className="flex-1 break-words">{t.text}</span>

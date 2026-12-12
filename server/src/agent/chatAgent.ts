@@ -1367,11 +1367,23 @@ export function imageModelList(all: { checkpoints: string[]; loras: string[] }, 
   ].join('\n');
 }
 
+/**
+ * R59: what this turn reads as attached: the chat's attachments plus the files the user sent with this message (from
+ * the PC, saved under chats/<id>/files/), each as a 'file' so its text goes to the model.
+ */
+export function turnAttachments(attachments: ChatAttachment[], message: ChatTurnMessage): ChatAttachment[] {
+  const files = (message.meta?.files ?? []).filter((f) => !attachments.some((a) => a.kind === 'file' && a.id === f.path));
+  return [...attachments, ...files.map((f) => ({ kind: 'file' as const, id: f.path, name: f.name }))];
+}
+
+/** R59: an earlier user message names the files it sent (their text was given in that turn; tools read them by path). */
+const filesNote = (m: ChatTurnMessage) => (m.meta?.files?.length ? `\n[Files sent with this message: ${m.meta.files.map((f) => `${f.name} (${f.path})`).join(', ')}]` : '');
+
 function historyMessages(history: ChatTurnMessage[]): ChatMessage[] {
   const out: ChatMessage[] = [];
   for (const m of history) {
     if (m.role === 'summary') out.push({ role: 'system', content: `Summary of the earlier conversation:\n${m.text}` });
-    else if (m.role === 'user') out.push({ role: 'user', content: m.text || '(sent a picture)' });
+    else if (m.role === 'user') out.push({ role: 'user', content: `${m.text || (m.meta?.files?.length ? '(sent files)' : '(sent a picture)')}${filesNote(m)}` });
     else if (m.role === 'assistant' && m.text.trim()) {
       // The answer text alone hides what really happened: say which tools ran (or that none did), so the model does
       // not learn to just write "✅ index.html created" without calling a tool.
@@ -2227,7 +2239,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const planner = settings.planner?.[lock] || settings[lock].easy;
 
     // What is attached: skills (rules) and reference material.
-    const ctx: TurnContext = deps.context ? await deps.context(ownerId, chat, input.attachments) : { skills: [], notes: [] };
+    const ctx: TurnContext = deps.context ? await deps.context(ownerId, chat, turnAttachments(input.attachments, input.message)) : { skills: [], notes: [] };
 
     // Pictures: this message's, else the last one the user sent in this chat (the character they are talking about).
     let picturePaths = input.message.images ?? [];
@@ -3817,7 +3829,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       { role: 'system', content: 'Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.' },
       {
         role: 'user',
-        content: cont ? withLanguage('Continue: finish the request that stopped — only what is still left, nothing that was already done.', text) : withLanguage(text || '(see the picture)', text),
+        content: cont ? withLanguage('Continue: finish the request that stopped — only what is still left, nothing that was already done.', text) : withLanguage(text || (input.message.meta?.files?.length ? `(Sent ${input.message.meta.files.map((f) => f.name).join(', ')}: read the attached file text and say briefly what it is; ask what to do with it if that is unclear.)` : '(see the picture)'), text),
         ...(sendPictures.length && { images: sendPictures }),
       },
     ];

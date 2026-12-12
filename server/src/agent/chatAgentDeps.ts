@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { chatFolderNote } from '../services/chatFolder.js';
 import { extname } from 'node:path';
 import type { Chat, ChatAttachment } from '@hivemind/shared';
-import { seesPictures } from '@hivemind/shared';
+import { CHAT_FILE_TEXT_MAX, seesPictures } from '@hivemind/shared';
+import { fileTextForModel } from '../services/chatFiles.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { builderSystemPrompt, builderUserPrompt, parseReply, toGraph } from '../builder/index.js';
 import type { ChatMessage, ChatRequest, StreamChunk } from '../providers/types.js';
@@ -374,8 +375,11 @@ async function context(ownerId: string, chat: Chat, attachments: ChatAttachment[
         out.notes.push({ kind: 'project', name: a.name, text: cut(`Files:\n${files.slice(0, 200).map((f) => `- ${f.path}`).join('\n')}${body ? `\n\n${readme!.path}:\n${body}` : ''}`) });
       } else if (a.kind === 'file') {
         if (/\.(png|jpe?g|webp|gif)$/i.test(a.id)) continue;
-        const data = readOwnFile(user, a.id, { run: hidden });
-        out.notes.push({ kind: 'file', name: a.name, text: cut(data.toString('utf8')) });
+        // R59: a file sent from the PC with this message (the chat's own files) gets more room than one that stays
+        // attached every turn; both say where they are saved and say so when cut or not plain text.
+        const fromPc = a.id.startsWith(`chats/${chat.id}/files/`);
+        const data = readOwnFile(user, a.id, { run: hidden || fromPc });
+        out.notes.push({ kind: 'file', name: a.name, text: fileTextForModel(a.name, a.id, data, fromPc ? CHAT_FILE_TEXT_MAX : CAP) });
       } else if (a.kind === 'workflow') {
         out.notes.push({ kind: 'workflow', name: a.name, text: `The user's workflow "${a.name}" (id ${a.id}).` });
       }

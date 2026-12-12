@@ -7,7 +7,7 @@ import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { extname, join, relative, sep } from 'node:path';
 import { db } from '../db/index.js';
 import { filesDir, safePath, writeUnique } from './files.js';
-import { writeProjectFile } from './projects.js';
+import { isProjectHidden, writeProjectFile } from './projects.js';
 
 const fail = (status: number, message: string) => Object.assign(new Error(message), { statusCode: status });
 const PICTURE = /\.(png|jpe?g|webp|gif|avif|bmp)$/i;
@@ -129,6 +129,10 @@ export interface ToProjectResult {
  */
 export function chatFileToProject(chatId: string, ref: string, project: { id: string }, opts: { to?: string; move?: boolean } = {}): ToProjectResult {
   const f = findChatFile(chatId, ref);
+  // R65: a hidden file (an unlocked chat's) goes only into a hidden project, never into a normal one.
+  const hidden = !!(db.prepare('SELECT hidden FROM files WHERE path = ?').get(f.path) as { hidden?: number } | undefined)?.hidden;
+  if (hidden && !isProjectHidden(project.id))
+    throw Object.assign(new Error(`${f.name} belongs to an unlocked chat: it stays private, so it can only go into a project made in an unlocked chat`), { statusCode: 403 });
   const to = String(opts.to ?? '').trim().replace(/\\/g, '/').replace(/^\.?\/+/, '');
   const target = !to ? (f.picture ? `images/${f.name}` : f.name) : to.endsWith('/') || !extname(to) ? `${to.replace(/\/+$/, '')}/${f.name}` : to;
   const change = writeProjectFile(project, target, readFileSync(safePath(f.path)));

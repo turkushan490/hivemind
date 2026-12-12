@@ -3,6 +3,7 @@
 // hidden memory and hidden files — exactly like a hidden workflow's run.
 import { addCaught, forgetFact, knownLines, memoryIndex, readableSpaces, readFact, saveFact } from '../services/chatMemory.js';
 import { readArchived, searchArchive } from '../services/chatArchive.js';
+import { indexMemory, memorySearchSettings, recallMemories, type Embedder } from '../services/memoryRecall.js';
 import { randomUUID } from 'node:crypto';
 import { chatFolderNote } from '../services/chatFolder.js';
 import { extname } from 'node:path';
@@ -368,7 +369,8 @@ async function context(ownerId: string, chat: Chat, attachments: ChatAttachment[
         const files = readMemory(user.id, paths, space).filter((f) => f.content);
         out.notes.push({ kind: 'memory', name: a.name, text: cut(files.map((f) => `# ${f.path}\n${f.content}`).join('\n\n')) });
       } else if (a.kind === 'project') {
-        const p = getProject(user, a.id);
+        // R65: a locked chat never opens a hidden project (also not while unlock mode is on).
+        const p = getProject({ ...user, space: chat.lock === 'unlocked' ? 'unlocked' : 'locked' }, a.id);
         const files = projectTree(p).filter((f) => !(f as { dir?: boolean }).dir);
         const readme = files.find((f) => /(^|\/)readme(\.md)?$/i.test(f.path) || /notes?\.md$/i.test(f.path));
         const body = readme ? readProjectText(p, readme.path) ?? '' : '';
@@ -509,6 +511,30 @@ async function tagged(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat'
   return found.sort((a, b) => b.score - a.score || a.size - b.size).map((f) => f.id);
 }
 
+/** R69: embeds with the owner's chosen Ollama embedding model (on the CPU: no GPU turn, never waits for ComfyUI). */
+export function memoryEmbedder(ownerId: string): Embedder {
+  return async (modelId, texts, signal) => {
+    const split = splitModelId(modelId);
+    if (!split) throw new Error(`No embedding model ("${modelId}")`);
+    const p = await resolverFor(need(ownerId))(split.providerId);
+    if (!p.adapter.embed) throw new Error('That provider has no embeddings (pick an Ollama model)');
+    return p.adapter.embed(split.model, texts, signal);
+  };
+}
+
+/** R69: the memories for one turn; new pieces without a vector yet are embedded in the background for next time. */
+export async function recallFor(ownerId: string, lock: 'locked' | 'unlocked', text: string, o: { chatId?: string; topic?: string; pictures?: boolean } = {}) {
+  const embed = memorySearchSettings(ownerId).model ? memoryEmbedder(ownerId) : undefined;
+  const items = await recallMemories(ownerId, lock, text, { ...o, ...(embed && { embed }) });
+  // At most once a minute per user: the pieces saved since (facts, finished turns, archived chats) get their vectors.
+  if (embed && Date.now() - (lastIndex.get(ownerId) ?? 0) > 60_000) {
+    lastIndex.set(ownerId, Date.now());
+    void indexMemory(ownerId, embed).catch(() => {});
+  }
+  return items;
+}
+const lastIndex = new Map<string, number>();
+
 /** The production ChatAgentDeps. Tests inject their own instead. */
 const chatMemory: NonNullable<ChatAgentDeps['chatMemory']> = {
   index: (ownerId, lock) => memoryIndex(ownerId, lock),
@@ -553,6 +579,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     designWorkflow,
     chatMemory,
     chatArchive: { search: (ownerId, lock, q) => searchArchive(ownerId, lock, q), read: (ownerId, lock, id) => readArchived(ownerId, lock, id) },
+    recall: recallFor,
     tools: (o) =>
       chatTools({
         user: need(o.ownerId),
@@ -589,8 +616,8 @@ export function defaultChatDeps(): ChatAgentDeps {
       },
     },
     // R29: the pictures the project this chat works on already holds (the newest project in scope).
-    projectPictures: (ownerId, scope) => {
-      const p = listProjects(need(ownerId)).filter((x) => projectInScope(x, scope)).at(0);
+    projectPictures: (ownerId, scope, lock = 'locked') => {
+      const p = listProjects({ ...need(ownerId), space: lock }).filter((x) => projectInScope(x, scope)).at(0);
       return p ? { name: p.name, count: projectTree(p).filter((f) => isPictureFile(f.path)).length } : undefined;
     },
     freeGpu,

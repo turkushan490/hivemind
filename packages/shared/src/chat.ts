@@ -119,6 +119,8 @@ export interface ChatTurnMessage {
     pictureRetry?: { request: string; prompts: string[]; models: string[]; /** R54: the model + LoRA sets tried (styleKey), so a retry really switches. */ styles?: string[] };
     /** R59: files from the PC sent with this user message (saved in the chat's own files). */
     files?: ChatFile[];
+    /** R67: the look question's model buttons (label → checkpoint): the answer picks one and it is remembered. */
+    pictureChoices?: { label: string; model: string }[];
   };
 }
 
@@ -260,8 +262,24 @@ export interface PictureRecipe {
   subject?: string;
 }
 
+/** R69: one memory code pulled into a turn: where it came from, its date and the text the model saw. */
+export interface RecalledMemory {
+  /** fact = chat memory (incl. nightly / Extract / preferences), archive = an archived chat, chat = an older chat. */
+  source: 'fact' | 'archive' | 'chat';
+  title: string;
+  date: string;
+  text: string;
+  space: 'locked' | 'unlocked';
+  /** Why it came along: its words matched, its meaning matched, or it is a picture preference (picture turns). */
+  why: 'words' | 'meaning' | 'pictures';
+  score: number;
+  link?: string;
+}
+
 export type ChatEvent = (
   | { type: 'token'; text: string }
+  /** R69: the memories code put into this turn's context (shown as "🧠 used N memories" under the answer). */
+  | { type: 'memories'; items: RecalledMemory[] }
   | { type: 'thinking'; text: string }
   | { type: 'model'; model: string; level: ChatLevel; reason: string; mode?: ChatMode }
   | { type: 'tool'; name: string; status: 'start' | 'done' | 'error'; detail?: string; link?: string }

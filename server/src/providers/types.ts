@@ -168,6 +168,8 @@ export interface ProviderAdapter {
   decide?(req: import('./decisions.js').DecisionRequest, signal?: AbortSignal): Promise<import('./decisions.js').DecisionResult>;
   /** Image models (ComfyUI, OpenAI-compatible image APIs). */
   image?(req: ImageRequest, signal: AbortSignal, onProgress: (note: string) => void): Promise<GeneratedImage[]>;
+  /** R69: text embeddings (Ollama /api/embed), always on the CPU so they never take the GPU. */
+  embed?(model: string, input: string[], signal?: AbortSignal): Promise<number[][]>;
 }
 
 export interface ImageRequest {

@@ -7,7 +7,9 @@ import { stepTimeText } from './Timing';
 describe('turn life', () => {
   it('a dropped line with the user message last re-attaches; a finished or stopped turn does not', () => {
     expect(shouldReattach('dropped', 'user', 0)).toBe(true);
-    expect(shouldReattach('done', 'user', 0)).toBe(false);
+    // R68: done, yet the chat ends with a user message: the server started the next queued message.
+    expect(shouldReattach('done', 'user', 0)).toBe(true);
+    expect(shouldReattach('done', 'assistant', 0)).toBe(false);
     expect(shouldReattach('none', 'user', 0)).toBe(false);
     expect(shouldReattach('dropped', 'assistant', 0)).toBe(false);
     expect(shouldReattach('dropped', 'user', 40)).toBe(false);

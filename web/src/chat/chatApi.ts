@@ -74,7 +74,26 @@ export async function exportChat(chatId: string, kind: ChatExportKind): Promise<
  * Resolves when the stream ends (the final 'done'/'error' event has already been delivered through onEvent).
  */
 /** What the turn stream sends besides ChatEvents: the stored user message first. */
-export type TurnEvent = ChatEvent | { type: 'user'; message: StoredMessage };
+export type TurnEvent = ChatEvent | { type: 'user'; message: StoredMessage } | { type: 'queued'; queue: QueuedMessage[] };
+
+/** R68: a message waiting for this chat's answer to end, kept on the server (per chat). */
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  images: string[];
+  files: ChatFile[];
+  at: string;
+}
+/** R68: this chat's waiting messages (an idle chat sends the first one now). */
+export const getQueue = (chatId: string) => api<{ queue: QueuedMessage[]; running: boolean }>(`/api/chats/${chatId}/queue`, { quiet: true });
+/** R68: add a message to this chat's line on the server; it goes out when the running answer ends. */
+export const queueMessage = (chatId: string, m: { text: string; images: string[]; files: ChatFile[] }) =>
+  api<{ queue: QueuedMessage[]; running: boolean }>(`/api/chats/${chatId}/queue`, { body: m });
+export const unqueueMessage = (chatId: string, id: string) => api<{ queue: QueuedMessage[] }>(`/api/chats/${chatId}/queue/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+/** R68: when the last bytes (events or keep-alive pings) came in on a turn stream: a quiet tool step is not a dead line. */
+let lastAlive = 0;
+export const lastStreamAlive = () => lastAlive;
 
 /** Ask the server to stop this chat's running answer; the open stream then still delivers the saved answer. */
 export const stopTurn = (chatId: string) => api<{ stopped: boolean }>(`/api/chats/${chatId}/stop`, { method: 'POST', quiet: true });
@@ -124,6 +143,7 @@ function readTurn(url: string, init: RequestInit, onEvent: (ev: TurnEvent) => vo
       });
       const { done: finished, value } = r;
       if (finished) return 'dropped';
+      lastAlive = Date.now();
       buf += dec.decode(value, { stream: true });
       let i: number;
       while ((i = buf.indexOf('\n\n')) >= 0) {

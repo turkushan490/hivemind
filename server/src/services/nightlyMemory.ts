@@ -37,6 +37,8 @@ export interface NightlySettings {
 
 export interface NightlyDeps extends ExtractDeps {
   busy: () => boolean;
+  /** R69: after the run, new pieces of memory get their memory-search vectors (when an embedding model is set). */
+  index?: () => Promise<unknown>;
 }
 
 const KEY = 'chat.nightlyMemory.';
@@ -135,6 +137,12 @@ export async function runNightly(userId: string, deps: NightlyDeps, by: 'night' 
       }
     }
     if (!deps.ask) entry.note = 'No free model: code alone read the chats.';
+    if (!entry.stopped && deps.index)
+      try {
+        await deps.index();
+      } catch {
+        /* the search index never fails the run */
+      }
     const s = nightlySettings(userId);
     if (!entry.stopped) {
       s.lastRun = startedAt;
@@ -183,7 +191,9 @@ export function startNightlyMemory() {
     const { extractDeps } = await import('../api/chatMemory.js');
     const d = await extractDeps(userId, 'locked');
     const { runningTurns } = await import('../api/chats.js');
-    return { ...d, busy: () => runningTurns() > 0 };
+    const { memoryEmbedder } = await import('../agent/chatAgentDeps.js');
+    const { indexMemory, memorySearchSettings } = await import('./memoryRecall.js');
+    return { ...d, busy: () => runningTurns() > 0, ...(memorySearchSettings(userId).model && { index: () => indexMemory(userId, memoryEmbedder(userId)) }) };
   };
   timer = setInterval(() => void nightlyTick(depsFor).catch(() => {}), 60_000);
   timer.unref();

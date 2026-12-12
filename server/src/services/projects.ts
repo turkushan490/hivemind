@@ -8,6 +8,7 @@ import { db } from '../db/index.js';
 import { lineDiff } from './diff.js';
 import { filesDir, type FileUser, seesAllFiles } from './files.js';
 import { checkOutside } from './outsideFolders.js';
+import { isUnlocked } from './unlock.js';
 
 /** Projects live in the files folder (files/projects/<id>/), but never show in the Files tab. */
 export const projectsDir = join(filesDir, 'projects');
@@ -43,6 +44,8 @@ interface ProjectRow {
   /** A folder of another app, opened in place (Settings → Projects → Folders of other apps). */
   external?: string | null;
   online?: number | null;
+  /** R65: made by an unlocked chat (see seesProject). */
+  hidden?: number | null;
   created_at: string;
   updated_at: string;
   username?: string | null;
@@ -91,10 +94,22 @@ export function createOutsideProject(user: FileUser, path: unknown, name?: unkno
   return toProject(getProject(user, id));
 }
 
+/**
+ * R65: a hidden project (made by an unlocked chat) is seen only by its owner — through an unlocked chat, or with unlock
+ * mode on when not acting through a chat. Never by a locked chat, another user or an admin.
+ */
+export function seesProject(user: FileUser, row: { owner_id: string; hidden?: number | null }): boolean {
+  if (!row.hidden) return row.owner_id === user.id || seesAllFiles(user);
+  if (row.owner_id !== user.id) return false;
+  return user.space ? user.space === 'unlocked' : isUnlocked(user as Parameters<typeof isUnlocked>[0]);
+}
+
+export const isProjectHidden = (id: string) => !!(db.prepare('SELECT hidden FROM projects WHERE id = ?').get(id) as { hidden?: number } | undefined)?.hidden;
+
 /** A project its owner or a full admin may use; everyone else gets "not found". */
 export function getProject(user: FileUser, id: string): ProjectRow {
   const row = db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as ProjectRow | undefined;
-  if (!row || (row.owner_id !== user.id && !seesAllFiles(user))) throw projectNotFound();
+  if (!row || !seesProject(user, row)) throw projectNotFound();
   return row;
 }
 
@@ -103,9 +118,9 @@ export function findProject(user: FileUser, idOrName: string): ProjectRow {
   const key = idOrName.trim();
   if (!key) throw err(400, 'No project given: pick one on the block, or send vars.project');
   const byId = db.prepare('SELECT * FROM projects WHERE id = ?').get(key) as ProjectRow | undefined;
-  if (byId && (byId.owner_id === user.id || seesAllFiles(user))) return byId;
-  const byName = db.prepare('SELECT * FROM projects WHERE name = ? COLLATE NOCASE ORDER BY owner_id = ? DESC').get(key, user.id) as ProjectRow | undefined;
-  if (byName && (byName.owner_id === user.id || seesAllFiles(user))) return byName;
+  if (byId && seesProject(user, byId)) return byId;
+  const byName = (db.prepare('SELECT * FROM projects WHERE name = ? COLLATE NOCASE ORDER BY owner_id = ? DESC').all(key, user.id) as unknown as ProjectRow[]).find((r) => seesProject(user, r));
+  if (byName) return byName;
   throw err(404, `Project "${key}" not found`);
 }
 
@@ -128,6 +143,7 @@ export function toProject(row: ProjectRow): Project {
     sizeBytes: bytes,
     ...(row.external && { outside: row.external }),
     online: !!row.online,
+    ...(row.hidden && { hidden: true }),
   };
 }
 
@@ -135,8 +151,8 @@ export function listProjects(user: FileUser): Project[] {
   const rows = seesAllFiles(user)
     ? (db.prepare('SELECT p.*, u.username FROM projects p LEFT JOIN users u ON u.id = p.owner_id ORDER BY p.updated_at DESC').all() as unknown as ProjectRow[])
     : (db.prepare('SELECT * FROM projects WHERE owner_id = ? ORDER BY updated_at DESC').all(user.id) as unknown as ProjectRow[]);
-  // An admin sees whose each project is (not for their own).
-  return rows.map((r) => toProject(r.owner_id === user.id ? { ...r, username: null } : r));
+  // An admin sees whose each project is (not for their own). R65: hidden projects only as seesProject allows.
+  return rows.filter((r) => seesProject(user, r)).map((r) => toProject(r.owner_id === user.id ? { ...r, username: null } : r));
 }
 
 const cleanProjectName = (name: unknown) => {
@@ -157,7 +173,8 @@ export function createProject(user: FileUser, name: unknown, opts: { description
   if (description.length > 4000) throw err(400, 'The description is too long (4000 characters at most)');
   if (db.prepare('SELECT 1 FROM projects WHERE owner_id = ? AND name = ? COLLATE NOCASE').get(user.id, clean)) throw err(409, `You already have a project called "${clean}"`);
   const id = newId().replace(/[^a-zA-Z0-9]/g, 'x');
-  db.prepare('INSERT INTO projects (id, owner_id, name, folder) VALUES (?, ?, ?, ?)').run(id, user.id, clean, `projects/${id}`);
+  // R65: an unlocked chat's project is hidden (only its owner, with unlock mode on, sees it).
+  db.prepare('INSERT INTO projects (id, owner_id, name, folder, hidden) VALUES (?, ?, ?, ?, ?)').run(id, user.id, clean, `projects/${id}`, user.space === 'unlocked' ? 1 : 0);
   mkdirSync(rootOf({ id }), { recursive: true });
   if (description) recordChanges(id, [writeProjectFile({ id }, 'README.md', `# ${clean}\n\n${description}\n`)], 'Created');
   return toProject(getProject(user, id));
@@ -171,7 +188,9 @@ export function renameProject(user: FileUser, id: string, name: unknown): Projec
 
 /** Online = the preview opens for anyone with the link; offline = only for people logged in to HiveMind. */
 export function setProjectOnline(user: FileUser, id: string, online: boolean): Project {
-  getProject(user, id);
+  const row = getProject(user, id);
+  // R65: a hidden project is never opened to anyone with the link.
+  if (online && row.hidden) throw err(403, 'This project was made in an unlocked chat: it stays private and cannot go online');
   db.prepare('UPDATE projects SET online = ? WHERE id = ?').run(online ? 1 : 0, id);
   return toProject(getProject(user, id));
 }

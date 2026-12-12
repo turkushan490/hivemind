@@ -3,6 +3,7 @@
 import type { Chat, ChatStats } from '@hivemind/shared';
 import { basename } from 'node:path';
 import { readOwnFile, type FileUser } from './files.js';
+import { isUnlocked } from './unlock.js';
 import { getChat, listMessages, type StoredMessage } from './chatStore.js';
 import type { ZipEntry } from './zip.js';
 
@@ -49,8 +50,8 @@ export function buildChatExport(user: FileUser & { id: string }, chatId: string)
     if (have) return have;
     let data: Buffer;
     try {
-      // run: the owner's own chat files, also the hidden ones of an unlocked chat.
-      data = readOwnFile(user, path, { run: true });
+      // R65: the hidden files of an unlocked chat only while unlock mode is on (the route checks the chat too).
+      data = readOwnFile(user, path, { run: chat.lock === 'unlocked' ? isUnlocked(user as Parameters<typeof isUnlocked>[0]) : true });
     } catch {
       return undefined; // deleted since, or not this user's file
     }

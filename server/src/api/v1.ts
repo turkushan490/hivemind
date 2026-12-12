@@ -18,6 +18,9 @@ import { allowedFor, notAllowed } from '../services/access.js';
 import { priorityFor } from '../services/priority.js';
 import { noteCall } from '../services/activity.js';
 import { createJob } from '../services/robotJobs.js';
+import { recallFor } from '../agent/chatAgentDeps.js';
+import { recallBlock } from '../services/recallBlock.js';
+import { isUnlocked } from '../services/unlock.js';
 import { beginWork } from '../services/workTracker.js';
 
 
@@ -194,6 +197,19 @@ export function v1Routes(app: FastifyInstance) {
     }
 
     const user = req.user!;
+    // R69: HiveBot and every /v1 chat get the best matching memories too, in {{system}} and {{vars.memory}}. Locked
+    // unless it is a HiveBot session that is not locked and its owner is unlocked; hivemind_vars.memory "false" = none.
+    if (vars.memory === 'false') vars.memory = '';
+    else if (vars.background !== 'true')
+      try {
+        const lock = session && !session.locked && isUnlocked(user as Parameters<typeof isUnlocked>[0]) ? 'unlocked' : 'locked';
+        const recalled = await recallFor(user.id, lock, question, { ...(session?.lastQuestion && { topic: session.lastQuestion }) });
+        const block = recallBlock(recalled);
+        vars.memory = block;
+        if (block) chat = { ...chat, system: [chat.system, block].filter(Boolean).join('\n\n') };
+      } catch {
+        /* memory never breaks a call */
+      }
     let runId: string;
     try {
       // The caller's access counts (Settings → Access), also on a shared canvas that runs with its owner's providers.

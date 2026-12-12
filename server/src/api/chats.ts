@@ -34,6 +34,7 @@ import {
 import { deleteSharesOfChat } from '../services/chatShares.js';
 import { archiveChat, listArchived, replaceSummary, restoreArchived, type ArchiveResult } from '../services/chatArchive.js';
 import { isUnlocked } from '../services/unlock.js';
+import { addToQueue, clearQueue, listQueue, removeFromQueue, shiftQueue } from '../services/chatQueue.js';
 import { saveChatFile } from '../services/chatFiles.js';
 import { lastWorkEndedAt, workEnded, workRunningTotal } from '../services/workTracker.js';
 
@@ -176,7 +177,10 @@ export async function stopRunningTurn(chatId: string, maxMs = 15_000, by: 'user'
  * restart — with what it already did — so the chat shows "▶ Continue" instead of a turn that never ends. Waits at
  * most `ms` for the saves.
  */
+/** HiveMind is stopping: no queued message starts any more (they wait until the next start and a page asks). */
+let restarting = false;
 export async function stopAllTurns(ms = 4000): Promise<number> {
+  restarting = true;
   const n = running.size;
   for (const c of running.values()) c.abort(RESTART_STOP);
   if (saving.size) await Promise.race([Promise.allSettled([...saving]), new Promise((r) => setTimeout(r, ms).unref())]);
@@ -260,7 +264,9 @@ export async function streamTurn(
   // Shown on Activity → Running now while it works.
   // (Only `user` is read from the request: a guest's turn shows up for the owner.)
   const live = startLiveCall({ user } as FastifyRequest, 'chat', 0);
-  live.set({ token: `${opts.onCutOff ? 'Shared chat' : 'Chat'}: ${chat.title}`.slice(0, 60), state: 'reading the prompt' });
+  // R65: an unlocked chat shows up on Activity without its title or text (admins and a locked screen see it there).
+  const hiddenTurn = chat.lock === 'unlocked';
+  live.set({ token: hiddenTurn ? 'Chat 🔓 (unlocked)' : `${opts.onCutOff ? 'Shared chat' : 'Chat'}: ${chat.title}`.slice(0, 60), state: 'reading the prompt' });
 
   const events: ChatEvent[] = [];
   const newArtifacts: ChatArtifact[] = [];
@@ -301,8 +307,8 @@ export async function streamTurn(
       if (ev.type === 'model') live.set({ model: ev.model, state: 'writing' });
       else if (ev.type === 'agent') live.set({ state: ev.phase === 'tools' ? 'calling a tool' : ev.phase === 'loading' ? 'loading the model' : ev.phase === 'writing' ? 'writing' : 'thinking' });
       else if (ev.type === 'status') live.set({ state: /picture/i.test(ev.text) ? 'calling a tool' : /load/i.test(ev.text) ? 'loading the model' : 'thinking' });
-      else if (ev.type === 'token') live.write(ev.text);
-      else if (ev.type === 'thinking') live.write(ev.text, true);
+      else if (ev.type === 'token' && !hiddenTurn) live.write(ev.text);
+      else if (ev.type === 'thinking' && !hiddenTurn) live.write(ev.text, true);
       else if (ev.type === 'artifact') newArtifacts.push(ev.artifact);
       else if (ev.type === 'error' && !controller.signal.aborted) logError({ source: 'server', message: `Chat: ${ev.message}`, userId: user.id });
       send(ev);
@@ -355,6 +361,32 @@ export async function streamTurn(
     res.write('data: [DONE]\n\n');
     res.end();
   }
+  // R68: the next message waiting for this chat goes out now (not for a shared link's guest).
+  if (!opts.onCutOff) void drainQueue(user, chat.id);
+}
+
+/** A reply nobody reads: a queued message runs on the server, and pages follow it through GET …/live. */
+const headlessReply = () =>
+  ({
+    hijack() {},
+    raw: { writeHead() {}, write: () => true, end() {}, on() {} },
+  }) as unknown as FastifyReply;
+
+/** R68: runs the first message waiting for this chat, when the chat is idle. Never throws. */
+export async function drainQueue(user: User, chatId: string): Promise<void> {
+  try {
+    if (running.has(chatId) || restarting) return;
+    await savedOf.get(chatId);
+    if (running.has(chatId)) return;
+    const chat = getChat(user.id, chatId);
+    const next = shiftQueue(chat.id);
+    if (!next) return;
+    const history = agentHistory(listMessages(user.id, chat.id));
+    const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: next.text, ...(next.images.length && { images: next.images }), ...(next.files.length && { meta: { files: next.files } }) });
+    await streamTurn({ user } as unknown as FastifyRequest, headlessReply(), chat, userMsg, history, { user });
+  } catch (e) {
+    logError({ source: 'server', message: `Chat queue: ${(e as Error).message}`, userId: user.id });
+  }
 }
 
 /** Summarise everything but the last `keep` messages into a stored 'summary' message. Undefined: too little to do. */
@@ -400,11 +432,22 @@ async function betterSummaries(ownerId: string, done: ArchiveResult[]): Promise<
 /** Above this the chat compacts itself before answering (most local models have 32k-128k tokens of room). */
 const AUTO_COMPACT_TOKENS = 24_000;
 
+/**
+ * R65: an unlocked chat (its messages, files, pictures, live turn, export) is seen only by its owner while unlock mode
+ * is on — never with an API token, a scoped key or after the auto-lock.
+ */
+export function seeChat(user: NonNullable<FastifyRequest['user']>, id: string): Chat {
+  const chat = getChat(user.id, id);
+  if (chat.lock === 'unlocked' && !isUnlocked(user)) throw Object.assign(new Error('This chat is unlocked: turn on unlock mode first'), { statusCode: 403 });
+  return chat;
+}
+
 export function chatRoutes(app: FastifyInstance) {
-  /** The owner's chats; ?trash=1 lists the trash instead. */
+  /** The owner's chats; ?trash=1 lists the trash instead. R65: unlocked chats only while unlock mode is on. */
   app.get('/api/chats', { preHandler: requireUser }, async (req) => {
     const trash = (req.query as { trash?: string }).trash === '1';
-    return { chats: listChats(req.user!.id, { trash }) };
+    const open = isUnlocked(req.user!);
+    return { chats: listChats(req.user!.id, { trash }).filter((c) => open || c.lock !== 'unlocked') };
   });
 
   /** Stop the running answer of this chat; the stream still delivers the saved (broken-off) answer. */
@@ -425,9 +468,58 @@ export function chatRoutes(app: FastifyInstance) {
   /** Attach to the answer this chat is working on right now (after a reload): replays it so far, then follows. 204 = none. */
   app.get('/api/chats/:id/live', { preHandler: requireUser }, async (req, reply) => {
     try {
-      const chat = getChat(req.user!.id, (req.params as { id: string }).id);
-      const turn = liveTurns.get(chat.id);
-      if (!turn) return reply.code(204).send();
+      const chat = seeChat(req.user!, (req.params as { id: string }).id);
+      return attachLive(reply, chat.id);
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /** R68: the messages waiting for this chat's answer to end (kept on the server). An idle chat sends the first now. */
+  app.get('/api/chats/:id/queue', { preHandler: requireUser }, async (req, reply) => {
+    try {
+      const chat = seeChat(req.user!, (req.params as { id: string }).id);
+      if (!running.has(chat.id) && listQueue(chat.id).length) void drainQueue(req.user!, chat.id);
+      return { queue: listQueue(chat.id), running: running.has(chat.id) };
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /** R68: a message typed while the answer runs: it waits on the server and goes out when the answer ends. */
+  app.post('/api/chats/:id/queue', { preHandler: requireUser, bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
+    const user = req.user!;
+    const body = (req.body ?? {}) as { text?: unknown; images?: unknown; files?: unknown };
+    try {
+      const chat = seeChat(user, (req.params as { id: string }).id);
+      const text = String(body.text ?? '').trim();
+      const files = messageFiles(user, chat, body.files);
+      const raw = Array.isArray(body.images) ? (body.images as unknown[]).filter((x) => typeof x === 'string').map(String) : [];
+      if (!text && !raw.length && !files.length) return reply.code(400).send({ error: 'Send some text (or a picture or file)' });
+      addToQueue(chat.id, { text, images: await savePictures(user, chat, raw), files });
+      if (!running.has(chat.id)) void drainQueue(user, chat.id);
+      return { queue: listQueue(chat.id), running: running.has(chat.id) };
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  app.delete('/api/chats/:id/queue/:qid', { preHandler: requireUser }, async (req, reply) => {
+    try {
+      const { id, qid } = req.params as { id: string; qid: string };
+      const chat = seeChat(req.user!, id);
+      removeFromQueue(chat.id, qid);
+      return { queue: listQueue(chat.id) };
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /** Attach to the answer this chat is working on (replay so far, then follow); 204 when none runs. */
+  function attachLive(reply: FastifyReply, chatId: string, first?: { type: 'queued'; queue: ReturnType<typeof listQueue> }) {
+    {
+      const turn = liveTurns.get(chatId);
+      if (!turn) return first ? reply.send({ queued: true, queue: first.queue }) : reply.code(204).send();
       reply.hijack();
       const res = reply.raw;
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
@@ -442,6 +534,7 @@ export function chatRoutes(app: FastifyInstance) {
           turn.subs.delete(write);
         }
       };
+      if (first) res.write(`data: ${JSON.stringify(first)}\n\n`);
       for (const ev of turn.events) write(ev);
       turn.subs.add(write);
       const ping = setInterval(() => open && res.write(': working\n\n'), 10_000);
@@ -450,10 +543,9 @@ export function chatRoutes(app: FastifyInstance) {
         clearInterval(ping);
         turn.subs.delete(write);
       });
-    } catch (e) {
-      return bad(reply, e);
+      return reply;
     }
-  });
+  }
 
   /**
    * Compact the chat: older messages are summarised into one 'summary' message the agent reads instead of them (they
@@ -462,7 +554,7 @@ export function chatRoutes(app: FastifyInstance) {
   app.post('/api/chats/:id/compact', { preHandler: requireUser }, async (req, reply) => {
     const user = req.user!;
     try {
-      const chat = getChat(user.id, (req.params as { id: string }).id);
+      const chat = seeChat(user, (req.params as { id: string }).id);
       if (running.has(chat.id)) return reply.code(409).send({ error: 'Wait until the answer is done' });
       const keep = Math.max(0, Math.min(20, Number(((req.body ?? {}) as { keep?: unknown }).keep ?? 4) || 0));
       const summary = await compact(user.id, chat, keep, AbortSignal.timeout(10 * 60_000));
@@ -530,7 +622,10 @@ export function chatRoutes(app: FastifyInstance) {
   /** Start a chat from a preset. Body: {preset?, lock?, title?}. */
   app.post('/api/chats', { preHandler: requireUser }, async (req, reply) => {
     try {
-      return createChat(req.user!.id, (req.body ?? {}) as Record<string, unknown>);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      // R65: an unlocked chat is made only with unlock mode on (never with an API token).
+      if (body.lock === 'unlocked' && !isUnlocked(req.user!)) return reply.code(403).send({ error: 'Turn on unlock mode first' });
+      return createChat(req.user!.id, body);
     } catch (e) {
       return bad(reply, e);
     }
@@ -539,7 +634,7 @@ export function chatRoutes(app: FastifyInstance) {
   /** One chat with its full message history (events and all, so the page re-renders chips). */
   app.get('/api/chats/:id', { preHandler: requireUser }, async (req, reply) => {
     try {
-      const chat = getChat(req.user!.id, (req.params as { id: string }).id);
+      const chat = seeChat(req.user!, (req.params as { id: string }).id);
       return { chat, messages: listMessages(req.user!.id, chat.id) };
     } catch (e) {
       return bad(reply, e);
@@ -554,6 +649,7 @@ export function chatRoutes(app: FastifyInstance) {
     const { id, format } = req.params as { id: string; format: string };
     if (format !== 'md' && format !== 'zip') return reply.callNotFound();
     try {
+      seeChat(req.user!, id);
       const ex = buildChatExport(req.user!, id);
       const name = `${safeName(ex.chat.title)}.${format}`;
       const data = format === 'md' ? ex.markdown : createZip([{ name: 'chat.md', data: ex.markdown }, ...ex.files]);
@@ -568,7 +664,7 @@ export function chatRoutes(app: FastifyInstance) {
 
   app.get('/api/chats/:id/messages',{ preHandler: requireUser }, async (req, reply) => {
     try {
-      return { messages: listMessages(req.user!.id, (req.params as { id: string }).id) };
+      return { messages: listMessages(req.user!.id, seeChat(req.user!, (req.params as { id: string }).id).id) };
     } catch (e) {
       return bad(reply, e);
     }
@@ -579,10 +675,16 @@ export function chatRoutes(app: FastifyInstance) {
     const id = (req.params as { id: string }).id;
     const body = (req.body ?? {}) as { title?: unknown; pinned?: unknown; lock?: unknown; attachments?: unknown };
     try {
-      let chat = getChat(req.user!.id, id);
+      let chat = seeChat(req.user!, id);
       if (body.title !== undefined) chat = renameChat(req.user!.id, id, body.title);
       if (body.pinned !== undefined) chat = pinChat(req.user!.id, id, !!body.pinned);
-      if (body.lock !== undefined) chat = setLock(req.user!.id, id, body.lock);
+      if (body.lock !== undefined && body.lock !== chat.lock) {
+        // R65: the lock only goes one way. Unlocking needs unlock mode; an unlocked chat never turns back into a locked
+        // one (its messages, pictures and files would then reach locked chats, shares and the nightly memory job).
+        if (chat.lock === 'unlocked') return reply.code(409).send({ error: 'An unlocked chat stays unlocked (what it holds is private). Start a new chat for a locked one.' });
+        if (!isUnlocked(req.user!)) return reply.code(403).send({ error: 'Turn on unlock mode first' });
+        chat = setLock(req.user!.id, id, body.lock);
+      }
       // An unlocked chat can never be shared: its links go.
       if (chat.lock === 'unlocked') deleteSharesOfChat(id);
       if (body.attachments !== undefined) chat = setAttachments(req.user!.id, id, body.attachments);
@@ -617,6 +719,7 @@ export function chatRoutes(app: FastifyInstance) {
       const q = req.query as { artifacts?: string; only?: string };
       const only = q.only !== undefined ? q.only.split(',').filter(Boolean) : undefined;
       const gone = deleteChat(req.user!.id, (req.params as { id: string }).id, { deleteArtifacts: q.artifacts === '1' || only !== undefined, ...(only && { only }) });
+      if (only === undefined) clearQueue((req.params as { id: string }).id);
       if (only === undefined) unmirrorChat(req.user!, (req.params as { id: string }).id);
       return { ok: true, ...gone };
     } catch (e) {
@@ -639,7 +742,7 @@ export function chatRoutes(app: FastifyInstance) {
     let images: string[];
     let files: ChatFile[];
     try {
-      chat = getChat(user.id, id);
+      chat = seeChat(user, id);
       files = messageFiles(user, chat, body.files);
       if (!text && !raw.length && !files.length) return reply.code(400).send({ error: 'Send some text (or a picture or file)' });
       images = await savePictures(user, chat, raw);
@@ -649,6 +752,14 @@ export function chatRoutes(app: FastifyInstance) {
     // The previous answer still runs (a nudge or retry of the old task): it stops, this message is the new intent.
     // R41: a "stop" message is the user's Stop: it also ends the picture jobs that outlived their turn.
     const stopWord = isStopMessage(text);
+    // R68: a message while the answer still runs never stops it (a chat switch or a reconnect left the page thinking it
+    // was idle, and the next message stopped a running turn): it waits in this chat's line on the server, and the stream
+    // follows the running answer; the message goes out as soon as it ends. Only Stop or a stop word stops it.
+    if (!stopWord && running.has(chat.id)) {
+      addToQueue(chat.id, { text, images, files });
+      if (!running.has(chat.id)) void drainQueue(user, chat.id);
+      return attachLive(reply, chat.id, { type: 'queued', queue: listQueue(chat.id) });
+    }
     await stopRunningTurn(chat.id, 15_000, stopWord ? 'user' : 'new-message');
     if (stopWord) stopChatWork(chat.id, stopReason('user'));
     let history = agentHistory(listMessages(user.id, chat.id));
@@ -673,7 +784,7 @@ export function chatRoutes(app: FastifyInstance) {
     const id = (req.params as { id: string }).id;
     const body = (req.body ?? {}) as { name?: unknown; data?: unknown };
     try {
-      const chat = getChat(user.id, id);
+      const chat = seeChat(user, id);
       const b64 = String(body.data ?? '').replace(/^data:[^,]*,/, '');
       if (!b64) return reply.code(400).send({ error: 'Send the file as {name, data} (base64)' });
       return saveChatFile(user.id, chat, String(body.name ?? 'file'), Buffer.from(b64, 'base64'));
@@ -691,7 +802,9 @@ export function chatRoutes(app: FastifyInstance) {
     const id = (req.params as { id: string }).id;
     const want = String(((req.body ?? {}) as { messageId?: unknown }).messageId ?? '');
     try {
-      const chat = getChat(user.id, id);
+      const chat = seeChat(user, id);
+      // R68: never a second turn on the same chat (it took over the first one's live view and Stop).
+      if (running.has(chat.id)) return reply.code(409).send({ error: 'This chat is still answering: wait until it is done, or press Stop' });
       const all = listMessages(user.id, chat.id);
       const idx = want ? all.findIndex((m) => m.id === want && m.role === 'user') : all.map((m) => m.role).lastIndexOf('user');
       if (idx < 0) return reply.code(404).send({ error: 'No message to answer again' });
@@ -713,7 +826,7 @@ export function chatRoutes(app: FastifyInstance) {
     const want = String(((req.body ?? {}) as { messageId?: unknown }).messageId ?? '');
     const auto = ((req.body ?? {}) as { auto?: unknown }).auto === true;
     try {
-      const chat = getChat(user.id, id);
+      const chat = seeChat(user, id);
       if (running.has(chat.id)) return reply.code(409).send({ error: 'Wait until the answer is done' });
       const all = listMessages(user.id, chat.id);
       const idx = want ? all.findIndex((m) => m.id === want && m.role === 'assistant') : all.map((m) => m.role).lastIndexOf('assistant');

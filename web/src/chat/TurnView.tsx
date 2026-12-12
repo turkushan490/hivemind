@@ -1,4 +1,4 @@
-import type { ChatEvent, ChatLevel, ChatMode, ChatStats, PictureGallery, PictureVerdictEvent, TurnTiming } from '@hivemind/shared';
+import type { ChatEvent, ChatLevel, ChatMode, ChatStats, PictureGallery, PictureVerdictEvent, RecalledMemory, TurnTiming } from '@hivemind/shared';
 import { CHAT_MODES, fmtDuration, pictureGallery, tidyMarkdown } from '@hivemind/shared';
 import { GalleryCard } from './GalleryCard';
 import { useState } from 'react';
@@ -28,6 +28,8 @@ interface Shaped {
   gallery?: PictureGallery;
   /** R51: the short closing, shown after the gallery. */
   closing?: string;
+  /** R69: the memories code put into this turn's context. */
+  memories?: RecalledMemory[];
   done: boolean;
 }
 
@@ -120,6 +122,9 @@ export function shape(events: ChatEvent[]): Shaped {
       case 'closing':
         s.closing = ev.text;
         break;
+      case 'memories':
+        s.memories = [...(s.memories ?? []), ...ev.items];
+        break;
       case 'ask':
         s.ask = { question: ev.question, buttons: ev.buttons };
         break;
@@ -183,6 +188,52 @@ function Thinking({ text, live }: { text: string; live?: boolean }) {
         {open ? '▾' : '▸'} Thinking{live ? '…' : ''} <span className="text-slate-600">({text.length} chars)</span>
       </button>
       {open && <pre className="max-h-64 overflow-auto whitespace-pre-wrap px-2 pb-2 text-slate-400">{text}</pre>}
+    </div>
+  );
+}
+
+const MEMORY_SOURCE: Record<RecalledMemory['source'], string> = { fact: 'Memory', archive: 'Archived chat', chat: 'Earlier chat' };
+
+/** R69: "🧠 used 3 memories" under the answer; opens to which ones (where from, the date, the text the model saw). */
+export function MemoriesLine({ items, inChat = true }: { items: RecalledMemory[]; inChat?: boolean }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="text-xs text-slate-500" data-testid="turn-memories">
+      <button className="rounded px-1 py-0.5 hover:bg-[#21262d] hover:text-slate-300" onClick={() => setOpen(!open)} aria-expanded={open} title="The memories HiveMind put into this answer">
+        🧠 used {items.length} {items.length === 1 ? 'memory' : 'memories'} {open ? '▾' : '▸'}
+      </button>
+      {open && (
+        <ul className="mt-1 space-y-1.5 border-l border-[#30363d] pl-2">
+          {items.map((m, i) => (
+            <li key={`${i}-${m.title}`} className="min-w-0">
+              <div className="flex flex-wrap items-baseline gap-x-1.5">
+                <span className="text-slate-400">{m.why === 'pictures' ? 'Picture preferences' : MEMORY_SOURCE[m.source]}</span>
+                {m.link ? (
+                  <a
+                    className="break-words text-indigo-300 hover:underline"
+                    href={m.link}
+                    onClick={(e) => {
+                      // An earlier chat opens right here in the chat page (no reload).
+                      const id = m.source === 'chat' ? new URLSearchParams(m.link!.split('?')[1] ?? '').get('chat') : null;
+                      if (!id || !inChat) return;
+                      e.preventDefault();
+                      window.dispatchEvent(new CustomEvent('hm:open-chat', { detail: { id } }));
+                    }}
+                  >
+                    {m.title}
+                  </a>
+                ) : (
+                  <span className="break-words text-slate-300">{m.title}</span>
+                )}
+                <span>{m.date}</span>
+                {m.space === 'unlocked' && <span title="From the unlocked space">🔓</span>}
+                {m.why === 'meaning' && <span title="Found by meaning, not by the same words">≈</span>}
+              </div>
+              <div className="line-clamp-3 whitespace-pre-wrap break-words text-slate-500">{m.text}</div>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -358,6 +409,7 @@ export function TurnView({
           <LinkText text={s.closing} />
         </div>
       )}
+      {s.memories && s.memories.length > 0 && <MemoriesLine items={s.memories} />}
       {s.error && (
         <div className="flex flex-wrap items-start gap-2 rounded-md border border-red-800 bg-red-950/40 p-2 text-xs text-red-200">
           {/* The reason wraps above the buttons when it is long (a phone squeezed it to one word per line). */}

@@ -149,7 +149,8 @@ export function MemoryPage({ active }: { active: boolean }) {
         {results && <button className="btn-ghost" onClick={() => { setResults(null); setQ(''); }}>Clear</button>}
       </div>
 
-      <div className="grid gap-3 md:grid-cols-[18rem_1fr]">
+      {/* minmax(0,1fr): on a phone a long archive name (one line, cut with …) stretched the page to 825px wide */}
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-3 md:grid-cols-[18rem_minmax(0,1fr)]">
         <div className="card max-h-[70vh] space-y-0.5 overflow-auto p-2">
           {!guest && (
             <div className="mb-1 space-y-0.5 border-b border-[#30363d] pb-1">

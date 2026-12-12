@@ -34,6 +34,7 @@ import {
 import { deleteSharesOfChat } from '../services/chatShares.js';
 import { archiveChat, listArchived, replaceSummary, restoreArchived, type ArchiveResult } from '../services/chatArchive.js';
 import { isUnlocked } from '../services/unlock.js';
+import { addToQueue, clearQueue, listQueue, removeFromQueue, shiftQueue } from '../services/chatQueue.js';
 import { saveChatFile } from '../services/chatFiles.js';
 
 /** Turns a thrown {statusCode, message} (from the store) into the API's error reply. */
@@ -171,7 +172,10 @@ export async function stopRunningTurn(chatId: string, maxMs = 15_000, by: 'user'
  * restart — with what it already did — so the chat shows "▶ Continue" instead of a turn that never ends. Waits at
  * most `ms` for the saves.
  */
+/** HiveMind is stopping: no queued message starts any more (they wait until the next start and a page asks). */
+let restarting = false;
 export async function stopAllTurns(ms = 4000): Promise<number> {
+  restarting = true;
   const n = running.size;
   for (const c of running.values()) c.abort(RESTART_STOP);
   if (saving.size) await Promise.race([Promise.allSettled([...saving]), new Promise((r) => setTimeout(r, ms).unref())]);
@@ -351,6 +355,32 @@ export async function streamTurn(
     res.write('data: [DONE]\n\n');
     res.end();
   }
+  // R68: the next message waiting for this chat goes out now (not for a shared link's guest).
+  if (!opts.onCutOff) void drainQueue(user, chat.id);
+}
+
+/** A reply nobody reads: a queued message runs on the server, and pages follow it through GET …/live. */
+const headlessReply = () =>
+  ({
+    hijack() {},
+    raw: { writeHead() {}, write: () => true, end() {}, on() {} },
+  }) as unknown as FastifyReply;
+
+/** R68: runs the first message waiting for this chat, when the chat is idle. Never throws. */
+export async function drainQueue(user: User, chatId: string): Promise<void> {
+  try {
+    if (running.has(chatId) || restarting) return;
+    await savedOf.get(chatId);
+    if (running.has(chatId)) return;
+    const chat = getChat(user.id, chatId);
+    const next = shiftQueue(chat.id);
+    if (!next) return;
+    const history = agentHistory(listMessages(user.id, chat.id));
+    const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: next.text, ...(next.images.length && { images: next.images }), ...(next.files.length && { meta: { files: next.files } }) });
+    await streamTurn({ user } as unknown as FastifyRequest, headlessReply(), chat, userMsg, history, { user });
+  } catch (e) {
+    logError({ source: 'server', message: `Chat queue: ${(e as Error).message}`, userId: user.id });
+  }
 }
 
 /** Summarise everything but the last `keep` messages into a stored 'summary' message. Undefined: too little to do. */
@@ -433,8 +463,57 @@ export function chatRoutes(app: FastifyInstance) {
   app.get('/api/chats/:id/live', { preHandler: requireUser }, async (req, reply) => {
     try {
       const chat = seeChat(req.user!, (req.params as { id: string }).id);
-      const turn = liveTurns.get(chat.id);
-      if (!turn) return reply.code(204).send();
+      return attachLive(reply, chat.id);
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /** R68: the messages waiting for this chat's answer to end (kept on the server). An idle chat sends the first now. */
+  app.get('/api/chats/:id/queue', { preHandler: requireUser }, async (req, reply) => {
+    try {
+      const chat = seeChat(req.user!, (req.params as { id: string }).id);
+      if (!running.has(chat.id) && listQueue(chat.id).length) void drainQueue(req.user!, chat.id);
+      return { queue: listQueue(chat.id), running: running.has(chat.id) };
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /** R68: a message typed while the answer runs: it waits on the server and goes out when the answer ends. */
+  app.post('/api/chats/:id/queue', { preHandler: requireUser, bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
+    const user = req.user!;
+    const body = (req.body ?? {}) as { text?: unknown; images?: unknown; files?: unknown };
+    try {
+      const chat = seeChat(user, (req.params as { id: string }).id);
+      const text = String(body.text ?? '').trim();
+      const files = messageFiles(user, chat, body.files);
+      const raw = Array.isArray(body.images) ? (body.images as unknown[]).filter((x) => typeof x === 'string').map(String) : [];
+      if (!text && !raw.length && !files.length) return reply.code(400).send({ error: 'Send some text (or a picture or file)' });
+      addToQueue(chat.id, { text, images: await savePictures(user, chat, raw), files });
+      if (!running.has(chat.id)) void drainQueue(user, chat.id);
+      return { queue: listQueue(chat.id), running: running.has(chat.id) };
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  app.delete('/api/chats/:id/queue/:qid', { preHandler: requireUser }, async (req, reply) => {
+    try {
+      const { id, qid } = req.params as { id: string; qid: string };
+      const chat = seeChat(req.user!, id);
+      removeFromQueue(chat.id, qid);
+      return { queue: listQueue(chat.id) };
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /** Attach to the answer this chat is working on (replay so far, then follow); 204 when none runs. */
+  function attachLive(reply: FastifyReply, chatId: string, first?: { type: 'queued'; queue: ReturnType<typeof listQueue> }) {
+    {
+      const turn = liveTurns.get(chatId);
+      if (!turn) return first ? reply.send({ queued: true, queue: first.queue }) : reply.code(204).send();
       reply.hijack();
       const res = reply.raw;
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
@@ -449,6 +528,7 @@ export function chatRoutes(app: FastifyInstance) {
           turn.subs.delete(write);
         }
       };
+      if (first) res.write(`data: ${JSON.stringify(first)}\n\n`);
       for (const ev of turn.events) write(ev);
       turn.subs.add(write);
       const ping = setInterval(() => open && res.write(': working\n\n'), 10_000);
@@ -457,10 +537,9 @@ export function chatRoutes(app: FastifyInstance) {
         clearInterval(ping);
         turn.subs.delete(write);
       });
-    } catch (e) {
-      return bad(reply, e);
+      return reply;
     }
-  });
+  }
 
   /**
    * Compact the chat: older messages are summarised into one 'summary' message the agent reads instead of them (they
@@ -537,7 +616,10 @@ export function chatRoutes(app: FastifyInstance) {
   /** Start a chat from a preset. Body: {preset?, lock?, title?}. */
   app.post('/api/chats', { preHandler: requireUser }, async (req, reply) => {
     try {
-      return createChat(req.user!.id, (req.body ?? {}) as Record<string, unknown>);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      // R65: an unlocked chat is made only with unlock mode on (never with an API token).
+      if (body.lock === 'unlocked' && !isUnlocked(req.user!)) return reply.code(403).send({ error: 'Turn on unlock mode first' });
+      return createChat(req.user!.id, body);
     } catch (e) {
       return bad(reply, e);
     }
@@ -631,6 +713,7 @@ export function chatRoutes(app: FastifyInstance) {
       const q = req.query as { artifacts?: string; only?: string };
       const only = q.only !== undefined ? q.only.split(',').filter(Boolean) : undefined;
       const gone = deleteChat(req.user!.id, (req.params as { id: string }).id, { deleteArtifacts: q.artifacts === '1' || only !== undefined, ...(only && { only }) });
+      if (only === undefined) clearQueue((req.params as { id: string }).id);
       if (only === undefined) unmirrorChat(req.user!, (req.params as { id: string }).id);
       return { ok: true, ...gone };
     } catch (e) {
@@ -663,6 +746,14 @@ export function chatRoutes(app: FastifyInstance) {
     // The previous answer still runs (a nudge or retry of the old task): it stops, this message is the new intent.
     // R41: a "stop" message is the user's Stop: it also ends the picture jobs that outlived their turn.
     const stopWord = isStopMessage(text);
+    // R68: a message while the answer still runs never stops it (a chat switch or a reconnect left the page thinking it
+    // was idle, and the next message stopped a running turn): it waits in this chat's line on the server, and the stream
+    // follows the running answer; the message goes out as soon as it ends. Only Stop or a stop word stops it.
+    if (!stopWord && running.has(chat.id)) {
+      addToQueue(chat.id, { text, images, files });
+      if (!running.has(chat.id)) void drainQueue(user, chat.id);
+      return attachLive(reply, chat.id, { type: 'queued', queue: listQueue(chat.id) });
+    }
     await stopRunningTurn(chat.id, 15_000, stopWord ? 'user' : 'new-message');
     if (stopWord) stopChatWork(chat.id, stopReason('user'));
     let history = agentHistory(listMessages(user.id, chat.id));
@@ -706,6 +797,8 @@ export function chatRoutes(app: FastifyInstance) {
     const want = String(((req.body ?? {}) as { messageId?: unknown }).messageId ?? '');
     try {
       const chat = seeChat(user, id);
+      // R68: never a second turn on the same chat (it took over the first one's live view and Stop).
+      if (running.has(chat.id)) return reply.code(409).send({ error: 'This chat is still answering: wait until it is done, or press Stop' });
       const all = listMessages(user.id, chat.id);
       const idx = want ? all.findIndex((m) => m.id === want && m.role === 'user') : all.map((m) => m.role).lastIndexOf('user');
       if (idx < 0) return reply.code(404).send({ error: 'No message to answer again' });

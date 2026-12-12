@@ -32,17 +32,20 @@ function sseEvents(body: string): ChatEvent[] {
 
 describe('chat store + API', () => {
   it('creates, lists (pinned first), renames, pins, locks and trashes a chat', async () => {
-    const c1 = (await api('a', 'POST', '/api/chats', { preset: 'agent', lock: 'unlocked' })).json() as Chat;
-    expect(c1).toMatchObject({ preset: 'agent', lock: 'unlocked', title: 'New chat', attachments: [], artifacts: [] });
+    // R65: an API token can never make or open an unlocked chat (only a screen with unlock mode on).
+    expect((await api('a', 'POST', '/api/chats', { preset: 'agent', lock: 'unlocked' })).statusCode).toBe(403);
+    const c1 = (await api('a', 'POST', '/api/chats', { preset: 'agent' })).json() as Chat;
+    expect(c1).toMatchObject({ preset: 'agent', lock: 'locked', title: 'New chat', attachments: [], artifacts: [] });
     const c2 = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
     expect(c2.lock).toBe('locked'); // default
     expect(c2.preset).toBe('chat');
 
     // Rename + pin + lock via PATCH.
-    await api('a', 'PATCH', `/api/chats/${c2.id}`, { title: 'Second', pinned: true, lock: 'unlocked' });
+    expect((await api('a', 'PATCH', `/api/chats/${c2.id}`, { lock: 'unlocked' })).statusCode).toBe(403);
+    await api('a', 'PATCH', `/api/chats/${c2.id}`, { title: 'Second', pinned: true });
     const list = ((await api('a', 'GET', '/api/chats')).json() as { chats: Chat[] }).chats;
     expect(list.map((c) => c.id)).toEqual([c2.id, c1.id]); // pinned first
-    expect(list[0]).toMatchObject({ title: 'Second', pinned: true, lock: 'unlocked' });
+    expect(list[0]).toMatchObject({ title: 'Second', pinned: true, lock: 'locked' });
 
     // Unknown preset falls back to 'chat'.
     const c3 = (await api('a', 'POST', '/api/chats', { preset: 'bogus' })).json() as Chat;

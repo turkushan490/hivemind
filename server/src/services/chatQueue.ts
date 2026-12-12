@@ -1,0 +1,58 @@
+// R68: messages typed while a chat's answer runs wait in line ON THE SERVER, per chat: they survive switching chats or
+// tabs, a reload and a phone that sleeps, and the next one goes out as soon as that chat's answer ends.
+import type { ChatFile } from '@hivemind/shared';
+import { randomUUID } from 'node:crypto';
+import { db, getSetting, setSetting } from '../db/index.js';
+
+export interface QueuedMessage {
+  id: string;
+  text: string;
+  /** Saved picture paths (data-folder paths). */
+  images: string[];
+  /** Files from the PC, already saved in the chat's files. */
+  files: ChatFile[];
+  at: string;
+}
+
+/** At most this many waiting messages per chat. */
+export const QUEUE_MAX = 20;
+
+const key = (chatId: string) => `chatqueue:${chatId}`;
+
+export function listQueue(chatId: string): QueuedMessage[] {
+  try {
+    const v = JSON.parse(getSetting(key(chatId)) ?? '[]') as QueuedMessage[];
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
+
+function save(chatId: string, list: QueuedMessage[]) {
+  if (list.length) setSetting(key(chatId), JSON.stringify(list));
+  else db.prepare('DELETE FROM settings WHERE key = ?').run(key(chatId));
+}
+
+export function addToQueue(chatId: string, m: { text: string; images?: string[]; files?: ChatFile[] }): QueuedMessage {
+  const list = listQueue(chatId);
+  if (list.length >= QUEUE_MAX) throw Object.assign(new Error(`At most ${QUEUE_MAX} messages can wait for one chat`), { statusCode: 409 });
+  const item: QueuedMessage = { id: randomUUID(), text: m.text, images: m.images ?? [], files: m.files ?? [], at: new Date().toISOString() };
+  save(chatId, [...list, item]);
+  return item;
+}
+
+export function removeFromQueue(chatId: string, id: string): boolean {
+  const list = listQueue(chatId);
+  const rest = list.filter((m) => m.id !== id);
+  save(chatId, rest);
+  return rest.length !== list.length;
+}
+
+/** Takes the first waiting message off the line. */
+export function shiftQueue(chatId: string): QueuedMessage | undefined {
+  const [first, ...rest] = listQueue(chatId);
+  if (first) save(chatId, rest);
+  return first;
+}
+
+export const clearQueue = (chatId: string) => save(chatId, []);

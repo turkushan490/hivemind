@@ -537,6 +537,20 @@ export const MIGRATIONS: string[] = [
   );
   ALTER TABLE error_log ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
   `,
+  `
+  -- R69: memory search by meaning. One vector per piece of memory (a fact, a line of a fact file, a part of an archived
+  -- or older chat) per embedding model; hash = the piece's text, so a changed piece is embedded again.
+  CREATE TABLE memory_vectors (
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    model TEXT NOT NULL,
+    space TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    vec BLOB NOT NULL,
+    PRIMARY KEY (owner_id, key, model)
+  );
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

@@ -9,6 +9,9 @@ import { baseUrlOf, listImageModels } from '../agent/chatImages.js';
 import { HIVEMIND_LORA_DIR, hivemindLoras } from '../agent/loraDownload.js';
 import { familyOf } from '../agent/picturePlan.js';
 import { NO_TOOLS, forgetNoTools, noToolsEntries, parseNoTools, type NoToolsEntry } from '../agent/noTools.js';
+import { indexMemory, indexStatus, memorySearchSettings, setMemorySearchSettings, vectorCounts } from '../services/memoryRecall.js';
+import { memoryEmbedder, recallFor } from '../agent/chatAgentDeps.js';
+import { isUnlocked } from '../services/unlock.js';
 
 /** The owner's optional Civitai API key (for LoRAs that need a login to download), stored encrypted. */
 export function civitaiKey(ownerId: string): string | undefined {
@@ -67,6 +70,34 @@ export function chatSettingsRoutes(app: FastifyInstance) {
     const key = String(((req.body ?? {}) as { key?: unknown }).key ?? '').trim().slice(0, 200);
     setSetting(`chat.civitaiKey.${req.user!.id}`, key ? encrypt(key) : '');
     return { hasKey: !!key };
+  });
+
+  // R69: Memory search — the embedding model (Ollama, on the CPU), how much is indexed, Rebuild, and a test search.
+  const memorySearchState = (userId: string) => {
+    const s = memorySearchSettings(userId);
+    const st = indexStatus(userId);
+    return { ...s, vectors: vectorCounts(userId).find((c) => c.model === s.model)?.count ?? 0, running: st.running, last: st.last };
+  };
+  app.get('/api/chat/memory-search', { preHandler: requireUser }, async (req) => memorySearchState(req.user!.id));
+  app.put('/api/chat/memory-search', { preHandler: requireUser }, async (req, reply) => {
+    try {
+      setMemorySearchSettings(req.user!.id, (req.body ?? {}) as { model?: unknown });
+    } catch (e) {
+      return reply.code(400).send({ error: (e as Error).message });
+    }
+    if (memorySearchSettings(req.user!.id).model) void indexMemory(req.user!.id, memoryEmbedder(req.user!.id)).catch(() => {});
+    return memorySearchState(req.user!.id);
+  });
+  app.post('/api/chat/memory-search/rebuild', { preHandler: requireUser }, async (req, reply) => {
+    if (!memorySearchSettings(req.user!.id).model) return reply.code(400).send({ error: 'Pick an embedding model first' });
+    void indexMemory(req.user!.id, memoryEmbedder(req.user!.id), { rebuild: true }).catch(() => {});
+    return memorySearchState(req.user!.id);
+  });
+  // A test search: what a chat would get for this text (a locked chat's view unless the user is unlocked).
+  app.get('/api/chat/memory-search/try', { preHandler: requireUser }, async (req) => {
+    const q = String((req.query as { q?: string }).q ?? '').slice(0, 500);
+    const lock = isUnlocked(req.user! as Parameters<typeof isUnlocked>[0]) ? 'unlocked' : 'locked';
+    return { items: q.trim() ? await recallFor(req.user!.id, lock, q) : [] };
   });
 
   // "Back to defaults" (an empty field can't do it: empty means "keep what is there").

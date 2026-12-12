@@ -12,7 +12,7 @@
 //   5. make    — for pictures: each ```prompt block becomes a picture (FLUX.2 Klein, keeping the user's character).
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
 import { randomUUID } from 'node:crypto';
-import type { AgentPhase, Chat, PictureRecipe, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
+import type { AgentPhase, Chat, PictureRecipe, RecalledMemory, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
 import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished } from '@hivemind/shared';
 import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
@@ -42,6 +42,7 @@ import {
 } from './pictureRecipe.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
 import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
+import { recallBlock } from '../services/recallBlock.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -291,6 +292,11 @@ export interface ChatAgentDeps {
     search(ownerId: string, lock: 'locked' | 'unlocked', query: string): { id: string; title: string; path: string; where: string; snippet: string }[];
     read(ownerId: string, lock: 'locked' | 'unlocked', idOrPath: string): string | undefined;
   };
+  /**
+   * R69: code pulls the best matching memories into every turn (facts, nightly/Extract finds, preferences, archived and
+   * older chats; by words, typos, Dutch/English and meaning). Only what this chat's lock may see.
+   */
+  recall?(ownerId: string, lock: 'locked' | 'unlocked', text: string, o: { chatId?: string; topic?: string; pictures?: boolean }): Promise<RecalledMemory[]>;
   /** Where a turn keeps what it already did, so a retry after a stop, crash or restart goes on instead of starting over. */
   progress?: ProgressStore;
 }
@@ -3718,6 +3724,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     } catch {
       memoryNote = '';
     }
+    // R69: code pulls the best matching memories into the context itself (a 4B rarely calls memory_read or
+    // archive_search): facts, preferences, archived and older chats; picture turns always get the picture preferences.
+    if (deps.recall)
+      try {
+        const recalled = await deps.recall(ownerId, lock, workText, { chatId: chat.id, topic: chat.title, pictures: plan.action === 'images' || !!plan.intents?.includes('pictures') });
+        if (recalled.length) {
+          memoryNote += `\n\n${recallBlock(recalled)}`;
+          yield { type: 'memories', items: recalled };
+        }
+      } catch {
+        /* memory never breaks a turn */
+      }
     // No fixed step count per mode: the agent keeps its own to-do list and stops when it is done, or after 3 steps in a
     // row without progress (then it asks). This is only an emergency cap against endless loops.
     const maxSteps = deps.maxSteps ?? 150;

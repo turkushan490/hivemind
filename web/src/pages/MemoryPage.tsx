@@ -35,9 +35,18 @@ export function MemoryPage({ active }: { active: boolean }) {
     const space = u.get('chatmem');
     return space === 'locked' || space === 'unlocked' ? { space, fact: u.get('fact') ?? undefined } : undefined;
   });
+  // R69: a link like ?tab=memory&archive=chat-archive/2026-12/x.md&space=locked (a "🧠 used N memories" line) opens
+  // that archived chat's summary (an unlocked one only while unlocked).
+  const linkedArchive = useRef<{ path: string; space: string } | undefined>(
+    (() => {
+      const u = new URLSearchParams(location.search);
+      const path = u.get('archive');
+      return path ? { path, space: u.get('space') === 'unlocked' ? 'unlocked' : 'locked' } : undefined;
+    })(),
+  );
   const [view, setView] = useState<'files' | 'chatmem' | 'archive'>(linked ? 'chatmem' : 'files');
   const [focusFact, setFocusFact] = useState(linked?.fact);
-  const wantHidden = useRef(linked?.space === 'unlocked');
+  const wantHidden = useRef(linked?.space === 'unlocked' || linkedArchive.current?.space === 'unlocked');
   const hidden = unlock.unlocked && hiddenOn;
   useEffect(() => {
     if (!unlock.unlocked) {
@@ -77,6 +86,13 @@ export function MemoryPage({ active }: { active: boolean }) {
     setDirty(false);
     api<{ versions: Version[] }>(`/api/memory-files/versions?path=${encodeURIComponent(path)}${spq}`, { quiet: true }).then((v) => setVersions(v.versions)).catch(() => setVersions([]));
   };
+  useEffect(() => {
+    const l = linkedArchive.current;
+    if (!active || !l || (l.space === 'unlocked') !== hidden) return;
+    linkedArchive.current = undefined;
+    void open(l.path);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, hidden]);
   const save = async () => {
     if (!sel) return;
     await api(`/api/memory-files`, { method: 'PUT', body: { path: sel, text, ...sp } }).catch(() => {});

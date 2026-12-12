@@ -1,10 +1,11 @@
-import type { ChatLevel, ChatModelSettings, ModelInfo, ProviderInfo } from '@hivemind/shared';
+import type { ChatLevel, ChatModelSettings, ModelInfo, ProviderInfo, RecalledMemory } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { ModelPicker } from '../components/ModelPicker';
 import { PictureCheckCard } from '../components/PictureCheckCard';
 import { toast } from '../notify';
 import { useUnlock } from '../unlock';
+import { MemoriesLine } from '../chat/TurnView';
 
 const LEVELS: { id: ChatLevel; label: string; hint: string }[] = [
   { id: 'easy', label: 'Easy', hint: 'small talk, short questions: a small fast model' },
@@ -133,6 +134,7 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
         </div>
       ))}
       <NightlyMemory active={active} />
+      <MemorySearch active={active} models={models} providers={providers} />
       <NoToolsList active={active} />
       <PictureCheckCard active={active} />
       <ImageSettings settings={settings} providers={providers} save={save} />
@@ -369,6 +371,91 @@ export function NightlyMemory({ active }: { active: boolean }) {
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+interface MemorySearchState {
+  model: string;
+  vectors: number;
+  running: boolean;
+  last?: { at: string; result: { indexed: number; total: number; model: string; error?: string } };
+}
+
+/** R69: Memory search — the embedding model (Ollama, on the CPU), Rebuild memory search, and a try-it search. */
+export function MemorySearch({ active, models, providers }: { active: boolean; models: ModelInfo[]; providers: ProviderInfo[] }) {
+  const [st, setSt] = useState<MemorySearchState>();
+  const [q, setQ] = useState('');
+  const [found, setFound] = useState<RecalledMemory[]>();
+  const load = () => api<MemorySearchState>('/api/chat/memory-search', { quiet: true }).then(setSt, () => {});
+  useEffect(() => {
+    if (active) void load();
+  }, [active]);
+  useEffect(() => {
+    if (!st?.running) return;
+    const t = setInterval(() => void load(), 3000);
+    return () => clearInterval(t);
+  }, [st?.running]);
+  if (!st) return null;
+  const save = async (model: string) => {
+    try {
+      setSt(await api<MemorySearchState>('/api/chat/memory-search', { method: 'PUT', body: { model } }));
+      toast(model ? 'Memory search model saved — indexing your memory on the CPU' : 'Memory search: words only', 'ok');
+    } catch {}
+  };
+  const rebuild = async () => {
+    try {
+      setSt(await api<MemorySearchState>('/api/chat/memory-search/rebuild', { method: 'POST' }));
+      toast('Rebuilding memory search…', 'ok');
+    } catch {}
+  };
+  const tryIt = async () => {
+    try {
+      setFound((await api<{ items: RecalledMemory[] }>(`/api/chat/memory-search/try?q=${encodeURIComponent(q)}`)).items);
+    } catch {}
+  };
+  const embedModels = models.filter((m) => /embed|bge|minilm|e5|gte|arctic|paraphrase|mxbai|nomic/i.test(m.model));
+  return (
+    <div className="space-y-2 border-t border-[#30363d] pt-3" data-testid="memory-search">
+      <h3 className="text-sm font-semibold text-slate-300">Memory search</h3>
+      <p className="text-xs text-slate-400">
+        Before every answer HiveMind looks in your saved memories, archived chats and older chats for what fits the message (words, typos, Dutch and English) and puts the best few in — shown as
+        &quot;🧠 used N memories&quot; under the answer. Pick a small embedding model on Ollama (e.g. nomic-embed-text, bge-m3 for Dutch + English) to also find things by meaning; it runs on the CPU
+        so it never takes the GPU. Empty: words only. Locked chats never see unlocked memories.
+      </p>
+      <ModelPicker
+        models={embedModels.length ? embedModels : models}
+        providers={providers}
+        value={st.model || undefined}
+        defaultOpen={false}
+        optional
+        storeKey="chatsettings.embed"
+        placeholder="Words only (no embedding model)"
+        onChangeId={(id) => void save(id ?? '')}
+      />
+      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+        <span>
+          {st.model ? `${st.vectors} piece${st.vectors === 1 ? '' : 's'} indexed` : 'Word search only'}
+          {st.running && ' · indexing…'}
+          {st.last?.result.error && <span className="text-amber-300"> · {st.last.result.error}</span>}
+        </span>
+        <button className="btn px-3 py-1 text-xs" disabled={!st.model || st.running} onClick={() => void rebuild()}>
+          {st.running ? 'Indexing…' : 'Rebuild memory search'}
+        </button>
+      </div>
+      <form
+        className="flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (q.trim()) void tryIt();
+        }}
+      >
+        <input className="input min-w-0 flex-1 py-1 text-sm" placeholder="Try it: e.g. aardappelen" value={q} onChange={(e) => setQ(e.target.value)} />
+        <button className="btn px-3 py-1 text-xs" disabled={!q.trim()}>
+          Search
+        </button>
+      </form>
+      {found && (found.length ? <MemoriesLine items={found} inChat={false} /> : <p className="text-xs text-slate-500">Nothing found.</p>)}
     </div>
   );
 }

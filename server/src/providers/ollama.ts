@@ -61,6 +61,21 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
       }
     },
 
+    // R69: memory search vectors. num_gpu 0: the embedding model runs on the CPU, so it never pushes the chat model
+    // or ComfyUI off the GPU.
+    async embed(model: string, input: string[], signal?: AbortSignal): Promise<number[][]> {
+      const res = await fetch(`${base}/api/embed`, {
+        method: 'POST',
+        signal: signal ?? AbortSignal.timeout(120_000),
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: localName(model), input, truncate: true, keep_alive: '30m', options: { num_gpu: 0 } }),
+      });
+      await checkResponse(res, `Ollama embed ${model}`);
+      const data = (await res.json()) as { embeddings?: number[][] };
+      if (!Array.isArray(data.embeddings) || data.embeddings.length !== input.length) throw new ProviderError(`Ollama embed ${model}: no embeddings came back (is it an embedding model?)`);
+      return data.embeddings;
+    },
+
     async warm(model: string, keep: string, numCtx?: number) {
       if (isDeskModel(localName(model))) (keep = DESK_KEEP_ALIVE), (numCtx = DESK_NUM_CTX);
       else if (sharesDeskRunner(localName(model), cfg.cpuOnly)) numCtx = DESK_NUM_CTX;

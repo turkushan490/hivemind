@@ -204,7 +204,9 @@ export function ChatPage({ active }: { active: boolean }) {
 
   useEffect(() => {
     if (!chats || current) return;
-    const pick = chats.find((c) => c.id === currentId) ?? chats[0];
+    // R69: ?tab=chat&chat=<id> (an earlier chat from a "🧠 used N memories" line) opens that chat.
+    const linked = new URLSearchParams(location.search).get('chat');
+    const pick = (linked && chats.find((c) => c.id === linked)) || chats.find((c) => c.id === currentId) || chats[0];
     if (pick) void openChat(pick.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chats]);

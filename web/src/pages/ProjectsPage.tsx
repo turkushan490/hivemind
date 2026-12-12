@@ -34,6 +34,8 @@ type Sort = keyof typeof SORTS;
 /** The "No folder" group (projects in none of your folders). */
 const LOOSE = '';
 const DRAG_TYPE = 'application/x-hivemind-project';
+/** The "Archived" section (R57): archived projects, shown only when switched on. */
+const ARCHIVED = '__archived';
 
 /**
  * Projects: folders of files that stay between runs (a website). The overview groups them in your own folders
@@ -146,6 +148,9 @@ function Overview({
   const [view, setView] = useStored<'cards' | 'list'>('projects.view', 'cards');
   const [closed, setClosed] = useStored<string[]>('projects.closedFolders', []);
   const [dropOn, setDropOn] = useState<string | null>(null);
+  // R57: select many (the chat list's 🗄 Archive pick pattern): tick cards, then archive / delete / move them all.
+  const [pick, setPick] = useState<Set<string> | null>(null);
+  const [showArchived, setShowArchived] = useStored<boolean>('projects.showArchived', false);
   const names = useMemo(() => new Map(folders.map((f) => [f.id, f.name])), [folders]);
 
   const groups = useMemo(() => {
@@ -160,10 +165,47 @@ function Overview({
         : sort === 'created'
           ? b.createdAt.localeCompare(a.createdAt)
           : b.updatedAt.localeCompare(a.updatedAt);
-    const all = [...folders.map((f) => ({ id: f.id, name: f.name })), { id: LOOSE, name: 'No folder' }].map((g) => ({ ...g, items: hits.filter((p) => known(p) === g.id).sort(order) }));
+    const live = hits.filter((p) => !p.archived);
+    const all = [...folders.map((f) => ({ id: f.id, name: f.name })), { id: LOOSE, name: 'No folder' }].map((g) => ({ ...g, items: live.filter((p) => known(p) === g.id).sort(order) }));
     // A search shows only folders with matches; otherwise empty folders show too (to drop projects in).
-    return words.length ? all.filter((g) => g.items.length) : all.filter((g) => g.id !== LOOSE || g.items.length || folders.length);
-  }, [projects, folders, names, q, sort]);
+    const shown = words.length ? all.filter((g) => g.items.length) : all.filter((g) => g.id !== LOOSE || g.items.length || folders.length);
+    // Archived projects: one section at the end, hidden until "Archived" is switched on.
+    const archived = hits.filter((p) => p.archived).sort(order);
+    return showArchived && archived.length ? [...shown, { id: ARCHIVED, name: 'Archived', items: archived }] : shown;
+  }, [projects, folders, names, q, sort, showArchived]);
+  const archivedCount = projects.filter((p) => p.archived).length;
+  const visible = groups.flatMap((g) => g.items);
+
+  const tick = (id: string, on: boolean) =>
+    setPick((p) => {
+      const n = new Set(p ?? []);
+      if (on) n.add(id);
+      else n.delete(id);
+      return n;
+    });
+  const tickAll = (ids: string[]) =>
+    setPick((p) => {
+      const n = new Set(p ?? []);
+      const allIn = ids.every((id) => n.has(id));
+      for (const id of ids) if (allIn) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const bulk = async (action: 'archive' | 'restore' | 'delete' | 'move', folderId?: string, only?: string[]) => {
+    const ids = only ?? [...(pick ?? [])];
+    if (!ids.length) return;
+    if (action === 'delete' && !confirm(`Delete ${ids.length} project${ids.length === 1 ? '' : 's'}? Their files are removed for good (folders of other apps stay on disk).`)) return;
+    try {
+      const r = await api<{ done: number; failed: { id: string; error: string }[] }>('/api/projects/bulk', { body: { ids, action, ...(action === 'move' && { folderId: folderId || null }) } });
+      const verb = { archive: 'archived', restore: 'restored', delete: 'deleted', move: 'moved' }[action];
+      toast(`${r.done} project${r.done === 1 ? '' : 's'} ${verb}${r.failed.length ? ` · ${r.failed.length} could not: ${r.failed[0].error}` : ''}`, r.failed.length ? undefined : 'ok');
+      setPick(null);
+      reload();
+    } catch {}
+  };
+  // Ticked live projects can be archived, ticked archived ones restored: each button acts on its own kind only.
+  const pickedLive = projects.filter((p) => !p.archived && pick?.has(p.id)).map((p) => p.id);
+  const pickedArchived = projects.filter((p) => p.archived && pick?.has(p.id)).map((p) => p.id);
 
   const newFolder = async () => {
     const name = prompt('New folder name', '');
@@ -228,6 +270,14 @@ function Overview({
           ))}
         </div>
         <span className="ml-auto" />
+        {archivedCount > 0 && (
+          <button className={`btn-ghost px-3 py-1 text-sm ${showArchived ? 'bg-[#21262d] text-slate-100' : ''}`} aria-pressed={showArchived} onClick={() => setShowArchived(!showArchived)} title="Show or hide archived projects">
+            🗄 Archived ({archivedCount})
+          </button>
+        )}
+        <button className={`btn-ghost px-3 py-1 text-sm ${pick ? 'bg-[#21262d] text-slate-100' : ''}`} aria-pressed={!!pick} onClick={() => setPick((p) => (p ? null : new Set()))}>
+          ☑ Select
+        </button>
         <button className="btn-ghost px-3 py-1 text-sm" onClick={newFolder}>
           ＋ New folder
         </button>
@@ -235,12 +285,51 @@ function Overview({
           ＋ New project
         </button>
       </div>
+      {pick && (
+        <div className="sticky top-0 z-10 space-y-1 rounded-md border border-[#30363d] bg-[#0d1117] p-2 text-xs" data-testid="projects-pick">
+          <p className="text-slate-400">Tick projects (or a folder&apos;s “Select all”), then archive, move or delete them all at once. Archived projects wait under 🗄 Archived and can be restored.</p>
+          <div className="flex flex-wrap items-center gap-1">
+            <button className="btn-ghost px-2 py-1 text-xs" disabled={!visible.length} onClick={() => setPick(visible.every((p) => pick.has(p.id)) ? new Set() : new Set(visible.map((p) => p.id)))}>
+              {visible.length && visible.every((p) => pick.has(p.id)) ? 'Select none' : `Select all (${visible.length})`}
+            </button>
+            <button className="btn px-2 py-1 text-xs" disabled={!pickedLive.length} onClick={() => void bulk('archive', undefined, pickedLive)}>
+              🗄 Archive ({pickedLive.length})
+            </button>
+            {pickedArchived.length > 0 && (
+              <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void bulk('restore', undefined, pickedArchived)}>
+                ↺ Restore ({pickedArchived.length})
+              </button>
+            )}
+            <select
+              className="input w-auto max-w-44 py-1 text-xs"
+              aria-label="Move ticked projects to folder"
+              disabled={!pick.size}
+              value=""
+              onChange={(e) => e.target.value && void bulk('move', e.target.value === '-' ? '' : e.target.value)}
+            >
+              <option value="">Move to folder…</option>
+              <option value="-">No folder</option>
+              {folders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  📁 {f.name}
+                </option>
+              ))}
+            </select>
+            <button className="btn-ghost px-2 py-1 text-xs text-red-300" disabled={!pick.size} onClick={() => void bulk('delete')}>
+              Delete ({pick.size})
+            </button>
+            <button className="btn-ghost px-2 py-1 text-xs" onClick={() => setPick(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       {q && groups.length === 0 && <p className="text-sm text-slate-500">Nothing matches “{q}”.</p>}
       {groups.map((g) => {
         const key = g.id || '-';
         const shut = !q && closed.includes(key);
         return (
-          <section key={key} className={`rounded-md border ${dropOn === g.id ? 'border-indigo-400 bg-indigo-950/30' : 'border-transparent'}`} {...dragProps(g.id)}>
+          <section key={key} className={`rounded-md border ${dropOn === g.id ? 'border-indigo-400 bg-indigo-950/30' : 'border-transparent'}`} {...(g.id === ARCHIVED ? {} : dragProps(g.id))}>
             <div className="group flex min-h-8 items-center gap-2 rounded px-1 hover:bg-[#161b22]">
               <button
                 className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-semibold tracking-wide text-slate-400 uppercase"
@@ -249,10 +338,15 @@ function Overview({
                 onClick={() => setClosed(shut ? closed.filter((f) => f !== key) : [...closed, key])}
               >
                 <span className="w-3">{shut ? '▸' : '▾'}</span>
-                <span className="truncate">{g.id ? `📁 ${g.name}` : g.name}</span>
+                <span className="truncate">{g.id === ARCHIVED ? `🗄 ${g.name}` : g.id ? `📁 ${g.name}` : g.name}</span>
                 <span className="font-normal text-slate-600">{g.items.length}</span>
               </button>
-              {g.id && (
+              {pick && g.items.length > 0 && (
+                <button className="btn-ghost shrink-0 px-2 py-0.5 text-xs" onClick={() => tickAll(g.items.map((p) => p.id))}>
+                  {g.items.every((p) => pick.has(p.id)) ? 'Select none' : 'Select all'}
+                </button>
+              )}
+              {g.id && g.id !== ARCHIVED && (
                 <span className="flex gap-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
                   <button className="btn-ghost px-2 py-0.5 text-xs" onClick={() => renameFolder(g)}>
                     Rename
@@ -269,13 +363,13 @@ function Overview({
               ) : view === 'cards' ? (
                 <div className="grid gap-2 p-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                   {g.items.map((p) => (
-                    <ProjectItem key={p.id} p={p} folders={folders} onOpen={onOpen} onMove={onMove} card />
+                    <ProjectItem key={p.id} p={p} folders={folders} onOpen={onOpen} onMove={onMove} card picked={pick ? pick.has(p.id) : undefined} onPick={tick} />
                   ))}
                 </div>
               ) : (
                 <div className="divide-y divide-[#21262d] p-1">
                   {g.items.map((p) => (
-                    <ProjectItem key={p.id} p={p} folders={folders} onOpen={onOpen} onMove={onMove} />
+                    <ProjectItem key={p.id} p={p} folders={folders} onOpen={onOpen} onMove={onMove} picked={pick ? pick.has(p.id) : undefined} onPick={tick} />
                   ))}
                 </div>
               ))}
@@ -286,7 +380,25 @@ function Overview({
   );
 }
 
-function ProjectItem({ p, folders, onOpen, onMove, card }: { p: Project; folders: ProjectFolder[]; onOpen: (p: Project) => void; onMove: (p: Project, folderId: string) => void; card?: boolean }) {
+function ProjectItem({
+  p,
+  folders,
+  onOpen,
+  onMove,
+  card,
+  picked,
+  onPick,
+}: {
+  p: Project;
+  folders: ProjectFolder[];
+  onOpen: (p: Project) => void;
+  onMove: (p: Project, folderId: string) => void;
+  card?: boolean;
+  /** Select mode: ticked or not (undefined: not in select mode). */
+  picked?: boolean;
+  onPick?: (id: string, on: boolean) => void;
+}) {
+  const picking = picked !== undefined;
   const meta: ReactNode = (
     <>
       {p.outside && <span className="text-sky-400">{p.outside} · </span>}
@@ -297,22 +409,32 @@ function ProjectItem({ p, folders, onOpen, onMove, card }: { p: Project; folders
     </>
   );
   const common = {
-    draggable: true,
+    draggable: !picking,
     onDragStart: (e: DragEvent) => {
       e.dataTransfer.setData(DRAG_TYPE, p.id);
       e.dataTransfer.effectAllowed = 'move';
     },
-    onClick: () => onOpen(p),
-    onKeyDown: (e: KeyboardEvent) => e.key === 'Enter' && e.target === e.currentTarget && onOpen(p),
+    // In select mode a click ticks the project instead of opening it.
+    onClick: () => (picking ? onPick?.(p.id, !picked) : onOpen(p)),
+    onKeyDown: (e: KeyboardEvent) => {
+      if (e.target !== e.currentTarget || !(e.key === 'Enter' || (picking && e.key === ' '))) return;
+      e.preventDefault();
+      if (picking) onPick?.(p.id, !picked);
+      else onOpen(p);
+    },
     role: 'button',
     tabIndex: 0,
     title: `${p.name}${p.description ? `\n${p.description}` : ''}\nCreated ${when(p.createdAt).toLocaleString()}`,
   };
-  const menu = <MoveMenu folders={folders} value={p.folderId && folders.some((f) => f.id === p.folderId) ? p.folderId : LOOSE} onMove={(id) => onMove(p, id)} />;
+  const box = picking ? (
+    <input type="checkbox" className="mt-1 shrink-0" aria-label={`Select ${p.name}`} checked={picked} onClick={(e) => e.stopPropagation()} onChange={(e) => onPick?.(p.id, e.target.checked)} />
+  ) : null;
+  const menu = picking ? null : <MoveMenu folders={folders} value={p.folderId && folders.some((f) => f.id === p.folderId) ? p.folderId : LOOSE} onMove={(id) => onMove(p, id)} />;
   if (card)
     return (
-      <div {...common} className="card flex cursor-pointer flex-col gap-1 p-3 hover:border-indigo-500/60 focus:border-indigo-400 focus:outline-none">
+      <div {...common} className={`card flex cursor-pointer flex-col gap-1 p-3 hover:border-indigo-500/60 focus:border-indigo-400 focus:outline-none ${picked ? 'border-indigo-400 bg-indigo-950/20' : ''}`}>
         <div className="flex items-start gap-2">
+          {box}
           <div className="min-w-0 flex-1 truncate font-medium text-slate-100">{p.name}</div>
           {menu}
         </div>
@@ -321,7 +443,8 @@ function ProjectItem({ p, folders, onOpen, onMove, card }: { p: Project; folders
       </div>
     );
   return (
-    <div {...common} className="flex cursor-pointer items-center gap-3 rounded px-2 py-1.5 text-sm hover:bg-[#161b22] focus:bg-[#161b22] focus:outline-none">
+    <div {...common} className={`flex cursor-pointer items-center gap-3 rounded px-2 py-1.5 text-sm hover:bg-[#161b22] focus:bg-[#161b22] focus:outline-none ${picked ? 'bg-indigo-950/30' : ''}`}>
+      {box}
       <span className="w-48 shrink-0 truncate font-medium text-slate-100">{p.name}</span>
       <span className="hidden min-w-0 flex-1 truncate text-xs text-slate-400 md:block">{p.description}</span>
       <span className="ml-auto shrink-0 truncate text-xs text-slate-500">{meta}</span>

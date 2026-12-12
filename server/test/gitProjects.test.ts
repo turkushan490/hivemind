@@ -17,7 +17,7 @@ const remotes = mkdtempSync(join(tmpdir(), 'hm-remotes-'));
 process.env.HIVEMIND_GIT_REMOTE_BASE = remotes;
 
 const g = (cwd: string, ...args: string[]) =>
-  execFileSync('git', ['-c', 'user.name=Other', '-c', 'user.email=other@test', '-c', 'protocol.file.allow=always', ...args], { cwd, encoding: 'utf8' });
+  execFileSync('git', ['-c', 'user.name=Other', '-c', 'user.email=other@test', '-c', 'protocol.file.allow=always', '-c', 'safe.bareRepository=all', ...args], { cwd, encoding: 'utf8' });
 
 function bareRepo(name: string) {
   const dir = join(remotes, `${name}.git`);

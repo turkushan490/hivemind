@@ -526,6 +526,17 @@ export const MIGRATIONS: string[] = [
   -- A project's preview is offline (0, only for people logged in to HiveMind) or online (1, anyone with the link).
   ALTER TABLE projects ADD COLUMN online INTEGER NOT NULL DEFAULT 0;
   `,
+  `
+  -- R57: select many on the Projects and Problems pages. A user archives projects for themselves (hidden under
+  -- "Archived" until restored); a problem can be archived (out of the list, kept in the Archived view).
+  CREATE TABLE project_archived (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    archived_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, project_id)
+  );
+  ALTER TABLE error_log ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

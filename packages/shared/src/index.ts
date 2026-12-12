@@ -691,6 +691,8 @@ export interface Problem {
   detail?: string;
   runId?: string;
   seen: boolean;
+  /** R57: archived (out of the list, shown in the Archived view). */
+  archived?: boolean;
 }
 
 // ---- Decisions (Jev and friends) ----
@@ -914,6 +916,8 @@ export interface Project {
   description?: string;
   /** Online: its preview opens for anyone with the link. Offline (default): only for people logged in to HiveMind. */
   online?: boolean;
+  /** GET /api/projects: this user archived it (R57): shown only under "Archived" until restored. */
+  archived?: boolean;
 }
 
 /** A folder on the Projects page to group projects in (per user; GET /api/project-folders). */

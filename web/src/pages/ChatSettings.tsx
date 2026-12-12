@@ -132,6 +132,7 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
           </div>
         </div>
       ))}
+      <NightlyMemory active={active} />
       <NoToolsList active={active} />
       <PictureCheckCard active={active} />
       <ImageSettings settings={settings} providers={providers} save={save} />
@@ -285,6 +286,85 @@ export function NoToolsList({ active }: { active: boolean }) {
               <button className="btn text-xs" onClick={() => void remove(e.model)}>
                 Remove
               </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+interface NightlyLog {
+  at: string;
+  by: 'night' | 'now';
+  chats: number;
+  facts: number;
+  stopped?: string;
+  note?: string;
+}
+interface Nightly {
+  enabled: boolean;
+  time: string;
+  lastRun?: string;
+  running: boolean;
+  log: NightlyLog[];
+}
+
+/** R58: "Learn about me every night" — on/off, a time, Run now, and the short run log. */
+export function NightlyMemory({ active }: { active: boolean }) {
+  const [n, setN] = useState<Nightly>();
+  const load = () => api<Nightly>('/api/chat/nightly-memory', { quiet: true }).then(setN, () => {});
+  useEffect(() => {
+    if (active) void load();
+  }, [active]);
+  // While a run goes, look again every few seconds for its log line.
+  useEffect(() => {
+    if (!n?.running) return;
+    const t = setInterval(() => void load(), 3000);
+    return () => clearInterval(t);
+  }, [n?.running]);
+  if (!n) return null;
+  const save = async (patch: Partial<Pick<Nightly, 'enabled' | 'time'>>) => {
+    try {
+      setN(await api<Nightly>('/api/chat/nightly-memory', { method: 'PUT', body: patch }));
+    } catch {}
+  };
+  const runNow = async () => {
+    try {
+      setN(await api<Nightly>('/api/chat/nightly-memory/run', { method: 'POST' }));
+      toast('Reading your chats for memory…', 'ok');
+    } catch {}
+  };
+  return (
+    <div className="space-y-2 border-t border-[#30363d] pt-3" data-testid="nightly-memory">
+      <h3 className="text-sm font-semibold text-slate-300">Learn about me every night</h3>
+      <p className="text-xs text-slate-400">
+        Reads your archived chats and the chats that changed since the last run, and saves what is useful about you (who you are, what you like, your projects, what worked) to the chat memory —
+        no repeats. Only when no chat is busy; it stops when a chat starts and uses one model at a time. Hidden chats and the hidden memory are never read.
+      </p>
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={n.enabled} onChange={(e) => void save({ enabled: e.target.checked })} />
+          On
+        </label>
+        <label className="flex items-center gap-2 text-xs text-slate-400">
+          at
+          <input type="time" className="input w-auto py-1 text-sm" value={n.time} onChange={(e) => e.target.value && void save({ time: e.target.value })} />
+        </label>
+        <button className="btn px-3 py-1 text-xs" disabled={n.running} onClick={() => void runNow()}>
+          {n.running ? 'Running…' : 'Run now'}
+        </button>
+      </div>
+      {n.log.length === 0 ? (
+        <p className="text-xs text-slate-500">No runs yet.</p>
+      ) : (
+        <ul className="space-y-0.5 text-xs text-slate-400">
+          {n.log.slice(0, 8).map((l) => (
+            <li key={l.at}>
+              <span className="text-slate-300">{new Date(l.at).toLocaleString()}</span> {l.by === 'now' ? '(Run now)' : '(night)'} — {l.chats} chat{l.chats === 1 ? '' : 's'}, {l.facts} fact
+              {l.facts === 1 ? '' : 's'} added
+              {l.stopped && <span className="text-amber-300"> · {l.stopped}</span>}
+              {l.note && <span className="text-slate-500"> · {l.note}</span>}
             </li>
           ))}
         </ul>

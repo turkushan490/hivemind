@@ -3,7 +3,7 @@ import { closeSync, openSync, readSync } from 'node:fs';
 import { newId } from '../crypto.js';
 import { db } from '../db/index.js';
 import type { FileUser } from './files.js';
-import { getProject, listProjects, projectPath } from './projects.js';
+import { deleteProject, getProject, listProjects, projectPath } from './projects.js';
 
 /**
  * Folders on the Projects page: each user groups the projects they see in their own folders (like the workflow
@@ -106,9 +106,42 @@ export function listProjectsForPage(user: FileUser): Project[] {
   const placed = new Map(
     (db.prepare('SELECT project_id, folder_id FROM project_placements WHERE user_id = ?').all(user.id) as { project_id: string; folder_id: string }[]).map((r) => [r.project_id, r.folder_id]),
   );
+  const archived = new Set((db.prepare('SELECT project_id FROM project_archived WHERE user_id = ?').all(user.id) as { project_id: string }[]).map((r) => r.project_id));
   return listProjects(user).map((p) => {
     const description = readmeSummary(p);
     const folderId = placed.get(p.id);
-    return { ...p, ...(folderId && { folderId }), ...(description && { description }) };
+    return { ...p, ...(folderId && { folderId }), ...(description && { description }), ...(archived.has(p.id) && { archived: true }) };
   });
+}
+
+/** R57: archive (hide under "Archived", for this user only) or restore one project this user may see. */
+export function archiveProject(user: FileUser, projectId: string, archived: boolean) {
+  getProject(user, projectId);
+  if (archived) db.prepare('INSERT INTO project_archived (user_id, project_id) VALUES (?, ?) ON CONFLICT(user_id, project_id) DO NOTHING').run(user.id, projectId);
+  else db.prepare('DELETE FROM project_archived WHERE user_id = ? AND project_id = ?').run(user.id, projectId);
+}
+
+export type BulkAction = 'archive' | 'restore' | 'delete' | 'move';
+
+/**
+ * R57: one action for many ticked projects. Each project is checked on its own (a project you may not touch fails
+ * alone, the rest still go). Returns how many went and which failed, with why.
+ */
+export function bulkProjects(user: FileUser, ids: unknown, action: unknown, folderId?: unknown): { done: number; failed: { id: string; error: string }[] } {
+  if (!Array.isArray(ids) || !ids.length) throw err(400, 'Tick at least one project');
+  if (ids.length > 500) throw err(400, 'That is a lot of projects: 500 at most at once');
+  if (!['archive', 'restore', 'delete', 'move'].includes(String(action))) throw err(400, 'action must be archive, restore, delete or move');
+  if (action === 'move' && folderId) ownFolder(user, String(folderId));
+  const out = { done: 0, failed: [] as { id: string; error: string }[] };
+  for (const id of [...new Set(ids.map(String))]) {
+    try {
+      if (action === 'archive' || action === 'restore') archiveProject(user, id, action === 'archive');
+      else if (action === 'delete') deleteProject(user, id);
+      else placeProject(user, id, folderId ?? null);
+      out.done++;
+    } catch (e) {
+      out.failed.push({ id, error: (e as Error).message });
+    }
+  }
+  return out;
 }

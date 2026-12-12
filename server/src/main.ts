@@ -124,4 +124,6 @@ const { nightTick } = await import('./services/nightWork.js');
 // ComfyUI on a leash (rollout R3b): an idle ComfyUI lets go of its GPU memory after a few minutes.
 (await import('./services/comfyLeash.js')).startComfyLeash();
 (await import('./services/chatMemory.js')).startChatMemoryTidy();
+// R58: "Learn about me every night" (per user, off by default).
+(await import('./services/nightlyMemory.js')).startNightlyMemory();
 setInterval(() => void nightTick(), 15 * 60_000).unref();

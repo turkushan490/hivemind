@@ -7,21 +7,52 @@ import { authenticate, requireUser } from './auth.js';
 const scope = (admin: boolean) => (admin ? '1 = 1' : '(user_id = ? OR user_id IS NULL)');
 
 export function problemRoutes(app: FastifyInstance) {
+  /** ?archived=1: the Archived view (R57); otherwise the problems not archived. */
   app.get('/api/problems', { preHandler: requireUser }, async (req) => {
     const admin = req.user!.role === 'admin';
     const args = admin ? [] : [req.user!.id];
+    const archived = ['1', 'true'].includes(String((req.query as { archived?: string }).archived ?? '')) ? 1 : 0;
     return db
       .prepare(
-        `SELECT id, at, source, message, detail, run_id AS runId, seen FROM error_log WHERE ${scope(admin)} ORDER BY id DESC LIMIT 200`,
+        `SELECT id, at, source, message, detail, run_id AS runId, seen, archived FROM error_log WHERE archived = ${archived} AND ${scope(admin)} ORDER BY id DESC LIMIT 200`,
       )
       .all(...args)
-      .map((r: any) => ({ ...r, seen: !!r.seen }));
+      .map((r: any) => ({ ...r, seen: !!r.seen, archived: !!r.archived }));
+  });
+
+  /**
+   * R57: archive, restore or delete many problems at once: {ids: number[]} or {all: true} (every one in the list you
+   * see; with hideRestarts, all but the "stopped unexpectedly" restarts), and action archive (default) | restore | delete.
+   * Admins act on every problem, users only on their own.
+   */
+  app.post('/api/problems/bulk', { preHandler: requireUser }, async (req, reply) => {
+    const admin = req.user!.role === 'admin';
+    const b = (req.body ?? {}) as { ids?: unknown; all?: unknown; action?: unknown; hideRestarts?: unknown };
+    const action = b.action ?? 'archive';
+    if (!['archive', 'restore', 'delete'].includes(String(action))) return reply.code(400).send({ error: 'action must be archive, restore or delete' });
+    const own = admin ? '1 = 1' : 'user_id = ?';
+    const who = admin ? [] : [req.user!.id];
+    const from = action === 'restore' ? 1 : action === 'archive' ? 0 : null;
+    const inView = from === null ? '1 = 1' : `archived = ${from}`;
+    let where: string;
+    let args: (string | number)[];
+    if (b.all === true) {
+      where = `${inView} AND ${own}${b.hideRestarts === true ? ` AND NOT (source = 'crash' AND message LIKE '%stopped unexpectedly%')` : ''}`;
+      args = who;
+    } else {
+      const ids = Array.isArray(b.ids) ? [...new Set(b.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 1000) : [];
+      if (!ids.length) return reply.code(400).send({ error: 'Tick at least one problem' });
+      where = `id IN (${ids.map(() => '?').join(',')}) AND ${own}`;
+      args = [...ids, ...who];
+    }
+    const sql = action === 'delete' ? `DELETE FROM error_log WHERE ${where}` : `UPDATE error_log SET archived = ${action === 'archive' ? 1 : 0}, seen = 1 WHERE ${where}`;
+    return { changed: Number(db.prepare(sql).run(...args).changes) };
   });
 
   app.get('/api/problems/unseen', { preHandler: requireUser }, async (req) => {
     const admin = req.user!.role === 'admin';
     const row = db
-      .prepare(`SELECT COUNT(*) AS n FROM error_log WHERE seen = 0 AND ${scope(admin)}`)
+      .prepare(`SELECT COUNT(*) AS n FROM error_log WHERE seen = 0 AND archived = 0 AND ${scope(admin)}`)
       .get(...(admin ? [] : [req.user!.id])) as { n: number };
     return { unseen: row.n };
   });

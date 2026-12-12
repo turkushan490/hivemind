@@ -33,7 +33,7 @@ import {
   writeProjectFile,
   createOutsideProject,
 } from '../services/projects.js';
-import { createProjectFolder, deleteProjectFolder, listProjectFolders, listProjectsForPage, placeProject, renameProjectFolder } from '../services/projectFolders.js';
+import { bulkProjects, createProjectFolder, deleteProjectFolder, listProjectFolders, listProjectsForPage, placeProject, renameProjectFolder } from '../services/projectFolders.js';
 import { createZip, readZip } from '../services/zip.js';
 import { authenticate, requireAdmin, requireUser } from './auth.js';
 import { config } from '../config.js';
@@ -83,6 +83,14 @@ export function projectRoutes(app: FastifyInstance) {
   /** Moves a project into one of your folders: {folderId} (null: back to "No folder"). */
   app.put('/api/projects/:id/placement', { preHandler: requireUser }, async (req, reply) =>
     safe(reply, () => placeProject(req.user!, (req.params as Params).id, (req.body as { folderId?: unknown } | undefined)?.folderId)),
+  );
+
+  /** R57: one action for many ticked projects: {ids, action: archive|restore|delete|move, folderId?}. */
+  app.post('/api/projects/bulk', { preHandler: requireUser }, async (req, reply) =>
+    safe(reply, () => {
+      const b = (req.body ?? {}) as { ids?: unknown; action?: unknown; folderId?: unknown };
+      return bulkProjects(req.user!, b.ids, b.action, b.folderId);
+    }),
   );
 
   /** A new project: {name, description?} (the description becomes its README.md). 409 when the user has that name already. */

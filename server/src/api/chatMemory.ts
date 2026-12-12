@@ -5,9 +5,10 @@ import { requireUser } from './auth.js';
 import { forgetFact, listFacts, saveFact, type ChatMemorySpace } from '../services/chatMemory.js';
 import { isUnlocked } from '../services/unlock.js';
 import { extractJob, saveExtracted, startExtract, type ExtractDeps } from '../services/memoryExtract.js';
+import { nightlyRunning, nightlySettings, runNightly, setNightly } from '../services/nightlyMemory.js';
 
 /** R49: the free model that reads archived chats: the planner (desk) model of that lock, else its easy model. */
-async function extractDeps(userId: string, space: ChatMemorySpace): Promise<ExtractDeps> {
+export async function extractDeps(userId: string, space: ChatMemorySpace): Promise<ExtractDeps> {
   const { defaultChatDeps } = await import('../agent/chatAgentDeps.js');
   const { runningTurns } = await import('./chats.js');
   const deps = defaultChatDeps();
@@ -74,6 +75,35 @@ export function chatMemoryRoutes(app: FastifyInstance) {
       const b = (req.body ?? {}) as { space?: string; items?: unknown };
       const items = Array.isArray(b.items) ? (b.items as { kind: string; line: string }[]).slice(0, 300) : [];
       return { added: saveExtracted(req.user!.id, spaceOf(req, b.space), items) };
+    }),
+  );
+  // R58: "Learn about me every night" (normal chats and the normal chat memory only).
+  const nightlyView = (userId: string) => {
+    const { lastDay: _day, ...s } = nightlySettings(userId);
+    return { ...s, running: nightlyRunning() === userId };
+  };
+  app.get('/api/chat/nightly-memory', { preHandler: requireUser }, async (req, reply) =>
+    safe(reply, () => (spaceOf(req, 'locked'), nightlyView(req.user!.id))),
+  );
+  app.put('/api/chat/nightly-memory', { preHandler: requireUser }, async (req, reply) =>
+    safe(reply, () => {
+      spaceOf(req, 'locked');
+      setNightly(req.user!.id, (req.body ?? {}) as { enabled?: unknown; time?: unknown });
+      return nightlyView(req.user!.id);
+    }),
+  );
+  /** "Run now": starts in the background; 409 while a chat is busy or a run is going. */
+  app.post('/api/chat/nightly-memory/run', { preHandler: requireUser }, async (req, reply) =>
+    safe(reply, async () => {
+      spaceOf(req, 'locked');
+      const userId = req.user!.id;
+      const { runningTurns } = await import('./chats.js');
+      const busy = () => runningTurns() > 0;
+      if (busy()) throw Object.assign(new Error('A chat is busy: run it when no chat is'), { statusCode: 409 });
+      if (nightlyRunning()) throw Object.assign(new Error('A memory run is going already'), { statusCode: 409 });
+      const deps = { ...(await extractDeps(userId, 'locked')), busy };
+      void runNightly(userId, deps, 'now').catch(() => {});
+      return nightlyView(userId);
     }),
   );
   app.delete('/api/chat-memory/:space/:file', { preHandler: requireUser }, async (req, reply) =>

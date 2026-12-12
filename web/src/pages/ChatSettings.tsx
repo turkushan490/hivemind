@@ -132,6 +132,7 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
           </div>
         </div>
       ))}
+      <NoToolsList active={active} />
       <PictureCheckCard active={active} />
       <ImageSettings settings={settings} providers={providers} save={save} />
       <div className="flex justify-end border-t border-[#30363d] pt-3">
@@ -237,5 +238,57 @@ function CivitaiKey() {
         )}
       </div>
     </label>
+  );
+}
+
+interface NoToolsEntry {
+  model: string;
+  at: number;
+  why: string;
+}
+
+/** R46: models the chat treats as "cannot call tools" (24 h each, after a failed test call), with a remove button. */
+export function NoToolsList({ active }: { active: boolean }) {
+  const [entries, setEntries] = useState<NoToolsEntry[]>();
+  useEffect(() => {
+    if (active) api<{ entries: NoToolsEntry[] }>('/api/chat/no-tools', { quiet: true }).then((r) => setEntries(r.entries), () => setEntries([]));
+  }, [active]);
+  const remove = async (model: string) => {
+    try {
+      const r = await api<{ entries: NoToolsEntry[] }>(`/api/chat/no-tools?model=${encodeURIComponent(model)}`, { method: 'DELETE' });
+      setEntries(r.entries);
+      toast('Removed — the chat uses it for tool work again', 'ok');
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+  if (!entries) return null;
+  return (
+    <div className="space-y-1 border-t border-[#30363d] pt-3" data-testid="no-tools-list">
+      <h3 className="text-sm font-semibold text-slate-300">Models that cannot call tools</h3>
+      <p className="text-xs text-slate-400">
+        A model lands here only when it claimed work without a tool call AND a tiny test call also brought no tool call back. Each listing ends after 24 hours.
+      </p>
+      {entries.length === 0 ? (
+        <p className="text-xs text-slate-500">None — every chat model may do tool work.</p>
+      ) : (
+        <ul className="space-y-1">
+          {entries.map((e) => (
+            <li key={e.model} className="flex items-start justify-between gap-2 text-xs">
+              <span>
+                <span className="font-mono text-slate-200">{e.model.split('/').slice(1).join('/') || e.model}</span>
+                <span className="block text-slate-500">
+                  {e.at ? `since ${new Date(e.at).toLocaleString()} (until ${new Date(e.at + 24 * 3600_000).toLocaleString()})` : 'old listing'}
+                  {e.why && ` — ${e.why}`}
+                </span>
+              </span>
+              <button className="btn text-xs" onClick={() => void remove(e.model)}>
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }

@@ -39,6 +39,7 @@ import {
   WANTS_NEW_PICTURES,
 } from './pictureRecipe.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
+import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
 /** The text of anything thrown or rejected: an Error, or a stop reason (a plain string), or nothing at all. */
@@ -47,6 +48,9 @@ export const errText = (e: unknown): string => (e instanceof Error ? e.message :
 /** Picture jobs that go on after their turn ended (pictures + checks still coming): an update must wait for them too. */
 let lateJobsRunning = 0;
 export const backgroundJobsRunning = () => lateJobsRunning;
+/** When the last of those late picture jobs ended (ms; 0 = none yet): the updater also wants a quiet spell after it. */
+let lateJobsEndedAt = 0;
+export const backgroundJobsEndedAt = () => lateJobsEndedAt;
 
 export interface ChatTurnInput {
   ownerId: string;
@@ -256,8 +260,10 @@ export interface ChatAgentDeps {
   };
   /** The checkpoints and LoRAs on ComfyUI the owner may use (for the agent's list_image_models tool). */
   imageModels?(ownerId: string): Promise<{ checkpoints: string[]; loras: string[] }>;
-  /** Remembers models whose tool calls never arrive, across restarts. */
-  noTools?: { load(): string[]; save(models: string[]): void };
+  /** Remembers models whose tool calls never arrive, across restarts (R46: dated entries; old plain names are re-tested). */
+  noTools?: { load(): unknown[]; save(entries: NoToolsEntry[]): void };
+  /** R46: a tiny test tool call before a model is listed as "cannot call tools" (default: one call through stream). */
+  probeTools?(ownerId: string, model: string, o: { think?: boolean | 'high'; signal?: AbortSignal }): Promise<boolean | undefined>;
   /** A LoRA's base model and trigger words. */
   loraInfo?(ownerId: string, name: string): Promise<string>;
   designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
@@ -860,8 +866,29 @@ Write each prompt the way the attached skills say (if any). Describe the charact
 /** Old answers (and models copying them) carry a "[Tools that really ran…]" line: never show or keep it. */
 export const stripToolNote = (t: string) => t.replace(/\n*[[(]?(?:HiveMind note, not to be repeated[^\n]*|Tools that really ran[^\]\n]*\]?)/gi, '').trimEnd();
 
-/** Models whose tool calls never arrive (their server drops them): the next turn that needs tools goes to another model. */
-export const NO_TOOLS = new Set<string>();
+/** Models whose tool calls never arrive (R46: the list, its 24 h expiry and the test call live in noTools.ts). */
+export { NO_TOOLS };
+
+/** R46: the test call before a model is listed (deps.probeTools, or one tiny tool call through deps.stream). */
+async function testToolCall(deps: ChatAgentDeps, ownerId: string, model: string, o: { think?: boolean | 'high'; signal?: AbortSignal }): Promise<boolean | undefined> {
+  if (deps.probeTools) return deps.probeTools(ownerId, model, o).catch(() => undefined);
+  return probeToolCall(deps.stream, ownerId, model, { ...o, numCtx: CHAT_CONTEXT });
+}
+
+/** R46: names saved before v1.0.86 (no date, no reason) are tested again; only a model whose test call fails is listed. */
+async function retestLegacyNoTools(deps: ChatAgentDeps, ownerId: string, models: string[]): Promise<void> {
+  for (const m of models) {
+    if (NO_TOOLS.has(m)) continue;
+    const ok = await testToolCall(deps, ownerId, m, {}).catch(() => undefined);
+    if (ok !== false) continue;
+    listNoTools(m, 're-tested after the update: its test call came back without a tool call');
+    try {
+      deps.noTools?.save(noToolsEntries());
+    } catch {
+      /* remembered for this run only */
+    }
+  }
+}
 
 const PICTURE_CHECK = `You check a picture an image model just made, before it goes on a website. Look closely, like a strict art director.
 Answer ONLY with JSON:
@@ -1496,6 +1523,13 @@ export function strongerModel(settings: ChatModelSettings, lock: 'locked' | 'unl
 
 /** The context window a chat turn asks for (Ollama's num_ctx; others ignore it). */
 export const CHAT_CONTEXT = 32768;
+
+/** R46: the num_ctx a tool turn asks for: the estimated prompt + tool list + 4k to answer, at least CHAT_CONTEXT. */
+export function contextFor(messages: { content?: unknown }[], tools: unknown[]): number {
+  const chars = messages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content ?? '').length), 0) + JSON.stringify(tools).length;
+  const need = Math.ceil(chars / 3.2) + 4096;
+  return need <= CHAT_CONTEXT ? CHAT_CONTEXT : need <= CHAT_CONTEXT * 2 ? CHAT_CONTEXT * 2 : CHAT_CONTEXT * 4;
+}
 
 /** Above this many estimated prompt tokens (~75% of the window) the older history is summarised to make room. */
 export const COMPACT_THRESHOLD = Math.round(CHAT_CONTEXT * 0.75);
@@ -2614,13 +2648,26 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // A job running next to others may not write their files. ('let': an escalation (B) rebuilds the tools for the stronger model.)
     let tools = input.job?.theirs?.length ? guardJobWrites(allTools, input.job.theirs) : allTools;
     // A model that could not call tools earlier: work that needs tools goes straight to one that can.
+    // R46: a listing older than 24 h is gone; plain names from before v1.0.86 (one bad turn put a model there for good)
+    // are dropped and tested again in the background — a model whose test call fails goes back on with the reason.
     if (!NO_TOOLS.size && deps.noTools) {
       try {
-        for (const m of deps.noTools.load()) NO_TOOLS.add(m);
+        const { keep, legacy } = parseNoTools(deps.noTools.load());
+        for (const e of keep) listNoTools(e.model, e.why, e.at);
+        if (legacy.length) {
+          deps.noTools.save(noToolsEntries());
+          void retestLegacyNoTools(deps, ownerId, legacy);
+        }
       } catch {
         /* nothing saved */
       }
     }
+    if (expireNoTools().length)
+      try {
+        deps.noTools?.save(noToolsEntries());
+      } catch {
+        /* remembered for this run only */
+      }
     // R35: a stand-in for a model that cannot call tools is never the easy or the fast-step model — never a smaller
     // model than the one named (the 9B was swapped for "TwIL-8B" and then a 4B answered).
     const toolModel = (not: string) => [settings[lock].normal, settings[lock].hard].find((m): m is string => !!m && m !== not && !NO_TOOLS.has(m) && m !== settings.fastStep?.[lock]);
@@ -3663,7 +3710,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // "Keep <model>" (R35): the user chose this model — it is never handed over to another one on its own.
       let handedOver = pickedModel === 'keep';
       let cutOffs = 0;
-      let numCtx = CHAT_CONTEXT;
+      // R46: the window always holds the whole prompt + the tool list + room to answer (a model's own 8k window cut
+      // the tools off): 32k, or 64k when the prompt is bigger than that.
+      let numCtx = contextFor(messages, tools.map((t) => t.def));
       let lastIn = 0;
       const loopFrom = messages.length;
       // Watchdog: notices a stuck step, a file written again and again, tools that keep failing, a full memory.
@@ -3738,9 +3787,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         const split = new ThinkSplitter();
         let stepText = '';
+        let stepThink = 0;
         const pieces = function* (parts: { kind: 'text' | 'think' | 'reclass'; text: string }[]): Generator<ChatEvent> {
           for (const p of parts) {
-            if (p.kind === 'think') yield { type: 'thinking', text: p.text };
+            if (p.kind === 'think') {
+              stepThink += p.text.length;
+              yield { type: 'thinking', text: p.text };
+            }
             else if (p.kind === 'reclass') {
               // Everything shown so far in this step was the model thinking out loud: move it out of the answer.
               answer = answer.slice(0, answer.length - stepText.length);
@@ -3860,6 +3913,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 yield { type: 'status', text: `Thinking with ${short}…` };
                 yield where('thinking', step);
               }
+              stepThink += chunk.text.length;
               yield { type: 'thinking', text: chunk.text };
             } else if (chunk.type === 'token') {
               firstAt ??= Date.now();
@@ -4013,13 +4067,23 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const other = toolModel(model);
           if (other) {
             handedOver = true;
-            NO_TOOLS.add(model);
-            try {
-              deps.noTools?.save([...NO_TOOLS]);
-            } catch {
-              /* remembered for this run only */
+            // R46: one bad turn is no proof. A tiny test call (same think setting) decides: when a real tool call comes
+            // back, the model is NOT listed and the real reason of this turn is logged (a full window, thinking…).
+            yield { type: 'status', text: `Testing whether ${short} can call tools (one tiny test call)…` };
+            const probe = await testToolCall(deps, ownerId, model, { think, signal });
+            const otherShort = other.split('/').slice(1).join('/') || other;
+            if (probe === true) {
+              const why = noCallReason({ ctxUsed: lastIn, ctxSize: numCtx, thinkChars: stepThink, textChars: stepText.length });
+              yield { type: 'watch', level: 'warn', note: `${short} wrote that it did the work but called no tool. Its test call DID work, so it stays a tool model (not listed) — this time ${why}. ${otherShort} finishes this turn.` };
+            } else {
+              listNoTools(model, probe === false ? 'its test call (one tiny tool) also came back without a tool call' : 'it claimed the work twice without a tool call, and the test call could not run');
+              try {
+                deps.noTools?.save(noToolsEntries());
+              } catch {
+                /* remembered for this run only */
+              }
+              yield { type: 'watch', level: 'warn', note: `${short} wrote that it did the work but never called a tool, and ${probe === false ? 'its test call also brought no tool call back' : 'the test call could not run'} (listed for 24 h, see Settings → Chat) — handing the work to ${otherShort}` };
             }
-            yield { type: 'watch', level: 'warn', note: `${short} wrote that it did the work but never called a tool (its tool calls do not arrive) — handing the work to ${other.split('/').slice(1).join('/') || other}` };
             model = other;
             short = model.split('/').slice(1).join('/') || model;
             yield { type: 'model', model, level, reason: 'handed over: the first model could not call tools', mode };
@@ -4319,9 +4383,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               toolsRan++;
               // R35: a model that really called a tool is no "cannot call tools" model any more (one bad turn put the
               // 9B on that list for good, and every later chat switched away from it).
-              if (NO_TOOLS.delete(stepModel))
+              if (forgetNoTools(stepModel))
                 try {
-                  deps.noTools?.save([...NO_TOOLS]);
+                  deps.noTools?.save(noToolsEntries());
                 } catch {
                   /* remembered for this run only */
                 }
@@ -4452,6 +4516,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         hold.late = Promise.allSettled(lateJobs.map((j) => j.promise));
         void hold.late.then(() => {
           lateJobsRunning -= lateJobs.length;
+          lateJobsEndedAt = Date.now();
           const late = bgEvents.splice(0).filter((e) => e.type === 'image' || e.type === 'artifact' || e.type === 'watch' || (e.type === 'job' && e.status !== 'running'));
           if (late.length) sink(late);
         });

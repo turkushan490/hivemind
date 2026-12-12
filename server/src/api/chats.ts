@@ -3,7 +3,7 @@
 import type { Chat, ChatArtifact, ChatEvent, ChatTurnMessage } from '@hivemind/shared';
 import { createStamper, isStopMessage, turnTiming } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { agentHistory, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, stopChatWork, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
+import { agentHistory, backgroundJobsEndedAt, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, stopChatWork, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
 import { RESTART_STOP } from '@hivemind/shared';
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { logError } from '../errors.js';
@@ -119,7 +119,17 @@ export const turnRunning = (chatId: string) => running.has(chatId);
 /** A chat that is answering or still saving its answer: never archived. */
 const chatBusy = (chatId: string) => running.has(chatId) || liveTurns.has(chatId) || savedOf.has(chatId);
 /** How many chat answers are being written right now (an update waits for 0 before it restarts HiveMind). */
-export const runningTurns = () => running.size + backgroundJobsRunning();
+// A turn counts from its start until its answer is SAVED (it left `running` a moment before that), plus the picture jobs
+// that outlive their turn.
+export const runningTurns = () => Math.max(running.size, saving.size) + backgroundJobsRunning();
+/** When chat work last ended (a turn saved, a late picture job done). */
+let lastChatWorkEnd = Date.now();
+/**
+ * Seconds since chat work last ended (0 while anything runs). The updater waits for a quiet spell, not one "0" reading:
+ * the v1.0.85 deploy restarted HiveMind 9 s after a 78-minute turn ended on a question (the user was about to answer,
+ * and an auto-continue fires ~10 s after a turn that is not finished).
+ */
+export const chatIdleSeconds = () => (runningTurns() > 0 ? 0 : Math.floor((Date.now() - Math.max(lastChatWorkEnd, backgroundJobsEndedAt())) / 1000));
 
 /** One promise per running turn, settled once its answer (also a broken-off one) is saved. */
 const saving = new Set<Promise<void>>();
@@ -312,6 +322,7 @@ export async function streamTurn(
   } finally {
     markSaved();
     saving.delete(savedTurn);
+    lastChatWorkEnd = Date.now();
     if (savedOf.get(chat.id) === savedTurn) savedOf.delete(chat.id);
   }
   userStops.delete(controller);

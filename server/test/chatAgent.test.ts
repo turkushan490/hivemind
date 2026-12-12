@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { intentsOf, intentNote, creativeAsk, gpuChoice, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, onlyComplexity, needsHardWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, isCodingTask, maxLevel, strongerModel, claimsUntakenAction, COMPACT_THRESHOLD, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { intentsOf, intentNote, creativeAsk, gpuChoice, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, contextFor, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, onlyComplexity, needsHardWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, isCodingTask, maxLevel, strongerModel, claimsUntakenAction, COMPACT_THRESHOLD, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { NO_TOOLS_INFO } from '../src/agent/noTools.js';
 import { TodoList } from '../src/agent/todo.js';
 import { RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
@@ -913,7 +914,8 @@ describe('chat agent — tools', () => {
     try {
       const evs = await turn('make the site', deps({ stream, tools: () => projectTools(log) }));
       expect(log).toEqual(['write index.html']);
-      expect(used.filter((m) => m === 'p/normal')).toHaveLength(3);
+      // 3 steps + R46's one tiny test call (which also came back without a tool call, so it is listed).
+      expect(used.filter((m) => m === 'p/normal')).toHaveLength(4);
       expect(evs.some((e) => e.type === 'watch' && /handing the work to hard/.test(e.note))).toBe(true);
       expect(evs.filter((e) => e.type === 'model').map((e) => (e as { model: string }).model)).toEqual(['p/normal', 'p/hard']);
       expect(done(evs).message.text).toBe('Wrote index.html for real.');
@@ -943,7 +945,7 @@ describe('chat agent — tools', () => {
       yield { type: 'done' };
     };
     try {
-      const evs = await turn('fix the site', deps({ stream, tools: () => projectTools(log), noTools: { load: () => [], save: (m) => saved.push(m) } }));
+      const evs = await turn('fix the site', deps({ stream, tools: () => projectTools(log), noTools: { load: () => [], save: (m) => saved.push(m.map((e) => e.model)) } }));
       expect(log).toEqual(['write index.html']);
       expect(evs.some((e) => e.type === 'watch' && /handing the work to hard/.test(e.note))).toBe(true);
       expect(saved.at(-1)).toEqual(['p/normal']);
@@ -951,6 +953,110 @@ describe('chat agent — tools', () => {
     } finally {
       NO_TOOLS.clear();
     }
+  });
+  // R46: a small model that ignores the rules (claims "✅ Created the project" twice without a call) but whose tool
+  // calls DO work — like OmniCoder 9B on Ollama — is not put on the "cannot call tools" list.
+  const claimsButCanCall = (probes: number[], save: string[][], probeAnswers: boolean) => {
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (modelId === 'p/plan') {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+        yield { type: 'done' };
+        return;
+      }
+      const probe = req.tools?.length === 1 && req.tools[0].function.name === 'make_pictures';
+      if (probe) {
+        probes.push(modelId === 'p/normal' ? 1 : 0);
+        if (probeAnswers) yield { type: 'tool_call', index: 0, id: 'p', name: 'make_pictures', arguments: '{"prompts":["a red apple"]}' };
+        else yield { type: 'token', text: 'Sure! Here is your red apple picture.' };
+        yield { type: 'done' };
+        return;
+      }
+      if (modelId === 'p/normal') yield { type: 'thinking', text: 'I should create the project. '.repeat(40) };
+      if (modelId === 'p/normal') yield { type: 'token', text: '✅ Creating the Project Now — index.html written.' };
+      else if (!req.messages.some((m) => m.role === 'tool')) yield { type: 'tool_call', index: 0, id: 'w', name: 'write_file', arguments: '{"project":"G","path":"index.html","content":"x"}' };
+      else yield { type: 'token', text: 'Wrote index.html for real.' };
+      yield { type: 'done' };
+    };
+    return deps({ stream, tools: () => projectTools([]), noTools: { load: () => [], save: (m) => save.push(m.map((e) => e.model)) } });
+  };
+  it('R46: a model that claims the work but passes the test call is NOT listed, and the real reason is logged', async () => {
+    const probes: number[] = [];
+    const saved: string[][] = [];
+    try {
+      const evs = await turn('make the site', claimsButCanCall(probes, saved, true));
+      expect(probes).toEqual([1]);
+      expect(NO_TOOLS.has('p/normal')).toBe(false);
+      expect(saved.flat()).not.toContain('p/normal');
+      const note = evs.find((e) => e.type === 'watch' && /test call DID work/.test(e.note)) as { note: string } | undefined;
+      expect(note?.note).toMatch(/not listed/);
+      expect(note?.note).toMatch(/thinking ate the step/);
+      // This turn still gets done.
+      expect(done(evs).message.text).toBe('Wrote index.html for real.');
+    } finally {
+      NO_TOOLS.clear();
+    }
+  });
+  it('R46: only a failed test call lists the model — with the date and the reason, saved as an entry', async () => {
+    const probes: number[] = [];
+    const saved: string[][] = [];
+    try {
+      const evs = await turn('make the site', claimsButCanCall(probes, saved, false));
+      expect(probes).toEqual([1]);
+      expect(NO_TOOLS.has('p/normal')).toBe(true);
+      expect(saved.at(-1)).toEqual(['p/normal']);
+      expect(evs.some((e) => e.type === 'watch' && /test call also brought no tool call back \(listed for 24 h/.test(e.note))).toBe(true);
+    } finally {
+      NO_TOOLS.clear();
+      NO_TOOLS_INFO.clear();
+    }
+  });
+  it('R46: old plain names are dropped at once and re-tested; a listing older than 24 h is gone', async () => {
+    const tested: string[] = [];
+    const saved: unknown[][] = [];
+    const stored: unknown[] = ['p/normal', 'p/colibri', { model: 'p/old', at: Date.now() - 25 * 3600_000, why: 'x' }, { model: 'p/hard', at: Date.now() - 3600_000, why: 'its test call failed' }];
+    const probeTools = async (_o: string, m: string) => (tested.push(m), m === 'p/colibri' ? false : true);
+    let used = '';
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (modelId === 'p/plan') {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+        yield { type: 'done' };
+        return;
+      }
+      if (req.tools?.length) used ||= modelId;
+      yield { type: 'token', text: 'Done.' };
+      yield { type: 'done' };
+    };
+    try {
+      await turn('make the site', deps({ stream, tools: () => projectTools([]), probeTools, noTools: { load: () => stored, save: (e) => saved.push(e) } }));
+      await new Promise((r) => setTimeout(r, 20));
+      // The 9B (old plain name) did the work itself: it was not switched away.
+      expect(used).toBe('p/normal');
+      expect(tested.sort()).toEqual(['p/colibri', 'p/normal']);
+      expect([...NO_TOOLS].sort()).toEqual(['p/colibri', 'p/hard']);
+      const last = saved.at(-1) as { model: string; at: number; why: string }[];
+      expect(last.map((e) => e.model).sort()).toEqual(['p/colibri', 'p/hard']);
+      expect(last.find((e) => e.model === 'p/colibri')?.why).toMatch(/re-tested/);
+    } finally {
+      NO_TOOLS.clear();
+      NO_TOOLS_INFO.clear();
+    }
+  });
+  it('R46: a tool turn asks for a window that holds the whole prompt and the tool list', async () => {
+    const ctx: number[] = [];
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (modelId === 'p/plan') {
+        yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+        yield { type: 'done' };
+        return;
+      }
+      if (req.tools?.length && req.numCtx) ctx.push(req.numCtx);
+      yield { type: 'token', text: 'Done.' };
+      yield { type: 'done' };
+    };
+    await turn('make the site', deps({ stream, tools: () => projectTools([]) }));
+    expect(ctx[0]).toBeGreaterThanOrEqual(32768);
+    expect(contextFor([{ content: 'x'.repeat(150_000) }], [])).toBe(65536);
+    expect(contextFor([{ content: 'x'.repeat(40_000) }], [{ big: 'y'.repeat(4000) }])).toBe(32768);
   });
   it('the tools note is never shown, also when a model repeats it', () => {
     expect(stripToolNote('Done.\n\n[Tools that really ran for this answer: Creating project X ✓]')).toBe('Done.');

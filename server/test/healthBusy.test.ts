@@ -8,6 +8,10 @@ afterAll(() => app?.close());
 describe('/api/health busy', () => {
   it('says how many chat answers are being written (the updater waits for 0)', async () => {
     ({ app } = await testApp('healthbusy'));
-    expect((await app.inject({ method: 'GET', url: '/api/health' })).json().busy).toEqual({ chats: 0 });
+    const busy = (await app.inject({ method: 'GET', url: '/api/health' })).json().busy;
+    expect(busy.chats).toBe(0);
+    // The updater also needs a quiet spell (seconds since chat work last ended), not one "0" reading.
+    expect(typeof busy.idleSeconds).toBe('number');
+    expect(busy.idleSeconds).toBeGreaterThanOrEqual(0);
   });
 });

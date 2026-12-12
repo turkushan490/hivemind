@@ -592,9 +592,10 @@ export function defaultChatDeps(): ChatAgentDeps {
     noTools: {
       load: () => {
         const raw = getSetting('chat.noToolsModels');
-        return raw ? (JSON.parse(raw) as string[]).filter((m) => typeof m === 'string').slice(0, 50) : [];
+        const list: unknown = raw ? JSON.parse(raw) : [];
+        return Array.isArray(list) ? list.slice(0, 50) : [];
       },
-      save: (models) => setSetting('chat.noToolsModels', JSON.stringify(models.slice(0, 50))),
+      save: (entries) => setSetting('chat.noToolsModels', JSON.stringify(entries.slice(0, 50))),
     },
     imageModels: (ownerId) => listImageModels(need(ownerId), getChatModelSettings(ownerId).images.providerId),
     loraInfo: (ownerId, name) => loraInfo(need(ownerId), getChatModelSettings(ownerId).images.providerId, name),

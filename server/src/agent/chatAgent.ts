@@ -41,6 +41,7 @@ import {
   WANTS_NEW_PICTURES,
 } from './pictureRecipe.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
+import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from './writtenChoices.js';
 import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
@@ -2249,6 +2250,21 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
   let pictureRetry: NonNullable<ChatTurnMessage['meta']>['pictureRetry'];
   // The agent asked the user itself (ask_user): the question's choices go on the final message.
   let askedUser: { question: string; buttons: string[] } | undefined;
+  // R70: the models that fit the last picture ask (best first): "Try another model" names the next ones.
+  let lastFits: import('./chatImages.js').PictureStyle[] = [];
+  /** The retry button with the real models it would use ("Try another model or LoRA: waiIllustrious (anime) / …"). */
+  const retryButton = (usedStyles: string[]) => {
+    const names = modelChoiceNames({ fitting: lastFits.filter((c) => !usedStyles.includes(styleKey(c))).map((c) => c.model) });
+    return names.length ? `${RETRY_CHOICES[0]}: ${names.join(' / ')}` : RETRY_CHOICES[0];
+  };
+  /** R70: a written "Switch to a different model" option names the real models it would use. */
+  const nameVagueModels = async (options: string[]): Promise<string[]> => {
+    if (!options.some((o) => VAGUE_MODEL_SWITCH.test(o))) return options;
+    if (pictureRetry) return options.map((o) => (VAGUE_MODEL_SWITCH.test(o) ? retryButton(pictureRetry?.styles ?? []) : o));
+    const installed = deps.imageModels ? await deps.imageModels(ownerId).then((m) => m.checkpoints).catch(() => [] as string[]) : [];
+    const names = modelChoiceNames({ fitting: lastFits.map((c) => c.model), installed });
+    return options.map((o) => nameModels(o, names));
+  };
   try {
     const settings = await deps.settings(ownerId);
     const planner = settings.planner?.[lock] || settings[lock].easy;
@@ -3237,6 +3253,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         } else if (!signal.aborted) o.note(`No ${fam} LoRA for "${auto.missing}" found on Civitai or Hugging Face`);
       }
       o.note(`🎨 ${o.given ? `${styleLabel(o.given)} as asked` : auto.note}${auto.list.length > 1 ? ` (if it fails: ${auto.list.slice(1, 3).map(styleLabel).join(', ')})` : ''}`);
+      if (auto.list.length) lastFits = auto.list;
       return auto;
     };
     /**
@@ -4736,7 +4753,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             role: 'user',
             content:
               stuckStop
-                ? 'You made no progress in your last 3 steps. Do NOT call tools. Write the final answer for the user now: what you really did (only what the tool results show), where you got stuck and why, and ask the user one short question about how to go on (with 2-3 numbered options). Short.'
+                ? `You made no progress in your last 3 steps. Do NOT call tools. Write the final answer for the user now: what you really did (only what the tool results show), where you got stuck and why. ${
+                    stuckPlan
+                      ? `Then ask ONE short question about how to go on. Do NOT list options: the user gets these buttons under your answer: ${stuckPlan.options.map((o) => `"${o.label}"`).join(', ')}.`
+                      : 'Then ask ONE short question about how to go on, with its 2-3 options as a short numbered list right above the question (they become buttons the user taps). Name real things in the options (the real model, file or step), never "a different model" alone.'
+                  } Short.`
                 : 'You have used all your tool steps for this message. Do NOT call tools. Write the final answer for the user now: what you really did (only what the tool results show), what was wrong and why (e.g. which pictures failed their check), and what is still left to do. Short.',
           });
           if (answer.trim() && !answer.endsWith('\n\n')) {
@@ -4785,6 +4806,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // the user does not even see the dead-end. (A busy GPU or out-of-steps is not a model problem — never escalate those.)
       const escalateNow = canEscalate && claimedNoTools && !gpuLeft.length;
       if (leftOver && !signal.aborted && !escalateNow) {
+        // R70: the options the stuck answer wrote ("1. … 2. … How should I go on?") are the buttons (no stuck plan).
+        const wrote = stuckStop && !stuckPlan && !gpuLeft.length ? writtenChoices(answer) : undefined;
         yield { type: 'watch', level: 'warn', note: `Not finished: ${leftOver} — ▶ Continue picks it up` };
         const line = `${answer.trim() ? '\n\n' : ''}**Not finished:** ${leftOver}. Press ▶ Continue to pick it up.`;
         answer += line;
@@ -4794,8 +4817,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           stuckButtons = GPU_CHOICES;
           yield { type: 'ask', question: GPU_QUESTION, buttons: stuckButtons };
         } else {
-          stuckButtons = stuckPlan ? stuckPlan.options.map((o) => o.label) : stuckChoices(leftOver);
-          yield { type: 'ask', question: stuckQuestion ?? `I got stuck: ${leftOver}. How should I go on?`, buttons: stuckButtons };
+          stuckButtons = stuckPlan ? stuckPlan.options.map((o) => o.label) : wrote ? await nameVagueModels(wrote.options) : stuckChoices(leftOver);
+          yield { type: 'ask', question: wrote ? '' : (stuckQuestion ?? `I got stuck: ${leftOver}. How should I go on?`), buttons: stuckButtons };
         }
       }
       {
@@ -4928,8 +4951,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       answer += line;
       if (line) yield { type: 'token', text: line };
       if (sum.ask && !stuckButtons) {
-        stuckButtons = sum.best ? [RETRY_CHOICES[0], `Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`, RETRY_CHOICES[2]] : [RETRY_CHOICES[0], RETRY_CHOICES[2]];
         pictureRetry = { request: picJobs[0].request.slice(0, 2000), prompts: picJobs.flatMap((j) => j.prompts).slice(0, MAX_PICTURES), models: [...new Set([...turnMadeWith.values()].map((st) => st.model))], styles: [...new Set([...turnMadeWith.values()].map(styleKey))] };
+        const again = retryButton(pictureRetry.styles ?? []);
+        stuckButtons = sum.best ? [again, `Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`, RETRY_CHOICES[2]] : [again, RETRY_CHOICES[2]];
         yield { type: 'ask', question: sum.ask, buttons: stuckButtons };
       }
     }
@@ -5059,8 +5083,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           answer += line;
           if (line) yield { type: 'token', text: line };
           if (sum.ask && !gpuAsk) {
-            stuckButtons = sum.best ? [RETRY_CHOICES[0], `Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`, RETRY_CHOICES[2]] : [RETRY_CHOICES[0], RETRY_CHOICES[2]];
             pictureRetry = { request: request.slice(0, 2000), prompts: prompts.slice(0, MAX_PICTURES), models: [...new Set([...madeWith.values()].map((st) => st.model))], styles: [...new Set([...madeWith.values()].map(styleKey))] };
+            const again = retryButton(pictureRetry.styles ?? []);
+            stuckButtons = sum.best ? [again, `Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`, RETRY_CHOICES[2]] : [again, RETRY_CHOICES[2]];
             yield { type: 'ask', question: sum.ask, buttons: stuckButtons };
           }
         }
@@ -5095,6 +5120,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       finalText = await checkAnswerLinks(finalText, [...siteProjects], deps.checkUrl);
     } catch {
       /* the answer stays as it is */
+    }
+    // R70: a question the model WROTE with its options (no ask_user call) gets the same buttons as ask_user.
+    if (!stuckButtons && !askedUser && !signal.aborted && !input.job) {
+      const wrote = writtenChoices(finalText);
+      if (wrote) {
+        askedUser = { question: wrote.question, buttons: await nameVagueModels(wrote.options) };
+        yield { type: 'ask', question: '', buttons: askedUser.buttons };
+      }
     }
     yield {
       type: 'done',

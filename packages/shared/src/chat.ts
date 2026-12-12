@@ -116,7 +116,7 @@ export interface ChatTurnMessage {
     /** A user "▶ Continue" message: the id of the assistant turn it picks up. */
     continueFrom?: string;
     /** A picture job that never passed its check: what "Try another model or LoRA" needs (prompts, models used). */
-    pictureRetry?: { request: string; prompts: string[]; models: string[] };
+    pictureRetry?: { request: string; prompts: string[]; models: string[]; /** R54: the model + LoRA sets tried (styleKey), so a retry really switches. */ styles?: string[] };
   };
 }
 

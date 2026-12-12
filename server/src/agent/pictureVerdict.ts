@@ -73,6 +73,23 @@ export interface LocalVerdict {
   /** Only the prompt text to compare with (no reference pictures, no reference tags): the score is no "alike". */
   textOnly?: boolean;
   seen?: string;
+  /** R53: a real problem (another creature, a human, a second copy, broken anatomy, text, nsfw) — not only small details. */
+  real?: boolean;
+}
+
+/**
+ * R53: missing reference tags that are real problems on their own: "solo" missing is a second copy, "no humans" missing
+ * is a human in the picture. Every other missing tag (cannon, eye colour, closed mouth, standing…) is a small detail
+ * that never fails a picture by itself (Blastoise failed again and again on "missing cannon" / "missing brown eyes").
+ */
+const REAL_MISSING: Record<string, string> = { solo: 'a second copy', no_humans: 'a human in the picture' };
+
+/** R53: the LoRA list has one made for this subject ("XLBlastoiseV2.safetensors" for Blastoise). */
+export function loraFitsSubject(loras: string[] | undefined, subject: string | undefined): boolean {
+  const name = subject ? namedSubject(subject) : undefined;
+  if (!name || !loras?.length) return false;
+  const k = nameKey(name).replace(/\s+/g, '');
+  return k.length > 2 && loras.some((l) => nameKey(l.split('/').pop() ?? l).replace(/\s+/g, '').includes(k));
 }
 
 const clamp = (x: number) => Math.max(0, Math.min(1, x));
@@ -114,7 +131,7 @@ export function otherCharacter(r: Pick<PictureCheckResult, 'caption' | 'characte
 
 export function judgeLocal(
   r: PictureCheckResult,
-  o: { common?: CommonTag[]; sfw?: boolean; pass?: number; doubt?: number; subject?: string },
+  o: { common?: CommonTag[]; sfw?: boolean; pass?: number; doubt?: number; subject?: string; loras?: string[] },
 ): LocalVerdict {
   const pass = o.pass ?? 80;
   const low = o.doubt ?? 60;
@@ -131,20 +148,31 @@ export function judgeLocal(
     const w = key.reduce((a, t) => a + t.share, 0);
     parts.push([key.filter((t) => have.has(t.tag)).reduce((a, t) => a + t.share, 0) / w, 0.35]);
   }
+  // R53: the same score with the small missing details counted as present (only "solo"/"no humans" still count).
+  const lenient = parts.slice();
+  if (key.length && r.tags) {
+    const w = key.reduce((a, t) => a + t.share, 0);
+    lenient[lenient.length - 1] = [key.filter((t) => have.has(t.tag) || !REAL_MISSING[t.tag]).reduce((a, t) => a + t.share, 0) / w, 0.35];
+  }
   const weight = parts.reduce((a, [, w]) => a + w, 0);
   let score = weight ? Math.round((parts.reduce((a, [s, w]) => a + s * w, 0) / weight) * 100) : 0;
   const problems: string[] = [];
   const add: string[] = [];
+  const faults = new Set<string>();
+  let realMissing = false;
   for (const t of missing.slice(0, 5)) {
     problems.push(`missing "${tagText(t.tag).replace(/\\/g, '')}"`);
     add.push(tagText(t.tag));
+    if (REAL_MISSING[t.tag]) realMissing = true;
   }
-  const faults = new Set<string>();
   for (const t of have) for (const [rx, why] of FAULTS) if (rx.test(t) && (r.tags![t] ?? 0) >= 0.5) faults.add(why);
   for (const f of faults) problems.push(f);
   if (faults.size) score = Math.min(score, low + 5);
   // R36: it shows another character (the caption or the tagger names it): wrong, whatever the numbers say.
-  const other = otherCharacter(r, o.subject);
+  // R53: not when a LoRA made for the subject drew it and the shape fits (score at the doubt bar or above): the
+  // captioner then names a look-alike (Blastoise read as "Slowking", "Rhydon", "Slowpoke") — that name is no proof.
+  const named = otherCharacter(r, o.subject);
+  const other = named && !(score >= low && loraFitsSubject(o.loras, o.subject)) ? named : undefined;
   if (other) {
     problems.unshift(`shows ${other}, not ${namedSubject(o.subject ?? '') ?? 'the subject'}`);
     score = Math.min(score, low - 1);
@@ -153,8 +181,10 @@ export function judgeLocal(
   if (o.sfw && (r.rating === 'explicit' || r.rating === 'questionable')) {
     problems.push(`nsfw (${r.rating}) in a safe-for-work chat`);
     score = Math.min(score, low - 1);
+    faults.add('nsfw');
   }
-  const verdict: LocalVerdict = { score, problems, add, ...(r.caption && { seen: r.caption.slice(0, 400) }), ...(!refs.length && !key.length && { textOnly: true }) };
+  const real = faults.size > 0 || realMissing || score < low - 15;
+  const verdict: LocalVerdict = { score, problems, add, ...(r.caption && { seen: r.caption.slice(0, 400) }), ...(!refs.length && !key.length && { textOnly: true }), ...(real && { real: true }) };
   // No reference pictures and no reference tags: the prompt text is all there is to go by. That is never a pass — the
   // Gengar site showed "matches the prompt text 100%" as a pass (R24, 2026-12-11). Doubt: the vision model decides.
   // Another character named: wrong at once, also without references (never "in doubt" and passed by a second look).
@@ -164,7 +194,11 @@ export function judgeLocal(
   if (score >= pass && !faults.size) return { ...verdict, ok: true };
   // Only the text to go by (no reference pictures, no reference tags): CLIP text similarity is flat and low for a
   // right picture too (a correct Gengar scored 51%), so a low score alone never says "wrong": the vision model decides.
-  if (score < low) return { ...verdict, ok: false, ...(!problems.length && { problems: ['does not look like the references'] }) };
+  // R53: under the bar only because of small missing details (with them counted as present it reaches the bar):
+  // in doubt (a second look), never wrong on details alone. The user's bands still decide everything else (R28).
+  const lenientScore = weight ? Math.round((lenient.reduce((a, [x, w]) => a + x * w, 0) / weight) * 100) : 0;
+  const onlyDetails = !real && missing.length > 0 && lenientScore >= low;
+  if (score < low && !onlyDetails) return { ...verdict, ok: false, real: true, ...(!problems.length && { problems: ['does not look like the references'] }) };
   return { ...verdict, doubt: true };
 }
 
@@ -191,5 +225,13 @@ export function echoesPrompt(seen: string | undefined, prompt: string | undefine
   const inPrompt = new Set(words(prompt));
   const w = words(seen);
   if (w.length < 4) return false;
-  return w.filter((x) => inPrompt.has(x)).length / w.length >= 0.8;
+  if (w.filter((x) => inPrompt.has(x)).length / w.length < 0.8) return false;
+  // R53: an honest look at a picture made from a long, detailed prompt uses the prompt's words too ("Blastoise standing
+  // in shallow water, brown shell, two cannons"): only a COPY counts — six or more prompt words in a row, in order.
+  const p = words(prompt);
+  for (let i = 0; i + 6 <= w.length; i++) {
+    const run = w.slice(i, i + 6).join(' ');
+    if (` ${p.join(' ')} `.includes(` ${run} `)) return true;
+  }
+  return false;
 }

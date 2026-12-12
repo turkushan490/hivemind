@@ -33,7 +33,8 @@ import {
   recipeOf,
   sitePictureCount,
   STYLE_ONLY_EDIT,
-  styleChangeCount,
+  lastPictureSet,
+  restyleCount,
   styleOfRecipe,
   switchNeedsAsk,
   usesChatPictures,
@@ -472,7 +473,9 @@ function skillAbout(text: string): string {
 }
 
 const PICTURE_ASK = /\b(make|generate|create|draw|render|paint|produce|give)\b[^.?!\n]{0,80}\b(images?|pictures?|pics?|photos?|renders?|drawings?|art(work)?)\b|\b(images?|pictures?)\s+(of|from)\s+(it|this|that|them)\b/i;
-const WORD_NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, een: 1, twee: 2, drie: 3, vier: 4, vijf: 5, zes: 6, zeven: 7, acht: 8 };
+const WORD_NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, een: 1, twee: 2, drie: 3, vier: 4, vijf: 5, zes: 6, zeven: 7, acht: 8, negen: 9, tien: 10, twaalf: 12 };
+/** R52: the most pictures one message makes ("make 10 more" made 8: the old cap). The number asked for wins up to this. */
+export const MAX_PICTURES = 20;
 
 /** How many things the user asked for ("5 different positions", "three pictures"); undefined when no number. */
 /**
@@ -559,10 +562,18 @@ export function lastJson(raw: string): Record<string, unknown> {
   return {};
 }
 
+/** R52: fill the prompts up to the count: the written ones again, each with another pose or angle (a new seed anyway). */
+const FILL_VARIATIONS = ['from a different angle', 'in another pose', 'from further away', 'close-up', 'from the side', 'in motion', 'from below', 'from above'];
+export function fillPrompts(prompts: string[], count: number): string[] {
+  const out = prompts.slice(0, count);
+  for (let i = 0; out.length < count && prompts.length; i++) out.push(`${prompts[i % prompts.length]}, ${FILL_VARIATIONS[Math.floor(i / prompts.length + i) % FILL_VARIATIONS.length]}`);
+  return out;
+}
+
 export function countIn(text: string): number | undefined {
   const m = text.match(/\b(\d{1,2})\s+(?:\w+\s+){0,2}(images?|pictures?|pics?|photos?|positions?|poses?|versions?|variations?|options?|prompts?|opstions?|postions?|diffe?rent)\b/i);
-  if (m) return Math.max(1, Math.min(8, Number(m[1])));
-  const w = text.toLowerCase().match(/\b(one|two|three|four|five|six|seven|eight|een|twee|drie|vier|vijf|zes|zeven|acht)\s+(?:\w+\s+){0,2}(images?|pictures?|pics?|photos?|positions?|poses?|versions?|variations?|options?|prompts?)\b/);
+  if (m) return Math.max(1, Math.min(MAX_PICTURES, Number(m[1])));
+  const w = text.toLowerCase().match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve|een|twee|drie|vier|vijf|zes|zeven|acht|negen|tien|twaalf)\s+(?:\w+\s+){0,2}(images?|pictures?|pics?|photos?|positions?|poses?|versions?|variations?|options?|prompts?)\b/);
   return w ? WORD_NUM[w[1]] : undefined;
 }
 
@@ -661,7 +672,7 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 {"level":"easy|normal|hard","action":"answer|images|ask","intents":["answer"],"count":1,"skills":true,"unclear":"","tasks":[],"files":[],"steps":[],"question":"","buttons":[],"why":"short reason"}
 - intents: what the user REALLY wants, read like a person would; several can apply. "answer" (explain, tell, chat), "picture" (one picture), "pictures" (a series, sprites, assets), "project" (a project, website, app or game to build), "search" (look something up, fresh facts), "code" (change existing code or files), "question" (the user wants to be asked / offered a choice), "list" (a list of what exists: projects, models, LoRAs, pictures made), "memory" (remember / "from now on we call X Y"). Never "project" unless they ask to build or keep something; a question about a game is "answer", not "project"; "list the models and what we made" is "list", never "project" or "pictures".
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
-- action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-8; "5 different positions" = 5).
+- action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-20, exactly the number the user asked for; "5 different positions" = 5).
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
 - "don't make images", "only update the prompt" = action "answer", never "images".
 - Pictures as PART of building or changing a site, game, app or files ("add a feeding mechanic … if images are needed make them too") = action "answer": the assistant writes the code and makes the pictures with its make_pictures tool. "images" is only for a request that is just pictures.
@@ -766,7 +777,7 @@ function parsePlan(raw: string, fallback: Plan): Plan {
     const files = tasks.length && Array.isArray(j.files) ? tasks.map((_, i) => (Array.isArray(j.files![i]) ? (j.files![i] as unknown[]).map(String).map(normFile).filter(Boolean).slice(0, 8) : [])) : [];
     const steps = (action === 'answer' || action === 'ask') && Array.isArray(j.steps) ? j.steps.map(buttonText).map((x) => x.trim()).filter(Boolean).slice(0, 6) : [];
     const n = Number(j.count);
-    const count = action === 'images' ? Math.max(1, Math.min(8, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
+    const count = action === 'images' ? Math.max(1, Math.min(MAX_PICTURES, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
     const said = Array.isArray(j.intents) ? (j.intents as unknown[]).map((x) => String(x).toLowerCase().trim()).filter((x): x is Intent => (INTENTS as readonly string[]).includes(x)) : [];
     // The planner's reading, plus what the words clearly say (a small planner misses "search" or a picture series).
     const intents = [...new Set([...(said.length ? said : []), ...(fallback.intents ?? []).filter((x) => x !== 'answer' || !said.length)])];
@@ -2368,7 +2379,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       plan = { ...plan, action: plan.action === 'images' ? 'images' : 'answer', why: `continuing a turn that stopped (${plan.why})` };
       if (plan.action === 'images') {
         // Only the missing pictures: the prompts it already wrote are used again when there are enough of them.
-        const wanted = Math.max(plan.count, Math.min(8, cont.prompts.length));
+        const wanted = Math.max(plan.count, Math.min(MAX_PICTURES, cont.prompts.length));
         const missing = wanted - cont.madeImages;
         if (missing <= 0) {
           answer = `All ${wanted} picture${wanted > 1 ? 's were' : ' was'} already made in the earlier answer — nothing left to make.`;
@@ -2457,6 +2468,23 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     if (plan.action === 'ask' && (keepGoing || lastAsked || asked)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
     // A "Chat" chat makes pictures only when the message asks for them, never because the planner guessed so.
     if (plan.action === 'images' && !retry && !chatPresetAllowsPictures(chat.preset, workText)) plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (Chat mode: no pictures unless asked)` };
+    // R55/R56: a look change on this chat's pictures ("make it pixel art", "go back to watercolor") is ONE picture set in
+    // that look, in code: never an agent turn (the 4B said it "made files", then built a project nobody asked for,
+    // copied pictures into it and ran 3 background rounds). The count: the pictures named, the number given, else the
+    // same number as the last set; unclear → asked with buttons.
+    const look = !retry && !cont && !input.job ? restyleCount(workText, { chatPictures: chatPictures.length, last: lastPictureSet(input.history as { role: string; events?: { type: string; [k: string]: unknown }[] }[]) }) : undefined;
+    if (look && 'ask' in look && !asked && !lastAsked) {
+      answer = look.ask;
+      yield { type: 'ask', question: look.ask, buttons: look.buttons };
+      yield { type: 'token', text: answer };
+      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, buttons: look.buttons, askedFor: text.slice(0, 6000) } } };
+      return;
+    }
+    if (look && 'count' in look && !saysNoPictures(workText)) {
+      if (plan.action !== 'images') yield { type: 'watch', level: 'info', note: `🎨 A new look for the pictures of this chat: that is a picture set, not a project or files.` };
+      plan = { ...plan, action: 'images', count: look.count, intents: ['pictures'], why: `${plan.why} (a look change: ${look.count} picture${look.count > 1 ? 's' : ''}, ${look.why})` };
+      yield { type: 'say', text: `Making ${look.count} picture${look.count > 1 ? 's' : ''} in the new look — ${look.why}.` };
+    }
     // R34: "make it six" / "6 in total" with good pictures already in the chat: only the missing ones (in code, not a
     // rule the model may ignore). None missing: say so instead of making more.
     if (plan.action === 'images' && !retry && !cont && !input.job) {
@@ -2470,13 +2498,6 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (need !== undefined && need !== plan.count) {
         yield { type: 'watch', level: 'info', note: `This chat already has ${chatGood.length} good picture${chatGood.length > 1 ? 's' : ''} (${chatGood.join(', ')}): making only the ${need} missing one${need > 1 ? 's' : ''}, ${pictureTotal(workText)} in total as asked.` };
         plan = { ...plan, count: need, why: `${plan.why} (${chatGood.length} good already, ${need} missing)` };
-      }
-      // R42: a new look for the set ("now make it pixel art style") is ONE picture in that look, never the whole set
-      // again; the user says "all of them" or a number for more.
-      const restyle = need === undefined ? styleChangeCount(workText, chatPictures.length) : undefined;
-      if (restyle && plan.count !== restyle) {
-        yield { type: 'watch', level: 'info', note: `🎨 A new look for the pictures you have: making ${restyle} picture in it, not the whole set again (say "all of them" or a number for more).` };
-        plan = { ...plan, count: restyle, why: `${plan.why} (a look change: one picture in the new look)` };
       }
     }
     // R45: "make a website with these 6 pictures": the chat's own good pictures go on the site, never new ones — not
@@ -2920,6 +2941,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       checkPictures([pic], subject, refN, note).then((v) => v[0] ?? { problems: [] });
     // References found with find_references this turn: their chat paths and the tags most of them share.
     let refSet: { subject: string; paths: string[]; common: CommonTag[]; prompt: string } | undefined;
+    // R53: the LoRAs each picture was drawn with (a character LoRA for the subject makes a look-alike name no fault).
+    const picLoras = new Map<number, string[]>();
+    for (const p of chatPictures) if (p.recipe?.loras?.length) picLoras.set(p.n, p.recipe.loras.map((l) => l.name));
     const checkPicturesNow = async (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void): Promise<PictureVerdict[]> => {
       if (signal.aborted || !pics.length) return pics.map(() => ({ problems: [] }));
       if (gpuAnswer === 'skip') return pics.map(() => ({ ok: true, problems: [], skipped: true }));
@@ -2959,12 +2983,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const per = t.perPictureS.length ? t.perPictureS.reduce((a, b) => a + b, 0) / t.perPictureS.length : 0;
       note(`Checked in one batch on the ${t.device === 'cuda' ? 'GPU' : 'CPU'}: load ${t.loadS}s, ${per.toFixed(1)}s per picture, then unloaded (${t.unloadS}s)`);
       const verdicts: PictureVerdict[] = [];
+      const realProblem: boolean[] = [];
       const doubt: number[] = [];
       pics.forEach((p, i) => {
-        const lv = judgeLocal(out.results[i] ?? {}, { common: refSet?.common, sfw, subject: subject || refSet?.subject || namedSubject(`${p.prompt ?? ''} ${text}`), ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
+        // R53: the subject with its NAME ("Blastoise"), not the request ("Make 10 more pictures"): the request alone named
+        // nobody, so a look-alike went unseen while the details failed the picture.
+        const named = [subject, refSet?.subject, `${p.prompt ?? ''} ${text}`].find((x) => x && namedSubject(x));
+        const lv = judgeLocal(out.results[i] ?? {}, { common: refSet?.common, sfw, subject: named || subject || refSet?.subject, loras: picLoras.get(p.n), ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
         note(verdictLine(p.n, lv), lv.ok === false);
         if (lv.doubt) doubt.push(i);
         verdicts.push({ ...(lv.ok !== undefined && { ok: lv.ok }), problems: lv.problems, ...(!lv.textOnly && { score: lv.score }), ...(lv.seen && { seen: lv.seen }), by: 'local' });
+        realProblem[i] = !!lv.real;
       });
       // In doubt: the vision model takes a second look, all of them in one turn on the GPU.
       const second = doubt.length && deps.pictures ? await checkPicturesVision(doubt.map((i) => pics[i]), subject, refN, note) : [];
@@ -2980,8 +3009,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         else if (s && s.ok !== undefined)
           // R37: the line under the picture is the real captioner's (the local check), never the vision model's words.
           verdicts[i] = { ...v, ok: s.ok, problems: s.ok ? [] : [...new Set([...s.problems, ...v.problems])], seen: v.seen ?? s.seen, by: 'vision', ...(s.ok && (v.score ?? 0) < (bandLow + bandPass) / 2 && { disagree: true }) };
-        // No second look came back: in doubt is not a pass — only a score at the "good" bar counts.
-        else verdicts[i] = { ...v, ok: (v.score ?? 0) >= bandPass, ...((v.score ?? 0) < bandPass && { problems: [...new Set([...v.problems, `in doubt (${v.score ?? '?'}%, under the ${bandPass}% bar) and the vision model gave no answer`])] }) };
+        // No second look came back. R53: in doubt with only small details missing passes IN DOUBT (it was retried
+        // already); only a real problem (another creature, a human, a second copy…) or a text-only score fails it.
+        else if ((v.score ?? 0) >= bandPass) verdicts[i] = { ...v, ok: true };
+        else if (!realProblem[i] && v.score !== undefined) verdicts[i] = { ...v, ok: true, problems: [...new Set([...v.problems, `passed in doubt (${v.score}%): the vision model gave no answer and only small details differ`])] };
+        else verdicts[i] = { ...v, ok: false, problems: [...new Set([...v.problems, `in doubt (${v.score ?? '?'}%, under the ${bandPass}% bar) and the vision model gave no answer`])] };
       });
       pics.forEach((p, i) => {
         if (verdicts[i].ok !== undefined) gpuBusyPics.delete(p.n);
@@ -3024,7 +3056,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         for (let i = 0; i < pics.length; i++) {
           if (signal.aborted) break;
           note(`Checking picture ${pics[i].n}${plural ? ` (${i + 1} of ${pics.length})` : ''}…`);
-          const v = await checkOne(pics[i], subject, refN, how);
+          const v = await checkOne(pics[i], subject, refN, how, (t) => note(t, true));
           if (v.ok !== undefined) gpuBusyPics.delete(pics[i].n);
           out.push(v);
         }
@@ -3040,16 +3072,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // swaps models) — that wait is not a stuck model, and the user is told why it waits.
     let checksRunning = 0;
     let checkEndedAt = 0;
-    const checkOne = async (pic: ChatPicture, subject: string, refN: number | undefined, how: { cpu?: true; gpuHeld?: true; gpuOnly?: true }): Promise<PictureVerdict> => {
+    const checkOne = async (pic: ChatPicture, subject: string, refN: number | undefined, how: { cpu?: true; gpuHeld?: true; gpuOnly?: true }, why?: (t: string) => void): Promise<PictureVerdict> => {
       checksRunning++;
       try {
-        return await checkOneNow(pic, subject, refN, how);
+        return await checkOneNow(pic, subject, refN, how, why);
       } finally {
         checksRunning--;
         checkEndedAt = Date.now();
       }
     };
-    const checkOneNow = async (pic: ChatPicture, subject: string, refN: number | undefined, how: { cpu?: true; gpuHeld?: true; gpuOnly?: true }): Promise<PictureVerdict> => {
+    const checkOneNow = async (pic: ChatPicture, subject: string, refN: number | undefined, how: { cpu?: true; gpuHeld?: true; gpuOnly?: true }, why?: (t: string) => void): Promise<PictureVerdict> => {
       if (!deps.pictures) return { problems: [] };
       const images = deps.pictures(ownerId, [pic.path]);
       if (!images.length) return { problems: [] };
@@ -3102,10 +3134,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // Retry once when there is no verdict: on an unparseable answer, OR an empty one that came back well under the time
       // limit — a cold model load or a transient glitch, not a real time-out (that eats most of checkMs, and retrying it
       // only doubles the wait). This is the "the checker gave no answer" case the user hit: a fast empty now tries again.
-      if (v.ok === undefined && !signal.aborted && (first.trim() || Date.now() - t0 < (deps.checkMs ?? 6 * 60_000) / 2))
-        v = parseVerdict(await ask(3000, '\nKeep any thinking very short and answer with the JSON at once.'), sfw);
+      let last = first;
+      if (v.ok === undefined && !signal.aborted && (first.trim() || Date.now() - t0 < (deps.checkMs ?? 6 * 60_000) / 2)) {
+        last = await ask(3000, '\nKeep any thinking very short and answer with the JSON at once.');
+        v = parseVerdict(last, sfw);
+      }
       // R37: an answer that only repeats the prompt is no look at the picture (picture 17 "passed" on its own prompt).
-      if (v.ok !== undefined && echoesPrompt(v.seen, `${pic.prompt ?? ''} ${subject}`)) v = { problems: [] };
+      const echo = v.ok !== undefined && echoesPrompt(v.seen, `${pic.prompt ?? ''} ${subject}`);
+      if (echo) v = { problems: [] };
+      // R53: say WHY there is no verdict (the user saw "the vision model gave no answer" with no reason at all).
+      if (v.ok === undefined && !signal.aborted)
+        why?.(`The vision model (${short(checker)}) gave no verdict for picture ${pic.n}: ${echo ? 'its answer only repeated the prompt' : !last.trim() ? (Date.now() - t0 >= (deps.checkMs ?? 6 * 60_000) / 2 ? 'it timed out' : 'an empty answer (error or out of memory)') : 'its answer had no JSON verdict'} (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
       if (v.ok === true && !goodRef) goodRef = pic;
       return v;
     };
@@ -3175,6 +3214,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       candidates?: import('./chatImages.js').PictureStyle[];
       /** Models the user asked not to use again ("Try another model or LoRA"). */
       avoid?: string[];
+      /** R54: model + LoRA sets (styleKey) not to use again: the same model with another LoRA (or none) is a new try. */
+      avoidStyles?: string[];
       triggers: string[];
       subject: string;
       refN?: number;
@@ -3205,6 +3246,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               madeImages.push(img);
               got = { n: chatPictures.length + 1, path: img.path, prompt: img.prompt };
               chatPictures.push(got);
+              picLoras.set(got.n, (st?.loras ?? []).map((l) => l.name));
               o.note(`⏱ Picture ${got.n} rendered in ${((Date.now() - t0) / 1000).toFixed(1)}s (ComfyUI${st ? `, ${styleLabel(st)}` : ''}) — started ${new Date(t0).toLocaleTimeString('en-GB', { hour12: false })}`);
               o.onPicture(got, img, st, remakeOf);
             },
@@ -3230,6 +3272,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               madeImages.push(img);
               const got: ChatPicture = { n: chatPictures.length + 1, path: img.path, prompt: img.prompt };
               chatPictures.push(got);
+              picLoras.set(got.n, (st?.loras ?? []).map((l) => l.name));
               made.push(got);
               o.note(`⏱ Picture ${got.n} rendered in one ComfyUI queue (${prompts.length} queued${st ? `, ${styleLabel(st)}` : ''})`);
               o.onPicture(got, img, st, remakeOf[made.length - 1]);
@@ -3263,7 +3306,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // Switching just works: the next candidate (its own family's workflow) when a model errors or makes wrong pictures.
       // Keyed by model AND LoRAs: the same model without the LoRA (or with another one) is a new try.
       const tried = new Set<string>(o.style ? [styleKey(o.style)] : []);
-      for (const m of o.avoid ?? []) for (const c of o.candidates ?? []) if (c.model === m) tried.add(styleKey(c));
+      if (o.avoidStyles?.length) for (const k of o.avoidStyles) tried.add(k);
+      else for (const m of o.avoid ?? []) for (const c of o.candidates ?? []) if (c.model === m) tried.add(styleKey(c));
       const fallback = (why: string, failed: import('./chatImages.js').PictureStyle | undefined) => {
         const next = (o.candidates ?? []).find((c) => !tried.has(styleKey(c)));
         if (!next) return undefined;
@@ -3344,7 +3388,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               parameters: {
                 type: 'object',
                 properties: {
-                  prompts: { type: 'array', items: { type: 'string' }, description: 'One detailed picture prompt per picture (1-8). With a checkpoint: comma-separated tags, the trigger words first, then looks, place, light.' },
+                  prompts: { type: 'array', items: { type: 'string' }, description: 'One detailed picture prompt per picture (1-20). With a checkpoint: comma-separated tags, the trigger words first, then looks, place, light.' },
                   model: { type: 'string', description: 'Optional exact checkpoint name from list_image_models' },
                   loras: {
                     type: 'array',
@@ -3368,7 +3412,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           },
           label: (a) => `Starting ${Array.isArray(a.prompts) ? a.prompts.length : 1} picture(s) in the background`,
           run: async (a) => {
-            const prompts = (Array.isArray(a.prompts) ? a.prompts : [a.prompts]).map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 8);
+            const prompts = (Array.isArray(a.prompts) ? a.prompts : [a.prompts]).map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, MAX_PICTURES);
             if (!prompts.length) throw new Error('Give at least one prompt');
             // A remake keeps the recipe of the picture it replaces; without a model it keeps this turn's last recipe.
             // R34: never a second picture job for the same request while one runs (job3 started while job1/job2 ran and
@@ -3852,6 +3896,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let promiseNudges = 0;
       // Only a build/picture task is nudged for "said it made files" / "only promised": never a plain answer or a list.
       const toolWork = wantsToolWork(plan, workText);
+      // R54: the user asked for pictures in this agent turn (not the images path, which makes them in code).
+      const picturesAsked = plan.action !== 'images' && !saysNoPictures(workText) && (!!plan.intents?.some((i) => i === 'picture' || i === 'pictures') || PICTURE_ASK.test(workText) || /(?:more|again|another|other)[^.?!\n]{0,30}(?:lora|model|style)/i.test(workText));
       // Steps can run a little past maxSteps while it waits for its own jobs or is told to do what it promised.
       let limit = maxSteps;
       // Steps in a row that changed nothing (only failures or repeats, no to-do step done): at 3 it stops and asks.
@@ -4223,7 +4269,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             {
               role: 'user',
               content:
-                'You did not call any tool, so nothing was created or changed — the files and links you listed do not exist. Do the work now by calling the tools (create_project, write_file, copy_chat_picture, file_link…), one at a time. Only describe what the tool results say.',
+                // R56: the nudge names only the work that was ASKED: "create_project, write_file…" made the 4B build a
+                // project nobody asked for when it only had to make pictures in another style.
+                PROJECT_ASK.test(workText) || isCodingTask(workText)
+                  ? 'You did not call any tool, so nothing was created or changed — the files and links you listed do not exist. Do the work now by calling the tools (create_project, write_file, copy_chat_picture, file_link…), one at a time. Only describe what the tool results say.'
+                  : 'You did not call any tool, so nothing was made. Do ONLY what the user asked, now, with a real tool call (pictures: make_pictures once, with as many prompts as pictures asked). Do NOT create a project, files or extra rounds the user did not ask for. Only describe what the tool results say.',
             },
           ];
           answer = '';
@@ -4377,7 +4427,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         // The answer only promises more work ("I'll check the pictures, then…") or writes a tool call as text: nothing
         // happens after a final answer, so it is told to do it now (twice at most), with a step or two more if needed.
-        if (!signal.aborted && !looped && !calls.size && tools.length && toolWork && promisesMoreWork(stepText, tools.map((t) => t.def.function.name))) {
+        // R54: a picture ask that ends with NO picture made and no tool run is a promise too, whatever the words (OmniCoder
+        // planned "1) Generate new pictures…", wrote the prompts as text and the turn ended after 46 s with nothing).
+        const picturesPromised = picturesAsked && !madeImages.length && !toolsRan && tools.some((t) => t.def.function.name === 'make_pictures');
+        if (!signal.aborted && !looped && !calls.size && tools.length && toolWork && (picturesPromised || promisesMoreWork(stepText, tools.map((t) => t.def.function.name)))) {
           if (promiseNudges < 2 && roomForMore(step)) {
             promiseNudges++;
             yield { type: 'watch', level: 'warn', note: `Its answer only said what it will do next — told it to do it now (${promiseNudges} of 2)` };
@@ -4387,7 +4440,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               {
                 role: 'user',
                 content:
-                  'Nothing happens after your answer: you wrote what you WILL do (or wrote a tool call as text), but no tool ran. Do it now: call the tool for the next step (a real tool call, not text). Only when everything is really done, write the final answer — what you did, without promises.',
+                  picturesPromised
+                    ? 'Nothing happens after your answer: no picture was made and no tool ran. Make the pictures NOW with a real make_pictures call (one call, every prompt in it) — not prompts written as text. Then write the final answer: what was made, without promises.'
+                    : 'Nothing happens after your answer: you wrote what you WILL do (or wrote a tool call as text), but no tool ran. Do it now: call the tool for the next step (a real tool call, not text). Only when everything is really done, write the final answer — what you did, without promises.',
               },
             ];
             answer = answer.slice(0, answer.length - stepText.length);
@@ -4692,7 +4747,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // Pictures need prompts: a missing block is a broken rule even without a skill.
       const blocks = plan.action === 'images' ? promptBlocks(answer) : [];
       const problems: string[] = [];
-      if (plan.action === 'images' && blocks.length < plan.count) problems.push(`Write exactly ${plan.count} prompts, each in its own \`\`\`prompt block (found ${blocks.length}).`);
+      // R52: fewer prompts than pictures asked for is filled up in code (step 5), never a redo a small model fails again.
+      if (plan.action === 'images' && !blocks.length) problems.push(`Write exactly ${plan.count} prompts, each in its own \`\`\`prompt block (found ${blocks.length}).`);
       // Pictures: once the prompts are written the big GPU model is done — it goes off the GPU so ComfyUI gets all of it,
       // and the small desk model (CPU) does the rest (the skill check).
       let checker = model;
@@ -4797,14 +4853,20 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (line) yield { type: 'token', text: line };
       if (sum.ask && !stuckButtons) {
         stuckButtons = sum.best ? [RETRY_CHOICES[0], `Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`, RETRY_CHOICES[2]] : [RETRY_CHOICES[0], RETRY_CHOICES[2]];
-        pictureRetry = { request: picJobs[0].request.slice(0, 2000), prompts: picJobs.flatMap((j) => j.prompts).slice(0, 8), models: [...new Set([...turnMadeWith.values()].map((st) => st.model))] };
+        pictureRetry = { request: picJobs[0].request.slice(0, 2000), prompts: picJobs.flatMap((j) => j.prompts).slice(0, MAX_PICTURES), models: [...new Set([...turnMadeWith.values()].map((st) => st.model))], styles: [...new Set([...turnMadeWith.values()].map(styleKey))] };
         yield { type: 'ask', question: sum.ask, buttons: stuckButtons };
       }
     }
 
     // 5. Make the pictures.
     if (plan.action === 'images') {
-      const prompts = (reusePrompts ?? promptBlocks(answer).slice(0, plan.count)).map(resolvePromptVars).filter(Boolean);
+      let prompts = (reusePrompts ?? promptBlocks(answer).slice(0, plan.count)).map(resolvePromptVars).filter(Boolean);
+      // R52: the number the user asked for wins over the number of prompts the model wrote ("make 10 more" → 8).
+      if (!reusePrompts && prompts.length && prompts.length < plan.count) {
+        const wrote = prompts.length;
+        prompts = fillPrompts(prompts, plan.count);
+        yield { type: 'watch', level: 'info', note: `✚ The model wrote ${wrote} prompt${wrote > 1 ? 's' : ''} for ${plan.count} pictures — the other ${plan.count - wrote} use those prompts again with another pose, so you get the ${plan.count} you asked for.` };
+      }
       // R42/R43: prompts beyond the count are never made: they leave the answer, or the saved turn reads as "made 1 of
       // the 24 pictures it wrote prompts for" and the page auto-continued it with more pictures nobody asked for.
       if (!reusePrompts && promptBlocks(answer).length > prompts.length) {
@@ -4850,7 +4912,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             });
           }
           // "Try another model or LoRA": the models of the last try go to the end of the line.
-          const list = auto?.list && retry ? [...auto.list.filter((c) => !retry.models.includes(c.model)), ...auto.list.filter((c) => retry.models.includes(c.model))] : auto?.list;
+          // R54: by model AND LoRAs when the last try says which sets it used (the same model with another LoRA is another try).
+          const usedBefore = (c: import('./chatImages.js').PictureStyle) => (retry?.styles?.length ? retry.styles.includes(styleKey(c)) : !!retry?.models.includes(c.model));
+          const list = auto?.list && retry ? [...auto.list.filter((c) => !usedBefore(c)), ...auto.list.filter(usedBefore)] : auto?.list;
+          // R54: say which model/LoRA it switches to (the button promised another one; the user saw no change).
+          if (retry) {
+            const next = list?.find((c) => !usedBefore(c));
+            const line = next
+              ? `\n\nSwitching to ${recipeLabel(next)} (the last try used ${retry.models.map((m) => recipeLabel({ model: m })).join(', ')}).`
+              : `\n\nNo other model or LoRA that fits is installed — trying ${list?.[0] ? recipeLabel(list[0]) : 'the same model'} again with new seeds.`;
+            answer += line;
+            push({ type: 'token', text: line });
+          }
           // R32: more pictures in a chat keep the look the user saw (no silent switch); "try another model" may switch.
           const keep = !retry && keptRecipe && !ASKS_STYLE_SWITCH.test(request) ? styleOfRecipe(keptRecipe) : undefined;
           if (keep) note(`Keeping the look of the pictures before: ${recipeLabel(keptRecipe!)}`);
@@ -4859,7 +4932,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             prompts: guarded.prompts,
             style: guarded.style,
             ...(list && !keep && { candidates: list }),
-            ...(retry && { avoid: retry.models }),
+            ...(retry && { avoid: retry.models, ...(retry.styles?.length && { avoidStyles: retry.styles }) }),
             triggers: auto?.triggers ?? [],
             subject,
             ...(pictures[0] && { reference: pictures[0] }),
@@ -4911,7 +4984,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           if (line) yield { type: 'token', text: line };
           if (sum.ask && !gpuAsk) {
             stuckButtons = sum.best ? [RETRY_CHOICES[0], `Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`, RETRY_CHOICES[2]] : [RETRY_CHOICES[0], RETRY_CHOICES[2]];
-            pictureRetry = { request: request.slice(0, 2000), prompts: prompts.slice(0, 8), models: [...new Set([...madeWith.values()].map((st) => st.model))] };
+            pictureRetry = { request: request.slice(0, 2000), prompts: prompts.slice(0, MAX_PICTURES), models: [...new Set([...madeWith.values()].map((st) => st.model))], styles: [...new Set([...madeWith.values()].map(styleKey))] };
             yield { type: 'ask', question: sum.ask, buttons: stuckButtons };
           }
         }

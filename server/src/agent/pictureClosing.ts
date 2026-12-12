@@ -180,6 +180,11 @@ const WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five:
 export function factsHold(text: string, f: ClosingFacts): boolean {
   if (!f.made) return true;
   const known = new Set(f.numbers);
+  // R56: never an offer to remake a picture that was already made again ("want me to remake #27?" when #27 → #29).
+  const remadeOld = new Set(f.remade.map(([w]) => w));
+  for (const s of text.split(/(?<=[.!?])\s+|\n+/))
+    if (/\b(?:remake|redo|re-?do|make (?:it |that |this )?again|fix|regenerat\w*|try again|another try|opnieuw|herstel)\b/i.test(s))
+      for (const m of s.matchAll(/(?:#|\b(?:picture|image|afbeelding|plaatje)\s+#?)(\d+)\b/gi)) if (remadeOld.has(Number(m[1]))) return false;
   for (const m of text.matchAll(/(?:#|\b(?:picture|image|afbeelding|plaatje)\s+(?:no\.?\s*|nr\.?\s*)?#?)(\d+)\b/gi)) if (!known.has(Number(m[1]))) return false;
   const counts = new Set([f.made, f.passed.length, f.wrong.length, f.remade.length, f.notChecked.length, ...(f.want ? [f.want] : [])]);
   for (const m of text.matchAll(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|een|twee|drie|vier|vijf|zes|zeven|acht|negen|tien)\s+(?:new\s+|more\s+|good\s+|\w+\s+)?(?:pictures?|images?|afbeeldingen|plaatjes)\b/gi)) {

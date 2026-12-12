@@ -125,7 +125,8 @@ describe('R42: "make it pixel art style" is ONE picture, not the set again', () 
     expect(styleChangeCount('make a pixel art website', 7)).toBeUndefined();
   });
 
-  it('a 9B that writes 24 pixel prompts makes 1 picture and the answer keeps only that prompt (no auto-continue)', async () => {
+  // R55 (v1.0.89) replaced "one picture": a look change right after a set redoes the set (7 here), never 24.
+  it('a 9B that writes 24 pixel prompts makes the last set again (7), and the answer keeps only those prompts (no auto-continue)', async () => {
     const reqs: { modelId: string; req: ChatRequest }[] = [];
     const POSES = ['swimming in a pond', 'firing water cannons', 'sleeping on a rock', 'standing on a beach', 'jumping out of a wave', 'eating berries', 'under a waterfall', 'in the rain', 'on a mountain top', 'in a forest clearing', 'at sunset by the sea', 'in a snowy field', 'racing a boat', 'in a city park', 'guarding a cave', 'under the stars', 'in a desert oasis', 'climbing cliffs', 'near a lighthouse', 'in a flower meadow', 'on a pirate ship', 'in a hot spring', 'by a campfire', 'in a coral reef'];
     const prompts = POSES.map((p) => `\`\`\`prompt\nBlastoise ${p}, pixel art style, 16-bit retro palette\n\`\`\``).join('\n\n');
@@ -142,11 +143,11 @@ describe('R42: "make it pixel art style" is ONE picture, not the set again', () 
       });
     };
     const evs = await run('Now make it pixel art style.', { settings: () => SETTINGS, stream, makeImages }, history());
-    expect(rendered).toHaveLength(1);
-    expect(reqs.some((r) => r.modelId !== 'p/plan' && /Write exactly 1 image prompt\b/.test(String(r.req.messages[0]?.content)))).toBe(true);
+    expect(rendered).toHaveLength(7);
+    expect(reqs.some((r) => r.modelId !== 'p/plan' && /Write exactly 7 image prompts\b/.test(String(r.req.messages[0]?.content)))).toBe(true);
     const msg = done(evs).message;
-    expect(msg.text.match(/```prompt/g)).toHaveLength(1);
-    expect(msg.text).toMatch(/Here are 1 pixel art/);
+    expect(msg.text.match(/```prompt/g)).toHaveLength(7);
+    expect(msg.text).toMatch(/Here are 7 pixel art/);
     // R43: the saved turn is finished, so the page does not auto-continue it.
     expect(turnUnfinished({ ...msg, events: evs })).toBeUndefined();
   });

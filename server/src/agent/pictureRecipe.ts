@@ -167,3 +167,65 @@ export function picturesForSite(pics: { n: number; recipe?: PictureRecipe }[], g
   const pickFrom = want ? (same.length >= want ? same : ok) : same.length ? same : ok;
   return (want ? pickFrom.slice(-want) : pickFrom).map((p) => p.n);
 }
+
+/**
+ * R55/R56: how many pictures the last picture message of the chat made as a SET (what the user asked for, remakes not
+ * counted), and whether that message is the latest answer ("right after a set"). undefined when no message made any.
+ */
+export function lastPictureSet(history: { role: string; events?: { type: string; [k: string]: unknown }[] }[]): { n: number; recent: boolean } | undefined {
+  const answers = history.filter((m) => m.role === 'assistant');
+  for (let i = answers.length - 1; i >= 0; i--) {
+    const ev = answers[i].events ?? [];
+    let n = 0;
+    for (const e of ev) {
+      const m = e.type === 'tool' && e.status === 'start' && typeof e.name === 'string' ? /^Making (\d+) pictures?$/.exec(e.name) : null;
+      if (m) n += Number(m[1]);
+    }
+    if (!n) {
+      const jobs = new Map<string, number>();
+      for (const e of ev) if (e.type === 'job' && typeof e.id === 'string' && typeof e.name === 'string') jobs.set(e.id, Number(/^(\d+) pictures?$/.exec(e.name)?.[1] ?? 0));
+      n = [...jobs.values()].reduce((a, b) => a + b, 0);
+    }
+    if (!n) n = ev.filter((e) => e.type === 'image' && e.remakeOf === undefined).length;
+    if (n) return { n, recent: i === answers.length - 1 };
+  }
+  return undefined;
+}
+
+/** "go back to watercolor", "back to the pixel style", "return to the old look". */
+const GO_BACK = /\b(?:go(?:ing)? back|back to|return to|switch back|revert|terug naar)\b/i;
+/** "picture 3", "pictures 3 and 5", "#3, #5": the pictures the user names. */
+const NAMED_PICTURES = /(?:\b(?:pictures?|images?|pics?|afbeeldingen?|plaatjes?)\s+|#)(\d{1,3}(?:\s*(?:,|and|en|&|\+)\s*#?\d{1,3})*)/i;
+
+export type Restyle = { count: number; why: string; named?: number[] } | { ask: string; buttons: string[] };
+
+/**
+ * R55/R56: a look change on the pictures of this chat ("make it pixel art", "go back to watercolor") is ONE set in the
+ * new look: the pictures the user names, the number the user gives, else the same number as the last set — said out
+ * loud. When the last set is not right before (or unknown), the user is asked with buttons. undefined when the message
+ * is no look change on existing pictures (a site, a new subject, nothing made yet).
+ */
+export function restyleCount(text: string, o: { chatPictures: number; last?: { n: number; recent: boolean } }): Restyle | undefined {
+  if (!o.chatPictures) return undefined;
+  const t = text.trim();
+  if (t.length > 300 || !(ASKS_STYLE_SWITCH.test(t) || LOOK_WORDS.test(t))) return undefined;
+  if (!(GO_BACK.test(t) || /\b(make|turn|do|redo|change|try|now|in|as|switch|style|look)\b/i.test(t))) return undefined;
+  if (/\b(site|website|page|game|app|project|code|file|folder)\b/i.test(t)) return undefined;
+  // A bare "another model" is the retry button's job, not a look change.
+  if (!GO_BACK.test(t) && !/\b(art ?style|style|look|anime|manga|realistic|photo\w*|cartoon\w*|pixel(?:[- ]art)?|3d|watercolou?r|sketch\w*|painting|oil paint\w*|chibi|comic|drawn|drawing)\b/i.test(t)) return undefined;
+  const named = NAMED_PICTURES.exec(t);
+  if (named) {
+    const ns = [...new Set(named[1].match(/\d{1,3}/g)!.map(Number))];
+    return { count: ns.length, named: ns, why: `the picture${ns.length > 1 ? 's' : ''} you named (${ns.map((n) => `#${n}`).join(', ')})` };
+  }
+  const m = new RegExp(String.raw`\b${NUM}\b`, 'i').exec(t.replace(/\b(?:3d|2d)\b/gi, ''));
+  if (m) {
+    const n = num(m[1]);
+    if (n >= 1 && n <= 20) return { count: n, why: `${n} as you asked` };
+  }
+  const last = o.last;
+  if (last && (last.recent || WHOLE_SET.test(t) || GO_BACK.test(t))) return { count: Math.min(20, last.n), why: `the same number as the last set (${last.n})` };
+  const n = last?.n ?? o.chatPictures;
+  const buttons = n > 1 ? [`Redo all ${n} pictures`, 'Just 1 picture', ...(n >= 4 ? [`${Math.ceil(n / 2)} pictures`] : [])] : ['Just 1 picture', '4 pictures'];
+  return { ask: `How many pictures in the new look?`, buttons };
+}

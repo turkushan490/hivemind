@@ -378,10 +378,12 @@ describe('chat agent — pictures', () => {
     });
     expect(ref).toBe(PIC);
   });
-  it('too few prompts is a broken rule: it writes them again', async () => {
+  // R52 (v1.0.89): too few prompts is filled up in code to the count asked — never a redo a small model fails again.
+  it('too few prompts is filled up to the count asked, without a redo', async () => {
     const m = fakeModels({ plan: '{"action":"images","count":2}', answers: ['```prompt\none\n```', '```prompt\none\n```\n```prompt\ntwo\n```'] });
     const evs = await turn('make 2 images, pixel art', deps({ stream: m.stream, makeImages: async () => {} }));
-    expect(evs.filter((e) => e.type === 'redo')).toHaveLength(1);
+    expect(evs.filter((e) => e.type === 'redo')).toHaveLength(0);
+    expect(evs.some((e) => e.type === 'tool' && e.name === 'Making 2 pictures')).toBe(true);
   });
   it('pictures: once the prompts are written the GPU model goes off the GPU and the desk model checks them', async () => {
     const m = fakeModels({ plan: '{"action":"images","count":1}', answers: ['```prompt\nShe smiles\n```'] });

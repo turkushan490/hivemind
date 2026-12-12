@@ -2,6 +2,7 @@
 // and a new picture gets a score from CLIP similarity (to the references and the text) and tag overlap, plus what is
 // missing. A score in doubt is handed to a vision model (qwen3-vl) for a second look. Pure, so it is easy to test.
 import type { PictureCheckResult } from '../services/pictureCheck.js';
+import { namedSubject } from './picturePlan.js';
 
 /** Tags that say how a picture was drawn or posted, not what the subject looks like. */
 const META = new Set(
@@ -81,9 +82,39 @@ const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.l
  * A verdict from the numbers: CLIP to the references (the best three), CLIP to the text, and how many of the key
  * reference tags the picture has. ≥ pass → right; < doubt → wrong; in between → in doubt (a vision model decides).
  */
+/** A character name as plain lower-case words: "Nidoqueen", "nidoqueen_(pokemon)" → "nidoqueen". */
+const nameKey = (s: string) => s.toLowerCase().replace(/_\(.*?\)$/, '').replace(/[_-]+/g, ' ').replace(/[^a-z0-9 ]/g, '').trim();
+
+/**
+ * R36: the caption (or the tagger's character tags) names ANOTHER character than the subject: that character, else
+ * undefined. "Digital illustration of the Pokémon character Nidoqueen" for a Blastoise is wrong, whatever the score.
+ * Only for a subject with a name; a caption without a name says nothing.
+ */
+export function otherCharacter(r: Pick<PictureCheckResult, 'caption' | 'characters'>, subject: string | undefined): string | undefined {
+  const want = subject ? namedSubject(subject) : undefined;
+  if (!want) return undefined;
+  const w = nameKey(want);
+  const subj = nameKey(subject ?? '');
+  const same = (name: string) => {
+    const k = nameKey(name);
+    return !!k && (k === w || subj.includes(k) || k.includes(w) || k.split(' ').some((x) => x.length > 2 && w.split(' ').includes(x)));
+  };
+  const named: string[] = [];
+  for (const m of (r.caption ?? '').matchAll(/\b(?:pok[eé]mon(?:\s+character)?|character|named|called|depicts|depicting|of)\s*,?\s+([A-Z][\w'’-]{2,}(?:\s+[A-Z][\w'’-]{2,})?)/g)) {
+    const name = m[1].replace(/['’]s$/, '');
+    // Words that only start a sentence ("of A …", "of Digital…") are no names.
+    if (/^(?:A|An|The|This|That|Its|His|Her|Their|Digital|Illustration|Watercolor|Watercolour|Anime|Cartoon|Pokemon|Pokémon|Character)$/i.test(name.split(/\s+/)[0])) continue;
+    named.push(name);
+  }
+  if (named.length && !named.some(same)) return named[0];
+  const chars = (r.characters ?? []).filter(Boolean);
+  if (chars.length && !chars.some(same)) return nameKey(chars[0]).replace(/\b\w/g, (c) => c.toUpperCase());
+  return undefined;
+}
+
 export function judgeLocal(
   r: PictureCheckResult,
-  o: { common?: CommonTag[]; sfw?: boolean; pass?: number; doubt?: number },
+  o: { common?: CommonTag[]; sfw?: boolean; pass?: number; doubt?: number; subject?: string },
 ): LocalVerdict {
   const pass = o.pass ?? 80;
   const low = o.doubt ?? 60;
@@ -112,6 +143,13 @@ export function judgeLocal(
   for (const t of have) for (const [rx, why] of FAULTS) if (rx.test(t) && (r.tags![t] ?? 0) >= 0.5) faults.add(why);
   for (const f of faults) problems.push(f);
   if (faults.size) score = Math.min(score, low + 5);
+  // R36: it shows another character (the caption or the tagger names it): wrong, whatever the numbers say.
+  const other = otherCharacter(r, o.subject);
+  if (other) {
+    problems.unshift(`shows ${other}, not ${namedSubject(o.subject ?? '') ?? 'the subject'}`);
+    score = Math.min(score, low - 1);
+    faults.add('another character');
+  }
   if (o.sfw && (r.rating === 'explicit' || r.rating === 'questionable')) {
     problems.push(`nsfw (${r.rating}) in a safe-for-work chat`);
     score = Math.min(score, low - 1);
@@ -119,6 +157,8 @@ export function judgeLocal(
   const verdict: LocalVerdict = { score, problems, add, ...(r.caption && { seen: r.caption.slice(0, 400) }), ...(!refs.length && !key.length && { textOnly: true }) };
   // No reference pictures and no reference tags: the prompt text is all there is to go by. That is never a pass — the
   // Gengar site showed "matches the prompt text 100%" as a pass (R24, 2026-12-11). Doubt: the vision model decides.
+  // Another character named: wrong at once, also without references (never "in doubt" and passed by a second look).
+  if (other) return { ...verdict, ok: false };
   if (!refs.length && !key.length) return { ...verdict, doubt: true, problems: [...new Set([...problems, 'no reference pictures to compare with'])] };
   if (!weight) return { ...verdict, doubt: true };
   if (score >= pass && !faults.size) return { ...verdict, ok: true };
@@ -137,4 +177,19 @@ export function verdictLine(n: number, v: LocalVerdict): string {
   // No percentage and no "passed": without references a score says nothing about the subject (R24).
   if (v.textOnly) return `Picture ${n}: no reference pictures to compare with — not a pass (${what})${miss}${fix}`;
   return `Picture ${n}: ${v.score}% alike (${what})${miss}${fix}`;
+}
+
+/**
+ * R37: a "what I see" that only repeats the prompt ("A watercolor-style close-up of Blastoise's face … as requested."):
+ * the checker did not look (a model that cannot see, or one that paraphrased the prompt). Such an answer is no check.
+ */
+export function echoesPrompt(seen: string | undefined, prompt: string | undefined): boolean {
+  if (!seen?.trim()) return false;
+  if (/\bas (?:requested|asked|described|specified|instructed|prompted)\b|\bmatches the (?:prompt|description)\b/i.test(seen)) return true;
+  if (!prompt?.trim()) return false;
+  const words = (t: string) => t.toLowerCase().match(/[a-zà-ÿ]{4,}/g) ?? [];
+  const inPrompt = new Set(words(prompt));
+  const w = words(seen);
+  if (w.length < 4) return false;
+  return w.filter((x) => inPrompt.has(x)).length / w.length >= 0.8;
 }

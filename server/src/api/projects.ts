@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, readdirSync, statSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { buildProject } from '../services/build.js';
 import { connectProject, disconnectProject, gitCommit, gitLog, gitPull, gitPullRequest, gitPush, gitStatus, githubSettings, listBranches, listRepos, removeGithub, saveGithubSettings, testGithub } from '../services/git.js';
@@ -18,6 +18,7 @@ import {
   projectFolders,
   projectHistory,
   projectPath,
+  rootOf,
   projectTree,
   readProjectFile,
   recordChanges,
@@ -360,12 +361,25 @@ export function projectRoutes(app: FastifyInstance) {
         );
     }
     let full: string;
+    // The folder asked for (the project itself, or one of its folders): it gets a plain page of its files when it has
+    // no index.html — a chat that only copied pictures had a site link that gave 404 (R38).
+    let dir: string | undefined = !rel || rel.endsWith('/') ? rel : undefined;
     try {
       if (!rel || rel.endsWith('/')) rel += 'index.html';
       full = projectPath(root, rel);
-      if (statSync(full).isDirectory()) full = projectPath(root, `${rel.replace(/\/+$/, '')}/index.html`);
+      if (statSync(full).isDirectory()) {
+        dir = `${rel.replace(/\/+$/, '')}/`;
+        full = projectPath(root, `${dir}index.html`);
+      }
       if (!statSync(full).isFile()) throw new Error();
     } catch {
+      const page = dir !== undefined ? folderPage(root, dir) : undefined;
+      if (page)
+        return reply
+          .header('content-type', 'text/html; charset=utf-8')
+          .header('cache-control', 'no-store')
+          .header('content-security-policy', "sandbox; default-src 'none'; img-src * data:; style-src 'unsafe-inline'")
+          .send(page);
       return reply.code(404).header('content-type', 'text/plain; charset=utf-8').send(`Not found in the project: ${rel}`);
     }
     const ext = extname(full).toLowerCase();
@@ -378,4 +392,41 @@ export function projectRoutes(app: FastifyInstance) {
       .header('content-security-policy', "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'")
       .send(createReadStream(full));
   }
+}
+
+const escHtml = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/**
+ * R38: a folder of a project without an index.html, as a plain page: its pictures shown, its other files and folders
+ * linked (relative links, so they open on the same site link). undefined when the folder does not exist or is empty.
+ */
+export function folderPage(root: { id: string }, dir: string): string | undefined {
+  let entries: import('node:fs').Dirent[];
+  try {
+    entries = readdirSync(dir.replace(/\/+$/, '') ? projectPath(root, dir.replace(/\/+$/, '')) : rootOf(root), { withFileTypes: true }).filter((e) => !e.name.startsWith('.'));
+  } catch {
+    return undefined;
+  }
+  // A picture-only project keeps its pictures in images/: show them on the start page too.
+  const files: string[] = [];
+  const folders: string[] = [];
+  for (const e of entries) (e.isDirectory() ? folders : files).push(e.name);
+  const pics = files.filter((f) => /\.(png|jpe?g|webp|gif|avif|svg)$/i.test(f)).map((f) => f);
+  for (const f of folders)
+    try {
+      for (const e of readdirSync(projectPath(root, `${dir.replace(/\/+$/, '') ? dir : ''}${f}`), { withFileTypes: true }))
+        if (e.isFile() && /\.(png|jpe?g|webp|gif|avif|svg)$/i.test(e.name)) pics.push(`${f}/${e.name}`);
+    } catch {
+      /* unreadable folder */
+    }
+  if (!files.length && !folders.length) return undefined;
+  const num = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
+  pics.sort(num);
+  const other = files.filter((f) => !pics.includes(f)).sort(num);
+  const url = (p: string) => p.split('/').map(encodeURIComponent).join('/');
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escHtml(dir || 'Project')}</title>
+<body style="font-family:system-ui;background:#0d1117;color:#e6edf3;margin:0;padding:24px">
+${pics.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px">${pics.map((p) => `<a href="${url(p)}" style="color:inherit;text-decoration:none"><img src="${url(p)}" alt="${escHtml(p)}" style="width:100%;border-radius:8px;display:block"><div style="font-size:12px;opacity:.7;margin-top:4px">${escHtml(p)}</div></a>`).join('')}</div>` : ''}
+${folders.length || other.length ? `<ul style="margin-top:24px">${[...folders.sort(num).map((f) => `${f}/`), ...other].map((f) => `<li><a style="color:#58a6ff" href="${url(f)}">${escHtml(f)}</a></li>`).join('')}</ul>` : ''}
+</body>`;
 }

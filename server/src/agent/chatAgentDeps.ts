@@ -127,6 +127,9 @@ export async function waitVramFree(adapter: { vramFree?(): Promise<number | unde
   }
 }
 
+/** GPU memory the local Picture check needs for its batch (CLIP, tagger, captioner). */
+export const PICTURE_CHECK_VRAM = 10500 * 1024 ** 2;
+
 /** Seconds for a timed status line ("1.4s"). */
 const secsOf = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
@@ -197,12 +200,19 @@ async function pictureGpuTurn(user: User, o: { signal: AbortSignal; waitMs: numb
         await new Promise((r) => setTimeout(r, 3000));
       }
       const f0 = Date.now();
+      const need = PICTURE_CHECK_VRAM;
       await freeComfy(comfyId);
-      await gpuFreerFor(user)(key, comfyId, { bytes: 10500 * 1024 ** 2 }).catch(() => {});
+      // R40: ComfyUI lets go first; the chat models are unloaded only when that is not enough room. Unloading them on
+      // every check made the next step reload the chat model (65 s for the 4B at the end of "make it six").
       // ComfyUI's /free only sets a flag and answers at once ("freed in 0.0s" while it still held its checkpoint):
       // wait until its free VRAM really rose.
-      const free = await waitVramFree(comfy.adapter, 10500 * 1024 ** 2, { signal: o.signal });
-      o.note(`⏱ freed the GPU for the Picture check (ComfyUI and the chat models unloaded) in ${secsOf(Date.now() - f0)}${free !== undefined ? ` — ${Math.round(free / 1024 ** 2)} MB free` : ''}`);
+      let free = await waitVramFree(comfy.adapter, need, { signal: o.signal, maxMs: 8000 });
+      const keptChat = free !== undefined && free >= need;
+      if (!keptChat) {
+        await gpuFreerFor(user)(key, comfyId, { bytes: need }).catch(() => {});
+        free = await waitVramFree(comfy.adapter, need, { signal: o.signal });
+      }
+      o.note(`⏱ freed the GPU for the Picture check (${keptChat ? 'ComfyUI unloaded; the chat model stays loaded — there is room' : 'ComfyUI and the chat models unloaded'}) in ${secsOf(Date.now() - f0)}${free !== undefined ? ` — ${Math.round(free / 1024 ** 2)} MB free` : ''}`);
     }
   } catch (e) {
     give();
@@ -510,6 +520,15 @@ export function defaultChatDeps(): ChatAgentDeps {
       await r.body?.cancel().catch(() => {});
       return r.status;
     },
+    // R40: the chat model loads again while nothing else holds its GPU (after the last picture check), so the next step
+    // does not wait for it. Never while a GPU job (ComfyUI, the checker) holds the lock.
+    warmChat: async (ownerId, modelId, numCtx) => {
+      const split = splitModelId(modelId);
+      if (!split || isDesk(split.model)) return;
+      const p = await resolverFor(need(ownerId))(split.providerId).catch(() => undefined);
+      if (!p?.local || !p.adapter.warm || (p.exclusive !== false && hostBusy(p.hostKey))) return;
+      await p.adapter.warm(split.model, '10m', numCtx);
+    },
     settings: (ownerId) => getChatModelSettings(ownerId),
     stream: streamModel,
     context,
@@ -527,6 +546,7 @@ export function defaultChatDeps(): ChatAgentDeps {
         model: o.model,
         chatPictures: o.chatPictures,
         ...(o.scope && { scope: o.scope }),
+        ...(o.pictureInfo && { pictureInfo: o.pictureInfo }),
         designWorkflow,
         reviewShots: o.reviewShots,
         lookAt: o.lookAt,

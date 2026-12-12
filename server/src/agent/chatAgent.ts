@@ -16,12 +16,12 @@ import type { AgentPhase, Chat, PictureRecipe, ChatArtifact, ChatAttachment, Cha
 import { chatBehaviorOf, chatModeOf, chatPreset, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { reasonOf } from './chatTools.js';
 import { mainFamily, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, type PictureCandidates } from './picturePlan.js';
-import { commonTags, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
+import { commonTags, echoesPrompt, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
 import { chatRules, isSmallModel, LOCKED_NOTE } from './chatRules.js';
-import { ASKS_STYLE_SWITCH, lastRecipe, picturesStillNeeded, recipeLabel, recipeOf, STYLE_ONLY_EDIT, styleOfRecipe, switchNeedsAsk } from './pictureRecipe.js';
+import { ASKS_STYLE_SWITCH, lastRecipe, pictureTotal, picturesStillNeeded, recipeLabel, recipeOf, STYLE_ONLY_EDIT, styleOfRecipe, switchNeedsAsk, WANTS_NEW_PICTURES } from './pictureRecipe.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -163,6 +163,8 @@ export interface ChatAgentDeps {
   tagged?(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]>;
   /** Opens a HiveMind path ("/api/projects/site/<id>/") on HiveMind itself and gives the HTTP status (link check). */
   checkUrl?(path: string): Promise<number>;
+  /** R40: load the chat model again (GPU free again after the picture checks) so the next step does not wait for it. */
+  warmChat?(ownerId: string, model: string, numCtx?: number): Promise<void>;
   /** Watchdog: a step that gives nothing back for this long is stopped and tried again (default 12 minutes). */
   stallMs?: number;
   /** A streamed tool call that has not finished after this long is stopped and the step tried in smaller pieces (default 2 minutes). */
@@ -242,7 +244,7 @@ export interface ChatAgentDeps {
   designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
   loopGuard?(): LoopChecker;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
-  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; scope?: ProjectScope; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
+  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; scope?: ProjectScope; pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined }; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
   /** R29: the project this chat works on and how many pictures it already holds. */
   projectPictures?(ownerId: string, scope: ProjectScope): { name: string; count: number } | undefined;
   /** Size in bytes of a model (to tell the user how big a load is), if known. */
@@ -1032,6 +1034,7 @@ export function pictureSummary(
   verdicts: Map<number, PictureVerdict>,
   madeWith: Map<number, import('./chatImages.js').PictureStyle>,
   want: number,
+  o: { total?: number; earlier?: number[] } = {},
 ): { text: string; ask?: string; best?: { n: number; score?: number } } {
   const ns = [...new Set([...verdicts.keys(), ...madeWith.keys()])].sort((a, b) => a - b);
   const change = new Map<number, string>();
@@ -1057,6 +1060,15 @@ export function pictureSummary(
   const closest = pick(scored);
   const out = [`**Pictures** (checked against the references; ✓ = passed the check):`, ...lines];
   if (r.switched.length) out.push(`Switched model after wrong pictures: ${r.switched.map((m) => m.split(/[\\/]/).pop()!.replace(/\.safetensors$/, '')).join(' → ')}.`);
+  // R39: the user gave a total ("make it six"): the "Use" list is the earlier good ones plus only the new ones needed,
+  // the count they asked for — never every picture of every job.
+  if (good.size >= want && o.total) {
+    const earlier = (o.earlier ?? []).slice(0, o.total);
+    const fresh = [...good].sort((a, b) => a - b).slice(0, Math.max(0, o.total - earlier.length));
+    const spare = [...good].filter((n) => !fresh.includes(n));
+    out.push(`**Use:** picture${earlier.length + fresh.length > 1 ? 's' : ''} ${[...earlier, ...fresh].join(', ')} — the ${earlier.length + fresh.length} you asked for${earlier.length ? ` (${earlier.join(', ')} from before)` : ''}.${spare.length ? ` Not needed: ${spare.join(', ')}.` : ''}${r.replaced.length ? ` Picture${r.replaced.length > 1 ? 's' : ''} ${r.replaced.map((p) => p.n).join(', ')} ${r.replaced.length > 1 ? 'were' : 'was'} wrong and made again.` : ''}`);
+    return { text: out.join('\n') };
+  }
   if (good.size >= want) {
     out.push(`**Use:** picture${good.size > 1 ? 's' : ''} ${[...good].join(', ')}${good.size > 1 && bestGood ? ` — the best is picture ${bestGood.n}${bestGood.score !== undefined ? ` (${bestGood.score}%)` : ''}` : ''}.${r.replaced.length ? ` Pictures ${r.replaced.map((p) => p.n).join(', ')} were wrong and made again.` : ''}`);
     return { text: out.join('\n') };
@@ -1076,6 +1088,46 @@ export function pictureSummary(
     ask: `${good.size ? `Only ${good.size} of ${want} pictures passed.` : `I couldn't get it right${best ? ` (closest: picture ${best.n}${best.score !== undefined ? `, ${best.score}%` : ''})` : ''}.`} Try again with another model or LoRA, keep the best one, or stop?`,
     ...(best && { best }),
   };
+}
+
+/** R39: a request that only asks for pictures (no question, no explanation, no site): its answer is the job results. */
+export function picturesOnlyAsk(text: string): boolean {
+  const t = text.trim();
+  return t.length <= 240 && !/\?/.test(t) && /\b(pictures?|images?|photos?|pics?|make it|more|another|again|remake|redo)\b|\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.test(t) && !/\b(explain|tell|what|why|how|describe|write|list|story|site|website|page|game|app|project|code|file)\b/i.test(t);
+}
+
+/** R39: stale progress lines written while the jobs still ran, dropped from the final answer once they are done. */
+export function dropStaleProgress(text: string): string {
+  const stale = /\b(?:(?:is|are) (?:now |still )?being (?:checked|made|rendered|generated|remade)|waiting for (?:the )?(?:picture|image|job|generation)\w*|(?:still|now) (?:rendering|generating|running)|will be (?:checked|ready) (?:soon|shortly))\b/i;
+  return text
+    .split('\n')
+    .map((line) => {
+      if (!stale.test(line)) return line;
+      // Only the stale sentences go; the rest of the line stays.
+      const kept = line.split(/(?<=[.!?])\s+/).filter((x) => !stale.test(x)).join(' ');
+      return kept.trim() ? kept : null;
+    })
+    .filter((l): l is string => l !== null)
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** R39: the answer of a picture turn, from the finished jobs only: how many were made and passed, and the count asked. */
+export function pictureDoneLine(
+  r: { good: { n: number }[]; bad: { pic: { n: number } }[]; replaced: { n: number }[] },
+  verdicts: Map<number, PictureVerdict>,
+  o: { total?: number; earlier?: number[] } = {},
+): string {
+  const good = [...new Set(r.good.map((p) => p.n))].filter((n) => verdicts.get(n)?.ok !== false).sort((a, b) => a - b);
+  const earlier = o.earlier ?? [];
+  const parts = [`Made ${good.length} new picture${good.length === 1 ? '' : 's'} that passed the check${good.length ? ` (${good.join(', ')})` : ''}.`];
+  if (r.replaced.length) parts.push(`Picture${r.replaced.length > 1 ? 's' : ''} ${r.replaced.map((p) => p.n).join(', ')} failed and ${r.replaced.length > 1 ? 'were' : 'was'} made again.`);
+  if (o.total) {
+    const have = Math.min(o.total, earlier.length + good.length);
+    parts.push(have >= o.total ? (earlier.length ? `With the ${earlier.length} from before you now have the ${o.total} you asked for.` : `That is the ${o.total} you asked for.`) : `You now have ${have} of the ${o.total} you asked for.`);
+  }
+  return parts.join(' ');
 }
 
 /** The buttons after a picture job whose pictures never passed the check. */
@@ -1110,6 +1162,32 @@ export function gpuChoice(lastAssistant: { meta?: { buttons?: string[] } } | und
   if (/\bcpu\b/i.test(answer)) return 'cpu';
   if (/\bskip\b|without (the )?check|no check|don'?t check/i.test(answer)) return 'skip';
   if (/\bwait\b|gpu|keep going|continue/i.test(answer)) return 'wait';
+  return undefined;
+}
+
+const shortModel = (m: string) => m.split('/').slice(1).join('/') || m;
+
+/**
+ * R35: the chat model the user saw is marked as one whose tool calls did not arrive before: ask, never switch silently.
+ * Buttons "Keep <model>" / "Switch to <other>".
+ */
+export function modelSwitchQuestion(model: string, other: string): { question: string; buttons: string[]; why: string } {
+  const a = shortModel(model);
+  const b = shortModel(other);
+  return {
+    why: `${a} did not manage to call tools in an earlier chat`,
+    question: `This needs tools (pictures, files). ${a} — the model this chat uses — did not manage to call tools in an earlier chat. Keep ${a} (it tries, and stays the model of this chat), or switch to ${b} for this?`,
+    buttons: [`Keep ${a}`, `Switch to ${b}`],
+  };
+}
+
+/** The user's answer to that question (the last assistant message asked it), else undefined. */
+export function modelChoice(lastAssistant: { text?: string; meta?: { buttons?: string[] } } | undefined, answer: string): 'keep' | 'switch' | undefined {
+  const b = lastAssistant?.meta?.buttons ?? [];
+  // Only this question (a picture-model "Keep X / Switch to Y" from R32 is another one).
+  if (!/the model this chat uses/.test(lastAssistant?.text ?? '') || !b.some((x) => /^Keep /.test(x)) || !b.some((x) => /^Switch to /.test(x))) return undefined;
+  if (/^\s*switch\b|\bswitch to\b|\bthe other\b/i.test(answer)) return 'switch';
+  if (/^\s*keep\b|\bstay\b|\byes\b|go ahead/i.test(answer)) return 'keep';
   return undefined;
 }
 
@@ -1449,6 +1527,20 @@ export function picturesMadeIn(history: ChatTurnMessage[]): ChatPicture[] {
   return out;
 }
 
+/**
+ * R34: the pictures of this chat that are still good: made in an earlier message and not failed by their newest check
+ * (a picture that failed and was remade does not count, its remake does). "Make it six" after 4 good ones = 2 more.
+ */
+export function goodChatPictures(history: ChatTurnMessage[]): number[] {
+  const pics = picturesMadeIn(history);
+  const ok = new Map<string, boolean | undefined>();
+  for (const m of history) {
+    if (m.role !== 'assistant') continue;
+    for (const e of (m as { events?: ChatEvent[] }).events ?? []) if (e.type === 'verdict' && e.path) ok.set(e.path, e.ok);
+  }
+  return pics.filter((p) => ok.get(p.path) !== false).map((p) => p.n);
+}
+
 /** The last turns, short, for the planner: enough to know what "it", "that project" and "all three" mean. */
 export function recentConversation(history: ChatTurnMessage[], turns = 8): string {
   return history
@@ -1581,7 +1673,8 @@ export function progressLine(name: string, args: Record<string, unknown>, phase:
   if (/^(write_code|write_file)$/.test(name)) return phase === 'start' ? `Writing ${file || 'a file'}…` : `${file || 'File'} written.`;
   if (name === 'replace_in_file') return phase === 'done' ? `Fixed ${file || 'a file'}.` : undefined;
   if (name === 'test_site') return phase === 'start' ? 'Testing it in the browser now…' : 'Browser test done.';
-  if (name === 'copy_chat_picture') return phase === 'done' ? `Picture copied in${file ? ` as ${file}` : ''}.` : undefined;
+  // R38: several pictures are several files ("Picture copied in as pictures-13-to-19.png" was wrong).
+  if (name === 'copy_chat_picture') return phase === 'done' ? (args.pictures !== undefined && args.pictures !== '' ? 'Pictures copied in, one file each.' : `Picture copied in${file ? ` as ${file}` : ''}.`) : undefined;
   return undefined;
 }
 
@@ -1929,6 +2022,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     if (!picturePaths.length) picturePaths = [...input.history].reverse().find((m) => m.role === 'user' && m.images?.length)?.images ?? [];
     const pictures = picturePaths.length && deps.pictures ? deps.pictures(ownerId, picturePaths.slice(0, 4)) : [];
     const chatPictures = picturesMadeIn(input.history);
+    // R34: the good pictures this chat already has ("make it six" counts them).
+    const chatGood = goodChatPictures(input.history);
+    const earlierPictures = chatPictures.length;
     const mode: ChatMode = chatModeOf(input.attachments);
     // The behaviour is separate from the model: auto = just do it, wait = confirm first, ask = ask when unsure, plan =
     // full plan first. (Old chats that pinned 'plan' as a mode read as the plan behaviour.)
@@ -1973,7 +2069,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         if ('busy' in out) lines.push(`The GPU is still busy (${out.busy}) — picture${unchecked.length > 1 ? 's' : ''} ${list} stay unchecked.`);
         else
           unchecked.forEach((p, i) => {
-            const lv = judgeLocal(out.results[i] ?? {}, { sfw: chat.lock !== 'unlocked', ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
+            const lv = judgeLocal(out.results[i] ?? {}, { sfw: chat.lock !== 'unlocked', subject: p.recipe?.subject || subject, ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
             lines.push(`- ${verdictLine(p.n, lv)}`);
           });
       }
@@ -2141,6 +2237,21 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     if (plan.action === 'ask' && (keepGoing || lastAsked || asked)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
     // A "Chat" chat makes pictures only when the message asks for them, never because the planner guessed so.
     if (plan.action === 'images' && !retry && !chatPresetAllowsPictures(chat.preset, workText)) plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (Chat mode: no pictures unless asked)` };
+    // R34: "make it six" / "6 in total" with good pictures already in the chat: only the missing ones (in code, not a
+    // rule the model may ignore). None missing: say so instead of making more.
+    if (plan.action === 'images' && !retry && !cont && !input.job) {
+      const need = picturesStillNeeded(workText, chatGood.length || undefined);
+      if (need === 0) {
+        answer = `You already have ${chatGood.length} good picture${chatGood.length > 1 ? 's' : ''} (picture${chatGood.length > 1 ? 's' : ''} ${chatGood.join(', ')}) — as many as you asked for, so I made no new ones.`;
+        yield { type: 'token', text: answer };
+        yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level } } };
+        return;
+      }
+      if (need !== undefined && need !== plan.count) {
+        yield { type: 'watch', level: 'info', note: `This chat already has ${chatGood.length} good picture${chatGood.length > 1 ? 's' : ''} (${chatGood.join(', ')}): making only the ${need} missing one${need > 1 ? 's' : ''}, ${pictureTotal(workText)} in total as asked.` };
+        plan = { ...plan, count: need, why: `${plan.why} (${chatGood.length} good already, ${need} missing)` };
+      }
+    }
     // A genuinely unclear request is never guessed at: ask first, the tasks in own words and the open point as a question.
     // A clear request — however long, dictated or many-stepped — starts at once (2026-12-11: a clear Gengar request got
     // "Before I start … the request is complex" with the whole message pasted back).
@@ -2411,7 +2522,12 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       text: [workText, ...input.history.slice(-12).map((m) => `${m.text}\n${((m as { events?: ChatEvent[] }).events ?? []).map((e) => (e.type === 'tool' ? `${e.name} ${e.link ?? ''}` : '')).join('\n')}`)].join('\n').slice(-40_000),
       ids: input.attachments.filter((a) => a.kind === 'project').map((a) => (a as { id?: string }).id ?? '').filter(Boolean),
     };
-    const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope }) : [];
+    // R38: copy_chat_picture copies only pictures that passed, and no more than the user asked for in total.
+    const pictureInfo = {
+      ok: (n: number): boolean | undefined => (n <= earlierPictures ? chatGood.includes(n) : lastVerdicts.get(n)?.ok),
+      wanted: () => (WANTS_NEW_PICTURES.test(workText) ? undefined : pictureTotal(workText)),
+    };
+    const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo }) : [];
     // A job running next to others may not write their files. ('let': an escalation (B) rebuilds the tools for the stronger model.)
     let tools = input.job?.theirs?.length ? guardJobWrites(allTools, input.job.theirs) : allTools;
     // A model that could not call tools earlier: work that needs tools goes straight to one that can.
@@ -2422,16 +2538,34 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         /* nothing saved */
       }
     }
-    const toolModel = (not: string) => [settings[lock].normal, settings[lock].hard, settings[lock].easy].find((m): m is string => !!m && m !== not && !NO_TOOLS.has(m));
-    if (tools.length && NO_TOOLS.has(model) && !pinned) {
+    // R35: a stand-in for a model that cannot call tools is never the easy or the fast-step model — never a smaller
+    // model than the one named (the 9B was swapped for "TwIL-8B" and then a 4B answered).
+    const toolModel = (not: string) => [settings[lock].normal, settings[lock].hard].find((m): m is string => !!m && m !== not && !NO_TOOLS.has(m) && m !== settings.fastStep?.[lock]);
+    // R35: the chat model the user saw in this chat (the last answer's) stays: no silent switch. "Keep" from the
+    // question keeps it for the whole turn (no stand-in, no hand-over, no fast-step model).
+    const pickedModel = !cont && !input.job ? modelChoice(lastAssistant, text) : undefined;
+    let keepModel = pickedModel === 'keep';
+    if (tools.length && NO_TOOLS.has(model) && !pinned && !keepModel) {
       const other = toolModel(model);
+      const sawIt = !!lastAssistant?.meta?.model && lastAssistant.meta.model === model;
+      if (other && sawIt && pickedModel !== 'switch' && !cont && !input.job && !answerOnlyTools(plan, workText)) {
+        // Ask instead of switching: Keep <model> / Switch to <other>. The answer comes back as the next message.
+        const q = modelSwitchQuestion(model, other);
+        yield { type: 'watch', level: 'info', note: `❓ ${q.why} — asking first, no silent switch.` };
+        yield { type: 'ask', question: q.question, buttons: q.buttons };
+        answer = q.question;
+        yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, buttons: q.buttons, askedFor: workText.slice(0, 6000) } } };
+        return;
+      }
       if (other) {
         // Said only on a turn that does tool work; a plain answer or list switches silently (the note showed on every turn, 2026-12-11).
-        if (coding || !answerOnlyTools(plan, workText)) yield { type: 'watch', level: 'info', note: `${model.split('/').slice(1).join('/') || model} cannot call tools here — ${other.split('/').slice(1).join('/') || other} does this work` };
+        if (coding || !answerOnlyTools(plan, workText) || pickedModel === 'switch') yield { type: 'watch', level: 'info', note: `${model.split('/').slice(1).join('/') || model} cannot call tools here — ${other.split('/').slice(1).join('/') || other} does this work${pickedModel === 'switch' ? ' (you chose to switch)' : ''}` };
         model = other;
+        // The model that was announced is the one that works: no fast-step model takes over after this.
+        keepModel = true;
         yield { type: 'model', model, level, reason: 'this work needs tools and the first model cannot call them', mode };
       }
-    }
+    } else if (keepModel && NO_TOOLS.has(model)) yield { type: 'watch', level: 'info', note: `Keeping ${model.split('/').slice(1).join('/') || model}, as you chose — it does this work itself.` };
     // A team instead of one model: the fast model runs the small steps (look around, copy, check, test) and hands every
     // code file to the coding model (write_code). Every handoff is shown with its reason.
     // Only for 'normal' light tool work — never for a 'hard'/coding task: a weak fast model as the BRAIN was why the
@@ -2439,7 +2573,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // it both reasons and writes the files itself (it is tool-capable — see the Model test).
     const fast = settings.fastStep?.[lock];
     const short = (m: string) => m.split('/').slice(1).join('/') || m;
-    if (tools.length && fast && !pinned && level === 'normal' && fast !== model && !NO_TOOLS.has(fast) && !NO_TOOLS.has(model) && !!deps.available && (await deps.available(ownerId, fast).catch(() => false))) {
+    // R35: only for code work (the team note names every model); other tool work stays on the chat model the user saw
+    // (a 4B answered "make it six" instead of the 9B the chat showed).
+    if (tools.length && fast && !pinned && !keepModel && coding && level === 'normal' && fast !== model && !NO_TOOLS.has(fast) && !NO_TOOLS.has(model) && !!deps.available && (await deps.available(ownerId, fast).catch(() => false))) {
       // The coding model: the one chosen, unless it has no "code" tag and a tested model tagged "code" is there.
       const codeTagged = (await deps.tagged?.(ownerId, 'code').catch(() => [])) ?? [];
       coder = !codeTagged.length || codeTagged.includes(model) ? model : ((await deps.available(ownerId, codeTagged[0]).catch(() => false)) ? codeTagged[0] : model);
@@ -2483,8 +2619,13 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       ? { style: styleOfRecipe(keptRecipe), subject: keptRecipe.subject ?? '' }
       : undefined;
     // R29: the project this chat works on, and how many pictures it holds already ("make it six" = only the missing ones).
-    const sitePictures = deps.projectPictures ? (() => { try { return deps.projectPictures!(ownerId, projectScope); } catch { return undefined; } })() : undefined;
-    let picturesLeft = picturesStillNeeded(text, sitePictures?.count);
+    // R34: no site project: the good pictures this chat already has count instead ("make it six" after 4 good = 2 new,
+    // a 4B made 13).
+    const sitePictures =
+      (deps.projectPictures ? (() => { try { return deps.projectPictures!(ownerId, projectScope); } catch { return undefined; } })() : undefined) ??
+      (chatGood.length ? { name: 'This chat', count: chatGood.length } : undefined);
+    let picturesLeft = picturesStillNeeded(workText, sitePictures?.count);
+    const picturesFirstLeft = picturesLeft;
     // Pictures that failed their check and were not remade yet: the agent may not finish while there are any.
     const wrongPics = new Map<number, string>();
     // Pictures the checker could not judge: the agent must check them again before it calls them right or wrong.
@@ -2570,7 +2711,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       const verdicts: PictureVerdict[] = [];
       const doubt: number[] = [];
       pics.forEach((p, i) => {
-        const lv = judgeLocal(out.results[i] ?? {}, { common: refSet?.common, sfw, ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
+        const lv = judgeLocal(out.results[i] ?? {}, { common: refSet?.common, sfw, subject: subject || refSet?.subject || namedSubject(`${p.prompt ?? ''} ${text}`), ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
         note(verdictLine(p.n, lv), lv.ok === false);
         if (lv.doubt) doubt.push(i);
         verdicts.push({ ...(lv.ok !== undefined && { ok: lv.ok }), problems: lv.problems, ...(!lv.textOnly && { score: lv.score }), ...(lv.seen && { seen: lv.seen }), by: 'local' });
@@ -2587,7 +2728,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         if (s?.busy) verdicts[i] = { ...s, score: v.score };
         // The vision model says it IS right while the score stays low: never remade silently — kept, and the user is asked.
         else if (s && s.ok !== undefined)
-          verdicts[i] = { ...v, ok: s.ok, problems: s.ok ? [] : [...new Set([...s.problems, ...v.problems])], seen: s.seen ?? v.seen, by: 'vision', ...(s.ok && (v.score ?? 0) < (bandLow + bandPass) / 2 && { disagree: true }) };
+          // R37: the line under the picture is the real captioner's (the local check), never the vision model's words.
+          verdicts[i] = { ...v, ok: s.ok, problems: s.ok ? [] : [...new Set([...s.problems, ...v.problems])], seen: v.seen ?? s.seen, by: 'vision', ...(s.ok && (v.score ?? 0) < (bandLow + bandPass) / 2 && { disagree: true }) };
         // No second look came back: in doubt is not a pass — only a score at the "good" bar counts.
         else verdicts[i] = { ...v, ok: (v.score ?? 0) >= bandPass, ...((v.score ?? 0) < bandPass && { problems: [...new Set([...v.problems, `in doubt (${v.score ?? '?'}%, under the ${bandPass}% bar) and the vision model gave no answer`])] }) };
       });
@@ -2712,6 +2854,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       // only doubles the wait). This is the "the checker gave no answer" case the user hit: a fast empty now tries again.
       if (v.ok === undefined && !signal.aborted && (first.trim() || Date.now() - t0 < (deps.checkMs ?? 6 * 60_000) / 2))
         v = parseVerdict(await ask(3000, '\nKeep any thinking very short and answer with the JSON at once.'), sfw);
+      // R37: an answer that only repeats the prompt is no look at the picture (picture 17 "passed" on its own prompt).
+      if (v.ok !== undefined && echoesPrompt(v.seen, `${pic.prompt ?? ''} ${subject}`)) v = { problems: [] };
       if (v.ok === true && !goodRef) goodRef = pic;
       return v;
     };
@@ -2975,10 +3119,18 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             const prompts = (Array.isArray(a.prompts) ? a.prompts : [a.prompts]).map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 8);
             if (!prompts.length) throw new Error('Give at least one prompt');
             // A remake keeps the recipe of the picture it replaces; without a model it keeps this turn's last recipe.
-            // R29: the site already holds pictures and the user gave a total: only the missing ones are made.
-            if (picturesLeft !== undefined && !Number(a.redo)) {
+            // R34: never a second picture job for the same request while one runs (job3 started while job1/job2 ran and
+            // the numbers ran into each other): the running job already makes, checks and remakes its pictures.
+            const running = bgJobs.filter((j) => j.status === 'running');
+            if (running.length)
+              throw new Error(`${running.map((j) => j.id).join(', ')} is still making the pictures of this request — do NOT start another picture job. It checks its pictures and remakes wrong ones itself; wait for it (check_jobs), then use the pictures that passed.`);
+            // A "redo" only skips the count when it remakes a picture that really failed (else it is a new picture).
+            const redoN = Number(a.redo) || 0;
+            const redoOfWrong = !!redoN && (wrongPics.has(redoN) || lastVerdicts.get(redoN)?.ok === false || (chatPictures.some((x) => x.n === redoN) && !lastVerdicts.has(redoN) && !chatGood.includes(redoN)));
+            // R29/R34: the site (or this chat) already holds pictures and the user gave a total: only the missing ones.
+            if (picturesLeft !== undefined && !redoOfWrong) {
               if (picturesLeft <= 0)
-                throw new Error(`${sitePictures!.name} already has ${sitePictures!.count} pictures — as many as the user asked for. Make NO new pictures: use the ones it has${STYLE_ONLY_EDIT.test(text) ? ' (a colour/theme change needs no new pictures)' : ''}.`);
+                throw new Error(`${sitePictures!.name} already has ${sitePictures!.count} good picture${sitePictures!.count === 1 ? '' : 's'}${picturesFirstLeft ? ` and this request made the ${picturesFirstLeft} missing one${picturesFirstLeft > 1 ? 's' : ''}` : ''} — ${sitePictures!.count + (picturesFirstLeft ?? 0)} in total, as many as the user asked for. Make NO new pictures: use the ones it has${STYLE_ONLY_EDIT.test(text) ? ' (a colour/theme change needs no new pictures)' : ''}, and tell the user they already have them.`);
               if (prompts.length > picturesLeft) {
                 prompts.splice(picturesLeft);
                 bgEvents.push({ type: 'watch', level: 'info', note: `${sitePictures!.name} already has ${sitePictures!.count} pictures: making only the ${picturesLeft} missing one${picturesLeft > 1 ? 's' : ''}, not ${prompts.length > 1 ? 'a new set' : 'more'}.` });
@@ -3075,6 +3227,14 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                   ? `the test picture failed every try (${r.bad.map((b) => `picture ${b.pic.n}: ${b.problems.join('; ')}`).join(' | ')}) — the rest was NOT made; try another LoRA, checkpoint or prompt`
                   : `good pictures (passed the check): ${r.good.map((p) => p.n).join(', ') || 'none'}${r.bad.length ? ` — still wrong: ${r.bad.map((b) => b.pic.n).join(', ')}` : ''}${r.replaced.length ? ` — remade and no longer needed: ${r.replaced.map((p) => p.n).join(', ')}` : ''}`;
                 bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'done', detail: job.detail });
+                // R40: the last job is done: the chat model loads again now, while the agent reads the results.
+                if (!bgJobs.some((j) => j.status === 'running') && deps.warmChat && !signal.aborted) {
+                  const w0 = Date.now();
+                  void deps.warmChat(ownerId, model, CHAT_CONTEXT).then(
+                    () => bgEvents.push({ type: 'watch', level: 'info', note: `⏱ ${model.split('/').slice(1).join('/') || model} loaded again after the picture checks in ${((Date.now() - w0) / 1000).toFixed(1)}s` }),
+                    () => {},
+                  );
+                }
                 bgEvents.push({ type: 'say', text: r.testFailed ? `The pictures of ${job.id} did not come out right — looking at what to change.` : `Pictures done (${job.id}): ${r.good.length} good${r.bad.length ? `, ${r.bad.length} still wrong` : ''}.` });
               },
               (e: Error) => {
@@ -3218,7 +3378,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
               const file = String(a.path ?? '');
               if (file && siteFiles.holds(file) === n) return { text: `${file} already holds picture ${n} — nothing to copy. Site pictures: ${siteFiles.text()}` };
               const out = await t.run(a, sig);
-              if (file && Number.isFinite(n) && a.pictures === undefined) siteFiles.copied(file, n);
+              if (file && Number.isFinite(n) && a.pictures === undefined && out.text.includes(` as ${file}`)) siteFiles.copied(file, n);
               // Several in one call ("all" / "1,2,3"): each lands on images/picture-<n>.<ext>.
               else for (const m of out.text.matchAll(/((?:[\w-]+\/)*picture-(\d+)\.[a-z0-9]+)\b/gi)) siteFiles.copied(m[1], Number(m[2]));
               return { ...out, text: `${out.text}\nSite pictures now (use exactly these file names in the page): ${siteFiles.text()}` };
@@ -3409,7 +3569,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       let brokenCalls = 0;
       let toolsRan = 0;
       let fakeWork = 0;
-      let handedOver = false;
+      // "Keep <model>" (R35): the user chose this model — it is never handed over to another one on its own.
+      let handedOver = pickedModel === 'keep';
       let cutOffs = 0;
       let numCtx = CHAT_CONTEXT;
       let lastIn = 0;
@@ -4065,6 +4226,14 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             const o = outcomes.get(j) ?? (await runOne(j));
             if (o.ok) {
               toolsRan++;
+              // R35: a model that really called a tool is no "cannot call tools" model any more (one bad turn put the
+              // 9B on that list for good, and every later chat switched away from it).
+              if (NO_TOOLS.delete(stepModel))
+                try {
+                  deps.noTools?.save([...NO_TOOLS]);
+                } catch {
+                  /* remembered for this run only */
+                }
               result = o.r.text;
               progress.tools.push({ label: j.name, result: o.r.text.slice(0, 400), ...(o.r.link && { link: o.r.link }) });
               keep();
@@ -4311,7 +4480,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         coder = undefined;
         // Rebuild the tools for the new model and drop the team's write_code handoff (one strong model does it all now).
         if (tools.length && deps.tools) {
-          let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope });
+          let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo });
           if (input.job?.theirs?.length) rebuilt = guardJobWrites(rebuilt, input.job.theirs);
           for (let i = rebuilt.length - 1; i >= 0; i--) if (rebuilt[i].def.function.name === 'write_code') rebuilt.splice(i, 1);
           tools = [...rebuilt, ...extraTools()];
@@ -4336,8 +4505,16 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         learned: picJobs.flatMap((j) => j.r.learned),
         switched: picJobs.flatMap((j) => j.r.switched),
       };
-      const sum = pictureSummary(all, turnVerdicts, turnMadeWith, picJobs.reduce((a, j) => a + j.want, 0));
+      const total = pictureInfo.wanted();
+      const sum = pictureSummary(all, turnVerdicts, turnMadeWith, picJobs.reduce((a, j) => a + j.want, 0), { ...(total && { total, earlier: chatGood }) });
       const notChecked = [...new Set([...turnVerdicts.keys(), ...turnMadeWith.keys()])].filter((n) => turnVerdicts.get(n)?.ok === undefined);
+      // R39: a turn that only made pictures answers from the finished jobs, not with what the model wrote while they ran
+      // ("Picture 9 … is now being checked", "All 6" next to 13 pictures, "Waiting for picture generation").
+      if (!coding && !siteProjects.size && !askedUser && picturesOnlyAsk(workText)) {
+        answer = pictureDoneLine(all, turnVerdicts, { ...(total && { total, earlier: chatGood }) });
+        yield { type: 'redo', note: '' };
+        yield { type: 'token', text: answer };
+      }
       const claim = falseCheckClaim(answer, notChecked);
       const line = `${answer.trim() ? '\n\n' : ''}${claim ? `⚠ ${claim}\n` : ''}${sum.text}`;
       answer += line;
@@ -4474,7 +4651,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
 
     // Links: only ones that really open. A made-up host or a dead HiveMind link is replaced by the checked site link or
     // removed, and the site built this turn gets its link only after it loaded with HTTP 200 (R26).
+    // R39: progress lines written while jobs ran are stale once they are done ("is now being checked").
     let finalText = stripToolNote(answer);
+    if (!bgJobs.some((j) => j.status === 'running')) finalText = dropStaleProgress(finalText);
     try {
       finalText = await checkAnswerLinks(finalText, [...siteProjects], deps.checkUrl);
     } catch {

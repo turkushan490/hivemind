@@ -23,6 +23,9 @@ const fn = (name: string, description: string, properties: Record<string, unknow
 
 const PROJECT = { type: 'string', description: 'Project name or id' };
 
+/** R38: the name of the project a chat's pictures go into when none was named: from the chat's title. */
+export const chatProjectName = (title: string | undefined) => (title ?? '').replace(/[^\p{L}\p{N} _-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Chat pictures';
+
 export function chatTools(o: {
   user: User;
   chat: Chat;
@@ -41,6 +44,11 @@ export function chatTools(o: {
   /** The projects this request may open (named, attached or worked on in this chat); undefined: all. */
   scope?: import('./chatAgent.js').ProjectScope;
   installLora?: (x: { subject: string; family?: import('./picturePlan.js').Family; signal: AbortSignal }) => Promise<import('./loraDownload.js').DownloadedLora | undefined>;
+  /**
+   * R38: what the picture check said about a chat picture (true passed, false failed, undefined not checked) and how
+   * many pictures the user asked for in total: copy_chat_picture copies only good ones, never more than that.
+   */
+  pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined };
 }): AgentTool[] {
   const { user, chat } = o;
   // Projects made in this turn are in scope too.
@@ -56,8 +64,29 @@ export function chatTools(o: {
       throw e;
     }
   };
-  const project = (v: unknown) => {
-    const p = find(str(v, 'the project name'));
+  // R38: a project name the model made up ("HiveMind") is not a dead end: the one project of this request is used, or —
+  // for copying pictures — the chat's own project is made first.
+  const project = (v: unknown, opts: { create?: boolean } = {}) => {
+    const raw = str(v, 'the project name');
+    let p: ReturnType<typeof findProject>;
+    try {
+      p = find(raw);
+    } catch (e) {
+      const mine = listProjects(user).filter(inScope);
+      if (mine.length === 1) p = findProject(user, mine[0].id);
+      else if (!mine.length && opts.create) {
+        const name = chatProjectName(chat.title);
+        let made1: { id: string };
+        try {
+          made1 = createProject(user, name);
+        } catch {
+          made1 = findProject(user, name);
+        }
+        made.add(made1.id);
+        p = findProject(user, made1.id);
+      } else if (mine.length > 1) throw new Error(`Project "${raw}" not found. The projects of this request: ${mine.map((x) => `${x.name} (id ${x.id})`).join(', ')} — use one of them.`);
+      else throw e;
+    }
     if (!inScope(p))
       throw new Error(`"${p.name}" is another project — not part of this request (the user did not name or attach it). Work only in the project of this request (create_project for a new one); ask the user if you really need another project.`);
     return p;
@@ -297,21 +326,48 @@ export function chatTools(o: {
       ),
       label: (a) => (a.pictures !== undefined && a.pictures !== '' ? `Copying pictures ${String(a.pictures)} into ${String(a.project ?? '')}` : `Copying picture ${String(a.picture ?? '')} into ${String(a.project ?? '')}`),
       run: async (a) => {
-        const p = project(a.project);
+        const p = project(a.project, { create: true });
         // Several pictures in one call (the Blastoise site spent 5 model steps copying one picture each, R27).
         const many = pictureNumbers(a.pictures, o.chatPictures.map((x) => x.n));
-        const nums = many ?? [Number(a.picture)];
+        let nums = many ?? [Number(a.picture)];
+        for (const n of nums) if (!o.chatPictures.some((x) => x.n === n)) throw new Error(`There is no picture ${String(n)}: this chat has ${o.chatPictures.length} pictures (1-${o.chatPictures.length})`);
+        // R38: only pictures that passed the check, and never more than the user asked for ("6 total", not 13-19).
+        const failed = o.pictureInfo ? nums.filter((n) => o.pictureInfo!.ok(n) === false) : [];
+        nums = nums.filter((n) => !failed.includes(n));
+        if (!nums.length) throw new Error(`Picture${failed.length > 1 ? 's' : ''} ${failed.join(', ')} failed the picture check — copy only pictures that passed.`);
+        const target = (n: number) => {
+          const pic = o.chatPictures.find((x) => x.n === n)!;
+          const ext = pic.path.split('.').pop() || 'png';
+          // One file per picture: a single "path" only for a single picture (7 pictures became pictures-13-to-19.png).
+          return nums.length === 1 && !many && typeof a.path === 'string' && a.path.trim() && !/\d+\s*-\s*(?:to\s*-?\s*)?\d+|\bto\b/i.test(a.path) ? a.path.trim() : `images/picture-${n}.${ext}`;
+        };
+        let extra: number[] = [];
+        const wanted = o.pictureInfo?.wanted();
+        if (wanted) {
+          const targets = new Set(nums.map((n) => target(n).toLowerCase()));
+          let have = 0;
+          try {
+            have = projectTree(p).filter((f) => /\.(png|jpe?g|webp|gif|avif)$/i.test(f.path) && !targets.has(f.path.toLowerCase())).length;
+          } catch {
+            /* a new project */
+          }
+          const room = Math.max(0, wanted - have);
+          if (!room) throw new Error(`${p.name} already has ${have} pictures — the ${wanted} the user asked for. Copy no more.`);
+          if (nums.length > room) extra = nums.splice(room);
+        }
         const done: string[] = [];
         for (const n of nums) {
-          const pic = o.chatPictures.find((x) => x.n === n);
-          if (!pic) throw new Error(`There is no picture ${String(n)}: this chat has ${o.chatPictures.length} pictures (1-${o.chatPictures.length})`);
-          const ext = pic.path.split('.').pop() || 'png';
-          const path = !many && typeof a.path === 'string' && a.path.trim() ? a.path.trim() : `images/picture-${n}.${ext}`;
-          const change = writeProjectFile(p, path, readOwnFile(user, pic.path, { run: true }));
+          const pic = o.chatPictures.find((x) => x.n === n)!;
+          const change = writeProjectFile(p, target(n), readOwnFile(user, pic.path, { run: true }));
           record(p.id, change);
           done.push(change.path);
         }
-        return { text: done.length > 1 ? `Copied ${done.length} pictures to ${done.join(', ')}.` : `Copied picture ${nums[0]} to ${done[0]}.`, link: siteUrl(p.id, done[0]) };
+        const notes = [
+          ...(failed.length ? [`Not copied: picture${failed.length > 1 ? 's' : ''} ${failed.join(', ')} (failed the picture check).`] : []),
+          ...(extra.length ? [`Not copied: picture${extra.length > 1 ? 's' : ''} ${extra.join(', ')} (more than the ${wanted} pictures the user asked for).`] : []),
+        ];
+        const head = done.length > 1 ? `Copied ${done.length} pictures into ${p.name}, one file each: ${done.join(', ')}.` : `Copied picture ${nums[0]} into ${p.name} as ${done[0]}.`;
+        return { text: [head, ...notes].join('\n'), link: siteUrl(p.id, done[0]) };
       },
     },
     {

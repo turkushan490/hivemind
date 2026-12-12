@@ -56,7 +56,11 @@ function tidyList(lines: string[], numbered: boolean): string[] {
     // Distinct numbers (picture numbers) are kept and put in order; "1. 1. 1." from a model is numbered again from
     // its first number (a list split by a paragraph goes on at 2, never back to 1).
     if (distinct) order.sort((a, b) => a.n - b.n || a.i - b.i);
-    order.forEach((o, i) => out.push(`${indent}${distinct ? o.n : nums[0] + i}${parts[o.i][3]} ${o.it}`));
+    const sequential = order.every((o, i) => o.n === order[0].n + i);
+    // Markdown numbers a list from its first number on (6, 10, 12 shows as 6, 7, 8): numbers with gaps (picture
+    // numbers) become bullets that say the real number.
+    if (distinct && !sequential) order.forEach((o) => out.push(`${indent}- **#${o.n}** ${o.it}`));
+    else order.forEach((o, i) => out.push(`${indent}${distinct ? o.n : nums[0] + i}${parts[o.i][3]} ${o.it}`));
   } else items.forEach((it, i) => out.push(`${indent}${parts[i][2]} ${it}`));
   return out;
 }

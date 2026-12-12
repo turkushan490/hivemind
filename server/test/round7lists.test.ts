@@ -170,7 +170,9 @@ describe('R50 (generic): model-written lists and tables are tidy', () => {
       '10. picture-10 waiIllustriousSDXL_v170 (illustrious checkpoint + LoRA XLBlastoiseV2 + Water-Color-Style-000007) — good',
     ].join('\n');
     const t = tidyMarkdown(messy);
-    expect(t.split('\n')).toEqual(['All: waiIllustriousSDXL_v170 (illustrious checkpoint + LoRA XLBlastoiseV2 + Water-Color-Style-000007)', '', '6. picture-6 — good', '7. picture-7 — good', '10. picture-10 — good', '12. picture-12 — remade']);
+    expect(t.split('\n')).toEqual(['All: waiIllustriousSDXL_v170 (illustrious checkpoint + LoRA XLBlastoiseV2 + Water-Color-Style-000007)', '', '- **#6** picture-6 — good', '- **#7** picture-7 — good', '- **#10** picture-10 — good', '- **#12** picture-12 — remade']);
+    // In order and without gaps, a numbered list stays numbered.
+    expect(tidyMarkdown('2. b\n1. a\n3. c')).toBe('1. a\n2. b\n3. c');
     expect(tidyMarkdown(t)).toBe(t);
     expect(tidyMarkdown('1. a\n1. b\n1. c')).toBe('1. a\n2. b\n3. c');
     // A numbered list split by a paragraph goes on where it was.

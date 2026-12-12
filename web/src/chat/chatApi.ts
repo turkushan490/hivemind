@@ -1,7 +1,7 @@
 import type { TurnEnd } from './turnLife';
 // The web client for the HiveMind Chat API (own chat, not HiveBot): chats + their messages, and the streaming
 // turn endpoint whose server-sent events are the shared ChatEvent union.
-import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock, ChatTurnMessage } from '@hivemind/shared';
+import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatFile, ChatLock, ChatTurnMessage } from '@hivemind/shared';
 import { api } from '../api';
 
 /** A stored message carries the turn's event stream too, so chips render after a reload. */
@@ -91,7 +91,7 @@ export const continueTurn = (chatId: string, onEvent: (ev: TurnEvent) => void, m
 
 export function runTurn(
   chatId: string,
-  input: { text?: string; images?: string[]; messageId?: string; auto?: boolean },
+  input: { text?: string; images?: string[]; files?: ChatFile[]; messageId?: string; auto?: boolean },
   onEvent: (ev: TurnEvent) => void,
   path: 'turn' | 'retry' | 'continue' = 'turn',
 ): { done: Promise<TurnEnd>; abort: () => void } {

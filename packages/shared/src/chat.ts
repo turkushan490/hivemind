@@ -117,8 +117,29 @@ export interface ChatTurnMessage {
     continueFrom?: string;
     /** A picture job that never passed its check: what "Try another model or LoRA" needs (prompts, models used). */
     pictureRetry?: { request: string; prompts: string[]; models: string[]; /** R54: the model + LoRA sets tried (styleKey), so a retry really switches. */ styles?: string[] };
+    /** R59: files from the PC sent with this user message (saved in the chat's own files). */
+    files?: ChatFile[];
   };
 }
+
+/** R59: a file from the PC added to a message (dropped, pasted or picked): saved under chats/<id>/files/. */
+export interface ChatFile {
+  /** Data-folder path. */
+  path: string;
+  name: string;
+  /** Bytes. */
+  size: number;
+}
+
+/** R59: the biggest file that can be added to a chat message. */
+export const CHAT_FILE_MAX = 25 * 1024 * 1024;
+/** R59: at most this many files per message. */
+export const CHAT_FILES_PER_MESSAGE = 10;
+/** R59: the model gets at most this many characters of one text file (the rest is cut, and it is told so). */
+export const CHAT_FILE_TEXT_MAX = 60_000;
+
+/** "512 B", "14.2 KB", "3.1 MB". */
+export const fileSizeLabel = (n: number): string => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
 /** The turn's error when HiveMind restarted while it was working (it can be continued). */
 export const RESTART_STOP = 'Stopped: HiveMind restarted while this answer was being written.';

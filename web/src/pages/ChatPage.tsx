@@ -1,4 +1,6 @@
-import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock } from '@hivemind/shared';
+import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatFile, ChatLock } from '@hivemind/shared';
+import { fileSizeLabel } from '@hivemind/shared';
+import { fileGlyph, sortFiles, uploadChatFile } from '../chat/attachFiles';
 import { loadDraft, saveDraft, shouldReattach, stopTooSoon, type TurnEnd } from '../chat/turnLife';
 import { CHAT_BEHAVIORS, CHAT_MODES, chatBehaviorOf, chatModeOf, RESTART_STOP, asksUser, isStopMessage, turnUnfinished } from '@hivemind/shared';
 import { AgentPanel } from '../chat/AgentPanel';
@@ -112,9 +114,13 @@ export function ChatPage({ active }: { active: boolean }) {
     openId.current = current?.id;
   }, [current]);
   const [busy, setBusy] = useState(false);
-  const [queue, setQueue] = useState<{ id: string; text: string; images: string[] }[]>([]);
+  const [queue, setQueue] = useState<{ id: string; text: string; images: string[]; files: File[] }[]>([]);
   const [input, setInput] = useState('');
   const [pending, setPending] = useState<Pending[]>([]);
+  // R59: files from the PC waiting in the message box (uploaded into the chat's files when the message is sent).
+  const [pendingFiles, setPendingFiles] = useState<{ id: string; file: File }[]>([]);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [fileChoice, setFileChoice] = useState(false);
   const [menu, setMenu] = useState<{ kind?: AttachKind; search: string; slashStart?: number } | null>(null);
   const [newOpen, setNewOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<Chat | null>(null);
@@ -399,7 +405,7 @@ export function ChatPage({ active }: { active: boolean }) {
     };
   }, [current, stream]);
 
-  const sendNow = async (text: string, images: string[]) => {
+  const sendNow = async (text: string, images: string[], files: File[] = []) => {
     // A new message is fresh intent: clear any auto-continue block and budget.
     autoChain.current = 0;
     userStopped.current = false;
@@ -416,36 +422,51 @@ export function ChatPage({ active }: { active: boolean }) {
       }
     }
     const c = chat;
-    setMessages((m) => [...m, { id: `tmp-${Date.now()}`, role: 'user', text, ...(images.length ? { images } : {}), createdAt: new Date().toISOString() } as StoredMessage]);
-    await stream(c, (on) => runTurn(c.id, { text, images }, on));
+    const tmpId = `tmp-${Date.now()}`;
+    const shown: ChatFile[] = files.map((f) => ({ path: '', name: f.name, size: f.size }));
+    setMessages((m) => [...m, { id: tmpId, role: 'user', text, ...(images.length ? { images } : {}), ...(shown.length && { meta: { files: shown } }), createdAt: new Date().toISOString() } as StoredMessage]);
+    // R59: the files go into the chat's own files first; the message then names them.
+    let sent: ChatFile[] = [];
+    try {
+      sent = await Promise.all(files.map((f) => uploadChatFile(c.id, f)));
+    } catch {
+      // The api shows the error; the message and its files go back into the box to try again.
+      setMessages((m) => m.filter((x) => x.id !== tmpId));
+      setInput((v) => v || text);
+      setPendingFiles((l) => [...files.map((file, i) => ({ id: `${tmpId}-${i}`, file })), ...l]);
+      return;
+    }
+    await stream(c, (on) => runTurn(c.id, { text, images, ...(sent.length && { files: sent }) }, on));
   };
 
   // Typing never stops: a message sent while an answer is running waits in line and goes out right after.
   const send = (text: string) => {
     const q = text.trim();
     const images = pending.map((p) => p.src);
-    if (!q && !images.length) return;
+    const files = pendingFiles.map((p) => p.file);
+    if (!q && !images.length && !files.length) return;
     setInput('');
     saveDraft(current?.id ?? '', '');
     setPending([]);
+    setPendingFiles([]);
     setMenu(null);
     if (box.current) box.current.style.height = 'auto';
     // R41: "stop" / "cancel" / "wait" while an answer runs is the Stop button, at once, not a message that waits in line
     // and then became a new task.
-    if (busy && !images.length && isStopMessage(q)) {
+    if (busy && !images.length && !files.length && isStopMessage(q)) {
       userStopped.current = true;
       cancelAuto();
       if (current) void stopTurn(current.id).catch(() => undefined);
       return;
     }
-    if (busy) setQueue((list) => [...list, { id: `q-${Date.now()}`, text: q, images }]);
-    else void sendNow(q, images);
+    if (busy) setQueue((list) => [...list, { id: `q-${Date.now()}`, text: q, images, files }]);
+    else void sendNow(q, images, files);
   };
   useEffect(() => {
     if (busy || !queue.length) return;
     const [next, ...rest] = queue;
     setQueue(rest);
-    void sendNow(next.text, next.images);
+    void sendNow(next.text, next.images, next.files);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy, queue]);
 
@@ -631,6 +652,24 @@ export function ChatPage({ active }: { active: boolean }) {
     setPending((p) => [...p, ...pics.map((src, i) => ({ id: `${Date.now()}-${i}`, src }))].slice(0, 8));
     box.current?.focus();
     return true;
+  };
+
+  /** R59: files from the PC (picked, dropped, pasted): pictures as pictures, the rest as file chips. */
+  const addFiles = async (list: File[]) => {
+    const r = sortFiles(list, pendingFiles.length);
+    if (r.problem) toast(r.problem);
+    if (r.files.length) setPendingFiles((p) => [...p, ...r.files.map((file, i) => ({ id: `${Date.now()}-${i}-${file.name}`, file }))]);
+    if (r.pictures.length) {
+      const pics = await Promise.all(r.pictures.map(toDataUrl)).catch(() => [] as string[]);
+      setPending((p) => [...p, ...pics.map((src, i) => ({ id: `${Date.now()}-p${i}`, src }))].slice(0, 8));
+    }
+    box.current?.focus();
+    return r.files.length + r.pictures.length > 0;
+  };
+  const pickFiles = () => {
+    setFileChoice(false);
+    setMenu(null);
+    fileInput.current?.click();
   };
 
   const onType = (v: string) => {
@@ -860,11 +899,36 @@ export function ChatPage({ active }: { active: boolean }) {
             </div>
           ))}
           <div className="flex flex-wrap gap-1 pt-1">
-            {KINDS.filter((k) => k.kind !== 'model').map((k) => (
-              <button key={k.kind} className="rounded-full border border-[#30363d] px-2 py-0.5 text-xs text-slate-400 hover:bg-[#161b22] hover:text-slate-200" onClick={() => setMenu({ kind: k.kind, search: '' })}>
-                ＋ {k.label}
-              </button>
-            ))}
+            {KINDS.filter((k) => k.kind !== 'model').map((k) =>
+              k.kind === 'file' ? (
+                // R59: "+ File" opens the PC's own file picker; "From HiveMind Files" picks one already on the server.
+                <span key={k.kind} className="relative">
+                  <button className="rounded-full border border-[#30363d] px-2 py-0.5 text-xs text-slate-400 hover:bg-[#161b22] hover:text-slate-200" onClick={() => setFileChoice((o) => !o)}>
+                    ＋ {k.label}
+                  </button>
+                  {fileChoice && (
+                    <span className="absolute left-0 top-7 z-50 flex w-52 flex-col rounded-md border border-[#30363d] bg-[#0d1117] p-1 shadow-xl">
+                      <button className="rounded px-2 py-2 text-left text-xs text-slate-200 hover:bg-[#161b22]" onClick={pickFiles}>
+                        📎 From this device…
+                      </button>
+                      <button
+                        className="rounded px-2 py-2 text-left text-xs text-slate-200 hover:bg-[#161b22]"
+                        onClick={() => {
+                          setFileChoice(false);
+                          setMenu({ kind: 'file', search: '' });
+                        }}
+                      >
+                        🗂 From HiveMind Files
+                      </button>
+                    </span>
+                  )}
+                </span>
+              ) : (
+                <button key={k.kind} className="rounded-full border border-[#30363d] px-2 py-0.5 text-xs text-slate-400 hover:bg-[#161b22] hover:text-slate-200" onClick={() => setMenu({ kind: k.kind, search: '' })}>
+                  ＋ {k.label}
+                </button>
+              ),
+            )}
           </div>
         </>,
       )}
@@ -907,12 +971,14 @@ export function ChatPage({ active }: { active: boolean }) {
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
-          void addPictures(e.dataTransfer).then((ok) => {
-            if (!ok) toast('Drop a picture (a file, or a picture from another tab).');
+          // R59: any file from the PC; with no files, a picture dragged out of another tab.
+          const dropped = [...e.dataTransfer.files];
+          void (dropped.length ? addFiles(dropped) : addPictures(e.dataTransfer)).then((ok) => {
+            if (!ok && !dropped.length) toast('Drop a file or a picture (from the PC, or a picture from another tab).');
           });
         }}
       >
-        {dragging && <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-lg border-2 border-dashed border-indigo-400 bg-indigo-500/10 text-indigo-100">Drop the picture here</div>}
+        {dragging && <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-lg border-2 border-dashed border-indigo-400 bg-indigo-500/10 text-indigo-100">Drop files or pictures here</div>}
         {/* Header */}
         {/* On a phone: the title on its own row, the actions in a second row of 40 px buttons (they ran off the screen). */}
         <div className={`flex shrink-0 items-center gap-2 border-b border-[#30363d] px-3 py-2 ${phone ? 'flex-wrap' : ''}`}>
@@ -954,7 +1020,7 @@ export function ChatPage({ active }: { active: boolean }) {
             <div className="mx-auto max-w-md py-16 text-center text-sm text-slate-500">
               <div className="mb-2 text-3xl">{presetOf(current.preset).glyph}</div>
               {presetOf(current.preset).hint}
-              <div className="mt-2 text-xs">Type “/” to attach a skill, project, memory note, file, workflow or model — it stays on this chat. Drop or paste a picture to show it.</div>
+              <div className="mt-2 text-xs">Type “/” to attach a skill, project, memory note, file, workflow or model — it stays on this chat. Drop, paste or ＋ a picture or any file to add it.</div>
             </div>
           )}
           {!current && (
@@ -984,6 +1050,29 @@ export function ChatPage({ active }: { active: boolean }) {
                         <img src={isLink(p) ? p : fileUrl(p)} alt="" className="h-28 w-auto object-cover" />
                       </button>
                     ))}
+                  </div>
+                ) : null}
+                {m.meta?.files?.length ? (
+                  <div className="flex flex-wrap justify-end gap-1.5">
+                    {m.meta.files.map((f, i) => {
+                      const inner = (
+                        <>
+                          <span>{fileGlyph(f.name)}</span>
+                          <span className="min-w-0 max-w-[14rem] truncate">{f.name}</span>
+                          <span className="shrink-0 text-slate-500">{f.path ? fileSizeLabel(f.size) : 'uploading…'}</span>
+                        </>
+                      );
+                      const cls = 'flex max-w-full items-center gap-1.5 rounded-md border border-[#30363d] bg-[#161b22] px-2 py-1 text-xs text-slate-200';
+                      return f.path ? (
+                        <a key={f.path} href={fileUrl(f.path)} target="_blank" rel="noreferrer" className={`${cls} hover:border-indigo-400`} title={f.path}>
+                          {inner}
+                        </a>
+                      ) : (
+                        <span key={i} className={cls}>
+                          {inner}
+                        </span>
+                      );
+                    })}
                   </div>
                 ) : null}
                 {m.text && <div className="whitespace-pre-wrap rounded-2xl bg-indigo-600/25 px-4 py-2 text-sm text-slate-100">{m.text}</div>}
@@ -1032,7 +1121,7 @@ export function ChatPage({ active }: { active: boolean }) {
           )}
           {queue.map((q) => (
             <div key={q.id} className="ml-auto w-fit max-w-[80%] opacity-60">
-              <div className="whitespace-pre-wrap rounded-2xl border border-dashed border-indigo-500/40 px-4 py-2 text-sm text-slate-200">{q.text || `(${q.images.length} picture${q.images.length > 1 ? 's' : ''})`}</div>
+              <div className="whitespace-pre-wrap rounded-2xl border border-dashed border-indigo-500/40 px-4 py-2 text-sm text-slate-200">{q.text || (q.files.length ? `(${q.files.map((f) => f.name).join(', ')})` : `(${q.images.length} picture${q.images.length > 1 ? 's' : ''})`)}</div>
               <div className="mt-0.5 flex justify-end gap-2 text-[11px] text-slate-500">
                 waiting — goes out when the answer above is done
                 <button className="hover:text-red-300" onClick={() => setQueue((l) => l.filter((x) => x.id !== q.id))}>
@@ -1063,12 +1152,42 @@ export function ChatPage({ active }: { active: boolean }) {
               ))}
             </div>
           )}
+          {pendingFiles.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-1.5" data-testid="pending-files">
+              {pendingFiles.map((p) => (
+                <span key={p.id} className="flex max-w-full items-center gap-1.5 rounded-md border border-[#30363d] bg-[#161b22] py-1 pl-2 pr-1 text-xs text-slate-200">
+                  <span>{fileGlyph(p.file.name)}</span>
+                  <span className="min-w-0 max-w-[14rem] truncate" title={p.file.name}>
+                    {p.file.name}
+                  </span>
+                  <span className="shrink-0 text-slate-500">{fileSizeLabel(p.file.size)}</span>
+                  <button type="button" className="h-6 w-6 shrink-0 rounded-full text-slate-400 hover:bg-red-700 hover:text-white" aria-label={`Remove ${p.file.name}`} onClick={() => setPendingFiles((l) => l.filter((x) => x.id !== p.id))}>
+                    ✕
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           {/* On a phone the message box gets its own full-width row; +, mic, Auto and Send go in the row below it. */}
           <div className={`flex items-end gap-2 ${phone ? 'flex-wrap' : ''}`}>
             <div className="relative">
-              <button type="button" className="btn-ghost h-11 px-3" title="Attach (skill, project, memory note, file, workflow, model)" onClick={() => setMenu((m) => (m ? null : { search: '' }))}>
+              {/* R59: + opens the device's own file picker (any file; on a phone also camera / gallery). "/" attaches a
+                  skill, project, memory note, HiveMind file, workflow or model. */}
+              <button type="button" className="btn-ghost h-11 px-3" title="Add files or pictures from this device (type “/” to attach a skill, project, memory note, workflow or model)" aria-label="Add files" onClick={pickFiles}>
                 ＋
               </button>
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                className="hidden"
+                data-testid="chat-file-input"
+                onChange={(e) => {
+                  const picked = [...(e.target.files ?? [])];
+                  e.target.value = '';
+                  if (picked.length) void addFiles(picked);
+                }}
+              />
               {menu && current && (
                 <AttachMenu
                   lock={current.lock}
@@ -1085,7 +1204,7 @@ export function ChatPage({ active }: { active: boolean }) {
               ref={box}
               className={`input max-h-48 min-h-11 flex-1 resize-none py-2.5 ${phone ? 'order-first w-full basis-full' : ''}`}
               rows={1}
-              placeholder={busy ? 'Type your next message — it goes out when this answer is done…' : 'Message… (“/” to attach, drop or paste a picture)'}
+              placeholder={busy ? 'Type your next message — it goes out when this answer is done…' : 'Message… (“/” to attach, drop or paste files)'}
               value={input}
               onChange={(e) => {
                 onType(e.target.value);
@@ -1093,9 +1212,11 @@ export function ChatPage({ active }: { active: boolean }) {
                 e.target.style.height = `${Math.min(192, e.target.scrollHeight)}px`;
               }}
               onPaste={(e) => {
-                if ([...e.clipboardData.files].some((f) => f.type.startsWith('image/'))) {
+                // R59: a pasted file of any kind (a copied picture, or a file copied in Explorer).
+                const pasted = [...e.clipboardData.files];
+                if (pasted.length) {
                   e.preventDefault();
-                  void addPictures(e.clipboardData);
+                  void addFiles(pasted);
                 }
               }}
               onKeyDown={(e) => {
@@ -1157,7 +1278,7 @@ export function ChatPage({ active }: { active: boolean }) {
                 ■ Stop
               </button>
             )}
-            <button className={`btn h-11 shrink-0 px-5 ${phone ? 'ml-auto' : ''}`} disabled={!input.trim() && !pending.length}>
+            <button className={`btn h-11 shrink-0 px-5 ${phone ? 'ml-auto' : ''}`} disabled={!input.trim() && !pending.length && !pendingFiles.length}>
               {busy ? 'Queue' : 'Send'}
             </button>
           </div>

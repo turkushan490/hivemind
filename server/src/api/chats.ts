@@ -1,7 +1,7 @@
 // HiveMind Chat API (own chat, not HiveBot): the chat list, one chat with its messages, and the streaming turn
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
-import type { Chat, ChatArtifact, ChatEvent, ChatTurnMessage } from '@hivemind/shared';
-import { createStamper, isStopMessage, turnTiming } from '@hivemind/shared';
+import type { Chat, ChatArtifact, ChatEvent, ChatFile, ChatTurnMessage } from '@hivemind/shared';
+import { CHAT_FILE_MAX, CHAT_FILES_PER_MESSAGE, createStamper, isStopMessage, turnTiming } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { agentHistory, backgroundJobsEndedAt, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, stopChatWork, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
 import { RESTART_STOP } from '@hivemind/shared';
@@ -34,6 +34,7 @@ import {
 import { deleteSharesOfChat } from '../services/chatShares.js';
 import { archiveChat, listArchived, replaceSummary, restoreArchived, type ArchiveResult } from '../services/chatArchive.js';
 import { isUnlocked } from '../services/unlock.js';
+import { saveChatFile } from '../services/chatFiles.js';
 
 /** Turns a thrown {statusCode, message} (from the store) into the API's error reply. */
 function bad(reply: FastifyReply, e: unknown): FastifyReply {
@@ -78,6 +79,22 @@ export async function savePictures(user: User, chat: Chat, items: string[]): Pro
     out.push(writeUnique(`chats/${chat.id}/upload-${Date.now()}-${i + 1}.${ext}`, data, user.id, { hidden: chat.lock === 'unlocked' }));
   }
   return out;
+}
+
+/**
+ * R59: the files sent with a message ({path, name, size} from POST /api/chats/:id/files). Only this chat's own uploaded
+ * files that this user can read; anything else is refused.
+ */
+export function messageFiles(user: User, chat: Chat, items: unknown): ChatFile[] {
+  if (!Array.isArray(items)) return [];
+  if (items.length > CHAT_FILES_PER_MESSAGE) throw fail(`At most ${CHAT_FILES_PER_MESSAGE} files per message`);
+  return items.map((x) => {
+    const f = (x ?? {}) as Partial<ChatFile>;
+    const path = String(f.path ?? '');
+    if (!path.startsWith(`chats/${chat.id}/files/`)) throw fail('That file does not belong to this chat');
+    const data = readOwnFile(user, path, { run: true });
+    return { path, name: String(f.name ?? '').slice(0, 120) || path.split('/').pop()!, size: data.length };
+  });
 }
 
 /** Runs the agent for a user message and streams the events; the answer is always saved. */
@@ -609,14 +626,16 @@ export function chatRoutes(app: FastifyInstance) {
   app.post('/api/chats/:id/turn', { preHandler: requireUser, bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
     const user = req.user!;
     const id = (req.params as { id: string }).id;
-    const body = (req.body ?? {}) as { text?: unknown; images?: unknown };
+    const body = (req.body ?? {}) as { text?: unknown; images?: unknown; files?: unknown };
     const text = String(body.text ?? '').trim();
     const raw = Array.isArray(body.images) ? (body.images as unknown[]).filter((x) => typeof x === 'string').map(String) : [];
     let chat: Chat;
     let images: string[];
+    let files: ChatFile[];
     try {
       chat = getChat(user.id, id);
-      if (!text && !raw.length) return reply.code(400).send({ error: 'Send some text (or a picture)' });
+      files = messageFiles(user, chat, body.files);
+      if (!text && !raw.length && !files.length) return reply.code(400).send({ error: 'Send some text (or a picture or file)' });
       images = await savePictures(user, chat, raw);
     } catch (e) {
       return bad(reply, e);
@@ -635,8 +654,26 @@ export function chatRoutes(app: FastifyInstance) {
         logError({ source: 'server', message: `Chat compact: ${(e as Error).message}`, userId: user.id });
       }
     }
-    const userMsg = appendMessage(user.id, chat.id, { role: 'user', text, ...(images.length && { images }) });
+    const userMsg = appendMessage(user.id, chat.id, { role: 'user', text, ...(images.length && { images }), ...(files.length && { meta: { files } }) });
     return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history);
+  });
+
+  /**
+   * R59: one file from the PC for a message (dropped, pasted, or picked with + / "+ File"). Body: {name, data: base64}.
+   * Saved in the chat's own files; the reply ({path, name, size}) goes with the next turn as `files`.
+   */
+  app.post('/api/chats/:id/files', { preHandler: requireUser, bodyLimit: Math.ceil(CHAT_FILE_MAX * 1.4) + 4096 }, async (req, reply) => {
+    const user = req.user!;
+    const id = (req.params as { id: string }).id;
+    const body = (req.body ?? {}) as { name?: unknown; data?: unknown };
+    try {
+      const chat = getChat(user.id, id);
+      const b64 = String(body.data ?? '').replace(/^data:[^,]*,/, '');
+      if (!b64) return reply.code(400).send({ error: 'Send the file as {name, data} (base64)' });
+      return saveChatFile(user.id, chat, String(body.name ?? 'file'), Buffer.from(b64, 'base64'));
+    } catch (e) {
+      return bad(reply, e);
+    }
   });
 
   /**

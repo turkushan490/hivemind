@@ -1418,8 +1418,8 @@ describe('chat agent — ▶ Continue', () => {
       }),
     );
     expect(got).toEqual(['cat two', 'cat three', 'cat four']);
-    // No answer model call: the prompts were already written.
-    expect(m.reqs.filter((r) => r.modelId !== 'p/plan')).toHaveLength(0);
+    // No answer model call: the prompts were already written (the one call left is the R51 closing after the pictures).
+    expect(m.reqs.filter((r) => r.modelId !== 'p/plan' && !/You write the last words of a chat turn/.test(String(r.req.messages[0]?.content)))).toHaveLength(0);
     expect(evs.some((e) => e.type === 'tool' && e.name === 'Making 3 pictures')).toBe(true);
     expect(done(evs).message.images).toEqual(['chats/c1/picture-2.png', 'chats/c1/picture-3.png', 'chats/c1/picture-4.png']);
   });

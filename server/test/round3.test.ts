@@ -39,7 +39,7 @@ describe('R17b — the picture summary comes from the real check results', () =>
     ]);
     const made = new Map([10, 11, 12, 16].map((n) => [n, style]));
     const r = { good: [], bad: [], replaced: [], unchecked: [10, 11, 12, 16].map((n) => ({ n })), learned: [], switched: [] };
-    const t = pictureSummary(r, verdicts, made, 4).text;
+    const t = pictureSummary(r, verdicts, made, 4).list;
     expect(t).toMatch(/Picture 10 — 100%, ✓ good/);
     expect(t).toMatch(/Picture 12 — 56%, ✕ wrong/);
     expect(t).toMatch(/Picture 16 — not checked \(GPU busy\)/);

@@ -112,7 +112,11 @@ html {
 /* Picture prompts are prose: wrap them instead of scrolling sideways. */
 .hm-md pre:has(> code.language-prompt), .hm-md pre:has(> code.language-text) { white-space: pre-wrap; word-break: break-word; overflow-x: hidden; }
 .hm-md img { max-width: 100%; border-radius: 8px; border: 1px solid #30363d; }
-.hm-md table { border-collapse: collapse; } .hm-md th, .hm-md td { border: 1px solid #30363d; padding: 0.3em 0.6em; }
+/* R50: a table never pushes the chat wider than a phone: it scrolls sideways; numbers line up. */
+.hm-md table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; font-variant-numeric: tabular-nums; }
+.hm-md th, .hm-md td { border: 1px solid #30363d; padding: 0.3em 0.6em; text-align: left; vertical-align: top; }
+.hm-md th { background: #0d1117; color: #f1f5f9; font-weight: 600; } .hm-md tr:nth-child(even) td { background: rgba(255,255,255,0.02); }
+.hm-md li + li { margin-top: 0.15em; } .hm-md ol { font-variant-numeric: tabular-nums; }
 .hm-md blockquote { border-left: 3px solid #6366f1; padding-left: 0.8em; color: #94a3b8; }
 
 /* Decisions (Jev): bars fill from zero when the answer lands, the pick glows, a flash sweeps the bar */

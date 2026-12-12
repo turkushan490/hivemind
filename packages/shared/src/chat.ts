@@ -252,7 +252,12 @@ export type ChatEvent = (
   | { type: 'status'; text: string }
   /** The answer so far is thrown away and written again (it broke a skill rule); note says why. */
   | { type: 'redo'; note: string }
-  | { type: 'image'; path: string; name: string; prompt?: string; recipe?: PictureRecipe }
+  /** remakeOf: the wrong picture this one was made again for (R50: folded under it in the gallery). */
+  | { type: 'image'; path: string; name: string; prompt?: string; recipe?: PictureRecipe; remakeOf?: number }
+  /** R50: a picture gallery card from stored picture events ("list the pictures you made"), not model-written text. */
+  | { type: 'gallery'; gallery: import('./gallery.js').PictureGallery }
+  /** R51: the short friendly closing after picture/site work, shown after the gallery. */
+  | { type: 'closing'; text: string }
   | { type: 'stats'; stats: ChatStats }
   /** Where the agent is (side panel): phase, step, and how full its memory window is. */
   | { type: 'agent'; phase: AgentPhase; step?: number; maxSteps?: number; ctxUsed?: number; ctxSize?: number; skills?: string[] }

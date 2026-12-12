@@ -13,7 +13,8 @@
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, PictureRecipe, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
-import { chatBehaviorOf, chatModeOf, chatPreset, isStopMessage, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
+import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished } from '@hivemind/shared';
+import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
 import { mainFamily, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, type PictureCandidates } from './picturePlan.js';
 import { commonTags, echoesPrompt, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
@@ -1084,7 +1085,7 @@ export function pictureSummary(
   madeWith: Map<number, import('./chatImages.js').PictureStyle>,
   want: number,
   o: { total?: number; earlier?: number[] } = {},
-): { text: string; ask?: string; best?: { n: number; score?: number } } {
+): { text: string; list: string; ask?: string; best?: { n: number; score?: number } } {
   const ns = [...new Set([...verdicts.keys(), ...madeWith.keys()])].sort((a, b) => a - b);
   const change = new Map<number, string>();
   for (const l of r.learned) {
@@ -1093,7 +1094,8 @@ export function pictureSummary(
   }
   // The LATEST verdict of each picture decides (a later check_picture can pass a picture the job could not check).
   const unchecked = new Set(r.unchecked.map((p) => p.n).filter((n) => verdicts.get(n)?.ok === undefined));
-  const good = new Set([...r.good.map((p) => p.n), ...ns.filter((n) => verdicts.get(n)?.ok === true)].filter((n) => verdicts.get(n)?.ok !== false));
+  const good = new Set([...r.good.map((p) => p.n), ...ns.filter((n) => verdicts.get(n)?.ok === true)].filter((n) => verdicts.get(n)?.ok !== false).sort((a, b) => a - b));
+  const byNumber = (xs: { n: number }[]) => [...new Set(xs.map((p) => p.n))].sort((a, b) => a - b);
   const lines = ns.map((n) => {
     const v = verdicts.get(n);
     const score = v?.score !== undefined ? `${v.score}%` : '';
@@ -1107,24 +1109,26 @@ export function pictureSummary(
   const pick = (xs: { n: number; score?: number }[]) => [...xs].sort((a, b) => (b.score ?? -1) - (a.score ?? -1))[0];
   const bestGood = pick([...good].map((n) => ({ n, score: verdicts.get(n)?.score })));
   const closest = pick(scored);
-  const out = [`**Pictures** (checked against the references; ✓ = passed the check):`, ...lines];
+  // R50: the per-picture lines are the gallery card under the pictures (built from the same events) — the answer text
+  // only says the outcome, once. `list` keeps the lines for the logs and the tests.
+  const list = [`**Pictures** (checked against the references; ✓ = passed the check):`, ...lines].join('\n');
+  const out: string[] = [];
   if (r.switched.length) out.push(`Switched model after wrong pictures: ${r.switched.map((m) => m.split(/[\\/]/).pop()!.replace(/\.safetensors$/, '')).join(' → ')}.`);
   // R39: the user gave a total ("make it six"): the "Use" list is the earlier good ones plus only the new ones needed,
   // the count they asked for — never every picture of every job.
   if (good.size >= want && o.total) {
-    const earlier = (o.earlier ?? []).slice(0, o.total);
-    const fresh = [...good].sort((a, b) => a - b).slice(0, Math.max(0, o.total - earlier.length));
+    const earlier = [...(o.earlier ?? [])].sort((a, b) => a - b).slice(0, o.total);
+    const fresh = [...good].slice(0, Math.max(0, o.total - earlier.length));
     const spare = [...good].filter((n) => !fresh.includes(n));
-    out.push(`**Use:** picture${earlier.length + fresh.length > 1 ? 's' : ''} ${[...earlier, ...fresh].join(', ')} — the ${earlier.length + fresh.length} you asked for${earlier.length ? ` (${earlier.join(', ')} from before)` : ''}.${spare.length ? ` Not needed: ${spare.join(', ')}.` : ''}${r.replaced.length ? ` Picture${r.replaced.length > 1 ? 's' : ''} ${r.replaced.map((p) => p.n).join(', ')} ${r.replaced.length > 1 ? 'were' : 'was'} wrong and made again.` : ''}`);
-    return { text: out.join('\n') };
+    const replaced = byNumber(r.replaced);
+    out.push(`**Use:** picture${earlier.length + fresh.length > 1 ? 's' : ''} ${[...earlier, ...fresh].sort((a, b) => a - b).join(', ')} — the ${earlier.length + fresh.length} you asked for${earlier.length ? ` (${earlier.join(', ')} from before)` : ''}.${spare.length ? ` Not needed: ${spare.join(', ')}.` : ''}${replaced.length ? ` Picture${replaced.length > 1 ? 's' : ''} ${replaced.join(', ')} ${replaced.length > 1 ? 'were' : 'was'} wrong and made again.` : ''}`);
+    return { text: out.join('\n'), list };
   }
-  if (good.size >= want) {
-    out.push(`**Use:** picture${good.size > 1 ? 's' : ''} ${[...good].join(', ')}${good.size > 1 && bestGood ? ` — the best is picture ${bestGood.n}${bestGood.score !== undefined ? ` (${bestGood.score}%)` : ''}` : ''}.${r.replaced.length ? ` Pictures ${r.replaced.map((p) => p.n).join(', ')} were wrong and made again.` : ''}`);
-    return { text: out.join('\n') };
-  }
+  // All passed: the card shows every picture and the closing names the best one (R51) — no "Use" line to repeat it.
+  if (good.size >= want) return { text: out.join('\n'), list };
   if (!good.size && !r.bad.length && unchecked.size) {
     out.push(`The pictures were made but could not be checked — look at them yourself.`);
-    return { text: out.join('\n') };
+    return { text: out.join('\n'), list };
   }
   const best = bestGood ?? closest;
   out.push(
@@ -1134,6 +1138,7 @@ export function pictureSummary(
   );
   return {
     text: out.join('\n'),
+    list,
     ask: `${good.size ? `Only ${good.size} of ${want} pictures passed.` : `I couldn't get it right${best ? ` (closest: picture ${best.n}${best.score !== undefined ? `, ${best.score}%` : ''})` : ''}.`} Try again with another model or LoRA, keep the best one, or stop?`,
     ...(best && { best }),
   };
@@ -1363,8 +1368,12 @@ function historyMessages(history: ChatTurnMessage[]): ChatMessage[] {
       const used = events.filter((e): e is Extract<ChatEvent, { type: 'tool' }> => e.type === 'tool' && e.status !== 'start').map((e) => `${e.name} ${e.status === 'error' ? '✕' : '✓'}`);
       // Kept inside the answer (Qwen/colibri refuse a later system message); it is stripped if a model repeats it.
       const text = stripToolNote(m.text);
+      // R50: the pictures are a card in the chat, not lines in the answer: the model still reads them (number, score, ✓/✕).
+      const listed = events.find((e): e is Extract<ChatEvent, { type: 'gallery' }> => e.type === 'gallery')?.gallery;
+      const gallery = listed ?? (events.some((e) => e.type === 'image') ? pictureGallery(events) : undefined);
       const notes = [
         ...(used.length ? [`tools that really ran for this answer: ${used.join('; ')}`] : []),
+        ...(gallery?.rows.length ? [`pictures${listed ? ' listed' : ' made'} (shown as a card): ${galleryText(gallery).replace(/\n- /g, '; ').replace(/^- /, '')}`] : []),
         // Stopped (also by a new message): its unfinished task and any nudge in it are over — the newest message rules.
         ...(m.meta?.userStopped ? ['this answer was stopped by the user; its unfinished task is dropped — do only what the newest user message asks'] : []),
       ];
@@ -2046,29 +2055,86 @@ async function collect(deps: ChatAgentDeps, ownerId: string, model: string, req:
  * small chat models never did. Each saved fact shows as a "Saved to memory" line in the chat.
  */
 export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps): AsyncGenerator<ChatEvent> {
-  const catcher = deps.chatMemory?.catch;
-  if (!catcher || input.job || input.continueFrom) {
-    yield* agentTurn(input, deps);
-    return;
-  }
+  const catcher = !input.job && !input.continueFrom ? deps.chatMemory?.catch : undefined;
   const seen: ChatEvent[] = [];
-  for await (const ev of agentTurn(input, deps)) {
+  for await (let ev of agentTurn(input, deps)) {
     if (ev.type === 'done' && !ev.message.meta?.userStopped && !input.signal.aborted) {
-      try {
-        const modelSaved = seen.some((e) => e.type === 'tool' && e.status === 'done' && /^Remembering:/.test(e.name));
-        const caught = [...catchFromUser(input.message.text), ...catchFromEvents(seen)].filter((c) => !(modelSaved && c.kind === 'note'));
-        if (caught.length) {
-          const lock = input.chat.lock === 'unlocked' ? 'unlocked' : 'locked';
-          for (const c of catcher(input.ownerId, lock, caught).slice(0, 6))
-            yield { type: 'tool', name: `Saved to memory: ${c.line.length > 90 ? `${c.line.slice(0, 89)}…` : c.line}`, status: 'done', detail: c.file, link: `/?tab=memory&chatmem=${lock}&fact=${encodeURIComponent(c.file)}` };
+      // R51: picture work (and other long tool work) ends with a short friendly closing, after the gallery.
+      if (!input.job && !ev.message.meta?.error) {
+        try {
+          const closing = await turnClosing(input, deps, seen, ev.message);
+          if (closing) {
+            yield { type: 'closing', text: closing };
+            const text = ev.message.text.trim();
+            ev = { ...ev, message: { ...ev.message, text: `${text}${text ? '\n\n' : ''}${closing}` } };
+          }
+        } catch {
+          /* the closing never breaks a turn */
         }
-      } catch {
-        /* the memory never breaks a turn */
       }
+      if (catcher)
+        try {
+          const modelSaved = seen.some((e) => e.type === 'tool' && e.status === 'done' && /^Remembering:/.test(e.name));
+          const caught = [...catchFromUser(input.message.text), ...catchFromEvents(seen)].filter((c) => !(modelSaved && c.kind === 'note'));
+          if (caught.length) {
+            const lock = input.chat.lock === 'unlocked' ? 'unlocked' : 'locked';
+            for (const c of catcher(input.ownerId, lock, caught).slice(0, 6))
+              yield { type: 'tool', name: `Saved to memory: ${c.line.length > 90 ? `${c.line.slice(0, 89)}…` : c.line}`, status: 'done', detail: c.file, link: `/?tab=memory&chatmem=${lock}&fact=${encodeURIComponent(c.file)}` };
+          }
+        } catch {
+          /* the memory never breaks a turn */
+        }
     }
     if (ev.type !== 'token' && ev.type !== 'thinking') seen.push(ev);
     yield ev;
   }
+}
+
+/** How long the closing may take (the chat model may have to load again after the pictures). */
+const CLOSING_MS = 90_000;
+
+/**
+ * R51: the closing of a finished turn, or undefined when it needs none: a turn that made pictures (all its picture
+ * jobs finished) always gets one; other long tool work (3+ tool steps or files written) only when its answer does not
+ * already end with a short wrap-up. The chat model writes it from the facts; code checks it (see pictureClosing.ts).
+ */
+async function turnClosing(input: ChatTurnInput, deps: ChatAgentDeps, seen: ChatEvent[], message: ChatTurnMessage): Promise<string | undefined> {
+  const g = pictureGallery(seen);
+  // Picture jobs still running after the answer (background): their pictures are not all there yet.
+  const jobs = new Map<string, string>();
+  for (const e of seen) if (e.type === 'job') jobs.set(e.id, e.status);
+  if ([...jobs.values()].includes('running')) return undefined;
+  const steps = seen.filter((e) => e.type === 'tool' && e.status === 'done' && !/^(?:Saved to memory|Remembering)/.test(e.name));
+  const files = [...new Set(seen.flatMap((e) => (e.type === 'artifact' && e.artifact.kind === 'file' ? [e.artifact.name] : [])))];
+  const pictures = g.rows.length > 0;
+  if (seen.some((e) => e.type === 'gallery')) return undefined; // "list the pictures you made": the card is the answer
+  if (!pictures) {
+    if (steps.length < 3 && !files.length) return undefined;
+    if (endsWithWrapUp(message.text)) return undefined;
+  }
+  const ask = seen.filter((e): e is Extract<ChatEvent, { type: 'ask' }> => e.type === 'ask').pop()?.question;
+  const work = pictures ? undefined : files.length ? `${files.length} file${files.length > 1 ? 's' : ''} written (${files.slice(0, 3).join(', ')}${files.length > 3 ? ', …' : ''})` : `${steps.length} steps`;
+  const subject = seen.flatMap((e) => (e.type === 'image' && e.recipe?.subject ? [e.recipe.subject] : [])).pop();
+  const facts = closingFacts(pictures ? g : undefined, { ...(work && { work }), ...(ask && { ask }), ...(subject && subject.length <= 60 && { subject }) });
+  const lang = languageOf(input.message.text ?? '') ?? (/[a-z]/i.test(input.message.text ?? '') ? 'English' : undefined);
+  const model = message.meta?.model;
+  let raw = '';
+  if (model) {
+    const ctl = new AbortController();
+    const stop = () => ctl.abort();
+    input.signal.addEventListener('abort', stop, { once: true });
+    const timer = setTimeout(stop, CLOSING_MS);
+    try {
+      const p = closingPrompt(facts, lang);
+      raw = await collect(deps, input.ownerId, model, { model, think: false, temperature: 0.4, maxTokens: 160, messages: [{ role: 'system', content: p.system }, { role: 'user', content: p.user }] }, ctl.signal);
+    } catch {
+      raw = '';
+    } finally {
+      clearTimeout(timer);
+      input.signal.removeEventListener('abort', stop);
+    }
+  }
+  return finishClosing(raw, facts, lang).text;
 }
 
 async function* agentTurn(input: ChatTurnInput, deps: ChatAgentDeps): AsyncGenerator<ChatEvent> {
@@ -2212,6 +2278,25 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       yield { type: 'token', text: answer };
       yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { level } } };
       return;
+    }
+
+    // R50: "make a list of the images you made" (any mode): ONE gallery card from the stored picture events, sorted, the
+    // recipe once, wrong-and-remade ones folded under their remake — never a list the model writes (it repeated the
+    // full recipe on every line, added a second verdict list and put the numbers out of order).
+    if (!cont && !input.job && chatPictures.length && listPicturesAsk(text)) {
+      const gallery = pictureGallery(chatPictureEvents(input.history as { role: string; events?: ChatEvent[] }[]));
+      if (gallery.rows.length) {
+        const shown = gallery.rows.length;
+        const folded = gallery.rows.reduce((a, r) => a + r.replaced.length, 0);
+        const nl = languageOf(text) === 'Dutch';
+        answer = nl
+          ? `De ${shown} afbeelding${shown > 1 ? 'en' : ''} uit deze chat${folded ? ` (${folded} foute, opnieuw gemaakt, zitten onder hun nieuwe versie)` : ''}:`
+          : `The ${shown} picture${shown > 1 ? 's' : ''} made in this chat${folded ? ` (${folded} wrong one${folded > 1 ? 's' : ''} that ${folded > 1 ? 'were' : 'was'} made again ${folded > 1 ? 'are' : 'is'} folded under the remake)` : ''}:`;
+        yield { type: 'gallery', gallery };
+        yield { type: 'token', text: answer };
+        yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { level: 'easy' } } };
+        return;
+      }
     }
 
     // 1. Plan.
@@ -3096,12 +3181,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       reference?: Picture;
       note: (t: string, warn?: boolean) => void;
       onStatus: (t: string) => void;
-      onPicture: (pic: ChatPicture, img: { path: string; name: string; prompt: string; seed?: number }, style?: import('./chatImages.js').PictureStyle) => void;
+      onPicture: (pic: ChatPicture, img: { path: string; name: string; prompt: string; seed?: number }, style?: import('./chatImages.js').PictureStyle, remakeOf?: number) => void;
       onCheck: (pic: ChatPicture, v: PictureVerdict) => void;
       /** A wrong picture: what the next try changes. */
       onLearned?: (pic: ChatPicture, change: string) => void;
     }) => {
-      const render = (prompt: string, st: import('./chatImages.js').PictureStyle | undefined) =>
+      const render = (prompt: string, st: import('./chatImages.js').PictureStyle | undefined, remakeOf?: number) =>
         new Promise<ChatPicture>((resolve, reject) => {
           let got: ChatPicture | undefined;
           const t0 = Date.now();
@@ -3121,13 +3206,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               got = { n: chatPictures.length + 1, path: img.path, prompt: img.prompt };
               chatPictures.push(got);
               o.note(`⏱ Picture ${got.n} rendered in ${((Date.now() - t0) / 1000).toFixed(1)}s (ComfyUI${st ? `, ${styleLabel(st)}` : ''}) — started ${new Date(t0).toLocaleTimeString('en-GB', { hour12: false })}`);
-              o.onPicture(got, img, st);
+              o.onPicture(got, img, st, remakeOf);
             },
           }).then(() => (got ? resolve(got) : reject(new Error('ComfyUI gave no picture'))), reject);
         });
       // R25: a batch goes to ComfyUI as ONE queue (one makeImages call, the pictures back to back on the loaded model)
       // instead of one call per picture ("Making picture 1 of 1" ×5, 28 s each on the Gengar site, 2026-12-11).
-      const renderMany = (prompts: string[], st: import('./chatImages.js').PictureStyle | undefined) =>
+      const renderMany = (prompts: string[], st: import('./chatImages.js').PictureStyle | undefined, remakeOf: (number | undefined)[] = []) =>
         new Promise<ChatPicture[]>((resolve, reject) => {
           const made: ChatPicture[] = [];
           deps.makeImages!({
@@ -3147,7 +3232,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               chatPictures.push(got);
               made.push(got);
               o.note(`⏱ Picture ${got.n} rendered in one ComfyUI queue (${prompts.length} queued${st ? `, ${styleLabel(st)}` : ''})`);
-              o.onPicture(got, img, st);
+              o.onPicture(got, img, st, remakeOf[made.length - 1]);
             },
           }).then(
             () => resolve(made),
@@ -3363,12 +3448,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               refN,
               note,
               onStatus: (t) => (t.startsWith('⏱') ? note(t) : bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: t })),
-              onPicture: (pic, img, st) => {
+              onPicture: (pic, img, st, remakeOf) => {
                 if (st) turnMadeWith.set(pic.n, st);
                 job.pictures.push(pic);
                 recipes.set(pic.n, { style: st, subject });
                 const recipe = recipeOf(st, { subject, ...(img.seed !== undefined && { seed: img.seed }) });
-                bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt, ...(recipe && { recipe }) });
+                bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt, ...(recipe && { recipe }), ...(remakeOf !== undefined && { remakeOf }) });
                 bgEvents.push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
               },
               onCheck: (pic, v) => {
@@ -4706,9 +4791,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         yield { type: 'token', text: answer };
       }
       const claim = falseCheckClaim(answer, notChecked);
-      const line = `${answer.trim() ? '\n\n' : ''}${claim ? `⚠ ${claim}\n` : ''}${sum.text}`;
+      const body = `${claim ? `⚠ ${claim}\n` : ''}${sum.text}`.trim();
+      const line = body ? `${answer.trim() ? '\n\n' : ''}${body}` : '';
       answer += line;
-      yield { type: 'token', text: line };
+      if (line) yield { type: 'token', text: line };
       if (sum.ask && !stuckButtons) {
         stuckButtons = sum.best ? [RETRY_CHOICES[0], `Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`, RETRY_CHOICES[2]] : [RETRY_CHOICES[0], RETRY_CHOICES[2]];
         pictureRetry = { request: picJobs[0].request.slice(0, 2000), prompts: picJobs.flatMap((j) => j.prompts).slice(0, 8), models: [...new Set([...turnMadeWith.values()].map((st) => st.model))] };
@@ -4779,10 +4865,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             ...(pictures[0] && { reference: pictures[0] }),
             note,
             onStatus: (t) => push({ type: 'status', text: t }),
-            onPicture: (pic, img, st) => {
+            onPicture: (pic, img, st, remakeOf) => {
               if (st) madeWith.set(pic.n, st);
               const recipe = recipeOf(st, { subject, ...(img.seed !== undefined && { seed: img.seed }) });
-              push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt, ...(recipe && { recipe }) });
+              push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt, ...(recipe && { recipe }), ...(remakeOf !== undefined && { remakeOf }) });
               push({ type: 'artifact', artifact: { kind: 'image', id: img.path, name: img.name, path: img.path } });
             },
             onCheck: (pic, v) => {
@@ -4816,12 +4902,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           throw failure;
         }
         yield { type: 'tool', name: label, status: 'done' };
-        // Under the pictures, in plain words: each picture's score and verdict, what was changed, and the one to use.
+        // The outcome in plain words (none/only N passed, a model switch); each picture's score and verdict is the
+        // gallery card under the pictures (R50), and the closing after it names the best one (R51).
         if (result) {
           const sum = pictureSummary(result, verdicts, madeWith, prompts.length);
-          const line = `${answer.trim() ? '\n\n' : ''}${sum.text}`;
+          const line = sum.text ? `${answer.trim() ? '\n\n' : ''}${sum.text}` : '';
           answer += line;
-          yield { type: 'token', text: line };
+          if (line) yield { type: 'token', text: line };
           if (sum.ask && !gpuAsk) {
             stuckButtons = sum.best ? [RETRY_CHOICES[0], `Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`, RETRY_CHOICES[2]] : [RETRY_CHOICES[0], RETRY_CHOICES[2]];
             pictureRetry = { request: request.slice(0, 2000), prompts: prompts.slice(0, 8), models: [...new Set([...madeWith.values()].map((st) => st.model))] };
@@ -4853,6 +4940,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R39: progress lines written while jobs ran are stale once they are done ("is now being checked").
     let finalText = stripToolNote(answer);
     if (!bgJobs.some((j) => j.status === 'running')) finalText = dropStaleProgress(finalText);
+    // R50: the lists and tables the model wrote, tidy (in order, numbered once, a repeated long name said once).
+    finalText = tidyMarkdown(finalText);
     try {
       finalText = await checkAnswerLinks(finalText, [...siteProjects], deps.checkUrl);
     } catch {

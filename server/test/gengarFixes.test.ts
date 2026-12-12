@@ -82,7 +82,8 @@ describe('item 13 — a clear final answer', () => {
       new Map(),
       1,
     );
-    expect(s.text).toMatch(/Picture 1 — 51%, ✕ wrong: missing "red eyes" → next try: prompt \+ "red eyes"/);
+    // R50: the per-picture lines are the gallery card now (s.list keeps them); the text says the outcome.
+    expect(s.list).toMatch(/Picture 1 — 51%, ✕ wrong: missing "red eyes" → next try: prompt \+ "red eyes"/);
     expect(s.text).toMatch(/None passed the check.*closest is picture 2 \(57%\)/);
     expect(s.ask).toMatch(/another model or LoRA, keep the best one, or stop\?/);
     expect(s.best).toEqual({ n: 2, score: 57 });
@@ -96,8 +97,9 @@ describe('item 13 — a clear final answer', () => {
       1,
     );
     expect(s.ask).toBeUndefined();
-    expect(s.text).toMatch(/Picture 3 — 86%, ✓ good/);
-    expect(s.text).toMatch(/\*\*Use:\*\* picture 3\. Pictures 1, 2 were wrong and made again/);
+    expect(s.list).toMatch(/Picture 3 — 86%, ✓ good/);
+    // R50/R51: all passed — no "Use" line (the card shows the pictures, the closing names the best one).
+    expect(s.text).not.toMatch(/\*\*Use:\*\*|Picture 3 — /);
     expect(s.text).toMatch(/Switched model after wrong pictures: novaOrangeXL_rexV10/);
   });
   it('Continue after wrong pictures remakes them instead of "nothing left to make"', () => {

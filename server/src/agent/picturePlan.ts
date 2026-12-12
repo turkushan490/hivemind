@@ -405,13 +405,13 @@ export interface Verdict {
 
 export interface PictureJobDeps {
   /** Make ONE picture with these settings (ComfyUI); resolves when it is saved. */
-  render(prompt: string, style: PictureStyle | undefined): Promise<JobPicture>;
+  render(prompt: string, style: PictureStyle | undefined, remakeOf?: number): Promise<JobPicture>;
   /**
    * Make several pictures in ONE ComfyUI queue (they come back to back on the loaded model), in the order of the
    * prompts. It resolves with the pictures made so far: fewer than asked when a picture failed after some were made;
    * it rejects only when none was made. Used for the rest of the batch when the checker takes its turns on the GPU.
    */
-  renderMany?(prompts: string[], style: PictureStyle | undefined): Promise<JobPicture[]>;
+  renderMany?(prompts: string[], style: PictureStyle | undefined, remakeOf?: (number | undefined)[]): Promise<JobPicture[]>;
   /** Let the vision model check one picture. */
   check(pic: JobPicture): Promise<Verdict>;
   /**
@@ -547,10 +547,11 @@ export async function runPictureJob(
     return true;
   };
   /** One render; a model that fails (error, missing file) is swapped for the next candidate by itself. */
-  const render = async (prompt: string): Promise<JobPicture> => {
+  // R50: a picture made again for a wrong one says which (the chat folds the wrong one under it).
+  const render = async (prompt: string, remakeOf?: number): Promise<JobPicture> => {
     for (;;) {
       try {
-        return await d.render(prompt, style);
+        return await d.render(prompt, style, remakeOf);
       } catch (e) {
         if (d.signal.aborted || !switchModel(`failed: ${(e as Error).message.slice(0, 160)}`)) throw e;
       }
@@ -560,15 +561,15 @@ export async function runPictureJob(
    * A batch of renders: one ComfyUI queue when the job can (renderMany: the pictures come back to back on the loaded
    * model), else one after the other. A model that fails with nothing made is swapped like a single render.
    */
-  const renderBatch = async (prompts: string[]): Promise<JobPicture[]> => {
+  const renderBatch = async (prompts: string[], remakeOf: (number | undefined)[] = []): Promise<JobPicture[]> => {
     if (!d.renderMany) {
       const out: JobPicture[] = [];
-      for (const p of prompts) out.push(await render(p));
+      for (const [i, p] of prompts.entries()) out.push(await render(p, remakeOf[i]));
       return out;
     }
     for (;;) {
       try {
-        return await d.renderMany(prompts, style);
+        return await d.renderMany(prompts, style, remakeOf);
       } catch (e) {
         if (d.signal.aborted || !switchModel(`failed: ${(e as Error).message.slice(0, 160)}`)) throw e;
       }
@@ -617,7 +618,7 @@ export async function runPictureJob(
     const maxTries = () => tries + Math.min(extraTries, 2) * 2;
     for (let t = 1; t <= maxTries() && !d.signal.aborted; t++) {
       d.note(`Rendering the test picture${t > 1 ? ` (try ${t} of ${maxTries()})` : ''}…`);
-      const pic = await render(withLearned(o.prompts[0], triggers, fix.prompt));
+      const pic = await render(withLearned(o.prompts[0], triggers, fix.prompt), failed.get(0)?.pic.n);
       renders++;
       const v = await d.check(pic).catch((): Verdict => ({ problems: [] }));
       if (v.ok !== false) {
@@ -662,7 +663,10 @@ export async function runPictureJob(
       d.note(`Rendering ${n} picture${n > 1 ? 's' : ''}${n > 1 && d.renderMany ? ' in one ComfyUI queue' : ''}…`);
       const slots = queue.splice(0, n);
       for (const slot of slots) tried.set(slot, (tried.get(slot) ?? 0) + 1);
-      const pics = await renderBatch(slots.map((slot) => withLearned(o.prompts[slot], triggers, fix.prompt)));
+      const pics = await renderBatch(
+        slots.map((slot) => withLearned(o.prompts[slot], triggers, fix.prompt)),
+        slots.map((slot) => failed.get(slot)?.pic.n),
+      );
       renders += pics.length;
       // Not rendered (the queue stopped at a failure): they go back to the front, in their order.
       queue.unshift(...slots.slice(pics.length));
@@ -691,7 +695,7 @@ export async function runPictureJob(
     }
     const slot = queue.shift()!;
     tried.set(slot, (tried.get(slot) ?? 0) + 1);
-    const pic = await render(withLearned(o.prompts[slot], triggers, fix.prompt));
+    const pic = await render(withLearned(o.prompts[slot], triggers, fix.prompt), failed.get(slot)?.pic.n);
     renders++;
     const c: Promise<void> = d
       .check(pic)

@@ -1,8 +1,9 @@
-import type { ChatEvent, ChatLevel, ChatMode, ChatStats, PictureVerdictEvent, TurnTiming } from '@hivemind/shared';
-import { CHAT_MODES, fmtDuration } from '@hivemind/shared';
+import type { ChatEvent, ChatLevel, ChatMode, ChatStats, PictureGallery, PictureVerdictEvent, TurnTiming } from '@hivemind/shared';
+import { CHAT_MODES, fmtDuration, pictureGallery, tidyMarkdown } from '@hivemind/shared';
+import { GalleryCard } from './GalleryCard';
 import { useState } from 'react';
 import { AnswerView, fileUrl } from '../components/AnswerView';
-import { StepTime, stepTimes, stepTimeText, TimingSummary, useNow, VerdictLine } from './Timing';
+import { StepTime, stepTimes, stepTimeText, TimingSummary, useNow } from './Timing';
 import { LinkText } from '../components/LinkText';
 
 /** Collapses a turn's event stream into what the page shows. */
@@ -23,7 +24,29 @@ interface Shaped {
   ask?: { question: string; buttons: string[] };
   stats?: ChatStats;
   error?: string;
+  /** R50: a gallery card sent as such ("list the pictures you made"). */
+  gallery?: PictureGallery;
+  /** R51: the short closing, shown after the gallery. */
+  closing?: string;
   done: boolean;
+}
+
+/**
+ * R50: the per-picture lines answers before v1.0.88 had ("**Pictures** (checked …):" and "- Picture 3 — 72%, ✕ wrong …")
+ * — the gallery card shows them now, so they are not shown twice.
+ */
+export function dropPictureLines(text: string): string {
+  return text
+    .replace(/^\*\*Pictures\*\* \(checked against the references[^\n]*\n(?:- Picture \d+ — [^\n]*(?:\n|$))*/m, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** The text without the closing at its end (the closing is shown after the gallery). */
+export function withoutClosing(text: string, closing: string | undefined): string {
+  if (!closing) return text;
+  const t = text.trimEnd();
+  return t.endsWith(closing.trim()) ? t.slice(0, t.length - closing.trim().length).trimEnd() : text;
 }
 
 export function shape(events: ChatEvent[]): Shaped {
@@ -91,6 +114,12 @@ export function shape(events: ChatEvent[]): Shaped {
       case 'image':
         s.images.push({ path: ev.path, name: ev.name, prompt: ev.prompt });
         break;
+      case 'gallery':
+        s.gallery = ev.gallery;
+        break;
+      case 'closing':
+        s.closing = ev.text;
+        break;
       case 'ask':
         s.ask = { question: ev.question, buttons: ev.buttons };
         break;
@@ -120,7 +149,19 @@ export function shape(events: ChatEvent[]): Shaped {
         break;
     }
   }
+  s.text = withoutClosing(s.text, s.closing);
+  if (s.images.length || s.gallery) s.text = dropPictureLines(s.text);
+  s.text = tidyMarkdown(s.text);
   return s;
+}
+
+/** The gallery of a turn: the card it sent, else built from its picture events (old answers: from the saved paths). */
+export function turnGallery(events: ChatEvent[], s: Pick<Shaped, 'gallery' | 'images'>): PictureGallery | undefined {
+  if (s.gallery) return s.gallery;
+  if (!s.images.length) return undefined;
+  const known = new Set(events.flatMap((e) => (e.type === 'image' ? [e.path] : [])));
+  const extra: ChatEvent[] = s.images.filter((im) => !known.has(im.path)).map((im) => ({ type: 'image', path: im.path, name: im.name }));
+  return pictureGallery([...events, ...extra]);
 }
 
 const TONE: Record<string, string> = {
@@ -189,6 +230,7 @@ export function TurnView({
   onOpenImage?: (path: string) => void;
 }) {
   const s = shape(events);
+  const gallery = turnGallery(events, s);
   const times = stepTimes(events);
   // Live: every second (running timers); an older turn only for its "2 min ago".
   const now = useNow(live ? 1000 : events.some((e) => e.at !== undefined) ? 30_000 : false);
@@ -197,7 +239,7 @@ export function TurnView({
   const [showPrompts, setShowPrompts] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const copy = () => {
-    void navigator.clipboard?.writeText(s.text).then(() => {
+    void navigator.clipboard?.writeText([s.text, s.closing].filter(Boolean).join('\n\n')).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1200);
     });
@@ -282,18 +324,9 @@ export function TurnView({
         </div>
       )}
       {s.text ? <AnswerView text={s.text} compact /> : live && !s.error && <span className="text-sm text-slate-500">…</span>}
-      {s.images.length > 0 && (
+      {gallery && (
         <div className="space-y-1.5">
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {s.images.map((im) => (
-              <div key={im.path} className="overflow-hidden rounded-lg border border-[#30363d] bg-black">
-                <button className="group relative block w-full" onClick={() => onOpenImage?.(im.path)} title={im.prompt}>
-                  <img src={fileUrl(im.path)} alt={im.name} className="aspect-[3/4] w-full object-cover transition group-hover:opacity-90" />
-                </button>
-                {s.verdicts.get(im.path) && <VerdictLine v={s.verdicts.get(im.path)!} />}
-              </div>
-            ))}
-          </div>
+          <GalleryCard gallery={gallery} onOpenImage={onOpenImage} />
           {/* The prompt each picture was made from (what was actually sent to the image model). */}
           {s.images.some((im) => im.prompt) && (
             <div className="text-xs">
@@ -316,6 +349,12 @@ export function TurnView({
           )}
         </div>
       )}
+      {/* R51: the friendly closing comes after the gallery card. */}
+      {s.closing && (
+        <div className="whitespace-pre-wrap text-sm text-slate-200" data-testid="turn-closing">
+          <LinkText text={s.closing} />
+        </div>
+      )}
       {s.error && (
         <div className="flex flex-wrap items-start gap-2 rounded-md border border-red-800 bg-red-950/40 p-2 text-xs text-red-200">
           {/* The reason wraps above the buttons when it is long (a phone squeezed it to one word per line). */}
@@ -335,7 +374,7 @@ export function TurnView({
       {s.ask && (
         <div className="space-y-1.5">
           {/* The question is usually the answer text too: show it once. */}
-          {s.ask.question && s.ask.question.trim() !== s.text.trim() && <div className="text-sm text-slate-200">{s.ask.question}</div>}
+          {s.ask.question && s.ask.question.trim() !== s.text.trim() && !s.closing?.includes(s.ask.question.trim()) && <div className="text-sm text-slate-200">{s.ask.question}</div>}
           {/* The options under each other, numbered, full width (long answers stay readable). */}
           <ol className="flex flex-col gap-1.5">
             {s.ask.buttons.map(buttonLabel).filter(Boolean).map((b, i) => (

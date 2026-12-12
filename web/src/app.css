@@ -156,3 +156,13 @@ html {
     min-width: 40px;
   }
 }
+
+/* R63: the phone bottom bar is 3.5rem + the safe area. Every page and panel leaves that much room, so nothing sits
+   under it; fixed things (toasts, sheets, the map) use the same number. */
+:root { --hm-bar: calc(3.5rem + env(safe-area-inset-bottom)); }
+.hm-phone-page { padding-bottom: calc(var(--hm-bar) + 1rem); }
+@media (max-width: 767px) {
+  .hm-above-bar { bottom: calc(var(--hm-bar) + 0.5rem) !important; }
+}
+/* P8: the phone "⋯" chat menu: every action full width with its name. */
+.hm-phone-more > button, .hm-phone-more > div > button { width: 100%; justify-content: flex-start; font-size: 0.875rem; }

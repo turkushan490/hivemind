@@ -520,6 +520,14 @@ Save your copy over it? (Cancel keeps the saved one)`) ? graph : undefined;
   const selected = nodes.find((n) => n.selected);
   // Phone: the block palette and the inspector open as bottom sheets over the workflow.
   const phone = useIsPhone();
+  const [phoneTools, setPhoneTools] = useState(false);
+  // P9: the canvas grows or shrinks with the phone toolbar: fit the blocks into what is left.
+  useEffect(() => {
+    if (!phone) return;
+    const t = setTimeout(() => flow.fitView({ padding: 0.2, duration: 200 }), 120);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phone, phoneTools]);
   const [sheet, setSheet] = useState<'palette' | 'panel' | null>(null);
   useEffect(() => {
     if (phone && selected) setSheet('panel');
@@ -600,14 +608,21 @@ Save your copy over it? (Cancel keeps the saved one)`) ? graph : undefined;
   }, [views, shownFinal, follow, replaying]);
 
   return (
-    <div className="flex h-[calc(100dvh-124px)] min-h-[420px] flex-col overflow-hidden rounded-lg border border-[#30363d] md:h-[calc(100dvh-88px)] md:min-h-[520px]">
+    <div className={`flex min-h-[420px] flex-col overflow-hidden rounded-lg border border-[#30363d] md:h-[calc(100dvh-88px)] md:min-h-[520px] ${phone ? 'h-[calc(100dvh-4.5rem-var(--hm-bar))]' : 'h-[calc(100dvh-124px)]'}`}>
       <div className="flex flex-wrap items-center gap-2 border-b border-[#30363d] bg-[#161b22] px-3 py-2">
         <input
-          className="input w-full py-1 font-semibold sm:w-48"
+          className={`input py-1 font-semibold ${phone ? 'min-w-0 flex-1' : 'w-full sm:w-48'}`}
           value={doc.name}
           onChange={(e) => setDoc((d) => ({ ...d, name: e.target.value }))}
           aria-label="Canvas name"
         />
+        {phone && (
+          // P9: on a phone the toolbar is one row (name + ⋯ + the ask box); the rest folds out of "⋯".
+          <button className={`btn-ghost shrink-0 px-3 ${phoneTools ? 'bg-[#21262d] text-white' : ''}`} aria-label="Workflow tools" aria-expanded={phoneTools} onClick={() => setPhoneTools((o) => !o)}>
+            ⋯
+          </button>
+        )}
+        <div className={phone && !phoneTools ? 'hidden' : 'contents'}>
         <input
           className="input w-full py-1 text-sm sm:w-32"
           list="hm-folders"
@@ -758,6 +773,7 @@ Save your copy over it? (Cancel keeps the saved one)`) ? graph : undefined;
             Delete
           </button>
         )}
+        </div>
         {watching && !replaying ? (
           <div className="ml-auto flex min-w-0 basis-full flex-1 items-center md:min-w-[320px] md:basis-[420px] gap-2 overflow-hidden rounded-md border border-sky-700 bg-sky-950/40 px-3 py-1.5 text-sm">
             <span className={`shrink-0 font-semibold ${run.running ? 'text-sky-200' : 'text-slate-300'}`}>{run.running ? '● Live' : 'Finished'}</span>
@@ -788,23 +804,23 @@ Save your copy over it? (Cancel keeps the saved one)`) ? graph : undefined;
             </button>
           </div>
         ) : (
-        <div className="ml-auto flex min-w-0 basis-full flex-1 flex-wrap items-center gap-2 md:min-w-[320px] md:basis-auto md:flex-nowrap">
-          <div className="flex min-w-0 flex-1 basis-full md:basis-auto">
+        <div className={`ml-auto flex min-w-0 basis-full flex-1 items-center gap-2 md:min-w-[320px] md:basis-auto md:flex-nowrap ${phone ? 'flex-nowrap' : 'flex-wrap'}`}>
+          <div className={`flex min-w-0 flex-1 ${phone ? '' : 'basis-full md:basis-auto'}`}>
             <QuestionBox
               value={question}
               onChange={setQuestion}
               onSubmit={() => !run.running && askWithAttachments()}
               attachments={attachments}
               compact
-              placeholder="Ask this canvas a question… (📎 pictures, PDFs, files, audio; Shift+Enter for a new line)"
+              placeholder={phone ? 'Ask this workflow…' : 'Ask this canvas a question… (📎 pictures, PDFs, files, audio; Shift+Enter for a new line)'}
             />
           </div>
           <MicButton size="sm" disabled={run.running} onText={(text) => setQuestion((question ? `${question} ` : '') + text)} />
-          <label className="flex shrink-0 items-center gap-1.5 text-xs text-slate-400" title="The view glides to the block that is working">
+          <label className={`${phone && !phoneTools ? 'hidden' : 'flex'} shrink-0 items-center gap-1.5 text-xs text-slate-400`} title="The view glides to the block that is working">
             <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow
           </label>
           <label
-            className="flex shrink-0 items-center gap-1 text-xs text-slate-400"
+            className={`${phone && !phoneTools ? 'hidden' : 'flex'} shrink-0 items-center gap-1 text-xs text-slate-400`}
             title="GPU priority: 1 runs first, 200 last (default 100). When a local GPU is busy, the waiting run with the lowest number goes next. T3 Code runs at 100."
           >
             Prio
@@ -826,7 +842,7 @@ Save your copy over it? (Cancel keeps the saved one)`) ? graph : undefined;
               Run
             </button>
           )}
-          <RepeatRun canvasId={doc.id} question={question} />
+          {(!phone || phoneTools) && <RepeatRun canvasId={doc.id} question={question} />}
         </div>
         )}
       </div>
@@ -954,6 +970,8 @@ Save your copy over it? (Cancel keeps the saved one)`) ? graph : undefined;
               colorMode="dark"
               fitView
               fitViewOptions={{ padding: 0.2 }}
+              // P9: a phone may zoom out further, so "fit" really fits every block (0.5 left the first one off-screen).
+              {...(phone && { minZoom: 0.2 })}
               deleteKeyCode={replaying ? null : ['Backspace', 'Delete']}
               defaultEdgeOptions={{ type: 'hive' }}
             >

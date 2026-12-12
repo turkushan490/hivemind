@@ -361,7 +361,7 @@ function Overview({
               (g.items.length === 0 ? (
                 <p className="px-6 py-2 text-xs text-slate-600">Empty: drag projects here, or use a project's folder menu.</p>
               ) : view === 'cards' ? (
-                <div className="grid gap-2 p-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                <div className="grid grid-cols-1 gap-2 p-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                   {g.items.map((p) => (
                     <ProjectItem key={p.id} p={p} folders={folders} onOpen={onOpen} onMove={onMove} card picked={pick ? pick.has(p.id) : undefined} onPick={tick} />
                   ))}
@@ -432,14 +432,15 @@ function ProjectItem({
   const menu = picking ? null : <MoveMenu folders={folders} value={p.folderId && folders.some((f) => f.id === p.folderId) ? p.folderId : LOOSE} onMove={(id) => onMove(p, id)} />;
   if (card)
     return (
-      <div {...common} className={`card flex cursor-pointer flex-col gap-1 p-3 hover:border-indigo-500/60 focus:border-indigo-400 focus:outline-none ${picked ? 'border-indigo-400 bg-indigo-950/20' : ''}`}>
-        <div className="flex items-start gap-2">
+      // P14: a card never gets wider than its column (min-w-0) and a long name wraps to 2 lines instead of being cut.
+      <div {...common} className={`card flex min-w-0 cursor-pointer flex-col gap-1 p-3 hover:border-indigo-500/60 focus:border-indigo-400 focus:outline-none ${picked ? 'border-indigo-400 bg-indigo-950/20' : ''}`}>
+        <div className="flex min-w-0 items-start gap-2">
           {box}
-          <div className="min-w-0 flex-1 truncate font-medium text-slate-100">{p.name}</div>
+          <div className="line-clamp-2 min-w-0 flex-1 break-words font-medium text-slate-100">{p.name}</div>
           {menu}
         </div>
-        <p className="line-clamp-2 min-h-8 text-xs text-slate-400">{p.description || <span className="text-slate-600">No description</span>}</p>
-        <div className="truncate text-[11px] text-slate-500">{meta}</div>
+        <p className="line-clamp-2 min-h-8 break-words text-xs text-slate-400">{p.description || <span className="text-slate-600">No description</span>}</p>
+        <div className="min-w-0 break-words text-[11px] text-slate-500">{meta}</div>
       </div>
     );
   return (

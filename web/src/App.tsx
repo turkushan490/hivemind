@@ -39,8 +39,10 @@ const TABS = { use: 'Use', chat: 'Chat', canvas: 'Workflow', map: 'Map', active:
 type Tab = keyof typeof TABS;
 /** Viewers only use canvases and the typed chat. */
 const VIEWER_TABS: Tab[] = ['use', 'chat', 'map', 'activity', 'settings', 'problems'];
-/** Phone: these four sit in the bottom bar; the rest are under "More". */
-const PHONE_TABS: Tab[] = ['use', 'hivebot', 'canvas', 'activity', 'settings'];
+/** Phone: these five sit in the bottom bar; everything else is under "More ▾" (R63). */
+const PHONE_TABS: Tab[] = ['chat', 'hivebot', 'projects', 'canvas', 'settings'];
+/** Phone bottom bar labels that differ from the top bar. */
+const PHONE_LABEL: Partial<Record<Tab, string>> = { canvas: 'Workflows' };
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
@@ -209,8 +211,9 @@ export function App() {
     <>
       {banner}
       {/* Every tab has the same full-width frame, so nothing jumps when you switch. */}
-      <div className={`mx-auto max-w-none p-2 sm:p-4 ${phone ? 'pb-20' : ''}`}>
-        <header className={`mb-3 flex items-center gap-2 sm:mb-4 sm:gap-3 ${phone ? 'flex-wrap' : 'flex-nowrap'}`}>
+      {/* Phone: room for the bottom bar (its height + the safe area) under every page, so nothing sits under it. */}
+      <div className={`mx-auto max-w-none p-2 sm:p-4 ${phone ? 'hm-phone-page' : ''}`}>
+        <header className="mb-3 flex flex-nowrap items-center gap-2 sm:mb-4 sm:gap-3">
           <img src="/icon.svg" className="h-7 w-7 shrink-0 sm:h-8 sm:w-8" alt="" />
           <h1 className="shrink-0 text-lg font-semibold sm:text-xl">HiveMind</h1>
           {build &&
@@ -314,7 +317,8 @@ export function App() {
           )}
         </header>
         {tab === 'map' && (
-          <div className="h-[calc(100vh-3.5rem)]">
+          // R63: on a phone the map ends above the bottom bar (its controls were half under it).
+          <div className={phone ? 'h-[calc(100dvh-3.5rem-var(--hm-bar))]' : 'h-[calc(100vh-3.5rem)]'}>
             <MapView />
           </div>
         )}
@@ -430,7 +434,7 @@ export function App() {
         <>
           {more && <div className="fixed inset-0 z-40 bg-black/50" onClick={() => setMore(false)} />}
           {more && (
-            <div className="fixed inset-x-0 bottom-16 z-50 mx-2 grid grid-cols-2 gap-2 rounded-xl border border-[#30363d] bg-[#161b22] p-3 shadow-2xl">
+            <div className="fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-50 mx-2 grid max-h-[75vh] grid-cols-2 gap-2 overflow-y-auto rounded-xl border border-[#30363d] bg-[#161b22] p-3 shadow-2xl">
               {(Object.keys(TABS) as Tab[])
                 .filter((t) => allowed(t) && !PHONE_TABS.includes(t))
                 .map((t) => (
@@ -442,6 +446,9 @@ export function App() {
                       setMore(false);
                     }}
                   >
+                    <span className="w-5 text-center text-base leading-none" aria-hidden>
+                      {PHONE_ICONS[t]}
+                    </span>
                     {TABS[t]}
                     <Badge t={t} unseen={unseen} waiting={waiting} />
                   </button>
@@ -464,9 +471,11 @@ export function App() {
                 }}
                 className={`flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${tab === t ? 'text-white' : 'text-slate-400'}`}
               >
-                <span className="text-lg leading-none">{PHONE_ICONS[t]}</span>
+                <span className="text-lg leading-none" aria-hidden>
+                  {PHONE_ICONS[t]}
+                </span>
                 <span className="flex items-center gap-1">
-                  {TABS[t]}
+                  {PHONE_LABEL[t] ?? TABS[t]}
                   <Badge t={t} unseen={unseen} waiting={waiting} />
                 </span>
               </button>
@@ -475,10 +484,12 @@ export function App() {
               onClick={() => setMore((m) => !m)}
               className={`flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-xs ${more || !PHONE_TABS.includes(tab) ? 'text-white' : 'text-slate-400'}`}
             >
-              <span className="text-lg leading-none">☰</span>
+              <span className="text-lg leading-none" aria-hidden>
+                ☰
+              </span>
               <span className="flex items-center gap-1">
-                More
-                {unseen > 0 && <span className="h-2 w-2 rounded-full bg-red-600" />}
+                More ▾
+                {(unseen > 0 || waiting > 0) && <span className="h-2 w-2 rounded-full bg-red-600" />}
               </span>
             </button>
           </nav>
@@ -506,7 +517,28 @@ function MoreBadges({ unseen, waiting }: { unseen: number; waiting: number }) {
   );
 }
 
-const PHONE_ICONS: Partial<Record<Tab, string>> = { use: '💬', canvas: '🕸', activity: '⏱', settings: '⚙' };
+/** Every tab has an icon (phone bottom bar and More menu). */
+const PHONE_ICONS: Record<Tab, string> = {
+  use: '✨',
+  chat: '💬',
+  canvas: '🕸',
+  map: '🗺',
+  active: '▶',
+  hivebot: '🤖',
+  skills: '🧩',
+  projects: '📁',
+  files: '📄',
+  memory: '🧠',
+  machines: '🖥',
+  run: '👥',
+  stats: '📊',
+  lab: '🧪',
+  modelbench: '⚖',
+  activity: '⏱',
+  settings: '⚙',
+  shares: '🔗',
+  problems: '⚠',
+};
 
 /** Problems not seen yet; runs waiting at a Pause block. */
 function Badge({ t, unseen, waiting }: { t: Tab; unseen: number; waiting: number }) {

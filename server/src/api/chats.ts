@@ -35,6 +35,7 @@ import { deleteSharesOfChat } from '../services/chatShares.js';
 import { archiveChat, listArchived, replaceSummary, restoreArchived, type ArchiveResult } from '../services/chatArchive.js';
 import { isUnlocked } from '../services/unlock.js';
 import { saveChatFile } from '../services/chatFiles.js';
+import { lastWorkEndedAt, workEnded, workRunningTotal } from '../services/workTracker.js';
 
 /** Turns a thrown {statusCode, message} (from the store) into the API's error reply. */
 function bad(reply: FastifyReply, e: unknown): FastifyReply {
@@ -139,6 +140,8 @@ const chatBusy = (chatId: string) => running.has(chatId) || liveTurns.has(chatId
 // A turn counts from its start until its answer is SAVED (it left `running` a moment before that), plus the picture jobs
 // that outlive their turn.
 export const runningTurns = () => Math.max(running.size, saving.size) + backgroundJobsRunning();
+/** R62: chat turns plus HiveBot, /v1 and workflow runs. */
+export const runningWork = () => runningTurns() + workRunningTotal();
 /** When chat work last ended (a turn saved, a late picture job done). */
 let lastChatWorkEnd = Date.now();
 /**
@@ -146,7 +149,9 @@ let lastChatWorkEnd = Date.now();
  * the v1.0.85 deploy restarted HiveMind 9 s after a 78-minute turn ended on a question (the user was about to answer,
  * and an auto-continue fires ~10 s after a turn that is not finished).
  */
-export const chatIdleSeconds = () => (runningTurns() > 0 ? 0 : Math.floor((Date.now() - Math.max(lastChatWorkEnd, backgroundJobsEndedAt())) / 1000));
+export const chatIdleSeconds = () => (runningWork() > 0 ? 0 : Math.floor((Date.now() - lastAnyWorkEndedAt()) / 1000));
+/** R62: when any work last ended (a chat turn saved, a late picture job, HiveBot, /v1, a workflow run). */
+export const lastAnyWorkEndedAt = () => Math.max(lastChatWorkEnd, backgroundJobsEndedAt(), lastWorkEndedAt());
 
 /** One promise per running turn, settled once its answer (also a broken-off one) is saved. */
 const saving = new Set<Promise<void>>();
@@ -340,6 +345,7 @@ export async function streamTurn(
     markSaved();
     saving.delete(savedTurn);
     lastChatWorkEnd = Date.now();
+    workEnded(lastChatWorkEnd);
     if (savedOf.get(chat.id) === savedTurn) savedOf.delete(chat.id);
   }
   userStops.delete(controller);

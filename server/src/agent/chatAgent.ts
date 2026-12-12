@@ -622,6 +622,21 @@ export function isCodingTask(text: string): boolean {
   return CODING_TASK.test(text.trim());
 }
 
+/**
+ * R61: a picture-only ask ("Make 4 pictures of Nidoking", "draw 3 pictures of him for the project"): make/draw N
+ * pictures, no fix/build/site/code words. It is a picture turn on the easy/normal level, even when a project is
+ * attached or earlier answers worked on files — those made Auto call it "a coding task" and send it to Deep thinking,
+ * which thought for 21 minutes and never ran make_pictures. "for the project" only says where the pictures go.
+ */
+export function pictureOnlyAsk(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 400 || !PICTURE_ASK.test(t) || saysNoPictures(t)) return false;
+  const rest = t.replace(/\b(?:for|in|to|into|from|of|with)\s+(?:the|my|this|our|that)\s+project\b/gi, ' ');
+  return !isCodingTask(rest) && !BUILD_WITH_PICTURES.test(rest) && !CODE_WORK.test(rest);
+}
+/** R61: the longest a picture turn may think in one step before it must call make_pictures. */
+export const PICTURE_THINK_MS = 60_000;
+
 /** A NEW small site or page ("Make a small site with 6 Gengar pictures"): files the coder model writes in a few steps —
  *  normal level, not Deep thinking. Never a fix, rebuild, game or app, never a long spec. */
 export function smallSite(text: string): boolean {
@@ -2407,11 +2422,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // A — RIGHT MODEL FOR THE JOB, AND DON'T DOWNGRADE. A coding/rebuild/fix task needs the strong model, however short
     // the message is (a "make it again" redo of a whole project). Detected from the words, from what is attached (code
     // files, a project, a workflow), from code blocks in the message, or from file edits earlier in the chat.
+    // R61: a picture-only ask is never coding, whatever is attached or was done before (it is a picture turn).
+    const pictureOnly = pictureOnlyAsk(workText);
     const coding =
-      isCodingTask(workText) ||
+      !pictureOnly &&
+      (isCodingTask(workText) ||
       input.attachments.some((a) => a.kind === 'project' || a.kind === 'file' || a.kind === 'workflow') ||
       /```/.test(text) ||
-      input.history.some((m) => m.role === 'assistant' && ((m as { events?: ChatEvent[] }).events ?? []).some((e) => e.type === 'tool' && /\b(file|project|code|site|html|css|js)\b/i.test(e.name)));
+      input.history.some((m) => m.role === 'assistant' && ((m as { events?: ChatEvent[] }).events ?? []).some((e) => e.type === 'tool' && /\b(file|project|code|site|html|css|js)\b/i.test(e.name))));
 
     // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
     // normal level, deep/ultra = hard level). The model does not jump between messages, so the chat stays consistent.
@@ -2454,8 +2472,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       autoLevel = 'easy';
       plan = { ...plan, why: `${plan.intents?.includes('memory') ? 'a memory note' : plan.intents?.includes('list') ? 'a list' : 'a plain answer'} — the easy level is enough (planner: ${plan.why})` };
     }
+    // R61: in Auto a picture-only ask is a picture turn: easy/normal, never Deep thinking (not even after earlier site work).
+    if (mode === 'auto' && pictureOnly && !input.job && autoLevel === 'hard') {
+      autoLevel = 'normal';
+      plan = { ...plan, why: `pictures only — normal is enough, no code or heavy reasoning (planner: ${plan.why})` };
+      yield { type: 'watch', level: 'info', note: '🎚️ Auto: normal, not hard — this asks only for pictures (no fix, build, site or code), even with a project attached.' };
+    }
     level = mode === 'auto' ? autoLevel : MODE_LEVEL[mode];
-    if (priorLevel) level = cont ? priorLevel : maxLevel(level, priorLevel);
+    if (priorLevel && !(mode === 'auto' && pictureOnly)) level = cont ? priorLevel : maxLevel(level, priorLevel);
     // Auto also decides whether to go "ultra" (the deep model PLUS helpers that each work out a part). Only for a
     // genuinely big coding job, since ultra is slow — a normal question must never be dragged through the helper flow.
     const autoBig = coding && level === 'hard' && /\b(rebuild|re-?build|from scratch|whole|entire|complete|the (whole|entire|full) (site|app|project|game|thing)|everything|all (of it|three|the))\b/i.test(workText);
@@ -3879,6 +3903,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let convo = messages;
       let brokenCalls = 0;
       let toolsRan = 0;
+      // R61: real make_pictures calls this turn, and the nudges a picture turn got for thinking/stalling instead.
+      let pictureCalls = 0;
+      let pictureNudges = 0;
       let fakeWork = 0;
       // "Keep <model>" (R35): the user chose this model — it is never handed over to another one on its own.
       let handedOver = pickedModel === 'keep';
@@ -4024,6 +4051,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         let runaway = '';
         let callStart = 0;
         let argsChecked = 0;
+        // R61: a picture turn that thinks past PICTURE_THINK_MS in one step is stopped and told to call make_pictures.
+        let thinkFrom = 0;
+        let thinkCapped = false;
+        const capThinking = pictureOnly && !pictureCalls && !madeImages.length && tools.some((t) => t.def.function.name === 'make_pictures');
         // Its own stop button: the watchdog can end a stuck step without ending the turn.
         const stepCtl = new AbortController();
         const onStop = () => stepCtl.abort();
@@ -4033,6 +4064,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (signal.aborted) break;
             if (chunk.type === 'tick') {
               yield* drain();
+              if (capThinking && thinkFrom && !calls.size && Date.now() - thinkFrom > PICTURE_THINK_MS) {
+                thinkCapped = true;
+                stepCtl.abort();
+                break;
+              }
               // A tool call still streaming after its time limit: stopped, whatever keeps arriving (R22 — the stall check
               // below never fires while argument chunks keep coming, which is how 22 minutes went by).
               const slow = calls.size && callStart ? toolCallRunaway('', Date.now() - callStart, { maxMs: toolMaxMs, maxChars: toolMaxChars }, false) : undefined;
@@ -4089,7 +4125,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 yield where('thinking', step);
               }
               stepThink += chunk.text.length;
+              thinkFrom ||= Date.now();
               yield { type: 'thinking', text: chunk.text };
+              if (capThinking && !calls.size && Date.now() - thinkFrom > PICTURE_THINK_MS) {
+                thinkCapped = true;
+                stepCtl.abort();
+                break;
+              }
             } else if (chunk.type === 'token') {
               firstAt ??= Date.now();
               if (phase !== 'writing') {
@@ -4157,7 +4199,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // The model wrote a tool call that is not valid JSON (often cut off): Ollama then fails the whole request.
           // Tell the model and let it try that step again, a few times.
           const m = (e as Error).message;
-          if ((stalled || runaway) && !signal.aborted) {
+          if ((stalled || runaway || thinkCapped) && !signal.aborted) {
             /* the watchdog ended it: handled below */
           } else if (
             !signal.aborted && !/invalid tool call|unexpected end of JSON|tool call arguments/i.test(m) && stepModel !== planner && canDirect && directorSteps < 12 &&
@@ -4182,6 +4224,20 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'watch', level: 'warn', note: `${short} stopped mid-step (${gpuGone.slice(0, 160)}) — the director (desk model, CPU) carries the turn on` };
           directorNext = true;
           step--;
+          continue;
+        }
+        if (thinkCapped) {
+          // R61: thinking is not the work on a picture turn — the step is dropped and it is told to make them now.
+          calls.clear();
+          answer = answer.slice(0, answer.length - stepText.length);
+          if (stepText) yield { type: 'redo', note: '' };
+          pictureNudges++;
+          yield { type: 'watch', level: 'warn', note: `Step ${step}: thought for over ${PICTURE_THINK_MS / 1000} s on a picture ask without making a picture — stopped it and told it to call make_pictures now (${pictureNudges})` };
+          if (pictureNudges > 3) throw new Error(`${short} kept thinking instead of making the pictures — the watchdog ended the answer`);
+          convo = [
+            ...convo,
+            { role: 'user', content: 'Stop thinking: this is a picture ask, and thinking does not make pictures. Call make_pictures NOW — one call with every prompt in it (a short prompt per picture is fine). No web search, no project reading, no check before a picture exists.' },
+          ];
           continue;
         }
         if (runaway) {
@@ -4441,7 +4497,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // happens after a final answer, so it is told to do it now (twice at most), with a step or two more if needed.
         // R54: a picture ask that ends with NO picture made and no tool run is a promise too, whatever the words (OmniCoder
         // planned "1) Generate new pictures…", wrote the prompts as text and the turn ended after 46 s with nothing).
-        const picturesPromised = picturesAsked && !madeImages.length && !toolsRan && tools.some((t) => t.def.function.name === 'make_pictures');
+        const picturesPromised = picturesAsked && !madeImages.length && (!toolsRan || (pictureOnly && !pictureCalls)) && tools.some((t) => t.def.function.name === 'make_pictures');
         if (!signal.aborted && !looped && !calls.size && tools.length && toolWork && (picturesPromised || promisesMoreWork(stepText, tools.map((t) => t.def.function.name)))) {
           if (promiseNudges < 2 && roomForMore(step)) {
             promiseNudges++;
@@ -4463,7 +4519,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (answer) yield { type: 'token', text: answer };
             continue;
           }
-          leftOver = 'it still described work it had not done';
+          leftOver = picturesPromised ? 'no picture was made: it never called make_pictures (try again, or pick another model)' : 'it still described work it had not done';
         }
         // C — REAL COMPLETION CHECK. A coding task that ends its turn claiming it tested, ran, verified, fixed or built
         // something while it called NO tool at all: nothing happened (the 2026-12 "I fixed it… testing now"). Re-prompt it
@@ -4565,6 +4621,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             const o = outcomes.get(j) ?? (await runOne(j));
             if (o.ok) {
               toolsRan++;
+              if (j.c.name === 'make_pictures') pictureCalls++;
               // R35: a model that really called a tool is no "cannot call tools" model any more (one bad turn put the
               // 9B on that list for good, and every later chat switched away from it).
               if (forgetNoTools(stepModel))
@@ -4648,7 +4705,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // Background jobs still at work are progress too (it is waiting on them, not stuck).
         if (bgJobs.some((b) => b.status === 'running')) stepProgress = true;
         stale = stepProgress ? 0 : stale + 1;
-        if (stale >= 3 && step < limit) {
+        if (stale >= 3 && step < limit && pictureOnly && !pictureCalls && !madeImages.length && pictureNudges < 3 && toolByName.has('make_pictures')) {
+          // R61: a picture ask going round in circles (searching, reading the project, checking a picture that does not
+          // exist) is sent to the one step that matters, instead of ending "Stuck at step 17" with nothing made.
+          stale = 0;
+          pictureNudges++;
+          yield { type: 'watch', level: 'warn', note: `No picture made after ${step} steps — told it to call make_pictures now (${pictureNudges})` };
+          convo.push({ role: 'user', content: 'Watchdog: you were asked for pictures and none has been made. Stop searching and reading. Call make_pictures NOW with one prompt per picture asked for.' });
+        } else if (stale >= 3 && step < limit) {
           stuckStop = true;
           const diag = stuckDiagnosis({
             step,

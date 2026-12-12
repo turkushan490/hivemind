@@ -1,5 +1,5 @@
 // Chat header buttons next to the lock: Export (zip / Markdown), Move to trash, and the side-panel toggle.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { exportChat, type ChatExportKind } from './chatApi';
 import { MapView } from '../map/Map3D';
 
@@ -37,7 +37,7 @@ const OPTIONS: { kind: ChatExportKind; label: string; hint: string }[] = [
 ];
 
 /** Export button with its small menu: "Zip with all files" / "Markdown only". */
-export function ExportMenu({ chatId }: { chatId: string }) {
+export function ExportMenu({ chatId, labels }: { chatId: string; labels?: boolean }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState<ChatExportKind | null>(null);
   const [error, setError] = useState('');
@@ -78,7 +78,7 @@ export function ExportMenu({ chatId }: { chatId: string }) {
         onClick={() => setOpen((v) => !v)}
       >
         <DownloadIcon />
-        <span className="hidden sm:inline">Export</span>
+        <span className={labels ? '' : 'hidden sm:inline'}>Export</span>
       </button>
       {open && (
         <div role="menu" className="absolute right-0 top-full z-40 mt-1 w-64 rounded-lg border border-[#30363d] bg-[#161b22] p-1 shadow-xl">
@@ -102,11 +102,11 @@ export function ExportMenu({ chatId }: { chatId: string }) {
 }
 
 /** Moves the chat to the trash (it can be put back from the Trash tab). */
-export function TrashButton({ onTrash }: { onTrash: () => void }) {
+export function TrashButton({ onTrash, labels }: { onTrash: () => void; labels?: boolean }) {
   return (
     <button className="btn-ghost flex items-center gap-1.5 px-2 py-1 text-xs hover:text-red-300" title="Move to trash (you can put it back from the Trash tab)" aria-label="Move to trash" onClick={onTrash}>
       <TrashIcon />
-      <span className="hidden sm:inline">Move to trash</span>
+      <span className={labels ? '' : 'hidden sm:inline'}>Move to trash</span>
     </button>
   );
 }
@@ -122,7 +122,7 @@ export function PanelToggle({ open, onToggle }: { open: boolean; onToggle: () =>
 }
 
 /** Opens the map of this chat: its models, tools, files and pictures, and why it switched models. */
-export function MapButton({ chatId }: { chatId: string }) {
+export function MapButton({ chatId, labels }: { chatId: string; labels?: boolean }) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!open) return;
@@ -134,7 +134,7 @@ export function MapButton({ chatId }: { chatId: string }) {
     <>
       <button className="btn-ghost flex items-center gap-1.5 px-2 py-1 text-xs" title="The map of this chat: models, tools, files and why it switched" onClick={() => setOpen(true)}>
         <span aria-hidden>◆</span>
-        <span className="hidden sm:inline">Map</span>
+        <span className={labels ? '' : 'hidden sm:inline'}>Map</span>
       </button>
       {open && (
         <div className="fixed inset-0 z-50 bg-black/70 p-3 backdrop-blur-sm" onClick={() => setOpen(false)}>
@@ -144,5 +144,32 @@ export function MapButton({ chatId }: { chatId: string }) {
         </div>
       )}
     </>
+  );
+}
+
+/**
+ * P8 (phone): the chat header keeps Lock and the side panel; Map, Export, Share and Trash go in a "⋯" menu with their
+ * names (six icon-only buttons in a row could not be told apart).
+ */
+export function PhoneMoreMenu({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent | TouchEvent) => !box.current?.contains(e.target as Node) && !(e.target as Element)?.closest?.('.fixed.inset-0') && setOpen(false);
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, [open]);
+  return (
+    <div ref={box} className="relative">
+      <button className="btn-ghost px-3 text-base" aria-label="More chat actions" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        ⋯
+      </button>
+      {open && (
+        <div role="menu" className="hm-phone-more fixed inset-x-2 top-24 z-40 flex flex-col gap-1 rounded-xl border border-[#30363d] bg-[#161b22] p-2 shadow-2xl">
+          {children}
+        </div>
+      )}
+    </div>
   );
 }

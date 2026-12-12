@@ -190,7 +190,9 @@ export function MemoryPage({ active }: { active: boolean }) {
           ) : sel ? (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-sm">{sel}</span>
+                <span className="min-w-0 basis-full break-all font-mono text-sm sm:basis-auto" data-testid="memory-open-path">
+                  {sel}
+                </span>
                 <span className="ml-auto flex gap-1">
                   {/^chat-archive\/.+\.md$/.test(sel) && !guest && (
                     <button className="btn-ghost text-emerald-300" title="Bring the whole chat back to the chat list" onClick={() => void restoreChat()}>↩ Restore chat</button>
@@ -362,11 +364,12 @@ function FolderTree({ files, sel, onOpen }: { files: MemFile[]; sel?: string; on
           className={`block w-full rounded px-1 py-1 text-left hover:bg-[#21262d] ${sel === f.path ? 'bg-[#21262d]' : ''}`}
           onClick={() => onOpen(f.path)}
         >
-          <div className="flex items-center gap-1 text-sm">
-            <span className="w-3" />
-            <span className="truncate">{child.name.replace(/\.md$/, '')}</span>
+          {/* P16: a long name wraps to 2 lines instead of being cut (the whole path shows at the top once opened). */}
+          <div className="flex items-start gap-1 text-sm">
+            <span className="w-3 shrink-0" />
+            <span className="line-clamp-2 min-w-0 break-all">{child.name.replace(/\.md$/, '')}</span>
           </div>
-          {f.title && <div className="truncate pl-4 text-xs text-slate-500">{f.title}</div>}
+          {f.title && <div className="line-clamp-2 break-words pl-4 text-xs text-slate-500">{f.title}</div>}
         </button>,
       ];
     });

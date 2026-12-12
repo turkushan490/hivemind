@@ -15,7 +15,7 @@ import { MicButton } from '../voice';
 import { fileUrl } from '../components/AnswerView';
 import { AttachMenu, KINDS, kindForSlash, MODE_SEARCH, ModelChooser, type AttachKind } from '../chat/AttachMenu';
 import { TurnView } from '../chat/TurnView';
-import { ExportMenu, MapButton, PanelToggle, TrashButton } from '../chat/ChatHeaderActions';
+import { ExportMenu, MapButton, PanelToggle, PhoneMoreMenu, TrashButton } from '../chat/ChatHeaderActions';
 import { ShareButton } from '../chat/ShareButton';
 import {
   createChat,
@@ -128,7 +128,11 @@ export function ChatPage({ active }: { active: boolean }) {
   const [confirmDelete, setConfirmDelete] = useState<Chat | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   const [showLeft, setShowLeft] = useState(!phone);
-  const [showRight, setShowRight] = useStored('chatv2.right', true);
+  // P7: on a phone the right panel starts closed (it opens as a sheet over the chat); the desktop keeps its choice.
+  const [rightStored, setRightStored] = useStored('chatv2.right', true);
+  const [rightPhone, setRightPhone] = useState(false);
+  const showRight = phone ? rightPhone : rightStored;
+  const setShowRight = phone ? setRightPhone : setRightStored;
   const [modelOpen, setModelOpen] = useState(false);
   const [behaviorOpen, setBehaviorOpen] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
@@ -823,11 +827,18 @@ export function ChatPage({ active }: { active: boolean }) {
     </div>
   );
   const right = current && (
-    <aside className={`${phone ? 'fixed inset-0 z-40' : 'w-72 shrink-0'} min-h-0 space-y-4 overflow-auto rounded-lg border border-[#30363d] bg-[#0d1117] p-3`}>
+    // P6/P7: on a phone a sheet over the chat that ends above the bottom bar, so every picture can be scrolled into view.
+    <aside
+      className={`${phone ? 'fixed inset-x-0 top-12 bottom-[var(--hm-bar)] z-40 rounded-b-none rounded-t-xl pb-8 shadow-2xl' : 'w-72 shrink-0'} min-h-0 space-y-4 overflow-auto rounded-lg border border-[#30363d] bg-[#0d1117] p-3`}
+      data-testid="chat-right-panel"
+    >
       {phone && (
-        <button className="btn-ghost px-2 text-sm" onClick={() => setShowRight(false)}>
-          ✕ Close
-        </button>
+        <div className="sticky -top-3 z-10 -mx-3 -mt-3 flex items-center border-b border-[#30363d] bg-[#0d1117] px-3 py-1">
+          <span className="text-sm font-medium text-slate-300">Chat details</span>
+          <button className="btn-ghost ml-auto px-3 text-sm" onClick={() => setShowRight(false)}>
+            ✕ Close
+          </button>
+        </div>
       )}
       {section('Agent', <AgentPanel events={live} skills={current.attachments.filter((a) => a.kind === 'skill').map((a) => a.name)} />)}
       {section('Usage', <UsagePanel messages={messages} live={live} attachments={current.attachments} />)}
@@ -996,7 +1007,7 @@ export function ChatPage({ active }: { active: boolean }) {
                 {presetOf(current.preset).glyph} {current.title}
               </button>
               <span className="shrink-0 rounded-full border border-[#30363d] px-2 py-0.5 text-xs text-slate-400">{presetOf(current.preset).label}</span>
-              <div className={phone ? 'hm-phone-actions flex w-full items-center justify-between gap-1' : 'ml-auto flex shrink-0 items-center gap-2'}>
+              <div className={phone ? 'hm-phone-actions flex w-full items-center justify-end gap-2' : 'ml-auto flex shrink-0 items-center gap-2'}>
                 <button
                   onClick={() => patchCurrent({ lock: current.lock === 'locked' ? 'unlocked' : 'locked' })}
                   className={`rounded-full border px-3 py-1 text-xs ${current.lock === 'unlocked' ? 'border-amber-500/50 bg-amber-500/15 text-amber-200' : 'border-[#30363d] text-slate-300'}`}
@@ -1005,11 +1016,27 @@ export function ChatPage({ active }: { active: boolean }) {
                 >
                   {phone ? (current.lock === 'unlocked' ? '🔓' : '🔒') : current.lock === 'unlocked' ? '🔓 Unlocked' : '🔒 Locked'}
                 </button>
-                <MapButton chatId={current.id} />
-                <ExportMenu chatId={current.id} />
-                <ShareButton chat={current} />
-                <TrashButton onTrash={() => onTrash(current)} />
-                <PanelToggle open={showRight} onToggle={() => setShowRight((v) => !v)} />
+                {phone ? (
+                  <>
+                    <button className="btn-ghost px-3 text-xs" onClick={() => setShowRight((v) => !v)} aria-pressed={showRight}>
+                      {showRight ? 'Hide details' : 'Details'}
+                    </button>
+                    <PhoneMoreMenu>
+                      <MapButton chatId={current.id} labels />
+                      <ExportMenu chatId={current.id} labels />
+                      <ShareButton chat={current} />
+                      <TrashButton onTrash={() => onTrash(current)} labels />
+                    </PhoneMoreMenu>
+                  </>
+                ) : (
+                  <>
+                    <MapButton chatId={current.id} />
+                    <ExportMenu chatId={current.id} />
+                    <ShareButton chat={current} />
+                    <TrashButton onTrash={() => onTrash(current)} />
+                    <PanelToggle open={showRight} onToggle={() => setShowRight((v) => !v)} />
+                  </>
+                )}
               </div>
             </>
           ) : (
@@ -1207,7 +1234,7 @@ export function ChatPage({ active }: { active: boolean }) {
               ref={box}
               className={`input max-h-48 min-h-11 flex-1 resize-none py-2.5 ${phone ? 'order-first w-full basis-full' : ''}`}
               rows={1}
-              placeholder={busy ? 'Type your next message — it goes out when this answer is done…' : 'Message… (“/” to attach, drop or paste files)'}
+              placeholder={busy ? (phone ? 'Next message…' : 'Type your next message — it goes out when this answer is done…') : phone ? 'Message…' : 'Message… (“/” to attach, drop or paste files)'}
               value={input}
               onChange={(e) => {
                 onType(e.target.value);
@@ -1277,11 +1304,12 @@ export function ChatPage({ active }: { active: boolean }) {
               </div>
             )}
             {busy && (
-              <button type="button" className="btn h-11 shrink-0 bg-red-600 px-4 hover:bg-red-500" onClick={() => stop()} title="Stop this answer">
-                ■ Stop
+              // P5: on a phone Stop is just ■, so Stop, Queue and the mode picker stay on one row.
+              <button type="button" className={`btn h-11 shrink-0 bg-red-600 hover:bg-red-500 ${phone ? 'px-3' : 'px-4'}`} onClick={() => stop()} title="Stop this answer" aria-label="Stop">
+                {phone ? '■' : '■ Stop'}
               </button>
             )}
-            <button className={`btn h-11 shrink-0 px-5 ${phone ? 'ml-auto' : ''}`} disabled={!input.trim() && !pending.length && !pendingFiles.length}>
+            <button className={`btn h-11 shrink-0 ${phone ? 'ml-auto px-4' : 'px-5'}`} disabled={!input.trim() && !pending.length && !pendingFiles.length}>
               {busy ? 'Queue' : 'Send'}
             </button>
           </div>

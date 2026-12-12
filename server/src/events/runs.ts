@@ -20,6 +20,7 @@ import { skillsForRun } from '../services/skills.js';
 import { voiceServicesFor } from '../services/voiceRun.js';
 import * as memFiles from '../services/memoryFiles.js';
 import { canvasHidden, isUnlocked } from '../services/unlock.js';
+import { beginWork } from '../services/workTracker.js';
 
 type Listener = (ev: RunEvent) => void;
 
@@ -177,6 +178,8 @@ export function startRun(opts: {
     ...(canvasHidden(opts.canvasId) && { hidden: true }),
   };
   live.set(id, run);
+  // R62: a workflow run is work too — /api/health is not "idle" while it runs, and its end restarts the idle timer.
+  void ended.then(beginWork('workflow'));
   // A hidden workflow's pictures and files (attached to the question) become hidden too, from any app (screen, phone, robot, API).
   if (run.hidden) hideFiles(opts.ownerId, filesIn(opts.question));
   const sp = (guest?: boolean): memFiles.Space => (run.hidden ? 'hidden' : !!guest);

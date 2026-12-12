@@ -172,10 +172,8 @@ const TONE: Record<string, string> = {
   error: 'border-red-700/50 text-red-200',
 };
 
-const shortModel = (m: string) => {
-  const name = m.split('/').slice(1).join('/') || m;
-  return name.length > 48 ? `${name.slice(0, 46)}…` : name;
-};
+/** P8: the whole model name (without the provider); the pill wraps it to 2 lines and a tap shows all of it. */
+const shortModel = (m: string) => m.split('/').slice(1).join('/') || m;
 
 function Thinking({ text, live }: { text: string; live?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -238,6 +236,7 @@ export function TurnView({
   const [openChip, setOpenChip] = useState<string | null>(null);
   const [showPrompts, setShowPrompts] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
+  const [fullModel, setFullModel] = useState(false);
   const copy = () => {
     void navigator.clipboard?.writeText([s.text, s.closing].filter(Boolean).join('\n\n')).then(() => {
       setCopied(true);
@@ -248,10 +247,14 @@ export function TurnView({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         {s.model && (
-          <span className="inline-flex items-center gap-1 rounded-full border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-xs text-slate-300" title={`${s.model.model}\n${s.model.reason}`}>
-            <span className="text-indigo-300">◆</span> {shortModel(s.model.model)}
+          <span
+            className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-2xl border border-[#30363d] bg-[#0d1117] px-2 py-0.5 text-xs text-slate-300"
+            title={`${s.model.model}\n${s.model.reason}`}
+            onClick={() => setFullModel((v) => !v)}
+          >
+            <span className="shrink-0 text-indigo-300">◆</span> <span className={`min-w-0 break-all ${fullModel ? '' : 'line-clamp-2'}`}>{shortModel(s.model.model)}</span>
             {/* The mode you picked (Ultra = the hard-level model plus helpers), with the model level it uses. */}
-            <span className="text-slate-500">· {s.model.mode && s.model.mode !== 'normal' ? `${CHAT_MODES.find((m) => m.id === s.model!.mode)?.label ?? s.model.mode} (${s.model.level} model)` : s.model.level}</span>
+            <span className="shrink-0 text-slate-500">· {s.model.mode && s.model.mode !== 'normal' ? `${CHAT_MODES.find((m) => m.id === s.model!.mode)?.label ?? s.model.mode} (${s.model.level} model)` : s.model.level}</span>
           </span>
         )}
         {live && s.status && !s.error && (

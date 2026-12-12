@@ -52,6 +52,7 @@ const TOOL_KINDS: { re: RegExp; label: string; info: string }[] = [
   { re: /^Checking picture|^Checking the background/i, label: 'Picture checks', info: 'A vision model compared a picture with a reference picture (right subject, no copies, safe for work)' },
   { re: /picture\(s\)|^Making pictures|^Starting \d+ picture/i, label: 'Making pictures', info: 'Pictures made with ComfyUI' },
   { re: /^Copying picture/i, label: 'Copying pictures', info: 'Pictures copied into a project' },
+  { re: /^(Copying|Moving) chat file/i, label: 'Copying chat files', info: 'Chat files copied or moved into a project' },
   { re: /^(Reading|Looking (in|at)) /i, label: 'Looking around', info: 'Reading files and listing projects' },
   { re: /workflow/i, label: 'Workflows', info: 'Workflows the agent made or ran' },
   { re: /^Creating project/i, label: 'New projects', info: 'Projects the agent made' },

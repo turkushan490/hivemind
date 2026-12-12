@@ -6,6 +6,7 @@ import { join, resolve, sep } from 'node:path';
 import { newId } from '../crypto.js';
 import { db } from '../db/index.js';
 import { config } from '../config.js';
+import { removeChatFolder } from './chatFolder.js';
 
 const err = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 export const chatNotFound = () => err(404, 'Chat not found');
@@ -210,13 +211,21 @@ export function restoreChat(ownerId: string, id: string): Chat {
  * artifacts it made are removed from the data folder too. Workflow/skill artifacts belong to other subsystems
  * (a parallel lane owns their deletion), so they are only reported back, not deleted here.
  */
-export function deleteChat(ownerId: string, id: string, opts: { deleteArtifacts?: boolean; only?: string[] } = {}): { artifacts: ChatArtifact[] } {
+export function deleteChat(ownerId: string, id: string, opts: { deleteArtifacts?: boolean; only?: string[] } = {}): { artifacts: ChatArtifact[]; chatFiles: { count: number; bytes: number } } {
   const row = ownRow(ownerId, id);
   const artifacts = parseList<ChatArtifact>(row.artifacts);
-  // only: the artifacts the user said yes to (per artifact); the rest stay.
-  if (opts.deleteArtifacts) for (const a of artifacts) if ((a.kind === 'file' || a.kind === 'image') && a.path && (!opts.only || opts.only.includes(a.id))) safeUnlinkInData(a.path);
+  // only: the artifacts the user said yes to (per artifact); the rest stay. Project files always stay (R60).
+  if (opts.deleteArtifacts)
+    for (const a of artifacts) if ((a.kind === 'file' || a.kind === 'image') && a.path && !/^[/\\]*projects[/\\]/.test(a.path) && (!opts.only || opts.only.includes(a.id))) safeUnlinkInData(a.path);
   db.prepare('DELETE FROM chats WHERE id = ?').run(id);
-  return { artifacts };
+  // R60: deleting a chat for good takes its whole folder (pictures and files) with it; trash and archive keep it.
+  let chatFiles = { count: 0, bytes: 0 };
+  try {
+    chatFiles = removeChatFolder(id);
+  } catch {
+    /* no folder (or a test id): the chat is gone anyway */
+  }
+  return { artifacts, chatFiles };
 }
 
 /** Unlinks a path only when it resolves inside the data folder (an artifact can't point the delete at any other file). */

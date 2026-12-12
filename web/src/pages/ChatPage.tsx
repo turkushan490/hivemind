@@ -3,6 +3,8 @@ import { loadDraft, saveDraft, shouldReattach, stopTooSoon, type TurnEnd } from 
 import { CHAT_BEHAVIORS, CHAT_MODES, chatBehaviorOf, chatModeOf, RESTART_STOP, asksUser, isStopMessage, turnUnfinished } from '@hivemind/shared';
 import { AgentPanel } from '../chat/AgentPanel';
 import { UsagePanel } from '../chat/UsagePanel';
+import { ChatFilesPanel } from '../chat/ChatFilesPanel';
+import { deleteFolderLine, inChatFolder, inProject, loadChatFolder } from '../chat/chatFolder';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '../notify';
 import { useIsPhone } from '../phone';
@@ -868,6 +870,7 @@ export function ChatPage({ active }: { active: boolean }) {
           </div>
         </>,
       )}
+      {section('Chat files', <ChatFilesPanel chatId={current.id} refresh={messages.length} onPicture={setLightbox} />)}
       {section(
         'Made in this chat',
         current.artifacts.length === 0 ? (
@@ -1167,7 +1170,7 @@ export function ChatPage({ active }: { active: boolean }) {
       {showRight && current && right}
 
       {confirmDelete && <DeleteDialog chat={confirmDelete} onCancel={() => setConfirmDelete(null)} onDelete={(ids) => onDelete(confirmDelete, ids)} />}
-      {confirmEmpty && <EmptyTrashDialog count={trash?.length ?? 0} onCancel={() => setConfirmEmpty(false)} onEmpty={emptyTrash} />}
+      {confirmEmpty && <EmptyTrashDialog count={trash?.length ?? 0} chatIds={(trash ?? []).map((c) => c.id)} onCancel={() => setConfirmEmpty(false)} onEmpty={emptyTrash} />}
 
       {lightbox && (
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-black/85 p-6" onClick={() => setLightbox(null)}>
@@ -1184,16 +1187,26 @@ export function ChatPage({ active }: { active: boolean }) {
 }
 
 function DeleteDialog({ chat, onCancel, onDelete }: { chat: Chat; onCancel: () => void; onDelete: (artifactIds: string[]) => void }) {
-  const files = chat.artifacts.filter((a: ChatArtifact) => a.kind === 'image' || a.kind === 'file');
+  // R60: the chat's own folder always goes with it; project files always stay. Only files elsewhere are asked about.
+  const files = chat.artifacts.filter((a: ChatArtifact) => (a.kind === 'image' || a.kind === 'file') && !(a.path && (inChatFolder(chat.id, a.path) || inProject(a.path))));
   const [del, setDel] = useState<Record<string, boolean>>({});
+  const [folder, setFolder] = useState<{ count: number; bytes: number } | null>(null);
+  useEffect(() => {
+    loadChatFolder(chat.id)
+      .then((f) => setFolder({ count: f.count, bytes: f.bytes }))
+      .catch(() => setFolder({ count: 0, bytes: 0 }));
+  }, [chat.id]);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onCancel}>
       <div className="card w-full max-w-md space-y-3" onClick={(e) => e.stopPropagation()}>
         <p className="text-sm text-slate-200">Delete “{chat.title}” for good? This can't be undone.</p>
+        <p className="text-xs text-slate-400" data-testid="chat-files-line">
+          {deleteFolderLine(folder)}
+        </p>
         {files.length > 0 && (
           <div className="space-y-1.5">
             <p className="text-xs text-slate-400">
-              It made {files.length} file{files.length > 1 ? 's' : ''}. Delete each one too?
+              It made {files.length} other file{files.length > 1 ? 's' : ''} outside its folder. Delete each one too?
             </p>
             <div className="max-h-64 space-y-1 overflow-auto">
               {files.map((a) => (
@@ -1226,17 +1239,31 @@ function DeleteDialog({ chat, onCancel, onDelete }: { chat: Chat; onCancel: () =
   );
 }
 
-function EmptyTrashDialog({ count, onCancel, onEmpty }: { count: number; onCancel: () => void; onEmpty: (withArtifacts: boolean) => void }) {
+function EmptyTrashDialog({ count, chatIds, onCancel, onEmpty }: { count: number; chatIds: string[]; onCancel: () => void; onEmpty: (withArtifacts: boolean) => void }) {
   const [withArtifacts, setWithArtifacts] = useState(false);
+  // R60: every chat's own folder goes; say how much.
+  const [folder, setFolder] = useState<{ count: number; bytes: number } | null>(null);
+  const key = chatIds.join(',');
+  useEffect(() => {
+    let off = false;
+    void Promise.all(key.split(',').filter(Boolean).map((id) => loadChatFolder(id).catch(() => ({ count: 0, bytes: 0 }))))
+      .then((all) => !off && setFolder(all.reduce((t, f) => ({ count: t.count + f.count, bytes: t.bytes + f.bytes }), { count: 0, bytes: 0 })));
+    return () => {
+      off = true;
+    };
+  }, [key]);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onCancel}>
       <div className="card w-full max-w-sm space-y-3" onClick={(e) => e.stopPropagation()}>
         <p className="text-sm text-slate-200">
           Delete all {count} chat{count === 1 ? '' : 's'} in the trash for good? This can't be undone.
         </p>
+        <p className="text-xs text-slate-400" data-testid="chat-files-line">
+          {deleteFolderLine(folder, count)}
+        </p>
         <label className="flex items-center gap-2 text-xs text-slate-300">
           <input type="checkbox" checked={withArtifacts} onChange={(e) => setWithArtifacts(e.target.checked)} />
-          Also delete the pictures and files they made
+          Also delete the other pictures and files they made (outside their chat folders; project files always stay)
         </label>
         <div className="flex justify-end gap-2">
           <button className="btn-ghost px-3 text-sm" onClick={onCancel}>

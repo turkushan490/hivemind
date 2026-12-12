@@ -368,3 +368,15 @@ export interface ChatModelSettings {
   /** The local Picture check (CLIP + WD14 tags + caption): on/off and its score bands (0-100). */
   pictureCheck?: { enabled: boolean; pass: number; doubt: number };
 }
+
+/** R60: one file in a chat's own folder (files/chats/<id>/): a picture it made or a file added to it. */
+export interface ChatFolderEntry {
+  /** Data-folder path (chats/<id>/…). */
+  path: string;
+  name: string;
+  /** Bytes. */
+  size: number;
+  /** ISO time. */
+  modified: string;
+  picture: boolean;
+}

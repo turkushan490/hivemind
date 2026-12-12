@@ -7,6 +7,7 @@ import { activityRoutes } from './api/activity.js';
 import { authRoutes, viewerGuard } from './api/auth.js';
 import { builderRoutes } from './api/builder.js';
 import { chatRoutes } from './api/chat.js';
+import { chatFolderRoutes } from './api/chatFolder.js';
 import { mapRoutes } from './api/map.js';
 import { chatSettingsRoutes } from './api/chatSettings.js';
 import { modelBenchRoutes } from './api/modelBench.js';
@@ -138,6 +139,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   settingsRoutes(app);
   builderRoutes(app);
   chatRoutes(app);
+  chatFolderRoutes(app);
   mapRoutes(app);
   chatSettingsRoutes(app);
   modelBenchRoutes(app);

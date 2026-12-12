@@ -444,7 +444,7 @@ export function intentNote(intents: Intent[] | undefined): string {
 }
 
 /** Tools that build, change or make things: not on a turn that only answers, lists or remembers. */
-const BUILD_TOOLS = new Set(['create_project', 'write_file', 'append_file', 'replace_in_file', 'write_code', 'test_site', 'copy_chat_picture', 'copy_files', 'make_workflow', 'install_lora', 'make_pictures', 'find_references']);
+const BUILD_TOOLS = new Set(['create_project', 'write_file', 'append_file', 'replace_in_file', 'write_code', 'test_site', 'copy_chat_picture', 'copy_chat_file', 'copy_files', 'make_workflow', 'install_lora', 'make_pictures', 'find_references']);
 const SEARCH_TOOLS = new Set(['search_web', 'fetch_page']);
 /** The only tools a "find / download a LoRA" request needs. */
 export const LORA_DOWNLOAD_TOOLS = new Set(['search_web', 'fetch_page', 'install_lora', 'lora_info', 'list_image_models']);
@@ -4577,9 +4577,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               seenCalls.add(sig);
               {
                 const lm = /\/api\/projects\/(?:site\/([A-Za-z0-9_-]+)|preview\/([A-Za-z0-9_-]+)\.)/.exec(o.r.link ?? '');
-                if (lm && /^(write_file|append_file|replace_in_file|write_code|copy_chat_picture|copy_files|test_site|file_link)$/.test(j.c.name)) siteProjects.add(lm[1] ?? lm[2]);
+                if (lm && /^(write_file|append_file|replace_in_file|write_code|copy_chat_picture|copy_chat_file|copy_files|test_site|file_link)$/.test(j.c.name)) siteProjects.add(lm[1] ?? lm[2]);
               }
-              if (/^(copy_chat_picture|copy_files)$/.test(j.c.name))
+              if (/^(copy_chat_picture|copy_chat_file|copy_files)$/.test(j.c.name))
                 for (const m of o.r.text.matchAll(/((?:[\w-]+\/)*[\w.-]+\.(?:html?|css|js|png|jpe?g|webp|gif|svg|json|md))\b/gi)) {
                   written.add(m[1].toLowerCase());
                   if (/\.(html?|css|js)$/i.test(m[1])) siteDirty = true;

@@ -4,6 +4,7 @@
 import { addCaught, forgetFact, knownLines, memoryIndex, readableSpaces, readFact, saveFact } from '../services/chatMemory.js';
 import { readArchived, searchArchive } from '../services/chatArchive.js';
 import { randomUUID } from 'node:crypto';
+import { chatFolderNote } from '../services/chatFolder.js';
 import { extname } from 'node:path';
 import type { Chat, ChatAttachment } from '@hivemind/shared';
 import { seesPictures } from '@hivemind/shared';
@@ -381,6 +382,13 @@ async function context(ownerId: string, chat: Chat, attachments: ChatAttachment[
     } catch (e) {
       out.notes.push({ kind: 'missing', name: a.name, text: `Could not read it: ${(e as Error).message}` });
     }
+  }
+  // R60: the chat's own folder (pictures, files added from the PC): the agent knows what is there and can move it.
+  try {
+    const note = chatFolderNote(chat.id);
+    if (note) out.notes.push({ kind: 'chat-files', name: 'Chat files', text: note });
+  } catch {
+    /* no folder */
   }
   return out;
 }

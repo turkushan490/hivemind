@@ -1,4 +1,4 @@
-// The tools the chat agent can call: make projects, write/read files in them, copy chat pictures into them, make
+// The tools the chat agent can call: make projects, write/read files in them, copy chat pictures and files into them, make
 // workflows, and hand the user links. Everything goes through the same project/file services the Projects page uses,
 // so the agent can never reach outside the owner's own projects.
 import { randomUUID } from 'node:crypto';
@@ -368,6 +368,52 @@ export function chatTools(o: {
         ];
         const head = done.length > 1 ? `Copied ${done.length} pictures into ${p.name}, one file each: ${done.join(', ')}.` : `Copied picture ${nums[0]} into ${p.name} as ${done[0]}.`;
         return { text: [head, ...notes].join('\n'), link: siteUrl(p.id, done[0]) };
+      },
+    },
+    {
+      // R60: any file of the chat's own folder (dropped or picked files, pictures, references), not only numbered
+      // pictures; the same project and history plumbing as copy_chat_picture. A move removes the chat's copy.
+      def: fn(
+        'copy_chat_file',
+        "Copy or move files of this chat's own folder (files the user added, pictures, references; see the chat files list) into a project. Files left only in the chat are deleted when the chat is deleted for good, so copy what the user wants to keep.",
+        {
+          project: PROJECT,
+          file: { type: 'string', description: 'The chat file: its name or path; several as "a.md, b.txt", or "all"' },
+          move: { type: 'boolean', description: 'true = move (the chat keeps no copy); default copy' },
+          to: { type: 'string', description: 'Folder or path in the project, e.g. docs/ (empty: pictures to images/, other files to the top)' },
+        },
+        ['project', 'file'],
+      ),
+      label: (a) => `${a.move === true ? 'Moving' : 'Copying'} chat file${/,|^all$/i.test(String(a.file ?? '').trim()) ? 's' : ''} ${String(a.file ?? '')} into ${String(a.project ?? '')}`,
+      run: async (a) => {
+        const { chatFileToProject, listChatFolder } = await import('../services/chatFolder.js');
+        const p = project(a.project, { create: true });
+        const raw = str(a.file, 'the chat file (its name or path)');
+        const refs = /^all$/i.test(raw) ? listChatFolder(chat.id).map((f) => f.path) : raw.split(/\s*,\s*/).filter(Boolean);
+        if (!refs.length) throw new Error('This chat has no files yet');
+        const move = a.move === true;
+        const to = typeof a.to === 'string' ? a.to : '';
+        const done: string[] = [];
+        const kept: string[] = [];
+        const failed: string[] = [];
+        for (const ref of refs.slice(0, 200)) {
+          try {
+            const r = chatFileToProject(chat.id, ref, p, { move, to });
+            record(p.id, r.change);
+            done.push(r.change.path);
+            if (move && r.kept) kept.push(r.change.path);
+          } catch (e) {
+            failed.push(`${ref}: ${(e as Error).message}`);
+          }
+        }
+        if (!done.length) throw new Error(failed.join('\n'));
+        const verb = move ? 'Moved' : 'Copied';
+        const lines = [
+          `${verb} ${done.length} chat file${done.length > 1 ? 's' : ''} into ${p.name}: ${done.join(', ')}.`,
+          ...(kept.length ? [`Also kept in the chat (it shows them): ${kept.join(', ')}.`] : []),
+          ...(failed.length ? [`Not copied:\n${failed.join('\n')}`] : []),
+        ];
+        return { text: lines.join('\n'), link: siteUrl(p.id, done[0]) };
       },
     },
     {

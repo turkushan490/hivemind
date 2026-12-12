@@ -16,12 +16,12 @@ import type { AgentPhase, Chat, PictureRecipe, ChatArtifact, ChatAttachment, Cha
 import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished } from '@hivemind/shared';
 import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
-import { mainFamily, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, type PictureCandidates } from './picturePlan.js';
+import { isPhotoModel, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
 import { commonTags, echoesPrompt, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
-import { chatRules, isSmallModel, LOCKED_NOTE } from './chatRules.js';
+import { chatRules, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
 import {
   ASKS_STYLE_SWITCH,
   keepPromptBlocks,
@@ -1287,6 +1287,16 @@ export const verdictText = (n: number, v: PictureVerdict) =>
       : `picture ${n}: ? NOT checked (the checker gave no answer) — nobody knows yet whether it is right. Never tell the user it passed or failed: call check_picture for it again, and only use it once it passed.`;
 
 const CREATURE = /pok[eé]mon|creature|animal|monster|beast|dragon|\bcat\b|\bdog\b|snorlax|pikachu/i;
+/** R64: the negative without the words that block adult content (an unlocked chat has no limits). */
+export function withoutNsfwWords(neg: string): string {
+  const drop = new Set(SFW_NEG.split(',').map((w) => w.trim()).concat(['sfw', 'nudity', 'sexual content', 'explicit']));
+  return neg
+    .split(',')
+    .map((w) => w.trim())
+    .filter((w) => w && !drop.has(w.toLowerCase().replace(/[()]/g, '').replace(/:[\d.]+$/, '').trim()))
+    .join(', ');
+}
+
 const SFW_NEG = 'nsfw, nude, naked, nipples, areola, genitals, penis, pussy, sex, sexual, suggestive, erotic, cum, fluids, drool, navel, cleavage, underwear, lingerie';
 const NO_HUMANS_NEG = 'human, 1girl, 1boy, person, people, humanoid, costume, cosplay, kigurumi, mascot suit, human face';
 
@@ -1298,7 +1308,13 @@ export function guardCreature(style: import('./chatImages.js').PictureStyle | un
   if (!style) return { style, prompts };
   // Many anime checkpoints and character LoRAs were trained on NSFW pictures: a safe-for-work chat gets a strong SFW negative.
   let neg = style.negative ?? '';
-  if (sfw && !/\bnude\b/i.test(neg)) neg = neg ? `${neg}, ${SFW_NEG}` : SFW_NEG;
+  if (sfw && !/\bnude\b/i.test(neg)) {
+    const have = new Set(neg.split(',').map((w) => w.trim().toLowerCase()));
+    const add = SFW_NEG.split(', ').filter((w) => !have.has(w));
+    neg = neg ? `${neg}, ${add.join(', ')}` : SFW_NEG;
+  }
+  // R64: an unlocked chat never gets NSFW words in its negative (a redo put "nsfw, nude" there).
+  if (!sfw) neg = withoutNsfwWords(neg);
   const creature = CREATURE.test(`${subject} ${prompts.join(' ')}`);
   if (creature && !/\bcostume\b/i.test(neg)) neg = `${neg}, ${NO_HUMANS_NEG}`;
   return {
@@ -2276,6 +2292,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
     };
 
+    // R64: a locked chat blocks NSFW and nothing else — an NSFW request gets a short friendly no and no pictures, in
+    // code (no model, no picture job). Unlocked chats have no limits (only the hard line about minors, in the rules).
+    if (lock === 'locked' && !input.job && !cont && nsfwAsk(text)) {
+      answer = LOCKED_NO;
+      yield { type: 'watch', level: 'info', note: '🔒 This chat is locked: NSFW is for unlocked mode, so no pictures and no model run.' };
+      yield { type: 'token', text: answer };
+      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { level: 'easy' } } };
+      return;
+    }
     // A button answer to "GPU busy — wait, CPU or skip?" resumes the paused check in code: no planner, no new LLM turn
     // (2026-12-11: "Wait for the GPU" became a new task on Deep thinking that re-read the site and fetched new references).
     const unchecked = gpuAnswer ? uncheckedPictures(lastAssistant as { events?: ChatEvent[] } | undefined, chatPictures) : [];
@@ -2924,9 +2949,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // The reference: a picture that shows the subject right — given by the agent, else the user's own picture, else the
     // first picture of this turn that passed its check. The checker compares the new picture with it.
     let goodRef: ChatPicture | undefined;
-    // Safe for work only when the user asks for it (an attached "sfw" skill, or the user says so). No automatic limits:
-    // per-mode (locked/unlocked) restrictions are planned later.
+    // R64: a locked chat is always safe for work (SFW negative, the check runs with sfw on). An unlocked chat has no
+    // limits, unless the user asks for safe-for-work pictures themselves (an attached "sfw" skill, or they say so).
     const sfw =
+      lock === 'locked' ||
       ctx.skills.some((sk) => /\bsfw\b|safe for work/i.test(sk.name)) ||
       [text, ...input.history.filter((m) => m.role === 'user').slice(-6).map((m) => m.text)].some((t) => /\bsfw\b|safe for work|not nsfw|no nsfw/i.test(t ?? ''));
     // One check at a time: 7 checks at once (all renders done in 9 minutes) shared the cores so badly that one check
@@ -3177,6 +3203,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
      * No model named: the LoRA that fits the subject and a checkpoint of its family (never FLUX by default). A named
      * character no installed LoRA fits: one is looked for on Civitai / Hugging Face first.
      */
+    // R66: what the USER said (this message and their last few): realism or a named model count only from these words —
+    // never from the prompts the model wrote ("photorealistic" in its own prompts sent a Snorlax to epiCRealismXL).
+    const userWords = [workText, ...input.history.filter((m) => m.role === 'user').slice(-4).map((m) => m.text ?? '')].join('\n').slice(0, 8000);
     const pickPictureStyle = async (request: string, o: { reference?: boolean; given?: import('./chatImages.js').PictureStyle; note: (t: string, warn?: boolean) => void }): Promise<PictureCandidates | undefined> => {
       if (!deps.imageCatalog) return undefined;
       const cat = await deps.imageCatalog(ownerId, request).catch(() => undefined);
@@ -3186,6 +3215,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const candidates = (loras = cat.loras) =>
         pictureCandidates({
           request,
+          asks: userWords,
           checkpoints: cat.checkpoints,
           unets: cat.unets,
           clips: cat.clips,
@@ -3329,7 +3359,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       };
       try {
         return await runPictureJob(
-          { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix },
+          { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix, sfw },
           { render, renderMany, check, ...(checkAll && { checkAll, together: () => checkTogether(o.note) }), note: o.note, fallback, signal, ...(o.onLearned && { learned: o.onLearned }) },
         );
       } finally {
@@ -3453,7 +3483,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (likeN && !like) throw new Error(chatPictures.some((x) => x.n === likeN) ? `Picture ${likeN} has no stored recipe (made before recipes were kept): give "model" and "loras" (list_image_models)` : `There is no picture ${likeN}`);
             const redo = Number(a.redo) ? recipes.get(Number(a.redo)) : like;
             if (Number(a.redo) && !redo && !chatPictures.some((x) => x.n === Number(a.redo))) throw new Error(`There is no picture ${String(a.redo)} to redo`);
-            const given = pictureStyle(a);
+            let given = pictureStyle(a);
+            // R66: the default model wins unless the user asks for realism/photo or names a model: a photoreal checkpoint
+            // the agent picked on its own is dropped (the auto pick decides).
+            if (given && !like && !redo && given.arch !== 'flux2' && isPhotoModel(given.model) && !wantsPhoto(userWords) && !modelNamedIn(userWords, [given.model])) {
+              bgEvents.push({ type: 'watch', level: 'info', note: `🎨 Not using ${given.model.split(/[\\/]/).pop()} (photo-real): you did not ask for a realistic picture, so the default model draws it.` });
+              given = undefined;
+            }
             // R32: never another model or LoRA set than the user saw, unless they asked for it.
             const mustAsk = !like && !redo ? switchNeedsAsk(keptRecipe, given, text) : undefined;
             if (mustAsk) throw new Error(mustAsk);

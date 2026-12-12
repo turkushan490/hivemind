@@ -1,6 +1,6 @@
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock } from '@hivemind/shared';
 import { loadDraft, saveDraft, shouldReattach, stopTooSoon, type TurnEnd } from '../chat/turnLife';
-import { CHAT_BEHAVIORS, CHAT_MODES, chatBehaviorOf, chatModeOf, RESTART_STOP, asksUser, turnUnfinished } from '@hivemind/shared';
+import { CHAT_BEHAVIORS, CHAT_MODES, chatBehaviorOf, chatModeOf, RESTART_STOP, asksUser, isStopMessage, turnUnfinished } from '@hivemind/shared';
 import { AgentPanel } from '../chat/AgentPanel';
 import { UsagePanel } from '../chat/UsagePanel';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -430,6 +430,14 @@ export function ChatPage({ active }: { active: boolean }) {
     setPending([]);
     setMenu(null);
     if (box.current) box.current.style.height = 'auto';
+    // R41: "stop" / "cancel" / "wait" while an answer runs is the Stop button, at once, not a message that waits in line
+    // and then became a new task.
+    if (busy && !images.length && isStopMessage(q)) {
+      userStopped.current = true;
+      cancelAuto();
+      if (current) void stopTurn(current.id).catch(() => undefined);
+      return;
+    }
     if (busy) setQueue((list) => [...list, { id: `q-${Date.now()}`, text: q, images }]);
     else void sendNow(q, images);
   };

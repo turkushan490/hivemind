@@ -5,6 +5,9 @@ import { intentsOf, intentNote, creativeAsk, gpuChoice, planLine, progressLine, 
 import { TodoList } from '../src/agent/todo.js';
 import { RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { DEFAULT_CHAT_MODEL_SETTINGS } from '../src/agent/chatModelSettings.js';
+// R44: a chat without a level pick is on Auto now. These tests were written for the old default (Normal) and test other
+// things, so they pin Normal the way the user would with the level button.
+const NORMAL: ChatAttachment[] = [{ kind: 'mode', id: 'normal', name: 'Normal' }];
 
 const SETTINGS: ChatModelSettings = {
   ...DEFAULT_CHAT_MODEL_SETTINGS,
@@ -58,7 +61,7 @@ async function collect(input: Parameters<typeof chatAgentTurn>[0], d: ChatAgentD
   return out;
 }
 const turn = (text: string, d: ChatAgentDeps, o: { c?: Chat; attachments?: ChatAttachment[]; history?: ChatTurnMessage[]; images?: string[] } = {}) =>
-  collect({ ownerId: 'u1', chat: o.c ?? chat(), history: o.history ?? [], message: msg('user', text, o.images), attachments: o.attachments ?? [], signal: new AbortController().signal }, d);
+  collect({ ownerId: 'u1', chat: o.c ?? chat(), history: o.history ?? [], message: msg('user', text, o.images), attachments: o.attachments ?? NORMAL, signal: new AbortController().signal }, d);
 const done = (evs: ChatEvent[]) => evs.find((e) => e.type === 'done') as Extract<ChatEvent, { type: 'done' }>;
 
 describe('chat agent — helpers', () => {
@@ -1273,7 +1276,7 @@ describe('chat agent — ▶ Continue', () => {
     const prev = stopped('Fixed the menu.', [{ type: 'tool', name: 'Writing index.html', status: 'done' }, { type: 'watch', level: 'info', note: 'Used all 20 tool steps — it writes a summary of what it did and what is left' }]);
     const from = continueFrom(prevUser, prev);
     const evs = await collect(
-      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: { ...msg('user', '▶ Continue'), meta: { continueFrom: prev.id } }, attachments: [], signal: new AbortController().signal, continueFrom: from },
+      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: { ...msg('user', '▶ Continue'), meta: { continueFrom: prev.id } }, attachments: NORMAL, signal: new AbortController().signal, continueFrom: from },
       deps({ stream: m.stream }),
     );
     expect(evs.some((e) => e.type === 'ask')).toBe(false);
@@ -1299,7 +1302,7 @@ describe('chat agent — ▶ Continue', () => {
     );
     let got: string[] = [];
     const evs = await collect(
-      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: [], signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
+      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: NORMAL, signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
       deps({
         stream: m.stream,
         makeImages: async (o) => {
@@ -1321,7 +1324,7 @@ describe('chat agent — ▶ Continue', () => {
     const prev = stopped('```prompt\ndog a\n```', [{ type: 'image', path: 'chats/c1/picture-1.png', name: 'picture-1.png' }, { type: 'error', message: 'Stopped.' }], { error: 'Stopped.' }, ['chats/c1/picture-1.png']);
     let got: string[] = [];
     await collect(
-      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: [], signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
+      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: NORMAL, signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
       deps({ stream: m.stream, makeImages: async (o) => (got.push(...o.prompts), o.prompts.forEach((p) => o.onImage({ path: `p-${p}.png`, name: 'x.png', prompt: p }))) }),
     );
     expect(got).toEqual(['dog b', 'dog c']);
@@ -1336,7 +1339,7 @@ describe('chat agent — ▶ Continue', () => {
     const prevUser = msg('user', 'make 2 pictures');
     const prev = stopped('```prompt\na\n```\n```prompt\nb\n```', [], { error: 'Stopped.' }, ['p1.png', 'p2.png']);
     const evs = await collect(
-      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: [], signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
+      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: NORMAL, signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
       deps({ stream: m.stream, makeImages: async () => void made++ }),
     );
     expect(made).toBe(0);
@@ -1356,7 +1359,7 @@ describe('chat agent — stopped by a restart', () => {
       ac.abort(RESTART_STOP);
       throw new Error('aborted');
     };
-    const evs = await collect({ ownerId: 'u1', chat: chat(), history: [], message: msg('user', 'write a long story'), attachments: [], signal: ac.signal }, deps({ stream }));
+    const evs = await collect({ ownerId: 'u1', chat: chat(), history: [], message: msg('user', 'write a long story'), attachments: NORMAL, signal: ac.signal }, deps({ stream }));
     const d = done(evs).message;
     expect(d.meta?.error).toBe(RESTART_STOP);
     expect(turnUnfinished(d)).toBe(RESTART_STOP);
@@ -1370,7 +1373,7 @@ describe('chat agent — ▶ Continue of a dictated request', () => {
     const prevUser = msg('user', dictatedAsk);
     const prev = { ...msg('assistant', 'Fixed the menu.'), meta: { error: 'Stopped.' }, events: [{ type: 'tool', name: 'Writing index.html', status: 'done' }] as ChatEvent[] };
     const evs = await collect(
-      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: [], signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
+      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: NORMAL, signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
       deps({ stream: m.stream }),
     );
     expect(evs.some((e) => e.type === 'ask')).toBe(false);
@@ -1762,7 +1765,7 @@ describe('chat agent — the four coupled fixes (right model, escalate, real com
     const prev = { ...msg('assistant', 'Half the poem'), meta: { level: 'hard' as const, model: 'p/hard' } };
     const c = fakeModels({ plan: '{"level":"easy","action":"answer","why":"short"}', answers: ['the rest of the poem'] });
     const cevs = await collect(
-      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: [], signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
+      { ownerId: 'u1', chat: chat(), history: [prevUser, prev], message: msg('user', '▶ Continue'), attachments: NORMAL, signal: new AbortController().signal, continueFrom: continueFrom(prevUser, prev) },
       deps({ stream: c.stream }),
     );
     expect(cevs.find((e) => e.type === 'model')).toMatchObject({ level: 'hard', model: 'p/hard' });

@@ -23,16 +23,31 @@ export interface ChatAttachment {
  */
 export type ChatMode = 'auto' | 'fast' | 'normal' | 'deep' | 'ultra' | 'plan';
 export const CHAT_MODES: { id: ChatMode; label: string; hint: string }[] = [
-  { id: 'auto', label: 'Auto', hint: 'picks fast, normal, deep (or ultra for a big job) for each message by itself' },
+  { id: 'auto', label: 'Auto', hint: 'picks fast, normal, deep (or ultra for a big job) for each message by itself (default)' },
   { id: 'fast', label: 'Fast', hint: 'small quick model, no thinking' },
-  { id: 'normal', label: 'Normal', hint: 'the normal model (default)' },
+  { id: 'normal', label: 'Normal', hint: 'the normal model' },
   { id: 'deep', label: 'Deep thinking', hint: 'strongest model, thinks longer' },
   { id: 'ultra', label: 'Ultra', hint: 'strongest model + helpers that each work out a part (slow)' },
 ];
+/**
+ * R44: a chat with no level the user picked is on Auto, new and existing chats alike. Only the user's own pick (the
+ * ◆ button or "/mode", kept as a 'mode' attachment) changes it; no preset, fallback or model switch sets one.
+ */
 export const chatModeOf = (attachments: ChatAttachment[]): ChatMode => {
   const id = [...attachments].reverse().find((a) => a.kind === 'mode')?.id;
-  return id === 'auto' || id === 'fast' || id === 'deep' || id === 'ultra' || id === 'plan' ? id : 'normal';
+  return id === 'normal' || id === 'fast' || id === 'deep' || id === 'ultra' || id === 'plan' ? id : 'auto';
 };
+
+/**
+ * R41: the whole message means "stop" ("stop", "stop here", "cancel", "wait", "that's enough", "hou op"): it never
+ * becomes a new task. The running answer and its picture jobs stop and the reply is one line. A longer message that
+ * only contains the word ("stop making the background blue") is a normal request.
+ */
+export function isStopMessage(text: string | undefined): boolean {
+  const t = (text ?? '').trim().toLowerCase().replace(/[.!…\s]+$/u, '');
+  if (!t || t.length > 40) return false;
+  return /^(?:(?:ok(?:ay)?|no|hey|please|pls|just|oh)[,!]?\s+)*(?:stop(?:\s+(?:it|here|now|this|that|everything|all|working|making (?:pictures|them)|the pictures|please|right now|right there))*|cancel(?:\s+(?:it|that|this|everything|all|please))*|abort|halt|wait|hold on|enough|that'?s enough|never ?mind|nvm|stop stop|wacht|genoeg|hou op|ophouden|stoppen|laat maar|annuleer|kappen)(?:[,!]?\s+(?:please|pls|now|thanks|thank you|alsjeblieft|nu))*$/.test(t);
+}
 
 /**
  * How the chat BEHAVES before it does the work (picked with the button next to send, kept as a 'behavior' attachment),

@@ -13,7 +13,7 @@
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, PictureRecipe, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
-import { chatBehaviorOf, chatModeOf, chatPreset, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
+import { chatBehaviorOf, chatModeOf, chatPreset, isStopMessage, RESTART_STOP, turnUnfinished } from '@hivemind/shared';
 import { reasonOf } from './chatTools.js';
 import { mainFamily, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, type PictureCandidates } from './picturePlan.js';
 import { commonTags, echoesPrompt, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
@@ -21,9 +21,28 @@ import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
 import { chatRules, isSmallModel, LOCKED_NOTE } from './chatRules.js';
-import { ASKS_STYLE_SWITCH, lastRecipe, pictureTotal, picturesStillNeeded, recipeLabel, recipeOf, STYLE_ONLY_EDIT, styleOfRecipe, switchNeedsAsk, WANTS_NEW_PICTURES } from './pictureRecipe.js';
+import {
+  ASKS_STYLE_SWITCH,
+  keepPromptBlocks,
+  lastRecipe,
+  picturesForSite,
+  pictureTotal,
+  picturesStillNeeded,
+  recipeLabel,
+  recipeOf,
+  sitePictureCount,
+  STYLE_ONLY_EDIT,
+  styleChangeCount,
+  styleOfRecipe,
+  switchNeedsAsk,
+  usesChatPictures,
+  WANTS_NEW_PICTURES,
+} from './pictureRecipe.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
+
+/** The text of anything thrown or rejected: an Error, or a stop reason (a plain string), or nothing at all. */
+export const errText = (e: unknown): string => (e instanceof Error ? e.message : typeof e === 'string' ? e : e && typeof (e as { message?: unknown }).message === 'string' ? (e as { message: string }).message : String(e ?? 'stopped'));
 
 /** Picture jobs that go on after their turn ended (pictures + checks still coming): an update must wait for them too. */
 let lateJobsRunning = 0;
@@ -1987,6 +2006,56 @@ async function collect(deps: ChatAgentDeps, ownerId: string, model: string, req:
  * single `done` (the answer, also when it broke off: then meta.error says why and an `error` event comes first).
  */
 export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps): AsyncGenerator<ChatEvent> {
+  const { chat } = input;
+  // R41: "stop" / "cancel" / "wait" / "that's enough" is never a new task: whatever this chat still runs (an answer, its
+  // picture jobs that outlived their turn) stops now, and the reply is one line. No planner, no model, no tools, so no
+  // watchdog can turn it into work ("stop here" became 24 pictures and a todo to remake 13).
+  if (!input.continueFrom && !input.job && isStopMessage(input.message.text)) {
+    const n = stopChatWork(chat.id, 'Stopped: you said stop.');
+    const text = n ? 'Stopped — the picture jobs that were still running are cancelled.' : 'Stopped.';
+    yield { type: 'token', text };
+    yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text, createdAt: new Date().toISOString(), meta: { userStopped: true, stoppedBy: 'user' } } };
+    return;
+  }
+  // The turn's own stop: the caller's signal (Stop button, a new message, a restart) or a later "stop" for this chat. It
+  // stays registered while picture jobs that outlived the turn still run, so a stop reaches them too.
+  const own = new AbortController();
+  const forward = () => own.abort(input.signal.reason);
+  if (input.signal.aborted) forward();
+  else input.signal.addEventListener('abort', forward, { once: true });
+  const set = chatWork.get(chat.id) ?? new Set<AbortController>();
+  chatWork.set(chat.id, set);
+  set.add(own);
+  const hold: { late?: Promise<unknown> } = {};
+  try {
+    yield* chatTurnBody({ ...input, signal: own.signal }, deps, hold);
+  } finally {
+    const drop = () => {
+      input.signal.removeEventListener('abort', forward);
+      set.delete(own);
+      if (!set.size && chatWork.get(chat.id) === set) chatWork.delete(chat.id);
+    };
+    if (hold.late) void hold.late.finally(drop);
+    else drop();
+  }
+}
+
+/** Per chat: the stop of every turn that is running or whose picture jobs still run (R41). */
+const chatWork = new Map<string, Set<AbortController>>();
+
+/** Stops everything a chat still runs (its answer and picture jobs that outlived their turn). Returns how many. */
+export function stopChatWork(chatId: string, reason: string): number {
+  const set = chatWork.get(chatId);
+  let n = 0;
+  for (const c of set ?? []) {
+    if (c.signal.aborted) continue;
+    c.abort(reason);
+    n++;
+  }
+  return n;
+}
+
+async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { late?: Promise<unknown> }): AsyncGenerator<ChatEvent> {
   const { ownerId, chat, signal } = input;
   const cont = input.continueFrom;
   // A Continue turn works on the original request (its own message is just "▶ Continue").
@@ -2251,6 +2320,20 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         yield { type: 'watch', level: 'info', note: `This chat already has ${chatGood.length} good picture${chatGood.length > 1 ? 's' : ''} (${chatGood.join(', ')}): making only the ${need} missing one${need > 1 ? 's' : ''}, ${pictureTotal(workText)} in total as asked.` };
         plan = { ...plan, count: need, why: `${plan.why} (${chatGood.length} good already, ${need} missing)` };
       }
+      // R42: a new look for the set ("now make it pixel art style") is ONE picture in that look, never the whole set
+      // again; the user says "all of them" or a number for more.
+      const restyle = need === undefined ? styleChangeCount(workText, chatPictures.length) : undefined;
+      if (restyle && plan.count !== restyle) {
+        yield { type: 'watch', level: 'info', note: `🎨 A new look for the pictures you have: making ${restyle} picture in it, not the whole set again (say "all of them" or a number for more).` };
+        plan = { ...plan, count: restyle, why: `${plan.why} (a look change: one picture in the new look)` };
+      }
+    }
+    // R45: "make a website with these 6 pictures": the chat's own good pictures go on the site, never new ones — not
+    // the picture path either (that only makes pictures), the build path copies them in.
+    const siteFromChat = !input.job && !retry && chatGood.length && usesChatPictures(workText) ? picturesForSite(chatPictures, chatGood, sitePictureCount(workText)) : [];
+    if (siteFromChat.length) {
+      yield { type: 'watch', level: 'info', note: `🖼 The site uses the pictures this chat already has (${siteFromChat.join(', ')}) — no new pictures.` };
+      if (plan.action === 'images') plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (a site with the chat's own pictures, no new ones)` };
     }
     // A genuinely unclear request is never guessed at: ask first, the tasks in own words and the open point as a question.
     // A clear request — however long, dictated or many-stepped — starts at once (2026-12-11: a clear Gengar request got
@@ -2624,6 +2707,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     const sitePictures =
       (deps.projectPictures ? (() => { try { return deps.projectPictures!(ownerId, projectScope); } catch { return undefined; } })() : undefined) ??
       (chatGood.length ? { name: 'This chat', count: chatGood.length } : undefined);
+    const siteFromChatNote = siteFromChat.length
+      ? `\n\nTHE PICTURES FOR THIS SITE ALREADY EXIST: the user means the pictures of this chat. Copy pictures ${siteFromChat.join(', ')} into the project with copy_chat_picture (one file each) and use them in the page. Do NOT call make_pictures: no new pictures unless the user asks for new ones.`
+      : '';
     let picturesLeft = picturesStillNeeded(workText, sitePictures?.count);
     const picturesFirstLeft = picturesLeft;
     // Pictures that failed their check and were not remade yet: the agent may not finish while there are any.
@@ -2696,7 +2782,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         out = await pc.check(ownerId, { pictures: pics.map((p) => p.path), refs, text, ...(gpuAnswer === 'cpu' && { cpu: true }) }, { signal, waitMs: gpuRefused ? 30_000 : gpuWait, note: (t) => note(t) });
       } catch (e) {
         if (signal.aborted) throw e;
-        note(`The local picture check failed (${(e as Error).message.slice(0, 200)}) — the vision model checks instead`, true);
+        note(`The local picture check failed (${errText(e).slice(0, 200)}) — the vision model checks instead`, true);
         return undefined;
       }
       if ('busy' in out) {
@@ -2989,7 +3075,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             (e: Error) => {
               if (!made.length) return reject(e);
               // Some pictures are kept; the rest go back to the job's queue and are tried again.
-              o.note(`The ComfyUI queue stopped after ${made.length} picture${made.length > 1 ? 's' : ''}: ${e.message.slice(0, 160)}`, true);
+              // R41: a stop rejects with the stop reason (a string, not an Error): reading e.message threw here, so this
+            // promise never settled and the stopped turn hung without ever being saved (the lost ▶ Continue answer).
+            o.note(`The ComfyUI queue stopped after ${made.length} picture${made.length > 1 ? 's' : ''}: ${errText(e).slice(0, 160)}`, true);
               resolve(made);
             },
           );
@@ -3124,6 +3212,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             const running = bgJobs.filter((j) => j.status === 'running');
             if (running.length)
               throw new Error(`${running.map((j) => j.id).join(', ')} is still making the pictures of this request — do NOT start another picture job. It checks its pictures and remakes wrong ones itself; wait for it (check_jobs), then use the pictures that passed.`);
+            // R45: the site uses the chat's existing pictures; making new ones is refused in code (a 4B made 7 new ones).
+            if (siteFromChat.length)
+              throw new Error(`The user wants the pictures this chat already has on the site, not new ones. Make NO pictures: copy pictures ${siteFromChat.join(', ')} with copy_chat_picture (one file each) and use them in the page.`);
             // A "redo" only skips the count when it remakes a picture that really failed (else it is a new picture).
             const redoN = Number(a.redo) || 0;
             const redoOfWrong = !!redoN && (wrongPics.has(redoN) || lastVerdicts.get(redoN)?.ok === false || (chatPictures.some((x) => x.n === redoN) && !lastVerdicts.has(redoN) && !chatGood.includes(redoN)));
@@ -3179,7 +3270,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
                 note(`Finding reference pictures of ${refSubject} before the first picture…`);
                 await findRefs(refSubject, 10, note).catch((e: Error) => {
                   if (signal.aborted) throw e;
-                  note(`The reference search failed (${e.message.slice(0, 160)}) — the pictures are checked against the prompt text only, which is not a pass`, true);
+                  note(`The reference search failed (${errText(e).slice(0, 160)}) — the pictures are checked against the prompt text only, which is not a pass`, true);
                 });
               }
             };
@@ -3505,7 +3596,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
         role: 'system',
         content:
           systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes, smallRules) +
-          resumeNote + continueNote + contNote + gpuNote +
+          resumeNote + continueNote + contNote + gpuNote + siteFromChatNote +
           (stuckPick && stuckLast
             ? `\n\nTHE USER CHOSE "${stuckPick.label}" after the last answer got stuck at step ${stuckLast.step} (${stuckLast.cause}; it had tried: ${stuckLast.tried.join('; ')}). Do exactly this now: ${stuckPick.do} Do NOT repeat the calls that got stuck.`
             : '') +
@@ -4357,7 +4448,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       if (lateJobs.length && input.onLate) {
         const sink = input.onLate;
         lateJobsRunning += lateJobs.length;
-        void Promise.allSettled(lateJobs.map((j) => j.promise)).then(() => {
+        // R41: the turn's stop stays live until these finish, so "stop" / the Stop button still cancels them.
+        hold.late = Promise.allSettled(lateJobs.map((j) => j.promise));
+        void hold.late.then(() => {
           lateJobsRunning -= lateJobs.length;
           const late = bgEvents.splice(0).filter((e) => e.type === 'image' || e.type === 'artifact' || e.type === 'watch' || (e.type === 'job' && e.status !== 'running'));
           if (late.length) sink(late);
@@ -4529,6 +4622,15 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     // 5. Make the pictures.
     if (plan.action === 'images') {
       const prompts = (reusePrompts ?? promptBlocks(answer).slice(0, plan.count)).map(resolvePromptVars).filter(Boolean);
+      // R42/R43: prompts beyond the count are never made: they leave the answer, or the saved turn reads as "made 1 of
+      // the 24 pictures it wrote prompts for" and the page auto-continued it with more pictures nobody asked for.
+      if (!reusePrompts && promptBlocks(answer).length > prompts.length) {
+        const extra = promptBlocks(answer).length - prompts.length;
+        answer = keepPromptBlocks(answer, prompts.length);
+        yield { type: 'watch', level: 'info', note: `✂ ${extra} extra prompt${extra > 1 ? 's' : ''} dropped: ${plan.count} picture${plan.count > 1 ? 's were' : ' was'} asked for.` };
+        yield { type: 'redo', note: '' };
+        yield { type: 'token', text: answer };
+      }
       const label = `Making ${prompts.length} picture${prompts.length > 1 ? 's' : ''}`;
       if (!deps.makeImages) yield { type: 'status', text: 'Pictures are not set up on this server (Settings → Chat → Pictures).' };
       else if (prompts.length) {
@@ -4561,7 +4663,7 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
             note(`Finding reference pictures of ${refSubject} before the first picture…`);
             await findRefs(refSubject, 10, note).catch((e: Error) => {
               if (signal.aborted) throw e;
-              note(`The reference search failed (${e.message.slice(0, 160)}) — the pictures are checked against the prompt text only, which is not a pass`, true);
+              note(`The reference search failed (${errText(e).slice(0, 160)}) — the pictures are checked against the prompt text only, which is not a pass`, true);
             });
           }
           // "Try another model or LoRA": the models of the last try go to the end of the line.

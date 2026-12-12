@@ -1,9 +1,9 @@
 // HiveMind Chat API (own chat, not HiveBot): the chat list, one chat with its messages, and the streaming turn
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
 import type { Chat, ChatArtifact, ChatEvent, ChatTurnMessage } from '@hivemind/shared';
-import { createStamper, turnTiming } from '@hivemind/shared';
+import { createStamper, isStopMessage, turnTiming } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { agentHistory, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
+import { agentHistory, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, stopChatWork, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
 import { RESTART_STOP } from '@hivemind/shared';
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { logError } from '../errors.js';
@@ -130,10 +130,10 @@ const savedOf = new Map<string, Promise<void>>();
  * A new user message while an answer still runs: that answer (and any watchdog nudge or retry in it) stops now — the
  * new message is the new intent. Waits (at most maxMs) until the stopped answer is saved, so the history is complete.
  */
-export async function stopRunningTurn(chatId: string, maxMs = 15_000): Promise<boolean> {
+export async function stopRunningTurn(chatId: string, maxMs = 15_000, by: 'user' | 'new-message' = 'new-message'): Promise<boolean> {
   const c = running.get(chatId);
   if (!c) return false;
-  stopTurnNow(c, 'new-message');
+  stopTurnNow(c, by);
   const saved = savedOf.get(chatId);
   if (saved) await Promise.race([saved, new Promise<void>((r) => setTimeout(r, maxMs).unref?.())]);
   return true;
@@ -378,8 +378,11 @@ export function chatRoutes(app: FastifyInstance) {
     try {
       const chat = getChat(req.user!.id, (req.params as { id: string }).id);
       const c = running.get(chat.id);
-      if (c) stopTurnNow(c, 'user', /Mobi|Android|iPhone/i.test(String(req.headers['user-agent'] ?? '')));
-      return { stopped: !!c };
+      const phone = /Mobi|Android|iPhone/i.test(String(req.headers['user-agent'] ?? ''));
+      if (c) stopTurnNow(c, 'user', phone);
+      // R41: picture jobs that outlived their turn stop too (they kept rendering after Stop).
+      const jobs = stopChatWork(chat.id, stopReason('user', { phone }));
+      return { stopped: !!c || jobs > 0 };
     } catch (e) {
       return bad(reply, e);
     }
@@ -608,7 +611,10 @@ export function chatRoutes(app: FastifyInstance) {
       return bad(reply, e);
     }
     // The previous answer still runs (a nudge or retry of the old task): it stops, this message is the new intent.
-    await stopRunningTurn(chat.id);
+    // R41: a "stop" message is the user's Stop: it also ends the picture jobs that outlived their turn.
+    const stopWord = isStopMessage(text);
+    await stopRunningTurn(chat.id, 15_000, stopWord ? 'user' : 'new-message');
+    if (stopWord) stopChatWork(chat.id, stopReason('user'));
     let history = agentHistory(listMessages(user.id, chat.id));
     // Long chat: compact it first so the model keeps room to think (the old messages stay visible).
     if (historyTokens(history) > AUTO_COMPACT_TOKENS) {

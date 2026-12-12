@@ -103,3 +103,67 @@ export function picturesStillNeeded(text: string, existing: number | undefined):
   const total = pictureTotal(text);
   return total === undefined ? undefined : Math.max(0, total - existing);
 }
+
+const LOOK_WORDS = /\b(style|look|looking|version|art|drawn|drawing|render(?:ed)?|like a|as a)\b/i;
+const WHOLE_SET = /\b(all|every|each|them|these|those|the set|whole set|all of them|the pictures|the images|everything)\b/i;
+const ANY_NUMBER = new RegExp(String.raw`\b${NUM}\b`, 'i');
+
+/**
+ * R42: "make it pixel art style" after pictures were made = ONE picture in the new look, not the whole set again (the
+ * model read it as "24 pixel art pictures"). 1 when it is such a look change on an existing set without a number and
+ * without "all/them"; undefined when the user gave a number, asked for the whole set, or nothing was made yet.
+ */
+export function styleChangeCount(text: string, earlierPictures: number): number | undefined {
+  if (!earlierPictures) return undefined;
+  const t = text.trim();
+  if (t.length > 200 || !(ASKS_STYLE_SWITCH.test(t) || LOOK_WORDS.test(t))) return undefined;
+  if (!/\b(make|turn|do|redo|change|try|now|in|as|switch)\b/i.test(t)) return undefined;
+  if (ANY_NUMBER.test(t) || WHOLE_SET.test(t) || WANTS_NEW_PICTURES.test(t)) return undefined;
+  if (/\b(site|website|page|game|app|project|code|file)\b/i.test(t)) return undefined;
+  return 1;
+}
+
+/**
+ * R42/R43: the answer keeps only the prompts that were really made. A model that wrote 24 prompts for one picture left
+ * 23 "unmade" prompts in the saved answer, so the page read the turn as unfinished and auto-continued it.
+ */
+export function keepPromptBlocks(text: string, keep: number): string {
+  let seen = 0;
+  const out = text.replace(/\n*```prompt\b[\s\S]*?```/gi, (block) => (++seen <= keep ? block : ''));
+  if (seen <= keep) return text;
+  // "Here are 24 pixel art prompts" → the number that was made.
+  return out.replace(new RegExp(String.raw`\b(here (?:are|is)|i wrote|i made|below are)\s+${NUM}\b`, 'i'), (_m, lead: string) => `${lead} ${keep}`).replace(/\n{3,}/g, '\n\n');
+}
+
+/**
+ * R45: "make a website with these (6) pictures": the chat's own pictures go on the site, never new ones (it made 7 new
+ * pictures and used none of the old). True for a site/page/gallery ask that points at existing pictures and does not
+ * ask for new ones.
+ */
+export function usesChatPictures(text: string): boolean {
+  if (WANTS_NEW_PICTURES.test(text) || /\b(make|create|generate|draw)\s+(?:\w+\s+){0,2}?(?:more|new|extra|other)\s+(?:pictures?|images?)\b/i.test(text)) return false;
+  return (
+    /\b(site|website|web ?page|webpage|page|gallery|portfolio|slideshow)\b/i.test(text) &&
+    new RegExp(String.raw`\b(these|those|the|my|our|existing|old|earlier|previous|same|made|above|all)\s+(?:${NUM}\s+|\w+\s+){0,2}?(pictures?|images?|photos?|pics?)\b`, 'i').test(text)
+  );
+}
+
+/** R45: the number of pictures a site ask names ("with these 6 pictures"), else undefined. */
+export function sitePictureCount(text: string): number | undefined {
+  const m = new RegExp(String.raw`\b${NUM}\s+(?:\w+\s+)?(?:pictures?|images?|photos?|pics?)\b`, 'i').exec(text);
+  const n = m ? num(m[1]) : NaN;
+  return n >= 1 && n <= 24 ? n : undefined;
+}
+
+/**
+ * R45: which of the chat's good pictures go on the site: the newest look the user kept (the good pictures made with the
+ * newest recipe) when there are enough of them, else the newest good pictures. `want` = the number asked, if any.
+ */
+export function picturesForSite(pics: { n: number; recipe?: PictureRecipe }[], good: number[], want?: number): number[] {
+  const ok = pics.filter((p) => good.includes(p.n));
+  if (!ok.length) return [];
+  const newest = [...ok].reverse().find((p) => p.recipe)?.recipe;
+  const same = newest ? ok.filter((p) => p.recipe && recipeLabel(p.recipe) === recipeLabel(newest)) : [];
+  const pickFrom = want ? (same.length >= want ? same : ok) : same.length ? same : ok;
+  return (want ? pickFrom.slice(-want) : pickFrom).map((p) => p.n);
+}

@@ -77,6 +77,7 @@ export function SharePage({ token }: { token: string }) {
         setChat((c) => (c ? { ...c, messages: [...c.messages, ev.message] } : c));
         return;
       }
+      if (ev.type === 'queued') return; // R68: only the owner's own page shows a waiting line
       events.push(ev);
       setLive([...events]);
     });

@@ -16,12 +16,13 @@ import type { AgentPhase, Chat, PictureRecipe, RecalledMemory, ChatArtifact, Cha
 import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished } from '@hivemind/shared';
 import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
-import { mainFamily, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, type PictureCandidates } from './picturePlan.js';
+import { findModel, isPhotoModel, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
 import { commonTags, echoesPrompt, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
-import { chatRules, isSmallModel, LOCKED_NOTE } from './chatRules.js';
+import { chatRules, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
+import { bestPref, chosenLook, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
 import {
   ASKS_STYLE_SWITCH,
   keepPromptBlocks,
@@ -275,7 +276,7 @@ export interface ChatAgentDeps {
   /** The tools the agent may call this turn (projects, files, workflows, links). */
   tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; scope?: ProjectScope; pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined }; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
   /** R29: the project this chat works on and how many pictures it already holds. */
-  projectPictures?(ownerId: string, scope: ProjectScope): { name: string; count: number } | undefined;
+  projectPictures?(ownerId: string, scope: ProjectScope, lock?: 'locked' | 'unlocked'): { name: string; count: number } | undefined;
   /** Size in bytes of a model (to tell the user how big a load is), if known. */
   modelSize?(ownerId: string, modelId: string): Promise<number | undefined>;
   /** The chat's own memory (one fact per file + an index): a locked chat sees the locked facts, an unlocked chat both. */
@@ -627,6 +628,21 @@ const CODING_TASK =
 export function isCodingTask(text: string): boolean {
   return CODING_TASK.test(text.trim());
 }
+
+/**
+ * R61: a picture-only ask ("Make 4 pictures of Nidoking", "draw 3 pictures of him for the project"): make/draw N
+ * pictures, no fix/build/site/code words. It is a picture turn on the easy/normal level, even when a project is
+ * attached or earlier answers worked on files — those made Auto call it "a coding task" and send it to Deep thinking,
+ * which thought for 21 minutes and never ran make_pictures. "for the project" only says where the pictures go.
+ */
+export function pictureOnlyAsk(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 400 || !PICTURE_ASK.test(t) || saysNoPictures(t)) return false;
+  const rest = t.replace(/\b(?:for|in|to|into|from|of|with)\s+(?:the|my|this|our|that)\s+project\b/gi, ' ');
+  return !isCodingTask(rest) && !BUILD_WITH_PICTURES.test(rest) && !CODE_WORK.test(rest);
+}
+/** R61: the longest a picture turn may think in one step before it must call make_pictures. */
+export const PICTURE_THINK_MS = 60_000;
 
 /** A NEW small site or page ("Make a small site with 6 Gengar pictures"): files the coder model writes in a few steps —
  *  normal level, not Deep thinking. Never a fix, rebuild, game or app, never a long spec. */
@@ -1293,6 +1309,16 @@ export const verdictText = (n: number, v: PictureVerdict) =>
       : `picture ${n}: ? NOT checked (the checker gave no answer) — nobody knows yet whether it is right. Never tell the user it passed or failed: call check_picture for it again, and only use it once it passed.`;
 
 const CREATURE = /pok[eé]mon|creature|animal|monster|beast|dragon|\bcat\b|\bdog\b|snorlax|pikachu/i;
+/** R64: the negative without the words that block adult content (an unlocked chat has no limits). */
+export function withoutNsfwWords(neg: string): string {
+  const drop = new Set(SFW_NEG.split(',').map((w) => w.trim()).concat(['sfw', 'nudity', 'sexual content', 'explicit']));
+  return neg
+    .split(',')
+    .map((w) => w.trim())
+    .filter((w) => w && !drop.has(w.toLowerCase().replace(/[()]/g, '').replace(/:[\d.]+$/, '').trim()))
+    .join(', ');
+}
+
 const SFW_NEG = 'nsfw, nude, naked, nipples, areola, genitals, penis, pussy, sex, sexual, suggestive, erotic, cum, fluids, drool, navel, cleavage, underwear, lingerie';
 const NO_HUMANS_NEG = 'human, 1girl, 1boy, person, people, humanoid, costume, cosplay, kigurumi, mascot suit, human face';
 
@@ -1304,7 +1330,13 @@ export function guardCreature(style: import('./chatImages.js').PictureStyle | un
   if (!style) return { style, prompts };
   // Many anime checkpoints and character LoRAs were trained on NSFW pictures: a safe-for-work chat gets a strong SFW negative.
   let neg = style.negative ?? '';
-  if (sfw && !/\bnude\b/i.test(neg)) neg = neg ? `${neg}, ${SFW_NEG}` : SFW_NEG;
+  if (sfw && !/\bnude\b/i.test(neg)) {
+    const have = new Set(neg.split(',').map((w) => w.trim().toLowerCase()));
+    const add = SFW_NEG.split(', ').filter((w) => !have.has(w));
+    neg = neg ? `${neg}, ${add.join(', ')}` : SFW_NEG;
+  }
+  // R64: an unlocked chat never gets NSFW words in its negative (a redo put "nsfw, nude" there).
+  if (!sfw) neg = withoutNsfwWords(neg);
   const creature = CREATURE.test(`${subject} ${prompts.join(' ')}`);
   if (creature && !/\bcostume\b/i.test(neg)) neg = `${neg}, ${NO_HUMANS_NEG}`;
   return {
@@ -1725,14 +1757,16 @@ export function creativeAsk(o: {
   picturesMade: number;
   pictureAttached: boolean;
   skills: number;
+  /** R67: false = the old size/style question for pictures (the turn now asks the look question itself). */
+  lookAskedElsewhere?: boolean;
 }): { question: string; buttons: string[]; why: string } | undefined {
   const t = o.text.trim();
   const all = [...o.earlier.slice(-8), t].join('\n');
   if (PICK_FOR_ME.test(t) || SELF_WORK.test(t)) return undefined;
   // A picture-only request (pictures inside code work follow the look of that project or game).
   const wantsPictures = o.plan.action === 'images';
-  // Earlier pictures, an attached picture or a picture skill already set the look.
-  if (wantsPictures && !o.picturesMade && !o.pictureAttached && !o.skills && !SIZE_SET.test(all) && !STYLE_SET.test(all)) {
+  // R67: pictures are asked about by the look question (pictureLookAsk) in the turn itself, not here.
+  if (o.lookAskedElsewhere === false && wantsPictures && !o.picturesMade && !o.pictureAttached && !o.skills && !SIZE_SET.test(all) && !STYLE_SET.test(all)) {
     const counted = countIn(t) !== undefined;
     return {
       why: 'the size and style of the pictures are not settled',
@@ -2282,6 +2316,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
     };
 
+    // R64: a locked chat blocks NSFW and nothing else — an NSFW request gets a short friendly no and no pictures, in
+    // code (no model, no picture job). Unlocked chats have no limits (only the hard line about minors, in the rules).
+    if (lock === 'locked' && !input.job && !cont && nsfwAsk(text)) {
+      answer = LOCKED_NO;
+      yield { type: 'watch', level: 'info', note: '🔒 This chat is locked: NSFW is for unlocked mode, so no pictures and no model run.' };
+      yield { type: 'token', text: answer };
+      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { level: 'easy' } } };
+      return;
+    }
     // A button answer to "GPU busy — wait, CPU or skip?" resumes the paused check in code: no planner, no new LLM turn
     // (2026-12-11: "Wait for the GPU" became a new task on Deep thinking that re-read the site and fetched new references).
     const unchecked = gpuAnswer ? uncheckedPictures(lastAssistant as { events?: ChatEvent[] } | undefined, chatPictures) : [];
@@ -2335,6 +2378,34 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const asked = !input.job && !cont && lastAssistant?.meta?.askedFor ? lastAssistant.meta : undefined;
     const workText = asked ? `${asked.askedFor}\n\n(Asked what I understood; the user answered: ${text})` : text;
     const lastAsked = !!lastAssistant && (!!lastAssistant.meta?.buttons?.length || /\?\s*$/.test(lastAssistant.text.trim()));
+    // R67: the picture models / LoRAs / styles the user picked or liked (chat memory, this chat's own space).
+    const prefText = () => {
+      try {
+        return deps.chatMemory?.read(ownerId, lock, PREF_FILE);
+      } catch {
+        return undefined;
+      }
+    };
+    const savePref = (p: Omit<PicturePref, 'date'>) => {
+      try {
+        deps.chatMemory?.save(ownerId, lock, { name: PREF_NAME, description: PREF_DESCRIPTION, body: withPref(prefText(), { ...p, date: new Date().toISOString().slice(0, 10) }) });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    // The answer to "Which look should it get?": that model draws, and the pick is remembered.
+    const lookPick = asked?.pictureChoices ? chosenLook(asked.pictureChoices, text) : undefined;
+    const chosenModel = lookPick && lookPick !== 'pick' ? lookPick.model : undefined;
+    if (chosenModel && savePref({ kind: 'picked', model: chosenModel, loras: [], style: styleOfModel(chosenModel), for: namedSubject(asked?.askedFor ?? '') ?? 'pictures' }))
+      yield { type: 'watch', level: 'info', note: `🧠 Remembered: you picked ${chosenModel.split(/[\\/]/).pop()} (${styleOfModel(chosenModel)}) for pictures — it goes first next time.` };
+    // "I like this one" after a picture: its model + LoRAs are saved as liked (chosen first next time, fewer questions).
+    if (!asked && !input.job && !cont && chatPictures.length && likesPicture(text)) {
+      const liked = [...chatPictures].reverse().find((p) => p.recipe?.model);
+      const r = liked?.recipe;
+      if (r && savePref({ kind: 'liked', model: r.model, loras: (r.loras ?? []).map((l) => l.name), style: styleOfModel(r.model), for: r.subject || namedSubject(liked?.prompt ?? '') || 'pictures' }))
+        yield { type: 'watch', level: 'info', note: `🧠 Remembered: you like picture ${liked!.n} (${r.model.split(/[\\/]/).pop()}${r.loras?.length ? ` + ${r.loras.map((l) => l.name.split(/[\\/]/).pop()).join(' + ')}` : ''}) — the next pictures start with it.` };
+    }
     const fallback = heuristicPlan(workText, ctx.skills.length > 0);
     let plan = fallback;
     // Dictated (long, few periods) is only a hint to read carefully — never a reason to ask by itself.
@@ -2413,11 +2484,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // A — RIGHT MODEL FOR THE JOB, AND DON'T DOWNGRADE. A coding/rebuild/fix task needs the strong model, however short
     // the message is (a "make it again" redo of a whole project). Detected from the words, from what is attached (code
     // files, a project, a workflow), from code blocks in the message, or from file edits earlier in the chat.
+    // R61: a picture-only ask is never coding, whatever is attached or was done before (it is a picture turn).
+    const pictureOnly = pictureOnlyAsk(workText);
     const coding =
-      isCodingTask(workText) ||
+      !pictureOnly &&
+      (isCodingTask(workText) ||
       input.attachments.some((a) => a.kind === 'project' || a.kind === 'file' || a.kind === 'workflow') ||
       /```/.test(text) ||
-      input.history.some((m) => m.role === 'assistant' && ((m as { events?: ChatEvent[] }).events ?? []).some((e) => e.type === 'tool' && /\b(file|project|code|site|html|css|js)\b/i.test(e.name)));
+      input.history.some((m) => m.role === 'assistant' && ((m as { events?: ChatEvent[] }).events ?? []).some((e) => e.type === 'tool' && /\b(file|project|code|site|html|css|js)\b/i.test(e.name))));
 
     // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
     // normal level, deep/ultra = hard level). The model does not jump between messages, so the chat stays consistent.
@@ -2460,8 +2534,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       autoLevel = 'easy';
       plan = { ...plan, why: `${plan.intents?.includes('memory') ? 'a memory note' : plan.intents?.includes('list') ? 'a list' : 'a plain answer'} — the easy level is enough (planner: ${plan.why})` };
     }
+    // R61: in Auto a picture-only ask is a picture turn: easy/normal, never Deep thinking (not even after earlier site work).
+    if (mode === 'auto' && pictureOnly && !input.job && autoLevel === 'hard') {
+      autoLevel = 'normal';
+      plan = { ...plan, why: `pictures only — normal is enough, no code or heavy reasoning (planner: ${plan.why})` };
+      yield { type: 'watch', level: 'info', note: '🎚️ Auto: normal, not hard — this asks only for pictures (no fix, build, site or code), even with a project attached.' };
+    }
     level = mode === 'auto' ? autoLevel : MODE_LEVEL[mode];
-    if (priorLevel) level = cont ? priorLevel : maxLevel(level, priorLevel);
+    if (priorLevel && !(mode === 'auto' && pictureOnly)) level = cont ? priorLevel : maxLevel(level, priorLevel);
     // Auto also decides whether to go "ultra" (the deep model PLUS helpers that each work out a part). Only for a
     // genuinely big coding job, since ultra is slow — a normal question must never be dragged through the helper flow.
     const autoBig = coding && level === 'hard' && /\b(rebuild|re-?build|from scratch|whole|entire|complete|the (whole|entire|full) (site|app|project|game|thing)|everything|all (of it|three|the))\b/i.test(workText);
@@ -2559,8 +2639,33 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       return;
     }
 
-    // Creative work asks first (once): the size and style of pictures, what a game should be. Never when the chat
-    // already settled it, after a question, when told to find it out itself, or on a Continue.
+    // R67: a picture request that leaves the look open asks ONE short question first, with the models it would pick as
+    // buttons (best guess first). A clear request (a style, a model, "pick for me"), earlier pictures in this chat, an
+    // attached picture or a known preference: no question, straight to the pictures.
+    if (!input.job && !cont && !asked && !keepGoing && !lastAsked && !retry && (plan.action === 'images' || (picturesOnlyAsk(text) && /\b(pictures?|images?|draw|drawing|photos?)\b/i.test(text))) && !chatPictures.length && !pictures.length && !ctx.skills.length) {
+      const said = [...input.history.filter((m) => m.role === 'user').slice(-8).map((m) => m.text ?? ''), text].join('\n');
+      const cat = deps.imageCatalog ? await deps.imageCatalog(ownerId, text).catch(() => undefined) : undefined;
+      const known = cat ? bestPref(parsePrefs(prefText()), { subject: namedSubject(text), installed: cat.checkpoints }) : parsePrefs(prefText()).length > 0;
+      const open = !STYLE_SET.test(said) && !PICK_FOR_ME.test(said) && !SELF_WORK.test(text) && !(cat && modelNamedIn(said, cat.checkpoints));
+      if (open && !known) {
+        const models = cat
+          ? pictureCandidates({ request: text, asks: text, checkpoints: cat.checkpoints, loras: cat.loras, preferred: settings.images?.preferred, sfw: lock === 'locked', named: namedSubject(text) })
+              .list.filter((s) => s.arch !== 'flux2')
+              .map((s) => s.model)
+          : [];
+        const q = pictureLookAsk({ subject: namedSubject(text), models });
+        yield { type: 'watch', level: 'info', note: '❓ Asking first — the look of the picture is open (anime or realistic, which model). Why: one question beats a picture in the wrong look.' };
+        yield { type: 'ask', question: q.question, buttons: q.buttons };
+        answer = q.question;
+        yield {
+          type: 'done',
+          message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, buttons: q.buttons, askedFor: text.slice(0, 6000), ...(q.choices.length && { pictureChoices: q.choices }) } },
+        };
+        return;
+      }
+    }
+    // Creative work asks first (once): what a game should be (pictures: the R67 look question above). Never when the
+    // chat already settled it, after a question, when told to find it out itself, or on a Continue.
     if (!input.job && !cont && !asked && !keepGoing && !lastAsked) {
       const c = creativeAsk({
         text,
@@ -2908,7 +3013,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R34: no site project: the good pictures this chat already has count instead ("make it six" after 4 good = 2 new,
     // a 4B made 13).
     const sitePictures =
-      (deps.projectPictures ? (() => { try { return deps.projectPictures!(ownerId, projectScope); } catch { return undefined; } })() : undefined) ??
+      (deps.projectPictures ? (() => { try { return deps.projectPictures!(ownerId, projectScope, lock); } catch { return undefined; } })() : undefined) ??
       (chatGood.length ? { name: 'This chat', count: chatGood.length } : undefined);
     const siteFromChatNote = siteFromChat.length
       ? `\n\nTHE PICTURES FOR THIS SITE ALREADY EXIST: the user means the pictures of this chat. Copy pictures ${siteFromChat.join(', ')} into the project with copy_chat_picture (one file each) and use them in the page. Do NOT call make_pictures: no new pictures unless the user asks for new ones.`
@@ -2930,9 +3035,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // The reference: a picture that shows the subject right — given by the agent, else the user's own picture, else the
     // first picture of this turn that passed its check. The checker compares the new picture with it.
     let goodRef: ChatPicture | undefined;
-    // Safe for work only when the user asks for it (an attached "sfw" skill, or the user says so). No automatic limits:
-    // per-mode (locked/unlocked) restrictions are planned later.
+    // R64: a locked chat is always safe for work (SFW negative, the check runs with sfw on). An unlocked chat has no
+    // limits, unless the user asks for safe-for-work pictures themselves (an attached "sfw" skill, or they say so).
     const sfw =
+      lock === 'locked' ||
       ctx.skills.some((sk) => /\bsfw\b|safe for work/i.test(sk.name)) ||
       [text, ...input.history.filter((m) => m.role === 'user').slice(-6).map((m) => m.text)].some((t) => /\bsfw\b|safe for work|not nsfw|no nsfw/i.test(t ?? ''));
     // One check at a time: 7 checks at once (all renders done in 9 minutes) shared the cores so badly that one check
@@ -3183,21 +3289,29 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
      * No model named: the LoRA that fits the subject and a checkpoint of its family (never FLUX by default). A named
      * character no installed LoRA fits: one is looked for on Civitai / Hugging Face first.
      */
+    // R66: what the USER said (this message and their last few): realism or a named model count only from these words —
+    // never from the prompts the model wrote ("photorealistic" in its own prompts sent a Snorlax to epiCRealismXL).
+    const userWords = [workText, ...input.history.filter((m) => m.role === 'user').slice(-4).map((m) => m.text ?? '')].join('\n').slice(0, 8000);
     const pickPictureStyle = async (request: string, o: { reference?: boolean; given?: import('./chatImages.js').PictureStyle; note: (t: string, warn?: boolean) => void }): Promise<PictureCandidates | undefined> => {
       if (!deps.imageCatalog) return undefined;
       const cat = await deps.imageCatalog(ownerId, request).catch(() => undefined);
       if (!cat) return undefined;
       const named = namedSubject(request);
       const im = settings.images;
+      // R67: the model the user just picked, else the one they liked (or picked before) goes first.
+      const pref = chosenModel ? undefined : bestPref(parsePrefs(prefText()), { subject: named, installed: cat.checkpoints });
+      const preferred = (chosenModel && findModel(chosenModel, cat.checkpoints)) || pref?.file || im?.preferred;
+      if (pref && !o.given) o.note(`🧠 Starting with the model you ${pref.kind} (${pref.file.split(/[\\/]/).pop()}${pref.for && pref.for !== 'pictures' ? `, for ${pref.for}` : ''})`);
       const candidates = (loras = cat.loras) =>
         pictureCandidates({
           request,
+          asks: userWords,
           checkpoints: cat.checkpoints,
           unets: cat.unets,
           clips: cat.clips,
           vaes: cat.vaes,
           loras,
-          preferred: im?.preferred,
+          preferred,
           agentChooses: im?.agentChooses !== false,
           ...(o.given && { given: o.given }),
           reference: o.reference,
@@ -3335,7 +3449,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       };
       try {
         return await runPictureJob(
-          { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix },
+          { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix, sfw },
           { render, renderMany, check, ...(checkAll && { checkAll, together: () => checkTogether(o.note) }), note: o.note, fallback, signal, ...(o.onLearned && { learned: o.onLearned }) },
         );
       } finally {
@@ -3459,7 +3573,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (likeN && !like) throw new Error(chatPictures.some((x) => x.n === likeN) ? `Picture ${likeN} has no stored recipe (made before recipes were kept): give "model" and "loras" (list_image_models)` : `There is no picture ${likeN}`);
             const redo = Number(a.redo) ? recipes.get(Number(a.redo)) : like;
             if (Number(a.redo) && !redo && !chatPictures.some((x) => x.n === Number(a.redo))) throw new Error(`There is no picture ${String(a.redo)} to redo`);
-            const given = pictureStyle(a);
+            let given = pictureStyle(a);
+            // R66: the default model wins unless the user asks for realism/photo or names a model: a photoreal checkpoint
+            // the agent picked on its own is dropped (the auto pick decides).
+            if (given && !like && !redo && given.arch !== 'flux2' && isPhotoModel(given.model) && !wantsPhoto(userWords) && !modelNamedIn(userWords, [given.model])) {
+              bgEvents.push({ type: 'watch', level: 'info', note: `🎨 Not using ${given.model.split(/[\\/]/).pop()} (photo-real): you did not ask for a realistic picture, so the default model draws it.` });
+              given = undefined;
+            }
             // R32: never another model or LoRA set than the user saw, unless they asked for it.
             const mustAsk = !like && !redo ? switchNeedsAsk(keptRecipe, given, text) : undefined;
             if (mustAsk) throw new Error(mustAsk);
@@ -3897,6 +4017,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let convo = messages;
       let brokenCalls = 0;
       let toolsRan = 0;
+      // R61: real make_pictures calls this turn, and the nudges a picture turn got for thinking/stalling instead.
+      let pictureCalls = 0;
+      let pictureNudges = 0;
       let fakeWork = 0;
       // "Keep <model>" (R35): the user chose this model — it is never handed over to another one on its own.
       let handedOver = pickedModel === 'keep';
@@ -4042,6 +4165,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         let runaway = '';
         let callStart = 0;
         let argsChecked = 0;
+        // R61: a picture turn that thinks past PICTURE_THINK_MS in one step is stopped and told to call make_pictures.
+        let thinkFrom = 0;
+        let thinkCapped = false;
+        const capThinking = pictureOnly && !pictureCalls && !madeImages.length && tools.some((t) => t.def.function.name === 'make_pictures');
         // Its own stop button: the watchdog can end a stuck step without ending the turn.
         const stepCtl = new AbortController();
         const onStop = () => stepCtl.abort();
@@ -4051,6 +4178,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (signal.aborted) break;
             if (chunk.type === 'tick') {
               yield* drain();
+              if (capThinking && thinkFrom && !calls.size && Date.now() - thinkFrom > PICTURE_THINK_MS) {
+                thinkCapped = true;
+                stepCtl.abort();
+                break;
+              }
               // A tool call still streaming after its time limit: stopped, whatever keeps arriving (R22 — the stall check
               // below never fires while argument chunks keep coming, which is how 22 minutes went by).
               const slow = calls.size && callStart ? toolCallRunaway('', Date.now() - callStart, { maxMs: toolMaxMs, maxChars: toolMaxChars }, false) : undefined;
@@ -4107,7 +4239,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 yield where('thinking', step);
               }
               stepThink += chunk.text.length;
+              thinkFrom ||= Date.now();
               yield { type: 'thinking', text: chunk.text };
+              if (capThinking && !calls.size && Date.now() - thinkFrom > PICTURE_THINK_MS) {
+                thinkCapped = true;
+                stepCtl.abort();
+                break;
+              }
             } else if (chunk.type === 'token') {
               firstAt ??= Date.now();
               if (phase !== 'writing') {
@@ -4175,7 +4313,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // The model wrote a tool call that is not valid JSON (often cut off): Ollama then fails the whole request.
           // Tell the model and let it try that step again, a few times.
           const m = (e as Error).message;
-          if ((stalled || runaway) && !signal.aborted) {
+          if ((stalled || runaway || thinkCapped) && !signal.aborted) {
             /* the watchdog ended it: handled below */
           } else if (
             !signal.aborted && !/invalid tool call|unexpected end of JSON|tool call arguments/i.test(m) && stepModel !== planner && canDirect && directorSteps < 12 &&
@@ -4200,6 +4338,20 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'watch', level: 'warn', note: `${short} stopped mid-step (${gpuGone.slice(0, 160)}) — the director (desk model, CPU) carries the turn on` };
           directorNext = true;
           step--;
+          continue;
+        }
+        if (thinkCapped) {
+          // R61: thinking is not the work on a picture turn — the step is dropped and it is told to make them now.
+          calls.clear();
+          answer = answer.slice(0, answer.length - stepText.length);
+          if (stepText) yield { type: 'redo', note: '' };
+          pictureNudges++;
+          yield { type: 'watch', level: 'warn', note: `Step ${step}: thought for over ${PICTURE_THINK_MS / 1000} s on a picture ask without making a picture — stopped it and told it to call make_pictures now (${pictureNudges})` };
+          if (pictureNudges > 3) throw new Error(`${short} kept thinking instead of making the pictures — the watchdog ended the answer`);
+          convo = [
+            ...convo,
+            { role: 'user', content: 'Stop thinking: this is a picture ask, and thinking does not make pictures. Call make_pictures NOW — one call with every prompt in it (a short prompt per picture is fine). No web search, no project reading, no check before a picture exists.' },
+          ];
           continue;
         }
         if (runaway) {
@@ -4459,7 +4611,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // happens after a final answer, so it is told to do it now (twice at most), with a step or two more if needed.
         // R54: a picture ask that ends with NO picture made and no tool run is a promise too, whatever the words (OmniCoder
         // planned "1) Generate new pictures…", wrote the prompts as text and the turn ended after 46 s with nothing).
-        const picturesPromised = picturesAsked && !madeImages.length && !toolsRan && tools.some((t) => t.def.function.name === 'make_pictures');
+        const picturesPromised = picturesAsked && !madeImages.length && (!toolsRan || (pictureOnly && !pictureCalls)) && tools.some((t) => t.def.function.name === 'make_pictures');
         if (!signal.aborted && !looped && !calls.size && tools.length && toolWork && (picturesPromised || promisesMoreWork(stepText, tools.map((t) => t.def.function.name)))) {
           if (promiseNudges < 2 && roomForMore(step)) {
             promiseNudges++;
@@ -4481,7 +4633,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (answer) yield { type: 'token', text: answer };
             continue;
           }
-          leftOver = 'it still described work it had not done';
+          leftOver = picturesPromised ? 'no picture was made: it never called make_pictures (try again, or pick another model)' : 'it still described work it had not done';
         }
         // C — REAL COMPLETION CHECK. A coding task that ends its turn claiming it tested, ran, verified, fixed or built
         // something while it called NO tool at all: nothing happened (the 2026-12 "I fixed it… testing now"). Re-prompt it
@@ -4583,6 +4735,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             const o = outcomes.get(j) ?? (await runOne(j));
             if (o.ok) {
               toolsRan++;
+              if (j.c.name === 'make_pictures') pictureCalls++;
               // R35: a model that really called a tool is no "cannot call tools" model any more (one bad turn put the
               // 9B on that list for good, and every later chat switched away from it).
               if (forgetNoTools(stepModel))
@@ -4666,7 +4819,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // Background jobs still at work are progress too (it is waiting on them, not stuck).
         if (bgJobs.some((b) => b.status === 'running')) stepProgress = true;
         stale = stepProgress ? 0 : stale + 1;
-        if (stale >= 3 && step < limit) {
+        if (stale >= 3 && step < limit && pictureOnly && !pictureCalls && !madeImages.length && pictureNudges < 3 && toolByName.has('make_pictures')) {
+          // R61: a picture ask going round in circles (searching, reading the project, checking a picture that does not
+          // exist) is sent to the one step that matters, instead of ending "Stuck at step 17" with nothing made.
+          stale = 0;
+          pictureNudges++;
+          yield { type: 'watch', level: 'warn', note: `No picture made after ${step} steps — told it to call make_pictures now (${pictureNudges})` };
+          convo.push({ role: 'user', content: 'Watchdog: you were asked for pictures and none has been made. Stop searching and reading. Call make_pictures NOW with one prompt per picture asked for.' });
+        } else if (stale >= 3 && step < limit) {
           stuckStop = true;
           const diag = stuckDiagnosis({
             step,

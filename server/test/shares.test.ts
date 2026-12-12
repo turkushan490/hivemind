@@ -41,7 +41,8 @@ describe('shared chat links', () => {
   });
 
   it('never shares an unlocked or trashed chat, or someone else’s chat', async () => {
-    const u = await newChat('a', 'unlocked');
+    // R65: an API token cannot make an unlocked chat; one made with unlock mode on is never shared.
+    const u = (await import('../src/services/chatStore.js')).createChat('a', { preset: 'chat', lock: 'unlocked', title: 'Shared one' });
     expect((await api('a', 'POST', `/api/chats/${u.id}/shares`, { kind: 'read' })).statusCode).toBe(403);
     const c = await newChat();
     expect((await api('b', 'POST', `/api/chats/${c.id}/shares`, { kind: 'read' })).statusCode).toBe(404);
@@ -156,10 +157,10 @@ describe('shared chat links', () => {
   it('drops the links when a chat is unlocked, trashed or deleted', async () => {
     const c1 = await newChat();
     const s1 = await share(c1.id, 'read');
-    await api('a', 'PATCH', `/api/chats/${c1.id}`, { lock: 'unlocked' });
+    // R65: unlocking needs unlock mode (never an API token) and is one-way; an unlocked chat's link is dead.
+    expect((await api('a', 'PATCH', `/api/chats/${c1.id}`, { lock: 'unlocked' })).statusCode).toBe(403);
+    (await import('../src/services/chatStore.js')).setLock('a', c1.id, 'unlocked');
     expect((await guest('GET', `/api/share/${s1.token}`)).statusCode).toBe(404);
-    await api('a', 'PATCH', `/api/chats/${c1.id}`, { lock: 'locked' });
-    expect((await guest('GET', `/api/share/${s1.token}`)).statusCode).toBe(404); // gone for good, not back on
 
     const c2 = await newChat();
     const s2 = await share(c2.id, 'read');

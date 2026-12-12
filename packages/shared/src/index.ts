@@ -918,6 +918,8 @@ export interface Project {
   online?: boolean;
   /** GET /api/projects: this user archived it (R57): shown only under "Archived" until restored. */
   archived?: boolean;
+  /** R65: made by an unlocked chat: private (only its owner, with unlock mode on), never online. */
+  hidden?: boolean;
 }
 
 /** A folder on the Projects page to group projects in (per user; GET /api/project-folders). */

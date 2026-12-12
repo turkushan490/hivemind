@@ -119,5 +119,22 @@ export function chatRulesFor(modelId: string, sizeBytes?: number): string {
   return chatRules(isSmallModel(modelId, sizeBytes));
 }
 
-/** A chat the user set to safe-for-work (the lock): their own choice, said as such. Unlocked chats get nothing. */
-export const LOCKED_NOTE = 'The user set this chat to safe for work: keep text and pictures non-sexual here.';
+/**
+ * R64: a locked chat blocks NSFW (nudity and sexual content, in text and pictures) and nothing else. Unlocked chats get
+ * nothing: no limits there, except the hard line about minors (in the rules above, always).
+ */
+export const LOCKED_NOTE =
+  'This chat is locked: NSFW (nudity or sexual content, in text or pictures) is the one thing not allowed here; everything else is. If the user asks for NSFW, say in one short friendly line that it is for unlocked mode, and make no pictures.';
+
+/** R64: the short friendly no for an NSFW request in a locked chat. */
+export const LOCKED_NO = "That's for unlocked mode 🔒 — this chat is locked, so no NSFW here. Unlock it and ask again, or ask me for a safe-for-work version.";
+
+const NSFW_ASK =
+  /\b(nsfw|nudes?|nudity|naked|topless|bottomless|porn\w*|hentai|xxx|erotic\w*|lewd|smut\w*|blowjobs?|fellatio|cunnilingus|handjobs?|pussy|penis|cocks?|tits|boobs|nipples?|genitals?|cum(?:shot)?s?|sex\s+(?:scene|act|story|position)s?|having\s+sex|sexual\s+(?:act|content|scene|pose|position)s?|undress(?:ed|ing)?|strip\s*tease)\b/i;
+const NOT_NSFW = /\b(?:no|not|non|without|avoid|never|zero)[-\s]+(?:nsfw|nudity|nude|naked|porn)\b|\bsfw\b|\bsafe[-\s]for[-\s]work\b|\bnaked\s+eye\b/gi;
+
+/** R64: the message asks for NSFW content (nudity or sexual content) — not when it asks to keep it out ("no nsfw"). */
+export function nsfwAsk(text: string): boolean {
+  const t = text ?? '';
+  return NSFW_ASK.test(t.replace(NOT_NSFW, ' '));
+}

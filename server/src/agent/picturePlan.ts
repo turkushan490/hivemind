@@ -40,7 +40,7 @@ export interface LoraEntry {
 
 /** Words in a name that say nothing about the subject. */
 const GENERIC = new Set(
-  'pokemon pokémon illustrious noobai noob pony sdxl sd15 flux klein lora loras lycoris locon model models version final style styles character characters concept anime art artist realistic realism photo photorealistic the and for with from v1 v2 v3 v4 v5 v10 xl il safetensors char chars good best new old test epoch'.split(' '),
+  'pokemon pokémon illustrious noobai noob pony sdxl sd15 flux klein lora loras lycoris locon model models version final style styles character characters concept anime art artist realistic realism photo photorealistic the and for with from v1 v2 v3 v4 v5 v10 xl il safetensors char chars good best new old test epoch nsfw sfw'.split(' '),
 );
 /**
  * Look/quality words in LoRA names ("hairier_male_body", "Smooth_Booster", "lighting", "minimax_h3_comfy…"): they say
@@ -116,13 +116,18 @@ export function matchLoras(request: string, loras: LoraEntry[]): LoraMatch[] {
 const DRAWN = /cartoon|anime|manga|pixel|pok[eé]mon|chibi|sprite|game asset|illustration|drawn|drawing|comic|kawaii|cute/i;
 const PHOTO = /\bphoto|realistic|real life|photoreal/i;
 
+/** R66: the user's own words ask for a photo / realism (never the prompts a model wrote: it adds "photorealistic" itself). */
+export const wantsPhoto = (userWords: string) => PHOTO.test(userWords);
+/** R66: a photoreal checkpoint ("irl/epiCRealismXL-Pure_fix", "realisticVision"). */
+export const isPhotoModel = (model: string) => /realis|\breal\b|photo|(?:^|\/)irl\//i.test(model);
+
 /** How well a checkpoint suits a request: the house look is drawn/anime (WAI Illustrious) unless a photo is asked for. */
 function suits(c: string, request: string, sfw: boolean): number {
   let n = 0;
   if (/inpaint|refiner|vae/i.test(c)) n -= 10;
   // Few-step distilled models need their own steps/CFG: not with the normal settings.
   if (/dmd|lightning|turbo|hyper|lcm|distill|\d+\s?step/i.test(c)) n -= 4;
-  const real = /realis|\breal\b|photo|(?:^|\/)irl\//i.test(c);
+  const real = isPhotoModel(c);
   const wantsPhoto = PHOTO.test(request);
   // The default look is drawn/anime. A realistic checkpoint is only chosen when the request actually asks for a photo;
   // otherwise it is penalised so an anime/illustrious model wins by default (the user does not want realistic images).
@@ -182,8 +187,10 @@ const short = (n: string) => n.split(/[\\/]/).pop()!;
  * checkpoint of its base family; no fitting LoRA → a checkpoint of the family most LoRAs are for. FLUX only for a
  * FLUX LoRA, or when there is nothing else (or a reference picture must be kept, which only FLUX Klein can).
  */
-export function autoStyle(o: { request: string; checkpoints: string[]; loras: LoraEntry[]; reference?: boolean; named?: string; sfw?: boolean }): AutoStyle {
-  const pick = { request: o.request, sfw: o.sfw ?? true };
+export function autoStyle(o: { request: string; checkpoints: string[]; loras: LoraEntry[]; reference?: boolean; named?: string; sfw?: boolean; asks?: string }): AutoStyle {
+  // R66: realism only when the USER asks for it (asks = their own words); the request also holds the model's prompts.
+  const asks = o.asks ?? o.request;
+  const pick = { request: asks, sfw: o.sfw ?? true };
   // A LoRA is used only when it fits the SUBJECT (and never an NSFW one in a safe-for-work picture): a word match in a long
   // site request put "View_Between_Legs_Fellatio + contrastslider" on every Gengar picture, 2026-12-11.
   const matches = matchLoras(o.request, o.loras).filter((m) => !(pick.sfw && NSFW_NAME.test(m.lora.name)));
@@ -206,7 +213,7 @@ export function autoStyle(o: { request: string; checkpoints: string[]; loras: Lo
   if (o.reference) return { triggers: [], note: `${why} — FLUX Klein draws it, because only it keeps the character of your reference picture`, ...(missing && { missing }) };
   // No LoRA fits: the house default is WAI Illustrious (anime), unless the request asks for a photo — then the user's
   // main family (which may be a realistic checkpoint) is used instead.
-  if (!PHOTO.test(o.request)) {
+  if (!PHOTO.test(asks)) {
     const house = checkpointFor('illustrious', o.checkpoints, pick);
     if (house) return { style: { model: house.name }, triggers: [], note: `${why} — using ${short(house.name)}, the standard anime model (say “photo” or “realistic” for a photoreal model instead)`, ...(missing && { missing }) };
   }
@@ -294,16 +301,19 @@ export function pictureCandidates(o: {
   /** The stored FLUX.2 encoder/VAE files, when none is found by name. */
   flux?: { clip?: string; vae?: string };
   max?: number;
+  /** R66: the user's own words (realism and a named model count only from these); default: the request. */
+  asks?: string;
 }): PictureCandidates {
   const sfw = o.sfw ?? true;
-  const auto = autoStyle({ request: o.request, checkpoints: o.checkpoints, loras: o.loras, reference: o.reference, sfw, ...(o.named && { named: o.named }) });
+  const asks = o.asks ?? o.request;
+  const auto = autoStyle({ request: o.request, checkpoints: o.checkpoints, loras: o.loras, reference: o.reference, sfw, asks, ...(o.named && { named: o.named }) });
   const preferred = o.preferred ? findModel(o.preferred, o.checkpoints) : undefined;
-  const asked = modelNamedIn(o.request, o.checkpoints);
+  const asked = modelNamedIn(asks, o.checkpoints);
   const fluxUnets = (o.unets ?? []).filter((u) => FLUX2.test(u) && !/inpaint|fill|controlnet|depth|canny/i.test(u));
   const flux = fluxUnets.map((u) => flux2Style(u, { clips: o.clips, vaes: o.vaes, ...o.flux }));
   const loras = auto.style?.loras;
   const lFam = auto.style?.loras?.length ? familyOf(auto.style.model) : undefined;
-  const wantsPhoto = PHOTO.test(o.request);
+  const wantsPhoto = PHOTO.test(asks);
   let note = auto.note;
   let first: PictureStyle | undefined = o.given ?? auto.style;
   if (!o.given) {
@@ -350,8 +360,8 @@ export function pictureCandidates(o: {
   }
   const fam = first ? familyOfStyle(first) : lFam;
   if (preferred && first?.model !== preferred) add({ model: preferred, ...(loras && lFam && loraRunsOn(lFam, familyOf(preferred)) && { loras }) });
-  const pick = { request: o.request, sfw };
-  const ranked = [...o.checkpoints].filter((c) => !/inpaint|refiner|vae/i.test(c)).sort((a, b) => suits(b, o.request, sfw) - suits(a, o.request, sfw) || a.localeCompare(b));
+  const pick = { request: asks, sfw };
+  const ranked = [...o.checkpoints].filter((c) => !/inpaint|refiner|vae/i.test(c)).sort((a, b) => suits(b, asks, sfw) - suits(a, asks, sfw) || a.localeCompare(b));
   // Same family as the first (the LoRA keeps working on these).
   if (fam && fam !== 'flux') for (const c of ranked) if (familyOf(c) === fam) add({ model: c, ...(loras && lFam === fam && { loras }) });
   if (preferred) add({ model: preferred, ...(loras && lFam && XL_LIKE.has(lFam) && XL_LIKE.has(familyOf(preferred)) && { loras }) });
@@ -383,10 +393,13 @@ export const styleLabel = (s: PictureStyle) =>
 
 /** A character / creature / style name in the request that a LoRA could exist for ("Snorlax", "Hatsune Miku"). */
 export function namedSubject(request: string): string | undefined {
-  const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No|Check|Online|ComfyUI|Comfy|LoRA|Lora|Loras|LoRAs|WAI|Wai|Flux|FLUX|Illustrious|Pony|SDXL|Ask|Hey|If|Tell|Website|Site)$/i;
+  const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No|Check|Online|ComfyUI|Comfy|LoRA|Lora|Loras|LoRAs|WAI|Wai|Flux|FLUX|Illustrious|Pony|SDXL|Ask|Hey|If|Tell|Website|Site|NSFW|SFW|Nude|Naked|Sexy|Hentai|Lewd|Erotic|Explicit|Uncensored|Realistic|Photorealistic|Photo|Anime|Cartoon|Picture|Pictures|Image|Images|Generate|Render|Paint|Cute|Another|Again|More)$/i;
   for (const m of request.matchAll(/\b([A-Z][\w'-]{2,}(?:\s+[A-Z][\w'-]{2,})?)/g)) {
-    const name = m[1].trim();
-    const first = name.split(/\s+/)[0];
+    // R66: "NSFW Snorlax" names Snorlax — a skipped word in front is dropped, not the whole name.
+    const words = m[1].trim().split(/\s+/);
+    while (words.length > 1 && (skip.test(words[0]) || STOP.has(words[0].toLowerCase()))) words.shift();
+    const name = words.join(' ');
+    const first = words[0];
     if (skip.test(first) || STOP.has(first.toLowerCase())) continue;
     return name;
   }
@@ -455,7 +468,7 @@ const has = (problems: string[], rx: RegExp) => problems.some((p) => rx.test(p))
  * What a failed check teaches: a stronger character LoRA when it does not look like the character, a weaker one when
  * bodies melt or double, and tags for the prompt and the negative. Returns the changed settings and a short note.
  */
-export function learnFrom(problems: string[], style: PictureStyle | undefined, fix: { prompt: Set<string>; negative: Set<string> }): { style?: PictureStyle; note: string } {
+export function learnFrom(problems: string[], style: PictureStyle | undefined, fix: { prompt: Set<string>; negative: Set<string> }, sfw = true): { style?: PictureStyle; note: string } {
   const changes: string[] = [];
   let st = style ? { ...style, ...(style.loras && { loras: style.loras.map((l) => ({ ...l })) }) } : undefined;
   const main = st?.loras?.[0];
@@ -485,7 +498,8 @@ export function learnFrom(problems: string[], style: PictureStyle | undefined, f
     for (const t of ['duplicate', 'multiple views', 'extra limbs', 'merged bodies']) fix.negative.add(t);
   }
   if (has(problems, /text|letters|watermark|signature/i)) for (const t of ['text', 'watermark', 'signature']) fix.negative.add(t);
-  if (has(problems, /nsfw|nud|sexual/i)) for (const t of ['nsfw', 'nude']) fix.negative.add(t);
+  // R64: only a locked (safe-for-work) chat learns "nsfw, nude" for the negative; an unlocked chat never gets them.
+  if (sfw && has(problems, /nsfw|nud|sexual/i)) for (const t of ['nsfw', 'nude']) fix.negative.add(t);
   if (st && fix.negative.size) {
     const neg = new Set((st.negative ?? '').split(',').map((s) => s.trim()).filter(Boolean));
     for (const t of fix.negative) neg.add(t);
@@ -512,7 +526,7 @@ export function withLearned(prompt: string, triggers: string[], fix: Set<string>
  * the render budget).
  */
 export async function runPictureJob(
-  o: { prompts: string[]; style?: PictureStyle; triggers?: string[]; testTries?: number; fix?: { prompt: Set<string>; negative: Set<string> } },
+  o: { prompts: string[]; style?: PictureStyle; triggers?: string[]; testTries?: number; fix?: { prompt: Set<string>; negative: Set<string> }; sfw?: boolean },
   d: PictureJobDeps,
 ): Promise<PictureJobResult> {
   const want = o.prompts.length;
@@ -577,7 +591,7 @@ export async function runPictureJob(
   };
   const learn = (slot: number, pic: JobPicture, v: Verdict) => {
     const problems = v.problems.length ? v.problems : ['does not show what was asked'];
-    const l = learnFrom(problems, style, fix);
+    const l = learnFrom(problems, style, fix, o.sfw ?? true);
     style = l.style ?? style;
     d.learned?.(pic, l.note);
     const old = failed.get(slot);

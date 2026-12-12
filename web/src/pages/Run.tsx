@@ -114,7 +114,7 @@ export function RunPage({ onProblem, active }: { onProblem: () => void; active: 
             <input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} /> Review round
           </label>
           <span className="text-slate-400">Judge:</span>
-          <select className="input w-auto max-w-full min-w-0" value={judge} onChange={(e) => setJudge(e.target.value)}>
+          <select className="input w-full min-w-0 sm:w-auto sm:max-w-full" value={judge} onChange={(e) => setJudge(e.target.value)}>
             <option value="">— pick judge —</option>
             {shown.map((m) => (
               <option key={key(m)} value={key(m)}>
@@ -139,13 +139,15 @@ export function RunPage({ onProblem, active }: { onProblem: () => void; active: 
             {shown.map((m) => {
               const k = key(m);
               return (
-                <label key={k} className="flex items-center gap-1.5 truncate">
+                <label key={k} className="flex min-w-0 items-start gap-1.5">
                   <input
                     type="checkbox"
+                    className="mt-1 shrink-0"
                     checked={council.includes(k)}
                     onChange={(e) => setCouncil((c) => (e.target.checked ? [...c, k] : c.filter((x) => x !== k)))}
                   />
-                  <span className="truncate">{m.name}</span>
+                  {/* P17: the whole model name on up to 2 lines (similar names only differ at the end). */}
+                  <span className="line-clamp-2 min-w-0 break-all">{m.name}</span>
                   {m.free && <span className="rounded bg-emerald-900/50 px-1 text-xs text-emerald-300">free</span>}
                 </label>
               );

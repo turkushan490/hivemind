@@ -119,6 +119,8 @@ export interface ChatTurnMessage {
     pictureRetry?: { request: string; prompts: string[]; models: string[]; /** R54: the model + LoRA sets tried (styleKey), so a retry really switches. */ styles?: string[] };
     /** R59: files from the PC sent with this user message (saved in the chat's own files). */
     files?: ChatFile[];
+    /** R67: the look question's model buttons (label → checkpoint): the answer picks one and it is remembered. */
+    pictureChoices?: { label: string; model: string }[];
   };
 }
 

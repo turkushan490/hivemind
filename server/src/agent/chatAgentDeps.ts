@@ -369,7 +369,8 @@ async function context(ownerId: string, chat: Chat, attachments: ChatAttachment[
         const files = readMemory(user.id, paths, space).filter((f) => f.content);
         out.notes.push({ kind: 'memory', name: a.name, text: cut(files.map((f) => `# ${f.path}\n${f.content}`).join('\n\n')) });
       } else if (a.kind === 'project') {
-        const p = getProject(user, a.id);
+        // R65: a locked chat never opens a hidden project (also not while unlock mode is on).
+        const p = getProject({ ...user, space: chat.lock === 'unlocked' ? 'unlocked' : 'locked' }, a.id);
         const files = projectTree(p).filter((f) => !(f as { dir?: boolean }).dir);
         const readme = files.find((f) => /(^|\/)readme(\.md)?$/i.test(f.path) || /notes?\.md$/i.test(f.path));
         const body = readme ? readProjectText(p, readme.path) ?? '' : '';
@@ -615,8 +616,8 @@ export function defaultChatDeps(): ChatAgentDeps {
       },
     },
     // R29: the pictures the project this chat works on already holds (the newest project in scope).
-    projectPictures: (ownerId, scope) => {
-      const p = listProjects(need(ownerId)).filter((x) => projectInScope(x, scope)).at(0);
+    projectPictures: (ownerId, scope, lock = 'locked') => {
+      const p = listProjects({ ...need(ownerId), space: lock }).filter((x) => projectInScope(x, scope)).at(0);
       return p ? { name: p.name, count: projectTree(p).filter((f) => isPictureFile(f.path)).length } : undefined;
     },
     freeGpu,

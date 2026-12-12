@@ -21,6 +21,7 @@ import { createJob } from '../services/robotJobs.js';
 import { recallFor } from '../agent/chatAgentDeps.js';
 import { recallBlock } from '../services/recallBlock.js';
 import { isUnlocked } from '../services/unlock.js';
+import { beginWork } from '../services/workTracker.js';
 
 
 /** Bearer API token (or the web session), answered in OpenAI's error format. */
@@ -111,6 +112,10 @@ export function v1Routes(app: FastifyInstance) {
   app.get('/v1/models', { preHandler: requireToken }, async (req) => v1ModelData(req.user!));
 
   app.post('/v1/chat/completions', { preHandler: requireToken }, async (req, reply) => {
+    // R62: HiveBot (a robot token) and every other /v1 call count as work until the answer is sent or the client left.
+    const endWork = beginWork(req.user?.scope?.robot ? 'hivebot' : 'v1');
+    reply.raw.once('finish', endWork);
+    reply.raw.once('close', endWork);
     const body = (req.body ?? {}) as { model?: string; messages?: unknown; stream?: boolean; hivemind_vars?: unknown };
     if (!body.model) return reply.code(400).send(apiError('"model" is required: the id or name of a saved canvas (see GET /v1/models)'));
     // GPU priority: hivemind_vars.priority (1 = first … 200). T3 Code is pinned at 100; HiveBot (robot token) wins by

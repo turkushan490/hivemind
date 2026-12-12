@@ -2,7 +2,7 @@
 // project. Deleting the chat for good removes the folder (chatStore.deleteChat); project files always stay.
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { chatFileToProject, chatFolderSummary, deleteChatFolderFile, listChatFolder } from '../services/chatFolder.js';
-import { getChat } from '../services/chatStore.js';
+import { seeChat } from './chats.js';
 import { findProject, recordChanges } from '../services/projects.js';
 import { requireUser } from './auth.js';
 
@@ -15,7 +15,7 @@ export function chatFolderRoutes(app: FastifyInstance) {
   /** The chat's files, newest first, with how many and how big (also for a chat in the trash: the delete confirm). */
   app.get('/api/chats/:id/files', { preHandler: requireUser }, async (req, reply) => {
     try {
-      const chat = getChat(req.user!.id, (req.params as { id: string }).id);
+      const chat = seeChat(req.user!, (req.params as { id: string }).id);
       const files = listChatFolder(chat.id);
       return { files, ...chatFolderSummary(chat.id) };
     } catch (e) {
@@ -26,7 +26,7 @@ export function chatFolderRoutes(app: FastifyInstance) {
   /** Delete one file of the chat (?path=chats/<id>/…). */
   app.delete('/api/chats/:id/files', { preHandler: requireUser }, async (req, reply) => {
     try {
-      const chat = getChat(req.user!.id, (req.params as { id: string }).id);
+      const chat = seeChat(req.user!, (req.params as { id: string }).id);
       deleteChatFolderFile(chat.id, String((req.query as { path?: string }).path ?? ''));
       return { ok: true, ...chatFolderSummary(chat.id) };
     } catch (e) {
@@ -38,7 +38,7 @@ export function chatFolderRoutes(app: FastifyInstance) {
   app.post('/api/chats/:id/files/to-project', { preHandler: requireUser }, async (req, reply) => {
     try {
       const user = req.user!;
-      const chat = getChat(user.id, (req.params as { id: string }).id);
+      const chat = seeChat(user, (req.params as { id: string }).id);
       const body = (req.body ?? {}) as { paths?: unknown; project?: unknown; move?: unknown; to?: unknown };
       const paths = Array.isArray(body.paths) ? body.paths.filter((p): p is string => typeof p === 'string' && !!p.trim()).slice(0, 500) : [];
       if (!paths.length) return reply.code(400).send({ error: 'Pick the chat files to copy' });

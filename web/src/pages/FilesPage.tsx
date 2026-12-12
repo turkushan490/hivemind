@@ -88,8 +88,10 @@ export function FilesPage({ active, isAdmin = false }: { active: boolean; isAdmi
       className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm ${open?.path === f.path ? 'bg-indigo-500/15' : 'hover:bg-[#21262d]'}`}
     >
       <span>{ICON[f.kind]}</span>
-      <span className="min-w-0 flex-1 truncate" title={f.path}>
-        {f.path}
+      {/* P15: the file name first, its folder under it in small text (every path started with the same chat folder). */}
+      <span className="min-w-0 flex-1" title={f.path}>
+        <span className="block truncate">{f.path.split('/').pop()}</span>
+        {f.path.includes('/') && <span className="block truncate text-[11px] text-slate-500">{f.path.split('/').slice(0, -1).join('/')}</span>}
       </span>
       {isAdmin && <span className="w-20 shrink-0 truncate text-xs text-slate-400" title="Owner">{f.owner ?? '—'}</span>}
       <span className="shrink-0 text-xs text-slate-500">{size(f.size)}</span>

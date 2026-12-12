@@ -538,6 +538,11 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE error_log ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
   `,
   `
+  -- R65: a project made by an unlocked chat is hidden: only its owner sees it, and only while unlock mode is on (or
+  -- from an unlocked chat). Locked chats, other users, admins, the Map and shares never see it.
+  ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+  `,
+  `
   -- R69: memory search by meaning. One vector per piece of memory (a fact, a line of a fact file, a part of an archived
   -- or older chat) per embedding model; hash = the piece's text, so a changed piece is embedded again.
   CREATE TABLE memory_vectors (

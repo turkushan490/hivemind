@@ -171,7 +171,7 @@ export function ModelList({ entries, kind = 'text', selectedId, onPick, storeKey
                   const selected = e.id === selectedId;
                   const row = (
                     <>
-                      <span className="min-w-0 flex-1 truncate" title={`${e.model} · ${e.providerName}`}>
+                      <span className="line-clamp-2 min-w-0 flex-1 basis-52 break-all" title={`${e.model} · ${e.providerName}`}>
                         {e.name}
                         {g.group !== 'agents' && <span className="ml-1.5 text-[11px] text-slate-500">{e.providerName}</span>}
                       </span>
@@ -183,13 +183,13 @@ export function ModelList({ entries, kind = 'text', selectedId, onPick, storeKey
                       {onPick ? (
                         <button
                           type="button"
-                          className={`flex w-full items-center gap-2 rounded px-1.5 py-1 text-left text-sm ${selected ? 'bg-indigo-500/20 text-indigo-100' : 'hover:bg-[#21262d]'}`}
+                          className={`flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded px-1.5 py-1 text-left text-sm ${selected ? 'bg-indigo-500/20 text-indigo-100' : 'hover:bg-[#21262d]'}`}
                           onClick={() => onPick(e)}
                         >
                           {row}
                         </button>
                       ) : (
-                        <div className="flex w-full items-center gap-2 rounded px-1.5 py-1 text-sm">{row}</div>
+                        <div className="flex w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded px-1.5 py-1 text-sm">{row}</div>
                       )}
                       {renderExtra?.(e)}
                     </div>
@@ -226,15 +226,18 @@ export function ModelPicker(props: ModelPickerProps) {
         onClick={() => setOpen((o) => !o)}
       >
         {selectedId ? (
-          <div className="flex items-center gap-2">
-            <div className="min-w-0 flex-1">
-              <div className="truncate font-medium">{current?.name ?? fallbackName}</div>
-              <div className="text-xs text-slate-500">
-                {current ? (current.agent ? 'Agent (workflow)' : current.providerName) : fallbackProvider}
-                {!current && ' · not available right now'}
-              </div>
+          // P17: the whole name on up to 2 lines (similar models only differ at the end), the tags under it.
+          <div className="min-w-0">
+            <div className="line-clamp-2 break-all font-medium">{current?.name ?? fallbackName}</div>
+            <div className="text-xs text-slate-500">
+              {current ? (current.agent ? 'Agent (workflow)' : current.providerName) : fallbackProvider}
+              {!current && ' · not available right now'}
             </div>
-            {current && <EntryChips e={current} />}
+            {current && (
+              <div className="mt-1 [&>span]:justify-start">
+                <EntryChips e={current} />
+              </div>
+            )}
           </div>
         ) : (
           <span className={props.optional ? 'text-slate-400' : 'text-red-300'}>{props.placeholder ?? 'Pick a model'}</span>

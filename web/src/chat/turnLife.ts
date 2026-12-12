@@ -6,7 +6,9 @@ export type TurnEnd = 'done' | 'none' | 'dropped';
  * with the user's message — the answer goes on on the server (2026-12-11: a phone going to sleep made the run look
  * stopped, and the next message really stopped it).
  */
-export const shouldReattach = (end: TurnEnd, lastRole: string | undefined, tries: number, max = 40) => end === 'dropped' && lastRole === 'user' && tries < max;
+export const shouldReattach = (end: TurnEnd, lastRole: string | undefined, tries: number, max = 40) =>
+  // R68: a finished answer followed by a user message = the server sent the next queued message: follow that one too.
+  (end === 'dropped' || end === 'done') && lastRole === 'user' && tries < max;
 
 /** Stop right after Send is a double tap on the same spot (Send turns into Stop): ignored for this long. */
 export const STOP_GRACE_MS = 1500;

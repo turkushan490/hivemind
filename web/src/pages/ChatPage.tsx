@@ -9,13 +9,14 @@ import { ChatFilesPanel } from '../chat/ChatFilesPanel';
 import { deleteFolderLine, inChatFolder, inProject, loadChatFolder } from '../chat/chatFolder';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '../notify';
+import { useOnUnlockFlip, useUnlock } from '../unlock';
 import { useIsPhone } from '../phone';
 import { useStored } from '../stored';
 import { MicButton } from '../voice';
 import { fileUrl } from '../components/AnswerView';
 import { AttachMenu, KINDS, kindForSlash, MODE_SEARCH, ModelChooser, type AttachKind } from '../chat/AttachMenu';
 import { TurnView } from '../chat/TurnView';
-import { ExportMenu, MapButton, PanelToggle, TrashButton } from '../chat/ChatHeaderActions';
+import { ExportMenu, MapButton, PanelToggle, PhoneMoreMenu, TrashButton } from '../chat/ChatHeaderActions';
 import { ShareButton } from '../chat/ShareButton';
 import {
   createChat,
@@ -34,6 +35,11 @@ import {
   stopTurn,
   trashChat,
   archiveChats,
+  getQueue,
+  queueMessage,
+  unqueueMessage,
+  lastStreamAlive,
+  type QueuedMessage,
   type StoredMessage,
   type TurnEvent,
 } from '../chat/chatApi';
@@ -116,7 +122,8 @@ export function ChatPage({ active }: { active: boolean }) {
     openId.current = current?.id;
   }, [current]);
   const [busy, setBusy] = useState(false);
-  const [queue, setQueue] = useState<{ id: string; text: string; images: string[]; files: File[] }[]>([]);
+  // R68: this chat's waiting messages, kept on the server per chat (they survive switching, reload, a sleeping phone).
+  const [queue, setQueue] = useState<QueuedMessage[]>([]);
   const [input, setInput] = useState('');
   const [pending, setPending] = useState<Pending[]>([]);
   // R59: files from the PC waiting in the message box (uploaded into the chat's files when the message is sent).
@@ -128,7 +135,11 @@ export function ChatPage({ active }: { active: boolean }) {
   const [confirmDelete, setConfirmDelete] = useState<Chat | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   const [showLeft, setShowLeft] = useState(!phone);
-  const [showRight, setShowRight] = useStored('chatv2.right', true);
+  // P7: on a phone the right panel starts closed (it opens as a sheet over the chat); the desktop keeps its choice.
+  const [rightStored, setRightStored] = useStored('chatv2.right', true);
+  const [rightPhone, setRightPhone] = useState(false);
+  const showRight = phone ? rightPhone : rightStored;
+  const setShowRight = phone ? setRightPhone : setRightStored;
   const [modelOpen, setModelOpen] = useState(false);
   const [behaviorOpen, setBehaviorOpen] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
@@ -185,6 +196,17 @@ export function ChatPage({ active }: { active: boolean }) {
 
   const loadChats = () => listChats().then(setChats).catch(() => setChats([]));
   const loadTrash = () => listChats(true).then(setTrash).catch(() => setTrash([]));
+  // R65: unlocked chats are listed only while unlock mode is on; when it goes off, an open unlocked chat closes.
+  const unlockState = useUnlock();
+  useOnUnlockFlip((on) => {
+    void loadChats();
+    if (!on && current?.lock === 'unlocked') {
+      setCurrent(null);
+      setMessages([]);
+      setCurrentId('');
+      toast('Unlock mode is off: the unlocked chat is closed (it stays private).', 'info');
+    }
+  });
 
   useEffect(() => {
     if (active && !chats) void loadChats();
@@ -295,6 +317,15 @@ export function ChatPage({ active }: { active: boolean }) {
       box.current?.focus();
       // An unanswered last message: the answer may still be running on the server (page reloaded, chat switched).
       if (messages.at(-1)?.role === 'user') void stream(chat, (on) => attachTurn(chat.id, on));
+      // R68: the messages waiting for this chat (an idle chat sends the first now: follow it).
+      void getQueue(id)
+        .then((r) => {
+          if (openId.current !== id) return;
+          setQueue(r.queue);
+          if ((r.running || r.queue.length) && messages.at(-1)?.role !== 'user' && !abort.current)
+            setTimeout(() => openId.current === id && !abort.current && void streamRef.current?.(chat, (on) => attachTurn(chat.id, on)), 800);
+        })
+        .catch(() => undefined);
     } catch {
       void loadChats();
     }
@@ -338,6 +369,12 @@ export function ChatPage({ active }: { active: boolean }) {
     const turn = start((ev) => {
       if (!mine()) return;
       lastEventAt.current = Date.now();
+      if (ev.type === 'queued') {
+        // R68: the chat was still answering: the message waits in its line on the server (shown below the answer).
+        setMessages((m) => m.filter((x) => !x.id.startsWith('tmp-')));
+        setQueue(ev.queue);
+        return;
+      }
       if (ev.type === 'user') {
         // The stored user message (pictures saved as files) replaces the one shown while sending.
         setMessages((m) => [...m.filter((x) => !x.id.startsWith('tmp-') && x.id !== ev.message.id), ev.message]);
@@ -349,6 +386,7 @@ export function ChatPage({ active }: { active: boolean }) {
     abort.current = turn.abort;
     sentAt.current = Date.now();
     let end: TurnEnd = 'done';
+    let again = false;
     try {
       end = await turn.done;
     } catch (e) {
@@ -367,19 +405,28 @@ export function ChatPage({ active }: { active: boolean }) {
         if (openId.current === fresh.id && mine()) {
           setCurrent(fresh);
           setMessages(messages);
-          // The line dropped while the server still works on the answer: attach again (never looks stopped).
+          void getQueue(fresh.id)
+            .then((r) => openId.current === fresh.id && setQueue(r.queue))
+            .catch(() => undefined);
+          // The line dropped while the server still works on the answer — or the server started the next queued
+          // message: attach again (never looks stopped). R68: it stays busy until then, so nothing is sent over it.
           if (shouldReattach(end, messages.at(-1)?.role, reattachTries.current)) {
             reattachTries.current++;
+            again = true;
             setTimeout(() => {
               if (openId.current === fresh.id && !abort.current) void streamRef.current?.(fresh, (on) => attachTurn(fresh.id, on));
-            }, 2000);
+              else if (openId.current === fresh.id && mine()) {
+                setLive(null);
+                setBusy(false);
+              }
+            }, end === 'done' ? 300 : 2000);
           } else if (end !== 'dropped') reattachTries.current = 0;
         }
         void loadChats();
       } catch {
         /* keep what is shown */
       }
-      if (mine()) {
+      if (mine() && !again) {
         setLive(null);
         setBusy(false);
       }
@@ -397,7 +444,8 @@ export function ChatPage({ active }: { active: boolean }) {
       // R30: the stream is still open but has been quiet a while (a background tab, a proxy that stalls): attach again,
       // which replays everything the server did meanwhile. The old stream is closed after (the run itself goes on).
       const old = abort.current;
-      if (old && Date.now() - lastEventAt.current < STALE_STREAM_MS) return;
+      // R68: the keep-alive pings count: a quiet tool or GPU wait is not a dead line.
+      if (old && Date.now() - Math.max(lastEventAt.current, lastStreamAlive()) < STALE_STREAM_MS) return;
       void stream(c, (on) => attachTurn(c.id, on));
       old?.();
     };
@@ -463,16 +511,20 @@ export function ChatPage({ active }: { active: boolean }) {
       if (current) void stopTurn(current.id).catch(() => undefined);
       return;
     }
-    if (busy) setQueue((list) => [...list, { id: `q-${Date.now()}`, text: q, images, files }]);
+    if (busy && current) void enqueue(current.id, q, images, files);
     else void sendNow(q, images, files);
   };
-  useEffect(() => {
-    if (busy || !queue.length) return;
-    const [next, ...rest] = queue;
-    setQueue(rest);
-    void sendNow(next.text, next.images, next.files);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [busy, queue]);
+  /** R68: a message while the answer runs waits in this chat's line on the server; it goes out when the answer ends. */
+  const enqueue = async (chatId: string, text: string, images: string[], files: File[]) => {
+    try {
+      const sent = await Promise.all(files.map((f) => uploadChatFile(chatId, f)));
+      const r = await queueMessage(chatId, { text, images, files: sent });
+      if (openId.current === chatId) setQueue(r.queue);
+    } catch {
+      // The api shows the error; the text goes back into the box.
+      if (openId.current === chatId) setInput((v) => v || text);
+    }
+  };
 
   const retry = (messageId?: string) => {
     if (!current || busy) return;
@@ -825,11 +877,18 @@ export function ChatPage({ active }: { active: boolean }) {
     </div>
   );
   const right = current && (
-    <aside className={`${phone ? 'fixed inset-0 z-40' : 'w-72 shrink-0'} min-h-0 space-y-4 overflow-auto rounded-lg border border-[#30363d] bg-[#0d1117] p-3`}>
+    // P6/P7: on a phone a sheet over the chat that ends above the bottom bar, so every picture can be scrolled into view.
+    <aside
+      className={`${phone ? 'fixed inset-x-0 top-12 bottom-[var(--hm-bar)] z-40 rounded-b-none rounded-t-xl pb-8 shadow-2xl' : 'w-72 shrink-0'} min-h-0 space-y-4 overflow-auto rounded-lg border border-[#30363d] bg-[#0d1117] p-3`}
+      data-testid="chat-right-panel"
+    >
       {phone && (
-        <button className="btn-ghost px-2 text-sm" onClick={() => setShowRight(false)}>
-          ✕ Close
-        </button>
+        <div className="sticky -top-3 z-10 -mx-3 -mt-3 flex items-center border-b border-[#30363d] bg-[#0d1117] px-3 py-1">
+          <span className="text-sm font-medium text-slate-300">Chat details</span>
+          <button className="btn-ghost ml-auto px-3 text-sm" onClick={() => setShowRight(false)}>
+            ✕ Close
+          </button>
+        </div>
       )}
       {section('Agent', <AgentPanel events={live} skills={current.attachments.filter((a) => a.kind === 'skill').map((a) => a.name)} />)}
       {section('Usage', <UsagePanel messages={messages} live={live} attachments={current.attachments} />)}
@@ -998,20 +1057,44 @@ export function ChatPage({ active }: { active: boolean }) {
                 {presetOf(current.preset).glyph} {current.title}
               </button>
               <span className="shrink-0 rounded-full border border-[#30363d] px-2 py-0.5 text-xs text-slate-400">{presetOf(current.preset).label}</span>
-              <div className={phone ? 'hm-phone-actions flex w-full items-center justify-between gap-1' : 'ml-auto flex shrink-0 items-center gap-2'}>
+              <div className={phone ? 'hm-phone-actions flex w-full items-center justify-end gap-2' : 'ml-auto flex shrink-0 items-center gap-2'}>
                 <button
-                  onClick={() => patchCurrent({ lock: current.lock === 'locked' ? 'unlocked' : 'locked' })}
+                  // R65: the lock goes one way — an unlocked chat stays unlocked (what it holds is private), and unlocking
+                  // needs unlock mode.
+                  onClick={() =>
+                    current.lock === 'unlocked'
+                      ? toast('An unlocked chat stays unlocked (what it holds is private). Start a new chat for a locked one.', 'info')
+                      : !unlockState.unlocked
+                        ? toast('Turn on unlock mode first (🔒 in the top bar), then unlock this chat.', 'info')
+                        : void patchCurrent({ lock: 'unlocked' })
+                  }
                   className={`rounded-full border px-3 py-1 text-xs ${current.lock === 'unlocked' ? 'border-amber-500/50 bg-amber-500/15 text-amber-200' : 'border-[#30363d] text-slate-300'}`}
-                  title={current.lock === 'unlocked' ? 'Unlocked: uncensored models plus your hidden skills, memory and files' : 'Locked: safe for work, normal data only'}
+                  title={current.lock === 'unlocked' ? 'Unlocked (stays unlocked): uncensored models plus your hidden skills, memory and files — private to unlock mode' : 'Locked: no NSFW, normal data only. Click to unlock (needs unlock mode)'}
                   aria-label={current.lock === 'unlocked' ? 'Unlocked' : 'Locked'}
                 >
                   {phone ? (current.lock === 'unlocked' ? '🔓' : '🔒') : current.lock === 'unlocked' ? '🔓 Unlocked' : '🔒 Locked'}
                 </button>
-                <MapButton chatId={current.id} />
-                <ExportMenu chatId={current.id} />
-                <ShareButton chat={current} />
-                <TrashButton onTrash={() => onTrash(current)} />
-                <PanelToggle open={showRight} onToggle={() => setShowRight((v) => !v)} />
+                {phone ? (
+                  <>
+                    <button className="btn-ghost px-3 text-xs" onClick={() => setShowRight((v) => !v)} aria-pressed={showRight}>
+                      {showRight ? 'Hide details' : 'Details'}
+                    </button>
+                    <PhoneMoreMenu>
+                      <MapButton chatId={current.id} labels />
+                      <ExportMenu chatId={current.id} labels />
+                      <ShareButton chat={current} />
+                      <TrashButton onTrash={() => onTrash(current)} labels />
+                    </PhoneMoreMenu>
+                  </>
+                ) : (
+                  <>
+                    <MapButton chatId={current.id} />
+                    <ExportMenu chatId={current.id} />
+                    <ShareButton chat={current} />
+                    <TrashButton onTrash={() => onTrash(current)} />
+                    <PanelToggle open={showRight} onToggle={() => setShowRight((v) => !v)} />
+                  </>
+                )}
               </div>
             </>
           ) : (
@@ -1129,7 +1212,13 @@ export function ChatPage({ active }: { active: boolean }) {
               <div className="whitespace-pre-wrap rounded-2xl border border-dashed border-indigo-500/40 px-4 py-2 text-sm text-slate-200">{q.text || (q.files.length ? `(${q.files.map((f) => f.name).join(', ')})` : `(${q.images.length} picture${q.images.length > 1 ? 's' : ''})`)}</div>
               <div className="mt-0.5 flex justify-end gap-2 text-[11px] text-slate-500">
                 waiting — goes out when the answer above is done
-                <button className="hover:text-red-300" onClick={() => setQueue((l) => l.filter((x) => x.id !== q.id))}>
+                <button
+                  className="hover:text-red-300"
+                  onClick={() => {
+                    setQueue((l) => l.filter((x) => x.id !== q.id));
+                    if (current) void unqueueMessage(current.id, q.id).then((r) => setQueue(r.queue)).catch(() => undefined);
+                  }}
+                >
                   ✕
                 </button>
               </div>
@@ -1209,7 +1298,7 @@ export function ChatPage({ active }: { active: boolean }) {
               ref={box}
               className={`input max-h-48 min-h-11 flex-1 resize-none py-2.5 ${phone ? 'order-first w-full basis-full' : ''}`}
               rows={1}
-              placeholder={busy ? 'Type your next message — it goes out when this answer is done…' : 'Message… (“/” to attach, drop or paste files)'}
+              placeholder={busy ? (phone ? 'Next message…' : 'Type your next message — it goes out when this answer is done…') : phone ? 'Message…' : 'Message… (“/” to attach, drop or paste files)'}
               value={input}
               onChange={(e) => {
                 onType(e.target.value);
@@ -1279,11 +1368,12 @@ export function ChatPage({ active }: { active: boolean }) {
               </div>
             )}
             {busy && (
-              <button type="button" className="btn h-11 shrink-0 bg-red-600 px-4 hover:bg-red-500" onClick={() => stop()} title="Stop this answer">
-                ■ Stop
+              // P5: on a phone Stop is just ■, so Stop, Queue and the mode picker stay on one row.
+              <button type="button" className={`btn h-11 shrink-0 bg-red-600 hover:bg-red-500 ${phone ? 'px-3' : 'px-4'}`} onClick={() => stop()} title="Stop this answer" aria-label="Stop">
+                {phone ? '■' : '■ Stop'}
               </button>
             )}
-            <button className={`btn h-11 shrink-0 px-5 ${phone ? 'ml-auto' : ''}`} disabled={!input.trim() && !pending.length && !pendingFiles.length}>
+            <button className={`btn h-11 shrink-0 ${phone ? 'ml-auto px-4' : 'px-5'}`} disabled={!input.trim() && !pending.length && !pendingFiles.length}>
               {busy ? 'Queue' : 'Send'}
             </button>
           </div>

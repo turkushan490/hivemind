@@ -1775,7 +1775,7 @@ describe('chat agent — talks with the user', () => {
   const planOf = (action: 'images' | 'answer', extra = {}) => ({ level: 'normal' as const, action, count: 3, why: 't', ...extra });
 
   it('a picture request asks the size and style first; a settled one does not ask again', () => {
-    const q = creativeAsk({ text: 'make 3 pictures of snorlax', plan: planOf('images'), earlier: [], picturesMade: 0, pictureAttached: false, skills: 0 })!;
+    const q = creativeAsk({ text: 'make 3 pictures of snorlax', plan: planOf('images'), earlier: [], picturesMade: 0, pictureAttached: false, skills: 0, lookAskedElsewhere: false })!;
     expect(q.question).toMatch(/Size[\s\S]*Style[\s\S]*Transparent/);
     expect(q.buttons).toContain('64×64 pixel art, transparent background');
     expect(q.buttons).toContain('Pick for me');
@@ -1798,7 +1798,9 @@ describe('chat agent — talks with the user', () => {
     const m = fakeModels({ plan: '{"level":"normal","action":"images","count":3}', answers: ['```prompt\na\n```\n```prompt\nb\n```\n```prompt\nc\n```'] });
     const evs = await turn('make 3 pictures of snorlax', deps({ stream: m.stream, makeImages: async () => void made++ }));
     const ask = evs.find((e) => e.type === 'ask') as Extract<ChatEvent, { type: 'ask' }>;
-    expect(ask.question).toMatch(/how should they look/);
+    // R67: one short look question, the models as buttons, "Pick for me" last.
+    expect(ask.question).toMatch(/Which look should/);
+    expect(ask.buttons.at(-1)).toBe('Pick for me');
     expect(made).toBe(0);
     const history = [msg('user', 'make 3 pictures of snorlax'), done(evs).message];
     const next = await turn('Pick for me', deps({ stream: m.stream, makeImages: async () => void made++ }), { history });

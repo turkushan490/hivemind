@@ -122,3 +122,70 @@ describe('R66 — the default picture model wins', () => {
     expect(real.list[0].model).toMatch(/epiCRealism/);
   });
 });
+
+describe('R67 — ask when the look is open, remember picks and likes', async () => {
+  const { bestPref, chosenLook, likesPicture, parsePrefs, pictureLookAsk, withPref } = await import('../src/agent/picturePrefs.js');
+  const checkpoints = ['realgood/waiIllustriousSDXL_v170.safetensors', 'irl/epiCRealismXL-Pure_fix.safetensors'];
+  const memory = () => {
+    const files = new Map<string, string>();
+    return {
+      files,
+      mem: {
+        index: () => '',
+        read: (_o: string, lock: string, f: string) => files.get(`${lock}/${f}`),
+        save: (_o: string, lock: string, f: { name: string; body: string }) => (files.set(`${lock}/picture-preferences.md`, f.body), 'picture-preferences.md'),
+        forget: () => false,
+      },
+    };
+  };
+  const catalog = async () => ({ checkpoints, loras: [] });
+
+  it('the question offers the models it would pick (best guess first, a realistic one) and "Pick for me"', () => {
+    const q = pictureLookAsk({ subject: 'Snorlax', models: checkpoints });
+    expect(q.question).toMatch(/Which look should the Snorlax picture get/);
+    expect(q.buttons[0]).toMatch(/^Anime — waiIllustriousSDXL_v170 \(my pick\)$/);
+    expect(q.buttons[1]).toMatch(/^Realistic — epiCRealismXL-Pure_fix$/);
+    expect(q.buttons.at(-1)).toBe('Pick for me');
+    expect(chosenLook(q.choices, q.buttons[1])).toMatchObject({ model: checkpoints[1] });
+    expect(chosenLook(q.choices, 'realistic please')).toMatchObject({ model: checkpoints[1] });
+    expect(chosenLook(q.choices, 'Pick for me')).toBe('pick');
+  });
+
+  it('a clear picture request (style or model given) goes straight to work; an open one asks first with buttons', async () => {
+    const m = models('```prompt\nsnorlax\n```');
+    const { mem } = memory();
+    const d = { settings: () => SETTINGS, stream: m.stream, imageCatalog: catalog, chatMemory: mem, makeImages: async () => {} } as unknown as ChatAgentDeps;
+    const open = await turn('make a picture of Snorlax', d);
+    const ask = open.find((e) => e.type === 'ask') as Extract<ChatEvent, { type: 'ask' }>;
+    expect(ask?.buttons[0]).toMatch(/waiIllustrious/);
+    expect(done(open).message.meta?.pictureChoices?.length).toBe(2);
+    const clear = await turn('make an anime picture of Snorlax', d);
+    expect(clear.some((e) => e.type === 'ask')).toBe(false);
+  });
+
+  it('the pick is saved in the chat memory of the chat space, and the next request asks no more', async () => {
+    const m = models('```prompt\nsnorlax\n```');
+    const { mem, files } = memory();
+    const d = { settings: () => SETTINGS, stream: m.stream, imageCatalog: catalog, chatMemory: mem, makeImages: async () => {} } as unknown as ChatAgentDeps;
+    const first = await turn('make a picture of Snorlax', d, chat('unlocked'));
+    const q = done(first).message;
+    const answer = await turn('Realistic — epiCRealismXL-Pure_fix', d, chat('unlocked'), [msg('user', 'make a picture of Snorlax'), q]);
+    expect(answer.some((e) => e.type === 'watch' && /Remembered: you picked epiCRealismXL/.test(e.note))).toBe(true);
+    expect(files.get('unlocked/picture-preferences.md')).toMatch(/picked: model=irl\/epiCRealismXL-Pure_fix.safetensors; loras=; style=realistic; for=Snorlax/);
+    expect(files.has('locked/picture-preferences.md')).toBe(false);
+    const later = await turn('make a picture of Snorlax', d, chat('unlocked'));
+    expect(later.some((e) => e.type === 'ask')).toBe(false);
+  });
+
+  it('"I like this one" saves the last picture\'s model and LoRAs as liked; liked ones come first', () => {
+    expect(likesPicture('I like this one')).toBe(true);
+    expect(likesPicture('this one I like')).toBe(true);
+    expect(likesPicture("I don't like this one")).toBe(false);
+    let body = withPref(undefined, { kind: 'picked', model: checkpoints[1], loras: [], style: 'realistic', for: 'Snorlax', date: '2026-12-12' });
+    body = withPref(body, { kind: 'liked', model: checkpoints[0], loras: ['snorlax.safetensors'], style: 'anime', for: 'Snorlax', date: '2026-12-12' });
+    body = withPref(body, { kind: 'liked', model: checkpoints[0], loras: ['snorlax.safetensors'], style: 'anime', for: 'Snorlax', date: '2026-12-13' });
+    expect(parsePrefs(body)).toHaveLength(2);
+    expect(bestPref(parsePrefs(body), { subject: 'snorlax', installed: checkpoints })).toMatchObject({ kind: 'liked', file: checkpoints[0] });
+    expect(bestPref(parsePrefs(body), { installed: ['other.safetensors'] })).toBeUndefined();
+  });
+});

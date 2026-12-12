@@ -16,12 +16,13 @@ import type { AgentPhase, Chat, PictureRecipe, ChatArtifact, ChatAttachment, Cha
 import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished } from '@hivemind/shared';
 import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
-import { isPhotoModel, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
+import { findModel, isPhotoModel, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
 import { commonTags, echoesPrompt, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
 import { chatRules, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
+import { bestPref, chosenLook, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
 import {
   ASKS_STYLE_SWITCH,
   keepPromptBlocks,
@@ -1735,14 +1736,16 @@ export function creativeAsk(o: {
   picturesMade: number;
   pictureAttached: boolean;
   skills: number;
+  /** R67: false = the old size/style question for pictures (the turn now asks the look question itself). */
+  lookAskedElsewhere?: boolean;
 }): { question: string; buttons: string[]; why: string } | undefined {
   const t = o.text.trim();
   const all = [...o.earlier.slice(-8), t].join('\n');
   if (PICK_FOR_ME.test(t) || SELF_WORK.test(t)) return undefined;
   // A picture-only request (pictures inside code work follow the look of that project or game).
   const wantsPictures = o.plan.action === 'images';
-  // Earlier pictures, an attached picture or a picture skill already set the look.
-  if (wantsPictures && !o.picturesMade && !o.pictureAttached && !o.skills && !SIZE_SET.test(all) && !STYLE_SET.test(all)) {
+  // R67: pictures are asked about by the look question (pictureLookAsk) in the turn itself, not here.
+  if (o.lookAskedElsewhere === false && wantsPictures && !o.picturesMade && !o.pictureAttached && !o.skills && !SIZE_SET.test(all) && !STYLE_SET.test(all)) {
     const counted = countIn(t) !== undefined;
     return {
       why: 'the size and style of the pictures are not settled',
@@ -2354,6 +2357,34 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const asked = !input.job && !cont && lastAssistant?.meta?.askedFor ? lastAssistant.meta : undefined;
     const workText = asked ? `${asked.askedFor}\n\n(Asked what I understood; the user answered: ${text})` : text;
     const lastAsked = !!lastAssistant && (!!lastAssistant.meta?.buttons?.length || /\?\s*$/.test(lastAssistant.text.trim()));
+    // R67: the picture models / LoRAs / styles the user picked or liked (chat memory, this chat's own space).
+    const prefText = () => {
+      try {
+        return deps.chatMemory?.read(ownerId, lock, PREF_FILE);
+      } catch {
+        return undefined;
+      }
+    };
+    const savePref = (p: Omit<PicturePref, 'date'>) => {
+      try {
+        deps.chatMemory?.save(ownerId, lock, { name: PREF_NAME, description: PREF_DESCRIPTION, body: withPref(prefText(), { ...p, date: new Date().toISOString().slice(0, 10) }) });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    // The answer to "Which look should it get?": that model draws, and the pick is remembered.
+    const lookPick = asked?.pictureChoices ? chosenLook(asked.pictureChoices, text) : undefined;
+    const chosenModel = lookPick && lookPick !== 'pick' ? lookPick.model : undefined;
+    if (chosenModel && savePref({ kind: 'picked', model: chosenModel, loras: [], style: styleOfModel(chosenModel), for: namedSubject(asked?.askedFor ?? '') ?? 'pictures' }))
+      yield { type: 'watch', level: 'info', note: `🧠 Remembered: you picked ${chosenModel.split(/[\\/]/).pop()} (${styleOfModel(chosenModel)}) for pictures — it goes first next time.` };
+    // "I like this one" after a picture: its model + LoRAs are saved as liked (chosen first next time, fewer questions).
+    if (!asked && !input.job && !cont && chatPictures.length && likesPicture(text)) {
+      const liked = [...chatPictures].reverse().find((p) => p.recipe?.model);
+      const r = liked?.recipe;
+      if (r && savePref({ kind: 'liked', model: r.model, loras: (r.loras ?? []).map((l) => l.name), style: styleOfModel(r.model), for: r.subject || namedSubject(liked?.prompt ?? '') || 'pictures' }))
+        yield { type: 'watch', level: 'info', note: `🧠 Remembered: you like picture ${liked!.n} (${r.model.split(/[\\/]/).pop()}${r.loras?.length ? ` + ${r.loras.map((l) => l.name.split(/[\\/]/).pop()).join(' + ')}` : ''}) — the next pictures start with it.` };
+    }
     const fallback = heuristicPlan(workText, ctx.skills.length > 0);
     let plan = fallback;
     // Dictated (long, few periods) is only a hint to read carefully — never a reason to ask by itself.
@@ -2578,8 +2609,33 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       return;
     }
 
-    // Creative work asks first (once): the size and style of pictures, what a game should be. Never when the chat
-    // already settled it, after a question, when told to find it out itself, or on a Continue.
+    // R67: a picture request that leaves the look open asks ONE short question first, with the models it would pick as
+    // buttons (best guess first). A clear request (a style, a model, "pick for me"), earlier pictures in this chat, an
+    // attached picture or a known preference: no question, straight to the pictures.
+    if (!input.job && !cont && !asked && !keepGoing && !lastAsked && !retry && (plan.action === 'images' || (picturesOnlyAsk(text) && /\b(pictures?|images?|draw|drawing|photos?)\b/i.test(text))) && !chatPictures.length && !pictures.length && !ctx.skills.length) {
+      const said = [...input.history.filter((m) => m.role === 'user').slice(-8).map((m) => m.text ?? ''), text].join('\n');
+      const cat = deps.imageCatalog ? await deps.imageCatalog(ownerId, text).catch(() => undefined) : undefined;
+      const known = cat ? bestPref(parsePrefs(prefText()), { subject: namedSubject(text), installed: cat.checkpoints }) : parsePrefs(prefText()).length > 0;
+      const open = !STYLE_SET.test(said) && !PICK_FOR_ME.test(said) && !SELF_WORK.test(text) && !(cat && modelNamedIn(said, cat.checkpoints));
+      if (open && !known) {
+        const models = cat
+          ? pictureCandidates({ request: text, asks: text, checkpoints: cat.checkpoints, loras: cat.loras, preferred: settings.images?.preferred, sfw: lock === 'locked', named: namedSubject(text) })
+              .list.filter((s) => s.arch !== 'flux2')
+              .map((s) => s.model)
+          : [];
+        const q = pictureLookAsk({ subject: namedSubject(text), models });
+        yield { type: 'watch', level: 'info', note: '❓ Asking first — the look of the picture is open (anime or realistic, which model). Why: one question beats a picture in the wrong look.' };
+        yield { type: 'ask', question: q.question, buttons: q.buttons };
+        answer = q.question;
+        yield {
+          type: 'done',
+          message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, buttons: q.buttons, askedFor: text.slice(0, 6000), ...(q.choices.length && { pictureChoices: q.choices }) } },
+        };
+        return;
+      }
+    }
+    // Creative work asks first (once): what a game should be (pictures: the R67 look question above). Never when the
+    // chat already settled it, after a question, when told to find it out itself, or on a Continue.
     if (!input.job && !cont && !asked && !keepGoing && !lastAsked) {
       const c = creativeAsk({
         text,
@@ -3212,6 +3268,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (!cat) return undefined;
       const named = namedSubject(request);
       const im = settings.images;
+      // R67: the model the user just picked, else the one they liked (or picked before) goes first.
+      const pref = chosenModel ? undefined : bestPref(parsePrefs(prefText()), { subject: named, installed: cat.checkpoints });
+      const preferred = (chosenModel && findModel(chosenModel, cat.checkpoints)) || pref?.file || im?.preferred;
+      if (pref && !o.given) o.note(`🧠 Starting with the model you ${pref.kind} (${pref.file.split(/[\\/]/).pop()}${pref.for && pref.for !== 'pictures' ? `, for ${pref.for}` : ''})`);
       const candidates = (loras = cat.loras) =>
         pictureCandidates({
           request,
@@ -3221,7 +3281,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           clips: cat.clips,
           vaes: cat.vaes,
           loras,
-          preferred: im?.preferred,
+          preferred,
           agentChooses: im?.agentChooses !== false,
           ...(o.given && { given: o.given }),
           reference: o.reference,

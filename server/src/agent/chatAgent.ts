@@ -274,7 +274,7 @@ export interface ChatAgentDeps {
   /** The tools the agent may call this turn (projects, files, workflows, links). */
   tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; scope?: ProjectScope; pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined }; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
   /** R29: the project this chat works on and how many pictures it already holds. */
-  projectPictures?(ownerId: string, scope: ProjectScope): { name: string; count: number } | undefined;
+  projectPictures?(ownerId: string, scope: ProjectScope, lock?: 'locked' | 'unlocked'): { name: string; count: number } | undefined;
   /** Size in bytes of a model (to tell the user how big a load is), if known. */
   modelSize?(ownerId: string, modelId: string): Promise<number | undefined>;
   /** The chat's own memory (one fact per file + an index): a locked chat sees the locked facts, an unlocked chat both. */
@@ -2927,7 +2927,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R34: no site project: the good pictures this chat already has count instead ("make it six" after 4 good = 2 new,
     // a 4B made 13).
     const sitePictures =
-      (deps.projectPictures ? (() => { try { return deps.projectPictures!(ownerId, projectScope); } catch { return undefined; } })() : undefined) ??
+      (deps.projectPictures ? (() => { try { return deps.projectPictures!(ownerId, projectScope, lock); } catch { return undefined; } })() : undefined) ??
       (chatGood.length ? { name: 'This chat', count: chatGood.length } : undefined);
     const siteFromChatNote = siteFromChat.length
       ? `\n\nTHE PICTURES FOR THIS SITE ALREADY EXIST: the user means the pictures of this chat. Copy pictures ${siteFromChat.join(', ')} into the project with copy_chat_picture (one file each) and use them in the page. Do NOT call make_pictures: no new pictures unless the user asks for new ones.`

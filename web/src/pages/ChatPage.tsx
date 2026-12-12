@@ -9,6 +9,7 @@ import { ChatFilesPanel } from '../chat/ChatFilesPanel';
 import { deleteFolderLine, inChatFolder, inProject, loadChatFolder } from '../chat/chatFolder';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '../notify';
+import { useOnUnlockFlip, useUnlock } from '../unlock';
 import { useIsPhone } from '../phone';
 import { useStored } from '../stored';
 import { MicButton } from '../voice';
@@ -185,6 +186,17 @@ export function ChatPage({ active }: { active: boolean }) {
 
   const loadChats = () => listChats().then(setChats).catch(() => setChats([]));
   const loadTrash = () => listChats(true).then(setTrash).catch(() => setTrash([]));
+  // R65: unlocked chats are listed only while unlock mode is on; when it goes off, an open unlocked chat closes.
+  const unlockState = useUnlock();
+  useOnUnlockFlip((on) => {
+    void loadChats();
+    if (!on && current?.lock === 'unlocked') {
+      setCurrent(null);
+      setMessages([]);
+      setCurrentId('');
+      toast('Unlock mode is off: the unlocked chat is closed (it stays private).', 'info');
+    }
+  });
 
   useEffect(() => {
     if (active && !chats) void loadChats();
@@ -998,9 +1010,17 @@ export function ChatPage({ active }: { active: boolean }) {
               <span className="shrink-0 rounded-full border border-[#30363d] px-2 py-0.5 text-xs text-slate-400">{presetOf(current.preset).label}</span>
               <div className={phone ? 'hm-phone-actions flex w-full items-center justify-between gap-1' : 'ml-auto flex shrink-0 items-center gap-2'}>
                 <button
-                  onClick={() => patchCurrent({ lock: current.lock === 'locked' ? 'unlocked' : 'locked' })}
+                  // R65: the lock goes one way — an unlocked chat stays unlocked (what it holds is private), and unlocking
+                  // needs unlock mode.
+                  onClick={() =>
+                    current.lock === 'unlocked'
+                      ? toast('An unlocked chat stays unlocked (what it holds is private). Start a new chat for a locked one.', 'info')
+                      : !unlockState.unlocked
+                        ? toast('Turn on unlock mode first (🔒 in the top bar), then unlock this chat.', 'info')
+                        : void patchCurrent({ lock: 'unlocked' })
+                  }
                   className={`rounded-full border px-3 py-1 text-xs ${current.lock === 'unlocked' ? 'border-amber-500/50 bg-amber-500/15 text-amber-200' : 'border-[#30363d] text-slate-300'}`}
-                  title={current.lock === 'unlocked' ? 'Unlocked: uncensored models plus your hidden skills, memory and files' : 'Locked: safe for work, normal data only'}
+                  title={current.lock === 'unlocked' ? 'Unlocked (stays unlocked): uncensored models plus your hidden skills, memory and files — private to unlock mode' : 'Locked: no NSFW, normal data only. Click to unlock (needs unlock mode)'}
                   aria-label={current.lock === 'unlocked' ? 'Unlocked' : 'Locked'}
                 >
                   {phone ? (current.lock === 'unlocked' ? '🔓' : '🔒') : current.lock === 'unlocked' ? '🔓 Unlocked' : '🔒 Locked'}

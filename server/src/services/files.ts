@@ -31,6 +31,11 @@ export interface FileUser {
   id: string;
   role: string;
   scope?: unknown;
+  /**
+   * R65: the chat this user acts through. 'unlocked' = an unlocked chat (it sees and makes hidden projects),
+   * 'locked' = a locked chat (it never sees them, even while unlock mode is on). Unset: unlock mode decides.
+   */
+  space?: 'locked' | 'unlocked';
 }
 
 export const seesAllFiles = (u: FileUser) => u.role === 'admin' && !u.scope;

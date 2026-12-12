@@ -50,7 +50,9 @@ export function chatTools(o: {
    */
   pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined };
 }): AgentTool[] {
-  const { user, chat } = o;
+  const { chat } = o;
+  // R65: the tools act through this chat: an unlocked chat sees and makes hidden projects, a locked one never sees them.
+  const user = { ...o.user, space: chat.lock === 'unlocked' ? ('unlocked' as const) : ('locked' as const) };
   // Projects made in this turn are in scope too.
   const made = new Set<string>();
   const inScope = (p: { id: string; name: string }) => !o.scope || made.has(p.id) || projectInScope(p, o.scope);
@@ -66,7 +68,14 @@ export function chatTools(o: {
   };
   // R38: a project name the model made up ("HiveMind") is not a dead end: the one project of this request is used, or —
   // for copying pictures — the chat's own project is made first.
-  const project = (v: unknown, opts: { create?: boolean } = {}) => {
+  const project = (v: unknown, opts: { create?: boolean; write?: boolean } = {}) => {
+    const p = projectFor(v, opts);
+    // R65: an unlocked chat's work stays private: it writes only into hidden projects (made by an unlocked chat).
+    if (opts.write && chat.lock === 'unlocked' && !(p as { hidden?: number | null }).hidden)
+      throw new Error(`"${p.name}" is a normal project, and this chat is unlocked: its work stays private, so it may not write there. Make a new project with create_project (it is private to unlocked mode) and work in that one.`);
+    return p;
+  };
+  const projectFor = (v: unknown, opts: { create?: boolean } = {}) => {
     const raw = str(v, 'the project name');
     let p: ReturnType<typeof findProject>;
     try {
@@ -180,7 +189,7 @@ export function chatTools(o: {
       ),
       label: (a) => `Writing ${String(a.path ?? '')}`,
       run: async (a) => {
-        const p = project(a.project);
+        const p = project(a.project, { write: true });
         const path = str(a.path, 'the file path');
         const content = typeof a.content === 'string' ? a.content : String(a.content ?? '');
         // A snippet written over a whole file (to "change one line") wipes the rest of it: refuse and point at replace_in_file.
@@ -203,7 +212,7 @@ export function chatTools(o: {
       ),
       label: (a) => `Adding to ${String(a.path ?? '')}`,
       run: async (a) => {
-        const p = project(a.project);
+        const p = project(a.project, { write: true });
         const path = str(a.path, 'the file path');
         const add = typeof a.content === 'string' ? a.content : String(a.content ?? '');
         const old = readProjectText(p, path) ?? '';
@@ -228,7 +237,7 @@ export function chatTools(o: {
       ),
       label: (a) => `Changing ${String(a.path ?? '')}`,
       run: async (a) => {
-        const p = project(a.project);
+        const p = project(a.project, { write: true });
         const path = str(a.path, 'the file path');
         const find = str(a.find, 'the old text');
         const repl = typeof a.replace === 'string' ? a.replace : String(a.replace ?? '');
@@ -254,7 +263,7 @@ export function chatTools(o: {
             ),
             label: (a: Record<string, unknown>) => `${(o.writeCode!.model() ?? 'coder').split('/').pop()} writes ${String(a.path ?? '')} (the coding model writes every code file)`,
             run: async (a: Record<string, unknown>, signal: AbortSignal) => {
-              const p = project(a.project);
+              const p = project(a.project, { write: true });
               const path = str(a.path, 'the file path');
               const task = str(a.task, 'the task');
               const old = readProjectText(p, path);
@@ -326,7 +335,7 @@ export function chatTools(o: {
       ),
       label: (a) => (a.pictures !== undefined && a.pictures !== '' ? `Copying pictures ${String(a.pictures)} into ${String(a.project ?? '')}` : `Copying picture ${String(a.picture ?? '')} into ${String(a.project ?? '')}`),
       run: async (a) => {
-        const p = project(a.project, { create: true });
+        const p = project(a.project, { create: true, write: true });
         // Several pictures in one call (the Blastoise site spent 5 model steps copying one picture each, R27).
         const many = pictureNumbers(a.pictures, o.chatPictures.map((x) => x.n));
         let nums = many ?? [Number(a.picture)];
@@ -387,7 +396,7 @@ export function chatTools(o: {
       label: (a) => `${a.move === true ? 'Moving' : 'Copying'} chat file${/,|^all$/i.test(String(a.file ?? '').trim()) ? 's' : ''} ${String(a.file ?? '')} into ${String(a.project ?? '')}`,
       run: async (a) => {
         const { chatFileToProject, listChatFolder } = await import('../services/chatFolder.js');
-        const p = project(a.project, { create: true });
+        const p = project(a.project, { create: true, write: true });
         const raw = str(a.file, 'the chat file (its name or path)');
         const refs = /^all$/i.test(raw) ? listChatFolder(chat.id).map((f) => f.path) : raw.split(/\s*,\s*/).filter(Boolean);
         if (!refs.length) throw new Error('This chat has no files yet');
@@ -432,7 +441,7 @@ export function chatTools(o: {
       run: async (a) => {
         // Reading another of the user's own projects is fine; writing stays in this request's projects.
         const src = find(str(a.from_project, 'the project to copy from'));
-        const p = project(a.project);
+        const p = project(a.project, { write: true });
         const from = typeof a.from === 'string' ? a.from.trim().replace(/^\.?\/+/, '') : '';
         const to = typeof a.to === 'string' ? a.to.trim().replace(/^\.?\/+|\/+$/g, '') : '';
         const files = filesUnder(projectTree(src).map((f) => f.path), from);

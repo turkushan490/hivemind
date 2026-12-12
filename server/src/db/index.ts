@@ -537,6 +537,11 @@ export const MIGRATIONS: string[] = [
   );
   ALTER TABLE error_log ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
   `,
+  `
+  -- R65: a project made by an unlocked chat is hidden: only its owner sees it, and only while unlock mode is on (or
+  -- from an unlocked chat). Locked chats, other users, admins, the Map and shares never see it.
+  ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

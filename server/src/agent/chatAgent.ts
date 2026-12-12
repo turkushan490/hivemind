@@ -39,6 +39,7 @@ import {
   WANTS_NEW_PICTURES,
 } from './pictureRecipe.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
+import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -280,6 +281,8 @@ export interface ChatAgentDeps {
     read(ownerId: string, lock: 'locked' | 'unlocked', file: string): string | undefined;
     save(ownerId: string, lock: 'locked' | 'unlocked', f: { name: string; description: string; body: string }): string;
     forget(ownerId: string, lock: 'locked' | 'unlocked', file: string): boolean;
+    /** R48: add the facts code caught this turn (deduplicated, dated); returns what was really added. */
+    catch?(ownerId: string, lock: 'locked' | 'unlocked', caught: Caught[]): (Caught & { file: string })[];
   };
   /** Archived chats (Archive chats): search the summaries then the full text, and read one whole. */
   chatArchive?: {
@@ -2038,8 +2041,37 @@ async function collect(deps: ChatAgentDeps, ownerId: string, model: string, req:
 /**
  * One streaming chat turn. Yields model/status/thinking/token/verify/redo/image/artifact/stats events and ends with a
  * single `done` (the answer, also when it broke off: then meta.error says why and an `error` event comes first).
+ * R48: after the turn, CODE reads what the user wrote and what worked (pictures that passed, projects
+ * made) and adds the lasting facts to the chat memory itself — before v1.0.87 only the model could save one, and the
+ * small chat models never did. Each saved fact shows as a "Saved to memory" line in the chat.
  */
 export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps): AsyncGenerator<ChatEvent> {
+  const catcher = deps.chatMemory?.catch;
+  if (!catcher || input.job || input.continueFrom) {
+    yield* agentTurn(input, deps);
+    return;
+  }
+  const seen: ChatEvent[] = [];
+  for await (const ev of agentTurn(input, deps)) {
+    if (ev.type === 'done' && !ev.message.meta?.userStopped && !input.signal.aborted) {
+      try {
+        const modelSaved = seen.some((e) => e.type === 'tool' && e.status === 'done' && /^Remembering:/.test(e.name));
+        const caught = [...catchFromUser(input.message.text), ...catchFromEvents(seen)].filter((c) => !(modelSaved && c.kind === 'note'));
+        if (caught.length) {
+          const lock = input.chat.lock === 'unlocked' ? 'unlocked' : 'locked';
+          for (const c of catcher(input.ownerId, lock, caught).slice(0, 6))
+            yield { type: 'tool', name: `Saved to memory: ${c.line.length > 90 ? `${c.line.slice(0, 89)}…` : c.line}`, status: 'done', detail: c.file, link: `/?tab=memory&chatmem=${lock}&fact=${encodeURIComponent(c.file)}` };
+        }
+      } catch {
+        /* the memory never breaks a turn */
+      }
+    }
+    if (ev.type !== 'token' && ev.type !== 'thinking') seen.push(ev);
+    yield ev;
+  }
+}
+
+async function* agentTurn(input: ChatTurnInput, deps: ChatAgentDeps): AsyncGenerator<ChatEvent> {
   const { chat } = input;
   // R41: "stop" / "cancel" / "wait" / "that's enough" is never a new task: whatever this chat still runs (an answer, its
   // picture jobs that outlived their turn) stops now, and the reply is one line. No planner, no model, no tools, so no

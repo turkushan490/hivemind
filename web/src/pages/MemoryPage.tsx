@@ -3,6 +3,7 @@ import { api } from '../api';
 import { toast } from '../notify';
 import { useUnlock } from '../unlock';
 import { ChatMemoryPanel } from '../components/ChatMemoryPanel';
+import { ExtractToMemory } from '../components/ExtractToMemory';
 
 interface MemFile {
   path: string;
@@ -235,6 +236,8 @@ interface ArchivedChat {
 /** Memory → Archived chats: every archived chat (summary to read, Restore to bring it back whole). */
 function ArchivedChats({ hidden, onOpen, onRestored }: { hidden: boolean; onOpen: (path: string) => void; onRestored: () => void }) {
   const [list, setList] = useState<ArchivedChat[] | null>(null);
+  // R49: "Extract to memory" for all archived chats, or one chat (ids); run bumps to start a new run.
+  const [extract, setExtract] = useState<{ ids?: string[]; run: number } | null>(null);
   const load = useCallback(
     () => api<{ chats: ArchivedChat[] }>(`/api/chat-archive${hidden ? '?space=unlocked' : ''}`, { quiet: true }).then((r) => setList(r.chats)).catch(() => setList([])),
     [hidden],
@@ -255,7 +258,13 @@ function ArchivedChats({ hidden, onOpen, onRestored }: { hidden: boolean; onOpen
       <div className="flex flex-wrap items-baseline gap-2">
         <h3 className="font-semibold">🗄 {hidden ? 'Archived unlocked chats' : 'Archived chats'}</h3>
         <span className="text-xs text-slate-400">Archive chats from the chat list (🗄 Archive). Each keeps a summary here and the whole chat compressed; the chat can look things up in them.</span>
+        {!!list?.length && (
+          <button className="btn-ghost text-xs text-sky-300" title="Read the archived chats and pull out what is worth keeping (preferences, corrections, what worked) into the chat memory" onClick={() => setExtract((e) => ({ run: (e?.run ?? 0) + 1 }))}>
+            🧠 Extract to memory
+          </button>
+        )}
       </div>
+      {extract && <ExtractToMemory space={hidden ? 'unlocked' : 'locked'} ids={extract.ids} run={extract.run} onClose={() => setExtract(null)} />}
       {list === null ? (
         <p className="text-sm text-slate-500">Loading…</p>
       ) : list.length === 0 ? (
@@ -263,14 +272,15 @@ function ArchivedChats({ hidden, onOpen, onRestored }: { hidden: boolean; onOpen
       ) : (
         <ul className="space-y-1.5">
           {list.map((c) => (
-            <li key={c.path} className="flex items-center gap-2 rounded border border-[#30363d] px-3 py-2">
-              <div className="min-w-0 flex-1">
+            <li key={c.path} className="flex flex-wrap items-center gap-2 rounded border border-[#30363d] px-3 py-2">
+              <div className="min-w-0 flex-1 basis-48">
                 <div className="truncate text-sm">{c.title}</div>
                 <div className="truncate text-xs text-slate-500">
                   {c.messages} messages · started {c.createdAt.slice(0, 10)} · archived {c.archivedAt.slice(0, 10)} · {c.path}
                 </div>
               </div>
               <button className="btn-ghost text-xs" onClick={() => onOpen(c.path)}>Summary</button>
+              <button className="btn-ghost text-xs text-sky-300" title="Pull what is worth keeping out of this chat into the chat memory" onClick={() => setExtract((e) => ({ ids: [c.id], run: (e?.run ?? 0) + 1 }))}>🧠 Extract</button>
               <button className="btn-ghost text-xs text-emerald-300" onClick={() => void restore(c)}>↩ Restore</button>
             </li>
           ))}

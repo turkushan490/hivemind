@@ -328,6 +328,29 @@ export function readArchived(ownerId: string, lock: 'locked' | 'unlocked', idOrP
   return `${summary}\n\n---\nFULL CHAT\n\n${text.length > max ? `${text.slice(0, max)}\n…(cut)` : text}`;
 }
 
+/** R49: one archived chat in one space, in parts: its summary, what the user wrote, and the assistant's events. */
+export function archivedParts(ownerId: string, space: Space, idOrPath: string): { a: ArchivedChat; summary: string; userTexts: string[]; events: ChatEvent[] } | undefined {
+  const f = findArchived(ownerId, [space], idOrPath);
+  if (!f) return undefined;
+  const base = memoryRoot(ownerId, space);
+  let summary = '';
+  try {
+    summary = readFileSync(join(base, f.a.path), 'utf8');
+  } catch {}
+  const userTexts: string[] = [];
+  const events: ChatEvent[] = [];
+  for (const r of parseGz(join(base, f.a.gz))) {
+    if (r.kind !== 'message') continue;
+    if (r.role === 'user') userTexts.push(String(r.text ?? ''));
+    else if (r.role === 'assistant')
+      try {
+        const ev = typeof r.events === 'string' ? JSON.parse(r.events || '[]') : r.events;
+        if (Array.isArray(ev)) events.push(...(ev as ChatEvent[]));
+      } catch {}
+  }
+  return { a: f.a, summary, userTexts, events };
+}
+
 // ---- Restoring --------------------------------------------------------------------------------------------------------
 
 /**

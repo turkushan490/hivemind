@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../config.js';
+import { CATCH_FILES, datedLine, dedupCaught, type CatchKind, type Caught } from './memoryCatch.js';
 
 export type ChatMemorySpace = 'locked' | 'unlocked';
 export interface ChatMemoryFact {
@@ -103,6 +104,33 @@ export function memoryIndex(userId: string, lock: 'locked' | 'unlocked'): string
     .flatMap((s) => listFacts(userId, s).map((f) => `- ${f.file}${lock === 'unlocked' ? ` (${s})` : ''}: ${f.name}${f.description ? ` — ${f.description}` : ''}`))
     .slice(0, 200)
     .join('\n');
+}
+
+/** Every saved line a chat of this lock can see (to dedup new facts against). */
+export function knownLines(userId: string, lock: 'locked' | 'unlocked'): string[] {
+  return readableSpaces(lock).flatMap((s) => listFacts(userId, s).flatMap((f) => [f.name, ...f.body.split('\n')].map((l) => l.trim()).filter(Boolean)));
+}
+
+/** At most this many dated lines per kind file: the oldest go first. */
+const MAX_LINES = 80;
+
+/**
+ * R48: add caught facts as dated lines to their kind's file in this space (preferences.md, corrections.md, …), after
+ * dropping repeats and secrets. Returns what was really added.
+ */
+export function addCaught(userId: string, space: ChatMemorySpace, caught: Caught[], seen: string[] = knownLines(userId, space), at = new Date()): (Caught & { file: string })[] {
+  const fresh = dedupCaught(caught, seen);
+  const added: (Caught & { file: string })[] = [];
+  for (const kind of Object.keys(CATCH_FILES) as CatchKind[]) {
+    const mine = fresh.filter((c) => c.kind === kind);
+    if (!mine.length) continue;
+    const meta = CATCH_FILES[kind];
+    const old = readFact(userId, space, meta.file);
+    const lines = [...(old?.body.split('\n').filter((l) => l.trim()) ?? []), ...mine.map((c) => datedLine(c.line, at))].slice(-MAX_LINES);
+    saveFact(userId, space, { name: meta.name, description: meta.description, body: lines.join('\n'), file: meta.file });
+    added.push(...mine.map((c) => ({ ...c, file: meta.file })));
+  }
+  return added;
 }
 
 const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();

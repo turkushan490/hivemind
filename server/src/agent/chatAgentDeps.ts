@@ -1,7 +1,7 @@
 // Real wiring for the chat agent (chatAgent.ts stays pure and testable; this module holds the DB/provider imports).
 // Locked chats only ever see normal data; an unlocked chat of an unlocked owner may also use their locked skills,
 // hidden memory and hidden files — exactly like a hidden workflow's run.
-import { forgetFact, memoryIndex, readableSpaces, readFact, saveFact } from '../services/chatMemory.js';
+import { addCaught, forgetFact, knownLines, memoryIndex, readableSpaces, readFact, saveFact } from '../services/chatMemory.js';
 import { readArchived, searchArchive } from '../services/chatArchive.js';
 import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
@@ -509,6 +509,8 @@ const chatMemory: NonNullable<ChatAgentDeps['chatMemory']> = {
   },
   save: (ownerId, lock, f) => saveFact(ownerId, lock, f).file,
   forget: (ownerId, lock, file) => readableSpaces(lock).some((s) => forgetFact(ownerId, s, file)),
+  // R48: facts code caught this turn, saved in the chat's own space (deduplicated against all it can see).
+  catch: (ownerId, lock, caught) => addCaught(ownerId, lock, caught, knownLines(ownerId, lock)),
 };
 
 export function defaultChatDeps(): ChatAgentDeps {

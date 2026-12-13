@@ -17,6 +17,7 @@ import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText,
 import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
 import { findModel, isPhotoModel, loraSubject, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
+import { cardLookTags, cardNote, cardText, cardTriggers, dropClashes, fixFromCard, styleWithCards, type LoraCard } from './loraCard.js';
 import { commonTags, echoesPrompt, hasOthers, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
@@ -275,6 +276,8 @@ export interface ChatAgentDeps {
   probeTools?(ownerId: string, model: string, o: { think?: boolean | 'high'; signal?: AbortSignal }): Promise<boolean | undefined>;
   /** A LoRA's base model and trigger words. */
   loraInfo?(ownerId: string, name: string): Promise<string>;
+  /** R74: a LoRA's Civitai card (trigger words, weight, examples), cached; undefined when it has no Civitai page. */
+  loraCard?(ownerId: string, name: string, o: { sfw: boolean; versionId?: number; modelId?: number; signal?: AbortSignal }): Promise<import('./loraCard.js').LoraCard | undefined>;
   designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
   loopGuard?(): LoopChecker;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
@@ -3328,6 +3331,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       refSet = { subject: got.subject, paths: got.paths, common: known?.common ?? [], prompt: known ? promptFromTags(got.subject, known.common, { sfw }) : '' };
       note(`Comparing with the ${got.paths.length} reference pictures of ${got.subject} saved in this chat earlier`);
     };
+    /** R74: the character LoRA's look tags count like tags most references share (R71: only the character's look). */
+    const withCardLook = (common: CommonTag[] | undefined): CommonTag[] | undefined => {
+      if (!cardLook.length) return common;
+      const have = new Set((common ?? []).map((c) => c.tag));
+      return [...(common ?? []), ...cardLook.filter((t) => !have.has(t)).map((tag) => ({ tag, share: 0.75, score: 0.9 }))];
+    };
     const checkPicturesNow = async (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void): Promise<PictureVerdict[]> => {
       if (signal.aborted || !pics.length) return pics.map(() => ({ problems: [] }));
       if (gpuAnswer === 'skip') return pics.map(() => ({ ok: true, problems: [], skipped: true }));
@@ -3376,7 +3385,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const named = [subject, refSet?.subject, `${p.prompt ?? ''} ${text}`].find((x) => x && namedSubject(x));
         // R71: a human or a second subject in the picture's prompt or request: "solo"/"no humans" are no faults.
         const others = hasOthers(`${p.prompt ?? ''} ${subject} ${p.recipe?.subject ?? ''}`);
-        const lv = judgeLocal(out.results[i] ?? {}, { common: refSet?.common, sfw, others, subject: named || subject || refSet?.subject, loras: picLoras.get(p.n), ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
+        const lv = judgeLocal(out.results[i] ?? {}, { common: withCardLook(refSet?.common), sfw, others, subject: named || subject || refSet?.subject, loras: picLoras.get(p.n), ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
         note(verdictLine(p.n, lv), lv.ok === false);
         if (lv.doubt) doubt.push(i);
         verdicts.push({ ...(lv.ok !== undefined && { ok: lv.ok }), problems: lv.problems, ...(!lv.textOnly && { score: lv.score }), ...(lv.seen && { seen: lv.seen }), by: 'local' });
@@ -3572,6 +3581,27 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     };
     // What the picture checks taught this turn: every next picture (also of a later job) starts with it.
     const pictureFix = { prompt: new Set<string>(), negative: new Set<string>() };
+    // R74: the LoRA cards of this turn (by LoRA name), the Civitai ids of LoRAs downloaded in it, and the look tags of
+    // the running job's character LoRA (the picture check counts them like the references' shared tags).
+    const cards = new Map<string, LoraCard>();
+    const cardTried = new Set<string>();
+    const cardIds = new Map<string, { versionId?: number; modelId?: number }>();
+    let cardLook: string[] = [];
+    const cardsFor = async (names: string[], note: (t: string, warn?: boolean) => void, request: string) => {
+      if (!deps.loraCard) return;
+      for (const name of [...new Set(names)].slice(0, 4)) {
+        if (cardTried.has(name) || signal.aborted) continue;
+        cardTried.add(name);
+        const c = await deps.loraCard(ownerId, name, { sfw, signal, ...cardIds.get(name) }).catch((e: Error) => {
+          if (!signal.aborted) note(`LoRA card of ${name.split(/[\\/]/).pop()}: Civitai could not be read (${errText(e).slice(0, 160)}) — using the LoRA without it`, true);
+          return undefined;
+        });
+        if (c) {
+          cards.set(name, c);
+          note(cardNote(c, request));
+        }
+      }
+    };
     /**
      * No model named: the LoRA that fits the subject and a checkpoint of its family (never FLUX by default). A named
      * character no installed LoRA fits: one is looked for on Civitai / Hugging Face first.
@@ -3616,6 +3646,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         });
         if (got) {
           o.note(`Downloaded LoRA ${got.name.split('/').pop()} (${(got.sizeBytes / 1024 ** 2).toFixed(0)} MB) from ${got.page}${got.triggers.length ? ` — trigger words: ${got.triggers.join(', ')}` : ''}`);
+          if (got.versionId || got.modelId) cardIds.set(got.name, { ...(got.versionId && { versionId: got.versionId }), ...(got.modelId && { modelId: got.modelId }) });
           auto = candidates([...cat.loras, { name: got.name, family: got.family, triggers: got.triggers }]);
         } else if (!signal.aborted) o.note(`No ${fam} LoRA for "${auto.missing}" found on Civitai or Hugging Face`);
       }
@@ -3626,6 +3657,26 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (bad.length && bad.length < auto.list.length) {
           auto = { ...auto, list: [...auto.list.filter((x) => !bad.includes(x)), ...bad] };
           o.note(`🧠 Not starting with ${[...new Set(bad.map((x) => x.model.split(/[\\/]/).pop()))].join(', ')} — you gave it 👎`);
+        }
+      }
+      // R74: the LoRAs it will use get their Civitai card: the recommended weight, the examples' steps/CFG, and ALL the
+      // trigger words of the character's look (not the 2 most used training tags).
+      const usedLoras = [...new Set((o.given ? [o.given] : auto.list.slice(0, 3)).flatMap((x) => (x.loras ?? []).map((l) => l.name)))];
+      if (usedLoras.length) {
+        await cardsFor(usedLoras, o.note, request);
+        if (cards.size && !o.given) {
+          const changed = new Set<string>();
+          const withCards = (x: import('./chatImages.js').PictureStyle) => {
+            const r = styleWithCards(x, cards, { sfw });
+            for (const c of r.changes) changed.add(c);
+            return r.style;
+          };
+          auto = { ...auto, list: auto.list.map(withCards), ...(auto.style && { style: withCards(auto.style) }) };
+          const [main, helper] = (auto.list[0] ?? auto.style)?.loras ?? [];
+          const mainCard = main && cards.get(main.name);
+          const helperCard = helper && cards.get(helper.name);
+          if (mainCard) auto = { ...auto, triggers: [...new Set([...cardTriggers(mainCard, request), ...(helperCard ? cardTriggers(helperCard, request).slice(0, 3) : auto.triggers.slice(2))])] };
+          if (changed.size) o.note(`From the LoRA card: ${[...changed].join(', ')}`);
         }
       }
       o.note(`🎨 ${o.given ? `${styleLabel(o.given)} as asked` : auto.note}${auto.list.length > 1 ? ` (if it fails: ${auto.list.slice(1, 3).map(styleLabel).join(', ')})` : ''}`);
@@ -3658,6 +3709,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       /** R75: "Make them anyway": no test-picture gate (every picture is still checked). */
       skipTest?: boolean;
     }) => {
+      // R74: the character LoRA's card: its trigger words in every prompt (tags that fight them out), its look tags for
+      // the picture check, and it is read first when a picture is wrong.
+      const cardRequest = `${o.subject} ${o.prompts.join(' ')}`;
+      await cardsFor((o.style?.loras ?? []).map((l) => l.name), o.note, cardRequest);
+      const mainCard = o.style?.loras?.[0] ? cards.get(o.style.loras[0].name) : undefined;
+      const jobTriggers = mainCard ? [...new Set([...cardTriggers(mainCard, cardRequest), ...o.triggers])] : o.triggers;
+      const jobPrompts = mainCard ? o.prompts.map((p) => dropClashes(p, jobTriggers)) : o.prompts;
+      cardLook = mainCard ? cardLookTags(mainCard, cardRequest) : [];
       const render = (prompt: string, st: import('./chatImages.js').PictureStyle | undefined, remakeOf?: number) =>
         new Promise<ChatPicture>((resolve, reject) => {
           let got: ChatPicture | undefined;
@@ -3748,8 +3807,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       };
       try {
         return await runPictureJob(
-          { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix, sfw, others: hasOthers(`${o.subject} ${o.prompts.join(' ')}`), ...(o.skipTest && { skipTest: true }) },
-          { render, renderMany, check, ...(checkAll && { checkAll, together: () => checkTogether(o.note) }), note: o.note, fallback, signal, ...(o.onLearned && { learned: o.onLearned }) },
+          { prompts: jobPrompts, style: o.style, triggers: jobTriggers, fix: pictureFix, sfw, others: hasOthers(`${o.subject} ${o.prompts.join(' ')}`), ...(o.skipTest && { skipTest: true }) },
+          {
+            render,
+            renderMany,
+            check,
+            ...(checkAll && { checkAll, together: () => checkTogether(o.note) }),
+            note: o.note,
+            fallback,
+            signal,
+            ...(o.onLearned && { learned: o.onLearned }),
+            cardFix: (st, prompt) => fixFromCard(st, prompt, st?.loras?.[0] ? cards.get(st.loras[0].name) : undefined, cardRequest),
+          },
         );
       } finally {
         beside = false;
@@ -4091,7 +4160,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                   },
                 },
                 label: (a: Record<string, unknown>) => `Reading LoRA ${String(a.name ?? '').split('/').pop()}`,
-                run: async (a: Record<string, unknown>) => ({ text: await deps.loraInfo!(ownerId, String(a.name ?? '').trim()) }),
+                run: async (a: Record<string, unknown>) => {
+                  const text = await deps.loraInfo!(ownerId, String(a.name ?? '').trim());
+                  // R74: its Civitai card too (all trigger words, weight, example prompts and settings).
+                  const name = text.split('\n')[0];
+                  const card = deps.loraCard ? await deps.loraCard(ownerId, name, { sfw, signal }).catch(() => undefined) : undefined;
+                  if (card) bgEvents.push({ type: 'watch', level: 'info', note: cardNote(card) });
+                  return { text: card ? `${text}\n${cardText(card, sfw)}` : text };
+                },
               },
             ]
           : []),

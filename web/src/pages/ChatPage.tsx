@@ -747,26 +747,28 @@ export function ChatPage({ active }: { active: boolean }) {
 
   // R73: 👍/👎 per picture: the stored votes of the chat, with the ones just given on top (null = taken back).
   const votes = useMemo(() => {
-    const m = votesOf(messages.flatMap((x) => (x.role === 'assistant' ? (x.events ?? []) : [])));
+    // R76: also the running turn's votes (a page that attached again after a reload sees them before the save).
+    const m = votesOf([...messages.flatMap((x) => (x.role === 'assistant' ? (x.events ?? []) : [])), ...(live ?? [])]);
     for (const [p, v] of myVotes) {
       if (v) m.set(p, v);
       else m.delete(p);
     }
     return m;
-  }, [messages, myVotes]);
+  }, [messages, myVotes, live]);
   const onVote = useCallback(
     (path: string, vote: PictureVote | 'none', why?: string) => {
       const id = current?.id;
       if (!id) return;
-      const before = votes.get(path) ?? null;
       setMyVotes((m) => new Map(m).set(path, vote === 'none' ? null : { vote, ...(why && { why }) }));
       void votePicture(id, path, vote, why)
         .then((r) => {
-          if (r.saved && vote === 'up') toast(r.saved.replace(/^🧠\s*/, ''), 'ok');
+          if (r.note) toast(r.note, 'info');
+          else if (r.saved && vote === 'up') toast(r.saved.replace(/^🧠\s*/, ''), 'ok');
         })
-        .catch(() => setMyVotes((m) => new Map(m).set(path, before)));
+        // R76: the vote stays shown; a failed save says so calmly (no red error) and keeps the choice on the page.
+        .catch(() => toast('Your vote could not be saved right now — it is still shown here; try again in a moment.', 'info'));
     },
-    [current?.id, votes],
+    [current?.id],
   );
   if (chats === null) return <div ref={root} />;
   const model = current?.attachments.find((a) => a.kind === 'model');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractCode, longContext, runCodeTests, TOOL_TASKS } from '../src/agent/modelBench.js';
+import { extractCode, judgeDecisions, judgeInstructions, judgePlan, longContext, nightlyBenchTick, planSteps, resetNightlyBench, runCodeTests, summarize, toolWhy, TOOL_TASKS, untested, type BenchResult } from '../src/agent/modelBench.js';
 
 describe('Model test', () => {
   it('runs the model code against the tests in a sandbox', () => {
@@ -26,5 +26,76 @@ describe('Model test', () => {
       { name: 'write_file', args: { path: 'src/a.js', content: 'export const a = 1;' } },
       { name: 'write_file', args: { path: 'src/b.js', content: 'export const b = 2;' } },
     ])).toBe(1);
+  });
+
+  it('R84: judges a step plan against its checklist, case by case', () => {
+    const good = '1. Generate the 6 pictures\n2. Write index.html with a gallery of them\n3. Test that every picture loads (no 404)';
+    expect(planSteps(good)).toHaveLength(3);
+    expect(judgePlan('normal', good).every((c) => c.ok)).toBe(true);
+    const bad = judgePlan('normal', '1. Write index.html\n2. Generate the pictures');
+    expect(bad.find((c) => /before the page/.test(c.name))!.ok).toBe(false);
+    expect(judgePlan('hard', 'no steps here').every((c) => !c.ok && /no numbered steps/.test(c.why))).toBe(true);
+    const mig = '1. Make a backup of the database\n2. ALTER TABLE users ADD COLUMN email\n3. Check the row count matches\n4. If it fails, restore the backup (rollback)';
+    expect(judgePlan('hard', mig).every((c) => c.ok)).toBe(true);
+  });
+
+  it('R84: decisions and instruction rules say which one was wrong and why', () => {
+    const d = judgeDecisions('easy', '1. chat\n2. code\n3. search\n4. search');
+    expect(d.map((c) => c.ok)).toEqual([true, true, false, true]);
+    expect(d[2].why).toBe('said search');
+    expect(judgeInstructions('easy', 'red green blue').every((c) => c.ok)).toBe(true);
+    expect(judgeInstructions('easy', 'Red, green and blue.').filter((c) => !c.ok)).toHaveLength(3);
+    expect(judgeInstructions('normal', '{"city": "Tokyo", "country": "Japan"}').every((c) => c.ok)).toBe(true);
+    expect(judgeInstructions('normal', '```json\n{"city": "Tokyo"}\n```')[0].ok).toBe(false);
+    expect(judgeInstructions('hard', '- Turn off the heating at night\n- Use a power strip\n- Wash at 30 degrees\n- Close the curtains\nDONE').every((c) => c.ok)).toBe(true);
+  });
+
+  it('R84: tool results say which tool was expected and what was called', () => {
+    expect(toolWhy('hard', [{ name: 'write_file', args: { path: 'src/a.js', content: 'export const a = 1;' } }])).toMatch(/multi-tool: only 1 write_file call/);
+    expect(toolWhy('normal', [{ name: 'read_file', args: { path: 'todo.md' } }])).toMatch(/wrong path/);
+    expect(toolWhy('easy', [{ name: 'search_web', args: { query: 'x' } }])).toMatch(/expected write_file, called search_web/);
+  });
+
+  it('R84: strengths and weaknesses lines for the agent', () => {
+    const r = summarize({
+      tool: 'native',
+      tps: 50,
+      loadMs: 5000,
+      scores: {
+        memory: { pct: 100, ms: 1, note: '', sample: '' },
+        tools: { pct: 75, ms: 1, note: '', sample: '', cases: [{ name: 't', ok: false, why: 'multi-tool: only 1 write_file call in one answer (wanted 2): x' }] },
+        planning: { pct: 25, ms: 1, note: '', sample: '', cases: [{ name: 'p', ok: false, why: 'missing (2 steps)' }] },
+      },
+    });
+    expect(r.strengths).toEqual(expect.arrayContaining(['strong at memory (earlier turns) (100%)', 'fast (50 tok/s)']));
+    expect(r.weaknesses.join('|')).toMatch(/weak at planning \(25%\): missing/);
+    expect(r.weaknesses).toContain('fails multi-tool calls (several calls in one answer)');
+    expect(summarize({ tool: 'text', tps: 5, loadMs: null, scores: { tools: { pct: 20, ms: 1, note: '', sample: '' } } }).weaknesses).toEqual(expect.arrayContaining(['prints tool calls as text instead of calling them', 'slow (5 tok/s)']));
+  });
+
+  it('R84: the nightly run tests only new or changed models, once a night, never while busy', async () => {
+    const full = (model: string, stamp: string): BenchResult => ({ model, at: '2026-12-01', difficulty: 'normal', loadMs: null, firstMs: 1, tps: 10, totalMs: 1, pct: 80, stamp, scores: Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions'].map((b) => [b, { pct: 80, ms: 1, note: '', sample: '' }])) });
+    const results = [full('o/same', 's1'), full('o/changed', 'old')];
+    expect(untested({ 'o/same': 's1', 'o/changed': 'new', 'o/new': 'x' }, results)).toEqual(['o/changed', 'o/new']);
+    const started: string[][] = [];
+    let busy = true;
+    let open = true;
+    const deps = {
+      open: () => open,
+      night: () => 'n1',
+      busy: async () => busy,
+      owner: () => ({ id: 'u1', username: 'a', role: 'admin' }) as never,
+      models: async () => ({ 'o/x': 's' }),
+      start: async (_u: unknown, o: { models?: string[] }) => void started.push(o.models ?? []),
+    };
+    resetNightlyBench();
+    expect(await nightlyBenchTick(deps)).toEqual([]); // a chat / ComfyUI job runs
+    busy = false;
+    open = false;
+    expect(await nightlyBenchTick(deps)).toEqual([]); // outside the window
+    open = true;
+    expect(await nightlyBenchTick(deps)).toEqual(['o/x']);
+    expect(await nightlyBenchTick(deps)).toEqual([]); // once a night
+    expect(started).toEqual([['o/x']]);
   });
 });

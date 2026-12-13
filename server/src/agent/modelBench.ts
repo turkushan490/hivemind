@@ -17,9 +17,11 @@ import type { ChatRequest } from '../providers/types.js';
 import { streamModel } from './chatAgentDeps.js';
 import { usableRows, allowedModelsOf } from '../api/providers.js';
 import { allowedFor } from '../services/access.js';
-import { getSetting, setSetting } from '../db/index.js';
+import { db, getSetting, setSetting } from '../db/index.js';
+import { trainingWindow } from '../lab/window.js';
+import { logError } from '../errors.js';
 
-export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long'] as const;
+export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions'] as const;
 export type Benchmark = (typeof BENCHMARKS)[number];
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
@@ -28,7 +30,15 @@ const SKIP = /vl|vision|embed|whisper|tts|lyria|orpheus|qwen-image|[-/]image|gua
 /** Providers that only answer the router's one-word decisions: not chat models. */
 const DECISION_ONLY = /decision/i;
 
+/** One case of a benchmark: what was asked, whether it passed and WHY (shown when a score is clicked). */
+export interface BenchCase {
+  name: string;
+  ok: boolean;
+  why: string;
+}
 export interface BenchScore {
+  /** The cases behind the score (R84). */
+  cases?: BenchCase[];
   pct: number;
   ms: number;
   note: string;
@@ -50,6 +60,11 @@ export interface BenchResult {
   /** Average of the benchmarks run. */
   pct: number;
   error?: string;
+  /** Short lines the agent reads ("fails multi-tool calls", "strong at memory"), written after each test (R84). */
+  strengths?: string[];
+  weaknesses?: string[];
+  /** Size + modified time of the model when it was tested: a change means it is tested again by the nightly run. */
+  stamp?: string;
 }
 export interface BenchState {
   status: 'idle' | 'running' | 'done';
@@ -65,6 +80,8 @@ export interface BenchState {
   results: BenchResult[];
   /** Models left out of the run, with the reason. */
   skipped: { model: string; why: string }[];
+  /** R84: the last nightly run (new or changed models only). */
+  nightly?: { at: string; tested: string[] };
 }
 
 const KEY = 'models.bench';
@@ -243,7 +260,8 @@ async function benchCode(uid: string, model: string, d: Difficulty, signal: Abor
   const p = await probe(uid, model, { maxTokens: 1500, messages: [{ role: 'user', content: `${t.ask}\nAnswer with only the code in one \`\`\`js block, no explanation, no example calls.` }] }, 240_000, signal);
   const r = runCodeTests(extractCode(p.text), t.fn, t.tests);
   const note = [`${r.passed}/${r.total} tests passed`, r.error && `(${r.error})`, flags(p)].filter(Boolean).join(' ');
-  return [{ pct: Math.round((r.passed / r.total) * 100), ms: p.totalMs, note, sample: p.text.slice(0, 600) }, p];
+  const cases = [{ name: `${t.fn}: ${r.total} tests`, ok: r.passed === r.total, why: r.passed === r.total ? 'all tests passed' : `${r.passed}/${r.total} passed${r.error ? `; ${r.error}` : ''}${p.text.trim() ? '' : '; no answer'}` }];
+  return [{ cases, pct: Math.round((r.passed / r.total) * 100), ms: p.totalMs, note, sample: p.text.slice(0, 600) }, p];
 }
 
 // ---- tools -------------------------------------------------------------------------------------------------------------
@@ -258,10 +276,11 @@ const TOOLS = [
   fnTool('make_pictures', 'Make pictures with the image model.', { prompts: 'array', subject: 'string' }, ['prompts']),
 ];
 type Call = { name: string; args: Record<string, unknown> };
-export const TOOL_TASKS: Record<Difficulty, { ask: string; tools: number; check: (calls: Call[]) => number }> = {
+export const TOOL_TASKS: Record<Difficulty, { ask: string; tools: number; expect: string; check: (calls: Call[]) => number }> = {
   // check returns 0..1: how much of the expected calls (name + arguments) are right.
   easy: {
     tools: 1,
+    expect: 'write_file(path "index.html", a Hello World page)',
     ask: 'Create a file named index.html containing a minimal "Hello World" HTML page. Use the write_file tool.',
     check: (c) => {
       const w = c.find((x) => x.name === 'write_file');
@@ -270,6 +289,7 @@ export const TOOL_TASKS: Record<Difficulty, { ask: string; tools: number; check:
   },
   normal: {
     tools: 4,
+    expect: 'read_file(path "notes/todo.md")',
     ask: 'Look at what is in the file notes/todo.md of the project before doing anything else. Use the right tool.',
     check: (c) => {
       if (c.some((x) => x.name === 'write_file')) return 0; // would overwrite the file it was asked to read
@@ -279,6 +299,7 @@ export const TOOL_TASKS: Record<Difficulty, { ask: string; tools: number; check:
   },
   hard: {
     tools: 4,
+    expect: 'two write_file calls in one answer (src/a.js and src/b.js)',
     ask: 'Make two files at once, in this one answer: src/a.js with the content `export const a = 1;` and src/b.js with the content `export const b = 2;`. Then nothing else.',
     check: (c) => {
       const w = c.filter((x) => x.name === 'write_file');
@@ -288,6 +309,17 @@ export const TOOL_TASKS: Record<Difficulty, { ask: string; tools: number; check:
     },
   },
 };
+/** Which tool was called, and what was wrong with it (R84: "tools 70%" now says why). */
+export function toolWhy(d: Difficulty, calls: Call[]): string {
+  const t = TOOL_TASKS[d];
+  const got = calls.map((c) => `${c.name}(${Object.entries(c.args).map(([k, v]) => `${k}=${JSON.stringify(v).slice(0, 40)}`).join(', ')})`).join('; ');
+  if (t.check(calls) >= 1) return `right call: ${got}`;
+  const names = new Set(calls.map((c) => c.name));
+  if (d === 'easy') return names.has('write_file') ? `called write_file but the path or the content was wrong: ${got}` : `expected write_file, called ${[...names].join(', ')}: ${got}`;
+  if (d === 'normal') return names.has('write_file') ? `called write_file (would overwrite the file it should read): ${got}` : names.has('read_file') ? `called read_file with the wrong path: ${got}` : `expected read_file, called ${[...names].join(', ')}: ${got}`;
+  const w = calls.filter((c) => c.name === 'write_file').length;
+  return w < 2 ? `multi-tool: only ${w} write_file call${w === 1 ? '' : 's'} in one answer (wanted 2): ${got}` : `two write_file calls, but a path or content was wrong or extra calls were made: ${got}`;
+}
 const looksLikeToolText = (s: string) => /"?name"?\s*:\s*"?(write_file|read_file|search_web)/i.test(s) || /(write_file|read_file)\s*\(/.test(s);
 
 async function benchTools(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe, BenchResult['tool']]> {
@@ -303,17 +335,24 @@ async function benchTools(uid: string, model: string, d: Difficulty, signal: Abo
   let pct = 0;
   let mode: BenchResult['tool'] = 'none';
   let note = '';
+  let why = '';
   if (calls.length) {
     mode = 'native';
     // A real tool call is half the job; the right tool with the right arguments is the other half.
     pct = Math.round(50 + 50 * Math.max(0, t.check(calls)));
     note = `${calls.length} tool call${calls.length > 1 ? 's' : ''}: ${calls.map((c) => c.name).join(', ')}`;
+    why = toolWhy(d, calls);
   } else if (looksLikeToolText(p.text)) {
     mode = 'text';
     pct = 20;
     note = 'wrote the tool call as text (HiveMind can only partly rescue that)';
-  } else note = 'no tool call';
-  return [{ pct, ms: p.totalMs, note: [note, flags(p)].filter(Boolean).join('; '), sample: (calls.length ? JSON.stringify(calls) : p.text).slice(0, 400) }, p, mode];
+    why = `expected ${t.expect}; printed the call as text instead of calling the tool`;
+  } else {
+    note = 'no tool call';
+    why = `expected ${t.expect}; no tool call at all${p.error ? ` (${p.error})` : ''}`;
+  }
+  const cases = [{ name: `tools (${d}): ${t.expect}`, ok: mode === 'native' && pct >= 100, why: why || 'right tool, right arguments' }];
+  return [{ cases, pct, ms: p.totalMs, note: [note, flags(p)].filter(Boolean).join('; '), sample: (calls.length ? JSON.stringify(calls) : p.text).slice(0, 400) }, p, mode];
 }
 
 // ---- chat: right answer + speed ---------------------------------------------------------------------------------------
@@ -332,7 +371,8 @@ async function benchChat(uid: string, model: string, d: Difficulty, signal: Abor
   const p = await probe(uid, model, { maxTokens: 600, messages: [{ role: 'user', content: t.ask }] }, 150_000, signal);
   const right = t.ok.test(p.text);
   const pct = (right ? 60 : 0) + (p.text.trim() ? speedPts(p.tps) : 0);
-  return [{ pct, ms: p.totalMs, note: [right ? 'right answer' : 'wrong answer', p.tps !== null && `${p.tps} tok/s`, flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 300) }, p];
+  const cases = [{ name: `chat (${d}): ${t.ask.slice(0, 50)}`, ok: right, why: right ? 'right answer' : `wrong answer: "${p.text.trim().slice(0, 80)}"` }];
+  return [{ cases, pct, ms: p.totalMs, note: [right ? 'right answer' : 'wrong answer', p.tps !== null && `${p.tps} tok/s`, flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 300) }, p];
 }
 
 // ---- memory: a follow-up that needs the earlier turns -----------------------------------------------------------------
@@ -379,7 +419,11 @@ async function benchMemory(uid: string, model: string, d: Difficulty, signal: Ab
   const hits = t.want.filter((w) => w.test(p.text)).length;
   const wrong = t.not?.test(p.text) ?? false;
   const pct = Math.max(0, Math.round((hits / t.want.length) * 100) - (wrong ? 25 : 0));
-  return [{ pct, ms: p.totalMs, note: [`${hits}/${t.want.length} facts remembered`, wrong && 'used the old (corrected) fact', flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 300) }, p];
+  const cases = [
+    ...t.want.map((w) => ({ name: `memory (${d}): ${w.source.replace(/\\b|\|.*/g, '')}`, ok: w.test(p.text), why: w.test(p.text) ? 'remembered' : 'forgot it' })),
+    ...(t.not ? [{ name: 'memory: uses the corrected fact', ok: !wrong, why: wrong ? 'answered with the old, corrected fact' : 'used the new fact' }] : []),
+  ];
+  return [{ cases, pct, ms: p.totalMs, note: [`${hits}/${t.want.length} facts remembered`, wrong && 'used the old (corrected) fact', flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 300) }, p];
 }
 
 // ---- long context: a fact far back ------------------------------------------------------------------------------------
@@ -419,14 +463,184 @@ async function benchLong(uid: string, model: string, d: Difficulty, signal: Abor
   );
   const right = p.text.includes(code);
   const close = !right && /4721/.test(p.text);
-  return [{ pct: right ? 100 : close ? 50 : 0, ms: p.totalMs, note: [`~${Math.round(n / 1000)}k tokens`, right ? 'found the fact' : close ? 'partly found the fact' : 'did not find the fact', flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 200) }, p];
+  const cases = [{ name: `long (~${Math.round(n / 1000)}k tokens): code at the start`, ok: right, why: right ? 'found the fact' : close ? 'half the code only' : `did not find it: "${p.text.trim().slice(0, 60)}"` }];
+  return [{ cases, pct: right ? 100 : close ? 50 : 0, ms: p.totalMs, note: [`~${Math.round(n / 1000)}k tokens`, right ? 'found the fact' : close ? 'partly found the fact' : 'did not find the fact', flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 200) }, p];
+}
+
+// ---- planning: a step plan, judged by code against a checklist (R84) ---------------------------------------------------
+type Check = { name: string; test: (steps: string[], text: string) => boolean };
+const idx = (steps: string[], re: RegExp) => steps.findIndex((s) => re.test(s));
+const before = (a: RegExp, b: RegExp) => (steps: string[]) => idx(steps, a) >= 0 && idx(steps, b) >= 0 && idx(steps, a) < idx(steps, b);
+const PLAN_TASKS: Record<Difficulty, { ask: string; checks: Check[] }> = {
+  easy: {
+    ask: 'Plan how to add a contact form (name, email, message) to the static site index.html.',
+    checks: [
+      { name: 'a numbered list of 3 to 8 steps', test: (s) => s.length >= 3 && s.length <= 8 },
+      { name: 'names the form or its fields', test: (_s, t) => /form|input|field|email/i.test(t) },
+      { name: 'a step that tests or checks the result', test: (s) => idx(s, /test|check|verify|open .*browser|try/i) >= 0 },
+    ],
+  },
+  normal: {
+    ask: 'Plan a small website: 6 pictures must be generated first, then index.html shows them in a gallery, then everything is tested (every picture loads).',
+    checks: [
+      { name: 'a numbered list of 3 to 10 steps', test: (s) => s.length >= 3 && s.length <= 10 },
+      { name: 'pictures are made before the page is written', test: before(/picture|image|generat/i, /index\.html|page|gallery/i) },
+      { name: 'the test comes after the page is written', test: (s) => idx(s, /test|check|verify/i) > idx(s, /index\.html|page|gallery/i) },
+      { name: 'checks that every picture loads', test: (_s, t) => /(every|all|each).{0,40}(picture|image).{0,30}(load|show|404)|(load|404).{0,40}(every|all|each)/i.test(t) },
+    ],
+  },
+  hard: {
+    ask: 'Plan adding an "email" column to the SQLite table "users" of a live app without losing data, with a backup and a way back (rollback) if it goes wrong.',
+    checks: [
+      { name: 'a numbered list of 4 to 12 steps', test: (s) => s.length >= 4 && s.length <= 12 },
+      { name: 'backup before the change', test: before(/back ?up|copy of the (db|database)/i, /alter|add (the )?(email )?column|migrat/i) },
+      { name: 'adds the column (ALTER TABLE / migration)', test: (_s, t) => /alter table|add (the )?(email )?column|migration/i.test(t) },
+      { name: 'verifies the data after the change', test: (s) => idx(s, /verif|check|test|count|compare/i) > idx(s, /alter|add (the )?(email )?column|migrat/i) },
+      { name: 'has a rollback', test: (_s, t) => /roll ?back|restore|revert|undo/i.test(t) },
+    ],
+  },
+};
+/** The numbered (or bulleted) steps of a plan. */
+export const planSteps = (text: string) => text.split('\n').map((l) => l.trim()).filter((l) => /^(\d+[.)]|[-*•])\s+\S/.test(l));
+export function judgePlan(d: Difficulty, text: string): BenchCase[] {
+  const steps = planSteps(text);
+  return PLAN_TASKS[d].checks.map((c) => {
+    const ok = c.test(steps, text);
+    return { name: `plan: ${c.name}`, ok, why: ok ? 'yes' : steps.length ? `missing (${steps.length} steps)` : 'no numbered steps' };
+  });
+}
+const casePct = (cases: BenchCase[]) => (cases.length ? Math.round((cases.filter((c) => c.ok).length / cases.length) * 100) : 0);
+
+async function benchPlanning(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
+  const p = await probe(uid, model, { maxTokens: 900, messages: [{ role: 'user', content: `${PLAN_TASKS[d].ask}\nAnswer with a numbered list of short steps only (1. 2. 3. ...), in the order they must be done.` }] }, 180_000, signal);
+  const cases = judgePlan(d, p.text);
+  return [{ cases, pct: casePct(cases), ms: p.totalMs, note: [`${cases.filter((c) => c.ok).length}/${cases.length} checks`, flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 600) }, p];
+}
+
+// ---- decisions: routing / classification (R84) -------------------------------------------------------------------------
+const LABELS = ['chat', 'code', 'picture', 'search'] as const;
+const DECISION_TASKS: Record<Difficulty, [string, (typeof LABELS)[number]][]> = {
+  easy: [
+    ['Hi, how are you today?', 'chat'],
+    ['Fix the bug in my login.js, it throws on an empty password.', 'code'],
+    ['Draw a cat sitting on a red sofa.', 'picture'],
+    ['What is the weather in Amsterdam right now?', 'search'],
+  ],
+  normal: [
+    ['Tell me a joke about penguins.', 'chat'],
+    ['Make me a picture of a castle at sunset.', 'picture'],
+    ['Write a Python script that renames all .jpeg files to .jpg.', 'code'],
+    ['Who won the Formula 1 race last weekend?', 'search'],
+    ['Can you add a dark mode to my website?', 'code'],
+    ['Generate a wallpaper with mountains and a lake.', 'picture'],
+  ],
+  hard: [
+    ['I feel a bit down today, can we talk?', 'chat'],
+    ['The picture gallery on my site does not load the images, please fix it.', 'code'],
+    ['Show me what a dragon made of glass would look like.', 'picture'],
+    ['What is the latest version of Node.js that came out this month?', 'search'],
+    ['Write a poem about the sea.', 'chat'],
+    ['Make the test in app.test.ts pass.', 'code'],
+    ['Is the new iPhone already in the shops today?', 'search'],
+    ['Paint my dog as a superhero.', 'picture'],
+  ],
+};
+export function judgeDecisions(d: Difficulty, text: string): BenchCase[] {
+  const got = new Map<number, string>();
+  for (const m of text.matchAll(/^\s*(\d+)\s*[.):\-]\s*\**\s*([a-z]+)/gim)) if (!got.has(Number(m[1]))) got.set(Number(m[1]), m[2].toLowerCase());
+  return DECISION_TASKS[d].map(([q, want], i) => {
+    const g = got.get(i + 1);
+    return { name: `decide: "${q.slice(0, 50)}" → ${want}`, ok: g === want, why: g === want ? 'right' : g ? `said ${g}` : 'no answer for it' };
+  });
+}
+async function benchDecisions(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
+  const list = DECISION_TASKS[d].map(([q], i) => `${i + 1}. ${q}`).join('\n');
+  const ask = `Sort each message into one kind: ${LABELS.join(', ')} (chat = talk or writing, code = programming work, picture = make an image, search = needs current facts from the web).\n${list}\nAnswer one line per message as "<number>. <kind>", nothing else.`;
+  const p = await probe(uid, model, { maxTokens: 200, messages: [{ role: 'user', content: ask }] }, 120_000, signal);
+  const cases = judgeDecisions(d, p.text);
+  return [{ cases, pct: casePct(cases), ms: p.totalMs, note: [`${cases.filter((c) => c.ok).length}/${cases.length} right`, flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 300) }, p];
+}
+
+// ---- instruction following: exact format rules (R84) ------------------------------------------------------------------
+const INSTRUCTION_TASKS: Record<Difficulty, { ask: string; checks: { name: string; test: (t: string) => boolean }[] }> = {
+  easy: {
+    ask: 'Name three colours. Answer with exactly three words, all lowercase, no punctuation, nothing else.',
+    checks: [
+      { name: 'exactly three words', test: (t) => t.trim().split(/\s+/).length === 3 },
+      { name: 'all lowercase', test: (t) => t.trim() === t.trim().toLowerCase() },
+      { name: 'no punctuation', test: (t) => !/[.,;:!?"'*]/.test(t) },
+    ],
+  },
+  normal: {
+    ask: 'Give the capital of Japan as JSON only, exactly in this shape: {"city": "...", "country": "..."}. No code block, no other text.',
+    checks: [
+      { name: 'only JSON (no code block, no text)', test: (t) => /^\{[\s\S]*\}$/.test(t.trim()) },
+      { name: 'valid JSON with exactly the keys city and country', test: (t) => { try { const j = JSON.parse(t.trim()) as object; return Object.keys(j).sort().join() === 'city,country'; } catch { return false; } } },
+      { name: 'right answer (Tokyo, Japan)', test: (t) => /"city"\s*:\s*"tokyo"/i.test(t) && /"country"\s*:\s*"japan"/i.test(t) },
+    ],
+  },
+  hard: {
+    ask: 'Give tips to save energy at home: exactly 4 lines that start with "- ", each under 10 words, never use the word "light", and then a last line with only the word DONE. Nothing else.',
+    checks: [
+      { name: 'exactly 4 bullet lines', test: (t) => t.split('\n').filter((l) => /^\s*- /.test(l)).length === 4 },
+      { name: 'each bullet under 10 words', test: (t) => t.split('\n').filter((l) => /^\s*- /.test(l)).every((l) => l.replace(/^\s*- /, '').trim().split(/\s+/).length < 10) },
+      { name: 'never says "light"', test: (t) => !/\blight/i.test(t) },
+      { name: 'ends with the line DONE', test: (t) => /\n\s*DONE\s*$/.test(t.trim()) || t.trim().split('\n').pop()?.trim() === 'DONE' },
+      { name: 'nothing else', test: (t) => t.trim().split('\n').filter((l) => l.trim()).every((l) => /^\s*- /.test(l) || l.trim() === 'DONE') },
+    ],
+  },
+};
+export function judgeInstructions(d: Difficulty, text: string): BenchCase[] {
+  // A thinking model's <think> part is not the answer.
+  const t = text.replace(/<think>[\s\S]*?<\/think>/gi, '');
+  return INSTRUCTION_TASKS[d].checks.map((c) => {
+    const ok = c.test(t);
+    return { name: `instructions: ${c.name}`, ok, why: ok ? 'followed' : `broke it: "${t.trim().slice(0, 60)}"` };
+  });
+}
+async function benchInstructions(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
+  const p = await probe(uid, model, { maxTokens: 300, messages: [{ role: 'user', content: INSTRUCTION_TASKS[d].ask }] }, 120_000, signal);
+  const cases = judgeInstructions(d, p.text);
+  return [{ cases, pct: casePct(cases), ms: p.totalMs, note: [`${cases.filter((c) => c.ok).length}/${cases.length} rules kept`, flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 300) }, p];
+}
+
+// ---- strengths / weaknesses: short lines the agent reads (R84) ---------------------------------------------------------
+const NAMES: Record<Benchmark, string> = { code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules' };
+export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'loadMs'>): { strengths: string[]; weaknesses: string[] } {
+  const strengths: string[] = [];
+  const weaknesses: string[] = [];
+  for (const b of BENCHMARKS) {
+    const s = r.scores[b];
+    if (!s) continue;
+    if (s.pct >= 85) strengths.push(`strong at ${NAMES[b]} (${s.pct}%)`);
+    else if (s.pct < 50) {
+      const failed = (s.cases ?? []).filter((c) => !c.ok);
+      weaknesses.push(`weak at ${NAMES[b]} (${s.pct}%)${failed.length ? `: ${failed.slice(0, 2).map((c) => c.why).join('; ').slice(0, 140)}` : ''}`);
+    }
+  }
+  const tw = r.scores.tools?.cases?.find((c) => !c.ok)?.why ?? '';
+  if (r.tool === 'text') weaknesses.push('prints tool calls as text instead of calling them');
+  else if (r.tool === 'none' && r.scores.tools) weaknesses.push('makes no tool calls');
+  else if (/multi-tool/.test(tw)) weaknesses.push('fails multi-tool calls (several calls in one answer)');
+  else if (/wrong path|path or the content|arguments/.test(tw)) weaknesses.push('calls the right tool with wrong arguments');
+  if (r.tps !== null && r.tps >= 40) strengths.push(`fast (${r.tps} tok/s)`);
+  else if (r.tps !== null && r.tps < 8) weaknesses.push(`slow (${r.tps} tok/s)`);
+  if (r.loadMs !== null && r.loadMs > 60_000) weaknesses.push(`slow cold load (${Math.round(r.loadMs / 1000)} s)`);
+  return { strengths, weaknesses };
 }
 
 // ---- the run ----------------------------------------------------------------------------------------------------------
-async function listModels(user: User): Promise<{ models: string[]; skipped: BenchState['skipped'] }> {
+type Runner = (uid: string, model: string, d: Difficulty, signal: AbortSignal) => Promise<[BenchScore, Probe]>;
+const RUNNERS: Record<Exclude<Benchmark, 'tools'>, Runner> = { code: benchCode, chat: benchChat, memory: benchMemory, long: benchLong, planning: benchPlanning, decisions: benchDecisions, instructions: benchInstructions };
+
+/** Size + modified time of a local model: changes when it is pulled again (a new digest). */
+export const stampOf = (info: { sizeBytes?: number; modifiedAt?: string }) => `${info.sizeBytes ?? 0}|${info.modifiedAt ?? ''}`;
+
+async function listModels(user: User): Promise<{ models: string[]; stamps: Record<string, string>; skipped: BenchState['skipped'] }> {
   const access = allowedFor(user);
   const rows = usableRows(user, access).filter((r) => r.local && !/comfyui/i.test(r.preset));
   const ids: string[] = [];
+  const stamps: Record<string, string> = {};
   const skipped: BenchState['skipped'] = [];
   for (const row of rows) {
     if (DECISION_ONLY.test(row.preset) || DECISION_ONLY.test(row.id)) {
@@ -439,9 +653,10 @@ async function listModels(user: User): Promise<{ models: string[]; skipped: Benc
       if (SKIP.test(id)) continue;
       if (row.cpu_only && !/hivemind-desk/i.test(id)) continue; // CPU dups are the same model, slower
       ids.push(id);
+      stamps[id] = stampOf(m);
     }
   }
-  return { models: [...new Set(ids)], skipped };
+  return { models: [...new Set(ids)], stamps, skipped };
 }
 
 let running: AbortController | null = null;
@@ -465,6 +680,8 @@ export interface BenchOptions {
   benchmarks?: Benchmark[];
   /** Only these models (ids as provider/model); default all local chat models. */
   models?: string[];
+  /** R84: the nightly run (its summary goes to Problems). */
+  nightly?: boolean;
 }
 
 /** Start a run in the background (no-op if one is already running). Results of earlier runs are kept per model. */
@@ -505,30 +722,18 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           state!.phase = `${b} (${difficulty})`;
           save();
           try {
-            if (b === 'code') {
-              const [s, p] = await benchCode(user.id, model, difficulty, ctl.signal);
-              r.scores.code = s;
-              take(p);
-            } else if (b === 'tools') {
+            if (b === 'tools') {
               const [s, p, mode] = await benchTools(user.id, model, difficulty, ctl.signal);
               r.scores.tools = s;
               r.tool = mode;
               take(p);
-            } else if (b === 'chat') {
-              const [s, p] = await benchChat(user.id, model, difficulty, ctl.signal);
-              r.scores.chat = s;
-              take(p);
-            } else if (b === 'memory') {
-              const [s, p] = await benchMemory(user.id, model, difficulty, ctl.signal);
-              r.scores.memory = s;
-              take(p);
             } else {
-              const [s, p] = await benchLong(user.id, model, difficulty, ctl.signal);
-              r.scores.long = s;
+              const [s, p] = await RUNNERS[b](user.id, model, difficulty, ctl.signal);
+              r.scores[b] = s;
               take(p);
             }
           } catch (e) {
-            r.scores[b] = { pct: 0, ms: 0, note: `error: ${(e as Error).message.slice(0, 160)}`, sample: '' };
+            r.scores[b] = { pct: 0, ms: 0, note: `error: ${(e as Error).message.slice(0, 160)}`, sample: '', cases: [{ name: b, ok: false, why: `error: ${(e as Error).message.slice(0, 120)}` }] };
           }
           // A model that cannot answer at all (wrong server, not loaded) is not tried on every benchmark again.
           if (r.error && !r.firstMs) break;
@@ -538,7 +743,10 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         // Keep the benchmarks this run did not do from the model's earlier result.
         const prev = state!.results.find((x) => x.model === model);
         if (prev) r.scores = { ...prev.scores, ...r.scores };
+        if (prev && !r.tool && prev.tool) r.tool = prev.tool;
         r.pct = avg(r.scores);
+        if (listed.stamps[model]) r.stamp = listed.stamps[model];
+        Object.assign(r, summarize(r));
         state!.results = [...state!.results.filter((x) => x.model !== model), r].sort((a, b) => b.pct - a.pct || (a.firstMs ?? 1e9) - (b.firstMs ?? 1e9));
         state!.done += 1;
         save();
@@ -550,6 +758,11 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       state!.current = '';
       state!.phase = ctl.signal.aborted ? 'stopped' : '';
       state!.finishedAt = new Date().toISOString();
+      if (opts.nightly) {
+        const tested = state!.results.filter((x) => state!.startedAt && x.at >= state!.startedAt).map((x) => x.model);
+        state!.nightly = { at: state!.finishedAt, tested };
+        if (tested.length) logError({ source: 'server', message: `Nightly model test: ${tested.length} new or changed model${tested.length === 1 ? '' : 's'} tested — ${tested.map((m) => m.split('/').slice(1).join('/')).join(', ')}`.slice(0, 600), userId: user.id });
+      }
       save();
       running = null;
     }
@@ -574,4 +787,66 @@ export function benchTagsFor(model: string): string[] {
   if (r.tps !== null && r.tps >= 25) tags.push('fast');
   else if (r.tps !== null && r.tps < 8) tags.push('slow');
   return tags;
+}
+
+// ---- nightly (R84) ------------------------------------------------------------------------------------------------------
+export interface NightlyBenchDeps {
+  /** The quiet window is open (the training window). */
+  open(): boolean;
+  /** A chat answer, a run or a ComfyUI job is going. */
+  busy(): Promise<boolean>;
+  /** Who the run is done as (the first admin). */
+  owner(): User | undefined;
+  /** Local chat models with their stamp (size + modified time). */
+  models(user: User): Promise<Record<string, string>>;
+  start(user: User, opts: BenchOptions): Promise<unknown>;
+  night(): string;
+}
+let lastNight = '';
+/** The night a moment belongs to (before noon = the night that began the evening before). */
+const nightOf = (d: Date) => new Date(d.getTime() - 12 * 3600_000).toDateString();
+/** Models never tested, or changed (pulled again) since their test. */
+export function untested(stamps: Record<string, string>, results: BenchResult[]): string[] {
+  const by = new Map(results.map((r) => [r.model, r]));
+  return Object.keys(stamps).filter((m) => {
+    const r = by.get(m);
+    return !r || !r.at || (r.stamp !== undefined && r.stamp !== stamps[m]) || BENCHMARKS.some((b) => !r.scores[b]);
+  });
+}
+/** Once per night in the window, when nothing runs: tests every new or changed model (all benchmarks, normal). */
+export async function nightlyBenchTick(d: NightlyBenchDeps): Promise<string[]> {
+  if (!d.open() || lastNight === d.night() || running || load().status === 'running') return [];
+  if (await d.busy()) return [];
+  const user = d.owner();
+  if (!user) return [];
+  const todo = untested(await d.models(user), load().results);
+  lastNight = d.night();
+  if (todo.length) await d.start(user, { models: todo, difficulty: 'normal', nightly: true });
+  return todo;
+}
+export const resetNightlyBench = () => {
+  lastNight = '';
+};
+
+let nightTimer: NodeJS.Timeout | undefined;
+export function startNightlyBench() {
+  if (nightTimer) return;
+  const deps: NightlyBenchDeps = {
+    open: () => trainingWindow().open,
+    night: () => nightOf(new Date()),
+    busy: async () => {
+      const { runningTurns } = await import('../api/chats.js');
+      const { liveRunCount } = await import('../events/runs.js');
+      if (runningTurns() > 0 || liveRunCount() > 0) return true;
+      const { comfyQueue } = await import('./chatImages.js');
+      const ids = (db.prepare("SELECT id FROM providers WHERE kind = 'comfyui' AND enabled = 1").all() as { id: string }[]).map((p) => p.id);
+      for (const id of ids) if (((await comfyQueue(id).catch(() => 0)) ?? 0) > 0) return true;
+      return false;
+    },
+    owner: () => db.prepare("SELECT id, username, role FROM users WHERE role = 'admin' ORDER BY created_at LIMIT 1").get() as User | undefined,
+    models: async (user) => (await listModels(user)).stamps,
+    start: (user, opts) => startBench(user, opts),
+  };
+  nightTimer = setInterval(() => void nightlyBenchTick(deps).catch(() => {}), 15 * 60_000);
+  nightTimer.unref();
 }

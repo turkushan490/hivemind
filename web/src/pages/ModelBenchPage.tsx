@@ -10,10 +10,14 @@ const BENCHES = [
   { key: 'chat', label: 'Chat', hint: 'a question with one right answer: quality + speed' },
   { key: 'memory', label: 'Memory', hint: 'a follow-up that needs the earlier turns of the conversation' },
   { key: 'long', label: 'Long context', hint: 'a fact at the very start of a long text' },
+  { key: 'planning', label: 'Planning', hint: 'makes a step plan; code checks it against a checklist (order, test, rollback)' },
+  { key: 'decisions', label: 'Decisions', hint: 'sorts messages into chat / code / picture / search (routing)' },
+  { key: 'instructions', label: 'Instructions', hint: 'keeps exact format rules (word count, JSON only, no extra text)' },
 ] as const;
 type Bench = (typeof BENCHES)[number]['key'];
 type Difficulty = 'easy' | 'normal' | 'hard';
 interface Score {
+  cases?: { name: string; ok: boolean; why: string }[];
   pct: number;
   ms: number;
   note: string;
@@ -31,8 +35,11 @@ interface Res {
   scores: Partial<Record<Bench, Score>>;
   pct: number;
   error?: string;
+  strengths?: string[];
+  weaknesses?: string[];
 }
 interface State {
+  nightly?: { at: string; tested: string[] };
   status: 'idle' | 'running' | 'done';
   total: number;
   done: number;
@@ -185,6 +192,11 @@ export function ModelBenchPage({ active }: { active: boolean }) {
         </div>
       )}
 
+      <div className="mb-2 text-xs text-slate-500">
+        🌙 New or changed models are tested every night in the training window, when no chat or picture job runs.
+        {st?.nightly && ` Last night (${new Date(st.nightly.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}): ${st.nightly.tested.length} model${st.nightly.tested.length === 1 ? '' : 's'} tested.`}
+        {' '}Open a model to see each case and why it failed.
+      </div>
       {!!st?.skipped?.length && (
         <div className="mb-2 text-xs text-slate-500">
           Left out:{' '}
@@ -254,7 +266,23 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                   isOpen && (
                     <tr key={`${r.model}-x`} className="border-b border-[#21262d]">
                       <td colSpan={BENCHES.length + 7} className="px-3 py-2">
+                        {/* Phone: the details stay as wide as the screen while the score table scrolls sideways (R84). */}
+                        <div className="sticky left-3 max-w-[calc(100vw-3.5rem)] md:max-w-none">
                         {r.error && <div className="mb-2 text-red-400">⚠ {r.error}</div>}
+                        {(r.strengths?.length || r.weaknesses?.length) && (
+                          <div className="mb-2 space-y-0.5 text-[11px]">
+                            {r.strengths?.map((x) => (
+                              <div key={x} className="text-emerald-400">
+                                + {x}
+                              </div>
+                            ))}
+                            {r.weaknesses?.map((x) => (
+                              <div key={x} className="text-amber-400">
+                                − {x}
+                              </div>
+                            ))}
+                          </div>
+                        )}
                         <div className="grid gap-2 md:grid-cols-2">
                           {BENCHES.filter((b) => r.scores[b.key]).map((b) => {
                             const s = r.scores[b.key]!;
@@ -266,10 +294,21 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                                   </b>{' '}
                                   · {s.note} · {secs(s.ms)}
                                 </div>
+                                {!!s.cases?.length && (
+                                  <ul className="mb-1 space-y-0.5 text-[11px]">
+                                    {s.cases.map((c, i) => (
+                                      <li key={i} className="break-words">
+                                        <span className={c.ok ? 'text-emerald-400' : 'text-red-400'}>{c.ok ? '✓' : '✗'}</span> <span className="text-slate-300">{c.name}</span>
+                                        {!c.ok && <span className="text-slate-500"> — {c.why}</span>}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
                                 <pre className="max-h-32 overflow-auto rounded bg-[#0d1117] p-2 text-[11px] whitespace-pre-wrap text-slate-300">{s.sample || '(nothing)'}</pre>
                               </div>
                             );
                           })}
+                        </div>
                         </div>
                       </td>
                     </tr>

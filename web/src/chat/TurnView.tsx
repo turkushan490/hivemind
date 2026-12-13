@@ -13,7 +13,7 @@ interface Shaped {
   thinking: string;
   text: string;
   chips: { key: string; kind: 'tool' | 'workflow' | 'job'; label: string; status: string; detail?: string; link?: string; start?: number; end?: number }[];
-  notices: { kind: 'loop' | 'verify' | 'redo' | 'watch'; text: string; ok?: boolean; ev?: ChatEvent }[];
+  notices: { kind: 'loop' | 'verify' | 'redo' | 'watch' | 'supervisor'; text: string; ok?: boolean; ev?: ChatEvent }[];
   /** The newest verdict of each picture, by its path. */
   verdicts: Map<string, PictureVerdictEvent>;
   timing?: TurnTiming;
@@ -26,6 +26,8 @@ interface Shaped {
   /** R86: how the turn ended (typed, with the reason). */
   ending?: TurnEnding;
   error?: string;
+  /** R80: "Done check: ✓ 4/4 pictures, ✓ checked" — the plan compared with what the tools really did. */
+  doneCheck?: string;
   /** R50: a gallery card sent as such ("list the pictures you made"). */
   gallery?: PictureGallery;
   /** R51: the short closing, shown after the gallery. */
@@ -136,6 +138,9 @@ export function shape(events: ChatEvent[]): Shaped {
       case 'verify':
         s.notices.push({ kind: 'verify', text: ev.note, ok: ev.ok });
         break;
+      case 'supervisor':
+        s.notices.push({ kind: 'supervisor', text: ev.note, ok: ev.ok });
+        break;
       case 'stats':
         s.stats = ev.stats;
         break;
@@ -149,6 +154,7 @@ export function shape(events: ChatEvent[]): Shaped {
         if (m.meta?.stats && !s.stats) s.stats = m.meta.stats;
         if (m.meta?.ending) s.ending = m.meta.ending;
         if (m.meta?.error && !s.error) s.error = m.meta.error;
+        if (m.meta?.doneCheck) s.doneCheck = m.meta.doneCheck;
         if (!s.images.length && m.images?.length) s.images = m.images.map((p) => ({ path: p, name: p.split('/').pop() ?? p }));
         break;
       }
@@ -389,8 +395,8 @@ export function TurnView({
         </div>
       )}
       {s.notices.map((n, i) => (
-        <div key={i} className={`text-xs ${n.kind === 'verify' ? (n.ok ? 'text-emerald-300' : 'text-amber-300') : n.kind === 'redo' ? 'text-amber-300/80' : n.kind === 'watch' ? (n.ok ? 'text-sky-300/80' : 'text-amber-300') : 'text-slate-400'}`}>
-          {n.kind === 'verify' ? (n.ok ? '✓ ' : '⚠ ') : n.kind === 'redo' ? '↻ Writing it again: ' : n.kind === 'watch' ? '👁 Watchdog: ' : '↻ '}
+        <div key={i} className={`text-xs ${n.kind === 'verify' ? (n.ok ? 'text-emerald-300' : 'text-amber-300') : n.kind === 'redo' ? 'text-amber-300/80' : n.kind === 'watch' ? (n.ok ? 'text-sky-300/80' : 'text-amber-300') : n.kind === 'supervisor' ? (n.ok ? 'text-emerald-300/80' : 'text-amber-300') : 'text-slate-400'}`}>
+          {n.kind === 'verify' ? (n.ok ? '✓ ' : '⚠ ') : n.kind === 'redo' ? '↻ Writing it again: ' : n.kind === 'watch' ? '👁 Watchdog: ' : n.kind === 'supervisor' ? '🧭 Supervisor: ' : '↻ '}
           {n.text}
           {n.ev && times.get(n.ev) && <StepTime start={times.get(n.ev)!.start} end={times.get(n.ev)!.end} running={live} now={now} />}
         </div>
@@ -406,6 +412,11 @@ export function TurnView({
         </div>
       )}
       {s.text ? <AnswerView text={s.text} compact /> : live && !s.error && <span className="text-sm text-slate-500">…</span>}
+      {s.doneCheck && (
+        <div className={`text-xs ${s.doneCheck.includes('✗') ? 'text-amber-500' : 'text-slate-500'}`} data-testid="done-check">
+          {s.doneCheck}
+        </div>
+      )}
       {gallery && (
         <div className="space-y-1.5">
           <GalleryCard gallery={gallery} onOpenImage={onOpenImage} votes={votes} onVote={onVote} />

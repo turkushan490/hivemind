@@ -117,6 +117,8 @@ export interface ChatTurnMessage {
     continueFrom?: string;
     /** A picture job that never passed its check: what "Try another model or LoRA" needs (prompts, models used). */
     pictureRetry?: { request: string; prompts: string[]; models: string[]; /** R54: the model + LoRA sets tried (styleKey), so a retry really switches. */ styles?: string[]; /** R75: set only while a "Make them anyway" turn runs (never stored). */ anyway?: boolean };
+    /** R80: the turn's "definition of done" check: what the plan expected and what the tools really did ("Done check: ✓ 4/4 pictures, ✓ checked"). */
+    doneCheck?: string;
     /** R59: files from the PC sent with this user message (saved in the chat's own files). */
     files?: ChatFile[];
     /** R67: the look question's model buttons (label → checkpoint): the answer picks one and it is remembered. */
@@ -261,7 +263,7 @@ export interface ChatStats {
   firstTokenSeconds?: number;
 }
 
-export type AgentPhase = 'planning' | 'loading' | 'thinking' | 'writing' | 'tools' | 'waiting' | 'checking' | 'pictures' | 'finishing';
+export type AgentPhase = 'planning' | 'loading' | 'thinking' | 'writing' | 'tools' | 'waiting' | 'checking' | 'pictures' | 'finishing' | 'supervisor';
 
 /**
  * When an event happened (stamped by the server, see stampEvent in timing.ts): `at` on every event but tokens; a step
@@ -382,6 +384,8 @@ export type ChatEvent = (
   | { type: 'job'; id: string; name: string; status: 'running' | 'done' | 'error'; detail?: string }
   /** The watchdog saw something wrong (stuck, looping, memory full) and what it did about it. */
   | { type: 'watch'; level: 'info' | 'warn'; note: string }
+  /** R82: the supervisor's verdict before the turn ends ("✓ done (4/4 pictures)" / "missing … → asked the agent …"). */
+  | { type: 'supervisor'; ok: boolean; note: string; model?: string; ms?: number }
   /** A short line the agent tells the user while it works: its plan before building, and progress as parts start/finish. */
   | { type: 'say'; text: string }
   | PictureVerdictEvent
@@ -484,6 +488,11 @@ export interface ChatModelSettings {
   images: { providerId: string; preferred: string; agentChooses: boolean; unet: string; clip: string; vae: string; steps: number; width: number; height: number };
   /** The local Picture check (CLIP + WD14 tags + caption): on/off and its score bands (0-100). */
   pictureCheck?: { enabled: boolean; pass: number; doubt: number };
+  /**
+   * R82: the small supervisor that checks every turn before it may end (and a turn with no progress for ~2 min): its
+   * model per lock, on/off, and which Ollama runs it (cpu = the ollama-cpu container, so it never fights for the GPU).
+   */
+  supervisor?: { enabled: boolean; locked: string; unlocked: string; on: 'cpu' | 'gpu' };
 }
 
 /** R60: one file in a chat's own folder (files/chats/<id>/): a picture it made or a file added to it. */

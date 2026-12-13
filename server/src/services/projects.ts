@@ -46,6 +46,9 @@ interface ProjectRow {
   online?: number | null;
   /** R65: made by an unlocked chat (see seesProject). */
   hidden?: number | null;
+  /** R81: 'user' or 'chat' (made by a chat on its own) + that chat's id. */
+  origin?: string | null;
+  origin_chat?: string | null;
   created_at: string;
   updated_at: string;
   username?: string | null;
@@ -144,6 +147,7 @@ export function toProject(row: ProjectRow): Project {
     ...(row.external && { outside: row.external }),
     online: !!row.online,
     ...(row.hidden && { hidden: true }),
+    ...(row.origin === 'chat' && { madeBy: 'chat' as const, ...(row.origin_chat && { chatId: row.origin_chat }) }),
   };
 }
 
@@ -166,7 +170,7 @@ const cleanProjectName = (name: unknown) => {
  * A new, empty project. With a description it starts with a README.md holding it (the project model has no
  * description of its own). Refuses a name this user already has (409): blocks and agents find projects by name.
  */
-export function createProject(user: FileUser, name: unknown, opts: { description?: unknown } = {}): Project {
+export function createProject(user: FileUser, name: unknown, opts: { description?: unknown; origin?: 'user' | 'chat'; chatId?: string } = {}): Project {
   const clean = cleanProjectName(name);
   if (opts.description != null && typeof opts.description !== 'string') throw err(400, 'The description must be text');
   const description = (opts.description ?? '').trim();
@@ -174,7 +178,16 @@ export function createProject(user: FileUser, name: unknown, opts: { description
   if (db.prepare('SELECT 1 FROM projects WHERE owner_id = ? AND name = ? COLLATE NOCASE').get(user.id, clean)) throw err(409, `You already have a project called "${clean}"`);
   const id = newId().replace(/[^a-zA-Z0-9]/g, 'x');
   // R65: an unlocked chat's project is hidden (only its owner, with unlock mode on, sees it).
-  db.prepare('INSERT INTO projects (id, owner_id, name, folder, hidden) VALUES (?, ?, ?, ?, ?)').run(id, user.id, clean, `projects/${id}`, user.space === 'unlocked' ? 1 : 0);
+  // R81: who made it — the user, or a chat on its own (then it sits under "Chat-made projects").
+  db.prepare('INSERT INTO projects (id, owner_id, name, folder, hidden, origin, origin_chat) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    id,
+    user.id,
+    clean,
+    `projects/${id}`,
+    user.space === 'unlocked' ? 1 : 0,
+    opts.origin === 'chat' ? 'chat' : 'user',
+    opts.origin === 'chat' ? (opts.chatId ?? null) : null,
+  );
   mkdirSync(rootOf({ id }), { recursive: true });
   if (description) recordChanges(id, [writeProjectFile({ id }, 'README.md', `# ${clean}\n\n${description}\n`)], 'Created');
   return toProject(getProject(user, id));

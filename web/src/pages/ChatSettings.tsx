@@ -133,6 +133,7 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
           </div>
         </div>
       ))}
+      <SupervisorSettings settings={settings} models={models} providers={providers} locks={locks} save={save} />
       <NightlyMemory active={active} />
       <MemorySearch active={active} models={models} providers={providers} />
       <NoToolsList active={active} />
@@ -157,6 +158,69 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
 }
 
 /** How the chat makes pictures: the ComfyUI provider, the preferred picture model and whether the agent chooses. */
+const SUPERVISOR_DEFAULT: NonNullable<ChatModelSettings['supervisor']> = {
+  enabled: true,
+  locked: 'ollama-cpu/qwen3.5:4b',
+  unlocked: 'ollama-cpu/huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M',
+  on: 'cpu',
+};
+
+/** R82: the small supervisor that checks every turn before it ends: on/off, which Ollama, and its model per lock. */
+function SupervisorSettings({
+  settings,
+  models,
+  providers,
+  locks,
+  save,
+}: {
+  settings: ChatModelSettings;
+  models: ModelInfo[];
+  providers: ProviderInfo[];
+  locks: ('locked' | 'unlocked')[];
+  save: (p: Partial<ChatModelSettings>) => Promise<void>;
+}) {
+  const sv = settings.supervisor ?? SUPERVISOR_DEFAULT;
+  return (
+    <div className="space-y-2 border-t border-[#30363d] pt-3">
+      <div className="text-sm">
+        <span className="font-medium">🧭 Supervisor</span>{' '}
+        <span className="text-xs text-slate-500">
+          a small model that checks every turn before it ends (goal, plan, to-do list against what the tools really did): not done → it tells the agent what is missing once, then says &quot;Not finished&quot; with ▶ Continue. Never blocks: after 20 s the normal checks decide alone. CPU keeps it off the GPU (never a fight with ComfyUI or the chat model).
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={sv.enabled} onChange={(e) => void save({ supervisor: { ...sv, enabled: e.target.checked } })} />
+          On
+        </label>
+        <label className="flex items-center gap-2 whitespace-nowrap text-xs text-slate-400">
+          runs on
+          <select className="input text-sm" value={sv.on} onChange={(e) => void save({ supervisor: { ...sv, on: e.target.value === 'gpu' ? 'gpu' : 'cpu' } })}>
+            <option value="cpu">CPU (ollama-cpu)</option>
+            <option value="gpu">GPU (ollama)</option>
+          </select>
+        </label>
+      </div>
+      {locks.map((lock) => (
+        <div key={lock} className="space-y-1">
+          <div className="text-xs text-slate-400">{lock === 'locked' ? 'Normal chats' : 'Unlocked chats'}</div>
+          <ModelPicker
+            key={`${lock}-supervisor`}
+            models={models}
+            providers={providers}
+            value={sv[lock] || undefined}
+            defaultOpen={false}
+            optional
+            storeKey="chatsettings.picker"
+            placeholder="Default (small CPU model)"
+            onChangeId={(id) => void save({ supervisor: { ...sv, [lock]: id ?? '' } })}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function ImageSettings({ settings, providers, save }: { settings: ChatModelSettings; providers: ProviderInfo[]; save: (p: Partial<ChatModelSettings>) => Promise<void> }) {
   const im = settings.images;
   const [models, setModels] = useState<{ name: string; kind: 'checkpoint' | 'unet'; family: string }[]>();

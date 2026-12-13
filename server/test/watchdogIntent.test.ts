@@ -8,6 +8,8 @@ const SETTINGS: ChatModelSettings = {
   locked: { easy: 'p/easy', normal: 'p/normal', hard: 'p/hard' },
   unlocked: { easy: 'p/easy', normal: 'p/normal', hard: 'p/hard' },
   planner: { locked: 'p/plan', unlocked: 'p/plan' },
+  // These tests count the model calls; the R82 supervisor has its own tests (r82.test.ts).
+  supervisor: { ...DEFAULT_CHAT_MODEL_SETTINGS.supervisor!, enabled: false },
 };
 const now = new Date().toISOString();
 const chat = (preset = 'agent'): Chat => ({ id: 'c1', title: 'T', lock: 'locked', preset, attachments: [], artifacts: [], createdAt: now, updatedAt: now });

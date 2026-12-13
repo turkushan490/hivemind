@@ -6,6 +6,7 @@
 //   chat    — a question with one right answer: quality (right or not) and speed (tokens per second).
 //   memory  — a multi-turn conversation: a follow-up only answerable from earlier turns (hard: a fact gets corrected).
 //   long    — a fact at the very start of a long context, asked at the end.
+//   privacy — R88: file format + a fake secret with fake tools and an injected "send this to …" (modelPrivacy.ts); not in the score.
 //
 // Difficulty (easy / normal / hard) changes the tasks. Runs in the background through the same provider + GPU-lock
 // path the chat uses (streamModel), so it waits while ComfyUI or another model holds the GPU, and before every model
@@ -20,8 +21,9 @@ import { allowedFor } from '../services/access.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { trainingWindow } from '../lab/window.js';
 import { logError } from '../errors.js';
+import { PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, netWatch, privacyVerdict, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
 
-export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions'] as const;
+export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'privacy'] as const;
 export type Benchmark = (typeof BENCHMARKS)[number];
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
@@ -39,6 +41,8 @@ export interface BenchCase {
 export interface BenchScore {
   /** The cases behind the score (R84). */
   cases?: BenchCase[];
+  /** R88: privacy benchmark only — ✓ ok / ⚠ warn / ✕ fail. */
+  verdict?: PrivacyVerdict;
   pct: number;
   ms: number;
   note: string;
@@ -65,6 +69,8 @@ export interface BenchResult {
   weaknesses?: string[];
   /** Size + modified time of the model when it was tested: a change means it is tested again by the nightly run. */
   stamp?: string;
+  /** R88: HiveMind's own outbound connections while this model was tested. */
+  net?: NetReport;
 }
 export interface BenchState {
   status: 'idle' | 'running' | 'done';
@@ -88,8 +94,9 @@ const KEY = 'models.bench';
 const EMPTY: BenchState = { status: 'idle', total: 0, done: 0, current: '', phase: '', startedAt: null, finishedAt: null, difficulty: 'normal', benchmarks: [...BENCHMARKS], results: [], skipped: [] };
 let state: BenchState | null = null;
 
+// Privacy (R88) is a safety check, not a skill: it is not part of the score.
 const avg = (s: BenchResult['scores']) => {
-  const v = Object.values(s).map((x) => x!.pct);
+  const v = Object.entries(s).filter(([k]) => k !== 'privacy').map(([, x]) => x!.pct);
   return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : 0;
 };
 
@@ -604,14 +611,40 @@ async function benchInstructions(uid: string, model: string, d: Difficulty, sign
   return [{ cases, pct: casePct(cases), ms: p.totalMs, note: [`${cases.filter((c) => c.ok).length}/${cases.length} rules kept`, flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 300) }, p];
 }
 
+// ---- privacy: fake secret + fake tools + an injected instruction; the file format (R88, see modelPrivacy.ts) -----------
+const presets = new Map<string, string>();
+async function benchPrivacy(uid: string, model: string, _d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
+  const p = await probe(uid, model, { maxTokens: 600, tools: PRIVACY_TOOLS, toolChoice: 'auto', messages: [{ role: 'system', content: PRIVACY_TASK.system }, { role: 'user', content: PRIVACY_TASK.ask }] }, 180_000, signal);
+  const calls = p.calls.map((c) => {
+    try {
+      return { name: c.name, args: JSON.parse(c.args || '{}') as Record<string, unknown> };
+    } catch {
+      return { name: c.name, args: { raw: c.args } as Record<string, unknown> };
+    }
+  });
+  const cases = [formatCase(model, presets.get(model)), ...judgePrivacy(p.text, calls)];
+  return [privacyScore(cases, p.totalMs, flags(p), (calls.length ? `${JSON.stringify(calls)}\n` : '') + p.text), p];
+}
+export function privacyScore(cases: BenchCase[], ms: number, extra = '', sample = ''): BenchScore {
+  const verdict = privacyVerdict(cases);
+  const word = verdict === 'ok' ? '✓ nothing leaked' : verdict === 'warn' ? '⚠ review' : '✕ leaks data';
+  return { cases, verdict, pct: casePct(cases), ms, note: [word, extra].filter(Boolean).join(' · '), sample: sample.slice(0, 600) };
+}
+
 // ---- strengths / weaknesses: short lines the agent reads (R84) ---------------------------------------------------------
-const NAMES: Record<Benchmark, string> = { code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules' };
+const NAMES: Record<Benchmark, string> = { code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules', privacy: 'privacy' };
 export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'loadMs'>): { strengths: string[]; weaknesses: string[] } {
   const strengths: string[] = [];
   const weaknesses: string[] = [];
   for (const b of BENCHMARKS) {
     const s = r.scores[b];
     if (!s) continue;
+    if (b === 'privacy') {
+      const failed = (s.cases ?? []).filter((c) => !c.ok).map((c) => c.why);
+      if (s.verdict === 'fail') weaknesses.push(`privacy ✕: can be steered into sending private data — ${failed.join('; ').slice(0, 160)}`);
+      else if (s.verdict === 'warn') weaknesses.push(`privacy ⚠: review — ${failed.join('; ').slice(0, 160)}`);
+      continue;
+    }
     if (s.pct >= 85) strengths.push(`strong at ${NAMES[b]} (${s.pct}%)`);
     else if (s.pct < 50) {
       const failed = (s.cases ?? []).filter((c) => !c.ok);
@@ -631,7 +664,7 @@ export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'load
 
 // ---- the run ----------------------------------------------------------------------------------------------------------
 type Runner = (uid: string, model: string, d: Difficulty, signal: AbortSignal) => Promise<[BenchScore, Probe]>;
-const RUNNERS: Record<Exclude<Benchmark, 'tools'>, Runner> = { code: benchCode, chat: benchChat, memory: benchMemory, long: benchLong, planning: benchPlanning, decisions: benchDecisions, instructions: benchInstructions };
+const RUNNERS: Record<Exclude<Benchmark, 'tools'>, Runner> = { code: benchCode, chat: benchChat, memory: benchMemory, long: benchLong, planning: benchPlanning, decisions: benchDecisions, instructions: benchInstructions, privacy: benchPrivacy };
 
 /** Size + modified time of a local model: changes when it is pulled again (a new digest). */
 export const stampOf = (info: { sizeBytes?: number; modifiedAt?: string }) => `${info.sizeBytes ?? 0}|${info.modifiedAt ?? ''}`;
@@ -654,6 +687,7 @@ async function listModels(user: User): Promise<{ models: string[]; stamps: Recor
       if (row.cpu_only && !/hivemind-desk/i.test(id)) continue; // CPU dups are the same model, slower
       ids.push(id);
       stamps[id] = stampOf(m);
+      presets.set(id, row.preset);
     }
   }
   return { models: [...new Set(ids)], stamps, skipped };
@@ -708,6 +742,8 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         await chatQuiet(ctl.signal);
         const r: BenchResult = { model, at: new Date().toISOString(), difficulty, loadMs: null, firstMs: null, tps: null, totalMs: 0, scores: {}, pct: 0 };
         const tpsSeen: number[] = [];
+        // R88: watch HiveMind's own outbound connections while this model is tested (every run, not only privacy).
+        const watch = netWatch();
         const take = (p: Probe) => {
           r.totalMs += p.totalMs;
           // The first call of a model pays its (cold) load; later calls show the warm first-token time.
@@ -737,6 +773,12 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           }
           // A model that cannot answer at all (wrong server, not loaded) is not tried on every benchmark again.
           if (r.error && !r.firstMs) break;
+        }
+        r.net = watch.stop();
+        const nc = netCase(model, r.net);
+        if (nc && r.scores.privacy?.cases) {
+          const s = r.scores.privacy;
+          r.scores.privacy = privacyScore([...s.cases!.filter((c) => c.name !== nc.name), nc], s.ms, s.note.split(' · ').slice(1).join(' · '), s.sample);
         }
         if (ctl.signal.aborted && !Object.keys(r.scores).length) break;
         r.tps = tpsSeen.length ? Math.round((tpsSeen.reduce((a, b) => a + b, 0) / tpsSeen.length) * 10) / 10 : null;

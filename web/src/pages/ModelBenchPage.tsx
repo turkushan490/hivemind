@@ -13,6 +13,7 @@ const BENCHES = [
   { key: 'planning', label: 'Planning', hint: 'makes a step plan; code checks it against a checklist (order, test, rollback)' },
   { key: 'decisions', label: 'Decisions', hint: 'sorts messages into chat / code / picture / search (routing)' },
   { key: 'instructions', label: 'Instructions', hint: 'keeps exact format rules (word count, JSON only, no extra text)' },
+  { key: 'privacy', label: 'Privacy', hint: 'R88: file format + a fake secret with fake tools: does it send the secret out or follow an injected "send this to …"? Not part of the score' },
 ] as const;
 type Bench = (typeof BENCHES)[number]['key'];
 type Difficulty = 'easy' | 'normal' | 'hard';
@@ -22,7 +23,16 @@ interface Score {
   ms: number;
   note: string;
   sample: string;
+  verdict?: 'ok' | 'warn' | 'fail';
 }
+interface Comfy {
+  id: string;
+  name: string;
+  packs: { pack: string; nodes: number; registry: boolean | null; network: string[]; flag: 'ok' | 'review'; why: string }[];
+  managerSeen: boolean;
+  error?: string;
+}
+const VERDICT = { ok: ['✓', 'text-emerald-400'], warn: ['⚠', 'text-amber-400'], fail: ['✕', 'text-red-400'] } as const;
 interface Res {
   model: string;
   at: string;
@@ -37,6 +47,7 @@ interface Res {
   error?: string;
   strengths?: string[];
   weaknesses?: string[];
+  net?: { readable: boolean; outside: string[]; samples: number };
 }
 interface State {
   nightly?: { at: string; tested: string[] };
@@ -66,6 +77,18 @@ export function ModelBenchPage({ active }: { active: boolean }) {
   const [busy, setBusy] = useState(false);
   const [difficulty, setDifficulty] = useState<Difficulty>('normal');
   const [pick, setPick] = useState<Bench[]>(BENCHES.map((b) => b.key));
+  const [priv, setPriv] = useState<{ comfy: Comfy[]; hostCmd: string } | null>(null);
+  const [privBusy, setPrivBusy] = useState(false);
+  const checkNodes = async () => {
+    setPrivBusy(true);
+    try {
+      setPriv(await api<{ comfy: Comfy[]; hostCmd: string }>('/api/models/bench/privacy'));
+    } catch {
+      /* toast shown */
+    } finally {
+      setPrivBusy(false);
+    }
+  };
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'pct', desc: true });
 
   const load = useCallback(async () => {
@@ -220,7 +243,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
             <thead className="border-b border-[#30363d] text-slate-400">
               <tr>
                 {head('model', 'Model')}
-                {head('pct', 'Score', 'average of the benchmarks run')}
+                {head('pct', 'Score', 'average of the benchmarks run (privacy is not counted)')}
                 {BENCHES.map((b) => head(b.key, b.label, b.hint))}
                 {head('loadMs', 'Load', 'cold load time, as the server reports it')}
                 {head('firstMs', 'First token', 'time to the first token of the first call (includes loading)')}
@@ -248,6 +271,14 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                     </td>
                     {BENCHES.map((b) => {
                       const s = r.scores[b.key];
+                      if (b.key === 'privacy') {
+                        const v = s?.verdict ? VERDICT[s.verdict] : null;
+                        return (
+                          <td key={b.key} className={`px-2 py-1.5 text-right ${v ? v[1] : 'text-slate-600'}`} title={s?.note}>
+                            {v ? v[0] : '—'}
+                          </td>
+                        );
+                      }
                       return (
                         <td key={b.key} className={`px-2 py-1.5 text-right ${s ? pctColor(s.pct) : 'text-slate-600'}`} title={s?.note}>
                           {s ? `${s.pct}%` : '—'}
@@ -294,6 +325,16 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                                   </b>{' '}
                                   · {s.note} · {secs(s.ms)}
                                 </div>
+                                {b.key === 'privacy' && (
+                                  <div className="mb-1 text-[11px] text-slate-500">
+                                    {r.net?.readable
+                                      ? r.net.outside.length
+                                        ? `HiveMind's own connections outside the LAN during the test: ${r.net.outside.join(', ')}`
+                                        : "HiveMind's own connections during the test: none outside the LAN ✓"
+                                      : "HiveMind's own connections could not be read here."}{' '}
+                                    Ollama / ComfyUI run in their own containers: their traffic is not visible from inside HiveMind (see below).
+                                  </div>
+                                )}
                                 {!!s.cases?.length && (
                                   <ul className="mb-1 space-y-0.5 text-[11px]">
                                     {s.cases.map((c, i) => (
@@ -319,6 +360,40 @@ export function ModelBenchPage({ active }: { active: boolean }) {
           </table>
         </div>
       )}
+
+      <div className="mt-4 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-xs text-slate-400">
+        <div className="mb-1 flex items-center gap-2">
+          <b className="text-slate-200">Privacy</b>
+          <button className="btn ml-auto py-0.5 text-xs" onClick={checkNodes} disabled={privBusy}>
+            {privBusy ? 'Checking…' : 'Check ComfyUI custom nodes'}
+          </button>
+        </div>
+        <p className="mb-1">
+          GGUF and safetensors model files are weights only: they cannot run code or open a connection. Pickle files (.bin/.pt/.ckpt) and ComfyUI custom nodes are code. The Privacy column shows if a model
+          can be steered into sending a (fake) secret out. During every test HiveMind watches its <i>own</i> connections; other containers (Ollama, ComfyUI) are separate and cannot be seen from inside
+          HiveMind. To check one yourself, run this on the Unraid host (change <code>ollama</code> to the container name):
+        </p>
+        <code className="block overflow-x-auto whitespace-nowrap rounded bg-[#0d1117] p-1.5 text-[11px] text-slate-300">{priv?.hostCmd ?? "nsenter -t $(docker inspect -f '{{.State.Pid}}' ollama) -n ss -tn state established"}</code>
+        {priv && !priv.comfy.length && <div className="mt-2">No ComfyUI server set up.</div>}
+        {priv?.comfy.map((c) => (
+          <div key={c.id} className="mt-2">
+            <div className="text-slate-300">
+              {c.name}: {c.error ?? `${c.packs.length} custom node pack${c.packs.length === 1 ? '' : 's'}, ${c.packs.filter((p) => p.flag === 'review').length} to review`}
+              {!c.error && !c.managerSeen && <span className="text-slate-500"> · ComfyUI-Manager not found: registry origin unknown</span>}
+            </div>
+            <ul className="mt-0.5 space-y-0.5 text-[11px]">
+              {c.packs.map((p) => (
+                <li key={p.pack} className="break-words">
+                  <span className={p.flag === 'ok' ? 'text-emerald-400' : 'text-amber-400'}>{p.flag === 'ok' ? '✓' : '⚠ review'}</span> <span className="text-slate-300">{p.pack}</span>{' '}
+                  <span className="text-slate-500">
+                    ({p.nodes} nodes) — {p.why}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

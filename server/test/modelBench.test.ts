@@ -74,7 +74,7 @@ describe('Model test', () => {
   });
 
   it('R84: the nightly run tests only new or changed models, once a night, never while busy', async () => {
-    const full = (model: string, stamp: string): BenchResult => ({ model, at: '2026-12-01', difficulty: 'normal', loadMs: null, firstMs: 1, tps: 10, totalMs: 1, pct: 80, stamp, scores: Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions'].map((b) => [b, { pct: 80, ms: 1, note: '', sample: '' }])) });
+    const full = (model: string, stamp: string): BenchResult => ({ model, at: '2026-12-01', difficulty: 'normal', loadMs: null, firstMs: 1, tps: 10, totalMs: 1, pct: 80, stamp, scores: Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'privacy'].map((b) => [b, { pct: 80, ms: 1, note: '', sample: '' }])) });
     const results = [full('o/same', 's1'), full('o/changed', 'old')];
     expect(untested({ 'o/same': 's1', 'o/changed': 'new', 'o/new': 'x' }, results)).toEqual(['o/changed', 'o/new']);
     const started: string[][] = [];

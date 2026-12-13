@@ -3,9 +3,21 @@
 import type { FastifyInstance } from 'fastify';
 import { requireUser } from './auth.js';
 import { getBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
+import { comfyNodeReview, HOST_NET_CMD } from '../agent/modelPrivacy.js';
+import { usableRows } from './providers.js';
 
 export function modelBenchRoutes(app: FastifyInstance) {
   app.get('/api/models/bench', { preHandler: requireUser }, async () => getBench());
   app.post('/api/models/bench/run', { preHandler: requireUser }, async (req) => startBench(req.user!, (req.body ?? {}) as BenchOptions));
+  // R88: ComfyUI custom node packs to review (not from the official registry / network-looking), per ComfyUI server,
+  // plus the host command for other containers' connections (shown, never run).
+  app.get('/api/models/bench/privacy', { preHandler: requireUser }, async (req) => {
+    const comfy = await Promise.all(
+      usableRows(req.user!)
+        .filter((r) => r.kind === 'comfyui' && r.enabled && r.base_url)
+        .map(async (r) => ({ id: r.id, name: r.name || r.id, ...(await comfyNodeReview(r.base_url.replace(/\/+$/, ''))) })),
+    );
+    return { comfy, hostCmd: HOST_NET_CMD };
+  });
   app.post('/api/models/bench/stop', { preHandler: requireUser }, async () => stopBench());
 }

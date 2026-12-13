@@ -6,7 +6,7 @@ import { namedSubject } from './picturePlan.js';
 
 /** Tags that say how a picture was drawn or posted, not what the subject looks like. */
 const META = new Set(
-  'simple_background white_background grey_background transparent_background gradient_background black_background monochrome greyscale comic text english_text japanese_text speech_bubble signature watermark artist_name dated web_address twitter_username patreon_username official_art border multiple_views reference_sheet translated commentary_request highres absurdres lowres jpeg_artifacts photo_(medium) traditional_media sketch 4koma copyright_name logo character_name cropped_legs cropped_torso upper_body cowboy_shot full_body portrait close-up solo_focus looking_at_viewer'.split(
+  'simple_background white_background grey_background transparent_background gradient_background black_background monochrome greyscale comic text english_text japanese_text speech_bubble signature watermark artist_name dated web_address twitter_username patreon_username official_art border multiple_views reference_sheet translated commentary_request highres absurdres lowres jpeg_artifacts photo_(medium) traditional_media sketch 4koma copyright_name logo character_name text_focus parody meme english_text japanese_text chinese_text speech_bubble comic_cover cover_page magazine_cover title text_only_page cropped_legs cropped_torso upper_body cowboy_shot full_body portrait close-up solo_focus looking_at_viewer'.split(
     ' ',
   ),
 );
@@ -65,6 +65,18 @@ export interface CommonTag {
   share: number;
   score: number;
   character?: boolean;
+}
+
+/**
+ * R78: references of the wrong thing ("We've" → text/parody pictures): no tag they share names a character or the
+ * subject, and they share almost no look tags. Then they
+ * say nothing about the subject: their tags are never required of a picture nor added to its prompt.
+ */
+export function refsRelated(common: CommonTag[], subject = ''): boolean {
+  const words = subject.toLowerCase().split(/[^a-z0-9à-ÿ]+/).filter((w) => w.length >= 3);
+  if (common.some((t) => t.character || words.some((w) => t.tag.toLowerCase().includes(w)))) return true;
+  // A character the tagger does not know by name: most references still share its look (shell, claws, brown eyes…).
+  return characterTags(common).filter((t) => t.share >= 0.6).length >= 3;
 }
 
 /** The tags most references share (character tags first), best first. */
@@ -206,7 +218,7 @@ export function judgeLocal(
   const add: string[] = [];
   const faults = new Set<string>();
   let realMissing = false;
-  for (const t of missing.slice(0, 5)) {
+  for (const t of missing.filter((x) => !META.has(x.tag)).slice(0, 5)) {
     problems.push(`missing "${tagText(t.tag).replace(/\\/g, '')}"`);
     add.push(tagText(t.tag));
     if (REAL_MISSING[t.tag] && !o.others) realMissing = true;

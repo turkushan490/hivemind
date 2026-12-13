@@ -1,7 +1,7 @@
 // R74: the LoRA cards in the app DB (table lora_cards): read once from Civitai, then used for every picture with that
 // LoRA. A LoRA with no Civitai page is stored as a "none" card for a week, so it is not looked up on every picture.
 import { db } from '../db/index.js';
-import { buildLoraCard, loraManagerInfo, splitTags, type LoraCard } from './loraCard.js';
+import { buildLoraCard, loraManagerInfo, searchLoraByName, splitTags, type LoraCard } from './loraCard.js';
 
 const NONE_FOR_MS = 7 * 24 * 3600_000;
 
@@ -81,18 +81,36 @@ export async function loraCardFor(
   let ids: { versionId?: number; modelId?: number; sha256?: string } | undefined = o.versionId || o.modelId ? { versionId: o.versionId, modelId: o.modelId } : undefined;
   if (!ids && had && !('none' in had)) ids = { versionId: had.versionId, modelId: had.modelId };
   if (!ids && o.comfyUrl) ids = await loraManagerInfo(o.comfyUrl, name, { ...(o.fetch && { fetch: o.fetch }), ...(o.signal && { signal: o.signal }) });
-  if (!ids?.versionId && !ids?.modelId && !ids?.sha256) {
-    // Only a sure "LoRA Manager knows this file and it has no Civitai info" is remembered; an unreachable one is not.
-    if (o.comfyUrl && ids !== undefined) saveCard(ownerId, { name, none: true, why: 'no Civitai info in LoRA Manager', at: new Date().toISOString() });
-    return undefined;
-  }
+  const net = { key: o.key, ...(o.fetch && { fetch: o.fetch }), ...(o.signal && { signal: o.signal }) };
+  // R78: no ids, or a 404 for them on both sites (a local LoRA): its Civitai page is looked for by NAME on both sites.
+  const byName = async () => {
+    const found = await searchLoraByName(name, { ...net, sfw: o.sfw }).catch((e: Error) => {
+      if (o.signal?.aborted) throw e;
+      return undefined;
+    });
+    return found ? buildLoraCard({ name, ...found, sfw: o.sfw, ...net }).catch(() => undefined) : undefined;
+  };
   let card: LoraCard | undefined;
-  try {
-    card = await buildLoraCard({ name, ...ids, key: o.key, sfw: o.sfw, ...(o.fetch && { fetch: o.fetch }), ...(o.signal && { signal: o.signal }) });
-  } catch (e) {
-    // A 404 on both sites: not on Civitai (remembered for a week). Anything else (network): tried again next time.
-    if (/HTTP 404.*HTTP 404/.test((e as Error).message)) saveCard(ownerId, { name, none: true, why: 'not on Civitai', at: new Date().toISOString() });
-    throw e;
+  if (!ids?.versionId && !ids?.modelId && !ids?.sha256) {
+    card = await byName();
+    if (!card) {
+      // Only a sure "LoRA Manager knows this file and it has no Civitai info" is remembered; an unreachable one is not.
+      if (o.comfyUrl && ids !== undefined) saveCard(ownerId, { name, none: true, why: 'no Civitai info in LoRA Manager, not found by name', at: new Date().toISOString() });
+      return undefined;
+    }
+  } else {
+    try {
+      card = await buildLoraCard({ name, ...ids, sfw: o.sfw, ...net });
+    } catch (e) {
+      // A 404 on both sites: not on Civitai by its hash/ids — then by name; not found: remembered for a week, with the
+      // reason said short. Anything else (network): tried again next time.
+      if (!/HTTP 404.*HTTP 404/.test((e as Error).message)) throw e;
+      card = await byName();
+      if (!card) {
+        saveCard(ownerId, { name, none: true, why: 'not on Civitai', at: new Date().toISOString() });
+        throw new Error('not on Civitai (not found by its file hash on civitai.com or civitai.red, nor by its name)');
+      }
+    }
   }
   if (!card) return undefined;
   if (had && !('none' in had) && had.edited) card = { ...card, groups: had.groups, triggers: had.triggers, edited: true };

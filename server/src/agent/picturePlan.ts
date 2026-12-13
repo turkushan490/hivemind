@@ -47,6 +47,9 @@ const GENERIC = new Set(
  * how a picture looks, never WHO or WHAT it shows, so they never make a LoRA "fit" a request (2026-12-11: "body" picked
  * a body LoRA and "comfy" seven unrelated ones).
  */
+// R78: body-shape words say how someone looks, never WHO: "chubby" picked a Tsubasa (My Hero Academia) LoRA for a Snorlax.
+for (const w of 'chubby chubbie fat plump plumpy chunky thick thicc stocky pudgy round rotund obese skinny slim slender thin tall short tiny huge giant big small belly tummy cute kawaii adorable'.split(' '))
+  GENERIC.add(w);
 for (const w of 'body bodies male female man men woman women girl girls boy boys hair hairy hairier muscle muscular skin face faces hand hands eye eyes pose poses smooth smoother booster boost lighting light lights shadow shadows detail details detailed detailer enhancer enhance enhanced quality sharp sharpen color colors colour colours contrast slider sliders comfy comfyui minimax aesthetic cinematic beautiful pretty hires highres high low add more less better improve improved fix fixer tweak helper general generic universal background backgrounds render rendering texture textures film photo realism'.split(' '))
   GENERIC.add(w);
 /**
@@ -81,6 +84,8 @@ export interface LoraMatch {
   /** The words of the request it matched. */
   words: string[];
   score: number;
+  /** R78: a word of the LoRA's FILE NAME matched (not only a trigger word). */
+  byName?: boolean;
 }
 
 /**
@@ -94,10 +99,12 @@ export function matchLoras(request: string, loras: LoraEntry[]): LoraMatch[] {
   for (const lora of loras) {
     const hit = new Set<string>();
     let score = 0;
+    let nameHit = false;
     for (const w of nameWords(lora.name))
       if (!isGeneric(w) && words.has(w) && !hit.has(w)) {
         hit.add(w);
         score += 2;
+        nameHit = true;
       }
     for (const t of lora.triggers.slice(0, 8)) {
       const tt = t.toLowerCase().replace(/[^a-z0-9à-ÿ]+/g, ' ').trim();
@@ -108,7 +115,7 @@ export function matchLoras(request: string, loras: LoraEntry[]): LoraMatch[] {
         score += 1;
       }
     }
-    if (score) out.push({ lora, words: [...hit], score });
+    if (score) out.push({ lora, words: [...hit], score, ...(nameHit && { byName: true }) });
   }
   return out.sort((a, b) => b.score - a.score || a.lora.name.length - b.lora.name.length);
 }
@@ -178,6 +185,8 @@ export interface AutoStyle {
   note: string;
   /** A named subject that no installed LoRA fits (a candidate for a download). */
   missing?: string;
+  /** R78: the family the missing LoRA must be for (the model the user asked for), when not the main family. */
+  missingFamily?: Family;
 }
 
 const short = (n: string) => n.split(/[\\/]/).pop()!;
@@ -195,7 +204,9 @@ export function autoStyle(o: { request: string; checkpoints: string[]; loras: Lo
   // site request put "View_Between_Legs_Fellatio + contrastslider" on every Gengar picture, 2026-12-11.
   const matches = matchLoras(o.request, o.loras).filter((m) => !(pick.sfw && NSFW_NAME.test(m.lora.name)));
   const usable = matches.filter((m) => checkpointFor(m.lora.family, o.checkpoints));
-  const main = usable.find((m) => !HELPER.test(short(m.lora.name)) && loraNamesSubject(m.lora, o.named));
+  // R78: a character LoRA only for the NAMED character (its name or trigger names it); with no name, only a LoRA whose
+  // file name the request says — never one that matched a trigger word alone ("chubby" → a Tsubasa LoRA).
+  const main = usable.find((m) => !HELPER.test(short(m.lora.name)) && (o.named ? loraNamesSubject(m.lora, o.named) : !!m.byName));
   if (main) {
     const ck = checkpointFor(main.lora.family, o.checkpoints, pick)!;
     // One helper LoRA that the request also names ("pixel art", "lighting"), of a family that fits the checkpoint.
@@ -252,7 +263,26 @@ export function modelNamedIn(request: string, checkpoints: string[]): string | u
     const hits = ws.filter((w) => text.includes(` ${w} `)).length;
     if (hits && (!best || hits > best.hits)) best = { name: c, hits };
   }
-  return best?.name;
+  if (best) return best.name;
+  // R78: two name words said together ("pony real" → duchaitenPonyReal_v20), generic ones included.
+  for (const c of checkpoints) {
+    if (/inpaint|refiner|vae/i.test(c)) continue;
+    const ws = nameWords(c).filter((w) => !/^v\d/.test(w));
+    for (let i = 0; i + 1 < ws.length; i++) if (text.includes(` ${ws[i]} ${ws[i + 1]} `) || text.includes(` ${ws[i]}${ws[i + 1]} `)) return c;
+  }
+  return undefined;
+}
+
+/**
+ * R78: the checkpoint the user named most recently: the texts newest first (this message, then their earlier ones);
+ * the first one that names a model wins ("go back to wai" after "use pony real").
+ */
+export function latestNamedModel(textsNewestFirst: string[], checkpoints: string[]): string | undefined {
+  for (const t of textsNewestFirst) {
+    const m = t ? modelNamedIn(t, checkpoints) : undefined;
+    if (m) return m;
+  }
+  return undefined;
 }
 
 /** LoRAs of these families run on each other's checkpoints (all SDXL underneath); pony LoRAs stay on pony. */
@@ -303,12 +333,14 @@ export function pictureCandidates(o: {
   max?: number;
   /** R66: the user's own words (realism and a named model count only from these); default: the request. */
   asks?: string;
+  /** R78: the checkpoint the user named (this or a recent message, or a button pick): it always draws. */
+  asked?: string;
 }): PictureCandidates {
   const sfw = o.sfw ?? true;
   const asks = o.asks ?? o.request;
   const auto = autoStyle({ request: o.request, checkpoints: o.checkpoints, loras: o.loras, reference: o.reference, sfw, asks, ...(o.named && { named: o.named }) });
   const preferred = o.preferred ? findModel(o.preferred, o.checkpoints) : undefined;
-  const asked = modelNamedIn(asks, o.checkpoints);
+  const asked = (o.asked && findModel(o.asked, o.checkpoints)) || modelNamedIn(asks, o.checkpoints);
   const fluxUnets = (o.unets ?? []).filter((u) => FLUX2.test(u) && !/inpaint|fill|controlnet|depth|canny/i.test(u));
   const flux = fluxUnets.map((u) => flux2Style(u, { clips: o.clips, vaes: o.vaes, ...o.flux }));
   const loras = auto.style?.loras;
@@ -319,9 +351,22 @@ export function pictureCandidates(o: {
   if (!o.given) {
     if (asked) {
       // The user named the model: it draws, with the fitting LoRA when that LoRA runs on it.
-      const fits = !!lFam && loraRunsOn(lFam, familyOf(asked));
-      first = { model: asked, ...(fits && loras && { loras }) };
-      note = `using ${short(asked)}, the model you asked for${loras ? (fits ? ` + LoRA ${loras.map((l) => short(l.name)).join(' + ')}` : ` — the fitting LoRA is for ${lFam}, so it is left out`) : ''}`;
+      // R78: the model decides the family: a LoRA of another family is dropped (never the model switched back); a LoRA
+      // for the same character made for this family is used instead when one is installed.
+      const aFam = familyOf(asked);
+      const fits = !!lFam && loraRunsOn(lFam, aFam);
+      const same = !fits && loras
+        ? matchLoras(o.request, o.loras).find((m) => !HELPER.test(short(m.lora.name)) && loraRunsOn(m.lora.family, aFam) && (o.named ? loraNamesSubject(m.lora, o.named) : !!m.byName) && !(sfw && NSFW_NAME.test(m.lora.name)))
+        : undefined;
+      const use = fits ? loras : same ? [{ name: same.lora.name, strength: 0.9 }] : undefined;
+      first = { model: asked, ...(use && { loras: use }) };
+      note = `using ${short(asked)}, the model you asked for${loras ? (fits ? ` + LoRA ${loras.map((l) => short(l.name)).join(' + ')}` : `${same ? ` + LoRA ${short(same.lora.name)} (made for ${same.lora.family})` : ''} — the LoRA ${loras.map((l) => short(l.name)).join(' + ')} is for ${lFam}, so it is left out`) : ''}`;
+      if (same) auto.triggers = same.lora.triggers.slice(0, 2).filter(Boolean);
+      else if (!fits && loras) auto.triggers = [];
+      if (!fits && !same && loras && o.named && aFam !== 'other' && aFam !== 'flux') {
+        auto.missing = o.named;
+        auto.missingFamily = aFam;
+      }
     } else if (o.agentChooses === false && preferred) {
       // Fixed model: the preferred one, with the fitting LoRA only when it is of the same (or a close SDXL) family.
       const pf = familyOf(preferred);
@@ -418,7 +463,9 @@ const NOT_A_NAME = new Set(
 /** A character / creature / style name in the request that a LoRA could exist for ("Snorlax", "Hatsune Miku"). */
 export function namedSubject(request: string): string | undefined {
   const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No|Check|Online|ComfyUI|Comfy|LoRA|Lora|Loras|LoRAs|WAI|Wai|Flux|FLUX|Illustrious|Pony|SDXL|Ask|Hey|If|Tell|Website|Site|NSFW|SFW|Nude|Naked|Sexy|Hentai|Lewd|Erotic|Explicit|Uncensored|Realistic|Photorealistic|Photo|Anime|Cartoon|Picture|Pictures|Image|Images|Generate|Render|Paint|Cute|Another|Again|More)$/i;
-  const common = (w: string) => skip.test(w) || STOP.has(w.toLowerCase()) || NOT_A_NAME.has(w.toLowerCase());
+  // R78: a contraction is a plain word ("We've", "I'd", "Let's", "Don't"): "We've" became the character of a Snorlax.
+  const plain = (w: string) => w.toLowerCase().replace(/['’]s$/, '');
+  const common = (w: string) => skip.test(w) || /['’](?:ve|d|ll|re|m|t)$/i.test(w) || STOP.has(plain(w)) || NOT_A_NAME.has(plain(w));
   const found: { name: string; start: boolean }[] = [];
   for (const m of request.matchAll(/\b([A-Z][\w'-]{2,}(?:\s+[A-Z][\w'-]{2,})?)/g)) {
     // R66: "NSFW Snorlax" names Snorlax — a skipped word in front is dropped, not the whole name.
@@ -429,7 +476,7 @@ export function namedSubject(request: string): string | undefined {
     if (common(words[0])) continue;
     // A word right after a sentence start is capitalized anyway: a real name in the middle of a sentence wins.
     const before = request.slice(0, m.index ?? 0).trimEnd();
-    found.push({ name: words.join(' '), start: !before || /[.!?:\n]$/.test(before) });
+    found.push({ name: words.join(' ').replace(/['’]s$/, ''), start: !before || /[.!?:\n]$/.test(before) });
   }
   return (found.find((f) => !f.start) ?? found[0])?.name;
 }

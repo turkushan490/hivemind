@@ -22,6 +22,7 @@ import { commonTags, echoesPrompt, hasOthers, judgeLocal, promptFromTags, tagTex
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
+import { doneWhat, SUPERVISOR_IDLE_MS, supervise, supervisorLine, supervisorModels, supervisorPush, todoContractOk, type SupervisorVerdict } from './supervisor.js';
 import { chatRules, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
 import { askedLook, bestPref, chosenLook, isDisliked, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
 import { askAfterPictures, askAnswer, onlyTheAnswer, prefFromVote, reasonWords, voteNote, WHY_QUESTION, whyButtons } from './pictureVotes.js';
@@ -198,6 +199,9 @@ export interface ChatAgentDeps {
   warmChat?(ownerId: string, model: string, numCtx?: number): Promise<void>;
   /** Watchdog: a step that gives nothing back for this long is stopped and tried again (default 12 minutes). */
   stallMs?: number;
+  /** R82: the supervisor's time limit (default 20 s) and the no-progress time after which it looks mid-turn (default 2 min). */
+  supervisorTimeoutMs?: number;
+  supervisorIdleMs?: number;
   /** A streamed tool call that has not finished after this long is stopped and the step tried in smaller pieces (default 2 minutes). */
   toolCallMaxMs?: number;
   /** A streamed tool call whose arguments grow past this many characters is stopped (default 60 000). */
@@ -2444,6 +2448,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
   let stuckButtons: string[] | undefined;
   let stuckPlan: StuckPlan | undefined;
   let stuckQuestion: string | undefined;
+  // R82: the supervisor's question for the user when the turn ends not done (shown with the ▶ Continue buttons).
+  let supervisorAsk: string | undefined;
   // Set when a picture job never passed: "Try another model or LoRA" picks it up with these prompts.
   let pictureRetry: NonNullable<ChatTurnMessage['meta']>['pictureRetry'];
   // The agent asked the user itself (ask_user): the question's choices go on the final message.
@@ -4495,6 +4501,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // C — it claimed it tested/ran/fixed/built something while calling NO tool: once, we make it actually do it.
       let ranNothingNudges = 0;
       const nudges: string[] = [];
+      // R82: what the tools really did (name + result), for the supervisor; its pushes and mid-turn looks.
+      const did: string[] = [];
+      const supModels = supervisorModels(settings, lock);
+      let supPushes = 0;
+      let supIdleLooks = 0;
+      let lastProgressAt = Date.now();
+      const supExpected = [
+        ...(picturesAsked ? [`pictures: ${Math.max(1, plan.count || 1)} made and checked`] : []),
+        ...(plan.steps ?? []),
+      ];
+      const askSupervisor = (answerText: string) =>
+        supervise((m, req, sg) => collect(deps, ownerId, m, req, sg), supModels, { goal: workText, plan: supExpected, todo: todo.items, did, answer: answerText }, { signal, timeoutMs: deps.supervisorTimeoutMs });
       const skillNames = ctx.skills.map((s) => s.name);
       const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && shownStep(step, todo.items, plan.steps?.length ?? 0)), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
       // The step budget follows the plan: once the to-do list is there, its open steps plus a small margin (extended
@@ -5076,6 +5094,40 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           leftOver = `it said it would ${claimedActionWord(stepText)} but ran nothing`;
           claimedNoTools = true;
         }
+        // R82 — THE SUPERVISOR: before the turn may end, a small CPU model compares the goal, the plan and the to-do list
+        // with what the tools really did. Not done → one targeted push; still not done → an honest "Not finished" with
+        // ▶ Continue (or its question). A timeout or garbage never blocks: the code checks above decided alone.
+        // The to-do list is a contract: open steps end the turn only when the answer asks the user or says why.
+        // (The "images" action writes prompts here and makes the pictures in code after it: checked by that code.)
+        if (!signal.aborted && !looped && !calls.size && !leftOver && plan.action !== 'images' && (supModels.length || todo.open().length)) {
+          yield where('supervisor', step);
+          const r = supModels.length ? await askSupervisor(stepText || answer) : undefined;
+          const open = todo.open();
+          let v: SupervisorVerdict | undefined = r?.verdict;
+          if ((!v || v.done) && !todoContractOk(open, answer)) {
+            const names = open.map((i) => i.text);
+            v = { done: false, missing: names.slice(0, 4), next: `finish the open to-do step${open.length > 1 ? 's' : ''} (${names.join('; ').slice(0, 200)}), or mark ${open.length > 1 ? 'them' : 'it'} dropped and say why`, ...(v?.askUser && { askUser: v.askUser }) };
+          }
+          const res = r ?? { model: '', ms: 0 };
+          if (v && !v.done) {
+            if (supPushes < 1 && roomForMore(step)) {
+              supPushes++;
+              yield { type: 'supervisor', ok: false, note: supervisorLine({ ...res, verdict: v }, { pushed: true }), model: res.model, ms: res.ms };
+              yield { type: 'watch', level: 'warn', note: `Supervisor: not done (${(v.missing.join(', ') || v.next).slice(0, 200)}) — told the agent what to do now` };
+              convo = [...convo, { role: 'assistant', content: stepText }, { role: 'user', content: supervisorPush(v) }];
+              answer = answer.slice(0, answer.length - stepText.length);
+              yield { type: 'redo', note: 'the supervisor says it is not done yet — doing the rest now' };
+              if (answer) yield { type: 'token', text: answer };
+              continue;
+            }
+            leftOver = (v.missing.length ? v.missing.join(', ') : v.next || 'the supervisor says the goal is not done').slice(0, 300);
+            supervisorAsk = v.askUser;
+            yield { type: 'supervisor', ok: false, note: supervisorLine({ ...res, verdict: v }, { askedUser: !!v.askUser }), model: res.model, ms: res.ms };
+          } else if (r) {
+            yield { type: 'supervisor', ok: !!r.verdict, note: supervisorLine(r, { what: doneWhat({ pictures: madeImages.length, picturesAsked: picturesAsked ? Math.max(1, plan.count || 1) : 0, todo: todo.items }) }), model: r.model, ms: r.ms };
+          }
+          yield where('finishing', step);
+        }
         if (signal.aborted || looped || !calls.size) {
           endedClean = !calls.size;
           break;
@@ -5168,6 +5220,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               for (const line of todo.take()) yield { type: 'say', text: line };
               failsInRow = 0;
               tried.push(`${j.c.name}${typeof j.args.path === 'string' ? ` ${j.args.path}` : ''}${typeof j.args.picture === 'number' ? ` (picture ${j.args.picture})` : ''}`);
+              did.push(`${tried[tried.length - 1]}: ${o.r.text.replace(/\s+/g, ' ').trim().slice(0, 90)}`);
               // Progress: a call that did something new (the to-do list itself only counts when a step got done).
               const sig = `${j.c.name}|${JSON.stringify(j.args)}`;
               if (j.c.name !== 'todo' && !seenCalls.has(sig)) stepProgress = true;
@@ -5206,6 +5259,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               result = `Failed: ${why}`;
               yield { type: 'tool', name: j.name, status: 'error', detail: why, ...timeOf(j) };
               tried.push(`${j.c.name} failed: ${String(why).replace(/\s+/g, ' ').slice(0, 120)}`);
+              did.push(tried[tried.length - 1]);
               if (++failsInRow === 3) {
                 yield { type: 'watch', level: 'warn', note: '3 tool calls in a row failed — told it to read the errors and change its approach' };
                 nudges.push('Watchdog: your last 3 tool calls failed. Read the error messages, change your approach (other arguments or another tool), or tell the user what is blocking you.');
@@ -5233,6 +5287,19 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // Background jobs still at work are progress too (it is waiting on them, not stuck).
         if (bgJobs.some((b) => b.status === 'running')) stepProgress = true;
         stale = stepProgress ? 0 : stale + 1;
+        // R82: no progress for ~2 minutes → the supervisor looks mid-turn and its `next` goes to the agent (twice at most).
+        if (stepProgress) lastProgressAt = Date.now();
+        else if (supModels.length && supIdleLooks < 2 && Date.now() - lastProgressAt > (deps.supervisorIdleMs ?? SUPERVISOR_IDLE_MS) && !signal.aborted) {
+          supIdleLooks++;
+          lastProgressAt = Date.now();
+          yield where('supervisor', step);
+          const r = await askSupervisor(stepText);
+          const v = r.verdict;
+          if (v && !v.done) {
+            convo.push({ role: 'user', content: supervisorPush(v) });
+            yield { type: 'supervisor', ok: false, note: `no progress for ${Math.round((deps.supervisorIdleMs ?? SUPERVISOR_IDLE_MS) / 60_000)} min — ${supervisorLine(r, { pushed: true })}`, model: r.model, ms: r.ms };
+          } else yield { type: 'watch', level: 'info', note: `No progress for a while — the supervisor ${v ? 'sees nothing missing' : 'could not say (' + supervisorLine(r) + ')'}` };
+        }
         if (stale >= 3 && step < limit && pictureOnly && !pictureCalls && !madeImages.length && pictureNudges < 3 && toolByName.has('make_pictures')) {
           // R61: a picture ask going round in circles (searching, reading the project, checking a picture that does not
           // exist) is sent to the one step that matters, instead of ending "Stuck at step 17" with nothing made.
@@ -5329,7 +5396,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'ask', question: GPU_QUESTION, buttons: stuckButtons };
         } else {
           stuckButtons = stuckPlan ? stuckPlan.options.map((o) => o.label) : wrote ? await nameVagueModels(wrote.options) : stuckChoices(leftOver);
-          yield { type: 'ask', question: wrote ? '' : (stuckQuestion ?? `I got stuck: ${leftOver}. How should I go on?`), buttons: stuckButtons };
+          yield { type: 'ask', question: wrote ? '' : (supervisorAsk ?? stuckQuestion ?? `I got stuck: ${leftOver}. How should I go on?`), buttons: stuckButtons };
         }
       }
       {

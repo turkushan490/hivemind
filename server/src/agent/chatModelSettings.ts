@@ -3,6 +3,7 @@
 // merged over the defaults on read so a new field never breaks an old row.
 import type { ChatLevel, ChatModelSettings } from '@hivemind/shared';
 import { db } from '../db/index.js';
+import { DEFAULT_SUPERVISOR, normalizeSupervisor } from './supervisor.js';
 
 const LEVELS: ChatLevel[] = ['easy', 'normal', 'hard'];
 
@@ -58,6 +59,7 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
     height: 1216,
   },
   pictureCheck: { enabled: true, pass: 80, doubt: 60 },
+  supervisor: DEFAULT_SUPERVISOR,
 };
 
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim().slice(0, 300) : '');
@@ -104,6 +106,7 @@ export function normalizeChatModelSettings(raw: unknown, base: ChatModelSettings
       const pass = int(pc.pass, 1, 100, bp.pass);
       return { enabled: typeof pc.enabled === 'boolean' ? pc.enabled : bp.enabled, pass, doubt: Math.min(int(pc.doubt, 0, 99, bp.doubt), pass - 1) };
     })(),
+    supervisor: normalizeSupervisor(o.supervisor, base.supervisor ?? DEFAULT_SUPERVISOR),
   };
 }
 

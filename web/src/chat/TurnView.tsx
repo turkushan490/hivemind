@@ -13,7 +13,7 @@ interface Shaped {
   thinking: string;
   text: string;
   chips: { key: string; kind: 'tool' | 'workflow' | 'job'; label: string; status: string; detail?: string; link?: string; start?: number; end?: number }[];
-  notices: { kind: 'loop' | 'verify' | 'redo' | 'watch'; text: string; ok?: boolean; ev?: ChatEvent }[];
+  notices: { kind: 'loop' | 'verify' | 'redo' | 'watch' | 'supervisor'; text: string; ok?: boolean; ev?: ChatEvent }[];
   /** The newest verdict of each picture, by its path. */
   verdicts: Map<string, PictureVerdictEvent>;
   timing?: TurnTiming;
@@ -133,6 +133,9 @@ export function shape(events: ChatEvent[]): Shaped {
         break;
       case 'verify':
         s.notices.push({ kind: 'verify', text: ev.note, ok: ev.ok });
+        break;
+      case 'supervisor':
+        s.notices.push({ kind: 'supervisor', text: ev.note, ok: ev.ok });
         break;
       case 'stats':
         s.stats = ev.stats;
@@ -366,8 +369,8 @@ export function TurnView({
         </div>
       )}
       {s.notices.map((n, i) => (
-        <div key={i} className={`text-xs ${n.kind === 'verify' ? (n.ok ? 'text-emerald-300' : 'text-amber-300') : n.kind === 'redo' ? 'text-amber-300/80' : n.kind === 'watch' ? (n.ok ? 'text-sky-300/80' : 'text-amber-300') : 'text-slate-400'}`}>
-          {n.kind === 'verify' ? (n.ok ? '✓ ' : '⚠ ') : n.kind === 'redo' ? '↻ Writing it again: ' : n.kind === 'watch' ? '👁 Watchdog: ' : '↻ '}
+        <div key={i} className={`text-xs ${n.kind === 'verify' ? (n.ok ? 'text-emerald-300' : 'text-amber-300') : n.kind === 'redo' ? 'text-amber-300/80' : n.kind === 'watch' ? (n.ok ? 'text-sky-300/80' : 'text-amber-300') : n.kind === 'supervisor' ? (n.ok ? 'text-emerald-300/80' : 'text-amber-300') : 'text-slate-400'}`}>
+          {n.kind === 'verify' ? (n.ok ? '✓ ' : '⚠ ') : n.kind === 'redo' ? '↻ Writing it again: ' : n.kind === 'watch' ? '👁 Watchdog: ' : n.kind === 'supervisor' ? '🧭 Supervisor: ' : '↻ '}
           {n.text}
           {n.ev && times.get(n.ev) && <StepTime start={times.get(n.ev)!.start} end={times.get(n.ev)!.end} running={live} now={now} />}
         </div>

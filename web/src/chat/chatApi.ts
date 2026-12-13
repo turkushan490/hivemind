@@ -96,7 +96,8 @@ let lastAlive = 0;
 export const lastStreamAlive = () => lastAlive;
 
 /** Ask the server to stop this chat's running answer; the open stream then still delivers the saved answer. */
-export const stopTurn = (chatId: string) => api<{ stopped: boolean }>(`/api/chats/${chatId}/stop`, { method: 'POST', quiet: true });
+/** R71: `word` = the user typed "stop"/"wait" instead of pressing Stop (the saved reason says so). */
+export const stopTurn = (chatId: string, word?: string) => api<{ stopped: boolean }>(`/api/chats/${chatId}/stop`, { method: 'POST', quiet: true, ...(word && { body: { word } }) });
 
 /** Summarise older messages into one the model reads instead (they stay visible). */
 export const compactChat = (chatId: string) => api<{ message: StoredMessage }>(`/api/chats/${chatId}/compact`, { method: 'POST', body: {} });

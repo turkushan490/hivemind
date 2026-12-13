@@ -468,7 +468,7 @@ const has = (problems: string[], rx: RegExp) => problems.some((p) => rx.test(p))
  * What a failed check teaches: a stronger character LoRA when it does not look like the character, a weaker one when
  * bodies melt or double, and tags for the prompt and the negative. Returns the changed settings and a short note.
  */
-export function learnFrom(problems: string[], style: PictureStyle | undefined, fix: { prompt: Set<string>; negative: Set<string> }, sfw = true): { style?: PictureStyle; note: string } {
+export function learnFrom(problems: string[], style: PictureStyle | undefined, fix: { prompt: Set<string>; negative: Set<string> }, sfw = true, others = false): { style?: PictureStyle; note: string } {
   const changes: string[] = [];
   let st = style ? { ...style, ...(style.loras && { loras: style.loras.map((l) => ({ ...l })) }) } : undefined;
   const main = st?.loras?.[0];
@@ -478,7 +478,8 @@ export function learnFrom(problems: string[], style: PictureStyle | undefined, f
       changes.push(`character LoRA stronger (${main.strength})`);
     }
     fix.prompt.add('accurate character design');
-    if (has(problems, /costume|person|human/i)) {
+    // R71: not when a human or a second subject was asked for ("Snorlax with a man": "no humans" made the man go away).
+    if (!others && has(problems, /costume|person|human/i)) {
       fix.negative.add('human');
       fix.negative.add('costume');
       fix.prompt.add('no humans');
@@ -487,14 +488,15 @@ export function learnFrom(problems: string[], style: PictureStyle | undefined, f
   // The picture check names the reference tags it misses ('missing "long tail"'): they go into the prompt.
   for (const p of problems) {
     const tag = p.match(/^missing "([^"]{2,40})"$/)?.[1];
-    if (tag) fix.prompt.add(tag.replace(/([()])/g, '\\$1'));
+    // R71: never "solo"/"no humans" (or a pose of the references) when a human or a second subject was asked for.
+    if (tag && !(others && /^(?:solo|no humans|single character)$/i.test(tag))) fix.prompt.add(tag.replace(/([()])/g, '\\$1'));
   }
   if (has(problems, /extra|merged|melt|cut in half|second|copy|duplicate|two |more of|limbs|heads?\b|paws?\b/i)) {
     if (main && (main.strength ?? 1) > 1.0) {
       main.strength = Math.round(((main.strength ?? 1) - 0.1) * 100) / 100;
       changes.push(`character LoRA a bit weaker (${main.strength})`);
     }
-    for (const t of ['solo', 'single character']) fix.prompt.add(t);
+    if (!others) for (const t of ['solo', 'single character']) fix.prompt.add(t);
     for (const t of ['duplicate', 'multiple views', 'extra limbs', 'merged bodies']) fix.negative.add(t);
   }
   if (has(problems, /text|letters|watermark|signature/i)) for (const t of ['text', 'watermark', 'signature']) fix.negative.add(t);
@@ -526,7 +528,7 @@ export function withLearned(prompt: string, triggers: string[], fix: Set<string>
  * the render budget).
  */
 export async function runPictureJob(
-  o: { prompts: string[]; style?: PictureStyle; triggers?: string[]; testTries?: number; fix?: { prompt: Set<string>; negative: Set<string> }; sfw?: boolean },
+  o: { prompts: string[]; style?: PictureStyle; triggers?: string[]; testTries?: number; fix?: { prompt: Set<string>; negative: Set<string> }; sfw?: boolean; others?: boolean },
   d: PictureJobDeps,
 ): Promise<PictureJobResult> {
   const want = o.prompts.length;
@@ -591,7 +593,7 @@ export async function runPictureJob(
   };
   const learn = (slot: number, pic: JobPicture, v: Verdict) => {
     const problems = v.problems.length ? v.problems : ['does not show what was asked'];
-    const l = learnFrom(problems, style, fix, o.sfw ?? true);
+    const l = learnFrom(problems, style, fix, o.sfw ?? true, o.others ?? false);
     style = l.style ?? style;
     d.learned?.(pic, l.note);
     const old = failed.get(slot);

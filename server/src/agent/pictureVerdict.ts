@@ -10,6 +10,39 @@ const META = new Set(
     ' ',
   ),
 );
+/**
+ * R71: tags of the SCENE, not of the character: pose, expression, where it looks, the background, how many there are.
+ * The references (other pictures of the character) share them by chance ("sitting", "smile", "closed eyes", "facing
+ * viewer"): a new picture with another pose or a second subject is not wrong for missing them. Only what the character
+ * looks like (colours, body, features) is compared. "solo"/"no humans" are kept apart: see sceneCount.
+ */
+const SCENE =
+  /^(?:sitting|standing|lying|kneeling|squatting|crouching|walking|running|jumping|flying|sleeping|resting|eating|holding\w*|on_(?:back|side|stomach|ground|grass|bed|floor)|all_fours|facing_\w+|looking_\w+|(?:closed|open|half-closed|half_closed)_(?:mouth|eyes)|smile|smiling|grin|blush|happy|:\w|;\w|\^_\^|zzz|sweat|tears|\w*_background|background|outdoors|indoors|day|night|sky|cloud|clouds|grass|tree|trees|nature|water|beach|forest|field|scenery|window|bed|pillow|full_body|upper_body|cowboy_shot|portrait|close-up|from_\w+|solo_focus|pokemon_\(creature\)|pokemon_\(game\)|official_art|fanart)$/;
+/** R71: tags that say how many subjects (and whether a human) are in the picture. */
+const COUNT = /^(?:solo|no_humans|\d\+?(?:boy|girl|other)s?|multiple_\w+|human|male_focus|female_focus|couple|group)$/;
+/** R71: a scene tag (pose, expression, background) — never required from the references. */
+export const isSceneTag = (t: string) => SCENE.test(t);
+/** R71: a count tag ("solo", "no humans", "1boy"…). */
+export const isCountTag = (t: string) => COUNT.test(t);
+
+/**
+ * R71: the request has a human or a second subject next to the character ("Snorlax with a man", "Pikachu and Ash",
+ * "two Eevees", "Mew met een meisje"). Then "solo"/"no humans" from the references fight the request: never required,
+ * never added to the prompt, and never a real fault when missing.
+ */
+export function hasOthers(text: string | undefined): boolean {
+  const t = ` ${(text ?? '').toLowerCase().replace(/\bno[ _]humans?\b|\bnot? (?:a )?(?:human|person|people)\b|\bsolo\b|\bsingle character\b|\b(?:human|person) (?:face|costume)\b/g, ' ')} `;
+  if (/\b(?:man|men|woman|women|boy|boys|girl|girls|guy|guys|lady|ladies|person|people|human|humans|kid|kids|child|children|trainer|owner|friend|friends|couple|family|\d\+?(?:boy|girl)s?|vrouw|vrouwen|jongen|jongens|meisje|meisjes|persoon|personen|mensen|mens|kind|kinderen|vriend|vriendin)\b/.test(t)) return true;
+  if (/\b(?:group of|together|samen|each other|elkaar)\b/.test(t)) return true;
+  // "X with Y" / "X and Y" / "X met Y" / "X en Y" where Y is a named one (a capitalised name in the original text).
+  return /\b(?:with|and|met|en|next to|naast|beside)\s+(?:a |an |the |de |het |een )?[A-Z][a-z]{2,}/.test(text ?? '') && !/^(?:[A-Z][a-z]+ ){0,2}(?:style|colou?rs?|background)\b/.test(text ?? '');
+}
+
+/** R71: the reference tags a new picture must have: what the character looks like, never the scene of the references. */
+export function characterTags(common: CommonTag[], o: { others?: boolean } = {}): CommonTag[] {
+  return common.filter((t) => t.character || (!isSceneTag(t.tag) && (!isCountTag(t.tag) || (!o.others && (t.tag === 'solo' || t.tag === 'no_humans')))));
+}
+
 /** Tags that make a picture wrong whatever was asked. */
 const FAULTS: [RegExp, string][] = [
   [/^(?:multiple_views|reference_sheet|split_screen)$/, 'several views in one picture'],
@@ -54,7 +87,10 @@ export const tagText = (t: string) => t.replace(/_/g, ' ').replace(/([()])/g, '\
 /** An Illustrious-style prompt: quality tags, the character, the subject, then the shared look tags. */
 export function promptFromTags(subject: string, tags: CommonTag[], o: { sfw?: boolean; max?: number } = {}): string {
   const chars = tags.filter((t) => t.character).map((t) => tagText(t.tag));
-  const rest = tags.filter((t) => !t.character && !/^(?:rating|nsfw|explicit)/.test(t.tag)).map((t) => tagText(t.tag));
+  // R71: the look of the character only — the pose, background and "solo/no humans" of the references are the
+  // references' scene, not the one asked for (they made the man of "Snorlax with a man" disappear). A lone creature
+  // still gets "no humans, solo" from guardCreature when its pictures are made.
+  const rest = characterTags(tags, { others: true }).filter((t) => !t.character && !/^(?:rating|nsfw|explicit)/.test(t.tag)).map((t) => tagText(t.tag));
   const parts = ['masterpiece', 'best quality', 'amazing quality', ...chars, subject.trim(), ...rest.slice(0, o.max ?? 20)];
   if (o.sfw) parts.push('safe');
   const seen = new Set<string>();
@@ -131,7 +167,7 @@ export function otherCharacter(r: Pick<PictureCheckResult, 'caption' | 'characte
 
 export function judgeLocal(
   r: PictureCheckResult,
-  o: { common?: CommonTag[]; sfw?: boolean; pass?: number; doubt?: number; subject?: string; loras?: string[] },
+  o: { common?: CommonTag[]; sfw?: boolean; pass?: number; doubt?: number; subject?: string; loras?: string[]; others?: boolean },
 ): LocalVerdict {
   const pass = o.pass ?? 80;
   const low = o.doubt ?? 60;
@@ -141,7 +177,9 @@ export function judgeLocal(
   if (refs.length) parts.push([clamp((mean(refs) - 0.45) / (0.85 - 0.45)), 0.5]);
   // Text similarity is much flatter: ~0.15 unrelated, ~0.33 a good match.
   if (r.clipText !== undefined) parts.push([clamp((r.clipText - 0.15) / (0.32 - 0.15)), refs.length ? 0.15 : 0.4]);
-  const key = (o.common ?? []).filter((t) => t.share >= 0.6 || t.character).slice(0, 15);
+  // R71: only the character's look (no pose, background or count tags of the references; no "solo"/"no humans" when a
+  // human or a second subject was asked for).
+  const key = characterTags(o.common ?? [], { others: o.others }).filter((t) => t.share >= 0.6 || t.character).slice(0, 15);
   const have = new Set(Object.keys(r.tags ?? {}));
   const missing = key.filter((t) => !have.has(t.tag));
   if (key.length && r.tags) {
@@ -152,7 +190,7 @@ export function judgeLocal(
   const lenient = parts.slice();
   if (key.length && r.tags) {
     const w = key.reduce((a, t) => a + t.share, 0);
-    lenient[lenient.length - 1] = [key.filter((t) => have.has(t.tag) || !REAL_MISSING[t.tag]).reduce((a, t) => a + t.share, 0) / w, 0.35];
+    lenient[lenient.length - 1] = [key.filter((t) => have.has(t.tag) || !REAL_MISSING[t.tag] || o.others).reduce((a, t) => a + t.share, 0) / w, 0.35];
   }
   const weight = parts.reduce((a, [, w]) => a + w, 0);
   let score = weight ? Math.round((parts.reduce((a, [s, w]) => a + s * w, 0) / weight) * 100) : 0;
@@ -163,7 +201,7 @@ export function judgeLocal(
   for (const t of missing.slice(0, 5)) {
     problems.push(`missing "${tagText(t.tag).replace(/\\/g, '')}"`);
     add.push(tagText(t.tag));
-    if (REAL_MISSING[t.tag]) realMissing = true;
+    if (REAL_MISSING[t.tag] && !o.others) realMissing = true;
   }
   for (const t of have) for (const [rx, why] of FAULTS) if (rx.test(t) && (r.tags![t] ?? 0) >= 0.5) faults.add(why);
   for (const f of faults) problems.push(f);

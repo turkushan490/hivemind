@@ -17,7 +17,7 @@ import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText,
 import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
 import { findModel, isPhotoModel, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
-import { commonTags, echoesPrompt, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
+import { commonTags, echoesPrompt, hasOthers, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
@@ -642,6 +642,35 @@ export function pictureOnlyAsk(text: string): boolean {
   const rest = t.replace(/\b(?:for|in|to|into|from|of|with)\s+(?:the|my|this|our|that)\s+project\b/gi, ' ');
   return !isCodingTask(rest) && !BUILD_WITH_PICTURES.test(rest) && !CODE_WORK.test(rest);
 }
+/**
+ * R71: "check picture 26", "recheck pictures 24-26", "check only the last picture", "controleer foto 26", "kijk de laatste
+ * afbeelding na": a picture check of pictures that exist. A picture turn (never coding or Deep thinking); with `direct`
+ * (nothing else asked) code runs check_picture itself for exactly those pictures — the deep model called check_jobs
+ * instead and listed every picture with made-up "(91% passed)" scores. `last`: "the last one" = the highest number.
+ */
+export function pictureCheckAsk(text: string, last?: number): { nums: number[]; direct: boolean } | undefined {
+  const t = text.trim();
+  if (!t || t.length > 400) return undefined;
+  const VERB = String.raw`(?:re-?check|check(?:en)?|verify|inspect|test|look (?:at|over)|controleer\w*|her-?controleer\w*|bekijk|kijk\b[^.?!\n]{0,40}\bna|nakijken|checken)`;
+  const NOUN = String.raw`(?:pictures?|images?|pics?|photos?|foto(?:'s|s)?|afbeelding(?:en)?|plaatjes?)`;
+  const verbNoun = new RegExp(String.raw`\b${VERB}\b[^.?!\n]{0,40}\b${NOUN}\b|\b${NOUN}\b[^.?!\n]{0,30}\b${VERB}|\bkijk\b[^.?!\n]{0,40}\b${NOUN}\b[^.?!\n]{0,10}\bna\b`, 'i');
+  if (!verbNoun.test(t)) return undefined;
+  const nums: number[] = [];
+  for (const m of t.matchAll(new RegExp(String.raw`\b${NOUN}\s*(?:nr\.?|no\.?|number|nummer|#)?\s*((?:\d{1,4}(?:\s*(?:-|–|to|tot|t/m)\s*\d{1,4})?(?:\s*(?:,|and|en|&)\s*)?)+)`, 'gi'))) {
+    for (const part of m[1].split(/\s*(?:,|and|en|&)\s*/i)) {
+      const r = part.match(/^(\d{1,4})\s*(?:-|–|to|tot|t\/m)\s*(\d{1,4})$/i);
+      if (r) for (let n = Number(r[1]); n <= Math.min(Number(r[2]), Number(r[1]) + 40); n++) nums.push(n);
+      else if (/^\d{1,4}$/.test(part.trim())) nums.push(Number(part.trim()));
+    }
+  }
+  for (const m of t.matchAll(/#(\d{1,4})\b/g)) nums.push(Number(m[1]));
+  const lastAsk = new RegExp(String.raw`\b(?:the|de|het)?\s*(?:last|latest|newest|laatste|nieuwste)\b(?:\s+(?:one|${NOUN}))?`, 'i').test(t);
+  if (!nums.length && lastAsk && last) nums.push(last);
+  if (!nums.length) return undefined;
+  // Something else asked as well (make, remake, fix, copy, a site): the model does the turn, still as a picture turn.
+  const more = /\b(make|draw|generate|create|render|remake|redo|fix|copy|site|page|project|use|maak|teken|opnieuw|kopieer|gebruik)\b/i.test(t.replace(/\b(?:if|of)\s+(?:it|they|ze|hij)\b[^.?!\n]*/gi, ''));
+  return { nums: [...new Set(nums)].sort((a, b) => a - b), direct: !more };
+}
 /** R61: the longest a picture turn may think in one step before it must call make_pictures. */
 export const PICTURE_THINK_MS = 60_000;
 
@@ -861,7 +890,7 @@ ${chatPictures
         chatPictures.some((p) => p.recipe)
           ? '\nTo make more in the same look, or to "go back to the old style", call make_pictures with "like": <that picture\'s number> — its exact recipe is reused in one step. Do not work out the old model yourself.'
           : ''
-      }`,
+      }\nTo check a picture ("check picture 26", "the last one" = picture ${Math.max(...chatPictures.map((p) => p.n))}), call check_picture with exactly those numbers — check_jobs is only for running jobs. Never write a score or "passed"/"% alike" for a picture unless a check_picture or picture-job result gave it; a picture nobody checked is "not checked".`,
     );
   if (chatBehaviorOf(chat.attachments) === 'plan') parts.push(PLAN_NOTE);
   else if (chatBehaviorOf(chat.attachments) === 'wait') parts.push(WAIT_NOTE);
@@ -1309,6 +1338,16 @@ export const verdictText = (n: number, v: PictureVerdict) =>
       ? `picture ${n}: ✕ WRONG${v.score !== undefined ? ` (${v.score}% alike)` : ''} — ${v.problems.join('; ') || 'does not show what was asked'}${v.seen ? ` (the checker sees: ${v.seen})` : ''}. Do NOT use it: make it again with make_pictures and "redo": ${n} (that keeps its model, LoRAs, negative and subject — only write a better prompt that fixes this) and let it be checked again.`
       : `picture ${n}: ? NOT checked (the checker gave no answer) — nobody knows yet whether it is right. Never tell the user it passed or failed: call check_picture for it again, and only use it once it passed.`;
 
+/** R71: one line for the user about a picture check: only what the check returned, never a score it did not give. */
+export function checkedLine(n: number, v: PictureVerdict | undefined): string {
+  const score = v?.score !== undefined ? ` (${v.score}% alike)` : '';
+  if (!v || (v.ok === undefined && !v.busy && !v.skipped)) return `Picture ${n}: not checked — the checker gave no answer. Ask again to check it.`;
+  if (v.skipped) return `Picture ${n}: the check was skipped (you chose to skip it).`;
+  if (v.busy) return `Picture ${n}: not checked — the GPU stayed busy. Ask again when it is free.`;
+  if (v.ok) return `Picture ${n}: ✓ looks right${score}.`;
+  return `Picture ${n}: ✕ wrong${score} — ${v.problems.slice(0, 5).join('; ') || 'does not show what was asked'}. Say "redo picture ${n}" to make it again.`;
+}
+
 const CREATURE = /pok[eé]mon|creature|animal|monster|beast|dragon|\bcat\b|\bdog\b|snorlax|pikachu/i;
 /** R64: the negative without the words that block adult content (an unlocked chat has no limits). */
 export function withoutNsfwWords(neg: string): string {
@@ -1338,11 +1377,19 @@ export function guardCreature(style: import('./chatImages.js').PictureStyle | un
   }
   // R64: an unlocked chat never gets NSFW words in its negative (a redo put "nsfw, nude" there).
   if (!sfw) neg = withoutNsfwWords(neg);
-  const creature = CREATURE.test(`${subject} ${prompts.join(' ')}`);
+  // R71: a human or a second subject asked for ("Snorlax with a man"): no "no humans, solo" and no human words in the
+  // negative — they made the man disappear. "no humans"/"solo" copied from the reference prompt come out again.
+  const others = hasOthers(`${subject} ${prompts.join(' ')}`);
+  const creature = !others && CREATURE.test(`${subject} ${prompts.join(' ')}`);
   if (creature && !/\bcostume\b/i.test(neg)) neg = `${neg}, ${NO_HUMANS_NEG}`;
+  if (others) {
+    const drop = new Set(NO_HUMANS_NEG.split(', '));
+    neg = neg.split(',').map((w) => w.trim()).filter((w) => w && !drop.has(w.toLowerCase())).join(', ');
+  }
+  const unSolo = (p: string) => p.split(',').map((w) => w.trim()).filter((w) => w && !/^(?:no humans|solo|single character)$/i.test(w)).join(', ');
   return {
     style: { ...style, negative: neg },
-    prompts: prompts.map((p) => (creature && !/no humans/i.test(p) ? `${p}, no humans, solo` : p)).map((p) => (!sfw || /\bsfw\b/i.test(p) ? p : `${p}, sfw`)),
+    prompts: prompts.map((p) => (others ? unSolo(p) : p)).map((p) => (creature && !/no humans/i.test(p) ? `${p}, no humans, solo` : p)).map((p) => (!sfw || /\bsfw\b/i.test(p) ? p : `${p}, sfw`)),
   };
 }
 
@@ -2502,8 +2549,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // files, a project, a workflow), from code blocks in the message, or from file edits earlier in the chat.
     // R61: a picture-only ask is never coding, whatever is attached or was done before (it is a picture turn).
     const pictureOnly = pictureOnlyAsk(workText);
+    // R71: "check picture 26" / "check the last picture": a picture check of pictures that exist — never coding or Deep
+    // thinking (it went to TwIL-8B as "a coding task", called check_jobs and listed every picture with made-up scores).
+    const checkAsk = !input.job && !cont && chatPictures.length ? pictureCheckAsk(workText, Math.max(...chatPictures.map((p) => p.n))) : undefined;
+    const checkNums = checkAsk ? checkAsk.nums.filter((n) => chatPictures.some((p) => p.n === n)) : [];
+    if (checkNums.length) plan = { ...plan, action: 'answer', level: plan.level === 'hard' ? 'normal' : plan.level, why: `checking picture${checkNums.length > 1 ? 's' : ''} ${checkNums.join(', ')} — a picture check, not code` };
     const coding =
       !pictureOnly &&
+      !checkNums.length &&
       (isCodingTask(workText) ||
       input.attachments.some((a) => a.kind === 'project' || a.kind === 'file' || a.kind === 'workflow') ||
       /```/.test(text) ||
@@ -2551,13 +2604,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       plan = { ...plan, why: `${plan.intents?.includes('memory') ? 'a memory note' : plan.intents?.includes('list') ? 'a list' : 'a plain answer'} — the easy level is enough (planner: ${plan.why})` };
     }
     // R61: in Auto a picture-only ask is a picture turn: easy/normal, never Deep thinking (not even after earlier site work).
-    if (mode === 'auto' && pictureOnly && !input.job && autoLevel === 'hard') {
+    if (mode === 'auto' && (pictureOnly || checkNums.length > 0) && !input.job && autoLevel === 'hard') {
       autoLevel = 'normal';
       plan = { ...plan, why: `pictures only — normal is enough, no code or heavy reasoning (planner: ${plan.why})` };
       yield { type: 'watch', level: 'info', note: '🎚️ Auto: normal, not hard — this asks only for pictures (no fix, build, site or code), even with a project attached.' };
     }
     level = mode === 'auto' ? autoLevel : MODE_LEVEL[mode];
-    if (priorLevel && !(mode === 'auto' && pictureOnly)) level = cont ? priorLevel : maxLevel(level, priorLevel);
+    if (priorLevel && !(mode === 'auto' && (pictureOnly || checkNums.length > 0))) level = cont ? priorLevel : maxLevel(level, priorLevel);
     // Auto also decides whether to go "ultra" (the deep model PLUS helpers that each work out a part). Only for a
     // genuinely big coding job, since ultra is slow — a normal question must never be dragged through the helper flow.
     const autoBig = coding && level === 'hard' && /\b(rebuild|re-?build|from scratch|whole|entire|complete|the (whole|entire|full) (site|app|project|game|thing)|everything|all (of it|three|the))\b/i.test(workText);
@@ -3129,7 +3182,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // R53: the subject with its NAME ("Blastoise"), not the request ("Make 10 more pictures"): the request alone named
         // nobody, so a look-alike went unseen while the details failed the picture.
         const named = [subject, refSet?.subject, `${p.prompt ?? ''} ${text}`].find((x) => x && namedSubject(x));
-        const lv = judgeLocal(out.results[i] ?? {}, { common: refSet?.common, sfw, subject: named || subject || refSet?.subject, loras: picLoras.get(p.n), ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
+        // R71: a human or a second subject in the picture's prompt or request: "solo"/"no humans" are no faults.
+        const others = hasOthers(`${p.prompt ?? ''} ${subject} ${p.recipe?.subject ?? ''}`);
+        const lv = judgeLocal(out.results[i] ?? {}, { common: refSet?.common, sfw, others, subject: named || subject || refSet?.subject, loras: picLoras.get(p.n), ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
         note(verdictLine(p.n, lv), lv.ok === false);
         if (lv.doubt) doubt.push(i);
         verdicts.push({ ...(lv.ok !== undefined && { ok: lv.ok }), problems: lv.problems, ...(!lv.textOnly && { score: lv.score }), ...(lv.seen && { seen: lv.seen }), by: 'local' });
@@ -3462,11 +3517,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (!next) return undefined;
         tried.add(styleKey(next));
         o.note(`${failed ? styleLabel(failed).split(' (')[0] : 'The picture model'} ${why} — switching to ${styleLabel(next)}`, true);
-        return guardCreature(next, o.subject, [], sfw).style ?? next;
+        return guardCreature(next, o.subject, o.prompts, sfw).style ?? next;
       };
       try {
         return await runPictureJob(
-          { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix, sfw },
+          { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix, sfw, others: hasOthers(`${o.subject} ${o.prompts.join(' ')}`) },
           { render, renderMany, check, ...(checkAll && { checkAll, together: () => checkTogether(o.note) }), note: o.note, fallback, signal, ...(o.onLearned && { learned: o.onLearned }) },
         );
       } finally {
@@ -3920,6 +3975,43 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     if (loraDownloadAsk(workText) && tools.length && tools.some((t) => t.def.function.name === 'install_lora')) {
       tools = tools.filter((t) => LORA_DOWNLOAD_TOOLS.has(t.def.function.name));
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+    }
+    // R71: a clear "check picture N" runs check_picture for exactly those pictures — no model in between to call the
+    // wrong tool or invent scores. The answer says only what the check returned.
+    const checkTool = toolByName.get('check_picture');
+    if (checkAsk?.direct && checkNums.length && checkTool) {
+      const args = { pictures: checkNums };
+      const name = checkTool.label(args);
+      const t0 = Date.now();
+      yield { type: 'tool', name, status: 'start', at: t0 };
+      const run = checkTool.run(args, signal).then(
+        (r) => ({ r }),
+        (e: unknown) => ({ e }),
+      );
+      for (;;) {
+        const got = await Promise.race([run, new Promise<undefined>((res) => setTimeout(() => res(undefined), 1000))]);
+        yield* drain();
+        if (got) {
+          if ('e' in got) {
+            if (signal.aborted) throw got.e;
+            const why = errText(got.e) || 'the check gave no reason';
+            yield { type: 'tool', name, status: 'error', detail: why };
+            answer = `I could not check picture${checkNums.length > 1 ? 's' : ''} ${checkNums.join(', ')}: ${why}`;
+          } else {
+            yield { type: 'tool', name, status: 'done', detail: got.r.text.slice(0, 1800) };
+            answer = checkNums.map((n) => checkedLine(n, lastVerdicts.get(n))).join('\n');
+          }
+          break;
+        }
+      }
+      yield { type: 'token', text: answer };
+      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level } } };
+      try {
+        deps.progress?.clear(`${chat.id}:${input.message.id}`);
+      } catch {
+        /* nothing to clear */
+      }
+      return;
     }
     const think = like === 'fast' ? false : like === 'deep' || like === 'ultra' ? true : undefined;
     // Tools that already ran for this message before a stop/crash/restart: shown again, and the model goes on from there.

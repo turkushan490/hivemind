@@ -111,19 +111,21 @@ const startedAt = new WeakMap<AbortController, number>();
  * The stop reason a turn is saved and shown with — never a bare "Stopped." (a ▶ Continue showed "Stopped." after 3.3 s
  * and nobody could tell who stopped it, 2026-12-11).
  */
-export function stopReason(by: 'user' | 'new-message' | 'link', o: { ms?: number; phone?: boolean } = {}): string {
+export function stopReason(by: 'user' | 'new-message' | 'link', o: { ms?: number; phone?: boolean; word?: string } = {}): string {
   const after = o.ms !== undefined ? ` after ${(o.ms / 1000).toFixed(1)} s` : '';
+  // R71: a typed "stop"/"wait" says so — "the Stop button" for a typed word looked like an error nobody made.
+  if (by === 'user' && o.word) return `Stopped by you (you wrote "${o.word.slice(0, 40)}")${after}.`;
   if (by === 'user') return `Stopped by you (the Stop button${o.phone ? ' on a phone' : ''})${after}.`;
   if (by === 'new-message') return `Stopped${after}: a new message came in while it was still working — that message is the new task.`;
   return `Stopped${after}: the shared link was stopped.`;
 }
 const stopBy = new WeakMap<AbortController, 'user' | 'new-message' | 'link'>();
-function stopTurnNow(c: AbortController, by: 'user' | 'new-message' | 'link', phone?: boolean): void {
+function stopTurnNow(c: AbortController, by: 'user' | 'new-message' | 'link', phone?: boolean, word?: string): void {
   if (c.signal.aborted) return;
   if (by !== 'link') userStops.add(c);
   stopBy.set(c, by);
   const t = startedAt.get(c);
-  c.abort(stopReason(by, { ...(t !== undefined && { ms: Date.now() - t }), phone }));
+  c.abort(stopReason(by, { ...(t !== undefined && { ms: Date.now() - t }), phone, ...(word && { word }) }));
 }
 
 /**
@@ -456,9 +458,11 @@ export function chatRoutes(app: FastifyInstance) {
       const chat = getChat(req.user!.id, (req.params as { id: string }).id);
       const c = running.get(chat.id);
       const phone = /Mobi|Android|iPhone/i.test(String(req.headers['user-agent'] ?? ''));
-      if (c) stopTurnNow(c, 'user', phone);
+      const w = (req.body as { word?: unknown } | undefined)?.word;
+      const word = typeof w === 'string' && w.trim() ? w.trim() : undefined;
+      if (c) stopTurnNow(c, 'user', phone, word);
       // R41: picture jobs that outlived their turn stop too (they kept rendering after Stop).
-      const jobs = stopChatWork(chat.id, stopReason('user', { phone }));
+      const jobs = stopChatWork(chat.id, stopReason('user', { phone, ...(word && { word }) }));
       return { stopped: !!c || jobs > 0 };
     } catch (e) {
       return bad(reply, e);

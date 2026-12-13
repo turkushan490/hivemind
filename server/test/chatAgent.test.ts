@@ -1762,6 +1762,30 @@ describe('chat agent — the CPU desk model directs (GPU models only for their s
     expect(lc.batches).toEqual([['chats/c1/p-1.png', 'chats/c1/p-2.png', 'chats/c1/p-3.png']]);
   });
 
+  it('R71: "check only the last picture" checks exactly that picture itself — no model call, no made-up scores', async () => {
+    const g = gpuStudio({ room: 'swap' });
+    const lc = localCheck(0.33);
+    let modelCalls = 0;
+    const stream: ChatAgentDeps['stream'] = async function* (o, modelId, req, sig) {
+      if (!isPlan(req) && modelId !== 'p/eye') {
+        modelCalls++;
+        yield { type: 'token', text: 'Picture 1 (91% passed), picture 2 (91% passed), picture 3 (91% passed)' };
+        yield { type: 'done' };
+        return;
+      }
+      yield* g.d.stream(o, modelId, req, sig);
+    };
+    const history = [msg('user', 'make snorlax pictures'), msg('assistant', 'Here they are', ['chats/c1/p-1.png', 'chats/c1/p-2.png', 'chats/c1/p-3.png'])];
+    const evs = await turn('check only the last picture', { ...g.d, stream, pictureCheck: lc.pictureCheck }, { history });
+    expect(lc.batches).toEqual([['chats/c1/p-3.png']]);
+    expect(modelCalls).toBe(0);
+    const done = evs.find((e): e is Extract<ChatEvent, { type: 'done' }> => e.type === 'done');
+    expect(done?.message.text).toMatch(/^Picture 3: /);
+    expect(done?.message.text).not.toMatch(/passed|Picture 1|Picture 2/);
+    const model = evs.find((e): e is Extract<ChatEvent, { type: 'model' }> => e.type === 'model');
+    expect(model?.reason ?? '').not.toMatch(/coding task/);
+  });
+
   it('reads the answer to the GPU question', () => {
     const asked = { meta: { buttons: ['Wait for the GPU', 'Check on the CPU (slow)', 'Skip the check'] } };
     expect(gpuChoice(asked, 'Check on the CPU (slow)')).toBe('cpu');

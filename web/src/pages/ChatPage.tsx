@@ -508,7 +508,7 @@ export function ChatPage({ active }: { active: boolean }) {
     if (busy && !images.length && !files.length && isStopMessage(q)) {
       userStopped.current = true;
       cancelAuto();
-      if (current) void stopTurn(current.id).catch(() => undefined);
+      if (current) void stopTurn(current.id, q).catch(() => undefined);
       return;
     }
     if (busy && current) void enqueue(current.id, q, images, files);

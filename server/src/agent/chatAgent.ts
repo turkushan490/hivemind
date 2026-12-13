@@ -4660,8 +4660,22 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         ...(picturesAsked ? [`pictures: ${Math.max(1, plan.count || 1)} made and checked`] : []),
         ...(plan.steps ?? []),
       ];
+      // R80 general: the code's own definition-of-done check (the plan against what the tools really did). R82: the
+      // supervisor runs right after it and sees its result, so the small model never has to re-count pictures or files.
+      const codeDoneCheck = () => {
+        const wrote = ['write_file', 'append_file', 'replace_in_file', 'write_code'].reduce((n, k) => n + (ranOk.get(k) ?? 0), 0);
+        return doneCheck({
+          ...(picturesAsked && toolByName.has('make_pictures') && {
+            pictures: { want: countIn(workText), made: madeImages.length, unchecked: uncheckedPics.size, running: bgJobs.filter((j) => j.status === 'running').length },
+          }),
+          ...(coding && !siteProjects.size && toolByName.has('write_file') && { files: { written: wrote } }),
+          ...(siteProjects.size > 0 && { site: { built: wrote > 0 || siteProjects.size > 0, tested: (ranOk.get('test_site') ?? 0) > 0, problems: siteProblems } }),
+          ...(ranOk.has('ask_user') && { question: { asked: true } }),
+          answer,
+        });
+      };
       const askSupervisor = (answerText: string) =>
-        supervise((m, req, sg) => collect(deps, ownerId, m, req, sg), supModels, { goal: workText, plan: supExpected, todo: todo.items, did, answer: answerText }, { signal, timeoutMs: deps.supervisorTimeoutMs });
+        supervise((m, req, sg) => collect(deps, ownerId, m, req, sg), supModels, { goal: workText, plan: supExpected, todo: todo.items, did: [...did, `code ${codeDoneCheck().line}`], answer: answerText }, { signal, timeoutMs: deps.supervisorTimeoutMs });
       const skillNames = ctx.skills.map((s) => s.name);
       const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && shownStep(step, todo.items, plan.steps?.length ?? 0)), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
       // The step budget follows the plan: once the to-do list is there, its open steps plus a small margin (extended
@@ -5555,16 +5569,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R80 general: compare the RESULT with the PLAN before the turn may end. A partial picture set (2 of 4) with nothing
       // still rendering is "Not finished" with ▶ Continue (no picture at all is already handled above).
       if (!signal.aborted && tools.length) {
-        const wrote = ['write_file', 'append_file', 'replace_in_file', 'write_code'].reduce((n, k) => n + (ranOk.get(k) ?? 0), 0);
-        const dc = doneCheck({
-          ...(picturesAsked && toolByName.has('make_pictures') && {
-            pictures: { want: countIn(workText), made: madeImages.length, unchecked: uncheckedPics.size, running: bgJobs.filter((j) => j.status === 'running').length },
-          }),
-          ...(coding && !siteProjects.size && toolByName.has('write_file') && { files: { written: wrote } }),
-          ...(siteProjects.size > 0 && { site: { built: wrote > 0 || siteProjects.size > 0, tested: (ranOk.get('test_site') ?? 0) > 0, problems: siteProblems } }),
-          ...(ranOk.has('ask_user') && { question: { asked: true } }),
-          answer,
-        });
+        const dc = codeDoneCheck();
         doneLine = dc.line;
         yield { type: 'watch', level: dc.missing.length ? 'warn' : 'info', note: dc.line };
         const short1 = dc.missing.find((m) => / of \d+ pictures? w/.test(m));

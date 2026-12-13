@@ -150,6 +150,8 @@ describe('R82 supervisor — in a turn (fake supervisor model)', () => {
     expect(done(evs).text).not.toMatch(/Not finished/);
     // Short input: the goal and what the tools really did.
     expect(String(f.supReqs[0].messages[1].content)).toMatch(/GOAL: list my projects[\s\S]*TOOLS DONE: list_projects: 2 projects/);
+    // R82 runs right after the R80 done check and sees its result.
+    expect(String(f.supReqs[0].messages[1].content)).toMatch(/code Done check: /);
   });
 
   it('not done: one targeted push, the agent does it, the next look says done', async () => {

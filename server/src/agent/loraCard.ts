@@ -3,7 +3,7 @@
 // description (plain text) and the prompts + settings of its best example pictures. Both Civitai sites are asked
 // (civitai.com and civitai.red, same API and key), the one falls back to the other. No network in here besides `fetch`.
 import type { PictureStyle } from './chatImages.js';
-import { familyOf, type Family } from './picturePlan.js';
+import { familyOf, nameWords, type Family } from './picturePlan.js';
 
 type Fetch = typeof fetch;
 
@@ -244,6 +244,34 @@ export async function buildLoraCard(o: {
     examples: examplesOf(images),
     at: new Date().toISOString(),
   };
+}
+
+/** Words of a LoRA file name that never say which LoRA it is (the search needs the subject's name). */
+const NAME_NOISE = /^(?:char|chars|character|lora|loras|lycoris|locon|style|pony|ponyxl|pdxl|illustrious|ilxl|noob|noobai|sdxl|xl|flux|v\d.*|epoch\d*|final|pokemon|anime|nsfw|sfw|concept)$/;
+
+/**
+ * R78: a LoRA that is not found by its hash or ids (a local file — "char/Snorlax.safetensors" gave HTTP 404 on both
+ * sites): its Civitai model found by NAME on civitai.com, else civitai.red. Only a sure match: a version file with the
+ * same name, else a model whose name holds every distinctive word of the file name (the version of the LoRA's family
+ * first). Undefined: no sure match.
+ */
+export async function searchLoraByName(name: string, o: { key?: string; fetch?: Fetch; signal?: AbortSignal; sfw?: boolean } = {}): Promise<{ versionId: number; modelId: number } | undefined> {
+  const file = baseOf(name);
+  const ws = nameWords(name).filter((w) => !NAME_NOISE.test(w));
+  if (!ws.length) return undefined;
+  const fam = familyOf(name);
+  const q = new URLSearchParams({ query: ws.join(' '), types: 'LORA', limit: '10', ...(o.sfw && { nsfw: 'false' }) });
+  type Model = { id: number; name?: string; modelVersions?: { id: number; baseModel?: string; files?: { name?: string }[] }[] };
+  const got = await civitaiGet<{ items?: Model[] }>(`/api/v1/models?${q}`, { key: o.key, ...(o.fetch && { fetch: o.fetch }), ...(o.signal && { signal: o.signal }) });
+  const items = got.json.items ?? [];
+  for (const m of items) for (const v of m.modelVersions ?? []) if ((v.files ?? []).some((f) => baseOf(f.name ?? '') === file)) return { versionId: v.id, modelId: m.id };
+  const named = items.find((m) => {
+    const mw = new Set((m.name ?? '').toLowerCase().split(/[^a-z0-9à-ÿ]+/));
+    return ws.every((w) => mw.has(w));
+  });
+  const vs = named?.modelVersions ?? [];
+  const v = (fam !== 'other' && vs.find((x) => familyOf(x.baseModel ?? '') === fam)) || vs[0];
+  return named && v ? { versionId: v.id, modelId: named.id } : undefined;
 }
 
 /** What LoRA Manager (in ComfyUI) knows of an installed LoRA: its Civitai ids and the file's SHA-256. */

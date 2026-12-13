@@ -91,6 +91,17 @@ export const queueMessage = (chatId: string, m: { text: string; images: string[]
   api<{ queue: QueuedMessage[]; running: boolean }>(`/api/chats/${chatId}/queue`, { body: m });
 export const unqueueMessage = (chatId: string, id: string) => api<{ queue: QueuedMessage[] }>(`/api/chats/${chatId}/queue/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
+/** R77: change a waiting message's text before it goes out. */
+export const editQueuedMessage = (chatId: string, id: string, text: string) =>
+  api<{ queue: QueuedMessage[] }>(`/api/chats/${chatId}/queue/${encodeURIComponent(id)}`, { method: 'PATCH', body: { text } });
+
+/**
+ * R77: edit a message you sent and answer the new text (streamed like a turn). A running answer stops first; the old
+ * message and its answers stay as an earlier version. images = kept paths and/or new data URLs; files = chat files.
+ */
+export const editTurn = (chatId: string, messageId: string, m: { text: string; images: string[]; files: ChatFile[] }, onEvent: (ev: TurnEvent) => void) =>
+  readTurn(`/api/chats/${chatId}/messages/${encodeURIComponent(messageId)}/edit`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(m) }, onEvent);
+
 /** R73: 👍/👎 on a chat picture ('none' takes the vote back); why = what was wrong (👎 only). */
 export const votePicture = (chatId: string, path: string, vote: 'up' | 'down' | 'none', why?: string) =>
   // R76: quiet: a vote never shows a red error (the page says what happened itself).

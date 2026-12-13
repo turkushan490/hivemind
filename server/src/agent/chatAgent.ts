@@ -16,9 +16,10 @@ import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, Chat
 import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished, votesOf } from '@hivemind/shared';
 import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
-import { findModel, isPhotoModel, loraSubject, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
+import { findModel, isPhotoModel, latestNamedModel, loraSubject, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
 import { cardLookTags, cardNote, cardText, cardTriggers, dropClashes, fixFromCard, styleWithCards, type LoraCard } from './loraCard.js';
-import { commonTags, echoesPrompt, hasOthers, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
+import { commonTags, echoesPrompt, hasOthers, judgeLocal, promptFromTags, refsRelated, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
+import { givenWhyText, pictureChoice, referenceName, sameModel, type GivenWhy, type StyleSource } from './modelPriority.js';
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
@@ -3707,15 +3708,38 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R66: what the USER said (this message and their last few): realism or a named model count only from these words —
     // never from the prompts the model wrote ("photorealistic" in its own prompts sent a Snorlax to epiCRealismXL).
     const userWords = [workText, ...input.history.filter((m) => m.role === 'user').slice(-4).map((m) => m.text ?? '')].join('\n').slice(0, 8000);
-    const pickPictureStyle = async (request: string, o: { reference?: boolean; given?: import('./chatImages.js').PictureStyle; note: (t: string, warn?: boolean) => void }): Promise<PictureCandidates | undefined> => {
+    // R78: the LoRA names of the picture catalog (for the short reference name of a lower-case subject).
+    let catalogLoras: string[] = [];
+    /**
+     * R78: which model draws this turn, in ONE place: (a) the model the user named in this message or their last one
+     * ("go back to wai") or picked with a button, (b) their 👍 model, (c) the look of the pictures before, (d) auto.
+     */
+    type TurnChoice = { use: StyleSource; model?: string; asked?: string; liked?: string };
+    let choiceMemo: Promise<TurnChoice> | undefined;
+    const turnChoice = (): Promise<TurnChoice> =>
+      (choiceMemo ??= (async (): Promise<TurnChoice> => {
+        const kept = keptRecipe ? styleOfRecipe(keptRecipe) : undefined;
+        const cat = deps.imageCatalog ? await deps.imageCatalog(ownerId, workText.slice(0, 4000)).catch(() => undefined) : undefined;
+        if (!cat) return pictureChoice({ kept });
+        const lastUser = input.history.filter((m) => m.role === 'user').slice(-1).map((m) => m.text ?? '');
+        const asked = (chosenModel && findModel(chosenModel, cat.checkpoints)) || latestNamedModel([workText, ...lastUser], cat.checkpoints);
+        const named = namedSubject(workText) ?? loraSubject(workText, cat.loras.map((l) => l.name));
+        const pref = asked ? undefined : bestPref(parsePrefs(prefText()), { subject: named, installed: cat.checkpoints, ...(askedLook(userWords) && { style: askedLook(userWords) }) });
+        const liked = pref?.kind === 'liked' ? pref.file : undefined;
+        return { ...pictureChoice({ asked, liked, kept }), ...(asked && { asked }), ...(liked && { liked }) };
+      })());
+    const pickPictureStyle = async (request: string, o: { reference?: boolean; given?: import('./chatImages.js').PictureStyle; givenWhy?: GivenWhy; note: (t: string, warn?: boolean) => void }): Promise<PictureCandidates | undefined> => {
       if (!deps.imageCatalog) return undefined;
       const cat = await deps.imageCatalog(ownerId, request).catch(() => undefined);
       if (!cat) return undefined;
+      catalogLoras = cat.loras.map((l) => l.name);
       const named = namedSubject(request) ?? loraSubject(request, cat.loras.map((l) => l.name));
       const im = settings.images;
+      // R78: the model the user named (this or their last message, or a button pick) always draws.
+      const askedM = (await turnChoice()).asked;
       // R67: the model the user just picked, else the one they liked (or picked before) goes first.
-      const pref = chosenModel ? undefined : bestPref(parsePrefs(prefText()), { subject: named, installed: cat.checkpoints, ...(askedLook(userWords) && { style: askedLook(userWords) }) });
-      const preferred = (chosenModel && findModel(chosenModel, cat.checkpoints)) || pref?.file || im?.preferred;
+      const pref = askedM ? undefined : bestPref(parsePrefs(prefText()), { subject: named, installed: cat.checkpoints, ...(askedLook(userWords) && { style: askedLook(userWords) }) });
+      const preferred = askedM || pref?.file || im?.preferred;
       if (pref && !o.given) o.note(`🧠 Starting with the model you ${pref.kind} (${pref.file.split(/[\\/]/).pop()}${pref.for && pref.for !== 'pictures' ? `, for ${pref.for}` : ''})`);
       const candidates = (loras = cat.loras) =>
         pictureCandidates({
@@ -3732,10 +3756,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           reference: o.reference,
           sfw,
           ...(named && { named }),
+          ...(askedM && { asked: askedM }),
           flux: { clip: im?.clip, vae: im?.vae },
         });
       let auto = candidates();
-      const fam = mainFamily(cat.loras, cat.checkpoints);
+      // R78: a LoRA for the character is looked for in the family of the model the user asked for.
+      const fam = auto.missingFamily ?? mainFamily(cat.loras, cat.checkpoints);
       if (auto.missing && !o.given && !o.reference && deps.downloadLora && fam && fam !== 'flux' && LORA_WORTHY.test(request)) {
         o.note(`No installed LoRA fits "${auto.missing}" — looking on Civitai and Hugging Face for a ${fam} LoRA (.safetensors only)…`);
         const got = await deps.downloadLora(ownerId, { subject: auto.missing, family: fam, sfw, signal }).catch((e: Error) => {
@@ -3749,7 +3775,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         } else if (!signal.aborted) o.note(`No ${fam} LoRA for "${auto.missing}" found on Civitai or Hugging Face`);
       }
       // R73: a model the user gave 👎 (and never 👍 again) goes to the back of the list, unless the user named it.
-      if (!o.given && !chosenModel) {
+      if (!o.given && !askedM) {
         const prefs = parsePrefs(prefText());
         const bad = auto.list.filter((x) => isDisliked(prefs, x.model) && !modelNamedIn(userWords, [x.model]));
         if (bad.length && bad.length < auto.list.length) {
@@ -3777,7 +3803,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           if (changed.size) o.note(`From the LoRA card: ${[...changed].join(', ')}`);
         }
       }
-      o.note(`🎨 ${o.given ? `${styleLabel(o.given)} as asked` : auto.note}${auto.list.length > 1 ? ` (if it fails: ${auto.list.slice(1, 3).map(styleLabel).join(', ')})` : ''}`);
+      // R78: "as asked" only when the user named it; a kept look or the agent's own choice says so.
+      o.note(`🎨 ${o.given ? `${styleLabel(o.given)} — ${givenWhyText(o.givenWhy)}` : auto.note}${auto.list.length > 1 ? ` (if it fails: ${auto.list.slice(1, 3).map(styleLabel).join(', ')})` : ''}`);
       if (auto.list.length) lastFits = auto.list;
       return auto;
     };
@@ -3962,6 +3989,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
       if ('busy' in out) return `${paths.length} reference pictures of ${subject} found and saved (${names}), but reading them (tags + caption) could not start: ${out.busy}. Write the prompt from what you know; new pictures are still compared with these references.`;
       const common = commonTags(out.results);
+      // R78: references that show something else (no shared tag names a character or the subject — "We've" found
+      // text/parody pictures, and "text focus, parody" went into the prompt): not used at all.
+      if (common.length && !refsRelated(common, subject)) {
+        refSet = { subject, paths: [], common: [], prompt: '' };
+        watch(`The reference pictures found for ${subject} do not show one character (shared tags: ${common.slice(0, 6).map((c) => tagText(c.tag)).join(', ')}) — not used; the pictures are checked against the prompt`, true);
+        return `The reference pictures found for "${subject}" do not show one character (they share only: ${common.slice(0, 8).map((c) => tagText(c.tag)).join(', ')}), so they are NOT used. Write the prompt from what you know; never add these tags.`;
+      }
       if (common.length) REF_CACHE.set(refKey(ownerId, subject), { paths, common });
       const prompt = promptFromTags(subject, common, { sfw });
       refSet = { subject, paths, common, prompt };
@@ -4046,10 +4080,19 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               bgEvents.push({ type: 'watch', level: 'info', note: `🎨 Not using ${given.model.split(/[\\/]/).pop()} (photo-real): you did not ask for a realistic picture, so the default model draws it.` });
               given = undefined;
             }
+            // R78: the model the user named beats the agent's own pick and the kept look (asked → liked → kept → auto).
+            const choice = like || redo ? undefined : await turnChoice();
+            if (given && choice?.use === 'asked' && !sameModel(given.model, choice.asked)) {
+              bgEvents.push({ type: 'watch', level: 'info', note: `🎨 Not using ${given.model.split(/[\\/]/).pop()}: you asked for ${choice.asked!.split(/[\\/]/).pop()}.` });
+              given = undefined;
+            }
             // R32: never another model or LoRA set than the user saw, unless they asked for it.
-            const mustAsk = !like && !redo ? switchNeedsAsk(keptRecipe, given, text) : undefined;
+            const userPick = choice?.use === 'asked' || choice?.use === 'liked' ? choice.model : undefined;
+            const mustAsk = !like && !redo && !(given && sameModel(given.model, userPick)) ? switchNeedsAsk(keptRecipe, given, text) : undefined;
             if (mustAsk) throw new Error(mustAsk);
-            const base = redo ?? (given ? undefined : lastStyle);
+            const keepOk = !choice || choice.use === 'kept' || sameModel(choice.model, lastStyle?.style?.model);
+            const base = redo ?? (given || !keepOk ? undefined : lastStyle);
+            const givenWhy: GivenWhy | undefined = redo ? 'redo' : base ? (choice?.use === 'asked' ? 'asked' : 'kept') : given ? (sameModel(given.model, choice?.asked) ? 'asked' : sameModel(given.model, choice?.liked) ? 'liked' : 'agent') : undefined;
             if (Number(a.redo) && !redo && !given && !lastStyle)
               throw new Error(`Picture ${String(a.redo)} was made in an earlier message, so its recipe is not known here: give "model" and "loras" too (list_image_models finds them), plus "redo"`);
             if (Number(a.redo)) wrongPics.delete(Number(a.redo));
@@ -4064,7 +4107,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             let triggers: string[] = [];
             let pickNote = '';
             // Every fitting installed model, best first: a model that fails is swapped for the next one by itself.
-            const auto = await pickPictureStyle(`${subject} ${prompts.join(' ')} ${text}`.slice(0, 4000), { note, ...(picked && { given: picked }) });
+            const auto = await pickPictureStyle(`${subject} ${prompts.join(' ')} ${text}`.slice(0, 4000), { note, ...(picked && { given: picked, ...(givenWhy && { givenWhy }) }) });
             if (!picked) {
               picked = auto?.list[0] ?? auto?.style;
               triggers = auto?.triggers ?? [];
@@ -4076,7 +4119,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             lastStyle = { style, subject };
             // R24: a named character's references are fetched (or read before) before its first picture, so the picture check
             // compares with them. Without them a score only says "matches the prompt text", which is never a pass.
-            const refSubject = !refN && deps.pictureCheck?.references ? subject || namedSubject(`${prompts.join(' ')} ${text}`) : undefined;
+            // R78: the character's NAME only — never the whole description ("exactly one Snorlax: a huge round …").
+            const nameIn = (t: string) => namedSubject(t) ?? loraSubject(t, [...catalogLoras, ...(style?.loras ?? []).map((l) => l.name)]);
+            const refSubject = !refN && deps.pictureCheck?.references ? referenceName(subject, nameIn) ?? nameIn(`${prompts.join(' ')} ${text}`) : undefined;
             const refsReady = async () => {
               if (refSubject && refSet?.subject !== refSubject) {
                 note(`Finding reference pictures of ${refSubject} before the first picture…`);
@@ -5689,7 +5734,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             push({ type: 'token', text: line });
           }
           // R32: more pictures in a chat keep the look the user saw (no silent switch); "try another model" may switch.
-          const keep = !retry && keptRecipe && !ASKS_STYLE_SWITCH.test(request) ? styleOfRecipe(keptRecipe) : undefined;
+          // R78: never over the model the user named, nor over their 👍 model (asked → liked → kept → auto).
+          const choice = await turnChoice();
+          const keepOk = choice.use === 'kept' || (choice.use === 'asked' && sameModel(choice.asked, keptRecipe?.model));
+          const keep = !retry && keptRecipe && keepOk && !ASKS_STYLE_SWITCH.test(request) ? styleOfRecipe(keptRecipe) : undefined;
           if (keep) note(`Keeping the look of the pictures before: ${recipeLabel(keptRecipe!)}`);
           const guarded = guardCreature(keep ?? list?.[0] ?? auto?.style, subject, prompts, sfw);
           const r = (result = await runPictures({

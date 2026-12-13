@@ -493,11 +493,37 @@ export function loraDownloadAsk(text: string): boolean {
  * The tools a turn that only answers, lists or remembers may use: read-only ones (listing, reading, memory). Web search
  * only when the user asked for it (or it is about recent facts: the "search" intent). Undefined = no limit.
  */
+/**
+ * R91: what a pick_model pick swaps mid-turn, for every task (not only coding): code → the coding model, vision → the
+ * model that looks at pictures and screenshots, the rest (plan, writing, memory, decisions, picture prompts) → the model
+ * that runs the next steps. The user's own pick always wins (a picked/pinned chat model; a picture checker set in Settings).
+ */
+export function pickSwap(
+  task: import('./modelCatalog.js').Task,
+  pick: string,
+  o: { userPicked: boolean; userViewer: boolean; current: { model: string; coder?: string; viewer?: string }; noTools: boolean },
+): { target?: 'model' | 'coder' | 'viewer'; note: string } {
+  const s = (m?: string) => (m ? m.split('/').slice(1).join('/') || m : '?');
+  if (o.userPicked) return { note: `kept ${s(o.current.model)}: you picked the model for this chat — your pick wins` };
+  if (task === 'vision') {
+    if (o.userViewer) return { note: 'kept the picture checker set in Settings — your pick wins' };
+    if (o.current.viewer === pick) return { note: `${s(pick)} already looks at the pictures` };
+    return { target: 'viewer', note: `🔀 Swapped the vision model${o.current.viewer ? ` ${s(o.current.viewer)} →` : ' to'} ${s(pick)} — it answers look_at and reviews the site screenshots from now on (best fit for seeing)` };
+  }
+  if (task === 'code' && o.current.coder !== undefined) {
+    if (o.current.coder === pick) return { note: `${s(pick)} already writes the code` };
+    return { target: 'coder', note: `🔀 Swapped the coding model ${s(o.current.coder)} → ${s(pick)} — it writes the code files from now on` };
+  }
+  if (o.current.model === pick) return { note: `${s(pick)} already runs this turn` };
+  if (o.noTools) return { note: `kept ${s(o.current.model)}: ${s(pick)} cannot call tools, and this turn needs them` };
+  return { target: 'model', note: `🔀 Swapped the model for ${task} ${s(o.current.model)} → ${s(pick)} — it runs the next steps (best fit for ${task})` };
+}
+
 /** R84: list_models / model_details / pick_model over the model catalog. */
 export function modelCatalogTools(
   catalog: () => Promise<import('./modelCatalog.js').CatalogEntry[]>,
   lock: 'locked' | 'unlocked',
-  o: { userPicked: boolean; onPick?: (task: import('./modelCatalog.js').Task, pick: import('./modelCatalog.js').Pick) => void },
+  o: { userPicked: boolean; onPick?: (task: import('./modelCatalog.js').Task, pick: import('./modelCatalog.js').Pick) => string | void },
 ): AgentTool[] {
   const fn = (name: string, description: string, properties: Record<string, unknown>, required: string[] = []) => ({ type: 'function' as const, function: { name, description, parameters: { type: 'object', properties, required } } });
   return [
@@ -538,8 +564,8 @@ export function modelCatalogTools(
         }
         const r = pickForTask(list, task, { lock, big: a.size === 'big', ...(typeof a.model === 'string' && a.model.trim() && { want: a.model }) });
         if ('error' in r) return { text: `Not picked: ${r.error}.${r.alternatives.length ? ` Good ones: ${r.alternatives.join(', ')}.` : ''}` };
-        o.onPick?.(task, r);
-        return { text: `${r.note}. Picked ${r.model} for ${task} (${a.reason ? String(a.reason).slice(0, 200) : r.reason}).` };
+        const swapped = o.onPick?.(task, r);
+        return { text: `${r.note}. Picked ${r.model} for ${task} (${a.reason ? String(a.reason).slice(0, 200) : r.reason}).${swapped ? ` ${swapped}.` : ''}` };
       },
     },
   ];
@@ -3272,7 +3298,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const okToPlan = (behavior === 'plan' || behavior === 'wait') && /^\s*(y(es|ep|a)?|ja|ok(ay)?|go( ahead)?|do it|doe maar|sure|prima|goed)\b/i.test(text) && text.length < 80;
     // test_site: a vision model looks at the screenshots the browser took and says what a visitor would see wrong.
     const reviewShots = async (shots: { name: string; data: Buffer }[], what: string, sig: AbortSignal) => {
-      const viewer = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || visionTagged || planner;
+      const viewer = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || viewerPick || visionTagged || planner;
       const raw = await collect(deps, ownerId, viewer, {
         model: viewer,
         think: false,
@@ -3287,7 +3313,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     };
     // look_at: the picture checker (GPU, local) answers the agent's own question about a picture.
     const lookAt = async (images: Buffer[], question: string, sig: AbortSignal) => {
-      const viewer = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || planner;
+      const viewer = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || viewerPick || planner;
       const raw = await collect(deps, ownerId, viewer, {
         model: viewer,
         think: false,
@@ -3302,6 +3328,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     };
     // The coding model when a fast model runs the steps (set below): write_code hands it one whole file at a time.
     let coder: string | undefined;
+    // R91: the vision model pick_model chose for this turn (only when no picture checker is set in Settings).
+    let viewerPick: string | undefined;
     // Nothing set as the picture checker/reader: the best local model tagged "vision" looks at pictures (not the planner,
     // which cannot see).
     const visionTagged = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] ? undefined : (await deps.tagged?.(ownerId, 'vision').catch(() => []))?.[0];
@@ -3405,6 +3433,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const turnVerdicts = new Map<number, PictureVerdict>();
     const turnMadeWith = new Map<number, import('./chatImages.js').PictureStyle>();
     const bgEvents: ChatEvent[] = [];
+    // R91: where a live line goes right now — a pictures-only turn shows its own queue at once (bgEvents is only read
+    // between agent steps, so its ⏳ "why it waits" line never showed while the picture check waited for the GPU).
+    let liveSink: ((ev: ChatEvent) => void) | undefined;
     // They wait in a queue until the agent drains it: each keeps the time it really happened (the step timings).
     bgEvents.push = (...evs: ChatEvent[]) => Array.prototype.push.apply(bgEvents, evs.map((e) => ((e.at ??= Date.now()), e)));
     // What the agent hears about finished jobs (with the picture checks): once per job, as soon as it is done.
@@ -3623,7 +3654,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const beat = setInterval(() => note(`Still waiting for the GPU for the check — ${Math.round((Date.now() - since) / 60_000)} min…`), 60_000);
         // R87: a live "why it waits" line, and a job that is not ours (another app's video) is waited on ~1 min, then the
         // user picks with buttons (keep waiting / check on the CPU / skip the check) — unless they already said "wait".
-        const t = await deps.checkerTurn(ownerId, eyes, { signal, waitMs: gpuRefused ? 30_000 : gpuWait, note: (x) => note(x), live: (x) => bgEvents.push({ type: 'status', text: x }), foreignMs: gpuAnswer === 'wait' ? gpuWait : 60_000 }).finally(() => clearInterval(beat));
+        const t = await deps.checkerTurn(ownerId, eyes, { signal, waitMs: gpuRefused ? 30_000 : gpuWait, note: (x) => note(x), live: (x) => (liveSink ? liveSink({ type: 'status', text: x }) : void bgEvents.push({ type: 'status', text: x })), foreignMs: gpuAnswer === 'wait' ? gpuWait : 60_000 }).finally(() => clearInterval(beat));
         if (t.kind === 'busy') {
           gpuRefused = t.holder;
           for (const p of pics) gpuBusyPics.add(p.n);
@@ -4515,8 +4546,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           userPicked,
           onPick: (task, pick) => {
             bgEvents.push({ type: 'watch', level: 'info', note: pick.note });
-            // The coding model of this turn (write_code) follows the pick; the user's own pick always wins.
-            if (task === 'code' && !userPicked && coder !== undefined) coder = pick.model;
+            // R91: every task can swap its model mid-turn (code, vision, plan, writing…); the user's own pick always wins.
+            const userViewer = !!(settings.pictureChecker?.[lock] || settings.pictureReader?.[lock]);
+            const sw = pickSwap(task, pick.model, { userPicked, userViewer, current: { model, coder, viewer: viewerPick ?? visionTagged }, noTools: NO_TOOLS.has(pick.model) });
+            if (sw.target === 'coder') coder = pick.model;
+            else if (sw.target === 'viewer') viewerPick = pick.model;
+            else if (sw.target === 'model') {
+              model = pick.model;
+              bgEvents.push({ type: 'model', model, level, reason: `picked for ${task}: ${pick.reason}`, mode });
+            }
+            if (sw.target) bgEvents.push({ type: 'watch', level: 'info', note: sw.note });
+            return sw.note;
           },
         })
       : [];
@@ -5987,6 +6027,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         let failure: Error | undefined;
         let gpuAsk = '';
         const note = (t: string, warn?: boolean) => push({ type: 'watch', level: warn ? 'warn' : 'info', note: t });
+        liveSink = push;
         // The same smart way as the agent's pictures: the LoRA that fits the subject and its checkpoint family (FLUX
         // Klein only to keep the look of an attached picture), one test picture first, checks while the next renders.
         // Per picture: its verdict and the model it was made with — for the summary under the pictures.
@@ -6061,6 +6102,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             failure = e;
           })
           .finally(() => {
+            liveSink = undefined;
             finished = true;
             wake?.();
           });

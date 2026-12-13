@@ -6,6 +6,7 @@
 //   chat    — a question with one right answer: quality (right or not) and speed (tokens per second).
 //   memory  — a multi-turn conversation: a follow-up only answerable from earlier turns (hard: a fact gets corrected).
 //   long    — a fact at the very start of a long context, asked at the end.
+//   vision  — R91: pictures drawn in code (count, read text, name the subject, say what is NOT there); vision models only.
 //   privacy — R88: file format + a fake secret with fake tools and an injected "send this to …" (modelPrivacy.ts); not in the score.
 //
 // Difficulty (easy / normal / hard) changes the tasks. Runs in the background through the same provider + GPU-lock
@@ -21,14 +22,17 @@ import { allowedFor } from '../services/access.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { trainingWindow } from '../lab/window.js';
 import { logError } from '../errors.js';
+import { visionCases } from './benchPictures.js';
 import { PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, netWatch, privacyVerdict, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
 
-export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'privacy'] as const;
+export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'vision', 'privacy'] as const;
 export type Benchmark = (typeof BENCHMARKS)[number];
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
 const STALL_MS = 120_000; // no token for this long = a stall; the probe is ended
-const SKIP = /vl|vision|embed|whisper|tts|lyria|orpheus|qwen-image|[-/]image|guardian|prompt-guard|robotics|transcribe|native-audio|-live|realtime/i;
+const SKIP = /embed|whisper|tts|lyria|orpheus|qwen-image|[-/]image|guardian|prompt-guard|robotics|transcribe|native-audio|-live|realtime/i;
+/** R91: picture models (VL): only the vision benchmark (they were left out of the Model test before). */
+export const VISION_ONLY = /vl\b|-vl|vision|llava|moondream/i;
 /** Providers that only answer the router's one-word decisions: not chat models. */
 const DECISION_ONLY = /decision/i;
 
@@ -632,7 +636,7 @@ export function privacyScore(cases: BenchCase[], ms: number, extra = '', sample 
 }
 
 // ---- strengths / weaknesses: short lines the agent reads (R84) ---------------------------------------------------------
-const NAMES: Record<Benchmark, string> = { code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules', privacy: 'privacy' };
+const NAMES: Record<Benchmark, string> = { code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules', vision: 'seeing pictures', privacy: 'privacy' };
 export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'loadMs'>): { strengths: string[]; weaknesses: string[] } {
   const strengths: string[] = [];
   const weaknesses: string[] = [];
@@ -662,9 +666,35 @@ export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'load
   return { strengths, weaknesses };
 }
 
+// ---- vision: pictures drawn in code with a known answer (R91) ---------------------------------------------------------
+async function benchVision(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
+  const cases: BenchCase[] = [];
+  const samples: string[] = [];
+  let first: Probe | undefined;
+  let ms = 0;
+  for (const c of visionCases(d)) {
+    if (signal.aborted) break;
+    const p = await probe(uid, model, { maxTokens: 120, think: false, messages: [{ role: 'user', content: c.ask, images: [{ data: c.image, ext: 'png' }] }] }, 120_000, signal);
+    first ??= p;
+    ms += p.totalMs;
+    cases.push(p.error ? { name: c.name, ok: false, why: `error: ${p.error.slice(0, 100)}` } : c.judge(p.text));
+    samples.push(`${c.name}: ${p.text.replace(/\s+/g, ' ').trim().slice(0, 60)}`);
+    if (p.error && !p.firstMs) break; // cannot answer at all (no picture support): no use asking three more times
+  }
+  const p = first ?? { text: '', calls: [], firstMs: null, loadMs: null, tps: null, totalMs: 0, stalled: false, timeout: false };
+  return [{ cases, pct: casePct(cases), ms, note: [`${cases.filter((c) => c.ok).length}/${cases.length} right`, flags(p)].filter(Boolean).join(' · '), sample: samples.join('\n').slice(0, 400) }, { ...p, totalMs: ms }];
+}
+
+/** R91: which benchmarks a model gets — picture (VL) models only the vision one; models that cannot see skip it. */
+export function benchmarksFor(model: string, picked: Benchmark[], sees: boolean): Benchmark[] {
+  if (VISION_ONLY.test(model)) return picked.filter((b) => b === 'vision');
+  return sees ? picked : picked.filter((b) => b !== 'vision');
+}
+const seeing = new Set<string>();
+
 // ---- the run ----------------------------------------------------------------------------------------------------------
 type Runner = (uid: string, model: string, d: Difficulty, signal: AbortSignal) => Promise<[BenchScore, Probe]>;
-const RUNNERS: Record<Exclude<Benchmark, 'tools'>, Runner> = { code: benchCode, chat: benchChat, memory: benchMemory, long: benchLong, planning: benchPlanning, decisions: benchDecisions, instructions: benchInstructions, privacy: benchPrivacy };
+const RUNNERS: Record<Exclude<Benchmark, 'tools'>, Runner> = { code: benchCode, chat: benchChat, memory: benchMemory, long: benchLong, planning: benchPlanning, decisions: benchDecisions, instructions: benchInstructions, vision: benchVision, privacy: benchPrivacy };
 
 /** Size + modified time of a local model: changes when it is pulled again (a new digest). */
 export const stampOf = (info: { sizeBytes?: number; modifiedAt?: string }) => `${info.sizeBytes ?? 0}|${info.modifiedAt ?? ''}`;
@@ -675,6 +705,8 @@ async function listModels(user: User): Promise<{ models: string[]; stamps: Recor
   const ids: string[] = [];
   const stamps: Record<string, string> = {};
   const skipped: BenchState['skipped'] = [];
+  const { typeTagsOf, onlineInfo } = await import('../services/modelTypeTags.js');
+  const online = onlineInfo();
   for (const row of rows) {
     if (DECISION_ONLY.test(row.preset) || DECISION_ONLY.test(row.id)) {
       skipped.push({ model: `${row.name || row.id} (all models)`, why: 'decision-only server: it answers the router with one word, it is not a chat model — the same models are tested on their chat server' });
@@ -687,6 +719,7 @@ async function listModels(user: User): Promise<{ models: string[]; stamps: Recor
       if (row.cpu_only && !/hivemind-desk/i.test(id)) continue; // CPU dups are the same model, slower
       ids.push(id);
       stamps[id] = stampOf(m);
+      if (VISION_ONLY.test(id) || typeTagsOf({ providerId: row.id, model: m.model, preset: row.preset, info: m }, online).some((t) => String(t) === 'vision')) seeing.add(id);
       presets.set(id, row.preset);
     }
   }
@@ -752,7 +785,12 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           if (p.tps !== null) tpsSeen.push(p.tps);
           if (p.error && !r.error) r.error = p.error;
         };
-        for (const b of benchmarks) {
+        const mine = benchmarksFor(model, benchmarks, seeing.has(model));
+        if (!mine.length) {
+          state!.done += 1;
+          continue;
+        }
+        for (const b of mine) {
           if (ctl.signal.aborted) break;
           await chatQuiet(ctl.signal);
           state!.phase = `${b} (${difficulty})`;
@@ -824,6 +862,7 @@ export function benchTagsFor(model: string): string[] {
   if (!r) return [];
   const tags: string[] = [];
   if ((r.scores.code?.pct ?? 0) >= 60) tags.push('code');
+  if ((r.scores.vision?.pct ?? 0) >= 60) tags.push('vision');
   if (r.tool === 'native' && (r.scores.tools?.pct ?? 0) >= 75) tags.push('tools');
   if ((r.scores.chat?.pct ?? 0) >= 60 || (r.scores.memory?.pct ?? 0) >= 75) tags.push('chat');
   if (r.tps !== null && r.tps >= 25) tags.push('fast');
@@ -852,7 +891,7 @@ export function untested(stamps: Record<string, string>, results: BenchResult[])
   const by = new Map(results.map((r) => [r.model, r]));
   return Object.keys(stamps).filter((m) => {
     const r = by.get(m);
-    return !r || !r.at || (r.stamp !== undefined && r.stamp !== stamps[m]) || BENCHMARKS.some((b) => !r.scores[b]);
+    return !r || !r.at || (r.stamp !== undefined && r.stamp !== stamps[m]) || benchmarksFor(m, [...BENCHMARKS], seeing.has(m)).some((b) => !r.scores[b]);
   });
 }
 /** Once per night in the window, when nothing runs: tests every new or changed model (all benchmarks, normal). */

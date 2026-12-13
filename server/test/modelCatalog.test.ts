@@ -54,7 +54,7 @@ describe('R84 model catalog', () => {
 
   it('pick_model: code validates, the user pick wins, a plan of unknown size asks with two buttons', async () => {
     const picks: string[] = [];
-    const tools = modelCatalogTools(async () => list, 'locked', { userPicked: false, onPick: (t, p) => picks.push(`${t}:${p.model}`) });
+    const tools = modelCatalogTools(async () => list, 'locked', { userPicked: false, onPick: (t, p) => void picks.push(`${t}:${p.model}`) });
     const pick = tools.find((t) => t.def.function.name === 'pick_model')!;
     expect((await pick.run({ task: 'code' }, {} as never)).text).toMatch(/Picked o\/coder:14b for code/);
     expect(picks).toEqual(['code:o/coder:14b']);

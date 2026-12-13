@@ -238,7 +238,7 @@ describe('R85 — a character LoRA of another family is replaced, never just dro
     const t = pictureTurn('r85a', async (_u, o) => (asked.push(`${o.subject}/${o.family}`), { name: 'char/snorlax_il.safetensors', page: 'https://civitai.com/models/1', sizeBytes: 2 ** 20 * 200, triggers: ['snorlax'], family: 'illustrious', source: 'civitai' }));
     const evs = await t.run();
     expect(asked).toEqual(['Snorlax/illustrious']);
-    expect(notes(evs).some((n) => /Snorlax LoRA is pony — installing a illustrious one/.test(n))).toBe(true);
+    expect(notes(evs).some((n) => /Snorlax LoRA is pony — installing an? illustrious one/.test(n))).toBe(true);
     expect(t.styles[0].model).toBe(WAI);
     expect((t.styles[0].loras ?? []).map((l) => l.name)).toEqual(expect.arrayContaining([SOPHOCLES_IL.name, 'char/snorlax_il.safetensors']));
   });

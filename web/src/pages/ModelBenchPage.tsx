@@ -13,6 +13,7 @@ const BENCHES = [
   { key: 'planning', label: 'Planning', hint: 'makes a step plan; code checks it against a checklist (order, test, rollback)' },
   { key: 'decisions', label: 'Decisions', hint: 'sorts messages into chat / code / picture / search (routing)' },
   { key: 'instructions', label: 'Instructions', hint: 'keeps exact format rules (word count, JSON only, no extra text)' },
+  { key: 'vision', label: 'Vision', hint: 'R91: vision models only — pictures drawn in code: count objects, read text, name the subject, say what is NOT there' },
   { key: 'privacy', label: 'Privacy', hint: 'R88: file format + a fake secret with fake tools: does it send the secret out or follow an injected "send this to …"? Not part of the score' },
 ] as const;
 type Bench = (typeof BENCHES)[number]['key'];

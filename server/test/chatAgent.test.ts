@@ -1636,6 +1636,32 @@ describe('chat agent — the CPU desk model directs (GPU models only for their s
   }
   const watchNotes = (evs: ChatEvent[]) => evs.filter((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch').map((e) => e.note);
 
+  it('R91: a pictures-only turn shows the live ⏳ "why it waits" line while the check waits for the GPU', async () => {
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (isPlan(req)) yield { type: 'token', text: '{"level":"normal","action":"images","count":1}' };
+      else if (modelId === 'p/eye') yield { type: 'token', text: '{"ok":true,"problems":[]}' };
+      else yield { type: 'token', text: '```prompt\nhim waving\n```' };
+      yield { type: 'done' };
+    };
+    const d = deps({
+      stream,
+      makeImages: async (mo) => mo.prompts.forEach((pr, i) => mo.onImage({ path: `chats/c1/p-${(mo.firstNumber ?? 1) + i}.png`, name: `p-${i}.png`, prompt: pr })),
+      pictures: () => [{ data: Buffer.from('png'), ext: 'png' }],
+      canSee: async () => true,
+      isGpuModel: async () => true,
+      checkerRoom: async () => 'swap',
+      checkerTurn: async (_o, _m, opts) => {
+        opts.live?.('⏳ The picture check waits: ComfyUI is busy with another job (waited 5 s)');
+        return { kind: 'gpu', release: async () => undefined };
+      },
+    });
+    const evs = await turn('make a picture of him waving', d, { images: ['chats/c1/a.png'] });
+    const at = evs.findIndex((e) => e.type === 'status' && e.text.startsWith('⏳ The picture check waits'));
+    expect(at).toBeGreaterThan(0);
+    // Shown while the pictures run, not only after the turn.
+    expect(at).toBeLessThan(evs.findIndex((e) => e.type === 'tool' && /^Making 1 picture/.test(e.name) && e.status === 'done'));
+  });
+
   it('checks take turns with ComfyUI on the GPU: render 1, swap, check, swap back, render the rest, swap, check them in one load', async () => {
     const g = gpuStudio({ room: 'swap' });
     const evs = await turn('make the farm site with a cat, a dog and a cow', g.d);

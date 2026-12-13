@@ -23,6 +23,8 @@ export interface CatalogEntry {
   strengths: string[];
   weaknesses: string[];
   tested?: string;
+  /** R91: GPU room right now — on the GPU already, fits in the free VRAM, or would wait for the GPU / run on the CPU. */
+  room?: 'loaded' | 'fits' | 'wait';
 }
 
 export const NEEDS = ['chat', 'code', 'vision', 'tools', 'thinking', 'uncensored', 'planning', 'decisions', 'memory', 'long', 'writing', 'instructions', 'fast', 'small'] as const;
@@ -41,10 +43,12 @@ const NEED_BENCH: Partial<Record<Need, Benchmark[]>> = {
   long: ['long'],
   writing: ['chat', 'instructions'],
   instructions: ['instructions'],
+  vision: ['vision'],
 };
 /** Needs a model must HAVE (a tag), not just score on. */
 const HARD: Partial<Record<Need, (e: CatalogEntry) => boolean>> = {
-  vision: (e) => e.typeTags.includes('vision'),
+  // R91: a model that passed the vision benchmark can see, tag or not.
+  vision: (e) => e.typeTags.includes('vision') || (e.scores.vision ?? 0) >= 50,
   uncensored: (e) => e.typeTags.includes('uncensored') || e.userTags.some((t) => /uncensored|abliterated|nsfw/i.test(t)),
   thinking: (e) => e.typeTags.includes('thinking') || /think|qwq|deepseek-r1|-r1\b|reason/i.test(e.id),
 };
@@ -65,6 +69,8 @@ const notChat = (e: CatalogEntry) => e.typeTags.some((t) => t === 'embedding' ||
 
 /** How well one model fits one need, 0..100: its benchmark score; a tag without a test counts 55, nothing 25. */
 export function needScore(e: CatalogEntry, n: Need): number {
+  // R91: vision is a must-have AND a score: of the models that can see, the better seer ranks first.
+  if (n === 'vision') return HARD.vision!(e) ? (e.scores.vision ?? 55) : 0;
   if (HARD[n]) return HARD[n]!(e) ? 100 : 0;
   if (n === 'fast') return e.tps == null ? (e.typeTags.includes('fast') ? 60 : 35) : Math.min(100, Math.round(e.tps * 2.5));
   if (n === 'small') return e.sizeGB === undefined ? 40 : Math.max(0, Math.round(100 - e.sizeGB * 5));
@@ -90,11 +96,14 @@ export function rankModels(list: CatalogEntry[], needs: Need[], o: { lock: Lock;
     if (ns.some((n) => HARD[n] && !HARD[n]!(e))) continue;
     const per: Partial<Record<Need, number>> = {};
     for (const n of ns) per[n] = needScore(e, n);
-    const soft = ns.filter((n) => !HARD[n]);
+    const soft = ns.filter((n) => !HARD[n] || n === 'vision');
     let fit = soft.length ? soft.reduce((a, n) => a + per[n]!, 0) / soft.length : 70;
     // A big task leans to the bigger model, a small one to the quicker one.
     if (o.big && e.sizeGB !== undefined) fit += Math.min(10, e.sizeGB / 3);
     if (!o.big && e.tps) fit += Math.min(5, e.tps / 10);
+    // R91: a quick task never waits for the GPU when another model fits right now (a big one may wait).
+    if (e.room === 'wait') fit -= o.big ? 5 : 30;
+    else if (e.room === 'loaded' && !o.big) fit += 5;
     // R90: an unlocked chat leans hard to uncensored/abliterated models, so a pick never refuses the user.
     if (o.lock === 'unlocked' && HARD.uncensored!(e)) fit += 20;
     out.push({ entry: e, fit: Math.round(fit), per });
@@ -104,6 +113,7 @@ export function rankModels(list: CatalogEntry[], needs: Need[], o: { lock: Lock;
 
 const short = (id: string) => id.split('/').slice(1).join('/') || id;
 const gb = (e: CatalogEntry) => (e.sizeGB !== undefined ? `${e.sizeGB < 10 ? e.sizeGB.toFixed(1) : Math.round(e.sizeGB)} GB` : '? GB');
+const roomNote = (e: CatalogEntry) => (e.room === 'wait' ? '⏳ would wait for the GPU / run on CPU' : e.room === 'loaded' ? 'on the GPU now' : '');
 const scoreLine = (e: CatalogEntry, keys?: Benchmark[]) =>
   (keys ?? BENCHMARKS.filter((b) => e.scores[b] !== undefined))
     .filter((b) => e.scores[b] !== undefined)
@@ -116,7 +126,7 @@ export function catalogTable(ranked: Ranked[], needs: Need[], max = 8): string {
   const rows = ranked.slice(0, max).map((r, i) => {
     const e = r.entry;
     const bench = needs.flatMap((n) => NEED_BENCH[n] ?? []);
-    const facts = [gb(e), e.where, e.tps ? `${e.tps} tok/s` : '', e.ctx ? `ctx ${Math.round(e.ctx / 1024)}k` : ''].filter(Boolean).join(', ');
+    const facts = [gb(e), e.where, roomNote(e), e.tps ? `${e.tps} tok/s` : '', e.ctx ? `ctx ${Math.round(e.ctx / 1024)}k` : ''].filter(Boolean).join(', ');
     const notes = [...e.strengths.slice(0, 1), ...e.weaknesses.slice(0, 1)].join('; ');
     return `${i + 1}. ${e.id} — fit ${r.fit} · ${facts} · ${scoreLine(e, bench.length ? [...new Set(bench)] : undefined)}${e.typeTags.length ? ` · tags: ${e.typeTags.join(' ')}` : ''}${notes ? ` · ${notes}` : ''}`;
   });
@@ -131,6 +141,7 @@ export function modelDetails(list: CatalogEntry[], name: string): string {
   const lines = [
     `${e.id}`,
     `size ${gb(e)}${e.params ? ` (${e.params})` : ''}${e.quant ? ` ${e.quant}` : ''} · runs on ${e.where}${e.ctx ? ` · context ${e.ctx}` : ''}`,
+    ...(e.room ? [`GPU now: ${e.room === 'wait' ? 'does not fit in the free GPU memory — would wait for the GPU / run on CPU' : e.room === 'loaded' ? 'loaded on the GPU' : 'fits in the free GPU memory'}`] : []),
     `speed: ${e.tps ? `${e.tps} tok/s` : '?'}${e.loadMs ? `, cold load ${Math.round(e.loadMs / 1000)} s` : ''}`,
     `type tags: ${e.typeTags.join(', ') || '—'}${e.userTags.length ? ` · user tags: ${e.userTags.join(', ')}` : ''}`,
     `Model test${e.tested ? ` (${e.tested.slice(0, 10)})` : ''}: ${scoreLine(e)}${e.overall !== undefined ? ` · overall ${e.overall}%` : ''}`,
@@ -151,7 +162,7 @@ export interface Pick {
 const TASK_WORD: Record<Task, string> = { plan: 'planning', code: 'coding', vision: 'checking pictures', memory: 'memory', writing: 'writing', 'picture-prompts': 'picture prompts', decisions: 'deciding' };
 export function pickNote(e: CatalogEntry, task: Task, needs: Need[]): string {
   const bench = [...new Set(needs.flatMap((n) => NEED_BENCH[n] ?? []))].filter((b) => e.scores[b] !== undefined);
-  return `🧠 ${TASK_WORD[task]} with ${short(e.id)} — ${[bench.map((b) => `${b} ${e.scores[b]}%`).join(', ') || 'not tested yet', gb(e)].join(', ')}`;
+  return `🧠 ${TASK_WORD[task]} with ${short(e.id)} — ${[bench.map((b) => `${b} ${e.scores[b]}%`).join(', ') || 'not tested yet', gb(e), roomNote(e)].filter(Boolean).join(', ')}`;
 }
 
 /** The best model for a sub-task, or a check of the one the agent asked for (installed, fits, allowed in this chat). */
@@ -217,11 +228,46 @@ export function entryOf(
   };
 }
 
+/** R91: what the GPU holds right now — free VRAM (ComfyUI /system_stats) and the models on it (Ollama /api/ps size_vram). */
+export interface GpuRoom {
+  freeGB?: number;
+  loaded: Set<string>;
+}
+/** Marks each GPU model: already loaded, fits in the free VRAM now, or would wait for the GPU / run on the CPU. */
+export function applyRoom(list: CatalogEntry[], room: GpuRoom): CatalogEntry[] {
+  return list.map((e) => {
+    if (e.where !== 'gpu') return e;
+    if (room.loaded.has(e.id)) return { ...e, room: 'loaded' as const };
+    if (room.freeGB === undefined || e.sizeGB === undefined) return e;
+    // A little headroom for the context (KV cache) on top of the weights.
+    return { ...e, room: e.sizeGB + 0.5 <= room.freeGB ? ('fits' as const) : ('wait' as const) };
+  });
+}
+const roomCache = new Map<string, { at: number; room: GpuRoom }>();
+async function readRoom(user: User): Promise<GpuRoom> {
+  const hit = roomCache.get(user.id);
+  if (hit && Date.now() - hit.at < 10_000) return hit.room;
+  const { usableRows, adapterFor } = await import('../api/providers.js');
+  const room: GpuRoom = { loaded: new Set() };
+  await Promise.all(
+    usableRows(user)
+      .filter((r) => r.enabled && r.local && !r.cpu_only)
+      .map(async (row) => {
+        const a = adapterFor(row);
+        const [free, loaded] = await Promise.all([a.vramFree?.().catch(() => undefined), a.loaded?.().catch(() => undefined)]);
+        if (typeof free === 'number') room.freeGB = Math.min(room.freeGB ?? Infinity, Math.round((free / 1e9) * 10) / 10);
+        for (const m of loaded ?? []) if ((m.vramBytes ?? 0) > 0) room.loaded.add(`${row.id}/${m.model}`);
+      }),
+  ).catch(() => undefined);
+  roomCache.set(user.id, { at: Date.now(), room });
+  return room;
+}
+
 /** The catalog of every model the user may use (local first). Cached for a minute: list_models is called often. */
 const cache = new Map<string, { at: number; list: CatalogEntry[] }>();
 export async function buildCatalog(user: User): Promise<CatalogEntry[]> {
   const hit = cache.get(user.id);
-  if (hit && Date.now() - hit.at < 60_000) return hit.list;
+  if (hit && Date.now() - hit.at < 60_000) return applyRoom(hit.list, await readRoom(user));
   const { usableRows, allowedModelsOf } = await import('../api/providers.js');
   const { allowedFor } = await import('../services/access.js');
   const { typeTagsOf, onlineInfo } = await import('../services/modelTypeTags.js');
@@ -239,5 +285,5 @@ export async function buildCatalog(user: User): Promise<CatalogEntry[]> {
   }
   list.sort((a, b) => Number(a.where === 'cloud') - Number(b.where === 'cloud'));
   cache.set(user.id, { at: Date.now(), list });
-  return list;
+  return applyRoom(list, await readRoom(user));
 }

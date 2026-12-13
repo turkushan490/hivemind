@@ -48,6 +48,16 @@ export function removeFromQueue(chatId: string, id: string): boolean {
   return rest.length !== list.length;
 }
 
+/** R77: change a waiting message's text before it goes out (its pictures and files stay). False: it already went out. */
+export function editQueued(chatId: string, id: string, text: string): boolean {
+  const list = listQueue(chatId);
+  const item = list.find((m) => m.id === id);
+  if (!item) return false;
+  item.text = text;
+  save(chatId, list);
+  return true;
+}
+
 /** Takes the first waiting message off the line. */
 export function shiftQueue(chatId: string): QueuedMessage | undefined {
   const [first, ...rest] = listQueue(chatId);

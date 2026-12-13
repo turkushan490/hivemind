@@ -36,7 +36,9 @@ import { PREF_DESCRIPTION, PREF_FILE, PREF_NAME, withPref } from '../agent/pictu
 import { prefFromVote, voteNote } from '../agent/pictureVotes.js';
 import { archiveChat, listArchived, replaceSummary, restoreArchived, type ArchiveResult } from '../services/chatArchive.js';
 import { isUnlocked } from '../services/unlock.js';
-import { addToQueue, clearQueue, listQueue, removeFromQueue, shiftQueue } from '../services/chatQueue.js';
+import { addToQueue, clearQueue, editQueued, listQueue, removeFromQueue, shiftQueue } from '../services/chatQueue.js';
+import { forgetCaughtLines } from '../services/chatMemory.js';
+import { planEdit } from '../services/messageEdit.js';
 import { saveChatFile } from '../services/chatFiles.js';
 import { lastWorkEndedAt, workEnded, workRunningTotal } from '../services/workTracker.js';
 
@@ -113,16 +115,18 @@ const startedAt = new WeakMap<AbortController, number>();
  * The stop reason a turn is saved and shown with — never a bare "Stopped." (a ▶ Continue showed "Stopped." after 3.3 s
  * and nobody could tell who stopped it, 2026-12-11).
  */
-export function stopReason(by: 'user' | 'new-message' | 'link', o: { ms?: number; phone?: boolean; word?: string } = {}): string {
+export function stopReason(by: 'user' | 'new-message' | 'link' | 'edit', o: { ms?: number; phone?: boolean; word?: string } = {}): string {
   const after = o.ms !== undefined ? ` after ${(o.ms / 1000).toFixed(1)} s` : '';
   // R71: a typed "stop"/"wait" says so — "the Stop button" for a typed word looked like an error nobody made.
   if (by === 'user' && o.word) return `Stopped by you (you wrote "${o.word.slice(0, 40)}")${after}.`;
   if (by === 'user') return `Stopped by you (the Stop button${o.phone ? ' on a phone' : ''})${after}.`;
+  // R77: an edit replaces this answer (it is kept as the earlier version): no "Stopped by you".
+  if (by === 'edit') return `Stopped${after}: you edited your message — the answer to the new text follows.`;
   if (by === 'new-message') return `Stopped${after}: a new message came in while it was still working — that message is the new task.`;
   return `Stopped${after}: the shared link was stopped.`;
 }
-const stopBy = new WeakMap<AbortController, 'user' | 'new-message' | 'link'>();
-function stopTurnNow(c: AbortController, by: 'user' | 'new-message' | 'link', phone?: boolean, word?: string): void {
+const stopBy = new WeakMap<AbortController, 'user' | 'new-message' | 'link' | 'edit'>();
+function stopTurnNow(c: AbortController, by: 'user' | 'new-message' | 'link' | 'edit', phone?: boolean, word?: string): void {
   if (c.signal.aborted) return;
   if (by !== 'link') userStops.add(c);
   stopBy.set(c, by);
@@ -167,7 +171,7 @@ const savedOf = new Map<string, Promise<void>>();
  * A new user message while an answer still runs: that answer (and any watchdog nudge or retry in it) stops now — the
  * new message is the new intent. Waits (at most maxMs) until the stopped answer is saved, so the history is complete.
  */
-export async function stopRunningTurn(chatId: string, maxMs = 15_000, by: 'user' | 'new-message' = 'new-message'): Promise<boolean> {
+export async function stopRunningTurn(chatId: string, maxMs = 15_000, by: 'user' | 'new-message' | 'edit' = 'new-message'): Promise<boolean> {
   const c = running.get(chatId);
   if (!c) return false;
   stopTurnNow(c, by);
@@ -369,6 +373,9 @@ export async function streamTurn(
   if (!opts.onCutOff) void drainQueue(user, chat.id);
 }
 
+/** R77: chats whose message is being edited right now: the queue waits (the edit's new answer goes first). */
+const editing = new Set<string>();
+
 /** A reply nobody reads: a queued message runs on the server, and pages follow it through GET …/live. */
 const headlessReply = () =>
   ({
@@ -379,9 +386,9 @@ const headlessReply = () =>
 /** R68: runs the first message waiting for this chat, when the chat is idle. Never throws. */
 export async function drainQueue(user: User, chatId: string): Promise<void> {
   try {
-    if (running.has(chatId) || restarting) return;
+    if (running.has(chatId) || restarting || editing.has(chatId)) return;
     await savedOf.get(chatId);
-    if (running.has(chatId)) return;
+    if (running.has(chatId) || editing.has(chatId)) return;
     const chat = getChat(user.id, chatId);
     const next = shiftQueue(chat.id);
     if (!next) return;
@@ -505,6 +512,22 @@ export function chatRoutes(app: FastifyInstance) {
       addToQueue(chat.id, { text, images: await savePictures(user, chat, raw), files });
       if (!running.has(chat.id)) void drainQueue(user, chat.id);
       return { queue: listQueue(chat.id), running: running.has(chat.id) };
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /** R77: change a waiting message before it goes out. Body: {text}. 404: it already went out. */
+  app.patch('/api/chats/:id/queue/:qid', { preHandler: requireUser }, async (req, reply) => {
+    try {
+      const { id, qid } = req.params as { id: string; qid: string };
+      const chat = seeChat(req.user!, id);
+      const text = String(((req.body ?? {}) as { text?: unknown }).text ?? '').trim();
+      const item = listQueue(chat.id).find((q) => q.id === qid);
+      if (!item) return reply.code(404).send({ error: 'That message already went out — edit it in the chat instead' });
+      if (!text && !item.images.length && !item.files.length) return reply.code(400).send({ error: 'Send some text (or remove the message)' });
+      editQueued(chat.id, qid, text);
+      return { queue: listQueue(chat.id) };
     } catch (e) {
       return bad(reply, e);
     }
@@ -856,6 +879,62 @@ export function chatRoutes(app: FastifyInstance) {
       if (idx + 1 < all.length) deleteMessagesFrom(user.id, chat.id, all[idx + 1].id);
       return streamTurn(req, reply, chat, all[idx], agentHistory(all.slice(0, idx)));
     } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /**
+   * R77: edit a message you sent. Body: {text, images?, files?} — images: kept picture paths and/or new ones (data URL,
+   * link); files: kept and/or new chat files. A running answer is stopped first (saved, then kept with the old version);
+   * the edited message and everything after it become an earlier version on the new message ("1/2 ‹ ›"), facts the
+   * code caught from those answers leave the chat memory again, and the new text is answered (streamed like a turn).
+   */
+  app.post('/api/chats/:id/messages/:mid/edit', { preHandler: requireUser, bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
+    const user = req.user!;
+    const { id, mid } = req.params as { id: string; mid: string };
+    const body = (req.body ?? {}) as { text?: unknown; images?: unknown; files?: unknown };
+    const text = String(body.text ?? '').trim();
+    const raw = Array.isArray(body.images) ? (body.images as unknown[]).filter((x) => typeof x === 'string').map(String) : [];
+    let chat: Chat;
+    let images: string[];
+    let files: ChatFile[];
+    try {
+      chat = seeChat(user, id);
+      files = messageFiles(user, chat, body.files);
+      if (!text && !raw.length && !files.length) return reply.code(400).send({ error: 'Send some text (or a picture or file)' });
+      planEdit(listMessages(user.id, chat.id), mid); // a wrong message fails before anything stops
+      images = await savePictures(user, chat, raw);
+    } catch (e) {
+      return bad(reply, e);
+    }
+    editing.add(chat.id);
+    try {
+      // The answer still running (to this message or a later one) stops cleanly and is saved, then moves with the old
+      // version. Picture jobs that outlived their turn stop too.
+      await stopRunningTurn(chat.id, 15_000, 'edit');
+      stopChatWork(chat.id, stopReason('edit'));
+      const all = listMessages(user.id, chat.id);
+      const plan = planEdit(all, mid);
+      if (plan.forget.length) {
+        try {
+          forgetCaughtLines(user.id, chat.lock === 'unlocked' ? 'unlocked' : 'locked', plan.forget);
+        } catch (e) {
+          logError({ source: 'server', message: `Chat edit: taking back old memory lines: ${(e as Error).message}`, userId: user.id });
+        }
+      }
+      deleteMessagesFrom(user.id, chat.id, mid);
+      const userMsg = appendMessage(user.id, chat.id, {
+        role: 'user',
+        text,
+        ...(images.length && { images }),
+        meta: { ...(files.length && { files }), versions: plan.versions, editedAt: new Date().toISOString() },
+      });
+      const turn = streamTurn(req, reply, getChat(user.id, chat.id), userMsg, agentHistory(all.slice(0, plan.index)));
+      editing.delete(chat.id);
+      return await turn;
+    } catch (e) {
+      editing.delete(chat.id);
+      if (reply.sent || reply.raw.headersSent) return reply;
       return bad(reply, e);
     }
   });

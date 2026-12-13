@@ -5,9 +5,25 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { fileUrl } from '../components/AnswerView';
 import { toast } from '../notify';
+import { isSkillFile, saveFileAsSkill, SKILLS_LINK } from './skillSave';
 import { chatFilesToProject, deleteChatFolderFile, loadChatFolder, sizeLabel, toProjectToast, type ChatFolder } from './chatFolder';
 
-export function ChatFilesPanel({ chatId, refresh = 0, onPicture, initial }: { chatId: string; refresh?: number; onPicture?: (path: string) => void; initial?: ChatFolder }) {
+export function ChatFilesPanel({ chatId, refresh = 0, onPicture, initial, unlocked = false }: { chatId: string; refresh?: number; onPicture?: (path: string) => void; initial?: ChatFolder; unlocked?: boolean }) {
+  // R89: skill-like files saved into HiveMind's skills (path → the new skill's name).
+  const [savedSkills, setSavedSkills] = useState<Record<string, string>>({});
+  const [savingSkill, setSavingSkill] = useState('');
+  const saveSkill = async (path: string, name: string) => {
+    setSavingSkill(path);
+    try {
+      const skill = await saveFileAsSkill(path, name, unlocked);
+      setSavedSkills((m) => ({ ...m, [path]: skill }));
+      toast(`Saved in Skills → ${skill}`, 'ok');
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setSavingSkill('');
+    }
+  };
   const [folder, setFolder] = useState<ChatFolder | null>(initial ?? null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [projects, setProjects] = useState<{ id: string; name: string }[] | null>(null);
@@ -97,6 +113,22 @@ export function ChatFilesPanel({ chatId, refresh = 0, onPicture, initial }: { ch
             <a href={fileUrl(f.path, false)} download={f.name} className="shrink-0 px-1 text-xs text-slate-400 hover:text-slate-200" title="Download">
               ⬇
             </a>
+            {isSkillFile(f.name) &&
+              (savedSkills[f.path] ? (
+                <a href={SKILLS_LINK} className="shrink-0 whitespace-nowrap px-1 text-xs text-emerald-300 hover:underline" title="Open it in Skills">
+                  Skills → {savedSkills[f.path]}
+                </a>
+              ) : (
+                <button
+                  className="shrink-0 whitespace-nowrap rounded border border-indigo-500/40 px-1.5 py-0.5 text-xs text-indigo-300 hover:bg-indigo-500/10 disabled:opacity-50"
+                  title="Save to HiveMind skills"
+                  aria-label={`Save ${f.name} to HiveMind skills`}
+                  disabled={savingSkill === f.path}
+                  onClick={() => void saveSkill(f.path, f.name)}
+                >
+                  {savingSkill === f.path ? 'Saving…' : '＋ Skills'}
+                </button>
+              ))}
             <button className="shrink-0 px-1 text-xs text-slate-500 hover:text-red-300" title="Delete from this chat" onClick={() => void remove(f.path, f.name)}>
               🗑
             </button>

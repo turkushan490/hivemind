@@ -9,6 +9,7 @@ import { readOwnFile } from '../services/files.js';
 import { createProject, findProject, listProjects, projectTree, readProjectFile, readProjectText, recordChanges, siteUrl, writeProjectFile } from '../services/projects.js';
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
 import { moreTools } from './moreTools.js';
+import { skillTools } from './skillTools.js';
 
 const str = (v: unknown, what: string): string => {
   const s = typeof v === 'string' ? v.trim() : '';
@@ -556,6 +557,8 @@ export function chatTools(o: {
       },
     });
   }
+  // R89: real HiveMind skills (Skills tab), saved by the agent.
+  tools.push(...skillTools({ user: o.user, chat }));
   tools.push(...moreTools({ user, chatPictures: o.chatPictures, project, ...(o.lookAt && { lookAt: o.lookAt }) }));
   return tools;
 }

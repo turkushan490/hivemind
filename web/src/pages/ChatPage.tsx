@@ -1101,7 +1101,7 @@ export function ChatPage({ active }: { active: boolean }) {
           </div>
         </>,
       )}
-      {section('Chat files', <ChatFilesPanel chatId={current.id} refresh={messages.length} onPicture={setLightbox} />)}
+      {section('Chat files', <ChatFilesPanel chatId={current.id} refresh={messages.length} onPicture={setLightbox} unlocked={current.lock === 'unlocked'} />)}
       {section(
         'Made in this chat',
         current.artifacts.length === 0 ? (
@@ -1115,7 +1115,15 @@ export function ChatPage({ active }: { active: boolean }) {
                 </button>
               ) : (
                 <span key={a.id} className="col-span-3 truncate rounded bg-[#161b22] px-2 py-1 text-xs text-slate-300" title={a.name}>
-                  {a.kind === 'workflow' ? '⚙️' : '📄'} {a.name}
+                  {a.kind === 'skill' ? (
+                    <a href="/?tab=skills" className="hover:underline">
+                      🧩 Skills → {a.name}
+                    </a>
+                  ) : (
+                    <>
+                      {a.kind === 'workflow' ? '⚙️' : '📄'} {a.name}
+                    </>
+                  )}
                 </span>
               ),
             )}

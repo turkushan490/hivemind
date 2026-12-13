@@ -367,6 +367,8 @@ export function chatPresetTools(preset: string, text: string): ((name: string) =
     if (name === 'create_project') return project;
     if (name === 'make_pictures' || name === 'find_references' || name === 'install_lora') return pictures;
     if (name === 'make_workflow') return workflow;
+    // R89: a skill only when the message is about skills.
+    if (name === 'create_skill' || name === 'update_skill' || name === 'try_skill') return /\bskills?\b/i.test(text);
     return true;
   };
 }

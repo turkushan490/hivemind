@@ -14,6 +14,7 @@ const PHASE: Record<AgentPhase, { label: string; tone: string }> = {
   checking: { label: 'Checking against skills', tone: 'text-sky-300' },
   pictures: { label: 'Making pictures', tone: 'text-pink-300' },
   finishing: { label: 'Finishing', tone: 'text-emerald-300' },
+  supervisor: { label: 'Supervisor checking', tone: 'text-sky-300' },
 };
 
 const clock = (ms: number) => {

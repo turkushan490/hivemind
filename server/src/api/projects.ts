@@ -85,11 +85,14 @@ export function projectRoutes(app: FastifyInstance) {
     safe(reply, () => placeProject(req.user!, (req.params as Params).id, (req.body as { folderId?: unknown } | undefined)?.folderId)),
   );
 
-  /** R57: one action for many ticked projects: {ids, action: archive|restore|delete|move, folderId?}. */
+  /**
+   * R57: one action for many ticked projects: {ids, action: archive|restore|delete|move|keep, folderId?}. R81: keep = "Move
+   * to My projects" (a chat-made project becomes the user's own); onlyChatMade: true = touch chat-made projects only.
+   */
   app.post('/api/projects/bulk', { preHandler: requireUser }, async (req, reply) =>
     safe(reply, () => {
-      const b = (req.body ?? {}) as { ids?: unknown; action?: unknown; folderId?: unknown };
-      return bulkProjects(req.user!, b.ids, b.action, b.folderId);
+      const b = (req.body ?? {}) as { ids?: unknown; action?: unknown; folderId?: unknown; onlyChatMade?: unknown };
+      return bulkProjects(req.user!, b.ids, b.action, b.folderId, { onlyChatMade: b.onlyChatMade === true });
     }),
   );
 

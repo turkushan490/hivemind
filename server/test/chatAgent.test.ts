@@ -17,6 +17,8 @@ const SETTINGS: ChatModelSettings = {
   pictureReader: { locked: 'p/eye', unlocked: 'p/eye' },
   pictureChecker: { locked: 'p/eye', unlocked: 'p/eye' },
   planner: { locked: 'p/plan', unlocked: 'p/unplan' },
+  // These tests count the model calls; the R82 supervisor has its own tests (r82.test.ts).
+  supervisor: { ...DEFAULT_CHAT_MODEL_SETTINGS.supervisor!, enabled: false },
 };
 
 function chat(lock: Chat['lock'] = 'locked'): Chat {

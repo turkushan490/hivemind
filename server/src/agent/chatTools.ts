@@ -87,7 +87,7 @@ export function chatTools(o: {
         const name = chatProjectName(chat.title);
         let made1: { id: string };
         try {
-          made1 = createProject(user, name);
+          made1 = createProject(user, name, { origin: 'chat', chatId: chat.id });
         } catch {
           made1 = findProject(user, name);
         }
@@ -151,7 +151,8 @@ export function chatTools(o: {
         } catch {
           /* new */
         }
-        const p = createProject(user, name, { ...(typeof a.description === 'string' && { description: a.description }) });
+        // R81: a project the agent makes on its own goes under "Chat-made projects"; one the user asked for is theirs.
+        const p = createProject(user, name, { ...(typeof a.description === 'string' && { description: a.description }), origin: o.scope?.asked ? 'user' : 'chat', chatId: chat.id });
         made.add(p.id);
         return { text: `Created project "${p.name}" (id ${p.id}).`, link: '/?tab=projects' };
       },

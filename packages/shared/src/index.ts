@@ -920,6 +920,10 @@ export interface Project {
   archived?: boolean;
   /** R65: made by an unlocked chat: private (only its owner, with unlock mode on), never online. */
   hidden?: boolean;
+  /** R81: a chat made it on its own (not asked for): listed under "Chat-made projects". Absent: the user's own project. */
+  madeBy?: 'chat';
+  /** R81: the chat that made it. */
+  chatId?: string;
 }
 
 /** A folder on the Projects page to group projects in (per user; GET /api/project-folders). */

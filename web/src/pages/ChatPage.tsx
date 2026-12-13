@@ -275,14 +275,8 @@ export function ChatPage({ active }: { active: boolean }) {
     const cut = abort.current;
     if (!cut) return;
     const id = current?.id;
-    // R77: your last message goes back into the box (an empty one), so a typo needs no copy/paste: Send replaces it.
-    if (!hard && id && !input.trim() && !pending.length && !pendingFiles.length) {
-      const last = lastEditable(messagesRef.current);
-      if (last?.text) {
-        setBoxEdit(last.id);
-        setInput(last.text);
-      }
-    }
+    // R77 change: Stop only stops — it never opens your last message for editing. Edit is the ✏️ button (or ↑ in an
+    // empty box), only when you ask for it.
     if (hard || !id) {
       cut();
       abort.current = null;

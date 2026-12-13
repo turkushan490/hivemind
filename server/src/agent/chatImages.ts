@@ -258,9 +258,17 @@ export async function makeImages(o: {
         const { checkpoints, loras } = await listImageModels(o.user, o.settings.providerId);
         if (!checkpoints.includes(o.style.model)) throw new Error(`There is no checkpoint "${o.style.model}" on ComfyUI — use list_image_models to find the exact name`);
         // A LoRA named without its folder (or another case) is the one ComfyUI has.
-        const fixed = (o.style.loras ?? []).map((l) => ({ ...l, name: exactLora(l.name, loras) ?? l.name }));
+        let fixed = (o.style.loras ?? []).map((l) => ({ ...l, name: exactLora(l.name, loras) ?? l.name }));
+        // A checkpoint written into the LoRA list by a small model ("duchaitenPonyReal_v20" as a LoRA): it is the
+        // checkpoint it wanted — use it as the checkpoint instead of failing the whole picture.
+        const asCheckpoint = fixed.filter((l) => !loras.includes(l.name)).map((l) => ({ l, ck: exactLora(l.name, checkpoints) })).find((x) => x.ck);
+        if (asCheckpoint?.ck) {
+          o.onStatus(`"${asCheckpoint.l.name.split(/[\\/]/).pop()}" is a checkpoint, not a LoRA — using it as the checkpoint`);
+          o = { ...o, style: { ...o.style, model: asCheckpoint.ck } };
+          fixed = fixed.filter((l) => l !== asCheckpoint.l);
+        }
         for (const l of fixed) if (!loras.includes(l.name)) throw new Error(`There is no LoRA "${l.name}" on ComfyUI — use list_image_models to find the exact name`);
-        o = { ...o, style: { ...o.style, loras: fixed } };
+        o = { ...o, style: { ...o.style!, loras: fixed } };
       } else await checkFiles(base, o.settings, o.signal);
       let reference: string | undefined;
       const flux = !o.style || o.style.arch === 'flux2';

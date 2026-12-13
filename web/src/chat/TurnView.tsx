@@ -1,6 +1,6 @@
 import type { ChatEvent, ChatLevel, ChatMode, ChatStats, PictureGallery, PictureVerdictEvent, RecalledMemory, TurnTiming } from '@hivemind/shared';
 import { CHAT_MODES, fmtDuration, pictureGallery, tidyMarkdown } from '@hivemind/shared';
-import { GalleryCard } from './GalleryCard';
+import { GalleryCard, type OnVote, type Votes } from './GalleryCard';
 import { useState } from 'react';
 import { AnswerView, fileUrl } from '../components/AnswerView';
 import { StepTime, stepTimes, stepTimeText, TimingSummary, useNow } from './Timing';
@@ -269,8 +269,13 @@ export function TurnView({
   onRetry,
   onContinue,
   onOpenImage,
+  votes,
+  onVote,
 }: {
   events: ChatEvent[];
+  /** R73: the chat's 👍/👎 per picture, and how to give one. */
+  votes?: Votes;
+  onVote?: OnVote;
   live?: boolean;
   onAnswer?: (answer: string) => void;
   onRetry?: () => void;
@@ -380,7 +385,7 @@ export function TurnView({
       {s.text ? <AnswerView text={s.text} compact /> : live && !s.error && <span className="text-sm text-slate-500">…</span>}
       {gallery && (
         <div className="space-y-1.5">
-          <GalleryCard gallery={gallery} onOpenImage={onOpenImage} />
+          <GalleryCard gallery={gallery} onOpenImage={onOpenImage} votes={votes} onVote={onVote} />
           {/* The prompt each picture was made from (what was actually sent to the image model). */}
           {s.images.some((im) => im.prompt) && (
             <div className="text-xs">

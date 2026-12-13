@@ -5,15 +5,21 @@
 /** The chat memory file the picture preferences live in. */
 export const PREF_FILE = 'picture-preferences.md';
 export const PREF_NAME = 'Picture preferences';
-export const PREF_DESCRIPTION = 'picture models, LoRAs and styles the user picked or liked (newest last)';
+export const PREF_DESCRIPTION = 'picture models, LoRAs and styles the user picked, liked (👍) or disliked (👎) (newest last)';
 
 export interface PicturePref {
-  kind: 'liked' | 'picked';
+  /** R73: disliked = the user gave a picture made this way 👎 (avoided next time). */
+  kind: 'liked' | 'picked' | 'disliked';
   model: string;
   loras: string[];
   style: string;
   for: string;
   date: string;
+  /** R73 (disliked): what was wrong ("Wrong style", or the user's words). */
+  why?: string;
+  /** R73 (a liked example): the settings and the start of the prompt it was made with. */
+  settings?: string;
+  prompt?: string;
 }
 
 const short = (n: string) => n.split(/[\\/]/).pop()!.replace(/\.(safetensors|ckpt|gguf)$/i, '');
@@ -25,21 +31,65 @@ export function styleOfModel(model: string): 'anime' | 'realistic' | 'other' {
   return 'other';
 }
 
+const clean = (t: string, max: number) => t.replace(/[;\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+
 /** One line in the memory file. */
 export const prefLine = (p: PicturePref) =>
-  `- ${p.kind}: model=${p.model}; loras=${p.loras.join('+')}; style=${p.style}; for=${p.for.replace(/[;\n()]/g, ' ').trim().slice(0, 60)} (${p.date})`;
+  `- ${p.kind}: model=${p.model}; loras=${p.loras.join('+')}; style=${p.style}; for=${p.for.replace(/[;\n()]/g, ' ').trim().slice(0, 60)}` +
+  `${p.why ? `; why=${clean(p.why, 120)}` : ''}${p.settings ? `; settings=${clean(p.settings, 80)}` : ''}${p.prompt ? `; prompt=${clean(p.prompt, 160)}` : ''} (${p.date})`;
 
 /** The preferences in a memory file's text (old first). */
 export function parsePrefs(text: string | undefined): PicturePref[] {
   const out: PicturePref[] = [];
-  for (const m of (text ?? '').matchAll(/^- (liked|picked): model=([^;\n]+); loras=([^;\n]*); style=([^;\n]*); for=([^\n]*?) \((\d{4}-\d{2}-\d{2})\)\s*$/gm))
-    out.push({ kind: m[1] as PicturePref['kind'], model: m[2].trim(), loras: m[3].split('+').map((s) => s.trim()).filter(Boolean), style: m[4].trim(), for: m[5].trim(), date: m[6] });
+  for (const m of (text ?? '').matchAll(/^- (liked|picked|disliked): model=([^;\n]+); loras=([^;\n]*); style=([^;\n]*); for=([^;\n]*?)((?:; (?:why|settings|prompt)=[^;\n]*)*) \((\d{4}-\d{2}-\d{2})\)\s*$/gm)) {
+    const extra = (k: string) => m[6].match(new RegExp(`; ${k}=([^;\\n]*)`))?.[1]?.trim();
+    const why = extra('why');
+    const settings = extra('settings');
+    const prompt = extra('prompt');
+    out.push({
+      kind: m[1] as PicturePref['kind'],
+      model: m[2].trim(),
+      loras: m[3].split('+').map((s) => s.trim()).filter(Boolean),
+      style: m[4].trim(),
+      for: m[5].trim(),
+      date: m[7],
+      ...(why && { why }),
+      ...(settings && { settings }),
+      ...(prompt && { prompt }),
+    });
+  }
   return out;
 }
 
+/** R73: a recipe's settings in a few words ("832x1216, 28 steps, cfg 6"). */
+export function settingsOf(r: { width?: number; height?: number; steps?: number; cfg?: number } | undefined): string | undefined {
+  if (!r) return undefined;
+  const bits = [r.width && r.height ? `${r.width}x${r.height}` : '', r.steps ? `${r.steps} steps` : '', r.cfg !== undefined ? `cfg ${r.cfg}` : ''].filter(Boolean);
+  return bits.length ? bits.join(', ') : undefined;
+}
+
+const sameRecipe = (a: Pick<PicturePref, 'model' | 'loras'>, b: Pick<PicturePref, 'model' | 'loras'>) =>
+  short(a.model).toLowerCase() === short(b.model).toLowerCase() && a.loras.map(short).join('+').toLowerCase() === b.loras.map(short).join('+').toLowerCase();
+
+/**
+ * R73: the models the user gave 👎 and did not like again later (newest vote per model + LoRAs wins). A model counts
+ * as disliked only when every one of its newest votes is a 👎 (a 👍 on it with another LoRA keeps it).
+ */
+export function dislikedModels(prefs: PicturePref[]): string[] {
+  const newest = new Map<string, PicturePref>();
+  for (const p of prefs) if (p.kind !== 'picked') newest.set(`${short(p.model).toLowerCase()}|${p.loras.map(short).join('+').toLowerCase()}`, p);
+  const byModel = new Map<string, PicturePref[]>();
+  for (const p of newest.values()) byModel.set(short(p.model).toLowerCase(), [...(byModel.get(short(p.model).toLowerCase()) ?? []), p]);
+  return [...byModel.values()].filter((ps) => ps.every((p) => p.kind === 'disliked')).map((ps) => ps[ps.length - 1].model);
+}
+
+/** R73: is this model (file or short name) one the user disliked? */
+export const isDisliked = (prefs: PicturePref[], model: string) => dislikedModels(prefs).some((m) => short(m).toLowerCase() === short(model).toLowerCase());
+
 /** The memory body with this preference added (the same model + LoRAs + subject once, newest last, at most 30). */
 export function withPref(text: string | undefined, p: PicturePref): string {
-  const key = (x: PicturePref) => `${x.model}|${x.loras.join('+')}|${x.for.toLowerCase()}`;
+  // A like and a dislike of the same recipe + subject replace each other (the newest vote wins).
+  const key = (x: PicturePref) => `${x.kind === 'picked' ? 'picked' : 'vote'}|${x.model}|${x.loras.join('+')}|${x.for.toLowerCase()}`;
   const added = parsePrefs(prefLine(p))[0] ?? p;
   const all = parsePrefs(text).filter((x) => key(x) !== key(added));
   all.push(added);
@@ -52,7 +102,8 @@ export function withPref(text: string | undefined, p: PicturePref): string {
  */
 export function bestPref(prefs: PicturePref[], o: { subject?: string; installed: string[] }): (PicturePref & { file: string }) | undefined {
   const fileOf = (p: PicturePref) => o.installed.find((c) => c === p.model || short(c).toLowerCase() === short(p.model).toLowerCase());
-  const ok = prefs.filter((p) => fileOf(p)).reverse();
+  // R73: a recipe the user gave 👎 later is never started with again.
+  const ok = prefs.filter((p) => p.kind !== 'disliked' && fileOf(p) && !prefs.some((d) => d.kind === 'disliked' && sameRecipe(d, p) && d.date >= p.date && prefs.indexOf(d) > prefs.indexOf(p))).reverse();
   const subj = (o.subject ?? '').toLowerCase();
   const forThis = (p: PicturePref) => !!subj && p.for.toLowerCase().includes(subj);
   const best = ok.find((p) => p.kind === 'liked' && forThis(p)) ?? ok.find((p) => p.kind === 'liked') ?? ok.find((p) => p.kind === 'picked' && forThis(p)) ?? ok.find((p) => p.kind === 'picked');

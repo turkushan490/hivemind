@@ -335,15 +335,22 @@ export function chatTools(o: {
       ),
       label: (a) => (a.pictures !== undefined && a.pictures !== '' ? `Copying pictures ${String(a.pictures)} into ${String(a.project ?? '')}` : `Copying picture ${String(a.picture ?? '')} into ${String(a.project ?? '')}`),
       run: async (a) => {
-        const p = project(a.project, { create: true, write: true });
         // Several pictures in one call (the Blastoise site spent 5 model steps copying one picture each, R27).
         const many = pictureNumbers(a.pictures, o.chatPictures.map((x) => x.n));
         let nums = many ?? [Number(a.picture)];
         for (const n of nums) if (!o.chatPictures.some((x) => x.n === n)) throw new Error(`There is no picture ${String(n)}: this chat has ${o.chatPictures.length} pictures (1-${o.chatPictures.length})`);
         // R38: only pictures that passed the check, and never more than the user asked for ("6 total", not 13-19).
         const failed = o.pictureInfo ? nums.filter((n) => o.pictureInfo!.ok(n) === false) : [];
-        nums = nums.filter((n) => !failed.includes(n));
-        if (!nums.length) throw new Error(`Picture${failed.length > 1 ? 's' : ''} ${failed.join(', ')} failed the picture check — copy only pictures that passed.`);
+        // R73: a picture the user gave 👎 is never copied in as a good result (the user decides, not the check).
+        const disliked = nums.filter((n) => !failed.includes(n) && o.chatPictures.find((x) => x.n === n)?.vote === 'down');
+        nums = nums.filter((n) => !failed.includes(n) && !disliked.includes(n));
+        if (!nums.length)
+          throw new Error(
+            disliked.length
+              ? `Picture${disliked.length > 1 ? 's' : ''} ${disliked.join(', ')}: the user gave ${disliked.length > 1 ? 'them' : 'it'} 👎 — never copy ${disliked.length > 1 ? 'them' : 'it'} in. Copy a picture the user liked or that passed.`
+              : `Picture${failed.length > 1 ? 's' : ''} ${failed.join(', ')} failed the picture check — copy only pictures that passed.`,
+          );
+        const p = project(a.project, { create: true, write: true });
         const target = (n: number) => {
           const pic = o.chatPictures.find((x) => x.n === n)!;
           const ext = pic.path.split('.').pop() || 'png';
@@ -373,6 +380,7 @@ export function chatTools(o: {
         }
         const notes = [
           ...(failed.length ? [`Not copied: picture${failed.length > 1 ? 's' : ''} ${failed.join(', ')} (failed the picture check).`] : []),
+          ...(disliked.length ? [`Not copied: picture${disliked.length > 1 ? 's' : ''} ${disliked.join(', ')} (the user gave ${disliked.length > 1 ? 'them' : 'it'} 👎).`] : []),
           ...(extra.length ? [`Not copied: picture${extra.length > 1 ? 's' : ''} ${extra.join(', ')} (more than the ${wanted} pictures the user asked for).`] : []),
         ];
         const head = done.length > 1 ? `Copied ${done.length} pictures into ${p.name}, one file each: ${done.join(', ')}.` : `Copied picture ${nums[0]} into ${p.name} as ${done[0]}.`;

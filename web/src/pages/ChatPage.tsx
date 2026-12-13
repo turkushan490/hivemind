@@ -1,5 +1,5 @@
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatFile, ChatLock } from '@hivemind/shared';
-import { fileSizeLabel } from '@hivemind/shared';
+import { fileSizeLabel, votesOf, type PictureVote } from '@hivemind/shared';
 import { fileGlyph, sortFiles, uploadChatFile } from '../chat/attachFiles';
 import { loadDraft, saveDraft, shouldReattach, stopTooSoon, type TurnEnd } from '../chat/turnLife';
 import { CHAT_BEHAVIORS, CHAT_MODES, chatBehaviorOf, chatModeOf, RESTART_STOP, asksUser, isStopMessage, turnUnfinished } from '@hivemind/shared';
@@ -38,6 +38,7 @@ import {
   getQueue,
   queueMessage,
   unqueueMessage,
+  votePicture,
   lastStreamAlive,
   type QueuedMessage,
   type StoredMessage,
@@ -143,6 +144,8 @@ export function ChatPage({ active }: { active: boolean }) {
   const [modelOpen, setModelOpen] = useState(false);
   const [behaviorOpen, setBehaviorOpen] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
+  const [myVotes, setMyVotes] = useState<Map<string, { vote: PictureVote; why?: string } | null>>(new Map());
+  useEffect(() => setMyVotes(new Map()), [current?.id]);
   const [dragging, setDragging] = useState(false);
   const [height, setHeight] = useState<number>(600);
   const abort = useRef<(() => void) | null>(null);
@@ -742,6 +745,29 @@ export function ChatPage({ active }: { active: boolean }) {
     return f ? l.filter((c) => c.title.toLowerCase().includes(f)) : l;
   }, [showTrash, trash, chats, filter]);
 
+  // R73: 👍/👎 per picture: the stored votes of the chat, with the ones just given on top (null = taken back).
+  const votes = useMemo(() => {
+    const m = votesOf(messages.flatMap((x) => (x.role === 'assistant' ? (x.events ?? []) : [])));
+    for (const [p, v] of myVotes) {
+      if (v) m.set(p, v);
+      else m.delete(p);
+    }
+    return m;
+  }, [messages, myVotes]);
+  const onVote = useCallback(
+    (path: string, vote: PictureVote | 'none', why?: string) => {
+      const id = current?.id;
+      if (!id) return;
+      const before = votes.get(path) ?? null;
+      setMyVotes((m) => new Map(m).set(path, vote === 'none' ? null : { vote, ...(why && { why }) }));
+      void votePicture(id, path, vote, why)
+        .then((r) => {
+          if (r.saved && vote === 'up') toast(r.saved.replace(/^🧠\s*/, ''), 'ok');
+        })
+        .catch(() => setMyVotes((m) => new Map(m).set(path, before)));
+    },
+    [current?.id, votes],
+  );
   if (chats === null) return <div ref={root} />;
   const model = current?.attachments.find((a) => a.kind === 'model');
   // 'behavior' has its own button by Send; don't also list it among the attached chips.
@@ -1173,6 +1199,8 @@ export function ChatPage({ active }: { active: boolean }) {
                   onRetry={!busy && m.id === lastAssistantId && lastUserId ? () => retry(lastUserId) : undefined}
                   onContinue={!busy && m.id === lastAssistantId && turnUnfinished(m) ? () => continueFrom(m.id) : undefined}
                   onOpenImage={setLightbox}
+                  votes={votes}
+                  onVote={onVote}
                 />
               </div>
             ),
@@ -1204,7 +1232,7 @@ export function ChatPage({ active }: { active: boolean }) {
           )}
           {live && (
             <div className="max-w-[92%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-3">
-              <TurnView events={live} live onOpenImage={setLightbox} />
+              <TurnView events={live} live onOpenImage={setLightbox} votes={votes} onVote={current ? onVote : undefined} />
             </div>
           )}
           {queue.map((q) => (

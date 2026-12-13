@@ -1,4 +1,5 @@
-import type { GalleryRow, PictureGallery } from '@hivemind/shared';
+import type { GalleryRow, PictureGallery, PictureVote } from '@hivemind/shared';
+import { DISLIKE_REASONS } from '@hivemind/shared';
 import { useState } from 'react';
 import { fileUrl } from '../components/AnswerView';
 
@@ -22,13 +23,110 @@ function Mark({ r }: { r: GalleryRow }) {
   );
 }
 
+export type Votes = Map<string, { vote: PictureVote; why?: string }>;
+export type OnVote = (path: string, vote: PictureVote | 'none', why?: string) => void;
+
+/**
+ * R73: 👍/👎 under a picture — the user decides, not the check. Tapping the chosen one again takes it back. A 👎 offers
+ * "what's wrong?" (quick reasons + own words); big enough to tap on a phone.
+ */
+export function VoteBar({ path, vote, why, onVote, small }: { path: string; vote?: PictureVote; why?: string; onVote?: OnVote; small?: boolean }) {
+  const [asking, setAsking] = useState(false);
+  const [own, setOwn] = useState('');
+  if (!onVote && !vote) return null;
+  const btn = (v: PictureVote) =>
+    `flex ${small ? 'h-6 min-w-6 px-1 text-xs' : 'h-8 min-w-9 px-2 text-sm'} items-center justify-center rounded-md border transition disabled:opacity-60 ${
+      vote === v ? (v === 'up' ? 'border-emerald-500 bg-emerald-500/25' : 'border-red-500 bg-red-500/25') : 'border-[#30363d] bg-[#161b22] hover:border-slate-500'
+    }`;
+  const tell = (w: string) => {
+    if (w.trim()) onVote?.(path, 'down', w.trim());
+    setAsking(false);
+    setOwn('');
+  };
+  return (
+    <div className="space-y-1" data-testid="vote-bar">
+      <div className="flex items-center gap-1.5">
+        <button
+          className={btn('up')}
+          disabled={!onVote}
+          aria-pressed={vote === 'up'}
+          title={vote === 'up' ? 'You like this one (tap to take it back)' : 'Good — this is what I want (saved as a liked example)'}
+          onClick={() => {
+            setAsking(false);
+            onVote?.(path, vote === 'up' ? 'none' : 'up');
+          }}
+        >
+          👍
+        </button>
+        <button
+          className={btn('down')}
+          disabled={!onVote}
+          aria-pressed={vote === 'down'}
+          title={vote === 'down' ? 'You did not like this one (tap to take it back)' : 'Not what I want (avoided next time)'}
+          onClick={() => {
+            if (vote === 'down') {
+              setAsking(false);
+              onVote?.(path, 'none');
+            } else {
+              onVote?.(path, 'down');
+              setAsking(true);
+            }
+          }}
+        >
+          👎
+        </button>
+      </div>
+      {vote === 'down' && why && !asking && (
+        <button className="block w-full break-words text-left text-[11px] leading-snug text-red-300/90 hover:text-red-200" title="Tap to change what's wrong" onClick={() => onVote && setAsking(true)}>
+          👎 {why}
+        </button>
+      )}
+      {asking && onVote && (
+        <div className="space-y-1 rounded-md border border-red-900/60 bg-red-950/30 p-1.5" data-testid="vote-why">
+          <div className="text-[11px] text-red-200">What's wrong? (optional)</div>
+          <div className="flex flex-wrap gap-1">
+            {DISLIKE_REASONS.map((r) => (
+              <button key={r} className="rounded border border-red-800/70 px-1.5 py-1 text-[11px] text-red-100 hover:bg-red-900/50" onClick={() => tell(r)}>
+                {r}
+              </button>
+            ))}
+          </div>
+          <form
+            className="flex flex-wrap gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              tell(own);
+            }}
+          >
+            <input
+              value={own}
+              onChange={(e) => setOwn(e.target.value)}
+              placeholder="In your own words…"
+              maxLength={200}
+              className="w-full min-w-0 rounded border border-[#30363d] bg-[#0d1117] px-1.5 py-1 text-base text-slate-200 sm:text-[11px]"
+            />
+            <button type="submit" className="rounded border border-[#30363d] px-1.5 text-[11px] text-slate-300 hover:bg-[#21262d]">
+              OK
+            </button>
+            <button type="button" className="px-1 text-[11px] text-slate-500 hover:text-slate-300" onClick={() => setAsking(false)} title="Skip">
+              ✕
+            </button>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * R50: the pictures of a turn (or "list the pictures you made") as ONE card: thumbnail, #, score, ✓/✕, a short why
  * only when wrong, the date; the recipe once at the top when all share it; a wrong picture that was made again is
  * folded under its remake. Two columns on a phone, three or four on a wide screen.
  */
-export function GalleryCard({ gallery, onOpenImage }: { gallery: PictureGallery; onOpenImage?: (path: string) => void }) {
+export function GalleryCard({ gallery, onOpenImage, votes, onVote }: { gallery: PictureGallery; onOpenImage?: (path: string) => void; votes?: Votes; onVote?: OnVote }) {
   const [open, setOpen] = useState<number | null>(null);
+  // The chat's newest votes (also ones given in a later turn or a moment ago) win over the turn's own events.
+  const voteOf = (r: GalleryRow) => (votes ? votes.get(r.path) : r.vote ? { vote: r.vote, why: r.voteWhy } : undefined);
   if (!gallery.rows.length) return null;
   return (
     <div className="space-y-1.5 rounded-lg border border-[#30363d] bg-[#0d1117] p-2" data-testid="gallery-card">
@@ -51,6 +149,7 @@ export function GalleryCard({ gallery, onOpenImage }: { gallery: PictureGallery;
               </div>
               {r.style && <div className="truncate text-slate-400" title={r.style}>{r.style}</div>}
               {r.why && <div className="text-red-300/90">{r.why}</div>}
+              <VoteBar path={r.path} vote={voteOf(r)?.vote} why={voteOf(r)?.why} onVote={onVote} />
               {r.replaced.length > 0 && (
                 <div>
                   <button className="text-[10px] text-slate-500 hover:text-slate-300" onClick={() => setOpen(open === r.n ? null : r.n)}>
@@ -66,6 +165,7 @@ export function GalleryCard({ gallery, onOpenImage }: { gallery: PictureGallery;
                           <span className="text-slate-400">#{o.n} </span>
                           <Mark r={o} />
                           {o.why && <div className="text-red-300/80">{o.why}</div>}
+                          <VoteBar path={o.path} vote={voteOf(o)?.vote} why={voteOf(o)?.why} onVote={onVote} small />
                         </div>
                       </div>
                     ))}

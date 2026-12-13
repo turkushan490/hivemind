@@ -1,4 +1,5 @@
-import type { ChatEvent, PictureRecipe, PictureVerdictEvent } from './chat.js';
+import type { ChatEvent, PictureRecipe, PictureVerdictEvent, PictureVote } from './chat.js';
+import { votesOf } from './chat.js';
 
 /**
  * R50: the pictures of a turn (or a whole chat) as ONE clean card: per picture its number, a short recipe name, the
@@ -21,6 +22,9 @@ export interface GalleryRow {
   at?: number;
   /** The picture this one was made again for (it was wrong). */
   remakeOf?: number;
+  /** R73: the user's 👍/👎 (the user decides, not the check) and what was wrong. */
+  vote?: PictureVote;
+  voteWhy?: string;
   /** The wrong pictures this one replaced, oldest first. */
   replaced: GalleryRow[];
 }
@@ -78,6 +82,7 @@ export function pictureGallery(events: ChatEvent[]): PictureGallery {
       images.push({ ...e, n: 0 });
     } else if (e.type === 'verdict' && e.path) verdicts.set(e.path, e); // the newest verdict of a picture wins
   }
+  const votes = votesOf(events);
   let next = 1;
   for (const im of images) {
     im.n = verdicts.get(im.path)?.n ?? numberOf(im.name) ?? next;
@@ -97,6 +102,7 @@ export function pictureGallery(events: ChatEvent[]): PictureGallery {
       ...(v?.ok === false && v.problems.length > 0 && { why: shortWhy(v.problems) }),
       ...(im.at !== undefined && { at: im.at }),
       ...(im.remakeOf !== undefined && im.remakeOf !== im.n && { remakeOf: im.remakeOf }),
+      ...(votes.get(im.path) && { vote: votes.get(im.path)!.vote, ...(votes.get(im.path)!.why && { voteWhy: votes.get(im.path)!.why }) }),
       replaced: [],
     });
   }
@@ -147,7 +153,8 @@ export function galleryAll(g: PictureGallery): GalleryRow[] {
 export function galleryText(g: PictureGallery): string {
   const mark = (r: GalleryRow) => (r.ok === true ? '✓' : r.ok === false ? '✕' : '? not checked');
   const line = (r: GalleryRow): string => {
-    const bits = [`#${r.n}`, r.score !== undefined ? `${r.score}%` : '', mark(r), r.style ? `(${r.style})` : '', r.why ? `— ${r.why}` : ''].filter(Boolean);
+    const voted = r.vote === 'up' ? '👍 you liked it' : r.vote === 'down' ? `👎 you did not like it${r.voteWhy ? ` (${r.voteWhy})` : ''}` : '';
+    const bits = [`#${r.n}`, r.score !== undefined ? `${r.score}%` : '', mark(r), r.style ? `(${r.style})` : '', r.why ? `— ${r.why}` : '', voted].filter(Boolean);
     const folded = r.replaced.length
       ? ` · remake of #${r.replaced.map((o) => o.n).join(', #')} (${r.replaced.map((o) => `${o.score !== undefined ? `${o.score}% ` : ''}✕${o.why ? ` ${o.why}` : ''}`).join('; ')})`
       : '';

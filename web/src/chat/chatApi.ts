@@ -91,6 +91,10 @@ export const queueMessage = (chatId: string, m: { text: string; images: string[]
   api<{ queue: QueuedMessage[]; running: boolean }>(`/api/chats/${chatId}/queue`, { body: m });
 export const unqueueMessage = (chatId: string, id: string) => api<{ queue: QueuedMessage[] }>(`/api/chats/${chatId}/queue/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
+/** R73: 👍/👎 on a chat picture ('none' takes the vote back); why = what was wrong (👎 only). */
+export const votePicture = (chatId: string, path: string, vote: 'up' | 'down' | 'none', why?: string) =>
+  api<{ ok: boolean; saved?: string }>(`/api/chats/${chatId}/pictures/vote`, { method: 'POST', body: { path, vote, ...(why && { why }) } });
+
 /** R68: when the last bytes (events or keep-alive pings) came in on a turn stream: a quiet tool step is not a dead line. */
 let lastAlive = 0;
 export const lastStreamAlive = () => lastAlive;

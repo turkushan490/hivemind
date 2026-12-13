@@ -32,6 +32,8 @@ import {
   trashChat,
 } from '../services/chatStore.js';
 import { deleteSharesOfChat } from '../services/chatShares.js';
+import { PREF_DESCRIPTION, PREF_FILE, PREF_NAME, withPref } from '../agent/picturePrefs.js';
+import { prefFromVote, voteNote } from '../agent/pictureVotes.js';
 import { archiveChat, listArchived, replaceSummary, restoreArchived, type ArchiveResult } from '../services/chatArchive.js';
 import { isUnlocked } from '../services/unlock.js';
 import { addToQueue, clearQueue, listQueue, removeFromQueue, shiftQueue } from '../services/chatQueue.js';
@@ -669,6 +671,45 @@ export function chatRoutes(app: FastifyInstance) {
   app.get('/api/chats/:id/messages',{ preHandler: requireUser }, async (req, reply) => {
     try {
       return { messages: listMessages(req.user!.id, seeChat(req.user!, (req.params as { id: string }).id).id) };
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /**
+   * R73: 👍/👎 on a picture of this chat. Body: {path, vote: 'up' | 'down' | 'none', why?}. The vote is stored with the
+   * answer that made the picture (newest wins) and saved in the R67 picture preferences of the chat's own space
+   * (locked/unlocked): 👍 = a liked example (model, LoRAs, prompt, settings), 👎 = disliked, with what was wrong.
+   */
+  app.post('/api/chats/:id/pictures/vote', { preHandler: requireUser }, async (req, reply) => {
+    const body = (req.body ?? {}) as { path?: unknown; vote?: unknown; why?: unknown };
+    const vote = body.vote === 'up' || body.vote === 'down' || body.vote === 'none' ? body.vote : undefined;
+    const path = typeof body.path === 'string' ? body.path : '';
+    const why = vote === 'down' && typeof body.why === 'string' && body.why.trim() ? body.why.trim().slice(0, 200) : undefined;
+    if (!vote || !path) return reply.code(400).send({ error: 'Send {path, vote: "up" | "down" | "none"}' });
+    try {
+      const chat = seeChat(req.user!, (req.params as { id: string }).id);
+      const messages = listMessages(req.user!.id, chat.id);
+      const msg = messages.find((m) => m.role === 'assistant' && m.images?.includes(path));
+      if (!msg) return reply.code(404).send({ error: 'That picture is not in this chat' });
+      appendLateEvents(req.user!.id, chat.id, msg.id, [{ type: 'vote', path, vote, ...(why && { why }) }]);
+      let saved: string | undefined;
+      if (vote !== 'none') {
+        const img = (msg.events ?? []).find((e): e is Extract<ChatEvent, { type: 'image' }> => e.type === 'image' && e.path === path);
+        const pref = prefFromVote({ vote, recipe: img?.recipe, prompt: img?.prompt, why });
+        const mem = defaultChatDeps().chatMemory;
+        if (pref && mem) {
+          const lock = chat.lock === 'unlocked' ? 'unlocked' : 'locked';
+          try {
+            const text = mem.read(req.user!.id, lock, PREF_FILE);
+            mem.save(req.user!.id, lock, { name: PREF_NAME, description: PREF_DESCRIPTION, body: withPref(text, { ...pref, date: new Date().toISOString().slice(0, 10) }) });
+            saved = voteNote({ vote, recipe: img?.recipe, why });
+          } catch {
+            /* the vote stays on the picture even when the memory cannot be written */
+          }
+        }
+      }
+      return { ok: true, vote, ...(why && { why }), ...(saved && { saved }) };
     } catch (e) {
       return bad(reply, e);
     }

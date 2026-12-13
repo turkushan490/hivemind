@@ -12,8 +12,8 @@
 //   5. make    — for pictures: each ```prompt block becomes a picture (FLUX.2 Klein, keeping the user's character).
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
 import { randomUUID } from 'node:crypto';
-import type { AgentPhase, Chat, PictureRecipe, RecalledMemory, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
-import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished } from '@hivemind/shared';
+import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
+import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished, votesOf } from '@hivemind/shared';
 import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
 import { findModel, isPhotoModel, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
@@ -22,7 +22,8 @@ import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
 import { chatRules, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
-import { bestPref, chosenLook, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
+import { bestPref, chosenLook, isDisliked, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
+import { askAfterPictures, askAnswer, onlyTheAnswer, prefFromVote, reasonWords, voteNote, WHY_QUESTION, whyButtons } from './pictureVotes.js';
 import {
   ASKS_STYLE_SWITCH,
   keepPromptBlocks,
@@ -329,6 +330,9 @@ export interface ChatPicture {
   prompt?: string;
   /** R33: exactly how it was made (model, LoRAs + strengths, negative, size, seed), stored with its image event. */
   recipe?: PictureRecipe;
+  /** R73: the user's 👍/👎 on it (the user decides, not the check). */
+  vote?: PictureVote;
+  voteWhy?: string;
 }
 
 /**
@@ -915,12 +919,12 @@ export function systemPrompt(chat: Chat, ctx: TurnContext, plan: Plan, pictureNo
     parts.push(
       `Pictures made earlier in this chat (refer to them by number; "all of them" = all ${chatPictures.length}):
 ${chatPictures
-        .map((p) => `${p.n}. ${p.path.split('/').pop()}${p.recipe ? ` [made with ${recipeLabel(p.recipe)}]` : ''}${p.prompt ? ` — ${p.prompt.replace(/\s+/g, ' ').slice(0, 120)}` : ''}`)
+        .map((p) => `${p.n}. ${p.path.split('/').pop()}${p.recipe ? ` [made with ${recipeLabel(p.recipe)}]` : ''}${p.vote === 'up' ? ' [👍 the user likes it]' : p.vote === 'down' ? ` [👎 the user does NOT like it${p.voteWhy ? `: ${p.voteWhy}` : ''}]` : ''}${p.prompt ? ` — ${p.prompt.replace(/\s+/g, ' ').slice(0, 120)}` : ''}`)
         .join('\n')}${
         chatPictures.some((p) => p.recipe)
           ? '\nTo make more in the same look, or to "go back to the old style", call make_pictures with "like": <that picture\'s number> — its exact recipe is reused in one step. Do not work out the old model yourself.'
           : ''
-      }\nTo check a picture ("check picture 26", "the last one" = picture ${Math.max(...chatPictures.map((p) => p.n))}), call check_picture with exactly those numbers — check_jobs is only for running jobs. Never write a score or "passed"/"% alike" for a picture unless a check_picture or picture-job result gave it; a picture nobody checked is "not checked".`,
+      }\nTo check a picture ("check picture 26", "the last one" = picture ${Math.max(...chatPictures.map((p) => p.n))}), call check_picture with exactly those numbers — check_jobs is only for running jobs. Never write a score or "passed"/"% alike" for a picture unless a check_picture or picture-job result gave it; a picture nobody checked is "not checked". A passed check is only the checker's guess ("the checker thinks 91% alike"): never say a picture is what the user wants unless they said so (👍); a 👎 picture is not good, never copy it into a project and never start from its look.`,
     );
   if (chatBehaviorOf(chat.attachments) === 'plan') parts.push(PLAN_NOTE);
   else if (chatBehaviorOf(chat.attachments) === 'wait') parts.push(WAIT_NOTE);
@@ -1754,12 +1758,14 @@ export function stepDetail(name: string, args: Record<string, unknown>, result: 
 /** The pictures made earlier in this chat, numbered in order, with the prompt each came from. */
 export function picturesMadeIn(history: ChatTurnMessage[]): ChatPicture[] {
   const out: ChatPicture[] = [];
+  const votes = votesOf(history.flatMap((m) => (m.role === 'assistant' ? ((m as { events?: ChatEvent[] }).events ?? []) : [])));
   for (const m of history) {
     if (m.role !== 'assistant' || !m.images?.length) continue;
     const events = ((m as { events?: ChatEvent[] }).events ?? []).filter((e): e is Extract<ChatEvent, { type: 'image' }> => e.type === 'image');
     for (const path of m.images) {
       const ev = events.find((e) => e.path === path);
-      out.push({ n: out.length + 1, path, ...(ev?.prompt && { prompt: ev.prompt }), ...(ev?.recipe && { recipe: ev.recipe }) });
+      const v = votes.get(path);
+      out.push({ n: out.length + 1, path, ...(ev?.prompt && { prompt: ev.prompt }), ...(ev?.recipe && { recipe: ev.recipe }), ...(v && { vote: v.vote, ...(v.why && { voteWhy: v.why }) }) });
     }
   }
   return out;
@@ -2237,11 +2243,22 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       // R51: picture work (and other long tool work) ends with a short friendly closing, after the gallery.
       if (!input.job && !ev.message.meta?.error) {
         try {
-          const closing = await turnClosing(input, deps, seen, ev.message);
+          // R73: pictures end with a question to the user, not a verdict ("Is this what you want?" / "I'd go with #N —
+          // is that right?"), unless the turn already asks something with buttons.
+          const pAsk = pictureAskFor(input, seen, ev.message);
+          const closing = await turnClosing(input, deps, seen, ev.message, pAsk?.question);
           if (closing) {
             yield { type: 'closing', text: closing };
             const text = ev.message.text.trim();
             ev = { ...ev, message: { ...ev.message, text: `${text}${text ? '\n\n' : ''}${closing}` } };
+          } else if (pAsk) {
+            yield { type: 'closing', text: pAsk.question };
+            const text = ev.message.text.trim();
+            ev = { ...ev, message: { ...ev.message, text: `${text}${text ? '\n\n' : ''}${pAsk.question}` } };
+          }
+          if (pAsk) {
+            yield { type: 'ask', question: pAsk.question, buttons: pAsk.buttons };
+            ev = { ...ev, message: { ...ev.message, meta: { ...ev.message.meta, buttons: pAsk.buttons, pictureAsk: { paths: pAsk.paths, ns: pAsk.ns } } } };
           }
         } catch {
           /* the closing never breaks a turn */
@@ -2273,7 +2290,27 @@ const CLOSING_MS = 90_000;
  * jobs finished) always gets one; other long tool work (3+ tool steps or files written) only when its answer does not
  * already end with a short wrap-up. The chat model writes it from the facts; code checks it (see pictureClosing.ts).
  */
-async function turnClosing(input: ChatTurnInput, deps: ChatAgentDeps, seen: ChatEvent[], message: ChatTurnMessage): Promise<string | undefined> {
+/**
+ * R73: the question a picture turn ends with (the user decides, the check only guesses), or undefined: no pictures this
+ * turn, a picture list, jobs still running, an error, or the turn already asks something with buttons.
+ */
+export function pictureAskFor(input: ChatTurnInput, seen: ChatEvent[], message: ChatTurnMessage): ReturnType<typeof askAfterPictures> {
+  if (input.job || message.meta?.error || message.meta?.buttons?.length || seen.some((e) => e.type === 'gallery' || e.type === 'ask')) return undefined;
+  const jobs = new Map<string, string>();
+  for (const e of seen) if (e.type === 'job') jobs.set(e.id, e.status);
+  if ([...jobs.values()].includes('running')) return undefined;
+  const g = pictureGallery(seen);
+  if (!g.rows.length) return undefined;
+  const made = seen.filter((e): e is Extract<ChatEvent, { type: 'image' }> => e.type === 'image');
+  const subject = made.map((e) => e.recipe?.subject).filter(Boolean).pop()?.toLowerCase();
+  const model = made.map((e) => e.recipe?.model).filter(Boolean).pop();
+  const earlier = picturesMadeIn(input.history);
+  const newSubject = !earlier.some((p) => (!subject || p.recipe?.subject?.toLowerCase() === subject) && (!model || p.recipe?.model === model));
+  const lang = languageOf(input.message.text ?? '') === 'Dutch' ? 'Dutch' : 'English';
+  return askAfterPictures(g, { lang, newSubject, events: [...input.history.flatMap((m) => (m.role === 'assistant' ? ((m as { events?: ChatEvent[] }).events ?? []) : [])), ...seen] });
+}
+
+async function turnClosing(input: ChatTurnInput, deps: ChatAgentDeps, seen: ChatEvent[], message: ChatTurnMessage, pictureAsk?: string): Promise<string | undefined> {
   const g = pictureGallery(seen);
   // Picture jobs still running after the answer (background): their pictures are not all there yet.
   const jobs = new Map<string, string>();
@@ -2287,7 +2324,7 @@ async function turnClosing(input: ChatTurnInput, deps: ChatAgentDeps, seen: Chat
     if (steps.length < 3 && !files.length) return undefined;
     if (endsWithWrapUp(message.text)) return undefined;
   }
-  const ask = seen.filter((e): e is Extract<ChatEvent, { type: 'ask' }> => e.type === 'ask').pop()?.question;
+  const ask = seen.filter((e): e is Extract<ChatEvent, { type: 'ask' }> => e.type === 'ask').pop()?.question ?? pictureAsk;
   const work = pictures ? undefined : files.length ? `${files.length} file${files.length > 1 ? 's' : ''} written (${files.slice(0, 3).join(', ')}${files.length > 3 ? ', …' : ''})` : `${steps.length} steps`;
   const subject = seen.flatMap((e) => (e.type === 'image' && e.recipe?.subject ? [e.recipe.subject] : [])).pop();
   const facts = closingFacts(pictures ? g : undefined, { ...(work && { work }), ...(ask && { ask }), ...(subject && subject.length <= 60 && { subject }) });
@@ -2503,7 +2540,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     yield { type: 'status', text: 'Reading your message…' };
     // The answer to a question asked first: the work is the original message plus this answer.
     const asked = !input.job && !cont && lastAssistant?.meta?.askedFor ? lastAssistant.meta : undefined;
-    const workText = asked ? `${asked.askedFor}\n\n(Asked what I understood; the user answered: ${text})` : text;
+    let workText = asked ? `${asked.askedFor}\n\n(Asked what I understood; the user answered: ${text})` : text;
     const lastAsked = !!lastAssistant && (!!lastAssistant.meta?.buttons?.length || /\?\s*$/.test(lastAssistant.text.trim()));
     // R67: the picture models / LoRAs / styles the user picked or liked (chat memory, this chat's own space).
     const prefText = () => {
@@ -2532,6 +2569,61 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const r = liked?.recipe;
       if (r && savePref({ kind: 'liked', model: r.model, loras: (r.loras ?? []).map((l) => l.name), style: styleOfModel(r.model), for: r.subject || namedSubject(liked?.prompt ?? '') || 'pictures' }))
         yield { type: 'watch', level: 'info', note: `🧠 Remembered: you like picture ${liked!.n} (${r.model.split(/[\\/]/).pop()}${r.loras?.length ? ` + ${r.loras.map((l) => l.name.split(/[\\/]/).pop()).join(' + ')}` : ''}) — the next pictures start with it.` };
+    }
+    // R73: the answer to "Is this what you want?" / "I'd go with #N — is that right?" (👍 / 👎 / closer, but…), and to
+    // "What's wrong with it?" after a 👎. The user decides: a 👍 saves a liked example, a 👎 a disliked one (avoided next
+    // time) and asks what is wrong; the reason (or "closer, but …") goes on as a remake of exactly those pictures.
+    if (!input.job && !cont && !asked && lastAssistant?.meta) {
+      const lang = languageOf(text) === 'Dutch' || /^(?:👍 ja|👎 nee|bijna)/i.test(text.trim()) ? 'Dutch' : 'English';
+      const picsOf = (paths: string[]) => paths.map((p) => chatPictures.find((c) => c.path === p)).filter((c): c is ChatPicture => !!c);
+      const vote = function* (pics: ChatPicture[], v: PictureVote, why?: string): Generator<ChatEvent> {
+        for (const pic of pics) {
+          yield { type: 'vote', path: pic.path, vote: v, ...(why && { why }) };
+          pic.vote = v;
+          if (why) pic.voteWhy = why;
+          const pref = prefFromVote({ vote: v, recipe: pic.recipe, prompt: pic.prompt, why });
+          if (pref && savePref(pref)) yield { type: 'watch', level: 'info', note: voteNote({ vote: v, n: pic.n, recipe: pic.recipe, why }) };
+        }
+      };
+      const nums = (pics: ChatPicture[]) => pics.map((p) => `#${p.n}`).join(', ');
+      const finish = (answerText: string, meta: ChatTurnMessage['meta'] = {}): ChatEvent => ({
+        type: 'done',
+        message: { id: randomUUID(), role: 'assistant', text: answerText, createdAt: new Date().toISOString(), meta: { level: 'easy', ...meta } },
+      });
+      const pa = lastAssistant.meta.pictureAsk;
+      const pw = lastAssistant.meta.pictureWhy;
+      const said = pa ? askAnswer(text) : undefined;
+      if (pa && said) {
+        const pics = picsOf(pa.paths);
+        if (said === 'yes') {
+          yield* vote(pics, 'up');
+          if (onlyTheAnswer(text)) {
+            const answerText = lang === 'Dutch'
+              ? `Top — ${nums(pics)} bewaard als voorbeeld dat je goed vindt; de volgende afbeeldingen beginnen met dezelfde look. Wil je er meer van?`
+              : `Great — ${nums(pics)} saved as a liked example; the next pictures start with the same look. Want more like it?`;
+            yield { type: 'token', text: answerText };
+            yield finish(answerText);
+            return;
+          }
+        } else if (said === 'no') {
+          yield* vote(pics, 'down');
+          if (onlyTheAnswer(text)) {
+            const q = WHY_QUESTION[lang];
+            const buttons = whyButtons(lang);
+            yield { type: 'token', text: q };
+            yield { type: 'ask', question: q, buttons };
+            yield finish(q, { buttons, pictureWhy: { paths: pics.map((p) => p.path), ns: pics.map((p) => p.n) } });
+            return;
+          }
+          workText = `${text}\n\n(About picture ${nums(pics)}: the user says it is NOT what they want (👎). Make it again with what they said fixed; do not reuse a look they gave 👎.)`;
+        } else
+          workText = `${text}\n\n(About picture ${nums(pics)}: the user says it is close, but not right yet. Make it again in the same look with this change.)`;
+      } else if (pw && text.trim().length <= 240) {
+        const pics = picsOf(pw.paths);
+        const why = reasonWords(text);
+        yield* vote(pics, 'down', why);
+        workText = `Make picture ${nums(pics)} again and fix this: ${why}. (The user gave it 👎 and said what is wrong; do not reuse a look they gave 👎.)`;
+      }
     }
     const fallback = heuristicPlan(workText, ctx.skills.length > 0);
     let plan = fallback;
@@ -3502,6 +3594,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           o.note(`Downloaded LoRA ${got.name.split('/').pop()} (${(got.sizeBytes / 1024 ** 2).toFixed(0)} MB) from ${got.page}${got.triggers.length ? ` — trigger words: ${got.triggers.join(', ')}` : ''}`);
           auto = candidates([...cat.loras, { name: got.name, family: got.family, triggers: got.triggers }]);
         } else if (!signal.aborted) o.note(`No ${fam} LoRA for "${auto.missing}" found on Civitai or Hugging Face`);
+      }
+      // R73: a model the user gave 👎 (and never 👍 again) goes to the back of the list, unless the user named it.
+      if (!o.given && !chosenModel) {
+        const prefs = parsePrefs(prefText());
+        const bad = auto.list.filter((x) => isDisliked(prefs, x.model) && !modelNamedIn(userWords, [x.model]));
+        if (bad.length && bad.length < auto.list.length) {
+          auto = { ...auto, list: [...auto.list.filter((x) => !bad.includes(x)), ...bad] };
+          o.note(`🧠 Not starting with ${[...new Set(bad.map((x) => x.model.split(/[\\/]/).pop()))].join(', ')} — you gave it 👎`);
+        }
       }
       o.note(`🎨 ${o.given ? `${styleLabel(o.given)} as asked` : auto.note}${auto.list.length > 1 ? ` (if it fails: ${auto.list.slice(1, 3).map(styleLabel).join(', ')})` : ''}`);
       if (auto.list.length) lastFits = auto.list;

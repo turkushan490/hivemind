@@ -121,6 +121,10 @@ export interface ChatTurnMessage {
     files?: ChatFile[];
     /** R67: the look question's model buttons (label → checkpoint): the answer picks one and it is remembered. */
     pictureChoices?: { label: string; model: string }[];
+    /** R73: "Is this what you want?" was asked about these pictures (👍 yes / 👎 no / closer, but…). */
+    pictureAsk?: { paths: string[]; ns: number[] };
+    /** R73: "What's wrong with it?" was asked after a 👎 on these pictures. */
+    pictureWhy?: { paths: string[]; ns: number[] };
   };
 }
 
@@ -247,6 +251,23 @@ export interface TurnTiming {
  * Exactly how a chat picture was made (R33): stored with its image event, so "go back to the old style" reuses it in
  * one step and later pictures in the chat keep the model + LoRAs the user saw (R32).
  */
+/** R73: the user's 👍 (up) or 👎 (down) on a picture. */
+export type PictureVote = 'up' | 'down';
+
+/** R73: the quick answers to "what's wrong?" after a 👎 (free text is allowed too). */
+export const DISLIKE_REASONS = ['Wrong character', 'Wrong style', 'Bad anatomy', 'Not what I asked'] as const;
+
+/** R73: every picture's newest vote in these events (a chat's or a turn's), by picture path. */
+export function votesOf(events: readonly ChatEvent[]): Map<string, { vote: PictureVote; why?: string }> {
+  const out = new Map<string, { vote: PictureVote; why?: string }>();
+  for (const e of events) {
+    if (e.type !== 'vote' || !e.path) continue;
+    if (e.vote === 'none') out.delete(e.path);
+    else out.set(e.path, { vote: e.vote, ...(e.why && { why: e.why }) });
+  }
+  return out;
+}
+
 export interface PictureRecipe {
   model: string;
   arch?: 'checkpoint' | 'flux2';
@@ -295,6 +316,8 @@ export type ChatEvent = (
   | { type: 'image'; path: string; name: string; prompt?: string; recipe?: PictureRecipe; remakeOf?: number }
   /** R50: a picture gallery card from stored picture events ("list the pictures you made"), not model-written text. */
   | { type: 'gallery'; gallery: import('./gallery.js').PictureGallery }
+  /** R73: the user's 👍/👎 on a picture (newest wins; 'none' takes it back); why = what was wrong (👎 only). */
+  | { type: 'vote'; path: string; vote: PictureVote | 'none'; why?: string }
   /** R51: the short friendly closing after picture/site work, shown after the gallery. */
   | { type: 'closing'; text: string }
   | { type: 'stats'; stats: ChatStats }

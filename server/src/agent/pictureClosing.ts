@@ -64,7 +64,7 @@ export function factsText(f: ClosingFacts): string {
   if (f.work) lines.push(`Work done: ${f.work}.`);
   if (f.made) {
     lines.push(`Pictures made: ${f.made}${f.subject ? ` (${f.subject})` : ''}${f.want ? `, ${f.want} asked for` : ''}.`);
-    lines.push(`Passed the check: ${f.passed.length ? list(f.passed) : 'none'}.`);
+    lines.push(`Passed the check: ${f.passed.length ? list(f.passed) : 'none'} (the checker's guess — only the user can say it is what they want).`);
     if (f.best) lines.push(`Best: #${f.best.n}${f.best.score !== undefined ? ` (${f.best.score}%)` : ''}.`);
     for (const [w, r] of f.remade) lines.push(`#${w} was wrong${f.why ? ` (${f.why})` : ''} and was made again as #${r}.`);
     const left = f.wrong.filter((w) => !f.remade.some(([x]) => x === w));
@@ -83,6 +83,7 @@ export function closingPrompt(f: ClosingFacts, lang: Lang): { system: string; us
       'what was made (and the best one when there are several), what was remade or left out and why in ONE line (only if any), ' +
       `then ONE short question or offer${f.ask ? ' (use the question given in the facts)' : ' (more, another style, or a fix on one of them)'}. ` +
       'No list, no table, no picture prompts, no status lines, no file names, no model names. ' +
+      'Never say the pictures are what the user wanted or "perfect": a passed check is only the checker\'s guess. ' +
       `Write in ${lang ?? "the user's language"}.`,
     user: `Facts:\n${factsText(f)}\n\nWrite the closing now.`,
   };

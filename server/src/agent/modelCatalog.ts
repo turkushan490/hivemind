@@ -95,6 +95,8 @@ export function rankModels(list: CatalogEntry[], needs: Need[], o: { lock: Lock;
     // A big task leans to the bigger model, a small one to the quicker one.
     if (o.big && e.sizeGB !== undefined) fit += Math.min(10, e.sizeGB / 3);
     if (!o.big && e.tps) fit += Math.min(5, e.tps / 10);
+    // R90: an unlocked chat leans hard to uncensored/abliterated models, so a pick never refuses the user.
+    if (o.lock === 'unlocked' && HARD.uncensored!(e)) fit += 20;
     out.push({ entry: e, fit: Math.round(fit), per });
   }
   return out.sort((a, b) => b.fit - a.fit || (a.entry.sizeGB ?? 99) - (b.entry.sizeGB ?? 99));

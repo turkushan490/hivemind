@@ -3455,12 +3455,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // The reference: a picture that shows the subject right — given by the agent, else the user's own picture, else the
     // first picture of this turn that passed its check. The checker compares the new picture with it.
     let goodRef: ChatPicture | undefined;
-    // R64: a locked chat is always safe for work (SFW negative, the check runs with sfw on). An unlocked chat has no
-    // limits, unless the user asks for safe-for-work pictures themselves (an attached "sfw" skill, or they say so).
-    const sfw =
-      lock === 'locked' ||
-      ctx.skills.some((sk) => /\bsfw\b|safe for work/i.test(sk.name)) ||
-      [text, ...input.history.filter((m) => m.role === 'user').slice(-6).map((m) => m.text)].some((t) => /\bsfw\b|safe for work|not nsfw|no nsfw/i.test(t ?? ''));
+    // R90: a locked chat is always safe for work (SFW negative, the check runs with sfw on). An unlocked chat has NO
+    // limits at all — no SFW switch from a word in the history or a skill name (the user: "no restriction, none").
+    const sfw = lock === 'locked';
     // One check at a time: 7 checks at once (all renders done in 9 minutes) shared the cores so badly that one check
     // took 22 minutes and the job outlived the turn (Snorlax chat, 2026-12-06).
     let checkChain: Promise<unknown> = Promise.resolve();

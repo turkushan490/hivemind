@@ -93,7 +93,8 @@ export const unqueueMessage = (chatId: string, id: string) => api<{ queue: Queue
 
 /** R73: 👍/👎 on a chat picture ('none' takes the vote back); why = what was wrong (👎 only). */
 export const votePicture = (chatId: string, path: string, vote: 'up' | 'down' | 'none', why?: string) =>
-  api<{ ok: boolean; saved?: string }>(`/api/chats/${chatId}/pictures/vote`, { method: 'POST', body: { path, vote, ...(why && { why }) } });
+  // R76: quiet: a vote never shows a red error (the page says what happened itself).
+  api<{ ok: boolean; saved?: string; note?: string }>(`/api/chats/${chatId}/pictures/vote`, { method: 'POST', body: { path, vote, ...(why && { why }) }, quiet: true });
 
 /** R68: when the last bytes (events or keep-alive pings) came in on a turn stream: a quiet tool step is not a dead line. */
 let lastAlive = 0;

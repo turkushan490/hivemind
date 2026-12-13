@@ -108,7 +108,7 @@ export interface ChatTurnMessage {
     /** The user pressed Stop on this turn: final — nothing auto-continues it (only ▶ Continue or a new message). */
     userStopped?: boolean;
     /** Who stopped this answer: the Stop button, a new message, a shared link cut-off (the reason is in meta.error). */
-    stoppedBy?: 'user' | 'new-message' | 'link';
+    stoppedBy?: 'user' | 'new-message' | 'link' | 'edit';
     /** A "▶ Continue" the page started by itself (auto-continue), not a click. */
     auto?: boolean;
     /** A 'summary' message (the chat was compacted): it stands for every message up to this id. */
@@ -117,6 +117,8 @@ export interface ChatTurnMessage {
     continueFrom?: string;
     /** A picture job that never passed its check: what "Try another model or LoRA" needs (prompts, models used). */
     pictureRetry?: { request: string; prompts: string[]; models: string[]; /** R54: the model + LoRA sets tried (styleKey), so a retry really switches. */ styles?: string[]; /** R75: set only while a "Make them anyway" turn runs (never stored). */ anyway?: boolean };
+    /** R80: the turn's "definition of done" check: what the plan expected and what the tools really did ("Done check: ✓ 4/4 pictures, ✓ checked"). */
+    doneCheck?: string;
     /** R59: files from the PC sent with this user message (saved in the chat's own files). */
     files?: ChatFile[];
     /** R67: the look question's model buttons (label → checkpoint): the answer picks one and it is remembered. */
@@ -125,7 +127,24 @@ export interface ChatTurnMessage {
     pictureAsk?: { paths: string[]; ns: number[] };
     /** R73: "What's wrong with it?" was asked after a 👎 on these pictures. */
     pictureWhy?: { paths: string[]; ns: number[] };
+    /** R77: this user message was edited: the earlier versions (oldest first), each with the answers it had. */
+    versions?: MessageVersion[];
+    /** R77: when it was last edited. */
+    editedAt?: string;
   };
+}
+
+/**
+ * R77: an earlier version of an edited user message: what it said (pictures, files) and every message that came after
+ * it then (the replaced answers, kept read-only so nothing is lost; never in the model's history or the chat memory).
+ */
+export interface MessageVersion {
+  text: string;
+  images?: string[];
+  files?: ChatFile[];
+  /** When that version was sent. */
+  at: string;
+  messages: (ChatTurnMessage & { events?: ChatEvent[] })[];
 }
 
 /** R59: a file from the PC added to a message (dropped, pasted or picked): saved under chats/<id>/files/. */

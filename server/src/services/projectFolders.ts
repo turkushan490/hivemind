@@ -121,21 +121,38 @@ export function archiveProject(user: FileUser, projectId: string, archived: bool
   else db.prepare('DELETE FROM project_archived WHERE user_id = ? AND project_id = ?').run(user.id, projectId);
 }
 
-export type BulkAction = 'archive' | 'restore' | 'delete' | 'move';
+export type BulkAction = 'archive' | 'restore' | 'delete' | 'move' | 'keep';
+
+/** R81: "Move to My projects": a chat-made project becomes the user's own (it leaves the Chat-made group). */
+export function keepProject(user: FileUser, projectId: string) {
+  getProject(user, projectId);
+  db.prepare("UPDATE projects SET origin = 'user', origin_chat = NULL WHERE id = ?").run(projectId);
+}
+
+const isChatMade = (id: string) => (db.prepare('SELECT origin FROM projects WHERE id = ?').get(id) as { origin?: string } | undefined)?.origin === 'chat';
 
 /**
  * R57: one action for many ticked projects. Each project is checked on its own (a project you may not touch fails
  * alone, the rest still go). Returns how many went and which failed, with why.
  */
-export function bulkProjects(user: FileUser, ids: unknown, action: unknown, folderId?: unknown): { done: number; failed: { id: string; error: string }[] } {
+export function bulkProjects(
+  user: FileUser,
+  ids: unknown,
+  action: unknown,
+  folderId?: unknown,
+  opts: { onlyChatMade?: boolean } = {},
+): { done: number; failed: { id: string; error: string }[] } {
   if (!Array.isArray(ids) || !ids.length) throw err(400, 'Tick at least one project');
   if (ids.length > 500) throw err(400, 'That is a lot of projects: 500 at most at once');
-  if (!['archive', 'restore', 'delete', 'move'].includes(String(action))) throw err(400, 'action must be archive, restore, delete or move');
+  if (!['archive', 'restore', 'delete', 'move', 'keep'].includes(String(action))) throw err(400, 'action must be archive, restore, delete, move or keep');
   if (action === 'move' && folderId) ownFolder(user, String(folderId));
   const out = { done: 0, failed: [] as { id: string; error: string }[] };
   for (const id of [...new Set(ids.map(String))]) {
     try {
-      if (action === 'archive' || action === 'restore') archiveProject(user, id, action === 'archive');
+      // R81: "Delete all / Archive all chat-made projects" never touches one of My projects, whatever ids came along.
+      if (opts.onlyChatMade && !isChatMade(id)) throw err(409, 'Not a chat-made project: left alone');
+      if (action === 'keep') keepProject(user, id);
+      else if (action === 'archive' || action === 'restore') archiveProject(user, id, action === 'archive');
       else if (action === 'delete') deleteProject(user, id);
       else placeProject(user, id, folderId ?? null);
       out.done++;

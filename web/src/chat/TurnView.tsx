@@ -24,6 +24,8 @@ interface Shaped {
   ask?: { question: string; buttons: string[] };
   stats?: ChatStats;
   error?: string;
+  /** R80: "Done check: ✓ 4/4 pictures, ✓ checked" — the plan compared with what the tools really did. */
+  doneCheck?: string;
   /** R50: a gallery card sent as such ("list the pictures you made"). */
   gallery?: PictureGallery;
   /** R51: the short closing, shown after the gallery. */
@@ -149,6 +151,7 @@ export function shape(events: ChatEvent[]): Shaped {
         if (m.meta?.model && !s.model) s.model = { model: m.meta.model, level: m.meta.level ?? 'normal', reason: '' };
         if (m.meta?.stats && !s.stats) s.stats = m.meta.stats;
         if (m.meta?.error && !s.error) s.error = m.meta.error;
+        if (m.meta?.doneCheck) s.doneCheck = m.meta.doneCheck;
         if (!s.images.length && m.images?.length) s.images = m.images.map((p) => ({ path: p, name: p.split('/').pop() ?? p }));
         break;
       }
@@ -386,6 +389,11 @@ export function TurnView({
         </div>
       )}
       {s.text ? <AnswerView text={s.text} compact /> : live && !s.error && <span className="text-sm text-slate-500">…</span>}
+      {s.doneCheck && (
+        <div className={`text-xs ${s.doneCheck.includes('✗') ? 'text-amber-500' : 'text-slate-500'}`} data-testid="done-check">
+          {s.doneCheck}
+        </div>
+      )}
       {gallery && (
         <div className="space-y-1.5">
           <GalleryCard gallery={gallery} onOpenImage={onOpenImage} votes={votes} onVote={onVote} />

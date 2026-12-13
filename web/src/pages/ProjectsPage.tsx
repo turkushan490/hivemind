@@ -37,6 +37,9 @@ const DRAG_TYPE = 'application/x-hivemind-project';
 /** The "Archived" section (R57): archived projects, shown only when switched on. */
 const ARCHIVED = '__archived';
 
+/** R81: the "Chat-made projects" group: projects a chat made on its own (not asked for), apart from My projects. */
+const CHAT_MADE = '__chat';
+
 /**
  * Projects: folders of files that stay between runs (a website). The overview groups them in your own folders
  * (drag a project onto a folder, or use its Move menu), with search, sort and cards or a list. A project opens with
@@ -165,10 +168,13 @@ function Overview({
         : sort === 'created'
           ? b.createdAt.localeCompare(a.createdAt)
           : b.updatedAt.localeCompare(a.updatedAt);
-    const live = hits.filter((p) => !p.archived);
+    const live = hits.filter((p) => !p.archived && p.madeBy !== 'chat');
+    // R81: chat-made projects sit in their own group (whatever folder), until "Move to My projects".
+    const chatMade = hits.filter((p) => !p.archived && p.madeBy === 'chat').sort(order);
     const all = [...folders.map((f) => ({ id: f.id, name: f.name })), { id: LOOSE, name: 'No folder' }].map((g) => ({ ...g, items: live.filter((p) => known(p) === g.id).sort(order) }));
     // A search shows only folders with matches; otherwise empty folders show too (to drop projects in).
-    const shown = words.length ? all.filter((g) => g.items.length) : all.filter((g) => g.id !== LOOSE || g.items.length || folders.length);
+    const mine = words.length ? all.filter((g) => g.items.length) : all.filter((g) => g.id !== LOOSE || g.items.length || folders.length);
+    const shown = chatMade.length ? [...mine, { id: CHAT_MADE, name: 'Chat-made projects', items: chatMade }] : mine;
     // Archived projects: one section at the end, hidden until "Archived" is switched on.
     const archived = hits.filter((p) => p.archived).sort(order);
     return showArchived && archived.length ? [...shown, { id: ARCHIVED, name: 'Archived', items: archived }] : shown;
@@ -191,13 +197,15 @@ function Overview({
       else n.add(id);
       return n;
     });
-  const bulk = async (action: 'archive' | 'restore' | 'delete' | 'move', folderId?: string, only?: string[]) => {
+  const bulk = async (action: 'archive' | 'restore' | 'delete' | 'move' | 'keep', folderId?: string, only?: string[], onlyChatMade?: boolean) => {
     const ids = only ?? [...(pick ?? [])];
     if (!ids.length) return;
-    if (action === 'delete' && !confirm(`Delete ${ids.length} project${ids.length === 1 ? '' : 's'}? Their files are removed for good (folders of other apps stay on disk).`)) return;
+    if (action === 'delete' && !onlyChatMade && !confirm(`Delete ${ids.length} project${ids.length === 1 ? '' : 's'}? Their files are removed for good (folders of other apps stay on disk).`)) return;
     try {
-      const r = await api<{ done: number; failed: { id: string; error: string }[] }>('/api/projects/bulk', { body: { ids, action, ...(action === 'move' && { folderId: folderId || null }) } });
-      const verb = { archive: 'archived', restore: 'restored', delete: 'deleted', move: 'moved' }[action];
+      const r = await api<{ done: number; failed: { id: string; error: string }[] }>('/api/projects/bulk', {
+        body: { ids, action, ...(action === 'move' && { folderId: folderId || null }), ...(onlyChatMade && { onlyChatMade: true }) },
+      });
+      const verb = { archive: 'archived', restore: 'restored', delete: 'deleted', move: 'moved', keep: 'moved to My projects' }[action];
       toast(`${r.done} project${r.done === 1 ? '' : 's'} ${verb}${r.failed.length ? ` · ${r.failed.length} could not: ${r.failed[0].error}` : ''}`, r.failed.length ? undefined : 'ok');
       setPick(null);
       reload();
@@ -206,6 +214,25 @@ function Overview({
   // Ticked live projects can be archived, ticked archived ones restored: each button acts on its own kind only.
   const pickedLive = projects.filter((p) => !p.archived && pick?.has(p.id)).map((p) => p.id);
   const pickedArchived = projects.filter((p) => p.archived && pick?.has(p.id)).map((p) => p.id);
+  const pickedChat = projects.filter((p) => p.madeBy === 'chat' && pick?.has(p.id)).map((p) => p.id);
+  // R81: the whole Chat-made folder at once (archived ones are not in it): a confirm with how many and how big.
+  const chatLive = projects.filter((p) => p.madeBy === 'chat' && !p.archived);
+  const chatBytes = chatLive.reduce((a, p) => a + (p.sizeBytes || 0), 0);
+  const allChat = async (action: 'archive' | 'delete') => {
+    if (!chatLive.length) return;
+    const what = `${chatLive.length} chat-made project${chatLive.length === 1 ? '' : 's'} (${size(chatBytes)})`;
+    const ok =
+      action === 'delete'
+        ? confirm(`Delete all ${what}? Their files are removed for good. My projects are not touched.`)
+        : confirm(`Archive all ${what}? They wait under 🗄 Archived and can be restored. My projects are not touched.`);
+    if (ok) await bulk(action, undefined, chatLive.map((p) => p.id), true);
+  };
+  const removeChatPicked = async () => {
+    const list = projects.filter((p) => pickedChat.includes(p.id));
+    const bytes = list.reduce((a, p) => a + (p.sizeBytes || 0), 0);
+    if (confirm(`Delete ${list.length} chat-made project${list.length === 1 ? '' : 's'} (${size(bytes)})? Their files are removed for good.`)) await bulk('delete', undefined, pickedChat, true);
+  };
+  const keep = (p: Project) => void bulk('keep', undefined, [p.id]);
 
   const newFolder = async () => {
     const name = prompt('New folder name', '');
@@ -315,7 +342,12 @@ function Overview({
                 </option>
               ))}
             </select>
-            <button className="btn-ghost px-2 py-1 text-xs text-red-300" disabled={!pick.size} onClick={() => void bulk('delete')}>
+            {pickedChat.length > 0 && (
+              <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void bulk('keep', undefined, pickedChat)} title="Keep them: they become your own projects">
+                ⇧ Move to My projects ({pickedChat.length})
+              </button>
+            )}
+            <button className="btn-ghost px-2 py-1 text-xs text-red-300" disabled={!pick.size} onClick={() => void (pickedChat.length === pick.size ? removeChatPicked() : bulk('delete'))}>
               Delete ({pick.size})
             </button>
             <button className="btn-ghost px-2 py-1 text-xs" onClick={() => setPick(null)}>
@@ -325,11 +357,18 @@ function Overview({
         </div>
       )}
       {q && groups.length === 0 && <p className="text-sm text-slate-500">Nothing matches “{q}”.</p>}
+      {groups.some((g) => g.id === CHAT_MADE) && groups[0]?.id !== CHAT_MADE && <h3 className="px-1 text-sm font-semibold text-slate-200">My projects</h3>}
       {groups.map((g) => {
         const key = g.id || '-';
         const shut = !q && closed.includes(key);
+        const chatGroup = g.id === CHAT_MADE;
         return (
-          <section key={key} className={`rounded-md border ${dropOn === g.id ? 'border-indigo-400 bg-indigo-950/30' : 'border-transparent'}`} {...(g.id === ARCHIVED ? {} : dragProps(g.id))}>
+          <section
+            key={key}
+            className={`rounded-md border ${dropOn === g.id ? 'border-indigo-400 bg-indigo-950/30' : chatGroup ? 'mt-4 border-[#30363d] bg-[#0d1117]/40' : 'border-transparent'}`}
+            data-testid={chatGroup ? 'chat-made-projects' : undefined}
+            {...(g.id === ARCHIVED || chatGroup ? {} : dragProps(g.id))}
+          >
             <div className="group flex min-h-8 items-center gap-2 rounded px-1 hover:bg-[#161b22]">
               <button
                 className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-semibold tracking-wide text-slate-400 uppercase"
@@ -338,15 +377,27 @@ function Overview({
                 onClick={() => setClosed(shut ? closed.filter((f) => f !== key) : [...closed, key])}
               >
                 <span className="w-3">{shut ? '▸' : '▾'}</span>
-                <span className="truncate">{g.id === ARCHIVED ? `🗄 ${g.name}` : g.id ? `📁 ${g.name}` : g.name}</span>
+                <span className="truncate">{g.id === ARCHIVED ? `🗄 ${g.name}` : chatGroup ? `💬 ${g.name}` : g.id ? `📁 ${g.name}` : g.name}</span>
                 <span className="font-normal text-slate-600">{g.items.length}</span>
+                {chatGroup && <span className="shrink-0 font-normal normal-case text-slate-500">· {size(g.items.reduce((a, p) => a + (p.sizeBytes || 0), 0))}</span>}
               </button>
+              {chatGroup && !pick && (
+                // Always shown (not on hover): the phone has no hover.
+                <span className="flex shrink-0 gap-1">
+                  <button className="btn-ghost px-2 py-0.5 text-xs" onClick={() => void allChat('archive')} title="Archive every chat-made project">
+                    🗄 Archive all
+                  </button>
+                  <button className="btn-ghost px-2 py-0.5 text-xs text-red-300" onClick={() => void allChat('delete')} title="Delete every chat-made project">
+                    Delete all
+                  </button>
+                </span>
+              )}
               {pick && g.items.length > 0 && (
                 <button className="btn-ghost shrink-0 px-2 py-0.5 text-xs" onClick={() => tickAll(g.items.map((p) => p.id))}>
                   {g.items.every((p) => pick.has(p.id)) ? 'Select none' : 'Select all'}
                 </button>
               )}
-              {g.id && g.id !== ARCHIVED && (
+              {g.id && g.id !== ARCHIVED && !chatGroup && (
                 <span className="flex gap-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
                   <button className="btn-ghost px-2 py-0.5 text-xs" onClick={() => renameFolder(g)}>
                     Rename
@@ -357,19 +408,22 @@ function Overview({
                 </span>
               )}
             </div>
+            {!shut && chatGroup && (
+              <p className="px-6 pb-1 text-xs text-slate-500">Made by a chat on its own (you did not ask for a project). ⇧ moves one to My projects to keep it; deleting these never touches My projects.</p>
+            )}
             {!shut &&
               (g.items.length === 0 ? (
                 <p className="px-6 py-2 text-xs text-slate-600">Empty: drag projects here, or use a project's folder menu.</p>
               ) : view === 'cards' ? (
                 <div className="grid grid-cols-1 gap-2 p-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                   {g.items.map((p) => (
-                    <ProjectItem key={p.id} p={p} folders={folders} onOpen={onOpen} onMove={onMove} card picked={pick ? pick.has(p.id) : undefined} onPick={tick} />
+                    <ProjectItem key={p.id} p={p} folders={folders} onOpen={onOpen} onMove={onMove} onKeep={keep} card picked={pick ? pick.has(p.id) : undefined} onPick={tick} />
                   ))}
                 </div>
               ) : (
                 <div className="divide-y divide-[#21262d] p-1">
                   {g.items.map((p) => (
-                    <ProjectItem key={p.id} p={p} folders={folders} onOpen={onOpen} onMove={onMove} picked={pick ? pick.has(p.id) : undefined} onPick={tick} />
+                    <ProjectItem key={p.id} p={p} folders={folders} onOpen={onOpen} onMove={onMove} onKeep={keep} picked={pick ? pick.has(p.id) : undefined} onPick={tick} />
                   ))}
                 </div>
               ))}
@@ -385,6 +439,7 @@ function ProjectItem({
   folders,
   onOpen,
   onMove,
+  onKeep,
   card,
   picked,
   onPick,
@@ -393,6 +448,8 @@ function ProjectItem({
   folders: ProjectFolder[];
   onOpen: (p: Project) => void;
   onMove: (p: Project, folderId: string) => void;
+  /** R81: "Move to My projects" for a chat-made project. */
+  onKeep?: (p: Project) => void;
   card?: boolean;
   /** Select mode: ticked or not (undefined: not in select mode). */
   picked?: boolean;
@@ -429,7 +486,22 @@ function ProjectItem({
   const box = picking ? (
     <input type="checkbox" className="mt-1 shrink-0" aria-label={`Select ${p.name}`} checked={picked} onClick={(e) => e.stopPropagation()} onChange={(e) => onPick?.(p.id, e.target.checked)} />
   ) : null;
-  const menu = picking ? null : <MoveMenu folders={folders} value={p.folderId && folders.some((f) => f.id === p.folderId) ? p.folderId : LOOSE} onMove={(id) => onMove(p, id)} />;
+  const menu = picking ? null : p.madeBy === 'chat' && onKeep ? (
+    <button
+      className="btn-ghost shrink-0 px-2 py-0.5 text-xs"
+      title="Move to My projects (keep it)"
+      aria-label={`Move ${p.name} to My projects`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onKeep(p);
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+    >
+      ⇧ <span className="hidden sm:inline">My projects</span>
+    </button>
+  ) : (
+    <MoveMenu folders={folders} value={p.folderId && folders.some((f) => f.id === p.folderId) ? p.folderId : LOOSE} onMove={(id) => onMove(p, id)} />
+  );
   if (card)
     return (
       // P14: a card never gets wider than its column (min-w-0) and a long name wraps to 2 lines instead of being cut.

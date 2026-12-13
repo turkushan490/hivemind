@@ -567,6 +567,20 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (owner_id, name)
   );
   `,
+  `
+  -- R81: who made a project — 'user' (made by the user, or asked for in so many words) or 'chat' (a chat made it on its
+  -- own; listed under "Chat-made projects") + the chat that made it. Older ones are sorted in once by their name: the
+  -- per-chat folders (chats/<id>), "Chat pictures", and projects named after a chat of the same owner.
+  ALTER TABLE projects ADD COLUMN origin TEXT NOT NULL DEFAULT 'user';
+  ALTER TABLE projects ADD COLUMN origin_chat TEXT;
+  UPDATE projects SET origin = 'chat',
+    origin_chat = COALESCE(
+      (SELECT c.id FROM chats c WHERE c.owner_id = projects.owner_id AND (c.id = substr(projects.name, 7) OR c.title = projects.name) ORDER BY c.created_at DESC LIMIT 1),
+      NULL)
+  WHERE external IS NULL AND github_repo IS NULL AND (
+    name LIKE 'chats/%' OR name = 'Chat pictures'
+    OR EXISTS (SELECT 1 FROM chats c WHERE c.owner_id = projects.owner_id AND c.title = projects.name AND c.title <> 'New chat'));
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

@@ -117,6 +117,8 @@ export interface ChatTurnMessage {
     continueFrom?: string;
     /** A picture job that never passed its check: what "Try another model or LoRA" needs (prompts, models used). */
     pictureRetry?: { request: string; prompts: string[]; models: string[]; /** R54: the model + LoRA sets tried (styleKey), so a retry really switches. */ styles?: string[]; /** R75: set only while a "Make them anyway" turn runs (never stored). */ anyway?: boolean };
+    /** R80: the turn's "definition of done" check: what the plan expected and what the tools really did ("Done check: ✓ 4/4 pictures, ✓ checked"). */
+    doneCheck?: string;
     /** R59: files from the PC sent with this user message (saved in the chat's own files). */
     files?: ChatFile[];
     /** R67: the look question's model buttons (label → checkpoint): the answer picks one and it is remembered. */

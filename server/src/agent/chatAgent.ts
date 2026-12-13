@@ -83,7 +83,13 @@ export interface ChatTurnInput {
 export interface ProjectScope {
   text: string;
   ids: string[];
+  /** R81: the user's own words ask for a project ("make a project…"): a project made now is theirs, not chat-made. */
+  asked?: boolean;
 }
+
+/** R81: the message itself asks for a project ("make a project for it", "start a new project called…", "maak een project"). */
+export const asksForProject = (text: string) =>
+  /\b(?:make|create|start|build|set up|open|new|maak|bouw|begin|start|nieuw)\b[^.?!\n]{0,40}\bproject\b|\bproject\b[^.?!\n]{0,20}\b(?:called|named|genaamd|met de naam)\b/i.test(text);
 
 /** What a Continue turn knows about the turn it picks up (built from that turn's stored events). */
 export interface ContinueFrom {
@@ -585,6 +591,49 @@ export function fillPrompts(prompts: string[], count: number): string[] {
   const out = prompts.slice(0, count);
   for (let i = 0; out.length < count && prompts.length; i++) out.push(`${prompts[i % prompts.length]}, ${FILL_VARIATIONS[Math.floor(i / prompts.length + i) % FILL_VARIATIONS.length]}`);
   return out;
+}
+
+/**
+ * R80 general: the "definition of done" for a turn. The plan says what the turn must produce (pictures: N made and
+ * checked; files: written; site: built and tested; question: ask_user called; else an answer); this compares it with what
+ * the tools REALLY did, so a turn whose result does not match its plan is never reported as done.
+ */
+export function doneCheck(o: {
+  pictures?: { want?: number; made: number; unchecked: number; running?: number };
+  files?: { written: number };
+  site?: { built: boolean; tested: boolean; problems?: boolean };
+  question?: { asked: boolean };
+  answer: string;
+}): { line: string; missing: string[] } {
+  const parts: string[] = [];
+  const missing: string[] = [];
+  if (o.pictures) {
+    const { made, unchecked, running = 0 } = o.pictures;
+    const want = Math.max(o.pictures.want ?? 1, made ? 0 : 1);
+    const enough = made >= want;
+    parts.push(`${enough ? '✓' : '✗'} ${o.pictures.want ? `${made}/${want}` : made} picture${(o.pictures.want ?? made) === 1 ? '' : 's'}`);
+    if (!enough) missing.push(running ? `${want - made} picture${want - made === 1 ? ' is' : 's are'} still rendering` : `${want - made} of ${want} picture${want === 1 ? ' was' : 's were'} not made`);
+    if (made) parts.push(unchecked ? `✗ ${unchecked} not checked` : '✓ checked');
+  }
+  if (o.files) {
+    parts.push(`${o.files.written ? '✓' : '✗'} ${o.files.written} file${o.files.written === 1 ? '' : 's'} written`);
+    if (!o.files.written) missing.push('no file was written');
+  }
+  if (o.site) {
+    const ok = o.site.built && o.site.tested && !o.site.problems;
+    parts.push(`${ok ? '✓' : '✗'} site ${!o.site.built ? 'not built' : !o.site.tested ? 'not tested' : o.site.problems ? 'test failed' : 'built and tested'}`);
+    if (!ok) missing.push(!o.site.built ? 'the site was not built' : !o.site.tested ? 'the site was not tested' : 'the site test still fails');
+  }
+  if (o.question) {
+    parts.push(`${o.question.asked ? '✓' : '✗'} question asked`);
+    if (!o.question.asked) missing.push('the question was not asked');
+  }
+  if (!o.pictures && !o.files && !o.site && !o.question) {
+    const ok = !!o.answer.trim();
+    parts.push(`${ok ? '✓' : '✗'} answer`);
+    if (!ok) missing.push('no answer was written');
+  }
+  return { line: `Done check: ${parts.join(', ')}`, missing };
 }
 
 export function countIn(text: string): number | undefined {
@@ -1656,6 +1705,48 @@ export function falseFileClaims(text: string, written: Set<string>): string[] {
 /** Future work it says it will do ("I'll check…", "then I will…", "before proceeding…", "Now checking…"). */
 const FUTURE_WORK =
   /\b(?:i'?ll|i will|i'?m going to|i am going to|let me(?! know)|next,? i\b|then i\b|now i\b|before proceeding|once (?:i have|that|this|they|it|generation|the \w+ (?:is|are)) [^.!?\n]{0,60}\b(?:done|complete[sd]?|finish(?:ed|es)?|ready|back)|after (?:generation|that|this) (?:completes|is done|finishes))|(?:^|[.!:\n]\s*)(?:now\s+)?(?:checking|getting|looking|starting|generating|making|regenerating|reading|fetching|searching|copying|updating)\b[^.!?\n]{0,80}(?:[.…:]|$)/im;
+/**
+ * R80: the picture prompts an answer wrote as TEXT instead of calling make_pictures: ```prompt blocks (or a plain ```
+ * block of comma tags), and "Prompt:" / "Positive prompt:" / "Prompt 2:" lines; "Negative prompt:" is the negative.
+ * Code, JSON and tool calls are never a prompt. (OmniCoder wrote "Sophocles holding Snorlax's hand" as a finished prompt
+ * block and the turn ended with no picture, 2026-12-13.)
+ */
+export function promptsInText(text: string): { prompts: string[]; negative?: string } {
+  const prompts: string[] = [];
+  let negative: string | undefined;
+  const clean = (s: string) => s.replace(/\*\*|__/g, '').replace(/\s*\n\s*/g, ' ').replace(/^["'`\s]+|["'`\s]+$/g, '').trim();
+  const looksLikePrompt = (s: string) =>
+    s.length >= 12 && s.length <= 2000 && /[a-z]/i.test(s) && (s.match(/,/g)?.length ?? 0) >= 2 && !/[{};<>=]|\b(?:function|const|import|return|def|class)\b|^\s*\$ /.test(s);
+  const t = stripToolNote(text);
+  for (const m of t.matchAll(/```[ \t]*([\w-]*)[ \t]*\n([\s\S]*?)```/g)) {
+    const lang = m[1].toLowerCase();
+    if (lang && !/^(?:prompt|positive|negative|text|txt|plaintext|tags)$/.test(lang)) continue;
+    const before = t.slice(Math.max(0, (m.index ?? 0) - 80), m.index ?? 0);
+    const body = m[2].replace(/^\s*(?:positive\s+)?prompt\s*\d*\s*:\s*/i, '');
+    const neg = lang === 'negative' || /negative[^\n]*$/i.test(before.trimEnd()) || /^\s*negative/i.test(m[2]);
+    const s = clean(body.replace(/^\s*negative(?:\s+prompt)?\s*:\s*/i, ''));
+    if (!looksLikePrompt(s)) continue;
+    if (neg) negative ??= s;
+    else prompts.push(s);
+  }
+  const fenced = prompts.length > 0;
+  const rest = t.replace(/```[\s\S]*?```/g, '');
+  for (const m of rest.matchAll(/^[ \t>*-]*(?:\*\*|__)?\s*(negative\s+prompt|(?:positive\s+)?prompt(?:\s*#?\d+)?)\s*(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*(.+)$/gim)) {
+    const s = clean(m[2]);
+    if (!looksLikePrompt(s)) continue;
+    if (/^negative/i.test(m[1])) negative ??= s;
+    else if (!fenced) prompts.push(s);
+  }
+  return { prompts: [...new Set(prompts)].slice(0, MAX_PICTURES), ...(negative && { negative }) };
+}
+
+/** R80: the planner's own reading says this turn makes or fixes a picture ("a correction of the prompt and a new image generation"). */
+const PLAN_PICTURES = /\b(?:image|picture|photo|render)s?\s+(?:generation|creation|correction|remake|redo)\b|\b(?:generat|mak|creat|render|draw|re-?generat|re-?mak|re-?do|redo|fix|correct)\w*\b[^.?!\n]{0,50}\b(?:images?|pictures?|photos?|renders?|drawings?)\b|\bmake_pictures\b/i;
+export function planSaysPictures(plan: Pick<Plan, 'intents' | 'action'> & Partial<Pick<Plan, 'why' | 'steps'>>): boolean {
+  if (plan.action === 'images' || plan.intents?.some((i) => i === 'picture' || i === 'pictures')) return true;
+  return [plan.why, ...(plan.steps ?? [])].some((s) => !!s && PLAN_PICTURES.test(s) && !/\b(?:no|without|not)\s+(?:new\s+)?(?:images?|pictures?)\b/i.test(s));
+}
+
 /** An offer, not a promise: "if you want, I'll…", "let me know…", "I can … if you like". */
 const OFFER = /\b(?:if you(?:'d)? (?:like|want|prefer)|let me know|just say|want me to|shall i|should i|would you like)\b/i;
 
@@ -1683,7 +1774,7 @@ const TOOL_WORK: readonly Intent[] = ['picture', 'pictures', 'project', 'code'];
  * real problem worth a nudge. A plain answer to a question, a list or a memory note never is: the 2026-12-11 LoRA
  * explanation got "Writing it again: it said it made files…" and the model then built a project nobody asked for.
  */
-export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'>, text = ''): boolean {
+export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'> & Partial<Pick<Plan, 'why' | 'steps'>>, text = ''): boolean {
   if (plan.action === 'images') return true;
   const intents = plan.intents;
   // No reading of the message (a job of a split task, a continue): the old behaviour, it is tool work.
@@ -1692,6 +1783,8 @@ export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'>, text = '')
   if (intents.includes('list') || intents.includes('memory')) return PROJECT_ASK.test(text) || (PICTURE_ASK.test(text) && !saysNoPictures(text) && !LIST_ASK.test(text));
   // The words ask to build, fix or make something ("build it", "fix the menu") even when the reading said "answer".
   if (intents.some((i) => TOOL_WORK.includes(i)) || isCodingTask(text) || PROJECT_ASK.test(text) || (PICTURE_ASK.test(text) && !saysNoPictures(text))) return true;
+  // R80: "can you make him hold Snorlax's hand?" is a polite ask, not a question, when the planner reads a picture in it.
+  if (/^(?:can|could|would|will|kun|kan) (?:you|je|u)\b/i.test(text.trim()) && planSaysPictures(plan) && !saysNoPictures(text)) return true;
   // A question or "explain …" is answered; anything else ("yes", "write the three files", "go on") may carry on work.
   return !ASKS_QUESTION.test(text.trim());
 }
@@ -2448,6 +2541,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
   let pictureRetry: NonNullable<ChatTurnMessage['meta']>['pictureRetry'];
   // The agent asked the user itself (ask_user): the question's choices go on the final message.
   let askedUser: { question: string; buttons: string[] } | undefined;
+  // R80: the turn's definition-of-done line (shown under the answer).
+  let doneLine: string | undefined;
+  // R80: the tools that really ran (ok), to compare the result with the plan.
+  const ranOk = new Map<string, number>();
   // R70: the models that fit the last picture ask (best first): "Try another model" names the next ones.
   let lastFits: import('./chatImages.js').PictureStyle[] = [];
   /** The retry button with the real models it would use ("Try another model or LoRA: waiIllustrious (anime) / …"). */
@@ -3151,6 +3248,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const projectScope: ProjectScope = {
       text: [workText, ...input.history.slice(-12).map((m) => `${m.text}\n${((m as { events?: ChatEvent[] }).events ?? []).map((e) => (e.type === 'tool' ? `${e.name} ${e.link ?? ''}` : '')).join('\n')}`)].join('\n').slice(-40_000),
       ids: input.attachments.filter((a) => a.kind === 'project').map((a) => (a as { id?: string }).id ?? '').filter(Boolean),
+      ...(asksForProject(workText) && { asked: true }),
     };
     // R38: copy_chat_picture copies only pictures that passed, and no more than the user asked for in total.
     const pictureInfo = {
@@ -4464,7 +4562,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // Only a build/picture task is nudged for "said it made files" / "only promised": never a plain answer or a list.
       const toolWork = wantsToolWork(plan, workText);
       // R54: the user asked for pictures in this agent turn (not the images path, which makes them in code).
-      const picturesAsked = plan.action !== 'images' && !saysNoPictures(workText) && (!!plan.intents?.some((i) => i === 'picture' || i === 'pictures') || PICTURE_ASK.test(workText) || /(?:more|again|another|other)[^.?!\n]{0,30}(?:lora|model|style)/i.test(workText));
+      // R80: also when only the planner's reading says so ("requiring a correction of the prompt and a new image generation"):
+      // "Sophocles holding Snorlax's hand" has no "make … picture" words, so the turn wrote a prompt and ended with nothing.
+      // R80: a follow-up right after pictures whose answer is a written prompt is a picture correction too — never a
+      // question about the pictures ("what prompt did you use?").
+      const afterPictures = !![...input.history].reverse().find((m) => m.role === 'assistant')?.images?.length && !ASKS_QUESTION.test(workText.trim()) && !saysNoPictures(workText);
+      let autoPictures = 0;
+      const picturesAsked = plan.action !== 'images' && !saysNoPictures(workText) && (!!plan.intents?.some((i) => i === 'picture' || i === 'pictures') || PICTURE_ASK.test(workText) || /\b(?:more|again|another|other)\b[^.?!\n]{0,30}\b(?:lora|model|style)\b/i.test(workText) || planSaysPictures(plan));
       // Steps can run a little past maxSteps while it waits for its own jobs or is told to do what it promised.
       let limit = maxSteps;
       // Steps in a row that changed nothing (only failures or repeats, no to-do step done): at 3 it stops and asks.
@@ -4821,6 +4925,23 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             yield { type: 'watch', level: 'info', note: `${short} wrote its tool call as text — running it as ${fromText.name}` };
           }
         }
+        // R80: a picture turn whose answer is the finished picture prompt(s), written as text, with no make_pictures call:
+        // code makes them itself (the job picks the chat's subject, LoRA and model as always), never a silent end.
+        if (
+          !signal.aborted && !looped && !calls.size && autoPictures < 1 && toolByName.has('make_pictures') && !pictureCalls && !madeImages.length &&
+          !bgJobs.some((j) => j.status === 'running') && !siteFromChat.length && (picturesAsked || (afterPictures && toolWork))
+        ) {
+          const found = promptsInText(stepText);
+          if (found.prompts.length) {
+            autoPictures++;
+            calls.set(0, { id: `r80_${Date.now()}`, name: 'make_pictures', arguments: JSON.stringify({ prompts: found.prompts, ...(found.negative && { negative: found.negative }) }) });
+            yield {
+              type: 'watch',
+              level: 'warn',
+              note: `${short} wrote ${found.prompts.length} picture prompt${found.prompts.length > 1 ? 's' : ''} as text and called no tool — making ${found.prompts.length > 1 ? 'them' : 'it'} now with make_pictures`,
+            };
+          }
+        }
         // Still only claims after two reminders: this model's tool calls never arrive. Hand the work to a model that can.
         if (!signal.aborted && !calls.size && tools.length && !toolsRan && !handedOver && toolWork && ((fakeWork >= 2 && (looped || CLAIMS_WORK.test(stepText))) || (looped && step === 1))) {
           const other = toolModel(model);
@@ -5048,6 +5169,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             continue;
           }
           leftOver = picturesPromised ? 'no picture was made: it never called make_pictures (try again, or pick another model)' : 'it still described work it had not done';
+          if (picturesPromised) yield { type: 'watch', level: 'warn', note: `${short} still made no picture after ${promiseNudges} reminder${promiseNudges === 1 ? '' : 's'} — ending with "Not finished" and ▶ Continue` };
         }
         // C — REAL COMPLETION CHECK. A coding task that ends its turn claiming it tested, ran, verified, fixed or built
         // something while it called NO tool at all: nothing happened (the 2026-12 "I fixed it… testing now"). Re-prompt it
@@ -5149,6 +5271,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             const o = outcomes.get(j) ?? (await runOne(j));
             if (o.ok) {
               toolsRan++;
+              ranOk.set(j.c.name, (ranOk.get(j.c.name) ?? 0) + 1);
               if (j.c.name === 'make_pictures') pictureCalls++;
               // R35: a model that really called a tool is no "cannot call tools" model any more (one bad turn put the
               // 9B on that list for good, and every later chat switched away from it).
@@ -5304,7 +5427,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // Work is still left when the turn ends: say so plainly, so the user knows and ▶ Continue picks it up.
       if (!signal.aborted && tools.length && !leftOver) {
         const still = bgJobs.filter((j) => j.status === 'running');
-        if (still.length) leftOver = `${still.map((j) => j.id).join(', ')} ${still.length > 1 ? 'were' : 'was'} still running`;
+        // R80: a picture turn that ended in a loop with no picture (and no stronger model left to try): say so, never an
+        // empty-answer error and never a silent end.
+        if (looped && !canEscalate && picturesAsked && !madeImages.length && !pictureCalls && toolByName.has('make_pictures'))
+          leftOver = 'no picture was made: it never called make_pictures (try again, or pick another model)';
+        else if (still.length) leftOver = `${still.map((j) => j.id).join(', ')} ${still.length > 1 ? 'were' : 'was'} still running`;
         else if (untold().length) leftOver = 'the finished background jobs were not looked at yet';
         else if (!endedClean && !summarised) leftOver = 'it ran out of steps';
         // A site whose last browser test failed (console errors, a blank page) is never "done".
@@ -5313,6 +5440,24 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // Pictures the GPU could not check: never ground through on the CPU — the user decides.
       const gpuLeft = gpuRefused ? [...uncheckedPics].filter((n) => gpuBusyPics.has(n)) : [];
       if (gpuLeft.length && !signal.aborted && !leftOver) leftOver = gpuBusyLine(gpuRefused!, gpuLeft);
+      // R80 general: compare the RESULT with the PLAN before the turn may end. A partial picture set (2 of 4) with nothing
+      // still rendering is "Not finished" with ▶ Continue (no picture at all is already handled above).
+      if (!signal.aborted && tools.length) {
+        const wrote = ['write_file', 'append_file', 'replace_in_file', 'write_code'].reduce((n, k) => n + (ranOk.get(k) ?? 0), 0);
+        const dc = doneCheck({
+          ...(picturesAsked && toolByName.has('make_pictures') && {
+            pictures: { want: countIn(workText), made: madeImages.length, unchecked: uncheckedPics.size, running: bgJobs.filter((j) => j.status === 'running').length },
+          }),
+          ...(coding && !siteProjects.size && toolByName.has('write_file') && { files: { written: wrote } }),
+          ...(siteProjects.size > 0 && { site: { built: wrote > 0 || siteProjects.size > 0, tested: (ranOk.get('test_site') ?? 0) > 0, problems: siteProblems } }),
+          ...(ranOk.has('ask_user') && { question: { asked: true } }),
+          answer,
+        });
+        doneLine = dc.line;
+        yield { type: 'watch', level: dc.missing.length ? 'warn' : 'info', note: dc.line };
+        const short1 = dc.missing.find((m) => / of \d+ pictures? w/.test(m));
+        if (!leftOver && short1 && madeImages.length && !bgJobs.some((j) => j.status === 'running')) leftOver = `not done: ${short1}`;
+      }
       // A claim-of-work-it-never-ran (C) that a stronger model could get right: escalate (B) instead of ending here, so
       // the user does not even see the dead-end. (A busy GPU or out-of-steps is not a model problem — never escalate those.)
       const escalateNow = canEscalate && claimedNoTools && !gpuLeft.length;
@@ -5424,7 +5569,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo });
           if (input.job?.theirs?.length) rebuilt = guardJobWrites(rebuilt, input.job.theirs);
           for (let i = rebuilt.length - 1; i >= 0; i--) if (rebuilt[i].def.function.name === 'write_code') rebuilt.splice(i, 1);
-          tools = [...rebuilt, ...extraTools()];
+          // R80: the stronger model gets the SAME tools as the one it replaces (rebuilt for the new model): the rebuild used
+          // to drop the turn's own tools — make_pictures, find_references, the picture checks — so a picture turn retried on
+          // the stronger model could not make a picture and ended silently; and it skipped the preset/read-only filters.
+          const had = new Set(tools.map((t) => t.def.function.name));
+          const fresh = rebuilt.filter((t) => had.has(t.def.function.name));
+          const freshNames = new Set(fresh.map((t) => t.def.function.name));
+          tools = [...fresh, ...tools.filter((t) => !freshNames.has(t.def.function.name) && t.def.function.name !== 'write_code')];
           toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
         }
         yield { type: 'watch', level: 'warn', note: `That was not right on ${from} — retrying on the stronger model ${short(model)}` };
@@ -5651,7 +5802,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         text: finalText,
         ...(madeImages.length && { images: madeImages.map((i) => i.path) }),
         createdAt: new Date().toISOString(),
-        meta: { model, level, ...(verified !== undefined && { verified }), ...(stats && { stats }), ...(pictureRetry && { pictureRetry }), ...(stuckPlan && stuckButtons && { stuckPlan }),
+        meta: { model, level, ...(doneLine && { doneCheck: doneLine }), ...(verified !== undefined && { verified }), ...(stats && { stats }), ...(pictureRetry && { pictureRetry }), ...(stuckPlan && stuckButtons && { stuckPlan }),
           ...(stuckButtons ? { buttons: stuckButtons, stuck: true } : askedUser && { buttons: askedUser.buttons.length ? askedUser.buttons : ['Yes, go ahead'], askedFor: text.slice(0, 6000) }) },
       },
     };

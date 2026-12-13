@@ -11,6 +11,7 @@
 //                rules; a broken rule means the answer is written again with that feedback (at most 3 tries).
 //   5. make    — for pictures: each ```prompt block becomes a picture (FLUX.2 Klein, keeping the user's character).
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
+import { NEEDS, TASKS, catalogTable, modelDetails, pickForTask, pickNote, planChoices, rankModels, type Need, type Task } from './modelCatalog.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
 import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished, votesOf } from '@hivemind/shared';
@@ -287,6 +288,8 @@ export interface ChatAgentDeps {
   projectPictures?(ownerId: string, scope: ProjectScope, lock?: 'locked' | 'unlocked'): { name: string; count: number } | undefined;
   /** Size in bytes of a model (to tell the user how big a load is), if known. */
   modelSize?(ownerId: string, modelId: string): Promise<number | undefined>;
+  /** R84: every model the owner may use with its size, tags and Model test scores (list_models / pick_model). */
+  modelCatalog?(ownerId: string): Promise<import('./modelCatalog.js').CatalogEntry[]>;
   /** The chat's own memory (one fact per file + an index): a locked chat sees the locked facts, an unlocked chat both. */
   chatMemory?: {
     index(ownerId: string, lock: 'locked' | 'unlocked'): string;
@@ -477,6 +480,58 @@ export function loraDownloadAsk(text: string): boolean {
  * The tools a turn that only answers, lists or remembers may use: read-only ones (listing, reading, memory). Web search
  * only when the user asked for it (or it is about recent facts: the "search" intent). Undefined = no limit.
  */
+/** R84: list_models / model_details / pick_model over the model catalog. */
+export function modelCatalogTools(
+  catalog: () => Promise<import('./modelCatalog.js').CatalogEntry[]>,
+  lock: 'locked' | 'unlocked',
+  o: { userPicked: boolean; onPick?: (task: import('./modelCatalog.js').Task, pick: import('./modelCatalog.js').Pick) => void },
+): AgentTool[] {
+  const fn = (name: string, description: string, properties: Record<string, unknown>, required: string[] = []) => ({ type: 'function' as const, function: { name, description, parameters: { type: 'object', properties, required } } });
+  return [
+    {
+      def: fn(
+        'list_models',
+        `Which installed models are good at something: a short ranked table (size, GPU/CPU, speed, Model test scores, strengths/weaknesses). Use it to answer "which model is good for X?" and before pick_model. need: any of ${NEEDS.join(', ')}.`,
+        { need: { type: 'array', items: { type: 'string', enum: [...NEEDS] } }, max_size: { type: 'number', description: 'Max size in GB' } },
+      ),
+      label: (a) => `Looking up models${Array.isArray(a.need) && a.need.length ? ` for ${a.need.join(' + ')}` : ''}`,
+      run: async (a) => {
+        const needs = (Array.isArray(a.need) ? a.need : []).map(String).filter((n): n is Need => (NEEDS as readonly string[]).includes(n));
+        const maxGB = typeof a.max_size === 'number' && a.max_size > 0 ? a.max_size : undefined;
+        return { text: catalogTable(rankModels(await catalog(), needs, { lock, maxGB }), needs) };
+      },
+    },
+    {
+      def: fn('model_details', "Everything known about one model: size, speed, tags, each Model test score and the cases it failed (why).", { name: { type: 'string' } }, ['name']),
+      label: (a) => `Reading model ${String(a.name ?? '')}`,
+      run: async (a) => ({ text: modelDetails(await catalog(), String(a.name ?? '')) }),
+    },
+    {
+      def: fn(
+        'pick_model',
+        `Pick the model for a sub-task (${TASKS.join(', ')}), with a reason. Leave model empty for the best fit, or name one: code checks it (installed, fits, allowed here). size: small (quick), big (a big plan: the bigger, slower model) or unsure — then ask the user with ask_user, using the two choices this returns. The user's own model choice always wins.`,
+        { task: { type: 'string', enum: [...TASKS] }, model: { type: 'string' }, size: { type: 'string', enum: ['small', 'big', 'unsure'] }, reason: { type: 'string' } },
+        ['task'],
+      ),
+      label: (a) => `Picking a model for ${String(a.task ?? 'the task')}`,
+      run: async (a) => {
+        const task = String(a.task ?? '') as Task;
+        if (!(TASKS as readonly string[]).includes(task)) throw new Error(`task must be one of ${TASKS.join(', ')}`);
+        if (o.userPicked) return { text: 'The user picked the model for this chat: keep using it, do not switch.' };
+        const list = await catalog();
+        if (a.size === 'unsure' && task === 'plan') {
+          const { big, fast } = planChoices(list, lock);
+          if (big && fast) return { text: `Ask the user with ask_user: "This looks like a big plan — use the big planner ${big.id.split('/').slice(1).join('/')} (slower) or the fast ${fast.id.split('/').slice(1).join('/')}?" with those two options.` };
+        }
+        const r = pickForTask(list, task, { lock, big: a.size === 'big', ...(typeof a.model === 'string' && a.model.trim() && { want: a.model }) });
+        if ('error' in r) return { text: `Not picked: ${r.error}.${r.alternatives.length ? ` Good ones: ${r.alternatives.join(', ')}.` : ''}` };
+        o.onPick?.(task, r);
+        return { text: `${r.note}. Picked ${r.model} for ${task} (${a.reason ? String(a.reason).slice(0, 200) : r.reason}).` };
+      },
+    },
+  ];
+}
+
 export function answerOnlyTools(plan: Pick<Plan, 'action' | 'intents'>, text: string): ((name: string) => boolean) | undefined {
   if (plan.action !== 'answer' || !plan.intents?.length || wantsToolWork(plan, text)) return undefined;
   const search = plan.intents.includes('search');
@@ -3227,6 +3282,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       for (let i = tools.length - 1; i >= 0; i--) if (/^(write_file|append_file|replace_in_file)$/.test(tools[i].def.function.name)) tools.splice(i, 1);
       const eyes = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || visionTagged || planner;
       // The team note only when code is written — then it names the models that really do each part.
+      // R84: the coding pick with its Model test scores, so the user sees why this model writes the code.
+      const coderEntry = coding && deps.modelCatalog ? (await deps.modelCatalog(ownerId).catch(() => [])).find((e) => e.id === coder) : undefined;
+      if (coderEntry) yield { type: 'watch', level: 'info', note: pickNote(coderEntry, 'code', ['code', 'tools']) };
       if (coding) yield { type: 'watch', level: 'info', note: `🔀 Team for this task — ${short(fast)} (fast) plans, looks around, copies files and runs the tests · ${short(coder)} (coding model) writes every code file · ${short(eyes)} (vision) checks pictures and screenshots. Why: small steps don't need the big model, code does, and only the vision model can see.` };
       yield { type: 'model', model, level, reason: coding ? `fast model for the steps; ${short(coder)} writes the code` : 'fast model for the steps', mode };
     } else for (let i = tools.length - 1; i >= 0; i--) if (tools[i].def.function.name === 'write_code') tools.splice(i, 1);
@@ -4300,7 +4358,19 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       },
     };
     const memTools: AgentTool[] = [...(deps.chatMemory ? memoryTools(deps.chatMemory, ownerId, lock) : []), ...(deps.chatArchive ? archiveTools(deps.chatArchive, ownerId, lock) : [])];
-    const extraTools = () => [todoTool(todo), ...(input.job ? [] : [askTool]), ...memTools];
+    // R84: the model catalog — the agent looks up which model is good at what and picks one per sub-task (code checks it).
+    const userPicked = !!pinned || keepModel;
+    const catTools: AgentTool[] = deps.modelCatalog
+      ? modelCatalogTools(() => deps.modelCatalog!(ownerId), lock, {
+          userPicked,
+          onPick: (task, pick) => {
+            bgEvents.push({ type: 'watch', level: 'info', note: pick.note });
+            // The coding model of this turn (write_code) follows the pick; the user's own pick always wins.
+            if (task === 'code' && !userPicked && coder !== undefined) coder = pick.model;
+          },
+        })
+      : [];
+    const extraTools = () => [todoTool(todo), ...(input.job ? [] : [askTool]), ...memTools, ...catTools];
     if (tools.length && !toolByName.has('todo')) {
       tools = [...tools, ...extraTools()];
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));

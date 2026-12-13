@@ -578,6 +578,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     canSee,
     available,
     tagged,
+    modelCatalog: async (ownerId) => (await import('./modelCatalog.js')).buildCatalog(need(ownerId)),
     designWorkflow,
     chatMemory,
     chatArchive: { search: (ownerId, lock, q) => searchArchive(ownerId, lock, q), read: (ownerId, lock, id) => readArchived(ownerId, lock, id) },

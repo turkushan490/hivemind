@@ -126,4 +126,6 @@ const { nightTick } = await import('./services/nightWork.js');
 (await import('./services/chatMemory.js')).startChatMemoryTidy();
 // R58: "Learn about me every night" (per user, off by default).
 (await import('./services/nightlyMemory.js')).startNightlyMemory();
+// R84: new or changed models get their Model test at night (training window, nothing else running).
+(await import('./agent/modelBench.js')).startNightlyBench();
 setInterval(() => void nightTick(), 15 * 60_000).unref();

@@ -34,6 +34,7 @@ import {
 import { deleteSharesOfChat } from '../services/chatShares.js';
 import { PREF_DESCRIPTION, PREF_FILE, PREF_NAME, withPref } from '../agent/picturePrefs.js';
 import { prefFromVote, voteNote } from '../agent/pictureVotes.js';
+import { imageEventOf, matchPicture, picKey, picturePaths, recipeFromPng } from '../agent/voteMatch.js';
 import { archiveChat, listArchived, replaceSummary, restoreArchived, type ArchiveResult } from '../services/chatArchive.js';
 import { isUnlocked } from '../services/unlock.js';
 import { addToQueue, clearQueue, editQueued, listQueue, removeFromQueue, shiftQueue } from '../services/chatQueue.js';
@@ -140,6 +141,11 @@ function stopTurnNow(c: AbortController, by: 'user' | 'new-message' | 'link' | '
  */
 type LiveEvent = ChatEvent | { type: 'user'; message: ChatTurnMessage };
 const liveTurns = new Map<string, { events: LiveEvent[]; subs: Set<(ev: LiveEvent | null) => void> }>();
+/**
+ * R76: the running turn's own events (pictures it made so far, also late ones waiting for the save), so a 👍/👎 on a
+ * picture of a turn that is still running is kept: the vote joins the turn's events and is saved with its answer.
+ */
+const turnVotes = new Map<string, { known: () => ChatEvent[]; add: (ev: ChatEvent) => void }>();
 
 /** Is an answer of this chat running right now? (A shared link's guest waits until it is done.) */
 export const turnRunning = (chatId: string) => running.has(chatId);
@@ -294,6 +300,14 @@ export async function streamTurn(
     }
   };
   const stamp = createStamper();
+  const votesOfTurn = {
+    known: () => [...events, ...lateEarly],
+    add: (ev: ChatEvent) => {
+      events.push(ev);
+      liveTurn.events.push(ev);
+    },
+  };
+  turnVotes.set(chat.id, votesOfTurn);
   try {
     for await (const ev of chatAgentTurn(
       { ownerId: user.id, chat, history, message: userMsg, attachments: chat.attachments, signal: controller.signal, ...(opts.continueFrom && { continueFrom: opts.continueFrom }), onLate: (late) => lateSink(late) },
@@ -338,6 +352,8 @@ export async function streamTurn(
     events.push(ev);
     send(ev);
   }
+  // From here a vote finds the picture in the saved answer (this and the save run without a pause in between).
+  if (turnVotes.get(chat.id) === votesOfTurn) turnVotes.delete(chat.id);
   // The answer (also a broken-off one) with its events, so it survives a reload and can be retried or continued.
   try {
     if (doneMessage) {
@@ -712,27 +728,58 @@ export function chatRoutes(app: FastifyInstance) {
     if (!vote || !path) return reply.code(400).send({ error: 'Send {path, vote: "up" | "down" | "none"}' });
     try {
       const chat = seeChat(req.user!, (req.params as { id: string }).id);
-      const messages = listMessages(req.user!.id, chat.id);
-      const msg = messages.find((m) => m.role === 'assistant' && m.images?.includes(path));
-      if (!msg) return reply.code(404).send({ error: 'That picture is not in this chat' });
-      appendLateEvents(req.user!.id, chat.id, msg.id, [{ type: 'vote', path, vote, ...(why && { why }) }]);
+      const voteEv = (p: string): ChatEvent => ({ type: 'vote', path: p, vote, ...(why && { why }) });
+      // R76: the picture by its stored path, another form of it (file URL, thumbnail, project copy: same file name), in
+      // the newest saved answer that has it; else in the turn that is running now (its vote is saved with the answer).
+      let img: Extract<ChatEvent, { type: 'image' }> | undefined;
+      let found = false;
+      for (const m of [...listMessages(req.user!.id, chat.id)].reverse()) {
+        if (m.role !== 'assistant') continue;
+        const hit = matchPicture(path, picturePaths(m.events, m.images));
+        if (!hit) continue;
+        appendLateEvents(req.user!.id, chat.id, m.id, [voteEv(hit)]);
+        img = imageEventOf(m.events, hit);
+        found = true;
+        break;
+      }
+      const turn = found ? undefined : turnVotes.get(chat.id);
+      if (turn) {
+        const hit = matchPicture(path, picturePaths(turn.known()));
+        if (hit) {
+          turn.add(voteEv(hit));
+          img = imageEventOf(turn.known(), hit);
+          found = true;
+        }
+      }
+      // Not matched at all: the preference is still saved, from the picture's own metadata (ComfyUI's graph in the PNG).
+      let meta: ReturnType<typeof recipeFromPng>;
+      if (!found && vote !== 'none') {
+        try {
+          meta = recipeFromPng(readOwnFile(req.user!, picKey(path), { run: true }));
+        } catch {
+          /* no such file of this user: nothing to read */
+        }
+      }
+      const recipe = img?.recipe ?? meta?.recipe;
+      const prompt = img?.prompt ?? meta?.prompt;
       let saved: string | undefined;
       if (vote !== 'none') {
-        const img = (msg.events ?? []).find((e): e is Extract<ChatEvent, { type: 'image' }> => e.type === 'image' && e.path === path);
-        const pref = prefFromVote({ vote, recipe: img?.recipe, prompt: img?.prompt, why });
+        const pref = prefFromVote({ vote, recipe, prompt, why });
         const mem = defaultChatDeps().chatMemory;
         if (pref && mem) {
           const lock = chat.lock === 'unlocked' ? 'unlocked' : 'locked';
           try {
             const text = mem.read(req.user!.id, lock, PREF_FILE);
             mem.save(req.user!.id, lock, { name: PREF_NAME, description: PREF_DESCRIPTION, body: withPref(text, { ...pref, date: new Date().toISOString().slice(0, 10) }) });
-            saved = voteNote({ vote, recipe: img?.recipe, why });
+            saved = voteNote({ vote, recipe, why });
           } catch {
             /* the vote stays on the picture even when the memory cannot be written */
           }
         }
       }
-      return { ok: true, vote, ...(why && { why }), ...(saved && { saved }) };
+      // A calm note instead of an error: the vote is taken either way.
+      const note = found ? undefined : saved ? 'Vote saved in your picture preferences (the picture itself was not found in this chat).' : 'Vote noted, but this picture was not found in this chat and has no recipe to remember.';
+      return { ok: true, vote, ...(why && { why }), ...(saved && { saved }), ...(note && { note }) };
     } catch (e) {
       return bad(reply, e);
     }

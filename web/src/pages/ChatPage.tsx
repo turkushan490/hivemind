@@ -16,6 +16,8 @@ import { MicButton } from '../voice';
 import { fileUrl } from '../components/AnswerView';
 import { AttachMenu, KINDS, kindForSlash, MODE_SEARCH, ModelChooser, type AttachKind } from '../chat/AttachMenu';
 import { TurnView } from '../chat/TurnView';
+import { UserMessage, type EditedMessage } from '../chat/UserMessage';
+import { canEdit, lastEditable, shownMessages } from '../chat/editMessage';
 import { ExportMenu, MapButton, PanelToggle, PhoneMoreMenu, TrashButton } from '../chat/ChatHeaderActions';
 import { ShareButton } from '../chat/ShareButton';
 import {
@@ -38,6 +40,8 @@ import {
   getQueue,
   queueMessage,
   unqueueMessage,
+  editQueuedMessage,
+  editTurn,
   votePicture,
   lastStreamAlive,
   type QueuedMessage,
@@ -126,6 +130,12 @@ export function ChatPage({ active }: { active: boolean }) {
   // R68: this chat's waiting messages, kept on the server per chat (they survive switching, reload, a sleeping phone).
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   const [input, setInput] = useState('');
+  // R77: the message open for editing in place, the version picked per edited message, the message the box edits
+  // (after Stop, or ↑ on a phone-less keyboard), and a waiting message being changed.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [viewVer, setViewVer] = useState<Record<string, number>>({});
+  const [boxEdit, setBoxEdit] = useState<string | null>(null);
+  const [queueEdit, setQueueEdit] = useState<{ id: string; text: string } | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
   // R59: files from the PC waiting in the message box (uploaded into the chat's files when the message is sent).
   const [pendingFiles, setPendingFiles] = useState<{ id: string; file: File }[]>([]);
@@ -265,6 +275,14 @@ export function ChatPage({ active }: { active: boolean }) {
     const cut = abort.current;
     if (!cut) return;
     const id = current?.id;
+    // R77: your last message goes back into the box (an empty one), so a typo needs no copy/paste: Send replaces it.
+    if (!hard && id && !input.trim() && !pending.length && !pendingFiles.length) {
+      const last = lastEditable(messagesRef.current);
+      if (last?.text) {
+        setBoxEdit(last.id);
+        setInput(last.text);
+      }
+    }
     if (hard || !id) {
       cut();
       abort.current = null;
@@ -288,6 +306,10 @@ export function ChatPage({ active }: { active: boolean }) {
     setBusy(false);
     setLive(null);
     setQueue([]);
+    setEditingId(null);
+    setViewVer({});
+    setBoxEdit(null);
+    setQueueEdit(null);
     cancelAuto();
   };
 
@@ -506,6 +528,13 @@ export function ChatPage({ active }: { active: boolean }) {
     setPendingFiles([]);
     setMenu(null);
     if (box.current) box.current.style.height = 'auto';
+    // R77: the box holds your last message again (after Stop): Send replaces it, with its pictures and files kept.
+    const editing = boxEdit ? messages.find((m) => m.id === boxEdit) : undefined;
+    setBoxEdit(null);
+    if (editing) {
+      void saveEdit(editing, { text: q, images: [...(editing.images ?? []), ...images], files: (editing.meta?.files ?? []).filter((f) => f.path), newFiles: files });
+      return;
+    }
     // R41: "stop" / "cancel" / "wait" while an answer runs is the Stop button, at once, not a message that waits in line
     // and then became a new task.
     if (busy && !images.length && !files.length && isStopMessage(q)) {
@@ -527,6 +556,60 @@ export function ChatPage({ active }: { active: boolean }) {
       // The api shows the error; the text goes back into the box.
       if (openId.current === chatId) setInput((v) => v || text);
     }
+  };
+
+  /**
+   * R77: Save & send of an edited message: a running answer is stopped by the server first (cleanly, kept with the old
+   * version); the edited message and what came after it are replaced by the new turn, and stay as an earlier version.
+   */
+  const saveEdit = async (m: StoredMessage, e: EditedMessage) => {
+    const c = current;
+    if (!c) return;
+    setEditingId(null);
+    setBoxEdit(null);
+    setViewVer((v) => {
+      const { [m.id]: _drop, ...rest } = v;
+      return rest;
+    });
+    autoChain.current = 0;
+    userStopped.current = false;
+    cancelAuto();
+    let sent: ChatFile[] = [];
+    try {
+      sent = await Promise.all(e.newFiles.map((f) => uploadChatFile(c.id, f)));
+    } catch {
+      return; // the api shows the error; the message stays as it was
+    }
+    // This page stops following the old answer (the server stops it as part of the edit).
+    const cut = abort.current;
+    abort.current = null;
+    cut?.();
+    const tmp: StoredMessage = {
+      id: `tmp-${Date.now()}`,
+      role: 'user',
+      text: e.text,
+      ...(e.images.length ? { images: e.images } : {}),
+      ...(e.files.length || e.newFiles.length ? { meta: { files: [...e.files, ...sent] } } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    setMessages((ms) => {
+      const idx = ms.findIndex((x) => x.id === m.id);
+      return [...(idx >= 0 ? ms.slice(0, idx) : ms), tmp];
+    });
+    setLive(null);
+    await stream(c, (on) => editTurn(c.id, m.id, { text: e.text, images: e.images, files: [...e.files, ...sent] }, on));
+  };
+
+  /** R77: Save a changed waiting message (it went out already: the api says so, edit it in the chat instead). */
+  const saveQueued = () => {
+    const c = current;
+    const qe = queueEdit;
+    if (!c || !qe) return;
+    setQueueEdit(null);
+    setQueue((l) => l.map((x) => (x.id === qe.id ? { ...x, text: qe.text.trim() } : x)));
+    void editQueuedMessage(c.id, qe.id, qe.text.trim())
+      .then((r) => openId.current === c.id && setQueue(r.queue))
+      .catch(() => void getQueue(c.id).then((r) => openId.current === c.id && setQueue(r.queue)).catch(() => undefined));
   };
 
   const retry = (messageId?: string) => {
@@ -733,6 +816,7 @@ export function ChatPage({ active }: { active: boolean }) {
 
   const onType = (v: string) => {
     setInput(v);
+    if (!v.trim()) setBoxEdit(null);
     saveDraft(current?.id ?? '', v);
     const s = slashAt(v);
     if (s) setMenu({ kind: s.kind, search: s.search, slashStart: s.start });
@@ -1151,62 +1235,54 @@ export function ChatPage({ active }: { active: boolean }) {
               </div>
             </div>
           )}
-          {messages.map((m) =>
-            m.role === 'summary' ? (
-              <details key={m.id} className="rounded-xl border border-dashed border-[#30363d] px-4 py-2 text-xs text-slate-400">
-                <summary className="cursor-pointer select-none">🗜 Chat compacted here: the model reads this summary instead of the messages above</summary>
-                <div className="mt-2 whitespace-pre-wrap text-slate-300">{m.text}</div>
-              </details>
-            ) : m.role === 'user' ? (
-              <div key={m.id} className="ml-auto w-fit max-w-[80%] space-y-1.5">
-                {m.images?.length ? (
-                  <div className="flex flex-wrap justify-end gap-1.5">
-                    {m.images.map((p) => (
-                      <button key={p} onClick={() => setLightbox(p)} className="overflow-hidden rounded-lg border border-[#30363d]">
-                        <img src={isLink(p) ? p : fileUrl(p)} alt="" className="h-28 w-auto object-cover" />
-                      </button>
-                    ))}
-                  </div>
-                ) : null}
-                {m.meta?.files?.length ? (
-                  <div className="flex flex-wrap justify-end gap-1.5">
-                    {m.meta.files.map((f, i) => {
-                      const inner = (
-                        <>
-                          <span>{fileGlyph(f.name)}</span>
-                          <span className="min-w-0 max-w-[14rem] truncate">{f.name}</span>
-                          <span className="shrink-0 text-slate-500">{f.path ? fileSizeLabel(f.size) : 'uploading…'}</span>
-                        </>
-                      );
-                      const cls = 'flex max-w-full items-center gap-1.5 rounded-md border border-[#30363d] bg-[#161b22] px-2 py-1 text-xs text-slate-200';
-                      return f.path ? (
-                        <a key={f.path} href={fileUrl(f.path)} target="_blank" rel="noreferrer" className={`${cls} hover:border-indigo-400`} title={f.path}>
-                          {inner}
-                        </a>
-                      ) : (
-                        <span key={i} className={cls}>
-                          {inner}
-                        </span>
-                      );
-                    })}
-                  </div>
-                ) : null}
-                {m.text && <div className="whitespace-pre-wrap rounded-2xl bg-indigo-600/25 px-4 py-2 text-sm text-slate-100">{m.text}</div>}
-              </div>
-            ) : (
-              <div key={m.id} className="max-w-[92%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-3">
-                <TurnView
-                  events={[...(m.events ?? []), { type: 'done', message: m }]}
-                  onAnswer={busy ? undefined : send}
-                  onRetry={!busy && m.id === lastAssistantId && lastUserId ? () => retry(lastUserId) : undefined}
-                  onContinue={!busy && m.id === lastAssistantId && turnUnfinished(m) ? () => continueFrom(m.id) : undefined}
+          {shownMessages(messages, viewVer).map((sm) => {
+            const m = sm.msg;
+            if (m.role === 'summary')
+              return (
+                <details key={m.id} className="rounded-xl border border-dashed border-[#30363d] px-4 py-2 text-xs text-slate-400">
+                  <summary className="cursor-pointer select-none">🗜 Chat compacted here: the model reads this summary instead of the messages above</summary>
+                  <div className="mt-2 whitespace-pre-wrap text-slate-300">{m.text}</div>
+                </details>
+              );
+            if (m.role === 'user')
+              return (
+                <UserMessage
+                  key={m.id}
+                  m={m}
+                  phone={phone}
+                  {...(sm.nav && { nav: sm.nav })}
+                  {...(sm.old && { old: true })}
+                  editable={canEdit(sm)}
+                  editing={editingId === m.id && canEdit(sm)}
+                  onStartEdit={() => {
+                    setBoxEdit(null);
+                    setEditingId(m.id);
+                  }}
+                  onCancelEdit={() => setEditingId(null)}
+                  onSave={(e) => void saveEdit(m, e)}
+                  onNav={(at) => setViewVer((v) => ({ ...v, [m.id]: at }))}
                   onOpenImage={setLightbox}
-                  votes={votes}
-                  onVote={onVote}
+                  readPicture={toDataUrl}
                 />
+              );
+            return (
+              <div key={m.id} className={`max-w-[92%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-3 ${sm.old ? 'opacity-75' : ''}`}>
+                {sm.old ? (
+                  <TurnView events={[...(m.events ?? []), { type: 'done', message: m }]} onOpenImage={setLightbox} votes={votes} />
+                ) : (
+                  <TurnView
+                    events={[...(m.events ?? []), { type: 'done', message: m }]}
+                    onAnswer={busy ? undefined : send}
+                    onRetry={!busy && m.id === lastAssistantId && lastUserId ? () => retry(lastUserId) : undefined}
+                    onContinue={!busy && m.id === lastAssistantId && turnUnfinished(m) ? () => continueFrom(m.id) : undefined}
+                    onOpenImage={setLightbox}
+                    votes={votes}
+                    onVote={onVote}
+                  />
+                )}
               </div>
-            ),
-          )}
+            );
+          })}
           {/* Auto-continue is waiting to pick a stopped turn back up; the user can stop it and continue by hand instead. */}
           {autoWaiting && (
             <div className="flex items-center gap-2 text-xs text-amber-300/90">
@@ -1238,12 +1314,43 @@ export function ChatPage({ active }: { active: boolean }) {
             </div>
           )}
           {queue.map((q) => (
-            <div key={q.id} className="ml-auto w-fit max-w-[80%] opacity-60">
-              <div className="whitespace-pre-wrap rounded-2xl border border-dashed border-indigo-500/40 px-4 py-2 text-sm text-slate-200">{q.text || (q.files.length ? `(${q.files.map((f) => f.name).join(', ')})` : `(${q.images.length} picture${q.images.length > 1 ? 's' : ''})`)}</div>
-              <div className="mt-0.5 flex justify-end gap-2 text-[11px] text-slate-500">
+            <div key={q.id} className={`ml-auto max-w-[80%] ${queueEdit?.id === q.id ? 'w-[min(42rem,90%)]' : 'w-fit opacity-60'}`}>
+              {queueEdit?.id === q.id ? (
+                <div className="space-y-1.5 rounded-2xl border border-indigo-500/50 bg-[#0d1117] p-2">
+                  <textarea
+                    className="input min-h-11 w-full resize-none py-2 text-sm"
+                    value={queueEdit.text}
+                    autoFocus
+                    aria-label="Edit the waiting message"
+                    onChange={(e) => setQueueEdit({ id: q.id, text: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setQueueEdit(null);
+                      else if (e.key === 'Enter' && !e.shiftKey && !phone) {
+                        e.preventDefault();
+                        saveQueued();
+                      }
+                    }}
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button type="button" className="btn-ghost h-9 px-3 text-sm" onClick={() => setQueueEdit(null)}>
+                      Cancel
+                    </button>
+                    <button type="button" className="btn h-9 px-3 text-sm" disabled={!queueEdit.text.trim() && !q.images.length && !q.files.length} onClick={saveQueued}>
+                      Save
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="whitespace-pre-wrap rounded-2xl border border-dashed border-indigo-500/40 px-4 py-2 text-sm text-slate-200">{q.text || (q.files.length ? `(${q.files.map((f) => f.name).join(', ')})` : `(${q.images.length} picture${q.images.length > 1 ? 's' : ''})`)}</div>
+              )}
+              <div className="mt-0.5 flex items-center justify-end gap-2 text-[11px] text-slate-500">
                 waiting — goes out when the answer above is done
+                <button type="button" className={`hover:text-slate-200 ${phone ? 'h-8 px-1' : ''}`} title="Change this message before it goes out" aria-label="Edit waiting message" onClick={() => setQueueEdit({ id: q.id, text: q.text })}>
+                  ✏️
+                </button>
                 <button
-                  className="hover:text-red-300"
+                  className={`hover:text-red-300 ${phone ? 'h-8 px-1' : ''}`}
+                  aria-label="Remove waiting message"
                   onClick={() => {
                     setQueue((l) => l.filter((x) => x.id !== q.id));
                     if (current) void unqueueMessage(current.id, q.id).then((r) => setQueue(r.queue)).catch(() => undefined);
@@ -1264,6 +1371,22 @@ export function ChatPage({ active }: { active: boolean }) {
           }}
           className="shrink-0 border-t border-[#30363d] p-2"
         >
+          {boxEdit && (
+            <div className="mb-2 flex items-center gap-2 rounded-md border border-indigo-500/40 bg-indigo-600/10 px-2 py-1 text-xs text-slate-300" data-testid="box-edit">
+              <span className="min-w-0 flex-1">✏️ Editing your last message — {busy ? 'Save stops the answer and' : 'Save'} replaces it (pictures and files stay; the old answer is kept as an earlier version).</span>
+              <button
+                type="button"
+                className={`shrink-0 rounded px-2 hover:bg-[#21262d] ${phone ? 'h-8' : 'py-0.5'}`}
+                onClick={() => {
+                  setBoxEdit(null);
+                  onType('');
+                }}
+                aria-label="Cancel editing"
+              >
+                ✕
+              </button>
+            </div>
+          )}
           {pending.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-2">
               {pending.map((p) => (
@@ -1353,6 +1476,21 @@ export function ChatPage({ active }: { active: boolean }) {
                 } else if (e.key === 'Enter' && slash) {
                   e.preventDefault();
                 } else if (e.key === 'Escape' && menu) setMenu(null);
+                else if (e.key === 'Escape' && boxEdit) {
+                  setBoxEdit(null);
+                  onType('');
+                } else if (e.key === 'ArrowUp' && !input && !pending.length && !pendingFiles.length && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+                  // R77: ↑ in an empty box opens your last message for editing (like Claude/ChatGPT).
+                  const last = lastEditable(messages);
+                  if (last) {
+                    e.preventDefault();
+                    setViewVer((v) => {
+                      const { [last.id]: _drop, ...rest } = v;
+                      return rest;
+                    });
+                    setEditingId(last.id);
+                  }
+                }
               }}
               autoFocus={!phone}
             />
@@ -1404,7 +1542,7 @@ export function ChatPage({ active }: { active: boolean }) {
               </button>
             )}
             <button className={`btn h-11 shrink-0 ${phone ? 'ml-auto px-4' : 'px-5'}`} disabled={!input.trim() && !pending.length && !pendingFiles.length}>
-              {busy ? 'Queue' : 'Send'}
+              {boxEdit ? 'Save' : busy ? 'Queue' : 'Send'}
             </button>
           </div>
         </form>

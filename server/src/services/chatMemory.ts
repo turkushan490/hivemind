@@ -111,6 +111,47 @@ export function knownLines(userId: string, lock: 'locked' | 'unlocked'): string[
   return readableSpaces(lock).flatMap((s) => listFacts(userId, s).flatMap((f) => [f.name, ...f.body.split('\n')].map((l) => l.trim()).filter(Boolean)));
 }
 
+/**
+ * R77: takes back facts the code caught from a message version that was edited away (the "Saved to memory: …" lines of
+ * its answers), so an edited message never leaves its old facts next to the new ones. `line` may end in "…" (the chat
+ * line was shortened): then it matches the start. Removes the newest matching dated line once per item. Returns how many.
+ */
+export function forgetCaughtLines(userId: string, space: ChatMemorySpace, items: { file: string; line: string }[]): number {
+  let n = 0;
+  const byFile = new Map<string, string[]>();
+  for (const it of items) byFile.set(it.file, [...(byFile.get(it.file) ?? []), it.line]);
+  for (const [file, wanted] of byFile) {
+    let fact: ChatMemoryFact | undefined;
+    try {
+      fact = readFact(userId, space, file);
+    } catch {
+      continue;
+    }
+    if (!fact) continue;
+    const lines = fact.body.split('\n');
+    let changed = false;
+    for (const w of wanted) {
+      const cut = w.endsWith('…');
+      const want = (cut ? w.slice(0, -1) : w).replace(/\s+/g, ' ').trim();
+      if (!want) continue;
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const text = lines[i].replace(/^- \d{4}-\d{2}-\d{2}: /, '').trim();
+        if (cut ? text.startsWith(want) : text === want) {
+          lines.splice(i, 1);
+          changed = true;
+          n++;
+          break;
+        }
+      }
+    }
+    if (!changed) continue;
+    const body = lines.filter((l) => l.trim()).join('\n');
+    if (body) saveFact(userId, space, { name: fact.name, description: fact.description, body, file });
+    else forgetFact(userId, space, file);
+  }
+  return n;
+}
+
 /** At most this many dated lines per kind file: the oldest go first. */
 const MAX_LINES = 80;
 

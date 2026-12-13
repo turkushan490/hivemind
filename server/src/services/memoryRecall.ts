@@ -15,6 +15,7 @@ import { db, getSetting, setSetting } from '../db/index.js';
 import { listFacts, readableSpaces, type ChatMemorySpace } from './chatMemory.js';
 import { listArchived } from './chatArchive.js';
 import { memoryRoot, type Space } from './memoryFiles.js';
+import { prefsForMessage } from '../agent/picturePrefs.js';
 
 type Lock = 'locked' | 'unlocked';
 
@@ -465,10 +466,14 @@ export async function recallMemories(userId: string, lock: Lock, message: string
       byFile.set(f, [...(byFile.get(f) ?? []), d]);
     }
     for (const [f, list] of byFile) {
-      const text = list
-        .map((d) => d.text)
-        .slice(-12)
-        .join('\n');
+      // R75: another subject's name, prompt and LoRA stay out of this picture turn (the model and settings carry over).
+      const text = prefsForMessage(
+        list
+          .map((d) => d.text)
+          .slice(-12)
+          .join('\n'),
+        message,
+      );
       add({ ...list[0], key: `${f}#prefs`, text, date: list.at(-1)!.date }, 'pictures', 1);
       for (const d of list) used.add(d.key);
     }

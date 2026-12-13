@@ -40,8 +40,16 @@ export function hasOthers(text: string | undefined): boolean {
 
 /** R71: the reference tags a new picture must have: what the character looks like, never the scene of the references. */
 export function characterTags(common: CommonTag[], o: { others?: boolean } = {}): CommonTag[] {
-  return common.filter((t) => t.character || (!isSceneTag(t.tag) && (!isCountTag(t.tag) || (!o.others && (t.tag === 'solo' || t.tag === 'no_humans')))));
+  return common.filter((t) => t.character || (!isSceneTag(t.tag) && !isStyleTag(t.tag) && (!isCountTag(t.tag) || (!o.others && (t.tag === 'solo' || t.tag === 'no_humans')))));
 }
+
+/**
+ * R75: tags of the drawing STYLE, not of the character ("realistic", "photorealistic", "anime coloring", "3d"): the
+ * references' style is never required of a picture ('missing "realistic"' failed a picture on references of the wrong
+ * subject). What the user asked for decides the style.
+ */
+const STYLE = /^(?:realistic|photorealistic|photo-referenced|hyperrealistic|anime_coloring|anime_screencap|official_style|3d|cgi|blender_\(medium\)|chibi|pixel_art|oekaki|flat_color|cel_shading|lineart|painting_\(medium\)|watercolor_\(medium\)|oil_painting_\(medium\)|acrylic_paint_\(medium\)|digital_media_\(medium\)|marker_\(medium\)|pencil_\(medium\)|colored_pencil_\(medium\)|cosplay|photo_background|film_grain|retro_artstyle|1990s_\(style\)|1980s_\(style\)|cover|game_cg|realistic_\w+)$/;
+export const isStyleTag = (t: string) => STYLE.test(t);
 
 /** Tags that make a picture wrong whatever was asked. */
 const FAULTS: [RegExp, string][] = [

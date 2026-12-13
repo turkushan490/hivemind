@@ -3857,7 +3857,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             let add: { name: string; triggers: string[] } | undefined = d.installed;
             if (add) o.note(add.name === d.lora ? `${d.subject}: adding its LoRA ${sh(add.name)} too (every named character gets its LoRA)` : `${d.subject} LoRA ${sh(d.lora)} is ${d.loraFamily} — using the installed ${d.family} one: ${sh(add.name)}`);
             else if (deps.downloadLora) {
-              o.note(`${d.subject} LoRA is ${d.loraFamily} — installing a ${d.family} one: looking on Civitai and Hugging Face (.safetensors only)…`);
+              o.note(`${d.subject} LoRA is ${d.loraFamily} — installing ${/^[aeiou]/i.test(d.family) ? 'an' : 'a'} ${d.family} one: looking on Civitai and Hugging Face (.safetensors only)…`);
               const got = await deps.downloadLora(ownerId, { subject: d.subject, family: d.family, sfw, signal }).catch((e: Error) => {
                 o.note(`Could not get a ${d.family} LoRA for ${d.subject}: ${e.message}`, true);
                 return undefined;

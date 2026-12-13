@@ -2027,9 +2027,11 @@ describe('chat agent — understanding and open-ended steps', () => {
     };
     const broken: AgentTool[] = [{ def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } }, label: () => 'Writing', run: async () => { throw new Error('disk full'); } }];
     const evs = await turn('build a site', deps({ stream, tools: () => broken }));
-    expect(evs.some((e) => e.type === 'watch' && /No progress 3 steps in a row/.test(e.note))).toBe(true);
+    // R86: 3 failed calls in a row are 3 mistakes: it stops, says why (with the latest error) and asks.
+    expect(evs.some((e) => e.type === 'watch' && /3 mistakes in a row \(3 tool calls that failed\).*disk full/.test(e.note))).toBe(true);
     expect(reqs.filter((r) => r.tools?.length)).toHaveLength(3);
-    expect(String(reqs.at(-1)!.messages.at(-1)!.content)).toMatch(/no progress in your last 3 steps/);
+    expect(String(reqs.at(-1)!.messages.at(-1)!.content)).toMatch(/Your last 3 tool calls went wrong/);
+    expect(evs.some((e) => e.type === 'ask' && e.buttons.join('|') === 'Try another approach|Stop')).toBe(true);
     expect(done(evs).message.text).toContain('I got stuck');
   });
 

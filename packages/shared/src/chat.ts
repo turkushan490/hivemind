@@ -129,6 +129,8 @@ export interface ChatTurnMessage {
     versions?: MessageVersion[];
     /** R77: when it was last edited. */
     editedAt?: string;
+    /** R86: how the turn ended, with the reason (shown under the answer; never a silent end). */
+    ending?: TurnEnding;
   };
 }
 
@@ -178,6 +180,42 @@ export const RESTART_STOP = 'Stopped: HiveMind restarted while this answer was b
  */
 export function asksUser(m: { meta?: ChatTurnMessage['meta']; events?: ChatEvent[] }): boolean {
   return !!m.meta?.buttons?.length || (m.events ?? []).some((e) => e.type === 'ask' && !!(e as { buttons?: string[] }).buttons?.length);
+}
+
+/** R86: every turn ends typed: done / needs_user / stuck / budget / stopped / error, with a reason. */
+export type TurnEndKind = 'done' | 'needs_user' | 'stuck' | 'budget' | 'stopped' | 'error';
+export interface TurnEnding {
+  kind: TurnEndKind;
+  reason: string;
+}
+
+const clipReason = (t: string) => {
+  const s = t.replace(/\s+/g, ' ').trim();
+  return s.length > 200 ? `${s.slice(0, 199)}…` : s;
+};
+
+/** R86: how a saved assistant turn ended, from its meta and events. */
+export function turnEnding(m: { text?: string; meta?: ChatTurnMessage['meta']; events?: ChatEvent[] }): TurnEnding {
+  const meta = m.meta ?? {};
+  const events = m.events ?? [];
+  const watch = (re: RegExp) => events.find((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch' && re.test(e.note));
+  const by = { user: 'you pressed Stop', 'new-message': 'a new message came in', link: 'the shared link was cut off', edit: 'the message was edited' } as const;
+  if (meta.error === RESTART_STOP) return { kind: 'stopped', reason: 'HiveMind restarted' };
+  if (meta.userStopped || meta.stoppedBy) return { kind: 'stopped', reason: meta.stoppedBy ? by[meta.stoppedBy] : 'you pressed Stop' };
+  if (meta.error) return { kind: /^stopped\b/i.test(meta.error) ? 'stopped' : 'error', reason: clipReason(meta.error) };
+  const budget = watch(/^(?:Job \d+: )?Used all \d+ tool steps/);
+  if (budget) return { kind: 'budget', reason: clipReason(budget.note.replace(/^Job \d+: /, '')) };
+  const left = watch(/^(?:Job \d+: )?Not finished: /);
+  if (meta.stuck || left) {
+    const why = meta.stuckPlan?.cause ?? left?.note.replace(/^(?:Job \d+: )?Not finished: /, '').replace(/ — ▶ Continue picks it up$/, '');
+    return { kind: 'stuck', reason: clipReason(why || 'it could not finish') };
+  }
+  const ask = [...events].reverse().find((e): e is Extract<ChatEvent, { type: 'ask' }> => e.type === 'ask');
+  if (meta.buttons?.length || ask) return { kind: 'needs_user', reason: clipReason(ask?.question || 'it asks you to pick') };
+  const tools = events.filter((e) => e.type === 'tool' && e.status === 'done').length;
+  const pics = events.filter((e) => e.type === 'image').length;
+  const did = [tools && `${tools} tool step${tools > 1 ? 's' : ''}`, pics && `${pics} picture${pics > 1 ? 's' : ''}`].filter(Boolean).join(', ');
+  return { kind: 'done', reason: did ? `finished (${did})` : 'answered' };
 }
 
 export function turnUnfinished(m: { role?: string; text?: string; images?: string[]; meta?: ChatTurnMessage['meta']; events?: ChatEvent[] }): string | undefined {

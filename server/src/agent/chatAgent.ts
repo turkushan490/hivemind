@@ -16,7 +16,7 @@ import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, Chat
 import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished, votesOf } from '@hivemind/shared';
 import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
-import { findModel, isPhotoModel, latestNamedModel, loraSubject, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
+import { checkpointFor, droppedCharacters, findModel, isPhotoModel, latestNamedModel, loraSubject, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
 import { cardLookTags, cardNote, cardText, cardTriggers, dropClashes, fixFromCard, styleWithCards, type LoraCard } from './loraCard.js';
 import { commonTags, echoesPrompt, hasOthers, judgeLocal, promptFromTags, refsRelated, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
 import { givenWhyText, pictureChoice, referenceName, sameModel, type GivenWhy, type StyleSource } from './modelPriority.js';
@@ -45,6 +45,7 @@ import {
   WANTS_NEW_PICTURES,
 } from './pictureRecipe.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
+import { ARG_ERROR, CallLoops, checkArgs, Mistakes, Reflections, repairedArgs, repairPrompt, trimToolOutput } from './agentLoop.js';
 import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from './writtenChoices.js';
 import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
 import { recallBlock } from '../services/recallBlock.js';
@@ -230,7 +231,7 @@ export interface ChatAgentDeps {
    * The checker's turn on the GPU: the GPU lock (waiting at most waitMs, never interrupting ComfyUI jobs that are not
    * ours), ComfyUI frees its memory, the checker loads on the GPU; release() unloads it (keep_alive 0) for ComfyUI.
    */
-  checkerTurn?(ownerId: string, modelId: string, o: { signal: AbortSignal; waitMs: number; note: (t: string) => void }): Promise<CheckerTurn>;
+  checkerTurn?(ownerId: string, modelId: string, o: { signal: AbortSignal; waitMs: number; note: (t: string) => void; live?: (t: string) => void; foreignMs?: number }): Promise<CheckerTurn>;
   /** How long a picture check waits for the GPU before it asks the user (default 10 minutes). */
   gpuWaitMs?: number;
   /** Make pictures from prompts (reference = keep that character). */
@@ -2449,6 +2450,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
   let pictureRetry: NonNullable<ChatTurnMessage['meta']>['pictureRetry'];
   // The agent asked the user itself (ask_user): the question's choices go on the final message.
   let askedUser: { question: string; buttons: string[] } | undefined;
+  // R85: a character drawn without its LoRA (none in the checkpoint's family): the user picks how, with buttons.
+  let loraQuestion: { question: string; buttons: string[] } | undefined;
   // R70: the models that fit the last picture ask (best first): "Try another model" names the next ones.
   let lastFits: import('./chatImages.js').PictureStyle[] = [];
   /** The retry button with the real models it would use ("Try another model or LoRA: waiIllustrious (anime) / …"). */
@@ -3457,7 +3460,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // A long wait for the GPU still shows (and counts as) progress, so the job is not given up on while it waits.
         const since = Date.now();
         const beat = setInterval(() => note(`Still waiting for the GPU for the check — ${Math.round((Date.now() - since) / 60_000)} min…`), 60_000);
-        const t = await deps.checkerTurn(ownerId, eyes, { signal, waitMs: gpuRefused ? 30_000 : gpuWait, note: (x) => note(x) }).finally(() => clearInterval(beat));
+        // R87: a live "why it waits" line, and a job that is not ours (another app's video) is waited on ~1 min, then the
+        // user picks with buttons (keep waiting / check on the CPU / skip the check) — unless they already said "wait".
+        const t = await deps.checkerTurn(ownerId, eyes, { signal, waitMs: gpuRefused ? 30_000 : gpuWait, note: (x) => note(x), live: (x) => bgEvents.push({ type: 'status', text: x }), foreignMs: gpuAnswer === 'wait' ? gpuWait : 60_000 }).finally(() => clearInterval(beat));
         if (t.kind === 'busy') {
           gpuRefused = t.holder;
           for (const p of pics) gpuBusyPics.add(p.n);
@@ -3664,7 +3669,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let auto = candidates();
       // R78: a LoRA for the character is looked for in the family of the model the user asked for.
       const fam = auto.missingFamily ?? mainFamily(cat.loras, cat.checkpoints);
+      let triedMissing = '';
       if (auto.missing && !o.given && !o.reference && deps.downloadLora && fam && fam !== 'flux' && LORA_WORTHY.test(request)) {
+        triedMissing = auto.missing.toLowerCase();
         o.note(`No installed LoRA fits "${auto.missing}" — looking on Civitai and Hugging Face for a ${fam} LoRA (.safetensors only)…`);
         const got = await deps.downloadLora(ownerId, { subject: auto.missing, family: fam, sfw, signal }).catch((e: Error) => {
           o.note(`Could not get a LoRA for "${auto.missing}": ${e.message}`, true);
@@ -3675,6 +3682,46 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           if (got.versionId || got.modelId) cardIds.set(got.name, { ...(got.versionId && { versionId: got.versionId }), ...(got.modelId && { modelId: got.modelId }) });
           auto = candidates([...cat.loras, { name: got.name, family: got.family, triggers: got.triggers }]);
         } else if (!signal.aborted) o.note(`No ${fam} LoRA for "${auto.missing}" found on Civitai or Hugging Face`);
+      }
+      // R85: every character the request names must end up with a LoRA or a reason. One whose installed LoRA is for
+      // another family than the checkpoint that draws (Snorlax: Pony, on WAI Illustrious) gets one of the right family:
+      // an installed one, else one found and installed (Civitai + Hugging Face); none → the user picks with buttons.
+      {
+        const firstStyle = auto.list[0] ?? auto.style;
+        if (firstStyle && firstStyle.arch !== 'flux2' && !o.reference) {
+          const sh = (n: string) => n.split(/[\\/]/).pop() ?? n;
+          const dropped = droppedCharacters({ request, loras: cat.loras, model: firstStyle.model, used: (firstStyle.loras ?? []).map((l) => l.name) }).filter((d) => d.subject.toLowerCase() !== triedMissing);
+          for (const d of dropped.slice(0, 3)) {
+            if (signal.aborted) break;
+            let add: { name: string; triggers: string[] } | undefined = d.installed;
+            if (add) o.note(add.name === d.lora ? `${d.subject}: adding its LoRA ${sh(add.name)} too (every named character gets its LoRA)` : `${d.subject} LoRA ${sh(d.lora)} is ${d.loraFamily} — using the installed ${d.family} one: ${sh(add.name)}`);
+            else if (deps.downloadLora) {
+              o.note(`${d.subject} LoRA is ${d.loraFamily} — installing a ${d.family} one: looking on Civitai and Hugging Face (.safetensors only)…`);
+              const got = await deps.downloadLora(ownerId, { subject: d.subject, family: d.family, sfw, signal }).catch((e: Error) => {
+                o.note(`Could not get a ${d.family} LoRA for ${d.subject}: ${e.message}`, true);
+                return undefined;
+              });
+              if (got) {
+                o.note(`Installed LoRA ${sh(got.name)} for ${d.subject} (${(got.sizeBytes / 1024 ** 2).toFixed(0)} MB) from ${got.page}${got.triggers.length ? ` — trigger words: ${got.triggers.join(', ')}` : ''}`);
+                if (got.versionId || got.modelId) cardIds.set(got.name, { ...(got.versionId && { versionId: got.versionId }), ...(got.modelId && { modelId: got.modelId }) });
+                add = got;
+              }
+            }
+            if (add) {
+              const lora = add;
+              const withIt = (x: import('./chatImages.js').PictureStyle) => (x.model === firstStyle.model && x.arch !== 'flux2' && !(x.loras ?? []).some((l) => l.name === lora.name) ? { ...x, loras: [...(x.loras ?? []), { name: lora.name, strength: 0.8 }] } : x);
+              auto = { ...auto, list: auto.list.map(withIt), ...(auto.style && { style: withIt(auto.style) }), triggers: [...new Set([...auto.triggers, ...lora.triggers.slice(0, 2)])].filter(Boolean) };
+              continue;
+            }
+            if (signal.aborted) break;
+            const other = checkpointFor(d.loraFamily, cat.checkpoints, { request, sfw });
+            o.note(`No ${d.family} LoRA for ${d.subject} found — ${sh(firstStyle.model)} draws ${d.subject} without a LoRA (the installed ${sh(d.lora)} is ${d.loraFamily})`, true);
+            loraQuestion ??= {
+              question: `There is no ${d.family} LoRA for ${d.subject}, so ${sh(firstStyle.model)} drew ${d.subject} without one. How do you want it?`,
+              buttons: [...(other ? [`Use ${sh(other.name).replace(/\.(safetensors|ckpt)$/i, '')} with the ${d.subject} LoRA`] : []), `Keep ${sh(firstStyle.model).replace(/\.(safetensors|ckpt)$/i, '')} without a ${d.subject} LoRA`],
+            };
+          }
+        }
       }
       // R73: a model the user gave 👎 (and never 👍 again) goes to the back of the list, unless the user named it.
       if (!o.given && !askedM) {
@@ -4518,6 +4565,20 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const seenCalls = new Set<string>();
       // What each step really did (for the reason when it gets stuck).
       const tried: string[] = [];
+      // R86: the same call 3× in the turn stops that path; 3 mistakes in a row ask the user; one cap for verify loops.
+      const callLoops = new CallLoops();
+      const mistakes = new Mistakes();
+      const reflect = new Reflections();
+      const mistakeAsk = function* (step: number): Generator<ChatEvent> {
+        stuckPlan = mistakes.plan(step, tried.slice(-8));
+        stuckButtons = stuckPlan.options.map((o) => o.label);
+        const q = mistakes.question();
+        yield { type: 'watch', level: 'warn', note: `${mistakes.reason()} — asking you how to go on (latest error: ${mistakes.latest().slice(0, 160)})` };
+        const sep = answer.trim() ? '\n\n' : '';
+        answer += `${sep}${q}`;
+        yield { type: 'token', text: `${sep}${q}` };
+        yield { type: 'ask', question: q, buttons: stuckButtons };
+      };
       const roomForMore = (step: number) => {
         if (step >= limit && limit < maxSteps + 4) limit = step + 1;
         return step < limit;
@@ -4603,7 +4664,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // fills up — the output is then cut off mid tool call. 32k fits a 9B model on a 16 GB card.
         const req: ChatRequest = {
           model: stepModel,
-          messages: foldSystem(convo),
+          // R86: tool results older than the last few go to a one-line preview before every call (no model call).
+          messages: foldSystem(trimToolOutput(convo)),
           // Desk models already run with a far bigger window: asking for 32k would reload them smaller.
           ...(!/(^|\/)hivemind-desk-/i.test(stepModel) && { numCtx }),
           ...(think !== undefined && { think }),
@@ -4820,6 +4882,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           if (stepText) yield { type: 'redo', note: '' };
           runaways++;
           yield { type: 'watch', level: 'warn', note: `Step ${step}: the ${runaway} — stopped it and asked for smaller pieces (${runaways} of 2)` };
+          if (mistakes.add('model_error', `the tool call ${runaway}`)) {
+            yield* mistakeAsk(step);
+            endedClean = true;
+            break;
+          }
           if (runaways > 2) throw new Error(`${short} kept writing tool calls that did not finish (${runaway}) — the watchdog ended the answer`);
           yield { type: 'status', text: `Step ${step}: the tool call was stopped (${runaway}) — trying it again in smaller pieces…` };
           convo = [
@@ -4832,6 +4899,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (stalled) {
           stalls++;
           const mins = Math.round(stallMs / 60_000);
+          if (mistakes.add('model_error', `nothing came back for ${mins} minutes`)) {
+            yield* mistakeAsk(step);
+            endedClean = true;
+            break;
+          }
           if (stalls > 2) throw new Error(`${short} stopped responding (nothing for ${mins} minutes, ${stalls} times) — the watchdog ended the answer`);
           yield { type: 'watch', level: 'warn', note: `Step ${step} gave nothing back for ${mins} minutes — stopped that step and asked for smaller pieces (${stalls} of 2)` };
           convo = [
@@ -4842,6 +4914,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           continue;
         }
         if (brokenCall) {
+          if (mistakes.add('invalid_tool_call', brokenCall)) {
+            yield* mistakeAsk(step);
+            endedClean = true;
+            break;
+          }
           yield { type: 'status', text: `The model's tool call came out broken — trying that step again (${brokenCalls} of 3)…` };
           convo = [
             ...convo,
@@ -5006,7 +5083,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           continue;
         }
         // It wants to finish while some pictures could not be checked: check them first, never guess the outcome.
-        if (!signal.aborted && !looped && !calls.size && tools.length && checkNudges < 1 && [...uncheckedPics].some((n) => !gpuBusyPics.has(n)) && !bgJobs.some((j) => j.status === 'running') && step < limit) {
+        if (!signal.aborted && !looped && !calls.size && tools.length && checkNudges < 1 && [...uncheckedPics].some((n) => !gpuBusyPics.has(n)) && !bgJobs.some((j) => j.status === 'running') && step < limit && reflect.take('picture check')) {
           checkNudges++;
           const list = [...uncheckedPics].join(', ');
           yield { type: 'watch', level: 'warn', note: `Picture${uncheckedPics.size > 1 ? 's' : ''} ${list} could not be checked — sending the agent back to check ${uncheckedPics.size > 1 ? 'them' : 'it'} first` };
@@ -5020,7 +5097,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           continue;
         }
         // A website was made or changed but never opened in the browser, or its last test found problems: test / fix first.
-        if (!signal.aborted && !looped && !calls.size && tools.some((t) => t.def.function.name === 'test_site') && siteNudges < 3 && (siteDirty || siteProblems) && step < limit) {
+        if (!signal.aborted && !looped && !calls.size && tools.some((t) => t.def.function.name === 'test_site') && siteNudges < 3 && (siteDirty || siteProblems) && step < limit && reflect.take(siteDirty ? 'site test' : 'site fix')) {
           siteNudges++;
           const why = siteDirty ? 'the website was changed but not tested in the browser' : 'the last browser test found problems';
           yield { type: 'watch', level: 'warn', note: `Not done: ${why} — sending the agent back to ${siteDirty ? 'test' : 'fix'} it` };
@@ -5050,7 +5127,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
         }
         // It wants to finish while pictures failed their check and were never remade: send it back to remake them.
-        if (!signal.aborted && !looped && !calls.size && tools.length && remakeNudges < 2 && wrongPics.size && !bgJobs.some((j) => j.status === 'running') && step < limit) {
+        if (!signal.aborted && !looped && !calls.size && tools.length && remakeNudges < 2 && wrongPics.size && !bgJobs.some((j) => j.status === 'running') && step < limit && reflect.take('picture remake')) {
           remakeNudges++;
           const list = [...wrongPics.entries()].map(([n, why]) => `- picture ${n}: ${why}`).join('\n');
           yield { type: 'watch', level: 'warn', note: `${wrongPics.size} picture${wrongPics.size > 1 ? 's' : ''} failed the check and ${wrongPics.size > 1 ? 'were' : 'was'} not remade — sending the agent back to remake ${wrongPics.size > 1 ? 'them' : 'it'}` };
@@ -5065,6 +5142,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           answer = '';
           yield { type: 'redo', note: 'pictures failed their check — remaking them first' };
           continue;
+        }
+        {
+          // R86 item 8: every verify loop shares one cap per turn — when it is reached, the reason is said, never a silent end.
+          const capped = reflect.capNote();
+          if (capped) {
+            yield { type: 'watch', level: 'warn', note: `Verify cap: ${capped}` };
+            if (!leftOver) leftOver = capped;
+          }
         }
         // The answer only promises more work ("I'll check the pictures, then…") or writes a tool call as text: nothing
         // happens after a final answer, so it is told to do it now (twice at most), with a step or two more if needed.
@@ -5144,21 +5229,61 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             /* bad JSON: the tool says what it misses */
           }
           const tool = toolByName.get(c.name);
+          // R86 item 4: the arguments are checked against the tool's schema (plain fixes made, the rest is an error).
+          const checked = tool ? checkArgs(tool.def, args) : undefined;
+          if (checked) args = checked.args;
           const v = guard.tool(c.name, args);
-          const fixed = v.loop ? 'You already did exactly this. Do not repeat it: go on with the next step or finish.' : !tool ? `There is no tool "${c.name}".` : undefined;
-          return { c, args, tool, fixed, name: tool && fixed === undefined ? tool.label(args) : '' };
+          // R86 item 2: the same call 3× in this turn (not only in a row) — that path is stopped, with the reason.
+          const again = v.loop ? undefined : callLoops.hit(c.name, args);
+          const fixed = v.loop
+            ? 'You already did exactly this. Do not repeat it: go on with the next step or finish.'
+            : again
+              ? `Not run: ${again}. That path is closed — do not call it again. Use the results you already have, try something else, or finish.`
+              : !tool
+                ? `There is no tool "${c.name}". The tools are: ${[...toolByName.keys()].join(', ')}.`
+                : undefined;
+          return { c, args, tool, fixed, again, argError: checked?.error, repaired: false, name: tool && fixed === undefined ? tool.label(args) : '' };
         });
+        for (const j of jobs) if (j.again) yield { type: 'watch', level: 'warn', note: `Loop: ${j.again} — stopped that path` };
         const runnable = jobs.filter((j) => j.fixed === undefined);
         const paths = runnable.map((j) => `${String(j.args.project ?? '')}|${String(j.args.path ?? '')}`);
         const together = runnable.length > 1 && !runnable.some((j) => j.c.name === 'create_project') && new Set(paths).size === paths.length;
         if (together) yield { type: 'status', text: `Running ${runnable.length} tool calls at the same time…` };
         const began = new Map<(typeof jobs)[number], number>();
+        // R86 item 5: a call that failed on its ARGUMENTS gets one small focused repair call (only the tool, its schema, the
+        // arguments and the error), then runs once more.
+        const repairArgs = async (j: (typeof jobs)[number], error: string): Promise<Record<string, unknown> | undefined> => {
+          try {
+            const p = repairPrompt(j.tool!.def, j.args, error);
+            const raw = await collect(deps, ownerId, stepModel, { model: stepModel, json: true, think: false, temperature: 0, maxTokens: 400, messages: [{ role: 'system', content: p.system }, { role: 'user', content: p.user }] }, signal);
+            const got = repairedArgs(raw, j.args);
+            const ck = got && checkArgs(j.tool!.def, got);
+            return ck && !ck.error ? ck.args : undefined;
+          } catch {
+            return undefined;
+          }
+        };
         const runOne = async (j: (typeof jobs)[number]) => {
           if (!began.has(j)) began.set(j, Date.now());
           try {
+            if (j.argError) throw new Error(j.argError);
             return { ok: true as const, r: await j.tool!.run(j.args, signal) };
           } catch (e) {
             if (signal.aborted) throw e;
+            const why = errText(e);
+            if (ARG_ERROR.test(why)) {
+              const fixedArgs = await repairArgs(j, why);
+              if (fixedArgs && !signal.aborted) {
+                j.args = fixedArgs;
+                j.repaired = true;
+                try {
+                  return { ok: true as const, r: await j.tool!.run(fixedArgs, signal) };
+                } catch (e2) {
+                  if (signal.aborted) throw e2;
+                  return { ok: false as const, e: e2 as Error };
+                }
+              }
+            }
             return { ok: false as const, e: e as Error };
           }
         };
@@ -5181,10 +5306,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const all = await Promise.all(runnable.map(runOne));
           runnable.forEach((j, i) => outcomes.set(j, all[i]));
         }
+        let mistakeHit = false;
         for (const j of jobs) {
           let result: string;
-          if (j.fixed !== undefined) result = j.fixed;
-          else {
+          if (j.fixed !== undefined) {
+            result = j.fixed;
+            if (!j.tool && mistakes.add('invalid_tool_call', `There is no tool "${j.c.name}"`)) mistakeHit = true;
+          } else {
             if (!together) {
               began.set(j, Date.now());
               yield { type: 'tool', name: j.name, status: 'start', at: Date.now() };
@@ -5194,6 +5322,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             const o = outcomes.get(j) ?? (await runOne(j));
             if (o.ok) {
               toolsRan++;
+              mistakes.ok();
+              if (j.repaired) yield { type: 'watch', level: 'info', note: `${j.c.name} failed on its arguments — one small repair call fixed them and it ran again` };
               if (j.c.name === 'make_pictures') pictureCalls++;
               // R35: a model that really called a tool is no "cannot call tools" model any more (one bad turn put the
               // 9B on that list for good, and every later chat switched away from it).
@@ -5251,10 +5381,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               result = `Failed: ${why}`;
               yield { type: 'tool', name: j.name, status: 'error', detail: why, ...timeOf(j) };
               tried.push(`${j.c.name} failed: ${String(why).replace(/\s+/g, ' ').slice(0, 120)}`);
-              if (++failsInRow === 3) {
-                yield { type: 'watch', level: 'warn', note: '3 tool calls in a row failed — told it to read the errors and change its approach' };
-                nudges.push('Watchdog: your last 3 tool calls failed. Read the error messages, change your approach (other arguments or another tool), or tell the user what is blocking you.');
-              } else if (toolByName.has('todo')) nudges.push(`That step failed (${j.c.name}). Add a step to your to-do list to fix it or to try another way, then carry on.`);
+              failsInRow++;
+              // R86 item 3: 3 mistakes in a row ask the user (buttons) instead of a nudge the model ignores.
+              if (mistakes.add(j.argError ? 'invalid_tool_call' : 'tool_failed', `${j.c.name}: ${why}`)) mistakeHit = true;
+              else if (toolByName.has('todo')) nudges.push(`That step failed (${j.c.name}). Add a step to your to-do list to fix it or to try another way, then carry on.`);
             }
           }
           convo.push({ role: 'tool', content: result.slice(0, 8000), toolCallId: j.c.id, toolName: j.c.name });
@@ -5278,7 +5408,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // Background jobs still at work are progress too (it is waiting on them, not stuck).
         if (bgJobs.some((b) => b.status === 'running')) stepProgress = true;
         stale = stepProgress ? 0 : stale + 1;
-        if (stale >= 3 && step < limit && pictureOnly && !pictureCalls && !madeImages.length && pictureNudges < 3 && toolByName.has('make_pictures')) {
+        if (mistakeHit) {
+          // R86 item 3: 3 mistakes in a row: it writes what it did, then asks (buttons: another approach / stop), with
+          // the reason and the latest error.
+          stuckStop = true;
+          stuckPlan = mistakes.plan(step, tried.slice(-8));
+          stuckQuestion = mistakes.question();
+          leftOver = `${mistakes.reason()} — latest error: ${mistakes.latest()}`;
+          yield { type: 'watch', level: 'warn', note: `${mistakes.reason()} — it stops and asks you how to go on (latest error: ${mistakes.latest().slice(0, 160)})` };
+        } else if (stale >= 3 && step < limit && pictureOnly && !pictureCalls && !madeImages.length && pictureNudges < 3 && toolByName.has('make_pictures')) {
           // R61: a picture ask going round in circles (searching, reading the project, checking a picture that does not
           // exist) is sent to the one step that matters, instead of ending "Stuck at step 17" with nothing made.
           stale = 0;
@@ -5309,7 +5447,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             role: 'user',
             content:
               stuckStop
-                ? `You made no progress in your last 3 steps. Do NOT call tools. Write the final answer for the user now: what you really did (only what the tool results show), where you got stuck and why. ${
+                ? `${mistakeHit ? `Your last ${mistakes.count} tool calls went wrong (${mistakes.reason()}; latest error: ${mistakes.latest()}).` : 'You made no progress in your last 3 steps.'} Do NOT call tools. Write the final answer for the user now: what you really did (only what the tool results show), where you got stuck and why. ${
                     stuckPlan
                       ? `Then ask ONE short question about how to go on. Do NOT list options: the user gets these buttons under your answer: ${stuckPlan.options.map((o) => `"${o.label}"`).join(', ')}.`
                       : 'Then ask ONE short question about how to go on, with its 2-3 options as a short numbered list right above the question (they become buttons the user taps). Name real things in the options (the real model, file or step), never "a different model" alone.'
@@ -5386,6 +5524,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'token', text: `${answer.trim() === torn ? '' : '\n\n'}${torn}` };
           yield { type: 'ask', question: torn, buttons: DISAGREE_CHOICES };
         }
+      }
+      if (loraQuestion && !stuckButtons && !askedUser && !signal.aborted) {
+        const q = loraQuestion;
+        const sep = answer.trim() ? '\n\n' : '';
+        askedUser = q;
+        answer += `${sep}${q.question}`;
+        yield { type: 'token', text: `${sep}${q.question}` };
+        yield { type: 'ask', question: q.question, buttons: q.buttons };
       }
       stats = stat(model, t0, firstAt, outTokens, inTokens, genMs || undefined);
       if (signal.aborted) throw new Error('Stopped');
@@ -5667,6 +5813,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             yield { type: 'token', text: `${answer.trim() === torn ? '' : '\n\n'}${torn}` };
             yield { type: 'ask', question: torn, buttons: DISAGREE_CHOICES };
           }
+        }
+        if (loraQuestion && !stuckButtons && !askedUser && !signal.aborted) {
+          const q = loraQuestion;
+          const sep = answer.trim() ? '\n\n' : '';
+          askedUser = q;
+          answer += `${sep}${q.question}`;
+          yield { type: 'token', text: `${sep}${q.question}` };
+          yield { type: 'ask', question: q.question, buttons: q.buttons };
         }
       }
     }

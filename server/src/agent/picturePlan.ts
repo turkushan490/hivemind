@@ -830,3 +830,44 @@ export async function runPictureJob(
   await Promise.all(pending);
   return done();
 }
+
+/** R85: a character the request names whose installed LoRA was left out because it is made for another family. */
+export interface DroppedCharacter {
+  /** The character's name ("Snorlax"). */
+  subject: string;
+  /** The installed LoRA that was left out, and its family. */
+  lora: string;
+  loraFamily: Family;
+  /** The family of the model that draws (the LoRA to look for). */
+  family: Family;
+  /** An installed LoRA for this character that DOES run on the model (used instead of a download). */
+  installed?: LoraEntry;
+}
+
+/**
+ * R85: every character LoRA the request names by file name ("char/Snorlax.safetensors" for "… and Snorlax") that does
+ * not run on the checkpoint that draws, where no LoRA in use names that character. Each one must end up with a LoRA of
+ * the checkpoint's family or an explicit reason — never just dropped.
+ */
+export function droppedCharacters(o: { request: string; loras: LoraEntry[]; model: string; used: string[] }): DroppedCharacter[] {
+  const fam = familyOf(o.model);
+  if (fam === 'flux' || fam === 'other') return [];
+  const used = o.loras.filter((l) => o.used.includes(l.name));
+  const usedText = [...used.map((l) => `${short(l.name)} ${(l.triggers ?? []).join(' ')}`), ...o.used.map(short)].join(' ').toLowerCase();
+  const out: DroppedCharacter[] = [];
+  for (const m of matchLoras(o.request, o.loras)) {
+    if (!m.byName || HELPER.test(short(m.lora.name)) || o.used.includes(m.lora.name)) continue;
+    const words = m.words.filter((w) => short(m.lora.name).toLowerCase().includes(w));
+    if (!words.length || words.some((w) => usedText.includes(w))) continue;
+    const subject = words.map((w) => w[0].toUpperCase() + w.slice(1)).join(' ');
+    if (out.some((d) => d.subject.toLowerCase() === subject.toLowerCase())) continue;
+    // A second named character whose LoRA runs on the model but was not picked (only one main LoRA is): add it too.
+    if (loraRunsOn(m.lora.family, fam)) {
+      out.push({ subject, lora: m.lora.name, loraFamily: m.lora.family, family: fam, installed: m.lora });
+      continue;
+    }
+    const installed = o.loras.find((l) => l !== m.lora && loraRunsOn(l.family, fam) && !HELPER.test(short(l.name)) && words.every((w) => short(l.name).toLowerCase().includes(w)));
+    out.push({ subject, lora: m.lora.name, loraFamily: m.lora.family, family: fam, ...(installed && { installed }) });
+  }
+  return out;
+}

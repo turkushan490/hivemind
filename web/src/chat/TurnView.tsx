@@ -1,4 +1,4 @@
-import type { ChatEvent, ChatLevel, ChatMode, ChatStats, PictureGallery, PictureVerdictEvent, RecalledMemory, TurnTiming } from '@hivemind/shared';
+import type { ChatEvent, ChatLevel, ChatMode, ChatStats, PictureGallery, PictureVerdictEvent, RecalledMemory, TurnEnding, TurnTiming } from '@hivemind/shared';
 import { CHAT_MODES, fmtDuration, pictureGallery, tidyMarkdown } from '@hivemind/shared';
 import { GalleryCard, type OnVote, type Votes } from './GalleryCard';
 import { useState } from 'react';
@@ -23,6 +23,8 @@ interface Shaped {
   says: string[];
   ask?: { question: string; buttons: string[] };
   stats?: ChatStats;
+  /** R86: how the turn ended (typed, with the reason). */
+  ending?: TurnEnding;
   error?: string;
   /** R50: a gallery card sent as such ("list the pictures you made"). */
   gallery?: PictureGallery;
@@ -145,6 +147,7 @@ export function shape(events: ChatEvent[]): Shaped {
         if (m.meta?.buttons?.length && !s.ask) s.ask = { question: '', buttons: m.meta.buttons };
         if (m.meta?.model && !s.model) s.model = { model: m.meta.model, level: m.meta.level ?? 'normal', reason: '' };
         if (m.meta?.stats && !s.stats) s.stats = m.meta.stats;
+        if (m.meta?.ending) s.ending = m.meta.ending;
         if (m.meta?.error && !s.error) s.error = m.meta.error;
         if (!s.images.length && m.images?.length) s.images = m.images.map((p) => ({ path: p, name: p.split('/').pop() ?? p }));
         break;
@@ -235,6 +238,26 @@ export function MemoriesLine({ items, inChat = true }: { items: RecalledMemory[]
         </ul>
       )}
     </div>
+  );
+}
+
+const ENDING_LOOK: Record<TurnEnding['kind'], { icon: string; label: string; cls: string }> = {
+  done: { icon: '✓', label: 'Done', cls: 'text-emerald-400/80' },
+  needs_user: { icon: '?', label: 'Needs you', cls: 'text-sky-400' },
+  stuck: { icon: '⚠', label: 'Stuck', cls: 'text-amber-400' },
+  budget: { icon: '⏱', label: 'Out of steps', cls: 'text-amber-400' },
+  stopped: { icon: '■', label: 'Stopped', cls: 'text-slate-400' },
+  error: { icon: '✕', label: 'Error', cls: 'text-red-400' },
+};
+
+/** R86: the typed ending of a turn under its answer: done / needs you / stuck / out of steps / stopped / error. */
+export function EndingLine({ ending }: { ending: TurnEnding }) {
+  const look = ENDING_LOOK[ending.kind] ?? ENDING_LOOK.done;
+  return (
+    <span className={`min-w-0 max-w-full break-words text-[11px] ${look.cls}`} title={ending.reason} data-ending={ending.kind}>
+      {look.icon} {look.label}
+      {ending.kind !== 'done' || ending.reason !== 'answered' ? <span className="text-slate-500"> — {ending.reason}</span> : null}
+    </span>
   );
 }
 
@@ -467,8 +490,9 @@ export function TurnView({
         </div>
       )}
       {s.timing && !live && <TimingSummary timing={s.timing} />}
-      {!live && (s.text || s.stats) && (
+      {!live && (s.text || s.stats || s.ending) && (
         <div className="flex flex-wrap items-center gap-3 pt-1">
+          {s.ending && <EndingLine ending={s.ending} />}
           {s.stats && <StatsLine stats={s.stats} />}
           <span className="ml-auto flex gap-1">
             {s.text && (

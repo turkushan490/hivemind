@@ -31,7 +31,7 @@ import type { ChatAgentDeps, CheckerTurn, Picture, TurnContext, WorkflowDesign }
 import { getChatModelSettings } from './chatModelSettings.js';
 import { onlineInfo, typeTagsOf } from '../services/modelTypeTags.js';
 import { getBench } from './modelBench.js';
-import { baseUrlOf, comfyQueue, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
+import { baseUrlOf, comfyQueue, comfyQueueWhy, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
 import { sameModel } from '../events/runs.js';
 import { findAndDownloadLora } from './loraDownload.js';
 import { loraCardFor } from './loraCardStore.js';
@@ -258,7 +258,7 @@ export const checkPicturesOf = (ownerId: string, batch: Parameters<typeof checkP
  * ComfyUI runs jobs that are not ours (never interrupt them), let ComfyUI free its memory, load the checker on the GPU
  * with a short keep_alive and make sure it really is on the GPU. release() unloads it (keep_alive 0) and frees the lock.
  */
-async function checkerTurn(ownerId: string, modelId: string, o: { signal: AbortSignal; waitMs: number; note: (t: string) => void }): Promise<CheckerTurn> {
+async function checkerTurn(ownerId: string, modelId: string, o: { signal: AbortSignal; waitMs: number; note: (t: string) => void; live?: (t: string) => void; foreignMs?: number }): Promise<CheckerTurn> {
   const split = splitModelId(modelId);
   if (!split) return { kind: 'none' };
   const user = need(ownerId);
@@ -272,6 +272,10 @@ async function checkerTurn(ownerId: string, modelId: string, o: { signal: AbortS
   const timer = setTimeout(stop, o.waitMs);
   const holder = hostBusy(provider.hostKey) ? (hostHolder(provider.hostKey) ?? 'another job') : undefined;
   if (holder) o.note(`Waiting for the GPU — ${holder} is using it…`);
+  // R87: a live line while it waits: who holds the GPU and for how long (never a silent wait).
+  const asked = Date.now();
+  const waited = () => `${Math.round((Date.now() - asked) / 1000)} s`;
+  const tick = o.live ? setInterval(() => o.live!(`⏳ The picture check waits for the GPU — ${hostHolder(provider.hostKey) ?? holder ?? 'another job'} is using it (waited ${waited()})`), 5000) : undefined;
   let release: (() => void) | undefined;
   try {
     release = await holdHost(provider.hostKey, { signal: ctl.signal, label: 'Picture check', model: `checker:${modelId}` });
@@ -280,6 +284,7 @@ async function checkerTurn(ownerId: string, modelId: string, o: { signal: AbortS
     return { kind: 'busy', holder: holder ?? 'another job' };
   } finally {
     clearTimeout(timer);
+    clearInterval(tick);
     o.signal.removeEventListener('abort', stop);
   }
   const give = release;
@@ -290,13 +295,17 @@ async function checkerTurn(ownerId: string, modelId: string, o: { signal: AbortS
     const sameGpu = !!comfy && comfy.hostKey === provider.hostKey;
     if (sameGpu) {
       let told = false;
+      const foreignSince = Date.now();
       for (;;) {
-        const jobs = await comfyQueue(comfyId);
-        if (!jobs) break;
+        const why = await comfyQueueWhy(comfyId);
+        const jobs = why ? why.running + why.pending : 0;
+        if (!why || !jobs) break;
         if (o.signal.aborted) throw new Error('Stopped');
-        if (Date.now() > until) {
+        o.live?.(`⏳ The picture check waits: ${why.line} (waited ${waited()})`);
+        // R87: a job that is not ours (a video from another app…): after about a minute the user decides (buttons).
+        if (Date.now() > until || Date.now() - foreignSince > (o.foreignMs ?? o.waitMs)) {
           give();
-          return { kind: 'busy', holder: `ComfyUI is running ${jobs} job${jobs > 1 ? 's' : ''} that ${jobs > 1 ? 'are' : 'is'} not ours` };
+          return { kind: 'busy', holder: why.foreign ? why.line.split(';')[0] : `ComfyUI is running ${jobs} job${jobs > 1 ? 's' : ''} that ${jobs > 1 ? 'are' : 'is'} not ours` };
         }
         if (!told) o.note(`ComfyUI is running ${jobs} job${jobs > 1 ? 's' : ''} that ${jobs > 1 ? 'are' : 'is'} not ours — waiting for ${jobs > 1 ? 'them' : 'it'}, never interrupting…`);
         told = true;

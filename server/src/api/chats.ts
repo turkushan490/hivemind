@@ -1,7 +1,7 @@
 // HiveMind Chat API (own chat, not HiveBot): the chat list, one chat with its messages, and the streaming turn
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
 import type { Chat, ChatArtifact, ChatEvent, ChatFile, ChatTurnMessage } from '@hivemind/shared';
-import { CHAT_FILE_MAX, CHAT_FILES_PER_MESSAGE, createStamper, isStopMessage, turnTiming } from '@hivemind/shared';
+import { CHAT_FILE_MAX, CHAT_FILES_PER_MESSAGE, createStamper, isStopMessage, turnEnding, turnTiming } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { agentHistory, backgroundJobsEndedAt, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, stopChatWork, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
 import { RESTART_STOP } from '@hivemind/shared';
@@ -216,7 +216,7 @@ export function closeInterruptedTurns(load?: (key: string) => { tools: { label: 
         ...tools.map((t): ChatEvent => ({ type: 'tool', name: t.label, status: 'done', ...(t.link && { link: t.link }) })),
         { type: 'error', message: RESTART_STOP },
       ];
-      appendMessage(d.ownerId, d.chatId, { role: 'assistant', text: '', meta: { error: RESTART_STOP }, events });
+      appendMessage(d.ownerId, d.chatId, { role: 'assistant', text: '', meta: { error: RESTART_STOP, ending: { kind: 'stopped', reason: 'HiveMind restarted' } }, events });
       n++;
     } catch (e) {
       logError({ source: 'server', message: `Marking a chat turn cut off by the restart: ${(e as Error).message}` });
@@ -328,6 +328,8 @@ export async function streamTurn(
       else events.push(ev.type === 'token' || ev.type === 'thinking' ? { ...ev } : ev);
       if (ev.type === 'model') live.set({ model: ev.model, state: 'writing' });
       else if (ev.type === 'agent') live.set({ state: ev.phase === 'tools' ? 'calling a tool' : ev.phase === 'loading' ? 'loading the model' : ev.phase === 'writing' ? 'writing' : 'thinking' });
+      // R87: a wait with its reason ("⏳ … waits: ComfyUI is busy with another job — a video…") shows in Activity too.
+      else if ((ev.type === 'status' && ev.text.startsWith('⏳')) || (ev.type === 'job' && ev.detail?.startsWith('⏳'))) live.set({ state: 'waiting for the GPU', text: ev.type === 'status' ? ev.text : ev.detail ?? '' });
       else if (ev.type === 'status') live.set({ state: /picture/i.test(ev.text) ? 'calling a tool' : /load/i.test(ev.text) ? 'loading the model' : 'thinking' });
       else if (ev.type === 'token' && !hiddenTurn) live.write(ev.text);
       else if (ev.type === 'thinking' && !hiddenTurn) live.write(ev.text, true);
@@ -357,12 +359,14 @@ export async function streamTurn(
   // The answer (also a broken-off one) with its events, so it survives a reload and can be retried or continued.
   try {
     if (doneMessage) {
+      // R86: every turn ends typed (done / needs_user / stuck / budget / stopped / error) with its reason.
+      const endMeta = { ...doneMessage.meta, ...(userStops.has(controller) && { userStopped: true }), ...(stopBy.has(controller) && { stoppedBy: stopBy.get(controller) }) };
       const saved = appendMessage(user.id, chat.id, {
         id: doneMessage.id,
         role: 'assistant',
         text: doneMessage.text,
         ...(doneMessage.images?.length && { images: doneMessage.images }),
-        ...((doneMessage.meta || userStops.has(controller)) && { meta: { ...doneMessage.meta, ...(userStops.has(controller) && { userStopped: true }), ...(stopBy.has(controller) && { stoppedBy: stopBy.get(controller) }) } }),
+        meta: { ...endMeta, ending: turnEnding({ text: doneMessage.text, meta: endMeta, events }) },
         events,
       });
       savedId = saved.id;

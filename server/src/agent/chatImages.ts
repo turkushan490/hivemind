@@ -204,6 +204,55 @@ export async function comfyQueue(providerId: string): Promise<number | undefined
   return (q.queue_running?.length ?? 0) + (q.queue_pending?.length ?? 0);
 }
 
+/** R87: what ComfyUI is busy with, from its /queue answer, and where our job (by prompt id or our client id) stands. */
+export interface QueueWhy {
+  running: number;
+  pending: number;
+  /** Jobs (running or waiting) that are not from HiveMind. */
+  foreign: number;
+  /** A job that is not ours makes a video. */
+  video: boolean;
+  /** Our job's place: 0 = running, n = n-th waiting; undefined = not in the queue. */
+  ours?: number;
+  /** One line for the user: "ComfyUI is busy with another job — a video, not from HiveMind; ours is #2 in the queue". */
+  line: string;
+}
+
+const HIVEMIND_CLIENT = /^hivemind/i;
+const VIDEO_NODE = /video|vhs_|wan|hunyuan|ltxv|minimax|mochi|cogvideo|animatediff|svd/i;
+
+/** R87: read ComfyUI's /queue answer (each entry: [number, prompt_id, graph, extra_data {client_id}, outputs]). */
+export function queueWhy(q: { queue_running?: unknown[]; queue_pending?: unknown[] }, promptId?: string): QueueWhy {
+  const entry = (e: unknown) => {
+    const a = Array.isArray(e) ? e : [];
+    const graph = (a[2] && typeof a[2] === 'object' ? a[2] : {}) as Record<string, { class_type?: string }>;
+    const client = String((a[3] as { client_id?: unknown } | undefined)?.client_id ?? '');
+    return { id: String(a[1] ?? ''), number: typeof a[0] === 'number' ? a[0] : 0, ours: (!!promptId && a[1] === promptId) || false, hive: HIVEMIND_CLIENT.test(client), video: Object.values(graph).some((n) => VIDEO_NODE.test(String(n?.class_type ?? ''))) };
+  };
+  const running = (q.queue_running ?? []).map(entry);
+  const pending = (q.queue_pending ?? []).map(entry).sort((x, y) => x.number - y.number);
+  const all = [...running, ...pending];
+  const others = all.filter((e) => !e.hive);
+  const video = others.some((e) => e.video);
+  const idx = pending.findIndex((e) => e.ours);
+  const ours = running.some((e) => e.ours) ? 0 : idx >= 0 ? idx + 1 : undefined;
+  const busy = running.filter((e) => !e.ours);
+  const what = !busy.length
+    ? 'ComfyUI is free'
+    : busy.some((e) => !e.hive)
+      ? `ComfyUI is busy with another job — ${busy.some((e) => !e.hive && e.video) ? 'a video' : 'a picture or other work'}, not from HiveMind`
+      : 'ComfyUI is busy with another HiveMind picture job';
+  const place = ours === 0 ? 'ours is running now' : ours ? `ours is #${ours} in the queue` : pending.length ? `${pending.length} job${pending.length > 1 ? 's' : ''} waiting` : '';
+  return { running: running.length, pending: pending.length, foreign: others.length, video, ...(ours !== undefined && { ours }), line: [what, place].filter(Boolean).join('; ') };
+}
+
+/** R87: ComfyUI's queue with the reason, or undefined when it cannot be asked. */
+export async function comfyQueueWhy(providerId: string, promptId?: string): Promise<QueueWhy | undefined> {
+  const res = await fetch(`${baseUrlOf(providerId)}/queue`, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+  if (!res?.ok) return undefined;
+  return queueWhy((await res.json().catch(() => ({}))) as { queue_running?: unknown[]; queue_pending?: unknown[] }, promptId);
+}
+
 export interface MadeImage {
   path: string;
   name: string;
@@ -241,9 +290,15 @@ export async function makeImages(o: {
   const secs = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
   const lockAsked = Date.now();
   const holder = hostQueue(provider.hostKey).holder?.label;
+  // R87: never a silent wait — while the GPU lock is held by something else, say who holds it and for how long.
+  const lockTick = setInterval(() => {
+    const h = hostQueue(provider.hostKey).holder?.label ?? holder;
+    o.onStatus(`⏳ Waiting for the GPU — ${h ?? 'another job'} is using it (waited ${Math.round((Date.now() - lockAsked) / 1000)} s)`);
+  }, 5000);
   await withHostLock(
     provider.hostKey,
     async () => {
+      clearInterval(lockTick);
       const lockMs = Date.now() - lockAsked;
       if (lockMs >= 1000) o.onStatus(`⏱ waited ${secs(lockMs)} for the GPU lock${holder ? ` (held by ${holder})` : ''}`);
       if (!o.shareGpu) {
@@ -314,6 +369,7 @@ export async function makeImages(o: {
           const started = job.submitted;
           let times: { start?: number; end?: number } = {};
           let files: { filename: string; subfolder: string; type: string }[] = [];
+          let polls = 0;
           for (;;) {
             if (o.signal.aborted) {
               await fetch(`${base}/interrupt`, { method: 'POST' }).catch(() => {});
@@ -326,7 +382,14 @@ export async function makeImages(o: {
               'history',
             );
             const h = hist[job.id];
-            if (!h) continue;
+            if (!h) {
+              // R87: still waiting in ComfyUI's queue: say why (another job, a video not from HiveMind) and our place.
+              if (++polls % 3 === 0) {
+                const why = await comfyQueueWhy(o.settings.providerId, job.id).catch(() => undefined);
+                if (why && why.ours !== 0) o.onStatus(`⏳ Picture ${i + 1} waits: ${why.line} (waited ${Math.round((Date.now() - started) / 1000)} s)`);
+              }
+              continue;
+            }
             if (h.status?.status_str === 'error') throw new Error(`ComfyUI failed on picture ${i + 1}: ${JSON.stringify(h.status.messages ?? '').slice(-400)}`);
             files = Object.values(h.outputs ?? {}).flatMap((x) => x.images ?? []);
             if (files.length) {
@@ -358,7 +421,7 @@ export async function makeImages(o: {
       if (!o.keepLoaded) o.onStatus(`⏱ ComfyUI let go of the GPU (${secs(Date.now() - free0)})`);
     },
     { signal: o.signal, label: 'Chat pictures', model: 'comfyui' },
-  );
+  ).finally(() => clearInterval(lockTick));
   return made;
 }
 

@@ -128,7 +128,7 @@ describe('R70 — in a chat turn (4B stand-in that writes options as text)', () 
     const broken: AgentTool[] = [{ def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } }, label: () => 'Writing', run: async () => { throw new Error('disk full'); } }];
     const evs = await turn('build a site', { stream, tools: () => broken });
     const last = String(reqs.at(-1)!.messages.at(-1)!.content);
-    expect(last).toMatch(/no progress in your last 3 steps/);
+    expect(last).toMatch(/no progress in your last 3 steps|Your last 3 tool calls went wrong/);
     expect(last).not.toMatch(/2-3 numbered options\)/);
     const meta = done(evs).message.meta!;
     expect(meta.stuck).toBe(true);

@@ -1,6 +1,7 @@
 // Real wiring for the chat agent (chatAgent.ts stays pure and testable; this module holds the DB/provider imports).
 // Locked chats only ever see normal data; an unlocked chat of an unlocked owner may also use their locked skills,
 // hidden memory and hidden files — exactly like a hidden workflow's run.
+import { readdirSync } from 'node:fs';
 import { addCaught, forgetFact, knownLines, memoryIndex, readableSpaces, readFact, saveFact } from '../services/chatMemory.js';
 import { readArchived, searchArchive } from '../services/chatArchive.js';
 import { indexMemory, memorySearchSettings, recallMemories, type Embedder } from '../services/memoryRecall.js';
@@ -22,7 +23,7 @@ import { skillsForRun } from '../services/skills.js';
 import { read as readMemory, tree as memoryTree } from '../services/memoryFiles.js';
 import { getProject, listProjects, projectTree, readProjectText } from '../services/projects.js';
 import { isPictureFile } from './pictureRecipe.js';
-import { ownPath, readOwnFile, writeUnique } from '../services/files.js';
+import { mayUseFile, ownPath, readOwnFile, safePath, writeUnique } from '../services/files.js';
 import { checkPictureBatch, pictureCheckInstalled, runWorker, type GpuTurn, type PictureCheckDeps } from '../services/pictureCheck.js';
 import { downloadImages, searchImages } from '../services/imageSearch.js';
 import { isUnlocked } from '../services/unlock.js';
@@ -613,6 +614,18 @@ export function defaultChatDeps(): ChatAgentDeps {
         const user = need(ownerId);
         const got = await downloadImages(await searchImages(subject, { signal }), count, { signal });
         return got.map((g, i) => writeUnique(`chats/${chat.id}/reference-${i + 1}.${g.ext}`, g.data, user.id, { hidden: chat.lock === 'unlocked' }));
+      },
+      // R72: the references saved in this chat earlier (a later "check picture N" compares with them).
+      referenceFiles: (ownerId, chat) => {
+        const user = need(ownerId);
+        try {
+          return readdirSync(safePath(`chats/${chat.id}`))
+            .filter((f) => /^reference-\d+( \(\d+\))?\.\w+$/.test(f))
+            .map((f) => `chats/${chat.id}/${f}`)
+            .filter((p) => mayUseFile(user, p, { run: true }));
+        } catch {
+          return [];
+        }
       },
     },
     // R29: the pictures the project this chat works on already holds (the newest project in scope).

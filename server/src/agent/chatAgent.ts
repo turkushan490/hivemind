@@ -263,6 +263,8 @@ export interface ChatAgentDeps {
     check(ownerId: string, batch: PictureCheckBatch, o: { signal: AbortSignal; waitMs: number; note(t: string): void }): Promise<PictureCheckOut | { busy: string }>;
     /** A free picture search (no key) for the subject; up to `count` real pictures saved in the chat folder (their paths). */
     references?(ownerId: string, chat: Chat, subject: string, count: number, signal: AbortSignal): Promise<string[]>;
+    /** R72: the reference pictures saved in this chat's folder earlier (reference-1.png, "reference-1 (2).png" …). */
+    referenceFiles?(ownerId: string, chat: Chat): string[];
   };
   /** The checkpoints and LoRAs on ComfyUI the owner may use (for the agent's list_image_models tool). */
   imageModels?(ownerId: string): Promise<{ checkpoints: string[]; loras: string[] }>;
@@ -671,6 +673,34 @@ export function pictureCheckAsk(text: string, last?: number): { nums: number[]; 
   const more = /\b(make|draw|generate|create|render|remake|redo|fix|copy|site|page|project|use|maak|teken|opnieuw|kopieer|gebruik)\b/i.test(t.replace(/\b(?:if|of)\s+(?:it|they|ze|hij)\b[^.?!\n]*/gi, ''));
   return { nums: [...new Set(nums)].sort((a, b) => a - b), direct: !more };
 }
+/**
+ * R72: a small ask — show, list, check, a yes/no, a short question — is never code work by itself, whatever the chat did
+ * before. Short, and no build/fix/code words.
+ */
+export function smallAsk(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 160 || isCodingTask(t) || CODE_WORK.test(t)) return false;
+  if (/^(yes|no|ok|okay|sure|thanks|thank you|ja|nee|oke|top|prima|dank\w*)\b/i.test(t)) return true;
+  if (/\?\s*$/.test(t)) return true;
+  return /\b(show|list|check|recheck|look|see|what|which|how many|where|why|who|when|is|are|did|does|can|toon|laat\b[^.?!\n]{0,20}\bzien|lijst|controleer|kijk|wat|welke|hoeveel|waar|waarom)\b/i.test(t);
+}
+
+/** Tools that really change code: writing or editing files, making a project, running/testing a site. Copying a picture
+ *  into a project, linking one, listing or reading files is not code work. */
+const CODE_WRITE_TOOL = /^(write_file|write_code|replace_in_file|edit_\w+|patch_\w+|create_project|delete_\w+|test_site|bash|shell|run_\w+|execute\w*)$/i;
+
+/**
+ * R72: does the chat history keep this message a coding task? Only when the LAST assistant turn did real code work and
+ * this message continues it (not a small ask). Before, ANY earlier file/project tool made every later turn "coding"
+ * forever: one "Link to project" turned a picture chat into a deep-model chat ("check picture 26" took 20 minutes).
+ */
+export function codingFromHistory(history: { role: string; events?: { type: string; name?: string }[] }[], text: string): boolean {
+  const last = [...history].reverse().find((m) => m.role === 'assistant');
+  if (!last) return false;
+  const wrote = (last.events ?? []).some((e) => e.type === 'tool' && !!e.name && CODE_WRITE_TOOL.test(e.name));
+  return wrote && !smallAsk(text);
+}
+
 /** R61: the longest a picture turn may think in one step before it must call make_pictures. */
 export const PICTURE_THINK_MS = 60_000;
 
@@ -1262,6 +1292,40 @@ export const GPU_CHOICES = ['Wait for the GPU', 'Check on the CPU (slow)', 'Skip
 /** Reference analysis per owner + subject (shared tags), so the same subject is read once per server run. */
 const REF_CACHE = new Map<string, { paths: string[]; common: CommonTag[] }>();
 export const refKey = (ownerId: string, subject: string) => `${ownerId}:${subject.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
+
+/**
+ * R72: the reference pictures a check in a LATER turn compares with. References live only inside the turn that found
+ * them (refSet), so "check picture 26" had none, was always "in doubt" and fell to the slow vision model. They are saved
+ * in the chat folder (reference-1.png …; a second search writes "reference-1 (2).png" …): the chat's history says which
+ * subject each search was for (its "N reference pictures of X saved in the chat" notes, in order), so search k's files
+ * are the ones with suffix k. A subject the check names wins; else only when the chat searched for one subject.
+ * `files`: the reference file paths in the chat folder.
+ */
+export function savedReferences(history: { role: string; events?: { type: string; note?: string }[] }[], files: string[], hint: string): { subject: string; paths: string[] } | undefined {
+  if (!files.length) return undefined;
+  const batches: string[] = [];
+  for (const m of history) {
+    if (m.role !== 'assistant') continue;
+    for (const e of m.events ?? []) {
+      const s = e.type === 'watch' && e.note ? e.note.match(/^\d+ reference pictures of (.+?) saved in the chat\b/)?.[1] : undefined;
+      if (s) batches.push(s.trim());
+    }
+  }
+  if (!batches.length) return undefined;
+  const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !/^(pokemon|the|and|with|picture|pictures|anime|style)$/.test(w));
+  const h = ` ${hint.toLowerCase()} `;
+  let k = -1;
+  for (let i = batches.length - 1; i >= 0 && k < 0; i--) if (words(batches[i]).some((w) => new RegExp(`\\b${w}\\b`).test(h))) k = i;
+  const subjects = new Set(batches.map((b) => words(b).join(' ')));
+  if (k < 0 && subjects.size === 1) k = batches.length - 1;
+  if (k < 0) return undefined;
+  const name = (p: string) => p.split('/').pop() ?? p;
+  const suffix = (p: string) => Number(name(p).match(/^reference-\d+ \((\d+)\)\.\w+$/)?.[1] ?? (/^reference-\d+\.\w+$/.test(name(p)) ? 1 : 0));
+  let paths = files.filter((p) => suffix(p) === k + 1);
+  // The numbering did not line up (a different file type, a deleted file): one subject → all its files.
+  if (!paths.length && subjects.size === 1) paths = files.filter((p) => suffix(p) > 0);
+  return paths.length ? { subject: batches[k], paths: paths.slice(0, 12) } : undefined;
+}
 
 /** The pictures the last answer could NOT check (GPU busy): its verdict events / "NOT checked" notes, newest first out. */
 export function uncheckedPictures(last: { events?: ChatEvent[] } | undefined, pics: ChatPicture[]): ChatPicture[] {
@@ -2558,9 +2622,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       !pictureOnly &&
       !checkNums.length &&
       (isCodingTask(workText) ||
-      input.attachments.some((a) => a.kind === 'project' || a.kind === 'file' || a.kind === 'workflow') ||
+      (!smallAsk(workText) && input.attachments.some((a) => a.kind === 'project' || a.kind === 'file' || a.kind === 'workflow')) ||
       /```/.test(text) ||
-      input.history.some((m) => m.role === 'assistant' && ((m as { events?: ChatEvent[] }).events ?? []).some((e) => e.type === 'tool' && /\b(file|project|code|site|html|css|js)\b/i.test(e.name))));
+      codingFromHistory(input.history as { role: string; events?: { type: string; name?: string }[] }[], workText));
 
     // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
     // normal level, deep/ultra = hard level). The model does not jump between messages, so the chat stays consistent.
@@ -3137,6 +3201,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R53: the LoRAs each picture was drawn with (a character LoRA for the subject makes a look-alike name no fault).
     const picLoras = new Map<number, string[]>();
     for (const p of chatPictures) if (p.recipe?.loras?.length) picLoras.set(p.n, p.recipe.loras.map((l) => l.name));
+    // R72: a check in a later turn has no refSet: the references saved in this chat earlier are used (once per turn).
+    let savedRefsTried = false;
+    const loadSavedRefs = (hint: string, note: (t: string, warn?: boolean) => void) => {
+      if (savedRefsTried || refSet || !deps.pictureCheck?.referenceFiles) return;
+      savedRefsTried = true;
+      const got = savedReferences(input.history as { role: string; events?: { type: string; note?: string }[] }[], deps.pictureCheck.referenceFiles(ownerId, chat), hint);
+      if (!got) return;
+      const known = REF_CACHE.get(refKey(ownerId, got.subject));
+      refSet = { subject: got.subject, paths: got.paths, common: known?.common ?? [], prompt: known ? promptFromTags(got.subject, known.common, { sfw }) : '' };
+      note(`Comparing with the ${got.paths.length} reference pictures of ${got.subject} saved in this chat earlier`);
+    };
     const checkPicturesNow = async (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void): Promise<PictureVerdict[]> => {
       if (signal.aborted || !pics.length) return pics.map(() => ({ problems: [] }));
       if (gpuAnswer === 'skip') return pics.map(() => ({ ok: true, problems: [], skipped: true }));
@@ -3154,6 +3229,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const checkLocal = async (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void): Promise<PictureVerdict[] | undefined> => {
       const pc = deps.pictureCheck!;
       const refPic = refN ? chatPictures.find((x) => x.n === refN) : undefined;
+      if (!refPic) loadSavedRefs(`${subject} ${pics.map((p) => `${p.recipe?.subject ?? ''} ${p.prompt ?? ''}`).join(' ')}`, note);
       const refs = refPic ? [refPic.path] : refSet?.paths.length ? refSet.paths : goodRef && !pics.some((p) => p.n === goodRef!.n) ? [goodRef.path] : [];
       const text = (subject || refSet?.subject || pics[0].prompt || '').slice(0, 300);
       const plural = pics.length > 1;
@@ -3191,7 +3267,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         realProblem[i] = !!lv.real;
       });
       // In doubt: the vision model takes a second look, all of them in one turn on the GPU.
-      const second = doubt.length && deps.pictures ? await checkPicturesVision(doubt.map((i) => pics[i]), subject, refN, note) : [];
+      // R72: the second look goes to the smallest vision model first (the 27B on Q2 took 499 s and gave no verdict).
+      const eyes = doubt.length && deps.pictures && !beside ? await quickEyes() : checker;
+      if (doubt.length && eyes !== checker) note(`Second look by the faster vision model ${short(eyes)} (smaller than ${short(checker)})`);
+      const second = doubt.length && deps.pictures ? await checkPicturesVision(doubt.map((i) => pics[i]), subject, refN, note, eyes) : [];
       // The bands from Settings → Picture check (good from "pass", wrong under "doubt"): never a number of its own here
       // (a hardcoded 70 let a 75% picture through while the user's bar was higher, R28).
       const bandPass = settings.pictureCheck?.pass ?? 80;
@@ -3208,7 +3287,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // already); only a real problem (another creature, a human, a second copy…) or a text-only score fails it.
         else if ((v.score ?? 0) >= bandPass) verdicts[i] = { ...v, ok: true };
         else if (!realProblem[i] && v.score !== undefined) verdicts[i] = { ...v, ok: true, problems: [...new Set([...v.problems, `passed in doubt (${v.score}%): the vision model gave no answer and only small details differ`])] };
-        else verdicts[i] = { ...v, ok: false, problems: [...new Set([...v.problems, `in doubt (${v.score ?? '?'}%, under the ${bandPass}% bar) and the vision model gave no answer`])] };
+        else if (realProblem[i]) verdicts[i] = { ...v, ok: false, problems: [...new Set([...v.problems, `in doubt (${v.score ?? '?'}%, under the ${bandPass}% bar) and the vision model gave no answer`])] };
+        // R72: no answer is "not checked", never WRONG.
+        else {
+          const { ok: _ok, ...rest } = v;
+          verdicts[i] = { ...rest, problems: [...new Set([...v.problems, 'not checked: in doubt and the vision model gave no answer'])] };
+        }
       });
       pics.forEach((p, i) => {
         if (verdicts[i].ok !== undefined) gpuBusyPics.delete(p.n);
@@ -3216,7 +3300,20 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       });
       return verdicts;
     };
-    const checkPicturesVision = async (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void): Promise<PictureVerdict[]> => {
+    /** R72: the smallest model tagged "vision" that is clearly smaller than the checker (at most 60% of it), else the checker. */
+    let quickEyesP: Promise<string> | undefined;
+    const quickEyes = () =>
+      (quickEyesP ??= (async () => {
+        if (!deps.tagged || !deps.modelSize) return checker;
+        const list = [...new Set((await deps.tagged(ownerId, 'vision').catch(() => [] as string[])).filter((m) => m !== checker))];
+        const mine = await deps.modelSize(ownerId, checker).catch(() => undefined);
+        if (!mine || !list.length) return checker;
+        const sized = await Promise.all(list.map(async (m) => ({ m, b: await deps.modelSize!(ownerId, m).catch(() => undefined) })));
+        const best = sized.filter((x): x is { m: string; b: number } => !!x.b && x.b <= mine * 0.6).sort((a, b) => a.b - b.b)[0];
+        if (!best || !deps.available || !(await deps.available(ownerId, best.m).catch(() => false))) return checker;
+        return best.m;
+      })());
+    const checkPicturesVision = async (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void, eyes = checker): Promise<PictureVerdict[]> => {
       if (!deps.pictures || signal.aborted || !pics.length) return pics.map(() => ({ problems: [] }));
       if (gpuAnswer === 'skip') return pics.map(() => ({ ok: true, problems: [], skipped: true }));
       const list = pics.map((p) => p.n).join(', ');
@@ -3229,12 +3326,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       } else if (beside) {
         how = { gpuHeld: true, gpuOnly: true };
         besideUsed = true;
-      } else if (deps.checkerTurn && (deps.isGpuModel ? await deps.isGpuModel(ownerId, checker).catch(() => true) : true)) {
-        note(`Swapping the GPU to the checker (${short(checker)}) — ComfyUI lets go of it…`);
+      } else if (deps.checkerTurn && (deps.isGpuModel ? await deps.isGpuModel(ownerId, eyes).catch(() => true) : true)) {
+        note(`Swapping the GPU to the checker (${short(eyes)}) — ComfyUI lets go of it…`);
         // A long wait for the GPU still shows (and counts as) progress, so the job is not given up on while it waits.
         const since = Date.now();
         const beat = setInterval(() => note(`Still waiting for the GPU for the check — ${Math.round((Date.now() - since) / 60_000)} min…`), 60_000);
-        const t = await deps.checkerTurn(ownerId, checker, { signal, waitMs: gpuRefused ? 30_000 : gpuWait, note: (x) => note(x) }).finally(() => clearInterval(beat));
+        const t = await deps.checkerTurn(ownerId, eyes, { signal, waitMs: gpuRefused ? 30_000 : gpuWait, note: (x) => note(x) }).finally(() => clearInterval(beat));
         if (t.kind === 'busy') {
           gpuRefused = t.holder;
           for (const p of pics) gpuBusyPics.add(p.n);
@@ -3251,7 +3348,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         for (let i = 0; i < pics.length; i++) {
           if (signal.aborted) break;
           note(`Checking picture ${pics[i].n}${plural ? ` (${i + 1} of ${pics.length})` : ''}…`);
-          const v = await checkOne(pics[i], subject, refN, how, (t) => note(t, true));
+          const v = await checkOne(pics[i], subject, refN, how, (t) => note(t, true), eyes);
           if (v.ok !== undefined) gpuBusyPics.delete(pics[i].n);
           out.push(v);
         }
@@ -3267,27 +3364,30 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // swaps models) — that wait is not a stuck model, and the user is told why it waits.
     let checksRunning = 0;
     let checkEndedAt = 0;
-    const checkOne = async (pic: ChatPicture, subject: string, refN: number | undefined, how: { cpu?: true; gpuHeld?: true; gpuOnly?: true }, why?: (t: string) => void): Promise<PictureVerdict> => {
+    const checkOne = async (pic: ChatPicture, subject: string, refN: number | undefined, how: { cpu?: true; gpuHeld?: true; gpuOnly?: true }, why?: (t: string) => void, eyes = checker): Promise<PictureVerdict> => {
       checksRunning++;
       try {
-        return await checkOneNow(pic, subject, refN, how, why);
+        return await checkOneNow(pic, subject, refN, how, why, eyes);
       } finally {
         checksRunning--;
         checkEndedAt = Date.now();
       }
     };
-    const checkOneNow = async (pic: ChatPicture, subject: string, refN: number | undefined, how: { cpu?: true; gpuHeld?: true; gpuOnly?: true }, why?: (t: string) => void): Promise<PictureVerdict> => {
+    const checkOneNow = async (pic: ChatPicture, subject: string, refN: number | undefined, how: { cpu?: true; gpuHeld?: true; gpuOnly?: true }, why?: (t: string) => void, eyes = checker): Promise<PictureVerdict> => {
+      // R72: a hard time limit (90 s; on the CPU, as asked, 6 min): the 27B vision model ran 499 s and gave no verdict.
+      const limit = deps.checkMs ?? (how.cpu ? 6 * 60_000 : 90_000);
       if (!deps.pictures) return { problems: [] };
       const images = deps.pictures(ownerId, [pic.path]);
       if (!images.length) return { problems: [] };
       const refPic = (refN ? chatPictures.find((x) => x.n === refN) : undefined) ?? (goodRef && goodRef.n !== pic.n ? goodRef : undefined);
-      const ref = refPic ? deps.pictures(ownerId, [refPic.path]) : pictures.slice(0, 1);
+      if (!refPic) loadSavedRefs(`${subject} ${pic.recipe?.subject ?? ''} ${pic.prompt ?? ''}`, (t) => why?.(t));
+      const ref = refPic ? deps.pictures(ownerId, [refPic.path]) : pictures.length ? pictures.slice(0, 1) : refSet?.paths.length ? deps.pictures(ownerId, refSet.paths.slice(0, 1)) : [];
       // Each check has a time limit: a checker that hangs makes the picture "not checked" instead of holding the job.
       const ask = async (maxTokens: number, extra: string) => {
         const ctl = new AbortController();
         const stop = () => ctl.abort();
         signal.addEventListener('abort', stop, { once: true });
-        const timer = setTimeout(stop, deps.checkMs ?? 6 * 60_000);
+        const timer = setTimeout(stop, limit);
         try {
           return await askOnce(maxTokens, extra, ctl.signal);
         } finally {
@@ -3299,9 +3399,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         collect(
           deps,
           ownerId,
-          checker,
+          eyes,
           {
-            model: checker,
+            model: eyes,
             think: false,
             temperature: 0.1,
             maxTokens,
@@ -3330,7 +3430,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // limit — a cold model load or a transient glitch, not a real time-out (that eats most of checkMs, and retrying it
       // only doubles the wait). This is the "the checker gave no answer" case the user hit: a fast empty now tries again.
       let last = first;
-      if (v.ok === undefined && !signal.aborted && (first.trim() || Date.now() - t0 < (deps.checkMs ?? 6 * 60_000) / 2)) {
+      if (v.ok === undefined && !signal.aborted && Date.now() - t0 < limit / 2) {
         last = await ask(3000, '\nKeep any thinking very short and answer with the JSON at once.');
         v = parseVerdict(last, sfw);
       }
@@ -3339,7 +3439,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (echo) v = { problems: [] };
       // R53: say WHY there is no verdict (the user saw "the vision model gave no answer" with no reason at all).
       if (v.ok === undefined && !signal.aborted)
-        why?.(`The vision model (${short(checker)}) gave no verdict for picture ${pic.n}: ${echo ? 'its answer only repeated the prompt' : !last.trim() ? (Date.now() - t0 >= (deps.checkMs ?? 6 * 60_000) / 2 ? 'it timed out' : 'an empty answer (error or out of memory)') : 'its answer had no JSON verdict'} (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
+        why?.(`The vision model (${short(eyes)}) gave no verdict for picture ${pic.n}: ${echo ? 'its answer only repeated the prompt' : !last.trim() ? (Date.now() - t0 >= (limit) / 2 ? 'it timed out' : 'an empty answer (error or out of memory)') : 'its answer had no JSON verdict'} (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
       if (v.ok === true && !goodRef) goodRef = pic;
       return v;
     };

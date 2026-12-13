@@ -16,13 +16,13 @@ import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, Chat
 import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished, votesOf } from '@hivemind/shared';
 import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
-import { findModel, isPhotoModel, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
+import { findModel, isPhotoModel, loraSubject, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
 import { commonTags, echoesPrompt, hasOthers, judgeLocal, promptFromTags, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
 import { chatRules, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
-import { bestPref, chosenLook, isDisliked, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
+import { askedLook, bestPref, chosenLook, isDisliked, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
 import { askAfterPictures, askAnswer, onlyTheAnswer, prefFromVote, reasonWords, voteNote, WHY_QUESTION, whyButtons } from './pictureVotes.js';
 import {
   ASKS_STYLE_SWITCH,
@@ -1177,12 +1177,12 @@ export const comfyName = (t: string) => t.replace(/\b(?:c|k)o[mn]f[iy]?\s?u[iy]?
  * stop. Never a silent "done": a picture below the pass mark is never called good.
  */
 export function pictureSummary(
-  r: { good: { n: number }[]; bad: { pic: { n: number }; problems: string[] }[]; replaced: { n: number }[]; unchecked: { n: number }[]; learned: string[]; switched: string[] },
+  r: { good: { n: number }[]; bad: { pic: { n: number }; problems: string[] }[]; replaced: { n: number }[]; unchecked: { n: number }[]; learned: string[]; switched: string[]; testFailed?: boolean },
   verdicts: Map<number, PictureVerdict>,
   madeWith: Map<number, import('./chatImages.js').PictureStyle>,
   want: number,
   o: { total?: number; earlier?: number[] } = {},
-): { text: string; list: string; ask?: string; best?: { n: number; score?: number } } {
+): { text: string; list: string; ask?: string; best?: { n: number; score?: number }; testFailed?: boolean } {
   const ns = [...new Set([...verdicts.keys(), ...madeWith.keys()])].sort((a, b) => a - b);
   const change = new Map<number, string>();
   for (const l of r.learned) {
@@ -1228,6 +1228,19 @@ export function pictureSummary(
     return { text: out.join('\n'), list };
   }
   const best = bestGood ?? closest;
+  // R75: the test picture failed every try, so the rest was not made: said so, and the user decides (never a bare error).
+  if (r.testFailed && !good.size) {
+    const rest = Math.max(0, want - 1);
+    const why = [...new Set(r.bad.flatMap((b) => b.problems))].slice(0, 3).join('; ');
+    out.push(`**The test picture failed every try**${why ? ` (${why})` : ''}${best ? ` — the closest is picture ${best.n}${best.score !== undefined ? ` (${best.score}%)` : ''}` : ''}. ${rest ? `The other ${rest} ${rest > 1 ? 'were' : 'was'} not made yet.` : ''}`.trim());
+    return {
+      text: out.join('\n'),
+      list,
+      ask: `The test picture didn't come out right${best ? ` (closest: picture ${best.n}${best.score !== undefined ? `, ${best.score}%` : ''})` : ''}. Try another model or LoRA, make the ${rest ? `other ${rest}` : 'pictures'} anyway (each is still checked), or stop? You can also tell me what to change.`,
+      ...(best && { best }),
+      testFailed: true,
+    };
+  }
   out.push(
     good.size
       ? `**Only ${good.size} of ${want} passed** (${[...good].join(', ')}).`
@@ -1284,6 +1297,15 @@ export function pictureDoneLine(
 /** The buttons after a picture job whose pictures never passed the check. */
 export const RETRY_CHOICES = ['Try another model or LoRA', 'Keep the best one', 'Stop here'];
 const RETRY_RX = /^(?:try (?:again with )?(?:an)?other (?:model|lora)|another model|other model|andere? model)/i;
+/** R75: after a failed test picture: make the rest with the same settings anyway (each is still checked). */
+export const ANYWAY_CHOICE = 'Make them anyway';
+export const ANYWAY_RX = /^(?:(?:just )?make (?:them|the rest|the others?|all(?: of them)?) anyway|just make them[.!]?$|maak (?:ze|de rest|de andere) toch)\b/i;
+
+/** R75: the buttons under a picture summary that asks: a failed test picture also offers "Make them anyway". */
+export function summaryButtons(sum: { best?: { n: number; score?: number }; testFailed?: boolean }, again: string): string[] {
+  const keep = sum.best ? [`Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`] : [];
+  return sum.testFailed ? [again, ANYWAY_CHOICE, ...keep, RETRY_CHOICES[2]] : [again, ...keep, RETRY_CHOICES[2]];
+}
 
 export const GPU_QUESTION = 'GPU busy — wait, check on the CPU (slow), or skip the check?';
 /** The "not finished" line for pictures the GPU could not check. */
@@ -2468,7 +2490,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const stuckLast = cont ? (input.history ?? []).find((m) => m.id === input.message.meta?.continueFrom)?.meta?.stuckPlan ?? lastAssistant?.meta?.stuckPlan : lastAssistant?.meta?.stuckPlan;
     const stuckPick = stuckChoice(stuckLast, input.message.text ?? '', !!cont);
     // "Try another model or LoRA" after a picture job that never passed: the same prompts again, on models not used yet.
-    const retry = !cont && !input.job && lastAssistant?.meta?.pictureRetry && RETRY_RX.test(text.trim()) ? lastAssistant.meta.pictureRetry : undefined;
+    // R75: "Make them anyway" after a failed test picture: the same prompts and models, without the test-picture gate.
+    const anyway = !cont && !input.job && !!lastAssistant?.meta?.pictureRetry && ANYWAY_RX.test(text.trim());
+    const retry = !cont && !input.job && lastAssistant?.meta?.pictureRetry && (anyway || RETRY_RX.test(text.trim())) ? { ...lastAssistant.meta.pictureRetry, ...(anyway && { anyway: true }) } : undefined;
     const prevUser = [...input.history].reverse().find((m) => m.role === 'user' && m.id !== input.message.id);
     const stopped = keepGoing && !before && prevUser ? deps.progress?.load(`${chat.id}:${prevUser.id}`) : undefined;
     const progress: TurnProgress = { ...(before?.helpers && { helpers: before.helpers }), tools: [...(before?.tools ?? stopped?.tools ?? [])] };
@@ -2630,7 +2654,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // Dictated (long, few periods) is only a hint to read carefully — never a reason to ask by itself.
     const dictated = !asked && looksDictated(text);
     if (input.job) plan = { level: input.job.level, action: 'answer', count: 1, why: `job ${input.job.index} of ${input.job.of}` };
-    else if (retry) plan = { level: 'normal', action: 'images', count: retry.prompts.length, why: 'trying another model or LoRA' };
+    else if (retry) plan = { level: 'normal', action: 'images', count: retry.prompts.length, why: retry.anyway ? 'making them anyway, as asked' : 'trying another model or LoRA' };
     else try {
       const recent = recentConversation(input.history);
       // The planner never makes the user wait in silence: a status every few seconds, and after plannerMs the keyword
@@ -2870,7 +2894,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     if (!input.job && !cont && !asked && !keepGoing && !lastAsked && !retry && (plan.action === 'images' || (picturesOnlyAsk(text) && /\b(pictures?|images?|draw|drawing|photos?)\b/i.test(text))) && !chatPictures.length && !pictures.length && !ctx.skills.length) {
       const said = [...input.history.filter((m) => m.role === 'user').slice(-8).map((m) => m.text ?? ''), text].join('\n');
       const cat = deps.imageCatalog ? await deps.imageCatalog(ownerId, text).catch(() => undefined) : undefined;
-      const known = cat ? bestPref(parsePrefs(prefText()), { subject: namedSubject(text), installed: cat.checkpoints }) : parsePrefs(prefText()).length > 0;
+      const known = cat ? bestPref(parsePrefs(prefText()), { subject: namedSubject(text), installed: cat.checkpoints, ...(askedLook(text) && { style: askedLook(text) }) }) : parsePrefs(prefText()).length > 0;
       const open = !STYLE_SET.test(said) && !PICK_FOR_ME.test(said) && !SELF_WORK.test(text) && !(cat && modelNamedIn(said, cat.checkpoints));
       if (open && !known) {
         const models = cat
@@ -3559,10 +3583,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (!deps.imageCatalog) return undefined;
       const cat = await deps.imageCatalog(ownerId, request).catch(() => undefined);
       if (!cat) return undefined;
-      const named = namedSubject(request);
+      const named = namedSubject(request) ?? loraSubject(request, cat.loras.map((l) => l.name));
       const im = settings.images;
       // R67: the model the user just picked, else the one they liked (or picked before) goes first.
-      const pref = chosenModel ? undefined : bestPref(parsePrefs(prefText()), { subject: named, installed: cat.checkpoints });
+      const pref = chosenModel ? undefined : bestPref(parsePrefs(prefText()), { subject: named, installed: cat.checkpoints, ...(askedLook(userWords) && { style: askedLook(userWords) }) });
       const preferred = (chosenModel && findModel(chosenModel, cat.checkpoints)) || pref?.file || im?.preferred;
       if (pref && !o.given) o.note(`🧠 Starting with the model you ${pref.kind} (${pref.file.split(/[\\/]/).pop()}${pref.for && pref.for !== 'pictures' ? `, for ${pref.for}` : ''})`);
       const candidates = (loras = cat.loras) =>
@@ -3631,6 +3655,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       onCheck: (pic: ChatPicture, v: PictureVerdict) => void;
       /** A wrong picture: what the next try changes. */
       onLearned?: (pic: ChatPicture, change: string) => void;
+      /** R75: "Make them anyway": no test-picture gate (every picture is still checked). */
+      skipTest?: boolean;
     }) => {
       const render = (prompt: string, st: import('./chatImages.js').PictureStyle | undefined, remakeOf?: number) =>
         new Promise<ChatPicture>((resolve, reject) => {
@@ -3722,7 +3748,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       };
       try {
         return await runPictureJob(
-          { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix, sfw, others: hasOthers(`${o.subject} ${o.prompts.join(' ')}`) },
+          { prompts: o.prompts, style: o.style, triggers: o.triggers, fix: pictureFix, sfw, others: hasOthers(`${o.subject} ${o.prompts.join(' ')}`), ...(o.skipTest && { skipTest: true }) },
           { render, renderMany, check, ...(checkAll && { checkAll, together: () => checkTogether(o.note) }), note: o.note, fallback, signal, ...(o.onLearned && { learned: o.onLearned }) },
         );
       } finally {
@@ -4291,7 +4317,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     if (said) yield { type: 'say', text: said };
     // Continue of a picture turn whose prompts are all written: no model call, only the missing pictures are made.
     if (reusePrompts) {
-      answer = retry
+      answer = retry?.anyway
+        ? `Making all ${reusePrompts.length} with the same settings, as you asked — each picture is still checked.`
+        : retry
         ? `Trying again with another model or LoRA (not ${retry.models.map((m) => m.split('/').pop()).join(', ')}), with the same prompt${reusePrompts.length > 1 ? 's' : ''}.`
         : `Making the ${reusePrompts.length} missing picture${reusePrompts.length > 1 ? 's' : ''} (${cont!.madeImages} ${cont!.madeImages === 1 ? 'was' : 'were'} already made) with the prompts written before.`;
       yield { type: 'token', text: answer };
@@ -5341,6 +5369,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         unchecked: picJobs.flatMap((j) => j.r.unchecked),
         learned: picJobs.flatMap((j) => j.r.learned),
         switched: picJobs.flatMap((j) => j.r.switched),
+        testFailed: picJobs.every((j) => j.r.testFailed),
       };
       const total = pictureInfo.wanted();
       const sum = pictureSummary(all, turnVerdicts, turnMadeWith, picJobs.reduce((a, j) => a + j.want, 0), { ...(total && { total, earlier: chatGood }) });
@@ -5360,7 +5389,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (sum.ask && !stuckButtons) {
         pictureRetry = { request: picJobs[0].request.slice(0, 2000), prompts: picJobs.flatMap((j) => j.prompts).slice(0, MAX_PICTURES), models: [...new Set([...turnMadeWith.values()].map((st) => st.model))], styles: [...new Set([...turnMadeWith.values()].map(styleKey))] };
         const again = retryButton(pictureRetry.styles ?? []);
-        stuckButtons = sum.best ? [again, `Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`, RETRY_CHOICES[2]] : [again, RETRY_CHOICES[2]];
+        stuckButtons = summaryButtons(sum, again);
         yield { type: 'ask', question: sum.ask, buttons: stuckButtons };
       }
     }
@@ -5410,7 +5439,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const auto = await pickPictureStyle(`${request}\n${prompts.join('\n')}`.slice(0, 4000), { reference: !!pictures[0], note });
           const subject = request.slice(0, 600);
           // R24: a named character's references are fetched (or read before) before its first picture, as in make_pictures.
-          const refSubject = !pictures[0] && deps.pictureCheck?.references ? namedSubject(`${request} ${prompts.join(' ')}`) : undefined;
+          // R75: a capitalized common word ("Side view of snorlax") is no name; a lower-case name the fitting LoRA has counts.
+          const refSubject = !pictures[0] && deps.pictureCheck?.references ? namedSubject(`${request} ${prompts.join(' ')}`) ?? loraSubject(request, (auto?.style?.loras ?? []).map((l) => l.name)) : undefined;
           if (refSubject && refSet?.subject !== refSubject) {
             note(`Finding reference pictures of ${refSubject} before the first picture…`);
             await findRefs(refSubject, 10, note).catch((e: Error) => {
@@ -5421,9 +5451,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // "Try another model or LoRA": the models of the last try go to the end of the line.
           // R54: by model AND LoRAs when the last try says which sets it used (the same model with another LoRA is another try).
           const usedBefore = (c: import('./chatImages.js').PictureStyle) => (retry?.styles?.length ? retry.styles.includes(styleKey(c)) : !!retry?.models.includes(c.model));
-          const list = auto?.list && retry ? [...auto.list.filter((c) => !usedBefore(c)), ...auto.list.filter(usedBefore)] : auto?.list;
+          const list = auto?.list && retry && !retry.anyway ? [...auto.list.filter((c) => !usedBefore(c)), ...auto.list.filter(usedBefore)] : auto?.list;
           // R54: say which model/LoRA it switches to (the button promised another one; the user saw no change).
-          if (retry) {
+          if (retry && !retry.anyway) {
             const next = list?.find((c) => !usedBefore(c));
             const line = next
               ? `\n\nSwitching to ${recipeLabel(next)} (the last try used ${retry.models.map((m) => recipeLabel({ model: m })).join(', ')}).`
@@ -5439,7 +5469,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             prompts: guarded.prompts,
             style: guarded.style,
             ...(list && !keep && { candidates: list }),
-            ...(retry && { avoid: retry.models, ...(retry.styles?.length && { avoidStyles: retry.styles }) }),
+            ...(retry && !retry.anyway && { avoid: retry.models, ...(retry.styles?.length && { avoidStyles: retry.styles }) }),
+            ...(retry?.anyway && { skipTest: true }),
             triggers: auto?.triggers ?? [],
             subject,
             ...(pictures[0] && { reference: pictures[0] }),
@@ -5459,8 +5490,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             },
             onLearned: (pic, change) => push(verdictEvent(pic, lastVerdicts.get(pic.n) ?? { ok: false, problems: [] }, `next try: ${change}`)),
           }));
-          if (r.testFailed) throw new Error(`The test picture failed every try (${r.bad.map((b) => b.problems.join('; ')).join(' | ')}) — the rest was not made. Try another LoRA, checkpoint or prompt.`);
-          if (r.bad.length) note(`Not finished: ${r.bad.length} picture${r.bad.length > 1 ? 's' : ''} still did not pass the check (${r.bad.map((b) => b.pic.n).join(', ')}) — ▶ Continue picks it up`, true);
+          // R75: a failed test picture is no error: the summary says so and asks (another model / make them anyway / stop).
+          if (r.bad.length && !r.testFailed) note(`Not finished: ${r.bad.length} picture${r.bad.length > 1 ? 's' : ''} still did not pass the check (${r.bad.map((b) => b.pic.n).join(', ')}) — ▶ Continue picks it up`, true);
           const gpuLeft = [...r.good, ...r.unchecked].filter((p) => gpuBusyPics.has(p.n)).map((p) => p.n);
           if (gpuRefused && gpuLeft.length) gpuAsk = gpuBusyLine(gpuRefused, gpuLeft);
         })()
@@ -5492,7 +5523,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           if (sum.ask && !gpuAsk) {
             pictureRetry = { request: request.slice(0, 2000), prompts: prompts.slice(0, MAX_PICTURES), models: [...new Set([...madeWith.values()].map((st) => st.model))], styles: [...new Set([...madeWith.values()].map(styleKey))] };
             const again = retryButton(pictureRetry.styles ?? []);
-            stuckButtons = sum.best ? [again, `Keep picture ${sum.best.n} (${sum.best.score ?? '?'}%)`, RETRY_CHOICES[2]] : [again, RETRY_CHOICES[2]];
+            stuckButtons = summaryButtons(sum, again);
             yield { type: 'ask', question: sum.ask, buttons: stuckButtons };
           }
         }

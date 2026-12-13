@@ -330,7 +330,9 @@ export function pictureCandidates(o: {
       note = `using the preferred model ${short(preferred)} (the agent does not choose)${loras && !fits ? ` — the fitting LoRA is for ${lFam}, so it is left out` : ''}`;
     } else if (o.reference && flux.length) {
       first = flux[0];
-    } else if (loras && lFam && preferred && auto.style?.model !== preferred && loraRunsOn(lFam, familyOf(preferred))) {
+    } else if (loras && lFam && preferred && auto.style?.model !== preferred && loraRunsOn(lFam, familyOf(preferred)) && !(wantsPhoto && !/realis|photo/i.test(preferred))) {
+      // R75: not when the user asks for realism and the preferred model is an anime one (a realistic checkpoint of the
+      // LoRA's family was picked for it).
       // The LoRA runs on the preferred model (WAI Illustrious; SDXL LoRAs too — it is SDXL underneath): that one draws.
       first = { model: preferred, loras };
       note = `${auto.note.split(' — ')[0]} — made for ${lFam}, so it runs on ${short(preferred)}, the preferred picture model`;
@@ -391,20 +393,62 @@ export const styleLabel = (s: PictureStyle) =>
     s.arch === 'flux2' ? '' : s.loras?.length ? ` + LoRA ${s.loras.map((l) => short(l.name).replace(/\.safetensors$/, '')).join(' + ')}` : ', no LoRA'
   })`;
 
+/**
+ * R75: capitalized words that are never a character: views, framing, places, looks and plain English/Dutch words that
+ * start a sentence ("Side view of Snorlax" made "Side" the character; the check then said "shows Snorlax, not Side").
+ */
+const NOT_A_NAME = new Set(
+  (
+    'side front back rear left right top bottom up down close closeup close-up full half wide low high far near view views angle angles shot shots portrait portraits landscape scene scenes ' +
+    'realistic realism photorealistic photoreal photo photos photograph photography real hyperrealistic cinematic anime manga cartoon chibi pixel 3d render style styled detailed ' +
+    'body head face upper lower standing sitting lying running walking flying sleeping eating smiling happy sad angry cute small big large tiny huge little giant fat thin tall short ' +
+    'a an the in on at of for from to with without by near inside outside under over behind beside between after before during while when where what which who how why ' +
+    'my his her their our your its it he she they we you me him them us there here today tonight morning evening night day sunset sunrise ' +
+    'beautiful pretty nice good great best better new old young first second third last next another other same different more less many few some any all every each ' +
+    'red blue green yellow orange purple pink black white grey gray brown golden silver dark light bright colorful colourful ' +
+    'background foreground forest beach city street room house park garden sky sea ocean river mountain snow rain space field ' +
+    'let lets let\'s just only maybe really very much try want need would should will could like love looks look keep put add remove change fix set turn put ' +
+    'version variant variation copy same different another one two three four five six seven eight nine ten ' +
+    'zijkant zijaanzicht voorkant achterkant links rechts boven onder dichtbij ver vooraanzicht realistisch echt foto fotos tekening plaatje plaatjes afbeelding afbeeldingen ' +
+    'maak teken geef laat toon kun kan wil graag een de het van met zonder op in aan bij voor naar uit en of maar ook nog nu dan dit dat deze die mijn jouw zijn haar hun ons ' +
+    'mooi mooie leuk leuke klein kleine groot grote schattig schattige zelfde andere nieuwe nieuw'
+  ).split(/\s+/),
+);
+
 /** A character / creature / style name in the request that a LoRA could exist for ("Snorlax", "Hatsune Miku"). */
 export function namedSubject(request: string): string | undefined {
   const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No|Check|Online|ComfyUI|Comfy|LoRA|Lora|Loras|LoRAs|WAI|Wai|Flux|FLUX|Illustrious|Pony|SDXL|Ask|Hey|If|Tell|Website|Site|NSFW|SFW|Nude|Naked|Sexy|Hentai|Lewd|Erotic|Explicit|Uncensored|Realistic|Photorealistic|Photo|Anime|Cartoon|Picture|Pictures|Image|Images|Generate|Render|Paint|Cute|Another|Again|More)$/i;
+  const common = (w: string) => skip.test(w) || STOP.has(w.toLowerCase()) || NOT_A_NAME.has(w.toLowerCase());
+  const found: { name: string; start: boolean }[] = [];
   for (const m of request.matchAll(/\b([A-Z][\w'-]{2,}(?:\s+[A-Z][\w'-]{2,})?)/g)) {
     // R66: "NSFW Snorlax" names Snorlax — a skipped word in front is dropped, not the whole name.
     const words = m[1].trim().split(/\s+/);
-    while (words.length > 1 && (skip.test(words[0]) || STOP.has(words[0].toLowerCase()))) words.shift();
-    const name = words.join(' ');
-    const first = words[0];
-    if (skip.test(first) || STOP.has(first.toLowerCase())) continue;
-    return name;
+    // R75: "Side View" / "Full Body" — every word common: no name.
+    while (words.length > 1 && common(words[0])) words.shift();
+    while (words.length > 1 && common(words[words.length - 1])) words.pop();
+    if (common(words[0])) continue;
+    // A word right after a sentence start is capitalized anyway: a real name in the middle of a sentence wins.
+    const before = request.slice(0, m.index ?? 0).trimEnd();
+    found.push({ name: words.join(' '), start: !before || /[.!?:\n]$/.test(before) });
+  }
+  return (found.find((f) => !f.start) ?? found[0])?.name;
+}
+
+/**
+ * R75: the subject an installed LoRA names in the request when the user wrote it in lower case ("side view of snorlax"
+ * with Snorlax__Pokemon_Illustrious.safetensors installed → "Snorlax"). Generic LoRA words (pokemon, style, xl, v2…)
+ * never count.
+ */
+export function loraSubject(request: string, loras: string[]): string | undefined {
+  const said = new Set(request.toLowerCase().split(/[^a-z0-9à-ÿ]+/).filter((w) => w.length >= 4 && !STOP.has(w) && !NOT_A_NAME.has(w)));
+  for (const l of loras) {
+    if (HELPER.test(short(l)) || NSFW_NAME.test(l)) continue;
+    const w = nameWords(l).find((x) => x.length >= 4 && said.has(x) && !LORA_GENERIC.test(x));
+    if (w) return w[0].toUpperCase() + w.slice(1);
   }
   return undefined;
 }
+const LORA_GENERIC = /^(?:pokemon|pok[eé]mon|illustrious|noob|noobai|pony|sdxl|flux|lora|style|character|chara|detail|details|v\d.*|anime|realistic|photo|concept|xl|ilxl|epoch|final|slider|lighting|pixel)$/;
 
 export interface JobPicture {
   n: number;
@@ -528,7 +572,7 @@ export function withLearned(prompt: string, triggers: string[], fix: Set<string>
  * the render budget).
  */
 export async function runPictureJob(
-  o: { prompts: string[]; style?: PictureStyle; triggers?: string[]; testTries?: number; fix?: { prompt: Set<string>; negative: Set<string> }; sfw?: boolean; others?: boolean },
+  o: { prompts: string[]; style?: PictureStyle; triggers?: string[]; testTries?: number; fix?: { prompt: Set<string>; negative: Set<string> }; sfw?: boolean; others?: boolean; skipTest?: boolean },
   d: PictureJobDeps,
 ): Promise<PictureJobResult> {
   const want = o.prompts.length;
@@ -629,7 +673,8 @@ export async function runPictureJob(
 
   // 1. The test picture: the settings are only trusted once one picture passed.
   let start = 0;
-  if (want >= 2) {
+  // R75: "Make them anyway" (the user's choice after a failed test picture): no gate, every picture is still checked.
+  if (want >= 2 && !o.skipTest) {
     // A model switch gives the new model its own tries (at most two switches' worth).
     const maxTries = () => tries + Math.min(extraTries, 2) * 2;
     for (let t = 1; t <= maxTries() && !d.signal.aborted; t++) {

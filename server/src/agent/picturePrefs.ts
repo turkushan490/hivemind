@@ -100,10 +100,14 @@ export function withPref(text: string | undefined, p: PicturePref): string {
  * The preference to start a picture with: a liked one for this subject, else any liked one, else the last picked one.
  * Only models that are installed count; the installed file name is returned.
  */
-export function bestPref(prefs: PicturePref[], o: { subject?: string; installed: string[] }): (PicturePref & { file: string }) | undefined {
+export function bestPref(prefs: PicturePref[], o: { subject?: string; installed: string[]; style?: 'anime' | 'realistic' }): (PicturePref & { file: string }) | undefined {
   const fileOf = (p: PicturePref) => o.installed.find((c) => c === p.model || short(c).toLowerCase() === short(p.model).toLowerCase());
   // R73: a recipe the user gave 👎 later is never started with again.
-  const ok = prefs.filter((p) => p.kind !== 'disliked' && fileOf(p) && !prefs.some((d) => d.kind === 'disliked' && sameRecipe(d, p) && d.date >= p.date && prefs.indexOf(d) > prefs.indexOf(p))).reverse();
+  // R75: the user asks for a look ("realistic"): a liked model of another look never overrides it.
+  const ok = prefs
+    .filter((p) => p.kind !== 'disliked' && fileOf(p) && !prefs.some((d) => d.kind === 'disliked' && sameRecipe(d, p) && d.date >= p.date && prefs.indexOf(d) > prefs.indexOf(p)))
+    .filter((p) => !o.style || styleOfModel(p.model) === o.style)
+    .reverse();
   const subj = (o.subject ?? '').toLowerCase();
   const forThis = (p: PicturePref) => !!subj && p.for.toLowerCase().includes(subj);
   const best = ok.find((p) => p.kind === 'liked' && forThis(p)) ?? ok.find((p) => p.kind === 'liked') ?? ok.find((p) => p.kind === 'picked' && forThis(p)) ?? ok.find((p) => p.kind === 'picked');
@@ -164,4 +168,33 @@ export function chosenLook(choices: LookChoice[] | undefined, answer: string): L
   if (/\b(real|realistic|photo\w*)\b/.test(a)) return list.find((c) => styleOfModel(c.model) === 'realistic');
   if (/\b(anime|manga|cartoon|drawn|illustrat\w*)\b/.test(a)) return list.find((c) => styleOfModel(c.model) === 'anime');
   return undefined;
+}
+
+/** R75: the look the user's own words ask for ("realistic" / "anime"), else undefined. */
+export function askedLook(userWords: string): 'realistic' | 'anime' | undefined {
+  if (/\bphoto|realistic|real life|photoreal|realistisch|fotorealistisch|\becht(?:e)? foto/i.test(userWords)) return 'realistic';
+  if (/\b(anime|manga|cartoon|tekenfilm)\b/i.test(userWords)) return 'anime';
+  return undefined;
+}
+
+/**
+ * R75: the picture preferences a turn's memory gets: the models, LoRAs-for-a-look and settings carry over, but a
+ * remembered SUBJECT never enters a new picture unless this message names it. A preference made for another subject
+ * keeps its model and settings, and loses its subject, its prompt and the LoRAs named after that subject (Snorlax from
+ * an earlier chat showed up in a new picture request).
+ */
+export function prefsForMessage(text: string, message: string): string {
+  const said = message.toLowerCase();
+  const names = (subject: string) => subject.toLowerCase().split(/[^a-z0-9à-ÿ]+/).filter((w) => w.length >= 3);
+  const named = (subject: string) => !subject || /^pictures?$/i.test(subject) || names(subject).some((w) => new RegExp(`\\b${w}`).test(said));
+  return text
+    .split('\n')
+    .map((line) => {
+      const p = parsePrefs(line)[0];
+      if (!p || named(p.for)) return line;
+      const words = names(p.for);
+      const loras = p.loras.filter((l) => !words.some((w) => short(l).toLowerCase().includes(w)));
+      return prefLine({ ...p, for: 'another subject', loras, prompt: undefined });
+    })
+    .join('\n');
 }

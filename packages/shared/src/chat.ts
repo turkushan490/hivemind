@@ -116,7 +116,7 @@ export interface ChatTurnMessage {
     /** A user "▶ Continue" message: the id of the assistant turn it picks up. */
     continueFrom?: string;
     /** A picture job that never passed its check: what "Try another model or LoRA" needs (prompts, models used). */
-    pictureRetry?: { request: string; prompts: string[]; models: string[]; /** R54: the model + LoRA sets tried (styleKey), so a retry really switches. */ styles?: string[] };
+    pictureRetry?: { request: string; prompts: string[]; models: string[]; /** R54: the model + LoRA sets tried (styleKey), so a retry really switches. */ styles?: string[]; /** R75: set only while a "Make them anyway" turn runs (never stored). */ anyway?: boolean };
     /** R59: files from the PC sent with this user message (saved in the chat's own files). */
     files?: ChatFile[];
     /** R67: the look question's model buttons (label → checkpoint): the answer picks one and it is remembered. */

@@ -2,6 +2,7 @@
 // put it in ComfyUI's models/loras/HiveMind/ through ComfyUI's own API (LoRA Manager). Only .safetensors (checked by its header), never pickle files (.ckpt/.pt/.bin).
 import { openSync, readSync, closeSync } from 'node:fs';
 import { familyOf, type Family } from './picturePlan.js';
+import { civitaiGet } from './loraCard.js';
 
 export interface LoraCandidate {
   source: 'huggingface' | 'civitai';
@@ -30,6 +31,9 @@ export interface DownloadedLora {
   family: Family;
   /** 'installed': it was already there (nothing downloaded). */
   source: LoraCandidate['source'] | 'installed';
+  /** R74: its Civitai ids (for its LoRA card). */
+  modelId?: number;
+  versionId?: number;
 }
 
 type Fetch = typeof fetch;
@@ -53,12 +57,10 @@ function civitaiFamily(base: string): Family {
   return 'other';
 }
 
+/** R74: searches civitai.com and civitai.red (same API and key); the one that answers is used, the other as a fallback. */
 export async function searchCivitai(subject: string, family: Family, o: { key?: string; sfw: boolean; fetch?: Fetch }): Promise<LoraCandidate[]> {
-  const f = o.fetch ?? fetch;
   const q = new URLSearchParams({ query: subject, types: 'LORA', sort: 'Highest Rated', limit: '20', ...(o.sfw && { nsfw: 'false' }) });
-  const res = await f(`https://civitai.com/api/v1/models?${q}`, { headers: { accept: 'application/json', ...(o.key && { authorization: `Bearer ${o.key}` }) }, signal: AbortSignal.timeout(30_000) });
-  if (!res.ok) throw new Error(`Civitai search: HTTP ${res.status}`);
-  const j = (await res.json()) as {
+  const { host, json: j } = await civitaiGet<{
     items?: {
       id: number;
       name: string;
@@ -66,7 +68,9 @@ export async function searchCivitai(subject: string, family: Family, o: { key?: 
       stats?: { thumbsUpCount?: number; rating?: number; downloadCount?: number };
       modelVersions?: { id: number; baseModel?: string; trainedWords?: string[]; files?: { name: string; sizeKB?: number; type?: string; downloadUrl: string; metadata?: { format?: string } }[] }[];
     }[];
-  };
+  }>(`/api/v1/models?${q}`, { key: o.key, ...(o.fetch && { fetch: o.fetch }) }).catch((e: Error) => {
+    throw new Error(`Civitai search: ${e.message.replace(/^Civitai: /, '')}`);
+  });
   const out: LoraCandidate[] = [];
   for (const m of j.items ?? []) {
     if (o.sfw && m.nsfw) continue;
@@ -74,11 +78,12 @@ export async function searchCivitai(subject: string, family: Family, o: { key?: 
     if (!v) continue;
     const file = v.files?.find((x) => /\.safetensors$/i.test(x.name) && (x.metadata?.format ?? 'SafeTensor') === 'SafeTensor' && (x.type ?? 'Model') === 'Model');
     if (!file) continue;
-    const triggers = (v.trainedWords ?? []).map((t) => t.trim()).filter(Boolean).slice(0, 6);
+    // R74: every trigger word (the card reads the groups; here they only help to rank and match).
+    const triggers = (v.trainedWords ?? []).flatMap((t) => t.split(',')).map((t) => t.trim()).filter(Boolean);
     if (!namesIt(subject, m.name, ...triggers)) continue;
     out.push({
       source: 'civitai',
-      page: `https://civitai.com/models/${m.id}`,
+      page: `${host}/models/${m.id}`,
       url: file.downloadUrl,
       title: m.name,
       file: file.name,
@@ -172,7 +177,7 @@ export async function hivemindLoras(comfyUrl: string, o: LmOpts = {}): Promise<{
       name: i.model_name || i.file_name,
       file: `${(i.folder ?? HIVEMIND_LORA_DIR).replace(/\\/g, '/')}/${i.file_name}.safetensors`,
       ...(i.base_model && { baseModel: i.base_model }),
-      triggers: (i.civitai?.trainedWords ?? []).slice(0, 6),
+      triggers: i.civitai?.trainedWords ?? [],
       ...(i.file_size && { sizeBytes: i.file_size }),
       ...(i.modified !== undefined && { modified: typeof i.modified === 'number' ? new Date(i.modified * 1000).toISOString() : String(i.modified) }),
     }));
@@ -271,7 +276,7 @@ export async function findAndDownloadLora(o: {
     const r = await downloadViaLoraManager(o.comfyUrl, best, { fetch: f, ...(o.signal && { signal: o.signal }), ...(o.note && { note: o.note }) });
     if (r.ok) {
       const file = r.name ?? `${HIVEMIND_LORA_DIR}/${best.file}`;
-      return { name: file, page: best.page, sizeBytes: best.sizeBytes ?? 0, triggers: best.triggers, family: best.family, source: best.source };
+      return { name: file, page: best.page, sizeBytes: best.sizeBytes ?? 0, triggers: best.triggers, family: best.family, source: best.source, ...(best.modelId && { modelId: best.modelId }), ...(best.versionId && { versionId: best.versionId }) };
     }
     errors.push(`${best.page}: ${r.error}`);
     if (o.signal?.aborted) break;

@@ -7,6 +7,7 @@ import { getSetting, setSetting } from '../db/index.js';
 import { decrypt, encrypt } from '../crypto.js';
 import { baseUrlOf, listImageModels } from '../agent/chatImages.js';
 import { HIVEMIND_LORA_DIR, hivemindLoras } from '../agent/loraDownload.js';
+import { deleteCard, listCards, loraCardFor, setCardTriggers } from '../agent/loraCardStore.js';
 import { familyOf } from '../agent/picturePlan.js';
 import { NO_TOOLS, forgetNoTools, noToolsEntries, parseNoTools, type NoToolsEntry } from '../agent/noTools.js';
 import { indexMemory, indexStatus, memorySearchSettings, setMemorySearchSettings, vectorCounts } from '../services/memoryRecall.js';
@@ -62,6 +63,43 @@ export function chatSettingsRoutes(app: FastifyInstance) {
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
     }
+  });
+
+  // R74: the LoRA cards (read from Civitai) — shown on the Models page with the LoRA list; the trigger words can be edited.
+  // NSFW example prompts only while unlock mode is on (the same rule as the chats).
+  const unlockedFor = (req: { user?: unknown }) => isUnlocked(req.user as Parameters<typeof isUnlocked>[0]);
+  const shownCard = <T extends { examples: { nsfw?: boolean }[] }>(c: T, unlocked: boolean): T => (unlocked ? c : { ...c, examples: c.examples.filter((e) => !e.nsfw) });
+  app.get('/api/chat/lora-cards', { preHandler: requireUser }, async (req) => {
+    const unlocked = unlockedFor(req);
+    return { cards: listCards(req.user!.id).map((c) => shownCard(c, unlocked)) };
+  });
+  app.post('/api/chat/lora-cards/read', { preHandler: requireUser }, async (req, reply) => {
+    const name = String(((req.body ?? {}) as { name?: unknown }).name ?? '').trim().slice(0, 300);
+    if (!name) return reply.code(400).send({ error: 'name is required' });
+    const unlocked = unlockedFor(req);
+    try {
+      const card = await loraCardFor(req.user!.id, name, {
+        comfyUrl: baseUrlOf(getChatModelSettings(req.user!.id).images.providerId),
+        key: civitaiKey(req.user!.id),
+        sfw: !unlocked,
+        refresh: true,
+        signal: AbortSignal.timeout(90_000),
+      });
+      if (!card) return reply.code(404).send({ error: 'No Civitai page found for this LoRA (LoRA Manager has no Civitai info or hash for it)' });
+      return { card: shownCard(card, unlocked) };
+    } catch (e) {
+      return reply.code(502).send({ error: (e as Error).message });
+    }
+  });
+  app.put('/api/chat/lora-cards', { preHandler: requireUser }, async (req, reply) => {
+    const b = (req.body ?? {}) as { name?: unknown; triggers?: unknown };
+    const card = setCardTriggers(req.user!.id, String(b.name ?? ''), String(b.triggers ?? '').slice(0, 4000));
+    if (!card) return reply.code(404).send({ error: 'No card for this LoRA' });
+    return { card: shownCard(card, unlockedFor(req)) };
+  });
+  app.delete('/api/chat/lora-cards', { preHandler: requireUser }, async (req) => {
+    deleteCard(req.user!.id, String((req.query as { name?: string }).name ?? ''));
+    return { ok: true };
   });
 
   // Civitai API key: never sent back, only whether one is set. An empty key removes it.

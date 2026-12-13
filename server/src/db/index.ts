@@ -556,6 +556,17 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (owner_id, key, model)
   );
   `,
+  `
+  -- R74: a LoRA's Civitai page read once (trigger words, weight, description, example prompts + settings), per owner and
+  -- LoRA name as ComfyUI lists it. card = JSON (agent/loraCard.ts LoraCard); at = when it was read (ms).
+  CREATE TABLE lora_cards (
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    card TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (owner_id, name)
+  );
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

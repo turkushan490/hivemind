@@ -34,6 +34,7 @@ import { getBench } from './modelBench.js';
 import { baseUrlOf, comfyQueue, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
 import { sameModel } from '../events/runs.js';
 import { findAndDownloadLora } from './loraDownload.js';
+import { loraCardFor } from './loraCardStore.js';
 import { matchLoras } from './picturePlan.js';
 import { token as hfToken } from '../lab/hf.js';
 import { civitaiKey } from '../api/chatSettings.js';
@@ -653,6 +654,16 @@ export function defaultChatDeps(): ChatAgentDeps {
     },
     imageModels: (ownerId) => listImageModels(need(ownerId), getChatModelSettings(ownerId).images.providerId),
     loraInfo: (ownerId, name) => loraInfo(need(ownerId), getChatModelSettings(ownerId).images.providerId, name),
+    // R74: the LoRA's Civitai card (cached in the DB; read once from civitai.com / civitai.red).
+    loraCard: (ownerId, name, o) =>
+      loraCardFor(ownerId, name, {
+        comfyUrl: baseUrlOf(getChatModelSettings(ownerId).images.providerId),
+        key: civitaiKey(ownerId),
+        sfw: o.sfw,
+        ...(o.versionId && { versionId: o.versionId }),
+        ...(o.modelId && { modelId: o.modelId }),
+        ...(o.signal && { signal: o.signal }),
+      }),
     imageCatalog: (ownerId, request) => loraEntries(need(ownerId), getChatModelSettings(ownerId).images.providerId, request),
     // ComfyUI frees its VRAM after a picture job — unless more pictures wait for the GPU: they go next, model loaded.
     releaseImages: async (ownerId) => {

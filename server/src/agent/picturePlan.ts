@@ -443,6 +443,11 @@ export interface PictureJobDeps {
    * of its family (it says so in one line itself) — undefined: there is none left.
    */
   fallback?(why: string, failed: PictureStyle | undefined): PictureStyle | undefined;
+  /**
+   * R74: a wrong picture is first held against the LoRA's card (missing trigger words, not the recommended weight):
+   * what to change, or undefined when the card has nothing to change (then the usual fixes run).
+   */
+  cardFix?(style: PictureStyle | undefined, prompt: string): { style?: PictureStyle; add: string[]; note: string } | undefined;
   signal: AbortSignal;
 }
 
@@ -591,9 +596,19 @@ export async function runPictureJob(
       }
     }
   };
+  // R74: the LoRA card is read first, once per model (after that the usual fixes may move the weight on).
+  const cardFixed = new Set<string>();
   const learn = (slot: number, pic: JobPicture, v: Verdict) => {
     const problems = v.problems.length ? v.problems : ['does not show what was asked'];
-    const l = learnFrom(problems, style, fix, o.sfw ?? true, o.others ?? false);
+    const key = style ? styleKey(style) : '';
+    const cf = !cardFixed.has(key) ? d.cardFix?.(style, pic.prompt ?? withLearned(o.prompts[slot], triggers, fix.prompt)) : undefined;
+    if (!cardFixed.has(key)) cardFixed.add(key);
+    const l = cf
+      ? (() => {
+          for (const t of cf.add) fix.prompt.add(t);
+          return { style: cf.style, note: `LoRA card first: ${cf.note}` };
+        })()
+      : learnFrom(problems, style, fix, o.sfw ?? true, o.others ?? false);
     style = l.style ?? style;
     d.learned?.(pic, l.note);
     const old = failed.get(slot);

@@ -129,6 +129,11 @@ export function ChatPage({ active }: { active: boolean }) {
   const [busy, setBusy] = useState(false);
   // R68: this chat's waiting messages, kept on the server per chat (they survive switching, reload, a sleeping phone).
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
+  // R79: "Stop this answer?" — asked only when a message is typed (a Stop click then is most likely a mis-click).
+  const [stopAsk, setStopAsk] = useState(false);
+  useEffect(() => {
+    if (!busy) setStopAsk(false);
+  }, [busy]);
   const [input, setInput] = useState('');
   // R77: the message open for editing in place, the version picked per edited message, the message the box edits
   // (after Stop, or ↑ on a phone-less keyboard), and a waiting message being changed.
@@ -1419,6 +1424,43 @@ export function ChatPage({ active }: { active: boolean }) {
           )}
           {/* On a phone the message box gets its own full-width row; +, mic, Auto and Send go in the row below it. */}
           <div className={`flex items-end gap-2 ${phone ? 'flex-wrap' : ''}`}>
+            {busy && (
+              // R79: Stop sits at the START of the row, never where Send/Queue is (a "send" click hit Stop and ended the
+              // answer); Send/Queue keeps its place. With a message typed, Stop asks first and the text stays in the box.
+              // P5: on a phone Stop is just ■, so Stop, Queue and the mode picker stay on one row.
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  className={`btn h-11 shrink-0 bg-red-600 hover:bg-red-500 ${phone ? 'px-3' : 'px-4'}`}
+                  onClick={() => (input.trim() ? setStopAsk((v) => !v) : stop())}
+                  title="Stop this answer"
+                  aria-label="Stop"
+                  data-testid="stop-answer"
+                >
+                  {phone ? '■' : '■ Stop'}
+                </button>
+                {stopAsk && (
+                  <div className="absolute bottom-12 left-0 z-50 w-56 rounded-md border border-[#30363d] bg-[#0d1117] p-2 text-xs text-slate-200 shadow-xl" role="dialog" data-testid="stop-ask">
+                    <div className="mb-2">Stop this answer? Your typed message stays in the box.</div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        className="btn h-8 flex-1 bg-red-600 px-2 hover:bg-red-500"
+                        onClick={() => {
+                          setStopAsk(false);
+                          stop();
+                        }}
+                      >
+                        ■ Stop
+                      </button>
+                      <button type="button" className="btn-ghost h-8 flex-1 px-2" onClick={() => setStopAsk(false)}>
+                        Keep going
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             <div className="relative">
               {/* R59: + opens the device's own file picker (any file; on a phone also camera / gallery). "/" attaches a
                   skill, project, memory note, HiveMind file, workflow or model. */}
@@ -1536,12 +1578,6 @@ export function ChatPage({ active }: { active: boolean }) {
                   );
                 })()}
               </div>
-            )}
-            {busy && (
-              // P5: on a phone Stop is just ■, so Stop, Queue and the mode picker stay on one row.
-              <button type="button" className={`btn h-11 shrink-0 bg-red-600 hover:bg-red-500 ${phone ? 'px-3' : 'px-4'}`} onClick={() => stop()} title="Stop this answer" aria-label="Stop">
-                {phone ? '■' : '■ Stop'}
-              </button>
             )}
             <button className={`btn h-11 shrink-0 ${phone ? 'ml-auto px-4' : 'px-5'}`} disabled={!input.trim() && !pending.length && !pendingFiles.length}>
               {boxEdit ? 'Save' : busy ? 'Queue' : 'Send'}

@@ -17,9 +17,10 @@ import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, Chat
 import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished, votesOf } from '@hivemind/shared';
 import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
-import { checkpointFor, droppedCharacters, findModel, isPhotoModel, latestNamedModel, loraSubject, mainFamily, modelNamedIn, namedSubject, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
+import { characterLoras, chatSubjects, forSubject, sceneQuery } from './subjects.js';
+import { checkpointFor, droppedCharacters, findModel, isPhotoModel, latestNamedModel, loraSubject, mainFamily, modelNamedIn, namedSubject, namedSubjects, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
 import { cardLookTags, cardNote, cardText, cardTriggers, dropClashes, fixFromCard, styleWithCards, type LoraCard } from './loraCard.js';
-import { commonTags, echoesPrompt, hasOthers, judgeLocal, promptFromTags, refsRelated, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
+import { characterTags, commonTags, echoesPrompt, hasOthers, judgeLocal, promptFromTags, refsRelated, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
 import { givenWhyText, pictureChoice, referenceName, sameModel, type GivenWhy, type StyleSource } from './modelPriority.js';
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
@@ -3513,6 +3514,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       checkPictures([pic], subject, refN, note).then((v) => v[0] ?? { problems: [] });
     // References found with find_references this turn: their chat paths and the tags most of them share.
     let refSet: { subject: string; paths: string[]; common: CommonTag[]; prompt: string } | undefined;
+    // R79: the references of the OTHER characters of the picture (Sophocles next to Snorlax), each read on its own.
+    let extraRefs: { subject: string; paths: string[]; common: CommonTag[] }[] = [];
     // R53: the LoRAs each picture was drawn with (a character LoRA for the subject makes a look-alike name no fault).
     const picLoras = new Map<number, string[]>();
     for (const p of chatPictures) if (p.recipe?.loras?.length) picLoras.set(p.n, p.recipe.loras.map((l) => l.name));
@@ -3551,7 +3554,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const pc = deps.pictureCheck!;
       const refPic = refN ? chatPictures.find((x) => x.n === refN) : undefined;
       if (!refPic) loadSavedRefs(`${subject} ${pics.map((p) => `${p.recipe?.subject ?? ''} ${p.prompt ?? ''}`).join(' ')}`, note);
-      const refs = refPic ? [refPic.path] : refSet?.paths.length ? refSet.paths : goodRef && !pics.some((p) => p.n === goodRef!.n) ? [goodRef.path] : [];
+      const refs = refPic ? [refPic.path] : refSet?.paths.length ? [...refSet.paths, ...extraRefs.flatMap((e) => e.paths)] : goodRef && !pics.some((p) => p.n === goodRef!.n) ? [goodRef.path] : [];
       const text = (subject || refSet?.subject || pics[0].prompt || '').slice(0, 300);
       const plural = pics.length > 1;
       note(`Picture check (CLIP + tags + caption, in HiveMind): picture${plural ? 's' : ''} ${pics.map((p) => p.n).join(', ')} in one batch${refs.length ? ` against ${refs.length} reference${refs.length > 1 ? 's' : ''}` : ''}…`);
@@ -3580,8 +3583,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // nobody, so a look-alike went unseen while the details failed the picture.
         const named = [subject, refSet?.subject, `${p.prompt ?? ''} ${text}`].find((x) => x && namedSubject(x));
         // R71: a human or a second subject in the picture's prompt or request: "solo"/"no humans" are no faults.
-        const others = hasOthers(`${p.prompt ?? ''} ${subject} ${p.recipe?.subject ?? ''}`);
-        const lv = judgeLocal(out.results[i] ?? {}, { common: withCardLook(refSet?.common), sfw, others, subject: named || subject || refSet?.subject, loras: picLoras.get(p.n), ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
+        // R79: several characters: each one's look counts, any of them may be named by the caption, none is "solo".
+        const many = !refPic && extraRefs.length > 0;
+        const others = many || hasOthers(`${p.prompt ?? ''} ${subject} ${p.recipe?.subject ?? ''}`);
+        const common = many ? [...(withCardLook(refSet?.common) ?? []), ...extraRefs.flatMap((e) => characterTags(e.common, { others: true }))] : withCardLook(refSet?.common);
+        const who = many ? `${[refSet?.subject, ...extraRefs.map((e) => e.subject)].filter(Boolean).join(', ')} — ${named || subject}` : named || subject || refSet?.subject;
+        const lv = judgeLocal(out.results[i] ?? {}, { common, sfw, others, subject: who, loras: picLoras.get(p.n), ...(settings.pictureCheck && { pass: settings.pictureCheck.pass, doubt: settings.pictureCheck.doubt }) });
         note(verdictLine(p.n, lv), lv.ok === false);
         if (lv.doubt) doubt.push(i);
         verdicts.push({ ...(lv.ok !== undefined && { ok: lv.ok }), problems: lv.problems, ...(!lv.textOnly && { score: lv.score }), ...(lv.seen && { seen: lv.seen }), by: 'local' });
@@ -3827,7 +3834,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const liked = pref?.kind === 'liked' ? pref.file : undefined;
         return { ...pictureChoice({ asked, liked, kept }), ...(asked && { asked }), ...(liked && { liked }) };
       })());
-    const pickPictureStyle = async (request: string, o: { reference?: boolean; given?: import('./chatImages.js').PictureStyle; givenWhy?: GivenWhy; note: (t: string, warn?: boolean) => void }): Promise<PictureCandidates | undefined> => {
+    const pickPictureStyle = async (
+      request: string,
+      o: { reference?: boolean; given?: import('./chatImages.js').PictureStyle; givenWhy?: GivenWhy; note: (t: string, warn?: boolean) => void; subjects?: string[] },
+    ): Promise<(PictureCandidates & { given?: import('./chatImages.js').PictureStyle; charTriggers?: string[] }) | undefined> => {
       if (!deps.imageCatalog) return undefined;
       const cat = await deps.imageCatalog(ownerId, request).catch(() => undefined);
       if (!cat) return undefined;
@@ -3924,9 +3934,31 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           o.note(`🧠 Not starting with ${[...new Set(bad.map((x) => x.model.split(/[\\/]/).pop()))].join(', ')} — you gave it 👎`);
         }
       }
+      // R79: every named character gets its own installed LoRA of a family that runs on the checkpoint (Sophocles next to
+      // Snorlax); the checkpoint is never switched for it.
+      let givenOut = o.given;
+      let charTriggers: string[] = [];
+      if (o.subjects?.length) {
+        const added = new Map<string, string>();
+        // The main character's LoRA is the auto pick's (its "without LoRA" fallback stays without); the other characters
+        // get theirs on every candidate. A model the agent gave gets one for each character.
+        const withChars = (x: import('./chatImages.js').PictureStyle, who = o.subjects!.slice(1)) => {
+          const r = characterLoras(who, x, cat.loras, { sfw });
+          for (const a of r.added) added.set(a.name, a.for);
+          charTriggers = [...new Set([...charTriggers, ...r.triggers])];
+          return r.style ?? x;
+        };
+        if (o.given) givenOut = withChars(o.given, o.subjects);
+        else if (o.subjects.length > 1) {
+          const list = auto.list.map((x) => withChars(x)).filter((x, i, all) => all.findIndex((y) => styleKey(y) === styleKey(x)) === i);
+          auto = { ...auto, list, ...(auto.style && { style: withChars(auto.style) }) };
+        }
+        if (added.size) o.note(`🎭 A LoRA for each character: ${[...added].map(([n, w]) => `${n.split(/[\\/]/).pop()} for ${w}`).join(', ')}${charTriggers.length ? ` — trigger words: ${charTriggers.join(', ')}` : ''}`);
+        else if (o.subjects.length > 1) o.note(`🎭 ${o.subjects.join(' + ')}: no other installed character LoRA runs on this checkpoint — drawn from the prompt and each one's references`);
+      }
       // R74: the LoRAs it will use get their Civitai card: the recommended weight, the examples' steps/CFG, and ALL the
       // trigger words of the character's look (not the 2 most used training tags).
-      const usedLoras = [...new Set((o.given ? [o.given] : auto.list.slice(0, 3)).flatMap((x) => (x.loras ?? []).map((l) => l.name)))];
+      const usedLoras = [...new Set((givenOut ? [givenOut] : auto.list.slice(0, 3)).flatMap((x) => (x.loras ?? []).map((l) => l.name)))];
       if (usedLoras.length) {
         await cardsFor(usedLoras, o.note, request);
         if (cards.size && !o.given) {
@@ -3945,9 +3977,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
       }
       // R78: "as asked" only when the user named it; a kept look or the agent's own choice says so.
-      o.note(`🎨 ${o.given ? `${styleLabel(o.given)} — ${givenWhyText(o.givenWhy)}` : auto.note}${auto.list.length > 1 ? ` (if it fails: ${auto.list.slice(1, 3).map(styleLabel).join(', ')})` : ''}`);
+      // R79: a given model may carry a LoRA for each character (givenOut).
+      o.note(`🎨 ${givenOut ? `${styleLabel(givenOut)} — ${givenWhyText(o.givenWhy)}` : auto.note}${auto.list.length > 1 ? ` (if it fails: ${auto.list.slice(1, 3).map(styleLabel).join(', ')})` : ''}`);
       if (auto.list.length) lastFits = auto.list;
-      return auto;
+      if (charTriggers.length && !o.given) auto = { ...auto, triggers: [...new Set([...auto.triggers, ...charTriggers])] };
+      return { ...auto, ...(givenOut !== o.given && { given: givenOut }), ...(charTriggers.length && { charTriggers }) };
     };
     /**
      * One picture job: a test picture first, then the rest with the check of each picture running while the next one
@@ -4113,7 +4147,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // compared with them by CLIP) and say plainly which step failed and why.
       refSet = { subject, paths, common: [], prompt: '' };
       // Read once per subject: "Gengar" again is instant (3 min 22 s for 10 references, 2026-12-11).
-      const known = REF_CACHE.get(refKey(ownerId, subject));
+      const cached = REF_CACHE.get(refKey(ownerId, subject));
+      // R79: another character's tags (a Pikachu print on his shirt) are not this subject's look.
+      const known = cached && { ...cached, common: forSubject(cached.common, subject) };
       if (known) {
         refSet = { subject, paths, common: known.common, prompt: promptFromTags(subject, known.common, { sfw }) };
         watch(`References of ${subject} already read earlier — shared tags: ${known.common.slice(0, 12).map((c) => tagText(c.tag)).join(', ')}`);
@@ -4129,14 +4165,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         return `${paths.length} reference pictures of ${subject} found and saved in this chat (${names}). Reading them (tags + caption) failed: ${why}. Write the prompt from what you know (Danbooru tags); new pictures are still compared with these references.`;
       }
       if ('busy' in out) return `${paths.length} reference pictures of ${subject} found and saved (${names}), but reading them (tags + caption) could not start: ${out.busy}. Write the prompt from what you know; new pictures are still compared with these references.`;
-      const common = commonTags(out.results);
+      const allCommon = commonTags(out.results);
       // R78: references that show something else (no shared tag names a character or the subject — "We've" found
       // text/parody pictures, and "text focus, parody" went into the prompt): not used at all.
-      if (common.length && !refsRelated(common, subject)) {
+      if (allCommon.length && !refsRelated(allCommon, subject)) {
         refSet = { subject, paths: [], common: [], prompt: '' };
-        watch(`The reference pictures found for ${subject} do not show one character (shared tags: ${common.slice(0, 6).map((c) => tagText(c.tag)).join(', ')}) — not used; the pictures are checked against the prompt`, true);
-        return `The reference pictures found for "${subject}" do not show one character (they share only: ${common.slice(0, 8).map((c) => tagText(c.tag)).join(', ')}), so they are NOT used. Write the prompt from what you know; never add these tags.`;
+        watch(`The reference pictures found for ${subject} do not show one character (shared tags: ${allCommon.slice(0, 6).map((c) => tagText(c.tag)).join(', ')}) — not used; the pictures are checked against the prompt`, true);
+        return `The reference pictures found for "${subject}" do not show one character (they share only: ${allCommon.slice(0, 8).map((c) => tagText(c.tag)).join(', ')}), so they are NOT used. Write the prompt from what you know; never add these tags.`;
       }
+      // R79: another character's tags (a Pikachu print on his shirt) are not this subject's look.
+      const common = forSubject(allCommon, subject);
       if (common.length) REF_CACHE.set(refKey(ownerId, subject), { paths, common });
       const prompt = promptFromTags(subject, common, { sfw });
       refSet = { subject, paths, common, prompt };
@@ -4148,6 +4186,31 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         .slice(0, 25)
         .map((c) => `${tagText(c.tag)} ${Math.round(c.share * 100)}%`)
         .join(', ')}.${seen.length ? `\nWhat two of them show: ${seen.join(' | ')}` : ''}\nUSE THIS PROMPT in make_pictures (add the pose, scene or expression that was asked; keep the look tags): ${prompt}\nEvery new picture is checked against these references automatically.`;
+    };
+    /**
+     * R79: the characters of a picture (the chat's established one first) and the references of each: the first is the
+     * main reference set, the others are read on their own and also count in the check (multi-subject, never "solo").
+     */
+    const earlierAsks = input.history.filter((m) => m.role === 'user').map((m) => m.text ?? '');
+    const pictureSubjects = (asked: string, fallback: string) => {
+      const list = chatSubjects(asked, earlierAsks);
+      return list.length ? list : namedSubjects(fallback).slice(0, 3);
+    };
+    const refsForAll = async (subjects: string[], watch: (t: string, warn?: boolean) => void) => {
+      const [main, ...rest] = subjects;
+      extraRefs = extraRefs.filter((e) => rest.includes(e.subject));
+      if (main && refSet?.subject !== main) await findRefs(main, 10, watch);
+      if (rest.length) watch(`${subjects.length} characters in this picture (${subjects.join(' + ')}): each one gets its own references and counts in the check`);
+      for (const who of rest) {
+        if (signal.aborted || extraRefs.some((e) => e.subject === who)) continue;
+        const keep = refSet;
+        try {
+          await findRefs(who, 6, watch);
+          if (refSet && refSet !== keep && refSet.subject === who) extraRefs.push({ subject: who, paths: refSet.paths, common: refSet.common });
+        } finally {
+          refSet = keep;
+        }
+      }
     };
     if (tools.length && makeImages) {
       tools.push(
@@ -4248,11 +4311,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             let triggers: string[] = [];
             let pickNote = '';
             // Every fitting installed model, best first: a model that fails is swapped for the next one by itself.
-            const auto = await pickPictureStyle(`${subject} ${prompts.join(' ')} ${text}`.slice(0, 4000), { note, ...(picked && { given: picked, ...(givenWhy && { givenWhy }) }) });
+            // R79: every named character of the picture (the chat's established one first), never "Pok" or a scene.
+            const subjects = pictureSubjects(text, `${subject} ${prompts.join(' ')}`);
+            const auto = await pickPictureStyle(`${subject} ${prompts.join(' ')} ${text}`.slice(0, 4000), { note, ...(picked && { given: picked, ...(givenWhy && { givenWhy }) }), ...(!base && subjects.length && { subjects }) });
             if (!picked) {
               picked = auto?.list[0] ?? auto?.style;
               triggers = auto?.triggers ?? [];
               pickNote = auto?.note ?? '';
+            } else if (!base && auto?.given) {
+              picked = auto.given;
+              triggers = auto.charTriggers ?? [];
             }
             const guarded = guardCreature(picked, subject, prompts, sfw);
             prompts.splice(0, prompts.length, ...guarded.prompts);
@@ -4260,13 +4328,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             lastStyle = { style, subject };
             // R24: a named character's references are fetched (or read before) before its first picture, so the picture check
             // compares with them. Without them a score only says "matches the prompt text", which is never a pass.
-            // R78: the character's NAME only — never the whole description ("exactly one Snorlax: a huge round …").
+            // R78/R79: the character's NAME only — never the whole description ("exactly one Snorlax: a huge round …");
+            // the chat's established character first.
             const nameIn = (t: string) => namedSubject(t) ?? loraSubject(t, [...catalogLoras, ...(style?.loras ?? []).map((l) => l.name)]);
-            const refSubject = !refN && deps.pictureCheck?.references ? referenceName(subject, nameIn) ?? nameIn(`${prompts.join(' ')} ${text}`) : undefined;
+            const refSubject = !refN && deps.pictureCheck?.references ? (subjects[0] ?? referenceName(subject, nameIn) ?? nameIn(`${prompts.join(' ')} ${text}`)) : undefined;
             const refsReady = async () => {
-              if (refSubject && refSet?.subject !== refSubject) {
-                note(`Finding reference pictures of ${refSubject} before the first picture…`);
-                await findRefs(refSubject, 10, note).catch((e: Error) => {
+              if (refSubject && (refSet?.subject !== refSubject || subjects.length > 1)) {
+                note(`Finding reference pictures of ${subjects.length > 1 ? subjects.join(' and ') : refSubject} before the first picture…`);
+                await refsForAll(subjects.length ? subjects : [refSubject], note).catch((e: Error) => {
                   if (signal.aborted) throw e;
                   note(`The reference search failed (${errText(e).slice(0, 160)}) — the pictures are checked against the prompt text only, which is not a pass`, true);
                 });
@@ -4360,6 +4429,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 run: async (a: Record<string, unknown>) => {
                   const subject = String(a.subject ?? '').trim();
                   if (!subject) throw new Error('Say what to find reference pictures of');
+                  // R79: a scene ("boy holding hand, street scene") is no reference search: the characters' names are.
+                  if (sceneQuery(subject)) {
+                    const who = chatSubjects(text, earlierAsks);
+                    throw new Error(`"${subject}" is a scene, not a character — search references of ONE character by name${who.length ? ` (${who.join(', ')}: one call each)` : ''}; the scene goes in the make_pictures prompt.`);
+                  }
                   const watch = (t: string, warn?: boolean) => bgEvents.push({ type: 'watch', level: warn ? 'warn' : 'info', note: t });
                   return { text: await findRefs(subject, Math.max(3, Math.min(12, Number(a.count) || 10)), watch) };
                 },
@@ -6036,14 +6110,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         let result: Awaited<ReturnType<typeof runPictures>> | undefined;
         const request = retry?.request ?? text;
         const job = (async () => {
-          const auto = await pickPictureStyle(`${request}\n${prompts.join('\n')}`.slice(0, 4000), { reference: !!pictures[0], note });
+          // R79: every named character (the chat's established one first): own LoRA and own references each.
+          const subjects = pictureSubjects(request, prompts.join(' '));
+          const auto = await pickPictureStyle(`${request}\n${prompts.join('\n')}`.slice(0, 4000), { reference: !!pictures[0], note, ...(subjects.length && { subjects }) });
           const subject = request.slice(0, 600);
           // R24: a named character's references are fetched (or read before) before its first picture, as in make_pictures.
           // R75: a capitalized common word ("Side view of snorlax") is no name; a lower-case name the fitting LoRA has counts.
-          const refSubject = !pictures[0] && deps.pictureCheck?.references ? namedSubject(`${request} ${prompts.join(' ')}`) ?? loraSubject(request, (auto?.style?.loras ?? []).map((l) => l.name)) : undefined;
-          if (refSubject && refSet?.subject !== refSubject) {
-            note(`Finding reference pictures of ${refSubject} before the first picture…`);
-            await findRefs(refSubject, 10, note).catch((e: Error) => {
+          const refSubject = !pictures[0] && deps.pictureCheck?.references ? (subjects[0] ?? loraSubject(request, (auto?.style?.loras ?? []).map((l) => l.name))) : undefined;
+          if (refSubject && (refSet?.subject !== refSubject || subjects.length > 1)) {
+            note(`Finding reference pictures of ${subjects.length > 1 ? subjects.join(' and ') : refSubject} before the first picture…`);
+            await refsForAll(subjects.length ? subjects : [refSubject], note).catch((e: Error) => {
               if (signal.aborted) throw e;
               note(`The reference search failed (${errText(e).slice(0, 160)}) — the pictures are checked against the prompt text only, which is not a pass`, true);
             });

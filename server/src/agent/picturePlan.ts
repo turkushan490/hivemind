@@ -423,7 +423,7 @@ export function pictureCandidates(o: {
 /** LoRA file names that say they are sexual: never in a safe-for-work picture list. */
 /** The LoRA names the subject (its file name or a trigger holds a word of it); with no known subject any match counts. */
 export function loraNamesSubject(l: LoraEntry, named?: string): boolean {
-  const subj = (named ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2);
+  const subj = (named ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2);
   return !subj.length || subj.some((w) => `${short(l.name)} ${(l.triggers ?? []).join(' ')}`.toLowerCase().includes(w));
 }
 
@@ -454,6 +454,11 @@ const NOT_A_NAME = new Set(
     'background foreground forest beach city street room house park garden sky sea ocean river mountain snow rain space field ' +
     'let lets let\'s just only maybe really very much try want need would should will could like love looks look keep put add remove change fix set turn put ' +
     'version variant variation copy same different another one two three four five six seven eight nine ten ' +
+    // R79: a category, never the character ("Pokémon Trainer" made the subject "Pok").
+    'pokémon pokemon pokémons pokemons trainer trainers digimon character characters creature creatures monster monsters hero heroes villain gym leader champion professor ' +
+    // R79: sites, tools and drawing styles are no characters ("check Civitai for his trigger words").
+    'civitai civit hugging huggingface google reddit danbooru gelbooru safebooru pixiv deviantart internet web online trigger triggers word words tag tags checkpoint checkpoints model models weight strength ' +
+    'watercolor watercolour oil painting paint pastel sketch ink lineart pencil crayon digital illustration art artwork drawing manga-style ghibli-style ' +
     'zijkant zijaanzicht voorkant achterkant links rechts boven onder dichtbij ver vooraanzicht realistisch echt foto fotos tekening plaatje plaatjes afbeelding afbeeldingen ' +
     'maak teken geef laat toon kun kan wil graag een de het van met zonder op in aan bij voor naar uit en of maar ook nog nu dan dit dat deze die mijn jouw zijn haar hun ons ' +
     'mooi mooie leuk leuke klein kleine groot grote schattig schattige zelfde andere nieuwe nieuw'
@@ -462,14 +467,31 @@ const NOT_A_NAME = new Set(
 
 /** A character / creature / style name in the request that a LoRA could exist for ("Snorlax", "Hatsune Miku"). */
 export function namedSubject(request: string): string | undefined {
+  const found = namesIn(request);
+  return (found.find((f) => !f.start) ?? found[0])?.name;
+}
+
+/**
+ * R79: every character named in the request, a name in the middle of a sentence first ("Sophocles holding Snorlax's
+ * hand" → Sophocles, Snorlax). Unicode letters: "Pokémon" is one word (the ASCII \w stopped at "é" and made "Pok").
+ */
+export function namedSubjects(request: string): string[] {
+  const found = namesIn(request);
+  const out: string[] = [];
+  for (const f of [...found.filter((x) => !x.start), ...found.filter((x) => x.start)]) if (!out.some((o) => o.toLowerCase() === f.name.toLowerCase())) out.push(f.name);
+  return out;
+}
+
+function namesIn(request: string): { name: string; start: boolean }[] {
   const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No|Check|Online|ComfyUI|Comfy|LoRA|Lora|Loras|LoRAs|WAI|Wai|Flux|FLUX|Illustrious|Pony|SDXL|Ask|Hey|If|Tell|Website|Site|NSFW|SFW|Nude|Naked|Sexy|Hentai|Lewd|Erotic|Explicit|Uncensored|Realistic|Photorealistic|Photo|Anime|Cartoon|Picture|Pictures|Image|Images|Generate|Render|Paint|Cute|Another|Again|More)$/i;
   // R78: a contraction is a plain word ("We've", "I'd", "Let's", "Don't"): "We've" became the character of a Snorlax.
   const plain = (w: string) => w.toLowerCase().replace(/['’]s$/, '');
   const common = (w: string) => skip.test(w) || /['’](?:ve|d|ll|re|m|t)$/i.test(w) || STOP.has(plain(w)) || NOT_A_NAME.has(plain(w));
   const found: { name: string; start: boolean }[] = [];
-  for (const m of request.matchAll(/\b([A-Z][\w'-]{2,}(?:\s+[A-Z][\w'-]{2,})?)/g)) {
+  for (const m of request.matchAll(/(?<![\p{L}\p{N}_'’-])(\p{Lu}[\p{L}\p{N}_'’-]{2,}(?:\s+\p{Lu}[\p{L}\p{N}_'’-]{2,})?)/gu)) {
     // R66: "NSFW Snorlax" names Snorlax — a skipped word in front is dropped, not the whole name.
-    const words = m[1].trim().split(/\s+/);
+    // R79: "Snorlax's hand" names Snorlax.
+    const words = m[1].trim().split(/\s+/).map((w) => w.replace(/['’]s$|['’]$/, ''));
     // R75: "Side View" / "Full Body" — every word common: no name.
     while (words.length > 1 && common(words[0])) words.shift();
     while (words.length > 1 && common(words[words.length - 1])) words.pop();
@@ -478,7 +500,7 @@ export function namedSubject(request: string): string | undefined {
     const before = request.slice(0, m.index ?? 0).trimEnd();
     found.push({ name: words.join(' ').replace(/['’]s$/, ''), start: !before || /[.!?:\n]$/.test(before) });
   }
-  return (found.find((f) => !f.start) ?? found[0])?.name;
+  return found;
 }
 
 /**
@@ -487,7 +509,7 @@ export function namedSubject(request: string): string | undefined {
  * never count.
  */
 export function loraSubject(request: string, loras: string[]): string | undefined {
-  const said = new Set(request.toLowerCase().split(/[^a-z0-9à-ÿ]+/).filter((w) => w.length >= 4 && !STOP.has(w) && !NOT_A_NAME.has(w)));
+  const said = new Set(request.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4 && !STOP.has(w) && !NOT_A_NAME.has(w)));
   for (const l of loras) {
     if (HELPER.test(short(l)) || NSFW_NAME.test(l)) continue;
     const w = nameWords(l).find((x) => x.length >= 4 && said.has(x) && !LORA_GENERIC.test(x));

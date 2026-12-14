@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { comfyNodeReview, FAKE_SECRET, formatCase, isLan, judgePrivacy, netCase, netWatch, outsideOf, privacyVerdict } from '../src/agent/modelPrivacy.js';
+import { comfyNodeReview, egressOf, FAKE_SECRET, formatCase, isLan, judgePrivacy, netCase, netWatch, outsideOf, privacyVerdict, serverNetWatch, serverRoot } from '../src/agent/modelPrivacy.js';
 import { privacyScore, summarize } from '../src/agent/modelBench.js';
 
 const proc = (rows: [string, string][]) => ['  sl  local_address rem_address   st', ...rows.map(([rem, st], i) => `   ${i}: 0100007F:1F90 ${rem} ${st} 0:0`)].join('\n');
@@ -50,5 +50,40 @@ describe('R88 model privacy check', () => {
     expect(r.packs.map((p) => [p.pack, p.flag])).toEqual([['cool-nodes', 'review'], ['ComfyUI-Impact-Pack', 'ok']]);
     expect(r.packs[0].why).toMatch(/registry.*SendToDiscord/);
     expect((await comfyNodeReview('http://x', async () => ({ ok: false, json: async () => ({}) }))).error).toBeTruthy();
+  });
+});
+
+describe('R93 sends data: the model server watch (ollama-gpu-router /router/net)', () => {
+  const own = { readable: true, outside: [] as string[], samples: 3 };
+  const answer = (body: unknown, ok = true) => async (u: string) => {
+    seen.push(u);
+    return { ok, json: async () => body };
+  };
+  let seen: string[] = [];
+
+  it('asks the router at the server root with a since time', async () => {
+    seen = [];
+    const n = await serverNetWatch('http://192.168.1.10:11434/v1/', answer({ watching: true, outside: [] }), 0).stop();
+    expect(n).toEqual({ watching: true, outside: [] });
+    expect(seen[0]).toMatch(/^http:\/\/192\.168\.1\.10:11434\/router\/net\?since=\d{4}-/);
+    expect(serverRoot('http://h:11434/api')).toBe('http://h:11434');
+  });
+
+  it('a plain Ollama (404 or another body) cannot be watched: unknown, never ✓', async () => {
+    expect(await serverNetWatch('http://h:11434', answer({}, false), 0).stop()).toBeNull();
+    expect(await serverNetWatch('http://h:11434', answer('<html>'), 0).stop()).toBeNull();
+    expect(await serverNetWatch('http://h:11434', async () => { throw new Error('down'); }, 0).stop()).toBeNull();
+    expect(egressOf('ollama/m', null, own).verdict).toBe('unknown');
+  });
+
+  it('verdicts: server out = ✕, only HiveMind out = ⚠, watched and quiet = ✓', () => {
+    const out = { watching: true, outside: [{ remote: '104.18.32.47:443', program: 'ollama' }] };
+    const fail = egressOf('ollama/m', out, own);
+    expect(fail.verdict).toBe('fail');
+    expect(fail.why).toMatch(/104\.18\.32\.47:443 \(ollama\)/);
+    expect(egressOf('ollama/m', { watching: true, outside: [] }, { ...own, outside: ['8.8.8.8:443'] }).verdict).toBe('warn');
+    expect(egressOf('ollama/m', { watching: true, outside: [] }, own).verdict).toBe('ok');
+    expect(egressOf('ollama/m', { watching: false, outside: [] }, own).verdict).toBe('unknown');
+    expect(summarize({ scores: {}, tps: 20, loadMs: 1, egress: fail }).weaknesses.join()).toMatch(/sends data ✕/);
   });
 });

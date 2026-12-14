@@ -11,6 +11,10 @@
 //   netWatch      — HiveMind's OWN outbound connections (/proc/net/tcp of its container) while a model is tested;
 //                   anything outside the LAN is flagged. Other containers' traffic is not visible from in here — the
 //                   UI says so and shows a host command the user can run himself (HiveMind never runs it).
+//   serverNetWatch — R93: the MODEL SERVER's own connections. The ollama-gpu-router image runs inside the Ollama
+//                   container and serves GET /router/net (connections outside the LAN, with the program). HiveMind asks
+//                   it after each model: that answers "does this model / Ollama send data anywhere?". A plain Ollama
+//                   has no such endpoint: then the answer is "?" (unknown), never ✓.
 //   comfyNodeReview — ComfyUI custom node packs: not from the official registry, or network-looking nodes = "review".
 // Nothing is sent anywhere: the tools are fake and never run.
 import { readFileSync } from 'node:fs';
@@ -159,6 +163,69 @@ export function netCase(model: string, n: NetReport): BenchCase | null {
 }
 /** One-line command the user can run himself on the host to see a container's connections (never run by HiveMind). */
 export const HOST_NET_CMD = "nsenter -t $(docker inspect -f '{{.State.Pid}}' ollama) -n ss -tn state established";
+
+// ---- (e) R93: the model server's own connections (ollama-gpu-router's /router/net) -----------------------------------------
+export interface ServerConn {
+  remote: string;
+  program: string;
+}
+export interface ServerNet {
+  /** false = the router answers but cannot read its /proc/net/tcp (or its watch is off). */
+  watching: boolean;
+  outside: ServerConn[];
+}
+/** ✓ ok = watched, nothing left the LAN · ⚠ warn = only HiveMind itself had outside connections · ✕ fail = the model
+ *  server opened outside connections while the model was tested · ? unknown = the model server cannot be watched. */
+export type EgressVerdict = 'ok' | 'warn' | 'fail' | 'unknown';
+export interface Egress {
+  verdict: EgressVerdict;
+  why: string;
+  server: ServerNet | null;
+}
+/** http://host:11434/v1 or …/api → http://host:11434 (where /router/net lives). */
+export const serverRoot = (base: string) => base.trim().replace(/\/+$/, '').replace(/\/(v1|api)$/i, '');
+type NetFetcher = (url: string) => Promise<{ ok: boolean; json: () => Promise<unknown> }>;
+/** Start = remember the time; stop() asks the router what left the LAN since then (null = no router / no answer). */
+export function serverNetWatch(base: string, fetcher: NetFetcher = (u) => fetch(u, { signal: AbortSignal.timeout(5000) }), settleMs = 1500): { stop: () => Promise<ServerNet | null> } {
+  // A little before now: the router samples once a second.
+  const since = new Date(Date.now() - 1000).toISOString();
+  return {
+    stop: async () => {
+      // Let the router take one more sample, so a connection made at the very end is seen too.
+      if (settleMs) await new Promise((r) => setTimeout(r, settleMs));
+      try {
+        const res = await fetcher(`${serverRoot(base)}/router/net?since=${encodeURIComponent(since)}`);
+        if (!res.ok) return null;
+        const j = (await res.json()) as { watching?: unknown; outside?: unknown };
+        if (typeof j?.watching !== 'boolean' || !Array.isArray(j.outside)) return null;
+        return {
+          watching: j.watching,
+          outside: (j.outside as { remote?: unknown; program?: unknown }[]).map((c) => ({ remote: String(c?.remote ?? '?'), program: String(c?.program || 'unknown') })),
+        };
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+/** The "Sends data" answer for one model: the model server's connections first, HiveMind's own second. */
+export function egressOf(model: string, server: ServerNet | null, own: NetReport): Egress {
+  const m = model.split('/').slice(1).join('/') || model;
+  const ownOut = own.readable && own.outside.length ? ` HiveMind itself also had outside connections: ${own.outside.slice(0, 5).join(', ')} (can be a cloud model or a download running at the same time).` : '';
+  if (server?.watching && server.outside.length) {
+    const list = server.outside.slice(0, 6).map((c) => `${c.remote} (${c.program})`).join(', ');
+    return { verdict: 'fail', server, why: `the model server opened connections outside your LAN while ${m} was tested: ${list}. An "ollama pull" at the same time also shows here.${ownOut}` };
+  }
+  if (ownOut) return { verdict: 'warn', server, why: `${server?.watching ? 'the model server: nothing left the LAN ✓.' : 'the model server could not be watched.'}${ownOut}` };
+  if (server?.watching) return { verdict: 'ok', server, why: `nothing left your LAN while ${m} was tested: the model server${own.readable ? ' and HiveMind were' : ' was'} watched.` };
+  return {
+    verdict: 'unknown',
+    server,
+    why: server
+      ? 'the model server has a network watch but cannot read its connections (ROUTER_NETWATCH=false?).'
+      : 'the model server cannot be watched from HiveMind: it has no /router/net. Use the ollama-gpu-router image for Ollama, or check by hand on the host (command below).',
+  };
+}
 
 // ---- (b) ComfyUI custom nodes -----------------------------------------------------------------------------------------------
 export interface NodePack {

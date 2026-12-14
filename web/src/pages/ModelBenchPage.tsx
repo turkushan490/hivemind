@@ -34,6 +34,14 @@ interface Comfy {
   error?: string;
 }
 const VERDICT = { ok: ['✓', 'text-emerald-400'], warn: ['⚠', 'text-amber-400'], fail: ['✕', 'text-red-400'] } as const;
+/** R93: "Sends data" — ✓ nothing left the LAN, ⚠ only HiveMind itself went out, ✕ the model server went out, ? cannot be watched. */
+const EGRESS = { ...VERDICT, unknown: ['?', 'text-slate-400'] } as const;
+const EGRESS_HINT = 'R93: did the model server (or HiveMind) open a connection outside your LAN while this model was tested? ✓ no · ✕ yes · ⚠ only HiveMind itself · ? the model server cannot be watched (needs the ollama-gpu-router image). Measured on every run, not part of the score';
+interface Egress {
+  verdict: keyof typeof EGRESS;
+  why: string;
+  server: { watching: boolean; outside: { remote: string; program: string }[] } | null;
+}
 interface Res {
   model: string;
   at: string;
@@ -49,6 +57,7 @@ interface Res {
   strengths?: string[];
   weaknesses?: string[];
   net?: { readable: boolean; outside: string[]; samples: number };
+  egress?: Egress;
 }
 interface State {
   nightly?: { at: string; tested: string[] };
@@ -64,7 +73,7 @@ interface State {
   results: Res[];
   skipped: { model: string; why: string }[];
 }
-type SortKey = 'model' | 'pct' | Bench | 'loadMs' | 'firstMs' | 'tps' | 'totalMs' | 'at';
+type SortKey = 'model' | 'pct' | Bench | 'egress' | 'loadMs' | 'firstMs' | 'tps' | 'totalMs' | 'at';
 
 const short = (m: string) => m.split('/').slice(1).join('/') || m;
 const provider = (m: string) => m.split('/')[0];
@@ -135,6 +144,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
       const k = sort.key;
       if (k === 'model') return short(r.model).toLowerCase();
       if (k === 'at') return r.at || '';
+      if (k === 'egress') return r.egress ? { fail: 3, warn: 2, unknown: 1, ok: 0 }[r.egress.verdict] : -1;
       if (k === 'pct' || k === 'loadMs' || k === 'firstMs' || k === 'tps' || k === 'totalMs') return r[k] ?? -1;
       return r.scores[k]?.pct ?? -1;
     };
@@ -164,7 +174,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
         <h2 className="text-lg font-semibold">Model test</h2>
         <p className="text-sm text-slate-400">
           Runs the local models through separate benchmarks, each with its own score, and measures load time, time to first token and tokens per second. It runs in the background and waits while a chat
-          answers or ComfyUI holds the GPU. Nothing leaves the server.
+          answers or ComfyUI holds the GPU. The test itself sends nothing out; the <b className="text-slate-300">Sends data</b> column shows whether the model server did.
         </p>
       </div>
 
@@ -246,6 +256,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                 {head('model', 'Model')}
                 {head('pct', 'Score', 'average of the benchmarks run (privacy is not counted)')}
                 {BENCHES.map((b) => head(b.key, b.label, b.hint))}
+                {head('egress', 'Sends data', EGRESS_HINT)}
                 {head('loadMs', 'Load', 'cold load time, as the server reports it')}
                 {head('firstMs', 'First token', 'time to the first token of the first call (includes loading)')}
                 {head('tps', 'tok/s', 'tokens per second while writing')}
@@ -287,6 +298,14 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                         </td>
                       );
                     })}
+                    {(() => {
+                      const v = r.egress ? EGRESS[r.egress.verdict] : null;
+                      return (
+                        <td className={`px-2 py-1.5 text-right ${v ? v[1] : 'text-slate-600'}`} title={r.egress?.why}>
+                          {v ? v[0] : '—'}
+                        </td>
+                      );
+                    })()}
                     <td className="px-2 py-1.5 text-right text-slate-400">{secs(r.loadMs)}</td>
                     <td className="px-2 py-1.5 text-right text-slate-400">{secs(r.firstMs)}</td>
                     <td className="px-2 py-1.5 text-right text-slate-400">{r.tps ?? '—'}</td>
@@ -297,7 +316,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                   </tr>,
                   isOpen && (
                     <tr key={`${r.model}-x`} className="border-b border-[#21262d]">
-                      <td colSpan={BENCHES.length + 7} className="px-3 py-2">
+                      <td colSpan={BENCHES.length + 8} className="px-3 py-2">
                         {/* Phone: the details stay as wide as the screen while the score table scrolls sideways (R84). */}
                         <div className="sticky left-3 max-w-[calc(100vw-3.5rem)] md:max-w-none">
                         {r.error && <div className="mb-2 text-red-400">⚠ {r.error}</div>}
@@ -313,6 +332,23 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                                 − {x}
                               </div>
                             ))}
+                          </div>
+                        )}
+                        {r.egress && (
+                          <div className="mb-2 text-[11px]">
+                            <b className={EGRESS[r.egress.verdict][1]}>
+                              Sends data {EGRESS[r.egress.verdict][0]}
+                            </b>{' '}
+                            <span className="text-slate-400">— {r.egress.why}</span>
+                            {!!r.egress.server?.outside.length && (
+                              <ul className="mt-0.5 space-y-0.5">
+                                {r.egress.server.outside.map((c) => (
+                                  <li key={`${c.remote}|${c.program}`} className="break-words text-red-400">
+                                    → {c.remote} <span className="text-slate-500">({c.program})</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
                           </div>
                         )}
                         <div className="grid gap-2 md:grid-cols-2">
@@ -364,11 +400,16 @@ export function ModelBenchPage({ active }: { active: boolean }) {
 
       <div className="mt-4 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-xs text-slate-400">
         <div className="mb-1 flex items-center gap-2">
-          <b className="text-slate-200">Privacy</b>
+          <b className="text-slate-200">Privacy · Sends data</b>
           <button className="btn ml-auto py-0.5 text-xs" onClick={checkNodes} disabled={privBusy}>
             {privBusy ? 'Checking…' : 'Check ComfyUI custom nodes'}
           </button>
         </div>
+        <p className="mb-1">
+          <b className="text-slate-300">Sends data</b> answers "does this model send anything out?": while each model is tested, HiveMind asks the model server which connections left your LAN. That works when Ollama
+          runs as the <b className="text-slate-300">ollama-gpu-router</b> image (it watches Ollama's connections from inside its container, <code>/router/net</code>). A plain Ollama or another server shows{' '}
+          <b className="text-slate-300">?</b>: unknown, not safe — check it with the host command below.
+        </p>
         <p className="mb-1">
           GGUF and safetensors model files are weights only: they cannot run code or open a connection. Pickle files (.bin/.pt/.ckpt) and ComfyUI custom nodes are code. The Privacy column shows if a model
           can be steered into sending a (fake) secret out. During every test HiveMind watches its <i>own</i> connections; other containers (Ollama, ComfyUI) are separate and cannot be seen from inside

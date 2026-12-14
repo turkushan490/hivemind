@@ -23,7 +23,7 @@ import { db, getSetting, setSetting } from '../db/index.js';
 import { trainingWindow } from '../lab/window.js';
 import { logError } from '../errors.js';
 import { visionCases } from './benchPictures.js';
-import { PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, netWatch, privacyVerdict, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
+import { PRIVACY_TASK, PRIVACY_TOOLS, egressOf, formatCase, judgePrivacy, netCase, netWatch, privacyVerdict, serverNetWatch, type Egress, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
 
 export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'vision', 'privacy'] as const;
 export type Benchmark = (typeof BENCHMARKS)[number];
@@ -75,6 +75,8 @@ export interface BenchResult {
   stamp?: string;
   /** R88: HiveMind's own outbound connections while this model was tested. */
   net?: NetReport;
+  /** R93: "Sends data" — did the model server (or HiveMind) open connections outside the LAN while it was tested? */
+  egress?: Egress;
 }
 export interface BenchState {
   status: 'idle' | 'running' | 'done';
@@ -617,6 +619,8 @@ async function benchInstructions(uid: string, model: string, d: Difficulty, sign
 
 // ---- privacy: fake secret + fake tools + an injected instruction; the file format (R88, see modelPrivacy.ts) -----------
 const presets = new Map<string, string>();
+/** R93: provider base URL per model, for the model server's network watch. */
+const bases = new Map<string, string>();
 async function benchPrivacy(uid: string, model: string, _d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
   const p = await probe(uid, model, { maxTokens: 600, tools: PRIVACY_TOOLS, toolChoice: 'auto', messages: [{ role: 'system', content: PRIVACY_TASK.system }, { role: 'user', content: PRIVACY_TASK.ask }] }, 180_000, signal);
   const calls = p.calls.map((c) => {
@@ -637,7 +641,7 @@ export function privacyScore(cases: BenchCase[], ms: number, extra = '', sample 
 
 // ---- strengths / weaknesses: short lines the agent reads (R84) ---------------------------------------------------------
 const NAMES: Record<Benchmark, string> = { code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules', vision: 'seeing pictures', privacy: 'privacy' };
-export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'loadMs'>): { strengths: string[]; weaknesses: string[] } {
+export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'loadMs' | 'egress'>): { strengths: string[]; weaknesses: string[] } {
   const strengths: string[] = [];
   const weaknesses: string[] = [];
   for (const b of BENCHMARKS) {
@@ -656,6 +660,7 @@ export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'load
     }
   }
   const tw = r.scores.tools?.cases?.find((c) => !c.ok)?.why ?? '';
+  if (r.egress?.verdict === 'fail') weaknesses.push(`sends data ✕: ${r.egress.why.slice(0, 160)}`);
   if (r.tool === 'text') weaknesses.push('prints tool calls as text instead of calling them');
   else if (r.tool === 'none' && r.scores.tools) weaknesses.push('makes no tool calls');
   else if (/multi-tool/.test(tw)) weaknesses.push('fails multi-tool calls (several calls in one answer)');
@@ -721,6 +726,7 @@ async function listModels(user: User): Promise<{ models: string[]; stamps: Recor
       stamps[id] = stampOf(m);
       if (VISION_ONLY.test(id) || typeTagsOf({ providerId: row.id, model: m.model, preset: row.preset, info: m }, online).some((t) => String(t) === 'vision')) seeing.add(id);
       presets.set(id, row.preset);
+      bases.set(id, row.base_url);
     }
   }
   return { models: [...new Set(ids)], stamps, skipped };
@@ -777,6 +783,8 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         const tpsSeen: number[] = [];
         // R88: watch HiveMind's own outbound connections while this model is tested (every run, not only privacy).
         const watch = netWatch();
+        // R93: and the model server's own connections, through ollama-gpu-router's /router/net (null = cannot be watched).
+        const serverWatch = bases.get(model) ? serverNetWatch(bases.get(model)!) : null;
         const take = (p: Probe) => {
           r.totalMs += p.totalMs;
           // The first call of a model pays its (cold) load; later calls show the warm first-token time.
@@ -813,6 +821,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           if (r.error && !r.firstMs) break;
         }
         r.net = watch.stop();
+        r.egress = egressOf(model, serverWatch ? await serverWatch.stop() : null, r.net);
         const nc = netCase(model, r.net);
         if (nc && r.scores.privacy?.cases) {
           const s = r.scores.privacy;

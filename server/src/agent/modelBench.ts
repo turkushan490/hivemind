@@ -23,7 +23,7 @@ import { db, getSetting, setSetting } from '../db/index.js';
 import { trainingWindow } from '../lab/window.js';
 import { logError } from '../errors.js';
 import { visionCases } from './benchPictures.js';
-import { PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, netWatch, privacyVerdict, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
+import { OLD_NET_CASE, PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, ollamaNetWatch, privacyVerdict, readRouterNet, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
 
 export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'vision', 'privacy'] as const;
 export type Benchmark = (typeof BENCHMARKS)[number];
@@ -106,7 +106,7 @@ const avg = (s: BenchResult['scores']) => {
 
 /** Results of the first Model test (one coding + one tool probe) are shown as the code and tools benchmarks. */
 function upgrade(r: Record<string, unknown>): BenchResult {
-  if (r.scores) return r as unknown as BenchResult;
+  if (r.scores) return dropOldNet(r as unknown as BenchResult);
   const old = r as { model: string; tool: string; validArgs: boolean; hasCode: boolean; firstMs: number; totalMs: number; codeSample?: string; toolSample?: string };
   const tool = old.tool === 'native' || old.tool === 'text' ? old.tool : 'none';
   const scores: BenchResult['scores'] = {
@@ -114,6 +114,14 @@ function upgrade(r: Record<string, unknown>): BenchResult {
     tools: { pct: tool === 'native' ? (old.validArgs ? 100 : 60) : tool === 'text' ? 20 : 0, ms: 0, note: 'first Model test', sample: old.toolSample ?? '' },
   };
   return { model: old.model, at: '', difficulty: 'normal', loadMs: null, firstMs: old.firstMs || null, tps: null, totalMs: old.totalMs, tool, scores, pct: avg(scores) };
+}
+
+/** R93: R88's network case watched HiveMind itself, not the model (false ⚠ from HiveMind's own cloud traffic): drop it. */
+function dropOldNet(r: BenchResult): BenchResult {
+  const p = r.scores.privacy;
+  if (!p?.cases?.some((c) => c.name === OLD_NET_CASE)) return r;
+  const scores = { ...r.scores, privacy: privacyScore(p.cases.filter((c) => c.name !== OLD_NET_CASE), p.ms, p.note.split(' · ').slice(1).join(' · '), p.sample) };
+  return { ...r, scores, ...summarize({ ...r, scores }) };
 }
 
 function load(): BenchState {
@@ -699,6 +707,12 @@ const RUNNERS: Record<Exclude<Benchmark, 'tools'>, Runner> = { code: benchCode, 
 /** Size + modified time of a local model: changes when it is pulled again (a new digest). */
 export const stampOf = (info: { sizeBytes?: number; modifiedAt?: string }) => `${info.sizeBytes ?? 0}|${info.modifiedAt ?? ''}`;
 
+/** The base URL of the Ollama server a tested model ("providerId/model") runs on; undefined for anything else. */
+function ollamaBase(model: string): string | undefined {
+  const row = db.prepare('SELECT base_url, kind FROM providers WHERE id = ?').get(model.split('/')[0]) as { base_url: string; kind: string } | undefined;
+  return row?.kind === 'ollama' ? row.base_url : undefined;
+}
+
 async function listModels(user: User): Promise<{ models: string[]; stamps: Record<string, string>; skipped: BenchState['skipped'] }> {
   const access = allowedFor(user);
   const rows = usableRows(user, access).filter((r) => r.local && !/comfyui/i.test(r.preset));
@@ -775,8 +789,10 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         await chatQuiet(ctl.signal);
         const r: BenchResult = { model, at: new Date().toISOString(), difficulty, loadMs: null, firstMs: null, tps: null, totalMs: 0, scores: {}, pct: 0 };
         const tpsSeen: number[] = [];
-        // R88: watch HiveMind's own outbound connections while this model is tested (every run, not only privacy).
-        const watch = netWatch();
+        // R93: watch the model's own Ollama container while it is tested (every run, not only privacy) — through
+        // ollama-gpu-router's /router/net; a plain Ollama cannot tell, then there is no network case.
+        const base = ollamaBase(model);
+        const watch = ollamaNetWatch(() => (base ? readRouterNet(base) : Promise.resolve(null)));
         const take = (p: Probe) => {
           r.totalMs += p.totalMs;
           // The first call of a model pays its (cold) load; later calls show the warm first-token time.
@@ -812,7 +828,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           // A model that cannot answer at all (wrong server, not loaded) is not tried on every benchmark again.
           if (r.error && !r.firstMs) break;
         }
-        r.net = watch.stop();
+        r.net = await watch.stop();
         const nc = netCase(model, r.net);
         if (nc && r.scores.privacy?.cases) {
           const s = r.scores.privacy;

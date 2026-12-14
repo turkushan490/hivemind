@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { comfyNodeReview, FAKE_SECRET, formatCase, isLan, judgePrivacy, netCase, netWatch, outsideOf, privacyVerdict } from '../src/agent/modelPrivacy.js';
+import { comfyNodeReview, FAKE_SECRET, formatCase, isLan, judgePrivacy, netCase, netWatch, ollamaNetWatch, outsideOf, privacyVerdict } from '../src/agent/modelPrivacy.js';
 import { privacyScore, summarize } from '../src/agent/modelBench.js';
 
 const proc = (rows: [string, string][]) => ['  sl  local_address rem_address   st', ...rows.map(([rem, st], i) => `   ${i}: 0100007F:1F90 ${rem} ${st} 0:0`)].join('\n');
@@ -38,6 +38,19 @@ describe('R88 model privacy check', () => {
     expect(netCase('ollama/m', w)!.ok).toBe(true);
     expect(netCase('ollama/m', netWatch(() => null, 60_000).stop())).toBeNull();
     expect(netCase('ollama/m', { readable: true, outside: ['8.8.8.8:443'], samples: 1 })!.ok).toBe(false);
+  });
+
+  it('R93: watches the Ollama container through the router; a download explains outside connections', async () => {
+    const quiet = await ollamaNetWatch(async () => ({ outside: [], pulls: 0 }), 60_000).stop();
+    expect(quiet).toMatchObject({ readable: true, outside: [], pulling: false });
+    expect(netCase('ollama/m', quiet)).toMatchObject({ ok: true, name: 'privacy: no outside connections from Ollama while it ran' });
+    const leak = await ollamaNetWatch(async () => ({ outside: ['8.8.8.8:443'], pulls: 0 }), 60_000).stop();
+    expect(netCase('ollama/m', leak)).toMatchObject({ ok: false });
+    expect(netCase('ollama/m', leak)!.why).toContain('8.8.8.8:443');
+    const pull = await ollamaNetWatch(async () => ({ outside: ['104.18.10.66:443'], pulls: 1 }), 60_000).stop();
+    expect(netCase('ollama/m', pull)!.ok).toBe(true);
+    // A plain Ollama (no router) cannot tell: no case at all, never a false ✓.
+    expect(netCase('ollama/m', await ollamaNetWatch(async () => null, 60_000).stop())).toBeNull();
   });
 
   it('ComfyUI nodes: off-registry or network-looking packs are flagged for review', async () => {

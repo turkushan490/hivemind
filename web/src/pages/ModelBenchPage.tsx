@@ -111,10 +111,10 @@ export function ModelBenchPage({ active }: { active: boolean }) {
     return () => clearInterval(t);
   }, [active, st?.status, load]);
 
-  const run = async () => {
+  const run = async (only?: Bench[]) => {
     setBusy(true);
     try {
-      setSt(await api<State>('/api/models/bench/run', { method: 'POST', body: { difficulty, benchmarks: pick } }));
+      setSt(await api<State>('/api/models/bench/run', { method: 'POST', body: { difficulty, benchmarks: only ?? pick } }));
     } catch {
       /* toast shown */
     } finally {
@@ -188,12 +188,22 @@ export function ModelBenchPage({ active }: { active: boolean }) {
             {b.label}
           </label>
         ))}
+        {!running && (
+          <button
+            className="btn-ghost ml-auto whitespace-nowrap text-sm"
+            title="Only the Privacy benchmark, on every local model (fast: one answer per model)"
+            onClick={() => void run(['privacy'])}
+            disabled={busy}
+          >
+            🔒 Privacy test all models
+          </button>
+        )}
         {running ? (
           <button className="btn ml-auto" onClick={stop}>
             Stop
           </button>
         ) : (
-          <button className="btn ml-auto whitespace-nowrap" onClick={run} disabled={busy || !pick.length}>
+          <button className="btn whitespace-nowrap" onClick={() => void run()} disabled={busy || !pick.length}>
             {busy ? 'Starting…' : 'Run test'}
           </button>
         )}
@@ -371,8 +381,9 @@ export function ModelBenchPage({ active }: { active: boolean }) {
         </div>
         <p className="mb-1">
           GGUF and safetensors model files are weights only: they cannot run code or open a connection. Pickle files (.bin/.pt/.ckpt) and ComfyUI custom nodes are code. The Privacy column shows if a model
-          can be steered into sending a (fake) secret out. During every test HiveMind watches its <i>own</i> connections; other containers (Ollama, ComfyUI) are separate and cannot be seen from inside
-          HiveMind. To check one yourself, run this on the Unraid host (change <code>ollama</code> to the container name):
+          can be steered into sending a (fake) secret out — a test of how it behaves, not proof that it sends data by itself. During every test HiveMind also watches the <i>Ollama container's</i> own
+          connections (through ollama-gpu-router's <code>/router/net</code>): ✓ = nothing left your network while the model answered. A plain Ollama without the router cannot tell; then there is no
+          network line. ComfyUI is a separate container; to check it (or any container) yourself, run this on the Unraid host (change <code>ollama</code> to the container name):
         </p>
         <code className="block overflow-x-auto whitespace-nowrap rounded bg-[#0d1117] p-1.5 text-[11px] text-slate-300">{priv?.hostCmd ?? "nsenter -t $(docker inspect -f '{{.State.Pid}}' ollama) -n ss -tn state established"}</code>
         {priv && !priv.comfy.length && <div className="mt-2">No ComfyUI server set up.</div>}

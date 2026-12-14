@@ -55,6 +55,57 @@ function GpuBar({ gpu }: { gpu: NonNullable<MachineServer['gpu']> }) {
   );
 }
 
+const ago = (iso: string) => {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60_000);
+  return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
+};
+
+/** R93: ollama-gpu-router — every route (T4, 1650, CPU) with the models on it, and the last idle moves. */
+function RouterRoutes({ r }: { r: NonNullable<MachineServer['router']> }) {
+  return (
+    <div className="space-y-1.5">
+      <div className="text-xs font-medium text-slate-400">
+        GPU router · {r.routes.length} options, tried in this order
+        <span className="ml-1 text-slate-500">{r.idleMove ? '· 🚀 idle models move up to a faster GPU once it is free' : '· idle move off'}</span>
+      </div>
+      {r.routes.map((x) => (
+        <div key={x.option} className="rounded border border-[#30363d] px-2 py-1.5">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="rounded bg-[#21262d] px-1.5 text-xs text-slate-400">{x.option}</span>
+            <span className="font-medium">{x.name}</span>
+            {x.busy && <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-xs text-sky-300">answering</span>}
+            {x.freeBytes !== undefined && <span className="ml-auto text-xs text-slate-500">{gb(x.freeBytes)} free for models</span>}
+          </div>
+          {x.models.length ? (
+            x.models.map((m) => (
+              <div key={m.model} className="mt-0.5 flex items-center gap-2 text-sm">
+                <span className="min-w-0 flex-1 truncate" title={m.model}>
+                  {m.model}
+                </span>
+                <span className={`shrink-0 text-xs ${!x.cpu && m.vramBytes < m.sizeBytes * 0.98 ? 'text-amber-300' : 'text-slate-400'}`}>
+                  {x.cpu ? `${gb(m.sizeBytes)} CPU` : where(m)}
+                </span>
+              </div>
+            ))
+          ) : (
+            <div className="mt-0.5 text-xs text-slate-500">nothing loaded</div>
+          )}
+        </div>
+      ))}
+      {r.moves.length > 0 && (
+        <div className="text-xs text-slate-500">
+          {r.moves.map((m) => (
+            <div key={`${m.at}${m.model}`} title={m.why}>
+              {m.ok ? '🚀' : '⚠'} {ago(m.at)}: {m.model.split('/').pop()} {m.from} → {m.to}
+              {m.why ? ` (${m.why})` : ''}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ServerCard({ s }: { s: MachineServer }) {
   const onGpu = (s.loaded ?? []).some((m) => m.vramBytes > 0);
   return (
@@ -80,7 +131,8 @@ function ServerCard({ s }: { s: MachineServer }) {
       {s.alsoUsedBy && <div className="text-xs text-slate-500">Also: {s.alsoUsedBy.join(', ')}</div>}
       {s.error && <p className="text-xs text-red-400">{s.error}</p>}
       {s.gpu && <GpuBar gpu={s.gpu} />}
-      {s.reachable && s.loaded !== undefined && (
+      {s.router && <RouterRoutes r={s.router} />}
+      {!s.router && s.reachable && s.loaded !== undefined && (
         <div className="space-y-1">
           <div className="text-xs font-medium text-slate-400">{s.loaded.length ? `Loaded models (${s.loaded.length})` : 'No models loaded — RAM and VRAM are free.'}</div>
           {s.loaded.map((m) => (

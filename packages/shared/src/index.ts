@@ -604,6 +604,15 @@ export interface MachineServer {
   loaded?: LoadedModel[];
   /** GPU memory where the server reports it (ComfyUI /system_stats). */
   gpu?: { freeBytes?: number; totalBytes?: number };
+  /** R93: ollama-gpu-router — each route (GPU / CPU) with its models, and the last idle moves. */
+  router?: RouterStatus;
+}
+
+/** R93: GET /router/status of ollama-gpu-router, as HiveMind shows it. */
+export interface RouterStatus {
+  idleMove: boolean;
+  routes: { option: number; name: string; cpu: boolean; freeBytes?: number; busy: boolean; models: { model: string; sizeBytes: number; vramBytes: number }[] }[];
+  moves: { at: string; model: string; from: string; to: string; ok: boolean; why?: string }[];
 }
 
 /** A machine (one host) and the AI servers running on it (GET /api/machines). */

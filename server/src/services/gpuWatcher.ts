@@ -227,6 +227,9 @@ export function startGpuWatcher(everyMs = 15_000) {
         if (!comfy) continue;
         const a = adapterFor(r);
         if (!a.loaded || !a.unload || !a.warm) continue;
+        // R93: ollama-gpu-router moves idle models up itself (it knows the real route of each model): no second mover.
+        const { routerStatus } = await import('./routerStatus.js');
+        if (await routerStatus(base, 60_000)) continue;
         const comfyBase = comfy.base_url.replace(/\/+$/, '');
         const gpu = async (): Promise<MainGpu | undefined> => {
           const res = await fetch(`${comfyBase}/system_stats`, { signal: AbortSignal.timeout(10_000) });

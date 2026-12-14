@@ -4,6 +4,7 @@ import { describe } from '../errors.js';
 import { requireUser } from './auth.js';
 import { adapterFor, hostOf, originOf, usableRows, type ProviderRow } from './providers.js';
 import { allowedFor } from '../services/access.js';
+import { routerStatus } from '../services/routerStatus.js';
 
 /** localhost in its various spellings is "this server"; any other host stands for itself. */
 const LOCALHOST = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
@@ -69,6 +70,11 @@ export function machineRoutes(app: FastifyInstance) {
           }
           server.reachable = reachable;
           if (loaded) server.loaded = loaded;
+          // R93: ollama-gpu-router: which model sits on which GPU route, and its idle moves.
+          if (r.kind === 'ollama' && reachable) {
+            const rs = await routerStatus(r.base_url);
+            if (rs) server.router = { ...rs, routes: rs.routes.map((x) => ({ ...x, models: x.models.filter((m) => group.some((g) => access.model(g.id, m.model))) })) };
+          }
         } catch (err) {
           server.reachable = false;
           server.error = describe(err).message;

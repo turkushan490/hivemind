@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { extractCode, judgeDecisions, judgeInstructions, judgePlan, longContext, nightlyBenchTick, planSteps, resetNightlyBench, runCodeTests, summarize, toolWhy, TOOL_TASKS, untested, type BenchResult } from '../src/agent/modelBench.js';
+import { avg, extractCode, judgeDecisions, judgeInstructions, judgePlan, longContext, nightlyBenchTick, planSteps, resetNightlyBench, runCodeTests, summarize, toolWhy, TOOL_TASKS, untested, type BenchResult } from '../src/agent/modelBench.js';
 
 describe('Model test', () => {
+  it('R94: the overall score counts every text benchmark, so a vision-only model is not 100%', () => {
+    const s = (pct: number) => ({ pct, ms: 1, note: '', sample: '' });
+    expect(avg({ vision: s(100) })).toBe(11);
+    expect(avg({ vision: s(100), privacy: s(0) })).toBe(11);
+    const all = Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions'].map((b) => [b, s(90)]));
+    expect(avg(all)).toBe(90);
+    expect(avg({ ...all, vision: s(100) })).toBe(91);
+    expect(avg({ code: s(100) })).toBe(13);
+    expect(avg({})).toBe(0);
+  });
+
   it('runs the model code against the tests in a sandbox', () => {
     const good = extractCode('Here:\n```js\nexport function add(a, b) { return a + b; }\n```');
     expect(runCodeTests(good, 'add', [[[1, 2], 3], [[2, 2], 4]])).toEqual({ passed: 2, total: 2 });

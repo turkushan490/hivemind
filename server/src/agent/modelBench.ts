@@ -99,14 +99,24 @@ const EMPTY: BenchState = { status: 'idle', total: 0, done: 0, current: '', phas
 let state: BenchState | null = null;
 
 // Privacy (R88) is a safety check, not a skill: it is not part of the score.
-const avg = (s: BenchResult['scores']) => {
-  const v = Object.entries(s).filter(([k]) => k !== 'privacy').map(([, x]) => x!.pct);
-  return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : 0;
+/**
+ * R94: the overall score counts EVERY text benchmark (one not run = 0) plus vision for a model that was tested on it —
+ * an average of only the benchmarks run gave a vision-only model 100% on top of models that passed all nine.
+ * Privacy is never counted.
+ */
+export const TEXT_BENCHES = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions'] as const;
+export const avg = (s: BenchResult['scores']) => {
+  const keys: Benchmark[] = [...TEXT_BENCHES, ...(s.vision ? (['vision'] as const) : [])];
+  if (!keys.some((k) => s[k])) return 0;
+  return Math.round(keys.reduce((a, k) => a + (s[k]?.pct ?? 0), 0) / keys.length);
 };
 
 /** Results of the first Model test (one coding + one tool probe) are shown as the code and tools benchmarks. */
 function upgrade(r: Record<string, unknown>): BenchResult {
-  if (r.scores) return dropOldNet(r as unknown as BenchResult);
+  if (r.scores) {
+    const x = dropOldNet(r as unknown as BenchResult);
+    return { ...x, pct: avg(x.scores) };
+  }
   const old = r as { model: string; tool: string; validArgs: boolean; hasCode: boolean; firstMs: number; totalMs: number; codeSample?: string; toolSample?: string };
   const tool = old.tool === 'native' || old.tool === 'text' ? old.tool : 'none';
   const scores: BenchResult['scores'] = {

@@ -64,7 +64,17 @@ interface State {
   results: Res[];
   skipped: { model: string; why: string }[];
 }
-type SortKey = 'model' | 'pct' | Bench | 'loadMs' | 'firstMs' | 'tps' | 'totalMs' | 'at';
+type SortKey = 'model' | 'pct' | 'eff' | Bench | 'loadMs' | 'firstMs' | 'tps' | 'totalMs' | 'at';
+
+/** R94: the text benchmarks the overall score counts (one not run = 0). */
+const TEXT = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions'] as const;
+/**
+ * R94: efficiency = overall score weighed by speed: score × √(tok/s ÷ 60), speed capped at 60 tok/s (faster than that
+ * cannot be read any quicker). A good model that is fast enough keeps its score; a slow one loses; a tiny fast model
+ * that scores low stays low. null = no speed measured.
+ */
+const FAST_ENOUGH = 60;
+const efficiency = (r: { pct: number; tps: number | null }) => (r.tps ? Math.round(r.pct * Math.sqrt(Math.min(r.tps, FAST_ENOUGH) / FAST_ENOUGH)) : null);
 
 const short = (m: string) => m.split('/').slice(1).join('/') || m;
 const provider = (m: string) => m.split('/')[0];
@@ -133,6 +143,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
   const results = useMemo(() => {
     const val = (r: Res): number | string => {
       const k = sort.key;
+      if (k === 'eff') return efficiency(r) ?? -1;
       if (k === 'model') return short(r.model).toLowerCase();
       if (k === 'at') return r.at || '';
       if (k === 'pct' || k === 'loadMs' || k === 'firstMs' || k === 'tps' || k === 'totalMs') return r[k] ?? -1;
@@ -254,7 +265,8 @@ export function ModelBenchPage({ active }: { active: boolean }) {
             <thead className="border-b border-[#30363d] text-slate-400">
               <tr>
                 {head('model', 'Model')}
-                {head('pct', 'Score', 'average of the benchmarks run (privacy is not counted)')}
+                {head('pct', 'Score', 'all 8 text benchmarks (one not run counts 0) + vision for models that see; privacy is not counted')}
+                {head('eff', 'Efficiency', 'score weighed by speed: score × √(tok/s ÷ 60), speed counts up to 60 tok/s. Good AND fast enough ranks highest')}
                 {BENCHES.map((b) => head(b.key, b.label, b.hint))}
                 {head('loadMs', 'Load', 'cold load time, as the server reports it')}
                 {head('firstMs', 'First token', 'time to the first token of the first call (includes loading)')}
@@ -279,6 +291,21 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                         </span>
                         <b className="text-slate-100">{r.pct}%</b>
                       </span>
+                      {(() => {
+                        const done = TEXT.filter((k) => r.scores[k]).length;
+                        if (done === TEXT.length) return null;
+                        return (
+                          <span className="block text-[10px] text-slate-500" title="Benchmarks not run count as 0 in the score">
+                            {done === 0 && r.scores.vision ? 'vision only' : `tested ${done}/${TEXT.length}`}
+                          </span>
+                        );
+                      })()}
+                    </td>
+                    <td className="px-2 py-1.5 text-right">
+                      {(() => {
+                        const e = efficiency(r);
+                        return e === null ? <span className="text-slate-600">—</span> : <b className={e >= 70 ? 'text-emerald-300' : e >= 45 ? 'text-amber-300' : 'text-slate-400'}>{e}</b>;
+                      })()}
                     </td>
                     {BENCHES.map((b) => {
                       const s = r.scores[b.key];
@@ -307,7 +334,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                   </tr>,
                   isOpen && (
                     <tr key={`${r.model}-x`} className="border-b border-[#21262d]">
-                      <td colSpan={BENCHES.length + 7} className="px-3 py-2">
+                      <td colSpan={BENCHES.length + 8} className="px-3 py-2">
                         {/* Phone: the details stay as wide as the screen while the score table scrolls sideways (R84). */}
                         <div className="sticky left-3 max-w-[calc(100vw-3.5rem)] md:max-w-none">
                         {r.error && <div className="mb-2 text-red-400">⚠ {r.error}</div>}

@@ -493,6 +493,8 @@ export interface ChatModelSettings {
    * model per lock, on/off, and which Ollama runs it (cpu = the ollama-cpu container, so it never fights for the GPU).
    */
   supervisor?: { enabled: boolean; locked: string; unlocked: string; on: 'cpu' | 'gpu' };
+  /** R92: move a model that was loaded partly on the CPU (the GPU was full then) fully onto the GPU once VRAM is free, between requests. On by default. */
+  gpuMove?: boolean;
 }
 
 /** R60: one file in a chat's own folder (files/chats/<id>/): a picture it made or a file added to it. */

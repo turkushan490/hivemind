@@ -1,5 +1,6 @@
 import type { ModelInfo } from '@hivemind/shared';
 import { readLines } from './lines.js';
+import { callStarted, moveSettled } from '../services/gpuWatcher.js';
 import { biggerBudget, thinkSplitter } from './think.js';
 import { checkResponse, foldSystem, ollamaMessages, ProviderError, type ChatRequest, type LoadedModel, type ProviderAdapter, type PullProgress, type ProviderConfig, type StreamChunk } from './types.js';
 
@@ -22,7 +23,25 @@ export const localName = (model: string) => model.trim().replace(/^(?:https?:\/\
 
 export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
   const base = cfg.baseUrl.replace(/\/+$/, '');
+  const a = ollamaAdapterRaw(cfg, base);
+  const inner = a.stream.bind(a);
+  // R92: every call is counted as in flight (the GPU watcher never reloads a model while a call to it runs); a move to
+  // the GPU that is under way finishes first, and its note shows once in the next call.
+  a.stream = async function* (req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamChunk> {
+    const model = localName(req.model);
+    const done = callStarted(base, model, req.keepAlive);
+    try {
+      const moved = await moveSettled(base, model);
+      if (moved) yield { type: 'note', text: moved };
+      yield* inner(req, signal);
+    } finally {
+      done();
+    }
+  };
+  return a;
+}
 
+function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
   return {
     async listModels(): Promise<ModelInfo[]> {
       const res = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(20_000) });
@@ -107,8 +126,8 @@ export function ollamaAdapter(cfg: ProviderConfig): ProviderAdapter {
     async loaded(): Promise<LoadedModel[]> {
       const res = await fetch(`${base}/api/ps`, { signal: AbortSignal.timeout(20_000) });
       await checkResponse(res, 'Ollama /api/ps');
-      const data = (await res.json()) as { models?: { name: string; size?: number; size_vram?: number; expires_at?: string }[] };
-      return (data.models ?? []).map((m) => ({ model: m.name, sizeBytes: m.size ?? 0, vramBytes: m.size_vram ?? 0, expiresAt: m.expires_at }));
+      const data = (await res.json()) as { models?: { name: string; size?: number; size_vram?: number; expires_at?: string; context_length?: number }[] };
+      return (data.models ?? []).map((m) => ({ model: m.name, sizeBytes: m.size ?? 0, vramBytes: m.size_vram ?? 0, expiresAt: m.expires_at, ...(m.context_length && { contextLength: m.context_length }) }));
     },
 
     async unload(model: string): Promise<void> {

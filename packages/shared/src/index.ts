@@ -566,6 +566,8 @@ export interface LoadedModel {
   vramBytes: number;
   /** When the provider unloads it by itself (ISO time). */
   expiresAt?: string;
+  /** The context size it was loaded with (Ollama /api/ps context_length). */
+  contextLength?: number;
   /** Live runs using or waiting for this model. */
   runs?: { runId: string; canvasName?: string; state: 'waiting' | 'running' }[];
   /** Kept in RAM by HiveMind (H36.2a): loaded again when Ollama throws it out; reloads today and the last one (ms). */

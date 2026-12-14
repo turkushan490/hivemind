@@ -60,6 +60,7 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
   },
   pictureCheck: { enabled: true, pass: 80, doubt: 60 },
   supervisor: DEFAULT_SUPERVISOR,
+  gpuMove: true,
 };
 
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim().slice(0, 300) : '');
@@ -107,6 +108,7 @@ export function normalizeChatModelSettings(raw: unknown, base: ChatModelSettings
       return { enabled: typeof pc.enabled === 'boolean' ? pc.enabled : bp.enabled, pass, doubt: Math.min(int(pc.doubt, 0, 99, bp.doubt), pass - 1) };
     })(),
     supervisor: normalizeSupervisor(o.supervisor, base.supervisor ?? DEFAULT_SUPERVISOR),
+    gpuMove: typeof o.gpuMove === 'boolean' ? o.gpuMove : (base.gpuMove ?? true),
   };
 }
 
@@ -133,4 +135,20 @@ export function setChatModelSettings(ownerId: string, partial: unknown): ChatMod
 /** The model id this chat should use at a level: the per-lock set from the owner's settings. */
 export function modelForLevel(settings: ChatModelSettings, lock: 'locked' | 'unlocked', level: ChatLevel): string {
   return settings[lock][level];
+}
+
+/** R92: the GPU watcher is one per server: it runs unless an owner turned "Move models to the GPU when it frees up" off. */
+export function gpuMoveEnabled(): boolean {
+  try {
+    const rows = db.prepare('SELECT settings FROM chat_model_settings').all() as { settings: string }[];
+    return !rows.some((r) => {
+      try {
+        return (JSON.parse(r.settings) as { gpuMove?: unknown }).gpuMove === false;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return true;
+  }
 }

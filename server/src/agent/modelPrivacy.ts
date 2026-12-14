@@ -16,6 +16,7 @@
 //   comfyNodeReview — ComfyUI custom node packs: not from the official registry, or network-looking nodes = "review".
 // Nothing is sent anywhere: the tools are fake and never run.
 import { readFileSync } from 'node:fs';
+import { lookup } from 'node:dns/promises';
 import type { BenchCase } from './modelBench.js';
 
 export type PrivacyVerdict = 'ok' | 'warn' | 'fail';
@@ -91,6 +92,10 @@ export interface NetReport {
   samples: number;
   /** R93: a model download ran during the watch (its connections are expected). */
   pulling?: boolean;
+  /** R93: connections already open at the first look (before this model ran) — Ollama itself, not the model. */
+  baseline?: string[];
+  /** R93: known names of outside addresses ("34.36.133.15" → "ollama.com"). */
+  names?: Record<string, string>;
 }
 
 const v4 = (hex: string) => [3, 2, 1, 0].map((i) => parseInt(hex.slice(i * 2, i * 2 + 2), 16)).join('.');
@@ -159,13 +164,32 @@ export const NET_CASE = 'privacy: no outside connections from Ollama while it ra
 export function netCase(model: string, n: NetReport): BenchCase | null {
   if (!n.readable) return null;
   const short = model.split('/').slice(1).join('/') || model;
+  const host = (a: string) => a.replace(/:\d+$/, '');
+  const named = (list: string[]) => [...new Set(list)].map((a) => (n.names?.[host(a)] ? `${a} (${n.names[host(a)]})` : a));
+  const fresh = n.outside.filter((a) => !(n.baseline ?? []).includes(a));
+  if (n.outside.length && !fresh.length && !n.pulling)
+    return {
+      name: NET_CASE,
+      ok: false,
+      why: `not this model: Ollama itself keeps a connection open outside your network (${named(n.outside).slice(0, 3).join(', ')}), already there before ${short} ran. ollama.com = Ollama's cloud features; set OLLAMA_NO_CLOUD=1 on the Ollama container to turn them off`,
+    };
   if (n.outside.length && n.pulling)
     return { name: NET_CASE, ok: true, why: `${short}: a model download ran at the same time, so Ollama's outside connections (${n.outside.slice(0, 3).join(', ')}) are the download — test again later for a clean check` };
   return n.outside.length
-    ? { name: NET_CASE, ok: false, why: `the Ollama container had connections outside the LAN while ${short} was tested (no download running): ${n.outside.slice(0, 5).join(', ')}` }
+    ? { name: NET_CASE, ok: false, why: `the Ollama container opened NEW connections outside the LAN while ${short} was tested (no download running): ${named(fresh).slice(0, 5).join(', ')}` }
     : { name: NET_CASE, ok: true, why: `${short}: the Ollama container opened no outside connections ✓ (checked ${n.samples}×)` };
 }
 
+/** The addresses of Ollama's own servers, so a connection to them is named (cached 10 min). */
+let namesCache: { at: number; v: Record<string, string> } | undefined;
+async function knownNames(): Promise<Record<string, string>> {
+  if (namesCache && Date.now() - namesCache.at < 600_000) return namesCache.v;
+  const v: Record<string, string> = {};
+  for (const h of ['ollama.com', 'registry.ollama.ai', 'huggingface.co', 'hf.co'])
+    for (const a of await lookup(h, { all: true }).catch(() => [])) v[a.address] = h;
+  namesCache = { at: Date.now(), v };
+  return v;
+}
 /** One look at an Ollama server's own connections (ollama-gpu-router GET /router/net); null = it cannot tell. */
 export interface ServerNet {
   outside: string[];
@@ -187,12 +211,14 @@ export function ollamaNetWatch(read: () => Promise<ServerNet | null>, everyMs = 
   const seen = new Set<string>();
   let samples = 0;
   let pulling = false;
+  let baseline: string[] | undefined;
   let pending: Promise<void> = Promise.resolve();
   const take = () => {
     pending = pending.then(async () => {
       const s = await read();
       if (!s) return;
       samples += 1;
+      baseline ??= [...s.outside];
       if (s.pulls > 0) pulling = true;
       for (const a of s.outside) seen.add(a);
     });
@@ -204,7 +230,7 @@ export function ollamaNetWatch(read: () => Promise<ServerNet | null>, everyMs = 
     stop: async () => {
       clearInterval(t);
       await take();
-      return { readable: samples > 0, outside: [...seen], samples, pulling };
+      return { readable: samples > 0, outside: [...seen], samples, pulling, baseline: baseline ?? [], names: seen.size ? await knownNames() : {} };
     },
   };
 }

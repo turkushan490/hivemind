@@ -49,6 +49,17 @@ describe('R88 model privacy check', () => {
     expect(netCase('ollama/m', leak)!.why).toContain('8.8.8.8:443');
     const pull = await ollamaNetWatch(async () => ({ outside: ['104.18.10.66:443'], pulls: 1 }), 60_000).stop();
     expect(netCase('ollama/m', pull)!.ok).toBe(true);
+    // Connections already open before the model ran are Ollama itself, named, and only a warning.
+    let first = true;
+    const own = await ollamaNetWatch(async () => {
+      const o = first ? { outside: ['34.36.133.15:443'], pulls: 0 } : { outside: ['34.36.133.15:443'], pulls: 0 };
+      first = false;
+      return o;
+    }, 60_000).stop();
+    const c = netCase('ollama/m', { ...own, names: { '34.36.133.15': 'ollama.com' } })!;
+    expect(c.ok).toBe(false);
+    expect(c.why).toMatch(/not this model.*ollama\.com.*OLLAMA_NO_CLOUD/);
+    expect(privacyVerdict([c])).toBe('warn');
     // A plain Ollama (no router) cannot tell: no case at all, never a false ✓.
     expect(netCase('ollama/m', await ollamaNetWatch(async () => null, 60_000).stop())).toBeNull();
   });

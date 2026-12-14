@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import type { AccessOverview } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
@@ -74,14 +75,14 @@ export function Users({ meId, active }: { meId: string; active: boolean }) {
         <p className="text-xs text-slate-400">They get a link, choose their own username and password, and start on Use. The link works once and for 7 days.</p>
         <div className="flex flex-wrap gap-2">
           <input className="input w-44 py-1" placeholder="Who is it for? (note)" value={inviteNote} onChange={(e) => setInviteNote(e.target.value)} />
-          <select className="input w-auto py-1 text-xs" value={inviteProfile} onChange={(e) => setInviteProfile(e.target.value)} title="What they may use">
+          <Select className="input w-auto py-1 text-xs" value={inviteProfile} onChange={(e) => setInviteProfile(e.target.value)} title="What they may use">
             <option value="">New users' profile</option>
             {profiles.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
               </option>
             ))}
-          </select>
+          </Select>
           <button className="btn" onClick={() => invite().catch(() => {})}>
             Make invite link
           </button>
@@ -116,7 +117,7 @@ export function Users({ meId, active }: { meId: string; active: boolean }) {
         <div key={u.id} className="flex flex-wrap items-center gap-2 border-t border-[#30363d] pt-2 text-sm">
           <span className="font-medium">{u.username}</span>
           {u.id === meId && <span className="text-xs text-slate-500">(you)</span>}
-          <select
+          <Select
             className="input ml-auto w-auto py-1 text-xs"
             value={u.profileId}
             disabled={u.role === 'admin'}
@@ -132,8 +133,8 @@ export function Users({ meId, active }: { meId: string; active: boolean }) {
                 {p.name}
               </option>
             ))}
-          </select>
-          <select
+          </Select>
+          <Select
             className="input w-auto py-1 text-xs"
             value={u.role}
             disabled={u.id === meId}
@@ -149,7 +150,7 @@ export function Users({ meId, active }: { meId: string; active: boolean }) {
                 {r}
               </option>
             ))}
-          </select>
+          </Select>
           <button
             className="btn-ghost text-xs"
             onClick={async () => {
@@ -184,13 +185,13 @@ export function Users({ meId, active }: { meId: string; active: boolean }) {
       >
         <input className="input w-40 py-1" placeholder="Username" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
         <input className="input w-44 py-1" type="password" placeholder="Password (8+)" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
-        <select className="input w-auto py-1" value={role} onChange={(e) => setRole(e.target.value as Role)}>
+        <Select className="input w-auto py-1" value={role} onChange={(e) => setRole(e.target.value as Role)}>
           {(Object.keys(ROLE_INFO) as Role[]).map((r) => (
             <option key={r} value={r}>
               {r}
             </option>
           ))}
-        </select>
+        </Select>
         <button className="btn" disabled={!name.trim() || password.length < 8}>
           Add user
         </button>

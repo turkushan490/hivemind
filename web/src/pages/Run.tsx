@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import { councilGraph, type CanvasGraph, type ModelInfo, type RunEvent } from '@hivemind/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
@@ -114,14 +115,14 @@ export function RunPage({ onProblem, active }: { onProblem: () => void; active: 
             <input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} /> Review round
           </label>
           <span className="text-slate-400">Judge:</span>
-          <select className="input w-full min-w-0 sm:w-auto sm:max-w-full" value={judge} onChange={(e) => setJudge(e.target.value)}>
+          <Select className="input w-full min-w-0 sm:w-auto sm:max-w-full" value={judge} onChange={(e) => setJudge(e.target.value)}>
             <option value="">— pick judge —</option>
             {shown.map((m) => (
               <option key={key(m)} value={key(m)}>
                 {m.name}
               </option>
             ))}
-          </select>
+          </Select>
           <button className="btn ml-auto" disabled={running || !question.trim()} onClick={start}>
             {running ? 'Running…' : 'Ask the council'}
           </button>

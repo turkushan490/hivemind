@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import type { AccessOverview, AccessProfile, ModelInfo, ProviderAccess, ProviderInfo } from '@hivemind/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
@@ -249,9 +250,9 @@ export function Access({ active }: { active: boolean }) {
         </p>
         <label className="flex flex-wrap items-center gap-2 text-sm">
           New users get
-          <select className="input w-auto py-1" value={data.newUsers} onChange={(e) => settings({ newUsers: e.target.value })}>
+          <Select className="input w-auto py-1" value={data.newUsers} onChange={(e) => settings({ newUsers: e.target.value })}>
             {options()}
-          </select>
+          </Select>
         </label>
         <label className="flex items-start gap-2 text-sm">
           <input type="checkbox" className="mt-1" checked={data.keepComfyCopy} onChange={(e) => settings({ keepComfyCopy: e.target.checked })} />
@@ -322,7 +323,7 @@ export function Access({ active }: { active: boolean }) {
           <div key={u.id} className="flex flex-wrap items-center gap-2 border-t border-[#30363d] pt-2 text-sm">
             <span className="font-medium">{u.username}</span>
             <span className="text-xs text-slate-500">{u.role}</span>
-            <select
+            <Select
               className="input ml-auto w-auto py-1 text-xs"
               value={u.profileId}
               disabled={u.role === 'admin'}
@@ -334,7 +335,7 @@ export function Access({ active }: { active: boolean }) {
               }}
             >
               {options()}
-            </select>
+            </Select>
           </div>
         ))}
       </div>
@@ -347,7 +348,7 @@ export function Access({ active }: { active: boolean }) {
             <span className="font-medium">{t.name}</span>
             <code className="text-xs text-slate-500">{t.prefix}…</code>
             <span className="text-xs text-slate-500">of {t.username}</span>
-            <select
+            <Select
               className="input ml-auto w-auto py-1 text-xs"
               value={t.profileId ?? ''}
               onChange={async (e) => {
@@ -356,7 +357,7 @@ export function Access({ active }: { active: boolean }) {
               }}
             >
               {options('Same as its user')}
-            </select>
+            </Select>
           </div>
         ))}
       </div>

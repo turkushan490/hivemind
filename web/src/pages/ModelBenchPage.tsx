@@ -1,6 +1,7 @@
 // Model test: runs the local models through separate benchmarks (coding, tool calling, chat, memory of the earlier
 // conversation, long context), each with its own score, at a chosen difficulty — plus load time, time to first token,
 // tokens per second and total time. A sortable table with a column per benchmark. Backed by /api/models/bench.
+import { Select } from '../components/Select';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 
@@ -182,11 +183,11 @@ export function ModelBenchPage({ active }: { active: boolean }) {
       <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm">
         <label className="flex items-center gap-2">
           Difficulty
-          <select className="input py-0.5" value={difficulty} onChange={(e) => setDifficulty(e.target.value as Difficulty)} disabled={running}>
+          <Select className="input py-0.5" value={difficulty} onChange={(e) => setDifficulty(e.target.value as Difficulty)} disabled={running}>
             <option value="easy">Easy</option>
             <option value="normal">Normal</option>
             <option value="hard">Hard</option>
-          </select>
+          </Select>
         </label>
         {BENCHES.map((b) => (
           <label key={b.key} className="flex items-center gap-1.5" title={b.hint}>

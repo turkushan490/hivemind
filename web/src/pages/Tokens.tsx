@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import type { AccessOverview } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
@@ -40,14 +41,14 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
   }, [isAdmin]);
   const profileSelect = (value: string, onChange: (v: string) => void, cls = '') =>
     profiles.length > 0 && (
-      <select className={`input w-auto py-1 text-xs ${cls}`} value={value} title="Access profile: which models and LoRAs this token may use" onChange={(e) => onChange(e.target.value)}>
+      <Select className={`input w-auto py-1 text-xs ${cls}`} value={value} title="Access profile: which models and LoRAs this token may use" onChange={(e) => onChange(e.target.value)}>
         <option value="">Access: same as its user</option>
         {profiles.map((p) => (
           <option key={p.id} value={p.id}>
             Access: {p.name}
           </option>
         ))}
-      </select>
+      </Select>
     );
 
   return (

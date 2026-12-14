@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { forgetV1Items } from '../chat/AttachMenu';
@@ -169,7 +170,7 @@ export function Uncensoring({ active }: { active: boolean }) {
         {!info.available.ok && <div className="text-sm text-amber-300">{info.available.why}</div>}
         {info.available.ok && (
           <form className="space-y-2" onSubmit={start}>
-            <select className="input w-full" value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Model to uncensor">
+            <Select className="input w-full" value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Model to uncensor">
               <option value="">{list ? 'Pick a model on this server…' : 'Loading models…'}</option>
               {list?.sources.map((s) => (
                 <option key={s.model} value={s.model} disabled={!s.ok}>
@@ -178,7 +179,7 @@ export function Uncensoring({ active }: { active: boolean }) {
                   {!s.ok ? ` — not possible: ${s.why}` : s.fourBit ? ' — 4-bit only' : ''}
                 </option>
               ))}
-            </select>
+            </Select>
             {source && (
               <div className="rounded-md bg-[#161b22] p-2 text-sm">
                 {resolved === 'busy' && <span className="text-slate-400">Looking for its Hugging Face model…</span>}
@@ -209,13 +210,13 @@ export function Uncensoring({ active }: { active: boolean }) {
                 </label>
                 <label className="text-xs text-slate-400">
                   Into
-                  <select className="input mt-0.5 w-full" value={target || list?.targets[0]?.id || ''} onChange={(e) => setTarget(e.target.value)}>
+                  <Select className="input mt-0.5 w-full" value={target || list?.targets[0]?.id || ''} onChange={(e) => setTarget(e.target.value)}>
                     {list?.targets.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.name}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </label>
                 <div className="flex items-center gap-3 text-sm sm:col-span-2">
                   <label className="flex items-center gap-1">

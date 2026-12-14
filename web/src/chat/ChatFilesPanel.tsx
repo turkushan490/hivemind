@@ -1,6 +1,7 @@
 // R60: the right panel's "Chat files": every file in the chat's own folder (pictures it made, files added to it) with
 // open / download / delete, and tick boxes to copy or move files into a project. Files left only here go when the
 // chat is deleted for good; files in a project stay.
+import { Select } from '../components/Select';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { fileUrl } from '../components/AnswerView';
@@ -140,7 +141,7 @@ export function ChatFilesPanel({ chatId, refresh = 0, onPicture, initial, unlock
           <div className="text-xs text-slate-400">
             {picked.size} picked → project
           </div>
-          <select className="input w-full text-sm" value={project} onChange={(e) => setProject(e.target.value)} aria-label="Project">
+          <Select className="input w-full text-sm" value={project} onChange={(e) => setProject(e.target.value)} aria-label="Project">
             {projects === null && <option value="">Loading projects…</option>}
             {projects?.length === 0 && <option value="">No projects yet</option>}
             {projects?.map((p) => (
@@ -148,7 +149,7 @@ export function ChatFilesPanel({ chatId, refresh = 0, onPicture, initial, unlock
                 {p.name}
               </option>
             ))}
-          </select>
+          </Select>
           <div className="flex flex-wrap gap-1.5">
             <button className="btn flex-1 px-2 py-1 text-xs" disabled={busy || !project} onClick={() => void send(false)}>
               Copy to project

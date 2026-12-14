@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
@@ -134,7 +135,7 @@ export function RobotsPanel({ active }: { active: boolean }) {
             </div>
             <div className="flex flex-wrap gap-1">
               {r.board && fw?.versions.some((v) => v.files.some((f) => f.name === `${r.board}-firmware.bin`)) && (
-                <select
+                <Select
                   className="input w-auto py-0.5 text-xs"
                   value={r.firmwareTarget ?? ''}
                   title="The robot downloads this firmware at its next check"
@@ -152,7 +153,7 @@ export function RobotsPanel({ active }: { active: boolean }) {
                         Firmware: {v.version}
                       </option>
                     ))}
-                </select>
+                </Select>
               )}
               <button
                 className="btn-ghost px-2 py-0.5 text-xs"
@@ -176,7 +177,7 @@ export function RobotsPanel({ active }: { active: boolean }) {
                     Reinstalling {r.reinstallPending.version}…
                   </span>
                 ) : (
-                  <select
+                  <Select
                     className="input w-auto py-0.5 text-xs"
                     value=""
                     title="Put a firmware on again over the air: the same version (re-flash a broken install) or an older one (roll back). A full reinstall (bootloader, wipe) still needs USB."
@@ -202,7 +203,7 @@ export function RobotsPanel({ active }: { active: boolean }) {
                           {v.version === r.firmware ? ' (running)' : ''}
                         </option>
                       ))}
-                  </select>
+                  </Select>
                 ))}
               <button
                 className="btn-ghost px-2 py-0.5 text-xs"
@@ -230,13 +231,13 @@ export function RobotsPanel({ active }: { active: boolean }) {
         ))}
         <div className="grid gap-2 text-sm sm:grid-cols-[1fr_10rem]">
           <input className="input" placeholder="Name, e.g. desk-bot" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          <select className="input" value={form.board} onChange={(e) => setForm({ ...form, board: e.target.value })}>
+          <Select className="input" value={form.board} onChange={(e) => setForm({ ...form, board: e.target.value })}>
             {BOARDS.map(([id, label]) => (
               <option key={id} value={id}>
                 {label}
               </option>
             ))}
-          </select>
+          </Select>
           <input className="input" placeholder="Home Wi-Fi name (optional)" value={form.ssid} onChange={(e) => setForm({ ...form, ssid: e.target.value })} />
           <input className="input" type="password" placeholder="Wi-Fi password" value={form.pass} onChange={(e) => setForm({ ...form, pass: e.target.value })} />
         </div>
@@ -441,13 +442,13 @@ function FlashRobot({ firmwareApp, hasFirmware, urls, token }: { firmwareApp: st
       )}
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="text-slate-400">1.</span>
-        <select className="input w-auto" value={board} onChange={(e) => setBoard(e.target.value)}>
+        <Select className="input w-auto" value={board} onChange={(e) => setBoard(e.target.value)}>
           {BOARDS.map(([id, label]) => (
             <option key={id} value={id}>
               {label}
             </option>
           ))}
-        </select>
+        </Select>
         {hasFirmware(board) ? (
           serial && <div ref={box} />
         ) : (

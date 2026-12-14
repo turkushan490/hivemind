@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
@@ -182,7 +183,7 @@ export function T3CodePanel({ active }: { active: boolean }) {
         <p className="text-xs text-slate-500">Use an address T3’s container can reach directly (not one behind a login page). Unraid containers like T3 run as 99:100.</p>
         <label className="flex flex-wrap items-center gap-2 text-sm text-slate-300">
           <span>After a T3 / OpenCode answer, keep the model loaded</span>
-          <select
+          <Select
             className="input w-auto py-1"
             value={keepAlive}
             onChange={async (e) => {
@@ -198,7 +199,7 @@ export function T3CodePanel({ active }: { active: boolean }) {
             <option value="10m">10 minutes</option>
             <option value="30m">30 minutes (default)</option>
             <option value="1h">1 hour</option>
-          </select>
+          </Select>
         </label>
         <p className="text-xs text-slate-500">
           For Ollama and Colibri models. Each answer starts the time again, so while OpenCode works the model stays loaded; shorter frees the GPU sooner, but the next question
@@ -259,14 +260,14 @@ export function T3CodePanel({ active }: { active: boolean }) {
                   <div className="ml-6 grid gap-2 sm:grid-cols-[1fr_2fr_auto_auto]">
                     <input className="input py-1 text-xs" placeholder={m.kind === 'workflow' ? m.name : m.modelName} value={c.name ?? ''} onChange={(e) => change(m.id, { ...c, name: e.target.value })} title="Name in T3" />
                     <input className="input py-1 text-xs" placeholder="Short description, e.g. fast: simple code" value={c.description ?? ''} onChange={(e) => change(m.id, { ...c, description: e.target.value })} title="A few words on what it's for" />
-                    <select className="input w-auto py-1 text-xs" value={c.role ?? ''} onChange={(e) => change(m.id, { ...c, role: (e.target.value || undefined) as Role | undefined })}>
+                    <Select className="input w-auto py-1 text-xs" value={c.role ?? ''} onChange={(e) => change(m.id, { ...c, role: (e.target.value || undefined) as Role | undefined })}>
                       <option value="">no role</option>
                       {ROLES.map((r) => (
                         <option key={r.id} value={r.id}>
                           {r.label}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                     {m.kind === 'model' ? (
                       <label className="flex items-center gap-1 text-xs text-slate-400" title="OpenCode offers a reasoning setting for models that think">
                         <input type="checkbox" checked={c.reasoning ?? /qwen3|deepseek|gpt-oss|gemini|think|reason|glm|kimi/i.test(`${m.id}`)} onChange={(e) => change(m.id, { ...c, reasoning: e.target.checked })} />

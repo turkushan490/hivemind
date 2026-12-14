@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import { useEffect, useState, type DragEvent } from 'react';
 import { api } from '../api';
 import { fileUrl, SitePreview } from '../components/AnswerView';
@@ -119,14 +120,14 @@ export function FilesPage({ active, isAdmin = false }: { active: boolean; isAdmi
         <div className="flex gap-2">
           <input className="input min-w-0" placeholder={`Search ${files.length} files…`} value={q} onChange={(e) => setQ(e.target.value)} />
           {isAdmin && (
-            <select className="input w-auto" value={owner} onChange={(e) => setOwner(e.target.value)} title="Owner">
+            <Select className="input w-auto" value={owner} onChange={(e) => setOwner(e.target.value)} title="Owner">
               <option value="">Everyone</option>
               {owners.map((o) => (
                 <option key={o || '-'} value={o || '-'}>
                   {o || 'No owner'}
                 </option>
               ))}
-            </select>
+            </Select>
           )}
         </div>
         {lockedShown.length > 0 && (

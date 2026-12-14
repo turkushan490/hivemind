@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import type { Dataset, HfHardware, ModelInfo, ProviderInfo, TrainBase, TrainJob, TrainOverview } from '@hivemind/shared';
 import { useEffect, useState, type ReactNode } from 'react';
 import { api } from '../api';
@@ -291,7 +292,7 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
         </div>
 
         <Step n={1} title="Your data">
-          <select className="input py-1 text-sm" value={dataset?.id ?? ''} onChange={(e) => setDatasetId(e.target.value)}>
+          <Select className="input py-1 text-sm" value={dataset?.id ?? ''} onChange={(e) => setDatasetId(e.target.value)}>
             {datasets.length === 0 && <option value="">No datasets yet</option>}
             {datasets.map((d) => (
               <option key={d.id} value={d.id}>
@@ -299,7 +300,7 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
                 {d.kind === 'decision' ? ' · decisions' : d.kind === 'image' ? ' · pictures' : ''}
               </option>
             ))}
-          </select>
+          </Select>
           {!dataset && (
             <p className="text-xs text-amber-300">
               A model learns from examples. <button className="underline hover:text-amber-100" onClick={onDatasets}>Make a dataset →</button>
@@ -348,14 +349,14 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
               {!info.images.ready && <p className="text-amber-300">ComfyUI&apos;s folder is not mounted in HiveMind yet: add a path to the container (the ComfyUI folder, mounted at /comfyui).</p>}
               <label className="block space-y-1">
                 <span className="text-slate-300">Checkpoint to train on (SDXL fits a 16 GB GPU at 512 px)</span>
-                <select className="input py-1 text-xs" value={checkpoint} onChange={(e) => setCheckpoint(e.target.value)}>
+                <Select className="input py-1 text-xs" value={checkpoint} onChange={(e) => setCheckpoint(e.target.value)}>
                   {checkpoints.length === 0 && <option value="">No ComfyUI checkpoints — add ComfyUI under Settings → Providers</option>}
                   {checkpoints.map((c) => (
                     <option key={`${c.providerId}|${c.model}`} value={`${c.providerId}|${c.model}`}>
                       {c.model}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <label className="space-y-1">
@@ -449,13 +450,13 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
                     </label>
                     <label className="space-y-1">
                       <span className="text-slate-400">Put it on</span>
-                      <select className="input py-1 text-xs" value={targetId} onChange={(e) => setTarget(e.target.value)}>
+                      <Select className="input py-1 text-xs" value={targetId} onChange={(e) => setTarget(e.target.value)}>
                         {ollamas.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     </label>
                     <label className="col-span-2 space-y-1">
                       <span className="text-slate-400">Rounds over the data (epochs): {epochs}</span>
@@ -465,14 +466,14 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
 
                   <label className="block space-y-1">
                     <span className="font-semibold text-slate-300">Train on</span>
-                    <select className="input py-1 text-xs" value={cloud ? cloud.name : 'local'} onChange={(e) => setWhere(e.target.value)}>
+                    <Select className="input py-1 text-xs" value={cloud ? cloud.name : 'local'} onChange={(e) => setWhere(e.target.value)}>
                       <option value="local">This server&apos;s GPU (free){gpu ? ` · ${gpu.name}` : ''}</option>
                       {hardware.map((h) => (
                         <option key={h.name} value={h.name}>
                           Hugging Face · {h.label} ({h.vramGb} GB) · ${h.usdPerHour.toFixed(2)}/h
                         </option>
                       ))}
-                    </select>
+                    </Select>
                     {!info.hf.hasToken && <span className="text-[11px] text-slate-500">Connect Hugging Face (Settings → Hugging Face) to rent a bigger GPU for one job, or to publish models.</span>}
                     {cloud && estimate && (
                       <span className={`block ${'error' in estimate ? 'text-red-300' : 'text-slate-300'}`}>

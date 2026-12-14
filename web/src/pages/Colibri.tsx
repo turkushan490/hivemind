@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
@@ -324,10 +325,10 @@ export function ColibriPanel({ active }: { active: boolean }) {
             </label>
             <label className="space-y-1">
               <span className="text-slate-400">GPU</span>
-              <select className="input" value={form.gpu} onChange={(e) => setForm({ ...form, gpu: e.target.value as Settings['gpu'] })}>
+              <Select className="input" value={form.gpu} onChange={(e) => setForm({ ...form, gpu: e.target.value as Settings['gpu'] })}>
                 <option value="auto">Use the GPU when it can (waits its turn with Ollama and ComfyUI)</option>
                 <option value="off">CPU only (never waits for the GPU)</option>
-              </select>
+              </Select>
             </label>
             <label className="space-y-1">
               <span className="text-slate-400">VRAM for the hot experts (GB, 0 = colibri decides)</span>

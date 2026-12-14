@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import type { NodeConfig, NodeType, Project, Skill } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
@@ -34,7 +35,7 @@ export function ProjectPicker({ value, onChange }: { value?: string; onChange: (
   return (
     <label className="block space-y-1">
       <Label>Project</Label>
-      <select className="input text-xs" value={value ?? ''} onChange={(e) => onChange(e.target.value || undefined)}>
+      <Select className="input text-xs" value={value ?? ''} onChange={(e) => onChange(e.target.value || undefined)}>
         <option value="">From the run (vars.project)</option>
         {projects.map((p) => (
           <option key={p.id} value={p.id}>
@@ -43,7 +44,7 @@ export function ProjectPicker({ value, onChange }: { value?: string; onChange: (
           </option>
         ))}
         {!known && <option value={value}>{value}</option>}
-      </select>
+      </Select>
       <span className="text-xs text-slate-500">Make projects on the Projects page. "From the run": the project's name or id sent as vars.project, so one workflow works for many sites.</span>
     </label>
   );
@@ -89,10 +90,10 @@ export function ProjectBlockSettings(p: Props) {
         <>
           <label className="block space-y-1">
             <Label>Existing files</Label>
-            <select className="input text-xs" value={c.writeMode === 'new' ? 'new' : 'overwrite'} onChange={(e) => p.onChange({ writeMode: e.target.value === 'new' ? 'new' : undefined })}>
+            <Select className="input text-xs" value={c.writeMode === 'new' ? 'new' : 'overwrite'} onChange={(e) => p.onChange({ writeMode: e.target.value === 'new' ? 'new' : undefined })}>
               <option value="overwrite">Overwrite them</option>
               <option value="new">Leave them, only add new files</option>
-            </select>
+            </Select>
           </label>
           <label className="flex items-center gap-2 text-xs text-slate-300">
             <input type="checkbox" checked={!!c.optionalWrite} onChange={(e) => p.onChange({ optionalWrite: e.target.checked || undefined })} />
@@ -107,13 +108,13 @@ export function ProjectBlockSettings(p: Props) {
         <>
           <label className="block space-y-1">
             <Label>Action</Label>
-            <select className="input text-xs" value={c.gitAction ?? 'commitPush'} onChange={(e) => p.onChange({ gitAction: e.target.value as NodeConfig['gitAction'] })}>
+            <Select className="input text-xs" value={c.gitAction ?? 'commitPush'} onChange={(e) => p.onChange({ gitAction: e.target.value as NodeConfig['gitAction'] })}>
               {Object.entries(GIT_ACTIONS).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           {c.gitAction === 'create' && (
             <div className="space-y-1">
@@ -191,11 +192,11 @@ export function PauseSettings(p: Props) {
         </label>
         <label className="block space-y-1">
           <Label>Then</Label>
-          <select className="input text-xs" disabled={!c.timeoutMinutes} value={c.onTimeout ?? 'continue'} onChange={(e) => p.onChange({ onTimeout: e.target.value as NodeConfig['onTimeout'] })}>
+          <Select className="input text-xs" disabled={!c.timeoutMinutes} value={c.onTimeout ?? 'continue'} onChange={(e) => p.onChange({ onTimeout: e.target.value as NodeConfig['onTimeout'] })}>
             <option value="continue">Continue</option>
             <option value="reject">Reject</option>
             <option value="stop">Stop the run</option>
-          </select>
+          </Select>
         </label>
       </div>
       <p className="text-xs text-slate-500">
@@ -241,12 +242,12 @@ export function SkillsOption(p: Props) {
     <div className="space-y-2 rounded-lg border border-[#30363d] p-2.5">
       <label className="block space-y-1">
         <span className="text-xs font-semibold text-slate-300">Skills</span>
-        <select className="input text-xs" value={mode} onChange={(e) => p.onChange({ skillMode: e.target.value === 'off' ? undefined : (e.target.value as NodeConfig['skillMode']) })}>
+        <Select className="input text-xs" value={mode} onChange={(e) => p.onChange({ skillMode: e.target.value === 'off' ? undefined : (e.target.value as NodeConfig['skillMode']) })}>
           <option value="off">None</option>
           <option value="force">Force: always follow these skills</option>
           <option value="fixed">These skills</option>
           <option value="auto">Auto: the model picks (one short extra call)</option>
-        </select>
+        </Select>
       </label>
       {(mode === 'fixed' || mode === 'force') && (
         <div className="max-h-40 space-y-1 overflow-auto">

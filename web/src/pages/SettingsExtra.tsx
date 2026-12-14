@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import { SEARCH_SOURCES, type HfSettings, type HomeAssistantSettings, type ModelInfo, type VoiceSettings, type ModelRef, type ProviderInfo, type SearchSettings, type SearchSource, type TrainWindow, type RunLimits } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
@@ -708,12 +709,12 @@ function VoiceSettingsPanel({ isAdmin, active }: { isAdmin: boolean; active: boo
             {v.fastStt && (
               <label className="flex items-center gap-2">
                 <span className="w-28 shrink-0 text-slate-400">On the GPU</span>
-                <select className="input py-1" disabled={!isAdmin} value={v.sttGpuModel ?? 'large-v3-turbo'} onChange={(e) => set({ sttGpuModel: e.target.value })}>
+                <Select className="input py-1" disabled={!isAdmin} value={v.sttGpuModel ?? 'large-v3-turbo'} onChange={(e) => set({ sttGpuModel: e.target.value })}>
                   <option value="large-v3-turbo">Large v3 Turbo (faster-whisper, more accurate)</option>
                   <option value="medium">Medium (faster-whisper)</option>
                   <option value="large-v3">Large v3 (faster-whisper, needs ~4 GB)</option>
                   <option value="off">Off: always the model above</option>
-                </select>
+                </Select>
               </label>
             )}
             {v.fastStt && (v.sttGpuModel ?? 'large-v3-turbo') !== 'off' && (
@@ -783,13 +784,13 @@ function VoiceSettingsPanel({ isAdmin, active }: { isAdmin: boolean; active: boo
             </p>
             <label className="block space-y-1">
               <span className="text-xs text-slate-400">Voice</span>
-              <select className="input" disabled={!isAdmin} value={v.ttsVoice && v.builtinVoices?.includes(v.ttsVoice) ? v.ttsVoice : 'af_heart'} onChange={(e) => set({ ttsVoice: e.target.value })}>
+              <Select className="input" disabled={!isAdmin} value={v.ttsVoice && v.builtinVoices?.includes(v.ttsVoice) ? v.ttsVoice : 'af_heart'} onChange={(e) => set({ ttsVoice: e.target.value })}>
                 {(v.builtinVoices ?? []).map((id) => (
                   <option key={id} value={id}>
                     {id} · {id[0] === 'a' ? 'American' : 'British'} {id[1] === 'f' ? 'woman' : 'man'}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
           </>
         )}
@@ -1018,10 +1019,10 @@ function VoiceEngine({ isAdmin }: { isAdmin: boolean }) {
           <input type="checkbox" disabled={!isAdmin} checked={eng.enabled} onChange={(e) => save({ enabled: e.target.checked })} />
           On
         </label>
-        <select className="input w-auto py-1" disabled={!isAdmin} value={eng.device} onChange={(e) => save({ device: e.target.value as 'auto' | 'cpu' })}>
+        <Select className="input w-auto py-1" disabled={!isAdmin} value={eng.device} onChange={(e) => save({ device: e.target.value as 'auto' | 'cpu' })}>
           <option value="auto">GPU when it has 4 GB free, else the CPU</option>
           <option value="cpu">CPU only (never touches the GPU)</option>
-        </select>
+        </Select>
         <label className="flex items-center gap-2 text-xs text-slate-400">
           keep loaded
           <input className="input w-16 py-1" type="number" min={1} disabled={!isAdmin} value={eng.keepMin} onChange={(e) => save({ keepMin: Number(e.target.value) })} />

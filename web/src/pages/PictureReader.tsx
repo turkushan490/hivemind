@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import { seesPictures, type ModelInfo, type ModelRef } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
@@ -39,7 +40,7 @@ export function PictureReaderPanel({ isAdmin, active }: { isAdmin: boolean; acti
       </p>
       <label className="block space-y-1 text-sm">
         <span className="font-medium">Picture reader</span>
-        <select className="input" disabled={!isAdmin} value={key(state.choice)} onChange={(e) => void save(e.target.value)}>
+        <Select className="input" disabled={!isAdmin} value={key(state.choice)} onChange={(e) => void save(e.target.value)}>
           <option value="auto">Automatic: the fastest local model that sees</option>
           <option value="off">Off: models that can&apos;t see get the text only</option>
           {models.map((m) => (
@@ -47,7 +48,7 @@ export function PictureReaderPanel({ isAdmin, active }: { isAdmin: boolean; acti
               {m.name}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <p className="text-xs text-slate-500">
         {state.using ? (

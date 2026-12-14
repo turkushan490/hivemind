@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import type { ActivityRunning, ActiveRun, ApiCall, RunEvent } from '@hivemind/shared';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
@@ -179,14 +180,14 @@ export function ActivityPage({
           <h2 className="font-semibold">Incoming API calls</h2>
           <span className="text-xs text-slate-500">requests with an API token, the last 1,000 (kept in memory only)</span>
           <span className="ml-auto" />
-          <select className="input w-48 py-1 text-xs" value={token} onChange={(e) => setToken(e.target.value)} aria-label="Token">
+          <Select className="input w-48 py-1 text-xs" value={token} onChange={(e) => setToken(e.target.value)} aria-label="Token">
             <option value="">All tokens</option>
             {tokens.map((t) => (
               <option key={t} value={t}>
                 {t}
               </option>
             ))}
-          </select>
+          </Select>
           <label className="flex items-center gap-1.5 text-xs text-slate-300">
             <input type="checkbox" checked={failedOnly} onChange={(e) => setFailedOnly(e.target.checked)} />
             Failed only

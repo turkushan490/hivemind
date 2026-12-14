@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import type { Dataset, DatasetItem, DatasetKind, DecisionSpec, ModelInfo, ProviderInfo } from '@hivemind/shared';
 import { parseDecisionSpec } from '@hivemind/shared';
 import { useEffect, useRef, useState } from 'react';
@@ -99,13 +100,13 @@ export function DatasetsPanel() {
         ))}
         <div className="flex items-center gap-1 rounded-lg border border-dashed border-[#30363d] px-2 py-1">
           <input className="input w-40 py-1 text-xs" placeholder="New dataset name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && create()} />
-          <select className="input w-auto py-1 text-xs" value={kind} onChange={(e) => setKind(e.target.value as DatasetKind)}>
+          <Select className="input w-auto py-1 text-xs" value={kind} onChange={(e) => setKind(e.target.value as DatasetKind)}>
             {(Object.keys(KIND_LABEL) as DatasetKind[]).map((k) => (
               <option key={k} value={k}>
                 {KIND_LABEL[k]}
               </option>
             ))}
-          </select>
+          </Select>
           <button className="btn-ghost px-2 py-1 text-xs" onClick={create}>
             + Make
           </button>
@@ -231,11 +232,11 @@ function DecisionQuestion({ dataset, onSaved }: { dataset: Dataset; onSaved: () 
     <div className="space-y-1.5 rounded-md border border-[#30363d] p-2 text-xs">
       <div className="flex flex-wrap gap-2">
         <input className="input flex-1 text-xs" placeholder="Question, e.g. Which label fits this ticket?" value={question} onChange={(e) => setQuestion(e.target.value)} />
-        <select className="input w-auto text-xs" value={type} onChange={(e) => setType(e.target.value as DecisionSpec['type'])}>
+        <Select className="input w-auto text-xs" value={type} onChange={(e) => setType(e.target.value as DecisionSpec['type'])}>
           <option value="choice">Choice</option>
           <option value="noul">Yes / no (answers true / false)</option>
           <option value="score">Score (levels low → high)</option>
-        </select>
+        </Select>
         <button className="btn-ghost px-3 py-1 text-xs" onClick={save}>
           Save question
         </button>
@@ -310,13 +311,13 @@ function Pictures({ dataset, onChanged }: { dataset: Dataset; onChanged: () => v
         <span className="text-slate-500">10–30 sharp pictures of one person, style or thing. A .txt with the same name is its caption.</span>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <select className="input w-64 py-1 text-xs" value={model} onChange={(e) => setModel(e.target.value)}>
+        <Select className="input w-64 py-1 text-xs" value={model} onChange={(e) => setModel(e.target.value)}>
           {models.map((m) => (
             <option key={`${m.providerId}|${m.model}`} value={`${m.providerId}|${m.model}`}>
               {m.name}
             </option>
           ))}
-        </select>
+        </Select>
         {captioning ? (
           <button className="btn-ghost px-3 py-1 text-xs" onClick={() => (stop.current = true)}>
             ■ Stop ({captioning})

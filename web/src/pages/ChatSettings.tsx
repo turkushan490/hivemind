@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import type { ChatLevel, ChatModelSettings, ModelInfo, ProviderInfo, RecalledMemory } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
@@ -200,10 +201,10 @@ function SupervisorSettings({
         </label>
         <label className="flex items-center gap-2 whitespace-nowrap text-xs text-slate-400">
           runs on
-          <select className="input text-sm" value={sv.on} onChange={(e) => void save({ supervisor: { ...sv, on: e.target.value === 'gpu' ? 'gpu' : 'cpu' } })}>
+          <Select className="input text-sm" value={sv.on} onChange={(e) => void save({ supervisor: { ...sv, on: e.target.value === 'gpu' ? 'gpu' : 'cpu' } })}>
             <option value="cpu">CPU (ollama-cpu)</option>
             <option value="gpu">GPU (ollama)</option>
-          </select>
+          </Select>
         </label>
       </div>
       {locks.map((lock) => (
@@ -248,25 +249,25 @@ function ImageSettings({ settings, providers, save }: { settings: ChatModelSetti
       </div>
       <label className="block space-y-0.5 text-xs text-slate-400">
         ComfyUI
-        <select className="input w-full text-sm" value={im.providerId} onChange={(e) => void save({ images: { ...im, providerId: e.target.value } })}>
+        <Select className="input w-full text-sm" value={im.providerId} onChange={(e) => void save({ images: { ...im, providerId: e.target.value } })}>
           {!comfy.some((p) => p.id === im.providerId) && <option value={im.providerId}>{im.providerId} (not found)</option>}
           {comfy.map((p) => (
             <option key={p.id} value={p.id}>
               {p.name}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <label className="block space-y-0.5 text-xs text-slate-400">
         Preferred picture model {models && !installed && <span className="text-amber-300">(not installed on this ComfyUI — the agent picks another)</span>}
-        <select className="input w-full text-sm" value={im.preferred} onChange={(e) => void save({ images: { ...im, preferred: e.target.value } })}>
+        <Select className="input w-full text-sm" value={im.preferred} onChange={(e) => void save({ images: { ...im, preferred: e.target.value } })}>
           {!models?.some((m) => m.name === im.preferred) && <option value={im.preferred}>{im.preferred}</option>}
           {(models ?? []).map((m) => (
             <option key={`${m.kind}:${m.name}`} value={m.name}>
               {m.name} ({m.kind === 'unet' ? 'FLUX.2 diffusion model' : `${m.family === 'other' ? '' : `${m.family} `}checkpoint`})
             </option>
           ))}
-        </select>
+        </Select>
         {err && <span className="text-red-300">{err}</span>}
       </label>
       <label className="flex items-center gap-2 text-xs text-slate-300">

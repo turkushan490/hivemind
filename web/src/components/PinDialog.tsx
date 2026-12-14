@@ -1,3 +1,4 @@
+import { Select } from './Select';
 import { useEffect, useState, type FormEvent } from 'react';
 import { toast } from '../notify';
 import { loadUnlock, setLockAfter, setUnlock, setUnlockPin, useUnlock } from '../unlock';
@@ -94,7 +95,7 @@ export function UnlockPinPanel() {
       </p>
       <label className="flex flex-wrap items-center gap-2 text-sm text-slate-300">
         <span>Lock by itself</span>
-        <select
+        <Select
           className="input w-auto py-1"
           value={unlock.lockAfter ?? '12h'}
           onChange={(e) => void setLockAfter(e.target.value).then(() => toast('Saved', 'ok'), (err: Error) => toast(err.message))}
@@ -103,7 +104,7 @@ export function UnlockPinPanel() {
           <option value="12h">after 12 hours, and on log out</option>
           <option value="1d">after 1 day, and on log out</option>
           <option value="never">never: only when I lock it</option>
-        </select>
+        </Select>
       </label>
       <p className="text-xs text-slate-500">Logging in always starts locked: unlock with your PIN after every log-in.</p>
       <p className="text-sm">{unlock.hasPin ? 'A PIN is set.' : 'No PIN yet.'}</p>

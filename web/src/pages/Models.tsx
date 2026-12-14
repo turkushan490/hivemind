@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import type { HfFile, HfRepo, ModelInfo, OllamaLibraryModel, OllamaPick, OllamaTag, ProviderInfo, PullJob } from '@hivemind/shared';
 import { PictureCheckCard } from '../components/PictureCheckCard';
 import { HivemindLorasCard } from '../components/HivemindLorasCard';
@@ -183,13 +184,13 @@ function Downloads({ active }: { active: boolean }) {
         {hosts.length > 1 && (
           <label className="flex items-center gap-2">
             Download to
-            <select className="input w-auto" value={host?.id} onChange={(e) => setHostId(e.target.value)}>
+            <Select className="input w-auto" value={host?.id} onChange={(e) => setHostId(e.target.value)}>
               {hosts.map((h) => (
                 <option key={h.id} value={h.id}>
                   {h.name} — {h.baseUrl}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
         )}
         <label className="flex items-center gap-2">

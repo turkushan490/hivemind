@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import type { Dataset, HfImportJob, HfImportMap, HfImportPreset, HfImportPreview } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
@@ -177,11 +178,11 @@ export function HfImport({ dataset, onChanged }: { dataset: Dataset; onChanged: 
             <>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-slate-400">How the columns become examples:</span>
-                <select className="input w-auto py-1 text-xs" value={preset} onChange={(e) => setPreset(e.target.value as HfImportPreset | '')}>
+                <Select className="input w-auto py-1 text-xs" value={preset} onChange={(e) => setPreset(e.target.value as HfImportPreset | '')}>
                   <option value="">My own mapping</option>
                   {fireball && <option value="fireball">FIREBALL preset (combat, chat → commands, results)</option>}
                   <option value="chat">Chat conversations (messages / conversations)</option>
-                </select>
+                </Select>
               </div>
               {!preset && (
                 <div className="grid gap-2 md:grid-cols-3">
@@ -195,7 +196,7 @@ export function HfImport({ dataset, onChanged }: { dataset: Dataset; onChanged: 
                           </button>
                         ))}
                       </div>
-                      <select className="input py-1 text-xs" value="" onChange={(e) => e.target.value && setMap({ ...map, [f]: [...map[f], e.target.value] })}>
+                      <Select className="input py-1 text-xs" value="" onChange={(e) => e.target.value && setMap({ ...map, [f]: [...map[f], e.target.value] })}>
                         <option value="">+ column</option>
                         {preview.columns
                           .filter((c) => !map[f].includes(c))
@@ -204,7 +205,7 @@ export function HfImport({ dataset, onChanged }: { dataset: Dataset; onChanged: 
                               {c}
                             </option>
                           ))}
-                      </select>
+                      </Select>
                     </div>
                   ))}
                 </div>

@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import { DECISION_TYPES, HTTP_METHODS, SEARCH_SOURCES, type DecideQuestion, type ModelInfo, type ModelRef, type NodeConfig, type NodeType, type ProviderInfo } from '@hivemind/shared';
 import { SkillBlockSettings } from './SkillBlockSettings';
 import { useEffect, useState } from 'react';
@@ -52,14 +53,14 @@ function KeepLoaded(p: Props) {
   return (
     <label className="block space-y-1 rounded-lg border border-[#30363d] p-2.5">
       <span className="text-xs font-semibold text-slate-300">Keep model loaded</span>
-      <select className="input text-xs" value={c.keepAlive ?? ''} onChange={(e) => p.onChange({ keepAlive: e.target.value || undefined })}>
+      <Select className="input text-xs" value={c.keepAlive ?? ''} onChange={(e) => p.onChange({ keepAlive: e.target.value || undefined })}>
         {KEEP_OPTIONS.map(([v, label]) => (
           <option key={v} value={v}>
             {label}
           </option>
         ))}
         {c.keepAlive && !KEEP_OPTIONS.some(([v]) => v === c.keepAlive) && <option value={c.keepAlive}>{c.keepAlive}</option>}
-      </select>
+      </Select>
       <span className="text-xs text-slate-500">
         Local models (Ollama and colibri), also the Auto model's decider. Longer keeps the next answer fast but holds memory that ComfyUI or training may want.
         Colibri models marked “always loaded” (Settings → Colibri) stay loaded whatever this says.
@@ -179,13 +180,13 @@ function ModelOptions(p: Props) {
       {ctx && (
         <label className="block space-y-1">
           <span className="text-xs font-semibold text-slate-300">Context size</span>
-          <select className="input text-xs" value={c.numCtx ?? ''} onChange={(e) => p.onChange({ numCtx: e.target.value ? Number(e.target.value) : undefined })}>
+          <Select className="input text-xs" value={c.numCtx ?? ''} onChange={(e) => p.onChange({ numCtx: e.target.value ? Number(e.target.value) : undefined })}>
             {CONTEXT_SIZES.map(([name, n]) => (
               <option key={name} value={n ?? ''}>
                 {name}
               </option>
             ))}
-          </select>
+          </Select>
           <span className={`text-xs ${c.numCtx && c.numCtx > 32768 ? 'text-amber-300' : 'text-slate-500'}`}>
             Ollama models only (colibri sets its context in Settings → Colibri). More context fits longer prompts but needs more GPU memory (VRAM); too little cuts
             the prompt off silently.
@@ -195,7 +196,7 @@ function ModelOptions(p: Props) {
       {p.kind === 'llm' && (
         <label className="flex flex-col gap-1 text-xs text-slate-300">
           <span className="font-semibold">Thinking</span>
-          <select
+          <Select
             className="input text-xs"
             value={c.think === undefined ? '' : c.think === 'high' ? 'high' : c.think ? 'on' : 'off'}
             onChange={(e) => {
@@ -207,7 +208,7 @@ function ModelOptions(p: Props) {
             <option value="off">Off: answer straight away</option>
             <option value="on">On: think first</option>
             <option value="high">Think more: longer and harder</option>
-          </select>
+          </Select>
           <span className="text-slate-500">
             For thinking models (Qwen3, Qwen3.6, DeepSeek, GLM, gpt-oss). Thinking gives better answers to hard questions but takes longer; Think more also gives local
             models twice the token room. You see the thinking in the block while it runs.
@@ -349,14 +350,14 @@ function KindSettings(p: Props) {
         <div className="space-y-2">
           <label className="block space-y-1">
             <Label>Search with</Label>
-            <select className="input" value={p.config.source ?? ''} onChange={(e) => p.onChange({ source: (e.target.value || undefined) as NodeConfig['source'] })}>
+            <Select className="input" value={p.config.source ?? ''} onChange={(e) => p.onChange({ source: (e.target.value || undefined) as NodeConfig['source'] })}>
               <option value="">Default (Settings → Web search)</option>
               {SEARCH_SOURCES.map((s) => (
                 <option key={s} value={s}>
                   {s === 'wikipedia' ? 'Wikipedia (free)' : s === 'duckduckgo' ? 'DuckDuckGo (free, whole web)' : s === 'searxng' ? 'SearXNG (self-hosted)' : `${s[0].toUpperCase()}${s.slice(1)} (API key)`}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <label className="block space-y-1">
             <span className="text-xs text-slate-400">Results: {p.config.count ?? 5}</span>
@@ -571,7 +572,7 @@ function KindSettings(p: Props) {
           </label>
           <label className="block space-y-1">
             <Label>Format</Label>
-            <select className="input" value={p.config.format ?? 'auto'} onChange={(e) => p.onChange({ format: e.target.value as NodeConfig['format'] })}>
+            <Select className="input" value={p.config.format ?? 'auto'} onChange={(e) => p.onChange({ format: e.target.value as NodeConfig['format'] })}>
               <option value="auto">Auto — a website when the answer has HTML, otherwise Markdown</option>
               <option value="md">Markdown (.md)</option>
               <option value="txt">Text (.txt)</option>
@@ -579,7 +580,7 @@ function KindSettings(p: Props) {
               <option value="json">JSON (.json)</option>
               <option value="csv">Spreadsheet (.csv)</option>
               <option value="code">Code — the code from the answer, right file type</option>
-            </select>
+            </Select>
           </label>
         </div>
       );
@@ -1175,7 +1176,7 @@ function FileLoader(p: Props) {
   return (
     <div className="space-y-2">
       {folder.length > 0 && (
-        <select
+        <Select
           className="input text-xs"
           value=""
           onChange={async (e) => {
@@ -1191,7 +1192,7 @@ function FileLoader(p: Props) {
               {f.path}
             </option>
           ))}
-        </select>
+        </Select>
       )}
       <label className="flex cursor-pointer items-center justify-center rounded-md border border-dashed border-[#30363d] px-3 py-4 text-sm text-slate-300 hover:border-teal-500">
         <input type="file" className="hidden" accept=".txt,.md,.csv,.json,.log,.xml,.html,.pdf,text/*,application/pdf" onChange={(e) => e.target.files?.[0] && load(e.target.files[0])} />
@@ -1436,13 +1437,13 @@ function DeepSearchSettings(p: Props) {
     <div className="space-y-2">
       <label className="block space-y-1">
         <Label>Search with</Label>
-        <select className="input text-xs" value={c.source ?? 'duckduckgo'} onChange={(e) => p.onChange({ source: e.target.value as NodeConfig['source'] })}>
+        <Select className="input text-xs" value={c.source ?? 'duckduckgo'} onChange={(e) => p.onChange({ source: e.target.value as NodeConfig['source'] })}>
           {SEARCH_SOURCES.map((s) => (
             <option key={s} value={s}>
               {s}
             </option>
           ))}
-        </select>
+        </Select>
         <span className="text-xs text-slate-500">DuckDuckGo can go several pages deep; the others give one page of results.</span>
       </label>
       {num('pageBatch', 'Sites read each round', 1, 10, 5)}
@@ -1450,7 +1451,7 @@ function DeepSearchSettings(p: Props) {
       {num('maxRounds', 'Rounds per search, at most', 1, 8, 4)}
       <label className="block space-y-1">
         <Label>Who decides after each round</Label>
-        <select
+        <Select
           className="input text-xs"
           value={c.decider ? `${c.decider.providerId}|${c.decider.model}` : ''}
           onChange={(e) => {
@@ -1464,7 +1465,7 @@ function DeepSearchSettings(p: Props) {
               {m.name} (decision model)
             </option>
           ))}
-        </select>
+        </Select>
         <span className="text-xs text-slate-500">After each round: enough, more sites, many more sites, or search with other words (the block's model writes the new words).</span>
       </label>
       <label className="flex items-start gap-2 text-xs text-slate-300">
@@ -1485,11 +1486,11 @@ function WebhookSettings(p: Props) {
   return (
     <div className="space-y-2">
       <div className="flex gap-1">
-        <select className="input w-28 shrink-0 text-xs" value={method} onChange={(e) => p.onChange({ method: e.target.value as NodeConfig['method'] })}>
+        <Select className="input w-28 shrink-0 text-xs" value={method} onChange={(e) => p.onChange({ method: e.target.value as NodeConfig['method'] })}>
           {HTTP_METHODS.map((m) => (
             <option key={m}>{m}</option>
           ))}
-        </select>
+        </Select>
         <input className="input text-xs" placeholder="https://example.com/hook?q={{question}}" value={c.url ?? ''} onChange={(e) => p.onChange({ url: e.target.value || undefined })} />
       </div>
       <label className="block space-y-1">
@@ -1566,11 +1567,11 @@ function DecideSettings(p: Props) {
           <div key={i} className="hm-pop space-y-1.5 rounded-lg border border-indigo-900/60 bg-indigo-950/20 p-2">
             <div className="flex gap-1">
               <input className="input py-1 text-xs font-semibold" placeholder="name, e.g. spam" value={q.name} onChange={(e) => edit(i, { name: e.target.value })} />
-              <select className="input w-24 shrink-0 py-1 text-xs" value={q.type} onChange={(e) => edit(i, { type: e.target.value as DecideQuestion['type'] })}>
+              <Select className="input w-24 shrink-0 py-1 text-xs" value={q.type} onChange={(e) => edit(i, { type: e.target.value as DecideQuestion['type'] })}>
                 {DECISION_TYPES.map((t) => (
                   <option key={t}>{t}</option>
                 ))}
-              </select>
+              </Select>
               <button className="px-1 text-slate-500 hover:text-red-400" aria-label="Remove question" onClick={() => set(qs.filter((_, j) => j !== i))}>
                 ✕
               </button>
@@ -1801,10 +1802,10 @@ function TrainSettings(p: Props) {
           {datasetField}
           <label className="block space-y-1">
             <Label>Kind of examples</Label>
-            <select className="input text-xs" value={c.datasetKind === 'decision' ? 'decision' : 'text'} onChange={(e) => p.onChange({ datasetKind: e.target.value === 'decision' ? 'decision' : undefined })}>
+            <Select className="input text-xs" value={c.datasetKind === 'decision' ? 'decision' : 'text'} onChange={(e) => p.onChange({ datasetKind: e.target.value === 'decision' ? 'decision' : undefined })}>
               <option value="text">Text / chat — question and ideal answer</option>
               <option value="decision">Decision — a text and the right option (to train a decision model)</option>
-            </select>
+            </Select>
           </label>
           {c.datasetKind === 'decision' && <TeachQuestion {...p} />}
           <label className="flex items-center gap-2 text-xs text-slate-300">
@@ -1818,11 +1819,11 @@ function TrainSettings(p: Props) {
           {datasetField}
           <label className="block space-y-1">
             <Label>Kind of dataset (when it's made)</Label>
-            <select className="input text-xs" value={c.datasetKind ?? 'text'} onChange={(e) => p.onChange({ datasetKind: e.target.value === 'text' ? undefined : (e.target.value as 'decision' | 'image') })}>
+            <Select className="input text-xs" value={c.datasetKind ?? 'text'} onChange={(e) => p.onChange({ datasetKind: e.target.value === 'text' ? undefined : (e.target.value as 'decision' | 'image') })}>
               <option value="text">Text / chat — question in, answer out</option>
               <option value="decision">Decision — the answer is an option key (set the question in Lab → Datasets)</option>
               <option value="image">Pictures — wire in an Image block; its prompt is the caption</option>
-            </select>
+            </Select>
           </label>
           <label className="block space-y-1">
             <Label>Input of the example</Label>
@@ -1842,14 +1843,14 @@ function TrainSettings(p: Props) {
             <>
               <label className="block space-y-1">
                 <Label>Checkpoint to train the LoRA on (ComfyUI)</Label>
-                <select className="input text-xs" value={c.trainBase ?? ''} onChange={(e) => p.onChange({ trainBase: e.target.value })}>
+                <Select className="input text-xs" value={c.trainBase ?? ''} onChange={(e) => p.onChange({ trainBase: e.target.value })}>
                   <option value="">Pick a checkpoint (SDXL fits a 16 GB GPU)</option>
                   {checkpoints.map((m) => (
                     <option key={m.model} value={m.model}>
                       {m.model}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <label className="space-y-1">
@@ -1865,14 +1866,14 @@ function TrainSettings(p: Props) {
           ) : (
             <label className="block space-y-1">
               <Label>Base model</Label>
-              <select className="input text-xs" value={c.trainBase ?? ''} onChange={(e) => p.onChange({ trainBase: e.target.value })}>
+              <Select className="input text-xs" value={c.trainBase ?? ''} onChange={(e) => p.onChange({ trainBase: e.target.value })}>
                 {!bases.some((b) => b.id === c.trainBase) && c.trainBase && <option value={c.trainBase}>{c.trainBase}</option>}
                 {bases.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name} — {b.note}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
           )}
           <label className="block space-y-1">
@@ -1881,14 +1882,14 @@ function TrainSettings(p: Props) {
           </label>
           <label className="block space-y-1" hidden={pictures}>
             <Label>Put it on</Label>
-            <select className="input text-xs" value={c.trainTarget ?? ''} onChange={(e) => p.onChange({ trainTarget: e.target.value || undefined })}>
+            <Select className="input text-xs" value={c.trainTarget ?? ''} onChange={(e) => p.onChange({ trainTarget: e.target.value || undefined })}>
               <option value="">{ollamas[0]?.name ?? 'Ollama'} (default)</option>
               {ollamas.slice(1).map((o) => (
                 <option key={o.id} value={o.id}>
                   {o.name}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <label className="block space-y-1">
             <span className="text-xs text-slate-400">Rounds over the data (epochs): {c.epochs ?? 2}</span>
@@ -1897,14 +1898,14 @@ function TrainSettings(p: Props) {
           {!pictures && (
             <div className="space-y-1">
               <Label>Train on</Label>
-              <select className="input text-xs" value={c.trainFlavor ?? ''} onChange={(e) => p.onChange({ trainFlavor: e.target.value || undefined })}>
+              <Select className="input text-xs" value={c.trainFlavor ?? ''} onChange={(e) => p.onChange({ trainFlavor: e.target.value || undefined })}>
                 <option value="">This server&apos;s GPU (free)</option>
                 {hardware.map((h) => (
                   <option key={h.name} value={h.name}>
                     Hugging Face · {h.label} · ${h.usdPerHour.toFixed(2)}/h
                   </option>
                 ))}
-              </select>
+              </Select>
               {c.trainFlavor && (
                 <label className="flex items-center gap-2 text-xs text-slate-300">
                   Start only when it costs at most $
@@ -1977,11 +1978,11 @@ function TeachQuestion(p: Props) {
   return (
     <div className="space-y-1.5 rounded-md border border-[#30363d] p-2">
       <input className="input text-xs" placeholder="The question, e.g. How does the customer feel?" value={q.instructions} onChange={(e) => set({ instructions: e.target.value })} />
-      <select className="input text-xs" value={q.type} onChange={(e) => set({ type: e.target.value as typeof q.type })}>
+      <Select className="input text-xs" value={q.type} onChange={(e) => set({ type: e.target.value as typeof q.type })}>
         <option value="choice">Choice — one of the options</option>
         <option value="noul">Yes / no</option>
         <option value="score">Score — levels low → high</option>
-      </select>
+      </Select>
       {q.type !== 'noul' && (
         <textarea
           className="input min-h-16 text-xs"

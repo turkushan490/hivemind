@@ -1,3 +1,4 @@
+import { Select } from '../components/Select';
 import type { BuildResult, GitStatus, Project, ProjectChange, ProjectFile, ProjectFolder } from '@hivemind/shared';
 import { useEffect, useMemo, useState, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { api } from '../api';
@@ -112,7 +113,7 @@ export function ProjectsPage({ active }: { active: boolean }) {
 /** "Move to folder" as a small menu (also how keyboard users move projects). */
 function MoveMenu({ folders, value, onMove }: { folders: ProjectFolder[]; value: string; onMove: (folderId: string) => void }) {
   return (
-    <select
+    <Select
       className="input w-auto max-w-40 py-0.5 text-xs"
       title="Move to folder"
       aria-label="Move to folder"
@@ -127,7 +128,7 @@ function MoveMenu({ folders, value, onMove }: { folders: ProjectFolder[]; value:
           📁 {f.name}
         </option>
       ))}
-    </select>
+    </Select>
   );
 }
 
@@ -281,13 +282,13 @@ function Overview({
         />
         <label className="flex items-center gap-1 text-xs text-slate-400">
           Sort
-          <select className="input w-auto py-1 text-xs" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
+          <Select className="input w-auto py-1 text-xs" value={sort} onChange={(e) => setSort(e.target.value as Sort)}>
             {(Object.keys(SORTS) as Sort[]).map((s) => (
               <option key={s} value={s}>
                 {SORTS[s]}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <div className="flex overflow-hidden rounded-md border border-[#30363d] text-xs" role="group" aria-label="View">
           {(['cards', 'list'] as const).map((v) => (
@@ -327,7 +328,7 @@ function Overview({
                 ↺ Restore ({pickedArchived.length})
               </button>
             )}
-            <select
+            <Select
               className="input w-auto max-w-44 py-1 text-xs"
               aria-label="Move ticked projects to folder"
               disabled={!pick.size}
@@ -341,7 +342,7 @@ function Overview({
                   📁 {f.name}
                 </option>
               ))}
-            </select>
+            </Select>
             {pickedChat.length > 0 && (
               <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void bulk('keep', undefined, pickedChat)} title="Keep them: they become your own projects">
                 ⇧ Move to My projects ({pickedChat.length})
@@ -561,14 +562,14 @@ function NewProjectForm({ folders, onCreated, onCancel }: { folders: ProjectFold
       {folders.length > 0 && (
         <label className="block space-y-1 text-xs text-slate-400">
           <span>Folder</span>
-          <select className="input py-1 text-sm" value={folderId} onChange={(e) => setFolderId(e.target.value)}>
+          <Select className="input py-1 text-sm" value={folderId} onChange={(e) => setFolderId(e.target.value)}>
             <option value={LOOSE}>No folder</option>
             {folders.map((f) => (
               <option key={f.id} value={f.id}>
                 {f.name}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
       )}
       {error && <p className="text-xs text-red-300">{error}</p>}
@@ -1012,11 +1013,11 @@ function PreviewTab({ files, previewUrl, reload }: { files: ProjectFile[]; previ
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
-        <select className="input w-auto py-1 text-xs" value={page} onChange={(e) => setPage(e.target.value)}>
+        <Select className="input w-auto py-1 text-xs" value={page} onChange={(e) => setPage(e.target.value)}>
           {pages.map((p) => (
             <option key={p}>{p}</option>
           ))}
-        </select>
+        </Select>
         <button className="btn-ghost text-xs" onClick={() => (reload(), setN((x) => x + 1))}>
           Reload
         </button>
@@ -1105,7 +1106,7 @@ function GithubTab({ project, onChanged }: { project: Project; onChanged: () => 
         <div className="card space-y-2">
           <div className="text-sm font-semibold">An existing repo</div>
           {repos ? (
-            <select className="input text-sm" value={repo} onChange={(e) => (setRepo(e.target.value), setBranch(repos.find((r) => r.fullName === e.target.value)?.defaultBranch ?? 'main'))}>
+            <Select className="input text-sm" value={repo} onChange={(e) => (setRepo(e.target.value), setBranch(repos.find((r) => r.fullName === e.target.value)?.defaultBranch ?? 'main'))}>
               <option value="">Pick a repo…</option>
               {repos.map((r) => (
                 <option key={r.fullName} value={r.fullName}>
@@ -1113,7 +1114,7 @@ function GithubTab({ project, onChanged }: { project: Project; onChanged: () => 
                   {r.private ? ' (private)' : ''}
                 </option>
               ))}
-            </select>
+            </Select>
           ) : (
             <button className="btn-ghost text-sm" onClick={() => api(`/api/github/repos`).then(setRepos, () => {})}>
               Load my repos

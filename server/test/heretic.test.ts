@@ -187,3 +187,44 @@ describe('R97: retry a stopped Uncensor job', () => {
     expect(order).toContain('gpu released');
   });
 });
+
+describe('R98: Pause and Resume buttons', () => {
+  it('Pause stops Heretic and keeps it waiting; Resume goes on at once from the checkpoint', async () => {
+    const calls: string[][] = [];
+    let runs = 0;
+    const j = job();
+    const deps: HereticDeps = {
+      chatsBusy: () => 0,
+      holdGpu: async () => () => {},
+      freeGpu: async () => {},
+      run: async (_cmd, args, x) => {
+        if (args[0] !== '-c') {
+          writeFileSync(args[args.indexOf('--outfile') + 1], 'GGUF');
+          return 0;
+        }
+        calls.push(args);
+        runs++;
+        if (runs === 1) {
+          x.onLine('Running trial 1 of 50...');
+          j.heldByUser = true;
+          await new Promise<void>((r) => x.signal.addEventListener('abort', () => r(), { once: true }));
+          setTimeout(() => Object.assign(j, { heldByUser: undefined, resumeNow: true }), 30);
+          return 143;
+        }
+        const out = args[args.indexOf('--save-directory') + 1];
+        mkdirSync(out, { recursive: true });
+        writeFileSync(join(out, 'config.json'), '{}');
+        return 0;
+      },
+      importGguf: async () => {},
+      pollMs: 2,
+      quietMs: 60_000,
+      python: 'python',
+      convert: 'convert_hf_to_gguf.py',
+    };
+    const done = runHeretic(j, deps, new AbortController().signal);
+    await done;
+    expect(j.state).toBe('done');
+    expect(calls[1][calls[1].indexOf('--checkpoint-action') + 1]).toBe('continue');
+  });
+});

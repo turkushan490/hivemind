@@ -52,6 +52,22 @@ export interface BenchScore {
   note: string;
   sample: string;
 }
+/** R98: one difficulty's result of a model: its score, speed and the score per benchmark. */
+export interface BenchLevel {
+  at: string;
+  pct: number;
+  tps: number | null;
+  scores: Partial<Record<Benchmark, number>>;
+}
+
+/** R98: a model's level entry after a run at `difficulty`: this run's benchmarks over the earlier ones at that level. */
+export function levelAfter(prev: BenchLevel | undefined, ran: Partial<Record<Benchmark, BenchScore>>, at: string, tps: number | null): BenchLevel {
+  const scores: Partial<Record<Benchmark, number>> = { ...prev?.scores };
+  for (const [k, v] of Object.entries(ran)) if (v) scores[k as Benchmark] = v.pct;
+  const asScores = Object.fromEntries(Object.entries(scores).map(([k, pct]) => [k, { pct }])) as Partial<Record<Benchmark, { pct: number }>>;
+  return { at, pct: avg(asScores as BenchResult['scores']), tps: tps ?? prev?.tps ?? null, scores };
+}
+
 export interface BenchResult {
   model: string;
   /** When this model was last tested, and at which difficulty. */
@@ -73,6 +89,8 @@ export interface BenchResult {
   weaknesses?: string[];
   /** Size + modified time of the model when it was tested: a change means it is tested again by the nightly run. */
   stamp?: string;
+  /** R98: the result per difficulty (the newest of each), for comparing models at easy, normal and hard. */
+  levels?: Partial<Record<Difficulty, BenchLevel>>;
   /** R88: HiveMind's own outbound connections while this model was tested. */
   net?: NetReport;
 }
@@ -171,9 +189,32 @@ interface Probe {
   stalled: boolean;
   timeout: boolean;
   error?: string;
+  /** R98: characters of thinking, and whether the answer stopped at maxTokens. */
+  thought?: number;
+  hitLimit?: boolean;
+  /** R98: the first try thought until the token limit; this is the second try with room to think. */
+  thinkRetry?: boolean;
 }
 
+/** R98: extra tokens for a thinking model's thinking (Ollama counts thinking in num_predict). */
+export const THINK_ROOM = 6000;
+
+/**
+ * One benchmark call. R98: a thinking model that used the whole token budget on thinking (no or a cut answer) gets
+ * one more try with THINK_ROOM extra tokens and twice the time — in a chat it has that room too, so the test was unfair.
+ */
 async function probe(uid: string, modelId: string, req: Omit<ChatRequest, 'model'>, capMs: number, signal: AbortSignal): Promise<Probe> {
+  const p = await probeOnce(uid, modelId, req, capMs, signal);
+  if (!thinkRetryNeeded(p, req) || signal.aborted) return p;
+  const again = await probeOnce(uid, modelId, { ...req, maxTokens: (req.maxTokens ?? 0) + THINK_ROOM }, capMs * 2, signal);
+  return { ...again, thinkRetry: true };
+}
+
+/** R98: it thought, then ran out of tokens (no tool call), and nothing else went wrong. */
+export const thinkRetryNeeded = (p: Pick<Probe, 'thought' | 'hitLimit' | 'calls' | 'timeout' | 'stalled' | 'error'>, req: Pick<ChatRequest, 'maxTokens' | 'think'>) =>
+  req.think !== false && !!req.maxTokens && !!p.thought && !!p.hitLimit && !p.calls.length && !p.timeout && !p.stalled && !p.error;
+
+async function probeOnce(uid: string, modelId: string, req: Omit<ChatRequest, 'model'>, capMs: number, signal: AbortSignal): Promise<Probe> {
   const ctl = new AbortController();
   const onStop = () => ctl.abort();
   signal.addEventListener('abort', onStop, { once: true });
@@ -232,10 +273,12 @@ async function probe(uid: string, modelId: string, req: Omit<ChatRequest, 'model
     stalled,
     timeout,
     ...(error && { error }),
+    thought: think,
+    hitLimit: !!req.maxTokens && outTok >= req.maxTokens - 5,
   };
 }
 
-const flags = (p: Probe) => [p.stalled && 'stalled', p.timeout && 'timed out', p.error && `error: ${p.error}`].filter(Boolean).join('; ');
+const flags = (p: Probe) => [p.thinkRetry && 'thought past the token limit (tried again with more room)', p.stalled && 'stalled', p.timeout && 'timed out', p.error && `error: ${p.error}`].filter(Boolean).join('; ');
 
 // ---- code: the function is run against tests --------------------------------------------------------------------------
 const CODE_TASKS: Record<Difficulty, { ask: string; fn: string; tests: [unknown[], unknown][] }> = {
@@ -771,6 +814,8 @@ export interface BenchOptions {
   benchmarks?: Benchmark[];
   /** Only these models (ids as provider/model); default all local chat models. */
   models?: string[];
+  /** R98: run at each of these difficulties in turn (compare mode); overrides difficulty. */
+  difficulties?: Difficulty[];
   /** R84: the nightly run (its summary goes to Problems). */
   nightly?: boolean;
 }
@@ -779,7 +824,10 @@ export interface BenchOptions {
 export async function startBench(user: User, opts: BenchOptions = {}): Promise<BenchState> {
   const st = load();
   if (running || st.status === 'running') return st;
-  const difficulty: Difficulty = opts.difficulty && ['easy', 'normal', 'hard'].includes(opts.difficulty) ? opts.difficulty : 'normal';
+  const okLevel = (d: unknown): d is Difficulty => typeof d === 'string' && ['easy', 'normal', 'hard'].includes(d);
+  const levels: Difficulty[] = [...new Set((opts.difficulties ?? []).filter(okLevel))];
+  if (!levels.length) levels.push(okLevel(opts.difficulty) ? opts.difficulty : 'normal');
+  const difficulty = levels[0];
   const picked = (opts.benchmarks ?? []).filter((b) => (BENCHMARKS as readonly string[]).includes(b));
   const benchmarks = picked.length ? picked : [...BENCHMARKS];
   const ctl = new AbortController();
@@ -791,8 +839,10 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       const listed = await listModels(user);
       const models = opts.models?.length ? listed.models.filter((m) => opts.models!.includes(m)) : listed.models;
       state!.skipped = listed.skipped;
-      state!.total = models.length;
+      state!.total = models.length * levels.length;
       save();
+      for (const difficulty of levels) {
+      state!.difficulty = difficulty;
       for (const model of models) {
         if (ctl.signal.aborted) break;
         state!.current = model;
@@ -812,6 +862,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           if (p.error && !r.error) r.error = p.error;
         };
         const mine = benchmarksFor(model, benchmarks, seeing.has(model));
+        const fresh = new Set<Benchmark>();
         if (!mine.length) {
           state!.done += 1;
           continue;
@@ -822,6 +873,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           state!.phase = `${b} (${difficulty})`;
           save();
           try {
+            fresh.add(b);
             if (b === 'tools') {
               const [s, p, mode] = await benchTools(user.id, model, difficulty, ctl.signal);
               r.scores.tools = s;
@@ -850,12 +902,17 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         const prev = state!.results.find((x) => x.model === model);
         if (prev) r.scores = { ...prev.scores, ...r.scores };
         if (prev && !r.tool && prev.tool) r.tool = prev.tool;
+        // R98: this difficulty's own entry (its benchmarks are not mixed with another difficulty's).
+        const ran = Object.fromEntries(mine.filter((b) => fresh.has(b)).map((b) => [b, r.scores[b]]));
+        r.levels = { ...prev?.levels, [difficulty]: levelAfter(prev?.levels?.[difficulty], ran, r.at, r.tps) };
         r.pct = avg(r.scores);
         if (listed.stamps[model]) r.stamp = listed.stamps[model];
         Object.assign(r, summarize(r));
         state!.results = [...state!.results.filter((x) => x.model !== model), r].sort((a, b) => b.pct - a.pct || (a.firstMs ?? 1e9) - (b.firstMs ?? 1e9));
         state!.done += 1;
         save();
+      }
+      if (ctl.signal.aborted) break;
       }
     } catch {
       /* leave whatever we have */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avg, extractCode, judgeDecisions, judgeInstructions, judgePlan, longContext, nightlyBenchTick, planSteps, resetNightlyBench, runCodeTests, summarize, toolWhy, TOOL_TASKS, untested, type BenchResult } from '../src/agent/modelBench.js';
+import { avg, extractCode, judgeDecisions, judgeInstructions, judgePlan, longContext, nightlyBenchTick, planSteps, resetNightlyBench, runCodeTests, summarize, toolWhy, TOOL_TASKS, untested, type BenchResult, thinkRetryNeeded, levelAfter } from '../src/agent/modelBench.js';
 
 describe('Model test', () => {
   it('R94: the overall score counts every text benchmark, so a vision-only model is not 100%', () => {
@@ -108,5 +108,30 @@ describe('Model test', () => {
     expect(await nightlyBenchTick(deps)).toEqual(['o/x']);
     expect(await nightlyBenchTick(deps)).toEqual([]); // once a night
     expect(started).toEqual([['o/x']]);
+  });
+});
+
+describe('R98: thinking models get room to think', () => {
+  const base = { calls: [], timeout: false, stalled: false };
+  it('tries again only when it thought until the token limit', () => {
+    expect(thinkRetryNeeded({ ...base, thought: 900, hitLimit: true }, { maxTokens: 200 })).toBe(true);
+    expect(thinkRetryNeeded({ ...base, thought: 0, hitLimit: true }, { maxTokens: 200 })).toBe(false);
+    expect(thinkRetryNeeded({ ...base, thought: 900, hitLimit: false }, { maxTokens: 200 })).toBe(false);
+    expect(thinkRetryNeeded({ ...base, thought: 900, hitLimit: true }, { maxTokens: 200, think: false })).toBe(false);
+    expect(thinkRetryNeeded({ ...base, timeout: true, thought: 900, hitLimit: true }, { maxTokens: 200 })).toBe(false);
+    expect(thinkRetryNeeded({ ...base, calls: [{ name: 'x', args: '' }], thought: 900, hitLimit: true }, { maxTokens: 200 })).toBe(false);
+  });
+});
+
+describe('R98: results per difficulty', () => {
+  it('keeps each difficulty apart and merges benchmarks run later at the same level', () => {
+    const s = (pct: number) => ({ pct, ms: 1, note: '', sample: '' });
+    const hard = levelAfter(undefined, { code: s(50), chat: s(100) }, 't1', 20);
+    expect(hard.scores).toEqual({ code: 50, chat: 100 });
+    expect(hard.pct).toBe(19); // (50 + 100) / 8 text benchmarks
+    const later = levelAfter(hard, { code: s(100) }, 't2', null);
+    expect(later.scores).toEqual({ code: 100, chat: 100 });
+    expect(later.tps).toBe(20);
+    expect(later.at).toBe('t2');
   });
 });

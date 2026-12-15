@@ -46,6 +46,7 @@ interface Job {
   /** R96: only works in these hours (unset: any time). */
   hours?: { start: string; end: string };
   pausedWhy?: string;
+  heldByUser?: boolean;
   progress: { pct: number; step?: string; elapsedSec?: number; etaSec?: number };
 }
 
@@ -266,6 +267,15 @@ export function Uncensoring({ active }: { active: boolean }) {
                 <a className="ml-auto text-xs text-indigo-300 hover:underline" href={`/api/heretic/${j.id}/log`} target="_blank" rel="noreferrer">
                   Log
                 </a>
+                {['waiting', 'running', 'paused'].includes(j.state) && (
+                  <button
+                    className="text-xs text-amber-300 hover:underline"
+                    title={j.heldByUser ? 'Go on now (from its checkpoint)' : 'Stop for now and give the GPU back; it keeps its trials'}
+                    onClick={() => void api(`/api/heretic/${j.id}/${j.heldByUser ? 'resume' : 'pause'}`, { method: 'POST' }).then(load)}
+                  >
+                    {j.heldByUser ? '▶ Resume' : '⏸ Pause'}
+                  </button>
+                )}
                 <button className="text-xs text-red-300 hover:underline" onClick={() => void api(`/api/heretic/${j.id}`, { method: 'DELETE' }).then(load)}>
                   Cancel
                 </button>

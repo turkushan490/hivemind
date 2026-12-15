@@ -50,7 +50,20 @@ interface Res {
   strengths?: string[];
   weaknesses?: string[];
   net?: { readable: boolean; outside: string[]; samples: number };
+  /** R98: the newest result per difficulty. */
+  levels?: Partial<Record<Difficulty, Level>>;
 }
+interface Level {
+  at: string;
+  pct: number;
+  tps: number | null;
+  scores: Partial<Record<Bench, number>>;
+}
+const LEVELS: Difficulty[] = ['easy', 'normal', 'hard'];
+const LEVEL_SHORT: Record<Difficulty, string> = { easy: 'E', normal: 'N', hard: 'H' };
+/** R98: a model's levels; an older result without them counts as its own difficulty. */
+const levelsOf = (r: Res): Partial<Record<Difficulty, Level>> =>
+  r.levels ?? { [r.difficulty]: { at: r.at, pct: r.pct, tps: r.tps, scores: Object.fromEntries(Object.entries(r.scores).map(([k, v]) => [k, v?.pct ?? 0])) } };
 interface State {
   nightly?: { at: string; tested: string[] };
   status: 'idle' | 'running' | 'done';
@@ -101,6 +114,8 @@ export function ModelBenchPage({ active }: { active: boolean }) {
       setPrivBusy(false);
     }
   };
+  const [cmp, setCmp] = useState<string[]>([]);
+  const [cmpLevels, setCmpLevels] = useState<Difficulty[]>(['easy', 'normal', 'hard']);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'pct', desc: true });
 
   const load = useCallback(async () => {
@@ -122,10 +137,10 @@ export function ModelBenchPage({ active }: { active: boolean }) {
     return () => clearInterval(t);
   }, [active, st?.status, load]);
 
-  const run = async (only?: Bench[]) => {
+  const run = async (only?: Bench[], extra?: { models: string[]; difficulties: Difficulty[] }) => {
     setBusy(true);
     try {
-      setSt(await api<State>('/api/models/bench/run', { method: 'POST', body: { difficulty, benchmarks: only ?? pick } }));
+      setSt(await api<State>('/api/models/bench/run', { method: 'POST', body: { difficulty, benchmarks: only ?? pick, ...extra } }));
     } catch {
       /* toast shown */
     } finally {
@@ -260,6 +275,17 @@ export function ModelBenchPage({ active }: { active: boolean }) {
         </div>
       )}
 
+      {cmp.length > 0 && (
+        <Compare
+          models={cmp.map((m) => st?.results.find((r) => r.model === m)).filter((r): r is Res => !!r)}
+          levels={cmpLevels}
+          setLevels={setCmpLevels}
+          running={running || busy}
+          onRun={() => void run(undefined, { models: cmp, difficulties: cmpLevels })}
+          onClear={() => setCmp([])}
+        />
+      )}
+
       {results.length > 0 && (
         <div className="overflow-x-auto rounded-md border border-[#30363d] bg-[#161b22]">
           <table className="w-full text-xs">
@@ -282,6 +308,15 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                 return [
                   <tr key={r.model} className="cursor-pointer border-b border-[#21262d] hover:bg-[#1c2129]" onClick={() => setOpen(isOpen ? null : r.model)}>
                     <td className="max-w-[16rem] truncate px-2 py-1.5" title={r.model}>
+                      <input
+                        type="checkbox"
+                        className="mr-1.5 align-middle"
+                        title="Pick to compare (up to 6)"
+                        aria-label={`Compare ${short(r.model)}`}
+                        checked={cmp.includes(r.model)}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setCmp((c) => (e.target.checked ? [...c, r.model].slice(-6) : c.filter((x) => x !== r.model)))}
+                      />
                       <span className="text-slate-200">{short(r.model)}</span>
                       <span className="ml-1 text-[10px] text-slate-600">{provider(r.model)}</span>
                     </td>
@@ -434,6 +469,78 @@ export function ModelBenchPage({ active }: { active: boolean }) {
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+/**
+ * R98: the picked models side by side: per benchmark the score at easy / normal / hard (the best per level in green),
+ * and a button that tests just these models at the chosen levels.
+ */
+function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l: Difficulty[]) => void; running: boolean; onRun: () => void; onClear: () => void }) {
+  const lv = p.models.map(levelsOf);
+  type Row = { key: string; label: string; get: (l: Level) => number | null };
+  const rows: Row[] = [
+    { key: 'pct', label: 'Score', get: (l) => l.pct },
+    { key: 'eff', label: 'Efficiency', get: (l) => efficiency(l) },
+    { key: 'tps', label: 'tok/s', get: (l) => (l.tps === null ? null : Math.round(l.tps)) },
+    ...BENCHES.map((b) => ({ key: b.key, label: b.label, get: (l: Level) => l.scores[b.key] ?? null })),
+  ];
+  const best = (row: Row, d: Difficulty) => Math.max(-1, ...lv.map((x) => (x[d] ? (row.get(x[d]!) ?? -1) : -1)));
+  return (
+    <div className="mb-3 overflow-x-auto rounded-md border border-indigo-700/60 bg-[#161b22] p-2 text-xs">
+      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+        <b>Compare {p.models.length} model{p.models.length === 1 ? '' : 's'}</b>
+        <span className="text-xs text-slate-500">E / N / H = easy / normal / hard · — = not tested at that level · best per level in green</span>
+        <span className="ml-auto flex items-center gap-2">
+          Test at
+          {LEVELS.map((d) => (
+            <label key={d} className="flex items-center gap-1">
+              <input type="checkbox" checked={p.levels.includes(d)} onChange={(e) => p.setLevels(e.target.checked ? LEVELS.filter((x) => x === d || p.levels.includes(x)) : p.levels.filter((x) => x !== d))} />
+              {d}
+            </label>
+          ))}
+          <button className="btn whitespace-nowrap py-0.5 text-xs" disabled={p.running || !p.levels.length || !p.models.length} onClick={p.onRun} title="Runs the picked benchmarks on only these models, once per chosen level">
+            Test these
+          </button>
+          <button className="btn-ghost py-0.5 text-xs" onClick={p.onClear}>
+            Clear
+          </button>
+        </span>
+      </div>
+      <table className="w-full">
+        <thead className="text-slate-400">
+          <tr>
+            <th className="px-2 py-1 text-left font-medium" />
+            {p.models.map((m) => (
+              <th key={m.model} className="max-w-[12rem] truncate px-2 py-1 text-right font-medium text-slate-200" title={m.model}>
+                {short(m.model)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.key} className="border-t border-[#21262d]">
+              <td className="whitespace-nowrap px-2 py-1 text-slate-400">{row.label}</td>
+              {lv.map((x, i) => (
+                <td key={p.models[i].model} className="whitespace-nowrap px-2 py-1 text-right font-mono">
+                  {LEVELS.map((d) => {
+                    const v = x[d] ? row.get(x[d]!) : null;
+                    const top = v !== null && p.models.length > 1 && v === best(row, d) && v > 0;
+                    return (
+                      <span key={d} className={`ml-2 ${v === null ? 'text-slate-600' : top ? 'font-bold text-emerald-400' : 'text-slate-300'}`} title={`${d}${x[d] ? ` · tested ${new Date(x[d]!.at).toLocaleDateString()}` : ' · not tested'}`}>
+                        <span className="text-[9px] text-slate-500">{LEVEL_SHORT[d]}</span>
+                        {v === null ? '—' : v}
+                      </span>
+                    );
+                  })}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

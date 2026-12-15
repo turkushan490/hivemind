@@ -59,6 +59,10 @@ export interface HereticJob {
   hours?: HereticHours;
   /** R96: why it is paused right now (a chat, another GPU job, outside its hours). */
   pausedWhy?: string;
+  /** R98: paused with the Pause button: it waits until Resume. */
+  heldByUser?: boolean;
+  /** R98: Resume was pressed: go on at once (no 3-minute quiet wait). */
+  resumeNow?: boolean;
   /** R96: the last sign of life while it ran: a job that was alive shortly before a restart goes on by itself. */
   beatAt?: string;
 }
@@ -157,6 +161,18 @@ export function retryHeretic(id: string, ownerId: string, deps: HereticDeps): He
   const abort = new AbortController();
   aborts.set(j.id, abort);
   void runHeretic(j, deps, abort.signal, resume).finally(() => aborts.delete(j.id));
+  return j;
+}
+
+/**
+ * R98: the Pause / Resume buttons. Pause: a running job stops Heretic within a poll (checkpoint kept) and gives the
+ * GPU back; it waits until Resume, then goes on at once.
+ */
+export function holdHeretic(id: string, ownerId: string, hold: boolean): HereticJob | undefined {
+  const j = jobs.get(id);
+  if (!j || j.ownerId !== ownerId) return undefined;
+  if (!['waiting', 'running', 'paused'].includes(j.state)) throw Object.assign(new Error('Only a waiting, running or paused job can be paused or resumed'), { statusCode: 409 });
+  set(j, hold ? { heldByUser: true, resumeNow: undefined, note: 'Pausing…' } : { heldByUser: undefined, resumeNow: true, note: 'Resuming…' });
   return j;
 }
 
@@ -327,6 +343,7 @@ export async function runHeretic(j: HereticJob, deps: HereticDeps, signal: Abort
   const beat = () => new Date().toISOString();
   /** R96: why it may not use the GPU now (outside its hours, a chat, other GPU work), or undefined. */
   const why = async (): Promise<string | undefined> => {
+    if (j.heldByUser) return 'paused by you (press Resume)';
     if (!inHours(j.hours, deps.now?.() ?? new Date())) return `outside its hours (${j.hours!.start}–${j.hours!.end})`;
     if (deps.chatsBusy() > 0) return 'a chat is running';
     return deps.busyWhy ? await deps.busyWhy().catch(() => undefined) : undefined;
@@ -353,7 +370,7 @@ export async function runHeretic(j: HereticJob, deps: HereticDeps, signal: Abort
         if (signal.aborted) return;
         const w = await why();
         if (!w) {
-          if (!resume) break;
+          if (!resume || j.resumeNow) break;
           quietSince ??= Date.now();
           if (Date.now() - quietSince >= (deps.quietMs ?? 3 * 60_000)) break;
           set(j, { beatAt: beat() });
@@ -363,7 +380,7 @@ export async function runHeretic(j: HereticJob, deps: HereticDeps, signal: Abort
         }
         await sleep(poll);
       }
-      set(j, { note: 'Waiting for a free GPU…' });
+      set(j, { note: 'Waiting for a free GPU…', resumeNow: undefined });
       release = await deps.holdGpu(signal);
       await deps.freeGpu().catch(() => {});
       set(j, {

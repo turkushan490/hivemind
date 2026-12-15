@@ -8,7 +8,7 @@ import { config } from '../config.js';
 import { holdHost, hostWaiter } from '../engine/run.js';
 import { db } from '../db/index.js';
 import { liveRunCount } from '../events/runs.js';
-import { cancelHeretic, getHereticJob, hereticAvailable, hereticLog, hereticProgress, listHereticJobs, loadHereticJobs, parseHours, resumeHeretic, retryHeretic, runProcess, setHereticHours, startHeretic, type HereticDeps } from '../lab/heretic.js';
+import { cancelHeretic, getHereticJob, hereticAvailable, hereticLog, hereticProgress, listHereticJobs, loadHereticJobs, parseHours, holdHeretic, resumeHeretic, retryHeretic, runProcess, setHereticHours, startHeretic, type HereticDeps } from '../lab/heretic.js';
 import { cachedHfModels, fitFor, hereticName, paramsOf, resolveSource, type Hardware } from '../lab/hereticSources.js';
 import { token as hfToken } from '../lab/hf.js';
 import { importGguf } from '../lab/train.js';
@@ -166,6 +166,14 @@ export function hereticRoutes(app: FastifyInstance) {
       hereticDeps(user, providerId),
     );
   });
+
+  /** R98: Pause / Resume buttons. */
+  for (const [path, hold] of [['pause', true], ['resume', false]] as const)
+    app.post(`/api/heretic/:id/${path}`, { preHandler: requireAdmin }, async (req, reply) => {
+      const j = holdHeretic((req.params as { id: string }).id, req.user!.id, hold);
+      if (!j) return reply.code(404).send({ error: 'No such job' });
+      return { ...j, progress: hereticProgress(j) };
+    });
 
   /** R97: try a stopped job again (same settings; from its checkpoint when it has one). */
   app.post('/api/heretic/:id/retry', { preHandler: requireAdmin }, async (req, reply) => {

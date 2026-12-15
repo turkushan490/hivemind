@@ -75,6 +75,16 @@ export function App() {
   const [opened, setOpened] = useState<Set<Tab>>(() => new Set([tab]));
   useEffect(() => setOpened((o) => (o.has(tab) ? o : new Set(o).add(tab))), [tab]);
   // "Use in chat" (Models → Uncensoring models): the Chat page opens the new chat itself.
+  // R103: Settings → Timers jumps to a tab (a workflow's schedule, keep-loaded blocks).
+  useEffect(() => {
+    const go = (e: Event) => {
+      const t = (e as CustomEvent<string>).detail as Tab;
+      if (allowed(t)) setTab(t);
+    };
+    window.addEventListener('hm:open-tab', go);
+    return () => window.removeEventListener('hm:open-tab', go);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [me?.role]);
   useEffect(() => {
     const open = () => setTab('chat');
     window.addEventListener('hm:open-chat', open);

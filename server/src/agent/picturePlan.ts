@@ -899,10 +899,14 @@ export function droppedCharacters(o: { request: string; loras: LoraEntry[]; mode
  * R101: what a locked view (a normal chat, or the screen while not unlocked) may see of ComfyUI: only the preferred
  * picture model and the LoRAs HiveMind put in loras/HiveMind/ for normal chats. Unlocked: everything.
  */
-export function forLock<T extends { checkpoints: string[]; unets?: string[]; loras: (string | { name: string })[] }>(m: T, o: { unlocked: boolean; preferred?: string }): T {
+export function forLock<T extends { checkpoints: string[]; unets?: string[]; loras: (string | { name: string })[] }>(
+  m: T,
+  o: { unlocked: boolean; preferred?: string; locked?: (name: string) => boolean },
+): T {
   if (o.unlocked) return m;
   const pref = o.preferred ? findModel(o.preferred, m.checkpoints) : undefined;
   const visible = (n: string) => {
+    if (o.locked) return !o.locked(n);
     const x = n.replace(/\\/g, '/');
     return /^HiveMind\//i.test(x) && !/^HiveMind\/Hidden\//i.test(x);
   };

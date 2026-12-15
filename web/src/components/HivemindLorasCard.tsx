@@ -10,12 +10,36 @@ interface Lora {
   triggers: string[];
   sizeBytes?: number;
   modified?: string;
+  locked?: boolean;
+}
+
+/** R103: move a LoRA to the locked side (only seen unlocked) or back to the normal side. */
+function LockButton({ name, locked, unlocked, onDone }: { name: string; locked?: boolean; unlocked: boolean; onDone: () => void }) {
+  const [busy, setBusy] = useState(false);
+  if (locked && !unlocked) return null;
+  return (
+    <button
+      type="button"
+      className={`btn-ghost text-xs ${locked ? 'text-rose-300' : ''}`}
+      disabled={busy}
+      title={locked ? 'Locked: only seen and used while unlocked (hidden chats). Click to move it to the normal side.' : 'Normal: seen and used everywhere. Click to move it to the locked side.'}
+      onClick={() => {
+        setBusy(true);
+        api('/api/chat/lora-lock', { method: 'PUT', body: { name, locked: !locked } })
+          .then(onDone)
+          .catch(() => {})
+          .finally(() => setBusy(false));
+      }}
+    >
+      {busy ? '…' : locked ? '🔒 Locked → make normal' : '🔓 Normal → lock it'}
+    </button>
+  );
 }
 
 const mb = (b?: number) => (b ? `${Math.round(b / 1024 ** 2)} MB` : '');
 
 /** R74: one LoRA card (read from Civitai): its trigger words can be edited (one group per line), read again or removed. */
-function CardView({ card, onChange }: { card: LoraCardView; onChange: (c: LoraCardView | undefined) => void }) {
+function CardView({ card, onChange, unlocked, onLock }: { card: LoraCardView; onChange: (c: LoraCardView | undefined) => void; unlocked: boolean; onLock: () => void }) {
   const [text, setText] = useState(groupsText(card.groups));
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -65,6 +89,7 @@ function CardView({ card, onChange }: { card: LoraCardView; onChange: (c: LoraCa
         <button type="button" className="btn-ghost text-xs" disabled={!!busy} onClick={() => run('read', api('/api/chat/lora-cards/read', { body: { name: card.name } }))}>
           {busy === 'read' ? 'Reading Civitai…' : 'Read Civitai again'}
         </button>
+        <LockButton name={card.name} locked={card.locked} unlocked={unlocked} onDone={onLock} />
         <button type="button" className="btn-ghost text-xs" disabled={!!busy} onClick={() => run('del', api(`/api/chat/lora-cards?name=${encodeURIComponent(card.name)}`, { method: 'DELETE' }), true)}>
           Remove card
         </button>
@@ -77,7 +102,7 @@ function CardView({ card, onChange }: { card: LoraCardView; onChange: (c: LoraCa
 /** The LoRAs the chat agent downloaded: ComfyUI's loras/HiveMind/ (listed through LoRA Manager in ComfyUI), with their Civitai cards. */
 export function HivemindLorasCard({ active }: { active: boolean }) {
   const [list, setList] = useState<Lora[] | undefined>();
-  const [others, setOthers] = useState<string[]>([]);
+  const [others, setOthers] = useState<{ name: string; locked: boolean }[]>([]);
   const [othersQ, setOthersQ] = useState('');
   const unlock = useUnlock();
   const [cards, setCards] = useState<LoraCardView[]>([]);
@@ -88,7 +113,7 @@ export function HivemindLorasCard({ active }: { active: boolean }) {
     void api<{ cards: LoraCardView[] }>('/api/chat/lora-cards')
       .then((r) => setCards(r.cards))
       .catch(() => {});
-    return api<{ folder: string; loras: Lora[]; others?: string[] }>('/api/chat/hivemind-loras')
+    return api<{ folder: string; loras: Lora[]; others?: { name: string; locked: boolean }[] }>('/api/chat/hivemind-loras')
       .then((r) => {
         setList(r.loras);
         setOthers(r.others ?? []);
@@ -128,6 +153,8 @@ export function HivemindLorasCard({ active }: { active: boolean }) {
               {l.baseModel && <span className="text-xs text-slate-400">{l.baseModel}</span>}
               {l.sizeBytes ? <span className="text-xs text-slate-400">{mb(l.sizeBytes)}</span> : null}
               {!!l.triggers.length && <span className="text-xs text-slate-300">trigger: {l.triggers.join(', ')}</span>}
+              {l.locked && <span className="text-xs text-rose-300">🔒</span>}
+              <LockButton name={l.file} locked={l.locked} unlocked={unlock.unlocked} onDone={() => void load()} />
               {!cardFor(cards, l.file) && (
                 <button type="button" className="btn-ghost ml-auto text-xs" disabled={!!reading} onClick={() => read(l.file)}>
                   {reading === l.file ? 'Reading Civitai…' : 'Read Civitai card'}
@@ -138,17 +165,20 @@ export function HivemindLorasCard({ active }: { active: boolean }) {
         </ul>
       )}
       {!unlock.unlocked && <p className="text-[11px] text-slate-500">🔒 Locked: only the LoRAs HiveMind fetched for normal chats. Unlock with your PIN to see the hidden ones and every other LoRA on ComfyUI.</p>}
-      {unlock.unlocked && others.length > 0 && (
+      {others.length > 0 && (
         <details className="rounded border border-rose-900/50 p-2">
-          <summary className="cursor-pointer text-sm">🔓 Every other LoRA on ComfyUI ({others.length}) — only shown unlocked</summary>
+          <summary className="cursor-pointer text-sm">
+            {unlock.unlocked ? `🔓 Every other LoRA on ComfyUI (${others.length}) — locked ones only show while unlocked` : `Other ComfyUI LoRAs moved to the normal side (${others.length})`}
+          </summary>
           <input className="input mt-2 py-1 text-xs" placeholder="Search…" value={othersQ} onChange={(e) => setOthersQ(e.target.value)} />
           {Object.entries(
             others
-              .filter((n) => !othersQ || n.toLowerCase().includes(othersQ.toLowerCase()))
-              .reduce<Record<string, string[]>>((g, n) => {
+              .filter((o) => !othersQ || o.name.toLowerCase().includes(othersQ.toLowerCase()))
+              .reduce<Record<string, { name: string; locked: boolean }[]>>((g, o) => {
+                const n = o.name;
                 const parts = n.replace(/\\/g, '/').split('/');
                 const folder = parts.length > 1 ? parts.slice(0, -1).join('/') : '(top)';
-                (g[folder] ??= []).push(n);
+                (g[folder] ??= []).push(o);
                 return g;
               }, {}),
           )
@@ -157,14 +187,20 @@ export function HivemindLorasCard({ active }: { active: boolean }) {
               <div key={folder} className="mt-2">
                 <div className="text-xs font-semibold text-slate-300">{folder}</div>
                 <ul className="divide-y divide-slate-800 text-xs">
-                  {names.map((n) => (
+                  {names.map(({ name: n, locked }) => (
                     <li key={n} className="flex items-center gap-2 py-1">
-                      <span className="break-all">{n.replace(/\\/g, '/').split('/').pop()}</span>
-                      {!cardFor(cards, n) && (
-                        <button type="button" className="btn-ghost ml-auto text-xs" disabled={!!reading} onClick={() => read(n)}>
-                          {reading === n ? 'Reading Civitai…' : 'Read Civitai card'}
-                        </button>
-                      )}
+                      <span className="break-all">
+                        {locked ? '🔒 ' : ''}
+                        {n.replace(/\\/g, '/').split('/').pop()}
+                      </span>
+                      <span className="ml-auto flex gap-1">
+                        <LockButton name={n} locked={locked} unlocked={unlock.unlocked} onDone={() => void load()} />
+                        {!cardFor(cards, n) && (
+                          <button type="button" className="btn-ghost text-xs" disabled={!!reading} onClick={() => read(n)}>
+                            {reading === n ? 'Reading Civitai…' : 'Read Civitai card'}
+                          </button>
+                        )}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -178,7 +214,7 @@ export function HivemindLorasCard({ active }: { active: boolean }) {
         {!cards.length ? (
           <p className="text-xs text-slate-400">None yet. A LoRA used for a picture gets its card by itself: all trigger words, the recommended weight and the example pictures' prompts and settings, from civitai.com or civitai.red.</p>
         ) : (
-          cards.map((c) => <CardView key={c.name} card={c} onChange={(n) => put(c.name, n)} />)
+          cards.map((c) => <CardView key={c.name} card={c} onChange={(n) => put(c.name, n)} unlocked={unlock.unlocked} onLock={() => void load()} />)
         )}
       </div>
     </div>

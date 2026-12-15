@@ -21,6 +21,7 @@ import { voiceServicesFor } from '../services/voiceRun.js';
 import * as memFiles from '../services/memoryFiles.js';
 import { canvasHidden, isUnlocked } from '../services/unlock.js';
 import { beginWork } from '../services/workTracker.js';
+import { useAs } from '../services/modelUse.js';
 
 type Listener = (ev: RunEvent) => void;
 
@@ -291,7 +292,9 @@ export function startRun(opts: {
   };
   run.abort.signal.addEventListener('abort', () => clearTimeout(limit), { once: true });
 
-  runGraph(opts.graph, opts.question, {
+  // R104: the Loaded models list says this workflow (and who started it) loaded / used its models.
+  const useLabel = run.hidden ? 'Workflow (hidden)' : `Workflow “${canvasName ?? 'unsaved'}”${source === 'Screen' ? '' : ` · ${source}`}`;
+  useAs(useLabel, () => runGraph(opts.graph, opts.question, {
       resolve: opts.resolve,
       emit,
       limits: runLimits(),
@@ -515,7 +518,7 @@ export function startRun(opts: {
           }),
         logProblem: (message) => logError({ source: 'run', message, userId: opts.ownerId, runId: id }),
       },
-    }, run.abort.signal, opts.vars ?? {}, opts.chat)
+    }, run.abort.signal, opts.vars ?? {}, opts.chat))
     .then((r) => {
       clearTimeout(limit);
       finish(run, r.status, r.final, r.cost);

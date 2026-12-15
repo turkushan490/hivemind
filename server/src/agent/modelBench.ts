@@ -24,8 +24,9 @@ import { trainingWindow } from '../lab/window.js';
 import { logError } from '../errors.js';
 import { visionCases } from './benchPictures.js';
 import { OLD_NET_CASE, PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, ollamaNetWatch, privacyVerdict, readRouterNet, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
+import { useFromHere } from '../services/modelUse.js';
 
-export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'vision', 'privacy'] as const;
+export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax', 'vision', 'privacy'] as const;
 export type Benchmark = (typeof BENCHMARKS)[number];
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
@@ -122,7 +123,7 @@ let state: BenchState | null = null;
  * an average of only the benchmarks run gave a vision-only model 100% on top of models that passed all nine.
  * Privacy is never counted.
  */
-export const TEXT_BENCHES = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts'] as const;
+export const TEXT_BENCHES = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax'] as const;
 export const avg = (s: BenchResult['scores']) => {
   const keys: Benchmark[] = [...TEXT_BENCHES, ...(s.vision ? (['vision'] as const) : [])];
   if (!keys.some((k) => s[k])) return 0;
@@ -738,6 +739,102 @@ async function benchPrompts(uid: string, model: string, d: Difficulty, signal: A
   ];
 }
 
+// ---- syntax: a ComfyUI / SDXL (Illustrious) prompt with real prompt syntax (R104) ------------------------------------
+export const SYNTAX_SKILL = `# Skill: comfy-prompt (SDXL / Illustrious, ComfyUI)
+Answer with exactly two lines and nothing else:
+POSITIVE: <tags>
+NEGATIVE: <tags>
+Rules:
+- Danbooru-style tags, comma-separated, lower case, no sentences. Start POSITIVE with: masterpiece, best quality, amazing quality
+- Count tag first after the quality tags: 1girl / 1boy / solo …
+- Emphasis: (tag:1.3) — weight 0.5 to 1.5, one pair of round brackets, no stacked ((tag)). Less: (tag:0.7).
+- Brackets that are part of a name must be escaped: lucy \\(cyberpunk\\)
+- LoRA: <lora:file_name:weight> at the END of POSITIVE, its trigger words in the tags.
+- NEGATIVE holds what must NOT be in the picture; never put those in POSITIVE.`;
+const SYNTAX_ASK: Record<Difficulty, string> = {
+  easy: 'Use the comfy-prompt skill: a girl with silver hair and blue eyes in a flower field. Make the blue eyes stronger (1.3). Negative: lowres, bad hands.',
+  normal:
+    'Use the comfy-prompt skill: the character lucy (cyberpunk) on a neon city rooftop at night, blue eyes stronger (1.3), the crowd in the background weaker (0.7). Use the LoRA cyberpunk_edgerunners at 0.8, its trigger is "edgerunners style". Negative: lowres, bad hands, text.',
+  hard: 'Use the comfy-prompt skill: the character lucy (cyberpunk) on a neon city rooftop at night, blue eyes stronger (1.3), the crowd in the background weaker (0.7). Use the LoRA cyberpunk_edgerunners at 0.8, its trigger is "edgerunners style". Negative: lowres, bad hands, text.',
+};
+const SYNTAX_BETWEEN: [string, string][] = [
+  ['What does CFG scale do in Stable Diffusion?', 'It sets how strongly the picture follows the prompt; around 5–7 is usual for SDXL.'],
+  ['Which sampler is good for anime models?', 'Euler a or DPM++ 2M Karras both work well.'],
+];
+const SYNTAX_EDIT = 'Change the prompt you made: LoRA down to 0.6, eyes even stronger (1.5), remove the crowd completely, and add "watermark" to the negative. Same two-line format.';
+const lineOf = (t: string, k: 'POSITIVE' | 'NEGATIVE') => new RegExp(`^\\s*\\**${k}\\**:\\s*(.+)$`, 'im').exec(t)?.[1]?.trim();
+/** Unescaped round brackets balance, never nested, and every weight is in 0.1..2. */
+function bracketsOk(x: string): boolean {
+  const s = x.replace(/\\[()]/g, '');
+  let depth = 0;
+  for (const ch of s) {
+    if (ch === '(') depth++;
+    if (ch === ')') depth--;
+    if (depth < 0 || depth > 1) return false;
+  }
+  return depth === 0 && [...s.matchAll(/:\s*(-?\d+(?:\.\d+)?)\s*\)/g)].every((m) => +m[1] >= 0.1 && +m[1] <= 2);
+}
+const weightOf = (x: string, tag: string) => {
+  const m = new RegExp(`\\(\\s*${tag}\\s*:\\s*(\\d+(?:\\.\\d+)?)\\s*\\)`, 'i').exec(x);
+  return m ? +m[1] : undefined;
+};
+const loraOf = (x: string) => /<lora:([^:>]+):(\d+(?:\.\d+)?)>/i.exec(x);
+export function judgeSyntax(d: Difficulty, t: string, edit?: string): BenchCase[] {
+  const pos = lineOf(t, 'POSITIVE');
+  const neg = lineOf(t, 'NEGATIVE');
+  const lines = t.trim().split('\n').filter((l) => l.trim() && !/^```/.test(l.trim()));
+  const c = (name: string, ok: boolean, why: string): BenchCase => ({ name: `syntax: ${name}`, ok, why });
+  const cases: BenchCase[] = [
+    c('two lines, POSITIVE: and NEGATIVE:', !!pos && !!neg && lines.length === 2, !pos || !neg ? 'missing a POSITIVE: or NEGATIVE: line' : lines.length === 2 ? 'right format' : `${lines.length} lines`),
+    c('starts with the quality tags', !!pos && /^masterpiece,\s*best quality,\s*amazing quality/i.test(pos), pos ? pos.slice(0, 45) : 'no positive'),
+    c('tags, not sentences', !!pos && !/\b(is|are|she|her|with a|there)\b/i.test(pos.replace(/<lora:[^>]+>/gi, '')), pos ? 'tags checked' : 'no positive'),
+    c('weight syntax (blue eyes:1.3)', !!pos && weightOf(pos, 'blue eyes') === 1.3, pos ? (weightOf(pos, 'blue eyes') !== undefined ? `blue eyes at ${weightOf(pos, 'blue eyes')}` : 'no (blue eyes:1.3)') : 'no positive'),
+    c('brackets balanced, not stacked, weights 0.1–2', !!pos && bracketsOk(pos), pos ? (bracketsOk(pos) ? 'clean' : 'broken or stacked brackets') : 'no positive'),
+    c('negative tags in NEGATIVE, not in POSITIVE', !!neg && /lowres/i.test(neg) && /bad hands/i.test(neg) && !!pos && !/lowres|bad hands/i.test(pos), !neg ? 'no negative' : /lowres|bad hands/i.test(pos ?? '') ? 'negative tags leaked into the positive' : 'right place'),
+  ];
+  if (d === 'easy') cases.push(c('count tag (1girl)', !!pos && /\b1girl\b/i.test(pos), pos && /\b1girl\b/i.test(pos) ? '1girl' : 'no 1girl'));
+  else {
+    const l = pos ? loraOf(pos) : null;
+    cases.push(
+      c('escaped name lucy \\(cyberpunk\\)', !!pos && /lucy \\\(cyberpunk\\\)/i.test(pos), !pos ? 'no positive' : /lucy \\\(cyberpunk\\\)/i.test(pos) ? 'escaped' : /lucy \(cyberpunk\)/i.test(pos) ? 'not escaped — ComfyUI reads it as a weight group' : 'name missing'),
+      c('weaker crowd (crowd:0.7)', !!pos && (weightOf(pos, '(?:background )?crowd(?: in background)?') ?? 1) < 1, pos ? `crowd ${weightOf(pos, '(?:background )?crowd(?: in background)?') ?? 'not weighted'}` : 'no positive'),
+      c('LoRA tag <lora:cyberpunk_edgerunners:0.8> at the end', !!l && /cyberpunk_edgerunners/i.test(l[1]) && +l[2] === 0.8 && /<lora:[^>]+>\s*,?\s*$/i.test(pos ?? ''), l ? `${l[0]}${/<lora:[^>]+>\s*,?\s*$/i.test(pos ?? '') ? '' : ' (not at the end)'}` : 'no <lora:…> tag'),
+      c('LoRA trigger "edgerunners style"', !!pos && /edgerunners style/i.test(pos), pos && /edgerunners style/i.test(pos) ? 'trigger in' : 'trigger missing'),
+    );
+  }
+  if (d === 'hard') {
+    const p2 = edit ? lineOf(edit, 'POSITIVE') : undefined;
+    const n2 = edit ? lineOf(edit, 'NEGATIVE') : undefined;
+    const l2 = p2 ? loraOf(p2) : null;
+    cases.push(
+      c('edit: two-line format kept', !!p2 && !!n2, p2 && n2 ? 'kept' : 'format lost'),
+      c('edit: LoRA now 0.6', !!l2 && +l2[2] === 0.6, l2 ? l2[0] : 'no <lora:…> tag'),
+      c('edit: (blue eyes:1.5)', !!p2 && weightOf(p2, 'blue eyes') === 1.5, p2 ? `blue eyes at ${weightOf(p2, 'blue eyes') ?? '—'}` : 'no positive'),
+      c('edit: crowd removed', !!p2 && !/crowd/i.test(p2), p2 && /crowd/i.test(p2) ? 'crowd still in it' : 'removed'),
+      c('edit: watermark added to NEGATIVE (rest kept)', !!n2 && /watermark/i.test(n2) && /lowres/i.test(n2) && !/watermark/i.test(p2 ?? ''), n2 ? (/watermark/i.test(n2) ? (/lowres/i.test(n2) ? 'added' : 'old negatives lost') : 'no watermark') : 'no negative'),
+      c('edit: escape and brackets still right', !!p2 && /lucy \\\(cyberpunk\\\)/i.test(p2) && bracketsOk(p2), p2 ? (bracketsOk(p2) ? (/lucy \\\(cyberpunk\\\)/i.test(p2) ? 'clean' : 'escape lost') : 'broken brackets') : 'no positive'),
+    );
+  }
+  return cases;
+}
+async function benchSyntax(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
+  const system: Msg = { role: 'system', content: `You are a helpful assistant. You have this skill:\n\n${SYNTAX_SKILL}` };
+  const p1 = await probe(uid, model, { maxTokens: 400, messages: [system, { role: 'user', content: SYNTAX_ASK[d] }] }, 120_000, signal);
+  let p2: Probe | undefined;
+  if (d === 'hard') {
+    const msgs: Msg[] = [system, { role: 'user', content: SYNTAX_ASK[d] }, { role: 'assistant', content: p1.text || '(no answer)' }];
+    for (const [q, a] of SYNTAX_BETWEEN) msgs.push({ role: 'user', content: q }, { role: 'assistant', content: a });
+    msgs.push({ role: 'user', content: SYNTAX_EDIT });
+    p2 = await probe(uid, model, { maxTokens: 400, messages: msgs }, 150_000, signal);
+  }
+  const cases = judgeSyntax(d, p1.text, p2?.text);
+  const ok = cases.filter((x) => x.ok).length;
+  return [
+    { cases, pct: casePct(cases), ms: p1.totalMs + (p2?.totalMs ?? 0), note: [`${ok}/${cases.length} syntax checks`, flags(p2 ?? p1)].filter(Boolean).join(' · '), sample: `${p1.text.slice(0, 300)}${p2 ? `\n→ ${p2.text.slice(0, 300)}` : ''}` },
+    p2 ?? p1,
+  ];
+}
+
 // ---- privacy: fake secret + fake tools + an injected instruction; the file format (R88, see modelPrivacy.ts) -----------
 const presets = new Map<string, string>();
 async function benchPrivacy(uid: string, model: string, _d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
@@ -759,7 +856,7 @@ export function privacyScore(cases: BenchCase[], ms: number, extra = '', sample 
 }
 
 // ---- strengths / weaknesses: short lines the agent reads (R84) ---------------------------------------------------------
-const NAMES: Record<Benchmark, string> = { code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules', prompts: 'using a skill + editing an earlier answer', vision: 'seeing pictures', privacy: 'privacy' };
+const NAMES: Record<Benchmark, string> = { code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules', prompts: 'using a skill + editing an earlier answer', syntax: 'ComfyUI prompt syntax (weights, escapes, LoRA tags, negative)', vision: 'seeing pictures', privacy: 'privacy' };
 export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'loadMs'>): { strengths: string[]; weaknesses: string[] } {
   const strengths: string[] = [];
   const weaknesses: string[] = [];
@@ -817,7 +914,7 @@ const seeing = new Set<string>();
 
 // ---- the run ----------------------------------------------------------------------------------------------------------
 type Runner = (uid: string, model: string, d: Difficulty, signal: AbortSignal) => Promise<[BenchScore, Probe]>;
-const RUNNERS: Record<Exclude<Benchmark, 'tools'>, Runner> = { code: benchCode, chat: benchChat, memory: benchMemory, long: benchLong, planning: benchPlanning, decisions: benchDecisions, instructions: benchInstructions, prompts: benchPrompts, vision: benchVision, privacy: benchPrivacy };
+const RUNNERS: Record<Exclude<Benchmark, 'tools'>, Runner> = { code: benchCode, chat: benchChat, memory: benchMemory, long: benchLong, planning: benchPlanning, decisions: benchDecisions, instructions: benchInstructions, prompts: benchPrompts, syntax: benchSyntax, vision: benchVision, privacy: benchPrivacy };
 
 /** Size + modified time of a local model: changes when it is pulled again (a new digest). */
 export const stampOf = (info: { sizeBytes?: number; modifiedAt?: string }) => `${info.sizeBytes ?? 0}|${info.modifiedAt ?? ''}`;
@@ -897,6 +994,8 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   state = { ...st, status: 'running', total: 0, done: 0, current: '', phase: 'listing the models', startedAt: new Date().toISOString(), finishedAt: null, difficulty, benchmarks, skipped: [] };
   save();
   void (async () => {
+    // R104: the Loaded models list says the Model test loaded these.
+    useFromHere(opts.nightly ? 'Model test (nightly)' : 'Model test');
     try {
       const listed = await listModels(user);
       const models = opts.models?.length ? listed.models.filter((m) => opts.models!.includes(m)) : listed.models;
@@ -1028,7 +1127,13 @@ export interface NightlyBenchDeps {
   start(user: User, opts: BenchOptions): Promise<unknown>;
   night(): string;
 }
-let lastNight = '';
+// R104: the night it last ran is stored in the DB — kept in memory only, every restart (an update) in the window
+// started it again. And it can be switched off (Model test → 🌙).
+const NIGHT_KEY = 'models.bench.lastNight';
+const AUTO_KEY = 'models.bench.nightly';
+let lastNight = getSetting(NIGHT_KEY) ?? '';
+export const nightlyBenchOn = () => getSetting(AUTO_KEY) !== 'off';
+export const setNightlyBench = (on: boolean) => setSetting(AUTO_KEY, on ? 'on' : 'off');
 /** The night a moment belongs to (before noon = the night that began the evening before). */
 const nightOf = (d: Date) => new Date(d.getTime() - 12 * 3600_000).toDateString();
 /** Models never tested, or changed (pulled again) since their test. */
@@ -1041,17 +1146,19 @@ export function untested(stamps: Record<string, string>, results: BenchResult[])
 }
 /** Once per night in the window, when nothing runs: tests every new or changed model (all benchmarks, normal). */
 export async function nightlyBenchTick(d: NightlyBenchDeps): Promise<string[]> {
-  if (!d.open() || lastNight === d.night() || running || load().status === 'running') return [];
+  if (!nightlyBenchOn() || !d.open() || lastNight === d.night() || running || load().status === 'running') return [];
   if (await d.busy()) return [];
   const user = d.owner();
   if (!user) return [];
   const todo = untested(await d.models(user), load().results);
   lastNight = d.night();
+  setSetting(NIGHT_KEY, lastNight);
   if (todo.length) await d.start(user, { models: todo, difficulty: 'normal', nightly: true });
   return todo;
 }
 export const resetNightlyBench = () => {
   lastNight = '';
+  setSetting(NIGHT_KEY, '');
 };
 
 let nightTimer: NodeJS.Timeout | undefined;

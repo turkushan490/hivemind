@@ -119,8 +119,8 @@ export function timersFor(user: { id: string; role: string }, at = new Date()): 
         what: 'Moves a model that partly runs on the CPU onto the GPU when room frees up (stands back when the GPU router does this).',
         when: 'every 15 seconds',
         on: true,
-        where: '',
-        whereLabel: 'always on',
+        where: 'models',
+        whereLabel: 'Settings → Models (always on)',
         kind: 'background',
       },
       {
@@ -129,8 +129,8 @@ export function timersFor(user: { id: string; role: string }, at = new Date()): 
         what: 'Loads again the models a workflow keeps for 24 hours or more (a desk model), if Ollama dropped them.',
         when: 'every minute',
         on: true,
-        where: '',
-        whereLabel: 'set per workflow block (keep loaded)',
+        where: 'tab:canvas',
+        whereLabel: 'Workflows (a block’s “keep loaded”)',
         kind: 'background',
       },
     );

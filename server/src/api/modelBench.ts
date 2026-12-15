@@ -1,13 +1,18 @@
 // Model test API: GET the latest results/progress, POST to start a run (difficulty, benchmarks, models), POST to stop.
 // See agent/modelBench.ts.
 import type { FastifyInstance } from 'fastify';
-import { requireUser } from './auth.js';
-import { getBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
+import { requireAdmin, requireUser } from './auth.js';
+import { getBench, nightlyBenchOn, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { comfyNodeReview, HOST_NET_CMD } from '../agent/modelPrivacy.js';
 import { usableRows } from './providers.js';
 
 export function modelBenchRoutes(app: FastifyInstance) {
-  app.get('/api/models/bench', { preHandler: requireUser }, async () => getBench());
+  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn() }));
+  // R104: the nightly test of new / changed models, on or off.
+  app.put('/api/models/bench/nightly', { preHandler: requireAdmin }, async (req) => {
+    setNightlyBench(((req.body ?? {}) as { on?: unknown }).on === true);
+    return { nightlyOn: nightlyBenchOn() };
+  });
   app.post('/api/models/bench/run', { preHandler: requireUser }, async (req) => startBench(req.user!, (req.body ?? {}) as BenchOptions));
   // R88: ComfyUI custom node packs to review (not from the official registry / network-looking), per ComfyUI server,
   // plus the host command for other containers' connections (shown, never run).

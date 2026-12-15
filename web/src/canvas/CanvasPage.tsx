@@ -385,6 +385,17 @@ function Editor({ active, onProblem, followRequest }: { active: boolean; onProbl
     setSaved(JSON.stringify({ name: c.name, graph: { nodes: c.nodes, edges: c.edges } }));
   };
 
+  // R103: Settings → Timers opens the workflow a schedule belongs to.
+  useEffect(() => {
+    const go = (e: Event) => {
+      const c = canvases.find((x) => x.id === (e as CustomEvent<string>).detail);
+      if (c) openCanvas(c);
+    };
+    window.addEventListener('hm:open-workflow', go);
+    return () => window.removeEventListener('hm:open-workflow', go);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canvases]);
+
   /**
    * H28: the saved workflow may have changed since this screen opened it (an app like HiveBot updated it). Without own
    * changes the saved one is loaded and used; with own changes the person decides. Returns the graph to use, or

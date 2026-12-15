@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardHidden, listCards, saveCard } from '../src/agent/loraCardStore.js';
+import { cardHidden, listCards, loraLocked, saveCard, setLoraLocked } from '../src/agent/loraCardStore.js';
 import { lockedLoraVisible } from '../src/agent/loraDownload.js';
 import { forLock } from '../src/agent/picturePlan.js';
 import { testApp } from './helpers.js';
@@ -25,6 +25,20 @@ describe('R101: LoRAs and picture models behind the lock', () => {
     // Once hidden it stays hidden, also when read again for a normal chat.
     saveCard('l1', card('HiveMind/jarvis.safetensors'));
     expect(cardHidden('l1', 'HiveMind/jarvis.safetensors')).toBe(true);
+
+    // R103: moved by hand — a "not safe for work" LoRA in HiveMind/ goes to the locked side, one from ComfyUI to normal.
+    saveCard('l1', card('HiveMind/nsfw_pose.safetensors'));
+    expect(loraLocked('l1', 'HiveMind/nsfw_pose.safetensors')).toBe(false);
+    setLoraLocked('l1', 'HiveMind/nsfw_pose.safetensors', true);
+    expect(loraLocked('l1', 'HiveMind/nsfw_pose.safetensors')).toBe(true);
+    expect(listCards('l1', false).map((c) => c.name)).toEqual(['HiveMind/pikachu.safetensors']);
+    setLoraLocked('l1', 'style/lindongstyle_v2.safetensors', false);
+    expect(listCards('l1', false).map((c) => c.name).sort()).toEqual(['HiveMind/pikachu.safetensors', 'style/lindongstyle_v2.safetensors']);
+    // Reading the card again keeps the choice.
+    saveCard('l1', card('style/lindongstyle_v2.safetensors'), true);
+    expect(cardHidden('l1', 'style/lindongstyle_v2.safetensors')).toBe(false);
+    const { forLock } = await import('../src/agent/picturePlan.js');
+    expect(forLock({ checkpoints: [], loras: ['HiveMind/nsfw_pose.safetensors', 'style/lindongstyle_v2.safetensors'] }, { unlocked: false, locked: (n) => loraLocked('l1', n) }).loras).toEqual(['style/lindongstyle_v2.safetensors']);
     await app.close();
   });
 });

@@ -6,8 +6,8 @@ import { requireUser } from './auth.js';
 import { getSetting, setSetting } from '../db/index.js';
 import { decrypt, encrypt } from '../crypto.js';
 import { baseUrlOf, listImageModels } from '../agent/chatImages.js';
-import { HIVEMIND_LORA_DIR, hivemindLoras, lockedLoraVisible } from '../agent/loraDownload.js';
-import { cardHidden, deleteCard, listCards, loraCardFor, setCardTriggers } from '../agent/loraCardStore.js';
+import { HIVEMIND_LORA_DIR, hivemindLoras } from '../agent/loraDownload.js';
+import { cardHidden, deleteCard, listCards, loraCardFor, loraLocked, setCardTriggers, setLoraLocked } from '../agent/loraCardStore.js';
 import { forLock } from '../agent/picturePlan.js';
 import { familyOf } from '../agent/picturePlan.js';
 import { NO_TOOLS, forgetNoTools, noToolsEntries, parseNoTools, type NoToolsEntry } from '../agent/noTools.js';
@@ -64,15 +64,16 @@ export function chatSettingsRoutes(app: FastifyInstance) {
   app.get('/api/chat/hivemind-loras', { preHandler: requireUser }, async (req, reply) => {
     try {
       const url = baseUrlOf(getChatModelSettings(req.user!.id).images.providerId);
-      const all = await hivemindLoras(url, { signal: AbortSignal.timeout(15_000) });
-      // R101: LoRAs fetched for hidden chats (loras/HiveMind/Hidden) only while unlocked.
-      if (!isUnlocked(req.user!)) return { folder: HIVEMIND_LORA_DIR, loras: all.filter((l) => lockedLoraVisible(l.file)), unlocked: false };
-      // Unlocked: every other LoRA on ComfyUI too (ones HiveMind did not put there), from its own list.
-      const every = await listImageModels(req.user!, getChatModelSettings(req.user!.id).images.providerId)
+      const uid = req.user!.id;
+      const all = (await hivemindLoras(url, { signal: AbortSignal.timeout(15_000) })).map((l) => ({ ...l, locked: loraLocked(uid, l.file) }));
+      // Every other LoRA on ComfyUI (ones HiveMind did not put there), each locked unless moved to the normal side.
+      const every = await listImageModels(req.user!, getChatModelSettings(uid).images.providerId)
         .then((m) => m.loras)
         .catch(() => [] as string[]);
-      const others = every.filter((n) => !/^HiveMind[\\/]/i.test(n));
-      return { folder: HIVEMIND_LORA_DIR, loras: all, others, unlocked: true };
+      const others = every.filter((n) => !/^HiveMind[\\/]/i.test(n)).map((name) => ({ name, locked: loraLocked(uid, name) }));
+      // R101/R103: locked LoRAs only while unlocked.
+      const unlocked = isUnlocked(req.user!);
+      return { folder: HIVEMIND_LORA_DIR, loras: unlocked ? all : all.filter((l) => !l.locked), others: unlocked ? others : others.filter((o) => !o.locked), unlocked };
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
     }
@@ -84,7 +85,7 @@ export function chatSettingsRoutes(app: FastifyInstance) {
   const shownCard = <T extends { examples: { nsfw?: boolean }[] }>(c: T, unlocked: boolean): T => (unlocked ? c : { ...c, examples: c.examples.filter((e) => !e.nsfw) });
   app.get('/api/chat/lora-cards', { preHandler: requireUser }, async (req) => {
     const unlocked = unlockedFor(req);
-    return { cards: listCards(req.user!.id, unlocked).map((c) => shownCard(c, unlocked)) };
+    return { cards: listCards(req.user!.id, unlocked).map((c) => ({ ...shownCard(c, unlocked), locked: loraLocked(req.user!.id, c.name) })) };
   });
   app.post('/api/chat/lora-cards/read', { preHandler: requireUser }, async (req, reply) => {
     const name = String(((req.body ?? {}) as { name?: unknown }).name ?? '').trim().slice(0, 300);
@@ -101,17 +102,26 @@ export function chatSettingsRoutes(app: FastifyInstance) {
         signal: AbortSignal.timeout(90_000),
       });
       if (!card) return reply.code(404).send({ error: 'No Civitai page found for this LoRA (LoRA Manager has no Civitai info or hash for it)' });
-      return { card: shownCard(card, unlocked) };
+      return { card: { ...shownCard(card, unlocked), locked: loraLocked(req.user!.id, name) } };
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
     }
+  });
+  // R103: move a LoRA to the locked side, or back to the normal side (only while unlocked: it was hidden).
+  app.put('/api/chat/lora-lock', { preHandler: requireUser }, async (req, reply) => {
+    const b = (req.body ?? {}) as { name?: unknown; locked?: unknown };
+    const name = String(b.name ?? '').trim().slice(0, 300);
+    if (!name || typeof b.locked !== 'boolean') return reply.code(400).send({ error: 'name and locked are required' });
+    if (!b.locked && !unlockedFor(req)) return reply.code(403).send({ error: 'Unlock with your PIN to move a LoRA to the normal side' });
+    setLoraLocked(req.user!.id, name, b.locked);
+    return { name, locked: b.locked };
   });
   app.put('/api/chat/lora-cards', { preHandler: requireUser }, async (req, reply) => {
     const b = (req.body ?? {}) as { name?: unknown; triggers?: unknown };
     if (!unlockedFor(req) && cardHidden(req.user!.id, String(b.name ?? ''))) return reply.code(404).send({ error: 'No card for this LoRA' });
     const card = setCardTriggers(req.user!.id, String(b.name ?? ''), String(b.triggers ?? '').slice(0, 4000));
     if (!card) return reply.code(404).send({ error: 'No card for this LoRA' });
-    return { card: shownCard(card, unlockedFor(req)) };
+    return { card: { ...shownCard(card, unlockedFor(req)), locked: loraLocked(req.user!.id, card.name) } };
   });
   app.delete('/api/chat/lora-cards', { preHandler: requireUser }, async (req) => {
     const name = String((req.query as { name?: string }).name ?? '');

@@ -42,6 +42,7 @@ import { forgetCaughtLines } from '../services/chatMemory.js';
 import { planEdit } from '../services/messageEdit.js';
 import { saveChatFile } from '../services/chatFiles.js';
 import { lastWorkEndedAt, workEnded, workRunningTotal } from '../services/workTracker.js';
+import { useFromHere } from '../services/modelUse.js';
 
 /** Turns a thrown {statusCode, message} (from the store) into the API's error reply. */
 function bad(reply: FastifyReply, e: unknown): FastifyReply {
@@ -238,6 +239,8 @@ export async function streamTurn(
   opts: { user?: User; onCutOff?: (stop: () => void) => () => void; continueFrom?: ContinueFrom } = {},
 ) {
   const user = opts.user ?? req.user!;
+  // R104: the Loaded models list says this chat loaded / used its models (a hidden chat without its title).
+  useFromHere(chat.lock === 'unlocked' ? 'Hidden chat' : `Chat “${(chat.title || 'new chat').slice(0, 40)}”`);
   reply.hijack();
   const res = reply.raw;
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });

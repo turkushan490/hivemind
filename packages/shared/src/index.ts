@@ -572,6 +572,10 @@ export interface LoadedModel {
   runs?: { runId: string; canvasName?: string; state: 'waiting' | 'running' }[];
   /** Kept in RAM by HiveMind (H36.2a): loaded again when Ollama throws it out; reloads today and the last one (ms). */
   keptWarm?: { reloads: number; lastAt?: number; error?: string };
+  /** R104: what loaded it ("Model test", "Chat “…”", "Workflow “…”", "API (/v1)", "Kept warm …") and when (ms). */
+  loadedBy?: { by: string; at: number };
+  /** R104: what used it last, when that is not what loaded it. */
+  lastUsedBy?: { by: string; at: number };
 }
 
 /** GET /api/memory: one entry per local provider. */

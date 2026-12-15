@@ -4,12 +4,12 @@ import { avg, extractCode, judgeDecisions, judgeInstructions, judgePlan, longCon
 describe('Model test', () => {
   it('R94: the overall score counts every text benchmark, so a vision-only model is not 100%', () => {
     const s = (pct: number) => ({ pct, ms: 1, note: '', sample: '' });
-    expect(avg({ vision: s(100) })).toBe(10);
-    expect(avg({ vision: s(100), privacy: s(0) })).toBe(10);
-    const all = Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts'].map((b) => [b, s(90)]));
+    expect(avg({ vision: s(100) })).toBe(9);
+    expect(avg({ vision: s(100), privacy: s(0) })).toBe(9);
+    const all = Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax'].map((b) => [b, s(90)]));
     expect(avg(all)).toBe(90);
     expect(avg({ ...all, vision: s(100) })).toBe(91);
-    expect(avg({ code: s(100) })).toBe(11);
+    expect(avg({ code: s(100) })).toBe(10);
     expect(avg({})).toBe(0);
   });
 
@@ -85,7 +85,7 @@ describe('Model test', () => {
   });
 
   it('R84: the nightly run tests only new or changed models, once a night, never while busy', async () => {
-    const full = (model: string, stamp: string): BenchResult => ({ model, at: '2026-12-01', difficulty: 'normal', loadMs: null, firstMs: 1, tps: 10, totalMs: 1, pct: 80, stamp, scores: Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'privacy'].map((b) => [b, { pct: 80, ms: 1, note: '', sample: '' }])) });
+    const full = (model: string, stamp: string): BenchResult => ({ model, at: '2026-12-01', difficulty: 'normal', loadMs: null, firstMs: 1, tps: 10, totalMs: 1, pct: 80, stamp, scores: Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax', 'privacy'].map((b) => [b, { pct: 80, ms: 1, note: '', sample: '' }])) });
     const results = [full('o/same', 's1'), full('o/changed', 'old')];
     expect(untested({ 'o/same': 's1', 'o/changed': 'new', 'o/new': 'x' }, results)).toEqual(['o/changed', 'o/new']);
     const started: string[][] = [];
@@ -128,7 +128,7 @@ describe('R98: results per difficulty', () => {
     const s = (pct: number) => ({ pct, ms: 1, note: '', sample: '' });
     const hard = levelAfter(undefined, { code: s(50), chat: s(100) }, 't1', 20);
     expect(hard.scores).toEqual({ code: 50, chat: 100 });
-    expect(hard.pct).toBe(17); // (50 + 100) / 9 text benchmarks
+    expect(hard.pct).toBe(15); // (50 + 100) / 10 text benchmarks
     const later = levelAfter(hard, { code: s(100) }, 't2', null);
     expect(later.scores).toEqual({ code: 100, chat: 100 });
     expect(later.tps).toBe(20);
@@ -148,5 +148,19 @@ describe('R102: skill prompt + editing it later', () => {
     const kept = judgePrompts('normal', 'Sure! Here it is:\nPROMPT: woman', 'PROMPT: woman, cat');
     expect(kept.find((c) => c.name.includes('one "PROMPT:"'))!.ok).toBe(false);
     expect(kept.find((c) => c.name.includes('now a cat'))!.ok).toBe(false);
+  });
+});
+
+describe('R104 prompt syntax benchmark', () => {
+  it('scores real ComfyUI syntax and catches unescaped names, wrong weights and leaked negatives', async () => {
+    const { judgeSyntax } = await import('../src/agent/modelBench.js');
+    const good =
+      'POSITIVE: masterpiece, best quality, amazing quality, 1girl, solo, lucy \\(cyberpunk\\), edgerunners style, (blue eyes:1.3), neon city, rooftop, night, (crowd:0.7), <lora:cyberpunk_edgerunners:0.8>\nNEGATIVE: lowres, bad hands, text';
+    const edit =
+      'POSITIVE: masterpiece, best quality, amazing quality, 1girl, solo, lucy \\(cyberpunk\\), edgerunners style, (blue eyes:1.5), neon city, rooftop, night, <lora:cyberpunk_edgerunners:0.6>\nNEGATIVE: lowres, bad hands, text, watermark';
+    expect(judgeSyntax('hard', good, edit).every((c) => c.ok)).toBe(true);
+    const bad = 'POSITIVE: masterpiece, best quality, amazing quality, a girl is standing, lucy (cyberpunk), ((blue eyes)), lowres, <lora:cyberpunk_edgerunners:0.8>, night\nNEGATIVE: bad hands';
+    const failed = judgeSyntax('normal', bad).filter((c) => !c.ok).map((c) => c.name);
+    expect(failed).toEqual(expect.arrayContaining(['syntax: tags, not sentences', 'syntax: weight syntax (blue eyes:1.3)', 'syntax: brackets balanced, not stacked, weights 0.1–2', 'syntax: escaped name lucy \\(cyberpunk\\)', 'syntax: LoRA tag <lora:cyberpunk_edgerunners:0.8> at the end']));
   });
 });

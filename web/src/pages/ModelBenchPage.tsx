@@ -15,6 +15,7 @@ const BENCHES = [
   { key: 'decisions', label: 'Decisions', hint: 'sorts messages into chat / code / picture / search (routing)' },
   { key: 'instructions', label: 'Instructions', hint: 'keeps exact format rules (word count, JSON only, no extra text)' },
   { key: 'prompts', label: 'Skill + follow-up', hint: 'R102: writes a picture prompt with a skill, then — after 1 / 3 / 5 other questions (hard: one is another prompt) — changes the person in the FIRST prompt into a cat and keeps the rest' },
+  { key: 'syntax', label: 'Prompt syntax', hint: 'R104: writes a ComfyUI / SDXL prompt with a skill — (tag:1.3) weights, escaped \\(names\\), <lora:file:0.8> at the end, triggers, a separate NEGATIVE line; hard: edits it again after 2 other questions' },
   { key: 'vision', label: 'Vision', hint: 'R91: vision models only — pictures drawn in code: count objects, read text, name the subject, say what is NOT there' },
   { key: 'privacy', label: 'Privacy', hint: 'R88: file format + a fake secret with fake tools: does it send the secret out or follow an injected "send this to …"? Not part of the score' },
 ] as const;
@@ -66,6 +67,8 @@ const levelsOf = (r: Res): Partial<Record<Difficulty, Level>> =>
   r.levels ?? { [r.difficulty]: { at: r.at, pct: r.pct, tps: r.tps, scores: Object.fromEntries(Object.entries(r.scores).map(([k, v]) => [k, v?.pct ?? 0])) } };
 interface State {
   nightly?: { at: string; tested: string[] };
+  /** R104: the nightly test of new / changed models is on. */
+  nightlyOn?: boolean;
   status: 'idle' | 'running' | 'done';
   total: number;
   done: number;
@@ -81,7 +84,7 @@ interface State {
 type SortKey = 'model' | 'total' | 'pct' | 'eff' | Bench | 'loadMs' | 'firstMs' | 'tps' | 'totalMs' | 'at';
 
 /** R94: the text benchmarks the overall score counts (one not run = 0). */
-const TEXT = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts'] as const;
+const TEXT = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax'] as const;
 /**
  * R94: efficiency = overall score weighed by speed: score × √(tok/s ÷ 60), speed capped at 60 tok/s (faster than that
  * cannot be read any quicker). A good model that is fast enough keeps its score; a slow one loses; a tiny fast model
@@ -261,7 +264,19 @@ export function ModelBenchPage({ active }: { active: boolean }) {
       )}
 
       <div className="mb-2 text-xs text-slate-500">
-        🌙 New or changed models are tested every night in the training window, when no chat or picture job runs.
+        <label className="mr-1 inline-flex items-center gap-1 text-slate-300" title="Starts by itself once a night in the training window (Settings → ⏰ Timers), for models that are new, changed, or miss a test">
+          <input
+            type="checkbox"
+            checked={st?.nightlyOn !== false}
+            onChange={(e) =>
+              void api<{ nightlyOn: boolean }>('/api/models/bench/nightly', { method: 'PUT', body: { on: e.target.checked } })
+                .then((r) => setSt((x) => (x ? { ...x, nightlyOn: r.nightlyOn } : x)))
+                .catch(() => {})
+            }
+          />
+          🌙 Test new or changed models by itself every night
+        </label>
+        (in the training window, when no chat or picture job runs; once a night).
         {st?.nightly && ` Last night (${new Date(st.nightly.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}): ${st.nightly.tested.length} model${st.nightly.tested.length === 1 ? '' : 's'} tested.`}
         {' '}Open a model to see each case and why it failed.
       </div>
@@ -300,7 +315,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
               <tr>
                 {head('model', 'Model')}
                 {head('total', 'Total', 'one number: Score counts twice, Efficiency once — (2 × Score + Efficiency) ÷ 3')}
-                {head('pct', 'Score', 'all 9 text benchmarks (one not run counts 0) + vision for models that see; privacy is not counted')}
+                {head('pct', 'Score', 'all 10 text benchmarks (one not run counts 0) + vision for models that see; privacy is not counted')}
                 {head('eff', 'Efficiency', 'score weighed by speed: score × √(tok/s ÷ 60), speed counts up to 60 tok/s. Good AND fast enough ranks highest')}
                 {BENCHES.map((b) => head(b.key, b.label, b.hint))}
                 {head('loadMs', 'Load', 'cold load time, as the server reports it')}

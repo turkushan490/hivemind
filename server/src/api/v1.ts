@@ -22,6 +22,7 @@ import { recallFor } from '../agent/chatAgentDeps.js';
 import { recallBlock } from '../services/recallBlock.js';
 import { isUnlocked } from '../services/unlock.js';
 import { beginWork } from '../services/workTracker.js';
+import { useFromHere } from '../services/modelUse.js';
 
 
 /** Bearer API token (or the web session), answered in OpenAI's error format. */
@@ -114,6 +115,7 @@ export function v1Routes(app: FastifyInstance) {
   app.post('/v1/chat/completions', { preHandler: requireToken }, async (req, reply) => {
     // R62: HiveBot (a robot token) and every other /v1 call count as work until the answer is sent or the client left.
     const endWork = beginWork(req.user?.scope?.robot ? 'hivebot' : 'v1');
+    useFromHere(req.user?.scope?.robot ? 'HiveBot (API)' : 'API (/v1)');
     reply.raw.once('finish', endWork);
     reply.raw.once('close', endWork);
     const body = (req.body ?? {}) as { model?: string; messages?: unknown; stream?: boolean; hivemind_vars?: unknown };

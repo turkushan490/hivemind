@@ -1,3 +1,4 @@
+import { modelUse } from '../services/modelUse.js';
 import type { ProviderMemory } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { describe, logError } from '../errors.js';
@@ -41,7 +42,10 @@ export function memoryRoutes(app: FastifyInstance) {
           const models = ((await adapterFor(r).loaded?.()) ?? []).filter((m) => group.some((g) => access.model(g.id, m.model))).map((m) => {
             const runs = using.filter((x) => x.models.some((n) => sameModel(n, m.model))).map((x) => ({ runId: x.runId, canvasName: x.canvasName, state: x.state }));
             const keptWarm = warmInfo(r.base_url, m.model);
-            return { ...m, ...(runs.length && { runs }), ...(keptWarm && { keptWarm }) };
+            const u = modelUse(r.base_url, m.model);
+            const loadedBy = u?.loadedBy ? { by: u.loadedBy, at: u.loadedAt ?? 0 } : undefined;
+            const lastUsedBy = u?.lastBy && (u.lastBy !== u.loadedBy || (u.lastAt ?? 0) - (u.loadedAt ?? 0) > 60_000) ? { by: u.lastBy, at: u.lastAt ?? 0 } : undefined;
+            return { ...m, ...(runs.length && { runs }), ...(keptWarm && { keptWarm }), ...(loadedBy && { loadedBy }), ...(lastUsedBy && { lastUsedBy }) };
           });
           return { ...base, models };
         } catch (err) {

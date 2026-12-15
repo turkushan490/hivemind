@@ -5,6 +5,7 @@ import { sameModel } from '../events/runs.js';
 import { adapterFor, hostOf, originOf, type ProviderRow } from '../api/providers.js';
 import { hostBusy } from '../engine/run.js';
 import { runLimits } from './runLimits.js';
+import { useAs } from './modelUse.js';
 
 /**
  * H36.2a: "desk" models — the ones kept in RAM/VRAM for good — come back when Ollama throws them out or restarts.
@@ -98,7 +99,7 @@ export async function keepWarmTick(): Promise<string[]> {
         const s = state.get(k);
         const st: WarmState = s && s.day === today() ? s : { reloads: 0, day: today() };
         try {
-          await adapterFor(t.row).warm?.(t.model, t.keepAlive, t.numCtx);
+          await useAs('Kept warm (desk model)', () => adapterFor(t.row).warm?.(t.model, t.keepAlive, t.numCtx));
           st.reloads++;
           st.lastAt = Date.now();
           delete st.error;

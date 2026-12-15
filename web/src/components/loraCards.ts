@@ -2,6 +2,8 @@
 
 export interface LoraCardView {
   name: string;
+  /** R103: only shown and used while unlocked. */
+  locked?: boolean;
   title: string;
   page: string;
   baseModel?: string;

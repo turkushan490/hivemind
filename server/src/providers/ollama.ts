@@ -3,6 +3,7 @@ import { readLines } from './lines.js';
 import { callStarted, moveSettled } from '../services/gpuWatcher.js';
 import { biggerBudget, thinkSplitter } from './think.js';
 import { checkResponse, foldSystem, ollamaMessages, ProviderError, type ChatRequest, type LoadedModel, type ProviderAdapter, type PullProgress, type ProviderConfig, type StreamChunk } from './types.js';
+import { modelUse, noteUse } from '../services/modelUse.js';
 
 /**
  * The name a pulled model has on the Ollama server: "ollama.com/user/model" (as written on ollama.com, or by
@@ -90,6 +91,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
         body: JSON.stringify({ model: localName(model), input, truncate: true, keep_alive: '30m', options: { num_gpu: 0 } }),
       });
       await checkResponse(res, `Ollama embed ${model}`);
+      noteUse(base, localName(model), !modelUse(base, localName(model)));
       const data = (await res.json()) as { embeddings?: number[][] };
       if (!Array.isArray(data.embeddings) || data.embeddings.length !== input.length) throw new ProviderError(`Ollama embed ${model}: no embeddings came back (is it an embedding model?)`);
       return data.embeddings;
@@ -106,6 +108,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
         body: JSON.stringify({ model, prompt: '', keep_alive: keepAlive(keep) ?? '30m', options: { ...(numCtx && { num_ctx: numCtx }), ...(cfg.cpuOnly && { num_gpu: 0 }) } }),
       });
       await checkResponse(res, `Ollama load ${model}`);
+      noteUse(base, localName(model), true);
     },
 
     async freeMemory(): Promise<void> {
@@ -157,6 +160,8 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
           const hit = loaded.find((m) => m.name === model) ?? (sharesDeskRunner(model, cfg.cpuOnly) ? loaded.find((m) => isDeskModel(m.name)) : undefined);
           // Loaded with another context size: Ollama loads it again for this call.
           const reload = !!hit && !!req.numCtx && !!hit.context_length && hit.context_length !== req.numCtx;
+          // R104: remember what loaded it (and what used it last) for the Loaded models list.
+          noteUse(base, hit && isDeskModel(hit.name) && hit.name !== model ? hit.name : model, !hit || reload);
           yield hit && !reload ? { type: 'warm' } : { type: 'loading' };
         }
       } catch {}

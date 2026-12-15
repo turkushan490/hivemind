@@ -8,6 +8,7 @@
 // CPU (embeddings, the CPU fallback) is left alone, and nothing is ever pushed off the GPU.
 
 import type { LoadedModel } from '@hivemind/shared';
+import { useAs } from './modelUse.js';
 
 const key = (base: string, model: string) => `${base}|${model}`;
 const inflight = new Map<string, number>();
@@ -179,7 +180,7 @@ async function move(t: WatchTarget, m: LoadedModel, k: string, fit: { cpuPct: nu
       if (!(await t.ollama.loaded().catch(() => [])).some((x) => x.model === m.model)) break;
       await new Promise((r) => setTimeout(r, deps.stepMs ?? 500));
     }
-    await t.ollama.warm(m.model, keep, m.contextLength);
+    await useAs('GPU watcher (moved it onto the GPU)', () => t.ollama.warm(m.model, keep, m.contextLength));
     const now = (await t.ollama.loaded().catch(() => [])).find((x) => x.model === m.model);
     const g1 = await t.gpu().catch(() => undefined);
     if (now && now.sizeBytes > 0 && g1 && fullyOnMain(now, placement(now, g1))) {

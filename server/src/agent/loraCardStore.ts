@@ -1,6 +1,6 @@
 // R74: the LoRA cards in the app DB (table lora_cards): read once from Civitai, then used for every picture with that
 // LoRA. A LoRA with no Civitai page is stored as a "none" card for a week, so it is not looked up on every picture.
-import { db } from '../db/index.js';
+import { db, getSetting, setSetting } from '../db/index.js';
 import { lockedLoraVisible } from './loraDownload.js';
 import { buildLoraCard, loraManagerInfo, searchLoraByName, splitTags, type LoraCard } from './loraCard.js';
 
@@ -29,10 +29,33 @@ export function storedCard(ownerId: string, name: string): Stored | undefined {
  * HiveMind put in loras/HiveMind/ for normal chats. Once hidden it stays hidden.
  */
 export function saveCard(ownerId: string, card: Stored, hidden = false): void {
-  const h = hidden || !lockedLoraVisible(card.name) ? 1 : 0;
+  const set = lockOverride(ownerId, card.name);
+  const h = set !== undefined ? Number(set) : hidden || !lockedLoraVisible(card.name) ? 1 : 0;
   db.prepare(
-    'INSERT INTO lora_cards (owner_id, name, card, at, hidden) VALUES (?, ?, ?, ?, ?) ON CONFLICT(owner_id, name) DO UPDATE SET card = excluded.card, at = excluded.at, hidden = MAX(lora_cards.hidden, excluded.hidden)',
-  ).run(ownerId, card.name, JSON.stringify(card), Date.now(), h);
+    'INSERT INTO lora_cards (owner_id, name, card, at, hidden) VALUES (?, ?, ?, ?, ?) ON CONFLICT(owner_id, name) DO UPDATE SET card = excluded.card, at = excluded.at, hidden = CASE WHEN ? THEN excluded.hidden ELSE MAX(lora_cards.hidden, excluded.hidden) END',
+  ).run(ownerId, card.name, JSON.stringify(card), Date.now(), h, set !== undefined ? 1 : 0);
+}
+
+// R103: the user moves a LoRA to the locked or the normal side by hand; that choice beats the folder rule.
+const lockKey = (ownerId: string) => `lora.locks.${ownerId}`;
+const normName = (n: string) => n.replace(/\\/g, '/');
+export function loraLocks(ownerId: string): Record<string, boolean> {
+  try {
+    return JSON.parse(getSetting(lockKey(ownerId)) || '{}') as Record<string, boolean>;
+  } catch {
+    return {};
+  }
+}
+const lockOverride = (ownerId: string, name: string): boolean | undefined => loraLocks(ownerId)[normName(name)];
+/** Locked = only shown and used while unlocked (hidden chats, the screen after the PIN). */
+export function loraLocked(ownerId: string, name: string): boolean {
+  return lockOverride(ownerId, name) ?? !lockedLoraVisible(name);
+}
+export function setLoraLocked(ownerId: string, name: string, locked: boolean): void {
+  const all = loraLocks(ownerId);
+  all[normName(name)] = locked;
+  setSetting(lockKey(ownerId), JSON.stringify(all));
+  db.prepare('UPDATE lora_cards SET hidden = ? WHERE owner_id = ? AND (name = ? OR name = ?)').run(locked ? 1 : 0, ownerId, name, normName(name));
 }
 
 /** R101: whether a stored card may be shown or used while locked. */

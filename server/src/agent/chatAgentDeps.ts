@@ -33,9 +33,9 @@ import { onlineInfo, typeTagsOf } from '../services/modelTypeTags.js';
 import { getBench } from './modelBench.js';
 import { baseUrlOf, comfyQueue, comfyQueueWhy, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
 import { sameModel } from '../events/runs.js';
-import { findAndDownloadLora, lockedLoraVisible } from './loraDownload.js';
+import { findAndDownloadLora } from './loraDownload.js';
 import { forLock } from './picturePlan.js';
-import { loraCardFor } from './loraCardStore.js';
+import { loraCardFor, loraLocked } from './loraCardStore.js';
 import { matchLoras } from './picturePlan.js';
 import { token as hfToken } from '../lab/hf.js';
 import { civitaiKey } from '../api/chatSettings.js';
@@ -664,9 +664,9 @@ export function defaultChatDeps(): ChatAgentDeps {
       save: (entries) => setSetting('chat.noToolsModels', JSON.stringify(entries.slice(0, 50))),
     },
     // R101: a normal chat sees only the preferred picture model and HiveMind's own LoRAs; a hidden chat sees everything.
-    imageModels: async (ownerId, hidden) => forLock(await listImageModels(need(ownerId), getChatModelSettings(ownerId).images.providerId), { unlocked: !!hidden, preferred: getChatModelSettings(ownerId).images.preferred }),
+    imageModels: async (ownerId, hidden) => forLock(await listImageModels(need(ownerId), getChatModelSettings(ownerId).images.providerId), { unlocked: !!hidden, preferred: getChatModelSettings(ownerId).images.preferred, locked: (n) => loraLocked(ownerId, n) }),
     loraInfo: async (ownerId, name, hidden) => {
-      if (!hidden && !lockedLoraVisible(name.includes('/') ? name : `HiveMind/${name}`)) throw new Error(`There is no LoRA "${name}" — use list_image_models to find the exact name`);
+      if (!hidden && loraLocked(ownerId, name.includes('/') ? name : `HiveMind/${name}`)) throw new Error(`There is no LoRA "${name}" — use list_image_models to find the exact name`);
       return loraInfo(need(ownerId), getChatModelSettings(ownerId).images.providerId, name);
     },
     // R74: the LoRA's Civitai card (cached in the DB; read once from civitai.com / civitai.red).
@@ -680,7 +680,7 @@ export function defaultChatDeps(): ChatAgentDeps {
         ...(o.modelId && { modelId: o.modelId }),
         ...(o.signal && { signal: o.signal }),
       }),
-    imageCatalog: async (ownerId, request, hidden) => forLock(await loraEntries(need(ownerId), getChatModelSettings(ownerId).images.providerId, request), { unlocked: !!hidden, preferred: getChatModelSettings(ownerId).images.preferred }),
+    imageCatalog: async (ownerId, request, hidden) => forLock(await loraEntries(need(ownerId), getChatModelSettings(ownerId).images.providerId, request), { unlocked: !!hidden, preferred: getChatModelSettings(ownerId).images.preferred, locked: (n) => loraLocked(ownerId, n) }),
     // ComfyUI frees its VRAM after a picture job — unless more pictures wait for the GPU: they go next, model loaded.
     releaseImages: async (ownerId) => {
       const id = getChatModelSettings(ownerId).images.providerId;

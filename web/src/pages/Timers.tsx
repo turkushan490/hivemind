@@ -36,18 +36,23 @@ export function TimersPanel({ active, onOpen }: { active: boolean; onOpen: (sect
     return () => clearInterval(t);
   }, [active]);
 
+  // R103: every row is clickable and goes to where the timer is set (a Settings section, a workflow, a tab).
   const open = (where: string) => {
     if (where === 'uncensor') {
       onOpen('models');
       setTimeout(() => window.dispatchEvent(new Event('hm:open-uncensor')), 0);
-    } else if (where && !where.startsWith('workflow:')) onOpen(where);
+    } else if (where.startsWith('workflow:')) {
+      window.dispatchEvent(new CustomEvent('hm:open-tab', { detail: 'canvas' }));
+      setTimeout(() => window.dispatchEvent(new CustomEvent('hm:open-workflow', { detail: where.slice('workflow:'.length) })), 0);
+    } else if (where.startsWith('tab:')) window.dispatchEvent(new CustomEvent('hm:open-tab', { detail: where.slice(4) }));
+    else if (where) onOpen(where);
   };
 
   return (
     <div className="space-y-4">
       <div className="card space-y-1">
         <h3 className="font-semibold">⏰ Timers</h3>
-        <p className="text-xs text-slate-400">Everything HiveMind does by itself at set times, in one place (server time). Click “Change” to go to where each is set.</p>
+        <p className="text-xs text-slate-400">Everything HiveMind does by itself at set times, in one place (server time). Click a timer to go to where it is set.</p>
         {err && <p className="text-sm text-red-300">{err}</p>}
         {!rows && !err && <p className="text-sm text-slate-400">Loading…</p>}
       </div>
@@ -59,7 +64,14 @@ export function TimersPanel({ active, onOpen }: { active: boolean; onOpen: (sect
             <div key={kind} className="card space-y-2">
               <h4 className="text-sm font-semibold text-slate-300">{title}</h4>
               {list.map((r) => (
-                <div key={r.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 border-t border-[#30363d] pt-2 text-sm first:border-t-0 first:pt-0">
+                <button
+                  type="button"
+                  key={r.id}
+                  disabled={!r.where}
+                  onClick={() => open(r.where)}
+                  title={r.where ? `Go to ${r.whereLabel}` : r.whereLabel}
+                  className="flex w-full flex-wrap items-start gap-x-3 gap-y-1 rounded-md border border-transparent px-2 py-2 text-left text-sm hover:border-indigo-500/60 hover:bg-indigo-500/10 disabled:cursor-default disabled:hover:border-transparent disabled:hover:bg-transparent"
+                >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium">{r.name}</span>
@@ -70,15 +82,9 @@ export function TimersPanel({ active, onOpen }: { active: boolean; onOpen: (sect
                   </div>
                   <div className="shrink-0 text-right">
                     <div className="font-mono text-sm">{r.when}</div>
-                    {r.where && !r.where.startsWith('workflow:') ? (
-                      <button className="text-xs text-indigo-300 hover:underline" onClick={() => open(r.where)} title={r.whereLabel}>
-                        Change → {r.whereLabel}
-                      </button>
-                    ) : (
-                      <div className="text-xs text-slate-500">{r.where ? `Change: ${r.whereLabel}` : r.whereLabel}</div>
-                    )}
+                    <div className={`text-xs ${r.where ? 'text-indigo-300' : 'text-slate-500'}`}>{r.where ? `Change → ${r.whereLabel}` : r.whereLabel}</div>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           );

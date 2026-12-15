@@ -18,6 +18,7 @@ import { priorityFor } from '../services/priority.js';
 import { pickCharacter, sessionFor } from '../services/hivebotSessions.js';
 import { rulesFor } from '../services/hivebotRules.js';
 import { canvasHidden, isUnlocked, seesCanvas } from '../services/unlock.js';
+import { useAs } from '../services/modelUse.js';
 
 export interface CanvasRow {
   id: string;
@@ -413,7 +414,7 @@ export function runRoutes(app: FastifyInstance) {
       if (p.exclusive !== false && hostHolder(p.hostKey)) return { warmed, busy: true, ms: Date.now() - t0 };
       await free(p.hostKey, ref.providerId, { model: ref.model, bytes: (await p.modelInfo(ref.model).catch(() => undefined))?.sizeBytes }).catch(() => {});
       try {
-        await p.adapter.warm(ref.model, keepAlive, numCtx);
+        await useAs('Workflow (preload)', () => p.adapter.warm!(ref.model, keepAlive, numCtx));
         warmed.push(ref.model);
       } catch {}
     }

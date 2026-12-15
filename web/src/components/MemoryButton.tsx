@@ -27,6 +27,14 @@ function until(m: LoadedModel): string {
   return `unloads in ${Math.max(1, Math.round(ms / 60_000))} min`;
 }
 
+/** "just now", "12 min ago", "3 h ago". */
+function ago(at: number): string {
+  const min = Math.round((Date.now() - at) / 60_000);
+  if (min < 1) return 'just now';
+  if (min < 120) return `${min} min ago`;
+  return `${Math.round(min / 60)} h ago`;
+}
+
 /** Header button: what Ollama holds in RAM/VRAM, and a way to clear it. */
 export function MemoryButton() {
   const [open, setOpen] = useState(false);
@@ -120,6 +128,15 @@ export function MemoryButton() {
                     {where(m)}
                     {until(m) && <span className="text-slate-500"> · {until(m)}</span>}
                   </div>
+                  {/* R104: what loaded it, and what used it last. */}
+                  <div className="ml-3 text-xs text-sky-300/90">
+                    {m.loadedBy ? `Loaded by ${m.loadedBy.by} · ${ago(m.loadedBy.at)}` : 'Loaded outside HiveMind, or before its last restart'}
+                  </div>
+                  {m.lastUsedBy && (
+                    <div className="ml-3 text-xs text-slate-400">
+                      Last used by {m.lastUsedBy.by} · {ago(m.lastUsedBy.at)}
+                    </div>
+                  )}
                   {m.runs?.map((r) => (
                     <div key={r.runId} className="ml-3 truncate text-xs text-slate-400" title={r.runId}>
                       {r.state === 'running' ? '▶ in use by' : '… waiting:'} {r.canvasName ?? 'a run'}

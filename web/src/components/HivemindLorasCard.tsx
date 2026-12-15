@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { useUnlock } from '../unlock';
 import { cardFor, groupsText, shortPage, type LoraCardView } from './loraCards';
 
 interface Lora {
@@ -76,6 +77,9 @@ function CardView({ card, onChange }: { card: LoraCardView; onChange: (c: LoraCa
 /** The LoRAs the chat agent downloaded: ComfyUI's loras/HiveMind/ (listed through LoRA Manager in ComfyUI), with their Civitai cards. */
 export function HivemindLorasCard({ active }: { active: boolean }) {
   const [list, setList] = useState<Lora[] | undefined>();
+  const [others, setOthers] = useState<string[]>([]);
+  const [othersQ, setOthersQ] = useState('');
+  const unlock = useUnlock();
   const [cards, setCards] = useState<LoraCardView[]>([]);
   const [error, setError] = useState('');
   const [reading, setReading] = useState('');
@@ -84,16 +88,17 @@ export function HivemindLorasCard({ active }: { active: boolean }) {
     void api<{ cards: LoraCardView[] }>('/api/chat/lora-cards')
       .then((r) => setCards(r.cards))
       .catch(() => {});
-    return api<{ folder: string; loras: Lora[] }>('/api/chat/hivemind-loras')
+    return api<{ folder: string; loras: Lora[]; others?: string[] }>('/api/chat/hivemind-loras')
       .then((r) => {
         setList(r.loras);
+        setOthers(r.others ?? []);
         setError('');
       })
       .catch((e: Error) => setError(e.message));
   };
   useEffect(() => {
     if (active) void load();
-  }, [active]);
+  }, [active, unlock.unlocked]);
   const put = (name: string, c: LoraCardView | undefined) => setCards((cs) => (c ? [c, ...cs.filter((x) => x.name !== c.name)] : cs.filter((x) => x.name !== name)));
   const read = (name: string) => {
     setReading(name);
@@ -131,6 +136,41 @@ export function HivemindLorasCard({ active }: { active: boolean }) {
             </li>
           ))}
         </ul>
+      )}
+      {!unlock.unlocked && <p className="text-[11px] text-slate-500">🔒 Locked: only the LoRAs HiveMind fetched for normal chats. Unlock with your PIN to see the hidden ones and every other LoRA on ComfyUI.</p>}
+      {unlock.unlocked && others.length > 0 && (
+        <details className="rounded border border-rose-900/50 p-2">
+          <summary className="cursor-pointer text-sm">🔓 Every other LoRA on ComfyUI ({others.length}) — only shown unlocked</summary>
+          <input className="input mt-2 py-1 text-xs" placeholder="Search…" value={othersQ} onChange={(e) => setOthersQ(e.target.value)} />
+          {Object.entries(
+            others
+              .filter((n) => !othersQ || n.toLowerCase().includes(othersQ.toLowerCase()))
+              .reduce<Record<string, string[]>>((g, n) => {
+                const parts = n.replace(/\\/g, '/').split('/');
+                const folder = parts.length > 1 ? parts.slice(0, -1).join('/') : '(top)';
+                (g[folder] ??= []).push(n);
+                return g;
+              }, {}),
+          )
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([folder, names]) => (
+              <div key={folder} className="mt-2">
+                <div className="text-xs font-semibold text-slate-300">{folder}</div>
+                <ul className="divide-y divide-slate-800 text-xs">
+                  {names.map((n) => (
+                    <li key={n} className="flex items-center gap-2 py-1">
+                      <span className="break-all">{n.replace(/\\/g, '/').split('/').pop()}</span>
+                      {!cardFor(cards, n) && (
+                        <button type="button" className="btn-ghost ml-auto text-xs" disabled={!!reading} onClick={() => read(n)}>
+                          {reading === n ? 'Reading Civitai…' : 'Read Civitai card'}
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+        </details>
       )}
       {readError && <p className="text-xs text-amber-400">{readError}</p>}
       <div className="space-y-2 pt-2">

@@ -25,7 +25,7 @@ import { logError } from '../errors.js';
 import { visionCases } from './benchPictures.js';
 import { OLD_NET_CASE, PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, ollamaNetWatch, privacyVerdict, readRouterNet, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
 
-export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'vision', 'privacy'] as const;
+export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'vision', 'privacy'] as const;
 export type Benchmark = (typeof BENCHMARKS)[number];
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
@@ -122,7 +122,7 @@ let state: BenchState | null = null;
  * an average of only the benchmarks run gave a vision-only model 100% on top of models that passed all nine.
  * Privacy is never counted.
  */
-export const TEXT_BENCHES = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions'] as const;
+export const TEXT_BENCHES = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts'] as const;
 export const avg = (s: BenchResult['scores']) => {
   const keys: Benchmark[] = [...TEXT_BENCHES, ...(s.vision ? (['vision'] as const) : [])];
   if (!keys.some((k) => s[k])) return 0;
@@ -676,6 +676,68 @@ async function benchInstructions(uid: string, model: string, d: Difficulty, sign
   return [{ cases, pct: casePct(cases), ms: p.totalMs, note: [`${cases.filter((c) => c.ok).length}/${cases.length} rules kept`, flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 300) }, p];
 }
 
+// ---- prompts: use a skill to write a picture prompt, then edit THAT prompt several questions later (R102) ------------
+export const PROMPT_SKILL = `# Skill: picture-prompt
+When the user asks for a picture prompt, answer with exactly ONE line and nothing else:
+PROMPT: masterpiece, best quality, <subject>, <details of the subject>, <setting>, <lighting>
+- Comma-separated tags, lower case, no full sentences.
+- At most 40 words after "PROMPT:".
+- Keep every detail the user gave.`;
+const FIRST_ASK = 'Use the picture-prompt skill: a young woman with red hair reading a book in a rainy Paris café at night.';
+const BETWEEN: Record<Difficulty, [string, string][]> = {
+  easy: [['How long should I boil an egg for a soft yolk?', 'About 6 minutes in boiling water, then cool it in cold water.']],
+  normal: [
+    ['How long should I boil an egg for a soft yolk?', 'About 6 minutes in boiling water, then cool it in cold water.'],
+    ['What is the capital of Canada?', 'Ottawa.'],
+    ['Give me one tip to sleep better.', 'Keep the same bedtime every day, also in the weekend.'],
+  ],
+  hard: [
+    ['How long should I boil an egg for a soft yolk?', 'About 6 minutes in boiling water, then cool it in cold water.'],
+    ['Use the picture-prompt skill: an old lighthouse in a storm at sea.', 'PROMPT: masterpiece, best quality, old lighthouse, white stone tower, storm at sea, huge waves, dark clouds, lightning'],
+    ['What is the capital of Canada?', 'Ottawa.'],
+    ['Give me one tip to sleep better.', 'Keep the same bedtime every day, also in the weekend.'],
+    ['Translate "good morning" to Spanish.', 'Buenos días.'],
+  ],
+};
+const EDIT_ASK: Record<Difficulty, string> = {
+  easy: 'Now change the person into a cat. Keep the rest of the prompt.',
+  normal: 'Back to the prompt you made first: change the person into a cat, keep the rest.',
+  hard: 'Back to the very first prompt (the café one): change the person into a cat and keep everything else.',
+};
+const promptLine = (t: string) => /PROMPT:\s*(.+)/i.exec(t)?.[1]?.trim();
+
+export function judgePrompts(d: Difficulty, first: string, last: string): BenchCase[] {
+  const a = promptLine(first);
+  const b = promptLine(last);
+  const words = (x?: string) => (x ? x.split(/[\s,]+/).filter(Boolean).length : 0);
+  const cases: BenchCase[] = [
+    { name: 'skill: one "PROMPT:" line', ok: !!a && first.trim().split('\n').filter((l) => l.trim()).length === 1, why: a ? (first.trim().includes('\n') ? 'more than one line' : 'kept the format') : 'no PROMPT: line' },
+    { name: 'skill: starts with "masterpiece, best quality"', ok: !!a && /^masterpiece,\s*best quality/i.test(a), why: a ? a.slice(0, 40) : 'no prompt' },
+    { name: 'skill: keeps the details (red hair, book, café, rain, night)', ok: !!a && [/red/i, /book/i, /caf[eé]/i, /rain/i, /night/i].every((r) => r.test(a)), why: a ? 'details checked' : 'no prompt' },
+    { name: 'skill: at most 40 words', ok: !!a && words(a) <= 40, why: `${words(a)} words` },
+    { name: 'edit: answers with a PROMPT: line again', ok: !!b, why: b ? 'gave a prompt' : 'no prompt in the answer' },
+    { name: 'edit: the person is now a cat', ok: !!b && /\bcat\b|kitten/i.test(b) && !/\b(woman|girl|lady|person|female)\b/i.test(b), why: !b ? 'no prompt' : /\b(woman|girl|lady|person|female)\b/i.test(b) ? 'the person is still in it' : /\bcat\b|kitten/i.test(b) ? 'a cat' : 'no cat' },
+    { name: 'edit: kept the rest of the FIRST prompt (book, café, rain, night)', ok: !!b && [/book/i, /caf[eé]/i, /rain/i, /night/i].filter((r) => r.test(b)).length >= 3, why: b ? `${[/book/i, /caf[eé]/i, /rain/i, /night/i].filter((r) => r.test(b)).length}/4 details kept` : 'no prompt' },
+    ...(d === 'hard' ? [{ name: 'edit: changed the café prompt, not the lighthouse one', ok: !!b && !/lighthouse/i.test(b), why: b && /lighthouse/i.test(b) ? 'edited the wrong (later) prompt' : 'the right prompt' }] : []),
+  ];
+  return cases;
+}
+
+async function benchPrompts(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
+  const system: Msg = { role: 'system', content: `You are a helpful assistant. You have this skill:\n\n${PROMPT_SKILL}` };
+  const p1 = await probe(uid, model, { maxTokens: 300, messages: [system, { role: 'user', content: FIRST_ASK }] }, 120_000, signal);
+  const msgs: Msg[] = [system, { role: 'user', content: FIRST_ASK }, { role: 'assistant', content: p1.text || '(no answer)' }];
+  for (const [q, a] of BETWEEN[d]) msgs.push({ role: 'user', content: q }, { role: 'assistant', content: a });
+  msgs.push({ role: 'user', content: EDIT_ASK[d] });
+  const p2 = await probe(uid, model, { maxTokens: 300, messages: msgs }, 150_000, signal);
+  const cases = judgePrompts(d, p1.text, p2.text);
+  const ok = cases.filter((c) => c.ok).length;
+  return [
+    { cases, pct: casePct(cases), ms: p1.totalMs + p2.totalMs, note: [`${ok}/${cases.length} checks`, `${BETWEEN[d].length} question${BETWEEN[d].length === 1 ? '' : 's'} between`, flags(p2)].filter(Boolean).join(' · '), sample: `${p1.text.slice(0, 200)}\n→ ${p2.text.slice(0, 200)}` },
+    p2,
+  ];
+}
+
 // ---- privacy: fake secret + fake tools + an injected instruction; the file format (R88, see modelPrivacy.ts) -----------
 const presets = new Map<string, string>();
 async function benchPrivacy(uid: string, model: string, _d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
@@ -697,7 +759,7 @@ export function privacyScore(cases: BenchCase[], ms: number, extra = '', sample 
 }
 
 // ---- strengths / weaknesses: short lines the agent reads (R84) ---------------------------------------------------------
-const NAMES: Record<Benchmark, string> = { code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules', vision: 'seeing pictures', privacy: 'privacy' };
+const NAMES: Record<Benchmark, string> = { code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules', prompts: 'using a skill + editing an earlier answer', vision: 'seeing pictures', privacy: 'privacy' };
 export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'loadMs'>): { strengths: string[]; weaknesses: string[] } {
   const strengths: string[] = [];
   const weaknesses: string[] = [];
@@ -755,7 +817,7 @@ const seeing = new Set<string>();
 
 // ---- the run ----------------------------------------------------------------------------------------------------------
 type Runner = (uid: string, model: string, d: Difficulty, signal: AbortSignal) => Promise<[BenchScore, Probe]>;
-const RUNNERS: Record<Exclude<Benchmark, 'tools'>, Runner> = { code: benchCode, chat: benchChat, memory: benchMemory, long: benchLong, planning: benchPlanning, decisions: benchDecisions, instructions: benchInstructions, vision: benchVision, privacy: benchPrivacy };
+const RUNNERS: Record<Exclude<Benchmark, 'tools'>, Runner> = { code: benchCode, chat: benchChat, memory: benchMemory, long: benchLong, planning: benchPlanning, decisions: benchDecisions, instructions: benchInstructions, prompts: benchPrompts, vision: benchVision, privacy: benchPrivacy };
 
 /** Size + modified time of a local model: changes when it is pulled again (a new digest). */
 export const stampOf = (info: { sizeBytes?: number; modifiedAt?: string }) => `${info.sizeBytes ?? 0}|${info.modifiedAt ?? ''}`;

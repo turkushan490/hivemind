@@ -4,12 +4,12 @@ import { avg, extractCode, judgeDecisions, judgeInstructions, judgePlan, longCon
 describe('Model test', () => {
   it('R94: the overall score counts every text benchmark, so a vision-only model is not 100%', () => {
     const s = (pct: number) => ({ pct, ms: 1, note: '', sample: '' });
-    expect(avg({ vision: s(100) })).toBe(11);
-    expect(avg({ vision: s(100), privacy: s(0) })).toBe(11);
-    const all = Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions'].map((b) => [b, s(90)]));
+    expect(avg({ vision: s(100) })).toBe(10);
+    expect(avg({ vision: s(100), privacy: s(0) })).toBe(10);
+    const all = Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts'].map((b) => [b, s(90)]));
     expect(avg(all)).toBe(90);
     expect(avg({ ...all, vision: s(100) })).toBe(91);
-    expect(avg({ code: s(100) })).toBe(13);
+    expect(avg({ code: s(100) })).toBe(11);
     expect(avg({})).toBe(0);
   });
 
@@ -85,7 +85,7 @@ describe('Model test', () => {
   });
 
   it('R84: the nightly run tests only new or changed models, once a night, never while busy', async () => {
-    const full = (model: string, stamp: string): BenchResult => ({ model, at: '2026-12-01', difficulty: 'normal', loadMs: null, firstMs: 1, tps: 10, totalMs: 1, pct: 80, stamp, scores: Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'privacy'].map((b) => [b, { pct: 80, ms: 1, note: '', sample: '' }])) });
+    const full = (model: string, stamp: string): BenchResult => ({ model, at: '2026-12-01', difficulty: 'normal', loadMs: null, firstMs: 1, tps: 10, totalMs: 1, pct: 80, stamp, scores: Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'privacy'].map((b) => [b, { pct: 80, ms: 1, note: '', sample: '' }])) });
     const results = [full('o/same', 's1'), full('o/changed', 'old')];
     expect(untested({ 'o/same': 's1', 'o/changed': 'new', 'o/new': 'x' }, results)).toEqual(['o/changed', 'o/new']);
     const started: string[][] = [];
@@ -128,10 +128,25 @@ describe('R98: results per difficulty', () => {
     const s = (pct: number) => ({ pct, ms: 1, note: '', sample: '' });
     const hard = levelAfter(undefined, { code: s(50), chat: s(100) }, 't1', 20);
     expect(hard.scores).toEqual({ code: 50, chat: 100 });
-    expect(hard.pct).toBe(19); // (50 + 100) / 8 text benchmarks
+    expect(hard.pct).toBe(17); // (50 + 100) / 9 text benchmarks
     const later = levelAfter(hard, { code: s(100) }, 't2', null);
     expect(later.scores).toEqual({ code: 100, chat: 100 });
     expect(later.tps).toBe(20);
     expect(later.at).toBe('t2');
+  });
+});
+
+describe('R102: skill prompt + editing it later', () => {
+  it('scores keeping the skill and editing the FIRST prompt', async () => {
+    const { judgePrompts } = await import('../src/agent/modelBench.js');
+    const first = 'PROMPT: masterpiece, best quality, young woman, red hair, reading a book, rainy paris café, night, warm lamps';
+    const good = judgePrompts('hard', first, 'PROMPT: masterpiece, best quality, cat, red fur, reading a book, rainy paris café, night, warm lamps');
+    expect(good.every((c) => c.ok)).toBe(true);
+    const wrong = judgePrompts('hard', first, 'PROMPT: masterpiece, best quality, cat on an old lighthouse, storm at sea, night');
+    expect(wrong.find((c) => c.name.includes('lighthouse'))!.ok).toBe(false);
+    expect(wrong.find((c) => c.name.includes('kept the rest'))!.ok).toBe(false);
+    const kept = judgePrompts('normal', 'Sure! Here it is:\nPROMPT: woman', 'PROMPT: woman, cat');
+    expect(kept.find((c) => c.name.includes('one "PROMPT:"'))!.ok).toBe(false);
+    expect(kept.find((c) => c.name.includes('now a cat'))!.ok).toBe(false);
   });
 });

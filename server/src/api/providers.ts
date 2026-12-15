@@ -15,6 +15,19 @@ import { mayUseFile } from '../services/files.js';
 import { addToBasic, allowedFor, keepComfyCopy, type Access } from '../services/access.js';
 import { colibriAvailable, colibriSettings, gpuUsable } from '../colibri/engine.js';
 import { releaseVoiceGpu } from '../services/voiceTraining.js';
+import { isUnlocked } from '../services/unlock.js';
+import { getChatModelSettings } from '../agent/chatModelSettings.js';
+import { findModel } from '../agent/picturePlan.js';
+
+/** R101: while locked, ComfyUI picture models show only the preferred one (Settings → Chat → Pictures). */
+function lockImages(user: User, list: ModelInfo[]): ModelInfo[] {
+  // API tokens (apps like DungeonMind) can never unlock: they keep what their profile allows.
+  if (user.tokenId || isUnlocked(user)) return list;
+  const pref = getChatModelSettings(user.id).images.preferred;
+  const images = list.filter((m) => m.kind === 'image').map((m) => m.model);
+  const keep = pref ? findModel(pref, images) : undefined;
+  return list.filter((m) => m.kind !== 'image' || m.model === keep);
+}
 
 /** The two providers of the built-in colibri engine (src/colibri). */
 export const isColibri = (preset: string) => preset === 'colibri' || preset === 'colibri-decisions';
@@ -427,7 +440,7 @@ export function providerRoutes(app: FastifyInstance) {
     const row = usableRow(req.user!, (req.params as { id: string }).id, access);
     if (!row) return reply.code(404).send({ error: 'Not found' });
     try {
-      return await allowedModelsOf(row, access, (req.query as { fresh?: string }).fresh === '1');
+      return lockImages(req.user!, await allowedModelsOf(row, access, (req.query as { fresh?: string }).fresh === '1'));
     } catch (err) {
       return reply.code(502).send({ error: (err as Error).message });
     }
@@ -490,7 +503,7 @@ export function providerRoutes(app: FastifyInstance) {
     // (the Models page, which lists one server's models, still shows them to manage).
     const results = await Promise.allSettled(rows.map((r) => allowedModelsOf(r, access).then((list) => (r.kind === 'ollama' ? list.filter((m) => !isOllamaDecisionModel(m.model)) : list))));
     return {
-      models: results.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])),
+      models: lockImages(req.user!, results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))),
       errors: results.flatMap((r, i) => (r.status === 'rejected' ? [{ providerId: rows[i].id, error: (r.reason as Error).message }] : [])),
     };
   });

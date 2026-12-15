@@ -1,6 +1,7 @@
 // R74: the LoRA cards in the app DB (table lora_cards): read once from Civitai, then used for every picture with that
 // LoRA. A LoRA with no Civitai page is stored as a "none" card for a week, so it is not looked up on every picture.
 import { db } from '../db/index.js';
+import { lockedLoraVisible } from './loraDownload.js';
 import { buildLoraCard, loraManagerInfo, searchLoraByName, splitTags, type LoraCard } from './loraCard.js';
 
 const NONE_FOR_MS = 7 * 24 * 3600_000;
@@ -23,18 +24,26 @@ export function storedCard(ownerId: string, name: string): Stored | undefined {
   }
 }
 
-export function saveCard(ownerId: string, card: Stored): void {
-  db.prepare('INSERT INTO lora_cards (owner_id, name, card, at) VALUES (?, ?, ?, ?) ON CONFLICT(owner_id, name) DO UPDATE SET card = excluded.card, at = excluded.at').run(
-    ownerId,
-    card.name,
-    JSON.stringify(card),
-    Date.now(),
-  );
+/**
+ * R101: stored hidden when read for a hidden chat (or unlocked screen) the first time, or when the LoRA is not one
+ * HiveMind put in loras/HiveMind/ for normal chats. Once hidden it stays hidden.
+ */
+export function saveCard(ownerId: string, card: Stored, hidden = false): void {
+  const h = hidden || !lockedLoraVisible(card.name) ? 1 : 0;
+  db.prepare(
+    'INSERT INTO lora_cards (owner_id, name, card, at, hidden) VALUES (?, ?, ?, ?, ?) ON CONFLICT(owner_id, name) DO UPDATE SET card = excluded.card, at = excluded.at, hidden = MAX(lora_cards.hidden, excluded.hidden)',
+  ).run(ownerId, card.name, JSON.stringify(card), Date.now(), h);
 }
 
-/** Every card of the owner (real ones only), newest first. */
-export function listCards(ownerId: string): LoraCard[] {
-  const rows = db.prepare('SELECT name, card, at FROM lora_cards WHERE owner_id = ? ORDER BY at DESC').all(ownerId) as unknown as Row[];
+/** R101: whether a stored card may be shown or used while locked. */
+export function cardHidden(ownerId: string, name: string): boolean {
+  const r = db.prepare('SELECT hidden FROM lora_cards WHERE owner_id = ? AND name = ?').get(ownerId, name) as { hidden: number } | undefined;
+  return r ? !!r.hidden : !lockedLoraVisible(name);
+}
+
+/** Every card of the owner (real ones only), newest first; hidden ones only when unlocked. */
+export function listCards(ownerId: string, unlocked = true): LoraCard[] {
+  const rows = db.prepare(`SELECT name, card, at FROM lora_cards WHERE owner_id = ? ${unlocked ? '' : 'AND hidden = 0'} ORDER BY at DESC`).all(ownerId) as unknown as Row[];
   return rows.flatMap((r) => {
     try {
       const c = JSON.parse(r.card) as Stored;
@@ -48,6 +57,7 @@ export function listCards(ownerId: string): LoraCard[] {
 /** The user's own trigger words (Settings): one group per line, tags split by commas. Kept when the card is read again. */
 export function setCardTriggers(ownerId: string, name: string, text: string): LoraCard | undefined {
   const c = storedCard(ownerId, name);
+  const hidden = cardHidden(ownerId, name);
   if (!c || 'none' in c) return undefined;
   const groups = text
     .split('\n')
@@ -55,7 +65,7 @@ export function setCardTriggers(ownerId: string, name: string, text: string): Lo
     .filter((g) => g.length)
     .slice(0, 20);
   const card: LoraCard = { ...c, groups, triggers: [...new Set(groups.flat())], edited: true };
-  saveCard(ownerId, card);
+  saveCard(ownerId, card, hidden);
   return card;
 }
 
@@ -71,7 +81,7 @@ export function deleteCard(ownerId: string, name: string): void {
 export async function loraCardFor(
   ownerId: string,
   name: string,
-  o: { comfyUrl?: string; key?: string; sfw: boolean; versionId?: number; modelId?: number; refresh?: boolean; fetch?: typeof fetch; signal?: AbortSignal },
+  o: { comfyUrl?: string; key?: string; sfw: boolean; hidden?: boolean; versionId?: number; modelId?: number; refresh?: boolean; fetch?: typeof fetch; signal?: AbortSignal },
 ): Promise<LoraCard | undefined> {
   const had = storedCard(ownerId, name);
   if (had && !o.refresh) {
@@ -114,6 +124,6 @@ export async function loraCardFor(
   }
   if (!card) return undefined;
   if (had && !('none' in had) && had.edited) card = { ...card, groups: had.groups, triggers: had.triggers, edited: true };
-  saveCard(ownerId, card);
+  saveCard(ownerId, card, !!o.hidden);
   return card;
 }

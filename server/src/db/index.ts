@@ -581,6 +581,11 @@ export const MIGRATIONS: string[] = [
     name LIKE 'chats/%' OR name = 'Chat pictures'
     OR EXISTS (SELECT 1 FROM chats c WHERE c.owner_id = projects.owner_id AND c.title = projects.name AND c.title <> 'New chat'));
   `,
+  `
+  -- R101: a LoRA card read for a hidden chat (or of a LoRA HiveMind did not put in loras/HiveMind/) shows only unlocked.
+  ALTER TABLE lora_cards ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+  UPDATE lora_cards SET hidden = 1 WHERE NOT (replace(name, char(92), '/') LIKE 'HiveMind/%' AND replace(name, char(92), '/') NOT LIKE 'HiveMind/Hidden/%');
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

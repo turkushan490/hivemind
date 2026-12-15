@@ -6,8 +6,9 @@ import { requireUser } from './auth.js';
 import { getSetting, setSetting } from '../db/index.js';
 import { decrypt, encrypt } from '../crypto.js';
 import { baseUrlOf, listImageModels } from '../agent/chatImages.js';
-import { HIVEMIND_LORA_DIR, hivemindLoras } from '../agent/loraDownload.js';
-import { deleteCard, listCards, loraCardFor, setCardTriggers } from '../agent/loraCardStore.js';
+import { HIVEMIND_LORA_DIR, hivemindLoras, lockedLoraVisible } from '../agent/loraDownload.js';
+import { cardHidden, deleteCard, listCards, loraCardFor, setCardTriggers } from '../agent/loraCardStore.js';
+import { forLock } from '../agent/picturePlan.js';
 import { familyOf } from '../agent/picturePlan.js';
 import { NO_TOOLS, forgetNoTools, noToolsEntries, parseNoTools, type NoToolsEntry } from '../agent/noTools.js';
 import { indexMemory, indexStatus, memorySearchSettings, setMemorySearchSettings, vectorCounts } from '../services/memoryRecall.js';
@@ -43,7 +44,11 @@ export function chatSettingsRoutes(app: FastifyInstance) {
   // Every installed picture model on the chat's ComfyUI (for "Preferred picture model"): checkpoints and FLUX.2 unets.
   app.get('/api/chat/picture-models', { preHandler: requireUser }, async (req, reply) => {
     try {
-      const m = await listImageModels(req.user!, getChatModelSettings(req.user!.id).images.providerId);
+      // R101: while locked only the preferred picture model is shown.
+      const m = forLock(await listImageModels(req.user!, getChatModelSettings(req.user!.id).images.providerId), {
+        unlocked: isUnlocked(req.user!),
+        preferred: getChatModelSettings(req.user!.id).images.preferred,
+      });
       return {
         models: [
           ...m.checkpoints.map((name) => ({ name, kind: 'checkpoint' as const, family: familyOf(name) })),
@@ -59,7 +64,15 @@ export function chatSettingsRoutes(app: FastifyInstance) {
   app.get('/api/chat/hivemind-loras', { preHandler: requireUser }, async (req, reply) => {
     try {
       const url = baseUrlOf(getChatModelSettings(req.user!.id).images.providerId);
-      return { folder: HIVEMIND_LORA_DIR, loras: await hivemindLoras(url, { signal: AbortSignal.timeout(15_000) }) };
+      const all = await hivemindLoras(url, { signal: AbortSignal.timeout(15_000) });
+      // R101: LoRAs fetched for hidden chats (loras/HiveMind/Hidden) only while unlocked.
+      if (!isUnlocked(req.user!)) return { folder: HIVEMIND_LORA_DIR, loras: all.filter((l) => lockedLoraVisible(l.file)), unlocked: false };
+      // Unlocked: every other LoRA on ComfyUI too (ones HiveMind did not put there), from its own list.
+      const every = await listImageModels(req.user!, getChatModelSettings(req.user!.id).images.providerId)
+        .then((m) => m.loras)
+        .catch(() => [] as string[]);
+      const others = every.filter((n) => !/^HiveMind[\\/]/i.test(n));
+      return { folder: HIVEMIND_LORA_DIR, loras: all, others, unlocked: true };
     } catch (e) {
       return reply.code(502).send({ error: (e as Error).message });
     }
@@ -71,14 +84,16 @@ export function chatSettingsRoutes(app: FastifyInstance) {
   const shownCard = <T extends { examples: { nsfw?: boolean }[] }>(c: T, unlocked: boolean): T => (unlocked ? c : { ...c, examples: c.examples.filter((e) => !e.nsfw) });
   app.get('/api/chat/lora-cards', { preHandler: requireUser }, async (req) => {
     const unlocked = unlockedFor(req);
-    return { cards: listCards(req.user!.id).map((c) => shownCard(c, unlocked)) };
+    return { cards: listCards(req.user!.id, unlocked).map((c) => shownCard(c, unlocked)) };
   });
   app.post('/api/chat/lora-cards/read', { preHandler: requireUser }, async (req, reply) => {
     const name = String(((req.body ?? {}) as { name?: unknown }).name ?? '').trim().slice(0, 300);
     if (!name) return reply.code(400).send({ error: 'name is required' });
     const unlocked = unlockedFor(req);
+    if (!unlocked && cardHidden(req.user!.id, name)) return reply.code(404).send({ error: 'No card for this LoRA' });
     try {
       const card = await loraCardFor(req.user!.id, name, {
+        hidden: unlocked,
         comfyUrl: baseUrlOf(getChatModelSettings(req.user!.id).images.providerId),
         key: civitaiKey(req.user!.id),
         sfw: !unlocked,
@@ -93,12 +108,15 @@ export function chatSettingsRoutes(app: FastifyInstance) {
   });
   app.put('/api/chat/lora-cards', { preHandler: requireUser }, async (req, reply) => {
     const b = (req.body ?? {}) as { name?: unknown; triggers?: unknown };
+    if (!unlockedFor(req) && cardHidden(req.user!.id, String(b.name ?? ''))) return reply.code(404).send({ error: 'No card for this LoRA' });
     const card = setCardTriggers(req.user!.id, String(b.name ?? ''), String(b.triggers ?? '').slice(0, 4000));
     if (!card) return reply.code(404).send({ error: 'No card for this LoRA' });
     return { card: shownCard(card, unlockedFor(req)) };
   });
   app.delete('/api/chat/lora-cards', { preHandler: requireUser }, async (req) => {
-    deleteCard(req.user!.id, String((req.query as { name?: string }).name ?? ''));
+    const name = String((req.query as { name?: string }).name ?? '');
+    if (!unlockedFor(req) && cardHidden(req.user!.id, name)) return { ok: true };
+    deleteCard(req.user!.id, name);
     return { ok: true };
   });
 

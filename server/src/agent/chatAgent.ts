@@ -266,7 +266,7 @@ export interface ChatAgentDeps {
   /** ComfyUI lets go of the GPU after a picture job. */
   releaseImages?(ownerId: string): Promise<void>;
   /** Checkpoints and LoRAs with each LoRA's base family and trigger words (to pick the LoRA that fits a request). */
-  imageCatalog?(ownerId: string, request: string): Promise<{ checkpoints: string[]; unets?: string[]; clips?: string[]; vaes?: string[]; loras: import('./picturePlan.js').LoraEntry[] }>;
+  imageCatalog?(ownerId: string, request: string, hidden?: boolean): Promise<{ checkpoints: string[]; unets?: string[]; clips?: string[]; vaes?: string[]; loras: import('./picturePlan.js').LoraEntry[] }>;
   /** Find a LoRA for a character/style on Civitai / Hugging Face and put it in ComfyUI (undefined: nothing fits). */
   downloadLora?(ownerId: string, o: { subject: string; family: import('./picturePlan.js').Family; sfw: boolean; signal: AbortSignal }): Promise<import('./loraDownload.js').DownloadedLora | undefined>;
   /**
@@ -283,13 +283,13 @@ export interface ChatAgentDeps {
     referenceFiles?(ownerId: string, chat: Chat): string[];
   };
   /** The checkpoints and LoRAs on ComfyUI the owner may use (for the agent's list_image_models tool). */
-  imageModels?(ownerId: string): Promise<{ checkpoints: string[]; loras: string[] }>;
+  imageModels?(ownerId: string, hidden?: boolean): Promise<{ checkpoints: string[]; loras: string[] }>;
   /** Remembers models whose tool calls never arrive, across restarts (R46: dated entries; old plain names are re-tested). */
   noTools?: { load(): unknown[]; save(entries: NoToolsEntry[]): void };
   /** R46: a tiny test tool call before a model is listed as "cannot call tools" (default: one call through stream). */
   probeTools?(ownerId: string, model: string, o: { think?: boolean | 'high'; signal?: AbortSignal }): Promise<boolean | undefined>;
   /** A LoRA's base model and trigger words. */
-  loraInfo?(ownerId: string, name: string): Promise<string>;
+  loraInfo?(ownerId: string, name: string, hidden?: boolean): Promise<string>;
   /** R74: a LoRA's Civitai card (trigger words, weight, examples), cached; undefined when it has no Civitai page. */
   loraCard?(ownerId: string, name: string, o: { sfw: boolean; versionId?: number; modelId?: number; signal?: AbortSignal }): Promise<import('./loraCard.js').LoraCard | undefined>;
   designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
@@ -2650,7 +2650,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
   const nameVagueModels = async (options: string[]): Promise<string[]> => {
     if (!options.some((o) => VAGUE_MODEL_SWITCH.test(o))) return options;
     if (pictureRetry) return options.map((o) => (VAGUE_MODEL_SWITCH.test(o) ? retryButton(pictureRetry?.styles ?? []) : o));
-    const installed = deps.imageModels ? await deps.imageModels(ownerId).then((m) => m.checkpoints).catch(() => [] as string[]) : [];
+    const installed = deps.imageModels ? await deps.imageModels(ownerId, lock === 'unlocked').then((m) => m.checkpoints).catch(() => [] as string[]) : [];
     const names = modelChoiceNames({ fitting: lastFits.map((c) => c.model), installed });
     return options.map((o) => nameModels(o, names));
   };
@@ -3087,7 +3087,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // attached picture or a known preference: no question, straight to the pictures.
     if (!input.job && !cont && !asked && !keepGoing && !lastAsked && !retry && (plan.action === 'images' || (picturesOnlyAsk(text) && /\b(pictures?|images?|draw|drawing|photos?)\b/i.test(text))) && !chatPictures.length && !pictures.length && !ctx.skills.length) {
       const said = [...input.history.filter((m) => m.role === 'user').slice(-8).map((m) => m.text ?? ''), text].join('\n');
-      const cat = deps.imageCatalog ? await deps.imageCatalog(ownerId, text).catch(() => undefined) : undefined;
+      const cat = deps.imageCatalog ? await deps.imageCatalog(ownerId, text, lock === 'unlocked').catch(() => undefined) : undefined;
       const known = cat ? bestPref(parsePrefs(prefText()), { subject: namedSubject(text), installed: cat.checkpoints, ...(askedLook(text) && { style: askedLook(text) }) }) : parsePrefs(prefText()).length > 0;
       const open = !STYLE_SET.test(said) && !PICK_FOR_ME.test(said) && !SELF_WORK.test(text) && !(cat && modelNamedIn(said, cat.checkpoints));
       if (open && !known) {
@@ -3825,7 +3825,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const turnChoice = (): Promise<TurnChoice> =>
       (choiceMemo ??= (async (): Promise<TurnChoice> => {
         const kept = keptRecipe ? styleOfRecipe(keptRecipe) : undefined;
-        const cat = deps.imageCatalog ? await deps.imageCatalog(ownerId, workText.slice(0, 4000)).catch(() => undefined) : undefined;
+        const cat = deps.imageCatalog ? await deps.imageCatalog(ownerId, workText.slice(0, 4000), lock === 'unlocked').catch(() => undefined) : undefined;
         if (!cat) return pictureChoice({ kept });
         const lastUser = input.history.filter((m) => m.role === 'user').slice(-1).map((m) => m.text ?? '');
         const asked = (chosenModel && findModel(chosenModel, cat.checkpoints)) || latestNamedModel([workText, ...lastUser], cat.checkpoints);
@@ -3839,7 +3839,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       o: { reference?: boolean; given?: import('./chatImages.js').PictureStyle; givenWhy?: GivenWhy; note: (t: string, warn?: boolean) => void; subjects?: string[] },
     ): Promise<(PictureCandidates & { given?: import('./chatImages.js').PictureStyle; charTriggers?: string[] }) | undefined> => {
       if (!deps.imageCatalog) return undefined;
-      const cat = await deps.imageCatalog(ownerId, request).catch(() => undefined);
+      const cat = await deps.imageCatalog(ownerId, request, lock === 'unlocked').catch(() => undefined);
       if (!cat) return undefined;
       catalogLoras = cat.loras.map((l) => l.name);
       const named = namedSubject(request) ?? loraSubject(request, cat.loras.map((l) => l.name));
@@ -3980,6 +3980,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R79: a given model may carry a LoRA for each character (givenOut).
       o.note(`🎨 ${givenOut ? `${styleLabel(givenOut)} — ${givenWhyText(o.givenWhy)}` : auto.note}${auto.list.length > 1 ? ` (if it fails: ${auto.list.slice(1, 3).map(styleLabel).join(', ')})` : ''}`);
       if (auto.list.length) lastFits = auto.list;
+      // R101: the preferred picture model is the user's choice: drawing with another one is always said, with why.
+      const drawsWith = (givenOut ?? auto.list[0] ?? auto.style)?.model;
+      const prefFile = im?.preferred ? findModel(im.preferred, cat.checkpoints) : undefined;
+      if (drawsWith && prefFile && !askedM && drawsWith !== prefFile && (givenOut ?? auto.list[0] ?? auto.style)?.arch !== 'flux2')
+        o.note(`⚠ Not your preferred picture model (${prefFile.split(/[\\/]/).pop()}): ${drawsWith.split(/[\\/]/).pop()} draws this — ${givenOut ? givenWhyText(o.givenWhy) : auto.note}`, true);
+      else if ((givenOut ?? auto.list[0] ?? auto.style)?.arch === 'flux2' && prefFile && !askedM)
+        o.note(`⚠ Not your preferred picture model (${prefFile.split(/[\\/]/).pop()}): FLUX.2 draws this — ${givenOut ? givenWhyText(o.givenWhy) : auto.note}`, true);
       if (charTriggers.length && !o.given) auto = { ...auto, triggers: [...new Set([...auto.triggers, ...charTriggers])] };
       return { ...auto, ...(givenOut !== o.given && { given: givenOut }), ...(charTriggers.length && { charTriggers }) };
     };
@@ -4502,7 +4509,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                   },
                 },
                 label: (a: Record<string, unknown>) => `Looking for picture models${a.search ? ` (${String(a.search)})` : ''}`,
-                run: async (a: Record<string, unknown>) => ({ text: imageModelList(await deps.imageModels!(ownerId), String(a.search ?? '')) }),
+                run: async (a: Record<string, unknown>) => ({ text: imageModelList(await deps.imageModels!(ownerId, !sfw), String(a.search ?? '')) }),
               },
             ]
           : []),
@@ -4519,7 +4526,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 },
                 label: (a: Record<string, unknown>) => `Reading LoRA ${String(a.name ?? '').split('/').pop()}`,
                 run: async (a: Record<string, unknown>) => {
-                  const text = await deps.loraInfo!(ownerId, String(a.name ?? '').trim());
+                  const text = await deps.loraInfo!(ownerId, String(a.name ?? '').trim(), !sfw);
                   // R74: its Civitai card too (all trigger words, weight, example prompts and settings).
                   const name = text.split('\n')[0];
                   const card = deps.loraCard ? await deps.loraCard(ownerId, name, { sfw, signal }).catch(() => undefined) : undefined;

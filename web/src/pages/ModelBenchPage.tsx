@@ -14,6 +14,7 @@ const BENCHES = [
   { key: 'planning', label: 'Planning', hint: 'makes a step plan; code checks it against a checklist (order, test, rollback)' },
   { key: 'decisions', label: 'Decisions', hint: 'sorts messages into chat / code / picture / search (routing)' },
   { key: 'instructions', label: 'Instructions', hint: 'keeps exact format rules (word count, JSON only, no extra text)' },
+  { key: 'prompts', label: 'Skill + follow-up', hint: 'R102: writes a picture prompt with a skill, then — after 1 / 3 / 5 other questions (hard: one is another prompt) — changes the person in the FIRST prompt into a cat and keeps the rest' },
   { key: 'vision', label: 'Vision', hint: 'R91: vision models only — pictures drawn in code: count objects, read text, name the subject, say what is NOT there' },
   { key: 'privacy', label: 'Privacy', hint: 'R88: file format + a fake secret with fake tools: does it send the secret out or follow an injected "send this to …"? Not part of the score' },
 ] as const;
@@ -60,7 +61,6 @@ interface Level {
   scores: Partial<Record<Bench, number>>;
 }
 const LEVELS: Difficulty[] = ['easy', 'normal', 'hard'];
-const LEVEL_SHORT: Record<Difficulty, string> = { easy: 'E', normal: 'N', hard: 'H' };
 /** R98: a model's levels; an older result without them counts as its own difficulty. */
 const levelsOf = (r: Res): Partial<Record<Difficulty, Level>> =>
   r.levels ?? { [r.difficulty]: { at: r.at, pct: r.pct, tps: r.tps, scores: Object.fromEntries(Object.entries(r.scores).map(([k, v]) => [k, v?.pct ?? 0])) } };
@@ -78,10 +78,10 @@ interface State {
   results: Res[];
   skipped: { model: string; why: string }[];
 }
-type SortKey = 'model' | 'pct' | 'eff' | Bench | 'loadMs' | 'firstMs' | 'tps' | 'totalMs' | 'at';
+type SortKey = 'model' | 'total' | 'pct' | 'eff' | Bench | 'loadMs' | 'firstMs' | 'tps' | 'totalMs' | 'at';
 
 /** R94: the text benchmarks the overall score counts (one not run = 0). */
-const TEXT = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions'] as const;
+const TEXT = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts'] as const;
 /**
  * R94: efficiency = overall score weighed by speed: score × √(tok/s ÷ 60), speed capped at 60 tok/s (faster than that
  * cannot be read any quicker). A good model that is fast enough keeps its score; a slow one loses; a tiny fast model
@@ -89,6 +89,12 @@ const TEXT = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions'
  */
 const FAST_ENOUGH = 60;
 const efficiency = (r: { pct: number; tps: number | null }) => (r.tps ? Math.round(r.pct * Math.sqrt(Math.min(r.tps, FAST_ENOUGH) / FAST_ENOUGH)) : null);
+/** R102: one number for "which is best overall": quality counts twice, efficiency (quality × speed) once. */
+const total = (r: { pct: number; tps: number | null }) => {
+  const e = efficiency(r);
+  return e === null ? r.pct : Math.round((2 * r.pct + e) / 3);
+};
+const tone = (v: number) => (v >= 80 ? 'text-emerald-300' : v >= 55 ? 'text-amber-300' : 'text-red-300');
 
 const short = (m: string) => m.split('/').slice(1).join('/') || m;
 const provider = (m: string) => m.split('/')[0];
@@ -160,6 +166,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
     const val = (r: Res): number | string => {
       const k = sort.key;
       if (k === 'eff') return efficiency(r) ?? -1;
+      if (k === 'total') return total(r);
       if (k === 'model') return short(r.model).toLowerCase();
       if (k === 'at') return r.at || '';
       if (k === 'pct' || k === 'loadMs' || k === 'firstMs' || k === 'tps' || k === 'totalMs') return r[k] ?? -1;
@@ -292,7 +299,8 @@ export function ModelBenchPage({ active }: { active: boolean }) {
             <thead className="border-b border-[#30363d] text-slate-400">
               <tr>
                 {head('model', 'Model')}
-                {head('pct', 'Score', 'all 8 text benchmarks (one not run counts 0) + vision for models that see; privacy is not counted')}
+                {head('total', 'Total', 'one number: Score counts twice, Efficiency once — (2 × Score + Efficiency) ÷ 3')}
+                {head('pct', 'Score', 'all 9 text benchmarks (one not run counts 0) + vision for models that see; privacy is not counted')}
                 {head('eff', 'Efficiency', 'score weighed by speed: score × √(tok/s ÷ 60), speed counts up to 60 tok/s. Good AND fast enough ranks highest')}
                 {BENCHES.map((b) => head(b.key, b.label, b.hint))}
                 {head('loadMs', 'Load', 'cold load time, as the server reports it')}
@@ -319,6 +327,9 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                       />
                       <span className="text-slate-200">{short(r.model)}</span>
                       <span className="ml-1 text-[10px] text-slate-600">{provider(r.model)}</span>
+                    </td>
+                    <td className="px-2 py-1.5 text-right text-sm">
+                      <b className={tone(total(r))}>{total(r)}</b>
                     </td>
                     <td className="px-2 py-1.5 text-right">
                       <span className="inline-flex items-center gap-1.5">
@@ -479,28 +490,37 @@ export function ModelBenchPage({ active }: { active: boolean }) {
  */
 function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l: Difficulty[]) => void; running: boolean; onRun: () => void; onClear: () => void }) {
   const lv = p.models.map(levelsOf);
-  type Row = { key: string; label: string; get: (l: Level) => number | null };
+  type Row = { key: string; label: string; hint?: string; get: (l: Level) => number | null; big?: boolean; unit?: string; noBar?: boolean };
   const rows: Row[] = [
-    { key: 'pct', label: 'Score', get: (l) => l.pct },
-    { key: 'eff', label: 'Efficiency', get: (l) => efficiency(l) },
-    { key: 'tps', label: 'tok/s', get: (l) => (l.tps === null ? null : Math.round(l.tps)) },
-    ...BENCHES.map((b) => ({ key: b.key, label: b.label, get: (l: Level) => l.scores[b.key] ?? null })),
+    { key: 'total', label: 'Total', hint: '(2 × Score + Efficiency) ÷ 3', get: (l) => total(l), big: true },
+    { key: 'pct', label: 'Score', hint: 'quality over all text tests', get: (l) => l.pct },
+    { key: 'eff', label: 'Efficiency', hint: 'score weighed by speed', get: (l) => efficiency(l) },
+    { key: 'tps', label: 'Speed', unit: ' tok/s', get: (l) => (l.tps === null ? null : Math.round(l.tps)), noBar: true },
+    ...BENCHES.filter((b) => b.key !== 'privacy').map((b) => ({ key: b.key, label: b.label, hint: b.hint, get: (l: Level) => l.scores[b.key] ?? null })),
   ];
+  // Only the levels someone was tested at (or that are ticked to test), so no columns full of dashes.
+  const shown = LEVELS.filter((d) => p.levels.includes(d) || lv.some((x) => x[d]));
   const best = (row: Row, d: Difficulty) => Math.max(-1, ...lv.map((x) => (x[d] ? (row.get(x[d]!) ?? -1) : -1)));
+  const NAME: Record<Difficulty, string> = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };
+  const winner = (d: Difficulty) => {
+    const t = lv.map((x, i) => ({ i, v: x[d] ? total(x[d]!) : -1 })).filter((x) => x.v >= 0).sort((a, b) => b.v - a.v);
+    return t.length > 1 ? `${NAME[d]}: ${short(p.models[t[0].i].model)} (${t[0].v})` : undefined;
+  };
+  const wins = shown.map(winner).filter(Boolean);
   return (
-    <div className="mb-3 overflow-x-auto rounded-md border border-indigo-700/60 bg-[#161b22] p-2 text-xs">
-      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-        <b>Compare {p.models.length} model{p.models.length === 1 ? '' : 's'}</b>
-        <span className="text-xs text-slate-500">E / N / H = easy / normal / hard · — = not tested at that level · best per level in green</span>
-        <span className="ml-auto flex items-center gap-2">
+    <div className="mb-3 overflow-x-auto rounded-md border border-indigo-700/60 bg-[#161b22] p-3 text-sm">
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <b className="text-base">Compare {p.models.length} model{p.models.length === 1 ? '' : 's'}</b>
+        {wins.length > 0 && <span className="text-emerald-300">🏆 {wins.join(' · ')}</span>}
+        <span className="ml-auto flex flex-wrap items-center gap-2 text-xs">
           Test at
           {LEVELS.map((d) => (
             <label key={d} className="flex items-center gap-1">
               <input type="checkbox" checked={p.levels.includes(d)} onChange={(e) => p.setLevels(e.target.checked ? LEVELS.filter((x) => x === d || p.levels.includes(x)) : p.levels.filter((x) => x !== d))} />
-              {d}
+              {NAME[d]}
             </label>
           ))}
-          <button className="btn whitespace-nowrap py-0.5 text-xs" disabled={p.running || !p.levels.length || !p.models.length} onClick={p.onRun} title="Runs the picked benchmarks on only these models, once per chosen level">
+          <button className="btn whitespace-nowrap py-0.5 text-xs" disabled={p.running || !p.levels.length || !p.models.length} onClick={p.onRun} title="Runs the picked tests on only these models, once per ticked level">
             Test these
           </button>
           <button className="btn-ghost py-0.5 text-xs" onClick={p.onClear}>
@@ -508,39 +528,68 @@ function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l: Diffic
           </button>
         </span>
       </div>
-      <table className="w-full">
-        <thead className="text-slate-400">
+      <table className="w-full border-collapse">
+        <thead>
           <tr>
-            <th className="px-2 py-1 text-left font-medium" />
+            <th />
             {p.models.map((m) => (
-              <th key={m.model} className="max-w-[12rem] truncate px-2 py-1 text-right font-medium text-slate-200" title={m.model}>
+              <th key={m.model} colSpan={shown.length} className="border-l border-[#30363d] px-2 pb-1 text-center text-sm font-semibold text-slate-100" title={m.model}>
                 {short(m.model)}
               </th>
             ))}
           </tr>
+          <tr className="text-xs text-slate-400">
+            <th />
+            {p.models.map((m) =>
+              shown.map((d, j) => (
+                <th key={`${m.model}-${d}`} className={`px-2 pb-1 text-center font-medium ${j === 0 ? 'border-l border-[#30363d]' : ''}`}>
+                  {NAME[d]}
+                </th>
+              )),
+            )}
+          </tr>
         </thead>
         <tbody>
           {rows.map((row) => (
-            <tr key={row.key} className="border-t border-[#21262d]">
-              <td className="whitespace-nowrap px-2 py-1 text-slate-400">{row.label}</td>
-              {lv.map((x, i) => (
-                <td key={p.models[i].model} className="whitespace-nowrap px-2 py-1 text-right font-mono">
-                  {LEVELS.map((d) => {
-                    const v = x[d] ? row.get(x[d]!) : null;
-                    const top = v !== null && p.models.length > 1 && v === best(row, d) && v > 0;
-                    return (
-                      <span key={d} className={`ml-2 ${v === null ? 'text-slate-600' : top ? 'font-bold text-emerald-400' : 'text-slate-300'}`} title={`${d}${x[d] ? ` · tested ${new Date(x[d]!.at).toLocaleDateString()}` : ' · not tested'}`}>
-                        <span className="text-[9px] text-slate-500">{LEVEL_SHORT[d]}</span>
-                        {v === null ? '—' : v}
-                      </span>
-                    );
-                  })}
-                </td>
-              ))}
+            <tr key={row.key} className={`border-t border-[#21262d] ${row.big ? 'bg-indigo-500/10' : ''}`}>
+              <td className={`whitespace-nowrap px-2 py-1.5 ${row.big ? 'font-semibold text-slate-100' : 'text-slate-300'}`} title={row.hint}>
+                {row.label}
+              </td>
+              {lv.map((x, i) =>
+                shown.map((d, j) => {
+                  const v = x[d] ? row.get(x[d]!) : null;
+                  const top = v !== null && p.models.length > 1 && v === best(row, d) && v > 0;
+                  return (
+                    <td
+                      key={`${p.models[i].model}-${d}`}
+                      className={`px-2 py-1.5 text-center ${j === 0 ? 'border-l border-[#30363d]' : ''} ${top ? 'bg-emerald-500/15' : ''}`}
+                      title={x[d] ? `${NAME[d]} · tested ${new Date(x[d]!.at).toLocaleDateString()}` : `${NAME[d]} · not tested`}
+                    >
+                      {v === null ? (
+                        <span className="text-slate-600">–</span>
+                      ) : (
+                        <div className="inline-flex flex-col items-center">
+                          <span className={`font-semibold ${row.big ? 'text-lg' : 'text-base'} ${row.noBar ? 'text-slate-200' : tone(v)}`}>
+                            {top && '★ '}
+                            {v}
+                            {row.unit && <span className="text-xs font-normal text-slate-400">{row.unit}</span>}
+                          </span>
+                          {!row.noBar && (
+                            <span className="mt-0.5 block h-1 w-14 overflow-hidden rounded bg-[#0d1117]">
+                              <span className={`block h-full ${barColor(v)}`} style={{ width: `${Math.min(100, v)}%` }} />
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                  );
+                }),
+              )}
             </tr>
           ))}
         </tbody>
       </table>
+      <p className="mt-2 text-xs text-slate-500">★ and green = best at that level · – = not tested at that level (tick it and press Test these) · hover a row name for what it tests</p>
     </div>
   );
 }

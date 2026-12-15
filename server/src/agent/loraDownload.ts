@@ -143,6 +143,14 @@ export function isSafetensors(path: string): boolean {
 
 /** The subfolder of ComfyUI's loras folder every LoRA HiveMind downloads goes into (easy to find and manage). */
 export const HIVEMIND_LORA_DIR = 'HiveMind';
+/** R101: LoRAs fetched for a hidden (unlocked) chat: only listed while unlocked. */
+export const HIDDEN_LORA_DIR = 'HiveMind/Hidden';
+
+/** R101: shown while locked: only what HiveMind itself put in loras/HiveMind/ for normal chats. */
+export const lockedLoraVisible = (name: string) => {
+  const n = name.replace(/\\/g, '/');
+  return /^HiveMind\//i.test(n) && !/^HiveMind\/Hidden\//i.test(n);
+};
 
 interface LmOpts {
   fetch?: Fetch;
@@ -189,9 +197,10 @@ export async function hivemindLoras(comfyUrl: string, o: LmOpts = {}): Promise<{
  * both into `<loras root>/HiveMind/`. The Civitai POST only answers when the download is done, so HiveMind sends its own
  * download id and reads the progress meanwhile.
  */
-export async function downloadViaLoraManager(comfyUrl: string, c: Pick<LoraCandidate, 'source' | 'modelId' | 'versionId' | 'title' | 'file'>, o: LmOpts & { note?(t: string): void } = {}): Promise<{ ok: true; name?: string } | { ok: false; error: string }> {
+export async function downloadViaLoraManager(comfyUrl: string, c: Pick<LoraCandidate, 'source' | 'modelId' | 'versionId' | 'title' | 'file'>, o: LmOpts & { note?(t: string): void; folder?: string } = {}): Promise<{ ok: true; name?: string } | { ok: false; error: string }> {
   const f = o.fetch ?? fetch;
   const base = comfyUrl.replace(/\/+$/, '');
+  const dir = o.folder ?? HIVEMIND_LORA_DIR;
   let root: string;
   try {
     root = (await loraRoots(base, o))[0];
@@ -205,9 +214,9 @@ export async function downloadViaLoraManager(comfyUrl: string, c: Pick<LoraCandi
   const why = (status: number, j: { error?: string }) => `${j.error ?? `HTTP ${status}`}${status === 401 ? ' (this model needs a Civitai API key or purchase — set it in LoRA Manager)' : ''}`;
   if (c.source === 'huggingface') {
     const repo = c.title;
-    const r = await post('/api/lm/download-model-source', { platform: 'huggingface', repo, filename: c.file, model_root: root, relative_path: HIVEMIND_LORA_DIR, use_default_paths: false });
+    const r = await post('/api/lm/download-model-source', { platform: 'huggingface', repo, filename: c.file, model_root: root, relative_path: dir, use_default_paths: false });
     if (r.status >= 400 || r.j.success === false) return { ok: false, error: why(r.status, r.j) };
-    return { ok: true, name: `${HIVEMIND_LORA_DIR}/${c.file.split('/').pop()}` };
+    return { ok: true, name: `${dir}/${c.file.split('/').pop()}` };
   }
   if (!c.modelId && !c.versionId) return { ok: false, error: 'no Civitai id to download' };
   const id = `hivemind-${c.versionId ?? c.modelId}-${Date.now().toString(36)}`;
@@ -215,7 +224,7 @@ export async function downloadViaLoraManager(comfyUrl: string, c: Pick<LoraCandi
     ...(c.modelId && { model_id: c.modelId }),
     ...(c.versionId && { model_version_id: c.versionId }),
     model_root: root,
-    relative_path: HIVEMIND_LORA_DIR,
+    relative_path: dir,
     use_default_paths: false,
     download_id: id,
   });
@@ -273,9 +282,9 @@ export async function findAndDownloadLora(o: {
   const errors: string[] = [];
   // The best one first; when LoRA Manager refuses it (paid, early access, gone), the next one.
   for (const best of ranked.slice(0, 3)) {
-    const r = await downloadViaLoraManager(o.comfyUrl, best, { fetch: f, ...(o.signal && { signal: o.signal }), ...(o.note && { note: o.note }) });
+    const r = await downloadViaLoraManager(o.comfyUrl, best, { folder: o.sfw ? HIVEMIND_LORA_DIR : HIDDEN_LORA_DIR, fetch: f, ...(o.signal && { signal: o.signal }), ...(o.note && { note: o.note }) });
     if (r.ok) {
-      const file = r.name ?? `${HIVEMIND_LORA_DIR}/${best.file}`;
+      const file = r.name ?? `${o.sfw ? HIVEMIND_LORA_DIR : HIDDEN_LORA_DIR}/${best.file}`;
       return { name: file, page: best.page, sizeBytes: best.sizeBytes ?? 0, triggers: best.triggers, family: best.family, source: best.source, ...(best.modelId && { modelId: best.modelId }), ...(best.versionId && { versionId: best.versionId }) };
     }
     errors.push(`${best.page}: ${r.error}`);

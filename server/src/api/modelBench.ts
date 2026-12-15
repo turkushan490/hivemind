@@ -2,7 +2,7 @@
 // See agent/modelBench.ts.
 import type { FastifyInstance } from 'fastify';
 import { requireAdmin, requireUser } from './auth.js';
-import { getBench, nightlyBenchOn, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
+import { continueBench, getBench, nightlyBenchOn, pauseBench, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { comfyNodeReview, HOST_NET_CMD } from '../agent/modelPrivacy.js';
 import { usableRows } from './providers.js';
 
@@ -24,5 +24,8 @@ export function modelBenchRoutes(app: FastifyInstance) {
     );
     return { comfy, hostCmd: HOST_NET_CMD };
   });
+  // R105: pause after the current test; continue with the models left (also after a restart).
+  app.post('/api/models/bench/pause', { preHandler: requireUser }, async () => pauseBench());
+  app.post('/api/models/bench/continue', { preHandler: requireUser }, async (req) => continueBench(req.user!));
   app.post('/api/models/bench/stop', { preHandler: requireUser }, async () => stopBench());
 }

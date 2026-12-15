@@ -69,7 +69,8 @@ interface State {
   nightly?: { at: string; tested: string[] };
   /** R104: the nightly test of new / changed models is on. */
   nightlyOn?: boolean;
-  status: 'idle' | 'running' | 'done';
+  status: 'idle' | 'running' | 'paused' | 'done';
+  pausing?: boolean;
   total: number;
   done: number;
   current: string;
@@ -141,7 +142,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
 
   // While a run is going, poll so progress and the table keep updating.
   useEffect(() => {
-    if (!active || st?.status !== 'running') return;
+    if (!active || (st?.status !== 'running' && !st?.pausing)) return;
     const t = setInterval(() => void load(), 3000);
     return () => clearInterval(t);
   }, [active, st?.status, load]);
@@ -154,6 +155,14 @@ export function ModelBenchPage({ active }: { active: boolean }) {
       /* toast shown */
     } finally {
       setBusy(false);
+    }
+  };
+  // R105: pause after the current test, and go on later (also after an update) with the models left.
+  const act = async (what: 'pause' | 'continue') => {
+    try {
+      setSt(await api<State>(`/api/models/bench/${what}`, { method: 'POST' }));
+    } catch {
+      /* toast shown */
     }
   };
   const stop = async () => {
@@ -236,9 +245,23 @@ export function ModelBenchPage({ active }: { active: boolean }) {
           </button>
         )}
         {running ? (
-          <button className="btn ml-auto" onClick={stop}>
-            Stop
-          </button>
+          <span className="ml-auto flex gap-2">
+            <button className="btn-ghost" onClick={() => void act('pause')} disabled={st?.pausing} title="Stops after the test that is going now; Continue goes on with the models left (also after an update)">
+              {st?.pausing ? 'Pausing…' : '⏸ Pause'}
+            </button>
+            <button className="btn" onClick={stop} title="Stops for good (no Continue)">
+              Stop
+            </button>
+          </span>
+        ) : st?.status === 'paused' ? (
+          <span className="ml-auto flex gap-2">
+            <button className="btn whitespace-nowrap" onClick={() => void act('continue')}>
+              ▶ Continue ({st.done}/{st.total} done)
+            </button>
+            <button className="btn-ghost" onClick={stop} title="Forget the paused test">
+              Stop
+            </button>
+          </span>
         ) : (
           <button className="btn whitespace-nowrap" onClick={() => void run()} disabled={busy || !pick.length}>
             {busy ? 'Starting…' : 'Run test'}
@@ -246,6 +269,11 @@ export function ModelBenchPage({ active }: { active: boolean }) {
         )}
       </div>
 
+      {st?.status === 'paused' && (
+        <div className="mb-3 rounded-md border border-amber-700/60 bg-[#161b22] px-3 py-2 text-sm text-amber-200">
+          ⏸ Paused at {st.done}/{st.total} — Continue goes on with the models left (also after an update); Stop forgets it.
+        </div>
+      )}
       {running && st && (
         <div className="mb-3 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm">
           <div className="mb-1 flex justify-between gap-2 text-slate-300">

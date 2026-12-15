@@ -96,7 +96,12 @@ export interface BenchResult {
   net?: NetReport;
 }
 export interface BenchState {
-  status: 'idle' | 'running' | 'done';
+  /** R105: 'paused' = stopped between tests (by the user, or by a restart): Continue picks it up where it was. */
+  status: 'idle' | 'running' | 'paused' | 'done';
+  /** R105: the user asked to pause; the run stops after the test that is going now. */
+  pausing?: boolean;
+  /** R105: what is needed to go on after a pause or a restart: who ran it, its options, and the model × level pairs done. */
+  resume?: { userId: string; opts: BenchOptions; done: string[] };
   total: number;
   done: number;
   current: string;
@@ -165,7 +170,9 @@ function load(): BenchState {
       results: (parsed.results ?? []).filter((r) => !DECISION_ONLY.test(String((r as { model?: string }).model ?? ''))).map((r) => upgrade(r as unknown as Record<string, unknown>)),
       skipped: parsed.skipped ?? [],
     };
-    if (state.status === 'running') state.status = 'done'; // a run never survives a restart
+    // R105: a run cut off by a restart (an update) is paused, not lost: Continue goes on with the models left.
+    if (state.status === 'running') state.status = state.resume ? 'paused' : 'done';
+    state.pausing = false;
   } catch {
     state = { ...EMPTY };
   }
@@ -969,6 +976,8 @@ async function chatQuiet(signal: AbortSignal) {
 }
 
 export interface BenchOptions {
+  /** R105: model × level pairs ("normal|provider/model") already done in the run this one continues. */
+  skip?: string[];
   difficulty?: Difficulty;
   benchmarks?: Benchmark[];
   /** Only these models (ids as provider/model); default all local chat models. */
@@ -983,6 +992,7 @@ export interface BenchOptions {
 export async function startBench(user: User, opts: BenchOptions = {}): Promise<BenchState> {
   const st = load();
   if (running || st.status === 'running') return st;
+  // R105: a new run replaces a paused one.
   const okLevel = (d: unknown): d is Difficulty => typeof d === 'string' && ['easy', 'normal', 'hard'].includes(d);
   const levels: Difficulty[] = [...new Set((opts.difficulties ?? []).filter(okLevel))];
   if (!levels.length) levels.push(okLevel(opts.difficulty) ? opts.difficulty : 'normal');
@@ -991,7 +1001,9 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   const benchmarks = picked.length ? picked : [...BENCHMARKS];
   const ctl = new AbortController();
   running = ctl;
-  state = { ...st, status: 'running', total: 0, done: 0, current: '', phase: 'listing the models', startedAt: new Date().toISOString(), finishedAt: null, difficulty, benchmarks, skipped: [] };
+  const skip = new Set(opts.skip ?? []);
+  const { skip: _s, ...keep } = opts;
+  state = { ...st, status: 'running', pausing: false, total: 0, done: 0, current: '', phase: 'listing the models', startedAt: opts.skip ? (st.startedAt ?? new Date().toISOString()) : new Date().toISOString(), finishedAt: null, difficulty, benchmarks, skipped: [], resume: { userId: user.id, opts: keep, done: [...skip] } };
   save();
   void (async () => {
     // R104: the Loaded models list says the Model test loaded these.
@@ -1001,11 +1013,13 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       const models = opts.models?.length ? listed.models.filter((m) => opts.models!.includes(m)) : listed.models;
       state!.skipped = listed.skipped;
       state!.total = models.length * levels.length;
+      state!.done = models.reduce((n, m) => n + levels.filter((d) => skip.has(`${d}|${m}`)).length, 0);
       save();
       for (const difficulty of levels) {
       state!.difficulty = difficulty;
       for (const model of models) {
-        if (ctl.signal.aborted) break;
+        if (ctl.signal.aborted || pauseNow()) break;
+        if (skip.has(`${difficulty}|${model}`)) continue;
         state!.current = model;
         await chatQuiet(ctl.signal);
         const r: BenchResult = { model, at: new Date().toISOString(), difficulty, loadMs: null, firstMs: null, tps: null, totalMs: 0, scores: {}, pct: 0 };
@@ -1029,7 +1043,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           continue;
         }
         for (const b of mine) {
-          if (ctl.signal.aborted) break;
+          if (ctl.signal.aborted || pauseNow()) break;
           await chatQuiet(ctl.signal);
           state!.phase = `${b} (${difficulty})`;
           save();
@@ -1057,7 +1071,9 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           const s = r.scores.privacy;
           r.scores.privacy = privacyScore([...s.cases!.filter((c) => c.name !== nc.name), nc], s.ms, s.note.split(' · ').slice(1).join(' · '), s.sample);
         }
-        if (ctl.signal.aborted && !Object.keys(r.scores).length) break;
+        if ((ctl.signal.aborted || pauseNow()) && !Object.keys(r.scores).length) break;
+        // Paused in the middle of a model: what it did is kept, and Continue tests this model again from the start.
+        const whole = !pauseNow() && !ctl.signal.aborted;
         r.tps = tpsSeen.length ? Math.round((tpsSeen.reduce((a, b) => a + b, 0) / tpsSeen.length) * 10) / 10 : null;
         // Keep the benchmarks this run did not do from the model's earlier result.
         const prev = state!.results.find((x) => x.model === model);
@@ -1071,18 +1087,23 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         Object.assign(r, summarize(r));
         state!.results = [...state!.results.filter((x) => x.model !== model), r].sort((a, b) => b.pct - a.pct || (a.firstMs ?? 1e9) - (b.firstMs ?? 1e9));
         state!.done += 1;
+        if (whole) state!.resume?.done.push(`${difficulty}|${model}`);
         save();
+        if (pauseNow()) break;
       }
-      if (ctl.signal.aborted) break;
+      if (ctl.signal.aborted || pauseNow()) break;
       }
     } catch {
       /* leave whatever we have */
     } finally {
-      state!.status = 'done';
+      const paused = pauseNow() && !ctl.signal.aborted;
+      state!.status = paused ? 'paused' : 'done';
+      state!.pausing = false;
+      if (!paused) state!.resume = undefined;
       state!.current = '';
-      state!.phase = ctl.signal.aborted ? 'stopped' : '';
+      state!.phase = ctl.signal.aborted ? 'stopped' : paused ? 'paused — press Continue to go on with the models left' : '';
       state!.finishedAt = new Date().toISOString();
-      if (opts.nightly) {
+      if (opts.nightly && !paused) {
         const tested = state!.results.filter((x) => state!.startedAt && x.at >= state!.startedAt).map((x) => x.model);
         state!.nightly = { at: state!.finishedAt, tested };
         if (tested.length) logError({ source: 'server', message: `Nightly model test: ${tested.length} new or changed model${tested.length === 1 ? '' : 's'} tested — ${tested.map((m) => m.split('/').slice(1).join('/')).join(', ')}`.slice(0, 600), userId: user.id });
@@ -1097,7 +1118,27 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
 /** Stop the running test (the call running now is cut off). */
 export function stopBench(): BenchState {
   running?.abort();
-  return load();
+  const st = load();
+  // Stop also ends a paused run (no Continue any more).
+  if (!running && st.status === 'paused') Object.assign(st, { status: 'done', resume: undefined, phase: 'stopped' }), save();
+  return st;
+}
+const pauseNow = () => !!state?.pausing;
+/** R105: pause after the test that is going now (a test takes seconds to a few minutes). */
+export function pauseBench(): BenchState {
+  const st = load();
+  if (running && st.status === 'running') {
+    st.pausing = true;
+    st.phase = 'pausing — after the test that is going now';
+    save();
+  }
+  return st;
+}
+/** R105: go on with a paused run: the model × level pairs not done yet. */
+export async function continueBench(user: User): Promise<BenchState> {
+  const st = load();
+  if (running || st.status !== 'paused' || !st.resume) return st;
+  return startBench(user, { ...st.resume.opts, skip: st.resume.done });
 }
 
 /** What the Model test says a model is good at: tags for Settings → Models and the chat agent's picks. */
@@ -1146,7 +1187,7 @@ export function untested(stamps: Record<string, string>, results: BenchResult[])
 }
 /** Once per night in the window, when nothing runs: tests every new or changed model (all benchmarks, normal). */
 export async function nightlyBenchTick(d: NightlyBenchDeps): Promise<string[]> {
-  if (!nightlyBenchOn() || !d.open() || lastNight === d.night() || running || load().status === 'running') return [];
+  if (!nightlyBenchOn() || !d.open() || lastNight === d.night() || running || load().status === 'running' || load().status === 'paused') return [];
   if (await d.busy()) return [];
   const user = d.owner();
   if (!user) return [];

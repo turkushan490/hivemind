@@ -1,7 +1,7 @@
 import { describe, expect, it, afterAll } from 'vitest';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HERETIC_DIR, hereticArgs, inHours, parseHours, runHeretic, trialOf, validModelSource, type HereticDeps, type HereticJob } from '../src/lab/heretic.js';
+import { HERETIC_DIR, hereticArgs, inHours, loadHereticJobs, retryHeretic, parseHours, runHeretic, trialOf, validModelSource, type HereticDeps, type HereticJob } from '../src/lab/heretic.js';
 
 const made: string[] = [];
 afterAll(() => {
@@ -166,5 +166,24 @@ describe('R96: Heretic pauses for other GPU work and keeps to its hours', () => 
     t = new Date(2026, 11, 15, 22, 30);
     await run;
     expect(j.state).toBe('done');
+  });
+});
+
+describe('R97: retry a stopped Uncensor job', () => {
+  it('runs a failed job again with the same settings', async () => {
+    const { deps, order } = fakes({ hereticExit: 1 });
+    const j = job();
+    await runHeretic(j, deps, new AbortController().signal);
+    expect(j.state).toBe('error');
+    loadHereticJobs();
+    const ok = fakes();
+    expect(retryHeretic(j.id, 'someone-else', ok.deps)).toBeUndefined();
+    const again = retryHeretic(j.id, 'u1', ok.deps)!;
+    expect(again.state).toBe('waiting');
+    expect(again.error).toBeUndefined();
+    for (let i = 0; i < 100 && again.state !== 'done'; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(again.state).toBe('done');
+    expect(ok.order).toContain('heretic');
+    expect(order).toContain('gpu released');
   });
 });

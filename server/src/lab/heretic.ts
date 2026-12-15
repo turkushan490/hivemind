@@ -142,6 +142,24 @@ export function setHereticHours(id: string, ownerId: string, hours: HereticHours
   return j;
 }
 
+/**
+ * R97: run a stopped job again (failed, cancelled or interrupted), same settings. When it got as far as a checkpoint,
+ * it goes on from there instead of starting over.
+ */
+export function retryHeretic(id: string, ownerId: string, deps: HereticDeps): HereticJob | undefined {
+  const j = jobs.get(id);
+  if (!j || j.ownerId !== ownerId) return undefined;
+  if (ACTIVE.includes(j.state) || j.state === 'done') throw Object.assign(new Error('This job is not stopped'), { statusCode: 409 });
+  if (activeHereticJobs().length) throw Object.assign(new Error('An uncensor job is already running — one at a time (it needs the whole GPU).'), { statusCode: 409 });
+  const ckpt = join(dirOf(j.id), 'checkpoints');
+  const resume = existsSync(ckpt) && readdirSync(ckpt).length > 0;
+  set(j, { state: 'waiting', note: resume ? 'Trying again — it goes on from its checkpoint…' : 'Trying again…', error: undefined, endedAt: undefined, pausedWhy: undefined });
+  const abort = new AbortController();
+  aborts.set(j.id, abort);
+  void runHeretic(j, deps, abort.signal, resume).finally(() => aborts.delete(j.id));
+  return j;
+}
+
 /** R96: go on with a job loaded by loadHereticJobs (its checkpoint continues). */
 export function resumeHeretic(j: HereticJob, deps: HereticDeps) {
   const abort = new AbortController();

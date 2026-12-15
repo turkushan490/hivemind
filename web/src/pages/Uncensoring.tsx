@@ -326,6 +326,19 @@ export function Uncensoring({ active }: { active: boolean }) {
               <a className="ml-auto text-xs text-slate-400 hover:underline" href={`/api/heretic/${j.id}/log`} target="_blank" rel="noreferrer">
                 Log
               </a>
+              <button
+                className="btn px-2 py-0.5 text-xs"
+                disabled={running.length > 0}
+                title={running.length ? 'Another uncensor job is running — one at a time' : 'Run it again with the same settings (from its checkpoint when it got that far)'}
+                onClick={() =>
+                  void api(`/api/heretic/${j.id}/retry`, { method: 'POST' }).then(() => {
+                    toast('Trying again: it waits for a free GPU and for chats to end.', 'ok');
+                    void load();
+                  })
+                }
+              >
+                ↻ Retry
+              </button>
             </div>
           ))}
         </div>

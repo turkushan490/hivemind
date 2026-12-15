@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { containerLimitBytes } from '../colibri/engine.js';
 import { config } from '../config.js';
-import { holdHost } from '../engine/run.js';
-import { cancelHeretic, getHereticJob, hereticAvailable, hereticLog, hereticProgress, listHereticJobs, loadHereticJobs, runProcess, startHeretic, type HereticDeps } from '../lab/heretic.js';
+import { holdHost, hostWaiter } from '../engine/run.js';
+import { db } from '../db/index.js';
+import { liveRunCount } from '../events/runs.js';
+import { cancelHeretic, getHereticJob, hereticAvailable, hereticLog, hereticProgress, listHereticJobs, loadHereticJobs, parseHours, resumeHeretic, runProcess, setHereticHours, startHeretic, type HereticDeps } from '../lab/heretic.js';
 import { cachedHfModels, fitFor, hereticName, paramsOf, resolveSource, type Hardware } from '../lab/hereticSources.js';
 import { token as hfToken } from '../lab/hf.js';
 import { importGguf } from '../lab/train.js';
@@ -21,6 +23,15 @@ function hereticDeps(user: User, providerId: string): HereticDeps {
   if (!url) throw Object.assign(new Error('Pick the Ollama server the new model goes to'), { statusCode: 400 });
   return {
     chatsBusy: runningTurns,
+    // R96: what else wants the GPU while Heretic has it: a workflow run, ComfyUI (pictures, video), a job in the GPU queue.
+    busyWhy: async () => {
+      if (liveRunCount() > 0) return 'a workflow is running';
+      const { comfyQueue } = await import('../agent/chatImages.js');
+      const comfy = (db.prepare("SELECT id FROM providers WHERE kind = 'comfyui' AND enabled = 1").all() as { id: string }[]).map((p) => p.id);
+      for (const id of comfy) if (((await comfyQueue(id).catch(() => 0)) ?? 0) > 0) return 'ComfyUI is making a picture or video';
+      const waiter = hostWaiter((await t.resolve(providerId)).hostKey);
+      return waiter ? `${waiter} needs the GPU` : undefined;
+    },
     holdGpu: async (signal) => holdHost((await t.resolve(providerId)).hostKey, { signal, label: 'Uncensoring a model (Heretic)' }),
     freeGpu: async () => {
       const p = await t.resolve(providerId);
@@ -59,7 +70,15 @@ async function hfGet(url: string): Promise<unknown> {
 const gbOf = (b: number) => Math.round(b / 1e8) / 10;
 
 export function hereticRoutes(app: FastifyInstance) {
-  loadHereticJobs();
+  // R96: a job that ran until HiveMind restarted (an update) goes on where it stopped.
+  for (const j of loadHereticJobs()) {
+    try {
+      const owner = (db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(j.ownerId) as unknown as User | undefined) ?? { id: j.ownerId, username: j.owner, role: 'admin' as const };
+      resumeHeretic(j, hereticDeps(owner, j.providerId));
+    } catch {
+      /* its Ollama server is gone: it stays paused until cancelled */
+    }
+  }
 
   app.get('/api/heretic', { preHandler: requireAdmin }, async (req) => ({
     available: hereticAvailable(),
@@ -127,7 +146,7 @@ export function hereticRoutes(app: FastifyInstance) {
   app.post('/api/heretic', { preHandler: requireAdmin }, async (req) => {
     const avail = hereticAvailable();
     if (!avail.ok) throw Object.assign(new Error(avail.why), { statusCode: 501 });
-    const b = (req.body ?? {}) as { model?: string; name?: string; providerId?: string; trials?: number; fourBit?: boolean; source?: string; via?: string };
+    const b = (req.body ?? {}) as { model?: string; name?: string; providerId?: string; trials?: number; fourBit?: boolean; source?: string; via?: string; hours?: unknown };
     const user = req.user!;
     const providerId = (b.providerId || trainDepsFor(user).defaultTarget() || '').trim();
     const model = String(b.model ?? '').trim();
@@ -140,11 +159,20 @@ export function hereticRoutes(app: FastifyInstance) {
         providerId,
         trials: Number(b.trials) || 100,
         fourBit: !!b.fourBit,
+        hours: parseHours(b.hours),
         ...(b.source && { source: String(b.source) }),
         ...(b.via && { via: String(b.via) }),
       },
       hereticDeps(user, providerId),
     );
+  });
+
+  /** R96: change a job's hours ({hours: {start, end}} or {hours: null} for any time), also while it runs. */
+  app.put('/api/heretic/:id/hours', { preHandler: requireAdmin }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const j = setHereticHours(id, req.user!.id, parseHours((req.body as { hours?: unknown } | undefined)?.hours));
+    if (!j) return reply.code(404).send({ error: 'No such job' });
+    return { ...j, progress: hereticProgress(j) };
   });
 
   app.delete('/api/heretic/:id', { preHandler: requireAdmin }, async (req, reply) => {

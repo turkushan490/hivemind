@@ -43,10 +43,13 @@ interface Job {
   error?: string;
   createdAt: string;
   endedAt?: string;
+  /** R96: only works in these hours (unset: any time). */
+  hours?: { start: string; end: string };
+  pausedWhy?: string;
   progress: { pct: number; step?: string; elapsedSec?: number; etaSec?: number };
 }
 
-const ACTIVE = ['waiting', 'running', 'converting', 'importing'];
+const ACTIVE = ['waiting', 'running', 'paused', 'converting', 'importing'];
 const NAME = /^[a-z0-9][a-z0-9._-]{0,60}(:[a-z0-9][a-z0-9._-]{0,40})?$/;
 
 const duration = (s?: number) => {
@@ -55,6 +58,21 @@ const duration = (s?: number) => {
   const m = Math.floor((s % 3600) / 60);
   return h ? `${h} h ${m} min` : m ? `${m} min` : `${s} s`;
 };
+/** R96: "any time" or a from–to window (local time, may cross midnight). */
+function HoursPicker({ value, onChange }: { value?: { start: string; end: string }; onChange: (h: { start: string; end: string } | undefined) => void }) {
+  const h = value ?? { start: '22:00', end: '07:00' };
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      <label className="flex items-center gap-1" title="Only use the GPU between these times (e.g. at night). Outside them it pauses and goes on by itself.">
+        <input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked ? h : undefined)} /> Only between
+      </label>
+      <input type="time" className="input w-28" disabled={!value} value={h.start} onChange={(e) => e.target.value && onChange({ ...h, start: e.target.value })} aria-label="From" />
+      and
+      <input type="time" className="input w-28" disabled={!value} value={h.end} onChange={(e) => e.target.value && onChange({ ...h, end: e.target.value })} aria-label="Until" />
+    </span>
+  );
+}
+
 const billions = (n?: number) => (n ? `${(n / 1e9).toFixed(n < 10e9 ? 1 : 0)}B` : '');
 
 /** Open the Chat tab on a new chat with this model pinned. */
@@ -80,6 +98,7 @@ export function Uncensoring({ active }: { active: boolean }) {
   const [target, setTarget] = useState('');
   const [trials, setTrials] = useState(100);
   const [fourBit, setFourBit] = useState(false);
+  const [hours, setHours] = useState<{ start: string; end: string }>();
   const [busy, setBusy] = useState(false);
   const wasActive = useRef(new Set<string>());
 
@@ -143,7 +162,7 @@ export function Uncensoring({ active }: { active: boolean }) {
     if (!ok || !source) return;
     setBusy(true);
     try {
-      await api('/api/heretic', { body: { model: ok.repo, source: source.model, via: ok.via, name: name.trim(), providerId: target || list?.targets[0]?.id, trials, fourBit } });
+      await api('/api/heretic', { body: { model: ok.repo, source: source.model, via: ok.via, name: name.trim(), providerId: target || list?.targets[0]?.id, trials, fourBit, hours } });
       toast('Uncensoring started: it waits for a free GPU and for chats to end.', 'ok');
       setPick('');
       void load();
@@ -225,6 +244,7 @@ export function Uncensoring({ active }: { active: boolean }) {
                   <label className="flex items-center gap-1" title="Load the model in 4 bits: a quarter of the memory, for big models">
                     <input type="checkbox" checked={fourBit} onChange={(e) => setFourBit(e.target.checked)} /> 4-bit
                   </label>
+                  <HoursPicker value={hours} onChange={setHours} />
                   <button className="btn ml-auto" disabled={busy || !nameOk || !list?.targets.length}>
                     Uncensor as {name.trim() || '…'}
                   </button>
@@ -256,9 +276,19 @@ export function Uncensoring({ active }: { active: boolean }) {
               <div className="flex flex-wrap gap-x-3 text-xs text-slate-400">
                 <span>{j.progress.pct}%</span>
                 {j.progress.step && <span>Step {j.progress.step}</span>}
-                <span>{j.note}</span>
+                <span className={j.state === 'paused' ? 'text-amber-300' : ''}>
+                  {j.state === 'paused' ? '⏸ ' : ''}
+                  {j.note}
+                </span>
                 {j.progress.elapsedSec !== undefined && <span>running {duration(j.progress.elapsedSec)}</span>}
                 {j.progress.etaSec !== undefined && <span>about {duration(j.progress.etaSec)} left</span>}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                <span>Pauses by itself for chats, workflows, ComfyUI and other GPU jobs.</span>
+                <HoursPicker
+                  value={j.hours}
+                  onChange={(h) => void api(`/api/heretic/${j.id}/hours`, { method: 'PUT', body: { hours: h ?? null } }).then(load, (e: Error) => toast(e.message))}
+                />
               </div>
             </div>
           ))}

@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { config } from '../config.js';
+import { hhmm, minutesOf, validTime } from '../clock.js';
 
 export const HERETIC_DIR = join(config.dataDir, 'heretic');
 /** Heretic's own Python (its newer transformers stay out of the training stack). */
@@ -20,8 +21,13 @@ const PYTHON = () => [process.env.HERETIC_PYTHON, '/opt/heretic-venv/bin/python'
 const CONVERT_PYTHON = () => [process.env.TRAINER_PYTHON, '/opt/unsloth-venv/bin/python'].find((p) => p && existsSync(p));
 const CONVERT = () => [process.env.LLAMA_CPP_CONVERT, '/opt/unsloth/llama.cpp/convert_hf_to_gguf.py'].find((p) => p && existsSync(p));
 
-export type HereticState = 'waiting' | 'running' | 'converting' | 'importing' | 'done' | 'error' | 'cancelled' | 'interrupted';
-const ACTIVE: HereticState[] = ['waiting', 'running', 'converting', 'importing'];
+export type HereticState = 'waiting' | 'running' | 'paused' | 'converting' | 'importing' | 'done' | 'error' | 'cancelled' | 'interrupted';
+const ACTIVE: HereticState[] = ['waiting', 'running', 'paused', 'converting', 'importing'];
+/** R96: the hours a job may use the GPU (local time; 22:00–07:00 crosses midnight). */
+export interface HereticHours {
+  start: string;
+  end: string;
+}
 export interface HereticJob {
   id: string;
   ownerId: string;
@@ -43,10 +49,36 @@ export interface HereticJob {
   trial?: number;
   /** When the first trial began (for the ETA: the time per trial so far). */
   trialsStartedAt?: string;
+  /** R96: the trials done before that start (after a pause), so the pace counts only the trials since. */
+  trialBase?: number;
   createdAt: string;
   startedAt?: string;
   endedAt?: string;
   error?: string;
+  /** R96: only works in these hours (unset: any time). */
+  hours?: HereticHours;
+  /** R96: why it is paused right now (a chat, another GPU job, outside its hours). */
+  pausedWhy?: string;
+  /** R96: the last sign of life while it ran: a job that was alive shortly before a restart goes on by itself. */
+  beatAt?: string;
+}
+
+/** R96: whether a moment is inside the job's hours (always, without hours). */
+export function inHours(h: HereticHours | undefined, at: Date): boolean {
+  if (!h) return true;
+  const m = minutesOf(hhmm(at));
+  const s = minutesOf(h.start);
+  const e = minutesOf(h.end);
+  return s < e ? m >= s && m < e : m >= s || m < e;
+}
+
+/** R96: valid hours, undefined for "any time", or an error. */
+export function parseHours(h: unknown): HereticHours | undefined {
+  if (h === undefined || h === null || h === '') return undefined;
+  const o = h as { start?: unknown; end?: unknown };
+  if (!validTime(o.start) || !validTime(o.end)) throw Object.assign(new Error('Hours look like 22:00 and 07:00 (24-hour clock)'), { statusCode: 400 });
+  if (o.start === o.end) throw Object.assign(new Error('Start and end must differ'), { statusCode: 400 });
+  return { start: o.start, end: o.end };
 }
 
 /** Whether this image carries Heretic (its packages and llama.cpp's converter). */
@@ -77,18 +109,44 @@ const set = (j: HereticJob, patch: Partial<HereticJob>) => {
   save(j);
 };
 
-/** Jobs from earlier runs of the server: one that was busy when it stopped is "interrupted" (start it again). */
-export function loadHereticJobs() {
-  if (!existsSync(HERETIC_DIR)) return;
+/**
+ * Jobs from earlier runs of the server. R96: one that was alive shortly before the restart (an update) is returned,
+ * to go on where it stopped (Heretic's checkpoint keeps the trials); an older one is "interrupted".
+ */
+export function loadHereticJobs(nowMs = Date.now()): HereticJob[] {
+  const resume: HereticJob[] = [];
+  if (!existsSync(HERETIC_DIR)) return resume;
   for (const id of readdirSync(HERETIC_DIR)) {
     try {
       const j = JSON.parse(readFileSync(join(dirOf(id), 'job.json'), 'utf8')) as HereticJob;
-      if (ACTIVE.includes(j.state)) Object.assign(j, { state: 'interrupted', note: 'HiveMind restarted while it ran — start it again (it begins anew).' });
+      if (ACTIVE.includes(j.state)) {
+        const alive = j.beatAt && nowMs - Date.parse(j.beatAt) < 30 * 60_000 && !resume.length;
+        if (alive) {
+          Object.assign(j, { state: 'paused', pausedWhy: 'HiveMind restarted', note: 'HiveMind restarted — it goes on where it stopped…' });
+          resume.push(j);
+        } else Object.assign(j, { state: 'interrupted', note: 'HiveMind restarted while it ran — start it again (it begins anew).' });
+      }
       jobs.set(j.id, j);
     } catch {
       /* not a job folder */
     }
   }
+  return resume;
+}
+
+/** R96: change a job's hours (also while it runs or is paused); undefined = any time. */
+export function setHereticHours(id: string, ownerId: string, hours: HereticHours | undefined): HereticJob | undefined {
+  const j = jobs.get(id);
+  if (!j || j.ownerId !== ownerId) return undefined;
+  set(j, { hours });
+  return j;
+}
+
+/** R96: go on with a job loaded by loadHereticJobs (its checkpoint continues). */
+export function resumeHeretic(j: HereticJob, deps: HereticDeps) {
+  const abort = new AbortController();
+  aborts.set(j.id, abort);
+  void runHeretic(j, deps, abort.signal, true).finally(() => aborts.delete(j.id));
 }
 
 export const listHereticJobs = (ownerId?: string) => [...jobs.values()].filter((j) => !ownerId || j.ownerId === ownerId).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -106,6 +164,7 @@ export function hereticLog(id: string): string | undefined {
 const PHASES: Partial<Record<HereticState, [number, string]>> = {
   waiting: [1, 'Waiting for a free GPU'],
   running: [2, 'Heretic: download, then the trial search'],
+  paused: [2, 'Paused — goes on by itself'],
   converting: [3, 'Converting to GGUF'],
   importing: [4, 'Importing into Ollama'],
 };
@@ -125,8 +184,10 @@ export function hereticProgress(j: HereticJob, now = Date.now()): { pct: number;
   if (j.state === 'importing') return { pct: 96, step, elapsedSec, etaSec: 60 };
   const done = j.trial ?? 0;
   const pct = Math.round(3 + (85 * Math.min(done, j.trials)) / j.trials);
-  if (!done || !j.trialsStartedAt) return { pct, step, elapsedSec };
-  const per = (now - Date.parse(j.trialsStartedAt)) / 1000 / done;
+  if (!done || !j.trialsStartedAt || j.state === 'paused') return { pct, step, elapsedSec };
+  const since = done - (j.trialBase ?? 0);
+  if (since <= 0) return { pct, step, elapsedSec };
+  const per = (now - Date.parse(j.trialsStartedAt)) / 1000 / since;
   return { pct, step, elapsedSec, etaSec: Math.round(per * Math.max(0, j.trials - done) + tail) };
 }
 
@@ -146,6 +207,14 @@ export interface HereticDeps {
   imported?(name: string): void;
   /** Poll interval while it waits for chats to end (default 15 s). */
   pollMs?: number;
+  /**
+   * R96: what else wants the GPU right now (a workflow run, ComfyUI making a picture or video, a job waiting for the
+   * GPU lock), or undefined. While it says something, Heretic pauses (checkpoint kept) and waits.
+   */
+  busyWhy?(): Promise<string | undefined>;
+  /** R96: after a pause, everything must be quiet this long before it goes on (default 3 min). */
+  quietMs?: number;
+  now?(): Date;
   /** Which Python runs Heretic (default: /opt/heretic-venv). */
   python?: string;
   /** Which Python runs the converter (default: the training stack's). */
@@ -155,7 +224,7 @@ export interface HereticDeps {
 }
 
 /** The Heretic command line: fully non-interactive (every question it would ask is answered up front). */
-export function hereticArgs(j: Pick<HereticJob, 'model' | 'trials' | 'fourBit'>, outDir: string): string[] {
+export function hereticArgs(j: Pick<HereticJob, 'model' | 'trials' | 'fourBit'>, outDir: string, resume = false): string[] {
   return [
     '-m', 'heretic', j.model,
     '--n-trials', String(j.trials),
@@ -164,7 +233,8 @@ export function hereticArgs(j: Pick<HereticJob, 'model' | 'trials' | 'fourBit'>,
     '--device-map', 'auto',
     ...(j.fourBit ? ['--quantization', 'bnb_4bit'] : []),
     '--study-checkpoint-dir', 'checkpoints',
-    '--checkpoint-action', 'restart',
+    // R96: after a pause it goes on from its checkpoint (the trials so far are kept).
+    '--checkpoint-action', resume ? 'continue' : 'restart',
     '--trial-index', '0',
     '--export-strategy', 'merge',
     '--model-action', 'save',
@@ -179,7 +249,7 @@ export function trialOf(line: string): { n: number; of?: number } | undefined {
 }
 
 export function startHeretic(
-  o: { ownerId: string; owner: string; model: string; name: string; providerId: string; trials?: number; fourBit?: boolean; source?: string; via?: string },
+  o: { ownerId: string; owner: string; model: string; name: string; providerId: string; trials?: number; fourBit?: boolean; source?: string; via?: string; hours?: HereticHours },
   deps: HereticDeps,
 ): HereticJob {
   const model = o.model.trim();
@@ -198,6 +268,7 @@ export function startHeretic(
     providerId: o.providerId,
     trials: Math.max(10, Math.min(500, Math.round(o.trials ?? 100))),
     fourBit: !!o.fourBit,
+    ...(o.hours && { hours: o.hours }),
     state: 'waiting',
     note: 'Waiting for a free GPU…',
     createdAt: new Date().toISOString(),
@@ -218,7 +289,7 @@ export function cancelHeretic(id: string, ownerId: string): boolean {
   return true;
 }
 
-export async function runHeretic(j: HereticJob, deps: HereticDeps, signal: AbortSignal): Promise<void> {
+export async function runHeretic(j: HereticJob, deps: HereticDeps, signal: AbortSignal, resumeFirst = false): Promise<void> {
   const dir = dirOf(j.id);
   const out = join(dir, 'model');
   const lines: string[] = [];
@@ -228,17 +299,18 @@ export async function runHeretic(j: HereticJob, deps: HereticDeps, signal: Abort
     if (lines.length > 400) lines.shift();
   };
   let release: (() => void) | undefined;
+  const poll = deps.pollMs ?? 15_000;
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const beat = () => new Date().toISOString();
+  /** R96: why it may not use the GPU now (outside its hours, a chat, other GPU work), or undefined. */
+  const why = async (): Promise<string | undefined> => {
+    if (!inHours(j.hours, deps.now?.() ?? new Date())) return `outside its hours (${j.hours!.start}–${j.hours!.end})`;
+    if (deps.chatsBusy() > 0) return 'a chat is running';
+    return deps.busyWhy ? await deps.busyWhy().catch(() => undefined) : undefined;
+  };
+  const pausedNote = (w: string) => `Paused at trial ${j.trial ?? 0} of ${j.trials}: ${w}. It goes on by itself when that is over.`;
+  let resume = resumeFirst;
   try {
-    // 1. Never next to a running chat, never through ComfyUI or training: wait for both.
-    while (deps.chatsBusy() > 0 && !signal.aborted) {
-      if (j.note !== 'Waiting until no chat is running…') set(j, { note: 'Waiting until no chat is running…' });
-      await new Promise((r) => setTimeout(r, deps.pollMs ?? 15_000));
-    }
-    if (signal.aborted) return;
-    set(j, { note: 'Waiting for a free GPU…' });
-    release = await deps.holdGpu(signal);
-    await deps.freeGpu().catch(() => {});
-    set(j, { state: 'running', startedAt: new Date().toISOString(), note: `Heretic is searching (0 of ${j.trials} trials)…` });
     const python = deps.python ?? PYTHON();
     const convert = deps.convert ?? CONVERT();
     const convertPython = deps.convertPython ?? CONVERT_PYTHON() ?? python;
@@ -249,21 +321,93 @@ export async function runHeretic(j: HereticJob, deps: HereticDeps, signal: Abort
       PYTHONUNBUFFERED: '1',
       TERM: 'dumb',
     };
-    const code = await deps.run(python, hereticArgs(j, out), {
-      cwd: dir,
-      env,
-      signal,
-      onLine: (line) => {
-        log(line);
-        const t = trialOf(line);
-        if (t && t.n !== j.trial)
-          set(j, { trial: t.n, ...(!j.trialsStartedAt && { trialsStartedAt: new Date().toISOString() }), note: `Heretic is searching (trial ${t.n} of ${t.of ?? j.trials})…` });
-      },
-    });
-    // The GPU is free again as soon as Heretic is done: converting runs on the CPU.
-    release();
-    release = undefined;
-    if (signal.aborted) return;
+    let code = 0;
+    for (;;) {
+      // 1. Wait for its hours, for running chats and other GPU work (ComfyUI, a workflow, training keep their turn).
+      //    R96: after a pause everything must be quiet for a while first, so it doesn't stop and start on every message.
+      let quietSince: number | undefined;
+      for (;;) {
+        if (signal.aborted) return;
+        const w = await why();
+        if (!w) {
+          if (!resume) break;
+          quietSince ??= Date.now();
+          if (Date.now() - quietSince >= (deps.quietMs ?? 3 * 60_000)) break;
+          set(j, { beatAt: beat() });
+        } else {
+          quietSince = undefined;
+          set(j, resume ? { state: 'paused', pausedWhy: w, note: pausedNote(w), beatAt: beat() } : { note: `Waiting: ${w}…`, beatAt: beat() });
+        }
+        await sleep(poll);
+      }
+      set(j, { note: 'Waiting for a free GPU…' });
+      release = await deps.holdGpu(signal);
+      await deps.freeGpu().catch(() => {});
+      set(j, {
+        state: 'running',
+        pausedWhy: undefined,
+        startedAt: j.startedAt ?? new Date().toISOString(),
+        // The pace (ETA) is measured again from the first trial after this (re)start.
+        trialsStartedAt: undefined,
+        beatAt: beat(),
+        note: resume ? `Going on from trial ${j.trial ?? 0} of ${j.trials} (loading the model again)…` : `Heretic is searching (0 of ${j.trials} trials)…`,
+      });
+      const base = j.trial ?? 0;
+      // 2. Heretic; R96: every poll it checks whether something else needs the GPU, and pauses for it (checkpoint kept).
+      const child = new AbortController();
+      const stop = () => child.abort();
+      signal.addEventListener('abort', stop, { once: true });
+      let yielded: string | undefined;
+      let checking = false;
+      const watch = setInterval(() => {
+        if (checking || yielded || child.signal.aborted) return;
+        checking = true;
+        void (async () => {
+          set(j, { beatAt: beat() });
+          // All trials done: it is exporting the model — let it finish.
+          if ((j.trial ?? 0) >= j.trials) return;
+          const w = await why();
+          if (w && !child.signal.aborted) {
+            yielded = w;
+            log(`[HiveMind] pausing: ${w}`);
+            child.abort();
+          }
+        })().finally(() => {
+          checking = false;
+        });
+      }, poll);
+      try {
+        code = await deps.run(python, hereticArgs(j, out, resume), {
+          cwd: dir,
+          env,
+          signal: child.signal,
+          onLine: (line) => {
+            log(line);
+            const t = trialOf(line);
+            if (t && t.n !== j.trial)
+              set(j, {
+                trial: t.n,
+                ...(!j.trialsStartedAt && { trialsStartedAt: new Date().toISOString(), trialBase: Math.max(0, t.n - 1) }),
+                note: `Heretic is searching (trial ${t.n} of ${t.of ?? j.trials})…`,
+              });
+          },
+        });
+      } finally {
+        clearInterval(watch);
+        signal.removeEventListener('abort', stop);
+      }
+      // The GPU is free again as soon as Heretic is done or paused: converting runs on the CPU.
+      release();
+      release = undefined;
+      if (signal.aborted) return;
+      if (yielded) {
+        resume = true;
+        if ((j.trial ?? 0) < base) set(j, { trial: base });
+        set(j, { state: 'paused', pausedWhy: yielded, note: pausedNote(yielded), beatAt: beat() });
+        continue;
+      }
+      break;
+    }
     if (code !== 0 || !existsSync(join(out, 'config.json')))
       throw new Error(`Heretic stopped (exit ${code}): ${lines.filter((l) => /error|exception|out of memory|offload/i.test(l)).slice(-3).join(' | ') || lines.slice(-2).join(' | ') || 'no output'}`);
 

@@ -29,6 +29,7 @@ import { memoryFilesRoutes } from './api/memoryFiles.js';
 import { chatMemoryRoutes } from './api/chatMemory.js';
 import { unlockRoutes } from './api/unlock.js';
 import { nightWorkRoutes } from './api/nightWork.js';
+import { timersRoutes } from './api/timers.js';
 import { logRoutes } from './api/logs.js';
 import { debugLog, logUrl, onLogMode, serverLogLevel, serverLogStream } from './logfile.js';
 import { problemRoutes } from './api/problems.js';
@@ -135,6 +136,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   chatMemoryRoutes(app);
   unlockRoutes(app);
   nightWorkRoutes(app);
+  timersRoutes(app);
   logRoutes(app);
   libraryRoutes(app);
   settingsRoutes(app);

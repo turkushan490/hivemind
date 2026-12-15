@@ -1,7 +1,7 @@
 import { describe, expect, it, afterAll } from 'vitest';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HERETIC_DIR, hereticArgs, runHeretic, trialOf, validModelSource, type HereticDeps, type HereticJob } from '../src/lab/heretic.js';
+import { HERETIC_DIR, hereticArgs, inHours, parseHours, runHeretic, trialOf, validModelSource, type HereticDeps, type HereticJob } from '../src/lab/heretic.js';
 
 const made: string[] = [];
 afterAll(() => {
@@ -86,5 +86,84 @@ describe('Heretic (uncensor a model) as a background job', () => {
     expect(j.error).toMatch(/out of memory/);
     expect(order).toContain('gpu released');
     expect(order).not.toContain('convert');
+  });
+});
+
+describe('R96: Heretic pauses for other GPU work and keeps to its hours', () => {
+  it('hours cross midnight and are checked', () => {
+    const at = (h: number, m = 0) => new Date(2026, 11, 15, h, m);
+    expect(inHours(undefined, at(12))).toBe(true);
+    expect(inHours({ start: '22:00', end: '07:00' }, at(23))).toBe(true);
+    expect(inHours({ start: '22:00', end: '07:00' }, at(6, 59))).toBe(true);
+    expect(inHours({ start: '22:00', end: '07:00' }, at(7))).toBe(false);
+    expect(inHours({ start: '09:00', end: '17:00' }, at(12))).toBe(true);
+    expect(parseHours(null)).toBeUndefined();
+    expect(() => parseHours({ start: '25:00', end: '07:00' })).toThrow();
+    expect(() => parseHours({ start: '07:00', end: '07:00' })).toThrow();
+  });
+
+  it('stops Heretic when something else needs the GPU, gives the GPU back, and goes on from its checkpoint', async () => {
+    const order: string[] = [];
+    const calls: string[][] = [];
+    let wanted: string | undefined;
+    let runs = 0;
+    const deps: HereticDeps = {
+      chatsBusy: () => 0,
+      busyWhy: async () => wanted,
+      holdGpu: async () => {
+        order.push('gpu taken');
+        return () => order.push('gpu released');
+      },
+      freeGpu: async () => {},
+      run: async (_cmd, args, x) => {
+        if (args[0] !== '-m') {
+          writeFileSync(args[args.indexOf('--outfile') + 1], 'GGUF');
+          return 0;
+        }
+        calls.push(args);
+        runs++;
+        if (runs === 1) {
+          x.onLine('Running trial 1 of 50...');
+          x.onLine('Running trial 2 of 50...');
+          // A chat wants the GPU: the watcher must stop this run.
+          wanted = 'Chat';
+          await new Promise<void>((r) => x.signal.addEventListener('abort', () => r(), { once: true }));
+          order.push('heretic stopped');
+          setTimeout(() => (wanted = undefined), 20);
+          return 143;
+        }
+        x.onLine('Running trial 3 of 50...');
+        const out = args[args.indexOf('--save-directory') + 1];
+        mkdirSync(out, { recursive: true });
+        writeFileSync(join(out, 'config.json'), '{}');
+        return 0;
+      },
+      importGguf: async () => {},
+      pollMs: 2,
+      quietMs: 5,
+      python: 'python',
+      convert: 'convert_hf_to_gguf.py',
+    };
+    const j = job();
+    await runHeretic(j, deps, new AbortController().signal);
+    expect(j.state).toBe('done');
+    expect(order).toEqual(['gpu taken', 'heretic stopped', 'gpu released', 'gpu taken', 'gpu released']);
+    expect(calls[0][calls[0].indexOf('--checkpoint-action') + 1]).toBe('restart');
+    expect(calls[1][calls[1].indexOf('--checkpoint-action') + 1]).toBe('continue');
+    expect(j.trial).toBe(3);
+  });
+
+  it('outside its hours it waits before it starts', async () => {
+    const { deps, order } = fakes();
+    let t = new Date(2026, 11, 15, 12, 0);
+    deps.now = () => t;
+    const j = job({ hours: { start: '22:00', end: '07:00' } });
+    const run = runHeretic(j, deps, new AbortController().signal);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(order).toEqual([]);
+    expect(j.note).toMatch(/outside its hours/);
+    t = new Date(2026, 11, 15, 22, 30);
+    await run;
+    expect(j.state).toBe('done');
   });
 });

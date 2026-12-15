@@ -280,6 +280,14 @@ export function holdHostShared(key: string, opts: { signal?: AbortSignal } = {})
   });
 }
 
+/** R96: who waits for this host's GPU (a waiter's label, "a model" for a shared turn), or undefined when nobody does. */
+export function hostWaiter(key: string): string | undefined {
+  const q = queues.get(key);
+  if (q?.waiters.length) return q.waiters[0].label ?? 'another job';
+  if (q?.sharedWaiters?.length) return 'a model';
+  return undefined;
+}
+
 /** Whether someone holds this host's GPU right now (a held lock may have no label). */
 export const hostBusy = (key: string): boolean => !!queues.get(key)?.busy;
 

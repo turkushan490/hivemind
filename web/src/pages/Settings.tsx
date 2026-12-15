@@ -15,6 +15,7 @@ import { Users } from './Users';
 import { Access } from './Access';
 import { GithubPanel } from './GithubSkills';
 import { LogFilePanel } from './LogFile';
+import { TimersPanel } from './Timers';
 
 type Role = 'admin' | 'user' | 'viewer';
 
@@ -32,6 +33,7 @@ const SECTIONS = {
   huggingface: 'Hugging Face',
   training: 'Training',
   nightwork: 'Night work',
+  timers: '⏰ Timers',
   limits: 'Run limits',
   pictures: 'Pictures',
   github: 'GitHub',
@@ -100,6 +102,7 @@ export function Settings({ role, meId, active, onWizard }: { role: Role; meId: s
         {panel('huggingface', <HuggingFacePanel isAdmin={isAdmin} active={active && section === 'huggingface'} />)}
         {panel('training', <TrainingPanel isAdmin={isAdmin} active={active && section === 'training'} />)}
         {panel('nightwork', <NightWorkPanel isAdmin={isAdmin} active={active && section === 'nightwork'} />)}
+        {panel('timers', <TimersPanel active={active && section === 'timers'} onOpen={(s) => s in SECTIONS && setSection(s as Section)} />)}
         {panel('limits', <RunLimitsPanel isAdmin={isAdmin} active={active && section === 'limits'} />)}
         {panel('pictures', <PictureReaderPanel isAdmin={isAdmin} active={active && section === 'pictures'} />)}
         {panel('github', <GithubPanel active={active && section === 'github'} />)}

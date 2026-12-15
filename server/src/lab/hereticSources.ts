@@ -54,6 +54,8 @@ export interface Hardware {
   vramBytes: number;
   /** RAM this container may use. */
   ramBytes: number;
+  /** R100: the biggest single GPU (training runs on one GPU). */
+  maxGpuBytes?: number;
 }
 
 export interface Fit {
@@ -93,6 +95,32 @@ export function fitFor(params: number | undefined, hw: Hardware): Fit {
       why: `Too big for the GPU even in 4-bit (${gb(four)}, ${gb(gpu)} usable): it runs in full precision with most of it in RAM — very slow (days for 100 trials)`,
     };
   return { ok: false, fourBit: false, fourBitFits: false, needGb: four / 1e9, why: `Too big: needs about ${gb(full)} in GPU + RAM, this server has ${gb(hw.vramBytes)} GPU + ${gb(hw.ramBytes)} RAM` };
+}
+
+export interface TrainFit {
+  ok: boolean;
+  /** Load in 4 bits (QLoRA); false = 16-bit LoRA. */
+  load4bit: boolean;
+  needGb: number;
+  /** Rough seconds per training step on this GPU. */
+  secPerStep: number;
+  why?: string;
+}
+
+/**
+ * R100: whether a model can be trained here. Training (Unsloth) runs on ONE GPU and can't put layers in RAM:
+ * 16-bit LoRA when it fits easily, else 4-bit QLoRA, else it needs a bigger GPU (shown, not hidden).
+ */
+export function trainFitFor(params: number | undefined, hw: Hardware): TrainFit {
+  const gpu = (hw.maxGpuBytes ?? hw.vramBytes) * 0.9;
+  if (!params) return { ok: true, load4bit: true, needGb: 0, secPerStep: 30, why: 'Size unknown: it may not fit the GPU' };
+  const secPerStep = Math.max(5, Math.round((params / 1e9) * 5));
+  if (!gpu) return { ok: false, load4bit: true, needGb: 0, secPerStep, why: 'No GPU found in this HiveMind: training needs one' };
+  const full = params * 2 + 3e9;
+  const four = params * 0.75 + 4e9;
+  if (full <= gpu && params < 4e9) return { ok: true, load4bit: false, needGb: full / 1e9, secPerStep };
+  if (four <= gpu) return { ok: true, load4bit: true, needGb: four / 1e9, secPerStep };
+  return { ok: false, load4bit: true, needGb: four / 1e9, secPerStep, why: `Needs a bigger GPU: about ${gb(four)} for training in 4-bit, the biggest GPU here has ${gb(hw.maxGpuBytes ?? hw.vramBytes)}` };
 }
 
 /** Publishers of Ollama library models on Hugging Face, by the start of the Ollama name. */
@@ -170,7 +198,7 @@ export interface Resolved {
 const hasSafetensors = (m: HfModel) => !!m.safetensors?.total || !!m.siblings?.some((s) => /\.safetensors$/i.test(s.rfilename));
 
 /** The safetensors repo for a model on this server: an Ollama name, a hf.co GGUF, or a Hugging Face repo id. */
-export async function resolveSource(model: string, o: { params?: number; get: HfGet }): Promise<Resolved> {
+export async function resolveSource(model: string, o: { params?: number; get: HfGet; allowUncensored?: boolean }): Promise<Resolved> {
   const info = async (repo: string) => (await o.get(`https://huggingface.co/api/models/${repo}`).catch(() => undefined)) as HfModel | undefined;
   const done = (m: HfModel, via: string): Resolved => ({ repo: m.id, via, params: m.safetensors?.total || o.params, gated: !!m.gated });
   const s = model.trim();
@@ -195,7 +223,7 @@ export async function resolveSource(model: string, o: { params?: number; get: Hf
   // An Ollama library model: look in its publisher's repos.
   const name = s.split(':')[0].toLowerCase();
   if (name.includes('/')) return { why: `${s} is from an Ollama user namespace: there is no known Hugging Face repo for it` };
-  if (name.endsWith(HERETIC_SUFFIX) || (s.split(':')[1] ?? '').endsWith(HERETIC_SUFFIX) || /abliterat|uncensor/.test(name)) return { why: 'Already uncensored' };
+  if (!o.allowUncensored && (name.endsWith(HERETIC_SUFFIX) || (s.split(':')[1] ?? '').endsWith(HERETIC_SUFFIX) || /abliterat|uncensor/.test(name))) return { why: 'Already uncensored' };
   const org = PUBLISHERS.find(([re]) => re.test(name))?.[1];
   if (!org) return { why: `No known Hugging Face publisher for "${name}" (made here, or not from a big publisher)` };
   const sizeTag = /(?:^|[-_])(e?\d+(?:\.\d+)?[mb])(?:$|[-_])/i.exec(s.split(':')[1] ?? '')?.[1];

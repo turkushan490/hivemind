@@ -21,6 +21,7 @@ import { exportRoutes } from './api/exports.js';
 import { fileRoutes } from './api/files.js';
 import { labRoutes } from './api/lab.js';
 import { hereticRoutes } from './api/heretic.js';
+import { buildRoutes } from './api/build.js';
 import { datasetRoutes } from './api/datasets.js';
 import { libraryRoutes } from './api/library.js';
 import { machineRoutes } from './api/machines.js';
@@ -155,6 +156,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   statsRoutes(app);
   labRoutes(app);
   hereticRoutes(app);
+  buildRoutes(app);
   datasetRoutes(app);
   scheduleRoutes(app);
   activityRoutes(app);

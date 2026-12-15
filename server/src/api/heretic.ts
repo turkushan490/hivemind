@@ -48,20 +48,21 @@ function hereticDeps(user: User, providerId: string): HereticDeps {
 
 /** GPU memory (nvidia-smi inside this container, where Heretic runs) and the RAM this container may use. */
 let hwCache: { at: number; hw: Hardware } | undefined;
-async function hardware(): Promise<Hardware> {
+export async function hardware(): Promise<Hardware> {
   if (hwCache && Date.now() - hwCache.at < 10 * 60_000) return hwCache.hw;
-  const vramMb = await new Promise<number>((resolve) =>
+  const gpus = await new Promise<number[]>((resolve) =>
     execFile('nvidia-smi', ['--query-gpu=memory.total', '--format=csv,noheader,nounits'], { timeout: 5000 }, (err, out) =>
-      // R99: Heretic spreads over every GPU (device_map auto): their memory together.
-      resolve(err ? 0 : String(out).split('\n').reduce((n, l) => n + (Number(l.trim()) || 0), 0)),
+      resolve(err ? [] : String(out).split('\n').map((l) => Number(l.trim()) || 0).filter(Boolean)),
     ),
   );
-  const hw = { vramBytes: vramMb * 1024 * 1024, ramBytes: containerLimitBytes() };
+  // R99: Heretic spreads over every GPU (device_map auto): their memory together. R100: training uses the biggest one.
+  const mb = 1024 * 1024;
+  const hw = { vramBytes: gpus.reduce((n, g) => n + g, 0) * mb, maxGpuBytes: Math.max(0, ...gpus) * mb, ramBytes: containerLimitBytes() };
   hwCache = { at: Date.now(), hw };
   return hw;
 }
 
-async function hfGet(url: string): Promise<unknown> {
+export async function hfGet(url: string): Promise<unknown> {
   const tok = hfToken();
   const res = await fetch(url, { headers: { accept: 'application/json', ...(tok && { authorization: `Bearer ${tok}` }) }, signal: AbortSignal.timeout(20_000) });
   if (!res.ok) throw new Error(`Hugging Face answered HTTP ${res.status}`);

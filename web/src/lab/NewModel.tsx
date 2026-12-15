@@ -4,10 +4,11 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
 import { useStored } from '../stored';
+import { BuildAI } from './BuildAI';
 
 /**
- * Lab → New model: one screen in three steps — your data, a "brain" (base model) and Start. Everything technical
- * (any base, a Hugging Face id, the trainer address, epochs, cloud machines) waits under Advanced.
+ * Lab → Build an AI (BuildAI.tsx) on top; below it the older one-dataset form (picture LoRAs, decision models),
+ * and the jobs with Pause / Resume / Retry.
  */
 
 const ACTIVE = new Set(['queued', 'waiting', 'starting', 'loading', 'training', 'exporting', 'importing']);
@@ -26,13 +27,6 @@ const STATE: Record<string, { label: string; tone: string }> = {
   cancelled: { label: 'Cancelled', tone: 'text-slate-400' },
   interrupted: { label: 'Interrupted', tone: 'text-amber-300' },
 };
-
-/** The three choices most people need; the full list is under Advanced. */
-const BRAINS = [
-  { id: 'unsloth/Qwen3.5-2B', title: 'Small & fast', blurb: 'Quick to train and to answer. Good for one clear task.' },
-  { id: 'unsloth/Qwen3.5-4B', title: 'Balanced', blurb: 'Smarter, still fairly quick to answer.' },
-  { id: 'unsloth/Qwen3-8B', title: 'Smart, slow', blurb: 'The best answers; training takes hours.' },
-];
 
 const dur = (s?: number) => {
   if (s === undefined || !Number.isFinite(s)) return '—';
@@ -134,7 +128,8 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
       setBusy(false);
     }
   };
-  const cloud = where !== 'local' && hardware.some((h) => h.name === where) ? hardware.find((h) => h.name === where) : undefined;
+  // R100: no cloud training any more: everything trains on this server's GPU.
+  const cloud = undefined as HfHardware | undefined;
   useEffect(() => {
     setEstimate(null);
     if (!cloud || !info) return;
@@ -212,6 +207,13 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
     if (what === 'pause') toast('Pausing after the current step — the GPU is freed when the checkpoint is saved', 'info');
     load();
   };
+  const retry = async (id: string) => {
+    try {
+      await api(`/api/lab/train/${id}/retry`, { method: 'POST' });
+      toast('Trying again — from the last checkpoint when there is one', 'info');
+    } catch {}
+    load();
+  };
   const publish = async (j: TrainJob) => {
     const repo = prompt(`Hugging Face repo for ${j.name} (it starts private; make it public on Hugging Face when you like):`, j.name.replace(/:/g, '-'));
     if (!repo) return;
@@ -285,7 +287,10 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
 
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
-      <div className="card space-y-5">
+      <div className="space-y-4">
+      <BuildAI active={active} onStarted={load} />
+      <details className="card space-y-5">
+        <summary className="cursor-pointer text-sm text-slate-300">From one dataset: a picture LoRA, a decision model, or a dataset you made by hand</summary>
         <div>
           <h3 className="font-semibold">Make a new model</h3>
           <p className="text-xs text-slate-400">It learns from your examples and shows up in Ollama under its own name. Your other models stay as they are.</p>
@@ -325,7 +330,7 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
                     </button>
                   </li>
                 )}
-                <li>👍 good answers in Chat or a workflow, or let a workflow write them (Workflow → New ▾ → Train).</li>
+                <li>👍 good answers in Chat or a workflow, or use Build an AI above to learn straight from your chats, memory and bots.</li>
               </ul>
               {rows >= 1 && !cloud && (
                 <label className="flex items-center gap-2 pt-1 text-slate-300">
@@ -394,33 +399,11 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
           </Step>
         ) : (
           <>
-            <Step n={2} title="Pick a brain" dim={!dataset}>
-              <div className="grid gap-2 sm:grid-cols-3">
-                {BRAINS.map((b) => {
-                  const bb = info.bases.find((x) => x.id === b.id);
-                  const ok = fits(bb);
-                  return (
-                    <button
-                      key={b.id}
-                      onClick={() => setBase(b.id)}
-                      className={`rounded-lg border p-2 text-left ${base === b.id ? 'border-indigo-500 bg-indigo-500/15' : 'border-[#30363d] bg-[#0d1117] hover:border-slate-500'}`}
-                    >
-                      <div className="text-sm font-semibold">{b.title}</div>
-                      <div className="text-[11px] text-slate-500">{bb?.name ?? b.id}</div>
-                      <div className="mt-1 text-[11px] text-slate-400">{b.blurb}</div>
-                      <div className={`mt-1 text-[11px] ${!gpu ? 'text-slate-500' : ok ? 'text-emerald-300' : 'text-amber-300'}`}>
-                        {!gpu ? 'No GPU found yet' : ok ? `Fits your ${gpu.name}` : `Needs ~${bb?.vramGb} GB; your GPU has ${Math.round(gpuGb!)} GB — use Hugging Face (Advanced)`}
-                      </div>
-                      <div className="text-[11px] text-slate-400">{rows ? `about ${dur(timeFor(bb))}` : 'time: add examples first'}</div>
-                    </button>
-                  );
-                })}
-              </div>
-              {!BRAINS.some((b) => b.id === base) && <p className="text-xs text-slate-400">Using {chosen?.name ?? base} (chosen under Advanced).</p>}
+            <Step n={2} title="Base model" dim={!dataset}>
               <p className="text-[11px] text-slate-500">Times are rough estimates for a 16 GB GPU, plus downloading the base model the first time.</p>
 
-              <details className="rounded-md border border-[#30363d] p-2 text-xs">
-                <summary className="cursor-pointer text-slate-400">Advanced</summary>
+              <details open className="rounded-md border border-[#30363d] p-2 text-xs">
+                <summary className="cursor-pointer text-slate-400">Base model and settings</summary>
                 <div className="mt-2 space-y-3">
                   <div className="space-y-1">
                     <div className="font-semibold text-slate-300">Every base model</div>
@@ -464,26 +447,6 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
                     </label>
                   </div>
 
-                  <label className="block space-y-1">
-                    <span className="font-semibold text-slate-300">Train on</span>
-                    <Select className="input py-1 text-xs" value={cloud ? cloud.name : 'local'} onChange={(e) => setWhere(e.target.value)}>
-                      <option value="local">This server&apos;s GPU (free){gpu ? ` · ${gpu.name}` : ''}</option>
-                      {hardware.map((h) => (
-                        <option key={h.name} value={h.name}>
-                          Hugging Face · {h.label} ({h.vramGb} GB) · ${h.usdPerHour.toFixed(2)}/h
-                        </option>
-                      ))}
-                    </Select>
-                    {!info.hf.hasToken && <span className="text-[11px] text-slate-500">Connect Hugging Face (Settings → Hugging Face) to rent a bigger GPU for one job, or to publish models.</span>}
-                    {cloud && estimate && (
-                      <span className={`block ${'error' in estimate ? 'text-red-300' : 'text-slate-300'}`}>
-                        {'error' in estimate
-                          ? estimate.error
-                          : `About ${estimate.hours} h on ${estimate.label}: about $${estimate.usd.toFixed(2)} (today $${info.hf.spentTodayUsd.toFixed(2)} of $${info.hf.dailyBudgetUsd.toFixed(2)} used).`}
-                      </span>
-                    )}
-                  </label>
-
                   <div className={`rounded-md border p-2 ${info.trainer.ok ? 'border-emerald-800/60 bg-emerald-950/20' : 'border-amber-800/60 bg-amber-950/20'}`}>
                     <div className="flex items-center gap-2">
                       <span className={`h-2 w-2 rounded-full ${info.trainer.ok ? 'bg-emerald-400' : 'bg-amber-400'}`} />
@@ -523,6 +486,7 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
             </Step>
           </>
         )}
+      </details>
       </div>
 
       <div className="card space-y-3">
@@ -547,6 +511,11 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
                   {j.state === 'paused' && (
                     <button className="text-emerald-300 hover:text-emerald-200" onClick={() => act(j.id, 'resume')}>
                       ▶ Resume
+                    </button>
+                  )}
+                  {['error', 'cancelled', 'interrupted'].includes(j.state) && j.backend === 'local' && (
+                    <button className="text-indigo-300 hover:text-indigo-200" onClick={() => retry(j.id)}>
+                      ↻ Retry
                     </button>
                   )}
                   {live && (
@@ -627,7 +596,7 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
                       ? `In ComfyUI as ${j.lora ?? j.name}: pick it as the LoRA in an Image block.`
                       : j.kind === 'decision'
                         ? `In Ollama as ${j.name}: pick it under "Ollama decision models" in a Decide block.`
-                        : `In Ollama as ${j.name}: pick it as the model of any block, like your other Ollama models.`}
+                        : `In Ollama as ${j.name}: pick it in chat or any block. Compare it with the original in Models → Model test.`}
                   </span>
                   {j.publishedUrl ? (
                     <a className="text-indigo-300 hover:text-indigo-200" href={j.publishedUrl} target="_blank" rel="noreferrer">

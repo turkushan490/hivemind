@@ -295,6 +295,8 @@ export async function startTrain(
     trigger?: string;
     /** Wait as "queued" until the training window opens, and pause when it closes. */
     nightly?: boolean;
+    /** R100: load the base in 4 bits (QLoRA); unset = the trainer decides from the name. */
+    load4bit?: boolean;
     /** The API token that started it (a limited token sees only its own jobs). */
     tokenId?: string;
   },
@@ -349,6 +351,7 @@ export async function startTrain(
     quant: 'q4_k_m',
     ...(cloud && { flavor: cloud.flavor, estimateUsd: cloud.estimateUsd, hours: cloud.hours }),
     ...(opts.nightly && { nightly: true }),
+    ...(opts.load4bit !== undefined && { load4bit: opts.load4bit }),
     // The newest example in it: "new examples since the last training" counts from here (Train block, minNewExamples).
     maxItemId: maxItemId(ds.id),
   };
@@ -575,6 +578,27 @@ export function resumeTrain(id: string, ownerId: string, deps: TrainDeps): boole
   if (!row || row.state !== 'paused' || running.has(id)) return false;
   update(id, 'waiting', { note: 'Waiting for the GPU to continue' });
   void run(id, ownerId, deps, 'resume');
+  return true;
+}
+
+/**
+ * R100: Retry a job that failed, was cancelled or was cut off by a restart: from its last checkpoint when it has
+ * one, else from the start. Its dataset and settings stay the same.
+ */
+export function retryTrain(id: string, ownerId: string, deps: TrainDeps): boolean {
+  const row = db.prepare('SELECT state, backend FROM lab_trains WHERE id = ? AND owner_id = ?').get(id, ownerId) as { state: TrainState; backend: string } | undefined;
+  if (!row || running.has(id) || row.backend !== 'local' || !['error', 'cancelled', 'interrupted'].includes(row.state)) return false;
+  if (!existsSync(join(TRAIN_DIR, id, 'dataset.jsonl'))) return false;
+  let fromCheckpoint = false;
+  try {
+    fromCheckpoint = readdirSync(join(TRAIN_DIR, id, 'checkpoints')).some((d) => d.startsWith('checkpoint-'));
+  } catch {
+    /* no checkpoints yet */
+  }
+  db.prepare('UPDATE lab_trains SET error = NULL WHERE id = ?').run(id);
+  update(id, 'waiting', { note: fromCheckpoint ? 'Retrying from the last checkpoint' : 'Retrying from the start' });
+  jobLog(id, fromCheckpoint ? 'Retry: going on from the last checkpoint' : 'Retry: starting again');
+  void run(id, ownerId, deps, fromCheckpoint ? 'resume' : 'new');
   return true;
 }
 

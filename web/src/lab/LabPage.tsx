@@ -10,7 +10,7 @@ import { NewModel } from './NewModel';
  * DungeonMind itself; it fills its datasets and starts training here over the API.
  */
 
-const TABS = { train: 'New model', data: 'Datasets' } as const;
+const TABS = { train: 'Build an AI', data: 'Datasets' } as const;
 type LabTab = keyof typeof TABS;
 
 export function LabPage({ active }: { active: boolean }) {

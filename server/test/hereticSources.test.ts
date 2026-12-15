@@ -27,7 +27,9 @@ describe('Uncensoring models: the dropdown', () => {
   it('marks what does not fit GPU + RAM (4-bit as the way out), and never without a GPU', () => {
     const hw = { vramBytes: 16 * GB, ramBytes: 32 * GB };
     expect(fitFor(4e9, hw)).toMatchObject({ ok: true, fourBit: false });
-    expect(fitFor(27e9, hw)).toMatchObject({ ok: true, fourBit: true });
+    expect(fitFor(14e9, hw)).toMatchObject({ ok: true, fourBit: true, fourBitFits: true });
+    // R99: a 27B is 21 GB in 4-bit — more than a 16 GB GPU, and 4-bit can't go to RAM: full precision in RAM, slow.
+    expect(fitFor(27e9, { vramBytes: 19.2 * GB, ramBytes: 77 * GB })).toMatchObject({ ok: true, fourBit: false, fourBitFits: false, why: expect.stringMatching(/even in 4-bit/) });
     const big = fitFor(235e9, hw);
     expect(big.ok).toBe(false);
     expect(big.why).toMatch(/Too big/);

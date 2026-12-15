@@ -60,6 +60,8 @@ export interface Fit {
   ok: boolean;
   /** Only fits when loaded in 4 bits. */
   fourBit: boolean;
+  /** R99: 4-bit is possible at all (it must fit on the GPUs alone). */
+  fourBitFits?: boolean;
   needGb: number;
   why?: string;
 }
@@ -73,12 +75,24 @@ const gb = (b: number) => `${(b / 1e9).toFixed(b < 10e9 ? 1 : 0)} GB`;
 export function fitFor(params: number | undefined, hw: Hardware): Fit {
   if (!params) return { ok: true, fourBit: false, needGb: 0, why: 'Size unknown: it may not fit' };
   const full = params * 2 + 2e9;
-  const four = params * 0.7 + 2e9;
+  // R99: 4-bit keeps the embeddings and the output layer unquantized (several GB on a big vocabulary).
+  const four = params * 0.7 + 2.5e9;
   if (!hw.vramBytes) return { ok: false, fourBit: false, needGb: full / 1e9, why: 'No GPU found in this HiveMind: Heretic needs one' };
+  // R99: 4-bit (bitsandbytes) must fit on the GPU(s) ALONE — Heretic can't put 4-bit layers in RAM ("Some modules are
+  // dispatched on the CPU"). accelerate keeps a margin free on every GPU.
+  const gpu = hw.vramBytes * 0.85;
   const room = hw.vramBytes + Math.max(0, hw.ramBytes - 4e9) * 0.85;
-  if (full <= room) return { ok: true, fourBit: false, needGb: full / 1e9 };
-  if (four <= room) return { ok: true, fourBit: true, needGb: four / 1e9, why: `Only in 4-bit: ${gb(full)} in full, ${gb(room)} free (GPU + RAM)` };
-  return { ok: false, fourBit: false, needGb: four / 1e9, why: `Too big: needs about ${gb(four)} even in 4-bit, this server has ${gb(hw.vramBytes)} GPU + ${gb(hw.ramBytes)} RAM` };
+  if (full <= gpu) return { ok: true, fourBit: false, fourBitFits: true, needGb: full / 1e9 };
+  if (four <= gpu) return { ok: true, fourBit: true, fourBitFits: true, needGb: four / 1e9, why: `Best in 4-bit: ${gb(full)} in full, ${gb(gpu)} usable on the GPU` };
+  if (full <= room)
+    return {
+      ok: true,
+      fourBit: false,
+      fourBitFits: false,
+      needGb: full / 1e9,
+      why: `Too big for the GPU even in 4-bit (${gb(four)}, ${gb(gpu)} usable): it runs in full precision with most of it in RAM — very slow (days for 100 trials)`,
+    };
+  return { ok: false, fourBit: false, fourBitFits: false, needGb: four / 1e9, why: `Too big: needs about ${gb(full)} in GPU + RAM, this server has ${gb(hw.vramBytes)} GPU + ${gb(hw.ramBytes)} RAM` };
 }
 
 /** Publishers of Ollama library models on Hugging Face, by the start of the Ollama name. */

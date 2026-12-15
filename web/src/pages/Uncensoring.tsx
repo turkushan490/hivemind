@@ -27,6 +27,8 @@ interface Resolved {
   name: string;
   ok: boolean;
   fourBit: boolean;
+  /** R99: 4-bit must fit on the GPUs alone; false = only full precision (in RAM, slow). */
+  fourBitFits?: boolean;
   needGb: number;
 }
 interface Job {
@@ -163,7 +165,7 @@ export function Uncensoring({ active }: { active: boolean }) {
     if (!ok || !source) return;
     setBusy(true);
     try {
-      await api('/api/heretic', { body: { model: ok.repo, source: source.model, via: ok.via, name: name.trim(), providerId: target || list?.targets[0]?.id, trials, fourBit, hours } });
+      await api('/api/heretic', { body: { model: ok.repo, source: source.model, via: ok.via, name: name.trim(), providerId: target || list?.targets[0]?.id, trials, fourBit: fourBit && ok.fourBitFits !== false, hours } });
       toast('Uncensoring started: it waits for a free GPU and for chats to end.', 'ok');
       setPick('');
       void load();
@@ -242,8 +244,12 @@ export function Uncensoring({ active }: { active: boolean }) {
                   <label className="flex items-center gap-1">
                     Trials <input className="input w-20" type="number" min={10} max={500} value={trials} onChange={(e) => setTrials(Number(e.target.value) || 100)} />
                   </label>
-                  <label className="flex items-center gap-1" title="Load the model in 4 bits: a quarter of the memory, for big models">
-                    <input type="checkbox" checked={fourBit} onChange={(e) => setFourBit(e.target.checked)} /> 4-bit
+                  <label
+                    className={`flex items-center gap-1 ${ok.fourBitFits === false ? 'text-slate-500' : ''}`}
+                    title={ok.fourBitFits === false ? 'Not possible for this model: in 4-bit it must fit on the GPUs alone, and it does not' : 'Load the model in 4 bits: a quarter of the memory, for big models'}
+                  >
+                    <input type="checkbox" disabled={ok.fourBitFits === false} checked={fourBit && ok.fourBitFits !== false} onChange={(e) => setFourBit(e.target.checked)} /> 4-bit
+                    {ok.fourBitFits === false && <span className="text-xs text-amber-300">(too big for the GPU)</span>}
                   </label>
                   <HoursPicker value={hours} onChange={setHours} />
                   <button className="btn ml-auto" disabled={busy || !nameOk || !list?.targets.length}>

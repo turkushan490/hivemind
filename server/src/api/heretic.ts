@@ -52,7 +52,8 @@ async function hardware(): Promise<Hardware> {
   if (hwCache && Date.now() - hwCache.at < 10 * 60_000) return hwCache.hw;
   const vramMb = await new Promise<number>((resolve) =>
     execFile('nvidia-smi', ['--query-gpu=memory.total', '--format=csv,noheader,nounits'], { timeout: 5000 }, (err, out) =>
-      resolve(err ? 0 : Math.max(0, ...String(out).split('\n').map((l) => Number(l.trim()) || 0))),
+      // R99: Heretic spreads over every GPU (device_map auto): their memory together.
+      resolve(err ? 0 : String(out).split('\n').reduce((n, l) => n + (Number(l.trim()) || 0), 0)),
     ),
   );
   const hw = { vramBytes: vramMb * 1024 * 1024, ramBytes: containerLimitBytes() };
@@ -130,6 +131,7 @@ export function hereticRoutes(app: FastifyInstance) {
       name: hereticName(model),
       ok: !!r.repo && fit.ok && !gatedWhy,
       fourBit: fit.fourBit,
+      fourBitFits: fit.fourBitFits,
       needGb: Math.round(fit.needGb * 10) / 10,
       ...(r.repo && { why: gatedWhy ?? fit.why }),
     };

@@ -26,7 +26,7 @@ function fakes(o: { busyFor?: number; hereticExit?: number } = {}) {
     },
     freeGpu: async () => void order.push('gpu freed'),
     run: async (_cmd, args, x) => {
-      if (args[0] === '-m') {
+      if (args[0] === '-c') {
         order.push('heretic');
         x.onLine('Running trial 1 of 50...');
         x.onLine('Running trial 2 of 50...');
@@ -54,7 +54,8 @@ function fakes(o: { busyFor?: number; hereticExit?: number } = {}) {
 describe('Heretic (uncensor a model) as a background job', () => {
   it('runs without a single question: every choice Heretic would ask is on the command line', () => {
     const a = hereticArgs({ model: 'org/m', trials: 100, fourBit: true }, '/data/heretic/x/model');
-    expect(a.slice(0, 3)).toEqual(['-m', 'heretic', 'org/m']);
+    expect(a[0]).toBe('-c');
+    expect(a[a.indexOf('--model') + 1]).toBe('org/m');
     for (const flag of ['--checkpoint-action', '--trial-index', '--export-strategy', '--model-action', '--save-directory']) expect(a).toContain(flag);
     expect(a[a.indexOf('--export-strategy') + 1]).toBe('merge');
     expect(a[a.indexOf('--quantization') + 1]).toBe('bnb_4bit');
@@ -116,7 +117,7 @@ describe('R96: Heretic pauses for other GPU work and keeps to its hours', () => 
       },
       freeGpu: async () => {},
       run: async (_cmd, args, x) => {
-        if (args[0] !== '-m') {
+        if (args[0] !== '-c') {
           writeFileSync(args[args.indexOf('--outfile') + 1], 'GGUF');
           return 0;
         }

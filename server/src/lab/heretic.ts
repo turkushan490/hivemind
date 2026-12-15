@@ -223,10 +223,15 @@ export interface HereticDeps {
   convert?: string;
 }
 
+/** R97: starts Heretic's own entry point (what its `heretic` command does). */
+export const HERETIC_BOOT = 'import sys; from heretic.main import main; sys.argv[0] = "heretic"; sys.exit(main())';
+
 /** The Heretic command line: fully non-interactive (every question it would ask is answered up front). */
 export function hereticArgs(j: Pick<HereticJob, 'model' | 'trials' | 'fourBit'>, outDir: string, resume = false): string[] {
   return [
-    '-m', 'heretic', j.model,
+    // R97: Heretic 2.x has no __main__ ("python -m heretic" fails) and wants the model last or as --model.
+    '-c', HERETIC_BOOT,
+    '--model', j.model,
     '--n-trials', String(j.trials),
     '--n-startup-trials', String(Math.max(1, Math.min(30, Math.round(j.trials * 0.3)))),
     // GPU first, the rest in RAM (accelerate's device_map); Heretic can't use disk offload.

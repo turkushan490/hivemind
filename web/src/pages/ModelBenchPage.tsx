@@ -4,6 +4,7 @@
 import { Select } from '../components/Select';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
+import { OPS, STEPS, pick as pickRows, toCsv, toJson, toMarkdown, toXlsx, type ExportOptions, type ExportRow, type Op } from './benchExport';
 
 const BENCHES = [
   { key: 'code', label: 'Coding', hint: 'writes a function; the code is run against tests' },
@@ -125,6 +126,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
     }
   };
   const [cmp, setCmp] = useState<string[]>([]);
+  const [exporting, setExporting] = useState(false);
   const [cmpLevels, setCmpLevels] = useState<Difficulty[]>(['easy', 'normal', 'hard']);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'pct', desc: true });
 
@@ -207,7 +209,15 @@ export function ModelBenchPage({ active }: { active: boolean }) {
   return (
     <div className="mx-auto max-w-6xl">
       <div className="mb-3">
-        <h2 className="text-lg font-semibold">Model test</h2>
+        <div className="flex items-center gap-2">
+          <h2 className="text-lg font-semibold">Model test</h2>
+          {!!st?.results.length && (
+            <button className="btn-ghost ml-auto text-sm" onClick={() => setExporting((x) => !x)} title="Markdown tables, Excel with filter drop-downs, CSV or JSON">
+              ⤓ Export
+            </button>
+          )}
+        </div>
+        {exporting && st && <ExportPanel results={st.results} picked={cmp} onClose={() => setExporting(false)} />}
         <p className="text-sm text-slate-400">
           Runs the local models through separate benchmarks, each with its own score, and measures load time, time to first token and tokens per second. It runs in the background and waits while a chat
           answers or ComfyUI holds the GPU. Nothing leaves the server.
@@ -633,6 +643,170 @@ function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l: Diffic
         </tbody>
       </table>
       <p className="mt-2 text-xs text-slate-500">★ and green = best at that level · – = not tested at that level (tick it and press Test these) · hover a row name for what it tests</p>
+    </div>
+  );
+}
+
+/** R106: the results as rows for an export: one per model per level it was tested at. */
+function exportRows(results: Res[]): ExportRow[] {
+  return results.flatMap((r) =>
+    (Object.entries(levelsOf(r)) as [Difficulty, Level][]).map(([level, l]) => ({
+      model: r.model,
+      level,
+      at: l.at,
+      total: total(l),
+      score: l.pct,
+      efficiency: efficiency(l),
+      tps: l.tps,
+      loadS: r.loadMs === null ? null : Math.round(r.loadMs / 100) / 10,
+      tool: r.tool,
+      scores: Object.fromEntries(Object.entries(l.scores).filter(([, v]) => typeof v === 'number')) as Record<string, number>,
+      strengths: r.strengths ?? [],
+      weaknesses: r.weaknesses ?? [],
+      failed: Object.fromEntries(Object.entries(r.scores).map(([k, v]) => [k, (v?.cases ?? []).filter((c) => !c.ok)]).filter(([, c]) => (c as unknown[]).length)),
+    })),
+  );
+}
+
+type Format = 'md' | 'xlsx' | 'csv' | 'json';
+const FORMATS: { f: Format; label: string; hint: string }[] = [
+  { f: 'md', label: 'Markdown', hint: 'neat tables per level, strengths/weaknesses and failed checks — for notes, GitHub, Obsidian' },
+  { f: 'xlsx', label: 'Excel', hint: 'one sheet with every model and level: yellow drop-downs (column · lower/higher than · %) colour the matching rows, ▼ filters on the header, green/amber/red scores; plus Failed checks and Tests explained sheets' },
+  { f: 'csv', label: 'CSV', hint: 'plain table for any spreadsheet' },
+  { f: 'json', label: 'JSON', hint: 'everything, for scripts' },
+];
+
+function ExportPanel({ results, picked, onClose }: { results: Res[]; picked: string[]; onClose: () => void }) {
+  const [format, setFormat] = useState<Format>('md');
+  const [levels, setLevels] = useState<Difficulty[]>(['easy', 'normal', 'hard']);
+  const [only, setOnly] = useState(false);
+  const [column, setColumn] = useState('total');
+  const [op, setOp] = useState<Op>('any');
+  const [value, setValue] = useState(40);
+  const [sort, setSort] = useState('total');
+  const [details, setDetails] = useState(true);
+  const [failed, setFailed] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const rows = useMemo(() => exportRows(only && picked.length ? results.filter((r) => picked.includes(r.model)) : results), [results, only, picked]);
+  const benches = BENCHES.filter((b) => b.key !== 'privacy').map((b) => ({ key: b.key as string, label: b.label, hint: b.hint }));
+  const o: ExportOptions = { benches, levels: LEVELS.filter((l) => levels.includes(l)), filter: { column, op, value }, sort, details, failed };
+  const count = pickRows(rows, format === 'xlsx' ? { ...o, filter: undefined } : o).length;
+  const columns = [
+    ['total', 'Total'],
+    ['score', 'Score'],
+    ['efficiency', 'Efficiency'],
+    ...benches.map((b) => [b.key, b.label]),
+  ];
+  const stamp = new Date().toISOString().slice(0, 10);
+  const download = () => {
+    const data = format === 'md' ? toMarkdown(rows, o) : format === 'csv' ? toCsv(rows, o) : format === 'json' ? toJson(rows, o) : toXlsx(rows, o);
+    const type = { md: 'text/markdown', csv: 'text/csv', json: 'application/json', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }[format];
+    const url = URL.createObjectURL(new Blob([data as BlobPart], { type }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `hivemind-model-test-${stamp}.${format}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+  const copy = () =>
+    void navigator.clipboard.writeText(toMarkdown(rows, o)).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    });
+  return (
+    <div className="mt-2 space-y-3 rounded-md border border-indigo-700/60 bg-[#161b22] p-3 text-sm">
+      <div className="flex items-center gap-2">
+        <b>Export the Model test</b>
+        <button className="btn-ghost ml-auto py-0.5 text-xs" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {FORMATS.map((x) => (
+          <button key={x.f} className={`rounded-md border px-3 py-1.5 ${format === x.f ? 'border-indigo-400 bg-indigo-500/20 text-slate-100' : 'border-[#30363d] text-slate-300 hover:bg-[#1c2129]'}`} onClick={() => setFormat(x.f)} title={x.hint}>
+            {x.label}
+            {x.f === 'md' && ' ★'}
+          </button>
+        ))}
+      </div>
+      <p className="text-xs text-slate-400">{FORMATS.find((x) => x.f === format)!.hint}</p>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <span className="flex items-center gap-2">
+          Levels
+          {LEVELS.map((d) => (
+            <label key={d} className="flex items-center gap-1">
+              <input type="checkbox" checked={levels.includes(d)} onChange={(e) => setLevels((l) => (e.target.checked ? [...l, d] : l.filter((x) => x !== d)))} />
+              {d[0].toUpperCase() + d.slice(1)}
+            </label>
+          ))}
+        </span>
+        {picked.length > 0 && (
+          <label className="flex items-center gap-1">
+            <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} />
+            Only the {picked.length} picked to compare
+          </label>
+        )}
+        <span className="flex items-center gap-1">
+          Sort by
+          <Select className="input py-0.5 text-sm" value={sort} onChange={(e) => setSort(e.target.value)}>
+            {columns.map(([k, l]) => (
+              <option key={k} value={k}>
+                {l}
+              </option>
+            ))}
+          </Select>
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {format === 'xlsx' ? 'Start the Excel drop-downs at' : 'Only rows where'}
+        <Select className="input py-0.5 text-sm" value={column} onChange={(e) => setColumn(e.target.value)}>
+          {columns.map(([k, l]) => (
+            <option key={k} value={k}>
+              {l}
+            </option>
+          ))}
+        </Select>
+        <select className="input py-0.5 text-sm" value={op} onChange={(e) => setOp(e.target.value as Op)}>
+          {OPS.map((x) => (
+            <option key={x.op} value={x.op}>
+              {x.label}
+            </option>
+          ))}
+        </select>
+        <select className="input py-0.5 text-sm" value={value} disabled={op === 'any'} onChange={(e) => setValue(Number(e.target.value))}>
+          {STEPS.map((v) => (
+            <option key={v} value={v}>
+              {v}%
+            </option>
+          ))}
+        </select>
+        {format === 'xlsx' && <span className="text-xs text-slate-500">(Excel keeps every row and colours the matches; change it there any time)</span>}
+      </div>
+      {format === 'md' && (
+        <div className="flex flex-wrap gap-4">
+          <label className="flex items-center gap-1">
+            <input type="checkbox" checked={details} onChange={(e) => setDetails(e.target.checked)} />
+            Strengths &amp; weaknesses per model
+          </label>
+          <label className="flex items-center gap-1">
+            <input type="checkbox" checked={failed} onChange={(e) => setFailed(e.target.checked)} />
+            Table of failed checks
+          </label>
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <button className="btn" disabled={!count} onClick={download}>
+          ⤓ Download .{format}
+        </button>
+        {format === 'md' && (
+          <button className="btn-ghost" disabled={!count} onClick={copy}>
+            {copied ? '✓ Copied' : 'Copy Markdown'}
+          </button>
+        )}
+        <span className="text-xs text-slate-400">
+          {count} row{count === 1 ? '' : 's'} (one per model per level)
+        </span>
+      </div>
     </div>
   );
 }

@@ -576,6 +576,8 @@ export interface LoadedModel {
   loadedBy?: { by: string; at: number };
   /** R104: what used it last, when that is not what loaded it. */
   lastUsedBy?: { by: string; at: number };
+  /** R107: a HiveMind desk model: kept loaded on the CPU on purpose (it plans every chat turn). */
+  desk?: boolean;
 }
 
 /** GET /api/memory: one entry per local provider. */

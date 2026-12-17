@@ -212,6 +212,10 @@ export function ChatPage({ active }: { active: boolean }) {
     };
   }, [active, phone, chats === null]);
 
+  // R107: with no chat open the box keeps its text too (it was lost on a reload).
+  useEffect(() => {
+    if (!currentId) setInput(loadDraft(''));
+  }, [currentId]);
   const loadChats = () => listChats().then(setChats).catch(() => setChats([]));
   const loadTrash = () => listChats(true).then(setTrash).catch(() => setTrash([]));
   // R65: unlocked chats are listed only while unlock mode is on; when it goes off, an open unlocked chat closes.

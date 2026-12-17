@@ -14,18 +14,17 @@ export const shouldReattach = (end: TurnEnd, lastRole: string | undefined, tries
 export const STOP_GRACE_MS = 1500;
 export const stopTooSoon = (sentAt: number, now = Date.now()) => now - sentAt < STOP_GRACE_MS;
 
-/** The unsent composer text, kept per chat (it was one draft shared by every chat). */
-const key = (chatId: string) => `hm.chatDraft.${chatId}`;
+/** The unsent composer text, kept per chat (it was one draft shared by every chat). R107: no chat open = 'new'. */
+const key = (chatId: string) => `hm.chatDraft.${chatId || 'new'}`;
 export function loadDraft(chatId: string): string {
   try {
-    return (chatId && localStorage.getItem(key(chatId))) || '';
+    return localStorage.getItem(key(chatId)) || '';
   } catch {
     return '';
   }
 }
 export function saveDraft(chatId: string, text: string): void {
   try {
-    if (!chatId) return;
     if (text) localStorage.setItem(key(chatId), text);
     else localStorage.removeItem(key(chatId));
   } catch {

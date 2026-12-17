@@ -130,7 +130,13 @@ export function MemoryButton() {
                   </div>
                   {/* R104: what loaded it, and what used it last. */}
                   <div className="ml-3 text-xs text-sky-300/90">
-                    {m.loadedBy ? `Loaded by ${m.loadedBy.by} · ${ago(m.loadedBy.at)}` : 'Loaded outside HiveMind, or before its last restart'}
+                    {m.loadedBy
+                      ? `Loaded by ${m.loadedBy.by} · ${ago(m.loadedBy.at)}`
+                      : m.desk
+                        ? 'HiveMind desk model: stays loaded on the CPU on purpose (it plans every chat turn, no GPU)'
+                        : m.lastUsedBy
+                          ? 'Already loaded when HiveMind last restarted (HiveMind uses it, see below)'
+                          : 'Not loaded by HiveMind since its last restart (another app on this Ollama, or before the restart)'}
                   </div>
                   {m.lastUsedBy && (
                     <div className="ml-3 text-xs text-slate-400">

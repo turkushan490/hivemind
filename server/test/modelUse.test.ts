@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { getSetting } from '../src/db/index.js';
 import { modelUse, noteUse, resetModelUse, useAs } from '../src/services/modelUse.js';
 
 describe('R104 what loaded a model', () => {
@@ -14,5 +15,17 @@ describe('R104 what loaded a model', () => {
     expect(u.lastBy).toBe('Chat “hi”');
     noteUse('http://o:11434', 'other', true);
     expect(modelUse('http://o:11434', 'other')!.loadedBy).toBe('HiveMind (background)');
+  });
+  it('R107: is saved, so a restart keeps who loaded it', () => {
+    vi.useFakeTimers();
+    try {
+      resetModelUse();
+      useAs('Hidden chat', () => noteUse('http://o:11434', 'omni', true));
+      vi.advanceTimersByTime(6_000);
+      const saved = JSON.parse(getSetting('models.use') ?? '{}') as Record<string, { loadedBy?: string }>;
+      expect(saved['http://o:11434|omni']?.loadedBy).toBe('Hidden chat');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

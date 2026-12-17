@@ -1,4 +1,5 @@
 import { modelUse } from '../services/modelUse.js';
+import { isDeskModel } from '../providers/ollama.js';
 import type { ProviderMemory } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { describe, logError } from '../errors.js';
@@ -45,7 +46,7 @@ export function memoryRoutes(app: FastifyInstance) {
             const u = modelUse(r.base_url, m.model);
             const loadedBy = u?.loadedBy ? { by: u.loadedBy, at: u.loadedAt ?? 0 } : undefined;
             const lastUsedBy = u?.lastBy && (u.lastBy !== u.loadedBy || (u.lastAt ?? 0) - (u.loadedAt ?? 0) > 60_000) ? { by: u.lastBy, at: u.lastAt ?? 0 } : undefined;
-            return { ...m, ...(runs.length && { runs }), ...(keptWarm && { keptWarm }), ...(loadedBy && { loadedBy }), ...(lastUsedBy && { lastUsedBy }) };
+            return { ...m, ...(runs.length && { runs }), ...(keptWarm && { keptWarm }), ...(loadedBy && { loadedBy }), ...(lastUsedBy && { lastUsedBy }), ...(isDeskModel(m.model) && { desk: true }) };
           });
           return { ...base, models };
         } catch (err) {

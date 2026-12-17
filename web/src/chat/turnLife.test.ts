@@ -26,6 +26,10 @@ describe('turn life', () => {
     expect(loadDraft('a')).toBe('half a message');
     saveDraft('a', '');
     expect(loadDraft('a')).toBe('');
+    // R107: text typed with no chat open is kept too, apart from every chat.
+    saveDraft('', 'no chat yet');
+    expect(loadDraft('')).toBe('no chat yet');
+    expect(loadDraft('a')).toBe('');
   });
   it('a server time ahead of the browser clock never gives a negative timer', () => {
     expect(elapsedSince(10_000, 8_500)).toBe(0);

@@ -626,6 +626,29 @@ async function tagged(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat'
   return found.sort((a, b) => b.score - a.score || a.size - b.size).map((f) => f.id);
 }
 
+/**
+ * R120: Auto's pick from the Model test: a tested local model that scores clearly better (10+ points) for this kind of
+ * work than the model from Settings. Only when that model is itself a tested local one (never instead of a cloud model
+ * or an untested one), and never one much weaker overall (5+ points lower total score).
+ */
+async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string): Promise<{ model: string; score: number; was: number } | undefined> {
+  const bench = byModel(getBench().results);
+  const cur = bench.get(current);
+  if (!cur) return undefined;
+  const sc = (r: { pct: number; scores: { code?: { pct: number } } }) => (tag === 'code' ? (r.scores.code?.pct ?? 0) : r.pct);
+  const was = sc(cur);
+  for (const id of await tagged(ownerId, tag)) {
+    if (id === current) return undefined;
+    const r = bench.get(id);
+    if (!r) continue;
+    if (sc(r) < was + 10) return undefined;
+    if (r.pct < cur.pct - 5 || r.error) continue;
+    if (!(await available(ownerId, id).catch(() => false))) continue;
+    return { model: id, score: sc(r), was };
+  }
+  return undefined;
+}
+
 /** R69: embeds with the owner's chosen Ollama embedding model (on the CPU: no GPU turn, never waits for ComfyUI). */
 export function memoryEmbedder(ownerId: string): Embedder {
   return async (modelId, texts, signal) => {
@@ -691,6 +714,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     canSee,
     available,
     tagged,
+    benchPick,
     modelCatalog: async (ownerId) => (await import('./modelCatalog.js')).buildCatalog(need(ownerId)),
     designWorkflow,
     chatMemory,

@@ -88,6 +88,7 @@ interface State {
   /** R108: the GPUs (and CPU) a run can be pinned to, and the one the current run uses. */
   gpus?: { value: string; label: string }[];
   gpuName?: string;
+  lanes?: { gpuName: string; current: string; phase: string; done: number }[];
 }
 type SortKey = 'model' | 'total' | 'pct' | 'eff' | Bench | 'loadMs' | 'firstMs' | 'tps' | 'totalMs' | 'at';
 
@@ -113,6 +114,116 @@ const rowKey = (r: Res) => (r.gpu ? `${r.model}@${r.gpu}` : r.model);
 /** R108: the model's short name, with the GPU it was pinned to. */
 const nameOf = (r: Res) => (r.gpuName ? `${short(r.model)} · ${r.gpuName}` : short(r.model));
 const provider = (m: string) => m.split('/')[0];
+/** R119: the card a result was tested on ("Auto" = the router picked). */
+const cardOf = (r: Res) => r.gpuName ?? 'Auto';
+
+/** R119: "best for" labels: the top model of these rows for each thing (only a real lead, never 0). */
+function bestFor(rows: Res[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const give = (label: string, get: (r: Res) => number | null | undefined) => {
+    let top: Res | undefined;
+    let v = 0;
+    for (const r of rows) {
+      const x = get(r) ?? 0;
+      if (x > v) [top, v] = [r, x];
+    }
+    if (top) out.set(rowKey(top), [...(out.get(rowKey(top)) ?? []), label]);
+  };
+  give('best overall', total);
+  give('fastest', (r) => r.tps);
+  give('best coder', (r) => r.scores.code?.pct);
+  give('best tools', (r) => r.scores.tools?.pct);
+  give('best chat', (r) => r.scores.chat?.pct);
+  give('best planner', (r) => r.scores.planning?.pct);
+  give('best pictures', (r) => r.scores.vision?.pct);
+  return out;
+}
+
+function Labels({ list }: { list?: string[] }) {
+  if (!list?.length) return <span className="text-slate-700">—</span>;
+  return (
+    <span className="flex flex-wrap gap-1">
+      {list.map((l) => (
+        <span key={l} className={`whitespace-nowrap rounded px-1.5 text-[10px] ${l === 'best overall' ? 'bg-emerald-500/20 text-emerald-200' : l === 'fastest' ? 'bg-sky-500/20 text-sky-200' : 'bg-amber-500/15 text-amber-200'}`}>
+          {l}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** R119: every model once, a column per card: Total + tok/s side by side, the best card of each model starred. */
+function AllCards({ results, cards, cmp, setCmp }: { results: Res[]; cards: string[]; cmp: string[]; setCmp: (f: (c: string[]) => string[]) => void }) {
+  const [by, setBy] = useState<string>('best');
+  const cell = (m: string, c: string) => results.find((r) => r.model === m && cardOf(r) === c);
+  const score = (m: string, c: string) => {
+    const r = cell(m, c);
+    return r ? total(r) : -1;
+  };
+  const bestOf = (m: string) => Math.max(...cards.map((c) => score(m, c)));
+  const sorted = [...new Set(results.map((r) => r.model))].sort((a, b) => {
+    if (by === 'model') return short(a).localeCompare(short(b));
+    const v = (m: string) => (by === 'best' ? bestOf(m) : score(m, by));
+    return v(b) - v(a);
+  });
+  const th = (k: string, label: string) => (
+    <th key={k} className={`cursor-pointer whitespace-nowrap px-2 py-1.5 font-medium hover:text-slate-200 ${k === 'model' ? 'text-left' : 'text-center'} ${by === k ? 'text-violet-300' : ''}`} onClick={() => setBy(k)}>
+      {label}
+      {by === k ? ' ↓' : ''}
+    </th>
+  );
+  return (
+    <div className="overflow-x-auto rounded-md border border-[#30363d] bg-[#161b22]">
+      <table className="w-full text-xs">
+        <thead className="border-b border-[#30363d] text-slate-400">
+          <tr>
+            {th('model', 'Model')}
+            {th('best', 'Best')}
+            {cards.map((c) => th(c, c))}
+            <th className="px-2 py-1.5 font-medium" />
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.map((m) => {
+            const best = bestOf(m);
+            const keys = cards.map((c) => cell(m, c)).filter((r): r is Res => !!r).map(rowKey);
+            return (
+              <tr key={m} className="border-b border-[#21262d] hover:bg-[#1c2129]">
+                <td className="max-w-[18rem] truncate px-2 py-1.5" title={m}>
+                  <span className="text-slate-200">{short(m)}</span>
+                  <span className="ml-1 text-[10px] text-slate-600">{provider(m)}</span>
+                </td>
+                <td className="px-2 py-1.5 text-center text-sm">
+                  <b className={tone(best)}>{best < 0 ? '—' : best}</b>
+                </td>
+                {cards.map((c) => {
+                  const r = cell(m, c);
+                  if (!r) return <td key={c} className="px-2 py-1.5 text-center text-slate-700">not tested</td>;
+                  const top = keys.length > 1 && total(r) === best;
+                  return (
+                    <td key={c} className={`px-2 py-1.5 text-center ${top ? 'bg-emerald-500/10' : ''}`} title={`${c}: score ${r.pct}% · ${r.tps ?? '?'} tok/s · load ${secs(r.loadMs)}`}>
+                      <b className={tone(total(r))}>{total(r)}</b>
+                      {top && <span className="ml-0.5 text-emerald-300">★</span>}
+                      <span className="ml-1.5 text-slate-400">{r.tps ?? '—'}</span>
+                      <span className="text-[10px] text-slate-600"> tok/s</span>
+                    </td>
+                  );
+                })}
+                <td className="px-2 py-1.5 text-right">
+                  {keys.length > 1 && (
+                    <button className="whitespace-nowrap rounded border border-[#30363d] px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-violet-200" title="Open the side-by-side compare with this model on each card" onClick={() => setCmp(() => keys.slice(0, 6))}>
+                      {keys.every((k) => cmp.includes(k)) ? '✓ comparing' : 'Compare cards'}
+                    </button>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 const secs = (n: number | null | undefined) => (n ? (n >= 60_000 ? `${Math.floor(n / 60_000)}m ${Math.round((n % 60_000) / 1000)}s` : `${(n / 1000).toFixed(1)}s`) : '—');
 const pctColor = (p: number) => (p >= 70 ? 'text-emerald-400' : p >= 40 ? 'text-amber-400' : 'text-red-400');
 const barColor = (p: number) => (p >= 70 ? 'bg-emerald-500' : p >= 40 ? 'bg-amber-500' : 'bg-red-500');
@@ -122,8 +233,10 @@ export function ModelBenchPage({ active }: { active: boolean }) {
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [difficulty, setDifficulty] = useState<Difficulty>('normal');
-  // R108: '' = Auto (the router picks), else a GPU UUID or 'cpu'.
-  const [gpu, setGpu] = useState('');
+  // R108/R119: the cards to test on, side by side ('auto' = the router picks); none = Auto.
+  const [gpus, setGpus] = useState<string[]>([]);
+  const [tab, setTab] = useState('all');
+  const [more, setMore] = useState(false);
   const [pick, setPick] = useState<Bench[]>(BENCHES.map((b) => b.key));
   const [priv, setPriv] = useState<{ comfy: Comfy[]; hostCmd: string } | null>(null);
   const [privBusy, setPrivBusy] = useState(false);
@@ -164,7 +277,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
   const run = async (only?: Bench[], extra?: { models: string[]; difficulties: Difficulty[] }) => {
     setBusy(true);
     try {
-      setSt(await api<State>('/api/models/bench/run', { method: 'POST', body: { difficulty, benchmarks: only ?? pick, ...extra, ...(gpu && { gpu }) } }));
+      setSt(await api<State>('/api/models/bench/run', { method: 'POST', body: { difficulty, benchmarks: only ?? pick, ...extra, ...(gpus.length && { gpus }) } }));
     } catch {
       /* toast shown */
     } finally {
@@ -206,6 +319,12 @@ export function ModelBenchPage({ active }: { active: boolean }) {
     });
   }, [st?.results, sort]);
 
+  // R119: one tab per card the models were tested on; "All" lays the cards side by side.
+  const cards = useMemo(() => [...new Set((st?.results ?? []).map(cardOf))].sort(), [st?.results]);
+  const curTab = cards.length > 1 && (tab === 'all' || cards.includes(tab)) ? tab : cards.length > 1 ? 'all' : (cards[0] ?? 'all');
+  const shown = useMemo(() => (curTab === 'all' ? results : results.filter((r) => cardOf(r) === curTab)), [results, curTab]);
+  const labels = useMemo(() => bestFor(shown), [shown]);
+
   const head = (key: SortKey, label: string, title?: string) => (
     <th
       key={key}
@@ -246,17 +365,15 @@ export function ModelBenchPage({ active }: { active: boolean }) {
           </Select>
         </label>
         {!!st?.gpus?.length && (
-          <label className="flex items-center gap-2" title="Run every model on this GPU (or the CPU) only. Auto = the router picks a free GPU. Each GPU keeps its own result, so you can compare them.">
-            GPU
-            <Select className="input py-0.5" value={gpu} onChange={(e) => setGpu(e.target.value)} disabled={running}>
-              <option value="">Auto</option>
-              {st.gpus.map((g) => (
-                <option key={g.value} value={g.value}>
-                  {g.label}
-                </option>
-              ))}
-            </Select>
-          </label>
+          <span className="flex flex-wrap items-center gap-2" title="Tick one or more: every model is tested on EACH ticked card, the cards at the same time. Each card keeps its own result. Nothing ticked = Auto (the router picks).">
+            Test on
+            {[{ value: 'auto', label: 'Auto' }, ...st.gpus].map((g) => (
+              <label key={g.value} className="flex items-center gap-1 rounded border border-[#30363d] px-1.5 py-0.5">
+                <input type="checkbox" disabled={running} checked={gpus.includes(g.value)} onChange={(e) => setGpus((x) => (e.target.checked ? [...x, g.value] : x.filter((v) => v !== g.value)))} />
+                {g.label}
+              </label>
+            ))}
+          </span>
         )}
         {BENCHES.map((b) => (
           <label key={b.key} className="flex items-center gap-1.5" title={b.hint}>
@@ -324,6 +441,13 @@ export function ModelBenchPage({ active }: { active: boolean }) {
           <div className="h-1.5 overflow-hidden rounded bg-[#30363d]">
             <div className="h-full bg-sky-500 transition-all" style={{ width: st.total ? `${Math.round((st.done / st.total) * 100)}%` : '0%' }} />
           </div>
+          {st.lanes?.map((l) => (
+            <div key={l.gpuName} className="mt-1 flex gap-2 text-xs text-slate-400">
+              <span className="w-24 shrink-0 text-violet-300">{l.gpuName}</span>
+              <span className="truncate">{l.current ? `${short(l.current)}${l.phase ? ` — ${l.phase}` : ''}` : 'done'}</span>
+              <span className="ml-auto shrink-0 text-slate-500">{l.done} done</span>
+            </div>
+          ))}
         </div>
       )}
 
@@ -373,24 +497,43 @@ export function ModelBenchPage({ active }: { active: boolean }) {
       )}
 
       {results.length > 0 && (
+        <div className="mb-2 flex flex-wrap items-center gap-1 text-xs">
+          {cards.length > 1 &&
+            ['all', ...cards].map((c) => (
+              <button key={c} className={`rounded-md border px-2.5 py-1 ${curTab === c ? 'border-violet-500 bg-violet-500/20 text-violet-100' : 'border-[#30363d] text-slate-400 hover:text-slate-200'}`} onClick={() => setTab(c)}>
+                {c === 'all' ? 'All cards' : c}
+                <span className="ml-1 text-slate-500">{c === 'all' ? new Set(results.map((r) => r.model)).size : results.filter((r) => cardOf(r) === c).length}</span>
+              </button>
+            ))}
+          {curTab !== 'all' && (
+            <button className="ml-auto rounded-md border border-[#30363d] px-2 py-1 text-slate-400 hover:text-slate-200" onClick={() => setMore((m) => !m)}>
+              {more ? '▾ Fewer columns' : '▸ All columns (per skill, load, time)'}
+            </button>
+          )}
+        </div>
+      )}
+      {results.length > 0 && curTab === 'all' && cards.length > 1 && <AllCards results={results} cards={cards} cmp={cmp} setCmp={setCmp} />}
+
+      {results.length > 0 && curTab !== 'all' && (
         <div className="overflow-x-auto rounded-md border border-[#30363d] bg-[#161b22]">
           <table className="w-full text-xs">
             <thead className="border-b border-[#30363d] text-slate-400">
               <tr>
                 {head('model', 'Model')}
+                <th className="px-2 py-1.5 text-left font-medium" title="What this model is best at among the models in this tab">Best for</th>
                 {head('total', 'Total', 'one number: Score counts twice, Efficiency once — (2 × Score + Efficiency) ÷ 3')}
+                {head('tps', 'tok/s', 'tokens per second while writing')}
                 {head('pct', 'Score', 'all 10 text benchmarks (one not run counts 0) + vision for models that see; privacy is not counted')}
                 {head('eff', 'Efficiency', 'score weighed by speed: score × √(tok/s ÷ 60), speed counts up to 60 tok/s. Good AND fast enough ranks highest')}
-                {BENCHES.map((b) => head(b.key, b.label, b.hint))}
-                {head('loadMs', 'Load', 'cold load time, as the server reports it')}
-                {head('firstMs', 'First token', 'time to the first token of the first call (includes loading)')}
-                {head('tps', 'tok/s', 'tokens per second while writing')}
-                {head('totalMs', 'Total', 'time for all its benchmarks')}
+                {more && BENCHES.map((b) => head(b.key, b.label, b.hint))}
+                {more && head('loadMs', 'Load', 'cold load time, as the server reports it')}
+                {more && head('firstMs', 'First token', 'time to the first token of the first call (includes loading)')}
+                {more && head('totalMs', 'Time', 'time for all its benchmarks')}
                 {head('at', 'Tested')}
               </tr>
             </thead>
             <tbody>
-              {results.map((r) => {
+              {shown.map((r) => {
                 const k = rowKey(r);
                 const isOpen = open === k;
                 return [
@@ -409,9 +552,13 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                       {r.gpuName && <span className="ml-1 rounded bg-violet-500/20 px-1 text-[10px] text-violet-200" title="Tested on this GPU only">{r.gpuName}</span>}
                       <span className="ml-1 text-[10px] text-slate-600">{provider(r.model)}</span>
                     </td>
+                    <td className="px-2 py-1.5">
+                      <Labels list={labels.get(k)} />
+                    </td>
                     <td className="px-2 py-1.5 text-right text-sm">
                       <b className={tone(total(r))}>{total(r)}</b>
                     </td>
+                    <td className="px-2 py-1.5 text-right text-slate-300">{r.tps ?? '—'}</td>
                     <td className="px-2 py-1.5 text-right">
                       <span className="inline-flex items-center gap-1.5">
                         <span className="hidden h-1.5 w-12 overflow-hidden rounded bg-[#0d1117] sm:inline-block">
@@ -435,7 +582,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                         return e === null ? <span className="text-slate-600">—</span> : <b className={e >= 70 ? 'text-emerald-300' : e >= 45 ? 'text-amber-300' : 'text-slate-400'}>{e}</b>;
                       })()}
                     </td>
-                    {BENCHES.map((b) => {
+                    {more && BENCHES.map((b) => {
                       const s = r.scores[b.key];
                       if (b.key === 'privacy') {
                         const v = s?.verdict ? VERDICT[s.verdict] : null;
@@ -452,17 +599,16 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                         </td>
                       );
                     })}
-                    <td className="px-2 py-1.5 text-right text-slate-400">{secs(r.loadMs)}</td>
-                    <td className="px-2 py-1.5 text-right text-slate-400">{secs(r.firstMs)}</td>
-                    <td className="px-2 py-1.5 text-right text-slate-400">{r.tps ?? '—'}</td>
-                    <td className="px-2 py-1.5 text-right text-slate-400">{secs(r.totalMs)}</td>
+                    {more && <td className="px-2 py-1.5 text-right text-slate-400">{secs(r.loadMs)}</td>}
+                    {more && <td className="px-2 py-1.5 text-right text-slate-400">{secs(r.firstMs)}</td>}
+                    {more && <td className="px-2 py-1.5 text-right text-slate-400">{secs(r.totalMs)}</td>}
                     <td className="whitespace-nowrap px-2 py-1.5 text-right text-slate-500" title={r.difficulty}>
                       {r.at ? new Date(r.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '—'} · {r.difficulty}
                     </td>
                   </tr>,
                   isOpen && (
                     <tr key={`${k}-x`} className="border-b border-[#21262d]">
-                      <td colSpan={BENCHES.length + 8} className="px-3 py-2">
+                      <td colSpan={more ? BENCHES.length + 10 : 7} className="px-3 py-2">
                         {/* Phone: the details stay as wide as the screen while the score table scrolls sideways (R84). */}
                         <div className="sticky left-3 max-w-[calc(100vw-3.5rem)] md:max-w-none">
                         {r.error && <div className="mb-2 text-red-400">⚠ {r.error}</div>}

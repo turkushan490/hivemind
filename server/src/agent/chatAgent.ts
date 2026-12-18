@@ -203,6 +203,8 @@ export interface ChatAgentDeps {
   available?(ownerId: string, modelId: string): Promise<boolean>;
   /** Local models with this type tag (Settings → Models → Tags), best first (by the Model test). */
   tagged?(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]>;
+  /** R120: a tested model that scores clearly better for this work than the one from Settings (Auto only). */
+  benchPick?(ownerId: string, tag: 'code' | 'chat', current: string): Promise<{ model: string; score: number; was: number } | undefined>;
   /** Opens a HiveMind path ("/api/projects/site/<id>/") on HiveMind itself and gives the HTTP status (link check). */
   checkUrl?(path: string): Promise<number>;
   /** R40: load the chat model again (GPU free again after the picture checks) so the next step does not wait for it. */
@@ -3003,6 +3005,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         : priorLevel
           ? `${MODE_LABEL[mode]} mode, kept on the ${level} model to continue the previous answer`
           : `${MODE_LABEL[mode]} mode: ${plan.why}`;
+    // R120: Auto takes the Model test's best model for this kind of work when it clearly beats the Settings one.
+    if (mode === 'auto' && !pinned && deps.benchPick) {
+      const tag = coding ? 'code' : 'chat';
+      const bp = await deps.benchPick(ownerId, tag, model).catch(() => undefined);
+      if (bp) {
+        const nm = (m: string) => m.split('/').slice(1).join('/') || m;
+        reason += ` · Model test: ${nm(bp.model)} scores ${bp.score}% for ${tag === 'code' ? 'coding' : 'this'} (${nm(model)}: ${bp.was}%)`;
+        model = bp.model;
+      }
+    }
     if (!pinned && deps.available && !(await deps.available(ownerId, model).catch(() => false))) {
       reason = `${model} isn't available, used the desk model (${level}: ${plan.why})`;
       model = planner;

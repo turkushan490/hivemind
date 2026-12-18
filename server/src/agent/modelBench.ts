@@ -1039,6 +1039,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   const wanted = [...new Set([...(opts.gpus ?? []), ...(opts.gpu ? [opts.gpu] : [])])];
   const lanes = wanted.map((v) => (v === 'auto' ? { value: '', label: 'Auto' } : known.find((g) => g.value === v))).filter((g): g is { value: string; label: string } => !!g);
   if (!lanes.length) lanes.push({ value: '', label: '' });
+  opts.gpus = wanted;
   delete opts.gpu;
   const gpuName = lanes.length === 1 ? lanes[0].label || undefined : lanes.map((l) => l.label).join(' + ');
   const ctl = new AbortController();

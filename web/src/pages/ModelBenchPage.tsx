@@ -320,8 +320,10 @@ export function ModelBenchPage({ active }: { active: boolean }) {
   }, [st?.results, sort]);
 
   // R119: one tab per card the models were tested on; "All" lays the cards side by side.
-  const cards = useMemo(() => [...new Set((st?.results ?? []).map(cardOf))].sort(), [st?.results]);
-  const curTab = cards.length > 1 && (tab === 'all' || cards.includes(tab)) ? tab : cards.length > 1 ? 'all' : (cards[0] ?? 'all');
+  // R121: every card of the machine (GPUs and the CPU) is a choice at the top, tested or not yet.
+  const cards = useMemo(() => [...new Set([...(st?.results ?? []).map(cardOf), ...(st?.gpus ?? []).map((g) => g.label)])].sort((a, b) => (a === 'Auto' ? 1 : b === 'Auto' ? -1 : a.localeCompare(b))), [st?.results, st?.gpus]);
+  const tested = useMemo(() => new Set((st?.results ?? []).map(cardOf)), [st?.results]);
+  const curTab = tab === 'all' || cards.includes(tab) ? (tab === 'all' && tested.size < 2 ? ([...tested][0] ?? 'all') : tab) : 'all';
   const shown = useMemo(() => (curTab === 'all' ? results : results.filter((r) => cardOf(r) === curTab)), [results, curTab]);
   const labels = useMemo(() => bestFor(shown), [shown]);
 
@@ -498,13 +500,21 @@ export function ModelBenchPage({ active }: { active: boolean }) {
 
       {results.length > 0 && (
         <div className="mb-2 flex flex-wrap items-center gap-1 text-xs">
-          {cards.length > 1 &&
-            ['all', ...cards].map((c) => (
-              <button key={c} className={`rounded-md border px-2.5 py-1 ${curTab === c ? 'border-violet-500 bg-violet-500/20 text-violet-100' : 'border-[#30363d] text-slate-400 hover:text-slate-200'}`} onClick={() => setTab(c)}>
-                {c === 'all' ? 'All cards' : c}
-                <span className="ml-1 text-slate-500">{c === 'all' ? new Set(results.map((r) => r.model)).size : results.filter((r) => cardOf(r) === c).length}</span>
+          <span className="mr-1 text-slate-500">Show</span>
+          {['all', ...cards].map((c) => {
+            const n = c === 'all' ? new Set(results.map((r) => r.model)).size : results.filter((r) => cardOf(r) === c).length;
+            return (
+              <button
+                key={c}
+                title={c === 'all' ? 'Every card side by side' : n ? `Only the results tested on ${c}` : `Nothing tested on ${c} yet — tick it under "Test on" and run the test`}
+                className={`rounded-md border px-2.5 py-1 ${curTab === c ? 'border-violet-500 bg-violet-500/20 text-violet-100' : n ? 'border-[#30363d] text-slate-300 hover:text-slate-100' : 'border-[#30363d] text-slate-600 hover:text-slate-400'}`}
+                onClick={() => setTab(c)}
+              >
+                {c === 'all' ? 'All cards' : /cpu/i.test(c) ? `🧮 ${c}` : c === 'Auto' ? `↻ ${c}` : `🎮 ${c}`}
+                <span className="ml-1 text-slate-500">{n}</span>
               </button>
-            ))}
+            );
+          })}
           {curTab !== 'all' && (
             <button className="ml-auto rounded-md border border-[#30363d] px-2 py-1 text-slate-400 hover:text-slate-200" onClick={() => setMore((m) => !m)}>
               {more ? '▾ Fewer columns' : '▸ All columns (per skill, load, time)'}
@@ -512,9 +522,10 @@ export function ModelBenchPage({ active }: { active: boolean }) {
           )}
         </div>
       )}
-      {results.length > 0 && curTab === 'all' && cards.length > 1 && <AllCards results={results} cards={cards} cmp={cmp} setCmp={setCmp} />}
+      {results.length > 0 && curTab === 'all' && cards.length > 1 && <AllCards results={results} cards={cards.filter((c) => tested.has(c))} cmp={cmp} setCmp={setCmp} />}
 
-      {results.length > 0 && curTab !== 'all' && (
+      {results.length > 0 && curTab !== 'all' && !shown.length && <p className="rounded-md border border-[#30363d] bg-[#161b22] p-4 text-sm text-slate-400">Nothing tested on {curTab} yet — tick it under "Test on" and press Run test.</p>}
+      {results.length > 0 && curTab !== 'all' && shown.length > 0 && (
         <div className="overflow-x-auto rounded-md border border-[#30363d] bg-[#161b22]">
           <table className="w-full text-xs">
             <thead className="border-b border-[#30363d] text-slate-400">

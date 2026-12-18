@@ -1309,7 +1309,7 @@ export function verdictEvent(pic: { n: number; path: string }, v: PictureVerdict
 }
 
 /** The picture checker's turn on the GPU (see ChatAgentDeps.checkerTurn). */
-export type CheckerTurn = { kind: 'none' } | { kind: 'busy'; holder: string } | { kind: 'gpu'; release(): Promise<void> };
+export type CheckerTurn = { kind: 'none' } | { kind: 'busy'; holder: string } | { kind: 'toobig'; why: string } | { kind: 'gpu'; release(): Promise<void> };
 
 /** The question when the GPU stays busy for the picture checks. */
 /** Spoken / mistyped names of ComfyUI ("ConfuY", "comfy ui", "konfyui") written as "ComfyUI". */
@@ -3657,6 +3657,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (!best || !deps.available || !(await deps.available(ownerId, best.m).catch(() => false))) return checker;
         return best.m;
       })());
+    /** R121: the biggest vision-tagged model smaller than `than` (for a checker too big for any GPU); undefined: none. */
+    const smallerEyes = async (than: string): Promise<string | undefined> => {
+      if (!deps.tagged || !deps.modelSize) return undefined;
+      const mine = await deps.modelSize(ownerId, than).catch(() => undefined);
+      if (!mine) return undefined;
+      const list = [...new Set((await deps.tagged(ownerId, 'vision').catch(() => [] as string[])).filter((m) => m !== than))];
+      const sized = await Promise.all(list.map(async (m) => ({ m, b: await deps.modelSize!(ownerId, m).catch(() => undefined) })));
+      for (const x of sized.filter((x): x is { m: string; b: number } => !!x.b && x.b < mine * 0.9).sort((a, b) => b.b - a.b)) {
+        if (!deps.available || (await deps.available(ownerId, x.m).catch(() => false))) return x.m;
+      }
+      return undefined;
+    };
     const checkPicturesVision = async (pics: ChatPicture[], subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void, eyes = checker): Promise<PictureVerdict[]> => {
       if (!deps.pictures || signal.aborted || !pics.length) return pics.map(() => ({ problems: [] }));
       if (gpuAnswer === 'skip') return pics.map(() => ({ ok: true, problems: [], skipped: true }));
@@ -3683,6 +3695,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           for (const p of pics) gpuBusyPics.add(p.n);
           note(`GPU busy (${t.holder}) — picture${plural ? 's' : ''} ${list} not checked; the checker does not run on the CPU without asking you`, true);
           return pics.map(() => ({ problems: [], busy: true }));
+        }
+        if (t.kind === 'toobig') {
+          // R121: too big for any GPU is not "GPU busy": the next smaller vision model looks instead; with none, the
+          // local check's score decides (no buttons, nothing marked busy).
+          const smaller = await smallerEyes(eyes);
+          if (smaller) {
+            note(`${t.why} — the smaller vision model ${short(smaller)} looks instead`);
+            return checkPicturesVision(pics, subject, refN, note, smaller);
+          }
+          note(`${t.why} — no second look; the local check's score counts`, true);
+          return pics.map(() => ({ problems: [] }));
         }
         if (t.kind === 'gpu') {
           held = t;

@@ -429,7 +429,12 @@ async function checkerTurn(ownerId: string, modelId: string, o: { signal: AbortS
       if (me && me.vramBytes === 0) {
         await provider.adapter.unload?.(split.model).catch(() => {});
         give();
-        return { kind: 'busy', holder: 'the GPU memory is taken by something else (the checker would only fit on the CPU)' };
+        // R121: after ComfyUI and the chat models let go it still lands on the CPU: it is bigger than any free GPU — not
+        // "GPU busy" (gemma4:26b, 20.6 GB, next to a 3080 with 9.4 GB and a T4 with 16 GB free, 2026-12-18).
+        const gb = (n: number) => `${(n / 1024 ** 3).toFixed(1)} GB`;
+        const rs = provider.baseUrl ? await routerStatus(provider.baseUrl, 0).catch(() => null) : null;
+        const most = Math.max(0, ...(rs?.routes ?? []).filter((r) => !r.cpu).map((r) => r.freeBytes ?? 0));
+        return { kind: 'toobig', why: `${split.model}${bytes ? ` needs ${gb(bytes)}` : ''}, more than any GPU has free${most ? ` (at most ${gb(most)})` : ''}` };
       }
     }
     o.note(`⏱ loaded the checker ${split.model} on the GPU in ${secsOf(Date.now() - l0)}`);

@@ -117,16 +117,29 @@ export function movable(m: LoadedModel, g: MainGpu): { cpuPct: number; onOther: 
 const gpuName = (g: MainGpu) => (g.name ? g.name.replace(/^cuda:\d+\s*/i, '').replace(/\s*:.*$/, '').replace(/^(Tesla|NVIDIA( GeForce)?)\s+/i, '').trim() || 'GPU' : 'GPU');
 const wasAt = (f: { cpuPct: number; onOther: number }) => [...(f.onOther >= 0.3e9 ? [`${gb(f.onOther)} on the other GPU`] : []), ...(f.cpuPct > 0 ? [`${f.cpuPct}% CPU`] : [])].join(' + ') || 'spread out';
 
+// R109: Ollama is unreachable for a minute or two on every restart (an update, a reboot, a GPU swap): that filled
+// Problems with "could not check" every 3 minutes. Now it is noted once, and only after it has been down this long.
+export const DOWN_REPORT_MS = 10 * 60_000;
+const downSince = new Map<string, number>();
+const downReported = new Set<string>();
+
 /** One look at every GPU Ollama; moves at most one model per server. Returns the notes of the moves made. */
-export async function checkOnce(deps: WatcherDeps): Promise<string[]> {
+export async function checkOnce(deps: WatcherDeps, now = Date.now()): Promise<string[]> {
   if (!deps.enabled()) return [];
   const out: string[] = [];
   for (const t of await deps.targets().catch(() => [])) {
     try {
       const note = await checkTarget(t, deps);
+      downSince.delete(t.base);
+      downReported.delete(t.base);
       if (note) out.push(note);
     } catch (e) {
-      deps.log(`GPU watcher: could not check ${t.base}`, (e as Error).message);
+      const since = downSince.get(t.base) ?? now;
+      downSince.set(t.base, since);
+      if (now - since >= DOWN_REPORT_MS && !downReported.has(t.base)) {
+        downReported.add(t.base);
+        deps.log(`GPU watcher: ${t.base} has not answered for ${Math.round((now - since) / 60_000)} minutes`, (e as Error).message);
+      }
     }
   }
   return out;
@@ -203,7 +216,8 @@ async function move(t: WatchTarget, m: LoadedModel, k: string, fit: { cpuPct: nu
 
 /** Test helper: forget every call, move and note. */
 export function resetGpuWatcher() {
-  for (const m of [inflight, keeps, moving, notes, failedAt]) m.clear();
+  for (const m of [inflight, keeps, moving, notes, failedAt, downSince]) m.clear();
+  downReported.clear();
 }
 
 /** Starts the watcher on the real providers (every ~15 s, cheap: /api/ps, and /system_stats only when a model is split). */

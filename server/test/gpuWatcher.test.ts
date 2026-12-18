@@ -124,4 +124,17 @@ describe('GPU watcher (R92)', () => {
     expect(await checkOnce({ ...f.deps, enabled: () => false })).toEqual([]);
     expect(f.calls).toEqual([]);
   });
+
+  it('R109: an Ollama that is down for a restart is not reported; one down 10 minutes is, once', async () => {
+    const f = fake({ size: 8.8 * GB, vram: 3 * GB, free: 13 * GB });
+    f.target.ollama.loaded = async () => {
+      throw new Error('fetch failed');
+    };
+    const t0 = 1_000_000;
+    for (const min of [0, 3, 6, 9]) await checkOnce(f.deps, t0 + min * 60_000);
+    expect(f.logs).toEqual([]);
+    await checkOnce(f.deps, t0 + 10 * 60_000);
+    await checkOnce(f.deps, t0 + 13 * 60_000);
+    expect(f.logs).toEqual([`GPU watcher: ${BASE} has not answered for 10 minutes`]);
+  });
 });

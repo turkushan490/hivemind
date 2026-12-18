@@ -1896,6 +1896,10 @@ const CLAIMS_WORK = /✅|\b(i(?:'ve| have)?\s+(?:created|made|written|built|wrot
  * really happened.
  */
 const CLAIMED_ACTION = /\b(?:i'?ll|i will|let me|now|i'?m|going to|then)?\s*(test|run|verify|check|build|fix|rebuild|debug)(?:ing|s|ed|'?s)?\b/i;
+/** R114: the user asks for a file to get ("make me a .bat file", "maak een bat file en geef het aan mij"). */
+export const FILE_ASK = /\b(make|create|write|give|send|maak|schrijf|geef|stuur)\b[^.?!\n]{0,60}\b(file|bestand|script|\.?(bat|cmd|ps1|py|sh|txt|csv|json|ya?ml|ini|md))\b/i;
+/** R114: the answer says a file was made or saved. */
+export const FILE_CLAIM = /\b(i'?ve|i have|i)\s+(created|made|saved|written|generated)\b[^.\n]{0,40}\b(file|script)\b|\b(ik heb)\b[^.\n]{0,30}\b(bestand|file)\b[^.\n]{0,30}\b(gemaakt|opgeslagen)\b/i;
 export function claimsUntakenAction(text: string): boolean {
   const t = stripToolNote(text).trim();
   return !!t && CLAIMED_ACTION.test(t);
@@ -4900,6 +4904,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let claimNudges = 0;
       // C — it claimed it tested/ran/fixed/built something while calling NO tool: once, we make it actually do it.
       let ranNothingNudges = 0;
+      let fileNudges = 0;
       const nudges: string[] = [];
       // R82: what the tools really did (name + result), for the supervisor; its pushes and mid-turn looks.
       const did: string[] = [];
@@ -5549,6 +5554,24 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
           leftOver = `it said it would ${claimedActionWord(stepText)} but ran nothing`;
           claimedNoTools = true;
+        }
+        // R114 — A FILE ASKED FOR, NONE MADE: "make me a .bat file" answered with the text pasted and "I've created the
+        // file" while no tool ran (2026-12-18). Once: tell it to call make_chat_file; still nothing → not finished.
+        if (!signal.aborted && !looped && !calls.size && !toolsRan && !leftOver && toolByName.has('make_chat_file') && (FILE_ASK.test(workText) || FILE_CLAIM.test(stepText))) {
+          if (fileNudges < 1 && roomForMore(step)) {
+            fileNudges++;
+            yield { type: 'watch', level: 'warn', note: 'A file was asked for but none was made — telling it to make it with make_chat_file' };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              { role: 'user', content: 'You did not make a file: pasting the text is not a file. Call make_chat_file now with the file name (with its extension) and the whole content, then answer with the download link it returns.' },
+            ];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'it said it made a file but none exists — making it for real now' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+          leftOver = 'no file was made: it never called make_chat_file';
         }
         // R82 — THE SUPERVISOR: before the turn may end, a small CPU model compares the goal, the plan and the to-do list
         // with what the tools really did. Not done → one targeted push; still not done → an honest "Not finished" with

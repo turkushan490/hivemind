@@ -390,6 +390,33 @@ export function chatTools(o: {
       },
     },
     {
+      // R114: a file FOR THE USER (a .bat, a script, a config, notes) without a project: it lands in this chat's own
+      // files with a download link. Before, write_file only wrote into a project, so "make me a .bat file" got the text
+      // pasted and "I've created the file" — with no file anywhere.
+      def: fn(
+        'make_chat_file',
+        "Make a file for the user in THIS CHAT (it shows under Chat files with a download link): a .bat / .ps1 / .py / .sh script, a config, a .txt or .md note, a .csv... Use it whenever the user asks you to make, create or give them a file and names no project. Never only paste the content and say you made it: call this tool, then answer with the link it returns. Text files only, whole content in one call.",
+        {
+          name: { type: 'string', description: 'File name with its extension, e.g. check_processes.bat' },
+          content: { type: 'string', description: 'The whole file content' },
+        },
+        ['name', 'content'],
+      ),
+      label: (a) => `Making ${String(a.name ?? 'a file')}`,
+      run: async (a) => {
+        const { saveInChatFolder } = await import('../services/chatFolder.js');
+        const name = str(a.name, 'the file name (with its extension)');
+        let content = typeof a.content === 'string' ? a.content : String(a.content ?? '');
+        if (!content.trim()) throw new Error('The file content is empty');
+        if (content.length > 500_000) throw new Error('Too big for one chat file (max 500 KB of text)');
+        // Windows scripts need CRLF line ends (cmd reads a .bat with LF ends badly).
+        if (/\.(bat|cmd)$/i.test(name)) content = content.replace(/\r?\n/g, '\r\n');
+        const rel = saveInChatFolder(o.user.id, chat, name, content, { sub: 'made' });
+        const link = `/api/files/raw?path=${encodeURIComponent(rel)}`;
+        return { text: `Made ${rel.split('/').pop()} in this chat (Chat files). Download link: ${link}`, link };
+      },
+    },
+    {
       // R60: any file of the chat's own folder (dropped or picked files, pictures, references), not only numbered
       // pictures; the same project and history plumbing as copy_chat_picture. A move removes the chat's copy.
       def: fn(

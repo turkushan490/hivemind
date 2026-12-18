@@ -20,6 +20,7 @@ import { allowedModelsOf, colibriGpuHost, GPU_MARGIN, gpuFreerFor, resolverFor, 
 import { holdHost, holdHostShared, hostBusy, hostHolder, hostWaitingFor } from '../engine/run.js';
 import { splitModelId } from '../services/v1Models.js';
 import { gpuLabel, routerStatus } from '../services/routerStatus.js';
+import { pinGpu } from '../services/modelUse.js';
 import type { ResolvedProvider } from '../engine/run.js';
 import { skillsForRun } from '../services/skills.js';
 import { read as readMemory, tree as memoryTree } from '../services/memoryFiles.js';
@@ -119,6 +120,19 @@ async function gpuBusy(ownerId: string, modelId: string): Promise<boolean> {
   if (!provider.local || provider.exclusive === false) return false;
   // R111: another GPU of the same Ollama is free for it → not busy, it runs there.
   return hostBusy(provider.hostKey) && !(await freeLane(need(ownerId), provider, split.model));
+}
+
+/** R115: the GPU for the picture checker: ComfyUI's (just freed for it) when it has room, else the GPU with the most room. */
+async function checkerRoute(user: User, provider: ResolvedProvider, bytes?: number): Promise<{ uuid: string; name: string } | undefined> {
+  if (!provider.baseUrl) return undefined;
+  const rs = await routerStatus(provider.baseUrl, 0).catch(() => null);
+  const gpus = (rs?.routes ?? []).filter((r) => !r.cpu && r.uuid);
+  if (!gpus.length) return undefined;
+  const need = (bytes ?? 0) * 1.2;
+  const comfy = await comfyGpuName(user);
+  const fits = gpus.filter((r) => (r.freeBytes ?? 0) >= need);
+  const pick = fits.find((r) => comfy?.includes(gpuLabel(r.name))) ?? [...(fits.length ? fits : gpus)].sort((a, b) => (b.freeBytes ?? 0) - (a.freeBytes ?? 0))[0];
+  return { uuid: pick.uuid!, name: gpuLabel(pick.name) };
 }
 
 /** R111: ComfyUI's GPU name ("cuda:0 NVIDIA GeForce RTX 3080 : cudaMallocAsync"), looked up once per 10 minutes. */
@@ -375,6 +389,11 @@ async function checkerTurn(ownerId: string, modelId: string, o: { signal: AbortS
     const l0 = Date.now();
     const bytes = (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes;
     await gpuFreerFor(user)(provider.hostKey, split.providerId, { model: split.model, ...(bytes && { bytes }) }).catch(() => {});
+    // R115: pin it to the GPU just freed for it (ComfyUI's), else the GPU with the most room. The router only trusts a
+    // GPU free for 15 s: a GPU freed a moment ago counted as "not stable" and the checker went to the CPU → "Stuck —
+    // the checker would only fit on the CPU" while the 3080 was empty (2026-12-18).
+    const route = await checkerRoute(user, provider, bytes);
+    if (route) pinGpu(route.uuid, split.model);
     // Load it now with the checks' own context, and look where it went: a checker on the CPU is never used silently.
     if (provider.adapter.warm && provider.adapter.loaded) {
       await provider.adapter.warm(split.model, '2m', CHECKER_CTX);

@@ -180,7 +180,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
         fetch(`${base}/api/chat`, {
           method: 'POST',
           signal,
-          headers: { 'content-type': 'application/json', ...pinHeader(model) },
+          headers: { 'content-type': 'application/json', ...(req.route ? { 'X-Ollama-Route': req.route } : pinHeader(model)) },
           body: JSON.stringify({
             model,
             messages: ollamaMessages(messages),

@@ -17,6 +17,8 @@ export interface ResolvedProvider {
   /** Parallel, but on this machine's GPU: a shared turn (never next to an exclusive job). */
   sharesGpu?: boolean;
   hostKey: string;
+  /** R111: the server's address (a local Ollama behind ollama-gpu-router has one lane per GPU). */
+  baseUrl?: string;
   /** Seconds a call may take when the block sets none (slow providers like colibri); else the run limit. */
   callSeconds?: number;
   modelInfo(model: string): Promise<ModelInfo | undefined>;

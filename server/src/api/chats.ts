@@ -4,7 +4,7 @@ import type { Chat, ChatArtifact, ChatEvent, ChatFile, ChatTurnMessage } from '@
 import { CHAT_FILE_MAX, CHAT_FILES_PER_MESSAGE, createStamper, isStopMessage, turnEnding, turnTiming } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { agentHistory, backgroundJobsEndedAt, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, stopChatWork, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
-import { RESTART_STOP } from '@hivemind/shared';
+import { RESTART_STOP, asksUser, turnUnfinished } from '@hivemind/shared';
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { logError } from '../errors.js';
 import { startLiveCall } from '../services/activity.js';
@@ -393,7 +393,68 @@ export async function streamTurn(
     res.end();
   }
   // R68: the next message waiting for this chat goes out now (not for a shared link's guest).
-  if (!opts.onCutOff) void drainQueue(user, chat.id);
+  if (!opts.onCutOff) void drainQueue(user, chat.id).then(() => autoContinueSoon(user, chat.id, !!userMsg.meta?.auto));
+}
+
+/**
+ * R112: auto-continue runs on the SERVER. It was a timer in the page: in another chat or a background tab (browsers
+ * slow their timers) it never fired, so a turn that paused ("waiting for job1", a GPU wait) only went on once the user
+ * looked at that chat again. Now: a turn that stopped for a passing reason goes on by itself after a short pause, with
+ * or without the page open. Never after Stop, a restart (the user picks that up: ▶ Continue) or a question to the
+ * user; at most AUTO_MAX times in a row, and not when the last try changed nothing.
+ */
+export const AUTO_MAX = 4;
+export const autoTiming = { pauseMs: 10_000 };
+const autoChain = new Map<string, { n: number; sig: string }>();
+function autoContinueSoon(user: User, chatId: string, wasAuto: boolean): void {
+  if (!wasAuto) autoChain.delete(chatId);
+  setTimeout(() => {
+    try {
+      if (running.has(chatId) || restarting || editing.has(chatId) || listQueue(chatId).length) return;
+      const all = listMessages(user.id, chatId);
+      const last = all.at(-1);
+      if (!last || last.role !== 'assistant' || !turnUnfinished(last)) return void autoChain.delete(chatId);
+      if (asksUser(last) || last.meta?.userStopped || last.meta?.error === RESTART_STOP || last.meta?.stoppedBy) return;
+      const done = (last.events ?? []).filter((e) => e.type === 'tool' && e.status === 'done').length;
+      const sig = `${(last.text ?? '').trim().length}:${done}:${last.meta?.error ?? ''}`;
+      const c = autoChain.get(chatId) ?? { n: 0, sig: '' };
+      if (c.n >= AUTO_MAX || (c.n > 0 && c.sig === sig)) return;
+      autoChain.set(chatId, { n: c.n + 1, sig });
+      void continueChat(user, chatId, last.id, true, { user } as unknown as FastifyRequest, headlessReply()).catch((e) =>
+        logError({ source: 'server', message: `Chat auto-continue: ${(e as Error).message}`, userId: user.id }),
+      );
+    } catch (e) {
+      logError({ source: 'server', message: `Chat auto-continue: ${(e as Error).message}`, userId: user.id });
+    }
+  }, autoTiming.pauseMs).unref();
+}
+
+/** ▶ Continue for one answer (the button, or R112's auto-continue). Throws ContinueError for a 404/409. */
+class ContinueError extends Error {
+  constructor(
+    readonly code: number,
+    msg: string,
+  ) {
+    super(msg);
+  }
+}
+async function continueChat(user: User, id: string, want: string, auto: boolean, req: FastifyRequest, reply: FastifyReply) {
+  const chat = seeChat(user, id);
+  if (running.has(chat.id)) throw new ContinueError(409, 'Wait until the answer is done');
+  const all = listMessages(user.id, chat.id);
+  const idx = want ? all.findIndex((m) => m.id === want && m.role === 'assistant') : all.map((m) => m.role).lastIndexOf('assistant');
+  if (idx < 0) throw new ContinueError(404, 'No answer to continue');
+  // The request it answered: the user message before it (past earlier "▶ Continue" messages, to the real request).
+  let at = idx - 1;
+  while (at >= 0 && (all[at].role !== 'user' || all[at].meta?.continueFrom)) at--;
+  if (at < 0) throw new ContinueError(404, 'The question of that answer is gone');
+  // That request was the answer to a question asked first: the work is the original message plus that answer.
+  const askedBy = at > 0 && all[at - 1].role === 'assistant' ? all[at - 1].meta?.askedFor : undefined;
+  const request = askedBy ? { text: `${askedBy}\n\n(Asked what I understood; the user answered: ${all[at].text})` } : all[at];
+  const from = continueFrom(request, all[idx]);
+  const history = agentHistory(all);
+  const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: auto ? '▶ Continue (auto)' : '▶ Continue', meta: { continueFrom: all[idx].id, ...(auto && { auto: true }) } });
+  return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history, { continueFrom: from });
 }
 
 /** R77: chats whose message is being edited right now: the queue waits (the edit's new answer goes first). */
@@ -1004,23 +1065,9 @@ export function chatRoutes(app: FastifyInstance) {
     const want = String(((req.body ?? {}) as { messageId?: unknown }).messageId ?? '');
     const auto = ((req.body ?? {}) as { auto?: unknown }).auto === true;
     try {
-      const chat = seeChat(user, id);
-      if (running.has(chat.id)) return reply.code(409).send({ error: 'Wait until the answer is done' });
-      const all = listMessages(user.id, chat.id);
-      const idx = want ? all.findIndex((m) => m.id === want && m.role === 'assistant') : all.map((m) => m.role).lastIndexOf('assistant');
-      if (idx < 0) return reply.code(404).send({ error: 'No answer to continue' });
-      // The request it answered: the user message before it (past earlier "▶ Continue" messages, to the real request).
-      let at = idx - 1;
-      while (at >= 0 && (all[at].role !== 'user' || all[at].meta?.continueFrom)) at--;
-      if (at < 0) return reply.code(404).send({ error: 'The question of that answer is gone' });
-      // That request was the answer to a question asked first: the work is the original message plus that answer.
-      const askedBy = at > 0 && all[at - 1].role === 'assistant' ? all[at - 1].meta?.askedFor : undefined;
-      const request = askedBy ? { text: `${askedBy}\n\n(Asked what I understood; the user answered: ${all[at].text})` } : all[at];
-      const from = continueFrom(request, all[idx]);
-      const history = agentHistory(all);
-      const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: auto ? '▶ Continue (auto)' : '▶ Continue', meta: { continueFrom: all[idx].id, ...(auto && { auto: true }) } });
-      return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history, { continueFrom: from });
+      return await continueChat(user, id, want, auto, req, reply);
     } catch (e) {
+      if (e instanceof ContinueError) return reply.code(e.code).send({ error: e.message });
       return bad(reply, e);
     }
   });

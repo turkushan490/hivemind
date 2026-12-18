@@ -224,6 +224,7 @@ export function resolverFor(user: User) {
       sharesGpu: !!row.local && !!row.parallel && !row.cpu_only && (!isColibri(row.preset) || gpuUsable()),
       // One GPU per machine: Ollama, ComfyUI and colibri on the same host share the lock.
       hostKey: gpuHostOf(row),
+      baseUrl: row.base_url,
       // Colibri's giant models are slow: a block without its own limit gets the colibri one.
       ...(isColibri(row.preset) && { callSeconds: colibriSettings().callSeconds }),
       modelInfo: async (model) => (await modelsOf(row)).find((m) => m.model === model),

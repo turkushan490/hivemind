@@ -110,6 +110,9 @@ const isLink = (p: string) => p.startsWith('data:') || /^https?:/.test(p);
 /** A live answer's stream with no event for this long is attached again when the tab comes back (R30). */
 export const STALE_STREAM_MS = 20_000;
 
+/** R113: the last chats opened, shown at once when switching back (the server's copy follows). */
+const chatCache = new Map<string, { chat: Chat; messages: StoredMessage[] }>();
+
 export function ChatPage({ active }: { active: boolean }) {
   const phone = useIsPhone();
   const [chats, setChats] = useState<Chat[] | null>(null);
@@ -324,9 +327,22 @@ export function ChatPage({ active }: { active: boolean }) {
     autoChain.current = 0;
     userStopped.current = false;
     cancelAuto();
+    // R113: a chat opened before shows at once from memory (switching was slow: every switch waited for the whole
+    // chat, all thinking and tool steps); the fresh copy from the server replaces it a moment later.
+    const seen = chatCache.get(id);
+    if (seen) {
+      setCurrent(seen.chat);
+      setMessages(seen.messages);
+      setCurrentId(id);
+      stick.current = true;
+    }
     try {
       const { chat, messages } = await getChat(id);
       if (openId.current !== id) return; // another chat was clicked meanwhile: that one wins
+      // Never an unlocked chat: it must not show again from memory after the screen locks.
+      if (chat.lock !== 'unlocked') chatCache.set(id, { chat, messages });
+      else chatCache.delete(id);
+      if (chatCache.size > 12) chatCache.delete(chatCache.keys().next().value!);
       // A turn that was already over when you open the chat is not picked up on its own (you may have stopped it, or
       // seen it fail): only one cut off by a HiveMind restart is. ▶ Continue or a new message restarts the rest.
       const end = messages.at(-1);
@@ -667,12 +683,22 @@ export function ChatPage({ active }: { active: boolean }) {
     }
     lastSig.current = sig;
     setAutoWaiting(true);
+    // R112: the SERVER continues (also with this page closed or in another chat); the page only follows it: once the
+    // server's pause is over, it looks whether a new turn started and attaches to it.
+    const c = current;
     autoTimer.current = setTimeout(() => {
       autoTimer.current = null;
       setAutoWaiting(false);
       autoChain.current += 1;
-      continueFrom(last.id, true);
-    }, 10_000);
+      if (!c || openId.current !== c.id) return;
+      void getChat(c.id)
+        .then(({ chat: fresh, messages: ms }) => {
+          if (openId.current !== fresh.id || abort.current) return;
+          setMessages(ms);
+          if (ms.at(-1)?.role === 'user') void streamRef.current?.(fresh, (on) => attachTurn(fresh.id, on));
+        })
+        .catch(() => undefined);
+    }, 12_000);
     return () => {
       if (autoTimer.current) {
         clearTimeout(autoTimer.current);

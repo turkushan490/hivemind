@@ -109,6 +109,8 @@ export interface ChatRequest {
   topP?: number;
   /** Run on the CPU only (Ollama num_gpu 0): it then needs no turn on the GPU (the picture checker while ComfyUI draws). */
   cpu?: boolean;
+  /** R111: run on this route of ollama-gpu-router only (a GPU UUID or "cpu"): the X-Ollama-Route header. */
+  route?: string;
   /** The caller already holds this GPU's turn (the picture checker taking turns with ComfyUI): no waiting, no freeing. */
   gpuHeld?: boolean;
   /**
@@ -163,7 +165,7 @@ export interface ProviderAdapter {
   /** Local only: how much GPU memory is free right now (bytes), when the server can tell (ComfyUI). */
   vramFree?(): Promise<number | undefined>;
   /** Local only: a quick reachability + GPU check for the Machines overview (ComfyUI /system_stats). */
-  health?(): Promise<{ reachable: boolean; gpu?: { freeBytes?: number; totalBytes?: number } }>;
+  health?(): Promise<{ reachable: boolean; gpu?: { freeBytes?: number; totalBytes?: number; name?: string } }>;
   /** Decision models (TypeSafe Jev, OpenAI Decisions, Ollama decision models). */
   decide?(req: import('./decisions.js').DecisionRequest, signal?: AbortSignal): Promise<import('./decisions.js').DecisionResult>;
   /** Image models (ComfyUI, OpenAI-compatible image APIs). */

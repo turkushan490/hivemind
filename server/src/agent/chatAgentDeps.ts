@@ -19,6 +19,8 @@ import { allowedFor } from '../services/access.js';
 import { allowedModelsOf, colibriGpuHost, GPU_MARGIN, gpuFreerFor, resolverFor, usableRows } from '../api/providers.js';
 import { holdHost, holdHostShared, hostBusy, hostHolder, hostWaitingFor } from '../engine/run.js';
 import { splitModelId } from '../services/v1Models.js';
+import { gpuLabel, routerStatus } from '../services/routerStatus.js';
+import type { ResolvedProvider } from '../engine/run.js';
 import { skillsForRun } from '../services/skills.js';
 import { read as readMemory, tree as memoryTree } from '../services/memoryFiles.js';
 import { getProject, listProjects, projectTree, readProjectText } from '../services/projects.js';
@@ -77,6 +79,23 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
     }
     return;
   }
+  // R111: one lane per GPU. The machine's GPU turn is taken (ComfyUI drawing, the picture check, another chat), but
+  // this Ollama has more GPUs (ollama-gpu-router): run now on a GPU that is free and holds the whole model, pinned
+  // there, instead of waiting (2026-12-18: a chat waited ~50 min for the 3080 while the T4 sat empty).
+  if (hostBusy(provider.hostKey)) {
+    const lane = await freeLane(user, provider, split.model);
+    if (lane) {
+      const key = `${provider.hostKey}#${lane.uuid}`;
+      const releaseLane = await holdHost(key, { signal, label: 'Chat', model: `chat:${modelId}` });
+      try {
+        yield { type: 'note', text: `${hostHolder(provider.hostKey) ?? 'Another job'} is using the main GPU — running on the ${lane.name} instead` };
+        yield* provider.adapter.stream({ ...req, model: split.model, route: lane.uuid }, signal);
+      } finally {
+        releaseLane();
+      }
+      return;
+    }
+  }
   // A GPU model takes its turn on that machine's GPU like a workflow does: it waits while ComfyUI (pictures),
   // training or another model works, and frees the GPU (other servers unload) before it loads — and a picture job
   // later frees it again, so the two never fight over the memory.
@@ -98,7 +117,44 @@ async function gpuBusy(ownerId: string, modelId: string): Promise<boolean> {
   if (!split) return false;
   const provider = await resolverFor(need(ownerId))(split.providerId);
   if (!provider.local || provider.exclusive === false) return false;
-  return hostBusy(provider.hostKey);
+  // R111: another GPU of the same Ollama is free for it → not busy, it runs there.
+  return hostBusy(provider.hostKey) && !(await freeLane(need(ownerId), provider, split.model));
+}
+
+/** R111: ComfyUI's GPU name ("cuda:0 NVIDIA GeForce RTX 3080 : cudaMallocAsync"), looked up once per 10 minutes. */
+const comfyGpu = new Map<string, { at: number; name?: string }>();
+async function comfyGpuName(user: User): Promise<string | undefined> {
+  const id = getChatModelSettings(user.id).images.providerId;
+  if (!id) return undefined;
+  const c = comfyGpu.get(id);
+  if (c && Date.now() - c.at < 600_000) return c.name;
+  const p = await resolverFor(user)(id).catch(() => undefined);
+  const name = (await p?.adapter.health?.().catch(() => undefined))?.gpu?.name;
+  comfyGpu.set(id, { at: Date.now(), name });
+  return name;
+}
+
+/**
+ * R111: a GPU of this Ollama (behind ollama-gpu-router) where the model can run right now next to the job holding
+ * the machine's GPU turn: not ComfyUI's GPU (a picture may grow into its memory any moment), not answering, no other
+ * HiveMind chat on it, and room for the whole model plus its context. In the router's order (fastest first).
+ */
+export async function freeLane(user: User, provider: ResolvedProvider, model: string): Promise<{ uuid: string; name: string } | undefined> {
+  if (!provider.baseUrl) return undefined;
+  const rs = await routerStatus(provider.baseUrl, 2000).catch(() => null);
+  const gpus = rs?.routes.filter((r) => !r.cpu && r.uuid) ?? [];
+  if (gpus.length < 2) return undefined;
+  const size = (await provider.modelInfo(model).catch(() => undefined))?.sizeBytes;
+  if (!size) return undefined;
+  const comfy = await comfyGpuName(user);
+  for (const r of gpus) {
+    const name = gpuLabel(r.name);
+    if (comfy && comfy.includes(name)) continue;
+    if (r.busy || hostBusy(`${provider.hostKey}#${r.uuid}`)) continue;
+    if ((r.freeBytes ?? 0) < size * 1.25 + 1024 ** 3) continue;
+    return { uuid: r.uuid!, name };
+  }
+  return undefined;
 }
 
 /** A model on a local server that shares its GPU (not CPU-only, not side by side): ComfyUI can unload it. */

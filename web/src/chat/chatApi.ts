@@ -29,7 +29,7 @@ export const presetOf = (id: string): Preset => PRESETS.find((p) => p.id === id)
 export const listChats = (trash = false) => api<{ chats: Chat[] }>(`/api/chats${trash ? '?trash=1' : ''}`).then((r) => r.chats);
 export const createChat = (preset: string, lock: ChatLock) => api<Chat>('/api/chats', { body: { preset, lock } });
 export const getChat = (id: string) => api<{ chat: Chat; messages: StoredMessage[] }>(`/api/chats/${id}`);
-export const patchChat = (id: string, body: Partial<{ title: string; pinned: boolean; lock: ChatLock; attachments: ChatAttachment[] }>) =>
+export const patchChat = (id: string, body: Partial<{ title: string; pinned: boolean; lock: ChatLock; attachments: ChatAttachment[]; unloadWhenDone: boolean }>) =>
   api<Chat>(`/api/chats/${id}`, { method: 'PATCH', body });
 export const trashChat = (id: string) => api<Chat>(`/api/chats/${id}/trash`, { method: 'POST' });
 export const restoreChat = (id: string) => api<Chat>(`/api/chats/${id}/restore`, { method: 'POST' });

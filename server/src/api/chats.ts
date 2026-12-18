@@ -25,6 +25,7 @@ import {
   listChats,
   listMessages,
   pinChat,
+  setUnloadWhenDone,
   renameChat,
   restoreChat,
   setAttachments,
@@ -394,6 +395,17 @@ export async function streamTurn(
   }
   // R68: the next message waiting for this chat goes out now (not for a shared link's guest).
   if (!opts.onCutOff) void drainQueue(user, chat.id).then(() => autoContinueSoon(user, chat.id, !!userMsg.meta?.auto));
+  // R116: "unload the model when done": a few seconds after the answer (no queued message, no auto-continue, no new
+  // turn) the chat's model leaves the GPU.
+  const usedModel = doneMessage?.meta?.model;
+  if (usedModel && getChat(user.id, chat.id).unloadWhenDone) {
+    setTimeout(() => {
+      if (running.has(chat.id) || listQueue(chat.id).length) return;
+      void defaultChatDeps()
+        .freeGpu?.(user.id, usedModel)
+        .catch(() => false);
+    }, autoTiming.pauseMs + 5_000).unref();
+  }
 }
 
 /**
@@ -856,11 +868,12 @@ export function chatRoutes(app: FastifyInstance) {
   /** Rename / pin / lock / set attachments. Body: any of {title, pinned, lock, attachments}. */
   app.patch('/api/chats/:id', { preHandler: requireUser }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    const body = (req.body ?? {}) as { title?: unknown; pinned?: unknown; lock?: unknown; attachments?: unknown };
+    const body = (req.body ?? {}) as { title?: unknown; pinned?: unknown; lock?: unknown; attachments?: unknown; unloadWhenDone?: unknown };
     try {
       let chat = seeChat(req.user!, id);
       if (body.title !== undefined) chat = renameChat(req.user!.id, id, body.title);
       if (body.pinned !== undefined) chat = pinChat(req.user!.id, id, !!body.pinned);
+      if (body.unloadWhenDone !== undefined) chat = setUnloadWhenDone(req.user!.id, id, body.unloadWhenDone === true);
       if (body.lock !== undefined && body.lock !== chat.lock) {
         // R65: the lock only goes one way. Unlocking needs unlock mode; an unlocked chat never turns back into a locked
         // one (its messages, pictures and files would then reach locked chats, shares and the nightly memory job).

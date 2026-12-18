@@ -246,6 +246,8 @@ export interface Chat {
   attachments: ChatAttachment[];
   artifacts: ChatArtifact[];
   pinned?: boolean;
+  /** R116: unload the chat's model from the GPU right after each answer (frees the GPU for pictures and other chats). */
+  unloadWhenDone?: boolean;
   /** Set when it is in the trash. */
   deletedAt?: string | null;
   createdAt: string;

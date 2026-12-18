@@ -199,8 +199,26 @@ def run_caption(job, pics, clock, results, device):
         if device == "cuda":
             from transformers import BitsAndBytesConfig
 
+            # R117: the 16 GB fp16 model was read and quantized to 4-bit on EVERY check (~90 s of a 110 s check). The 4-bit
+            # model is saved once next to it (~5 GB) and loaded from there in seconds after that.
+            nf4 = folder.rstrip("/") + "-nf4"
+            dev = {"": torch.cuda.current_device()}
+            if os.path.exists(os.path.join(nf4, "config.json")):
+                try:
+                    return proc, LlavaForConditionalGeneration.from_pretrained(nf4, torch_dtype=torch.float16, device_map=dev).eval()
+                except Exception as e:  # a broken cache: quantize again below
+                    log(f"4-bit cache unusable ({type(e).__name__}), quantizing again")
             q = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.float16, llm_int8_skip_modules=["vision_tower", "multi_modal_projector"])
-            m = LlavaForConditionalGeneration.from_pretrained(folder, quantization_config=q, torch_dtype=torch.float16, device_map={"": torch.cuda.current_device()})
+            m = LlavaForConditionalGeneration.from_pretrained(folder, quantization_config=q, torch_dtype=torch.float16, device_map=dev)
+            try:
+                import shutil
+                tmp = nf4 + ".tmp"
+                shutil.rmtree(tmp, ignore_errors=True)
+                m.save_pretrained(tmp, safe_serialization=True)
+                shutil.rmtree(nf4, ignore_errors=True)
+                os.rename(tmp, nf4)
+            except Exception as e:
+                log(f"could not save the 4-bit cache ({type(e).__name__}: {str(e)[:120]})")
         else:
             m = LlavaForConditionalGeneration.from_pretrained(folder, torch_dtype=torch.float32)
         return proc, m.eval()

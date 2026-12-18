@@ -4,7 +4,7 @@ import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock, ChatTurnM
 import { existsSync, unlinkSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { newId } from '../crypto.js';
-import { db } from '../db/index.js';
+import { db, getSetting, setSetting } from '../db/index.js';
 import { config } from '../config.js';
 import { removeChatFolder } from './chatFolder.js';
 
@@ -44,6 +44,24 @@ interface MessageRow {
   created_at: string;
 }
 
+/** R116: the chats whose model is unloaded after each answer (a setting: no table change). */
+const UNLOAD_KEY = 'chats.unloadWhenDone';
+const unloadSet = (): Set<string> => {
+  try {
+    return new Set(JSON.parse(getSetting(UNLOAD_KEY) ?? '[]') as string[]);
+  } catch {
+    return new Set();
+  }
+};
+export function setUnloadWhenDone(ownerId: string, id: string, on: boolean): Chat {
+  ownRow(ownerId, id);
+  const s = unloadSet();
+  if (on) s.add(id);
+  else s.delete(id);
+  setSetting(UNLOAD_KEY, JSON.stringify([...s]));
+  return getChat(ownerId, id);
+}
+
 function rowToChat(r: ChatRow): Chat {
   return {
     id: r.id,
@@ -53,6 +71,7 @@ function rowToChat(r: ChatRow): Chat {
     attachments: parseList<ChatAttachment>(r.attachments),
     artifacts: parseList<ChatArtifact>(r.artifacts),
     ...(r.pinned ? { pinned: true } : {}),
+    ...(unloadSet().has(r.id) && { unloadWhenDone: true }),
     deletedAt: r.deleted_at,
     createdAt: r.created_at,
     updatedAt: r.updated_at,

@@ -241,12 +241,17 @@ def main():
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("no GPU visible in the HiveMind container (start it with --gpus=all)")
     if device == "cuda":
-        # The GPU with the most free memory; never load into a GPU that cannot hold the check (CUDA out of memory
-        # next to ComfyUI and Ollama): refuse with a clear "vram" error instead, so HiveMind frees the GPU or waits.
+        # R110: the FASTEST GPU that can hold the check (an RTX 3080 before a T4: newer compute capability, more
+        # cores), not simply the one with the most free memory (that was always the 16 GB T4, even while it was busy
+        # and the 3080 was just freed for this). None fits → the one with the most free memory; still never load into
+        # a GPU that cannot hold it: refuse with a clear "vram" error, so HiveMind frees the GPU or waits.
         free_mb = [torch.cuda.mem_get_info(i)[0] / 2**20 for i in range(torch.cuda.device_count())]
-        gpu = max(range(len(free_mb)), key=lambda i: free_mb[i])
-        torch.cuda.set_device(gpu)
         need = int(job.get("needMb") or 0)
+        speed = lambda i: (torch.cuda.get_device_capability(i), torch.cuda.get_device_properties(i).multi_processor_count)
+        fits = [i for i in range(len(free_mb)) if free_mb[i] >= max(need, 2500)]
+        gpu = max(fits, key=speed) if fits else max(range(len(free_mb)), key=lambda i: free_mb[i])
+        torch.cuda.set_device(gpu)
+        gpu_name = torch.cuda.get_device_name(gpu).replace("NVIDIA ", "").replace("GeForce ", "")
         if need and free_mb[gpu] < need:
             emit({"event": "error", "code": "vram", "freeMb": round(free_mb[gpu]), "needMb": need,
                   "text": f"not enough free GPU memory: {round(free_mb[gpu])} MB free, the check needs ~{need} MB"})
@@ -254,10 +259,11 @@ def main():
         torch.cuda.reset_peak_memory_stats()
     results = [{} for _ in pics]
     clock = Clock(len(pics))
+    where = gpu_name if device == "cuda" else "CPU"
     if refs:
-        log(f"Checking {len(pics)} picture(s) against {len(refs)} reference(s) on the {device.upper()}…")
+        log(f"Checking {len(pics)} picture(s) against {len(refs)} reference(s) on the {where}…")
     else:
-        log(f"Reading {len(pics)} picture(s) (tags, caption{', text match' if job.get('text') else ''}) on the {device.upper()}…")
+        log(f"Reading {len(pics)} picture(s) (tags, caption{', text match' if job.get('text') else ''}) on the {where}…")
     if want.get("tags"):
         run_tagger(job, pics, clock, results, device)
     if want.get("clip") and (refs or job.get("text")):

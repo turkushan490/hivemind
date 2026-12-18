@@ -8,9 +8,11 @@ const gb = (b: number) => `${(b / 1024 ** 3).toFixed(1)} GB`;
 
 /** Where a loaded model is: "1.2 GB RAM", "4.6 GB GPU" or "6.9 GB: 0.6 GB GPU + 6.3 GB RAM". */
 function where(m: LoadedModel): string {
+  // R110: the GPU's name ("RTX 3080", "Tesla T4") when the Ollama router says which one it is on.
+  const g = m.gpu && m.gpu !== 'CPU' ? m.gpu : 'GPU';
   if (!m.vramBytes) return `${gb(m.sizeBytes)} RAM`;
-  if (m.vramBytes >= m.sizeBytes * 0.98) return `${gb(m.sizeBytes)} GPU`;
-  return `${gb(m.sizeBytes)}: ${gb(m.vramBytes)} GPU + ${gb(m.sizeBytes - m.vramBytes)} RAM`;
+  if (m.vramBytes >= m.sizeBytes * 0.98) return `${gb(m.sizeBytes)} on ${g}`;
+  return `${gb(m.sizeBytes)}: ${gb(m.vramBytes)} ${g} + ${gb(m.sizeBytes - m.vramBytes)} RAM`;
 }
 
 /** "unloads in 3 min", "kept warm" or nothing. */
@@ -105,6 +107,16 @@ export function MemoryButton() {
                 {p.name}
                 {p.usedBy && <span className="text-slate-500"> — used by: {p.usedBy.join(', ')}</span>}
               </div>
+              {p.gpus && (
+                <div className="flex flex-wrap gap-x-3 text-[11px] text-slate-500" title="Free memory per GPU right now (other apps such as ComfyUI count too)">
+                  {p.gpus.map((g) => (
+                    <span key={g.name}>
+                      {g.name}: {g.freeBytes !== undefined ? `${gb(g.freeBytes)} free` : '?'}
+                      {g.busy ? ' · busy' : ''}
+                    </span>
+                  ))}
+                </div>
+              )}
               {p.error && <p className="text-xs text-red-400">{p.error}</p>}
               {!p.error && p.models.length === 0 && <p className="text-xs text-slate-500">Nothing loaded — RAM and VRAM are free.</p>}
               {p.models.map((m) => (

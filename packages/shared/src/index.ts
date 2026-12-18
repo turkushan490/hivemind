@@ -561,6 +561,8 @@ export function seesPictures(model: string, info?: { vision?: boolean }): boolea
 /** A model currently held in memory by a local provider. */
 export interface LoadedModel {
   model: string;
+  /** R110: the GPU (or "CPU") an ollama-gpu-router server runs it on, e.g. "RTX 3080". */
+  gpu?: string;
   /** Total memory in bytes, and the part in GPU VRAM. */
   sizeBytes: number;
   vramBytes: number;
@@ -589,6 +591,8 @@ export interface ProviderMemory {
   canUnload: boolean;
   models: LoadedModel[];
   error?: string;
+  /** R110: the GPUs of an ollama-gpu-router server, with their free memory (also what other apps such as ComfyUI use). */
+  gpus?: { name: string; freeBytes?: number; busy: boolean }[];
 }
 
 /** One AI server (a host:port) on a machine, with its live status (GET /api/machines). */

@@ -147,7 +147,11 @@ def run_clip(job, pics, refs, clock, results, device):
     cache = os.path.join(job["models"], "openclip")
 
     def load():
-        m, _, pre = open_clip.create_model_and_transforms(CLIP_ARCH, pretrained=CLIP_TAG, cache_dir=cache, device=device, precision="fp16" if device == "cuda" else "fp32")
+        # R118: built on the CPU, halved, THEN moved to the GPU. Built straight on the GPU, open_clip put the whole fp32
+        # model (~10 GB) there first: a 9.8 GB peak that did not fit the 3080. Now ~5 GB on the GPU.
+        m, _, pre = open_clip.create_model_and_transforms(CLIP_ARCH, pretrained=CLIP_TAG, cache_dir=cache, device="cpu", precision="fp32")
+        if device == "cuda":
+            m = m.half().to(device)
         return m.eval(), pre, open_clip.get_tokenizer(CLIP_ARCH)
 
     if not os.path.isdir(cache):

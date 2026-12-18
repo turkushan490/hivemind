@@ -122,6 +122,8 @@ export interface BenchState {
   nightly?: { at: string; tested: string[] };
   /** R108: the GPU the current (or last) run was pinned to. */
   gpuName?: string;
+  /** R119: a run on several GPUs at once: what each lane is testing now. */
+  lanes?: { gpuName: string; current: string; phase: string; done: number }[];
 }
 
 const KEY = 'models.bench';
@@ -994,6 +996,8 @@ export interface BenchOptions {
   nightly?: boolean;
   /** R108: run every model on this route of the Ollama router (a GPU UUID or "cpu"); none = the router picks. */
   gpu?: string;
+  /** R119: test every model on EACH of these routes ("auto" = the router picks), the lanes side by side. */
+  gpus?: string[];
 }
 
 /** R108: the GPUs (and the CPU) the Model test can pin a model to: the routes of the local ollama-gpu-router servers. */
@@ -1030,9 +1034,13 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   const difficulty = levels[0];
   const picked = (opts.benchmarks ?? []).filter((b) => (BENCHMARKS as readonly string[]).includes(b));
   const benchmarks = picked.length ? picked : [...BENCHMARKS];
-  // R108: only a GPU the router really has; an unknown one runs as Auto.
-  const gpuName = opts.gpu ? (await benchGpus()).find((g) => g.value === opts.gpu)?.label : undefined;
-  if (!gpuName) delete opts.gpu;
+  // R108/R119: only GPUs the router really has ("auto" = the router picks); each one is a lane, all side by side.
+  const known = await benchGpus();
+  const wanted = [...new Set([...(opts.gpus ?? []), ...(opts.gpu ? [opts.gpu] : [])])];
+  const lanes = wanted.map((v) => (v === 'auto' ? { value: '', label: 'Auto' } : known.find((g) => g.value === v))).filter((g): g is { value: string; label: string } => !!g);
+  if (!lanes.length) lanes.push({ value: '', label: '' });
+  delete opts.gpu;
+  const gpuName = lanes.length === 1 ? lanes[0].label || undefined : lanes.map((l) => l.label).join(' + ');
   const ctl = new AbortController();
   running = ctl;
   const skip = new Set(opts.skip ?? []);
@@ -1046,19 +1054,18 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       const listed = await listModels(user);
       const models = opts.models?.length ? listed.models.filter((m) => opts.models!.includes(m)) : listed.models;
       state!.skipped = listed.skipped;
-      state!.total = models.length * levels.length;
-      state!.done = models.reduce((n, m) => n + levels.filter((d) => skip.has(`${d}|${m}`)).length, 0);
+      state!.total = models.length * levels.length * lanes.length;
+      state!.done = lanes.reduce((t, l) => t + models.reduce((n, m) => n + levels.filter((d) => skip.has(l.value ? `${d}|${l.value}|${m}` : `${d}|${m}`)).length, 0), 0);
       save();
-      for (const difficulty of levels) {
-      state!.difficulty = difficulty;
-      for (const model of models) {
-        if (ctl.signal.aborted || pauseNow()) break;
-        if (skip.has(`${difficulty}|${model}`)) continue;
+      // R119: one async lane per GPU; each tests every model there (pinned), the lanes run side by side.
+      state!.lanes = lanes.length > 1 ? lanes.map((l) => ({ gpuName: l.label, current: '', phase: '', done: 0 })) : undefined;
+      const testOne = async (model: string, difficulty: Difficulty, gpu: string | undefined, laneName: string | undefined, lane: NonNullable<BenchState['lanes']>[number] | undefined, key: string) => {
         state!.current = model;
+        if (lane) lane.current = model;
         await chatQuiet(ctl.signal);
-        const r: BenchResult = { model, at: new Date().toISOString(), difficulty, loadMs: null, firstMs: null, tps: null, totalMs: 0, scores: {}, pct: 0, ...(opts.gpu && { gpu: opts.gpu, gpuName }) };
+        const r: BenchResult = { model, at: new Date().toISOString(), difficulty, loadMs: null, firstMs: null, tps: null, totalMs: 0, scores: {}, pct: 0, ...(gpu && { gpu, gpuName: laneName }) };
         // R108: every call to this model in this run goes to the picked GPU (the router does not move it).
-        if (opts.gpu) pinGpu(opts.gpu, model.slice(model.indexOf('/') + 1));
+        if (gpu) pinGpu(gpu, model.slice(model.indexOf('/') + 1));
         const tpsSeen: number[] = [];
         // R93: watch the model's own Ollama container while it is tested (every run, not only privacy) — through
         // ollama-gpu-router's /router/net; a plain Ollama cannot tell, then there is no network case.
@@ -1076,12 +1083,14 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         const fresh = new Set<Benchmark>();
         if (!mine.length) {
           state!.done += 1;
-          continue;
+          if (lane) lane.done += 1;
+          return;
         }
         for (const b of mine) {
           if (ctl.signal.aborted || pauseNow()) break;
           await chatQuiet(ctl.signal);
           state!.phase = `${b} (${difficulty})`;
+          if (lane) lane.phase = state!.phase;
           save();
           try {
             fresh.add(b);
@@ -1107,12 +1116,12 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           const s = r.scores.privacy;
           r.scores.privacy = privacyScore([...s.cases!.filter((c) => c.name !== nc.name), nc], s.ms, s.note.split(' · ').slice(1).join(' · '), s.sample);
         }
-        if ((ctl.signal.aborted || pauseNow()) && !Object.keys(r.scores).length) break;
+        if ((ctl.signal.aborted || pauseNow()) && !Object.keys(r.scores).length) return;
         // Paused in the middle of a model: what it did is kept, and Continue tests this model again from the start.
         const whole = !pauseNow() && !ctl.signal.aborted;
         r.tps = tpsSeen.length ? Math.round((tpsSeen.reduce((a, b) => a + b, 0) / tpsSeen.length) * 10) / 10 : null;
         // Keep the benchmarks this run did not do from the model's earlier result.
-        const prev = state!.results.find((x) => sameSlot(x, model, opts.gpu));
+        const prev = state!.results.find((x) => sameSlot(x, model, gpu));
         if (prev) r.scores = { ...prev.scores, ...r.scores };
         if (prev && !r.tool && prev.tool) r.tool = prev.tool;
         // R98: this difficulty's own entry (its benchmarks are not mixed with another difficulty's).
@@ -1121,14 +1130,26 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         r.pct = avg(r.scores);
         if (listed.stamps[model]) r.stamp = listed.stamps[model];
         Object.assign(r, summarize(r));
-        state!.results = [...state!.results.filter((x) => !sameSlot(x, model, opts.gpu)), r].sort((a, b) => b.pct - a.pct || (a.firstMs ?? 1e9) - (b.firstMs ?? 1e9));
+        state!.results = [...state!.results.filter((x) => !sameSlot(x, model, gpu)), r].sort((a, b) => b.pct - a.pct || (a.firstMs ?? 1e9) - (b.firstMs ?? 1e9));
         state!.done += 1;
-        if (whole) state!.resume?.done.push(`${difficulty}|${model}`);
+        if (lane) lane.done += 1;
+        if (whole) state!.resume?.done.push(key);
         save();
-        if (pauseNow()) break;
-      }
-      if (ctl.signal.aborted || pauseNow()) break;
-      }
+      };
+      await Promise.all(
+        lanes.map(async (l, i) => {
+          await Promise.resolve();
+          for (const difficulty of levels) {
+            state!.difficulty = difficulty;
+            for (const model of models) {
+              if (ctl.signal.aborted || pauseNow()) return;
+              const key = l.value ? `${difficulty}|${l.value}|${model}` : `${difficulty}|${model}`;
+              if (skip.has(key)) continue;
+              await testOne(model, difficulty, l.value || undefined, l.label || undefined, state!.lanes?.[i], key);
+            }
+          }
+        }),
+      );
     } catch {
       /* leave whatever we have */
     } finally {

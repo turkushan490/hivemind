@@ -47,7 +47,8 @@ export interface PictureCheckBatch {
 }
 
 /** Peak GPU memory of a batch (measured: 9.8 GB with the caption model, the stages load one after another). */
-export const vramNeedMb = (want?: PictureCheckBatch['want']) => (want && want.caption === false ? 7000 : 10500);
+// R118: CLIP now loads via the CPU (5 GB on the GPU, was 9.8) and the captioner is a saved 4-bit copy: ~7 GB in all.
+export const vramNeedMb = (want?: PictureCheckBatch['want']) => (want && want.caption === false ? 5500 : 7000);
 
 /** The worker refused or ran out of GPU memory (ComfyUI, Ollama or another job still holds it). */
 export class VramError extends Error {
@@ -65,7 +66,8 @@ export interface PictureCheckOut {
 }
 
 /** The GPU's turn: 'busy' says what held it (the user is then asked: wait / CPU / skip). */
-export type GpuTurn = { kind: 'gpu'; release(): Promise<void> } | { kind: 'busy'; holder: string };
+/** `gpu`: run the worker on this GPU only (a UUID: CUDA_VISIBLE_DEVICES), e.g. the T4 while ComfyUI draws on the 3080. */
+export type GpuTurn = { kind: 'gpu'; gpu?: string; release(): Promise<void> } | { kind: 'busy'; holder: string };
 
 export interface PictureCheckDeps {
   /** Runs ONE worker process for the whole batch; resolves with its final answer. Killed when the signal aborts. */
@@ -165,7 +167,7 @@ export async function checkPictureBatch(
   try {
     let out: PictureCheckOut;
     const needMb = batch.cpu ? 0 : (batch.needMb ?? vramNeedMb(batch.want));
-    const job = { ...batch, device: batch.cpu ? ('cpu' as const) : ('cuda' as const), models: PICTURE_CHECK_MODELS(), ...(needMb && { needMb }) };
+    const job = { ...batch, device: batch.cpu ? ('cpu' as const) : ('cuda' as const), models: PICTURE_CHECK_MODELS(), ...(needMb && { needMb }), ...(turn?.kind === 'gpu' && turn.gpu && { gpu: turn.gpu }) };
     try {
       try {
         out = await deps.run(job, { signal: o.signal, note });
@@ -221,12 +223,12 @@ const LIBS = ['/opt/piccheck-lib', '/opt/voice-lib'];
 export const pictureCheckInstalled = () => !!script() && !!python() && (!!process.env.PICCHECK_PYTHON || existsSync(join(LIBS[0], 'open_clip')));
 
 /** Runs the worker: one process per batch, killed (GPU freed) on cancel. */
-export function runWorker(job: PictureCheckBatch & { device: 'cuda' | 'cpu'; models: string }, o: { signal: AbortSignal; note(t: string): void }): Promise<PictureCheckOut> {
+export function runWorker(job: PictureCheckBatch & { device: 'cuda' | 'cpu'; models: string; gpu?: string }, o: { signal: AbortSignal; note(t: string): void }): Promise<PictureCheckOut> {
   const py = python();
   const file = script();
   if (!py || !file || !pictureCheckInstalled()) return Promise.reject(new Error('The picture checker is not in this image (needs the HiveMind Docker image)'));
   return new Promise((done, fail) => {
-    const env = { ...process.env, PYTHONPATH: [...LIBS, process.env.PYTHONPATH].filter(Boolean).join(':'), PYTHONUNBUFFERED: '1', TOKENIZERS_PARALLELISM: 'false' };
+    const env = { ...process.env, PYTHONPATH: [...LIBS, process.env.PYTHONPATH].filter(Boolean).join(':'), PYTHONUNBUFFERED: '1', TOKENIZERS_PARALLELISM: 'false', ...(job.gpu && { CUDA_VISIBLE_DEVICES: job.gpu }) };
     const child = spawn(py, [file], { env, stdio: ['pipe', 'pipe', 'pipe'] });
     let out: PictureCheckOut | undefined;
     let err = '';

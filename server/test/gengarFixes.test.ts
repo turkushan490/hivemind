@@ -167,12 +167,12 @@ describe('item 18 — the picture check checks free VRAM first', () => {
     const { d, log } = deps([() => Promise.reject(new VramError('5000 MB free', 5000)), () => Promise.resolve(ok)]);
     const out = await checkPictureBatch({ pictures: ['/a.png'] }, d, { signal: new AbortController().signal });
     expect('busy' in out).toBe(false);
-    expect(log).toEqual(['lock', 'run need 10500', 'free', 'run need 10500', 'release']);
+    expect(log).toEqual(['lock', 'run need 7000', 'free', 'run need 7000', 'release']);
   }, 10_000);
   it('still not enough → "busy" with the reason (the user is asked), the lock is released', async () => {
     const { d, log } = deps([() => Promise.reject(new VramError('5000 MB free', 5000)), () => Promise.reject(new VramError('5200 MB free', 5200))]);
     const out = await checkPictureBatch({ pictures: ['/a.png'], want: { tags: true, caption: false } }, d, { signal: new AbortController().signal });
     expect(out).toEqual({ busy: expect.stringMatching(/not enough free GPU memory/) });
-    expect(log).toEqual(['lock', 'run need 7000', 'free', 'run need 7000', 'release']);
+    expect(log).toEqual(['lock', 'run need 5500', 'free', 'run need 5500', 'release']);
   }, 10_000);
 });

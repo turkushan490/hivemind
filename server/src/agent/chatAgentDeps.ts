@@ -122,6 +122,26 @@ async function gpuBusy(ownerId: string, modelId: string): Promise<boolean> {
   return hostBusy(provider.hostKey) && !(await freeLane(need(ownerId), provider, split.model));
 }
 
+/**
+ * R118: a GPU for the picture check NEXT TO the job holding the machine's GPU turn: not ComfyUI's GPU, room for the
+ * check, nothing of ours answering there. Only while the machine's turn is taken (else the normal turn frees a GPU).
+ */
+async function checkLane(user: User, key: string): Promise<{ uuid: string; name: string } | undefined> {
+  if (!hostBusy(key)) return undefined;
+  const ollama = (await Promise.all(usableRows(user, allowedFor(user)).filter((r) => r.enabled && r.local && !r.cpu_only).map((r) => resolverFor(user)(r.id).catch(() => undefined)))).find((p) => p?.hostKey === key && p.baseUrl);
+  if (!ollama?.baseUrl) return undefined;
+  const rs = await routerStatus(ollama.baseUrl, 2000).catch(() => null);
+  const comfyName = await comfyGpuName(user);
+  for (const r of rs?.routes ?? []) {
+    if (r.cpu || !r.uuid) continue;
+    const name = gpuLabel(r.name);
+    if (comfyName?.includes(name) || r.busy || hostBusy(`${key}#${r.uuid}`)) continue;
+    if ((r.freeBytes ?? 0) < PICTURE_CHECK_VRAM + GPU_MARGIN) continue;
+    return { uuid: r.uuid, name };
+  }
+  return undefined;
+}
+
 /** R115: the GPU for the picture checker: ComfyUI's (just freed for it) when it has room, else the GPU with the most room. */
 async function checkerRoute(user: User, provider: ResolvedProvider, bytes?: number): Promise<{ uuid: string; name: string } | undefined> {
   if (!provider.baseUrl) return undefined;
@@ -204,7 +224,7 @@ export async function waitVramFree(adapter: { vramFree?(): Promise<number | unde
 }
 
 /** GPU memory the local Picture check needs for its batch (CLIP, tagger, captioner). */
-export const PICTURE_CHECK_VRAM = 10500 * 1024 ** 2;
+export const PICTURE_CHECK_VRAM = 7000 * 1024 ** 2;
 
 /** Seconds for a timed status line ("1.4s"). */
 const secsOf = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
@@ -243,6 +263,14 @@ async function pictureGpuTurn(user: User, o: { signal: AbortSignal; waitMs: numb
   const comfyId = getChatModelSettings(user.id).images.providerId;
   const comfy = comfyId ? await resolverFor(user)(comfyId).catch(() => undefined) : undefined;
   const key = comfy?.hostKey ?? 'hivemind-gpu';
+  // R118: another GPU of this machine has room (the T4 while ComfyUI draws on the 3080): check there right away, side by
+  // side with ComfyUI — no waiting for its picture, no freeing its memory.
+  const lane = await checkLane(user, key);
+  if (lane) {
+    const give = await holdHost(`${key}#${lane.uuid}`, { signal: o.signal, label: 'Picture check', model: 'picture-check' });
+    o.note(`Checking on the ${lane.name} while ComfyUI keeps its GPU`);
+    return { kind: 'gpu', gpu: lane.uuid, release: async () => give() };
+  }
   const until = Date.now() + o.waitMs;
   const ctl = new AbortController();
   const stop = () => ctl.abort();

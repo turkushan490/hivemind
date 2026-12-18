@@ -11,6 +11,19 @@ export const useAs = <T>(source: string, fn: () => T): T => als.run(source, fn);
 export const useFromHere = (source: string) => als.enterWith(source);
 export const currentUse = () => als.getStore();
 
+// R108: the Model test can run a model on one GPU (or the CPU) of an ollama-gpu-router server. The route goes along the
+// async flow like the label above; the Ollama adapter sends it as the X-Ollama-Route header, only for that model, so a
+// judge or helper model in the same flow still goes where the router puts it.
+const pinAls = new AsyncLocalStorage<{ route: string; model: string }>();
+const bare = (m: string) => m.trim().toLowerCase().replace(/:latest$/, '');
+/** From here on in this async flow, calls to `model` run on `route` (a GPU UUID or "cpu"). */
+export const pinGpu = (route: string, model: string) => pinAls.enterWith({ route, model: bare(model) });
+/** The route `model` is pinned to in this flow, if any. */
+export function gpuPinFor(model: string): string | undefined {
+  const p = pinAls.getStore();
+  return p && p.model === bare(model) ? p.route : undefined;
+}
+
 export interface ModelUse {
   loadedBy?: string;
   loadedAt?: number;

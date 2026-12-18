@@ -5,7 +5,7 @@
 // The chat agent picks by these tags (the coding model by "code", the picture checker by "vision").
 import type { ModelInfo } from '@hivemind/shared';
 import { getSetting, setSetting } from '../db/index.js';
-import { benchTagsFor, getBench } from '../agent/modelBench.js';
+import { benchTagsFor, byModel, getBench } from '../agent/modelBench.js';
 
 export const TYPE_TAGS = ['code', 'chat', 'planning', 'vision', 'image-gen', 'embedding', 'decision', 'tools', 'uncensored', 'small', 'medium', 'large', 'fast', 'slow'] as const;
 export type TypeTag = (typeof TYPE_TAGS)[number];
@@ -80,7 +80,7 @@ export function typeTagsOf(m: TypeTagInput, online = onlineInfo()): TypeTag[] {
   // The Model test knows best what a model can do: its tags count, and a failed tool test removes "tools".
   const bench = benchTagsFor(key);
   for (const x of bench) if ((TYPE_TAGS as readonly string[]).includes(x)) t.add(x as TypeTag);
-  const r = getBench().results.find((x) => x.model === key);
+  const r = byModel(getBench().results).get(key);
   if (r?.scores.tools && r.tool !== 'native') t.delete('tools');
   // A text model that is not only for code, embeddings, pictures or decisions is a chat model.
   if (!t.has('embedding') && !t.has('image-gen') && !t.has('decision') && !t.has('code')) t.add('chat');

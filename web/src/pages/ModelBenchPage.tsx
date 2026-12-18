@@ -55,6 +55,9 @@ interface Res {
   net?: { readable: boolean; outside: string[]; samples: number };
   /** R98: the newest result per difficulty. */
   levels?: Partial<Record<Difficulty, Level>>;
+  /** R108: tested on this GPU only (UUID or "cpu") and its name; none = the router picked. */
+  gpu?: string;
+  gpuName?: string;
 }
 interface Level {
   at: string;
@@ -82,6 +85,9 @@ interface State {
   benchmarks: Bench[];
   results: Res[];
   skipped: { model: string; why: string }[];
+  /** R108: the GPUs (and CPU) a run can be pinned to, and the one the current run uses. */
+  gpus?: { value: string; label: string }[];
+  gpuName?: string;
 }
 type SortKey = 'model' | 'total' | 'pct' | 'eff' | Bench | 'loadMs' | 'firstMs' | 'tps' | 'totalMs' | 'at';
 
@@ -102,6 +108,10 @@ const total = (r: { pct: number; tps: number | null }) => {
 const tone = (v: number) => (v >= 80 ? 'text-emerald-300' : v >= 55 ? 'text-amber-300' : 'text-red-300');
 
 const short = (m: string) => m.split('/').slice(1).join('/') || m;
+/** R108: one row per model per GPU choice. */
+const rowKey = (r: Res) => (r.gpu ? `${r.model}@${r.gpu}` : r.model);
+/** R108: the model's short name, with the GPU it was pinned to. */
+const nameOf = (r: Res) => (r.gpuName ? `${short(r.model)} · ${r.gpuName}` : short(r.model));
 const provider = (m: string) => m.split('/')[0];
 const secs = (n: number | null | undefined) => (n ? (n >= 60_000 ? `${Math.floor(n / 60_000)}m ${Math.round((n % 60_000) / 1000)}s` : `${(n / 1000).toFixed(1)}s`) : '—');
 const pctColor = (p: number) => (p >= 70 ? 'text-emerald-400' : p >= 40 ? 'text-amber-400' : 'text-red-400');
@@ -112,6 +122,8 @@ export function ModelBenchPage({ active }: { active: boolean }) {
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [difficulty, setDifficulty] = useState<Difficulty>('normal');
+  // R108: '' = Auto (the router picks), else a GPU UUID or 'cpu'.
+  const [gpu, setGpu] = useState('');
   const [pick, setPick] = useState<Bench[]>(BENCHES.map((b) => b.key));
   const [priv, setPriv] = useState<{ comfy: Comfy[]; hostCmd: string } | null>(null);
   const [privBusy, setPrivBusy] = useState(false);
@@ -152,7 +164,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
   const run = async (only?: Bench[], extra?: { models: string[]; difficulties: Difficulty[] }) => {
     setBusy(true);
     try {
-      setSt(await api<State>('/api/models/bench/run', { method: 'POST', body: { difficulty, benchmarks: only ?? pick, ...extra } }));
+      setSt(await api<State>('/api/models/bench/run', { method: 'POST', body: { difficulty, benchmarks: only ?? pick, ...extra, ...(gpu && { gpu }) } }));
     } catch {
       /* toast shown */
     } finally {
@@ -233,6 +245,19 @@ export function ModelBenchPage({ active }: { active: boolean }) {
             <option value="hard">Hard</option>
           </Select>
         </label>
+        {!!st?.gpus?.length && (
+          <label className="flex items-center gap-2" title="Run every model on this GPU (or the CPU) only. Auto = the router picks a free GPU. Each GPU keeps its own result, so you can compare them.">
+            GPU
+            <Select className="input py-0.5" value={gpu} onChange={(e) => setGpu(e.target.value)} disabled={running}>
+              <option value="">Auto</option>
+              {st.gpus.map((g) => (
+                <option key={g.value} value={g.value}>
+                  {g.label}
+                </option>
+              ))}
+            </Select>
+          </label>
+        )}
         {BENCHES.map((b) => (
           <label key={b.key} className="flex items-center gap-1.5" title={b.hint}>
             <input
@@ -289,6 +314,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
           <div className="mb-1 flex justify-between gap-2 text-slate-300">
             <span>
               Testing {st.done}/{st.total || '…'} models · {st.difficulty}
+              {st.gpuName ? ` · on ${st.gpuName}` : ''}
             </span>
             <span className="truncate text-slate-500">
               {st.current ? short(st.current) : ''}
@@ -337,11 +363,11 @@ export function ModelBenchPage({ active }: { active: boolean }) {
 
       {cmp.length > 0 && (
         <Compare
-          models={cmp.map((m) => st?.results.find((r) => r.model === m)).filter((r): r is Res => !!r)}
+          models={cmp.map((k) => st?.results.find((r) => rowKey(r) === k)).filter((r): r is Res => !!r)}
           levels={cmpLevels}
           setLevels={setCmpLevels}
           running={running || busy}
-          onRun={() => void run(undefined, { models: cmp, difficulties: cmpLevels })}
+          onRun={() => void run(undefined, { models: [...new Set(cmp.map((k) => k.split('@')[0]))], difficulties: cmpLevels })}
           onClear={() => setCmp([])}
         />
       )}
@@ -365,20 +391,22 @@ export function ModelBenchPage({ active }: { active: boolean }) {
             </thead>
             <tbody>
               {results.map((r) => {
-                const isOpen = open === r.model;
+                const k = rowKey(r);
+                const isOpen = open === k;
                 return [
-                  <tr key={r.model} className="cursor-pointer border-b border-[#21262d] hover:bg-[#1c2129]" onClick={() => setOpen(isOpen ? null : r.model)}>
+                  <tr key={k} className="cursor-pointer border-b border-[#21262d] hover:bg-[#1c2129]" onClick={() => setOpen(isOpen ? null : k)}>
                     <td className="max-w-[16rem] truncate px-2 py-1.5" title={r.model}>
                       <input
                         type="checkbox"
                         className="mr-1.5 align-middle"
                         title="Pick to compare (up to 6)"
                         aria-label={`Compare ${short(r.model)}`}
-                        checked={cmp.includes(r.model)}
+                        checked={cmp.includes(k)}
                         onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => setCmp((c) => (e.target.checked ? [...c, r.model].slice(-6) : c.filter((x) => x !== r.model)))}
+                        onChange={(e) => setCmp((c) => (e.target.checked ? [...c, k].slice(-6) : c.filter((x) => x !== k)))}
                       />
                       <span className="text-slate-200">{short(r.model)}</span>
+                      {r.gpuName && <span className="ml-1 rounded bg-violet-500/20 px-1 text-[10px] text-violet-200" title="Tested on this GPU only">{r.gpuName}</span>}
                       <span className="ml-1 text-[10px] text-slate-600">{provider(r.model)}</span>
                     </td>
                     <td className="px-2 py-1.5 text-right text-sm">
@@ -433,7 +461,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                     </td>
                   </tr>,
                   isOpen && (
-                    <tr key={`${r.model}-x`} className="border-b border-[#21262d]">
+                    <tr key={`${k}-x`} className="border-b border-[#21262d]">
                       <td colSpan={BENCHES.length + 8} className="px-3 py-2">
                         {/* Phone: the details stay as wide as the screen while the score table scrolls sideways (R84). */}
                         <div className="sticky left-3 max-w-[calc(100vw-3.5rem)] md:max-w-none">
@@ -557,7 +585,7 @@ function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l: Diffic
   const NAME: Record<Difficulty, string> = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };
   const winner = (d: Difficulty) => {
     const t = lv.map((x, i) => ({ i, v: x[d] ? total(x[d]!) : -1 })).filter((x) => x.v >= 0).sort((a, b) => b.v - a.v);
-    return t.length > 1 ? `${NAME[d]}: ${short(p.models[t[0].i].model)} (${t[0].v})` : undefined;
+    return t.length > 1 ? `${NAME[d]}: ${nameOf(p.models[t[0].i])} (${t[0].v})` : undefined;
   };
   const wins = shown.map(winner).filter(Boolean);
   return (
@@ -586,8 +614,8 @@ function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l: Diffic
           <tr>
             <th />
             {p.models.map((m) => (
-              <th key={m.model} colSpan={shown.length} className="border-l border-[#30363d] px-2 pb-1 text-center text-sm font-semibold text-slate-100" title={m.model}>
-                {short(m.model)}
+              <th key={rowKey(m)} colSpan={shown.length} className="border-l border-[#30363d] px-2 pb-1 text-center text-sm font-semibold text-slate-100" title={m.model}>
+                {nameOf(m)}
               </th>
             ))}
           </tr>
@@ -595,7 +623,7 @@ function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l: Diffic
             <th />
             {p.models.map((m) =>
               shown.map((d, j) => (
-                <th key={`${m.model}-${d}`} className={`px-2 pb-1 text-center font-medium ${j === 0 ? 'border-l border-[#30363d]' : ''}`}>
+                <th key={`${rowKey(m)}-${d}`} className={`px-2 pb-1 text-center font-medium ${j === 0 ? 'border-l border-[#30363d]' : ''}`}>
                   {NAME[d]}
                 </th>
               )),
@@ -614,7 +642,7 @@ function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l: Diffic
                   const top = v !== null && p.models.length > 1 && v === best(row, d) && v > 0;
                   return (
                     <td
-                      key={`${p.models[i].model}-${d}`}
+                      key={`${rowKey(p.models[i])}-${d}`}
                       className={`px-2 py-1.5 text-center ${j === 0 ? 'border-l border-[#30363d]' : ''} ${top ? 'bg-emerald-500/15' : ''}`}
                       title={x[d] ? `${NAME[d]} · tested ${new Date(x[d]!.at).toLocaleDateString()}` : `${NAME[d]} · not tested`}
                     >
@@ -651,7 +679,7 @@ function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l: Diffic
 function exportRows(results: Res[]): ExportRow[] {
   return results.flatMap((r) =>
     (Object.entries(levelsOf(r)) as [Difficulty, Level][]).map(([level, l]) => ({
-      model: r.model,
+      model: r.gpuName ? `${r.model} @ ${r.gpuName}` : r.model,
       level,
       at: l.at,
       total: total(l),
@@ -687,7 +715,7 @@ function ExportPanel({ results, picked, onClose }: { results: Res[]; picked: str
   const [details, setDetails] = useState(true);
   const [failed, setFailed] = useState(true);
   const [copied, setCopied] = useState(false);
-  const rows = useMemo(() => exportRows(only && picked.length ? results.filter((r) => picked.includes(r.model)) : results), [results, only, picked]);
+  const rows = useMemo(() => exportRows(only && picked.length ? results.filter((r) => picked.includes(rowKey(r))) : results), [results, only, picked]);
   const benches = BENCHES.filter((b) => b.key !== 'privacy').map((b) => ({ key: b.key as string, label: b.label, hint: b.hint }));
   const o: ExportOptions = { benches, levels: LEVELS.filter((l) => levels.includes(l)), filter: { column, op, value }, sort, details, failed };
   const count = pickRows(rows, format === 'xlsx' ? { ...o, filter: undefined } : o).length;

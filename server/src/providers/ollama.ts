@@ -3,7 +3,7 @@ import { readLines } from './lines.js';
 import { callStarted, moveSettled } from '../services/gpuWatcher.js';
 import { biggerBudget, thinkSplitter } from './think.js';
 import { checkResponse, foldSystem, ollamaMessages, ProviderError, type ChatRequest, type LoadedModel, type ProviderAdapter, type PullProgress, type ProviderConfig, type StreamChunk } from './types.js';
-import { modelUse, noteUse } from '../services/modelUse.js';
+import { gpuPinFor, modelUse, noteUse } from '../services/modelUse.js';
 
 /**
  * The name a pulled model has on the Ollama server: "ollama.com/user/model" (as written on ollama.com, or by
@@ -13,6 +13,11 @@ import { modelUse, noteUse } from '../services/modelUse.js';
 /** HiveMind's always-loaded CPU desk models (hivemind-desk-cpu, hivemind-desk-unlocked): one context size and keep-alive for every call. */
 export const DESK_NUM_CTX = 131072;
 export const DESK_KEEP_ALIVE = '8760h';
+/** R108: the X-Ollama-Route header when the Model test pinned this model to one GPU of an ollama-gpu-router server. */
+const pinHeader = (model: string): Record<string, string> => {
+  const r = gpuPinFor(localName(model));
+  return r ? { 'X-Ollama-Route': r } : {};
+};
 export const isDeskModel = (model: string) => /^hivemind-desk-[a-z0-9._-]+(:latest)?$/i.test(model);
 /** hivebot-desk is the same model file as the desk models. Ollama keeps one runner per file, so on the CPU Ollama it
  * must ask for the same context size, or it and hivemind-desk-cpu push each other out on every call. */
@@ -87,7 +92,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
       const res = await fetch(`${base}/api/embed`, {
         method: 'POST',
         signal: signal ?? AbortSignal.timeout(120_000),
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...pinHeader(model) },
         body: JSON.stringify({ model: localName(model), input, truncate: true, keep_alive: '30m', options: { num_gpu: 0 } }),
       });
       await checkResponse(res, `Ollama embed ${model}`);
@@ -103,7 +108,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
       const res = await fetch(`${base}/api/generate`, {
         method: 'POST',
         signal: AbortSignal.timeout(300_000),
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...pinHeader(model) },
         // The same context size (and CPU setting) the calls will use, or Ollama loads the model a second time.
         body: JSON.stringify({ model, prompt: '', keep_alive: keepAlive(keep) ?? '30m', options: { ...(numCtx && { num_ctx: numCtx }), ...(cfg.cpuOnly && { num_gpu: 0 }) } }),
       });
@@ -175,7 +180,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
         fetch(`${base}/api/chat`, {
           method: 'POST',
           signal,
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', ...pinHeader(model) },
           body: JSON.stringify({
             model,
             messages: ollamaMessages(messages),

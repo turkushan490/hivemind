@@ -15,7 +15,7 @@ export async function routerStatus(base: string, maxAgeMs = 5000): Promise<Route
     const res = await fetch(`${b}/router/status`, { signal: AbortSignal.timeout(3000) });
     if (res.ok) {
       const d = (await res.json()) as {
-        routes?: { option: number; name: string; cpu: boolean; free_mb: number; inflight: number; models?: { name: string; size: number; size_vram: number }[] }[];
+        routes?: { option: number; name: string; cpu: boolean; uuid?: string; free_mb: number; inflight: number; models?: { name: string; size: number; size_vram: number }[] }[];
         moves?: { at: string; model: string; from: string; to: string; ok: boolean; why?: string }[];
         idle_move?: boolean;
       };
@@ -26,6 +26,7 @@ export async function routerStatus(base: string, maxAgeMs = 5000): Promise<Route
             option: r.option,
             name: r.name,
             cpu: !!r.cpu,
+            ...(r.uuid && { uuid: r.uuid }),
             ...(r.free_mb >= 0 && { freeBytes: r.free_mb * 1024 * 1024 }),
             busy: r.inflight > 0,
             models: (r.models ?? []).map((m) => ({ model: m.name, sizeBytes: m.size, vramBytes: m.size_vram })),

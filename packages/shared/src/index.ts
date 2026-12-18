@@ -617,7 +617,7 @@ export interface MachineServer {
 /** R93: GET /router/status of ollama-gpu-router, as HiveMind shows it. */
 export interface RouterStatus {
   idleMove: boolean;
-  routes: { option: number; name: string; cpu: boolean; freeBytes?: number; busy: boolean; models: { model: string; sizeBytes: number; vramBytes: number }[] }[];
+  routes: { option: number; name: string; cpu: boolean; uuid?: string; freeBytes?: number; busy: boolean; models: { model: string; sizeBytes: number; vramBytes: number }[] }[];
   moves: { at: string; model: string; from: string; to: string; ok: boolean; why?: string }[];
 }
 

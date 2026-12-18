@@ -2,12 +2,12 @@
 // See agent/modelBench.ts.
 import type { FastifyInstance } from 'fastify';
 import { requireAdmin, requireUser } from './auth.js';
-import { continueBench, getBench, nightlyBenchOn, pauseBench, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
+import { benchGpus, continueBench, getBench, nightlyBenchOn, pauseBench, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { comfyNodeReview, HOST_NET_CMD } from '../agent/modelPrivacy.js';
 import { usableRows } from './providers.js';
 
 export function modelBenchRoutes(app: FastifyInstance) {
-  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn() }));
+  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), gpus: await benchGpus() }));
   // R104: the nightly test of new / changed models, on or off.
   app.put('/api/models/bench/nightly', { preHandler: requireAdmin }, async (req) => {
     setNightlyBench(((req.body ?? {}) as { on?: unknown }).on === true);

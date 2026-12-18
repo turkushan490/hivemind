@@ -24,7 +24,8 @@ import { trainingWindow } from '../lab/window.js';
 import { logError } from '../errors.js';
 import { visionCases } from './benchPictures.js';
 import { OLD_NET_CASE, PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, ollamaNetWatch, privacyVerdict, readRouterNet, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
-import { useFromHere } from '../services/modelUse.js';
+import { pinGpu, useFromHere } from '../services/modelUse.js';
+import { routerStatus } from '../services/routerStatus.js';
 
 export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax', 'vision', 'privacy'] as const;
 export type Benchmark = (typeof BENCHMARKS)[number];
@@ -94,6 +95,9 @@ export interface BenchResult {
   levels?: Partial<Record<Difficulty, BenchLevel>>;
   /** R88: HiveMind's own outbound connections while this model was tested. */
   net?: NetReport;
+  /** R108: tested on this route only (GPU UUID or "cpu") and its name; none = the router picked. One result per model per GPU. */
+  gpu?: string;
+  gpuName?: string;
 }
 export interface BenchState {
   /** R105: 'paused' = stopped between tests (by the user, or by a restart): Continue picks it up where it was. */
@@ -116,6 +120,8 @@ export interface BenchState {
   skipped: { model: string; why: string }[];
   /** R84: the last nightly run (new or changed models only). */
   nightly?: { at: string; tested: string[] };
+  /** R108: the GPU the current (or last) run was pinned to. */
+  gpuName?: string;
 }
 
 const KEY = 'models.bench';
@@ -986,7 +992,32 @@ export interface BenchOptions {
   difficulties?: Difficulty[];
   /** R84: the nightly run (its summary goes to Problems). */
   nightly?: boolean;
+  /** R108: run every model on this route of the Ollama router (a GPU UUID or "cpu"); none = the router picks. */
+  gpu?: string;
 }
+
+/** R108: the GPUs (and the CPU) the Model test can pin a model to: the routes of the local ollama-gpu-router servers. */
+export async function benchGpus(): Promise<{ value: string; label: string }[]> {
+  const rows = db.prepare("SELECT base_url FROM providers WHERE kind = 'ollama' AND enabled = 1").all() as { base_url: string }[];
+  const out = new Map<string, string>();
+  for (const base of new Set(rows.map((r) => r.base_url.replace(/\/+$/, '')))) {
+    const st = await routerStatus(base).catch(() => null);
+    for (const r of st?.routes ?? []) {
+      const value = r.cpu ? 'cpu' : r.uuid;
+      if (value && !out.has(value)) out.set(value, r.cpu ? 'CPU' : r.name.replace(/^GPU (\d+) \((?:NVIDIA )?(?:GeForce )?(.+)\)$/, '$2 (GPU $1)'));
+    }
+  }
+  return [...out].map(([value, label]) => ({ value, label }));
+}
+/** R108: one result per model for everything that reads the test (tags, picks, nightly): the router's own pick wins
+ *  over a result pinned to one GPU; a model tested only on a pinned GPU uses that. */
+export function byModel(results: BenchResult[]): Map<string, BenchResult> {
+  const m = new Map<string, BenchResult>();
+  for (const r of [...results].sort((a, b) => Number(!!b.gpu) - Number(!!a.gpu))) m.set(r.model, r);
+  return m;
+}
+/** R108: same result slot = same model on the same GPU choice. */
+const sameSlot = (x: BenchResult, model: string, gpu?: string) => x.model === model && (x.gpu ?? '') === (gpu ?? '');
 
 /** Start a run in the background (no-op if one is already running). Results of earlier runs are kept per model. */
 export async function startBench(user: User, opts: BenchOptions = {}): Promise<BenchState> {
@@ -999,11 +1030,14 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   const difficulty = levels[0];
   const picked = (opts.benchmarks ?? []).filter((b) => (BENCHMARKS as readonly string[]).includes(b));
   const benchmarks = picked.length ? picked : [...BENCHMARKS];
+  // R108: only a GPU the router really has; an unknown one runs as Auto.
+  const gpuName = opts.gpu ? (await benchGpus()).find((g) => g.value === opts.gpu)?.label : undefined;
+  if (!gpuName) delete opts.gpu;
   const ctl = new AbortController();
   running = ctl;
   const skip = new Set(opts.skip ?? []);
   const { skip: _s, ...keep } = opts;
-  state = { ...st, status: 'running', pausing: false, total: 0, done: 0, current: '', phase: 'listing the models', startedAt: opts.skip ? (st.startedAt ?? new Date().toISOString()) : new Date().toISOString(), finishedAt: null, difficulty, benchmarks, skipped: [], resume: { userId: user.id, opts: keep, done: [...skip] } };
+  state = { ...st, status: 'running', pausing: false, total: 0, done: 0, current: '', phase: 'listing the models', startedAt: opts.skip ? (st.startedAt ?? new Date().toISOString()) : new Date().toISOString(), finishedAt: null, difficulty, benchmarks, skipped: [], gpuName, resume: { userId: user.id, opts: keep, done: [...skip] } };
   save();
   void (async () => {
     // R104: the Loaded models list says the Model test loaded these.
@@ -1022,7 +1056,9 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         if (skip.has(`${difficulty}|${model}`)) continue;
         state!.current = model;
         await chatQuiet(ctl.signal);
-        const r: BenchResult = { model, at: new Date().toISOString(), difficulty, loadMs: null, firstMs: null, tps: null, totalMs: 0, scores: {}, pct: 0 };
+        const r: BenchResult = { model, at: new Date().toISOString(), difficulty, loadMs: null, firstMs: null, tps: null, totalMs: 0, scores: {}, pct: 0, ...(opts.gpu && { gpu: opts.gpu, gpuName }) };
+        // R108: every call to this model in this run goes to the picked GPU (the router does not move it).
+        if (opts.gpu) pinGpu(opts.gpu, model.slice(model.indexOf('/') + 1));
         const tpsSeen: number[] = [];
         // R93: watch the model's own Ollama container while it is tested (every run, not only privacy) — through
         // ollama-gpu-router's /router/net; a plain Ollama cannot tell, then there is no network case.
@@ -1076,7 +1112,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         const whole = !pauseNow() && !ctl.signal.aborted;
         r.tps = tpsSeen.length ? Math.round((tpsSeen.reduce((a, b) => a + b, 0) / tpsSeen.length) * 10) / 10 : null;
         // Keep the benchmarks this run did not do from the model's earlier result.
-        const prev = state!.results.find((x) => x.model === model);
+        const prev = state!.results.find((x) => sameSlot(x, model, opts.gpu));
         if (prev) r.scores = { ...prev.scores, ...r.scores };
         if (prev && !r.tool && prev.tool) r.tool = prev.tool;
         // R98: this difficulty's own entry (its benchmarks are not mixed with another difficulty's).
@@ -1085,7 +1121,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         r.pct = avg(r.scores);
         if (listed.stamps[model]) r.stamp = listed.stamps[model];
         Object.assign(r, summarize(r));
-        state!.results = [...state!.results.filter((x) => x.model !== model), r].sort((a, b) => b.pct - a.pct || (a.firstMs ?? 1e9) - (b.firstMs ?? 1e9));
+        state!.results = [...state!.results.filter((x) => !sameSlot(x, model, opts.gpu)), r].sort((a, b) => b.pct - a.pct || (a.firstMs ?? 1e9) - (b.firstMs ?? 1e9));
         state!.done += 1;
         if (whole) state!.resume?.done.push(`${difficulty}|${model}`);
         save();
@@ -1143,7 +1179,10 @@ export async function continueBench(user: User): Promise<BenchState> {
 
 /** What the Model test says a model is good at: tags for Settings → Models and the chat agent's picks. */
 export function benchTagsFor(model: string): string[] {
-  const r = load().results.find((x) => x.model === model || x.model.endsWith(`/${model}`));
+  // R108: the router's own pick (no pinned GPU) counts first; a pinned-only result is used when there is no other.
+  const r = load()
+    .results.filter((x) => x.model === model || x.model.endsWith(`/${model}`))
+    .sort((a, b) => Number(!!a.gpu) - Number(!!b.gpu))[0];
   if (!r) return [];
   const tags: string[] = [];
   if ((r.scores.code?.pct ?? 0) >= 60) tags.push('code');
@@ -1179,7 +1218,7 @@ export const setNightlyBench = (on: boolean) => setSetting(AUTO_KEY, on ? 'on' :
 const nightOf = (d: Date) => new Date(d.getTime() - 12 * 3600_000).toDateString();
 /** Models never tested, or changed (pulled again) since their test. */
 export function untested(stamps: Record<string, string>, results: BenchResult[]): string[] {
-  const by = new Map(results.map((r) => [r.model, r]));
+  const by = byModel(results);
   return Object.keys(stamps).filter((m) => {
     const r = by.get(m);
     return !r || !r.at || (r.stamp !== undefined && r.stamp !== stamps[m]) || benchmarksFor(m, [...BENCHMARKS], seeing.has(m)).some((b) => !r.scores[b]);

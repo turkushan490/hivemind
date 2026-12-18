@@ -30,7 +30,7 @@ import { isUnlocked } from '../services/unlock.js';
 import type { ChatAgentDeps, CheckerTurn, Picture, TurnContext, WorkflowDesign } from './chatAgent.js';
 import { getChatModelSettings } from './chatModelSettings.js';
 import { onlineInfo, typeTagsOf } from '../services/modelTypeTags.js';
-import { getBench } from './modelBench.js';
+import { byModel, getBench } from './modelBench.js';
 import { baseUrlOf, comfyQueue, comfyQueueWhy, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
 import { sameModel } from '../events/runs.js';
 import { findAndDownloadLora } from './loraDownload.js';
@@ -507,7 +507,7 @@ async function tagged(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat'
   const user = need(ownerId);
   const access = allowedFor(user);
   const online = onlineInfo();
-  const bench = new Map(getBench().results.map((r) => [r.model, r]));
+  const bench = byModel(getBench().results);
   const rows = usableRows(user, access).filter((r) => r.enabled && r.local && !/comfyui|decision/i.test(r.preset));
   const found: { id: string; score: number; size: number }[] = [];
   for (const row of rows) {

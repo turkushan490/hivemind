@@ -3,7 +3,7 @@
 // model_details and picks a model per sub-task (plan, code, vision check, memory, writing, picture prompts) with
 // pick_model; code validates every pick. The user's own pick or a pinned model always wins (the agent never changes it).
 import type { User } from '../api/auth.js';
-import { BENCHMARKS, getBench, type Benchmark, type BenchCase, type BenchResult } from './modelBench.js';
+import { BENCHMARKS, byModel, getBench, type Benchmark, type BenchCase, type BenchResult } from './modelBench.js';
 
 export interface CatalogEntry {
   /** "providerId/model" */
@@ -275,7 +275,7 @@ export async function buildCatalog(user: User): Promise<CatalogEntry[]> {
   const access = allowedFor(user);
   const online = onlineInfo();
   const tags = modelTags();
-  const bench = new Map(getBench().results.map((r) => [r.model, r]));
+  const bench = byModel(getBench().results);
   const list: CatalogEntry[] = [];
   for (const row of usableRows(user, access).filter((r) => r.enabled && !/comfyui/i.test(r.preset))) {
     for (const info of await allowedModelsOf(row, access).catch(() => [])) {

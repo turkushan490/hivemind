@@ -742,7 +742,34 @@ const NO_PICTURES = /\b(don'?t|dont|do not|no|not|never|niet|geen|without|zonder
 export const SELF_WORK = /\b(check|verify|test|find out|look (?:it )?up|look at|research|figure out|decide|yourself|your ?self|tell me (?:which|what|why)|controleer|zoek (?:het )?uit|zelf|kijk)\b/i;
 
 /** Whether the user says NOT to make pictures ("don't make image yet, only update the prompt"). */
-export const saysNoPictures = (text: string) => NO_PICTURES.test(text);
+export const saysNoPictures = (text: string) => NO_PICTURES.test(text) || promptOnlyAsk(text);
+
+/** Asks for a written prompt: "make a prompt for a video", "I want a video prompt", "schrijf een prompt". */
+const PROMPT_ASK = /\b(make|write|create|give|generate|draft|prepare|need|want|like|maak|schrijf|geef|genereer|wil)\b[^.?!\n]{0,80}\bprompts?\b(?!\s+(?:skill|node|page|tab|box|field))/i;
+/** A prompt that exists already is put to work: "use this prompt", "make a picture with my prompt". */
+const USES_PROMPT = /\b(use|using|with|from|run|take|gebruik|met)\s+(?:this|that|the|these|those|my|your|deze|dit|die|de|mijn)\s+(?:\w+\s+){0,2}prompts?\b/i;
+/** "… and make it", "then render them": the thing itself is wanted too. */
+const THEN_MAKE = /\b(and|then|also|en|dan|ook)\s+(?:(?:then|also|please|dan|ook)\s+)*(make|generate|render|draw|create|run|maak|genereer|teken)\s+(it|them|that|this|het|hem|ze|die|dat)\b/i;
+/** "a prompt and a picture": the picture is a second thing to make. */
+const PROMPT_AND_PICTURE = /\bprompts?\b[^.?!\n]{0,30}\b(and|plus|en)\s+(?:also\s+|then\s+|ook\s+)?(?:an?|the|one|two|three|\d+|some|een|de)\s+(?:\w+\s+){0,2}(images?|pictures?|pics?|photos?|renders?|drawings?|afbeelding(?:en)?|plaatjes?|foto'?s?)\b(?!\s+prompts?\b)/i;
+const MAKE_PICTURE = /\b(make|generate|create|draw|render|paint|produce|give|maak|genereer|teken)\b([^.?!\n]{0,80}?)\b(images?|pictures?|pics?|photos?|renders?|drawings?|artwork|afbeelding(?:en)?|plaatjes?|foto'?s?)\b(\s+prompts?\b)?/gi;
+
+/**
+ * R122: the user wants a PROMPT (text), not the picture or video it describes. "Make a prompt for a video of …" got a
+ * perfect prompt in an .md file and then ended "Stuck — pictures still missing" (2026-12-19). False as soon as the
+ * message also asks for the picture itself.
+ */
+export function promptOnlyAsk(text: string): boolean {
+  if (!PROMPT_ASK.test(text) || USES_PROMPT.test(text) || THEN_MAKE.test(text) || PROMPT_AND_PICTURE.test(text)) return false;
+  for (const m of text.matchAll(MAKE_PICTURE)) {
+    // "make a prompt for an image", "make an image prompt": the prompt is what is made.
+    if (m[4] || /\bprompts?\b/i.test(m[2])) continue;
+    // "a prompt (that I can use) to make an image": what the prompt is for.
+    if (/\bprompts?\b[^.?!\n]{0,50}\b(to|can|will|could|that|which|om|te|kan)\s+$/i.test(text.slice(0, m.index))) continue;
+    return false;
+  }
+  return true;
+}
 
 /** Pictures only as a side part ("if images are needed, make them too", "add images as well"). */
 const PICTURES_IF_NEEDED = /\bif\b[^.?!\n]{0,40}\b(images?|pictures?|graphics|sprites?|icons?|art(work)?)\b[^.?!\n]{0,25}\b(needed|necessary|required|need(s|ed)?|useful)\b|\b(images?|pictures?|graphics|sprites?)\s+(also|too|as well)\b|\b(also|too|as well)\s+(make|create|generate|add)\s+(some\s+|the\s+)?(images?|pictures?|graphics|sprites?)\b/i;
@@ -887,6 +914,9 @@ export function onlyComplexity(note: string): boolean {
   return big && !concrete;
 }
 
+/** R122: the fallback plan's reason when only a written prompt is asked for (parsePlan then drops the picture parts). */
+const PROMPT_ONLY = 'a written prompt, no pictures';
+
 export function heuristicPlan(text: string, hasSkills: boolean): Plan {
   const t = text.trim();
   const forWork = PICTURE_ASK.test(t) && picturesForWork(t);
@@ -895,7 +925,7 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
   // A coding/rebuild/fix task is hard work for the strong model, however short the message is.
   const hard = needsHardWork(t);
   const easy = !hasSkills && !images && (MEMORY_ASK.test(t) || t.length <= 24 || (t.length <= 60 && /^(hi|hey|hello|yo|thanks|thank you|ok|okay|yes|no|sure|cool)\b/i.test(t)));
-  return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, intents: intentsOf(t), why: saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
+  return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, intents: intentsOf(t), why: promptOnlyAsk(t) ? PROMPT_ONLY : saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
@@ -905,6 +935,7 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-20, exactly the number the user asked for; "5 different positions" = 5).
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
 - "don't make images", "only update the prompt" = action "answer", never "images".
+- "make/write a prompt for a video (or picture)" = the user wants the prompt TEXT: action "answer", intents ["answer"], no picture steps. Only when they also ask for the picture itself is it a picture task.
 - Pictures as PART of building or changing a site, game, app or files ("add a feeding mechanic … if images are needed make them too") = action "answer": the assistant writes the code and makes the pictures with its make_pictures tool. "images" is only for a request that is just pictures.
 - level "easy": greetings, small talk, thanks, quick questions, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts, and clear jobs of several tool steps (look something up, download a model or LoRA, make a picture in ComfyUI, check it). "hard": ONLY heavy reasoning, code, websites/projects/apps, long analysis. The number of steps never makes a task hard. "keep going"/"continue" = the same level as the task it continues.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.
@@ -995,7 +1026,8 @@ function parsePlan(raw: string, fallback: Plan): Plan {
     let action: Action = j.action === 'images' || j.action === 'ask' || j.action === 'answer' ? j.action : fallback.action;
     // The keyword check is surer about "make pictures" than a small model: trust it when they disagree.
     if (fallback.action === 'images') action = 'images';
-    if (fallback.why === 'no pictures' && action === 'images') action = 'answer';
+    const promptOnly = fallback.why === PROMPT_ONLY;
+    if ((promptOnly || fallback.why === 'no pictures') && action === 'images') action = 'answer';
     // Code work that also needs pictures: the agent with its tools (it makes the pictures with make_pictures).
     if (fallback.why === 'pictures for the work' && action === 'images') action = 'answer';
     const said0 = typeof j.unclear === 'string' ? j.unclear.trim().slice(0, 240) : '';
@@ -1005,10 +1037,10 @@ function parsePlan(raw: string, fallback: Plan): Plan {
     if (action === 'ask' && (!q0 || (said0 && !unclear) || onlyComplexity(q0)) && !unclear) action = 'answer';
     const tasks = Array.isArray(j.tasks) ? j.tasks.map(String).map((x) => x.trim()).filter(Boolean).slice(0, 3) : [];
     const files = tasks.length && Array.isArray(j.files) ? tasks.map((_, i) => (Array.isArray(j.files![i]) ? (j.files![i] as unknown[]).map(String).map(normFile).filter(Boolean).slice(0, 8) : [])) : [];
-    const steps = (action === 'answer' || action === 'ask') && Array.isArray(j.steps) ? j.steps.map(buttonText).map((x) => x.trim()).filter(Boolean).slice(0, 6) : [];
+    const steps = (action === 'answer' || action === 'ask') && Array.isArray(j.steps) ? j.steps.map(buttonText).map((x) => x.trim()).filter((x) => x && !(promptOnly && PLAN_PICTURES.test(x) && !/\bprompts?\b/i.test(x))).slice(0, 6) : [];
     const n = Number(j.count);
     const count = action === 'images' ? Math.max(1, Math.min(MAX_PICTURES, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
-    const said = Array.isArray(j.intents) ? (j.intents as unknown[]).map((x) => String(x).toLowerCase().trim()).filter((x): x is Intent => (INTENTS as readonly string[]).includes(x)) : [];
+    const said = Array.isArray(j.intents) ? (j.intents as unknown[]).map((x) => String(x).toLowerCase().trim()).filter((x): x is Intent => (INTENTS as readonly string[]).includes(x) && !(promptOnly && (x === 'picture' || x === 'pictures'))) : [];
     // The planner's reading, plus what the words clearly say (a small planner misses "search" or a picture series).
     const intents = [...new Set([...(said.length ? said : []), ...(fallback.intents ?? []).filter((x) => x !== 'answer' || !said.length)])];
     return {
@@ -4692,6 +4724,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       tools = tools.filter((t) => presetOk(t.def.function.name));
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     }
+    // R122: a written prompt was asked for: the picture tools are not even offered.
+    const promptOnly = promptOnlyAsk(workText);
+    if (promptOnly && tools.length) {
+      tools = tools.filter((t) => t.def.function.name !== 'make_pictures');
+      toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+    }
     const readOnly = answerOnlyTools(plan, workText);
     if (readOnly && tools.length) {
       tools = tools.filter((t) => readOnly(t.def.function.name) && t.def.function.name !== 'todo');
@@ -4934,6 +4972,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let checkNudges = 0;
       // A website changed after its last browser test, or the last test found problems: it may not finish like that.
       let siteDirty = false;
+      // R122: a web page was really written or tested: a project with only an .md file is no site to test.
+      let siteWork = false;
       let siteProblems = false;
       let siteNudges = 0;
       let claimNudges = 0;
@@ -4948,6 +4988,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let supIdleLooks = 0;
       let lastProgressAt = Date.now();
       const supExpected = [
+        ...(promptOnly ? ['the written prompt (text only): no picture or video is to be made'] : []),
         ...(picturesAsked ? [`pictures: ${Math.max(1, plan.count || 1)} made and checked`] : []),
         ...(plan.steps ?? []),
       ];
@@ -4959,8 +5000,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           ...(picturesAsked && toolByName.has('make_pictures') && {
             pictures: { want: countIn(workText), made: madeImages.length, unchecked: uncheckedPics.size, running: bgJobs.filter((j) => j.status === 'running').length },
           }),
-          ...(coding && !siteProjects.size && toolByName.has('write_file') && { files: { written: wrote } }),
-          ...(siteProjects.size > 0 && { site: { built: wrote > 0 || siteProjects.size > 0, tested: (ranOk.get('test_site') ?? 0) > 0, problems: siteProblems } }),
+          ...(coding && !siteWork && (!siteProjects.size || wrote > 0) && toolByName.has('write_file') && { files: { written: wrote } }),
+          ...(siteProjects.size > 0 && siteWork && { site: { built: wrote > 0 || siteProjects.size > 0, tested: (ranOk.get('test_site') ?? 0) > 0, problems: siteProblems } }),
           ...(ranOk.has('ask_user') && { question: { asked: true } }),
           answer,
         });
@@ -5618,6 +5659,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const r = supModels.length ? await askSupervisor(stepText || answer) : undefined;
           const open = todo.open();
           let v: SupervisorVerdict | undefined = r?.verdict;
+          // R122: a small supervisor still misses "the pictures" of a prompt: not asked for, so never a reason to go on.
+          if (promptOnly && v && !v.done) {
+            const missing = v.missing.filter((m) => !/\b(images?|pictures?|photos?|videos?|renders?)\b/i.test(m) || /\bprompts?\b/i.test(m));
+            if (missing.length < v.missing.length) v = { ...v, missing, ...(!missing.length && { done: true }) };
+          }
           if ((!v || v.done) && !todoContractOk(open, answer)) {
             const names = open.map((i) => i.text);
             v = { done: false, missing: names.slice(0, 4), next: `finish the open to-do step${open.length > 1 ? 's' : ''} (${names.join('; ').slice(0, 200)}), or mark ${open.length > 1 ? 'them' : 'it'} dropped and say why`, ...(v?.askUser && { askUser: v.askUser }) };
@@ -5792,16 +5838,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               if (/^(copy_chat_picture|copy_chat_file|copy_files)$/.test(j.c.name))
                 for (const m of o.r.text.matchAll(/((?:[\w-]+\/)*[\w.-]+\.(?:html?|css|js|png|jpe?g|webp|gif|svg|json|md))\b/gi)) {
                   written.add(m[1].toLowerCase());
-                  if (/\.(html?|css|js)$/i.test(m[1])) siteDirty = true;
+                  if (/\.(html?|css|js)$/i.test(m[1])) siteDirty = siteWork = true;
                 }
               if (/^(write_file|append_file|replace_in_file|copy_chat_picture)$/.test(j.c.name)) {
                 const m = /(?:to|Wrote|Added \d+ lines to) ([^\s]+?\.[a-z0-9]+)\b/i.exec(o.r.text);
                 const path = typeof j.args.path === 'string' && j.args.path.trim() ? j.args.path.trim() : m?.[1];
                 if (path) written.add(path.replace(/^\.?\//, '').toLowerCase());
-                if (path && /\.(html?|css|js)$/i.test(path)) siteDirty = true;
+                if (path && /\.(html?|css|js)$/i.test(path)) siteDirty = siteWork = true;
               }
               if (j.c.name === 'test_site') {
                 siteDirty = false;
+                siteWork = true;
                 const vision = o.r.text.split('(vision check):')[1]?.trim() ?? '';
                 siteProblems = /PROBLEMS \(/.test(o.r.text) || (!!vision && !/no visible problems/i.test(vision));
               }

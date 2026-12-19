@@ -11,6 +11,7 @@
 //                rules; a broken rule means the answer is written again with that feedback (at most 3 tries).
 //   5. make    — for pictures: each ```prompt block becomes a picture (FLUX.2 Klein, keeping the user's character).
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
+import { isOpenModel } from './chatModelSettings.js';
 import { NEEDS, TASKS, catalogTable, modelDetails, pickForTask, pickNote, planChoices, rankModels, type Need, type Task } from './modelCatalog.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
@@ -204,7 +205,7 @@ export interface ChatAgentDeps {
   /** Local models with this type tag (Settings → Models → Tags), best first (by the Model test). */
   tagged?(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]>;
   /** R120: a tested model that scores clearly better for this work than the one from Settings (Auto only). */
-  benchPick?(ownerId: string, tag: 'code' | 'chat', current: string): Promise<{ model: string; score: number; was: number } | undefined>;
+  benchPick?(ownerId: string, tag: 'code' | 'chat', current: string, lock: 'locked' | 'unlocked'): Promise<{ model: string; score: number; was: number } | undefined>;
   /** Opens a HiveMind path ("/api/projects/site/<id>/") on HiveMind itself and gives the HTTP status (link check). */
   checkUrl?(path: string): Promise<number>;
   /** R40: load the chat model again (GPU free again after the picture checks) so the next step does not wait for it. */
@@ -3040,7 +3041,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R120: Auto takes the Model test's best model for this kind of work when it clearly beats the Settings one.
     if (mode === 'auto' && !pinned && deps.benchPick) {
       const tag = coding ? 'code' : 'chat';
-      const bp = await deps.benchPick(ownerId, tag, model).catch(() => undefined);
+      const bp = await deps.benchPick(ownerId, tag, model, lock).catch(() => undefined);
       if (bp) {
         const nm = (m: string) => m.split('/').slice(1).join('/') || m;
         reason += ` · Model test: ${nm(bp.model)} scores ${bp.score}% for ${tag === 'code' ? 'coding' : 'this'} (${nm(model)}: ${bp.was}%)`;
@@ -3377,11 +3378,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     };
     // The coding model when a fast model runs the steps (set below): write_code hands it one whole file at a time.
     let coder: string | undefined;
+    // R125: the best local models with a tag; in an unlocked chat only those without content limits.
+    const localBest = async (tag: 'code' | 'vision'): Promise<string[]> => {
+      const ids = (await deps.tagged?.(ownerId, tag).catch(() => [] as string[])) ?? [];
+      return lock === 'unlocked' ? ids.filter(isOpenModel) : ids;
+    };
     // R91: the vision model pick_model chose for this turn (only when no picture checker is set in Settings).
     let viewerPick: string | undefined;
     // Nothing set as the picture checker/reader: the best local model tagged "vision" looks at pictures (not the planner,
     // which cannot see).
-    const visionTagged = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] ? undefined : (await deps.tagged?.(ownerId, 'vision').catch(() => []))?.[0];
+    const visionTagged = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] ? undefined : (await localBest('vision'))[0];
     const writeCode = {
       model: () => coder,
       write: (prompt: string, sig: AbortSignal) =>
@@ -3462,7 +3468,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // (a 4B answered "make it six" instead of the 9B the chat showed).
     if (tools.length && fast && !pinned && !keepModel && coding && level === 'normal' && fast !== model && !NO_TOOLS.has(fast) && !NO_TOOLS.has(model) && !!deps.available && (await deps.available(ownerId, fast).catch(() => false))) {
       // The coding model: the one chosen, unless it has no "code" tag and a tested model tagged "code" is there.
-      const codeTagged = (await deps.tagged?.(ownerId, 'code').catch(() => [])) ?? [];
+      const codeTagged = await localBest('code');
       coder = !codeTagged.length || codeTagged.includes(model) ? model : ((await deps.available(ownerId, codeTagged[0]).catch(() => false)) ? codeTagged[0] : model);
       model = fast;
       for (let i = tools.length - 1; i >= 0; i--) if (/^(write_file|append_file|replace_in_file)$/.test(tools[i].def.function.name)) tools.splice(i, 1);
@@ -3681,7 +3687,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const quickEyes = () =>
       (quickEyesP ??= (async () => {
         if (!deps.tagged || !deps.modelSize) return checker;
-        const list = [...new Set((await deps.tagged(ownerId, 'vision').catch(() => [] as string[])).filter((m) => m !== checker))];
+        const list = [...new Set((await localBest('vision')).filter((m) => m !== checker))];
         const mine = await deps.modelSize(ownerId, checker).catch(() => undefined);
         if (!mine || !list.length) return checker;
         const sized = await Promise.all(list.map(async (m) => ({ m, b: await deps.modelSize!(ownerId, m).catch(() => undefined) })));
@@ -3694,7 +3700,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (!deps.tagged || !deps.modelSize) return undefined;
       const mine = await deps.modelSize(ownerId, than).catch(() => undefined);
       if (!mine) return undefined;
-      const list = [...new Set((await deps.tagged(ownerId, 'vision').catch(() => [] as string[])).filter((m) => m !== than))];
+      const list = [...new Set((await localBest('vision')).filter((m) => m !== than))];
       const sized = await Promise.all(list.map(async (m) => ({ m, b: await deps.modelSize!(ownerId, m).catch(() => undefined) })));
       for (const x of sized.filter((x): x is { m: string; b: number } => !!x.b && x.b < mine * 0.9).sort((a, b) => b.b - a.b)) {
         if (!deps.available || (await deps.available(ownerId, x.m).catch(() => false))) return x.m;

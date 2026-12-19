@@ -169,13 +169,16 @@ export function pickNote(e: CatalogEntry, task: Task, needs: Need[]): string {
 export function pickForTask(list: CatalogEntry[], task: Task, o: { lock: Lock; big?: boolean; want?: string; maxGB?: number }): Pick | { error: string; alternatives: string[] } {
   const needs = TASK_NEEDS[task][o.big ? 'big' : 'small'];
   // Hard needs only (vision) decide what is allowed; the soft ones rank.
-  const allowed = rankModels(list, needs, { lock: o.lock, big: o.big, maxGB: o.maxGB });
+  // R125: in an unlocked chat only a model without content limits is ever picked.
+  const limited = (e: CatalogEntry) => o.lock === 'unlocked' && !HARD.uncensored!(e);
+  const allowed = rankModels(list, needs, { lock: o.lock, big: o.big, maxGB: o.maxGB }).filter((r) => !limited(r.entry));
   if (o.want) {
     const q = o.want.trim().toLowerCase();
     const e = list.find((x) => x.id.toLowerCase() === q || short(x.id).toLowerCase() === q);
     const alt = allowed.slice(0, 3).map((r) => r.entry.id);
     if (!e) return { error: `"${o.want}" is not installed`, alternatives: alt };
     if (o.lock === 'locked' && unlockedOnly(e)) return { error: `${short(e.id)} is marked unlocked-only`, alternatives: alt };
+    if (limited(e)) return { error: `${short(e.id)} has content limits (it refuses things), and this chat is unlocked`, alternatives: alt };
     if (notChat(e)) return { error: `${short(e.id)} is not a chat model`, alternatives: alt };
     if (o.maxGB !== undefined && e.sizeGB !== undefined && e.sizeGB > o.maxGB) return { error: `${short(e.id)} (${gb(e)}) does not fit (max ${o.maxGB} GB)`, alternatives: alt };
     const missing = needs.filter((n) => HARD[n] && !HARD[n]!(e));
@@ -188,7 +191,8 @@ export function pickForTask(list: CatalogEntry[], task: Task, o: { lock: Lock; b
 }
 
 /** For a plan of unknown size: the big planner and the fast one, so the agent can ask the user with two buttons. */
-export function planChoices(list: CatalogEntry[], lock: Lock): { big?: CatalogEntry; fast?: CatalogEntry } {
+export function planChoices(all: CatalogEntry[], lock: Lock): { big?: CatalogEntry; fast?: CatalogEntry } {
+  const list = lock === 'unlocked' ? all.filter((e) => HARD.uncensored!(e)) : all;
   const big = rankModels(list, TASK_NEEDS.plan.big.filter((n) => n !== 'vision'), { lock, big: true })[0]?.entry;
   const fast = rankModels(list, TASK_NEEDS.plan.small, { lock }).find((r) => r.entry.id !== big?.id)?.entry;
   return { big, fast };

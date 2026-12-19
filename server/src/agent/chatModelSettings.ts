@@ -13,6 +13,8 @@ export const DEFAULT_PICTURE_MODEL = 'waiIllustriousSDXL_v170';
 /** The easy level ANSWERS on the GPU fast model: the CPU desk model plans only (2026-12-11: an easy answer on the desk
  *  ran at 9.7 tok/s, 1 min 24 s, and re-read the conversation 25–30 s per step). */
 export const FAST_ANSWER_MODEL = 'ollama/huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M';
+/** R125: a model without content limits, by its name (the makers say so there): the only kind Auto may take in an unlocked chat. */
+export const isOpenModel = (id: string) => /uncensored|abliterat|heretic|unrestricted|unfiltered|decensored|desk-unlocked/i.test(id);
 /** A CPU desk / planner model: never the model that answers at a level. */
 export const isDeskAnswerModel = (id: string) => /^ollama-cpu\/|(^|\/)(hivemind-desk-|hivebot-desk)/i.test(id);
 

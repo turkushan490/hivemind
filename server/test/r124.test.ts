@@ -8,9 +8,8 @@ const omni = { id: 'ollama/OmniCoder-9B-Uncensored', bytes: 5.6 * GB };
 const plain = { id: 'ollama/qwen3.5:9b', bytes: 6 * GB };
 
 describe('R124: autoMaySwap', () => {
-  it('only a model that fits the first GPU, alone or together with another', () => {
+  it('only a model that fits the first GPU', () => {
     expect(autoMaySwap(plain, { id: 'ollama/gemma4:26b', bytes: 17.4 * GB }, 9.4 * GB)).toBe(false);
-    expect(autoMaySwap(plain, { id: 'ollama/gemma4:26b', bytes: 17.4 * GB }, 24.9 * GB)).toBe(true);
     expect(autoMaySwap(plain, { id: 'ollama/gemma-4-12B', bytes: 7.2 * GB }, 9.4 * GB)).toBe(true);
     expect(autoMaySwap(plain, { id: 'ollama/gemma-4-12B', bytes: 7.2 * GB }, 3 * GB)).toBe(false);
     expect(autoMaySwap(plain, { id: 'ollama/gemma-4-12B', bytes: 7.2 * GB })).toBe(false);

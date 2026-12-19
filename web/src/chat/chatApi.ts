@@ -1,3 +1,4 @@
+import type { AnswerRating, RatingWhy } from '@hivemind/shared';
 import type { TurnEnd } from './turnLife';
 // The web client for the HiveMind Chat API (own chat, not HiveBot): chats + their messages, and the streaming
 // turn endpoint whose server-sent events are the shared ChatEvent union.
@@ -106,6 +107,10 @@ export const editTurn = (chatId: string, messageId: string, m: { text: string; i
 export const votePicture = (chatId: string, path: string, vote: 'up' | 'down' | 'none', why?: string) =>
   // R76: quiet: a vote never shows a red error (the page says what happened itself).
   api<{ ok: boolean; saved?: string; note?: string }>(`/api/chats/${chatId}/pictures/vote`, { method: 'POST', body: { path, vote, ...(why && { why }) }, quiet: true });
+
+/** R126: how an answer went ('none' takes it back); it goes into the datasheet of the model that wrote it. */
+export const rateAnswer = (chatId: string, messageId: string, vote: AnswerRating | 'none', why?: RatingWhy) =>
+  api<{ ok: boolean; model: string }>(`/api/chats/${chatId}/messages/${messageId}/rate`, { method: 'POST', body: { vote, ...(why && { why }) }, quiet: true });
 
 /** R68: when the last bytes (events or keep-alive pings) came in on a turn stream: a quiet tool step is not a dead line. */
 let lastAlive = 0;

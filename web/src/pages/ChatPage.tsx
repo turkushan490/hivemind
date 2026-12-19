@@ -1,3 +1,4 @@
+import type { OnRate } from '../chat/RateAnswer';
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatFile, ChatLock } from '@hivemind/shared';
 import { fileSizeLabel, votesOf, type PictureVote } from '@hivemind/shared';
 import { fileGlyph, sortFiles, uploadChatFile } from '../chat/attachFiles';
@@ -43,6 +44,7 @@ import {
   editQueuedMessage,
   editTurn,
   votePicture,
+  rateAnswer,
   lastStreamAlive,
   type QueuedMessage,
   type StoredMessage,
@@ -643,6 +645,19 @@ export function ChatPage({ active }: { active: boolean }) {
     });
     const c = current;
     void stream(c, (on) => retryTurn(c.id, on, messageId));
+  };
+
+  /** R126: 👍/👎 on an answer; a bad one is answered again (in Auto with another model) once the rating is saved. */
+  const rate = (messageId: string): OnRate => (vote, why, again) => {
+    const id = current?.id;
+    if (!id) return;
+    void rateAnswer(id, messageId, vote, why)
+      .then(() => {
+        if (openId.current !== id) return;
+        setMessages((l) => l.map((x) => (x.id === messageId ? { ...x, events: [...(x.events ?? []), { type: 'rating', vote, ...(why && { why }) }] } : x)));
+        if (again && lastUserId) retry(lastUserId);
+      })
+      .catch(() => toast('Your rating could not be saved right now — try again in a moment.', 'info'));
   };
 
   /** ▶ Continue: keeps the stopped answer and its results; a new turn does only what is left. `auto` = fired by the
@@ -1321,6 +1336,7 @@ export function ChatPage({ active }: { active: boolean }) {
                     onOpenImage={setLightbox}
                     votes={votes}
                     onVote={onVote}
+                    onRate={!busy && m.id === lastAssistantId ? rate(m.id) : undefined}
                   />
                 )}
               </div>

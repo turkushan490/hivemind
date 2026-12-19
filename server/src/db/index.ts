@@ -586,6 +586,21 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE lora_cards ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
   UPDATE lora_cards SET hidden = 1 WHERE NOT (replace(name, char(92), '/') LIKE 'HiveMind/%' AND replace(name, char(92), '/') NOT LIKE 'HiveMind/Hidden/%');
   `,
+  `
+  -- R126: how the user rated an answer, per model and kind of work (agent/modelSheets.ts). No chat text, only a reason
+  -- from a fixed list. question_id = the user message: a model that failed on it is not tried on it again.
+  CREATE TABLE model_ratings (
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    vote TEXT NOT NULL,
+    why TEXT,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (owner_id, message_id)
+  );
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

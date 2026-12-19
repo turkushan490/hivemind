@@ -2,6 +2,7 @@
 // conversation, long context), each with its own score, at a chosen difficulty — plus load time, time to first token,
 // tokens per second and total time. A sortable table with a column per benchmark. Backed by /api/models/bench.
 import { Select } from '../components/Select';
+import { ModelSheets } from './ModelSheets';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { OPS, STEPS, pick as pickRows, toCsv, toJson, toMarkdown, toXlsx, type ExportOptions, type ExportRow, type Op } from './benchExport';
@@ -522,6 +523,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
           )}
         </div>
       )}
+      <ModelSheets active={active} />
       {results.length > 0 && curTab === 'all' && cards.length > 1 && <AllCards results={results} cards={cards.filter((c) => tested.has(c))} cmp={cmp} setCmp={setCmp} />}
 
       {results.length > 0 && curTab !== 'all' && !shown.length && <p className="rounded-md border border-[#30363d] bg-[#161b22] p-4 text-sm text-slate-400">Nothing tested on {curTab} yet — tick it under "Test on" and press Run test.</p>}

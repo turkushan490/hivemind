@@ -18,16 +18,13 @@ const routes = [
   { cpu: true },
 ];
 
-describe('R125: Auto in an unlocked chat', () => {
+describe('R125/R126: Auto, in every chat', () => {
   it('only takes models without content limits', () => {
-    expect(swapCandidates(ids, bench, 'chat', OMNI, 'unlocked').map((c) => c.id)).toEqual([TWIL]);
-    expect(swapCandidates(ids, bench, 'code', OMNI, 'unlocked')).toEqual([]);
+    expect(swapCandidates(ids, bench, 'chat', OMNI).map((c) => c.id)).toEqual([TWIL]);
+    expect(swapCandidates(ids, bench, 'code', OMNI)).toEqual([]);
   });
   it('replaces a Settings model that has limits, also without 10 points more', () => {
-    expect(swapCandidates(ids, bench, 'chat', G26, 'unlocked')[0]?.id).toBe(TWIL);
-  });
-  it('a locked chat may take any model', () => {
-    expect(swapCandidates(ids, bench, 'chat', OMNI, 'locked').map((c) => c.id)).toEqual([G26, G12, TWIL]);
+    expect(swapCandidates(ids, bench, 'chat', G26)[0]?.id).toBe(TWIL);
   });
   it('knows the models by name', () => {
     for (const m of [OMNI, TWIL, 'ollama/heretic-9b:latest', 'ollama/hivemind-desk-unlocked:latest']) expect(isOpenModel(m)).toBe(true);

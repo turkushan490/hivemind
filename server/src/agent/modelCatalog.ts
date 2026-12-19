@@ -3,6 +3,7 @@
 // model_details and picks a model per sub-task (plan, code, vision check, memory, writing, picture prompts) with
 // pick_model; code validates every pick. The user's own pick or a pinned model always wins (the agent never changes it).
 import type { User } from '../api/auth.js';
+import { recordLine, records } from './modelSheets.js';
 import { BENCHMARKS, byModel, getBench, type Benchmark, type BenchCase, type BenchResult } from './modelBench.js';
 
 export interface CatalogEntry {
@@ -25,6 +26,9 @@ export interface CatalogEntry {
   tested?: string;
   /** R91: GPU room right now — on the GPU already, fits in the free VRAM, or would wait for the GPU / run on the CPU. */
   room?: 'loaded' | 'fits' | 'wait';
+  /** R126: what the user's own ratings say, in one line, and the kinds of work it keeps failing at. */
+  record?: string;
+  avoid?: ('chat' | 'code')[];
 }
 
 export const NEEDS = ['chat', 'code', 'vision', 'tools', 'thinking', 'uncensored', 'planning', 'decisions', 'memory', 'long', 'writing', 'instructions', 'fast', 'small'] as const;
@@ -106,6 +110,8 @@ export function rankModels(list: CatalogEntry[], needs: Need[], o: { lock: Lock;
     else if (e.room === 'loaded' && !o.big) fit += 5;
     // R90: an unlocked chat leans hard to uncensored/abliterated models, so a pick never refuses the user.
     if (o.lock === 'unlocked' && HARD.uncensored!(e)) fit += 20;
+    // R126: the user's ratings: a model that keeps going wrong at this kind of work goes to the back.
+    if (e.avoid?.includes(ns.includes('code') ? 'code' : 'chat')) fit -= 40;
     out.push({ entry: e, fit: Math.round(fit), per });
   }
   return out.sort((a, b) => b.fit - a.fit || (a.entry.sizeGB ?? 99) - (b.entry.sizeGB ?? 99));
@@ -148,6 +154,7 @@ export function modelDetails(list: CatalogEntry[], name: string): string {
   ];
   if (e.strengths.length) lines.push(`strengths: ${e.strengths.join('; ')}`);
   if (e.weaknesses.length) lines.push(`weaknesses: ${e.weaknesses.join('; ')}`);
+  if (e.record) lines.push(`the user's own ratings: ${e.record}`);
   const failed = Object.entries(e.cases ?? {}).flatMap(([, cs]) => (cs ?? []).filter((c) => !c.ok).map((c) => `- ${c.name}: ${c.why}`));
   if (failed.length) lines.push(`failed cases:\n${failed.slice(0, 10).join('\n')}`);
   return lines.join('\n');
@@ -169,16 +176,18 @@ export function pickNote(e: CatalogEntry, task: Task, needs: Need[]): string {
 export function pickForTask(list: CatalogEntry[], task: Task, o: { lock: Lock; big?: boolean; want?: string; maxGB?: number }): Pick | { error: string; alternatives: string[] } {
   const needs = TASK_NEEDS[task][o.big ? 'big' : 'small'];
   // Hard needs only (vision) decide what is allowed; the soft ones rank.
-  // R125: in an unlocked chat only a model without content limits is ever picked.
-  const limited = (e: CatalogEntry) => o.lock === 'unlocked' && !HARD.uncensored!(e);
-  const allowed = rankModels(list, needs, { lock: o.lock, big: o.big, maxGB: o.maxGB }).filter((r) => !limited(r.entry));
+  // R125/R126: only a model without content limits is picked. A locked chat with none that can do it takes another.
+  const fitting = rankModels(list, needs, { lock: o.lock, big: o.big, maxGB: o.maxGB });
+  const open = fitting.filter((r) => HARD.uncensored!(r.entry));
+  const allowed = open.length || o.lock === 'unlocked' ? open : fitting;
+  const limited = (e: CatalogEntry) => !HARD.uncensored!(e) && (open.length > 0 || o.lock === 'unlocked');
   if (o.want) {
     const q = o.want.trim().toLowerCase();
     const e = list.find((x) => x.id.toLowerCase() === q || short(x.id).toLowerCase() === q);
     const alt = allowed.slice(0, 3).map((r) => r.entry.id);
     if (!e) return { error: `"${o.want}" is not installed`, alternatives: alt };
     if (o.lock === 'locked' && unlockedOnly(e)) return { error: `${short(e.id)} is marked unlocked-only`, alternatives: alt };
-    if (limited(e)) return { error: `${short(e.id)} has content limits (it refuses things), and this chat is unlocked`, alternatives: alt };
+    if (limited(e)) return { error: `${short(e.id)} has content limits (it refuses things): only unrestricted models are picked`, alternatives: alt };
     if (notChat(e)) return { error: `${short(e.id)} is not a chat model`, alternatives: alt };
     if (o.maxGB !== undefined && e.sizeGB !== undefined && e.sizeGB > o.maxGB) return { error: `${short(e.id)} (${gb(e)}) does not fit (max ${o.maxGB} GB)`, alternatives: alt };
     const missing = needs.filter((n) => HARD[n] && !HARD[n]!(e));
@@ -192,7 +201,8 @@ export function pickForTask(list: CatalogEntry[], task: Task, o: { lock: Lock; b
 
 /** For a plan of unknown size: the big planner and the fast one, so the agent can ask the user with two buttons. */
 export function planChoices(all: CatalogEntry[], lock: Lock): { big?: CatalogEntry; fast?: CatalogEntry } {
-  const list = lock === 'unlocked' ? all.filter((e) => HARD.uncensored!(e)) : all;
+  const open = all.filter((e) => HARD.uncensored!(e) && !(lock === 'locked' && unlockedOnly(e)));
+  const list = open.length > 1 || lock === 'unlocked' ? open : all;
   const big = rankModels(list, TASK_NEEDS.plan.big.filter((n) => n !== 'vision'), { lock, big: true })[0]?.entry;
   const fast = rankModels(list, TASK_NEEDS.plan.small, { lock }).find((r) => r.entry.id !== big?.id)?.entry;
   return { big, fast };
@@ -267,11 +277,21 @@ async function readRoom(user: User): Promise<GpuRoom> {
   return room;
 }
 
+/** R126: the user's ratings, read fresh each time (a rating counts at once). */
+function withRecords(user: User, list: CatalogEntry[]): CatalogEntry[] {
+  const all = records(user.id);
+  return list.map((e) => {
+    const r = all.get(e.id);
+    const avoid = r?.kinds.filter((k) => k.avoided).map((k) => k.kind) ?? [];
+    return r ? { ...e, record: recordLine(r), ...(avoid.length && { avoid }) } : e;
+  });
+}
+
 /** The catalog of every model the user may use (local first). Cached for a minute: list_models is called often. */
 const cache = new Map<string, { at: number; list: CatalogEntry[] }>();
 export async function buildCatalog(user: User): Promise<CatalogEntry[]> {
   const hit = cache.get(user.id);
-  if (hit && Date.now() - hit.at < 60_000) return applyRoom(hit.list, await readRoom(user));
+  if (hit && Date.now() - hit.at < 60_000) return withRecords(user, applyRoom(hit.list, await readRoom(user)));
   const { usableRows, allowedModelsOf } = await import('../api/providers.js');
   const { allowedFor } = await import('../services/access.js');
   const { typeTagsOf, onlineInfo } = await import('../services/modelTypeTags.js');
@@ -289,5 +309,5 @@ export async function buildCatalog(user: User): Promise<CatalogEntry[]> {
   }
   list.sort((a, b) => Number(a.where === 'cloud') - Number(b.where === 'cloud'));
   cache.set(user.id, { at: Date.now(), list });
-  return applyRoom(list, await readRoom(user));
+  return withRecords(user, applyRoom(list, await readRoom(user)));
 }

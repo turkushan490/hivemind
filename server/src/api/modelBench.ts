@@ -5,8 +5,28 @@ import { requireAdmin, requireUser } from './auth.js';
 import { benchGpus, continueBench, getBench, nightlyBenchOn, pauseBench, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { comfyNodeReview, HOST_NET_CMD } from '../agent/modelPrivacy.js';
 import { usableRows } from './providers.js';
+import { buildCatalog } from '../agent/modelCatalog.js';
+import { forgetModel, records } from '../agent/modelSheets.js';
 
 export function modelBenchRoutes(app: FastifyInstance) {
+  // R126: the datasheet per model: what it is, what the Model test says and how the user rated it.
+  app.get('/api/models/sheets', { preHandler: requireUser }, async (req) => {
+    const all = records(req.user!.id);
+    const list = await buildCatalog(req.user!);
+    const known = new Set(list.map((e) => e.id));
+    const sheets = list
+      .filter((e) => all.has(e.id) || (e.overall !== undefined && e.typeTags.includes('uncensored')))
+      .map((e) => ({ model: e.id, sizeGB: e.sizeGB, tps: e.tps, where: e.where as string, open: e.typeTags.includes('uncensored'), overall: e.overall, strengths: e.strengths, weaknesses: e.weaknesses, record: all.get(e.id) }));
+    // A rated model that is not installed any more keeps its sheet.
+    for (const [model, record] of all) if (!known.has(model)) sheets.push({ model, sizeGB: undefined, tps: null, where: 'gone', open: false, overall: undefined, strengths: [], weaknesses: [], record });
+    return sheets.sort((a, b) => (b.record?.last ?? 0) - (a.record?.last ?? 0) || (b.overall ?? 0) - (a.overall ?? 0));
+  });
+  /** Forget the ratings of one model (it starts fresh). Body: {model}. */
+  app.post('/api/models/sheets/forget', { preHandler: requireUser }, async (req, reply) => {
+    const model = (req.body as { model?: unknown } | null)?.model;
+    if (typeof model !== 'string' || !model) return reply.code(400).send({ error: 'Send {model}' });
+    return { ok: true, removed: forgetModel(req.user!.id, model) };
+  });
   app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), gpus: await benchGpus() }));
   // R104: the nightly test of new / changed models, on or off.
   app.put('/api/models/bench/nightly', { preHandler: requireAdmin }, async (req) => {

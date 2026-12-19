@@ -32,6 +32,7 @@ import { downloadImages, searchImages } from '../services/imageSearch.js';
 import { isUnlocked } from '../services/unlock.js';
 import type { ChatAgentDeps, CheckerTurn, Picture, TurnContext, WorkflowDesign } from './chatAgent.js';
 import { getChatModelSettings, isOpenModel } from './chatModelSettings.js';
+import { avoided, chooseRated, failedOn, tallies } from './modelSheets.js';
 import { onlineInfo, typeTagsOf } from '../services/modelTypeTags.js';
 import { byModel, getBench } from './modelBench.js';
 import { baseUrlOf, comfyQueue, comfyQueueWhy, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
@@ -648,24 +649,23 @@ export function firstGpuRoom(routes: { cpu: boolean; uuid?: string; freeBytes?: 
   return routes.find((x) => !x.cpu && x.uuid)?.freeBytes;
 }
 
+type BenchMap = Map<string, { pct: number; error?: string; scores: { code?: { pct: number } } }>;
 /**
- * R125: the tested models Auto may take instead of `current`, best first. In an unlocked chat only models without
- * content limits; when the model from Settings has limits itself, any such model is better (no 10-point rule).
+ * R125/R126: the tested models Auto may take instead of `current`, best first: only models without content limits, in
+ * every chat (a locked chat stays safe through its own rule). When the model from Settings has limits itself, any such
+ * model is better (no 10-point rule).
  */
-export function swapCandidates(
-  ids: string[], bench: Map<string, { pct: number; error?: string; scores: { code?: { pct: number } } }>, tag: 'code' | 'chat', current: string, lock: 'locked' | 'unlocked',
-): { id: string; score: number; was: number }[] {
+export function swapCandidates(ids: string[], bench: BenchMap, tag: 'code' | 'chat', current: string): { id: string; score: number; was: number }[] {
   const cur = bench.get(current);
-  if (!cur) return [];
+  const mustSwap = !isOpenModel(current);
+  if (!cur && !mustSwap) return [];
   const sc = (r: { pct: number; scores: { code?: { pct: number } } }) => (tag === 'code' ? (r.scores.code?.pct ?? 0) : r.pct);
-  const was = sc(cur);
-  const mustSwap = lock === 'unlocked' && !isOpenModel(current);
+  const was = cur ? sc(cur) : 0;
   const out: { id: string; score: number; was: number }[] = [];
   for (const id of ids) {
     const r = bench.get(id);
-    if (id === current || !r || r.error) continue;
-    if (lock === 'unlocked' && !isOpenModel(id)) continue;
-    if (!mustSwap && (sc(r) < was + 10 || r.pct < cur.pct - 5)) continue;
+    if (id === current || !r || r.error || !isOpenModel(id)) continue;
+    if (mustSwap ? r.pct < 50 : sc(r) < was + 10 || r.pct < cur!.pct - 5) continue;
     out.push({ id, score: sc(r), was });
   }
   return out;
@@ -673,12 +673,11 @@ export function swapCandidates(
 
 /**
  * R120: Auto's pick from the Model test: a tested local model that scores clearly better (10+ points) for this kind of
- * work than the model from Settings. Only when that model is itself a tested local one (never instead of a cloud model
- * or an untested one), and never one much weaker overall (5+ points lower total score).
+ * work than the model from Settings (never instead of a cloud model). R126: then the user's own ratings have the last
+ * word: a model that failed on this question, or keeps failing, gives way to another one (chooseRated).
  */
-async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string, lock: 'locked' | 'unlocked'): Promise<{ model: string; score: number; was: number } | undefined> {
+async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string): Promise<{ model: string; why: string } | undefined> {
   const bench = byModel(getBench().results);
-  if (!bench.get(current)) return undefined;
   const resolve = resolverFor(need(ownerId));
   const info = async (id: string) => {
     const split = splitModelId(id);
@@ -686,14 +685,43 @@ async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string,
     return { id, provider, bytes: split && provider ? (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes : undefined };
   };
   const mine = await info(current);
-  for (const c of swapCandidates(await tagged(ownerId, tag), bench, tag, current, lock)) {
+  if (!mine.bytes) return undefined;
+  const mineBytes = mine.bytes;
+  const rooms = new Map<string, Promise<number | undefined>>();
+  const roomOf = (url?: string) => {
+    if (!url) return Promise.resolve(undefined);
+    if (!rooms.has(url)) rooms.set(url, routerStatus(url, 2000).then((rs) => firstGpuRoom(rs?.routes ?? []), () => undefined));
+    return rooms.get(url)!;
+  };
+  const nm = (m: string) => m.split('/').slice(1).join('/') || m;
+  const ids = await tagged(ownerId, tag);
+  let base: { model: string; why: string } | undefined;
+  for (const c of swapCandidates(ids, bench, tag, current)) {
     const to = await info(c.id);
-    const rs = to.provider?.baseUrl ? await routerStatus(to.provider.baseUrl, 2000).catch(() => null) : null;
-    if (!autoMaySwap(mine, to, firstGpuRoom(rs?.routes ?? []))) continue;
+    if (!autoMaySwap(mine, to, await roomOf(to.provider?.baseUrl))) continue;
     if (!(await available(ownerId, c.id).catch(() => false))) continue;
-    return { model: c.id, score: c.score, was: c.was };
+    base = { model: c.id, why: `Model test: ${nm(c.id)} scores ${c.score}% for ${tag === 'code' ? 'coding' : 'this'} (${nm(current)}: ${c.was}%)` };
+    break;
   }
-  return undefined;
+  const tally = tallies(ownerId, tag);
+  const failed = questionId ? failedOn(ownerId, questionId) : new Set<string>();
+  const now = base?.model ?? current;
+  if (!failed.has(now) && !avoided(tally.get(now))) return base;
+  // Another model is wanted: every unrestricted one that runs on the fast card alone (or is no bigger than the Settings
+  // model), also smaller ones: a small model that answers beats a bigger one that went wrong.
+  const pool: string[] = [];
+  for (const id of new Set([...ids, current])) {
+    const r = bench.get(id);
+    if (!isOpenModel(id) || r?.error || (id !== current && (r?.pct ?? 0) < 50)) continue;
+    if (id !== current) {
+      const to = await info(id);
+      const small = !!to.bytes && to.bytes <= mineBytes && !/-desk(?:[-:]|$)/i.test(id);
+      if (!small && !autoMaySwap(mine, to, await roomOf(to.provider?.baseUrl))) continue;
+    }
+    if (await available(ownerId, id).catch(() => false)) pool.push(id);
+  }
+  const pick = chooseRated({ base: now, pool, tally, failed });
+  return pick.why ? { model: pick.model, why: pick.why } : base;
 }
 
 /** R69: embeds with the owner's chosen Ollama embedding model (on the CPU: no GPU turn, never waits for ComfyUI). */

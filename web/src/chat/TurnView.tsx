@@ -1,6 +1,7 @@
 import type { ChatEvent, ChatLevel, ChatMode, ChatStats, PictureGallery, PictureVerdictEvent, RecalledMemory, TurnEnding, TurnTiming } from '@hivemind/shared';
-import { CHAT_MODES, fmtDuration, pictureGallery, tidyMarkdown } from '@hivemind/shared';
+import { CHAT_MODES, fmtDuration, pictureGallery, ratingOf, tidyMarkdown } from '@hivemind/shared';
 import { GalleryCard, type OnVote, type Votes } from './GalleryCard';
+import { RateAnswer, type OnRate } from './RateAnswer';
 import { useState } from 'react';
 import { AnswerView, fileUrl } from '../components/AnswerView';
 import { StepTime, stepTimes, stepTimeText, TimingSummary, useNow } from './Timing';
@@ -300,11 +301,14 @@ export function TurnView({
   onOpenImage,
   votes,
   onVote,
+  onRate,
 }: {
   events: ChatEvent[];
   /** R73: the chat's 👍/👎 per picture, and how to give one. */
   votes?: Votes;
   onVote?: OnVote;
+  /** R126: rates the answer; only given for the newest one. */
+  onRate?: OnRate;
   live?: boolean;
   onAnswer?: (answer: string) => void;
   onRetry?: () => void;
@@ -524,6 +528,8 @@ export function TurnView({
           </span>
         </div>
       )}
+      {/* R126: asked at the end of an answer, not when it asks something itself. */}
+      {!live && s.text && !s.ask && <RateAnswer rating={ratingOf(events)} onRate={onRate} canRetry={!!onRetry} />}
     </div>
   );
 }

@@ -361,7 +361,7 @@ export type ChatEvent = (
   /** R69: the memories code put into this turn's context (shown as "🧠 used N memories" under the answer). */
   | { type: 'memories'; items: RecalledMemory[] }
   | { type: 'thinking'; text: string }
-  | { type: 'model'; model: string; level: ChatLevel; reason: string; mode?: ChatMode }
+  | { type: 'model'; model: string; level: ChatLevel; reason: string; mode?: ChatMode; /** R126: the kind of work (ratings are kept per kind). */ kind?: 'chat' | 'code' }
   | { type: 'tool'; name: string; status: 'start' | 'done' | 'error'; detail?: string; link?: string }
   | { type: 'workflow'; id: string; name: string; status: 'made' | 'running' | 'done' | 'error'; runId?: string }
   | { type: 'artifact'; artifact: ChatArtifact }
@@ -376,6 +376,8 @@ export type ChatEvent = (
   /** R50: a picture gallery card from stored picture events ("list the pictures you made"), not model-written text. */
   | { type: 'gallery'; gallery: import('./gallery.js').PictureGallery }
   /** R73: the user's 👍/👎 on a picture (newest wins; 'none' takes it back); why = what was wrong (👎 only). */
+  /** R126: the user's answer to "How did this go?" ('none' takes it back). */
+  | { type: 'rating'; vote: AnswerRating | 'none'; why?: RatingWhy }
   | { type: 'vote'; path: string; vote: PictureVote | 'none'; why?: string }
   /** R51: the short friendly closing after picture/site work, shown after the gallery. */
   | { type: 'closing'; text: string }
@@ -509,4 +511,13 @@ export interface ChatFolderEntry {
   /** ISO time. */
   modified: string;
   picture: boolean;
+}
+
+/** R126: how an answer went, and what was wrong with a bad one (a fixed list: no chat text is kept with it). */
+export type AnswerRating = 'good' | 'bad';
+export type RatingWhy = 'refused' | 'wrong' | 'ignored' | 'short' | 'broken' | 'slow' | 'other';
+/** The newest rating among an answer's events. */
+export function ratingOf(events: ChatEvent[] | undefined): { vote: AnswerRating; why?: RatingWhy } | undefined {
+  const r = (events ?? []).filter((e): e is Extract<ChatEvent, { type: 'rating' }> => e.type === 'rating').at(-1);
+  return r && r.vote !== 'none' ? { vote: r.vote, ...(r.why && { why: r.why }) } : undefined;
 }

@@ -204,8 +204,8 @@ export interface ChatAgentDeps {
   available?(ownerId: string, modelId: string): Promise<boolean>;
   /** Local models with this type tag (Settings → Models → Tags), best first (by the Model test). */
   tagged?(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]>;
-  /** R120: a tested model that scores clearly better for this work than the one from Settings (Auto only). */
-  benchPick?(ownerId: string, tag: 'code' | 'chat', current: string, lock: 'locked' | 'unlocked'): Promise<{ model: string; score: number; was: number } | undefined>;
+  /** R120/R126: another model for this work than the one from Settings: a better Model test, or the user's own ratings (Auto only). */
+  benchPick?(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string): Promise<{ model: string; why: string } | undefined>;
   /** Opens a HiveMind path ("/api/projects/site/<id>/") on HiveMind itself and gives the HTTP status (link check). */
   checkUrl?(path: string): Promise<number>;
   /** R40: load the chat model again (GPU free again after the picture checks) so the next step does not wait for it. */
@@ -3040,11 +3040,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           : `${MODE_LABEL[mode]} mode: ${plan.why}`;
     // R120: Auto takes the Model test's best model for this kind of work when it clearly beats the Settings one.
     if (mode === 'auto' && !pinned && deps.benchPick) {
-      const tag = coding ? 'code' : 'chat';
-      const bp = await deps.benchPick(ownerId, tag, model, lock).catch(() => undefined);
+      const bp = await deps.benchPick(ownerId, coding ? 'code' : 'chat', model, input.message.id).catch(() => undefined);
       if (bp) {
-        const nm = (m: string) => m.split('/').slice(1).join('/') || m;
-        reason += ` · Model test: ${nm(bp.model)} scores ${bp.score}% for ${tag === 'code' ? 'coding' : 'this'} (${nm(model)}: ${bp.was}%)`;
+        reason += ` · ${bp.why}`;
         model = bp.model;
       }
     }
@@ -3052,7 +3050,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       reason = `${model} isn't available, used the desk model (${level}: ${plan.why})`;
       model = planner;
     }
-    yield { type: 'model', model, level, reason, mode: effMode };
+    yield { type: 'model', model, level, reason, mode: effMode, kind: coding ? 'code' : 'chat' };
 
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
     if (plan.action === 'ask' && (keepGoing || lastAsked || asked)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
@@ -3378,10 +3376,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     };
     // The coding model when a fast model runs the steps (set below): write_code hands it one whole file at a time.
     let coder: string | undefined;
-    // R125: the best local models with a tag; in an unlocked chat only those without content limits.
+    // R125/R126: the best local models with a tag: only those without content limits (a locked chat without any: the rest).
     const localBest = async (tag: 'code' | 'vision'): Promise<string[]> => {
       const ids = (await deps.tagged?.(ownerId, tag).catch(() => [] as string[])) ?? [];
-      return lock === 'unlocked' ? ids.filter(isOpenModel) : ids;
+      const open = ids.filter(isOpenModel);
+      return open.length || lock === 'unlocked' ? open : ids;
     };
     // R91: the vision model pick_model chose for this turn (only when no picture checker is set in Settings).
     let viewerPick: string | undefined;

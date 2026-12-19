@@ -1,5 +1,6 @@
 // HiveMind Chat API (own chat, not HiveBot): the chat list, one chat with its messages, and the streaming turn
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
+import { isWhy, ratedModel, rateModel } from '../agent/modelSheets.js';
 import type { Chat, ChatArtifact, ChatEvent, ChatFile, ChatTurnMessage } from '@hivemind/shared';
 import { CHAT_FILE_MAX, CHAT_FILES_PER_MESSAGE, createStamper, isStopMessage, turnEnding, turnTiming } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -860,6 +861,33 @@ export function chatRoutes(app: FastifyInstance) {
       // A calm note instead of an error: the vote is taken either way.
       const note = found ? undefined : saved ? 'Vote saved in your picture preferences (the picture itself was not found in this chat).' : 'Vote noted, but this picture was not found in this chat and has no recipe to remember.';
       return { ok: true, vote, ...(why && { why }), ...(saved && { saved }), ...(note && { note }) };
+    } catch (e) {
+      return bad(reply, e);
+    }
+  });
+
+  /**
+   * R126: how an answer went. Body: {vote: 'good' | 'bad' | 'none', why?}. Kept on the answer and in the datasheet of the
+   * model that wrote it; a Retry of the same question then takes another model (Auto).
+   */
+  app.post('/api/chats/:id/messages/:mid/rate', { preHandler: requireUser }, async (req, reply) => {
+    const { id, mid } = req.params as { id: string; mid: string };
+    const body = (req.body ?? {}) as { vote?: unknown; why?: unknown };
+    const vote = body.vote === 'good' || body.vote === 'bad' || body.vote === 'none' ? body.vote : undefined;
+    if (!vote || (body.why !== undefined && !isWhy(body.why))) return reply.code(400).send({ error: 'Send {vote: "good" | "bad" | "none", why?}' });
+    const why = vote === 'bad' && isWhy(body.why) ? body.why : undefined;
+    try {
+      const user = req.user!;
+      const chat = seeChat(user, id);
+      const all = listMessages(user.id, chat.id);
+      const at = all.findIndex((m) => m.id === mid && m.role === 'assistant');
+      if (at < 0) return reply.code(404).send({ error: 'No such answer in this chat' });
+      const question = all.slice(0, at).reverse().find((m) => m.role === 'user');
+      const rated = ratedModel(all[at].events ?? [], all[at].meta?.model);
+      if (!question || !rated) return reply.code(400).send({ error: 'This answer has no model to rate' });
+      rateModel({ ownerId: user.id, messageId: mid, questionId: question.id, ...rated, vote, ...(why && { why }) });
+      appendLateEvents(user.id, chat.id, mid, [{ type: 'rating', vote, ...(why && { why }) }]);
+      return { ok: true, model: rated.model };
     } catch (e) {
       return bad(reply, e);
     }

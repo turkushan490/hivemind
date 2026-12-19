@@ -20,11 +20,35 @@ export function findHtml(text?: string): string | undefined {
   if (/^\s*(<!doctype html|<html)/i.test(text)) return text.trim();
 }
 
+/** The stored path and name behind an /api/files/raw address; undefined for anything else. */
+export function rawFile(href: string | undefined): { path: string; name: string } | undefined {
+  const q = /^\/api\/files\/raw\?(.+)$/.exec((href ?? '').replace(/&amp;/g, '&'))?.[1];
+  const path = q && new URLSearchParams(q).get('path');
+  return path ? { path, name: path.split('/').pop() || path } : undefined;
+}
+
+/**
+ * R127: a file address the model typed as code or as bare text becomes a real download link with the file's name. (The
+ * small models write `/api/files/raw?path=…` in backticks, which nobody can click.) Not inside links or code blocks.
+ */
+export function linkFileAddresses(html: string): string {
+  const a = (raw: string) => {
+    const f = rawFile(raw);
+    if (!f) return raw;
+    const name = f.name.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    return `<a href="${fileUrl(f.path, false).replace(/&/g, '&amp;').replace(/"/g, '%22')}">📄 ${name}</a>`;
+  };
+  return html
+    .split(/(<a\b[\s\S]*?<\/a>|<pre\b[\s\S]*?<\/pre>)/i)
+    .map((part, i) => (i % 2 ? part : part.replace(/<code>\s*(\/api\/files\/raw\?[^<]+?)\s*<\/code>/g, (_, u: string) => a(u)).replace(/(^|[\s>(])(\/api\/files\/raw\?[^\s<>"]*[^\s<>".,;:!?])/g, (_, pre: string, u: string) => pre + a(u))))
+    .join('');
+}
+
 /** Markdown → safe HTML; hm-file: links become pictures/downloads from the files folder. */
 function render(text: string): string {
   const html = marked.parse(text, { async: false, breaks: true }) as string;
   const withFiles = html.replace(/(src|href)="hm-file:([^"]+)"/g, (_, attr, p) => `${attr}="${fileUrl(decodeURIComponent(p))}"`);
-  return externalLinks(DOMPurify.sanitize(withFiles, { ADD_ATTR: ['target'] }));
+  return externalLinks(DOMPurify.sanitize(linkFileAddresses(withFiles), { ADD_ATTR: ['target'] }));
 }
 
 /**

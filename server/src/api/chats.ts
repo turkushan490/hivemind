@@ -1,5 +1,6 @@
 // HiveMind Chat API (own chat, not HiveBot): the chat list, one chat with its messages, and the streaming turn
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
+import { draftFromAnswer } from '../agent/skillTools.js';
 import { isWhy, ratedModel, rateModel } from '../agent/modelSheets.js';
 import type { Chat, ChatArtifact, ChatEvent, ChatFile, ChatTurnMessage } from '@hivemind/shared';
 import { CHAT_FILE_MAX, CHAT_FILES_PER_MESSAGE, createStamper, isStopMessage, turnEnding, turnTiming } from '@hivemind/shared';
@@ -358,6 +359,12 @@ export async function streamTurn(
     const ev: ChatEvent = { type: 'timing', timing, at: Date.now() };
     events.push(ev);
     send(ev);
+  }
+  // R127: a whole skill typed in the answer (no tool used) gets the same card with Save.
+  const typedSkill = doneMessage && !events.some((e) => e.type === 'skill') && /\bskills?\b/i.test(userMsg.text) ? draftFromAnswer(user, chat, doneMessage.text) : undefined;
+  if (typedSkill) {
+    events.push(typedSkill);
+    send(typedSkill);
   }
   // From here a vote finds the picture in the saved answer (this and the save run without a pause in between).
   if (turnVotes.get(chat.id) === votesOfTurn) turnVotes.delete(chat.id);

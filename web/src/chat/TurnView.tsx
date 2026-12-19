@@ -1,9 +1,10 @@
 import type { ChatEvent, ChatLevel, ChatMode, ChatStats, PictureGallery, PictureVerdictEvent, RecalledMemory, TurnEnding, TurnTiming } from '@hivemind/shared';
 import { CHAT_MODES, fmtDuration, pictureGallery, ratingOf, tidyMarkdown } from '@hivemind/shared';
 import { GalleryCard, type OnVote, type Votes } from './GalleryCard';
+import { SkillCard } from './SkillCard';
 import { RateAnswer, type OnRate } from './RateAnswer';
 import { useState } from 'react';
-import { AnswerView, fileUrl } from '../components/AnswerView';
+import { AnswerView, fileUrl, rawFile } from '../components/AnswerView';
 import { StepTime, stepTimes, stepTimeText, TimingSummary, useNow } from './Timing';
 import { LinkText } from '../components/LinkText';
 
@@ -35,6 +36,10 @@ interface Shaped {
   closing?: string;
   /** R69: the memories code put into this turn's context. */
   memories?: RecalledMemory[];
+  /** R127: skills drafted in this answer (card with Save). */
+  skills: { id: string; name: string; isNew: boolean }[];
+  /** R127: files made for the user, with a Download button whatever the model wrote about them. */
+  files: { path: string; name: string }[];
   done: boolean;
 }
 
@@ -57,7 +62,7 @@ export function withoutClosing(text: string, closing: string | undefined): strin
 }
 
 export function shape(events: ChatEvent[]): Shaped {
-  const s: Shaped = { thinking: '', text: '', chips: [], notices: [], images: [], says: [], verdicts: new Map(), done: false };
+  const s: Shaped = { thinking: '', text: '', chips: [], notices: [], images: [], says: [], verdicts: new Map(), skills: [], files: [], done: false };
   const chipAt = (key: string) => s.chips.find((c) => c.key === key);
   for (const ev of events) {
     switch (ev.type) {
@@ -82,6 +87,8 @@ export function shape(events: ChatEvent[]): Shaped {
         if (ev.note) s.notices.push({ kind: 'redo', text: ev.note });
         break;
       case 'tool': {
+        const made = ev.status === 'done' ? rawFile(ev.link) : undefined;
+        if (made) s.files = [...s.files.filter((f) => f.path !== made.path), made];
         const key = `tool:${ev.name}`;
         const c = chipAt(key);
         const start = ev.status === 'start' ? ev.at : (ev.startedAt ?? c?.start);
@@ -123,6 +130,10 @@ export function shape(events: ChatEvent[]): Shaped {
         break;
       case 'gallery':
         s.gallery = ev.gallery;
+        break;
+      case 'skill':
+        // A newer draft of the same skill in this answer takes the place of the first.
+        s.skills = [...s.skills.filter((x) => x.name !== ev.name), { id: ev.id, name: ev.name, isNew: ev.isNew }];
         break;
       case 'closing':
         s.closing = ev.text;
@@ -302,6 +313,7 @@ export function TurnView({
   votes,
   onVote,
   onRate,
+  own,
 }: {
   events: ChatEvent[];
   /** R73: the chat's 👍/👎 per picture, and how to give one. */
@@ -309,6 +321,8 @@ export function TurnView({
   onVote?: OnVote;
   /** R126: rates the answer; only given for the newest one. */
   onRate?: OnRate;
+  /** The owner's own chat page (not a shared link): file and skill cards work. */
+  own?: boolean;
   live?: boolean;
   onAnswer?: (answer: string) => void;
   onRetry?: () => void;
@@ -416,6 +430,19 @@ export function TurnView({
         </div>
       )}
       {s.text ? <AnswerView text={s.text} compact /> : live && !s.error && <span className="text-sm text-slate-500">…</span>}
+      {own && s.files.length > 0 && (
+        <div className="flex flex-wrap gap-2" data-testid="made-files">
+          {s.files.map((f) => (
+            <a key={f.path} href={fileUrl(f.path, false)} download={f.name} className="flex min-w-0 items-center gap-2 rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-2 text-sm text-slate-100 hover:border-indigo-500" title={`Download ${f.name}`}>
+              <span className="min-w-0 break-all">📄 {f.name}</span>
+              <span className="shrink-0 text-indigo-300">⤓ Download</span>
+            </a>
+          ))}
+        </div>
+      )}
+      {s.skills.map((k) => (
+        <SkillCard key={k.id} {...k} own={own} />
+      ))}
       {s.doneCheck && (
         <div className={`text-xs ${s.doneCheck.includes('✗') ? 'text-amber-500' : 'text-slate-500'}`} data-testid="done-check">
           {s.doneCheck}

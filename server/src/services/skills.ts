@@ -87,6 +87,9 @@ function skillFiles(row: { id: string }): { path: string; size: number }[] {
   return out;
 }
 
+/** Every file of a skill as it is on disk (the caller checks who may see it). */
+export const skillFileData = (id: string): Map<string, Buffer> => new Map(skillFiles({ id }).map((f) => [f.path, readFileSync(join(dirOf({ id }), f.path))]));
+
 function toSkill(row: SkillRow, user: SkillUser): Skill {
   const files = skillFiles(row);
   return {

@@ -395,7 +395,7 @@ export function chatTools(o: {
       // pasted and "I've created the file" — with no file anywhere.
       def: fn(
         'make_chat_file',
-        "Make a file for the user in THIS CHAT (it shows under Chat files with a download link): a .bat / .ps1 / .py / .sh script, a config, a .txt or .md note, a .csv... Use it whenever the user asks you to make, create or give them a file and names no project. Never only paste the content and say you made it: call this tool, then answer with the link it returns. Text files only, whole content in one call.",
+        "Make a file for the user in THIS CHAT (it shows under Chat files with a download link): a .bat / .ps1 / .py / .sh script, a config, a .txt or .md note, a .csv... Use it whenever the user asks you to make, create or give them a file and names no project. Never only paste the content and say you made it: call this tool, then say in a sentence what is in it. Text files only, whole content in one call.",
         {
           name: { type: 'string', description: 'File name with its extension, e.g. check_processes.bat' },
           content: { type: 'string', description: 'The whole file content' },
@@ -412,8 +412,10 @@ export function chatTools(o: {
         // Windows scripts need CRLF line ends (cmd reads a .bat with LF ends badly).
         if (/\.(bat|cmd)$/i.test(name)) content = content.replace(/\r?\n/g, '\r\n');
         const rel = saveInChatFolder(o.user.id, chat, name, content, { sub: 'made' });
-        const link = `/api/files/raw?path=${encodeURIComponent(rel)}`;
-        return { text: `Made ${rel.split('/').pop()} in this chat (Chat files). Download link: ${link}`, link };
+        // () too: they end a Markdown link ("notes (2).md").
+        const link = `/api/files/raw?path=${encodeURIComponent(rel).replace(/\(/g, '%28').replace(/\)/g, '%29')}`;
+        const file = rel.split('/').pop();
+        return { text: `Made ${file} in this chat (Chat files). The user sees it under your answer with a Download button. If you also link it, write exactly: [${file}](${link})`, link };
       },
     },
     {

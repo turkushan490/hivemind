@@ -1326,9 +1326,10 @@ export function ChatPage({ active }: { active: boolean }) {
             return (
               <div key={m.id} className={`max-w-[92%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-3 ${sm.old ? 'opacity-75' : ''}`}>
                 {sm.old ? (
-                  <TurnView events={[...(m.events ?? []), { type: 'done', message: m }]} onOpenImage={setLightbox} votes={votes} />
+                  <TurnView own events={[...(m.events ?? []), { type: 'done', message: m }]} onOpenImage={setLightbox} votes={votes} />
                 ) : (
                   <TurnView
+                    own
                     events={[...(m.events ?? []), { type: 'done', message: m }]}
                     onAnswer={busy ? undefined : send}
                     onRetry={!busy && m.id === lastAssistantId && lastUserId ? () => retry(lastUserId) : undefined}
@@ -1369,7 +1370,7 @@ export function ChatPage({ active }: { active: boolean }) {
           )}
           {live && (
             <div className="max-w-[92%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-3">
-              <TurnView events={live} live onOpenImage={setLightbox} votes={votes} onVote={current ? onVote : undefined} />
+              <TurnView own events={live} live onOpenImage={setLightbox} votes={votes} onVote={current ? onVote : undefined} />
             </div>
           )}
           {queue.map((q) => (

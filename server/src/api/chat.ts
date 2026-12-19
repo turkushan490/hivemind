@@ -1,5 +1,8 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { CHAT_PRESETS } from '@hivemind/shared';
+import { addArtifacts } from '../services/chatStore.js';
+import { draftView, getDraft, saveDraft } from '../services/skillDrafts.js';
+import { isUnlocked } from '../services/unlock.js';
 import { draftSkill, saveDraftedSkill } from '../services/skillMaker.js';
 import { requireUser } from './auth.js';
 
@@ -22,6 +25,25 @@ export function chatRoutes(app: FastifyInstance) {
 
   /** The presets a new chat can start from (same data the web menu uses). */
   app.get('/api/chat/presets', { preHandler: requireUser }, async () => CHAT_PRESETS);
+
+  /** R127: the card of a skill drafted in a chat. One from an unlocked chat only while unlocked. */
+  const draftOf = (user: Parameters<typeof isUnlocked>[0], id: string) => {
+    const d = getDraft(user.id, id);
+    if (d.hidden && !isUnlocked(user)) throw Object.assign(new Error('Turn on unlock mode first'), { statusCode: 403 });
+    return d;
+  };
+  app.get('/api/chat/skill-drafts/:id', { preHandler: [requireUser, noTokens] }, async (req, reply) => safe(reply, () => draftView(draftOf(req.user!, (req.params as { id: string }).id))));
+
+  /** The Save button. Body: {force?: true} = also when the skill was changed after the draft was made (else 409). */
+  app.post('/api/chat/skill-drafts/:id/save', { preHandler: [requireUser, noTokens] }, async (req, reply) =>
+    safe(reply, () => {
+      const d = draftOf(req.user!, (req.params as { id: string }).id);
+      const r = saveDraft(req.user!, d.id, { force: (req.body as { force?: unknown } | undefined)?.force === true });
+      // Only a NEW skill is something this chat made (offered for deletion with the chat); a changed one was there before.
+      if (r.created && d.chatId) addArtifacts(req.user!.id, d.chatId, [{ kind: 'skill', id: r.skill.id, name: r.skill.name }]);
+      return draftView(r.draft);
+    }),
+  );
 
   /**
    * Skill maker — step 1: DRAFT. Given {goal}, drafts a skill and runs a quick self-test on an example. Returns

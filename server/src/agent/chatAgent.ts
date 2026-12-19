@@ -11,6 +11,7 @@
 //                rules; a broken rule means the answer is written again with that feedback (at most 3 tries).
 //   5. make    — for pictures: each ```prompt block becomes a picture (FLUX.2 Klein, keeping the user's character).
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
+import { asksToSave, claimsSkillWork, draftNote, skillFollowUp } from './skillTools.js';
 import { isOpenModel } from './chatModelSettings.js';
 import { NEEDS, TASKS, catalogTable, modelDetails, pickForTask, pickNote, planChoices, rankModels, type Need, type Task } from './modelCatalog.js';
 import { randomUUID } from 'node:crypto';
@@ -362,7 +363,7 @@ export interface ChatPicture {
  * message explicitly asks for it (2026-12-11: the badge said Chat, yet it made a project and 4 background pictures).
  * Undefined = no limit (every other preset).
  */
-export function chatPresetTools(preset: string, text: string): ((name: string) => boolean) | undefined {
+export function chatPresetTools(preset: string, text: string, skillWork = false): ((name: string) => boolean) | undefined {
   if (preset !== 'chat') return undefined;
   const project = PROJECT_ASK.test(text);
   const pictures = PICTURE_ASK.test(text) && !saysNoPictures(text) && !LIST_ASK.test(text);
@@ -372,7 +373,7 @@ export function chatPresetTools(preset: string, text: string): ((name: string) =
     if (name === 'make_pictures' || name === 'find_references' || name === 'install_lora') return pictures;
     if (name === 'make_workflow') return workflow;
     // R89: a skill only when the message is about skills.
-    if (name === 'create_skill' || name === 'update_skill' || name === 'try_skill') return /\bskills?\b/i.test(text);
+    if (name === 'create_skill' || name === 'update_skill' || name === 'try_skill' || name === 'read_skill' || name === 'save_skill') return skillWork || /\bskills?\b/i.test(text);
     return true;
   };
 }
@@ -409,7 +410,7 @@ export interface AgentTool {
   def: ToolDef;
   /** What the user sees while it runs ("Writing index.html"). */
   label(args: Record<string, unknown>): string;
-  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact }>;
+  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact; /** A card for the answer (R127: a drafted skill). */ event?: ChatEvent }>;
 }
 
 // ---- Planning --------------------------------------------------------------------------------------
@@ -3226,7 +3227,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         else if (ev.type === 'status') yield { ...ev, text: `${tag}: ${ev.text}` };
         else if (ev.type === 'watch') yield { ...ev, note: `${tag}: ${ev.note}` };
         else if (ev.type === 'error') yield { type: 'watch', level: 'warn', note: `${tag} failed: ${ev.message}` };
-        else if (ev.type === 'image' || ev.type === 'artifact' || ev.type === 'verify') yield ev;
+        else if (ev.type === 'image' || ev.type === 'artifact' || ev.type === 'verify' || ev.type === 'skill') yield ev;
       }
       answer = jobTasks.map((t, i) => `**Job ${i + 1} — ${t}**\n${stripToolNote(results[i]).trim() || '(no summary)'}`).join('\n\n');
       yield { type: 'token', text: answer };
@@ -4724,7 +4725,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // A plain answer, a list or a memory note: only read-only tools (2026-12-11: "explain LoRAs" ran 4 web searches,
     // "list the models" made a project and 4 pictures). No to-do list either: it is one answer, not a job.
-    const presetOk = chatPresetTools(chat.preset, workText);
+    const presetOk = chatPresetTools(chat.preset, workText, !input.job && skillFollowUp(ownerId, chat, workText));
+    // R127: the user saves a skill with the card's button; the agent only when the message itself asks to save.
+    if (toolByName.has('save_skill') && !asksToSave(workText)) {
+      tools = tools.filter((t) => t.def.function.name !== 'save_skill');
+      toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+    }
     if (presetOk && tools.length) {
       tools = tools.filter((t) => presetOk(t.def.function.name));
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
@@ -4897,6 +4903,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const t0 = Date.now();
       let short = model.split('/').slice(1).join('/') || model;
       let convo = messages;
+      const note = toolByName.has('update_skill') && !input.job ? draftNote(ownerId, chat) : '';
+      const lastUser = note ? convo.map((m) => m.role).lastIndexOf('user') : -1;
+      if (lastUser >= 0 && typeof convo[lastUser].content === 'string') convo = convo.map((m, i) => (i === lastUser ? { ...m, content: `${m.content as string}${note}` } : m));
       let brokenCalls = 0;
       let toolsRan = 0;
       // R61: real make_pictures calls this turn, and the nudges a picture turn got for thinking/stalling instead.
@@ -4985,6 +4994,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // C — it claimed it tested/ran/fixed/built something while calling NO tool: once, we make it actually do it.
       let ranNothingNudges = 0;
       let fileNudges = 0;
+      let skillNudges = 0;
       const nudges: string[] = [];
       // R82: what the tools really did (name + result), for the supervisor; its pushes and mid-turn looks.
       const did: string[] = [];
@@ -5654,6 +5664,23 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
           leftOver = 'no file was made: it never called make_chat_file';
         }
+        // R127 — A SKILL CHANGE CLAIMED, NO CARD: "Added step 2.5, press Save on the card" after only reading the skill.
+        if (!signal.aborted && !looped && !calls.size && !leftOver && toolByName.has('update_skill') && !['create_skill', 'update_skill', 'save_skill'].some((n) => ranOk.get(n)) && claimsSkillWork(workText, stepText, skillFollowUp(ownerId, chat, workText))) {
+          if (skillNudges < 1 && roomForMore(step)) {
+            skillNudges++;
+            yield { type: 'watch', level: 'warn', note: 'It said the skill was changed but made no draft — telling it to do it now' };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              { role: 'user', content: 'Nothing was changed: you did not call a skill tool, so there is no card and no Save button. Call update_skill now (edits or append, with the exact text) — or create_skill for a new skill — and then answer in one or two sentences.' },
+            ];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'it said it changed the skill but did not — doing it for real now' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+          leftOver = 'the skill was not changed: it never called update_skill or create_skill';
+        }
         // R82 — THE SUPERVISOR: before the turn may end, a small CPU model compares the goal, the plan and the to-do list
         // with what the tools really did. Not done → one targeted push; still not done → an honest "Not finished" with
         // ▶ Continue (or its question). A timeout or garbage never blocks: the code checks above decided alone.
@@ -5828,6 +5855,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               const said = progressLine(j.c.name, j.args, 'done', { pictures: chatPictures.length });
               if (said) yield { type: 'say', text: said };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
+              if (o.r.event) yield o.r.event;
               for (const line of todo.take()) yield { type: 'say', text: line };
               failsInRow = 0;
               tried.push(`${j.c.name}${typeof j.args.path === 'string' ? ` ${j.args.path}` : ''}${typeof j.args.picture === 'number' ? ` (picture ${j.args.picture})` : ''}`);

@@ -601,6 +601,25 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (owner_id, message_id)
   );
   `,
+  `
+  -- R127: skills made or changed in a chat, waiting for the Save button (services/skillDrafts.ts). files/before = JSON
+  -- {path: text}, only the files that change.
+  CREATE TABLE skill_drafts (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,
+    replace_id TEXT,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    files TEXT NOT NULL,
+    before TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    skill_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX idx_skill_drafts_chat ON skill_drafts(chat_id);
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

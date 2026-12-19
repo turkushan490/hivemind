@@ -379,6 +379,8 @@ export type ChatEvent = (
   /** R126: the user's answer to "How did this go?" ('none' takes it back). */
   | { type: 'rating'; vote: AnswerRating | 'none'; why?: RatingWhy }
   | { type: 'vote'; path: string; vote: PictureVote | 'none'; why?: string }
+  /** R127: a skill the chat made or changed: a draft with a Save button (its text comes from /api/chat/skill-drafts). */
+  | { type: 'skill'; id: string; name: string; isNew: boolean }
   /** R51: the short friendly closing after picture/site work, shown after the gallery. */
   | { type: 'closing'; text: string }
   | { type: 'stats'; stats: ChatStats }
@@ -398,6 +400,19 @@ export type ChatEvent = (
   | { type: 'error'; message: string }
 ) &
   EventTiming;
+
+/** R127: a drafted skill as its card shows it: each changed file, with a diff against the saved skill. */
+export interface SkillDraftView {
+  id: string;
+  name: string;
+  description: string;
+  isNew: boolean;
+  /** From an unlocked chat: saved as a locked skill. */
+  locked: boolean;
+  /** replaced: a newer draft of the same skill exists in the chat. */
+  status: 'open' | 'saved' | 'replaced';
+  files: { path: string; text: string; isNew: boolean; added: number; removed: number; diff?: string }[];
+}
 
 // ---- Presets: the kinds of chat you can start (Chat page "New chat" menu) ----
 
@@ -457,7 +472,7 @@ export const CHAT_PRESETS: ChatPreset[] = [
     label: 'Skill maker',
     description: 'Drafts a skill, tests it on an example, and saves it only after your OK.',
     defaultLock: 'locked',
-    hint: 'Help the user build a skill. Always draft the skill and run a quick test on an example first, show the draft and the test result, and save it only after the user explicitly approves. Never save without an OK.',
+    hint: 'Help the user build a skill. Always draft the skill and run a quick test on an example first, then make the draft with create_skill (or update_skill for an existing one): the user gets a card with a Save button. Never save without an OK.',
   },
   {
     id: 'builder',

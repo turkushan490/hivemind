@@ -632,6 +632,19 @@ async function tagged(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat'
 }
 
 /**
+ * R124: may Auto swap the model from Settings for this better-scoring one? Only when the fast card does (part of) the
+ * work: it fits on the first GPU or on the first GPU together with another (`fastRoom`, the most free room of those),
+ * or it is no bigger than the Settings model. gemma4:26b (99%) replaced a 9B on the RTX 3080 and ran on the T4 and CPU
+ * alone; the same small model does 251 tok/s on the 3080 and 22 on the T4 (2026-12-19). Never a desk model (it has its
+ * own instructions) and never a much smaller model. `fastRoom` undefined: the server does not say.
+ */
+export function autoMaySwap(cur: { id: string; bytes?: number }, to: { id: string; bytes?: number }, fastRoom?: number): boolean {
+  if (/-desk(?:[-:]|$)/i.test(to.id) || !cur.bytes || !to.bytes) return false;
+  if (to.bytes < cur.bytes * 0.7) return false;
+  return to.bytes <= cur.bytes || (fastRoom !== undefined && to.bytes * 1.1 + 1024 ** 3 <= fastRoom);
+}
+
+/**
  * R120: Auto's pick from the Model test: a tested local model that scores clearly better (10+ points) for this kind of
  * work than the model from Settings. Only when that model is itself a tested local one (never instead of a cloud model
  * or an untested one), and never one much weaker overall (5+ points lower total score).
@@ -642,12 +655,25 @@ async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string)
   if (!cur) return undefined;
   const sc = (r: { pct: number; scores: { code?: { pct: number } } }) => (tag === 'code' ? (r.scores.code?.pct ?? 0) : r.pct);
   const was = sc(cur);
+  const resolve = resolverFor(need(ownerId));
+  const info = async (id: string) => {
+    const split = splitModelId(id);
+    const provider = split && (await resolve(split.providerId).catch(() => undefined));
+    return { id, provider, bytes: split && provider ? (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes : undefined };
+  };
+  const mine = await info(current);
   for (const id of await tagged(ownerId, tag)) {
     if (id === current) return undefined;
     const r = bench.get(id);
     if (!r) continue;
     if (sc(r) < was + 10) return undefined;
     if (r.pct < cur.pct - 5 || r.error) continue;
+    const to = await info(id);
+    const rs = to.provider?.baseUrl ? await routerStatus(to.provider.baseUrl, 2000).catch(() => null) : null;
+    // A route without a UUID is several GPUs together (OLLAMA_ROUTES "0+1").
+    const gpus = (rs?.routes ?? []).filter((x) => !x.cpu);
+    const fast = gpus.filter((x, i) => i === 0 || !x.uuid).map((x) => x.freeBytes ?? 0);
+    if (!autoMaySwap(mine, to, fast.length ? Math.max(...fast) : undefined)) continue;
     if (!(await available(ownerId, id).catch(() => false))) continue;
     return { model: id, score: sc(r), was };
   }

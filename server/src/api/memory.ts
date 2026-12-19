@@ -44,7 +44,7 @@ export function memoryRoutes(app: FastifyInstance) {
           // R110: which GPU each model is on (only an ollama-gpu-router server knows; a plain Ollama shows none).
           const rs = await routerStatus(r.base_url).catch(() => null);
           const onGpu = gpuOfModels(rs);
-          const gpus = rs?.routes.filter((x) => !x.cpu).map((x) => ({ name: gpuLabel(x.name), ...(x.freeBytes !== undefined && { freeBytes: x.freeBytes }), busy: x.busy }));
+          const gpus = rs?.routes.filter((x) => !x.cpu && x.uuid).map((x) => ({ name: gpuLabel(x.name), ...(x.freeBytes !== undefined && { freeBytes: x.freeBytes }), busy: x.busy }));
           const models = ((await adapterFor(r).loaded?.()) ?? []).filter((m) => group.some((g) => access.model(g.id, m.model))).map((m) => {
             const runs = using.filter((x) => x.models.some((n) => sameModel(n, m.model))).map((x) => ({ runId: x.runId, canvasName: x.canvasName, state: x.state }));
             const keptWarm = warmInfo(r.base_url, m.model);

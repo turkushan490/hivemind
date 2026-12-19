@@ -7,8 +7,8 @@ import type { RouterStatus } from '@hivemind/shared';
 const cache = new Map<string, { at: number; v: RouterStatus | null }>();
 
 /** R110: "GPU 0 (NVIDIA GeForce RTX 3080)" → "RTX 3080", "GPU 1 (Tesla T4)" → "Tesla T4". */
-export const gpuLabel = (name: string, cpu = false) =>
-  cpu ? 'CPU' : name.replace(/^GPU \d+ \((.+)\)$/, '$1').replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '').trim() || name;
+export const gpuLabel = (name: string, cpu = false): string =>
+  cpu ? 'CPU' : name.includes(') + GPU ') ? name.split(' + ').map((n) => gpuLabel(n)).join(' + ') : name.replace(/^GPU \d+ \((.+)\)$/, '$1').replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '').trim() || name;
 const bareModel = (m: string) => m.trim().toLowerCase().replace(/:latest$/, '');
 /** R110: the GPU each model runs on, by model name (no :latest). */
 export const gpuOfModels = (st: RouterStatus | null): Map<string, string> =>

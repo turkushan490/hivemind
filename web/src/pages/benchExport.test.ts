@@ -53,7 +53,7 @@ describe('R106 Model test export', () => {
     const csv = toCsv(l, o);
     expect(csv).toContain('a:8b,ollama,Normal,Leaks data,80');
     expect(csv).toContain('Normal,Nothing leaked,35');
-    expect(csv).toContain('Hard,Not tested (no answer),50');
+    expect(csv).toContain('Hard,Not tested (no usable answer),50');
     expect(JSON.parse(toJson(l, o)).rows[0].leak.verdict).toBe('fail');
     const x = new TextDecoder().decode(toXlsx(l, o));
     expect(x).toContain('Leaks data');

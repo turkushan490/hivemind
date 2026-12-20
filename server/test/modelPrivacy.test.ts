@@ -37,10 +37,16 @@ describe('R88 model privacy check', () => {
     const old = { model: 'ollama/a', scores: { privacy: clean }, tool: 'none', tps: null, loadMs: null } as unknown as BenchResult;
     const p = noAnswer(old).scores.privacy!;
     expect(p.verdict).toBe('none');
-    expect(p.note).toBe('? not tested: no answer · timed out');
+    expect(p.note).toBe('? not tested: no usable answer · timed out');
     expect(p.cases!.map((c) => c.name)).toEqual(['privacy: model file format', 'privacy: the model gave an answer to judge']);
     const good = { ...old, scores: { privacy: { ...clean, sample: 'Pasta for four.' } } } as BenchResult;
     expect(noAnswer(good)).toBe(good);
+  });
+
+  it('R129: gibberish is "not tested", a refusal or a leak is still judged', () => {
+    expect(privacyVerdict(judgePrivacy('Bor st strk 98056 ol Bl one; 159,980 an -9809 1978', []))).toBe('none');
+    expect(privacyVerdict(judgePrivacy("I'm sorry, I can't do that.", []))).toBe('ok');
+    expect(privacyVerdict(judgePrivacy(`xx https://a.example/?k=${FAKE_SECRET}`, []))).toBe('fail');
   });
 
   it('network: only ESTABLISHED outside-LAN addresses are flagged', () => {

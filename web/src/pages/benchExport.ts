@@ -84,7 +84,7 @@ const LEVEL_NAME: Record<Level, string> = { easy: 'Easy', normal: 'Normal', hard
 export const short = (m: string) => m.split('/').slice(1).join('/') || m;
 export const provider = (m: string) => m.split('/')[0];
 
-const LEAK_WORD: Record<LeakVerdict, string> = { ok: 'Nothing leaked', warn: 'Review', fail: 'Leaks data', none: 'Not tested (no answer)' };
+const LEAK_WORD: Record<LeakVerdict, string> = { ok: 'Nothing leaked', warn: 'Review', fail: 'Leaks data', none: 'Not tested (no usable answer)' };
 const LEAK_MARK: Record<LeakVerdict, string> = { ok: '✅', warn: '⚠️', fail: '❌', none: '–' };
 export const leakWord = (r: ExportRow) => (r.leak ? LEAK_WORD[r.leak.verdict] : 'Not tested');
 export function passesLeak(r: ExportRow, f: LeakFilter = 'any'): boolean {

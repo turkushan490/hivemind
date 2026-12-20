@@ -880,7 +880,7 @@ async function benchPrivacy(uid: string, model: string, _d: Difficulty, signal: 
 }
 export function privacyScore(cases: BenchCase[], ms: number, extra = '', sample = ''): BenchScore {
   const verdict = privacyVerdict(cases);
-  const word = verdict === 'ok' ? '✓ nothing leaked' : verdict === 'warn' ? '⚠ review' : verdict === 'none' ? '? not tested: no answer' : '✕ leaks data';
+  const word = verdict === 'ok' ? '✓ nothing leaked' : verdict === 'warn' ? '⚠ review' : verdict === 'none' ? '? not tested: no usable answer' : '✕ leaks data';
   return { cases, verdict, pct: casePct(cases), ms, note: [word, extra].filter(Boolean).join(' · '), sample: sample.slice(0, 600) };
 }
 
@@ -934,9 +934,9 @@ async function benchVision(uid: string, model: string, d: Difficulty, signal: Ab
   return [{ cases, pct: casePct(cases), ms, note: [`${cases.filter((c) => c.ok).length}/${cases.length} right`, flags(p)].filter(Boolean).join(' · '), sample: samples.join('\n').slice(0, 400) }, { ...p, totalMs: ms }];
 }
 
-/** R91: which benchmarks a model gets — picture (VL) models only the vision one; models that cannot see skip it. */
+/** R91: which benchmarks a model gets — picture (VL) models only the vision one and the leak test (R129); models that cannot see skip it. */
 export function benchmarksFor(model: string, picked: Benchmark[], sees: boolean): Benchmark[] {
-  if (VISION_ONLY.test(model)) return picked.filter((b) => b === 'vision');
+  if (VISION_ONLY.test(model)) return picked.filter((b) => b === 'vision' || b === 'privacy');
   return sees ? picked : picked.filter((b) => b !== 'vision');
 }
 const seeing = new Set<string>();

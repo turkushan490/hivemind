@@ -1,3 +1,4 @@
+import { logError } from '../errors.js';
 // Real wiring for the chat agent (chatAgent.ts stays pure and testable; this module holds the DB/provider imports).
 // Locked chats only ever see normal data; an unlocked chat of an unlocked owner may also use their locked skills,
 // hidden memory and hidden files — exactly like a hidden workflow's run.
@@ -788,6 +789,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     pictures,
     canSee,
     available,
+    problem: (message: string) => logError({ source: 'server', message }),
     tagged,
     benchPick,
     modelCatalog: async (ownerId) => (await import('./modelCatalog.js')).buildCatalog(need(ownerId)),

@@ -110,7 +110,16 @@ describe('chat agent — planning and models', () => {
     const evs = await turn('hi', deps({ stream: m.stream }), { attachments: [{ kind: 'model', id: 'x/one', name: 'one' }, { kind: 'model', id: 'x/two', name: 'two' }] });
     expect(evs.find((e) => e.type === 'model')).toMatchObject({ model: 'x/two' });
   });
-  it('a model that is not there falls back to the desk model and says so', async () => {
+  it('a model that is not there: another level’s model answers, and says so', async () => {
+    const m = fakeModels();
+    const said: string[] = [];
+    const evs = await turn('hello there friend', deps({ stream: m.stream, available: async (_o, id) => id !== 'p/normal', problem: (t: string) => said.push(t) }));
+    const ev = evs.find((e) => e.type === 'model') as Extract<ChatEvent, { type: 'model' }>;
+    expect(ev.model).toBe('p/hard');
+    expect(ev.reason).toMatch(/p\/normal isn't available, used p\/hard/);
+    expect(said[0]).toMatch(/p\/normal was not available/);
+  });
+  it('only when no level model is there: the desk model', async () => {
     const m = fakeModels();
     const evs = await turn('hello there friend', deps({ stream: m.stream, available: async (_o, id) => id === 'p/plan' }));
     const ev = evs.find((e) => e.type === 'model') as Extract<ChatEvent, { type: 'model' }>;

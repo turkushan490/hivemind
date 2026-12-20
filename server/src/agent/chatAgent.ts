@@ -192,6 +192,8 @@ export interface WorkflowDesign {
 
 /** Everything the agent reaches the outside world through. Inject fakes in tests; see defaultChatDeps(). */
 export interface ChatAgentDeps {
+  /** Something the admin should see in Problems (Settings → Problems). */
+  problem?(text: string): void;
   settings(ownerId: string): ChatModelSettings | Promise<ChatModelSettings>;
   /** Stream a model ("providerId/model"). */
   stream(ownerId: string, modelId: string, req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamChunk>;
@@ -3048,8 +3050,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
     }
     if (!pinned && deps.available && !(await deps.available(ownerId, model).catch(() => false))) {
-      reason = `${model} isn't available, used the desk model (${level}: ${plan.why})`;
-      model = planner;
+      // Another level's model before the CPU desk model: a GPU model that answers beats the slow planner (2026-12-20:
+      // a normal-level chat ran on the desk model while the cards were free).
+      const gone = model;
+      const others = [settings[lock].normal, settings[lock].hard, settings[lock].easy].filter((m, i, a): m is string => !!m && m !== gone && a.indexOf(m) === i);
+      let other: string | undefined;
+      for (const m of others) if (await deps.available(ownerId, m).catch(() => false)) (other ??= m);
+      model = other ?? planner;
+      reason = `${gone} isn't available, used ${other ? model : 'the desk model'} (${level}: ${plan.why})`;
+      deps.problem?.(`Chat: ${gone} was not available, so ${model} answered instead. Is it installed, and is its AI provider running?`);
     }
     yield { type: 'model', model, level, reason, mode: effMode, kind: coding ? 'code' : 'chat' };
 

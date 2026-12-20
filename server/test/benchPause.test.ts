@@ -15,4 +15,25 @@ describe('R105 Model test pause', () => {
     expect(stopped.status).toBe('done');
     expect(stopped.resume).toBeUndefined();
   });
+
+  const boot = async (over: Record<string, unknown>, resume: Record<string, unknown> = {}) => {
+    vi.resetModules();
+    const { db, setSetting } = await import('../src/db/index.js');
+    db.prepare("INSERT OR IGNORE INTO users (id, username, pw_hash, role) VALUES ('u130', 'bench', 'x', 'admin')").run();
+    setSetting('models.bench', JSON.stringify({ status: 'running', total: 4, done: 1, results: [], skipped: [], resume: { userId: 'u130', opts: { difficulty: 'normal', benchmarks: ['privacy'], models: ['o/none'] }, done: ['normal|o/a'], ...resume }, ...over }));
+    return import('../src/agent/modelBench.js');
+  };
+  it('R130: a run cut off by a restart goes on by itself, with what it had done', async () => {
+    const m = await boot({});
+    expect(await m.resumeAfterRestart(1, 2)).toBe('continued');
+    await vi.waitFor(() => expect(m.getBench().status).toBe('done'));
+  });
+  it('R130: it stays paused when the user paused it, its card is gone, or it stopped the server three times', async () => {
+    expect(await (await boot({ status: 'paused' })).resumeAfterRestart(1, 2)).toBe('not needed');
+    expect(await (await boot({ pausing: true })).resumeAfterRestart(1, 2)).toBe('not needed');
+    const gone = await boot({}, { opts: { gpus: ['GPU-gone'] } });
+    expect(await gone.resumeAfterRestart(1, 2)).toBe('stays paused');
+    expect(gone.getBench().status).toBe('paused');
+    expect(await (await boot({}, { auto: { done: 1, tries: 3 } })).resumeAfterRestart(1, 2)).toBe('stays paused');
+  });
 });

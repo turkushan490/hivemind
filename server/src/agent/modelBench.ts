@@ -105,7 +105,7 @@ export interface BenchState {
   /** R105: the user asked to pause; the run stops after the test that is going now. */
   pausing?: boolean;
   /** R105: what is needed to go on after a pause or a restart: who ran it, its options, and the model × level pairs done. */
-  resume?: { userId: string; opts: BenchOptions; done: string[] };
+  resume?: { userId: string; opts: BenchOptions; done: string[]; auto?: { done: number; tries: number } };
   total: number;
   done: number;
   current: string;
@@ -177,6 +177,8 @@ function dropNet(r: BenchResult): BenchResult {
   return { ...r, scores, ...summarize({ ...r, scores }) };
 }
 
+/** R130: the run was going when the server stopped (not paused by the user). */
+let cutOff = false;
 function load(): BenchState {
   if (state) return state;
   try {
@@ -190,6 +192,7 @@ function load(): BenchState {
       skipped: parsed.skipped ?? [],
     };
     // R105: a run cut off by a restart (an update) is paused, not lost: Continue goes on with the models left.
+    cutOff = state.status === 'running' && !state.pausing && !!state.resume;
     if (state.status === 'running') state.status = state.resume ? 'paused' : 'done';
     state.pausing = false;
   } catch {
@@ -1211,6 +1214,33 @@ export async function continueBench(user: User): Promise<BenchState> {
   const st = load();
   if (running || st.status !== 'paused' || !st.resume) return st;
   return startBench(user, { ...st.resume.opts, skip: st.resume.done });
+}
+
+/** R130: after a restart (an update) a run that was going goes on by itself; one the user paused stays paused.
+ *  Three restarts without one more finished model = something in that test stops the server: then it stays paused. */
+export async function resumeAfterRestart(waitMs = 15_000, tries = 20): Promise<'continued' | 'not needed' | 'stays paused'> {
+  load();
+  if (!cutOff) return 'not needed';
+  for (let i = 0; i < tries; i++) {
+    const st = load();
+    if (!cutOff || running || st.status !== 'paused' || !st.resume) return 'not needed'; // the user pressed Continue or Stop
+    const { userId, opts, done, auto } = st.resume;
+    const again = auto?.done === done.length ? auto.tries + 1 : 1;
+    const user = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(userId) as User | undefined;
+    if (!user || again > 3) break;
+    // The cards it was started on must be there, or it would test on others.
+    const known = new Set((await benchGpus()).map((g) => g.value));
+    if ((opts.gpus ?? []).every((g) => g === 'auto' || known.has(g))) {
+      cutOff = false;
+      await continueBench(user);
+      if (state?.resume) state.resume.auto = { done: done.length, tries: again };
+      save();
+      return 'continued';
+    }
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+  cutOff = false;
+  return 'stays paused';
 }
 
 /** What the Model test says a model is good at: tags for Settings → Models and the chat agent's picks. */

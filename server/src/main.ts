@@ -129,5 +129,8 @@ const { nightTick } = await import('./services/nightWork.js');
 // R58: "Learn about me every night" (per user, off by default).
 (await import('./services/nightlyMemory.js')).startNightlyMemory();
 // R84: new or changed models get their Model test at night (training window, nothing else running).
-(await import('./agent/modelBench.js')).startNightlyBench();
+const bench = await import('./agent/modelBench.js');
+bench.startNightlyBench();
+// R130: a Model test cut off by an update goes on by itself.
+setTimeout(() => void bench.resumeAfterRestart().catch(() => {}), 20_000).unref();
 setInterval(() => void nightTick(), 15 * 60_000).unref();

@@ -83,20 +83,20 @@ describe('settings', () => {
       ROUTER_OLLAMA_BIN: '/x/ollama',
       OLLAMA_GPU_OVERHEAD: String(2 * 1024 ** 3),
       LLAMA_ARG_THREADS: '6',
-      LLAMA_ARG_MOE_CACHE_FIT: '1',
     });
     expect(Number(env.ROUTER_MOE_FIT)).toBeLessThan(1);
     expect(env.SECRET_KEY_TEST).toBeUndefined();
     const plain = engine.engineEnv({ ...s, motor: 'standard', openToOthers: true }, '/x/ollama');
-    expect(plain.LLAMA_ARG_MOE_CACHE_FIT ?? plain.ROUTER_MOE_FIT).toBeUndefined();
+    expect(plain.ROUTER_MOE_FIT).toBeUndefined();
     expect(plain.OLLAMA_HOST).toBe(`0.0.0.0:${PORT}`);
   });
 
   it('reads the cards and a checksum list', () => {
-    expect(engine.parseGpus('0, GPU-aa11, 10240, 1, 43, NVIDIA GeForce RTX 3080\n1, GPU-bb22, 15360, 3, [N/A], Tesla T4\nNo devices\n')).toEqual([
-      { index: 0, uuid: 'GPU-aa11', totalMb: 10240, usedMb: 1, temp: 43, name: 'RTX 3080' },
-      { index: 1, uuid: 'GPU-bb22', totalMb: 15360, usedMb: 3, name: 'Tesla T4' },
+    expect(engine.parseGpus('0, GPU-aa11, 10240, 1, 43, 16, NVIDIA GeForce RTX 3080\n1, GPU-bb22, 15360, 3, [N/A], 4, Tesla T4\nNo devices\n')).toEqual([
+      { index: 0, uuid: 'GPU-aa11', totalMb: 10240, usedMb: 1, temp: 43, lanes: 16, name: 'RTX 3080' },
+      { index: 1, uuid: 'GPU-bb22', totalMb: 15360, usedMb: 3, lanes: 4, name: 'Tesla T4' },
     ]);
+    expect(engine.parseGpus('0, GPU-aa11, 10240, 1, 43, NVIDIA GeForce RTX 3080')[0].name).toBe('RTX 3080');
     expect(engine.sumOf(`${'a'.repeat(64)}  ./x.zip\n${'B'.repeat(64)} *y.zip`, 'y.zip')).toBe('b'.repeat(64));
   });
 });
@@ -217,9 +217,22 @@ describe('the API', () => {
 
 describe('chonk.cpp', () => {
   it('falls back to Ollama’s own llama.cpp for a model it cannot open', () => {
-    const sh = engine.chonkScript('/e/chonk', '/e/lib', '/e/not-for.txt');
+    const sh = engine.chonkScript('/e/chonk', '/e/lib', '/e/not-for.txt', ['GPU-aa11']);
     expect(sh).toContain('own="/e/lib/llama-server"');
     expect(sh).toContain('LLAMA_ARG_MOE_CACHE_FIT=1');
     expect(sh).toContain('echo "$model" >> "/e/not-for.txt"');
+  });
+
+  it.skipIf(process.platform === 'win32')('uses the MoE cache only on its cards, and picks the cards on a wide slot', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const sh = engine.moeScript('/bin', ['GPU-aa11', 'GPU-cc33']).replace('exec "/bin/llama-server" "$@"', 'echo "${LLAMA_ARG_MOE_CACHE_FIT:-off}"');
+    const runOn = (cards: string) => execFileSync('sh', ['-c', sh], { env: { CUDA_VISIBLE_DEVICES: cards } }).toString().trim();
+    expect([runOn('GPU-aa11'), runOn('GPU-bb22'), runOn('GPU-bb22,GPU-aa11'), runOn('-1')]).toEqual(['1', 'off', '1', 'off']);
+    expect(engine.moeScript('/bin', [])).toContain('if false;');
+    const gpus = [{ uuid: 'GPU-aa11', lanes: 16 }, { uuid: 'GPU-bb22', lanes: 4 }, { uuid: 'GPU-cc33' }] as never;
+    expect(await engine.cacheCards({ ...engine.engineSettings(), moeCards: undefined }, gpus)).toEqual(['GPU-aa11', 'GPU-cc33']);
+    expect(await engine.cacheCards({ ...engine.engineSettings(), moeCards: ['GPU-bb22'] }, gpus)).toEqual(['GPU-bb22']);
+    expect(engine.saveEngineSettings({ moeCards: ['GPU-bb22', 'x; rm'] }).moeCards).toEqual(['GPU-bb22']);
+    expect(engine.saveEngineSettings({ moeCards: null as never }).moeCards).toBeUndefined();
   });
 });

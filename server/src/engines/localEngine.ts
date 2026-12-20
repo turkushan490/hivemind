@@ -45,6 +45,11 @@ export interface EngineSettings {
   /** Other apps may use it too: it listens on every address (map the port in Docker). */
   openToOthers: boolean;
   port: number;
+  /**
+   * Cards that use the MoE cache (UUIDs). Unset: the cards on a wide slot (8 lanes or more); on a narrow one the parts
+   * it fetches go through the slot and it is slower than without (measured: a T4 on 4 lanes).
+   */
+  moeCards?: string[];
 }
 
 const KEY = 'engine.ollama';
@@ -122,6 +127,7 @@ export function saveEngineSettings(p: Partial<EngineSettings>): EngineSettings {
     kvCache: p.kvCache && ['f16', 'q8_0', 'q4_0'].includes(p.kvCache) ? p.kvCache : s.kvCache,
     openToOthers: typeof p.openToOthers === 'boolean' ? p.openToOthers : s.openToOthers,
     port: Math.round(num(p.port, 1024, 65000, s.port)),
+    ...(p.moeCards === null ? {} : Array.isArray(p.moeCards) ? { moeCards: [...new Set(p.moeCards.filter((x): x is string => typeof x === 'string' && /^GPU-[0-9a-f-]{8,60}$/i.test(x)))].slice(0, 16) } : s.moeCards && { moeCards: s.moeCards }),
   };
   setSetting(KEY, JSON.stringify(next));
   return next;
@@ -148,11 +154,13 @@ export interface Gpu {
   totalMb: number;
   usedMb: number;
   temp?: number;
+  /** PCIe lanes the card has now. */
+  lanes?: number;
 }
 const run = promisify(execFile);
 export async function listGpus(): Promise<Gpu[]> {
   try {
-    const { stdout } = await run('nvidia-smi', ['--query-gpu=index,uuid,memory.total,memory.used,temperature.gpu,name', '--format=csv,noheader,nounits'], { timeout: 10_000 });
+    const { stdout } = await run('nvidia-smi', ['--query-gpu=index,uuid,memory.total,memory.used,temperature.gpu,pcie.link.width.current,name', '--format=csv,noheader,nounits'], { timeout: 10_000 });
     return parseGpus(stdout);
   } catch {
     return [];
@@ -163,7 +171,8 @@ export const parseGpus = (text: string): Gpu[] =>
     const f = l.split(',').map((x) => x.trim());
     if (f.length < 6 || !/^GPU-/.test(f[1])) return [];
     const t = Number(f[4]);
-    return [{ index: Number(f[0]), uuid: f[1], totalMb: Number(f[2]) || 0, usedMb: Number(f[3]) || 0, ...(Number.isFinite(t) && { temp: t }), name: f.slice(5).join(', ').replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '') }];
+    const lanes = f.length > 6 && /^\d+$/.test(f[5]) ? Number(f[5]) : undefined;
+    return [{ index: Number(f[0]), uuid: f[1], totalMb: Number(f[2]) || 0, usedMb: Number(f[3]) || 0, ...(Number.isFinite(t) && { temp: t }), ...(lanes && { lanes }), name: f.slice(lanes ? 6 : 5).join(', ').replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '') }];
   });
 
 // ---- install ----
@@ -304,8 +313,18 @@ export async function uninstall() {
  * The start script for chonk.cpp. A model it cannot open (some models from Ollama's library are in Ollama's own form)
  * is answered by Ollama's own llama-server, and remembered. setpriv: when Ollama kills this script, chonk goes too.
  */
-export const chonkScript = (chonk: string, lib: string, list: string) => `#!/bin/sh
+/** Shell test: this llama-server runs on one of the cards with the MoE cache (the router gives each its cards). */
+const onCacheCard = (cards: string[]) => (cards.length ? `case ",$CUDA_VISIBLE_DEVICES," in ${cards.map((c) => `*,${c},*`).join('|')}) true ;; *) false ;; esac` : 'false');
+
+/** The start script for the MoE cache: on its cards with the cache, elsewhere Ollama's own as it is. */
+export const moeScript = (lib: string, cards: string[]) => `#!/bin/sh
+if ${onCacheCard(cards)}; then export LLAMA_ARG_MOE_CACHE_FIT=1; fi
+exec "${lib}/llama-server" "$@"
+`;
+
+export const chonkScript = (chonk: string, lib: string, list: string, cards: string[]) => `#!/bin/sh
 own="${lib}/llama-server"
+${onCacheCard(cards)} || exec "$own" "$@"
 model=""; prev=""
 for a in "$@"; do [ "$prev" = "--model" ] && model="$a"; prev="$a"; done
 if [ -z "$model" ] || grep -qxF "$model" "${list}" 2>/dev/null; then exec "$own" "$@"; fi
@@ -323,11 +342,11 @@ fi
 exit $code
 `;
 
-/** The ollama program to start: its own folder for the standard motors, a copy that finds the chonk script for chonk. */
-function ollamaBin(version: string, motor: Motor): string {
+/** The ollama program to start: its own for the standard motor, a copy that finds the start script of the MoE cache or chonk. */
+function ollamaBin(version: string, motor: Motor, cards: string[]): string {
   const home = join(ollamaRoot(), version);
-  if (motor !== 'chonk' || !chonkInstalled()) return join(home, 'bin', 'ollama');
-  const tree = join(home, 'with-chonk');
+  if (motor === 'standard' || (motor === 'chonk' && !chonkInstalled())) return join(home, 'bin', 'ollama');
+  const tree = join(home, `with-${motor}`);
   rmSync(tree, { recursive: true, force: true });
   mkdirSync(join(tree, 'bin'), { recursive: true });
   mkdirSync(join(tree, 'lib', 'ollama'), { recursive: true });
@@ -336,7 +355,8 @@ function ollamaBin(version: string, motor: Motor): string {
   chmodSync(join(tree, 'bin', 'ollama'), 0o755);
   const lib = join(home, 'lib', 'ollama');
   for (const f of readdirSync(lib)) if (f !== 'llama-server') symlinkSync(join(lib, f), join(tree, 'lib', 'ollama', f));
-  writeFileSync(join(tree, 'lib', 'ollama', 'llama-server'), chonkScript(chonkDir(), lib, join(opts.root, 'chonk', `not-for-${CHONK.version}.txt`)), { mode: 0o755 });
+  const script = motor === 'chonk' ? chonkScript(chonkDir(), lib, join(opts.root, 'chonk', `not-for-${CHONK.version}.txt`), cards) : moeScript(lib, cards);
+  writeFileSync(join(tree, 'lib', 'ollama', 'llama-server'), script, { mode: 0o755 });
   return join(tree, 'bin', 'ollama');
 }
 
@@ -366,7 +386,6 @@ export function engineEnv(s: EngineSettings, bin: string): Record<string, string
   if (s.openToOthers) env.OLLAMA_ORIGINS = '*';
   if (s.keepFreeGb > 0) env.OLLAMA_GPU_OVERHEAD = String(Math.round(s.keepFreeGb * 1024 ** 3));
   if (s.cpuCores > 0) env.LLAMA_ARG_THREADS = env.LLAMA_ARG_THREADS_BATCH = String(s.cpuCores);
-  if (s.motor === 'moe') env.LLAMA_ARG_MOE_CACHE_FIT = '1';
   // With the cache a mixture-of-experts model needs only a part of itself on the card: one fast card beats two.
   if (s.motor !== 'standard') env.ROUTER_MOE_FIT = MOE_FIT;
   return env;
@@ -404,6 +423,9 @@ const portFree = (port: number) =>
     srv.listen(port, '127.0.0.1', () => srv.close(() => r(true)));
   });
 
+/** The cards with the MoE cache: the chosen ones, or the cards on a wide slot. */
+export const cacheCards = async (s: EngineSettings, gpus?: Gpu[]) => s.moeCards ?? (gpus ?? (await listGpus())).filter((g) => (g.lanes ?? 16) >= 8).map((g) => g.uuid);
+
 async function startNow(): Promise<void> {
   if (proc && proc.exitCode === null && proc.signalCode === null) return;
   const version = installedVersion();
@@ -412,7 +434,7 @@ async function startNow(): Promise<void> {
   if (!(await portFree(s.port))) throw new Error(`Port ${s.port} is already used inside this container: pick another port in the engine's settings`);
   mkdirSync(s.modelsDir, { recursive: true });
   mkdirSync(join(opts.root, 'home'), { recursive: true });
-  const env = engineEnv(s, ollamaBin(version, s.motor));
+  const env = engineEnv(s, ollamaBin(version, s.motor, await cacheCards(s)));
   const cmd = s.cpuCores > 0 && process.platform === 'linux' ? ['taskset', '-c', `0-${s.cpuCores - 1}`, opts.router] : [opts.router];
   wanted = true;
   state = 'starting';
@@ -572,6 +594,7 @@ const modelsIn = (dir: string) => {
 export async function engineStatus() {
   const s = engineSettings();
   const available = engineAvailable();
+  const gpus = await listGpus();
   return {
     available,
     installed: installedVersion(),
@@ -582,7 +605,9 @@ export async function engineStatus() {
     job,
     settings: s,
     url: engineUrl(),
-    gpus: await listGpus(),
+    gpus,
+    /** The cards that use the MoE cache now. */
+    cacheCards: await cacheCards(s, gpus),
     cpus: cpus().length,
     models: modelsIn(s.modelsDir),
     /** An Ollama folder of the host is mapped into the container. */

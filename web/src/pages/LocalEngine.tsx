@@ -17,6 +17,7 @@ interface Settings {
   kvCache: 'f16' | 'q8_0' | 'q4_0';
   openToOthers: boolean;
   port: number;
+  moeCards?: string[];
 }
 export interface EngineStatus {
   available: boolean;
@@ -29,6 +30,7 @@ export interface EngineStatus {
   settings: Settings;
   url: string;
   gpus: Gpu[];
+  cacheCards: string[];
   cpus: number;
   models: number;
   mapped: boolean;
@@ -84,6 +86,7 @@ function EngineForm({ status, onDone, onStatus }: { status: EngineStatus; onDone
   const fresh = !status.installed;
   const [s, setS] = useState<Settings>(fresh ? { ...status.settings, motor: 'moe' } : status.settings);
   const [items, setItems] = useState<RouteItem[]>(() => routeItems(status.gpus, status.settings.routes));
+  const [cache, setCache] = useState<string[]>(status.cacheCards ?? []);
   const [move, setMove] = useState<string[]>(() => (fresh ? status.others.filter((o) => !o.cpuOnly).map((o) => o.id) : []));
   const [busy, setBusy] = useState(false);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((x) => ({ ...x, [k]: v }));
@@ -94,7 +97,7 @@ function EngineForm({ status, onDone, onStatus }: { status: EngineStatus; onDone
     if (!routes.length) return toast('Pick at least one card, or the CPU');
     setBusy(true);
     try {
-      const settings = { ...s, routes };
+      const settings = { ...s, routes, moeCards: cache };
       if (fresh) {
         await api(`${PATH}/install`, { body: { settings, move } });
         onStatus(await loadEngine());
@@ -160,6 +163,18 @@ function EngineForm({ status, onDone, onStatus }: { status: EngineStatus; onDone
 
       <section className="space-y-2">
         <h4 className="font-medium">Engine</h4>
+        {s.motor !== 'standard' && status.gpus.length > 0 && (
+          <div className="space-y-1 rounded-md border border-[#30363d] p-2 text-sm">
+            <p className="text-xs text-slate-400">Cards with the MoE cache. Only on a card in a wide slot: on a slot with few lanes it is slower than without. The other cards run as standard Ollama.</p>
+            {status.gpus.map((g) => (
+              <label key={g.uuid} className="flex items-center gap-2">
+                <input type="checkbox" checked={cache.includes(g.uuid)} onChange={(e) => setCache(e.target.checked ? [...cache, g.uuid] : cache.filter((x) => x !== g.uuid))} />
+                <span>{g.name}</span>
+                {g.lanes !== undefined && <span className={`text-xs ${g.lanes < 8 ? 'text-amber-300' : 'text-slate-500'}`}>{g.lanes} lanes{g.lanes < 8 && ': slower with the cache'}</span>}
+              </label>
+            ))}
+          </div>
+        )}
         {MOTORS.map((m) => (
           <label key={m.id} className={`flex cursor-pointer items-start gap-2 rounded-md border px-2 py-1.5 text-sm ${s.motor === m.id ? 'border-indigo-500 bg-indigo-950/20' : 'border-[#30363d]'}`}>
             <input type="radio" name="motor" className="mt-1" checked={s.motor === m.id} onChange={() => set('motor', m.id)} />

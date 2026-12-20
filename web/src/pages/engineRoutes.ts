@@ -6,6 +6,7 @@ export interface Gpu {
   totalMb: number;
   usedMb: number;
   temp?: number;
+  lanes?: number;
 }
 export interface RouteItem {
   /** A GPU UUID, "uuid+uuid" or "cpu". */

@@ -35,6 +35,9 @@ export interface EngineStatus {
   replaced: Record<string, string>;
   others: { id: string; name: string; baseUrl: string; cpuOnly: boolean }[];
   log: string;
+  /** Decision models in its folder, and the decision provider that uses it. */
+  decisionModels: string[];
+  decisions?: { id: string; cpuOnly: boolean };
 }
 
 const PATH = '/api/engines/ollama';
@@ -127,11 +130,15 @@ function EngineForm({ status, onDone, onStatus }: { status: EngineStatus; onDone
       {status.job?.state === 'error' && <p className="rounded-md border border-red-900 bg-red-950/30 p-2 text-sm text-red-300">{status.job.error}</p>}
 
       <section className="space-y-2">
-        <h4 className="font-medium">Which cards, and in which order?</h4>
-        <p className="text-xs text-slate-400">A model goes to the first one in this list that has room for it.</p>
+        <h4 className="font-medium">GPU routing: which cards, and in which order?</h4>
+        <p className="rounded-md border border-indigo-900/70 bg-indigo-950/30 p-2 text-xs text-slate-300">
+          <b>The order matters.</b> Number 1 is always tried first. A model goes to number 2 only when number 1 has no room for it, and so on. So put your fastest card on top and the CPU at the bottom. When
+          number 1 gets free, a model that waits elsewhere moves back to it.
+        </p>
         <ol className="space-y-1">
           {items.map((it, i) => (
             <li key={it.route} className={`flex items-center gap-2 rounded-md border border-[#30363d] bg-[#0d1117] px-2 py-1.5 text-sm ${it.on ? '' : 'opacity-60'}`}>
+              <span className="w-5 shrink-0 text-center font-semibold text-indigo-300">{it.on ? items.slice(0, i + 1).filter((x) => x.on).length : '–'}</span>
               <label className="flex min-w-0 flex-1 items-center gap-2">
                 <input type="checkbox" checked={it.on} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, on: e.target.checked } : x)))} />
                 <span className="min-w-0">
@@ -271,6 +278,9 @@ export function EnginePanel({ status, onStatus, onChanged, onSettings }: { statu
       <div className="flex flex-wrap items-center gap-2">
         <span className={`h-2 w-2 rounded-full ${running ? 'bg-emerald-400' : status.state === 'failed' ? 'bg-red-500' : status.state === 'starting' ? 'bg-amber-400' : 'bg-slate-600'}`} />
         <span className="font-medium">Ollama in HiveMind</span>
+        <span className="rounded bg-indigo-900/60 px-1.5 text-xs text-indigo-200" title="HiveMind picks the card for every model, in the order you set">
+          GPU routing
+        </span>
         <span className="text-xs text-slate-400">
           {status.installed ?? 'not installed yet'} · {status.state === 'failed' ? 'does not start' : status.state}
         </span>
@@ -281,7 +291,7 @@ export function EnginePanel({ status, onStatus, onChanged, onSettings }: { statu
       {status.installed && (
         <>
           <p className="text-xs text-slate-400">
-            {MOTORS.find((m) => m.id === status.settings.motor)?.name} · {names.map((n) => n.label).join(' → ')}
+            {MOTORS.find((m) => m.id === status.settings.motor)?.name} · tries {names.map((n, i) => `${i + 1}. ${n.label}`).join(' → ')}
           </p>
           <div className="flex flex-wrap gap-1">
             <button className="btn-ghost" disabled={busy || installing} onClick={() => act(() => api(PATH, { method: 'PUT', body: { on: !(running || status.state === 'starting') } }))}>
@@ -337,6 +347,89 @@ export function EngineDialog({ status, onStatus, onClose, onChanged }: { status:
           onClose();
         }}
       />
+    </Dialog>
+  );
+}
+
+const DECISION_MODELS: { id: string; text: string }[] = [
+  { id: 'kev:0.8b-q8_0', text: 'Very small (about 1 GB): fine on the CPU' },
+  { id: 'd1:3b', text: '3.7 GB, also judges pictures' },
+  { id: 'tev1:4b', text: '4.4 GB, fast' },
+  { id: 'nimble:9b', text: '9.3 GB, for text' },
+  { id: 'clef-flash:9b', text: '11 GB, also judges pictures' },
+];
+
+/** Decision models on the Ollama inside HiveMind: where they run, and which one to download. */
+export function DecisionDialog({ status, onClose, onChanged }: { status: EngineStatus; onClose: () => void; onChanged: () => void }) {
+  const have = status.decisionModels;
+  const [cpuOnly, setCpuOnly] = useState(!!status.decisions?.cpuOnly);
+  const [model, setModel] = useState(have.length ? '' : 'tev1:4b');
+  const [busy, setBusy] = useState(false);
+  const known = (id: string) => have.some((h) => h === id || (h.endsWith(':latest') && id.startsWith(`${h.slice(0, -7)}:`)));
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await api<{ ollamaId: string }>(`${PATH}/decisions`, { body: { cpuOnly } });
+      if (model) await api(`/api/ollama/${r.ollamaId}/pull`, { body: { model } });
+      toast(model ? `${model} is downloading: see Models for the progress` : 'Decision models run in HiveMind now', 'ok');
+      onChanged();
+      onClose();
+    } catch {
+      // api() already showed the reason
+      setBusy(false);
+    }
+  };
+  const pick = (on: boolean) => `flex cursor-pointer items-start gap-2 rounded-md border px-2 py-1.5 text-sm ${on ? 'border-indigo-500 bg-indigo-950/20' : 'border-[#30363d]'}`;
+  return (
+    <Dialog title="Decision models in HiveMind" onClose={onClose}>
+      <section className="space-y-2">
+        <h4 className="font-medium">Where do they run?</h4>
+        <label className={pick(!cpuOnly)}>
+          <input type="radio" name="dec-where" className="mt-1" checked={!cpuOnly} onChange={() => setCpuOnly(false)} />
+          <span>
+            On your cards
+            <span className="block text-xs text-slate-500">
+              In the order of Ollama in HiveMind:{' '}
+              {routeItems(status.gpus, status.settings.routes)
+                .filter((r) => r.on)
+                .map((r, i) => `${i + 1}. ${r.label}`)
+                .join(' → ')}
+            </span>
+          </span>
+        </label>
+        <label className={pick(cpuOnly)}>
+          <input type="radio" name="dec-where" className="mt-1" checked={cpuOnly} onChange={() => setCpuOnly(true)} />
+          <span>
+            On the CPU
+            <span className="block text-xs text-slate-500">Slower, but never waits for a busy card. Pick a small model</span>
+          </span>
+        </label>
+      </section>
+      <section className="space-y-2">
+        <h4 className="font-medium">Which model?</h4>
+        {have.length > 0 && (
+          <label className={pick(!model)}>
+            <input type="radio" name="dec-model" className="mt-1" checked={!model} onChange={() => setModel('')} />
+            <span>
+              Use what is there
+              <span className="block text-xs text-slate-500">{have.join(', ')}</span>
+            </span>
+          </label>
+        )}
+        {DECISION_MODELS.filter((m) => !known(m.id)).map((m) => (
+          <label key={m.id} className={pick(model === m.id)}>
+            <input type="radio" name="dec-model" className="mt-1" checked={model === m.id} onChange={() => setModel(m.id)} />
+            <span>
+              Download {m.id}
+              <span className="block text-xs text-slate-500">{m.text}</span>
+            </span>
+          </label>
+        ))}
+      </section>
+      <button className="btn" disabled={busy || status.state !== 'running'} onClick={save}>
+        {busy ? '…' : model ? 'Download and use' : 'Use in HiveMind'}
+      </button>
+      {status.state !== 'running' && <p className="text-xs text-amber-300">Ollama in HiveMind is not running: start it on the Ollama card first.</p>}
     </Dialog>
   );
 }

@@ -1,4 +1,7 @@
 import type { FastifyInstance } from 'fastify';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { config } from '../config.js';
 import { newId } from '../crypto.js';
 import { db } from '../db/index.js';
 import {
@@ -6,6 +9,7 @@ import {
   cancelInstall,
   chonkInstalled,
   engineSettings,
+  engineState,
   engineStatus,
   engineUrl,
   install,
@@ -15,8 +19,12 @@ import {
   saveEngineSettings,
   setReplaced,
   uninstall,
+  type EngineJob,
   type EngineSettings,
 } from '../engines/localEngine.js';
+import { logError } from '../errors.js';
+import { systemOneAdapter } from '../providers/decisions.js';
+import type { ProviderConfig } from '../providers/types.js';
 import { requireAdmin } from './auth.js';
 import { forgetModels, originOf, type ProviderRow } from './providers.js';
 
@@ -44,6 +52,36 @@ export function useEngine(move: string[]) {
     db.prepare("INSERT INTO providers (id, preset, kind, name, base_url, local) VALUES (?, 'ollama', 'ollama', 'Ollama (in HiveMind)', ?, 1)").run(newId(), engineUrl());
 }
 
+/**
+ * Decision models on the engine: every Ollama decision provider moves to it (the Decide blocks that use it keep working),
+ * or a new one is made. cpuOnly: they answer from normal memory and never wait for a card.
+ */
+export function useEngineForDecisions(cpuOnly: boolean): { providerId: string; ollamaId: string } {
+  useEngine([]);
+  const was = replaced();
+  for (const r of ollamaRows().filter((x) => x.preset === 'ollama-decisions' && !isEngineUrl(x.base_url))) {
+    was[r.id] = r.base_url;
+    setUrl(r.id, engineUrl());
+  }
+  setReplaced(was);
+  const mine = () => ollamaRows().filter((r) => isEngineUrl(r.base_url));
+  if (!mine().some((r) => r.preset === 'ollama-decisions'))
+    db.prepare("INSERT INTO providers (id, preset, kind, name, base_url, local) VALUES (?, 'ollama-decisions', 'decision', 'Ollama decision models (in HiveMind)', ?, 1)").run(newId(), engineUrl());
+  for (const r of mine().filter((x) => x.preset === 'ollama-decisions')) {
+    db.prepare('UPDATE providers SET cpu_only = ? WHERE id = ?').run(cpuOnly ? 1 : 0, r.id);
+    forgetModels(r.id);
+  }
+  return { providerId: mine().find((r) => r.preset === 'ollama-decisions')!.id, ollamaId: mine().find((r) => r.kind === 'ollama')!.id };
+}
+
+/** The decision models that are in the engine's folder already. */
+async function decisionModels(): Promise<string[]> {
+  if (engineState() !== 'running') return [];
+  return systemOneAdapter({ id: 'engine', preset: 'ollama-decisions', kind: 'decision', name: '', baseUrl: engineUrl() } as ProviderConfig)
+    .listModels()
+    .then((l) => l.map((m) => m.model), () => []);
+}
+
 /** Back to the old addresses; a provider the engine added itself goes. */
 export function leaveEngine(remove: boolean) {
   const was = replaced();
@@ -54,6 +92,43 @@ export function leaveEngine(remove: boolean) {
   setReplaced({});
 }
 
+export interface InstallAsk {
+  settings?: Partial<EngineSettings>;
+  /** Providers that go along to the engine. */
+  move?: unknown;
+  what?: string;
+}
+/** Downloads, starts and takes over, in the background. Installed already: an update, or chonk.cpp added. */
+export function startInstall(b: InstallAsk): EngineJob {
+  const first = !installedVersion();
+  const motor = b.what === 'chonk' ? 'chonk' : (b.settings?.motor ?? engineSettings().motor);
+  const what: ('ollama' | 'chonk')[] = b.what === 'chonk' ? ['chonk'] : motor === 'chonk' && !chonkInstalled() ? ['ollama', 'chonk'] : ['ollama'];
+  const move = Array.isArray(b.move) ? b.move.filter((x): x is string => typeof x === 'string') : [];
+  const { motor: _m, on: _o, ...rest } = b.settings ?? {};
+  if (first) saveEngineSettings(rest);
+  return install(what, async () => {
+    if (first) {
+      await applyEngineSettings({ on: true, motor });
+      useEngine(move);
+    } else if (b.what === 'chonk') await applyEngineSettings({ motor: 'chonk' });
+  });
+}
+
+/**
+ * Set up without a browser: /data/engines/install.json with the same body as the install request ({"settings": {…},
+ * "move": ["ollama"]}) is done once at HiveMind's start, and then removed.
+ */
+export function bootInstall(file = join(config.dataDir, 'engines', 'install.json')) {
+  if (!existsSync(file)) return;
+  try {
+    const ask = JSON.parse(readFileSync(file, 'utf8')) as InstallAsk;
+    rmSync(file);
+    if (!installedVersion()) startInstall(ask);
+  } catch (e) {
+    logError({ source: 'server', message: `The set-up in engines/install.json was not done: ${(e as Error).message}` });
+  }
+}
+
 /** AI providers → Ollama → "in HiveMind": the Ollama inside this container. Admins only. */
 export function engineRoutes(app: FastifyInstance) {
   const full = async () => ({
@@ -62,25 +137,16 @@ export function engineRoutes(app: FastifyInstance) {
     others: ollamaRows()
       .filter((r) => r.kind === 'ollama' && !isEngineUrl(r.base_url))
       .map((r) => ({ id: r.id, name: r.name, baseUrl: r.base_url, cpuOnly: !!r.cpu_only })),
+    decisionModels: await decisionModels(),
+    /** The decision provider that uses the engine, when there is one. */
+    decisions: ollamaRows().filter((r) => r.preset === 'ollama-decisions' && isEngineUrl(r.base_url)).map((r) => ({ id: r.id, cpuOnly: !!r.cpu_only }))[0],
   });
   app.get('/api/engines/ollama', { preHandler: requireAdmin }, full);
 
   /** One click: the settings are kept, it downloads, starts and becomes a provider. Installing again updates Ollama. */
   app.post('/api/engines/ollama/install', { preHandler: requireAdmin }, async (req, reply) => {
-    const b = (req.body ?? {}) as { settings?: Partial<EngineSettings>; move?: unknown; what?: string };
-    const first = !installedVersion();
     try {
-      const motor = b.what === 'chonk' ? 'chonk' : (b.settings?.motor ?? engineSettings().motor);
-      const what: ('ollama' | 'chonk')[] = b.what === 'chonk' ? ['chonk'] : motor === 'chonk' && !chonkInstalled() ? ['ollama', 'chonk'] : ['ollama'];
-      const move = Array.isArray(b.move) ? b.move.filter((x): x is string => typeof x === 'string') : [];
-      const { motor: _m, on: _o, ...rest } = b.settings ?? {};
-      if (first) saveEngineSettings(rest);
-      return install(what, async () => {
-        if (first) {
-          await applyEngineSettings({ on: true, motor });
-          useEngine(move);
-        } else if (b.what === 'chonk') await applyEngineSettings({ motor: 'chonk' });
-      });
+      return startInstall((req.body ?? {}) as InstallAsk);
     } catch (e) {
       return reply.code(400).send({ error: (e as Error).message });
     }
@@ -110,6 +176,12 @@ export function engineRoutes(app: FastifyInstance) {
     if (b.back) leaveEngine(false);
     else useEngine(Array.isArray(b.move) ? b.move : []);
     return full();
+  });
+
+  /** Decision models run on it too. Answers with the providers, so the page can download a model to them. */
+  app.post('/api/engines/ollama/decisions', { preHandler: requireAdmin }, async (req, reply) => {
+    if (!installedVersion()) return reply.code(400).send({ error: 'Install Ollama in HiveMind first' });
+    return useEngineForDecisions((req.body as { cpuOnly?: unknown } | undefined)?.cpuOnly === true);
   });
 
   app.delete('/api/engines/ollama', { preHandler: requireAdmin }, async (_req, reply) => {

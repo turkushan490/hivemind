@@ -135,6 +135,17 @@ describe('the API', () => {
     expect(existsSync(join(root, 'download.tmp'))).toBe(false);
   });
 
+  it('does a set-up that was put ready in the data folder once', async () => {
+    const { bootInstall } = await import('../src/api/engines.js');
+    const file = join(root, 'ready.json');
+    writeFileSync(file, JSON.stringify({ settings: { port: PORT, motor: 'moe' }, move: ['ollama'] }));
+    bootInstall(file);
+    expect(existsSync(file)).toBe(false);
+    for (let i = 0; i < 100 && engine.engineJob()?.state === 'running'; i++) await new Promise((r) => setTimeout(r, 30));
+    expect(engine.engineJob()).toMatchObject({ what: 'ollama', state: 'error', error: expect.stringMatching(/checksum/) });
+    bootInstall(file);
+  });
+
   it('takes over an Ollama with its decision models, and gives everything back', async () => {
     const add = db.prepare('INSERT INTO providers (id, preset, kind, name, base_url, local) VALUES (?, ?, ?, ?, ?, 1)');
     add.run('ollama', 'ollama', 'ollama', 'Ollama', 'http://192.168.1.5:11434');
@@ -165,6 +176,24 @@ describe('the API', () => {
     expect((await call('DELETE')).statusCode).toBe(200);
     expect(engine.installedVersion()).toBeUndefined();
     expect(db.prepare('SELECT 1 FROM providers').all()).toEqual([]);
+  });
+
+  it('decision models run on it too: the provider there is moves along, else a new one is made', async () => {
+    const mine = `http://127.0.0.1:${PORT}`;
+    expect((await call('POST', '/decisions', {})).statusCode).toBe(400);
+    fakeInstall();
+    const made = (await call('POST', '/decisions', { cpuOnly: true })).json() as { providerId: string; ollamaId: string };
+    const row = (id: string) => db.prepare('SELECT preset, kind, base_url, cpu_only FROM providers WHERE id = ?').get(id);
+    expect(row(made.providerId)).toEqual({ preset: 'ollama-decisions', kind: 'decision', base_url: mine, cpu_only: 1 });
+    expect(row(made.ollamaId)).toMatchObject({ preset: 'ollama', base_url: mine });
+    db.prepare("UPDATE providers SET base_url = 'http://192.168.1.5:11434' WHERE id = ?").run(made.providerId);
+    expect((await call('POST', '/decisions', {})).json()).toEqual(made);
+    expect(row(made.providerId)).toMatchObject({ base_url: mine, cpu_only: 0 });
+    expect((await call('GET')).json().decisions).toEqual({ id: made.providerId, cpuOnly: false });
+    expect((await call('POST', '/decisions', {}, 'u2')).statusCode).toBe(403);
+    await call('POST', '/use', { back: true });
+    expect(urlOf(made.providerId)).toBe('http://192.168.1.5:11434');
+    await call('DELETE');
   });
 
   it('does not start when nothing is installed, and says so', async () => {

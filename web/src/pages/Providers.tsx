@@ -1,9 +1,9 @@
 import type { ModelInfo, ProviderInfo, ProviderPreset } from '@hivemind/shared';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { Dialog } from '../components/Dialog';
 import { toast } from '../notify';
-import { EngineDialog, EnginePanel, loadEngine, type EngineStatus } from './LocalEngine';
+import { DecisionDialog, EngineDialog, EnginePanel, loadEngine, type EngineStatus } from './LocalEngine';
 import { DecisionBars } from '../canvas/DecisionBars';
 import type { DecisionEvent } from '@hivemind/shared';
 
@@ -47,6 +47,33 @@ export function Providers({ isAdmin }: { isAdmin: boolean }) {
     load();
   }, []);
 
+  // The Ollama inside HiveMind: shown on the Ollama card, and used by the decision models too.
+  const [engine, setEngine] = useState<EngineStatus | null>(null);
+  useEffect(() => {
+    if (isAdmin) loadEngine().then(setEngine).catch(() => {});
+  }, [isAdmin]);
+  // While it installs or starts, the status comes in until it is done.
+  const working = engine?.job?.state === 'running' || engine?.state === 'starting';
+  useEffect(() => {
+    if (!working) return;
+    const t = setInterval(() => {
+      loadEngine()
+        .then((n) => {
+          setEngine(n);
+          if (n.job?.state === 'running' || n.state === 'starting') return;
+          if (n.job?.state === 'done' && n.state === 'running') toast('Ollama runs in HiveMind now', 'ok');
+          load();
+        })
+        .catch(() => {});
+    }, 1000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [working]);
+  const changed = () => {
+    load();
+    if (isAdmin) loadEngine().then(setEngine).catch(() => {});
+  };
+
   return (
     <div className="space-y-6">
       {GROUPS.map((g) => (
@@ -69,7 +96,9 @@ export function Providers({ isAdmin }: { isAdmin: boolean }) {
                   status={status}
                   isAdmin={isAdmin}
                   onCheck={check}
-                  onChanged={load}
+                  onChanged={changed}
+                  engine={engine}
+                  onEngine={setEngine}
                 />
               ))}
           </div>
@@ -86,38 +115,24 @@ function ProviderCard(props: {
   isAdmin: boolean;
   onCheck: (p: ProviderInfo, fresh?: boolean) => Promise<boolean>;
   onChanged: () => void;
+  engine: EngineStatus | null;
+  onEngine: (s: EngineStatus) => void;
 }) {
-  const { preset, rows, status, isAdmin } = props;
+  const { preset, rows, status, isAdmin, engine, onEngine: setEngine } = props;
   const [adding, setAdding] = useState(false);
   const [engineOpen, setEngineOpen] = useState(false);
-  const [engine, setEngine] = useState<EngineStatus | null>(null);
+  const [decisionsOpen, setDecisionsOpen] = useState(false);
   const [editKey, setEditKey] = useState<Record<string, string>>({});
-  // The Ollama inside HiveMind belongs to the Ollama card.
-  const hasEngine = preset.id === 'ollama' && isAdmin;
-  const { onChanged } = props;
+  // The install in this card's pop-up is done: close it; the decision card goes on with its own questions.
+  const installing = engine?.job?.state === 'running' || engine?.state === 'starting';
+  const was = useRef(false);
   useEffect(() => {
-    if (hasEngine) loadEngine().then(setEngine).catch(() => {});
-  }, [hasEngine]);
-  // While it installs or starts, the status comes in until it is done.
-  const working = engine?.job?.state === 'running' || engine?.state === 'starting';
-  useEffect(() => {
-    if (!working) return;
-    const t = setInterval(() => {
-      loadEngine()
-        .then((n) => {
-          setEngine(n);
-          if (n.job?.state === 'running' || n.state === 'starting') return;
-          if (n.job?.state === 'done' && n.state === 'running') {
-            toast('Ollama runs in HiveMind now', 'ok');
-            setEngineOpen(false);
-          }
-          onChanged();
-        })
-        .catch(() => {});
-    }, 1000);
-    return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [working]);
+    if (was.current && !installing && engineOpen && engine?.job?.state === 'done' && engine.state === 'running') {
+      setEngineOpen(false);
+      if (preset.id === 'ollama-decisions') setDecisionsOpen(true);
+    }
+    was.current = installing;
+  }, [installing, engineOpen, engine, preset.id]);
   const closeEngine = useCallback(() => setEngineOpen(false), []);
   const [tested, setTested] = useState<Record<string, DecisionEvent>>({});
 
@@ -134,10 +149,11 @@ function ProviderCard(props: {
       </div>
       {preset.note && <p className="text-sm text-slate-400">{preset.note}</p>}
 
-      {engine && (engine.installed || engine.job?.state === 'running') && (
+      {preset.id === 'ollama' && engine && (engine.installed || engine.job?.state === 'running') && (
         <EnginePanel status={engine} onStatus={setEngine} onChanged={props.onChanged} onSettings={() => setEngineOpen(true)} />
       )}
       {engine && engineOpen && <EngineDialog status={engine} onStatus={setEngine} onChanged={props.onChanged} onClose={closeEngine} />}
+      {engine && decisionsOpen && <DecisionDialog status={engine} onChanged={props.onChanged} onClose={() => setDecisionsOpen(false)} />}
       {adding && (
         <AddProvider
           preset={preset}
@@ -145,7 +161,14 @@ function ProviderCard(props: {
           engine={engine}
           onEngine={() => {
             setAdding(false);
-            setEngineOpen(true);
+            if (preset.id === 'ollama-decisions' && engine?.installed) setDecisionsOpen(true);
+            else if (engine?.installed && !rows.some((r) => r.baseUrl === engine.url))
+              void api<EngineStatus>('/api/engines/ollama/use', { body: {} }).then((s) => {
+                setEngine(s);
+                props.onChanged();
+                toast('Ollama in HiveMind added', 'ok');
+              }, () => {});
+            else setEngineOpen(true);
           }}
           onClose={() => setAdding(false)}
           onAdded={async (p) => {
@@ -303,7 +326,7 @@ function AddProvider(props: {
   onAdded: (p: ProviderInfo) => void;
 }) {
   const { preset, engine, onClose } = props;
-  const [ask, setAsk] = useState(preset.id === 'ollama' && !!engine && !engine.installed);
+  const [ask, setAsk] = useState((preset.id === 'ollama' || preset.id === 'ollama-decisions') && !!engine);
   const [name, setName] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [baseUrl, setBaseUrl] = useState('');
@@ -324,20 +347,24 @@ function AddProvider(props: {
 
   if (ask)
     return (
-      <Dialog title="Add Ollama" onClose={onClose}>
-        <p className="text-sm text-slate-300">Do you already have an Ollama running?</p>
+      <Dialog title={`Add ${preset.name}`} onClose={onClose}>
+        <p className="text-sm text-slate-300">{engine?.installed ? 'Where does it run?' : 'Do you already have an Ollama running?'}</p>
         <button
           className="block w-full rounded-md border border-indigo-600 bg-indigo-950/30 p-3 text-left hover:bg-indigo-950/60 disabled:opacity-50"
           disabled={!engine?.available}
           onClick={props.onEngine}
         >
-          <span className="font-medium">No, install it in HiveMind</span>
+          <span className="font-medium">{engine?.installed ? 'In HiveMind' : 'No, install it in HiveMind'}</span>
           <span className="block text-xs text-slate-400">
-            {engine?.available ? 'No extra Docker. You pick the cards, their order and the limits.' : 'Not possible here: this needs the HiveMind Docker image.'}
+            {engine?.installed
+              ? `Ollama with GPU routing is installed here already${preset.id === 'ollama-decisions' ? ': pick the decision model and where it runs' : ': see or change its cards and limits'}.`
+              : engine?.available
+                ? 'Ollama with GPU routing, no extra Docker. You pick the cards, their order and the limits.'
+                : 'Not possible here: this needs the HiveMind Docker image.'}
           </span>
         </button>
         <button className="block w-full rounded-md border border-[#30363d] p-3 text-left hover:bg-slate-800/60" onClick={() => setAsk(false)}>
-          <span className="font-medium">Yes, connect to it</span>
+          <span className="font-medium">{engine?.installed ? 'On another server' : 'Yes, connect to it'}</span>
           <span className="block text-xs text-slate-400">In its own Docker, or on another computer in your network.</span>
         </button>
       </Dialog>

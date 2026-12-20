@@ -3,6 +3,7 @@ import './net.js';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bootEngine } from './engines/localEngine.js';
+import { bootInstall } from './api/engines.js';
 import { seedColibri, seedProviders } from './api/providers.js';
 import { runScheduled } from './api/schedules.js';
 import { buildApp } from './app.js';
@@ -103,6 +104,7 @@ seedProviders(config.ollamaUrl, config.comfyUrl, config.typesafeKey);
 seedColibri();
 // The Ollama inside HiveMind (AI providers → Ollama), when it is installed and on.
 bootEngine();
+bootInstall();
 seedBuiltinSkills();
 
 await app.listen({ port: config.port, host: config.host });

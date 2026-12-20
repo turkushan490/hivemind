@@ -41,6 +41,20 @@ Per provider you can switch on:
 - **Run models at the same time:** by default local models on one Ollama run one after another, so they don't fight over VRAM. Switch this on if your GPU has room for several.
 - **CPU only:** the model never uses the GPU, so it can answer while the GPU is busy with something else (for example a fast decision model next to a big image job).
 
+## Decision models in HiveMind
+
+**AI providers → Ollama decision models → Add → In HiveMind** runs decision models on the Ollama inside HiveMind: choose the cards (in the routing order) or the CPU, and a model to download. Is Ollama not in HiveMind yet, then it installs that first.
+
+## Set it up without a browser
+
+Put `engines/install.json` in HiveMind's data folder and restart the container. It is done once and then removed:
+
+```json
+{ "settings": { "motor": "moe", "routes": [] }, "move": ["ollama"] }
+```
+
+`routes` is the order of the cards (GPU UUIDs, `uuid+uuid`, `cpu`); empty is every card and then the CPU. `move` lists the ids of the providers that go along.
+
 ## The GPU queue
 
 Ollama, ComfyUI and Colibri on the same machine take turns on the GPU. Every run and API call has a **priority from 1 to 200** (1 first, 100 is normal, 200 last). When the GPU is busy, the waiting job with the lowest number goes next. A job that is already writing is never cut off.

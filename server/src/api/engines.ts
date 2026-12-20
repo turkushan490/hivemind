@@ -31,6 +31,11 @@ import { forgetModels, originOf, type ProviderRow } from './providers.js';
 const ollamaRows = () => db.prepare("SELECT * FROM providers WHERE local = 1 AND (kind = 'ollama' OR preset LIKE 'ollama%') ORDER BY created_at").all() as unknown as ProviderRow[];
 const setUrl = (id: string, url: string) => {
   db.prepare('UPDATE providers SET base_url = ? WHERE id = ?').run(url, id);
+  // The name says where it runs now: "Ollama" kept looking like the old outside server and was switched off (2026-12-20).
+  const name = (db.prepare('SELECT name FROM providers WHERE id = ?').get(id) as { name?: string } | undefined)?.name ?? '';
+  const inside = /^https?:\/\/(127\.0\.0\.1|localhost)[:/]/.test(url);
+  const bare = name.replace(/\s*\((?:in HiveMind|RAM)\)\s*$/i, '');
+  db.prepare('UPDATE providers SET name = ? WHERE id = ?').run(inside ? `${bare} (in HiveMind)` : bare, id);
   forgetModels(id);
 };
 

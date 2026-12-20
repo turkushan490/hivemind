@@ -232,7 +232,7 @@ describe('chonk.cpp', () => {
     const gpus = [{ uuid: 'GPU-aa11', lanes: 16 }, { uuid: 'GPU-bb22', lanes: 4 }, { uuid: 'GPU-cc33' }] as never;
     expect(await engine.cacheCards({ ...engine.engineSettings(), moeCards: undefined }, gpus)).toEqual(['GPU-aa11', 'GPU-cc33']);
     expect(await engine.cacheCards({ ...engine.engineSettings(), moeCards: ['GPU-bb22'] }, gpus)).toEqual(['GPU-bb22']);
-    expect(engine.saveEngineSettings({ moeCards: ['GPU-bb22', 'x; rm'] }).moeCards).toEqual(['GPU-bb22']);
+    expect(engine.saveEngineSettings({ moeCards: ['GPU-143db18f-03da', 'x; rm'] }).moeCards).toEqual(['GPU-143db18f-03da']);
     expect(engine.saveEngineSettings({ moeCards: null as never }).moeCards).toBeUndefined();
   });
 });

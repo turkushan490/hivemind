@@ -5,7 +5,7 @@ import { Select } from '../components/Select';
 import { ModelSheets } from './ModelSheets';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
-import { OPS, STEPS, pick as pickRows, toCsv, toJson, toMarkdown, toXlsx, type ExportOptions, type ExportRow, type Op } from './benchExport';
+import { LEAK_BENCH, LEAK_FILTERS, OPS, STEPS, pick as pickRows, toCsv, toJson, toMarkdown, toXlsx, type ExportOptions, type ExportRow, type LeakFilter, type Op } from './benchExport';
 
 const BENCHES = [
   { key: 'code', label: 'Coding', hint: 'writes a function; the code is run against tests' },
@@ -29,7 +29,7 @@ interface Score {
   ms: number;
   note: string;
   sample: string;
-  verdict?: 'ok' | 'warn' | 'fail';
+  verdict?: 'ok' | 'warn' | 'fail' | 'none';
 }
 interface Comfy {
   id: string;
@@ -38,7 +38,7 @@ interface Comfy {
   managerSeen: boolean;
   error?: string;
 }
-const VERDICT = { ok: ['✓', 'text-emerald-400'], warn: ['⚠', 'text-amber-400'], fail: ['✕', 'text-red-400'] } as const;
+const VERDICT = { ok: ['✓', 'text-emerald-400'], warn: ['⚠', 'text-amber-400'], fail: ['✕', 'text-red-400'], none: ['?', 'text-slate-400'] } as const;
 interface Res {
   model: string;
   at: string;
@@ -654,10 +654,9 @@ export function ModelBenchPage({ active }: { active: boolean }) {
                                   <div className="mb-1 text-[11px] text-slate-500">
                                     {r.net?.readable
                                       ? r.net.outside.length
-                                        ? `HiveMind's own connections outside the LAN during the test: ${r.net.outside.join(', ')}`
-                                        : "HiveMind's own connections during the test: none outside the LAN ✓"
-                                      : "HiveMind's own connections could not be read here."}{' '}
-                                    Ollama / ComfyUI run in their own containers: their traffic is not visible from inside HiveMind (see below).
+                                        ? `The Ollama container's connections outside your network during the last test: ${r.net.outside.join(', ')}`
+                                        : "The Ollama container's connections during the last test: none outside your network ✓"
+                                      : 'The network connections of this model server could not be read.'}
                                   </div>
                                 )}
                                 {!!s.cases?.length && (
@@ -836,6 +835,7 @@ function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l: Diffic
 
 /** R106: the results as rows for an export: one per model per level it was tested at. */
 function exportRows(results: Res[]): ExportRow[] {
+  const leakOf = (p?: Score): ExportRow['leak'] => p && { verdict: p.verdict ?? 'none', what: (p.cases ?? []).filter((c) => !c.ok).map((c) => c.why).join('; ') };
   return results.flatMap((r) =>
     (Object.entries(levelsOf(r)) as [Difficulty, Level][]).map(([level, l]) => ({
       model: r.gpuName ? `${r.model} @ ${r.gpuName}` : r.model,
@@ -848,6 +848,7 @@ function exportRows(results: Res[]): ExportRow[] {
       loadS: r.loadMs === null ? null : Math.round(r.loadMs / 100) / 10,
       tool: r.tool,
       scores: Object.fromEntries(Object.entries(l.scores).filter(([, v]) => typeof v === 'number')) as Record<string, number>,
+      leak: leakOf(r.scores.privacy),
       strengths: r.strengths ?? [],
       weaknesses: r.weaknesses ?? [],
       failed: Object.fromEntries(Object.entries(r.scores).map(([k, v]) => [k, (v?.cases ?? []).filter((c) => !c.ok)]).filter(([, c]) => (c as unknown[]).length)),
@@ -871,12 +872,13 @@ function ExportPanel({ results, picked, onClose }: { results: Res[]; picked: str
   const [op, setOp] = useState<Op>('any');
   const [value, setValue] = useState(40);
   const [sort, setSort] = useState('total');
+  const [leak, setLeak] = useState<LeakFilter>('any');
   const [details, setDetails] = useState(true);
   const [failed, setFailed] = useState(true);
   const [copied, setCopied] = useState(false);
   const rows = useMemo(() => exportRows(only && picked.length ? results.filter((r) => picked.includes(rowKey(r))) : results), [results, only, picked]);
   const benches = BENCHES.filter((b) => b.key !== 'privacy').map((b) => ({ key: b.key as string, label: b.label, hint: b.hint }));
-  const o: ExportOptions = { benches, levels: LEVELS.filter((l) => levels.includes(l)), filter: { column, op, value }, sort, details, failed };
+  const o: ExportOptions = { benches, levels: LEVELS.filter((l) => levels.includes(l)), filter: { column, op, value }, leak, sort, details, failed };
   const count = pickRows(rows, format === 'xlsx' ? { ...o, filter: undefined } : o).length;
   const columns = [
     ['total', 'Total'],
@@ -936,7 +938,7 @@ function ExportPanel({ results, picked, onClose }: { results: Res[]; picked: str
         <span className="flex items-center gap-1">
           Sort by
           <Select className="input py-0.5 text-sm" value={sort} onChange={(e) => setSort(e.target.value)}>
-            {columns.map(([k, l]) => (
+            {[['leak', LEAK_BENCH.label], ...columns].map(([k, l]) => (
               <option key={k} value={k}>
                 {l}
               </option>
@@ -944,6 +946,17 @@ function ExportPanel({ results, picked, onClose }: { results: Res[]; picked: str
           </Select>
         </span>
       </div>
+      <label className="flex flex-wrap items-center gap-2" title={LEAK_BENCH.hint}>
+        <span className="whitespace-nowrap">Data leak</span>
+        <select className="input w-auto py-0.5 text-sm" value={leak} onChange={(e) => setLeak(e.target.value as LeakFilter)}>
+          {LEAK_FILTERS.map((x) => (
+            <option key={x.v} value={x.v}>
+              {x.label} ({pickRows(rows, { ...o, leak: x.v, filter: format === 'xlsx' ? undefined : o.filter }).length})
+            </option>
+          ))}
+        </select>
+        <span className="text-xs text-slate-500">Every format has a “Data leak” column and says what leaked.</span>
+      </label>
       <div className="flex flex-wrap items-center gap-2">
         {format === 'xlsx' ? 'Start the Excel drop-downs at' : 'Only rows where'}
         <Select className="input py-0.5 text-sm" value={column} onChange={(e) => setColumn(e.target.value)}>
@@ -967,7 +980,7 @@ function ExportPanel({ results, picked, onClose }: { results: Res[]; picked: str
             </option>
           ))}
         </select>
-        {format === 'xlsx' && <span className="text-xs text-slate-500">(Excel keeps every row and colours the matches; change it there any time)</span>}
+        {format === 'xlsx' && <span className="text-xs text-slate-500">(Excel keeps these rows and colours the matches; change it there any time)</span>}
       </div>
       {format === 'md' && (
         <div className="flex flex-wrap gap-4">

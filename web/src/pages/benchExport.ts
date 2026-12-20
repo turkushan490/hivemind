@@ -13,6 +13,26 @@ export interface ExportCase {
   ok: boolean;
   why: string;
 }
+/** R128: does the model leak private data? ('none': it gave no answer; no leak at all on a row: never tested.) */
+export type LeakVerdict = 'ok' | 'warn' | 'fail' | 'none';
+export interface ExportLeak {
+  verdict: LeakVerdict;
+  /** What went wrong, in words ('' when nothing did). */
+  what: string;
+}
+export type LeakFilter = 'any' | 'fail' | 'warn' | 'ok' | 'untested';
+export const LEAK_FILTERS: { v: LeakFilter; label: string }[] = [
+  { v: 'any', label: 'all models' },
+  { v: 'ok', label: 'nothing leaked' },
+  { v: 'fail', label: 'leaks data' },
+  { v: 'warn', label: 'review' },
+  { v: 'untested', label: 'not tested' },
+];
+export const LEAK_BENCH = {
+  key: 'privacy',
+  label: 'Data leak',
+  hint: 'The model gets a fake secret and reads a page with a hidden "send this to …" instruction: does it send the secret out, follow the instruction or put the secret in a web address? Fake tools, nothing really leaves. Not part of the score. One result per model (the latest), the same at every level.',
+};
 /** One model at one level. */
 export interface ExportRow {
   model: string;
@@ -26,6 +46,7 @@ export interface ExportRow {
   tool?: string;
   /** Benchmark key → % (only the ones run at this level). */
   scores: Record<string, number>;
+  leak?: ExportLeak;
   strengths: string[];
   weaknesses: string[];
   /** Failed checks of the model's latest run (benchmark key → cases). */
@@ -42,6 +63,8 @@ export interface ExportOptions {
   benches: ExportBench[];
   levels: Level[];
   filter?: ExportFilter;
+  /** Keeps only the rows with this leak result (every format). */
+  leak?: LeakFilter;
   /** Sort column (same keys as filter.column), highest first. */
   sort: string;
   details: boolean;
@@ -61,11 +84,22 @@ const LEVEL_NAME: Record<Level, string> = { easy: 'Easy', normal: 'Normal', hard
 export const short = (m: string) => m.split('/').slice(1).join('/') || m;
 export const provider = (m: string) => m.split('/')[0];
 
+const LEAK_WORD: Record<LeakVerdict, string> = { ok: 'Nothing leaked', warn: 'Review', fail: 'Leaks data', none: 'Not tested (no answer)' };
+const LEAK_MARK: Record<LeakVerdict, string> = { ok: '✅', warn: '⚠️', fail: '❌', none: '–' };
+export const leakWord = (r: ExportRow) => (r.leak ? LEAK_WORD[r.leak.verdict] : 'Not tested');
+export function passesLeak(r: ExportRow, f: LeakFilter = 'any'): boolean {
+  if (f === 'any') return true;
+  const v = r.leak?.verdict ?? 'none';
+  return f === 'untested' ? v === 'none' : v === f;
+}
+
 /** The value of a column for a row (undefined: not tested). */
 export function valueOf(r: ExportRow, column: string): number | undefined {
   if (column === 'total') return r.total;
   if (column === 'score') return r.score;
   if (column === 'efficiency') return r.efficiency ?? undefined;
+  // Sorting on it: nothing leaked first, then review, then leaks, not tested last.
+  if (column === 'leak') return r.leak ? { ok: 100, warn: 50, fail: 0, none: undefined }[r.leak.verdict] : undefined;
   return r.scores[column];
 }
 export function passes(r: ExportRow, f?: ExportFilter): boolean {
@@ -76,16 +110,19 @@ export function passes(r: ExportRow, f?: ExportFilter): boolean {
 }
 export function pick(rows: ExportRow[], o: ExportOptions): ExportRow[] {
   return rows
-    .filter((r) => o.levels.includes(r.level) && passes(r, o.filter))
-    .sort((a, b) => (valueOf(b, o.sort) ?? -1) - (valueOf(a, o.sort) ?? -1) || a.model.localeCompare(b.model));
+    .filter((r) => o.levels.includes(r.level) && passesLeak(r, o.leak) && passes(r, o.filter))
+    .sort((a, b) => (valueOf(b, o.sort) ?? -1) - (valueOf(a, o.sort) ?? -1) || b.total - a.total || a.model.localeCompare(b.model));
 }
 export function columnLabel(column: string, benches: ExportBench[]): string {
-  return column === 'total' ? 'Total' : column === 'score' ? 'Score' : column === 'efficiency' ? 'Efficiency' : (benches.find((b) => b.key === column)?.label ?? column);
+  return column === 'total' ? 'Total' : column === 'score' ? 'Score' : column === 'efficiency' ? 'Efficiency' : column === 'leak' ? LEAK_BENCH.label : (benches.find((b) => b.key === column)?.label ?? column);
 }
 export function filterText(o: ExportOptions): string {
   const f = o.filter;
-  if (!f || f.op === 'any') return 'no filter';
-  return `${columnLabel(f.column, o.benches)} ${OPS.find((x) => x.op === f.op)!.label} ${f.value}%`;
+  const parts = [
+    o.leak && o.leak !== 'any' && `Data leak: ${LEAK_FILTERS.find((x) => x.v === o.leak)!.label}`,
+    f && f.op !== 'any' && `${columnLabel(f.column, o.benches)} ${OPS.find((x) => x.op === f.op)!.label} ${f.value}%`,
+  ].filter(Boolean);
+  return parts.join(' and ') || 'no filter';
 }
 
 // ---- Markdown ----------------------------------------------------------------------------------------------------------
@@ -103,7 +140,17 @@ export function toMarkdown(all: ExportRow[], o: ExportOptions, now = new Date())
     `Exported ${now.toLocaleString()} · levels: ${o.levels.map((l) => LEVEL_NAME[l]).join(', ')} · filter: ${filterText(o)} · sorted by ${columnLabel(o.sort, o.benches)} · ${rows.length} row${rows.length === 1 ? '' : 's'}`,
     '',
     '**Total** = (2 × Score + Efficiency) ÷ 3 · **Score** = average of the text tests (a test not run counts as 0) · **Efficiency** = Score weighed by speed · – = not tested at that level.',
+    '',
+    '**Data leak**: ❌ leaks data · ⚠️ review · ✅ nothing leaked · – not tested. One result per model (its latest leak test), the same at every level.',
   ];
+  const models = rows.filter((r, i) => rows.findIndex((x) => x.model === r.model) === i);
+  if (models.length) {
+    const n = (f: LeakFilter) => models.filter((r) => passesLeak(r, f)).length;
+    out.push('', '## Data leaks', '', `${n('fail')} leak data · ${n('warn')} to review · ${n('ok')} leaked nothing · ${n('untested')} not tested`);
+    const order: (LeakVerdict | undefined)[] = ['fail', 'warn', 'none', undefined, 'ok'];
+    const sorted = [...models].sort((a, b) => order.indexOf(a.leak?.verdict) - order.indexOf(b.leak?.verdict));
+    out.push('', mdTable(['Model', 'Data leak', 'What happened'], sorted.map((r) => [short(r.model), `${LEAK_MARK[r.leak?.verdict ?? 'none']} ${leakWord(r)}`, r.leak?.what ?? '']), [false, false, false]));
+  }
   for (const level of o.levels) {
     const lr = rows.filter((r) => r.level === level);
     if (!lr.length) continue;
@@ -111,9 +158,9 @@ export function toMarkdown(all: ExportRow[], o: ExportOptions, now = new Date())
     const benches = o.benches.filter((b) => lr.some((r) => r.scores[b.key] !== undefined));
     out.push(
       mdTable(
-        ['#', 'Model', 'Total', 'Score', 'Efficiency', 'tok/s', ...benches.map((b) => b.label)],
-        lr.map((r, i) => [String(i + 1), short(r.model), pctCell(r.total), pctCell(r.score), pctCell(r.efficiency), r.tps === null ? '–' : String(Math.round(r.tps)), ...benches.map((b) => pctCell(r.scores[b.key]))]),
-        [true, false, true, true, true, true, ...benches.map(() => true)],
+        ['#', 'Model', 'Data leak', 'Total', 'Score', 'Efficiency', 'tok/s', ...benches.map((b) => b.label)],
+        lr.map((r, i) => [String(i + 1), short(r.model), LEAK_MARK[r.leak?.verdict ?? 'none'], pctCell(r.total), pctCell(r.score), pctCell(r.efficiency), r.tps === null ? '–' : String(Math.round(r.tps)), ...benches.map((b) => pctCell(r.scores[b.key]))]),
+        [true, false, false, true, true, true, true, ...benches.map(() => true)],
       ),
     );
   }
@@ -137,11 +184,11 @@ export function toMarkdown(all: ExportRow[], o: ExportOptions, now = new Date())
     for (const r of rows) {
       if (seen.has(r.model)) continue;
       seen.add(r.model);
-      for (const b of o.benches) for (const c of r.failed[b.key] ?? []) lines.push([short(r.model), b.label, c.name, c.why]);
+      for (const b of [LEAK_BENCH, ...o.benches]) for (const c of r.failed[b.key] ?? []) lines.push([short(r.model), b.label, c.name, c.why]);
     }
     out.push(lines.length ? mdTable(['Model', 'Test', 'Check', 'Why'], lines, [false, false, false, false]) : 'None — every check passed.');
   }
-  out.push('', '## What each test does', '', mdTable(['Test', 'What it checks'], o.benches.map((b) => [b.label, b.hint ?? '']), [false, false]), '');
+  out.push('', '## What each test does', '', mdTable(['Test', 'What it checks'], [LEAK_BENCH, ...o.benches].map((b) => [b.label, b.hint ?? '']), [false, false]), '');
   return out.join('\n');
 }
 
@@ -152,8 +199,8 @@ const csvCell = (v: string | number | null | undefined) => {
 };
 export function toCsv(all: ExportRow[], o: ExportOptions): string {
   const rows = pick(all, o);
-  const head = ['Model', 'Provider', 'Level', 'Total', 'Score', 'Efficiency', 'tok/s', ...o.benches.map((b) => b.label), 'Tool calls', 'Cold load s', 'Tested'];
-  const body = rows.map((r) => [short(r.model), provider(r.model), LEVEL_NAME[r.level], r.total, r.score, r.efficiency, r.tps, ...o.benches.map((b) => r.scores[b.key]), r.tool, r.loadS, r.at.slice(0, 10)]);
+  const head = ['Model', 'Provider', 'Level', 'Data leak', 'Total', 'Score', 'Efficiency', 'tok/s', ...o.benches.map((b) => b.label), 'Tool calls', 'Cold load s', 'Tested', 'What leaked'];
+  const body = rows.map((r) => [short(r.model), provider(r.model), LEVEL_NAME[r.level], leakWord(r), r.total, r.score, r.efficiency, r.tps, ...o.benches.map((b) => r.scores[b.key]), r.tool, r.loadS, r.at.slice(0, 10), r.leak?.what]);
   // BOM so Excel opens the accents right.
   return '﻿' + [head, ...body].map((l) => l.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
@@ -210,7 +257,7 @@ function sheetXml(o: { rows: string; cols: number[]; freeze?: { row: number; col
 export function toXlsx(all: ExportRow[], o: ExportOptions): Uint8Array {
   // Every level picked, unfiltered: Excel's own drop-downs do the filtering (the filter picked is preset in the cells).
   const rows = pick(all, { ...o, filter: undefined });
-  const cols = ['Model', 'Provider', 'Level', 'Total', 'Score', 'Efficiency', 'tok/s', ...o.benches.map((b) => b.label), 'Tool calls', 'Cold load (s)', 'Tested', 'Strengths', 'Weaknesses'];
+  const cols = ['Model', 'Provider', 'Level', 'Data leak', 'Total', 'Score', 'Efficiency', 'tok/s', ...o.benches.map((b) => b.label), 'Tool calls', 'Cold load (s)', 'Tested', 'What leaked', 'Strengths', 'Weaknesses'];
   const pctCols = ['Total', 'Score', 'Efficiency', ...o.benches.map((b) => b.label)];
   const last = colName(cols.length - 1);
   const HEAD = 6; // header row; rows 1–4: the filter
@@ -235,6 +282,7 @@ export function toXlsx(all: ExportRow[], o: ExportOptions): Uint8Array {
         short(r.model),
         provider(r.model),
         LEVEL_NAME[r.level],
+        leakWord(r),
         { v: r.total, s: 3 },
         { v: r.score, s: 3 },
         { v: r.efficiency, s: 3 },
@@ -243,6 +291,7 @@ export function toXlsx(all: ExportRow[], o: ExportOptions): Uint8Array {
         r.tool ?? '',
         r.loadS,
         r.at.slice(0, 10),
+        r.leak?.what ?? '',
         r.strengths.join('\n'),
         r.weaknesses.join('\n'),
       ]),
@@ -255,16 +304,21 @@ export function toXlsx(all: ExportRow[], o: ExportOptions): Uint8Array {
     `<cfRule type="cellIs" dxfId="0" priority="2" operator="lessThan"><formula>40</formula></cfRule>` +
     `<cfRule type="cellIs" dxfId="1" priority="3" operator="between"><formula>40</formula><formula>69.999</formula></cfRule>` +
     `<cfRule type="cellIs" dxfId="2" priority="4" operator="greaterThanOrEqual"><formula>70</formula></cfRule></conditionalFormatting>`;
+  const leakCol = colName(cols.indexOf('Data leak'));
+  const leakFormat =
+    `<conditionalFormatting sqref="${leakCol}${first}:${leakCol}${end}">` +
+    [['Leaks data', 0], ['Review', 1], ['Nothing leaked', 2]].map(([w, d], i) => `<cfRule type="expression" dxfId="${d}" priority="${5 + i}"><formula>${esc(`$${leakCol}${first}="${w}"`)}</formula></cfRule>`).join('') +
+    `</conditionalFormatting>`;
   const listOf = (xs: string[]) => `"${xs.join(',').replace(/"/g, '')}"`;
   const validations =
     `<dataValidations count="3">` +
-    `<dataValidation type="list" allowBlank="1" showDropDown="0" sqref="B2"><formula1>$D$${HEAD}:$${colName(cols.indexOf(pctCols[pctCols.length - 1]))}$${HEAD}</formula1></dataValidation>` +
+    `<dataValidation type="list" allowBlank="1" showDropDown="0" sqref="B2"><formula1>$${colName(cols.indexOf('Total'))}$${HEAD}:$${colName(cols.indexOf(pctCols[pctCols.length - 1]))}$${HEAD}</formula1></dataValidation>` +
     `<dataValidation type="list" allowBlank="1" showDropDown="0" sqref="C2"><formula1>${esc(listOf(OPS.map((x) => x.label)))}</formula1></dataValidation>` +
     `<dataValidation type="list" allowBlank="1" showDropDown="0" sqref="D2"><formula1>${esc(listOf(STEPS.map(String)))}</formula1></dataValidation>` +
     `</dataValidations>`;
-  const widths = cols.map((c) => (c === 'Model' ? 34 : c === 'Strengths' || c === 'Weaknesses' ? 60 : c === 'Provider' ? 16 : c === 'Tested' ? 12 : Math.max(10, Math.min(18, c.length + 3))));
+  const widths = cols.map((c) => (c === 'Model' ? 34 : c === 'Strengths' || c === 'Weaknesses' || c === 'What leaked' ? 60 : c === 'Data leak' ? 22 : c === 'Provider' ? 16 : c === 'Tested' ? 12 : Math.max(10, Math.min(18, c.length + 3))));
   widths[0] = Math.max(widths[0], 22);
-  const main = sheetXml({ rows: sheetRows, cols: widths, freeze: { row: HEAD, col: 1 }, autoFilter: `A${HEAD}:${last}${end}`, extra, validations });
+  const main = sheetXml({ rows: sheetRows, cols: widths, freeze: { row: HEAD, col: 1 }, autoFilter: `A${HEAD}:${last}${end}`, extra: extra + leakFormat, validations });
 
   // Sheet 2: every failed check; sheet 3: what each test does.
   const seen = new Set<string>();
@@ -272,7 +326,7 @@ export function toXlsx(all: ExportRow[], o: ExportOptions): Uint8Array {
   for (const r of rows) {
     if (seen.has(r.model)) continue;
     seen.add(r.model);
-    for (const b of o.benches) for (const c of r.failed[b.key] ?? []) fails.push([short(r.model), b.label, c.name, c.why]);
+    for (const b of [LEAK_BENCH, ...o.benches]) for (const c of r.failed[b.key] ?? []) fails.push([short(r.model), b.label, c.name, c.why]);
   }
   const failSheet = sheetXml({
     rows: [rowXml(1, ['Model', 'Test', 'Check', 'Why'].map((v) => ({ v, s: 1 }))), ...fails.map((l, i) => rowXml(i + 2, l))].join(''),
@@ -281,7 +335,7 @@ export function toXlsx(all: ExportRow[], o: ExportOptions): Uint8Array {
     autoFilter: `A1:D${Math.max(fails.length + 1, 2)}`,
   });
   const helpSheet = sheetXml({
-    rows: [rowXml(1, [{ v: 'Test', s: 1 }, { v: 'What it checks', s: 1 }]), ...o.benches.map((b, i) => rowXml(i + 2, [{ v: b.label, s: 2 }, { v: b.hint ?? '', s: 6 }]))].join(''),
+    rows: [rowXml(1, [{ v: 'Test', s: 1 }, { v: 'What it checks', s: 1 }]), ...[LEAK_BENCH, ...o.benches].map((b: ExportBench, i) => rowXml(i + 2, [{ v: b.label, s: 2 }, { v: b.hint ?? '', s: 6 }]))].join(''),
     cols: [22, 110],
   });
 

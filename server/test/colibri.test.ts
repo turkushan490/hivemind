@@ -55,8 +55,11 @@ beforeAll(async () => {
   addModel('qwen3-coder-30b');
   addModel('glm-5.2');
   addModel('half-done', false);
-  const { seedColibri } = await import('../src/api/providers.js');
+  // Opt-in: nothing at start; "Turn on" adds both providers.
+  const { seedColibri, colibriOn, setColibriOn } = await import('../src/api/providers.js');
   seedColibri();
+  expect(colibriOn()).toBe(false);
+  setColibriOn(true);
 });
 afterAll(async () => {
   await engine?.stopEngine();
@@ -74,7 +77,7 @@ const adapterOf = async (id: string) => {
 };
 
 describe('colibri engine', () => {
-  it('both providers are added once, and only finished models are offered, with catalog names', async () => {
+  it('turned on: both providers are there, and only finished models are offered, with catalog names', async () => {
     const rows = db.prepare("SELECT id, kind, local FROM providers WHERE preset LIKE 'colibri%' ORDER BY id").all();
     expect(rows).toEqual([
       { id: 'colibri', kind: 'openai', local: 1 },

@@ -5,7 +5,7 @@ import { db } from '../db/index.js';
 import { DEFAULT_PRIORITY, withHostLock } from '../engine/run.js';
 import { token as hfToken } from '../lab/hf.js';
 import { requireAdmin } from './auth.js';
-import { colibriGpuHost, forgetModels, gpuFreerFor } from './providers.js';
+import { colibriGpuHost, colibriOn, forgetModels, gpuFreerFor, setColibriOn } from './providers.js';
 
 setHfTokenSource(hfToken);
 
@@ -16,7 +16,15 @@ const forgetColibriModels = () => {
 
 /** Settings → Colibri: the built-in engine, its models (colibri's own catalog, GGUF imports) and its settings. Admins only. */
 export function colibriRoutes(app: FastifyInstance) {
-  app.get('/api/colibri/status', { preHandler: requireAdmin }, async () => ({ ...(await colibriStatus()), gpuHost: colibriGpuHost(), jobs: listJobs() }));
+  app.get('/api/colibri/status', { preHandler: requireAdmin }, async () => ({ ...(await colibriStatus()), on: colibriOn(), gpuHost: colibriGpuHost(), jobs: listJobs() }));
+
+  /** Opt-in: on adds the providers "Colibri" and "Colibri decisions"; off unloads and removes them (models stay). */
+  app.put('/api/colibri/on', { preHandler: requireAdmin }, async (req) => {
+    const on = (req.body as { on?: unknown } | undefined)?.on === true;
+    if (!on) await stopEngine().catch(() => undefined);
+    setColibriOn(on);
+    return { on: colibriOn() };
+  });
 
   app.put('/api/colibri/settings', { preHandler: requireAdmin }, async (req) => {
     const body = (req.body ?? {}) as ColibriSettings;

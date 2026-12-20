@@ -31,6 +31,8 @@ export interface Job {
 
 interface Status {
   available: boolean;
+  /** Turned on (opt-in): its two providers are there. */
+  on?: boolean;
   version?: string;
   ref?: string;
   cudaBuilt: boolean;
@@ -146,6 +148,37 @@ export function ColibriPanel({ active }: { active: boolean }) {
     await loadModels(true);
   };
 
+  const turn = async (on: boolean) => {
+    if (!on && !confirm('Turn Colibri off? Its two providers are removed and a loaded model stops. Downloaded models stay on disk, so turning it on again is quick.')) return;
+    await act(on ? 'on' : 'off', () => api('/api/colibri/on', { method: 'PUT', body: { on } }));
+    toast(on ? 'Colibri is on: its models are in the model pickers now' : 'Colibri is off', 'ok');
+  };
+
+  if (!status.on)
+    return (
+      <div className="card max-w-3xl space-y-3">
+        <div className="flex items-center gap-2">
+          <h2 className="font-semibold">Colibri</h2>
+          <span className="rounded bg-slate-800 px-1.5 text-xs text-slate-400">optional · off</span>
+        </div>
+        <p className="text-sm text-slate-300">
+          <b>What it is.</b> Colibri is a second, optional engine inside HiveMind, next to Ollama. It runs <b>very large</b> mixture-of-experts models
+          (35B up to 744B parameters) that do not fit in your GPU and RAM together. It keeps the parts of the model that are used most on the GPU or in RAM
+          and reads the rest from the disk while it answers.
+        </p>
+        <ul className="list-disc space-y-0.5 pl-5 text-sm text-slate-400">
+          <li><b>Good for:</b> one hard question to a giant model, long work overnight, a stronger decision model.</li>
+          <li><b>Not for:</b> normal chat. Small models (30–35B) give a few words a second, giant ones much less. Ollama is faster for everything that fits.</li>
+          <li><b>Needs:</b> lots of RAM (32 GB or more is a good start) and a fast NVMe disk; the models are 20–400 GB each. A GPU helps but is not needed.</li>
+          <li><b>Where it runs:</b> inside the HiveMind container, as its own process (port 8790), with its own model folder (data/colibri/models). It does not use Ollama and it is not a separate Docker. It only starts when one of its models is asked, and unloads itself after a while.</li>
+          <li><b>When on:</b> two providers appear, <b>Colibri</b> (its models in every model picker, named “… (colibri, slow)”) and <b>Colibri decisions</b> (for Decide blocks). Turning it off removes them again; downloaded models stay on disk.</li>
+        </ul>
+        <button className="btn" disabled={!!busy} onClick={() => void turn(true)}>
+          {busy === 'on' ? '…' : 'Turn Colibri on'}
+        </button>
+      </div>
+    );
+
   const save = async () => {
     if (!form) return;
     try {
@@ -171,7 +204,30 @@ export function ColibriPanel({ active }: { active: boolean }) {
   return (
     <div className="max-w-3xl space-y-4">
       <div className="card space-y-3">
-        <h2 className="font-semibold">Colibri</h2>
+        <div className="flex items-center gap-2">
+          <h2 className="font-semibold">Colibri</h2>
+          <span className="rounded bg-emerald-900/50 px-1.5 text-xs text-emerald-300">on</span>
+          <button className="btn-ghost ml-auto text-xs text-red-400" disabled={!!busy} onClick={() => void turn(false)}>
+            {busy === 'off' ? '…' : 'Turn off'}
+          </button>
+        </div>
+        <details className="text-sm">
+          <summary className="cursor-pointer text-slate-400">What is Colibri, and when do I use it?</summary>
+          <div className="mt-1 space-y-1">
+        <p className="text-sm text-slate-300">
+          <b>What it is.</b> Colibri is a second, optional engine inside HiveMind, next to Ollama. It runs <b>very large</b> mixture-of-experts models
+          (35B up to 744B parameters) that do not fit in your GPU and RAM together. It keeps the parts of the model that are used most on the GPU or in RAM
+          and reads the rest from the disk while it answers.
+        </p>
+        <ul className="list-disc space-y-0.5 pl-5 text-sm text-slate-400">
+          <li><b>Good for:</b> one hard question to a giant model, long work overnight, a stronger decision model.</li>
+          <li><b>Not for:</b> normal chat. Small models (30–35B) give a few words a second, giant ones much less. Ollama is faster for everything that fits.</li>
+          <li><b>Needs:</b> lots of RAM (32 GB or more is a good start) and a fast NVMe disk; the models are 20–400 GB each. A GPU helps but is not needed.</li>
+          <li><b>Where it runs:</b> inside the HiveMind container, as its own process (port 8790), with its own model folder (data/colibri/models). It does not use Ollama and it is not a separate Docker. It only starts when one of its models is asked, and unloads itself after a while.</li>
+          <li><b>When on:</b> two providers appear, <b>Colibri</b> (its models in every model picker, named “… (colibri, slow)”) and <b>Colibri decisions</b> (for Decide blocks). Turning it off removes them again; downloaded models stay on disk.</li>
+        </ul>
+          </div>
+        </details>
         <p className="text-sm text-slate-400">
           An engine for very large mixture-of-experts models, inside HiveMind. It keeps the parts a model uses most on the GPU or in RAM and reads the rest from the disk,
           so a model can be far bigger than the memory there is. Small ones (30–35B) answer at several words a second; giant ones (150B–744B) are for slow work overnight.

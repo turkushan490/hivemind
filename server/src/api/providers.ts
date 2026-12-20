@@ -368,9 +368,20 @@ export function seedProviders(ollamaUrl: string, comfyUrl?: string, typesafeKey?
   }
 }
 
-/** The built-in colibri: both providers, shared, once (removing them later in Settings sticks). */
-export function seedColibri() {
-  if (!colibriAvailable() || getSetting('seeded.colibri')) return;
+/**
+ * The built-in colibri is opt-in (2026-12-21): nothing is added at start any more. Settings → Colibri → "Turn on" adds
+ * both providers (shared); "Turn off" removes them, the downloaded models stay. Installs that had it keep it.
+ */
+export function seedColibri() {}
+
+/** Colibri is on: its chat provider is there. */
+export const colibriOn = () => !!db.prepare("SELECT 1 FROM providers WHERE preset = 'colibri'").get();
+
+export function setColibriOn(on: boolean) {
+  if (!on) {
+    db.prepare("DELETE FROM providers WHERE preset IN ('colibri', 'colibri-decisions')").run();
+    return;
+  }
   const add = db.prepare('INSERT OR IGNORE INTO providers (id, preset, kind, name, base_url, local) VALUES (?, ?, ?, ?, ?, 1)');
   for (const id of ['colibri', 'colibri-decisions']) {
     const p = PROVIDER_PRESETS.find((x) => x.id === id)!;

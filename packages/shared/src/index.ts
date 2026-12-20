@@ -457,12 +457,12 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     ],
   },
   { id: 'comfyui', kind: 'comfyui', name: 'ComfyUI (images)', baseUrl: 'http://localhost:8188', needsKey: false, free: true, local: true, note: 'Your own ComfyUI: its checkpoints become local image models for Image blocks.' },
-  { id: 'colibri', kind: 'openai', name: 'Colibri (built in)', baseUrl: 'http://127.0.0.1:8790', needsKey: false, free: true, local: true, note: 'Very large mixture-of-experts models inside HiveMind (Settings → Colibri); added by itself when the image has the engine.' },
+  { id: 'colibri', kind: 'openai', name: 'Colibri (built in)', baseUrl: 'http://127.0.0.1:8790', needsKey: false, free: true, local: true, note: 'Optional. Very large mixture-of-experts models (35B–744B) inside HiveMind, read partly from disk: slow, for hard questions and overnight work, not chat. Turn it on in Settings → Colibri (admins), where it is explained.' },
   { id: 'custom', kind: 'openai', name: 'Custom (OpenAI-compatible)', baseUrl: '', needsKey: false, free: false, local: false },
   // Decision models: they don't chat, they answer typed questions with probabilities (Decide block, Auto model, Jev router).
   { id: 'typesafe', kind: 'decision', name: 'TypeSafe (Jev)', baseUrl: 'https://api.typesafe.ai', needsKey: true, free: false, local: false, keyUrl: 'https://console.typesafe.ai/keys', note: 'Jev decides in about 0.1 s for $0.042 per million input tokens; output is free.' },
   { id: 'openai-decisions', kind: 'decision', name: 'OpenAI Decisions', baseUrl: 'https://api.openai.com/v1', needsKey: true, free: false, local: false, keyUrl: 'https://platform.openai.com/api-keys', note: 'The Decisions API (gpt-6-luna): predicates, choices and scores.' },
-  { id: 'colibri-decisions', kind: 'decision', name: 'Colibri decisions (built in)', baseUrl: 'http://127.0.0.1:8790', needsKey: false, free: true, local: true, note: "Colibri's models answer Decide blocks (Jev's /v1/systemone); added by itself with Colibri." },
+  { id: 'colibri-decisions', kind: 'decision', name: 'Colibri decisions (built in)', baseUrl: 'http://127.0.0.1:8790', needsKey: false, free: true, local: true, note: "Colibri's models answer Decide blocks (Jev's /v1/systemone); comes with Colibri when it is turned on in Settings → Colibri." },
   { id: 'ollama-decisions', kind: 'decision', name: 'Ollama decision models', baseUrl: 'http://localhost:11434', needsKey: false, free: true, local: true, note: 'Nimble, Tev1, Clef on your own GPU (Ollama 0.35+: ollama pull nimble).' },
   { id: 'clef-cloud', kind: 'decision', name: 'Clef (Ollama cloud)', baseUrl: 'https://ollama.com', needsKey: true, free: false, local: false, keyUrl: 'https://ollama.com/settings/keys', note: 'Clef and Clef Flash (open weights) on ollama.com; they can also judge images.' },
 ];

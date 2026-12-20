@@ -2,7 +2,7 @@ import type { LoadedModel, Machine, MachineServer } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { describe } from '../errors.js';
 import { requireUser } from './auth.js';
-import { adapterFor, hostOf, originOf, usableRows, type ProviderRow } from './providers.js';
+import { adapterFor, gpuHostOf, originOf, usableRows, type ProviderRow } from './providers.js';
 import { allowedFor } from '../services/access.js';
 import { routerStatus } from '../services/routerStatus.js';
 
@@ -34,7 +34,7 @@ export function machineRoutes(app: FastifyInstance) {
       [...byServer.values()].map(async (group): Promise<{ host: string; local: boolean; server: MachineServer }> => {
         // The GPU (non-CPU) provider's name and kind stand for the server.
         const r = [...group].sort((a, b) => (a.cpu_only ?? 0) - (b.cpu_only ?? 0))[0];
-        const host = hostOf(r.base_url);
+        const host = gpuHostOf(r);
         const server: MachineServer = {
           providerId: r.id,
           name: r.name,

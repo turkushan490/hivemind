@@ -226,7 +226,7 @@ export function startGpuWatcher(everyMs = 15_000) {
   const deps: WatcherDeps = {
     async targets() {
       const { db } = await import('../db/index.js');
-      const { adapterFor, hostOf } = await import('./../api/providers.js');
+      const { adapterFor, gpuHostOf, hostOf } = await import('./../api/providers.js');
       type Row = Parameters<typeof adapterFor>[0];
       const rows = db.prepare('SELECT * FROM providers WHERE enabled = 1 AND local = 1').all() as unknown as Row[];
       const comfys = rows.filter((r) => r.kind === 'comfyui');
@@ -237,7 +237,7 @@ export function startGpuWatcher(everyMs = 15_000) {
         const base = r.base_url.replace(/\/+$/, '');
         if (seen.has(base)) continue;
         seen.add(base);
-        const hostKey = hostOf(r.base_url);
+        const hostKey = gpuHostOf(r);
         const comfy = comfys.find((c) => hostOf(c.base_url) === hostKey);
         if (!comfy) continue;
         const a = adapterFor(r);

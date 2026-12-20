@@ -16,6 +16,7 @@ import { pictureCheckRoutes } from './api/pictureCheck.js';
 import { chatIdleSeconds, chatRoutes as chatsRoutes, lastAnyWorkEndedAt, runningTurns } from './api/chats.js';
 import { processStartedAt, workRunning } from './services/workTracker.js';
 import { colibriRoutes } from './api/colibri.js';
+import { engineRoutes } from './api/engines.js';
 import { robotRoutes } from './api/robots.js';
 import { exportRoutes } from './api/exports.js';
 import { fileRoutes } from './api/files.js';
@@ -164,6 +165,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   projectRoutes(app);
   skillRoutes(app);
   colibriRoutes(app);
+  engineRoutes(app);
   robotRoutes(app);
   t3Routes(app);
   chatsRoutes(app);

@@ -31,6 +31,14 @@ RUN git clone --depth 1 --branch "$COLIBRI_REF" https://github.com/JustVugg/coli
 COPY server/colibri/build.sh /build.sh
 RUN sh /build.sh
 
+# ---- ollama-gpu-router: starts the Ollama inside HiveMind, one per card in the order you pick (AI providers → Ollama) ----
+# Ollama itself is not in the image: one click downloads it into /data/engines.
+FROM golang:1.24-alpine AS router
+ARG ROUTER_REF=cad69fc1cdbf9b6a32ee41adb6965e7ebd5a2d01
+WORKDIR /src
+RUN wget -qO- "https://github.com/turkushan490/ollama-gpu-router/archive/${ROUTER_REF}.tar.gz" | tar -xz --strip-components=1 \
+ && CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /ollama-gpu-router .
+
 # ---- whisper.cpp: built-in speech-to-text (Settings → Voice), the same engine that ships in the Windows .exe ----
 # A static CPU build, so one small binary copies in; the ggml model files download into /data/whisper on first use.
 FROM debian:bookworm-slim AS whisper
@@ -104,6 +112,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN cd /app/server && npx --yes playwright-core@1.49.1 install --with-deps chromium && rm -rf /var/lib/apt/lists/* && ls /opt/ms-playwright
 RUN (ldconfig -p | grep -q 'libgomp.so.1' || (apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*))  && (cat /opt/colibri/build.json 2>/dev/null || echo 'colibri: not in this image')
+COPY --from=router /ollama-gpu-router /opt/ollama-gpu-router
 # HiveMind's own code last: a code change only rebuilds these small layers, never the heavy installs above.
 COPY --from=build /app/server/dist ./server/dist
 # Scripts of the built-in trainer (copied into the Lab folder at start, run with the image's Python).

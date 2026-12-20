@@ -15,7 +15,7 @@ It also does chat and voice, pictures with ComfyUI, websites, memory, skills, an
 
 - **Canvas of blocks:** drag in models, reviewers, judges, search, files and actions, wire them together and run. Every block shows live what it is doing.
 - **Builder AI:** describe what you want in one sentence and it builds the canvas with the models you really have.
-- **Local and cloud models:** Ollama (with model downloads), Colibri for very large models, OpenAI, Anthropic, OpenRouter, Groq, Gemini and any OpenAI-compatible server.
+- **Local and cloud models:** Ollama, your own or installed in HiveMind with one click (pick the cards, their order and the limits), with model downloads, Colibri for very large models, OpenAI, Anthropic, OpenRouter, Groq, Gemini and any OpenAI-compatible server.
 - **Live GPU view:** GPU bars per block (waiting, loading, loaded) and a priority queue (1–200), so jobs share one GPU in the right order.
 - **Replay:** every run is saved and can be played back on the canvas.
 - **Websites and files:** AIs build websites into projects, with a live preview, an editor and Git.
@@ -92,7 +92,7 @@ docker run -d --name hivemind --restart unless-stopped --gpus=all \
   ghcr.io/turkushan490/hivemind:latest
 ```
 
-The GPU is used by the Training Lab, Colibri (CUDA), the built-in voice engine and fast speech-to-text. Ollama and ComfyUI run in their own containers and use the GPU there.
+The GPU is used by the Training Lab, Colibri (CUDA), the built-in voice engine and fast speech-to-text. The Ollama you install in HiveMind (**Settings → AI providers → Ollama → + Add**) uses it too; an Ollama or ComfyUI in its own container uses the GPU there.
 
 #### Docker compose
 

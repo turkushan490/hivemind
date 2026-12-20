@@ -2,6 +2,7 @@
 import './net.js';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { bootEngine } from './engines/localEngine.js';
 import { seedColibri, seedProviders } from './api/providers.js';
 import { runScheduled } from './api/schedules.js';
 import { buildApp } from './app.js';
@@ -100,6 +101,8 @@ const app = await buildApp();
 seedProviders(config.ollamaUrl, config.comfyUrl, config.typesafeKey);
 // The built-in colibri engine (when the image has it) gets its two providers once.
 seedColibri();
+// The Ollama inside HiveMind (AI providers → Ollama), when it is installed and on.
+bootEngine();
 seedBuiltinSkills();
 
 await app.listen({ port: config.port, host: config.host });

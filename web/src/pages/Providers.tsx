@@ -1,7 +1,9 @@
 import type { ModelInfo, ProviderInfo, ProviderPreset } from '@hivemind/shared';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
+import { Dialog } from '../components/Dialog';
 import { toast } from '../notify';
+import { EngineDialog, EnginePanel, loadEngine, type EngineStatus } from './LocalEngine';
 import { DecisionBars } from '../canvas/DecisionBars';
 import type { DecisionEvent } from '@hivemind/shared';
 
@@ -87,31 +89,37 @@ function ProviderCard(props: {
 }) {
   const { preset, rows, status, isAdmin } = props;
   const [adding, setAdding] = useState(false);
-  const [apiKey, setApiKey] = useState('');
-  const [baseUrl, setBaseUrl] = useState('');
-  const [shared, setShared] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [engineOpen, setEngineOpen] = useState(false);
+  const [engine, setEngine] = useState<EngineStatus | null>(null);
   const [editKey, setEditKey] = useState<Record<string, string>>({});
-  const showForm = adding || rows.length === 0;
-  const askUrl = preset.id === 'ollama' || preset.id === 'custom' || preset.id === 'ollama-decisions';
+  // The Ollama inside HiveMind belongs to the Ollama card.
+  const hasEngine = preset.id === 'ollama' && isAdmin;
+  const { onChanged } = props;
+  useEffect(() => {
+    if (hasEngine) loadEngine().then(setEngine).catch(() => {});
+  }, [hasEngine]);
+  // While it installs or starts, the status comes in until it is done.
+  const working = engine?.job?.state === 'running' || engine?.state === 'starting';
+  useEffect(() => {
+    if (!working) return;
+    const t = setInterval(() => {
+      loadEngine()
+        .then((n) => {
+          setEngine(n);
+          if (n.job?.state === 'running' || n.state === 'starting') return;
+          if (n.job?.state === 'done' && n.state === 'running') {
+            toast('Ollama runs in HiveMind now', 'ok');
+            setEngineOpen(false);
+          }
+          onChanged();
+        })
+        .catch(() => {});
+    }, 1000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [working]);
+  const closeEngine = useCallback(() => setEngineOpen(false), []);
   const [tested, setTested] = useState<Record<string, DecisionEvent>>({});
-
-  const connect = async () => {
-    setBusy(true);
-    try {
-      const p = await api<ProviderInfo>('/api/providers', { body: { preset: preset.id, apiKey: apiKey || undefined, baseUrl: baseUrl || undefined, shared } });
-      setApiKey('');
-      setBaseUrl('');
-      setAdding(false);
-      props.onChanged();
-      if (await props.onCheck(p, true)) toast(`${preset.name} connected`, 'ok');
-      else toast(`${preset.name} was saved, but the test failed — check the key or URL`);
-    } catch {
-      // api() already showed the reason
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <div className="card space-y-3">
@@ -120,13 +128,34 @@ function ProviderCard(props: {
         {preset.local && <span className="rounded bg-emerald-900/50 px-1.5 text-xs text-emerald-300">local</span>}
         {preset.free && !preset.local && <span className="rounded bg-emerald-900/50 px-1.5 text-xs text-emerald-300">free key</span>}
         {!preset.free && preset.id !== 'custom' && <span className="rounded bg-slate-700 px-1.5 text-xs">paid</span>}
-        {rows.length > 0 && !adding && (
-          <button className="btn-ghost ml-auto px-2 py-0.5 text-xs" onClick={() => setAdding(true)}>
-            + Add another
-          </button>
-        )}
+        <button className={`${rows.length ? 'btn-ghost' : 'btn'} ml-auto px-2 py-0.5 text-xs`} onClick={() => setAdding(true)}>
+          {rows.length ? '+ Add another' : '+ Add'}
+        </button>
       </div>
       {preset.note && <p className="text-sm text-slate-400">{preset.note}</p>}
+
+      {engine && (engine.installed || engine.job?.state === 'running') && (
+        <EnginePanel status={engine} onStatus={setEngine} onChanged={props.onChanged} onSettings={() => setEngineOpen(true)} />
+      )}
+      {engine && engineOpen && <EngineDialog status={engine} onStatus={setEngine} onChanged={props.onChanged} onClose={closeEngine} />}
+      {adding && (
+        <AddProvider
+          preset={preset}
+          isAdmin={isAdmin}
+          engine={engine}
+          onEngine={() => {
+            setAdding(false);
+            setEngineOpen(true);
+          }}
+          onClose={() => setAdding(false)}
+          onAdded={async (p) => {
+            setAdding(false);
+            props.onChanged();
+            if (await props.onCheck(p, true)) toast(`${preset.name} connected`, 'ok');
+            else toast(`${preset.name} was saved, but the test failed — check the key or URL`);
+          }}
+        />
+      )}
 
       {rows.map((p) => {
         const st = status[p.id];
@@ -259,44 +288,107 @@ function ProviderCard(props: {
         );
       })}
 
-      {showForm && (
-        <div className="space-y-2">
-          {preset.steps && preset.steps.length > 0 && (
-            <ol className="list-decimal space-y-0.5 pl-5 text-xs text-slate-400">
-              {preset.steps.map((s) => (
-                <li key={s}>{s}</li>
-              ))}
-            </ol>
-          )}
-          {askUrl && <input className="input" placeholder={preset.baseUrl || 'http://server:port/v1'} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />}
-          {(preset.needsKey || preset.id === 'custom') && (
-            <input className="input" type="password" placeholder={preset.needsKey ? 'API key' : 'API key (optional)'} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
-          )}
-          <div className="flex flex-wrap items-center gap-3">
-            <button className="btn" disabled={busy || (preset.needsKey && !apiKey) || (preset.id === 'custom' && !baseUrl)} onClick={connect}>
-              {busy ? 'Connecting…' : 'Connect'}
-            </button>
-            {adding && rows.length > 0 && (
-              <button className="btn-ghost" onClick={() => setAdding(false)}>
-                Cancel
-              </button>
-            )}
-            {preset.keyUrl && (
-              <a className="text-sm text-indigo-400 hover:underline" href={preset.keyUrl} target="_blank" rel="noreferrer">
-                {preset.free ? 'Get a free key →' : 'Get a key →'}
-              </a>
-            )}
-            {isAdmin && (
-              <label className="ml-auto flex items-center gap-1.5 text-xs text-slate-400">
-                <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} /> Share with all users
-              </label>
-            )}
-          </div>
-        </div>
-      )}
-
       {preset.id === 'openrouter' && <OpenRouterFree />}
     </div>
+  );
+}
+
+/** The pop-up to add a provider. Ollama first asks: do you have one running, or should HiveMind install it? */
+function AddProvider(props: {
+  preset: ProviderPreset;
+  isAdmin: boolean;
+  engine: EngineStatus | null;
+  onEngine: () => void;
+  onClose: () => void;
+  onAdded: (p: ProviderInfo) => void;
+}) {
+  const { preset, engine, onClose } = props;
+  const [ask, setAsk] = useState(preset.id === 'ollama' && !!engine && !engine.installed);
+  const [name, setName] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [baseUrl, setBaseUrl] = useState('');
+  const [shared, setShared] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const askUrl = preset.id === 'ollama' || preset.id === 'custom' || preset.id === 'ollama-decisions';
+
+  const connect = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      props.onAdded(await api<ProviderInfo>('/api/providers', { body: { preset: preset.id, name: name || undefined, apiKey: apiKey || undefined, baseUrl: baseUrl || undefined, shared } }));
+    } catch {
+      // api() already showed the reason
+      setBusy(false);
+    }
+  };
+
+  if (ask)
+    return (
+      <Dialog title="Add Ollama" onClose={onClose}>
+        <p className="text-sm text-slate-300">Do you already have an Ollama running?</p>
+        <button
+          className="block w-full rounded-md border border-indigo-600 bg-indigo-950/30 p-3 text-left hover:bg-indigo-950/60 disabled:opacity-50"
+          disabled={!engine?.available}
+          onClick={props.onEngine}
+        >
+          <span className="font-medium">No, install it in HiveMind</span>
+          <span className="block text-xs text-slate-400">
+            {engine?.available ? 'No extra Docker. You pick the cards, their order and the limits.' : 'Not possible here: this needs the HiveMind Docker image.'}
+          </span>
+        </button>
+        <button className="block w-full rounded-md border border-[#30363d] p-3 text-left hover:bg-slate-800/60" onClick={() => setAsk(false)}>
+          <span className="font-medium">Yes, connect to it</span>
+          <span className="block text-xs text-slate-400">In its own Docker, or on another computer in your network.</span>
+        </button>
+      </Dialog>
+    );
+
+  return (
+    <Dialog title={`Add ${preset.name}`} onClose={onClose}>
+      <form className="space-y-3" onSubmit={connect}>
+        {preset.steps && preset.steps.length > 0 && (
+          <ol className="list-decimal space-y-0.5 pl-5 text-xs text-slate-400">
+            {preset.steps.map((s) => (
+              <li key={s}>{s}</li>
+            ))}
+          </ol>
+        )}
+        {askUrl && (
+          <label className="block text-sm">
+            Address
+            <input className="input mt-1 w-full" autoFocus placeholder={preset.baseUrl || 'http://server:port/v1'} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
+          </label>
+        )}
+        {(preset.needsKey || preset.id === 'custom') && (
+          <label className="block text-sm">
+            {preset.needsKey ? 'API key' : 'API key (optional)'}
+            <input className="input mt-1 w-full" type="password" autoComplete="off" autoFocus={!askUrl} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+          </label>
+        )}
+        {preset.keyUrl && (
+          <a className="block text-sm text-indigo-400 hover:underline" href={preset.keyUrl} target="_blank" rel="noreferrer">
+            {preset.free ? 'Get a free key →' : 'Get a key →'}
+          </a>
+        )}
+        <label className="block text-sm">
+          Name (optional)
+          <input className="input mt-1 w-full" placeholder={preset.name} value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        {props.isAdmin && (
+          <label className="flex items-center gap-2 text-sm text-slate-300">
+            <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} /> Share with all users
+          </label>
+        )}
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn" disabled={busy || (preset.needsKey && !apiKey) || (preset.id === 'custom' && !baseUrl)}>
+            {busy ? 'Connecting…' : 'Connect'}
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

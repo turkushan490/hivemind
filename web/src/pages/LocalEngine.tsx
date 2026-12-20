@@ -1,0 +1,342 @@
+import { useEffect, useState } from 'react';
+import { api } from '../api';
+import { Dialog } from '../components/Dialog';
+import { toast } from '../notify';
+import { moveItem, routeItems, type Gpu, type RouteItem } from './engineRoutes';
+
+type Motor = 'standard' | 'moe' | 'chonk';
+interface Settings {
+  on: boolean;
+  motor: Motor;
+  routes: string[];
+  modelsDir: string;
+  cpuCores: number;
+  ramGb: number;
+  keepFreeGb: number;
+  keepAliveMin: number;
+  kvCache: 'f16' | 'q8_0' | 'q4_0';
+  openToOthers: boolean;
+  port: number;
+}
+export interface EngineStatus {
+  available: boolean;
+  installed?: string;
+  latest?: string;
+  chonk?: string;
+  state: 'stopped' | 'starting' | 'running' | 'failed';
+  why?: string;
+  job?: { what: 'ollama' | 'chonk'; state: 'running' | 'done' | 'error'; step: string; doneBytes: number; totalBytes: number; error?: string };
+  settings: Settings;
+  url: string;
+  gpus: Gpu[];
+  cpus: number;
+  models: number;
+  mapped: boolean;
+  replaced: Record<string, string>;
+  others: { id: string; name: string; baseUrl: string; cpuOnly: boolean }[];
+  log: string;
+}
+
+const PATH = '/api/engines/ollama';
+export const loadEngine = () => api<EngineStatus>(PATH, { quiet: true });
+
+const MOTORS: { id: Motor; name: string; text: string }[] = [
+  { id: 'moe', name: 'llama.cpp with MoE cache', text: 'Mixture-of-experts models that are too big for your card run much faster: the parts they use most stay on the card. Other models run as usual.' },
+  { id: 'chonk', name: 'chonk.cpp', text: 'llama.cpp with a tuned MoE cache, by another maker and still very new. Models it cannot open run on Ollama’s own llama.cpp. An extra download.' },
+  { id: 'standard', name: 'Standard Ollama', text: 'Exactly as Ollama ships it.' },
+];
+
+function Progress({ job }: { job: NonNullable<EngineStatus['job']> }) {
+  const loading = job.step.startsWith('Downloading');
+  const pct = job.totalBytes ? Math.min(100, Math.round((job.doneBytes / job.totalBytes) * 100)) : 0;
+  return (
+    <div className="space-y-1 text-sm" role="status">
+      <div className="flex justify-between text-slate-300">
+        <span>{job.step}…</span>
+        {loading && job.totalBytes > 0 && (
+          <span>
+            {(job.doneBytes / 1e9).toFixed(2)} of {(job.totalBytes / 1e9).toFixed(2)} GB · {pct}%
+          </span>
+        )}
+      </div>
+      <div className="h-2 overflow-hidden rounded bg-slate-800">
+        <div className={`h-full bg-indigo-500 transition-all ${loading ? '' : 'w-full animate-pulse'}`} style={loading ? { width: `${pct}%` } : undefined} />
+      </div>
+    </div>
+  );
+}
+
+function Num({ label, hint, value, max, onChange }: { label: string; hint: string; value: number; max: number; onChange: (n: number) => void }) {
+  return (
+    <label className="block text-sm">
+      <span className="text-slate-200">{label}</span>
+      <input className="input mt-1 w-full py-1" type="number" min={0} max={max} value={value} onChange={(e) => onChange(Math.max(0, Math.min(max, Number(e.target.value) || 0)))} />
+      <span className="mt-0.5 block text-xs text-slate-500">{hint}</span>
+    </label>
+  );
+}
+
+/** Set up (install) or change the Ollama inside HiveMind. */
+function EngineForm({ status, onDone, onStatus }: { status: EngineStatus; onDone: () => void; onStatus: (s: EngineStatus) => void }) {
+  const fresh = !status.installed;
+  const [s, setS] = useState<Settings>(fresh ? { ...status.settings, motor: 'moe' } : status.settings);
+  const [items, setItems] = useState<RouteItem[]>(() => routeItems(status.gpus, status.settings.routes));
+  const [move, setMove] = useState<string[]>(() => (fresh ? status.others.filter((o) => !o.cpuOnly).map((o) => o.id) : []));
+  const [busy, setBusy] = useState(false);
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((x) => ({ ...x, [k]: v }));
+  const installing = status.job?.state === 'running';
+
+  const submit = async () => {
+    const routes = items.filter((i) => i.on).map((i) => i.route);
+    if (!routes.length) return toast('Pick at least one card, or the CPU');
+    setBusy(true);
+    try {
+      const settings = { ...s, routes };
+      if (fresh) {
+        await api(`${PATH}/install`, { body: { settings, move } });
+        onStatus(await loadEngine());
+      } else if (s.motor === 'chonk' && !status.chonk) {
+        await api(PATH, { method: 'PUT', body: { ...settings, motor: status.settings.motor, on: status.settings.on } });
+        await api(`${PATH}/install`, { body: { what: 'chonk' } });
+        onStatus(await loadEngine());
+      } else {
+        onStatus(await api<EngineStatus>(PATH, { method: 'PUT', body: { ...settings, on: status.settings.on } }));
+        toast('Saved', 'ok');
+        onDone();
+      }
+    } catch {
+      // api() already showed the reason
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (installing)
+    return (
+      <div className="space-y-3">
+        <Progress job={status.job!} />
+        <p className="text-xs text-slate-500">You can close this: it goes on in the background.</p>
+        <button className="btn-ghost" onClick={() => api(`${PATH}/cancel`, { method: 'POST' }).catch(() => {})}>
+          Cancel
+        </button>
+      </div>
+    );
+
+  return (
+    <div className="space-y-5">
+      {status.job?.state === 'error' && <p className="rounded-md border border-red-900 bg-red-950/30 p-2 text-sm text-red-300">{status.job.error}</p>}
+
+      <section className="space-y-2">
+        <h4 className="font-medium">Which cards, and in which order?</h4>
+        <p className="text-xs text-slate-400">A model goes to the first one in this list that has room for it.</p>
+        <ol className="space-y-1">
+          {items.map((it, i) => (
+            <li key={it.route} className={`flex items-center gap-2 rounded-md border border-[#30363d] bg-[#0d1117] px-2 py-1.5 text-sm ${it.on ? '' : 'opacity-60'}`}>
+              <label className="flex min-w-0 flex-1 items-center gap-2">
+                <input type="checkbox" checked={it.on} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, on: e.target.checked } : x)))} />
+                <span className="min-w-0">
+                  <span className={it.missing ? 'text-amber-300' : 'text-slate-200'}>{it.label}</span>
+                  <span className="block truncate text-xs text-slate-500">{it.hint}</span>
+                </span>
+              </label>
+              <button type="button" className="btn-ghost px-2 py-0.5" aria-label={`${it.label} earlier`} disabled={i === 0} onClick={() => setItems(moveItem(items, i, -1))}>
+                ↑
+              </button>
+              <button type="button" className="btn-ghost px-2 py-0.5" aria-label={`${it.label} later`} disabled={i === items.length - 1} onClick={() => setItems(moveItem(items, i, 1))}>
+                ↓
+              </button>
+            </li>
+          ))}
+        </ol>
+        <GpuHelp none={!status.gpus.length} />
+      </section>
+
+      <section className="space-y-2">
+        <h4 className="font-medium">Engine</h4>
+        {MOTORS.map((m) => (
+          <label key={m.id} className={`flex cursor-pointer items-start gap-2 rounded-md border px-2 py-1.5 text-sm ${s.motor === m.id ? 'border-indigo-500 bg-indigo-950/20' : 'border-[#30363d]'}`}>
+            <input type="radio" name="motor" className="mt-1" checked={s.motor === m.id} onChange={() => set('motor', m.id)} />
+            <span>
+              <span className="text-slate-200">{m.name}</span>
+              {m.id === 'moe' && <span className="ml-2 rounded bg-emerald-900/50 px-1.5 text-xs text-emerald-300">recommended</span>}
+              <span className="block text-xs text-slate-500">{m.text}</span>
+            </span>
+          </label>
+        ))}
+      </section>
+
+      <section className="space-y-2">
+        <h4 className="font-medium">Limits</h4>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Num label="CPU threads" hint={`0 = all ${status.cpus}`} value={s.cpuCores} max={status.cpus} onChange={(n) => set('cpuCores', n)} />
+          <Num label="RAM for models (GB)" hint="0 = no limit. A model that goes over it is unloaded" value={s.ramGb} max={4096} onChange={(n) => set('ramGb', n)} />
+          <Num label="Keep free on every card (GB)" hint="For other programs, like ComfyUI or video" value={s.keepFreeGb} max={200} onChange={(n) => set('keepFreeGb', n)} />
+          <Num label="Keep a model loaded (minutes)" hint="After its last answer" value={s.keepAliveMin} max={1440} onChange={(n) => set('keepAliveMin', n)} />
+        </div>
+      </section>
+
+      {fresh && status.others.length > 0 && (
+        <section className="space-y-1">
+          <h4 className="font-medium">Use it instead of</h4>
+          {status.others.map((o) => (
+            <label key={o.id} className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={move.includes(o.id)} onChange={(e) => setMove(e.target.checked ? [...move, o.id] : move.filter((x) => x !== o.id))} />
+              <span>{o.name}</span>
+              <span className="truncate text-xs text-slate-500">{o.baseUrl}</span>
+            </label>
+          ))}
+          <p className="text-xs text-slate-500">Your chats, workflows and settings go along. The other Ollama is not stopped or removed, and you can go back.</p>
+        </section>
+      )}
+
+      <details className="text-sm" open={!status.models}>
+        <summary className="cursor-pointer text-slate-300">Model folder and more</summary>
+        <div className="mt-2 space-y-3">
+          <label className="block">
+            <span className="text-slate-200">Model folder</span>
+            <input className="input mt-1 w-full py-1" value={s.modelsDir} onChange={(e) => set('modelsDir', e.target.value)} />
+            <span className={`mt-0.5 block text-xs ${status.models ? 'text-emerald-400' : 'text-slate-500'}`}>
+              {status.models ? `${status.models} models found: nothing to download again. ` : 'No models in it yet. '}
+              {!status.mapped && 'To share the models of an Ollama you already have: add its folder (like /mnt/user/appdata/ollama) to the HiveMind container as /ollama.'}
+            </span>
+          </label>
+          <label className="block">
+            <span className="text-slate-200">Memory for long chats</span>
+            <select className="input mt-1 w-full py-1" value={s.kvCache} onChange={(e) => set('kvCache', e.target.value as Settings['kvCache'])}>
+              <option value="f16">Full size</option>
+              <option value="q8_0">Half (hardly any difference)</option>
+              <option value="q4_0">A quarter (answers can get a little worse)</option>
+            </select>
+          </label>
+          <label className="block">
+            <span className="text-slate-200">Port</span>
+            <input className="input mt-1 w-full py-1" type="number" value={s.port} onChange={(e) => set('port', Number(e.target.value) || s.port)} />
+          </label>
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-1" checked={s.openToOthers} onChange={(e) => set('openToOthers', e.target.checked)} />
+            <span>
+              Other apps may use it too
+              <span className="block text-xs text-slate-500">Also add this port to the HiveMind container. Ollama has no password: everyone on your network can then use it.</span>
+            </span>
+          </label>
+        </div>
+      </details>
+
+      <div className="flex flex-wrap items-center gap-3 border-t border-[#30363d] pt-3">
+        <button className="btn" disabled={busy} onClick={submit}>
+          {busy ? '…' : fresh ? 'Install and start' : s.motor === 'chonk' && !status.chonk ? 'Save and download chonk.cpp' : 'Save'}
+        </button>
+        <span className="text-xs text-slate-500">{fresh ? `Downloads Ollama ${status.latest ?? ''} (about 1.8 GB)` : 'A running engine starts again with the new settings'}</span>
+      </div>
+    </div>
+  );
+}
+
+function GpuHelp({ none }: { none: boolean }) {
+  return (
+    <details className="text-xs text-slate-400" open={none}>
+      <summary className={`cursor-pointer ${none ? 'text-amber-300' : ''}`}>{none ? 'HiveMind sees no graphics card. How to add one' : 'Is a card missing?'}</summary>
+      <div className="mt-1 space-y-1">
+        <p>The container must get the card first. On Unraid: Docker → HiveMind → Edit → Advanced view → Extra Parameters:</p>
+        <p>
+          <code className="rounded bg-[#0d1117] px-1">--gpus=all</code> for every card, or <code className="rounded bg-[#0d1117] px-1">--gpus &apos;&quot;device=0,1&quot;&apos;</code> for the cards you name
+          (numbers from <code>nvidia-smi</code>).
+        </p>
+        <p>Then Apply, and open this again. It needs an NVIDIA card and the Nvidia Driver plugin.</p>
+      </div>
+    </details>
+  );
+}
+
+/** On the Ollama card: what runs inside HiveMind, with start, stop, settings and update. */
+export function EnginePanel({ status, onStatus, onChanged, onSettings }: { status: EngineStatus; onStatus: (s: EngineStatus) => void; onChanged: () => void; onSettings: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const installing = status.job?.state === 'running';
+  const running = status.state === 'running';
+  const act = async (f: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await f();
+    } catch {
+      // api() already showed the reason
+    } finally {
+      onStatus(await loadEngine().catch(() => status));
+      onChanged();
+      setBusy(false);
+    }
+  };
+  const names = routeItems(status.gpus, status.settings.routes).filter((r) => r.on);
+  return (
+    <div className="space-y-2 rounded-md border border-indigo-900/70 bg-indigo-950/20 p-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`h-2 w-2 rounded-full ${running ? 'bg-emerald-400' : status.state === 'failed' ? 'bg-red-500' : status.state === 'starting' ? 'bg-amber-400' : 'bg-slate-600'}`} />
+        <span className="font-medium">Ollama in HiveMind</span>
+        <span className="text-xs text-slate-400">
+          {status.installed ?? 'not installed yet'} · {status.state === 'failed' ? 'does not start' : status.state}
+        </span>
+      </div>
+      {installing && <Progress job={status.job!} />}
+      {status.job?.state === 'error' && <p className="text-xs text-red-400">{status.job.error}</p>}
+      {status.state === 'failed' && <p className="text-xs text-red-400">{status.why}</p>}
+      {status.installed && (
+        <>
+          <p className="text-xs text-slate-400">
+            {MOTORS.find((m) => m.id === status.settings.motor)?.name} · {names.map((n) => n.label).join(' → ')}
+          </p>
+          <div className="flex flex-wrap gap-1">
+            <button className="btn-ghost" disabled={busy || installing} onClick={() => act(() => api(PATH, { method: 'PUT', body: { on: !(running || status.state === 'starting') } }))}>
+              {busy ? '…' : running || status.state === 'starting' ? 'Stop' : 'Start'}
+            </button>
+            <button className="btn-ghost" onClick={onSettings}>
+              Settings
+            </button>
+            {status.latest && status.latest !== status.installed && (
+              <button className="btn-ghost text-indigo-300" disabled={busy || installing} onClick={() => act(() => api(`${PATH}/install`, { method: 'POST', body: {} }))}>
+                Update to {status.latest}
+              </button>
+            )}
+            {Object.keys(status.replaced).length > 0 && (
+              <button className="btn-ghost" disabled={busy} onClick={() => act(() => api(`${PATH}/use`, { body: { back: true } }))}>
+                Back to the old Ollama
+              </button>
+            )}
+            {!Object.keys(status.replaced).length && status.others.some((o) => !o.cpuOnly) && (
+              <button className="btn-ghost" disabled={busy} onClick={() => act(() => api(`${PATH}/use`, { body: { move: status.others.filter((o) => !o.cpuOnly).map((o) => o.id) } }))}>
+                Use instead of {status.others.find((o) => !o.cpuOnly)!.name}
+              </button>
+            )}
+            <button
+              className="btn-ghost ml-auto text-red-400"
+              disabled={busy || installing}
+              onClick={() => confirm('Remove Ollama from HiveMind? Your models stay. Providers that were moved go back to their old address.') && void act(() => api(PATH, { method: 'DELETE' }))}
+            >
+              Uninstall
+            </button>
+          </div>
+        </>
+      )}
+      {status.log && (
+        <details className="text-xs">
+          <summary className="cursor-pointer text-slate-500">Log</summary>
+          <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-[#0d1117] p-2 text-[11px] text-slate-400">{status.log}</pre>
+        </details>
+      )}
+    </div>
+  );
+}
+
+/** The set-up the first time, the settings after that. */
+export function EngineDialog({ status, onStatus, onClose, onChanged }: { status: EngineStatus; onStatus: (s: EngineStatus) => void; onClose: () => void; onChanged: () => void }) {
+  return (
+    <Dialog title={status.installed ? 'Ollama in HiveMind' : 'Install Ollama in HiveMind'} onClose={onClose} wide>
+      <EngineForm
+        status={status}
+        onStatus={onStatus}
+        onDone={() => {
+          onChanged();
+          onClose();
+        }}
+      />
+    </Dialog>
+  );
+}

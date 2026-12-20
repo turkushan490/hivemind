@@ -14,6 +14,7 @@ import { canvasAllowed, datasetAllowed, trainingAllowed } from './scope.js';
 import { mayUseFile } from '../services/files.js';
 import { addToBasic, allowedFor, keepComfyCopy, type Access } from '../services/access.js';
 import { colibriAvailable, colibriSettings, gpuUsable } from '../colibri/engine.js';
+import { isEngineUrl } from '../engines/localEngine.js';
 import { releaseVoiceGpu } from '../services/voiceTraining.js';
 import { isUnlocked } from '../services/unlock.js';
 import { getChatModelSettings } from '../agent/chatModelSettings.js';
@@ -39,12 +40,14 @@ export const isColibri = (preset: string) => preset === 'colibri' || preset === 
 export function colibriGpuHost(): string {
   const set = colibriSettings().gpuHost;
   if (set) return set;
-  const ollama = db.prepare("SELECT base_url FROM providers WHERE kind = 'ollama' AND local = 1 AND enabled = 1 ORDER BY created_at LIMIT 1").get() as { base_url: string } | undefined;
-  return ollama ? hostOf(ollama.base_url) : '127.0.0.1';
+  const rows = db.prepare("SELECT base_url FROM providers WHERE kind IN ('ollama', 'comfyui') AND local = 1 AND enabled = 1 ORDER BY kind = 'comfyui', created_at").all() as { base_url: string }[];
+  // The Ollama inside HiveMind says nothing about the machine's address: the next one does.
+  const other = rows.find((r) => !isEngineUrl(r.base_url));
+  return other ? hostOf(other.base_url) : '127.0.0.1';
 }
 
 /** The GPU queue a local provider belongs to. */
-const gpuHostOf = (row: { preset: string; base_url: string }) => (isColibri(row.preset) ? colibriGpuHost() : hostOf(row.base_url));
+export const gpuHostOf = (row: { preset: string; base_url: string }) => (isColibri(row.preset) || isEngineUrl(row.base_url) ? colibriGpuHost() : hostOf(row.base_url));
 
 export interface ProviderRow {
   id: string;

@@ -5,9 +5,21 @@
 ## Connect Ollama
 
 - **On install:** set `OLLAMA_URL`, for example `http://your-server:11434`. It is added as the first AI provider on the first start.
-- **Later:** **Settings → AI providers → Ollama**, paste the address. The card tests it.
+- **Later:** **Settings → AI providers → Ollama → + Add → Yes, connect to it**, and paste the address. It is tested right away.
+- **None yet?** Let HiveMind install it: see below.
 
 In Docker, `localhost` means the HiveMind container itself. Use the machine's real address, or `http://host.docker.internal:11434` (the [`docker-compose.yml`](../docker-compose.yml) sets this up). The Windows .exe finds a local Ollama at `http://localhost:11434`.
+
+## Ollama in HiveMind
+
+The Docker image can run Ollama itself, without a second container. **Settings → AI providers → Ollama → + Add → No, install it in HiveMind**, then:
+
+- **Cards and their order.** HiveMind lists the NVIDIA cards it sees. Tick the ones to use and put them in order; a model goes to the first one with room for it. Two cards together and the CPU are choices in the same list.
+- **Engine.** *llama.cpp with MoE cache* (recommended) keeps the busiest parts of a mixture-of-experts model on the card, so models that are too big for it run much faster. *chonk.cpp* is a tuned version of the same idea (an extra download). *Standard Ollama* changes nothing.
+- **Limits.** CPU threads, RAM for models, memory to keep free on every card, and how long a model stays loaded.
+- **Model folder.** Add the folder of an Ollama you already have to the container as `/ollama` (Unraid: **Ollama folder** in the template) and both use the same models.
+
+The container needs the cards: `--gpus=all`, or `--gpus '"device=0,1"'` for some of them. Start, stop, settings, updates and the log are on the Ollama card afterwards. An Ollama you used before can be replaced: your chats and workflows go along, and **Back to the old Ollama** undoes it. A HiveMind update also restarts this Ollama.
 
 ## Get models
 

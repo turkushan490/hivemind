@@ -57,10 +57,14 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
       };
       // Decision models can't chat: they are listed under the Ollama decision models provider.
       // The desk models run on the CPU only: a GPU Ollama sharing the model folder doesn't offer them.
-      return (data.models ?? []).filter((m) => !m.capabilities?.includes('decision') && (cfg.cpuOnly || !isDeskModel(m.name))).map((m) => ({
+      const cpuSide = cfg.cpuModels && new Set(cfg.cpuModels);
+      return (data.models ?? [])
+        .filter((m) => !m.capabilities?.includes('decision') && (cfg.cpuOnly || !isDeskModel(m.name)) && (!cpuSide || isDeskModel(m.name) || cpuSide.has(m.name)))
+        .map((m) => ({
         providerId: cfg.id,
         model: m.name,
-        name: m.details?.parameter_size ? `${m.name} (${m.details.parameter_size})` : m.name,
+        // A CPU model says so everywhere it is listed: it is slow next to the GPU.
+        name: `${m.details?.parameter_size ? `${m.name} (${m.details.parameter_size})` : m.name}${cfg.cpuOnly ? ' · CPU only' : ''}`,
         free: true,
         sizeBytes: m.size,
         quant: m.details?.quantization_level,

@@ -14,7 +14,7 @@ import { canvasAllowed, datasetAllowed, trainingAllowed } from './scope.js';
 import { mayUseFile } from '../services/files.js';
 import { addToBasic, allowedFor, keepComfyCopy, type Access } from '../services/access.js';
 import { colibriAvailable, colibriSettings, gpuUsable } from '../colibri/engine.js';
-import { isEngineUrl } from '../engines/localEngine.js';
+import { engineSettings, isEngineUrl } from '../engines/localEngine.js';
 import { releaseVoiceGpu } from '../services/voiceTraining.js';
 import { isUnlocked } from '../services/unlock.js';
 import { getChatModelSettings } from '../agent/chatModelSettings.js';
@@ -109,6 +109,8 @@ export function adapterFor(row: ProviderRow) {
     // ComfyUI: pictures pass through its temp folder unless the admin keeps a copy (Settings → Access).
     ...(row.kind === 'comfyui' && { keepImages: keepComfyCopy() }),
     ...(!!row.cpu_only && { cpuOnly: true }),
+    // One Ollama card in HiveMind: its CPU side offers only the models picked for the CPU.
+    ...(!!row.cpu_only && row.kind === 'ollama' && isEngineUrl(row.base_url) && { cpuModels: engineSettings().cpuModels ?? [] }),
   });
 }
 

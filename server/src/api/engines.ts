@@ -87,6 +87,18 @@ async function decisionModels(): Promise<string[]> {
     .then((l) => l.map((m) => m.model), () => []);
 }
 
+/** The chat models in the engine's folder (no decision or desk models): what the CPU side can be given. */
+async function chatModels(): Promise<string[]> {
+  if (engineState() !== 'running') return [];
+  try {
+    const r = await fetch(`${engineUrl()}/api/tags`, { signal: AbortSignal.timeout(10_000) });
+    const d = (await r.json()) as { models?: { name: string; capabilities?: string[] }[] };
+    return (d.models ?? []).filter((m) => !m.capabilities?.includes('decision') && !/^hivemind-desk-/i.test(m.name)).map((m) => m.name).sort();
+  } catch {
+    return [];
+  }
+}
+
 /** Back to the old addresses; a provider the engine added itself goes. */
 export function leaveEngine(remove: boolean) {
   const was = replaced();
@@ -145,6 +157,9 @@ export function engineRoutes(app: FastifyInstance) {
     decisionModels: await decisionModels(),
     /** The decision provider that uses the engine, when there is one. */
     decisions: ollamaRows().filter((r) => r.preset === 'ollama-decisions' && isEngineUrl(r.base_url)).map((r) => ({ id: r.id, cpuOnly: !!r.cpu_only }))[0],
+    /** Every chat model in its folder, and the CPU side: the provider and the models picked for it. */
+    chatModels: await chatModels(),
+    cpuSide: ollamaRows().filter((r) => r.kind === 'ollama' && !!r.cpu_only && isEngineUrl(r.base_url)).map((r) => ({ id: r.id, name: r.name }))[0],
   });
   app.get('/api/engines/ollama', { preHandler: requireAdmin }, full);
 
@@ -180,6 +195,15 @@ export function engineRoutes(app: FastifyInstance) {
     const b = (req.body ?? {}) as { move?: string[]; back?: boolean };
     if (b.back) leaveEngine(false);
     else useEngine(Array.isArray(b.move) ? b.move : []);
+    return full();
+  });
+
+  /** The models that run on the CPU only (one Ollama card, a CPU tick per model). No restart. */
+  app.put('/api/engines/ollama/cpu-models', { preHandler: requireAdmin }, async (req, reply) => {
+    const models = (req.body as { models?: unknown } | undefined)?.models;
+    if (!Array.isArray(models)) return reply.code(400).send({ error: 'models must be a list' });
+    saveEngineSettings({ cpuModels: models as string[] });
+    for (const r of ollamaRows().filter((x) => isEngineUrl(x.base_url))) forgetModels(r.id);
     return full();
   });
 

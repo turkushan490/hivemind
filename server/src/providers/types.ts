@@ -146,6 +146,8 @@ export interface ProviderConfig {
   keepImages?: boolean;
   /** Ollama: run on the CPU only (num_gpu 0). */
   cpuOnly?: boolean;
+  /** Ollama in HiveMind, CPU side: only these models (and the desk models) are offered; unset = all. */
+  cpuModels?: string[];
 }
 
 export interface ProviderAdapter {

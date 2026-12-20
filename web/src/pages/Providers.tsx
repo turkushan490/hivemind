@@ -92,7 +92,8 @@ export function Providers({ isAdmin }: { isAdmin: boolean }) {
                 <ProviderCard
                   key={preset.id}
                   preset={preset}
-                  rows={providers.filter((p) => p.preset === preset.id)}
+                  // The CPU side of the Ollama in HiveMind is not a card of its own: its models are ticked in the engine panel.
+                  rows={providers.filter((p) => p.preset === preset.id && !(engine?.cpuSide && p.id === engine.cpuSide.id))}
                   status={status}
                   isAdmin={isAdmin}
                   onCheck={check}

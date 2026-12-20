@@ -18,6 +18,7 @@ interface Settings {
   openToOthers: boolean;
   port: number;
   moeCards?: string[];
+  cpuModels?: string[];
 }
 export interface EngineStatus {
   available: boolean;
@@ -40,6 +41,9 @@ export interface EngineStatus {
   /** Decision models in its folder, and the decision provider that uses it. */
   decisionModels: string[];
   decisions?: { id: string; cpuOnly: boolean };
+  /** Every chat model in its folder, and the CPU side of this one Ollama. */
+  chatModels?: string[];
+  cpuSide?: { id: string; name: string };
 }
 
 const PATH = '/api/engines/ollama';
@@ -340,6 +344,16 @@ export function EnginePanel({ status, onStatus, onChanged, onSettings }: { statu
           </div>
         </>
       )}
+      {status.installed && running && (
+        <div className="space-y-1 text-xs text-slate-400">
+          <p>
+            <span className="text-slate-300">Runs here:</span> the chat models on the GPUs
+            {status.cpuSide && <> · the CPU-only models</>}
+            {status.decisions ? <> · the decision models{status.decisions.cpuOnly ? ' (on the CPU)' : ''}</> : <> · <span className="text-amber-300">decision models still elsewhere</span></>}
+          </p>
+          {status.cpuSide && <CpuModels status={status} onStatus={onStatus} onChanged={onChanged} />}
+        </div>
+      )}
       {status.log && (
         <details className="text-xs">
           <summary className="cursor-pointer text-slate-500">Log</summary>
@@ -351,6 +365,53 @@ export function EnginePanel({ status, onStatus, onChanged, onSettings }: { statu
 }
 
 /** The set-up the first time, the settings after that. */
+/** The CPU side of the one Ollama: a tick per model. Those models never touch a GPU and say "· CPU only" everywhere. */
+function CpuModels({ status, onStatus, onChanged }: { status: EngineStatus; onStatus: (s: EngineStatus) => void; onChanged: () => void }) {
+  const picked = new Set(status.settings.cpuModels ?? []);
+  const [find, setFind] = useState('');
+  const save = async (next: Set<string>) => {
+    try {
+      onStatus(await api<EngineStatus>(`${PATH}/cpu-models`, { method: 'PUT', body: { models: [...next] } }));
+      onChanged();
+    } catch {
+      // api() already showed the reason
+    }
+  };
+  const list = (status.chatModels ?? []).filter((m) => m.toLowerCase().includes(find.toLowerCase()));
+  return (
+    <details>
+      <summary className="cursor-pointer">
+        <span className="rounded bg-amber-900/50 px-1.5 text-amber-200">CPU only</span> {picked.size ? `${picked.size} model${picked.size > 1 ? 's' : ''}` : 'only the desk model'} — pick which models run on the processor
+      </summary>
+      <div className="mt-1 space-y-1 rounded border border-slate-800 p-2">
+        <p>
+          A ticked model runs on the processor only: it never waits for a GPU and never pushes a chat model off one, but it is
+          much slower. It shows as <span className="text-amber-200">“· CPU only”</span> in every model list (provider “{status.cpuSide!.name}”). The desk
+          model always runs here. Unticked models use the GPUs in the order above.
+        </p>
+        <input className="input w-full text-xs" placeholder="Find a model" value={find} onChange={(e) => setFind(e.target.value)} />
+        <div className="max-h-56 overflow-auto">
+          {list.map((m) => (
+            <label key={m} className="flex items-center gap-2 py-0.5">
+              <input
+                type="checkbox"
+                checked={picked.has(m)}
+                onChange={(e) => {
+                  const next = new Set(picked);
+                  if (e.target.checked) next.add(m);
+                  else next.delete(m);
+                  void save(next);
+                }}
+              />
+              <span className={picked.has(m) ? 'text-amber-200' : ''}>{m}</span>
+            </label>
+          ))}
+        </div>
+      </div>
+    </details>
+  );
+}
+
 export function EngineDialog({ status, onStatus, onClose, onChanged }: { status: EngineStatus; onStatus: (s: EngineStatus) => void; onClose: () => void; onChanged: () => void }) {
   return (
     <Dialog title={status.installed ? 'Ollama in HiveMind' : 'Install Ollama in HiveMind'} onClose={onClose} wide>

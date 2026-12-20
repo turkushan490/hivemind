@@ -50,6 +50,8 @@ export interface EngineSettings {
    * it fetches go through the slot and it is slower than without (measured: a T4 on 4 lanes).
    */
   moeCards?: string[];
+  /** Models that run on the processor only (the CPU side of the one Ollama card). The desk models always do. */
+  cpuModels?: string[];
 }
 
 const KEY = 'engine.ollama';
@@ -127,6 +129,7 @@ export function saveEngineSettings(p: Partial<EngineSettings>): EngineSettings {
     kvCache: p.kvCache && ['f16', 'q8_0', 'q4_0'].includes(p.kvCache) ? p.kvCache : s.kvCache,
     openToOthers: typeof p.openToOthers === 'boolean' ? p.openToOthers : s.openToOthers,
     port: Math.round(num(p.port, 1024, 65000, s.port)),
+    ...(Array.isArray(p.cpuModels) ? { cpuModels: [...new Set(p.cpuModels.filter((x): x is string => typeof x === 'string' && x.length < 300))].slice(0, 500) } : s.cpuModels && { cpuModels: s.cpuModels }),
     ...(p.moeCards === null ? {} : Array.isArray(p.moeCards) ? { moeCards: [...new Set(p.moeCards.filter((x): x is string => typeof x === 'string' && /^GPU-[0-9a-f-]{8,60}$/i.test(x)))].slice(0, 16) } : s.moeCards && { moeCards: s.moeCards }),
   };
   setSetting(KEY, JSON.stringify(next));

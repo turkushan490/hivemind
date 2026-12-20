@@ -113,6 +113,8 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN cd /app/server && npx --yes playwright-core@1.49.1 install --with-deps chromium && rm -rf /var/lib/apt/lists/* && ls /opt/ms-playwright
 RUN (ldconfig -p | grep -q 'libgomp.so.1' || (apt-get update && apt-get install -y --no-install-recommends libgomp1 && rm -rf /var/lib/apt/lists/*))  && (cat /opt/colibri/build.json 2>/dev/null || echo 'colibri: not in this image')
 COPY --from=router /ollama-gpu-router /opt/ollama-gpu-router
+# tini as the first process: it clears away finished programs whose parent is gone (a model server stopped with its engine).
+RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/* && tini --version
 # HiveMind's own code last: a code change only rebuilds these small layers, never the heavy installs above.
 COPY --from=build /app/server/dist ./server/dist
 # Scripts of the built-in trainer (copied into the Lab folder at start, run with the image's Python).
@@ -134,5 +136,5 @@ VOLUME /data
 EXPOSE 4820
 HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 # The base image starts JupyterLab; HiveMind is the only process here (it starts the trainer itself).
-ENTRYPOINT []
+ENTRYPOINT ["tini", "--"]
 CMD ["node", "--disable-warning=ExperimentalWarning", "server/dist/main.js"]

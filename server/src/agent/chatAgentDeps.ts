@@ -542,6 +542,19 @@ async function info(ownerId: string, modelId: string) {
   return { provider, mi, model: split.model };
 }
 
+/** Why a model counts as not available (for Problems): the provider's error, or "not in its list". */
+async function whyUnavailable(ownerId: string, modelId: string): Promise<string> {
+  try {
+    const split = splitModelId(modelId);
+    if (!split) return 'not a "provider/model" name';
+    const provider = await resolverFor(need(ownerId))(split.providerId);
+    const list = await provider.adapter.listModels();
+    return list.some((m) => m.model === split.model || m.model === `${split.model}:latest`) ? 'it is there now (it was missing for a moment)' : `${split.providerId} has ${list.length} models, not this one`;
+  } catch (e) {
+    return (e as Error).message.slice(0, 300);
+  }
+}
+
 async function available(ownerId: string, modelId: string): Promise<boolean> {
   const i = await info(ownerId, modelId).catch(() => undefined);
   if (!i) return false;
@@ -790,6 +803,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     canSee,
     available,
     problem: (message: string) => logError({ source: 'server', message }),
+    whyUnavailable,
     tagged,
     benchPick,
     modelCatalog: async (ownerId) => (await import('./modelCatalog.js')).buildCatalog(need(ownerId)),

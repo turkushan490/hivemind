@@ -194,6 +194,8 @@ export interface WorkflowDesign {
 export interface ChatAgentDeps {
   /** Something the admin should see in Problems (Settings → Problems). */
   problem?(text: string): void;
+  /** Why a model is not available, in words. */
+  whyUnavailable?(ownerId: string, modelId: string): Promise<string>;
   settings(ownerId: string): ChatModelSettings | Promise<ChatModelSettings>;
   /** Stream a model ("providerId/model"). */
   stream(ownerId: string, modelId: string, req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamChunk>;
@@ -3058,7 +3060,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       for (const m of others) if (await deps.available(ownerId, m).catch(() => false)) (other ??= m);
       model = other ?? planner;
       reason = `${gone} isn't available, used ${other ? model : 'the desk model'} (${level}: ${plan.why})`;
-      deps.problem?.(`Chat: ${gone} was not available, so ${model} answered instead. Is it installed, and is its AI provider running?`);
+      const why = await deps.whyUnavailable?.(ownerId, gone).catch(() => undefined);
+      deps.problem?.(`Chat: ${gone} was not available${why ? ` (${why})` : ''}, so ${model} answered instead. Is it installed, and is its AI provider running?`);
     }
     yield { type: 'model', model, level, reason, mode: effMode, kind: coding ? 'code' : 'chat' };
 

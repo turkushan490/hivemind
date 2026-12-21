@@ -387,6 +387,10 @@ export const chatPresetAllowsPictures = (preset: string, text: string) => preset
 /** Model calls a plan step may take (read, write, test, fix) and the margin on top of the open steps. */
 const CALLS_PER_STEP = 6;
 const STEP_MARGIN = 3;
+/** A step limit reached while the last step still did something new gives this many more steps, at most this often. */
+export const MAX_STEP_EXTENSIONS = 5;
+/** Extra steps for a turn that must find out why the last one got stuck: the looking up costs steps of its own. */
+const RECOVERY_EXTRA = 6;
 /** The step budget from the plan: the open to-do steps (with room for each) plus a small margin, under the safety cap. */
 export const stepBudget = (step: number, open: number, cap: number) => Math.min(cap, step + open * CALLS_PER_STEP + STEP_MARGIN);
 
@@ -4981,6 +4985,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let limit = maxSteps;
       // Steps in a row that changed nothing (only failures or repeats, no to-do step done): at 3 it stops and asks.
       let stale = 0;
+      // R138: times the step limit was raised because the work was still going forward.
+      let stepExtensions = 0;
       let stuckStop = false;
       const seenCalls = new Set<string>();
       // What each step really did (for the reason when it gets stuck).
@@ -5065,7 +5071,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const sig = todo.items.map((i) => i.status).join(',');
         if (todo.items.length && sig !== todoSig) {
           todoSig = sig;
-          limit = stepBudget(step, todo.open().length, maxSteps);
+          limit = Math.min(maxSteps, stepBudget(step, todo.open().length, maxSteps) + (stuckPick ? RECOVERY_EXTRA : 0));
         }
         yield* drain();
         yield where('waiting', step);
@@ -6006,6 +6012,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           stuckQuestion = diag.question;
           leftOver = diag.leftOver;
           yield { type: 'watch', level: 'warn', note: `No progress 3 steps in a row — it stops and asks you instead of going round in circles${todo.open().length ? ` (open: ${todo.open().map((i) => i.text).join('; ').slice(0, 200)})` : ''}` };
+        }
+        // R138: the limit is a budget, not a wall: a step that did something new (stale 0) at the limit gets more steps,
+        // so a turn that is busy finding out why and fixing it is not cut off ("Used all 10 tool steps" mid-fix).
+        if (!stuckStop && step === limit && stale === 0 && limit < maxSteps && stepExtensions < MAX_STEP_EXTENSIONS && !signal.aborted) {
+          stepExtensions++;
+          limit = Math.min(maxSteps, step + CALLS_PER_STEP);
+          yield { type: 'watch', level: 'info', note: `Step ${step}: still making progress — ${limit - step} more steps (${stepExtensions}/${MAX_STEP_EXTENSIONS})` };
         }
         if (step === limit || stuckStop) {
           summarised = true;

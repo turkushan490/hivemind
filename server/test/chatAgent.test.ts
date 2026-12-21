@@ -766,6 +766,16 @@ describe('chat agent — tools', () => {
     expect(String(last.messages.at(-1)!.content)).toMatch(/used all your tool steps/);
     expect(done(evs).message.text).toContain('Summary: wrote 12 files');
   });
+  it('R138: the step limit is a budget, not a wall: still making progress at the limit gives more steps', async () => {
+    const todoStep = [{ name: 'todo', arguments: '{"items":[{"text":"Fix the pictures","status":"doing"}]}' }];
+    const writes = Array.from({ length: 14 }, (_, i) => [{ name: 'write_file', arguments: `{"project":"p","path":"f${i}.html","content":"x"}` }]);
+    const m = toolModel([todoStep, ...writes, [{ name: 'todo', arguments: '{"items":[{"text":"Fix the pictures","status":"done"}]}' }]]);
+    const evs = await turn('build a big site', deps({ stream: m.stream, tools: () => projectTools([]) }));
+    const notes = watches(evs);
+    expect(notes.some((n) => /still making progress — \d+ more steps/.test(n))).toBe(true);
+    expect(notes.some((n) => /Used all \d+ tool steps/.test(n))).toBe(false);
+    expect(m.reqs.some((r) => r.messages.some((x) => /used all your tool steps/.test(String(x.content))))).toBe(false);
+  });
   it('watchdog: a step that gives nothing back is stopped and tried again in small steps', async () => {
     let n = 0;
     const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req, signal) {

@@ -214,7 +214,7 @@ export function supervisorLine(r: SupervisorResult, o: { what?: string; pushed?:
  * style" and asked the user, instead of using an installed model with the style in the prompt words.)
  */
 export const DIAGNOSE_AND_FIX =
-  'First find out WHY it is not done: re-read your latest tool results and errors. If something you wanted does not exist (a model, LoRA, style, file or setting), look up what IS available (list_image_models, list_files, …) and use the closest match — for a picture style, put the style into the prompt words with an installed model instead of waiting for a LoRA. Read a likely typo as what was meant (e.g. "cloarpainting" = "colour painting"). Then finish the task with real tool calls. Never repeat a call that already failed the same way, and do not ask the user what you can find out yourself.';
+  'First find out WHY it is not done: re-read your latest tool results and errors. If something you wanted does not exist (a model, LoRA, style, file or setting), look up what IS available (list_image_models, list_files, …) and use the closest match — for a picture style, put the style into the prompt words with an installed model instead of waiting for a LoRA. Read a likely typo as what was meant (e.g. "cloarpainting" = "colour painting"). Then finish the task with real tool calls. Never repeat a call that already failed the same way, and do not ask the user what you can find out yourself. Fixing means finishing THIS task: do not make or change a skill, rule or note instead (only when the user asks for one).';
 
 /** The push when the supervisor says "not done". Round 0 asks for the missing work; later rounds make it diagnose first. */
 export function supervisorPush(v: SupervisorVerdict, round = 0): string {

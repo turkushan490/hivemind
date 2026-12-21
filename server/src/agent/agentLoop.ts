@@ -56,6 +56,9 @@ export const APPROACH_GUIDANCE =
  * Item 3: consecutive mistakes by reason. A success resets it. At the limit the user is asked how to go on (buttons),
  * with the reason and the latest error.
  */
+/** R139: "a job is still making your pictures" means wait: not a mistake (3 of them in one step ended the turn). */
+export const STILL_MAKING = 'is still making the pictures of this request';
+
 export class Mistakes {
   private n = 0;
   private by = new Map<MistakeReason, number>();

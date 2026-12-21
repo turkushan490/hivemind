@@ -50,7 +50,7 @@ import {
   WANTS_NEW_PICTURES,
 } from './pictureRecipe.js';
 import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
-import { ARG_ERROR, CallLoops, checkArgs, Mistakes, Reflections, repairedArgs, repairPrompt, trimToolOutput } from './agentLoop.js';
+import { ARG_ERROR, CallLoops, checkArgs, Mistakes, Reflections, repairedArgs, repairPrompt, STILL_MAKING, trimToolOutput } from './agentLoop.js';
 import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from './writtenChoices.js';
 import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
 import { recallBlock } from '../services/recallBlock.js';
@@ -387,6 +387,15 @@ export const chatPresetAllowsPictures = (preset: string, text: string) => preset
 /** Model calls a plan step may take (read, write, test, fix) and the margin on top of the open steps. */
 const CALLS_PER_STEP = 6;
 const STEP_MARGIN = 3;
+/** R139: a remake prompt that no longer names who the old one showed gets the old prompt back, plus its new tags. */
+export function remakePrompt(old: string, next: string): string {
+  const who = namedSubjects(old);
+  if (!who.length || who.some((w) => next.toLowerCase().includes(w.toLowerCase()))) return next;
+  const have = old.toLowerCase();
+  const extra = next.split(',').map((x) => x.trim()).filter((x) => x && !have.includes(x.toLowerCase()));
+  return [old, ...extra].join(', ');
+}
+
 /** A step limit reached while the last step still did something new gives this many more steps, at most this often. */
 export const MAX_STEP_EXTENSIONS = 5;
 /** Extra steps for a turn that must find out why the last one got stuck: the looking up costs steps of its own. */
@@ -755,7 +764,7 @@ export const SELF_WORK = /\b(check|verify|test|find out|look (?:it )?up|look at|
 export const saysNoPictures = (text: string) => NO_PICTURES.test(text) || promptOnlyAsk(text);
 
 /** Asks for a written prompt: "make a prompt for a video", "I want a video prompt", "schrijf een prompt". */
-const PROMPT_ASK = /\b(make|write|create|give|generate|draft|prepare|need|want|like|maak|schrijf|geef|genereer|wil)\b[^.?!\n]{0,80}\bprompts?\b(?!\s+(?:skill|node|page|tab|box|field))/i;
+const PROMPT_ASK = /\b(make|write|create|give|send|show|tell|stuur|toon|generate|draft|prepare|need|want|like|maak|schrijf|geef|genereer|wil)\b[^.?!\n]{0,80}\bprompts?\b(?!\s+(?:skill|node|page|tab|box|field))/i;
 /** A prompt that exists already is put to work: "use this prompt", "make a picture with my prompt". */
 const USES_PROMPT = /\b(use|using|with|from|run|take|gebruik|met)\s+(?:this|that|the|these|those|my|your|deze|dit|die|de|mijn)\s+(?:\w+\s+){0,2}prompts?\b/i;
 /** "… and make it", "then render them": the thing itself is wanted too. */
@@ -4310,7 +4319,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
      */
     const earlierAsks = input.history.filter((m) => m.role === 'user').map((m) => m.text ?? '');
     const pictureSubjects = (asked: string, fallback: string) => {
-      const list = chatSubjects(asked, earlierAsks);
+      const list = chatSubjects(asked, earlierAsks, [], fallback);
       return list.length ? list : namedSubjects(fallback).slice(0, 3);
     };
     const refsForAll = async (subjects: string[], watch: (t: string, warn?: boolean) => void) => {
@@ -4372,7 +4381,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             // the numbers ran into each other): the running job already makes, checks and remakes its pictures.
             const running = bgJobs.filter((j) => j.status === 'running');
             if (running.length)
-              throw new Error(`${running.map((j) => j.id).join(', ')} is still making the pictures of this request — do NOT start another picture job. It checks its pictures and remakes wrong ones itself; wait for it (check_jobs), then use the pictures that passed.`);
+              throw new Error(`${running.map((j) => j.id).join(', ')} ${STILL_MAKING} — do NOT start another picture job. It checks its pictures and remakes wrong ones itself; wait for it (check_jobs), then use the pictures that passed.`);
             // R45: the site uses the chat's existing pictures; making new ones is refused in code (a 4B made 7 new ones).
             if (siteFromChat.length)
               throw new Error(`The user wants the pictures this chat already has on the site, not new ones. Make NO pictures: copy pictures ${siteFromChat.join(', ')} with copy_chat_picture (one file each) and use them in the page.`);
@@ -4389,6 +4398,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               }
               picturesLeft -= prompts.length;
             }
+            // R139: a remake with only the missing tags ("claws, black eyes") lost the character and the scene: the
+            // prompt of the picture it replaces comes first.
+            const oldPrompt = redoN ? chatPictures.find((x) => x.n === redoN)?.prompt : undefined;
+            if (oldPrompt) prompts.splice(0, prompts.length, ...prompts.map((p) => remakePrompt(oldPrompt, p)));
             const likeN = Number(a.like) || undefined;
             const like = likeN ? recipes.get(likeN) : undefined;
             if (likeN && !like) throw new Error(chatPictures.some((x) => x.n === likeN) ? `Picture ${likeN} has no stored recipe (made before recipes were kept): give "model" and "loras" (list_image_models)` : `There is no picture ${likeN}`);
@@ -5865,6 +5878,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           runnable.forEach((j, i) => outcomes.set(j, all[i]));
         }
         let mistakeHit = false;
+        // R139: the same error from several calls of ONE step is one mistake.
+        const stepErrors = new Set<string>();
         for (const j of jobs) {
           let result: string;
           if (j.fixed !== undefined) {
@@ -5946,7 +5961,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               did.push(tried[tried.length - 1]);
               failsInRow++;
               // R86 item 3: 3 mistakes in a row ask the user (buttons) instead of a nudge the model ignores.
-              if (mistakes.add(j.argError ? 'invalid_tool_call' : 'tool_failed', `${j.c.name}: ${why}`)) mistakeHit = true;
+              const waitForJob = String(why).includes(STILL_MAKING);
+              const again = stepErrors.has(`${j.c.name}|${why}`);
+              stepErrors.add(`${j.c.name}|${why}`);
+              if (waitForJob || again) {
+                if (!again) nudges.push('Nothing went wrong: your pictures are still being made and checked. Do not call make_pictures now — write your answer; you get the result as soon as the job is done.');
+              } else if (mistakes.add(j.argError ? 'invalid_tool_call' : 'tool_failed', `${j.c.name}: ${why}`)) mistakeHit = true;
               else if (toolByName.has('todo')) nudges.push(`That step failed (${j.c.name}). Add a step to your to-do list to fix it or to try another way, then carry on.`);
             }
           }

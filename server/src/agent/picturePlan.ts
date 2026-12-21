@@ -482,8 +482,14 @@ export function namedSubjects(request: string): string[] {
   return out;
 }
 
+/** R139: the names that only start a sentence ("Oké I want…"): capitalized anyway, so maybe no name at all. */
+export function sentenceStartNames(request: string): string[] {
+  const found = namesIn(request);
+  return found.filter((f) => f.start && !found.some((x) => !x.start && x.name === f.name)).map((f) => f.name);
+}
+
 function namesIn(request: string): { name: string; start: boolean }[] {
-  const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No|Check|Online|ComfyUI|Comfy|LoRA|Lora|Loras|LoRAs|WAI|Wai|Flux|FLUX|Illustrious|Pony|SDXL|Ask|Hey|If|Tell|Website|Site|NSFW|SFW|Nude|Naked|Sexy|Hentai|Lewd|Erotic|Explicit|Uncensored|Realistic|Photorealistic|Photo|Anime|Cartoon|Picture|Pictures|Image|Images|Generate|Render|Paint|Cute|Another|Again|More)$/i;
+  const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|Oké|Okey|Oke|Continue|Retry|Stop|Sure|Thanks|Thank|Sorry|Wait|Send|Find|Search|Try|Keep|Doe|Ga|Ja|Nee|Probeer|Zoek|Stuur|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No|Check|Online|ComfyUI|Comfy|LoRA|Lora|Loras|LoRAs|WAI|Wai|Flux|FLUX|Illustrious|Pony|SDXL|Ask|Hey|If|Tell|Website|Site|NSFW|SFW|Nude|Naked|Sexy|Hentai|Lewd|Erotic|Explicit|Uncensored|Realistic|Photorealistic|Photo|Anime|Cartoon|Picture|Pictures|Image|Images|Generate|Render|Paint|Cute|Another|Again|More)$/i;
   // R78: a contraction is a plain word ("We've", "I'd", "Let's", "Don't"): "We've" became the character of a Snorlax.
   const plain = (w: string) => w.toLowerCase().replace(/['’]s$/, '');
   const common = (w: string) => skip.test(w) || /['’](?:ve|d|ll|re|m|t)$/i.test(w) || STOP.has(plain(w)) || NOT_A_NAME.has(plain(w));

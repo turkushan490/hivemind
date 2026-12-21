@@ -390,7 +390,7 @@ export async function makeImages(o: {
               }
               continue;
             }
-            if (h.status?.status_str === 'error') throw new Error(`ComfyUI failed on picture ${i + 1}: ${JSON.stringify(h.status.messages ?? '').slice(-400)}`);
+            if (h.status?.status_str === 'error') throw new Error(`ComfyUI failed on picture ${i + 1}: ${comfyError(h.status.messages)}`);
             files = Object.values(h.outputs ?? {}).flatMap((x) => x.images ?? []);
             if (files.length) {
               times = comfyTimes(h.status?.messages);
@@ -423,6 +423,19 @@ export async function makeImages(o: {
     { signal: o.signal, label: 'Chat pictures', model: 'comfyui' },
   ).finally(() => clearInterval(lockTick));
   return made;
+}
+
+/**
+ * R139: the real reason from ComfyUI's history messages. The last 400 characters of the raw JSON were the negative
+ * prompt ("nude, naked, sexual…"), so the agent took a crashed GPU for a content filter (2026-12-21).
+ */
+export function comfyError(messages: unknown): string {
+  const list = Array.isArray(messages) ? messages : [];
+  const err = list.find((m) => Array.isArray(m) && m[0] === 'execution_error')?.[1] as { exception_message?: string; exception_type?: string; node_type?: string } | undefined;
+  const why = String(err?.exception_message ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (!why && !err?.exception_type) return 'ComfyUI gave no reason (see its log)';
+  const gpu = /cuda|out of memory|fault failed|device|gpu/i.test(`${why} ${err?.exception_type ?? ''}`) ? ' — a graphics card problem, not the prompt and not a content filter' : '';
+  return `${why || err?.exception_type}${err?.node_type ? ` (in ${err.node_type})` : ''}${gpu}`;
 }
 
 /** When ComfyUI started and ended a job, from its history messages ([["execution_start", {timestamp}], …]). */

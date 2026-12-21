@@ -2,7 +2,7 @@
 // established character stays the subject when a message does not name anyone new ("now on a street"), and a scene
 // ("boy holding hand, street scene") is never a reference search. Pure, so it is easy to test.
 import type { PictureStyle } from './chatImages.js';
-import { familyOf, loraSubject, matchLoras, namedSubjects, type LoraEntry } from './picturePlan.js';
+import { familyOf, loraSubject, matchLoras, namedSubjects, sentenceStartNames, type LoraEntry } from './picturePlan.js';
 import type { CommonTag } from './pictureVerdict.js';
 
 const short = (n: string) => n.split(/[\\/]/).pop()!;
@@ -32,10 +32,17 @@ export function sameName(a: string, b: string): boolean {
  * (oldest first). A message that names nobody keeps the last named character(s) of the chat; a message that names a
  * new one next to the established one ("add Sophocles holding Snorlax's hand") gets both; a message that names only a
  * new one replaces it.
+ *
+ * R139: `prompts` = what the pictures will really show. A word that is only capitalized because it starts a sentence
+ * must be named there too: "Oké I want 4 images of nidoking" fetched references of "Oké" (food packaging), and 40+
+ * right Nidokings failed on "missing food focus" (2026-12-21).
  */
-export function chatSubjects(text: string, earlier: string[], loraNames: string[] = []): string[] {
+export function chatSubjects(text: string, earlier: string[], loraNames: string[] = [], prompts = ''): string[] {
+  const shown = key(prompts);
+  const promptNames = prompts ? namedSubjects(prompts) : [];
   const named = (t: string) => {
-    const n = namedSubjects(t);
+    const unsure = promptNames.length ? sentenceStartNames(t) : [];
+    const n = namedSubjects(t).filter((x) => !unsure.includes(x) || ` ${shown} `.includes(` ${key(x)} `));
     if (n.length) return n;
     const l = loraSubject(t, loraNames);
     return l ? [l] : [];

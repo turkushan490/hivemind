@@ -152,6 +152,17 @@ export const lockedLoraVisible = (name: string) => {
   return /^HiveMind\//i.test(n) && !/^HiveMind\/Hidden\//i.test(n);
 };
 
+/**
+ * R139: the name ComfyUI really lists a fetched LoRA under, when this chat may use it. LoRA Manager also says "already
+ * exists" for a file in another folder: the made-up name then broke the picture. Undefined: not usable here.
+ */
+export function usableLoraName(name: string, listed: string[], visible: (n: string) => boolean): string | undefined {
+  const norm = (n: string) => n.replace(/\\/g, '/').toLowerCase();
+  const base = (n: string) => norm(n).split('/').pop();
+  const ok = listed.filter(visible);
+  return ok.find((n) => norm(n) === norm(name)) ?? ok.find((n) => base(n) === base(name));
+}
+
 interface LmOpts {
   fetch?: Fetch;
   signal?: AbortSignal;

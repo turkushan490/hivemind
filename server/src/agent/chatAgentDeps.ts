@@ -38,7 +38,7 @@ import { onlineInfo, typeTagsOf } from '../services/modelTypeTags.js';
 import { byModel, getBench } from './modelBench.js';
 import { baseUrlOf, comfyQueue, comfyQueueWhy, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
 import { sameModel } from '../events/runs.js';
-import { findAndDownloadLora } from './loraDownload.js';
+import { findAndDownloadLora, usableLoraName, type DownloadedLora } from './loraDownload.js';
 import { forLock } from './picturePlan.js';
 import { loraCardFor, loraLocked } from './loraCardStore.js';
 import { matchLoras } from './picturePlan.js';
@@ -48,6 +48,19 @@ import { chatTools, projectInScope } from './chatTools.js';
 import { fileProgressStore } from '../services/chatProgress.js';
 
 const userById = (id: string): User | undefined => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as User | undefined;
+/**
+ * R139: a fetched LoRA counts as installed only when ComfyUI lists it and this chat may use it ("Installed" was said of
+ * one a normal chat never sees, 2026-12-21). The message never names a hidden file.
+ */
+async function usable(ownerId: string, unlocked: boolean, got: DownloadedLora | undefined): Promise<DownloadedLora | undefined> {
+  if (!got) return undefined;
+  const listed = await listImageModels(need(ownerId), getChatModelSettings(ownerId).images.providerId).catch(() => undefined);
+  if (!listed) return got;
+  const name = usableLoraName(got.name, listed.loras, (n) => unlocked || !loraLocked(ownerId, n));
+  if (!name) throw new Error(`A LoRA was found (${got.page}) but it is not ready for this chat: it is still downloading, or it is not among the LoRAs normal chats may use (the user can change that on the Models page). Go on without it and say so.`);
+  return { ...got, name };
+}
+
 const need = (id: string): User => {
   const u = userById(id);
   if (!u) throw new Error(`Unknown owner "${id}"`);
@@ -829,11 +842,13 @@ export function defaultChatDeps(): ChatAgentDeps {
           const providerId = getChatModelSettings(o.ownerId).images.providerId;
           // An installed LoRA that fits is used first — never a download of what is already there (it found
           // Gengar_Pokemon-000006 and still tried to install a new one).
-          const cat = await loraEntries(user, providerId, x.subject).catch(() => undefined);
+          // R139: only the ones this chat may use: a hidden one was called "installed" and then never found.
+          const all = await loraEntries(user, providerId, x.subject).catch(() => undefined);
+          const cat = all && { ...all, loras: all.loras.filter((l) => o.chat.lock === 'unlocked' || !loraLocked(o.ownerId, l.name)) };
           const have = cat ? matchLoras(x.subject, cat.loras)[0] : undefined;
           if (have) return { name: have.lora.name, page: '', sizeBytes: 0, triggers: have.lora.triggers, family: have.lora.family, source: 'installed' as const };
           // Only through ComfyUI's own API (LoRA Manager), into loras/HiveMind/ — HiveMind has no ComfyUI folder.
-          return findAndDownloadLora({ subject: x.subject, family: x.family ?? 'illustrious', comfyUrl: baseUrlOf(providerId), sfw: o.chat.lock !== 'unlocked', hfToken: hfToken(), civitaiKey: civitaiKey(o.ownerId), signal: x.signal });
+          return usable(o.ownerId, o.chat.lock === 'unlocked', await findAndDownloadLora({ subject: x.subject, family: x.family ?? 'illustrious', comfyUrl: baseUrlOf(providerId), sfw: o.chat.lock !== 'unlocked', hfToken: hfToken(), civitaiKey: civitaiKey(o.ownerId), signal: x.signal }));
         },
       }),
     progress: fileProgressStore(),
@@ -907,8 +922,8 @@ export function defaultChatDeps(): ChatAgentDeps {
       await freeComfy(id);
     },
     // Only through ComfyUI's own API (its LoRA Manager extension), into loras/HiveMind/ — never a folder path.
-    downloadLora: (ownerId, o) =>
-      findAndDownloadLora({ subject: o.subject, family: o.family, comfyUrl: baseUrlOf(getChatModelSettings(ownerId).images.providerId), sfw: o.sfw, hfToken: hfToken(), civitaiKey: civitaiKey(ownerId), signal: o.signal }),
+    downloadLora: async (ownerId, o) =>
+      usable(ownerId, !o.sfw, await findAndDownloadLora({ subject: o.subject, family: o.family, comfyUrl: baseUrlOf(getChatModelSettings(ownerId).images.providerId), sfw: o.sfw, hfToken: hfToken(), civitaiKey: civitaiKey(ownerId), signal: o.signal })),
     makeImages: (o) =>
       makeImages({
         user: need(o.ownerId),

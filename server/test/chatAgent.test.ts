@@ -2086,6 +2086,21 @@ describe('chat agent — understanding and open-ended steps', () => {
     expect(done(evs).message.text).toContain('I got stuck');
   });
 
+  it('R139: "your pictures are still being made" is no mistake, and one step with the same error 3 times is one', async () => {
+    const go = async (error: string) => {
+      let n = 0;
+      const stream: ChatAgentDeps['stream'] = async function* (_o, id, req) {
+        if (id === 'p/plan') yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+        else if (req.tools?.length && n++ === 0) for (const i of [0, 1, 2]) yield { type: 'tool_call', index: i, id: `c${i}`, name: 'write_file', arguments: `{"path":"a${i}.html"}` };
+        else yield { type: 'token', text: 'All fine now.' };
+        yield { type: 'done' };
+      };
+      const tool: AgentTool[] = [{ def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } }, label: () => 'Writing', run: async () => { throw new Error(error); } }];
+      return turn('build a site', deps({ stream, tools: () => tool }));
+    };
+    for (const error of ['job2 is still making the pictures of this request — do NOT start another picture job.', 'disk full'])
+      expect((await go(error)).some((e) => e.type === 'watch' && /mistakes in a row/.test(e.note))).toBe(false);
+  });
   it('a slow planner never leaves the user waiting in silence: the keyword plan goes ahead', async () => {
     const m = fakeModels();
     const stream: ChatAgentDeps['stream'] = async function* (o, id, req, sig) {

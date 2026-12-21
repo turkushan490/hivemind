@@ -27,7 +27,7 @@ import { givenWhyText, pictureChoice, referenceName, sameModel, type GivenWhy, t
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
-import { doneWhat, SUPERVISOR_IDLE_MS, supervise, supervisorLine, supervisorModels, supervisorPush, todoContractOk, type SupervisorVerdict } from './supervisor.js';
+import { DIAGNOSE_AND_FIX, doneWhat, SUPERVISOR_IDLE_MS, supervise, supervisorLine, supervisorModels, supervisorPush, todoContractOk, type SupervisorVerdict } from './supervisor.js';
 import { chatRules, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
 import { askedLook, bestPref, chosenLook, isDisliked, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
 import { askAfterPictures, askAnswer, onlyTheAnswer, prefFromVote, reasonWords, voteNote, WHY_QUESTION, whyButtons } from './pictureVotes.js';
@@ -2224,10 +2224,27 @@ export function stuckChoice(plan: StuckPlan | undefined, text: string, cont: boo
   return plan.options.find((o) => o.label.toLowerCase() === t) ?? (cont ? plan.options[0] : undefined);
 }
 
-/** The buttons when a turn could not finish: go on, go on without the part that blocks, or stop. */
-export function stuckChoices(leftOver: string): string[] {
-  const jobs = /job\d|picture/i.test(leftOver);
-  return ['Keep going', jobs ? 'Skip the pictures for now and finish the rest' : 'Do the most important part first', 'Stop here and tell me what you have'];
+export const MAX_SUPERVISOR_PUSHES = 3;
+
+/**
+ * The options when a turn could not finish, each with what the next turn must really do (stuckChoice applies it).
+ * First: find out why and fix it. "Keep going" only where going on is the fix (out of steps, jobs still running).
+ * Never "skip the pictures" when the pictures ARE the task (2026-12-21: a useless option on a picture request).
+ */
+export function recoveryPlan(o: { step: number; tried: string[]; leftOver: string; picturesAreTheGoal?: boolean }): StuckPlan {
+  const options: StuckPlan['options'] = [{ label: 'Find out why and fix it', do: DIAGNOSE_AND_FIX }];
+  if (/ran out of steps|still running|were still running|was still running|not looked at yet/i.test(o.leftOver))
+    options.push({ label: 'Keep going', do: 'Go on from where it stopped: look at what is already done (tool results, finished jobs) and do only what is still left.' });
+  else if (!o.picturesAreTheGoal && /job\d|picture/i.test(o.leftOver))
+    options.push({ label: 'Do it without pictures', do: 'Leave the pictures out, finish everything else, then say plainly that the pictures were skipped and why.' });
+  else options.push({ label: 'Try a different way', do: `Do not repeat what was tried (${o.tried.slice(-4).join('; ') || 'nothing yet'}). Pick a clearly different approach (another model, another tool, simpler steps) and do it with real tool calls.` });
+  options.push({ label: 'Stop here and tell me what you have', do: 'Do not call tools. Write what is finished (only what the tool results show) and what is still left.' });
+  return { step: o.step, tried: o.tried.slice(-6), cause: o.leftOver.slice(0, 300), options };
+}
+
+/** The button labels when a turn could not finish (see recoveryPlan). */
+export function stuckChoices(leftOver: string, picturesAreTheGoal = false): string[] {
+  return recoveryPlan({ step: 0, tried: [], leftOver, picturesAreTheGoal }).options.map((o) => o.label);
 }
 
 /** Whether a message looks dictated: long, with almost no punctuation. */
@@ -5012,6 +5029,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const did: string[] = [];
       const supModels = supervisorModels(settings, lock);
       let supPushes = 0;
+      // Tool steps done when the supervisor last pushed: a new push only when the last one led to real work.
+      let triedAtPush = 0;
       let supIdleLooks = 0;
       let lastProgressAt = Date.now();
       const supExpected = [
@@ -5040,7 +5059,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // The step budget follows the plan: once the to-do list is there, its open steps plus a small margin (extended
       // when steps are added, e.g. to fix a failed one). maxSteps stays only the safety cap, never shown.
       let todoSig = '';
+      let stepsRun = 0;
       for (let step = 1; step <= limit; step++) {
+        stepsRun = step;
         const sig = todo.items.map((i) => i.status).join(',');
         if (todo.items.length && sig !== todoSig) {
           todoSig = sig;
@@ -5714,13 +5735,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
           const res = r ?? { model: '', ms: 0 };
           if (v && !v.done) {
-            if (supPushes < 1 && roomForMore(step)) {
-              supPushes++;
+            // Up to 3 pushes: the 2nd and 3rd make it find out WHY and fix it itself (never stop and wait on the user for
+            // what it can look up). A push it answered with no tool call at all ends the pushing (no endless loop), and a
+            // real question for the user (which project, which file) goes to the user after the first push. A later push
+            // needs room for 2 more steps (the work + the answer), or it would end on an empty answer with no question.
+            if (supPushes < MAX_SUPERVISOR_PUSHES && (supPushes === 0 || (tried.length > triedAtPush && !v.askUser && step + 2 <= maxSteps + 4)) && roomForMore(step)) {
+              const round = supPushes++;
+              triedAtPush = tried.length;
               yield { type: 'supervisor', ok: false, note: supervisorLine({ ...res, verdict: v }, { pushed: true }), model: res.model, ms: res.ms };
               yield { type: 'watch', level: 'warn', note: `Supervisor: not done (${(v.missing.join(', ') || v.next).slice(0, 200)}) — told the agent what to do now` };
-              convo = [...convo, { role: 'assistant', content: stepText }, { role: 'user', content: supervisorPush(v) }];
+              convo = [...convo, { role: 'assistant', content: stepText }, { role: 'user', content: supervisorPush(v, round) }];
               answer = answer.slice(0, answer.length - stepText.length);
-              yield { type: 'redo', note: 'the supervisor says it is not done yet — doing the rest now' };
+              yield { type: 'redo', note: round ? 'still not done — finding out why and fixing it' : 'the supervisor says it is not done yet — doing the rest now' };
               if (answer) yield { type: 'token', text: answer };
               continue;
             }
@@ -6068,8 +6094,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           stuckButtons = GPU_CHOICES;
           yield { type: 'ask', question: GPU_QUESTION, buttons: stuckButtons };
         } else {
-          stuckButtons = stuckPlan ? stuckPlan.options.map((o) => o.label) : wrote ? await nameVagueModels(wrote.options) : stuckChoices(leftOver);
-          yield { type: 'ask', question: wrote ? '' : (supervisorAsk ?? stuckQuestion ?? `I got stuck: ${leftOver}. How should I go on?`), buttons: stuckButtons };
+          if (!stuckPlan && !wrote) stuckPlan = recoveryPlan({ step: stepsRun, tried, leftOver, picturesAreTheGoal: picturesAsked });
+          stuckButtons = stuckPlan ? stuckPlan.options.map((o) => o.label) : await nameVagueModels(wrote!.options);
+          const tries = supPushes ? ` after ${supPushes + 1} tries` : '';
+          yield { type: 'ask', question: wrote ? '' : (supervisorAsk ?? stuckQuestion ?? `Not done${tries}: ${leftOver}. What should I do?`), buttons: stuckButtons };
         }
       }
       {

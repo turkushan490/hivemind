@@ -208,8 +208,18 @@ export function supervisorLine(r: SupervisorResult, o: { what?: string; pushed?:
 }
 
 /** The push the agent gets when the supervisor says it is not done. */
-export function supervisorPush(v: SupervisorVerdict): string {
+/**
+ * What "find out why and fix it" means: look at the real errors, use what IS there instead of waiting for what is not,
+ * read a typo as what was meant, then do the work. (2026-12-21: it stopped on "a model or LoRA supporting 'cloarpainting'
+ * style" and asked the user, instead of using an installed model with the style in the prompt words.)
+ */
+export const DIAGNOSE_AND_FIX =
+  'First find out WHY it is not done: re-read your latest tool results and errors. If something you wanted does not exist (a model, LoRA, style, file or setting), look up what IS available (list_image_models, list_files, …) and use the closest match — for a picture style, put the style into the prompt words with an installed model instead of waiting for a LoRA. Read a likely typo as what was meant (e.g. "cloarpainting" = "colour painting"). Then finish the task with real tool calls. Never repeat a call that already failed the same way, and do not ask the user what you can find out yourself.';
+
+/** The push when the supervisor says "not done". Round 0 asks for the missing work; later rounds make it diagnose first. */
+export function supervisorPush(v: SupervisorVerdict, round = 0): string {
   const miss = v.missing.length ? ` Missing: ${v.missing.join('; ')}.` : '';
+  if (round > 0) return `Supervisor: still not done after ${round + 1} tries.${miss} ${DIAGNOSE_AND_FIX} Close or drop every open to-do step (say why for a dropped one).`;
   return `Supervisor: the goal is not done yet.${miss} Do this now with real tool calls: ${v.next || 'finish what is missing'}. If you cannot, say plainly what is missing and why. Close or drop every open to-do step (say why for a dropped one).`;
 }
 

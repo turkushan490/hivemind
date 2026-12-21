@@ -34,10 +34,11 @@ const sup = (evs: ChatEvent[]) => evs.filter((e): e is Extract<ChatEvent, { type
 const done = (evs: ChatEvent[]) => (evs.find((e) => e.type === 'done') as Extract<ChatEvent, { type: 'done' }>).message;
 
 /** The planner, an agent that lists the projects then answers, and a supervisor that answers `verdicts` in turn. */
-function fake(verdicts: (string | 'hang')[], o: { agentAnswers?: string[] } = {}) {
+function fake(verdicts: (string | 'hang')[], o: { agentAnswers?: string[]; toolEveryTime?: boolean } = {}) {
   let supCalls = 0;
   let agentCalls = 0;
   const supReqs: ChatRequest[] = [];
+  const agentReqs: ChatRequest[] = [];
   const answers = o.agentAnswers ?? ['You have 2 projects: Gengar site and Fox game.'];
   const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req: ChatRequest, signal) {
     if (modelId === 'p/plan') yield { type: 'token', text: '{"level":"normal","action":"answer","intents":["list"],"steps":["list the projects"],"why":"list"}' };
@@ -51,12 +52,13 @@ function fake(verdicts: (string | 'hang')[], o: { agentAnswers?: string[] } = {}
       yield { type: 'token', text: v };
     } else if (req.tools?.length) {
       agentCalls++;
-      if (agentCalls === 1) yield { type: 'tool_call', index: 0, id: 't1', name: 'list_projects', arguments: '{}' };
+      agentReqs.push(req);
+      if (agentCalls === 1 || (o.toolEveryTime && agentCalls % 2 === 1)) yield { type: 'tool_call', index: 0, id: `t${agentCalls}`, name: 'list_projects', arguments: agentCalls === 1 ? '{}' : `{"page":${agentCalls}}` };
       else yield { type: 'token', text: answers[Math.min(agentCalls - 2, answers.length - 1)] };
     } else yield { type: 'token', text: '{"ok":true,"problems":[]}' };
     yield { type: 'done' };
   };
-  return { stream, supReqs, calls: () => ({ sup: supCalls, agent: agentCalls }) };
+  return { stream, supReqs, agentReqs, calls: () => ({ sup: supCalls, agent: agentCalls }) };
 }
 
 describe('R82 supervisor — parsing and calling', () => {
@@ -178,6 +180,31 @@ describe('R82 supervisor — in a turn (fake supervisor model)', () => {
     expect(ask?.question).toBe('Which project do you want the link of?');
     expect(ask?.buttons.length).toBeGreaterThan(0);
     expect(sup(evs).pop()?.note).toMatch(/asking you/);
+  });
+
+  it('still not done after it worked on it: it finds out why and fixes it itself (up to 3 pushes), then useful buttons', async () => {
+    // 2026-12-21: it stopped after one push on "a model or LoRA supporting 'cloarpainting' style" and waited on the user.
+    const f = fake(['{"done":false,"missing":["pictures in the cloarpainting style"],"next":"make the pictures"}'], {
+      toolEveryTime: true,
+      agentAnswers: ['Looked at the styles.', '-', 'Tried the closest model.', '-', 'Checked the errors again.', '-', 'No colour-painting model here.', '-', 'Still no match.'],
+    });
+    const evs = await run('list my projects', { stream: f.stream });
+    expect(f.calls().sup).toBeGreaterThanOrEqual(3);
+    const pushes = [...new Set(f.agentReqs.flatMap((r) => r.messages.map((m) => String(m.content ?? ''))).filter((t) => t.startsWith('Supervisor:')))];
+    expect(pushes.length).toBeGreaterThanOrEqual(2); // the 3rd only when the step budget has room
+    expect(pushes[0]).not.toMatch(/find out WHY/);
+    expect(pushes[1]).toMatch(/still not done after 2 tries.*find out WHY.*closest match/s);
+    const ask = evs.filter((e): e is Extract<ChatEvent, { type: 'ask' }> => e.type === 'ask').pop();
+    expect(ask?.question).toMatch(/^Not done after [2-4] tries: pictures in the cloarpainting style/);
+    // The task is not a picture task here, so leaving the pictures out is a real option (never when pictures ARE the task).
+    expect(ask?.buttons).toEqual(['Find out why and fix it', 'Do it without pictures', 'Stop here and tell me what you have']);
+    expect(done(evs).meta?.stuckPlan?.options[0].do).toMatch(/use the closest match/);
+  });
+
+  it('a push answered without any tool call ends the pushing (no endless loop)', async () => {
+    const f = fake(['{"done":false,"missing":["x"],"next":"y"}']);
+    await run('list my projects', { stream: f.stream });
+    expect(f.calls().sup).toBe(2);
   });
 
   it('timeout: never blocks — the code checks decide and the turn ends normally', async () => {

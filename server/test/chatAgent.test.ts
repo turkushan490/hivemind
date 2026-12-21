@@ -1900,12 +1900,16 @@ describe('chat agent — talks with the user', () => {
     const tools: AgentTool[] = [{ def: { type: 'function', function: { name: 'write_file', parameters: { type: 'object', properties: {} } } }, label: () => 'Writing a.html', run: async () => ({ text: 'Wrote it' }) }];
     const evs = await turn('fix the website menu', deps({ stream, tools: () => tools }));
     const ask = evs.find((e) => e.type === 'ask') as Extract<ChatEvent, { type: 'ask' }>;
-    expect(ask.question).toMatch(/^I got stuck: /);
-    expect(ask.buttons[0]).toBe('Keep going');
+    expect(ask.question).toMatch(/^Not done: /);
+    expect(ask.buttons[0]).toBe('Find out why and fix it');
     const message = done(evs).message;
     expect(message.meta?.buttons).toEqual(ask.buttons);
     expect(turnUnfinished({ ...message, events: evs })).toMatch(/^It stopped with work left/);
-    expect(stuckChoices('job1 still ran')).toContain('Skip the pictures for now and finish the rest');
+    // Pictures that are the task itself are never "skipped"; a side picture can be left out; going on only where it helps.
+    expect(stuckChoices('no picture was made', true)).toEqual(['Find out why and fix it', 'Try a different way', 'Stop here and tell me what you have']);
+    expect(stuckChoices('picture 2 failed')).toContain('Do it without pictures');
+    expect(stuckChoices('job1 was still running')).toContain('Keep going');
+    expect(message.meta?.stuckPlan?.options[0].do).toMatch(/find out WHY/);
   });
 });
 

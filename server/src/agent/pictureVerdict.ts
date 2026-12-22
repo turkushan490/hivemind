@@ -38,9 +38,12 @@ export function hasOthers(text: string | undefined): boolean {
   return /\b(?:with|and|met|en|next to|naast|beside)\s+(?:a |an |the |de |het |een )?[A-Z][a-z]{2,}/.test(text ?? '') && !/^(?:[A-Z][a-z]+ ){0,2}(?:style|colou?rs?|background)\b/.test(text ?? '');
 }
 
+/** R141: what a product photo or advert shares ("still life", "food focus", "product placement"): never a character's look. */
+const THING = /^(?:still_life|food|food_\w+|\w+_focus|product_\w+|ad|can|soda_can|bottle|package|packaging|label|brand_name_imitation|logo_parody|\w+_parody|no_\w+)$/;
+
 /** R71: the reference tags a new picture must have: what the character looks like, never the scene of the references. */
 export function characterTags(common: CommonTag[], o: { others?: boolean } = {}): CommonTag[] {
-  return common.filter((t) => t.character || (!isSceneTag(t.tag) && !isStyleTag(t.tag) && (!isCountTag(t.tag) || (!o.others && (t.tag === 'solo' || t.tag === 'no_humans')))));
+  return common.filter((t) => t.character || (!isSceneTag(t.tag) && !isStyleTag(t.tag) && (!THING.test(t.tag) || t.tag === 'no_humans') && (!isCountTag(t.tag) || (!o.others && (t.tag === 'solo' || t.tag === 'no_humans')))));
 }
 
 /**

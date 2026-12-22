@@ -236,6 +236,27 @@ export function asksNewWork(text: string): boolean {
   return NEW_WORK.test(rest);
 }
 
+/** Words a message that ONLY asks to see pictures is made of (English + Dutch, with the usual filler). */
+const ONLY_SHOW = new Set(
+  (
+    'list overview show showing give gimme send see get have has had want wanna need look looking view display open pull bring let lets let\'s me my i we us you your it them they he that this these those the a an of from in on at to for and or with so as is are ar was were be been do did does done can could would will please pls plz just only now right here there again? ok okay oke oké hey hi yo bro dude thanks thank all any every both which what one ones that\'s are\'t not n\'t yet already ever ' +
+    'made make? created generated drawn rendered came turned out good best closest highest passed nice ok great well worked okay bad wrong ugly picture pictures image images photo photos pic pics img imgs far till until up chat score percentage percent % ' +
+    'lijst overzicht toon laat zien zie geef stuur mij mijn ik wil graag alle allemaal welke wat de het een die dat deze dit van uit en of tot nu toe je jij jou jouw u hebt heb heeft hebben is zijn waren was gemaakt goed goede beste hoogste gelukt gelukte goedgekeurd goedgekeurde afbeelding afbeeldingen plaatje plaatjes foto foto\'s even eens maar alleen niet slechte foute al er aan kan kun mag alsjeblieft aub'
+  )
+    .split(/\s+/)
+    .map((w) => w.replace(/\?$/, '')),
+);
+
+/**
+ * The words of a message that are about something else than seeing pictures. "wy is there food in back of image ? give me
+ * promp u made ?" was answered with the pictures four times (2026-12-22): a list of words that STOP the shortcut never
+ * knows every typo, so a word it does not know stops it.
+ */
+export function otherWords(text: string): string[] {
+  const t = plainYou(text.toLowerCase()).replace(/\b(?:make|create|maak)(?: me)?(?: an?| the| een)? (?:list|overview|lijst|overzicht)\b/g, ' ');
+  return (t.match(/[\p{L}\d%][\p{L}\d'%-]*/gu) ?? []).filter((w) => !ONLY_SHOW.has(w) && !/^(?:you|we|i|they)'(?:ve|re|d|ll)$/.test(w));
+}
+
 /** All, only the good ones, or the best one ("not good" is not "good"). */
 export function showKind(text: string): ShowKind {
   if (/\b(best|closest|highest|beste|hoogste)\b/i.test(text)) return 'best';
@@ -248,7 +269,7 @@ export function showKind(text: string): ShowKind {
  */
 export function showPicturesAsk(text: string): ShowKind | undefined {
   const t = plainYou(text.trim());
-  if (!t || t.length > 300 || !SHOW_WORD.test(t) || asksNewWork(t)) return undefined;
+  if (!t || t.length > 300 || !SHOW_WORD.test(t) || asksNewWork(t) || otherWords(t).length) return undefined;
   const kind = showKind(t);
   const best = kind === 'best';
   const good = kind === 'good';

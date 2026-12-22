@@ -42,6 +42,9 @@ describe('R140: pictures that exist are shown, never made again', () => {
     'we have a cat, give me a picture of it',
     'Oké I want you to make 4 images of nidoking do a online search for nidoking lora',
     'What is the best model for coding?',
+    'wy is there food in back of image ? give me promp u made ?',
+    'the images you made have food in them, how come',
+    'which of the images you made has the blue horn',
   ])('new or other work: %s', (t) => expect(showPicturesAsk(t)).toBeUndefined());
 
   it('the good ones, with the best named', () => {

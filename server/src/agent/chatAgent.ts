@@ -17,7 +17,8 @@ import { NEEDS, TASKS, catalogTable, modelDetails, pickForTask, pickNote, planCh
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
 import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished, votesOf } from '@hivemind/shared';
-import { asksNewWork, closingFacts, closingPrompt, dropFalseRefusal, endsWithWrapUp, finishClosing, showKind, shownPictures, showPicturesAsk, type ShowKind } from './pictureClosing.js';
+import { asksNewWork, closingFacts, closingPrompt, dropFalseRefusal, endsWithWrapUp, finishClosing, otherWords, showKind, shownPictures, showPicturesAsk, type ShowKind } from './pictureClosing.js';
+import { strayNote, strayTags, withoutStray } from './strayTags.js';
 import { reasonOf } from './chatTools.js';
 import { characterLoras, chatSubjects, forSubject, sceneQuery } from './subjects.js';
 import { checkpointFor, droppedCharacters, findModel, isPhotoModel, latestNamedModel, loraSubject, mainFamily, modelNamedIn, namedSubject, namedSubjects, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
@@ -765,6 +766,26 @@ export const SELF_WORK = /\b(check|verify|test|find out|look (?:it )?up|look at|
 /** Whether the user says NOT to make pictures ("don't make image yet, only update the prompt"). */
 export const saysNoPictures = (text: string) => NO_PICTURES.test(text) || promptOnlyAsk(text);
 
+/** "promp", "promt", "promtp": the word prompt as it is typed in a hurry. */
+export const promptTypos = (t: string) => t.replace(/\bpro(?:mp|mt|mtp|pmt|ompt)(s?)\b/gi, 'prompt$1');
+
+/**
+ * R142: "give me the prompt you made": the picture list in the rules cuts prompts at 120 characters, so the model made
+ * one up. The exact ones: of the pictures named, else of the ones just shown, else of the newest.
+ */
+export function exactPrompts(text: string, pics: ChatPicture[], last: ChatEvent[] = []): string {
+  if (!/\bprompts?\b/i.test(promptTypos(text))) return '';
+  const known = pics.filter((p) => p.prompt);
+  if (!known.length) return '';
+  const named = [...text.matchAll(/(?:#|\b(?:picture|image|pic|afbeelding|plaatje)\s+#?)(\d+)\b/gi)].map((m) => Number(m[1]));
+  const shown = last.flatMap((e) => (e.type === 'gallery' ? e.gallery.rows.map((r) => r.n) : []));
+  const pick = [named, shown.length <= 4 ? shown : []].map((ns) => known.filter((p) => ns.includes(p.n))).find((x) => x.length) ?? known.slice(-1);
+  return `\n\nEXACT PROMPTS the pictures were made with (when the user asks for the prompt, give it word for word in a code block, with the picture number; never write a new one or shorten it):\n${pick
+    .slice(-4)
+    .map((p) => `Picture ${p.n}: ${p.prompt}`)
+    .join('\n')}`;
+}
+
 /** Asks for a written prompt: "make a prompt for a video", "I want a video prompt", "schrijf een prompt". */
 const PROMPT_ASK = /\b(make|write|create|give|send|show|tell|stuur|toon|generate|draft|prepare|need|want|like|maak|schrijf|geef|genereer|wil)\b[^.?!\n]{0,80}\bprompts?\b(?!\s+(?:skill|node|page|tab|box|field))/i;
 /** A prompt that exists already is put to work: "use this prompt", "make a picture with my prompt". */
@@ -780,7 +801,8 @@ const MAKE_PICTURE = /\b(make|generate|create|draw|render|paint|produce|give|maa
  * perfect prompt in an .md file and then ended "Stuck — pictures still missing" (2026-12-19). False as soon as the
  * message also asks for the picture itself.
  */
-export function promptOnlyAsk(text: string): boolean {
+export function promptOnlyAsk(raw: string): boolean {
+  const text = promptTypos(raw);
   if (!PROMPT_ASK.test(text) || USES_PROMPT.test(text) || THEN_MAKE.test(text) || PROMPT_AND_PICTURE.test(text)) return false;
   for (const m of text.matchAll(MAKE_PICTURE)) {
     // "make a prompt for an image", "make an image prompt": the prompt is what is made.
@@ -2743,6 +2765,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     let picturePaths = input.message.images ?? [];
     if (!picturePaths.length) picturePaths = [...input.history].reverse().find((m) => m.role === 'user' && m.images?.length)?.images ?? [];
     const pictures = picturePaths.length && deps.pictures ? deps.pictures(ownerId, picturePaths.slice(0, 4)) : [];
+    // R141: words from references of the wrong thing ("food focus") are no part of what the user asked.
+    const stray = strayTags(input.history as Parameters<typeof strayTags>[0], input.message.text);
     const chatPictures = picturesMadeIn(input.history);
     // R34: the good pictures this chat already has ("make it six" counts them).
     const chatGood = goodChatPictures(input.history);
@@ -2980,7 +3004,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       plan = fallback;
     }
     // R140: said in other words, but the planner read it as "show what is there": shown, unless new work is asked too.
-    if (plan.show && !cont && !input.job && !asked && chatPictures.length && !asksNewWork(text)) {
+    if (plan.show && !cont && !input.job && !asked && chatPictures.length && !asksNewWork(text) && otherWords(text).length <= 2) {
       const evs = showExisting(showKind(text));
       if (evs.length) {
         yield* evs;
@@ -4419,6 +4443,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             // prompt of the picture it replaces comes first.
             const oldPrompt = redoN ? chatPictures.find((x) => x.n === redoN)?.prompt : undefined;
             if (oldPrompt) prompts.splice(0, prompts.length, ...prompts.map((p) => remakePrompt(oldPrompt, p)));
+            if (stray.length) {
+              const clean = prompts.map((p) => withoutStray(p, stray));
+              if (clean.some((p, i) => p !== prompts[i])) bgEvents.push({ type: 'watch', level: 'info', note: `✂ Left out of the prompt: ${stray.filter((t) => prompts.join(' ').toLowerCase().includes(t)).join(', ')} — you never asked for it (it came from reference pictures of the wrong thing)` });
+              prompts.splice(0, prompts.length, ...clean);
+            }
             const likeN = Number(a.like) || undefined;
             const like = likeN ? recipes.get(likeN) : undefined;
             if (likeN && !like) throw new Error(chatPictures.some((x) => x.n === likeN) ? `Picture ${likeN} has no stored recipe (made before recipes were kept): give "model" and "loras" (list_image_models)` : `There is no picture ${likeN}`);
@@ -4909,6 +4938,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             : '') +
           (goAhead ? GO_AHEAD_NOTE : '') +
           memoryNote +
+          strayNote(stray) +
+          exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
           (tools.length && !readOnly ? '\n\nWORK LIKE THIS: for work of three or more steps, first call todo with your steps; a single step needs no list. Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },
       ...historyMessages(turnHistory),
@@ -6305,6 +6336,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // 5. Make the pictures.
     if (plan.action === 'images') {
       let prompts = (reusePrompts ?? promptBlocks(answer).slice(0, plan.count)).map(resolvePromptVars).filter(Boolean);
+      if (stray.length) {
+        const clean = prompts.map((p) => withoutStray(p, stray));
+        if (clean.some((p, i) => p !== prompts[i])) {
+          yield { type: 'watch', level: 'info', note: `✂ Left out of the prompt: ${stray.filter((t) => prompts.join(' ').toLowerCase().includes(t)).join(', ')} — you never asked for it (it came from reference pictures of the wrong thing)` };
+          // The prompt shown is the prompt used.
+          prompts.forEach((p, i) => (answer = answer.replace(p, () => clean[i])));
+          prompts = clean;
+          yield { type: 'redo', note: '' };
+          yield { type: 'token', text: answer };
+        }
+      }
       // R52: the number the user asked for wins over the number of prompts the model wrote ("make 10 more" → 8).
       if (!reusePrompts && prompts.length && prompts.length < plan.count) {
         const wrote = prompts.length;

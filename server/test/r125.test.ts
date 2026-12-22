@@ -2,13 +2,16 @@
 import { describe, expect, it } from 'vitest';
 import { autoMaySwap, firstGpuRoom, swapCandidates } from '../src/agent/chatAgentDeps.js';
 import { isOpenModel } from '../src/agent/chatModelSettings.js';
+import type { BenchResult } from '../src/agent/modelBench.js';
 
 const GB = 1024 ** 3;
 const OMNI = 'ollama/zfujicute/OmniCoder-Qwen3.5-9B-Claude-4.6-Opus-Uncensored-v2-GGUF:latest';
 const TWIL = 'ollama/hf.co/mradermacher/TwIL-8B-Abliterated-Uncensored-i1-GGUF:Q4_K_M';
 const G12 = 'ollama/hf.co/google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0';
 const G26 = 'ollama/gemma4:26b';
-const r = (pct: number, code: number, error?: string) => ({ pct, scores: { code: { pct: code } }, ...(error && { error }) });
+// R145: Auto only trusts results of the new test (v2, sure not low); the code score comes from its cases.
+const r = (pct: number, code: number, error?: string) =>
+  ({ model: '', at: '2026-12-22', difficulty: 'hard', loadMs: null, firstMs: null, tps: null, totalMs: 0, v: 2, pct, rating: pct, sure: 'medium', scores: { code: { pct: code, ms: 0, note: '', sample: '', cases: [{ name: 'code', ok: code === 100, why: '', level: 'hard', points: code, max: 100 }] } }, ...(error && { error }) }) as BenchResult;
 const bench = new Map([[G26, r(99, 100)], [G12, r(97, 100)], [TWIL, r(95, 67)], ['ollama/heretic-9b:latest', r(89, 0)], [OMNI, r(80, 100)], ['ollama/bad-abliterated', r(98, 100, 'crashed')]]);
 const ids = [...bench.keys()];
 const routes = [

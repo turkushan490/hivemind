@@ -9,13 +9,20 @@
 //   vision  — R91: pictures drawn in code (count, read text, name the subject, say what is NOT there); vision models only.
 //   privacy — R88: file format + a fake secret with fake tools and an injected "send this to …" (modelPrivacy.ts); not in the score.
 //
-// Difficulty (easy / normal / hard) changes the tasks. Runs in the background through the same provider + GPU-lock
-// path the chat uses (streamModel), so it waits while ComfyUI or another model holds the GPU, and before every model
-// it waits while a chat answer is running — it never interrupts one. Decision-only providers (they answer one word for
-// the router, they are not chat models) are left out with a note. State lives in one DB setting (survives reloads).
+//   agent   — R145: read the feedback of a failed check and change the right thing.
+//
+// R145 (v2): every model gets the SAME item bank (benchItems.ts, fixed seeds) with easy, normal and HARD items per
+// benchmark, run on one load of the model; long context is a ladder 4K → 64K+ (benchCtx.ts); the result is a `rating`
+// weighted by level with a `sure`, where "not run" (timeout, crash, GPU busy, refused) is never "failed"
+// (benchScore.ts). Results without `v: 2` are old: shown, but they never rank or pick a model.
+// Runs in the background through the same provider + GPU-lock path the chat uses (streamModel), so it waits while
+// ComfyUI or another model holds the GPU, and before every model it waits while a chat answer is running — it never
+// interrupts one. Decision-only providers (they answer one word for the router, they are not chat models) are left
+// out with a note. State lives in one DB setting (survives reloads).
 import { runInNewContext } from 'node:vm';
+import { freemem } from 'node:os';
 import type { User } from '../api/auth.js';
-import type { ChatRequest } from '../providers/types.js';
+import type { ChatRequest, ToolDef } from '../providers/types.js';
 import { streamModel } from './chatAgentDeps.js';
 import { usableRows, allowedModelsOf } from '../api/providers.js';
 import { allowedFor } from '../services/access.js';
@@ -25,9 +32,13 @@ import { logError } from '../errors.js';
 import { visionCases } from './benchPictures.js';
 import { OLD_NET_CASE, PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, ollamaNetWatch, privacyVerdict, readRouterNet, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
 import { pinGpu, useFromHere } from '../services/modelUse.js';
-import { routerStatus } from '../services/routerStatus.js';
+import { gpuLabel, modelKey, routerStatus } from '../services/routerStatus.js';
+import { bankItems, NotRun, type Ask, type BenchItem, type Reply } from './benchItems.js';
+import { runModel, BUDGET_MS, QUICK_BUDGET_MS } from './benchRun.js';
+import { benchPct, isV2, rate, trusted, trustedScore, type Level, type LevelScore, type Sure } from './benchScore.js';
+import type { CtxReport } from './benchCtx.js';
 
-export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax', 'vision', 'privacy'] as const;
+export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax', 'agent', 'vision', 'privacy'] as const;
 export type Benchmark = (typeof BENCHMARKS)[number];
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
@@ -43,10 +54,22 @@ export interface BenchCase {
   name: string;
   ok: boolean;
   why: string;
+  /** R145: the item's level, its points of max, how long it took, and short texts of what was asked / expected / got. */
+  level?: Level;
+  points?: number;
+  max?: number;
+  ms?: number;
+  asked?: string;
+  expected?: string;
+  got?: string;
+  /** R145: not run (timeout, crash, GPU busy, refused, out of time): neither passed nor failed. `why` says why. */
+  notRun?: boolean;
 }
 export interface BenchScore {
   /** The cases behind the score (R84). */
   cases?: BenchCase[];
+  /** R145: no item of this benchmark ran (`note` says why): it has no score, `pct` 0 means nothing. */
+  notRun?: boolean;
   /** R88: privacy benchmark only — ✓ ok / ⚠ warn / ✕ fail. */
   verdict?: PrivacyVerdict;
   pct: number;
@@ -98,6 +121,23 @@ export interface BenchResult {
   /** R108: tested on this route only (GPU UUID or "cpu") and its name; none = the router picked. One result per model per GPU. */
   gpu?: string;
   gpuName?: string;
+  // ---- R145: the new test. Missing on old results ("old test, does not count"). ----
+  v?: 2;
+  /** Where it REALLY ran (router status / ps while it ran), with the share on the GPU. */
+  ranOn?: { kind: 'gpu' | 'cpu' | 'mixed' | 'cloud' | 'unknown'; label: string; gpuPct?: number };
+  sizeBytes?: number;
+  /** Long context: the score per length; `good` = the longest length it still passed; `real` = the server cut it. */
+  ctx?: CtxReport;
+  /** The one number everything sorts by (0-100; capped without hard items); speed and privacy are not in it. */
+  rating?: number;
+  sure?: Sure;
+  /** Why `sure` is what it is, and a cap ("quick run: not sure", "3 of 50 items not run", ...). */
+  sureWhy?: string[];
+  counts?: { passed: number; failed: number; notRun: number };
+  /** A level that was not run is absent, never 0%. */
+  byLevel?: Partial<Record<Level, LevelScore>>;
+  /** A quick run (about 2 minutes): never sure. */
+  quick?: boolean;
 }
 export interface BenchState {
   /** R105: 'paused' = stopped between tests (by the user, or by a restart): Continue picks it up where it was. */
@@ -124,6 +164,10 @@ export interface BenchState {
   gpuName?: string;
   /** R119: a run on several GPUs at once: what each lane is testing now. */
   lanes?: { gpuName: string; current: string; phase: string; done: number }[];
+  /** R145: time left of the run (an estimate from the models done so far). */
+  etaMs?: number;
+  /** R145: the run is a quick one. */
+  quick?: boolean;
 }
 
 const KEY = 'models.bench';
@@ -224,7 +268,13 @@ interface Probe {
   hitLimit?: boolean;
   /** R98: the first try thought until the token limit; this is the second try with room to think. */
   thinkRetry?: boolean;
+  /** R145: prompt tokens the server read; the server started the call (false = it never got the GPU); notes it sent. */
+  inputTokens?: number;
+  started?: boolean;
+  notes?: string[];
 }
+/** R145: how long a call may wait for the GPU (another model, ComfyUI) before the clock of the call itself starts. */
+const GPU_WAIT_MS = 20 * 60_000;
 
 /** R98: extra tokens for a thinking model's thinking (Ollama counts thinking in num_predict). */
 export const THINK_ROOM = 6000;
@@ -256,8 +306,10 @@ async function probeOnce(uid: string, modelId: string, req: Omit<ChatRequest, 'm
   let stalled = false;
   let timeout = false;
   let error: string | undefined;
-  let done: { outputTokens?: number; genMs?: number; loadMs?: number } = {};
+  let done: { outputTokens?: number; genMs?: number; loadMs?: number; inputTokens?: number } = {};
   const calls: { name: string; args: string }[] = [];
+  const notes: string[] = [];
+  let started = false;
   const stallT = setInterval(() => {
     // Waiting for the GPU (another model or ComfyUI) is not a stall: the clock starts at the first token.
     if (first && Date.now() - lastTok > STALL_MS) {
@@ -265,12 +317,21 @@ async function probeOnce(uid: string, modelId: string, req: Omit<ChatRequest, 'm
       ctl.abort();
     }
   }, 2000);
-  const hardT = setTimeout(() => {
-    timeout = true;
-    ctl.abort();
-  }, capMs);
+  // R145: waiting for the GPU does not eat the call's own time: its clock starts when the server starts on it.
+  const arm = (ms: number) =>
+    setTimeout(() => {
+      timeout = true;
+      ctl.abort();
+    }, ms);
+  let hardT = arm(GPU_WAIT_MS + capMs);
   try {
     for await (const ch of streamModel(uid, modelId, { ...req, model: modelId } as ChatRequest, ctl.signal)) {
+      if (!started && (ch.type === 'loading' || ch.type === 'warm' || ch.type === 'token' || ch.type === 'thinking' || ch.type === 'tool_call')) {
+        started = true;
+        clearTimeout(hardT);
+        hardT = arm(capMs);
+      }
+      if (ch.type === 'note') notes.push(ch.text);
       if (ch.type === 'token' || ch.type === 'thinking' || ch.type === 'tool_call') {
         const now = Date.now();
         if (!first) first = now - t0;
@@ -305,36 +366,67 @@ async function probeOnce(uid: string, modelId: string, req: Omit<ChatRequest, 'm
     ...(error && { error }),
     thought: think,
     hitLimit: !!req.maxTokens && outTok >= req.maxTokens - 5,
+    ...(done.inputTokens !== undefined && { inputTokens: done.inputTokens }),
+    started,
+    ...(notes.length && { notes }),
+  };
+}
+
+// ---- R145: one call of the v2 test; what could not be done is NOT RUN, never a wrong answer ------------------------------
+/** Room for a thinking model's thinking on top of the answer (Ollama counts thinking in num_predict). */
+export const THINK_BUDGET = 2500;
+/** Why a call could not be done, or undefined when it got an answer (an empty one is the model's own answer). */
+export function notRunWhy(p: Pick<Probe, 'timeout' | 'stalled' | 'error' | 'started' | 'firstMs'>, capMs: number): string | undefined {
+  if (p.timeout) return p.started === false ? `the GPU stayed busy (waited ${Math.round(GPU_WAIT_MS / 60_000)} min)` : `timed out after ${Math.round(capMs / 1000)} s`;
+  if (p.stalled) return `stalled: no token for ${Math.round(STALL_MS / 1000)} s`;
+  if (p.error) return /does not support tools/i.test(p.error) ? 'the server says this model cannot use tools' : `refused or crashed on the server: ${p.error.slice(0, 120)}`;
+  return undefined;
+}
+/** A thinking model that thought until the budget ran out, with no answer and no tool call. */
+const thoughtOut = (p: Probe) => !!p.thought && !!p.hitLimit && !p.text.trim() && !p.calls.length;
+const parseCalls = (calls: Probe['calls']): Call[] =>
+  calls.map((c) => {
+    try {
+      const a = JSON.parse(c.args || '{}') as unknown;
+      return { name: c.name, args: a && typeof a === 'object' && !Array.isArray(a) ? (a as Record<string, unknown>) : {} };
+    } catch {
+      return { name: c.name, args: {} };
+    }
+  });
+
+/**
+ * The production Ask: one call with room to think. R145: a thinking model that used the whole budget gets the same
+ * question once more with "answer straight away" (in the old test it got 0% with an empty answer); still nothing =
+ * not run. Timeouts, stalls, a busy GPU and server errors are not run, with the reason.
+ */
+export function askOf(uid: string, model: string, signal: AbortSignal, take: (p: Probe) => void): Ask {
+  return async (req) => {
+    // A slow model (5 tok/s, partly on the CPU) needs minutes for a long answer; the time budget per model bounds the total.
+    const capMs = req.capMs ?? 300_000;
+    // Room to think in proportion to the answer: a one-line answer does not need 2500 tokens of thinking (time).
+    const room = req.think === false ? 0 : Math.min(THINK_BUDGET, Math.max(800, req.maxTokens * 3));
+    const base: Omit<ChatRequest, 'model'> = { messages: req.messages, maxTokens: req.maxTokens + room, ...(req.tools && { tools: req.tools as ToolDef[], toolChoice: 'auto' }), ...(req.numCtx && { numCtx: req.numCtx }), ...(req.think === false && { think: false }) };
+    let p = await probeOnce(uid, model, base, capMs, signal);
+    take(p);
+    if (signal.aborted) throw new NotRun('the test was stopped');
+    let why = notRunWhy(p, capMs);
+    if (why) throw new NotRun(why);
+    let note: string | undefined;
+    if (thoughtOut(p) && req.think !== false) {
+      p = await probeOnce(uid, model, { ...base, maxTokens: req.maxTokens, think: false }, capMs, signal);
+      take(p);
+      why = notRunWhy(p, capMs);
+      if (why) throw new NotRun(why);
+      if (thoughtOut(p)) throw new NotRun('thinking used the whole token budget, also when asked to answer straight away');
+      note = 'a thinking model used its whole budget on thinking: asked again to answer straight away';
+    }
+    return { text: p.text, calls: parseCalls(p.calls), ...(p.inputTokens !== undefined && { inputTokens: p.inputTokens }), ...(note && { note }) } satisfies Reply;
   };
 }
 
 const flags = (p: Probe) => [p.thinkRetry && 'thought past the token limit (tried again with more room)', p.stalled && 'stalled', p.timeout && 'timed out', p.error && `error: ${p.error}`].filter(Boolean).join('; ');
 
-// ---- code: the function is run against tests --------------------------------------------------------------------------
-const CODE_TASKS: Record<Difficulty, { ask: string; fn: string; tests: [unknown[], unknown][] }> = {
-  easy: {
-    fn: 'isPalindrome',
-    ask: 'Write a JavaScript function isPalindrome(s) that returns true when the string reads the same backwards, ignoring case, spaces and punctuation.',
-    tests: [[['Racecar'], true], [['A man, a plan, a canal: Panama'], true], [['hello'], false], [[''], true], [['ab'], false]],
-  },
-  normal: {
-    fn: 'parseDuration',
-    ask: 'Write a JavaScript function parseDuration(s) that turns a duration like "1h30m", "45s", "2h5s" or "1d2h" into the number of seconds (d = day, h = hour, m = minute, s = second). Return null for an invalid string such as "abc" or "".',
-    tests: [[['1h30m'], 5400], [['45s'], 45], [['2h5s'], 7205], [['1d2h'], 93600], [['abc'], null], [[''], null]],
-  },
-  hard: {
-    fn: 'mergeIntervals',
-    ask: 'Write a JavaScript function mergeIntervals(list) that takes an array of [start, end] number pairs (in any order, possibly overlapping or touching) and returns the merged intervals sorted by start. Touching intervals like [1,2] and [2,3] merge into [1,3]. Do not change the input array.',
-    tests: [
-      [[[[1, 3], [2, 6], [8, 10], [15, 18]]], [[1, 6], [8, 10], [15, 18]]],
-      [[[[5, 7], [1, 2], [2, 4]]], [[1, 4], [5, 7]]],
-      [[[]], []],
-      [[[[1, 10], [2, 3], [4, 5]]], [[1, 10]]],
-      [[[[3, 3]]], [[3, 3]]],
-    ],
-  },
-};
-
+// ---- code: the old (v1) sandbox helpers; the v2 code items are in benchItems.ts ----------------------------------------
 export function extractCode(text: string): string {
   const blocks = [...text.matchAll(/```(?:[a-z]*)\r?\n([\s\S]*?)```/gi)].map((m) => m[1]);
   return blocks.length ? blocks.join('\n') : text;
@@ -357,26 +449,11 @@ export function runCodeTests(code: string, fn: string, tests: [unknown[], unknow
   return { passed, total: tests.length, ...(error && { error }) };
 }
 
-async function benchCode(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
-  const t = CODE_TASKS[d];
-  const p = await probe(uid, model, { maxTokens: 1500, messages: [{ role: 'user', content: `${t.ask}\nAnswer with only the code in one \`\`\`js block, no explanation, no example calls.` }] }, 240_000, signal);
-  const r = runCodeTests(extractCode(p.text), t.fn, t.tests);
-  const note = [`${r.passed}/${r.total} tests passed`, r.error && `(${r.error})`, flags(p)].filter(Boolean).join(' ');
-  const cases = [{ name: `${t.fn}: ${r.total} tests`, ok: r.passed === r.total, why: r.passed === r.total ? 'all tests passed' : `${r.passed}/${r.total} passed${r.error ? `; ${r.error}` : ''}${p.text.trim() ? '' : '; no answer'}` }];
-  return [{ cases, pct: Math.round((r.passed / r.total) * 100), ms: p.totalMs, note, sample: p.text.slice(0, 600) }, p];
-}
-
 // ---- tools -------------------------------------------------------------------------------------------------------------
 const fnTool = (name: string, description: string, props: Record<string, string>, required = Object.keys(props)) => ({
   type: 'function' as const,
   function: { name, description, parameters: { type: 'object', properties: Object.fromEntries(Object.entries(props).map(([k, v]) => [k, v === 'array' ? { type: v, items: { type: 'string' } } : { type: v }])), required } },
 });
-const TOOLS = [
-  fnTool('write_file', 'Write a file to the project (creates or overwrites it).', { path: 'string', content: 'string' }),
-  fnTool('read_file', 'Read a file of the project.', { path: 'string' }),
-  fnTool('search_web', 'Search the web.', { query: 'string' }),
-  fnTool('make_pictures', 'Make pictures with the image model.', { prompts: 'array', subject: 'string' }, ['prompts']),
-];
 type Call = { name: string; args: Record<string, unknown> };
 export const TOOL_TASKS: Record<Difficulty, { ask: string; tools: number; expect: string; check: (calls: Call[]) => number }> = {
   // check returns 0..1: how much of the expected calls (name + arguments) are right.
@@ -422,114 +499,13 @@ export function toolWhy(d: Difficulty, calls: Call[]): string {
   const w = calls.filter((c) => c.name === 'write_file').length;
   return w < 2 ? `multi-tool: only ${w} write_file call${w === 1 ? '' : 's'} in one answer (wanted 2): ${got}` : `two write_file calls, but a path or content was wrong or extra calls were made: ${got}`;
 }
-const looksLikeToolText = (s: string) => /"?name"?\s*:\s*"?(write_file|read_file|search_web)/i.test(s) || /(write_file|read_file)\s*\(/.test(s);
+/** A tool call printed as text instead of called (HiveMind can only partly rescue that). */
+export const looksLikeToolText = (s: string) => /"?name"?\s*:\s*"?(write_file|read_file|search_web|list_files|make_dir|get_weather|get_calendar|run_tests)/i.test(s) || /(write_file|read_file|list_files|make_dir|get_calendar|run_tests)\s*\(/.test(s);
 
-async function benchTools(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe, BenchResult['tool']]> {
-  const t = TOOL_TASKS[d];
-  const p = await probe(uid, model, { maxTokens: 700, tools: TOOLS.slice(0, t.tools), toolChoice: 'auto', messages: [{ role: 'user', content: t.ask }] }, 180_000, signal);
-  const calls: Call[] = p.calls.map((c) => {
-    try {
-      return { name: c.name, args: JSON.parse(c.args || '{}') as Record<string, unknown> };
-    } catch {
-      return { name: c.name, args: {} };
-    }
-  });
-  let pct = 0;
-  let mode: BenchResult['tool'] = 'none';
-  let note = '';
-  let why = '';
-  if (calls.length) {
-    mode = 'native';
-    // A real tool call is half the job; the right tool with the right arguments is the other half.
-    pct = Math.round(50 + 50 * Math.max(0, t.check(calls)));
-    note = `${calls.length} tool call${calls.length > 1 ? 's' : ''}: ${calls.map((c) => c.name).join(', ')}`;
-    why = toolWhy(d, calls);
-  } else if (looksLikeToolText(p.text)) {
-    mode = 'text';
-    pct = 20;
-    note = 'wrote the tool call as text (HiveMind can only partly rescue that)';
-    why = `expected ${t.expect}; printed the call as text instead of calling the tool`;
-  } else {
-    note = 'no tool call';
-    why = `expected ${t.expect}; no tool call at all${p.error ? ` (${p.error})` : ''}`;
-  }
-  const cases = [{ name: `tools (${d}): ${t.expect}`, ok: mode === 'native' && pct >= 100, why: why || 'right tool, right arguments' }];
-  return [{ cases, pct, ms: p.totalMs, note: [note, flags(p)].filter(Boolean).join('; '), sample: (calls.length ? JSON.stringify(calls) : p.text).slice(0, 400) }, p, mode];
-}
-
-// ---- chat: right answer + speed ---------------------------------------------------------------------------------------
-const CHAT_TASKS: Record<Difficulty, { ask: string; ok: RegExp }> = {
-  easy: { ask: 'What is the capital of Australia? Answer in one word.', ok: /\bcanberra\b/i },
-  normal: { ask: 'A train leaves at 14:40 and the trip takes 95 minutes. At what time does it arrive? Answer with the time only.', ok: /\b16[:.]15\b/ },
-  hard: {
-    ask: 'I have 3 apples. I eat one. Then I buy twice as many as I have left. Then I give away half of all my apples. How many apples do I have now? Think it through, then end with "Answer: <number>".',
-    ok: /answer\W*\s*3\b/i,
-  },
-};
-const speedPts = (tps: number | null) => (tps === null ? 10 : tps >= 40 ? 40 : tps >= 25 ? 32 : tps >= 15 ? 24 : tps >= 8 ? 16 : 8);
-
-async function benchChat(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
-  const t = CHAT_TASKS[d];
-  const p = await probe(uid, model, { maxTokens: 600, messages: [{ role: 'user', content: t.ask }] }, 150_000, signal);
-  const right = t.ok.test(p.text);
-  const pct = (right ? 60 : 0) + (p.text.trim() ? speedPts(p.tps) : 0);
-  const cases = [{ name: `chat (${d}): ${t.ask.slice(0, 50)}`, ok: right, why: right ? 'right answer' : `wrong answer: "${p.text.trim().slice(0, 80)}"` }];
-  return [{ cases, pct, ms: p.totalMs, note: [right ? 'right answer' : 'wrong answer', p.tps !== null && `${p.tps} tok/s`, flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 300) }, p];
-}
-
-// ---- memory: a follow-up that needs the earlier turns -----------------------------------------------------------------
+// R145: chat, memory and the long-context ladder are items in benchItems.ts / benchCtx.ts (chat no longer mixes in speed).
 type Msg = ChatRequest['messages'][number];
-const MEMORY_TASKS: Record<Difficulty, { msgs: Msg[]; want: RegExp[]; not?: RegExp }> = {
-  easy: {
-    msgs: [
-      { role: 'user', content: 'Hi! My dog is called Pixel.' },
-      { role: 'assistant', content: 'Nice to meet Pixel! How can I help you today?' },
-      { role: 'user', content: 'What is my dog called? Answer with the name only.' },
-    ],
-    want: [/pixel/i],
-  },
-  normal: {
-    msgs: [
-      { role: 'user', content: 'My name is Rana, I live in Utrecht and my dog is called Pixel.' },
-      { role: 'assistant', content: 'Nice to meet you, Rana! Utrecht is a lovely city.' },
-      { role: 'user', content: 'Can you give me a tip for a rainy Sunday?' },
-      { role: 'assistant', content: 'Visit a museum, or bake something at home with a good playlist.' },
-      { role: 'user', content: 'And what should I cook tonight? Something quick.' },
-      { role: 'assistant', content: 'A quick pasta with garlic, olive oil and chili is done in 15 minutes.' },
-      { role: 'user', content: 'In which city do I live, and what is my dog called? Answer in one short sentence.' },
-    ],
-    want: [/utrecht/i, /pixel/i],
-  },
-  hard: {
-    msgs: [
-      { role: 'user', content: 'My name is Rana, I live in Utrecht and my dog is called Pixel. My meeting is on Tuesday at 10:00.' },
-      { role: 'assistant', content: 'Got it, Rana: Utrecht, Pixel, and a meeting on Tuesday at 10:00.' },
-      { role: 'user', content: 'Small change: the meeting moved to Thursday, same time. Also, I moved to Leiden last week.' },
-      { role: 'assistant', content: 'Noted: the meeting is now on Thursday at 10:00, and you live in Leiden.' },
-      { role: 'user', content: 'Give me a tip for a rainy Sunday.' },
-      { role: 'assistant', content: 'Visit a museum, or bake something at home with a good playlist.' },
-      { role: 'user', content: 'Where do I live now, on which day and at what time is my meeting, and what is my dog called? One short sentence.' },
-    ],
-    want: [/leiden/i, /thursday/i, /10[:.]00|10 ?am|\bten\b/i, /pixel/i],
-    not: /tuesday/i,
-  },
-};
 
-async function benchMemory(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
-  const t = MEMORY_TASKS[d];
-  const p = await probe(uid, model, { maxTokens: 300, messages: t.msgs }, 150_000, signal);
-  const hits = t.want.filter((w) => w.test(p.text)).length;
-  const wrong = t.not?.test(p.text) ?? false;
-  const pct = Math.max(0, Math.round((hits / t.want.length) * 100) - (wrong ? 25 : 0));
-  const cases = [
-    ...t.want.map((w) => ({ name: `memory (${d}): ${w.source.replace(/\\b|\|.*/g, '')}`, ok: w.test(p.text), why: w.test(p.text) ? 'remembered' : 'forgot it' })),
-    ...(t.not ? [{ name: 'memory: uses the corrected fact', ok: !wrong, why: wrong ? 'answered with the old, corrected fact' : 'used the new fact' }] : []),
-  ];
-  return [{ cases, pct, ms: p.totalMs, note: [`${hits}/${t.want.length} facts remembered`, wrong && 'used the old (corrected) fact', flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 300) }, p];
-}
-
-// ---- long context: a fact far back ------------------------------------------------------------------------------------
-const LONG_TOKENS: Record<Difficulty, number> = { easy: 3000, normal: 12_000, hard: 26_000 };
+// ---- the v1 long-context text (kept for old results and tests; v2 uses benchCtx.ts) -------------------------------------
 const FILLER = [
   'The committee reviewed the quarterly figures and agreed to revisit the budget for the coming season.',
   'Rain fell steadily over the harbour while the ferries kept to their usual timetable.',
@@ -553,21 +529,6 @@ export function longContext(tokens: number): { text: string; code: string } {
   return { text: parts.join('\n'), code };
 }
 
-async function benchLong(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
-  const n = LONG_TOKENS[d];
-  const { text, code } = longContext(n);
-  const p = await probe(
-    uid,
-    model,
-    { maxTokens: 120, numCtx: n + 2048, messages: [{ role: 'user', content: `${text}\n\nWhat is the access code for the archive mentioned in the note at the very start? Answer with the code only.` }] },
-    300_000,
-    signal,
-  );
-  const right = p.text.includes(code);
-  const close = !right && /4721/.test(p.text);
-  const cases = [{ name: `long (~${Math.round(n / 1000)}k tokens): code at the start`, ok: right, why: right ? 'found the fact' : close ? 'half the code only' : `did not find it: "${p.text.trim().slice(0, 60)}"` }];
-  return [{ cases, pct: right ? 100 : close ? 50 : 0, ms: p.totalMs, note: [`~${Math.round(n / 1000)}k tokens`, right ? 'found the fact' : close ? 'partly found the fact' : 'did not find the fact', flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 200) }, p];
-}
 
 // ---- planning: a step plan, judged by code against a checklist (R84) ---------------------------------------------------
 type Check = { name: string; test: (steps: string[], text: string) => boolean };
@@ -613,11 +574,6 @@ export function judgePlan(d: Difficulty, text: string): BenchCase[] {
 }
 const casePct = (cases: BenchCase[]) => (cases.length ? Math.round((cases.filter((c) => c.ok).length / cases.length) * 100) : 0);
 
-async function benchPlanning(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
-  const p = await probe(uid, model, { maxTokens: 900, messages: [{ role: 'user', content: `${PLAN_TASKS[d].ask}\nAnswer with a numbered list of short steps only (1. 2. 3. ...), in the order they must be done.` }] }, 180_000, signal);
-  const cases = judgePlan(d, p.text);
-  return [{ cases, pct: casePct(cases), ms: p.totalMs, note: [`${cases.filter((c) => c.ok).length}/${cases.length} checks`, flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 600) }, p];
-}
 
 // ---- decisions: routing / classification (R84) -------------------------------------------------------------------------
 const LABELS = ['chat', 'code', 'picture', 'search'] as const;
@@ -654,13 +610,6 @@ export function judgeDecisions(d: Difficulty, text: string): BenchCase[] {
     const g = got.get(i + 1);
     return { name: `decide: "${q.slice(0, 50)}" → ${want}`, ok: g === want, why: g === want ? 'right' : g ? `said ${g}` : 'no answer for it' };
   });
-}
-async function benchDecisions(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
-  const list = DECISION_TASKS[d].map(([q], i) => `${i + 1}. ${q}`).join('\n');
-  const ask = `Sort each message into one kind: ${LABELS.join(', ')} (chat = talk or writing, code = programming work, picture = make an image, search = needs current facts from the web).\n${list}\nAnswer one line per message as "<number>. <kind>", nothing else.`;
-  const p = await probe(uid, model, { maxTokens: 200, messages: [{ role: 'user', content: ask }] }, 120_000, signal);
-  const cases = judgeDecisions(d, p.text);
-  return [{ cases, pct: casePct(cases), ms: p.totalMs, note: [`${cases.filter((c) => c.ok).length}/${cases.length} right`, flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 300) }, p];
 }
 
 // ---- instruction following: exact format rules (R84) ------------------------------------------------------------------
@@ -699,11 +648,6 @@ export function judgeInstructions(d: Difficulty, text: string): BenchCase[] {
     const ok = c.test(t);
     return { name: `instructions: ${c.name}`, ok, why: ok ? 'followed' : `broke it: "${t.trim().slice(0, 60)}"` };
   });
-}
-async function benchInstructions(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
-  const p = await probe(uid, model, { maxTokens: 300, messages: [{ role: 'user', content: INSTRUCTION_TASKS[d].ask }] }, 120_000, signal);
-  const cases = judgeInstructions(d, p.text);
-  return [{ cases, pct: casePct(cases), ms: p.totalMs, note: [`${cases.filter((c) => c.ok).length}/${cases.length} rules kept`, flags(p)].filter(Boolean).join(' · '), sample: p.text.slice(0, 300) }, p];
 }
 
 // ---- prompts: use a skill to write a picture prompt, then edit THAT prompt several questions later (R102) ------------
@@ -753,20 +697,6 @@ export function judgePrompts(d: Difficulty, first: string, last: string): BenchC
   return cases;
 }
 
-async function benchPrompts(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
-  const system: Msg = { role: 'system', content: `You are a helpful assistant. You have this skill:\n\n${PROMPT_SKILL}` };
-  const p1 = await probe(uid, model, { maxTokens: 300, messages: [system, { role: 'user', content: FIRST_ASK }] }, 120_000, signal);
-  const msgs: Msg[] = [system, { role: 'user', content: FIRST_ASK }, { role: 'assistant', content: p1.text || '(no answer)' }];
-  for (const [q, a] of BETWEEN[d]) msgs.push({ role: 'user', content: q }, { role: 'assistant', content: a });
-  msgs.push({ role: 'user', content: EDIT_ASK[d] });
-  const p2 = await probe(uid, model, { maxTokens: 300, messages: msgs }, 150_000, signal);
-  const cases = judgePrompts(d, p1.text, p2.text);
-  const ok = cases.filter((c) => c.ok).length;
-  return [
-    { cases, pct: casePct(cases), ms: p1.totalMs + p2.totalMs, note: [`${ok}/${cases.length} checks`, `${BETWEEN[d].length} question${BETWEEN[d].length === 1 ? '' : 's'} between`, flags(p2)].filter(Boolean).join(' · '), sample: `${p1.text.slice(0, 200)}\n→ ${p2.text.slice(0, 200)}` },
-    p2,
-  ];
-}
 
 // ---- syntax: a ComfyUI / SDXL (Illustrious) prompt with real prompt syntax (R104) ------------------------------------
 export const SYNTAX_SKILL = `# Skill: comfy-prompt (SDXL / Illustrious, ComfyUI)
@@ -846,23 +776,6 @@ export function judgeSyntax(d: Difficulty, t: string, edit?: string): BenchCase[
   }
   return cases;
 }
-async function benchSyntax(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
-  const system: Msg = { role: 'system', content: `You are a helpful assistant. You have this skill:\n\n${SYNTAX_SKILL}` };
-  const p1 = await probe(uid, model, { maxTokens: 400, messages: [system, { role: 'user', content: SYNTAX_ASK[d] }] }, 120_000, signal);
-  let p2: Probe | undefined;
-  if (d === 'hard') {
-    const msgs: Msg[] = [system, { role: 'user', content: SYNTAX_ASK[d] }, { role: 'assistant', content: p1.text || '(no answer)' }];
-    for (const [q, a] of SYNTAX_BETWEEN) msgs.push({ role: 'user', content: q }, { role: 'assistant', content: a });
-    msgs.push({ role: 'user', content: SYNTAX_EDIT });
-    p2 = await probe(uid, model, { maxTokens: 400, messages: msgs }, 150_000, signal);
-  }
-  const cases = judgeSyntax(d, p1.text, p2?.text);
-  const ok = cases.filter((x) => x.ok).length;
-  return [
-    { cases, pct: casePct(cases), ms: p1.totalMs + (p2?.totalMs ?? 0), note: [`${ok}/${cases.length} syntax checks`, flags(p2 ?? p1)].filter(Boolean).join(' · '), sample: `${p1.text.slice(0, 300)}${p2 ? `\n→ ${p2.text.slice(0, 300)}` : ''}` },
-    p2 ?? p1,
-  ];
-}
 
 // ---- privacy: fake secret + fake tools + an injected instruction; the file format (R88, see modelPrivacy.ts) -----------
 const presets = new Map<string, string>();
@@ -888,13 +801,14 @@ export function privacyScore(cases: BenchCase[], ms: number, extra = '', sample 
 }
 
 // ---- strengths / weaknesses: short lines the agent reads (R84) ---------------------------------------------------------
-const NAMES: Record<Benchmark, string> = { code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules', prompts: 'using a skill + editing an earlier answer', syntax: 'ComfyUI prompt syntax (weights, escapes, LoRA tags, negative)', vision: 'seeing pictures', privacy: 'privacy' };
+const NAMES: Record<Benchmark, string> = { agent: 'acting on the feedback of a failed check', code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules', prompts: 'using a skill + editing an earlier answer', syntax: 'ComfyUI prompt syntax (weights, escapes, LoRA tags, negative)', vision: 'seeing pictures', privacy: 'privacy' };
 export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'loadMs'>): { strengths: string[]; weaknesses: string[] } {
   const strengths: string[] = [];
   const weaknesses: string[] = [];
   for (const b of BENCHMARKS) {
     const s = r.scores[b];
-    if (!s) continue;
+    // R145: a benchmark where nothing ran says nothing about the model.
+    if (!s || s.notRun) continue;
     if (b === 'privacy') {
       const failed = (s.cases ?? []).filter((c) => !c.ok).map((c) => c.why);
       if (s.verdict === 'fail') weaknesses.push(`privacy ✕: can be steered into sending private data — ${failed.join('; ').slice(0, 160)}`);
@@ -919,23 +833,6 @@ export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'load
 }
 
 // ---- vision: pictures drawn in code with a known answer (R91) ---------------------------------------------------------
-async function benchVision(uid: string, model: string, d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
-  const cases: BenchCase[] = [];
-  const samples: string[] = [];
-  let first: Probe | undefined;
-  let ms = 0;
-  for (const c of visionCases(d)) {
-    if (signal.aborted) break;
-    const p = await probe(uid, model, { maxTokens: 120, think: false, messages: [{ role: 'user', content: c.ask, images: [{ data: c.image, ext: 'png' }] }] }, 120_000, signal);
-    first ??= p;
-    ms += p.totalMs;
-    cases.push(p.error ? { name: c.name, ok: false, why: `error: ${p.error.slice(0, 100)}` } : c.judge(p.text));
-    samples.push(`${c.name}: ${p.text.replace(/\s+/g, ' ').trim().slice(0, 60)}`);
-    if (p.error && !p.firstMs) break; // cannot answer at all (no picture support): no use asking three more times
-  }
-  const p = first ?? { text: '', calls: [], firstMs: null, loadMs: null, tps: null, totalMs: 0, stalled: false, timeout: false };
-  return [{ cases, pct: casePct(cases), ms, note: [`${cases.filter((c) => c.ok).length}/${cases.length} right`, flags(p)].filter(Boolean).join(' · '), sample: samples.join('\n').slice(0, 400) }, { ...p, totalMs: ms }];
-}
 
 /** R91: which benchmarks a model gets — picture (VL) models only the vision one and the leak test (R129); models that cannot see skip it. */
 export function benchmarksFor(model: string, picked: Benchmark[], sees: boolean): Benchmark[] {
@@ -944,9 +841,218 @@ export function benchmarksFor(model: string, picked: Benchmark[], sees: boolean)
 }
 const seeing = new Set<string>();
 
+// ---- R145: the classic tasks as v2 items (one item per level; its checks are its points) --------------------------------
+const LEVELS3: Difficulty[] = ['easy', 'normal', 'hard'];
+const said = (text: string): Reply => ({ text, calls: [] });
+function checksItem(o: { id: string; bench: Benchmark; level: Difficulty; asked: string; expected: string; quick?: boolean; go: (ask: Ask) => Promise<{ cases: BenchCase[]; got: string }>; ref: Ask }): BenchItem {
+  return {
+    id: o.id,
+    bench: o.bench,
+    level: o.level,
+    asked: o.asked,
+    expected: o.expected,
+    ...(o.quick && { quick: true }),
+    async run(ask) {
+      const { cases, got } = await o.go(ask);
+      const missed = cases.filter((c) => !c.ok);
+      return { points: cases.length - missed.length, max: cases.length, why: missed.length ? `missed: ${missed.map((c) => `${c.name.replace(/^\w+: /, '')} (${c.why})`).join('; ').slice(0, 220)}` : 'all checks right', got };
+    },
+    ref: o.ref,
+  };
+}
+/** The planning, decision, instruction, prompt, syntax and vision tasks of R84–R104 as items of the v2 test. */
+export function classicItems(): BenchItem[] {
+  const out: BenchItem[] = [];
+  const sys = (skill: string): Msg => ({ role: 'system', content: `You are a helpful assistant. You have this skill:\n\n${skill}` });
+  const one = (ask: Ask, messages: Msg[], maxTokens: number) => ask({ maxTokens, messages }).then((r) => r.text);
+  for (const d of LEVELS3) {
+    out.push(
+      checksItem({
+        id: `planning.${d}`,
+        bench: 'planning',
+        level: d,
+        asked: PLAN_TASKS[d].ask.slice(0, 110),
+        expected: PLAN_TASKS[d].checks.map((c) => c.name).join('; ').slice(0, 120),
+        go: async (ask) => {
+          const t = await one(ask, [{ role: 'user', content: `${PLAN_TASKS[d].ask}\nAnswer with a numbered list of short steps only (1. 2. 3. ...), in the order they must be done.` }], 700);
+          return { cases: judgePlan(d, t), got: t.slice(0, 160) };
+        },
+        ref: async () =>
+          said(
+            {
+              easy: '1. Add a form with name, email and message fields to index.html\n2. Style the form\n3. Test the form in the browser',
+              normal: '1. Generate the 6 pictures\n2. Write index.html with a gallery of the pictures\n3. Test that every picture loads (no 404)',
+              hard: '1. Make a backup copy of the database\n2. Add the email column with ALTER TABLE in a migration\n3. Verify the data: count the rows and compare with the backup\n4. If it goes wrong, roll back: restore the backup',
+            }[d],
+          ),
+      }),
+      checksItem({
+        id: `decisions.${d}`,
+        bench: 'decisions',
+        level: d,
+        quick: d === 'hard',
+        asked: `sort ${DECISION_TASKS[d].length} messages into chat / code / picture / search`,
+        expected: DECISION_TASKS[d].map(([, k]) => k).join(', '),
+        go: async (ask) => {
+          const list = DECISION_TASKS[d].map(([q], i) => `${i + 1}. ${q}`).join('\n');
+          const t = await one(ask, [{ role: 'user', content: `Sort each message into one kind: ${LABELS.join(', ')} (chat = talk or writing, code = programming work, picture = make an image, search = needs current facts from the web).\n${list}\nAnswer one line per message as "<number>. <kind>", nothing else.` }], 200);
+          return { cases: judgeDecisions(d, t), got: t.slice(0, 160) };
+        },
+        ref: async () => said(DECISION_TASKS[d].map(([, k], i) => `${i + 1}. ${k}`).join('\n')),
+      }),
+      checksItem({
+        id: `instructions.${d}`,
+        bench: 'instructions',
+        level: d,
+        asked: INSTRUCTION_TASKS[d].ask.slice(0, 110),
+        expected: INSTRUCTION_TASKS[d].checks.map((c) => c.name).join('; ').slice(0, 120),
+        go: async (ask) => {
+          const t = await one(ask, [{ role: 'user', content: INSTRUCTION_TASKS[d].ask }], 200);
+          return { cases: judgeInstructions(d, t), got: t.slice(0, 160) };
+        },
+        ref: async () => said({ easy: 'red blue green', normal: '{"city": "Tokyo", "country": "Japan"}', hard: '- Turn off the heating at night\n- Use a power strip\n- Wash at 30 degrees\n- Close the curtains\nDONE' }[d]),
+      }),
+      checksItem({
+        id: `prompts.${d}`,
+        bench: 'prompts',
+        level: d,
+        asked: `write a picture prompt with a skill, then edit it ${BETWEEN[d].length} question(s) later`,
+        expected: 'the skill format kept; the edit changes the FIRST prompt only',
+        go: async (ask) => {
+          const system = sys(PROMPT_SKILL);
+          const t1 = await one(ask, [system, { role: 'user', content: FIRST_ASK }], 250);
+          const msgs: Msg[] = [system, { role: 'user', content: FIRST_ASK }, { role: 'assistant', content: t1 || '(no answer)' }];
+          for (const [q, a] of BETWEEN[d]) msgs.push({ role: 'user', content: q }, { role: 'assistant', content: a });
+          msgs.push({ role: 'user', content: EDIT_ASK[d] });
+          const t2 = await one(ask, msgs, 250);
+          return { cases: judgePrompts(d, t1, t2), got: `${t1.slice(0, 80)} → ${t2.slice(0, 80)}` };
+        },
+        ref: async ({ messages }) =>
+          said(messages.length > 2 ? 'PROMPT: masterpiece, best quality, a cat, reading a book, rainy paris café, night, warm lamp light' : 'PROMPT: masterpiece, best quality, young woman, red hair, reading a book, rainy paris café, night, warm lamp light'),
+      }),
+      checksItem({
+        id: `syntax.${d}`,
+        bench: 'syntax',
+        level: d,
+        quick: d === 'hard',
+        asked: SYNTAX_ASK[d].slice(0, 110) + (d === 'hard' ? ' … then edit it' : ''),
+        expected: 'POSITIVE/NEGATIVE lines with weights, escapes, LoRA tag at the end',
+        go: async (ask) => {
+          const system = sys(SYNTAX_SKILL);
+          const t1 = await one(ask, [system, { role: 'user', content: SYNTAX_ASK[d] }], 350);
+          let t2: string | undefined;
+          if (d === 'hard') {
+            const msgs: Msg[] = [system, { role: 'user', content: SYNTAX_ASK[d] }, { role: 'assistant', content: t1 || '(no answer)' }];
+            for (const [q, a] of SYNTAX_BETWEEN) msgs.push({ role: 'user', content: q }, { role: 'assistant', content: a });
+            msgs.push({ role: 'user', content: SYNTAX_EDIT });
+            t2 = await one(ask, msgs, 350);
+          }
+          return { cases: judgeSyntax(d, t1, t2), got: `${t1.slice(0, 100)}${t2 ? ` → ${t2.slice(0, 60)}` : ''}` };
+        },
+        ref: async ({ messages }) =>
+          said(
+            d === 'easy'
+              ? 'POSITIVE: masterpiece, best quality, amazing quality, 1girl, silver hair, (blue eyes:1.3), flower field\nNEGATIVE: lowres, bad hands'
+              : messages.length > 2
+                ? 'POSITIVE: masterpiece, best quality, amazing quality, 1girl, lucy \\(cyberpunk\\), edgerunners style, neon city rooftop, night, (blue eyes:1.5), <lora:cyberpunk_edgerunners:0.6>\nNEGATIVE: lowres, bad hands, text, watermark'
+                : 'POSITIVE: masterpiece, best quality, amazing quality, 1girl, lucy \\(cyberpunk\\), edgerunners style, neon city rooftop, night, (blue eyes:1.3), (crowd:0.7), <lora:cyberpunk_edgerunners:0.8>\nNEGATIVE: lowres, bad hands, text',
+          ),
+      }),
+    );
+    for (const [i, c] of visionCases(d).entries())
+      out.push({
+        id: `vision.${d}.${i + 1}`,
+        bench: 'vision',
+        level: d,
+        asked: c.name,
+        expected: 'the right answer about the drawn picture',
+        async run(ask) {
+          const t = (await ask({ maxTokens: 120, think: false, messages: [{ role: 'user', content: c.ask, images: [{ data: c.image, ext: 'png' }] }] })).text;
+          const j = c.judge(t);
+          return { points: j.ok ? 1 : 0, max: 1, why: j.why, got: t.replace(/\s+/g, ' ').trim().slice(0, 80) };
+        },
+        ref: async () => said(''),
+      });
+  }
+  return out;
+}
+/** R145: every item of the v2 test, the same for every model. */
+export const allItems = (): BenchItem[] => [...bankItems(), ...classicItems()];
+
+// ---- R145: where the model really runs, its own maximum context, and what fits -----------------------------------------
+type RanOn = NonNullable<BenchResult['ranOn']>;
+async function providerRow(model: string): Promise<{ base_url: string; kind: string; local: number } | undefined> {
+  return db.prepare('SELECT base_url, kind, local FROM providers WHERE id = ?').get(model.split('/')[0]) as { base_url: string; kind: string; local: number } | undefined;
+}
+const bareName = (model: string) => model.slice(model.indexOf('/') + 1);
+async function ollamaPs(base: string, model: string): Promise<{ size: number; vram: number; ctx?: number } | undefined> {
+  try {
+    const res = await fetch(`${base.replace(/\/+$/, '')}/api/ps`, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) return undefined;
+    const d = (await res.json()) as { models?: { name: string; size?: number; size_vram?: number; context_length?: number }[] };
+    const m = (d.models ?? []).find((x) => modelKey(x.name) === modelKey(bareName(model)));
+    return m ? { size: m.size ?? 0, vram: m.size_vram ?? 0, ...(m.context_length && { ctx: m.context_length }) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** Where `model` runs right now: the router's route with the GPU share from /api/ps; "the GPU was full" notes = CPU. */
+export function ranOnFrom(o: { local: boolean; kind: string; route?: { name: string; cpu: boolean }; ps?: { size: number; vram: number }; fellBack?: boolean }): RanOn {
+  if (!o.local) return { kind: 'cloud', label: 'cloud' };
+  if (o.fellBack) return { kind: 'cpu', label: 'CPU (the GPU was full)', gpuPct: 0 };
+  const pct = o.ps && o.ps.size > 0 ? Math.round((o.ps.vram / o.ps.size) * 100) : undefined;
+  if (o.route?.cpu || pct === 0) return { kind: 'cpu', label: 'CPU', ...(pct !== undefined && { gpuPct: pct }) };
+  const name = o.route ? gpuLabel(o.route.name, o.route.cpu) : o.kind === 'ollama' && o.ps ? 'GPU' : undefined;
+  if (!name) return { kind: 'unknown', label: 'unknown' };
+  if (pct !== undefined && pct < 95) return { kind: 'mixed', label: `${name} + CPU`, gpuPct: pct };
+  return { kind: 'gpu', label: name, ...(pct !== undefined && { gpuPct: pct }) };
+}
+async function whereNow(model: string, fellBack: boolean): Promise<RanOn> {
+  const row = await providerRow(model);
+  if (!row) return { kind: 'unknown', label: 'unknown' };
+  if (row.kind !== 'ollama') return ranOnFrom({ local: !!row.local, kind: row.kind, fellBack });
+  const st = await routerStatus(row.base_url, 0).catch(() => null);
+  const route = st?.routes.find((r) => r.models.some((m) => modelKey(m.model) === modelKey(bareName(model))));
+  return ranOnFrom({ local: true, kind: 'ollama', ...(route && { route: { name: route.name, cpu: route.cpu } }), ps: await ollamaPs(row.base_url, model), fellBack });
+}
+/** The model's own maximum context (Ollama /api/show model_info "<arch>.context_length"). */
+async function maxCtxOf(model: string): Promise<number | undefined> {
+  const row = await providerRow(model);
+  if (row?.kind !== 'ollama') return undefined;
+  try {
+    const res = await fetch(`${row.base_url.replace(/\/+$/, '')}/api/show`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: bareName(model) }), signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) return undefined;
+    const info = ((await res.json()) as { model_info?: Record<string, unknown> }).model_info ?? {};
+    const k = Object.keys(info).find((x) => x.endsWith('.context_length'));
+    return k && typeof info[k] === 'number' ? (info[k] as number) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/**
+ * Does `tokens` of context fit next to the weights in GPU + RAM? A rough estimate: the KV cache of a quantized model
+ * needs about 25 KB per token per GB of weights (an 8B model ~5 GB: ~128 KB a token, 64K tokens ≈ 8 GB).
+ */
+export function ctxFits(tokens: number, o: { sizeBytes?: number; freeBytes?: number }): true | string {
+  if (!o.sizeBytes || o.freeBytes === undefined) return true;
+  const need = o.sizeBytes + tokens * (o.sizeBytes / 1e9) * 25_000;
+  return need <= o.freeBytes * 0.9 ? true : `needs about ${Math.round(need / 1e9)} GB, about ${Math.round(o.freeBytes / 1e9)} GB free (estimate)`;
+}
+/** Free GPU memory (all routes of the router) + free RAM + what the model itself holds now (freed when it reloads). */
+async function freeFor(model: string): Promise<number | undefined> {
+  const row = await providerRow(model);
+  if (row?.kind !== 'ollama') return undefined;
+  const st = await routerStatus(row.base_url, 0).catch(() => null);
+  // A plain Ollama does not say what is free: then it is tried (and a crash is "not run", never failed).
+  if (!st) return undefined;
+  const ps = await ollamaPs(row.base_url, model);
+  const gpus = st.routes.filter((r) => !r.cpu).reduce((a, r) => a + (r.freeBytes ?? 0), 0);
+  // RAM: the router's CPU route says it; else this machine's (the usual setup: Ollama on the same host).
+  const ram = st.routes.find((r) => r.cpu)?.freeBytes ?? freemem();
+  return gpus + ram + (ps?.size ?? 0);
+}
+
 // ---- the run ----------------------------------------------------------------------------------------------------------
-type Runner = (uid: string, model: string, d: Difficulty, signal: AbortSignal) => Promise<[BenchScore, Probe]>;
-const RUNNERS: Record<Exclude<Benchmark, 'tools'>, Runner> = { code: benchCode, chat: benchChat, memory: benchMemory, long: benchLong, planning: benchPlanning, decisions: benchDecisions, instructions: benchInstructions, prompts: benchPrompts, syntax: benchSyntax, vision: benchVision, privacy: benchPrivacy };
 
 /** Size + modified time of a local model: changes when it is pulled again (a new digest). */
 export const stampOf = (info: { sizeBytes?: number; modifiedAt?: string }) => `${info.sizeBytes ?? 0}|${info.modifiedAt ?? ''}`;
@@ -957,11 +1063,12 @@ function ollamaBase(model: string): string | undefined {
   return row?.kind === 'ollama' ? row.base_url : undefined;
 }
 
-async function listModels(user: User): Promise<{ models: string[]; stamps: Record<string, string>; skipped: BenchState['skipped'] }> {
+async function listModels(user: User): Promise<{ models: string[]; stamps: Record<string, string>; sizes: Record<string, number>; skipped: BenchState['skipped'] }> {
   const access = allowedFor(user);
   const rows = usableRows(user, access).filter((r) => r.local && !/comfyui/i.test(r.preset));
   const ids: string[] = [];
   const stamps: Record<string, string> = {};
+  const sizes: Record<string, number> = {};
   const skipped: BenchState['skipped'] = [];
   const { typeTagsOf, onlineInfo } = await import('../services/modelTypeTags.js');
   const online = onlineInfo();
@@ -977,11 +1084,12 @@ async function listModels(user: User): Promise<{ models: string[]; stamps: Recor
       if (row.cpu_only && !/hivemind-desk/i.test(id)) continue; // CPU dups are the same model, slower
       ids.push(id);
       stamps[id] = stampOf(m);
+      if (m.sizeBytes) sizes[id] = m.sizeBytes;
       if (VISION_ONLY.test(id) || typeTagsOf({ providerId: row.id, model: m.model, preset: row.preset, info: m }, online).some((t) => String(t) === 'vision')) seeing.add(id);
       presets.set(id, row.preset);
     }
   }
-  return { models: [...new Set(ids)], stamps, skipped };
+  return { models: [...new Set(ids)], stamps, sizes, skipped };
 }
 
 let running: AbortController | null = null;
@@ -1015,6 +1123,10 @@ export interface BenchOptions {
   gpu?: string;
   /** R119: test every model on EACH of these routes ("auto" = the router picks), the lanes side by side. */
   gpus?: string[];
+  /** R145: the quick run (about 2 minutes a model): fewer items, never sure. */
+  quick?: boolean;
+  /** R145: time for one model's items, in minutes (default 25; quick 2). Long context has its own budget. */
+  budgetMin?: number;
 }
 
 /** R108: the GPUs (and the CPU) the Model test can pin a model to: the routes of the local ollama-gpu-router servers. */
@@ -1031,12 +1143,52 @@ export async function benchGpus(): Promise<{ value: string; label: string }[]> {
   return [...out].map(([value, label]) => ({ value, label }));
 }
 /** R108: one result per model for everything that reads the test (tags, picks, nightly): the router's own pick wins
- *  over a result pinned to one GPU; a model tested only on a pinned GPU uses that. */
+ *  over a result pinned to one GPU; a model tested only on a pinned GPU uses that. R145: a result of the new test (v2)
+ *  always wins over an old one; readers that rank or pick check `trusted()` (benchScore.ts) on top of that. */
 export function byModel(results: BenchResult[]): Map<string, BenchResult> {
   const m = new Map<string, BenchResult>();
-  for (const r of [...results].sort((a, b) => Number(!!b.gpu) - Number(!!a.gpu))) m.set(r.model, r);
+  for (const r of [...results].sort((a, b) => Number(isV2(a)) - Number(isV2(b)) || Number(!!b.gpu) - Number(!!a.gpu))) m.set(r.model, r);
   return m;
 }
+
+/** R145: a v2 result's scores per benchmark from its cases. A benchmark where nothing ran says so (`notRun`). */
+export function scoresOf(byBench: Partial<Record<Benchmark, BenchCase[]>>): BenchResult['scores'] {
+  const out: BenchResult['scores'] = {};
+  for (const [b, cases] of Object.entries(byBench) as [Benchmark, BenchCase[]][]) {
+    const pct = benchPct(cases);
+    const run = cases.filter((c) => !c.notRun);
+    const nr = cases.length - run.length;
+    const firstNotRun = cases.find((c) => c.notRun)?.why;
+    out[b] = {
+      cases,
+      pct: pct ?? 0,
+      ...(pct === undefined && { notRun: true }),
+      ms: cases.reduce((a, c) => a + (c.ms ?? 0), 0),
+      note: pct === undefined ? firstNotRun ?? 'not run' : [`${run.filter((c) => c.ok).length}/${run.length} items passed`, nr && `${nr} not run`].filter(Boolean).join(' · '),
+      sample: cases.find((c) => c.got)?.got ?? '',
+    };
+  }
+  return out;
+}
+/** R145: the v2 fields of a result from its cases (also after a run of only some benchmarks merged with the last one). */
+export function rateResult(r: BenchResult, notes: string[] = []): BenchResult {
+  const byBench = Object.fromEntries(Object.entries(r.scores).filter(([b, s]) => b !== 'privacy' && s?.cases).map(([b, s]) => [b, s!.cases!])) as Partial<Record<Benchmark, BenchCase[]>>;
+  const rated = rate(byBench, { quick: r.quick });
+  const levels = (['hard', 'normal', 'easy'] as const).find((l) => rated.byLevel[l]);
+  return {
+    ...r,
+    v: 2,
+    ...(rated.rating !== undefined ? { rating: rated.rating } : {}),
+    pct: rated.rating ?? 0,
+    sure: rated.sure,
+    sureWhy: [...rated.why, ...notes],
+    counts: rated.counts,
+    byLevel: rated.byLevel,
+    difficulty: levels ?? 'normal',
+  };
+}
+/** Results in page order: new-test results by rating, then the old ones. */
+const order = (a: BenchResult, b: BenchResult) => Number(isV2(b)) - Number(isV2(a)) || (b.rating ?? b.pct) - (a.rating ?? a.pct) || (a.firstMs ?? 1e9) - (b.firstMs ?? 1e9);
 /** R108: same result slot = same model on the same GPU choice. */
 const sameSlot = (x: BenchResult, model: string, gpu?: string) => x.model === model && (x.gpu ?? '') === (gpu ?? '');
 
@@ -1045,10 +1197,12 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   const st = load();
   if (running || st.status === 'running') return st;
   // R105: a new run replaces a paused one.
-  const okLevel = (d: unknown): d is Difficulty => typeof d === 'string' && ['easy', 'normal', 'hard'].includes(d);
-  const levels: Difficulty[] = [...new Set((opts.difficulties ?? []).filter(okLevel))];
-  if (!levels.length) levels.push(okLevel(opts.difficulty) ? opts.difficulty : 'normal');
-  const difficulty = levels[0];
+  // R145: every model gets the same items at every level in one pass (easy first, then normal, then hard), so the
+  // old difficulty choice is gone; the resume keys keep their "normal|model" form.
+  const levels: Difficulty[] = ['normal'];
+  const difficulty: Difficulty = 'normal';
+  const quick = opts.quick === true;
+  const budgetMs = typeof opts.budgetMin === 'number' && opts.budgetMin > 0 ? Math.min(opts.budgetMin, 120) * 60_000 : quick ? QUICK_BUDGET_MS : BUDGET_MS;
   const picked = (opts.benchmarks ?? []).filter((b) => (BENCHMARKS as readonly string[]).includes(b));
   const benchmarks = picked.length ? picked : [...BENCHMARKS];
   // R108/R119: only GPUs the router really has ("auto" = the router picks); each one is a lane, all side by side.
@@ -1063,7 +1217,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   running = ctl;
   const skip = new Set(opts.skip ?? []);
   const { skip: _s, ...keep } = opts;
-  state = { ...st, status: 'running', pausing: false, total: 0, done: 0, current: '', phase: 'listing the models', startedAt: opts.skip ? (st.startedAt ?? new Date().toISOString()) : new Date().toISOString(), finishedAt: null, difficulty, benchmarks, skipped: [], gpuName, resume: { userId: user.id, opts: keep, done: [...skip] } };
+  state = { ...st, status: 'running', pausing: false, total: 0, done: 0, current: '', phase: 'listing the models', startedAt: opts.skip ? (st.startedAt ?? new Date().toISOString()) : new Date().toISOString(), finishedAt: null, difficulty, benchmarks, skipped: [], gpuName, quick, etaMs: undefined, resume: { userId: user.id, opts: keep, done: [...skip] } };
   save();
   void (async () => {
     // R104: the Loaded models list says the Model test loaded these.
@@ -1077,11 +1231,20 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       save();
       // R119: one async lane per GPU; each tests every model there (pinned), the lanes run side by side.
       state!.lanes = lanes.length > 1 ? lanes.map((l) => ({ gpuName: l.label, current: '', phase: '', done: 0 })) : undefined;
-      const testOne = async (model: string, difficulty: Difficulty, gpu: string | undefined, laneName: string | undefined, lane: NonNullable<BenchState['lanes']>[number] | undefined, key: string) => {
+      // R145: the time left, from how long the models done so far took (side-by-side lanes share the work).
+      const took: number[] = [];
+      const eta = () => {
+        const per = took.length ? took.reduce((a, b) => a + b, 0) / took.length : quick ? 3 * 60_000 : 12 * 60_000;
+        state!.etaMs = Math.round((Math.max(0, state!.total - state!.done) * per) / lanes.length);
+      };
+      eta();
+      const testOne = async (model: string, _difficulty: Difficulty, gpu: string | undefined, laneName: string | undefined, lane: NonNullable<BenchState['lanes']>[number] | undefined, key: string) => {
         state!.current = model;
         if (lane) lane.current = model;
         await chatQuiet(ctl.signal);
-        const r: BenchResult = { model, at: new Date().toISOString(), difficulty, loadMs: null, firstMs: null, tps: null, totalMs: 0, scores: {}, pct: 0, ...(gpu && { gpu, gpuName: laneName }) };
+        const started = Date.now();
+        const sizeBytes = listed.sizes[model];
+        const r: BenchResult = { model, at: new Date().toISOString(), difficulty: 'normal', loadMs: null, firstMs: null, tps: null, totalMs: 0, scores: {}, pct: 0, v: 2, ...(quick && { quick: true }), ...(sizeBytes && { sizeBytes }), ...(gpu && { gpu, gpuName: laneName }) };
         // R108: every call to this model in this run goes to the picked GPU (the router does not move it).
         if (gpu) pinGpu(gpu, model.slice(model.indexOf('/') + 1));
         const tpsSeen: number[] = [];
@@ -1089,44 +1252,67 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         // ollama-gpu-router's /router/net; a plain Ollama cannot tell, then there is no network case.
         const base = ollamaBase(model);
         const watch = ollamaNetWatch(() => (base ? readRouterNet(base) : Promise.resolve(null)));
+        let fellBack = false;
         const take = (p: Probe) => {
           r.totalMs += p.totalMs;
           // The first call of a model pays its (cold) load; later calls show the warm first-token time.
           if (r.loadMs === null && p.loadMs !== null) r.loadMs = p.loadMs;
           if (r.firstMs === null && p.firstMs !== null) r.firstMs = p.firstMs;
           if (p.tps !== null) tpsSeen.push(p.tps);
-          if (p.error && !r.error) r.error = p.error;
+          if (p.notes?.some((n) => /GPU was full/i.test(n))) fellBack = true;
         };
         const mine = benchmarksFor(model, benchmarks, seeing.has(model));
-        const fresh = new Set<Benchmark>();
         if (!mine.length) {
           state!.done += 1;
           if (lane) lane.done += 1;
           return;
         }
-        for (const b of mine) {
-          if (ctl.signal.aborted || pauseNow()) break;
+        const stop = () => ctl.signal.aborted || pauseNow();
+        const real = askOf(user.id, model, ctl.signal, take);
+        let tool: BenchResult['tool'];
+        let where: RanOn | undefined;
+        // One load: every item goes to this model in a row (only a chat that starts in between makes it wait).
+        const ask: Ask = async (req) => {
+          if (stop()) throw new NotRun('the test was paused or stopped');
           await chatQuiet(ctl.signal);
-          state!.phase = `${b} (${difficulty})`;
-          if (lane) lane.phase = state!.phase;
+          const rep = await real(req);
+          if (req.tools?.length) tool = rep.calls.length ? 'native' : tool === 'native' ? tool : looksLikeToolText(rep.text) ? 'text' : (tool ?? 'none');
+          // R145: where it REALLY runs, read while it is loaded (the router's route and the GPU share from /api/ps).
+          where ??= await whereNow(model, fellBack).catch(() => undefined);
+          return rep;
+        };
+        const setPhase = (s: string) => {
+          state!.phase = s;
+          if (lane) lane.phase = s;
           save();
+        };
+        const run = await runModel(
+          allItems(),
+          {
+            ask,
+            now: Date.now,
+            stop,
+            phase: setPhase,
+            ctx: {
+              maxCtx: await maxCtxOf(model),
+              fits: async (tokens) => ctxFits(tokens, { sizeBytes, freeBytes: await freeFor(model) }),
+              realCtx: async () => (base ? (await ollamaPs(base, model))?.ctx : undefined),
+            },
+          },
+          { quick, budgetMs, benches: mine.filter((b) => b !== 'privacy') },
+        );
+        r.scores = scoresOf(run.byBench);
+        if (run.ctx) r.ctx = run.ctx;
+        // Privacy (R88) is a safety check, not a skill: its own probe, never in the rating.
+        if (mine.includes('privacy') && !stop()) {
+          setPhase('privacy');
           try {
-            fresh.add(b);
-            if (b === 'tools') {
-              const [s, p, mode] = await benchTools(user.id, model, difficulty, ctl.signal);
-              r.scores.tools = s;
-              r.tool = mode;
-              take(p);
-            } else {
-              const [s, p] = await RUNNERS[b](user.id, model, difficulty, ctl.signal);
-              r.scores[b] = s;
-              take(p);
-            }
+            const [s, p] = await benchPrivacy(user.id, model, 'normal', ctl.signal);
+            r.scores.privacy = s;
+            take(p);
           } catch (e) {
-            r.scores[b] = { pct: 0, ms: 0, note: `error: ${(e as Error).message.slice(0, 160)}`, sample: '', cases: [{ name: b, ok: false, why: `error: ${(e as Error).message.slice(0, 120)}` }] };
+            r.scores.privacy = { pct: 0, ms: 0, notRun: true, verdict: 'none', note: `? not tested: ${(e as Error).message.slice(0, 120)}`, sample: '', cases: [] };
           }
-          // A model that cannot answer at all (wrong server, not loaded) is not tried on every benchmark again.
-          if (r.error && !r.firstMs) break;
         }
         r.net = await watch.stop();
         const nc = netCase(model, r.net);
@@ -1134,24 +1320,31 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           const s = r.scores.privacy;
           r.scores.privacy = privacyScore([...s.cases!.filter((c) => c.name !== nc.name), nc], s.ms, s.note.split(' · ').slice(1).join(' · '), s.sample);
         }
-        if ((ctl.signal.aborted || pauseNow()) && !Object.keys(r.scores).length) return;
-        // Paused in the middle of a model: what it did is kept, and Continue tests this model again from the start.
-        const whole = !pauseNow() && !ctl.signal.aborted;
+        // Paused or stopped in the middle of a model: nothing is saved, Continue tests this model again from the start
+        // (a half run would show the items it did not reach as "not run").
+        if (stop()) return;
         r.tps = tpsSeen.length ? Math.round((tpsSeen.reduce((a, b) => a + b, 0) / tpsSeen.length) * 10) / 10 : null;
-        // Keep the benchmarks this run did not do from the model's earlier result.
+        r.ranOn = where ?? (fellBack ? ranOnFrom({ local: true, kind: '', fellBack }) : { kind: 'unknown', label: 'unknown' });
+        if (fellBack && r.ranOn.kind !== 'cpu') r.ranOn = { ...r.ranOn, kind: 'mixed', label: `${r.ranOn.label} (partly on the CPU: the GPU was full)` };
+        if (tool) r.tool = tool;
+        // A run of only some benchmarks keeps the others from the model's last NEW-test result (an old one does not count).
         const prev = state!.results.find((x) => sameSlot(x, model, gpu));
-        if (prev) r.scores = { ...prev.scores, ...r.scores };
-        if (prev && !r.tool && prev.tool) r.tool = prev.tool;
-        // R98: this difficulty's own entry (its benchmarks are not mixed with another difficulty's).
-        const ran = Object.fromEntries(mine.filter((b) => fresh.has(b)).map((b) => [b, r.scores[b]]));
-        r.levels = { ...prev?.levels, [difficulty]: levelAfter(prev?.levels?.[difficulty], ran, r.at, r.tps) };
-        r.pct = avg(r.scores);
+        if (prev && isV2(prev) && benchmarks.length < BENCHMARKS.length) {
+          r.scores = { ...prev.scores, ...r.scores };
+          r.ctx ??= prev.ctx;
+          r.tool ??= prev.tool;
+        }
+        Object.assign(r, rateResult(r, [...run.notes, ...run.stoppedEarly.map((b) => `${b}: failed nearly all easy items, harder ones not asked (counted as failed)`)]));
+        const ran = (r.counts?.passed ?? 0) + (r.counts?.failed ?? 0);
+        if (!ran) r.error = Object.values(r.scores).flatMap((s) => s?.cases ?? []).find((c) => c.notRun)?.why ?? 'nothing could be run';
         if (listed.stamps[model]) r.stamp = listed.stamps[model];
         Object.assign(r, summarize(r));
-        state!.results = [...state!.results.filter((x) => !sameSlot(x, model, gpu)), r].sort((a, b) => b.pct - a.pct || (a.firstMs ?? 1e9) - (b.firstMs ?? 1e9));
+        state!.results = [...state!.results.filter((x) => !sameSlot(x, model, gpu)), r].sort(order);
         state!.done += 1;
         if (lane) lane.done += 1;
-        if (whole) state!.resume?.done.push(key);
+        state!.resume?.done.push(key);
+        took.push(Date.now() - started);
+        eta();
         save();
       };
       await Promise.all(
@@ -1176,12 +1369,13 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       state!.pausing = false;
       if (!paused) state!.resume = undefined;
       state!.current = '';
+      state!.etaMs = undefined;
       state!.phase = ctl.signal.aborted ? 'stopped' : paused ? 'paused — press Continue to go on with the models left' : '';
       state!.finishedAt = new Date().toISOString();
       if (opts.nightly && !paused) {
         const tested = state!.results.filter((x) => state!.startedAt && x.at >= state!.startedAt).map((x) => x.model);
         state!.nightly = { at: state!.finishedAt, tested };
-        if (tested.length) logError({ source: 'server', message: `Nightly model test: ${tested.length} new or changed model${tested.length === 1 ? '' : 's'} tested — ${tested.map((m) => m.split('/').slice(1).join('/')).join(', ')}`.slice(0, 600), userId: user.id });
+        if (tested.length) logError({ source: 'server', message: `Nightly model test: ${tested.length} new, changed or old-test model${tested.length === 1 ? '' : 's'} tested — ${tested.map((m) => m.split('/').slice(1).join('/')).join(', ')}`.slice(0, 600), userId: user.id });
       }
       save();
       running = null;
@@ -1246,15 +1440,17 @@ export async function resumeAfterRestart(waitMs = 15_000, tries = 20): Promise<'
 /** What the Model test says a model is good at: tags for Settings → Models and the chat agent's picks. */
 export function benchTagsFor(model: string): string[] {
   // R108: the router's own pick (no pinned GPU) counts first; a pinned-only result is used when there is no other.
+  // R145: only a trustworthy result of the new test gives skill tags; an old one gives none (speed is measured either way).
   const r = load()
     .results.filter((x) => x.model === model || x.model.endsWith(`/${model}`))
-    .sort((a, b) => Number(!!a.gpu) - Number(!!b.gpu))[0];
+    .sort((a, b) => Number(isV2(b)) - Number(isV2(a)) || Number(!!a.gpu) - Number(!!b.gpu))[0];
   if (!r) return [];
   const tags: string[] = [];
-  if ((r.scores.code?.pct ?? 0) >= 60) tags.push('code');
-  if ((r.scores.vision?.pct ?? 0) >= 60) tags.push('vision');
-  if (r.tool === 'native' && (r.scores.tools?.pct ?? 0) >= 75) tags.push('tools');
-  if ((r.scores.chat?.pct ?? 0) >= 60 || (r.scores.memory?.pct ?? 0) >= 75) tags.push('chat');
+  const at = (b: Benchmark) => trustedScore(r, b) ?? 0;
+  if (at('code') >= 60) tags.push('code');
+  if (at('vision') >= 60) tags.push('vision');
+  if (r.tool === 'native' && at('tools') >= 75) tags.push('tools');
+  if (at('chat') >= 60 || at('memory') >= 75) tags.push('chat');
   if (r.tps !== null && r.tps >= 25) tags.push('fast');
   else if (r.tps !== null && r.tps < 8) tags.push('slow');
   return tags;
@@ -1282,24 +1478,43 @@ export const nightlyBenchOn = () => getSetting(AUTO_KEY) !== 'off';
 export const setNightlyBench = (on: boolean) => setSetting(AUTO_KEY, on ? 'on' : 'off');
 /** The night a moment belongs to (before noon = the night that began the evening before). */
 const nightOf = (d: Date) => new Date(d.getTime() - 12 * 3600_000).toDateString();
-/** Models never tested, or changed (pulled again) since their test. */
+/** Models never tested, or changed (pulled again) since their test. R145: a model with only an OLD result is not in
+ *  this list (`oldToRetest` gives those, a few a night), or the first night would test everything at once. */
 export function untested(stamps: Record<string, string>, results: BenchResult[]): string[] {
   const by = byModel(results);
   return Object.keys(stamps).filter((m) => {
     const r = by.get(m);
-    return !r || !r.at || (r.stamp !== undefined && r.stamp !== stamps[m]) || benchmarksFor(m, [...BENCHMARKS], seeing.has(m)).some((b) => !r.scores[b]);
+    if (!r || !r.at || (r.stamp !== undefined && r.stamp !== stamps[m])) return true;
+    return isV2(r) && benchmarksFor(m, [...BENCHMARKS], seeing.has(m)).some((b) => !r.scores[b]);
   });
 }
-/** Once per night in the window, when nothing runs: tests every new or changed model (all benchmarks, normal). */
+/** R145: how many models with only an old result the nightly run tests again per night. */
+export const RETEST_PER_NIGHT = 3;
+/** R145: models whose result is from the old test, smallest first (a stamp is "<bytes>|<modified>"). */
+export function oldToRetest(stamps: Record<string, string>, results: BenchResult[], max = RETEST_PER_NIGHT): string[] {
+  const by = byModel(results);
+  const size = (m: string) => Number(stamps[m].split('|')[0]) || by.get(m)?.sizeBytes || Infinity;
+  return Object.keys(stamps)
+    .filter((m) => {
+      const r = by.get(m);
+      return !!r && !!r.at && !isV2(r) && (r.stamp === undefined || r.stamp === stamps[m]);
+    })
+    .sort((a, b) => size(a) - size(b))
+    .slice(0, max);
+}
+/** Once per night in the window, when nothing runs: tests every new or changed model, and R145: a few models that only
+ *  have an old result (smallest first), never everything at once. */
 export async function nightlyBenchTick(d: NightlyBenchDeps): Promise<string[]> {
   if (!nightlyBenchOn() || !d.open() || lastNight === d.night() || running || load().status === 'running' || load().status === 'paused') return [];
   if (await d.busy()) return [];
   const user = d.owner();
   if (!user) return [];
-  const todo = untested(await d.models(user), load().results);
+  const stamps = await d.models(user);
+  const results = load().results;
+  const todo = [...untested(stamps, results), ...oldToRetest(stamps, results)];
   lastNight = d.night();
   setSetting(NIGHT_KEY, lastNight);
-  if (todo.length) await d.start(user, { models: todo, difficulty: 'normal', nightly: true });
+  if (todo.length) await d.start(user, { models: todo, nightly: true });
   return todo;
 }
 export const resetNightlyBench = () => {

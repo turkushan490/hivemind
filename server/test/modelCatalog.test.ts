@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { catalogTable, entryOf, modelDetails, pickForTask, planChoices, rankModels, type CatalogEntry } from '../src/agent/modelCatalog.js';
 import { modelCatalogTools } from '../src/agent/chatAgent.js';
 
+// R145: a trusted result of the new test (v2, sure not low); old results no longer rank.
 const bench = (scores: Record<string, number>, extra: Record<string, unknown> = {}) =>
-  ({ model: '', at: '2026-12-12T00:00:00Z', difficulty: 'normal', loadMs: 3000, firstMs: 100, tps: 30, totalMs: 1, pct: 70, scores: Object.fromEntries(Object.entries(scores).map(([k, v]) => [k, { pct: v, ms: 1, note: '', sample: '', cases: [{ name: `${k} case`, ok: v >= 100, why: v >= 100 ? 'ok' : `${k} failed because` }] }])), ...extra }) as never;
+  ({ model: '', at: '2026-12-12T00:00:00Z', difficulty: 'normal', loadMs: 3000, firstMs: 100, tps: 30, totalMs: 1, pct: 70, v: 2, rating: 70, sure: 'medium', scores: Object.fromEntries(Object.entries(scores).map(([k, v]) => [k, { pct: v, ms: 1, note: '', sample: '', cases: [{ name: `${k} case`, ok: v >= 100, why: v >= 100 ? 'ok' : `${k} failed because` }] }])), ...extra }) as never;
 
 const list: CatalogEntry[] = [
   entryOf('o/small-planner:4b', { sizeBytes: 3e9 }, { typeTags: ['chat', 'tools', 'small'], userTags: [], bench: bench({ planning: 88, tools: 95, decisions: 70 }, { tps: 60, strengths: ['strong at planning (88%)'] }) }),

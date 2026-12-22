@@ -35,7 +35,8 @@ import type { ChatAgentDeps, CheckerTurn, Picture, TurnContext, WorkflowDesign }
 import { getChatModelSettings, isOpenModel } from './chatModelSettings.js';
 import { avoided, chooseRated, failedOn, tallies } from './modelSheets.js';
 import { onlineInfo, typeTagsOf } from '../services/modelTypeTags.js';
-import { byModel, getBench } from './modelBench.js';
+import { byModel, getBench, type BenchResult } from './modelBench.js';
+import { hardPct, trusted, trustedScore } from './benchScore.js';
 import { baseUrlOf, comfyQueue, comfyQueueWhy, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
 import { sameModel } from '../events/runs.js';
 import { findAndDownloadLora, usableLoraName, type DownloadedLora } from './loraDownload.js';
@@ -640,23 +641,28 @@ async function searchWeb(query: string, signal: AbortSignal): Promise<{ title: s
  * one. "code" only counts models the Model test saw write working code — a name alone is not enough to hand it files.
  */
 async function tagged(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]> {
+  return (await taggedSized(ownerId, tag)).map((f) => f.id);
+}
+/** R145: the scores come only from a trustworthy result of the new Model test (v2, not "low" sure); an old result
+ *  counts as untested. "code" still needs a test that saw the model write working code. */
+async function taggedSized(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<{ id: string; size?: number }[]> {
   const user = need(ownerId);
   const access = allowedFor(user);
   const online = onlineInfo();
   const bench = byModel(getBench().results);
   const rows = usableRows(user, access).filter((r) => r.enabled && r.local && !/comfyui|decision/i.test(r.preset));
-  const found: { id: string; score: number; size: number }[] = [];
+  const found: { id: string; score: number; size: number; bytes?: number }[] = [];
   for (const row of rows) {
     for (const info of await allowedModelsOf(row, access).catch(() => [])) {
       const id = `${row.id}/${info.model}`;
       if (!typeTagsOf({ providerId: row.id, model: info.model, preset: row.preset, info }, online).includes(tag)) continue;
       const r = bench.get(id);
-      const score = tag === 'code' ? (r?.scores.code?.pct ?? -1) : tag === 'tools' ? (r?.scores.tools?.pct ?? 0) : (r?.pct ?? 0);
+      const score = tag === 'code' ? (trustedScore(r, 'code') ?? -1) : tag === 'tools' ? (trustedScore(r, 'tools') ?? 0) : trusted(r) ? r.rating : 0;
       if (tag === 'code' && score < 60) continue;
-      found.push({ id, score, size: info.sizeBytes ?? 1e12 });
+      found.push({ id, score, size: info.sizeBytes ?? 1e12, ...(info.sizeBytes && { bytes: info.sizeBytes }) });
     }
   }
-  return found.sort((a, b) => b.score - a.score || a.size - b.size).map((f) => f.id);
+  return found.sort((a, b) => b.score - a.score || a.size - b.size).map((f) => ({ id: f.id, ...(f.bytes && { size: f.bytes }) }));
 }
 
 /**
@@ -676,26 +682,41 @@ export function firstGpuRoom(routes: { cpu: boolean; uuid?: string; freeBytes?: 
   return routes.find((x) => !x.cpu && x.uuid)?.freeBytes;
 }
 
-type BenchMap = Map<string, { pct: number; error?: string; scores: { code?: { pct: number } } }>;
+type BenchMap = Map<string, BenchResult>;
 /**
  * R125/R126: the tested models Auto may take instead of `current`, best first: only models without content limits, in
  * every chat (a locked chat stays safe through its own rule). When the model from Settings has limits itself, any such
  * model is better (no 10-point rule).
+ * R145: only on a trustworthy result of the new test (v2, `sure` not low): without one for the Settings model, Auto
+ * keeps it (old scores ranked a 4 GB model above 35B ones). And never a clearly smaller model (under 70% of the
+ * Settings model's size, `sizes`) unless it is better on the HARD items: easy ones do not tell a 2B from a 30B.
  */
-export function swapCandidates(ids: string[], bench: BenchMap, tag: 'code' | 'chat', current: string): { id: string; score: number; was: number }[] {
+export function swapCandidates(ids: string[], bench: BenchMap, tag: 'code' | 'chat', current: string, sizes: Map<string, number> = new Map()): { id: string; score: number; was: number }[] {
+  const need = tag === 'code' ? ('code' as const) : undefined;
   const cur = bench.get(current);
+  const curOk = trusted(cur, need);
   const mustSwap = !isOpenModel(current);
-  if (!cur && !mustSwap) return [];
-  const sc = (r: { pct: number; scores: { code?: { pct: number } } }) => (tag === 'code' ? (r.scores.code?.pct ?? 0) : r.pct);
-  const was = cur ? sc(cur) : 0;
+  if (!curOk && !mustSwap) return [];
+  const sc = (r: BenchResult & { rating: number }) => (tag === 'code' ? (trustedScore(r, 'code') ?? 0) : r.rating);
+  const was = curOk ? sc(cur) : 0;
   const out: { id: string; score: number; was: number }[] = [];
   for (const id of ids) {
     const r = bench.get(id);
-    if (id === current || !r || r.error || !isOpenModel(id)) continue;
-    if (mustSwap ? r.pct < 50 : sc(r) < was + 10 || r.pct < cur!.pct - 5) continue;
+    if (id === current || !trusted(r, need) || r.error || !isOpenModel(id)) continue;
+    if (mustSwap || !cur ? r.rating < 50 : sc(r) < was + 10 || r.rating < (cur.rating ?? 0) - 5) continue;
+    if (!betterOnHard(bench, id, current, sizes, need)) continue;
     out.push({ id, score: sc(r), was });
   }
   return out;
+}
+/** R145: a clearly smaller model (under 70% of the size) only when its hard items beat the Settings model's. */
+export function betterOnHard(bench: BenchMap, id: string, current: string, sizes: Map<string, number>, b?: 'code'): boolean {
+  const to = sizes.get(id);
+  const from = sizes.get(current);
+  if (!to || !from || to >= from * 0.7) return true;
+  const h = hardPct(bench.get(id), b);
+  const hc = hardPct(bench.get(current), b);
+  return h !== undefined && hc !== undefined && h > hc;
 }
 
 /**
@@ -721,11 +742,14 @@ async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string,
     return rooms.get(url)!;
   };
   const nm = (m: string) => m.split('/').slice(1).join('/') || m;
-  const ids = await tagged(ownerId, tag);
+  const sized = await taggedSized(ownerId, tag);
+  const ids = sized.map((s) => s.id);
+  const sizes = new Map(sized.filter((s) => s.size).map((s) => [s.id, s.size!] as [string, number]));
+  sizes.set(current, mineBytes);
   let base: { model: string; why: string } | undefined;
-  // R149: one easy exercise gave a 4 GB model "100% for coding" and it pushed out the user's own model. Until the scores
-  // can be trusted, only a Settings model WITH content limits is swapped on them; the user's ratings below still count.
-  for (const c of isOpenModel(current) ? [] : swapCandidates(ids, bench, tag, current)) {
+  // R149: a Settings model without content limits is the user's own choice and is never swapped on test scores (one easy
+  // exercise once gave a 4 GB model "100% for coding" and it pushed theirs out); the user's ratings below still count.
+  for (const c of isOpenModel(current) ? [] : swapCandidates(ids, bench, tag, current, sizes)) {
     const to = await info(c.id);
     if (!autoMaySwap(mine, to, await roomOf(to.provider?.baseUrl))) continue;
     if (!(await available(ownerId, c.id).catch(() => false))) continue;
@@ -738,14 +762,16 @@ async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string,
   if (!failed.has(now) && !avoided(tally.get(now))) return base;
   // Another model is wanted: every unrestricted one that runs on the fast card alone (or is no bigger than the Settings
   // model), also smaller ones: a small model that answers beats a bigger one that went wrong.
+  // R145: only models with a trustworthy new-test result, and a clearly smaller one only when it is better on the hard items.
   const pool: string[] = [];
   for (const id of new Set([...ids, current])) {
     const r = bench.get(id);
-    if (!isOpenModel(id) || r?.error || (id !== current && (r?.pct ?? 0) < 50)) continue;
+    if (!isOpenModel(id) || r?.error || (id !== current && !(trusted(r, tag === 'code' ? 'code' : undefined) && r.rating >= 50))) continue;
     if (id !== current) {
       const to = await info(id);
       const small = !!to.bytes && to.bytes <= mineBytes && !/-desk(?:[-:]|$)/i.test(id);
       if (!small && !autoMaySwap(mine, to, await roomOf(to.provider?.baseUrl))) continue;
+      if (to.bytes && !betterOnHard(bench, id, current, new Map([[id, to.bytes], [current, mineBytes]]), tag === 'code' ? 'code' : undefined)) continue;
     }
     if (await available(ownerId, id).catch(() => false)) pool.push(id);
   }

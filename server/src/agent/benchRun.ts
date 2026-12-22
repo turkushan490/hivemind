@@ -1,0 +1,101 @@
+// R145: one model through the Model test v2. Every model gets the SAME items (fixed seeds). To save time it runs the
+// easy items of every benchmark first; a model that fails (nearly) all easy items of a benchmark is not asked that
+// benchmark's harder items, and those count as failed (the case says so). Never the other way round: hard items are
+// always asked when easy went well, and without them the rating is capped (benchScore.ts).
+// A time budget per model: items left when it is used up are NOT RUN (they lower `sure`, never the rating).
+import type { BenchCase, Benchmark } from './modelBench.js';
+import { LEVELS, rate, type Rated } from './benchScore.js';
+import { caseOf, NotRun, type Ask, type BenchItem } from './benchItems.js';
+import { runLadder, type CtxDeps, type CtxReport } from './benchCtx.js';
+
+export interface RunDeps {
+  ask: Ask;
+  now(): number;
+  /** Stop asking (stopped or paused): the rest is not run. */
+  stop(): boolean;
+  /** What is going on, for the page. */
+  phase?(s: string): void;
+  /** Long context ladder; none = the long benchmark is not run. */
+  ctx?: Omit<CtxDeps, 'ask' | 'now' | 'stop'>;
+}
+export interface RunOpts {
+  quick?: boolean;
+  /** Time for the items (long context has its own budget). */
+  budgetMs?: number;
+  ctxBudgetMs?: number;
+  /** Only these benchmarks (default all of the items given). */
+  benches?: Benchmark[];
+}
+export interface ModelRun extends Rated {
+  byBench: Partial<Record<Benchmark, BenchCase[]>>;
+  ctx?: CtxReport;
+  /** Benchmarks whose harder items were not asked after the easy ones failed. */
+  stoppedEarly: Benchmark[];
+  /** Harness notes ("answered without thinking ..."), once each. */
+  notes: string[];
+}
+
+export const BUDGET_MS = 25 * 60_000;
+export const QUICK_BUDGET_MS = 2 * 60_000;
+export const CTX_BUDGET_MS = 12 * 60_000;
+
+/** The items a run asks: all of them, or the quick ones; only the benchmarks picked. */
+export function itemsFor(items: BenchItem[], o: Pick<RunOpts, 'quick' | 'benches'>): BenchItem[] {
+  return items.filter((i) => (!o.quick || i.quick) && (!o.benches?.length || o.benches.includes(i.bench)));
+}
+
+/** Failed nearly all easy items: none of one, or at most a quarter of two or more. */
+export function failedEasy(cases: BenchCase[]): boolean {
+  const run = cases.filter((c) => c.level === 'easy' && !c.notRun);
+  if (!run.length) return false;
+  const passed = run.filter((c) => c.ok).length;
+  return run.length === 1 ? (run[0].points ?? 0) === 0 : passed / run.length <= 0.25;
+}
+
+export async function runModel(items: BenchItem[], d: RunDeps, o: RunOpts = {}): Promise<ModelRun> {
+  const list = itemsFor(items, o);
+  const byBench: Partial<Record<Benchmark, BenchCase[]>> = {};
+  const add = (b: Benchmark, c: BenchCase) => (byBench[b] ??= []).push(c);
+  const notes = new Set<string>();
+  const stoppedEarly = new Set<Benchmark>();
+  const t0 = d.now();
+  const budget = o.budgetMs ?? (o.quick ? QUICK_BUDGET_MS : BUDGET_MS);
+  const ask: Ask = async (req) => {
+    const r = await d.ask(req);
+    if (r.note) notes.add(r.note);
+    return r;
+  };
+  for (const level of LEVELS) {
+    for (const item of list.filter((i) => i.level === level)) {
+      if (stoppedEarly.has(item.bench)) {
+        add(item.bench, { ...caseOf(item, { points: 0, max: 1, why: '' }, 0), why: `not asked: failed nearly all easy ${item.bench} items` });
+        continue;
+      }
+      if (d.stop()) {
+        add(item.bench, caseOf(item, { notRun: 'the test was stopped' }, 0));
+        continue;
+      }
+      if (d.now() - t0 > budget) {
+        add(item.bench, caseOf(item, { notRun: `the time budget (${Math.round(budget / 60_000)} min) was used up` }, 0));
+        continue;
+      }
+      d.phase?.(`${item.bench} (${level}): ${item.id}`);
+      const s = d.now();
+      try {
+        add(item.bench, caseOf(item, await item.run(ask), d.now() - s));
+      } catch (e) {
+        add(item.bench, caseOf(item, { notRun: e instanceof NotRun ? e.message : `harness error: ${(e as Error).message.slice(0, 120)}` }, d.now() - s));
+      }
+    }
+    if (level === 'easy') for (const [b, cs] of Object.entries(byBench)) if (failedEasy(cs)) stoppedEarly.add(b as Benchmark);
+  }
+  let ctx: CtxReport | undefined;
+  if (d.ctx && (!o.benches?.length || o.benches.includes('long'))) {
+    d.phase?.('long context');
+    const lad = await runLadder({ ...d.ctx, ask, now: d.now, stop: d.stop }, { quick: o.quick, budgetMs: o.ctxBudgetMs ?? (o.quick ? 60_000 : CTX_BUDGET_MS) });
+    for (const c of lad.cases) add('long', c);
+    ctx = lad.ctx;
+  }
+  return { ...rate(byBench, { quick: o.quick }), byBench, ...(ctx && { ctx }), stoppedEarly: [...stoppedEarly], notes: [...notes] };
+}
+

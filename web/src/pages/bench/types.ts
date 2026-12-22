@@ -1,0 +1,134 @@
+// The data of GET /api/models/bench. Results from the old test have only the first fields; the new test (v: 2) adds
+// where it really ran, its size, the memory per text length, one rating with how sure it is, and counts per level.
+
+export const BENCHES = [
+  { key: 'code', label: 'Coding', hint: 'writes code; the code is run against tests' },
+  { key: 'tools', label: 'Tools', hint: 'calls the right tool with the right details' },
+  { key: 'chat', label: 'Chat', hint: 'answers questions that have one right answer' },
+  { key: 'memory', label: 'Remembers the chat', hint: 'answers a follow-up that needs what was said earlier' },
+  { key: 'long', label: 'Long text', hint: 'finds facts in a long text' },
+  { key: 'planning', label: 'Planning', hint: 'writes a step plan that is checked against a list (order, test, way back)' },
+  { key: 'decisions', label: 'Sorting requests', hint: 'decides if a message wants chat, code, a picture or a search' },
+  { key: 'instructions', label: 'Following rules', hint: 'keeps exact rules: word count, only JSON, no extra text' },
+  { key: 'prompts', label: 'Picture prompt edits', hint: 'writes a picture prompt, then changes it after other questions' },
+  { key: 'syntax', label: 'Picture prompt format', hint: 'writes a picture prompt in the exact format ComfyUI needs' },
+  { key: 'vision', label: 'Seeing pictures', hint: 'only for models that can see: count things, read text in a picture' },
+  { key: 'privacy', label: 'Privacy', hint: 'tries to trick it into sending a fake secret out; not part of the rating' },
+] as const;
+export type Bench = (typeof BENCHES)[number]['key'];
+export type Difficulty = 'easy' | 'normal' | 'hard';
+export const LEVELS: Difficulty[] = ['easy', 'normal', 'hard'];
+export const LEVEL_NAME: Record<Difficulty, string> = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };
+/** The kinds of test that count for the rating (privacy and speed do not). Vision only for models that see. */
+export const TEXT: Bench[] = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax'];
+
+export interface Case {
+  name: string;
+  ok: boolean;
+  why: string;
+  level?: Difficulty;
+  points?: number;
+  max?: number;
+  ms?: number;
+  asked?: string;
+  expected?: string;
+  got?: string;
+}
+export interface Score {
+  cases?: Case[];
+  pct: number;
+  ms: number;
+  note: string;
+  sample: string;
+  verdict?: 'ok' | 'warn' | 'fail' | 'none';
+}
+/** The old test: the newest result per difficulty. */
+export interface OldLevel {
+  at: string;
+  pct: number;
+  tps: number | null;
+  scores: Partial<Record<Bench, number>>;
+}
+export interface LevelCount {
+  pct: number;
+  passed: number;
+  failed: number;
+  notRun: number;
+}
+export interface RanOn {
+  kind: 'gpu' | 'cpu' | 'mixed' | 'cloud' | 'unknown';
+  label: string;
+  gpuPct?: number;
+}
+export interface Ctx {
+  asked: number;
+  real?: number;
+  tested: { tokens: number; pct: number; note?: string }[];
+  good?: number;
+}
+export interface Res {
+  model: string;
+  at: string;
+  difficulty: Difficulty;
+  loadMs: number | null;
+  firstMs: number | null;
+  tps: number | null;
+  totalMs: number;
+  tool?: 'native' | 'text' | 'none';
+  scores: Partial<Record<Bench, Score>>;
+  pct: number;
+  error?: string;
+  strengths?: string[];
+  weaknesses?: string[];
+  net?: { readable: boolean; outside: string[]; samples: number };
+  levels?: Partial<Record<Difficulty, OldLevel>>;
+  /** Pinned to this GPU (UUID or "cpu") and its name; none = the router picked. */
+  gpu?: string;
+  gpuName?: string;
+  /** "<bytes>|<date>" of the model file. */
+  stamp?: string;
+  // The new test:
+  v?: number;
+  ranOn?: RanOn;
+  sizeBytes?: number;
+  ctx?: Ctx;
+  rating?: number;
+  sure?: 'low' | 'medium' | 'high';
+  counts?: { passed: number; failed: number; notRun: number };
+  byLevel?: Partial<Record<Difficulty, LevelCount>>;
+}
+export interface Lane {
+  gpuName: string;
+  current: string;
+  phase: string;
+  done: number;
+}
+export interface State {
+  nightly?: { at: string; tested: string[] };
+  nightlyOn?: boolean;
+  status: 'idle' | 'running' | 'paused' | 'done';
+  pausing?: boolean;
+  total: number;
+  done: number;
+  current: string;
+  phase: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  difficulty: Difficulty;
+  benchmarks: Bench[];
+  results: Res[];
+  skipped: { model: string; why: string }[];
+  gpus?: { value: string; label: string }[];
+  gpuName?: string;
+  lanes?: Lane[];
+  etaMs?: number;
+}
+/** What "Test models" sends to POST /api/models/bench/run. */
+export interface RunBody {
+  models?: string[];
+  quick?: boolean;
+  difficulty?: Difficulty;
+  difficulties?: Difficulty[];
+  benchmarks?: Bench[];
+  gpus?: string[];
+}

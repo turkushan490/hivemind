@@ -9,6 +9,8 @@ import { readOwnFile } from '../services/files.js';
 import { createProject, findProject, listProjects, projectTree, readProjectFile, readProjectText, recordChanges, siteUrl, writeProjectFile } from '../services/projects.js';
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
 import { moreTools } from './moreTools.js';
+import { candidateKey } from './loraDownload.js';
+import { candidateText, mayDownload, offerButtons, offerQuestion, parseLoraLink, pickCandidate, rememberCandidates } from './loraFind.js';
 import { skillTools } from './skillTools.js';
 
 const str = (v: unknown, what: string): string => {
@@ -44,7 +46,13 @@ export function chatTools(o: {
   /** Find a LoRA for a subject on Civitai/Hugging Face and install it into ComfyUI (via LoRA Manager when needed). */
   /** The projects this request may open (named, attached or worked on in this chat); undefined: all. */
   scope?: import('./chatAgent.js').ProjectScope;
-  installLora?: (x: { subject: string; family?: import('./picturePlan.js').Family; signal: AbortSignal }) => Promise<import('./loraDownload.js').DownloadedLora | undefined>;
+  /** R150: `candidate`: install exactly this one (a found one or a link); `skip`: what failed earlier this turn. */
+  installLora?: (x: { subject: string; family?: import('./picturePlan.js').Family; candidate?: import('./loraDownload.js').LoraCandidate; skip?: Set<string>; signal: AbortSignal }) => Promise<import('./loraDownload.js').DownloadedLora | undefined>;
+  /** R150: search Civitai / Hugging Face (nothing is downloaded), and read a LoRA link. */
+  loraSearch?: {
+    find(x: { subject: string; family?: import('./picturePlan.js').Family; signal: AbortSignal }): Promise<{ list: import('./loraFind.js').FoundLora[]; family: import('./picturePlan.js').Family; tried: string[]; errors: string[] }>;
+    fromLink(link: string, signal: AbortSignal): Promise<import('./loraDownload.js').LoraCandidate>;
+  };
   /**
    * R38: what the picture check said about a chat picture (true passed, false failed, undefined not checked) and how
    * many pictures the user asked for in total: copy_chat_picture copies only good ones, never more than that.
@@ -563,26 +571,100 @@ export function chatTools(o: {
     });
   }
 
-  if (o.installLora) {
-    const installLora = o.installLora;
+  // R150: what the user said in this chat (their own words only): a wish to find/download a LoRA lets it download at once.
+  const userAsked = () => mayDownload(o.scope?.said ?? '');
+  const famOf = (v: unknown) => (typeof v === 'string' && v.trim() ? (v.trim().toLowerCase() as import('./picturePlan.js').Family) : undefined);
+  // The offer: the candidates as a question with a button each; the turn ends there and the user picks.
+  const offer = (subject: string, list: import('./loraFind.js').FoundLora[], text: string) => ({
+    text: `${text}\nThe user did not ask to download a LoRA: these are offered with a button each — stop now, the user picks next.`,
+    event: { type: 'ask' as const, question: offerQuestion(subject, list), buttons: offerButtons(list) },
+  });
+  if (o.loraSearch) {
+    const search = o.loraSearch;
     tools.push({
       def: fn(
-        'install_lora',
-        'Find a LoRA for a character or style on Civitai / Hugging Face and install it into ComfyUI so the next picture can use it. Give the subject (e.g. "Mew pokemon"). The family defaults to illustrious (the standard anime model); use pony/sdxl/flux only if the picture needs that base. Returns the installed LoRA name and its trigger words.',
+        'find_lora',
+        'Look ONLINE (Civitai and Hugging Face) for a LoRA for a character or style that is not installed here. Nothing is downloaded: it lists up to 5 real candidates (title, site, link, base model, size, likes, trigger words, whether it fits the picture model in use), each with an id (c1…). Use it when list_image_models finds no LoRA for the subject, or the user wants a different one.',
         {
-          subject: { type: 'string', description: 'The character or style to find a LoRA for, e.g. "Mew pokemon"' },
-          family: { type: 'string', description: 'Base family: illustrious (default), pony, sdxl, sd15, flux' },
+          subject: { type: 'string', description: 'The character or style, e.g. "Nidoking"' },
+          family: { type: 'string', description: 'Base family to prefer: illustrious, pony, sdxl, sd15, flux (default: the picture model in use)' },
         },
         ['subject'],
       ),
-      label: (a) => `Finding and installing a LoRA for ${String(a.subject ?? '')}`.trim(),
+      label: (a) => `Looking online for a LoRA for ${String(a.subject ?? '')}`.trim(),
       run: async (a, signal) => {
         const subject = str(a.subject, 'the subject for the LoRA');
-        const fam = typeof a.family === 'string' && a.family.trim() ? (a.family.trim().toLowerCase() as import('./picturePlan.js').Family) : undefined;
-        const got = await installLora({ subject, ...(fam && { family: fam }), signal });
-        if (!got) return { text: `No LoRA that fits "${subject}" was found on Civitai or Hugging Face.` };
+        const fam = famOf(a.family);
+        const r = await search.find({ subject, ...(fam && { family: fam }), signal });
+        if (!r.list.length)
+          return { text: `No LoRA for "${subject}" was found on Civitai or Hugging Face (searched: ${r.tried.join(' / ')})${r.errors.length ? `. The sites did not answer: ${r.errors.join(' | ')}` : ''}. Go on without a LoRA and say so.` };
+        rememberCandidates(chat.id, r.list);
+        const text = `LoRAs found online for "${subject}" (not installed yet):\n${candidateText(r.list, r.family)}`;
+        if (!userAsked()) return offer(subject, r.list, text);
+        const best = r.list.find((c) => c.fits) ?? r.list[0];
+        return { text: `${text}\nThe user asked for a LoRA: install the best fitting one now — install_lora with lora "${best.id}" (${best.title}) — and say which one.`, link: best.page };
+      },
+    });
+  }
+  if (o.installLora) {
+    const installLora = o.installLora;
+    // R150: what failed this turn is never tried again (the same install, the same answer).
+    const skip = new Set<string>();
+    const failed = new Map<string, string>();
+    tools.push({
+      def: fn(
+        'install_lora',
+        'Install a LoRA into ComfyUI so the next picture can use it: give `lora` (a candidate id like "c1" from find_lora, or a Civitai / Hugging Face link) or a `subject` to search for (e.g. "Mew pokemon"). Only .safetensors files from those two sites. The family defaults to the picture model in use. Returns the exact installed name (use it in make_pictures) and its trigger words.',
+        {
+          subject: { type: 'string', description: 'The character or style to find a LoRA for, e.g. "Mew pokemon"' },
+          lora: { type: 'string', description: 'Optional: a candidate id from find_lora (c1…) or a Civitai / Hugging Face link' },
+          family: { type: 'string', description: 'Base family: illustrious, pony, sdxl, sd15, flux' },
+        },
+        [],
+      ),
+      label: (a) => `Installing a LoRA ${a.lora ? String(a.lora) : `for ${String(a.subject ?? '')}`}`.trim(),
+      run: async (a, signal) => {
+        const ref = typeof a.lora === 'string' && a.lora.trim() ? a.lora.trim() : typeof a.subject === 'string' ? a.subject.trim() : '';
+        if (!ref) throw new Error('Give the subject for the LoRA, a candidate id from find_lora or a Civitai / Hugging Face link');
+        const fam = famOf(a.family);
+        // A found candidate (id, title, button text) or a link: exactly that one.
+        let candidate: import('./loraDownload.js').LoraCandidate | undefined = pickCandidate(chat.id, ref);
+        const link = !candidate && parseLoraLink(ref);
+        if (link && link.site === 'other') throw new Error(`Only Civitai and Hugging Face LoRA links can be installed (not ${link.host})`);
+        if (link) {
+          if (!o.loraSearch) throw new Error('Installing a LoRA from a link is not available here');
+          candidate = await o.loraSearch.fromLink(ref, signal);
+        }
+        const subject = candidate?.title ?? (typeof a.subject === 'string' && a.subject.trim() ? a.subject.trim() : ref);
+        const key = candidate ? candidateKey(candidate) : `subject:${subject.toLowerCase()}|${fam ?? ''}`;
+        const before = failed.get(key);
+        if (before) return { text: `Already tried this turn: ${before} Do not try the same install again — go on without it, or offer another one.` };
+        // Not asked to download: show what is there and let the user pick.
+        if (!userAsked() && o.loraSearch) {
+          if (candidate) {
+            const one = [{ ...candidate, id: 'c1', fits: true }];
+            rememberCandidates(chat.id, one);
+            return offer(subject, one, `Found online (not installed yet):\n${candidateText(one, candidate.family)}`);
+          }
+          const r = await o.loraSearch.find({ subject, ...(fam && { family: fam }), signal });
+          if (!r.list.length) return { text: `No LoRA for "${subject}" was found on Civitai or Hugging Face (searched: ${r.tried.join(' / ')}). Go on without a LoRA and say so.` };
+          rememberCandidates(chat.id, r.list);
+          return offer(subject, r.list, `LoRAs found online for "${subject}" (not installed yet):\n${candidateText(r.list, r.family)}`);
+        }
+        let got: import('./loraDownload.js').DownloadedLora | undefined;
+        try {
+          got = await installLora({ subject, ...(fam && { family: fam }), ...(candidate && { candidate }), skip, signal });
+        } catch (e) {
+          failed.set(key, reasonOf(e));
+          throw e;
+        }
+        if (!got) {
+          failed.set(key, `no LoRA that fits "${subject}" was found.`);
+          return { text: `No LoRA that fits "${subject}" was found on Civitai or Hugging Face. Go on without a LoRA and say so.` };
+        }
         const triggers = got.triggers.length ? ` Trigger words: ${got.triggers.join(', ')}.` : '';
-        return { text: `Installed LoRA "${got.name}" (${got.family}) from ${got.page}.${triggers} The next picture can use it.`, link: got.page };
+        if (got.source === 'installed') return { text: `Using the installed LoRA "${got.name}" (${got.family})${got.page ? ` — it is the one from ${got.page}` : ''}.${triggers} Use exactly this name in make_pictures.`, ...(got.page && { link: got.page }) };
+        return { text: `Installed LoRA "${got.name}" (${got.family}) from ${got.page}.${triggers} ComfyUI lists it: use exactly this name in make_pictures.`, link: got.page };
       },
     });
   }

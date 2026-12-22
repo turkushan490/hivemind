@@ -30,6 +30,7 @@ import { givenWhyText, pictureChoice, referenceName, sameModel, type GivenWhy, t
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
+import { asksUser, falseClaims, loraCounts, loraNextStep, ONLINE_LORA_TOOLS, readWishes, saysCannot, unclearStyle, WishGuard, wishLines, wishNote } from './wishes.js';
 import { DIAGNOSE_AND_FIX, doneWhat, SUPERVISOR_IDLE_MS, supervise, supervisorLine, supervisorModels, supervisorPush, todoContractOk, type SupervisorVerdict } from './supervisor.js';
 import { chatRules, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
 import { askedLook, bestPref, chosenLook, isDisliked, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
@@ -4705,7 +4706,19 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                   },
                 },
                 label: (a: Record<string, unknown>) => `Looking for picture models${a.search ? ` (${String(a.search)})` : ''}`,
-                run: async (a: Record<string, unknown>) => ({ text: imageModelList(await deps.imageModels!(ownerId, !sfw), String(a.search ?? '')) }),
+                run: async (a: Record<string, unknown>) => {
+                  // R147: a locked chat sees only the LoRAs it may use; it hears HOW MANY more are behind the lock (only
+                  // the total — never their names, never whether one of them would fit), and what to do next.
+                  const search = String(a.search ?? '');
+                  const mine = await deps.imageModels!(ownerId, !sfw);
+                  const all = sfw ? await deps.imageModels!(ownerId, true).catch(() => undefined) : undefined;
+                  const text = imageModelList(mine, search);
+                  const counts = loraCounts(text);
+                  if (!counts) return { text };
+                  const facts = { search, matched: counts.matched, visible: mine.loras.length, hidden: all ? Math.max(0, all.loras.length - mine.loras.length) : 0 };
+                  wishGuard.sawLoras(facts);
+                  return { text: `${text}${loraNextStep(facts, wishGuard.wishes, ONLINE_LORA_TOOLS.every((n) => toolByName.has(n)))}` };
+                },
               },
             ]
           : []),
@@ -4872,6 +4885,23 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       tools = tools.filter((t) => LORA_DOWNLOAD_TOOLS.has(t.def.function.name));
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     }
+    // R147: the user's wishes (this message + the standing ones earlier in the chat) as data: every tool call is
+    // checked against them before it runs, and one that cannot be met ends the turn with a question.
+    const wishGuard = new WishGuard(input.job ? [] : readWishes(workText, earlierAsks.slice(-10)), {
+      usedLoras: (keptRecipe ? styleOfRecipe(keptRecipe)?.loras ?? [] : []).map((l) => l.name),
+      canSearchOnline: ONLINE_LORA_TOOLS.every((n) => toolByName.has(n)),
+    });
+    if (wishGuard.wishes.length) yield { type: 'watch', level: 'info', note: `Your wishes (kept as hard rules this turn): ${wishLines(wishGuard.wishes).join(' · ').slice(0, 400)}` };
+    // R147: a style word nobody knows decides the pictures ("cloarpainting"): ask once what is meant, never guess.
+    const unclear = !input.job && !cont && !goAhead && !stuckPick && (toolByName.has('make_pictures') || plan.action === 'images') ? unclearStyle(workText, input.history.filter((m) => m.role === 'assistant').map((m) => m.text ?? '')) : undefined;
+    if (unclear) {
+      answer = unclear.question;
+      yield { type: 'watch', level: 'info', note: `"${unclear.word}" is not a style I know — asking once what is meant instead of guessing` };
+      yield { type: 'token', text: answer };
+      yield { type: 'ask', question: unclear.question, buttons: unclear.buttons };
+      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level } } };
+      return;
+    }
     // R71: a clear "check picture N" runs check_picture for exactly those pictures — no model in between to call the
     // wrong tool or invent scores. The answer says only what the check returned.
     const checkTool = toolByName.get('check_picture');
@@ -4966,6 +4996,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           (goAhead ? GO_AHEAD_NOTE : '') +
           memoryNote +
           strayNote(stray) +
+          wishNote(wishGuard.wishes) +
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
           (tools.length && !readOnly ? '\n\nWORK LIKE THIS: for work of three or more steps, first call todo with your steps; a single step needs no list. Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },
@@ -5147,7 +5178,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         });
       };
       const askSupervisor = (answerText: string) =>
-        supervise((m, req, sg) => collect(deps, ownerId, m, req, sg), supModels, { goal: workText, plan: supExpected, todo: todo.items, did: [...did, `code ${codeDoneCheck().line}`], answer: answerText }, { signal, timeoutMs: deps.supervisorTimeoutMs });
+        supervise((m, req, sg) => collect(deps, ownerId, m, req, sg), supModels, { goal: workText, plan: supExpected, todo: todo.items, did: [...did, `code ${codeDoneCheck().line}`], answer: answerText, wishes: wishLines(wishGuard.wishes) }, { signal, timeoutMs: deps.supervisorTimeoutMs });
       const skillNames = ctx.skills.map((s) => s.name);
       const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && shownStep(step, todo.items, plan.steps?.length ?? 0)), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
       // The step budget follows the plan: once the to-do list is there, its open steps plus a small margin (extended
@@ -5648,6 +5679,42 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
           continue;
         }
+        // R147 — A WISH THAT CANNOT BE MET, OR AN HONEST QUESTION. The turn wants to end: when a wish of the user cannot be
+        // met (a call was refused for it, or the list showed nothing that fits) and nothing was made, the user's own
+        // fallback runs first ("search online if we don't have one"), else it stops with the facts and a question —
+        // never a substitute without a yes. A final answer that asks the user something after real work ends the turn as
+        // "waiting for you": no supervisor, no nudge pushes past it (2026-12-22: "switch model or stop?" was overruled).
+        if (!signal.aborted && !looped && !calls.size && tools.length && !input.job) {
+          const h = wishGuard.hold({ pictures: madeImages.length, ran: (n) => ranOk.get(n) ?? 0 });
+          if (h && 'push' in h && roomForMore(step)) {
+            yield { type: 'watch', level: 'info', note: `✋ ${h.push.slice(0, 200)}` };
+            convo = [...convo, ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText }] : []), { role: 'user', content: h.push }];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'doing what you said to do when there is none: searching online first' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+          const asked = !h && !goAhead && (toolsRan > 0 || saysCannot(stepText)) && asksUser(stepText);
+          if ((h && 'text' in h) || asked) {
+            if (h && 'text' in h) {
+              // The facts from the tools, not the model's words (it said "no such LoRA exists" for a locked one).
+              answer = answer.slice(0, answer.length - stepText.length);
+              yield { type: 'redo', note: '' };
+              const line = `${answer.trim() ? '\n\n' : ''}${h.text} ${h.question}`;
+              answer += line;
+              yield { type: 'token', text: answer };
+              askedUser = { question: h.question, buttons: h.buttons };
+            } else {
+              const w = writtenChoices(stepText);
+              askedUser = { question: w ? w.question : '', buttons: w?.options.length ? await nameVagueModels(w.options) : ['Yes, go ahead', 'No, stop here'] };
+            }
+            yield { type: 'supervisor', ok: true, note: h ? 'waiting for you — a wish cannot be met, so nothing else was made' : 'waiting for you — the agent asked you something', model: '', ms: 0 };
+            yield { type: 'watch', level: 'info', note: h ? `✋ A wish cannot be met — stopped and asked you instead of making something else` : 'It asked you something — the turn waits for your answer (nobody pushes past it)' };
+            yield { type: 'ask', question: askedUser.question, buttons: askedUser.buttons };
+            endedClean = true;
+            break;
+          }
+        }
         // It wants to finish while some pictures could not be checked: check them first, never guess the outcome.
         if (!signal.aborted && !looped && !calls.size && tools.length && checkNudges < 1 && [...uncheckedPics].some((n) => !gpuBusyPics.has(n)) && !bgJobs.some((j) => j.status === 'running') && step < limit && reflect.take('picture check')) {
           checkNudges++;
@@ -5838,7 +5905,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               triedAtPush = tried.length;
               yield { type: 'supervisor', ok: false, note: supervisorLine({ ...res, verdict: v }, { pushed: true }), model: res.model, ms: res.ms };
               yield { type: 'watch', level: 'warn', note: `Supervisor: not done (${(v.missing.join(', ') || v.next).slice(0, 200)}) — told the agent what to do now` };
-              convo = [...convo, { role: 'assistant', content: stepText }, { role: 'user', content: supervisorPush(v, round) }];
+              convo = [...convo, { role: 'assistant', content: stepText }, { role: 'user', content: supervisorPush(v, round, wishLines(wishGuard.wishes)) }];
               answer = answer.slice(0, answer.length - stepText.length);
               yield { type: 'redo', note: round ? 'still not done — finding out why and fixing it' : 'the supervisor says it is not done yet — doing the rest now' };
               if (answer) yield { type: 'token', text: answer };
@@ -5881,16 +5948,19 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const v = guard.tool(c.name, args);
           // R86 item 2: the same call 3× in this turn (not only in a row) — that path is stopped, with the reason.
           const again = v.loop ? undefined : callLoops.hit(c.name, args);
+          // R147: a call that breaks one of the user's wishes does not run; the model hears which wish and what is possible.
+          const wishErr = v.loop || again || !tool ? undefined : wishGuard.check(c.name, args);
           const fixed = v.loop
             ? 'You already did exactly this. Do not repeat it: go on with the next step or finish.'
             : again
               ? `Not run: ${again}. That path is closed — do not call it again. Use the results you already have, try something else, or finish.`
               : !tool
                 ? `There is no tool "${c.name}". The tools are: ${[...toolByName.keys()].join(', ')}.`
-                : undefined;
-          return { c, args, tool, fixed, again, argError: checked?.error, repaired: false, name: tool && fixed === undefined ? tool.label(args) : '' };
+                : wishErr;
+          return { c, args, tool, fixed, again, wishErr, argError: checked?.error, repaired: false, name: tool && fixed === undefined ? tool.label(args) : '' };
         });
         for (const j of jobs) if (j.again) yield { type: 'watch', level: 'warn', note: `Loop: ${j.again} — stopped that path` };
+        for (const j of jobs) if (j.wishErr) yield { type: 'watch', level: 'warn', note: `✋ ${j.c.name} not run: ${j.wishErr.slice(0, 300)}` };
         const runnable = jobs.filter((j) => j.fixed === undefined);
         const paths = runnable.map((j) => `${String(j.args.project ?? '')}|${String(j.args.path ?? '')}`);
         const together = runnable.length > 1 && !runnable.some((j) => j.c.name === 'create_project') && new Set(paths).size === paths.length;
@@ -5973,6 +6043,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               mistakes.ok();
               if (j.repaired) yield { type: 'watch', level: 'info', note: `${j.c.name} failed on its arguments — one small repair call fixed them and it ran again` };
               ranOk.set(j.c.name, (ranOk.get(j.c.name) ?? 0) + 1);
+              wishGuard.ran(j.c.name, j.args);
               if (j.c.name === 'make_pictures') pictureCalls++;
               // R35: a model that really called a tool is no "cannot call tools" model any more (one bad turn put the
               // 9B on that list for good, and every later chat switched away from it).
@@ -6075,7 +6146,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const r = await askSupervisor(stepText);
           const v = r.verdict;
           if (v && !v.done) {
-            convo.push({ role: 'user', content: supervisorPush(v) });
+            convo.push({ role: 'user', content: supervisorPush(v, 0, wishLines(wishGuard.wishes)) });
             yield { type: 'supervisor', ok: false, note: `no progress for ${Math.round((deps.supervisorIdleMs ?? SUPERVISOR_IDLE_MS) / 60_000)} min — ${supervisorLine(r, { pushed: true })}`, model: r.model, ms: r.ms };
           } else yield { type: 'watch', level: 'info', note: `No progress for a while — the supervisor ${v ? 'sees nothing missing' : 'could not say (' + supervisorLine(r) + ')'}` };
         }
@@ -6087,7 +6158,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           stuckQuestion = mistakes.question();
           leftOver = `${mistakes.reason()} — latest error: ${mistakes.latest()}`;
           yield { type: 'watch', level: 'warn', note: `${mistakes.reason()} — it stops and asks you how to go on (latest error: ${mistakes.latest().slice(0, 160)})` };
-        } else if (stale >= 3 && !pictureCalls && !madeImages.length && pictureNudges < 3 && toolByName.has('make_pictures')) {
+        } else if (stale >= 3 && !pictureCalls && !madeImages.length && pictureNudges < 3 && toolByName.has('make_pictures') && !wishGuard.refused.length) {
           // R61: a picture ask going round in circles (searching, reading the project, checking a picture that does not
           // exist) is sent to the one step that matters, instead of ending "Stuck at step 17" with nothing made.
           stale = 0;
@@ -6146,6 +6217,21 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             }
           }
           if (stuckStop) break;
+        }
+      }
+      // R147: the closing text is checked against what the tools really did ("I will proceed by calling make_pictures",
+      // "here are the new pictures" with none made): one plain line each under the answer. A wish the user gave up
+      // after the question (they chose "without a LoRA") is named once, plainly.
+      // (Not on the "images" path: its pictures are made in code after this text.)
+      if (!signal.aborted && tools.length && answer.trim() && plan.action !== 'images') {
+        const fix = falseClaims(answer, { pictures: madeImages.length, jobsRunning: bgJobs.some((j) => j.status === 'running'), ran: (n) => ranOk.get(n) ?? 0 });
+        const gaveUp = madeImages.length && wishGuard.has('noLora') && /\bI can't do "[^"]*lor/i.test(lastAssistant?.text ?? '') ? 'Made without a LoRA, as you chose: none that fits is available in this chat.' : '';
+        const lines = [...fix.map((f) => `**Note:** ${f}`), ...(gaveUp ? [gaveUp] : [])];
+        if (lines.length) {
+          if (fix.length) yield { type: 'watch', level: 'warn', note: `The answer claimed what did not happen — added: ${fix.join(' ')}` };
+          const add = `\n\n${lines.join('\n')}`;
+          answer += add;
+          yield { type: 'token', text: add };
         }
       }
       // Jobs still drawing when the turn ends finish on their own: their pictures (and checks) must still reach the chat.
@@ -6363,6 +6449,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // 5. Make the pictures.
     if (plan.action === 'images') {
       let prompts = (reusePrompts ?? promptBlocks(answer).slice(0, plan.count)).map(resolvePromptVars).filter(Boolean);
+      // R147: this path has no tool call to refuse: a part of a prompt with a thing the user said no to ("no hats") is left out.
+      const saidNo = wishGuard.wishes.filter((w) => w.kind === 'not').map((w) => w.value!);
+      if (saidNo.length) {
+        const clean = prompts.map((p) => withoutStray(p.replace(/\b(?:no|without)\s+/gi, (m0) => m0.replace(/\s+$/, '_')), saidNo).replace(/\b(no|without)_/gi, '$1 '));
+        if (clean.some((p, i) => p !== prompts[i])) {
+          yield { type: 'watch', level: 'info', note: `✂ Left out of the prompt: ${saidNo.join(', ')} — you said no to it` };
+          prompts.forEach((p, i) => (answer = answer.replace(p, () => clean[i])));
+          prompts = clean;
+          yield { type: 'redo', note: '' };
+          yield { type: 'token', text: answer };
+        }
+      }
       if (stray.length) {
         const clean = prompts.map((p) => withoutStray(p, stray));
         if (clean.some((p, i) => p !== prompts[i])) {

@@ -23,6 +23,8 @@ export interface SupervisorInput {
   did: string[];
   /** The start of the answer the agent wants to end with. */
   answer?: string;
+  /** R147: the user's explicit wishes, one short line each (hard rules: a push may never ask to break one). */
+  wishes?: string[];
 }
 
 export interface SupervisorResult {
@@ -44,6 +46,7 @@ export const SUPERVISOR_SYSTEM = [
   '{"done":true|false,"missing":["short things still missing"],"next":"one instruction for the agent to do now","askUser":"only when the USER must decide something, else omit"}',
   'Rules: pictures asked but 0 made = not done. Open to-do steps = not done unless the answer asks the user or says why they are skipped.',
   'A plain question answered with text is done. Never ask the user what the agent can find out or do itself.',
+  "The user's WISHES are hard rules: never tell the agent to skip, change or break one. An answer that says plainly a wish cannot be met (with the reason) and asks the user what to do = done.",
 ].join('\n');
 
 const clip = (s: string, n: number) => {
@@ -56,6 +59,7 @@ export function supervisorMessages(i: SupervisorInput): ChatRequest['messages'] 
   const mark: Record<TodoItem['status'], string> = { todo: '[ ]', doing: '[>]', done: '[x]', dropped: '[-]' };
   const lines = [
     `GOAL: ${clip(i.goal, 300) || '(none)'}`,
+    ...(i.wishes?.length ? [`WISHES: ${i.wishes.slice(0, 6).map((w) => clip(w, 120)).join('; ')}`] : []),
     `PLAN: ${i.plan.length ? i.plan.map((p) => clip(p, 120)).slice(0, 8).join('; ') : '(none)'}`,
     `TO-DO: ${i.todo.length ? i.todo.slice(0, 15).map((t, n) => `${n + 1}. ${mark[t.status]} ${clip(t.text, 100)}`).join(' ') : '(none)'}`,
     `TOOLS DONE: ${i.did.length ? i.did.slice(-25).map((d) => clip(d, 120)).join('; ') : 'no tool ran'}`,
@@ -217,10 +221,12 @@ export const DIAGNOSE_AND_FIX =
   'First find out WHY it is not done: re-read your latest tool results and errors. If something you wanted does not exist (a model, LoRA, style, file or setting), look up what IS available (list_image_models, list_files, …) and use the closest match — for a picture style, put the style into the prompt words with an installed model instead of waiting for a LoRA. Read a likely typo as what was meant (e.g. "cloarpainting" = "colour painting"). Then finish the task with real tool calls. Never repeat a call that already failed the same way, and do not ask the user what you can find out yourself. Fixing means finishing THIS task: do not make or change a skill, rule or note instead (only when the user asks for one).';
 
 /** The push when the supervisor says "not done". Round 0 asks for the missing work; later rounds make it diagnose first. */
-export function supervisorPush(v: SupervisorVerdict, round = 0): string {
+export function supervisorPush(v: SupervisorVerdict, round = 0, wishes: string[] = []): string {
   const miss = v.missing.length ? ` Missing: ${v.missing.join('; ')}.` : '';
-  if (round > 0) return `Supervisor: still not done after ${round + 1} tries.${miss} ${DIAGNOSE_AND_FIX} Close or drop every open to-do step (say why for a dropped one).`;
-  return `Supervisor: the goal is not done yet.${miss} Do this now with real tool calls: ${v.next || 'finish what is missing'}. If you cannot, say plainly what is missing and why. Close or drop every open to-do step (say why for a dropped one).`;
+  // R147: the "use the closest match" of the diagnose push never beats what the user asked for.
+  const keep = wishes.length ? ` The user's wishes still hold (hard rules): ${wishes.join('; ')}. Never make something else instead of one: if a wish cannot be met, say which and why and ask the user (ask_user).` : '';
+  if (round > 0) return `Supervisor: still not done after ${round + 1} tries.${miss} ${DIAGNOSE_AND_FIX}${keep} Close or drop every open to-do step (say why for a dropped one).`;
+  return `Supervisor: the goal is not done yet.${miss} Do this now with real tool calls: ${v.next || 'finish what is missing'}.${keep} If you cannot, say plainly what is missing and why. Close or drop every open to-do step (say why for a dropped one).`;
 }
 
 /** "4/4 pictures", "3/5 steps": what the done line counts. */

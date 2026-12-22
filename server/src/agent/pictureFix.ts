@@ -82,7 +82,30 @@ const CLASHES: { fix: RegExp; words: string[]; neg: string[]; add?: string }[] =
   { fix: /\b(?:eyes?|pupils?|irises?|sclera)\b/, words: ['closed eyes', 'eyes closed', 'half-closed eyes', 'sleeping', 'asleep', 'sleepy'], neg: ['closed eyes', 'sleeping'] },
   { fix: /\b(?:fangs?|teeth|tooth|tusks?|tongue|open mouth)\b/, words: ['closed mouth', 'mouth closed'], neg: ['closed mouth'] },
   { fix: /\b(?:tail|claws?|feet|foot|legs?|paws?|toes?|full body)\b/, words: ['close-up', 'closeup', 'close up', 'portrait', 'upper body', 'headshot', 'face focus', 'bust', 'cowboy shot'], neg: ['close-up', 'upper body'], add: 'full body' },
+  // R148: the head was cut off at the edge: more room around the subject.
+  { fix: /\bzoomed out\b/, words: ['close-up', 'closeup', 'close up', 'extreme close-up', 'face focus', 'cropped'], neg: ['head out of frame', 'out of frame', 'cropped'] },
 ];
+
+/**
+ * R148: what the detail check found, as the parts a next try must show and what goes in the negative: "eyes closed,
+ * should be open" → "open eyes" (and "closed eyes" out); "eye pink, should be white (sclera)" → "white sclera" with
+ * "pink eyes" in the negative; "face cut off on the left" → "zoomed out"; broken teeth → "bad teeth" in the negative.
+ */
+export function detailParts(problems: string[]): { parts: string[]; negative: string[] } {
+  const parts: string[] = [];
+  const negative: string[] = [];
+  for (const p of problems) {
+    let m: RegExpMatchArray | null;
+    if (/^eyes closed, should be open/.test(p)) parts.push('open eyes');
+    else if ((m = p.match(/^iris (\w+), should be (\w+)/))) parts.push(`${m[2]} eyes`), negative.push(`${m[1]} eyes`);
+    else if ((m = p.match(/^eye (\w+), should be (\w+) \(sclera\)/))) parts.push(`${m[2]} sclera`), negative.push(`${m[1]} eyes`);
+    else if (/^face cut off\b/.test(p)) parts.push('zoomed out');
+    else if (/^teeth or jaw malformed/.test(p)) negative.push('bad teeth', 'deformed mouth');
+    else if ((m = p.match(/^teeth do not match the references \(should be: ([^)]{2,40})\)/))) parts.push(m[1].toLowerCase());
+    else if ((m = p.match(/^\d+ horns?, should be (\d+)/))) parts.push(m[1] === '1' ? 'single horn' : `${m[1]} horns`);
+  }
+  return { parts: [...new Set(parts)], negative: [...new Set(negative)] };
+}
 
 /** The fix a missing part needs, unless the user asked for what hides it (a sleeping Snorlax has closed eyes). */
 function clashOf(part: string, asked: string): { words: string[]; neg: string[]; add?: string; userWants?: string } | undefined {
@@ -178,7 +201,12 @@ export function fixStep(problems: string[], fix: PictureFix, o: { made: string; 
   fix.drop ??= new Set();
   fix.kept ??= new Set();
   const made = o.made;
-  for (const part of missingParts(problems)) {
+  // R148: what the detail check found wrong (closed eyes, a pink eye, a head cut off) climbs the same ladder.
+  const detail = detailParts(problems);
+  const newNeg = detail.negative.filter((n) => !fix.negative.has(n) && !word(n).test(asked.toLowerCase()));
+  for (const n of newNeg) fix.negative.add(n);
+  if (newNeg.length) changes.push(`negative + "${newNeg.join(', ')}"`);
+  for (const part of [...new Set([...missingParts(problems), ...detail.parts])]) {
     // R71: never "solo"/"no humans" when a human or a second subject was asked for.
     if (o.others && /^(?:solo|no humans|single character)$/.test(part)) continue;
     const clash = clashOf(part, asked);

@@ -26,6 +26,7 @@ import { newPictureFix } from './pictureFix.js';
 import { askedSize, sizeFor } from './chatImages.js';
 import { cardLookTags, cardNote, cardText, cardTriggers, dropClashes, fixFromCard, styleWithCards, type LoraCard } from './loraCard.js';
 import { characterTags, commonTags, echoesPrompt, hasOthers, judgeLocal, promptFromTags, refsRelated, subjectName, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
+import { hasLook, isDetailFact, lookFromTags, lookText, pictureDetails, referenceLook, withDetails, type DetailAsk, type Img, type RefLook } from './pictureDetails.js';
 import { givenWhyText, pictureChoice, referenceName, sameModel, type GivenWhy, type StyleSource } from './modelPriority.js';
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
@@ -1243,7 +1244,14 @@ export interface PictureVerdict {
   by?: 'local' | 'vision';
   /** The vision model says it is right but the score is low: kept, and the user decides (keep or remake). */
   disagree?: boolean;
+  /** R148: the line about the details under the picture ("details: eyes ✕ pink, should be white · teeth ✓ · tail ✓"). */
+  details?: string;
+  /** R148: a key detail (the eyes, the teeth, the face) could not be told: not a pass, said as "not sure". */
+  unsure?: true;
 }
+
+/** R148: why a picture has no verdict ("not checked: …" in its problems), else undefined. */
+const notCheckedWhy = (v: PictureVerdict) => v.problems.find((p) => /^not checked: /.test(p))?.slice(13);
 
 /** The buttons when the score and the vision model disagree about a picture. */
 export const DISAGREE_CHOICES = ['Keep it', 'Remake', 'Remake with …'];
@@ -1367,7 +1375,8 @@ export function verdictEvent(pic: { n: number; path: string }, v: PictureVerdict
     path: pic.path,
     ...(v.ok !== undefined && { ok: v.ok }),
     ...(v.score !== undefined && { score: v.score }),
-    problems: v.problems,
+    // R148: the details line first (it is the short line under the picture); the facts it already says are not repeated.
+    problems: v.details ? [v.details, ...v.problems.filter((p) => !isDetailFact(p))] : v.problems,
     ...(v.seen && { seen: v.seen }),
     ...(v.by && { by: v.by }),
     ...(v.disagree && { disagree: true }),
@@ -1377,13 +1386,15 @@ export function verdictEvent(pic: { n: number; path: string }, v: PictureVerdict
         ? 'check skipped — used as it is'
         : v.busy
           ? 'not checked (GPU busy) — you are asked what to do'
+          : v.unsure
+            ? 'not sure about the details — not counted as good; look at it yourself or say "remake"'
           : v.disagree
             ? 'kept for now — you decide: keep it or remake'
             : v.ok === true
               ? 'kept'
               : v.ok === false
                 ? 'made again with a better prompt'
-                : 'checked again before it is used'),
+                : `not checked${notCheckedWhy(v) ? `: ${notCheckedWhy(v)}` : ''} — checked again before it is used`),
   };
 }
 
@@ -1419,7 +1430,7 @@ export function pictureSummary(
   const lines = ns.map((n) => {
     const v = verdicts.get(n);
     const score = v?.score !== undefined ? `${v.score}%` : '';
-    const what = good.has(n) ? '✓ good' : v?.ok === false ? '✕ wrong' : `not checked${v?.busy ? ' (GPU busy)' : ''}`;
+    const what = good.has(n) ? '✓ good' : v?.ok === false ? '✕ wrong' : v?.unsure ? `not sure (${v.details ?? 'details'})` : `not checked${v?.busy ? ' (GPU busy)' : v && notCheckedWhy(v) ? ` (${notCheckedWhy(v)})` : ''}`;
     const why = v?.ok === false && v.problems.length ? `: ${v.problems.slice(0, 3).join(', ')}` : '';
     const fix = change.get(n) ? ` → next try: ${change.get(n)}` : '';
     const st = madeWith.get(n);
@@ -1539,7 +1550,8 @@ export const gpuBusyLine = (holder: string, pics: number[]) =>
 export const GPU_CHOICES = ['Wait for the GPU', 'Check on the CPU (slow)', 'Skip the check'];
 
 /** Reference analysis per owner + subject (shared tags), so the same subject is read once per server run. */
-const REF_CACHE = new Map<string, { paths: string[]; common: CommonTag[] }>();
+// R148: also the look the references agree on by their tags and captions (eyes open, eye colour, fangs, tail…).
+const REF_CACHE = new Map<string, { paths: string[]; common: CommonTag[]; look?: RefLook }>();
 export const refKey = (ownerId: string, subject: string) => `${ownerId}:${subject.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}`;
 
 /**
@@ -1649,12 +1661,15 @@ export const verdictText = (n: number, v: PictureVerdict) =>
     ? `picture ${n}: ✓ checked, looks right${v.score !== undefined ? ` (${v.score}% alike)` : ''}${v.seen ? ` (${v.seen})` : ''}`
     : v.ok === false
       ? `picture ${n}: ✕ WRONG${v.score !== undefined ? ` (${v.score}% alike)` : ''} — ${v.problems.join('; ') || 'does not show what was asked'}${v.seen ? ` (the checker sees: ${v.seen})` : ''}. Do NOT use it: make it again with make_pictures and "redo": ${n} (that keeps its model, LoRAs, negative and subject — only write a better prompt that fixes this) and let it be checked again.`
-      : `picture ${n}: ? NOT checked (the checker gave no answer) — nobody knows yet whether it is right. Never tell the user it passed or failed: call check_picture for it again, and only use it once it passed.`;
+      : v.unsure
+        ? `picture ${n}: ? NOT SURE${v.score !== undefined ? ` (${v.score}%, under the bar)` : ''} — ${v.details ?? 'the details could not be told'}. Not counted as good: never call it right; tell the user what could not be told, or remake it.`
+        : `picture ${n}: ? NOT checked (${notCheckedWhy(v) ?? 'the checker gave no answer'}) — nobody knows yet whether it is right. Never tell the user it passed or failed: call check_picture for it again, and only use it once it passed.`;
 
 /** R71: one line for the user about a picture check: only what the check returned, never a score it did not give. */
 export function checkedLine(n: number, v: PictureVerdict | undefined): string {
   const score = v?.score !== undefined ? ` (${v.score}% alike)` : '';
-  if (!v || (v.ok === undefined && !v.busy && !v.skipped)) return `Picture ${n}: not checked — the checker gave no answer. Ask again to check it.`;
+  if (v?.unsure && v.ok === undefined) return `Picture ${n}: ? not sure${score} — ${v.details ?? 'the details could not be told'}. Not counted as good.`;
+  if (!v || (v.ok === undefined && !v.busy && !v.skipped)) return `Picture ${n}: not checked — ${(v && notCheckedWhy(v)) ?? 'the checker gave no answer'}. Ask again to check it.`;
   if (v.skipped) return `Picture ${n}: the check was skipped (you chose to skip it).`;
   if (v.busy) return `Picture ${n}: not checked — the GPU stayed busy. Ask again when it is free.`;
   if (v.ok) return `Picture ${n}: ✓ looks right${score}.`;
@@ -3618,7 +3633,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // The newest verdict of each picture (its line under the picture in the chat).
     const lastVerdicts = new Map<number, PictureVerdict>();
     const noteVerdict = (n: number, v: PictureVerdict) => {
-      if (v.ok === undefined) uncheckedPics.add(n);
+      // R148: "not sure" was checked (the details could not be told): no reason to send the agent back to check it.
+      if (v.ok === undefined && !v.unsure) uncheckedPics.add(n);
       else uncheckedPics.delete(n);
       if (v.ok === false) wrongPics.set(n, v.problems.join('; ') || 'does not show what was asked');
       else if (v.ok === true) wrongPics.delete(n);
@@ -3763,11 +3779,106 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           verdicts[i] = { ...rest, problems: [...new Set([...v.problems, 'not checked: in doubt and the vision model gave no answer'])] };
         }
       });
+      // R148: the details (eyes, teeth, the head in the picture) of every picture that passed so far — not when the
+      // vision model just gave no answer to the second look of this batch (asking it three more times only waits).
+      const silent = doubt.some((_, k) => !second[k] || (second[k].ok === undefined && !second[k].busy));
+      if (!refPic) await checkDetails(pics, verdicts, out.results, note, silent ? 'the vision model gave no answer to the second look' : undefined);
       pics.forEach((p, i) => {
         if (verdicts[i].ok !== undefined) gpuBusyPics.delete(p.n);
         if (verdicts[i].ok === true && !goodRef) goodRef = p;
       });
       return verdicts;
+    };
+    /**
+     * R148: the detail check. The score is mostly CLIP similarity of the whole picture, so a shut or pink eye costs
+     * nothing: here every picture that passed is asked short questions about the features the references agree on
+     * (one look at the references per subject, kept), the head cut out at a higher resolution. All of a batch in ONE
+     * turn of the vision model on the GPU. A clearly wrong key feature makes the picture wrong, a key feature it cannot
+     * tell makes it "not sure"; no vision model: "details not checked", the verdict stays as it was.
+     */
+    const checkDetails = async (pics: ChatPicture[], verdicts: PictureVerdict[], results: PictureCheckOut['results'], note: (t: string, warn?: boolean) => void, skip?: string): Promise<void> => {
+      const set = refSet;
+      if (!set?.paths.length || extraRefs.length || gpuAnswer === 'skip' || signal.aborted) return;
+      const todo = pics.map((_, i) => i).filter((i) => verdicts[i].ok === true && !verdicts[i].skipped);
+      if (!todo.length) return;
+      const list = todo.map((i) => pics[i].n).join(', ');
+      const notChecked = (why: string) => {
+        for (const i of todo) verdicts[i] = { ...verdicts[i], details: `details not checked (${why})` };
+        note(`Details of picture${todo.length > 1 ? 's' : ''} ${list} not checked: ${why}`, true);
+      };
+      if (!deps.pictures) return notChecked('no vision model can look at pictures here');
+      if (skip) return notChecked(skip);
+      const turn = await detailEyes(note);
+      if ('why' in turn) return notChecked(turn.why);
+      try {
+        const fromTags = REF_CACHE.get(refKey(ownerId, set.subject))?.look ?? {};
+        const { look, refHead } = await referenceLook(refKey(ownerId, set.subject), set.subject, deps.pictures(ownerId, set.paths.slice(0, 2)), fromTags, turn.ask);
+        if (!hasLook(look)) return notChecked('the references agree on no key feature to compare');
+        note(`Details the references of ${set.subject} agree on: ${lookText(look)}`);
+        const pass = settings.pictureCheck?.pass ?? 80;
+        for (const i of todo) {
+          if (signal.aborted) break;
+          const img = deps.pictures(ownerId, [pics[i].path])[0] as Img | undefined;
+          if (!img) {
+            verdicts[i] = { ...verdicts[i], details: 'details not checked (the picture file could not be read)' };
+            continue;
+          }
+          const r = await pictureDetails(img, look, set.subject, refHead, turn.ask, { asked: userWords, tags: results[i]?.tags });
+          verdicts[i] = withDetails(verdicts[i], r, pass);
+          const v = verdicts[i];
+          note(`Picture ${pics[i].n} ${r.line}${v.ok === false ? ` → WRONG (${v.score ?? '?'}%)` : v.unsure ? ` → not sure (${v.score ?? '?'}%)` : ''}`, v.ok === false || !!v.unsure);
+        }
+      } finally {
+        await turn.release();
+      }
+    };
+    /** R148: one turn of the vision model for the detail check (the checker, or a smaller one when it is too big). */
+    const detailEyes = async (note: (t: string, warn?: boolean) => void): Promise<{ ask: DetailAsk; release(): Promise<void> } | { why: string }> => {
+      let eyes = checker;
+      let how: { cpu?: true; gpuHeld?: true; gpuOnly?: true } = {};
+      let held: Extract<CheckerTurn, { kind: 'gpu' }> | undefined;
+      if (gpuAnswer === 'cpu') how = { cpu: true };
+      else if (beside) how = { gpuHeld: true, gpuOnly: true };
+      else if (deps.checkerTurn && (deps.isGpuModel ? await deps.isGpuModel(ownerId, eyes).catch(() => true) : true)) {
+        const take = (m: string) => deps.checkerTurn!(ownerId, m, { signal, waitMs: gpuRefused ? 30_000 : gpuWait, note: (x) => note(x), foreignMs: 60_000 });
+        note(`Swapping the GPU to the vision model (${short(eyes)}) for the details…`);
+        let t = await take(eyes);
+        if (t.kind === 'toobig') {
+          const smaller = await smallerEyes(eyes);
+          if (!smaller) return { why: `${t.why}, and there is no smaller vision model` };
+          eyes = smaller;
+          t = await take(eyes);
+        }
+        if (t.kind === 'busy') return { why: `the GPU stayed busy (${t.holder})` };
+        if (t.kind === 'toobig') return { why: t.why };
+        if (t.kind === 'gpu') {
+          held = t;
+          how = { gpuHeld: true, gpuOnly: true };
+        }
+      }
+      const limit = deps.checkMs ?? (how.cpu ? 6 * 60_000 : 90_000);
+      const ask: DetailAsk = async (prompt, images, maxTokens) => {
+        const ctl = new AbortController();
+        const stop = () => ctl.abort();
+        signal.addEventListener('abort', stop, { once: true });
+        const timer = setTimeout(stop, limit);
+        try {
+          return await collect(deps, ownerId, eyes, { model: eyes, think: false, temperature: 0, maxTokens, numCtx: 8192, ...(how.gpuHeld && { keepAlive: '2m' }), ...how, messages: [{ role: 'user', content: prompt, images }] }, ctl.signal);
+        } catch {
+          return '';
+        } finally {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', stop);
+        }
+      };
+      return {
+        ask,
+        release: async () => {
+          if (!held) return;
+          await held.release().catch(() => {});
+          note('Checker unloaded — the GPU goes back to ComfyUI');
+        },
+      };
     };
     /** R72: the smallest model tagged "vision" that is clearly smaller than the checker (at most 60% of it), else the checker. */
     let quickEyesP: Promise<string> | undefined;
@@ -3830,7 +3941,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             return checkPicturesVision(pics, subject, refN, note, smaller);
           }
           note(`${t.why} — no second look; the local check's score counts`, true);
-          return pics.map(() => ({ problems: [] }));
+          // R148: with no local score (the vision model is the only check) the picture says why it is not checked.
+          return pics.map(() => ({ problems: [`not checked: ${t.why}, and there is no smaller vision model`] }));
         }
         if (t.kind === 'gpu') {
           held = t;
@@ -3846,7 +3958,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           if (v.ok !== undefined) gpuBusyPics.delete(pics[i].n);
           out.push(v);
         }
-        return [...out, ...pics.slice(out.length).map(() => ({ problems: [] }))];
+        return [...out, ...pics.slice(out.length).map(() => ({ problems: ['not checked: stopped'] }))];
       } finally {
         if (held) {
           await held.release().catch(() => {});
@@ -3872,7 +3984,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const limit = deps.checkMs ?? (how.cpu ? 6 * 60_000 : 90_000);
       if (!deps.pictures) return { problems: [] };
       const images = deps.pictures(ownerId, [pic.path]);
-      if (!images.length) return { problems: [] };
+      if (!images.length) return { problems: ['not checked: the picture file could not be read'] };
       const refPic = (refN ? chatPictures.find((x) => x.n === refN) : undefined) ?? (goodRef && goodRef.n !== pic.n ? goodRef : undefined);
       if (!refPic) loadSavedRefs(`${subject} ${pic.recipe?.subject ?? ''} ${pic.prompt ?? ''}`, (t) => why?.(t));
       const ref = refPic ? deps.pictures(ownerId, [refPic.path]) : pictures.length ? pictures.slice(0, 1) : refSet?.paths.length ? deps.pictures(ownerId, refSet.paths.slice(0, 1)) : [];
@@ -3932,8 +4044,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const echo = v.ok !== undefined && echoesPrompt(v.seen, `${pic.prompt ?? ''} ${subject}`);
       if (echo) v = { problems: [] };
       // R53: say WHY there is no verdict (the user saw "the vision model gave no answer" with no reason at all).
-      if (v.ok === undefined && !signal.aborted)
-        why?.(`The vision model (${short(eyes)}) gave no verdict for picture ${pic.n}: ${echo ? 'its answer only repeated the prompt' : !last.trim() ? (Date.now() - t0 >= (limit) / 2 ? 'it timed out' : 'an empty answer (error or out of memory)') : 'its answer had no JSON verdict'} (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
+      if (v.ok === undefined && !signal.aborted) {
+        const reason = `${echo ? 'its answer only repeated the prompt' : !last.trim() ? (Date.now() - t0 >= (limit) / 2 ? 'it timed out' : 'an empty answer (error or out of memory)') : 'its answer had no JSON verdict'} (${((Date.now() - t0) / 1000).toFixed(0)} s)`;
+        why?.(`The vision model (${short(eyes)}) gave no verdict for picture ${pic.n}: ${reason}`);
+        // R148: the reason stays with the picture ("not checked: the vision model … timed out"), not only in the log.
+        v = { ...v, problems: [...v.problems, `not checked: the vision model ${short(eyes)} gave no verdict — ${reason}`] };
+      }
       if (v.ok === true && !goodRef) goodRef = pic;
       return v;
     };
@@ -4260,17 +4376,27 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             },
           );
         });
+      // R148: a check that throws (a vision model call, the GPU turn) left the pictures "not checked" with no reason and
+      // no line under them (the job's catch swallowed it): now the reason is said, and the verdict is shown.
+      const failedCheck = (e: unknown): PictureVerdict => {
+        if (signal.aborted) throw e;
+        o.note(`The picture check failed: ${errText(e).slice(0, 200)}`, true);
+        return { problems: [`not checked: the check failed (${errText(e).slice(0, 160)})`] };
+      };
       const check = deps.pictures
         ? async (pic: ChatPicture) => {
-            const v = await checkPicture(pic, o.subject, o.refN, o.note);
+            const v = await checkPicture(pic, o.subject, o.refN, o.note).catch(failedCheck);
             o.onCheck(pic, v);
             return v;
           }
         : async () => ({ ok: true, problems: [] as string[] });
       const checkAll = deps.pictures
         ? async (pics: ChatPicture[]) => {
-            const vs = await checkPictures(pics, o.subject, o.refN, o.note);
-            pics.forEach((p, i) => o.onCheck(p, vs[i] ?? { problems: [] }));
+            const vs = await checkPictures(pics, o.subject, o.refN, o.note).catch((e) => {
+              const v = failedCheck(e);
+              return pics.map(() => v);
+            });
+            pics.forEach((p, i) => o.onCheck(p, vs[i] ?? { problems: ['not checked: the checker returned no verdict for it'] }));
             return vs;
           }
         : undefined;
@@ -4367,7 +4493,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
       // R79: another character's tags (a Pikachu print on his shirt) are not this subject's look.
       const common = forSubject(allCommon, subject);
-      if (common.length) REF_CACHE.set(refKey(ownerId, subject), { paths, common });
+      if (common.length) REF_CACHE.set(refKey(ownerId, subject), { paths, common, look: lookFromTags(out.results) });
       const prompt = promptFromTags(subject, common, { sfw });
       refSet = { subject, paths, common, prompt };
       const t = out.timing;

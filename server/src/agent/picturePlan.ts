@@ -589,6 +589,9 @@ export interface PictureJobResult {
 
 const has = (problems: string[], rx: RegExp) => problems.some((p) => rx.test(p));
 
+/** R148: a check that threw: "not checked" WITH the reason (it was an empty verdict, said nowhere). */
+const checkFailed = (e: unknown): Verdict => ({ problems: [`not checked: the check failed (${String((e as Error)?.message ?? e).slice(0, 160)})`] });
+
 /**
  * What a failed check teaches: a stronger character LoRA when it does not look like the character, a weaker one when
  * bodies melt or double, and tags for the prompt and the negative. Returns the changed settings and a short note.
@@ -823,7 +826,7 @@ export async function runPictureJob(
       d.note(`Rendering the test picture${t > 1 ? ` (try ${t} of ${maxTries()})` : ''}…`);
       const pic = await render(promptFor(0), failed.get(0)?.pic.n);
       renders++;
-      const v = await d.check(pic).catch((): Verdict => ({ problems: [] }));
+      const v = await d.check(pic).catch(checkFailed);
       if (v.ok !== false) {
         if (v.ok === true) passed(0, pic);
         else notChecked(0, pic);
@@ -875,7 +878,7 @@ export async function runPictureJob(
       queue.unshift(...slots.slice(pics.length));
       if (!pics.length || d.signal.aborted) break;
       const batch = pics.map((pic, i) => ({ slot: slots[i], pic }));
-      const vs = await d.checkAll!(pics).catch((): Verdict[] => []);
+      const vs = await d.checkAll!(pics).catch((e: unknown): Verdict[] => pics.map(() => checkFailed(e)));
       batch.forEach((b, i) => {
         const v = vs[i] ?? { problems: [] };
         if (v.ok === true) passed(b.slot, b.pic);
@@ -902,7 +905,7 @@ export async function runPictureJob(
     renders++;
     const c: Promise<void> = d
       .check(pic)
-      .catch((): Verdict => ({ problems: [] }))
+      .catch(checkFailed)
       .then((v) => (v.ok === true ? passed(slot, pic) : v.ok === undefined ? notChecked(slot, pic) : wrong(slot, pic, v)))
       .finally(() => pending.delete(c));
     pending.add(c);

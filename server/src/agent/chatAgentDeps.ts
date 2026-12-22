@@ -723,7 +723,9 @@ async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string,
   const nm = (m: string) => m.split('/').slice(1).join('/') || m;
   const ids = await tagged(ownerId, tag);
   let base: { model: string; why: string } | undefined;
-  for (const c of swapCandidates(ids, bench, tag, current)) {
+  // R149: one easy exercise gave a 4 GB model "100% for coding" and it pushed out the user's own model. Until the scores
+  // can be trusted, only a Settings model WITH content limits is swapped on them; the user's ratings below still count.
+  for (const c of isOpenModel(current) ? [] : swapCandidates(ids, bench, tag, current)) {
     const to = await info(c.id);
     if (!autoMaySwap(mine, to, await roomOf(to.provider?.baseUrl))) continue;
     if (!(await available(ownerId, c.id).catch(() => false))) continue;

@@ -1,4 +1,4 @@
-import type { PictureGallery } from '@hivemind/shared';
+import type { GalleryRow, PictureGallery } from '@hivemind/shared';
 import { galleryAll } from '@hivemind/shared';
 
 /**
@@ -208,12 +208,120 @@ export function endsWithWrapUp(answer: string): boolean {
   return last.length <= 400;
 }
 
+/** Which pictures of this chat the user wants to SEE: all of them, only the good ones, or the best one. */
+export type ShowKind = 'all' | 'good' | 'best';
+
+/** "u made", "ur pics", "uve made": the way people type on a phone. */
+const plainYou = (t: string) =>
+  t
+    .replace(/[’`]/g, "'")
+    .replace(/\bu'?ve\b/gi, 'you have')
+    .replace(/\bur\b/gi, 'your')
+    .replace(/\bu\b/gi, 'you')
+    .replace(/\btil+\b/gi, 'till');
+
+const PICTURE_WORD = /\b(pictures?|images?|photos?|pics?|imgs?|afbeelding(?:en)?|plaatjes?|foto'?s?)\b/i;
+const MADE_BEFORE =
+  /\b(?:you|we|i)(?:'ve| have| had)?(?: already| just)* (?:made|created|generated|drawn|rendered)\b|\b(?:you|we)(?:'ve)? (?:have|got|have got)(?: now| already)?\s*[?.!]*$|\balready (?:made|there)\b|\b(?:so far|(?:till|until|up to|up till) now|in this chat|from this chat)\b|\b(?:tot nu toe|tot nu|(?:al )?gemaakt (?:hebt|heb|hebben)|(?:hebt|heb|hebben) (?:\w+ )?gemaakt|je gemaakt|in deze chat)\b/i;
+const SHOW_WORD = /\b(list|lijst|overview|overzicht|show|give|send|see|get|have|want|toon|zien|geef|stuur|laat|which|welke|what|wat|all|alle)\b/i;
+/** Something new or another job on top: never answered with only the card. */
+const NEW_WORK =
+  /\b(make|making|generate|create|draw|render|paint|new|another|more|again|redo|remake|fix|change|edit|upscale|improve|better|instead|check|compare|delete|remove|download|use|put|add|why|wrong with|website|site|page|project|game|folder|zip|prompts?|maak|genereer|teken|nieuwe?|nog een|andere?|opnieuw|meer|verander|verbeter|betere|controleer|vergelijk|verwijder|gebruik|zet|waarom)\b/i;
+
+/** What is left of a message once "(that) you made" and "make a list" are taken out: does it still ask for new work? */
+export function asksNewWork(text: string): boolean {
+  const rest = plainYou(text)
+    .replace(/\b(?:you|we|i)(?:'ve| have| had)?(?: already| just)* (?:made|created|generated|drawn|rendered)\b/gi, ' ')
+    .replace(/\b(?:make|create|maak)(?: me)?(?: an?| the| een)? (?:list|overview|lijst|overzicht)\b/gi, ' ');
+  return NEW_WORK.test(rest);
+}
+
+/** All, only the good ones, or the best one ("not good" is not "good"). */
+export function showKind(text: string): ShowKind {
+  if (/\b(best|closest|highest|beste|hoogste)\b/i.test(text)) return 'best';
+  return !/(?:\bnot|n't|\bniet|\bgeen) (?:\w+ )?(?:good|goed)/i.test(text) && /\b(good|passed|goede?|gelukt\w*|goedgekeurd\w*)\b/i.test(text) ? 'good' : 'all';
+}
+
+/**
+ * R140: the user wants pictures that EXIST ("give me the image that u made that ar good till now", 2026-12-22: read as
+ * "make 1 picture" because of the word image, while 4 pictures had passed). undefined = not such a question.
+ */
+export function showPicturesAsk(text: string): ShowKind | undefined {
+  const t = plainYou(text.trim());
+  if (!t || t.length > 300 || !SHOW_WORD.test(t) || asksNewWork(t)) return undefined;
+  const kind = showKind(t);
+  const best = kind === 'best';
+  const good = kind === 'good';
+  // "the good ones" / "the best one" says pictures without the word; "the best picture of a cat" is a new picture.
+  const these = (best || good) && /\b(?:the|those|these|your|de|het|die) (?:\w+ )?(?:good|best|closest|highest|goede?|beste)\b/i.test(t) && !/\b(?:of|van) (?:an?|een)\b/i.test(t);
+  if (!(PICTURE_WORD.test(t) && (MADE_BEFORE.test(t) || these)) && !(these && /\b(?:ones?|beste|goede)\b/i.test(t))) return undefined;
+  return kind;
+}
+
 /** R50: "list the pictures you made" — answered with the gallery card from the stored events, in any mode. */
-export function listPicturesAsk(text: string): boolean {
-  const t = text.trim();
-  if (t.length > 300) return false;
-  if (!/\b(pictures?|images?|photos?|pics|afbeeldingen|plaatjes|foto'?s)\b/i.test(t)) return false;
-  const made = /\b(you(?:'ve| have)? (?:made|created|generated|drawn)|(?:we|i) (?:made|created|generated)|made so far|so far|in this chat|already made|tot nu toe|(?:hebt|heb) gemaakt|gemaakt hebt|je gemaakt)\b/i;
-  const listy = /\b(list|lijst|overview|overzicht|show|toon|zien|which|welke|what|wat|all|alle)\b/i;
-  return listy.test(t) && made.test(t);
+export const listPicturesAsk = (text: string): boolean => showPicturesAsk(text) !== undefined;
+
+const isGood = (r: GalleryRow) => r.vote === 'up' || (r.ok === true && r.vote !== 'down');
+/** The wrong character is further off than any missing detail, whatever its score. */
+const wrongOne = (r: GalleryRow) => (/\bshows\b.+\bnot\b|does not look like/i.test(r.why ?? '') ? 1 : 0);
+const pct = (r: GalleryRow) => (r.score !== undefined ? ` (${r.score}%)` : '');
+
+/** R140: the card and the words for it: the good ones, or an honest "none is good, this is the closest". Code, no model. */
+export function shownPictures(g: PictureGallery, kind: ShowKind, lang: Lang): { gallery: PictureGallery; text: string } {
+  const nl = lang === 'Dutch';
+  const all = galleryAll(g);
+  const plural = (n: number) => (nl ? (n === 1 ? 'afbeelding' : 'afbeeldingen') : n === 1 ? 'picture' : 'pictures');
+  if (kind === 'all' || !all.length) {
+    const n = g.rows.length;
+    const folded = all.length - n;
+    const extra = !folded
+      ? ''
+      : nl
+        ? ` (${folded} foute, opnieuw gemaakt, zitten onder hun nieuwe versie)`
+        : ` (${folded} wrong one${folded > 1 ? 's' : ''} that ${folded > 1 ? 'were' : 'was'} made again ${folded > 1 ? 'are' : 'is'} folded under the remake)`;
+    return { gallery: g, text: nl ? `De ${n} ${plural(n)} uit deze chat${extra}:` : `The ${n} ${plural(n)} made in this chat${extra}:` };
+  }
+  const card = (rows: GalleryRow[]): PictureGallery => ({ ...(g.recipe && { recipe: g.recipe }), rows: rows.map((r) => ({ ...r, replaced: [] })) });
+  const byScore = (a: GalleryRow, b: GalleryRow) => Number(b.vote === 'up') - Number(a.vote === 'up') || (b.score ?? -1) - (a.score ?? -1) || b.n - a.n;
+  const good = all.filter(isGood).sort(byScore);
+  if (good.length) {
+    const top = good[0];
+    const why = top.vote === 'up' ? (nl ? ' — die vond je goed' : ' — you liked it') : '';
+    if (kind === 'best') return { gallery: card([top]), text: nl ? `De beste tot nu toe is #${top.n}${pct(top)}${why}.` : `The best one so far is #${top.n}${pct(top)}${why}.` };
+    const nums = good.map((r) => `#${r.n}`).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+    const text =
+      good.length === 1
+        ? nl
+          ? `1 van de ${all.length} ${plural(all.length)} is goed: #${top.n}${pct(top)}${why}.`
+          : `1 of the ${all.length} ${plural(all.length)} is good: #${top.n}${pct(top)}${why}.`
+        : nl
+          ? `${good.length} van de ${all.length} afbeeldingen zijn goed: ${nums.join(', ')}. De beste is #${top.n}${pct(top)}${why}.`
+          : `${good.length} of the ${all.length} pictures are good: ${nums.join(', ')}. The best is #${top.n}${pct(top)}${why}.`;
+    return { gallery: card([...good].sort((a, b) => a.n - b.n)), text };
+  }
+  const open = all.filter((r) => r.ok === undefined && r.vote !== 'down');
+  const near = all.filter((r) => r.ok !== undefined || r.vote === 'down').sort((a, b) => Number(a.vote === 'down') - Number(b.vote === 'down') || wrongOne(a) - wrongOne(b) || byScore(a, b));
+  // Nothing was checked: no claim about good or wrong, just show them.
+  if (!near.length)
+    return { gallery: card(open), text: nl ? `De ${plural(open.length)} uit deze chat ${open.length === 1 ? 'is' : 'zijn'} nog niet gecontroleerd — kijk zelf even:` : `The ${plural(open.length)} in this chat ${open.length === 1 ? 'was' : 'were'} not checked yet — have a look yourself:` };
+  const top = near[0];
+  const why = top.vote === 'down' ? top.voteWhy : top.why;
+  const unsure = open.length ? (nl ? ` ${open.length} ${open.length === 1 ? 'is' : 'zijn'} niet gecontroleerd.` : ` ${open.length} ${open.length === 1 ? 'was' : 'were'} not checked.`) : '';
+  return {
+    gallery: card([top]),
+    text: nl
+      ? `Eerlijk gezegd is geen van de ${all.length} ${plural(all.length)} goed. De beste die we hebben is #${top.n}${pct(top)}${why ? ` — wat er mis is: ${why}` : ''}.${unsure}\nZal ik het opnieuw proberen, of hou je deze?`
+      : `Honestly, none of the ${all.length} ${plural(all.length)} is good yet. The best one we have is #${top.n}${pct(top)}${why ? ` — what is wrong: ${why}` : ''}.${unsure}\nShall I try again, or do you want to keep this one?`,
+  };
+}
+
+/** R140: "The image cannot be made because …" above a picture that WAS made: that sentence goes. */
+export function dropFalseRefusal(text: string): string {
+  const no = /\b(?:image|picture|it|photo)s?\b[^.!?\n]{0,60}\b(?:cannot|can't|can not|could not|couldn't) be (?:made|generated|created|rendered|drawn|produced)\b|\b(?:cannot|can't|unable to) (?:make|generate|create|render|draw|produce)\b[^.!?\n]{0,60}\b(?:image|picture|photo)s?\b/i;
+  return text
+    .split(/(```[\s\S]*?(?:```|$))/)
+    .map((part) => (part.startsWith('```') ? part : part.split('\n').map((l) => (no.test(l) ? l.split(/(?<=[.!?])\s+/).filter((x) => !no.test(x)).join(' ') : l)).join('\n')))
+    .join('')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }

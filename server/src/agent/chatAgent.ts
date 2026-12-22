@@ -17,7 +17,7 @@ import { NEEDS, TASKS, catalogTable, modelDetails, pickForTask, pickNote, planCh
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
 import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished, votesOf } from '@hivemind/shared';
-import { closingFacts, closingPrompt, endsWithWrapUp, finishClosing, listPicturesAsk } from './pictureClosing.js';
+import { asksNewWork, closingFacts, closingPrompt, dropFalseRefusal, endsWithWrapUp, finishClosing, showKind, shownPictures, showPicturesAsk, type ShowKind } from './pictureClosing.js';
 import { reasonOf } from './chatTools.js';
 import { characterLoras, chatSubjects, forSubject, sceneQuery } from './subjects.js';
 import { checkpointFor, droppedCharacters, findModel, isPhotoModel, latestNamedModel, loraSubject, mainFamily, modelNamedIn, namedSubject, namedSubjects, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
@@ -451,6 +451,8 @@ export interface Plan {
   steps?: string[];
   /** What the user wants, like a person would read it (several can apply). Never a default "project". */
   intents?: Intent[];
+  /** R140: the planner read it as "show me pictures that already exist". */
+  show?: boolean;
   why: string;
 }
 
@@ -948,10 +950,11 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
-{"level":"easy|normal|hard","action":"answer|images|ask","intents":["answer"],"count":1,"skills":true,"unclear":"","tasks":[],"files":[],"steps":[],"question":"","buttons":[],"why":"short reason"}
+{"level":"easy|normal|hard","action":"answer|images|show|ask","intents":["answer"],"count":1,"skills":true,"unclear":"","tasks":[],"files":[],"steps":[],"question":"","buttons":[],"why":"short reason"}
 - intents: what the user REALLY wants, read like a person would; several can apply. "answer" (explain, tell, chat), "picture" (one picture), "pictures" (a series, sprites, assets), "project" (a project, website, app or game to build), "search" (look something up, fresh facts), "code" (change existing code or files), "question" (the user wants to be asked / offered a choice), "list" (a list of what exists: projects, models, LoRAs, pictures made), "memory" (remember / "from now on we call X Y"). Never "project" unless they ask to build or keep something; a question about a game is "answer", not "project"; "list the models and what we made" is "list", never "project" or "pictures".
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-20, exactly the number the user asked for; "5 different positions" = 5).
+- action "show": the user wants to SEE pictures that were ALREADY made in this chat ("give me the images u made that are good till now", "which one is the best", "send me the good ones"): nothing new is made. Only when pictures were made earlier in this chat.
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
 - "don't make images", "only update the prompt" = action "answer", never "images".
 - "make/write a prompt for a video (or picture)" = the user wants the prompt TEXT: action "answer", intents ["answer"], no picture steps. Only when they also ask for the picture itself is it a picture task.
@@ -1067,6 +1070,7 @@ function parsePlan(raw: string, fallback: Plan): Plan {
       action,
       count,
       ...(intents.length && { intents }),
+      ...(String(j.action) === 'show' && { show: true }),
       ...(unclear && { unclear }),
       ...(tasks.length && { tasks }),
       ...(files.some((f) => f.length) && { files }),
@@ -2811,18 +2815,23 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R50: "make a list of the images you made" (any mode): ONE gallery card from the stored picture events, sorted, the
     // recipe once, wrong-and-remade ones folded under their remake — never a list the model writes (it repeated the
     // full recipe on every line, added a second verdict list and put the numbers out of order).
-    if (!cont && !input.job && chatPictures.length && listPicturesAsk(text)) {
-      const gallery = pictureGallery(chatPictureEvents(input.history as { role: string; events?: ChatEvent[] }[]));
-      if (gallery.rows.length) {
-        const shown = gallery.rows.length;
-        const folded = gallery.rows.reduce((a, r) => a + r.replaced.length, 0);
-        const nl = languageOf(text) === 'Dutch';
-        answer = nl
-          ? `De ${shown} afbeelding${shown > 1 ? 'en' : ''} uit deze chat${folded ? ` (${folded} foute, opnieuw gemaakt, zitten onder hun nieuwe versie)` : ''}:`
-          : `The ${shown} picture${shown > 1 ? 's' : ''} made in this chat${folded ? ` (${folded} wrong one${folded > 1 ? 's' : ''} that ${folded > 1 ? 'were' : 'was'} made again ${folded > 1 ? 'are' : 'is'} folded under the remake)` : ''}:`;
-        yield { type: 'gallery', gallery };
-        yield { type: 'token', text: answer };
-        yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { level: 'easy' } } };
+    // R140: "give me the good ones" / "the best one so far" too: only those, or an honest "none is good, this is closest".
+    const showExisting = (kind: ShowKind): ChatEvent[] => {
+      const all = pictureGallery(chatPictureEvents(input.history as { role: string; events?: ChatEvent[] }[]));
+      if (!all.rows.length) return [];
+      const shown = shownPictures(all, kind, languageOf(text));
+      answer = shown.text;
+      return [
+        { type: 'gallery', gallery: shown.gallery },
+        { type: 'token', text: answer },
+        { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { level: 'easy' } } },
+      ];
+    };
+    const wantsToSee = !cont && !input.job && chatPictures.length ? showPicturesAsk(text) : undefined;
+    if (wantsToSee) {
+      const evs = showExisting(wantsToSee);
+      if (evs.length) {
+        yield* evs;
         return;
       }
     }
@@ -2969,6 +2978,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     } catch (e) {
       if (signal.aborted) throw e;
       plan = fallback;
+    }
+    // R140: said in other words, but the planner read it as "show what is there": shown, unless new work is asked too.
+    if (plan.show && !cont && !input.job && !asked && chatPictures.length && !asksNewWork(text)) {
+      const evs = showExisting(showKind(text));
+      if (evs.length) {
+        yield* evs;
+        return;
+      }
     }
     // "go ahead" after the question round: start now, no more questions.
     const goAhead = !input.job && !cont && lastAsked && isGoAhead(text);
@@ -6302,6 +6319,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         yield { type: 'watch', level: 'info', note: `✂ ${extra} extra prompt${extra > 1 ? 's' : ''} dropped: ${plan.count} picture${plan.count > 1 ? 's were' : ' was'} asked for.` };
         yield { type: 'redo', note: '' };
         yield { type: 'token', text: answer };
+      }
+      // R140: "The image cannot be made because no LoRA …" above the picture it is about to make.
+      if (prompts.length && deps.makeImages) {
+        const honest = dropFalseRefusal(answer);
+        if (honest !== answer.trim()) {
+          answer = honest;
+          yield { type: 'redo', note: '' };
+          yield { type: 'token', text: answer };
+        }
       }
       const label = `Making ${prompts.length} picture${prompts.length > 1 ? 's' : ''}`;
       if (!deps.makeImages) yield { type: 'status', text: 'Pictures are not set up on this server (Settings → Chat → Pictures).' };

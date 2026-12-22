@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { speaking } from '../services/speaking.js';
 import { logError } from '../errors.js';
-import { saveVoiceSettings, speak, speakable, transcribe, TtsNotConfigured, voiceSettings } from '../services/voice.js';
+import { saveVoiceSettings, speak, speakable, transcribe, TtsNotConfigured, UnreadableAudio, voiceSettings } from '../services/voice.js';
 import { requireAdmin, requireUser } from './auth.js';
 import { KOKORO_VOICES, kokoroAvailable } from '../services/kokoro.js';
 import { listClonedVoices, previousVoice, saveVoiceEngineSettings, voiceEngineAvailable, voiceEngineSettings } from '../services/voiceTraining.js';
@@ -85,10 +85,16 @@ export function voiceRoutes(app: FastifyInstance) {
     const lang = (req.query as { lang?: string } | undefined)?.lang;
     try {
       const text = await transcribe(req.body, String(req.headers['content-type'] ?? 'audio/webm'), req.user!.id, lang);
-      if (!text) return reply.code(422).send({ error: 'No speech heard in the recording' });
+      if (!text) return reply.code(422).send({ error: 'No speech heard in the recording', code: 'no_speech' });
       return { text };
     } catch (err) {
       const message = `Speech to text failed: ${(err as Error).message}`;
+      // The recording itself is the problem (empty, or a format nothing here can decode): 422 with a plain message, so
+      // the phone says "record again" instead of a server error. The details still go to Problems.
+      if (err instanceof UnreadableAudio || /Could not convert the recording|could not read the recording|not a WAV file/i.test((err as Error).message)) {
+        const problemId = logError({ source: 'voice', message, userId: req.user!.id });
+        return reply.code(422).send({ error: 'The server could not read this recording. Record it again, or use another recorder app (m4a, mp3, ogg, wav and webm work).', code: 'unreadable_audio', problemId });
+      }
       const problemId = logError({ source: 'voice', message, userId: req.user!.id });
       return reply.code(502).send({ error: message, problemId });
     }

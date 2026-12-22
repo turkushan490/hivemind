@@ -2,6 +2,20 @@ import type { VoiceSettings } from '@hivemind/shared';
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { reportProblem, toast } from './notify';
+import {
+  fileAudioType,
+  micErrorProblem,
+  micSupport,
+  MIN_RECORDING_BYTES,
+  pickRecordType,
+  playUrl,
+  recordingType,
+  transcribeProblem,
+  unlockAudio,
+  useRecorderInstead,
+  VOICE_MESSAGE,
+  type Playing,
+} from './voiceCore';
 
 // ---- Settings, shared by every mic and speak button ----
 
@@ -35,12 +49,10 @@ export function useVoice(): VoiceSettings | null {
  */
 async function toWav16k(audio: Blob): Promise<Blob | null> {
   try {
-    const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AC) return null;
+    if (typeof OfflineAudioContext === 'undefined') return null;
     const buf = await audio.arrayBuffer();
-    const ctx = new AC();
-    const decoded = await ctx.decodeAudioData(buf);
-    await ctx.close();
+    // An offline context decodes without a tap and without using up one of the few live contexts a phone allows.
+    const decoded = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(buf);
     const rate = 16000;
     const frames = Math.ceil(decoded.duration * rate);
     const off = new OfflineAudioContext(1, frames, rate);
@@ -81,18 +93,20 @@ async function toWav16k(audio: Blob): Promise<Blob | null> {
 export async function transcribe(audio: Blob): Promise<string> {
   // Convert to 16 kHz mono WAV first (for the built-in engine); send the original if the browser can't decode it.
   const wav = await toWav16k(audio);
+  // A file from a phone's recorder often has no type: name it by its extension, or let the server read the bytes.
   const body = wav ?? audio;
+  const type = wav ? 'audio/wav' : fileAudioType(audio as Blob & { name?: string });
   let res: Response;
   try {
-    res = await fetch('/api/voice/transcribe', { method: 'POST', headers: { 'content-type': body.type || 'audio/webm' }, body });
+    res = await fetch('/api/voice/transcribe', { method: 'POST', headers: { 'content-type': type }, body });
   } catch {
-    toast("Can't reach the HiveMind server to transcribe");
+    toast(VOICE_MESSAGE.offline);
     throw new Error('offline');
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const msg = data.error ?? `Speech to text failed (HTTP ${res.status})`;
-    toast(data.problemId ? `${msg} (problem #${data.problemId})` : msg);
+    const msg = transcribeProblem(res.status, data);
+    toast(msg, res.status === 422 ? 'info' : undefined);
     throw new Error(msg);
   }
   return data.text as string;
@@ -134,49 +148,48 @@ export function MicButton({ onText, disabled, className = '', size = 'md' }: { o
 
   const start = async () => {
     if (!voice?.sttReady) return toast('Speech to text is not set up yet: Settings → Voice', 'info');
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      // Browsers only allow the microphone on https:// or localhost; a phone can still record an audio file.
+    const can = micSupport();
+    if (!can.ok) {
+      // Browsers only allow the microphone on https:// or localhost; a phone can still record an audio file. This runs
+      // inside the tap (no await yet), so the phone's recorder opens straight away.
       setNeedFile(true);
-      toast('The browser blocks the microphone on plain http. Tap again to record an audio clip instead — or open HiveMind over https.', 'info');
+      toast(VOICE_MESSAGE[can.problem], 'info');
       return file.current?.click();
     }
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (err) {
-      const name = (err as Error).name;
       // On a phone the microphone is often refused even over https (permission denied, or an installed home-screen app
       // that can't reach it). Switch this button to the phone's own voice recorder so the user can still dictate.
-      const blocked = name === 'NotAllowedError' || name === 'NotFoundError' || name === 'NotReadableError' || name === 'SecurityError';
-      const msg = blocked
-        ? 'The browser would not open the microphone. Tap again to record a voice clip with your phone’s recorder instead (or allow the mic in the site settings).'
-        : `Microphone error: ${(err as Error).message}`;
-      toast(msg, blocked ? 'info' : undefined);
-      if (blocked) {
-        setNeedFile(true);
-        file.current?.click();
-      } else {
-        reportProblem(msg, (err as Error).stack);
-      }
+      const problem = micErrorProblem(err);
+      toast(VOICE_MESSAGE[problem], 'info');
+      if (useRecorderInstead(problem)) setNeedFile(true);
+      if (problem === 'unsupported') reportProblem(`Microphone error: ${(err as Error).name}: ${(err as Error).message}`, (err as Error).stack);
       return;
     }
-    const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find((t) => MediaRecorder.isTypeSupported(t));
-    const r = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    const type = pickRecordType(MediaRecorder);
+    let r: MediaRecorder;
+    try {
+      r = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    } catch {
+      r = new MediaRecorder(stream);
+    }
     const parts: Blob[] = [];
     r.ondataavailable = (e) => e.data.size && parts.push(e.data);
     r.onerror = (e) => {
       const msg = `Recording failed: ${(e as ErrorEvent).message ?? 'unknown error'}`;
-      toast(msg);
+      toast('The recording stopped by itself. Try again.');
       reportProblem(msg);
     };
     r.onstop = () => {
       clearInterval(timer.current);
       stream.getTracks().forEach((t) => t.stop());
       rec.current = null;
-      const blob = new Blob(parts, { type: (r.mimeType || 'audio/webm').split(';')[0] });
-      if (blob.size < 500) {
+      const blob = new Blob(parts, { type: recordingType(parts, r.mimeType, type) });
+      if (blob.size < MIN_RECORDING_BYTES) {
         setState('idle');
-        return toast('The recording was empty — hold on a little longer', 'info');
+        return toast(VOICE_MESSAGE.empty, 'info');
       }
       handle(blob);
     };
@@ -195,12 +208,15 @@ export function MicButton({ onText, disabled, className = '', size = 'md' }: { o
   const click = () => {
     if (state === 'recording') return rec.current?.state === 'recording' && rec.current.stop();
     if (state !== 'idle') return;
+    // This tap may be the only one before an answer is read aloud: let the phone play sound from now on.
+    unlockAudio();
     // Live mic blocked earlier: this tap is a real user gesture, so the file-capture recorder opens reliably.
     if (needFile) return file.current?.click();
     start();
   };
 
-  const dim = size === 'sm' ? 'h-7 min-w-7 text-xs' : 'h-12 min-w-12';
+  // A finger needs more room than a mouse: the small button grows on a touch screen only.
+  const dim = size === 'sm' ? 'h-7 min-w-7 text-xs pointer-coarse:h-10 pointer-coarse:min-w-10' : 'h-12 min-w-12';
   return (
     <>
       <button
@@ -209,7 +225,9 @@ export function MicButton({ onText, disabled, className = '', size = 'md' }: { o
         onClick={click}
         title={state === 'recording' ? 'Stop and use what you said' : needFile ? 'Record a voice clip with your phone' : voice?.sttReady ? 'Speak your question' : 'Speech to text: set it up in Settings → Voice'}
         aria-label={state === 'recording' ? 'Stop recording' : 'Speak'}
-        className={`nodrag relative inline-flex shrink-0 items-center justify-center gap-1 rounded-md border px-2 transition ${dim} ${
+        onContextMenu={(e) => e.preventDefault()}
+        style={{ WebkitTouchCallout: 'none' }}
+        className={`nodrag relative inline-flex shrink-0 touch-manipulation select-none items-center justify-center gap-1 rounded-md border px-2 transition ${dim} ${
           state === 'recording' ? 'hm-breathe border-red-500 bg-red-500/20 text-red-200' : 'border-[#30363d] bg-[#161b22] text-slate-300 hover:border-indigo-500 hover:text-white'
         } ${voice && !voice.sttReady ? 'opacity-60' : ''} ${className}`}
       >
@@ -270,23 +288,18 @@ export async function speak(text: string, voice: VoiceSettings | null, onEnd?: (
       throw new Error(data.problemId ? `${data.error} (problem #${data.problemId})` : (data.error ?? `HTTP ${res.status}`));
     }
     const url = URL.createObjectURL(await res.blob());
-    const audio = new Audio(url);
-    const done = () => {
+    // The shared <audio> element that the last tap unlocked: a new Audio() here, after the wait, stays mute on a phone.
+    const p = await playUrl(url);
+    const stop = () => p.stop();
+    current = { stop };
+    if (p.blocked) setBlocked(p);
+    void p.done.then((end) => {
       URL.revokeObjectURL(url);
       if (current?.stop === stop) current = null;
+      if (blockedPlay === p) setBlocked(null);
+      if (end === 'error') toast('This browser could not play the audio from the text-to-speech server');
       onEnd?.();
-    };
-    const stop = () => {
-      audio.pause();
-      done();
-    };
-    current = { stop };
-    audio.onended = done;
-    audio.onerror = () => {
-      done();
-      toast('This browser could not play the audio from the text-to-speech server');
-    };
-    await audio.play();
+    });
     return;
   }
   if (!('speechSynthesis' in window)) throw new Error('This browser has no built-in voice. Choose a text-to-speech server in Settings → Voice.');
@@ -302,7 +315,8 @@ export async function speak(text: string, voice: VoiceSettings | null, onEnd?: (
     onEnd?.();
   };
   u.onerror = (e) => {
-    if (e.error !== 'canceled' && e.error !== 'interrupted') toast(`The browser voice failed: ${e.error}`);
+    if (e.error === 'not-allowed') toast('The browser held back the voice. Tap 🔊 Read aloud to hear it.', 'info');
+    else if (e.error !== 'canceled' && e.error !== 'interrupted') toast(`The browser voice failed (${e.error}). Try again, or choose a text-to-speech server in Settings → Voice.`);
     onEnd?.();
   };
   speechSynthesis.cancel();
@@ -311,18 +325,62 @@ export async function speak(text: string, voice: VoiceSettings | null, onEnd?: (
 
 export const stopSpeaking = () => current?.stop();
 
+// ---- An answer the browser would not play yet (no tap since the page opened): one "Tap to hear" ----
+
+let blockedPlay: Playing | null = null;
+const blockedListeners = new Set<(p: Playing | null) => void>();
+function setBlocked(p: Playing | null) {
+  blockedPlay = p;
+  blockedListeners.forEach((l) => l(p));
+}
+
+/** The answer that waits for a tap, if any. */
+export function useBlockedSound(): Playing | null {
+  const [p, setP] = useState(blockedPlay);
+  useEffect(() => {
+    blockedListeners.add(setP);
+    setP(blockedPlay);
+    return () => void blockedListeners.delete(setP);
+  }, []);
+  return p;
+}
+
+/** Plays the waiting answer; must be called from the tap itself. */
+export async function playBlocked(): Promise<void> {
+  const p = blockedPlay;
+  if (!p) return;
+  unlockAudio();
+  if (await p.retry()) setBlocked(null);
+  else toast('The sound still would not play. Check that the phone is not on silent, and tap again.', 'info');
+}
+
+/** A big "Tap to hear" button, shown only while an answer waits because the browser held the sound back. */
+export function TapToHear({ className = '' }: { className?: string }) {
+  const p = useBlockedSound();
+  if (!p) return null;
+  return (
+    <button type="button" className={`btn min-h-12 touch-manipulation select-none px-6 ${className}`} onClick={() => void playBlocked()}>
+      ▶ Tap to hear the answer
+    </button>
+  );
+}
+
 /** 🔊 on answers: read aloud, click again to stop. */
 export function SpeakButton({ text, className = '' }: { text: string; className?: string }) {
   const voice = useVoice();
   const [on, setOn] = useState(false);
+  const waiting = !!useBlockedSound();
   useEffect(() => () => void (on && stopSpeaking()), []);
   return (
     <button
       type="button"
-      className={`btn-ghost px-2 py-0.5 text-xs ${on ? 'border-indigo-500 text-indigo-200' : ''} ${className}`}
+      className={`btn-ghost px-2 py-0.5 text-xs pointer-coarse:min-h-10 pointer-coarse:px-3 ${on ? 'border-indigo-500 text-indigo-200' : ''} ${className}`}
       title={on ? 'Stop reading' : 'Read the answer aloud'}
       onClick={async () => {
+        // The answer waits for this very tap (the browser held it back): play it now.
+        if (on && blockedPlay) return playBlocked();
         if (on) return stopSpeaking();
+        unlockAudio(); // in the tap, before the voice is fetched: the phone may play it when it arrives
         setOn(true);
         try {
           await speak(text, voice, () => setOn(false));
@@ -332,7 +390,7 @@ export function SpeakButton({ text, className = '' }: { text: string; className?
         }
       }}
     >
-      {on ? '■ Stop' : '🔊 Read aloud'}
+      {on && waiting ? '▶ Tap to hear' : on ? '■ Stop' : '🔊 Read aloud'}
     </button>
   );
 }

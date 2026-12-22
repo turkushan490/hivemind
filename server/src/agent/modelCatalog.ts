@@ -5,6 +5,7 @@
 import type { User } from '../api/auth.js';
 import { recordLine, records } from './modelSheets.js';
 import { BENCHMARKS, byModel, getBench, type Benchmark, type BenchCase, type BenchResult } from './modelBench.js';
+import { isV2, trusted } from './benchScore.js';
 
 export interface CatalogEntry {
   /** "providerId/model" */
@@ -24,6 +25,9 @@ export interface CatalogEntry {
   strengths: string[];
   weaknesses: string[];
   tested?: string;
+  /** R145: how sure the (new-test) rating is; or why the result there is does not count. */
+  sure?: 'low' | 'medium' | 'high';
+  untrusted?: string;
   /** R91: GPU room right now — on the GPU already, fits in the free VRAM, or would wait for the GPU / run on the CPU. */
   room?: 'loaded' | 'fits' | 'wait';
   /** R126: what the user's own ratings say, in one line, and the kinds of work it keeps failing at. */
@@ -150,7 +154,9 @@ export function modelDetails(list: CatalogEntry[], name: string): string {
     ...(e.room ? [`GPU now: ${e.room === 'wait' ? 'does not fit in the free GPU memory — would wait for the GPU / run on CPU' : e.room === 'loaded' ? 'loaded on the GPU' : 'fits in the free GPU memory'}`] : []),
     `speed: ${e.tps ? `${e.tps} tok/s` : '?'}${e.loadMs ? `, cold load ${Math.round(e.loadMs / 1000)} s` : ''}`,
     `type tags: ${e.typeTags.join(', ') || '—'}${e.userTags.length ? ` · user tags: ${e.userTags.join(', ')}` : ''}`,
-    `Model test${e.tested ? ` (${e.tested.slice(0, 10)})` : ''}: ${scoreLine(e)}${e.overall !== undefined ? ` · overall ${e.overall}%` : ''}`,
+    e.untrusted
+      ? `Model test${e.tested ? ` (${e.tested.slice(0, 10)})` : ''}: ${e.untrusted}`
+      : `Model test${e.tested ? ` (${e.tested.slice(0, 10)})` : ''}: ${scoreLine(e)}${e.overall !== undefined ? ` · rating ${e.overall}${e.sure ? ` (${e.sure} sure)` : ''}` : ''}`,
   ];
   if (e.strengths.length) lines.push(`strengths: ${e.strengths.join('; ')}`);
   if (e.weaknesses.length) lines.push(`weaknesses: ${e.weaknesses.join('; ')}`);
@@ -214,12 +220,15 @@ export function entryOf(
   info: { sizeBytes?: number; params?: string; quant?: string; contextLength?: number },
   o: { cpu?: boolean; local?: boolean; typeTags: string[]; userTags: string[]; bench?: BenchResult },
 ): CatalogEntry {
+  // R145: only a trustworthy result of the new test (v2, not "low" sure) gives scores to rank by; an old or unsure one
+  // is shown as such and ranks like an untested model. Speed (tok/s, load) is measured either way.
   const r = o.bench;
+  const good = trusted(r);
   const scores: CatalogEntry['scores'] = {};
   const cases: CatalogEntry['cases'] = {};
   for (const b of BENCHMARKS) {
     const s = r?.scores[b];
-    if (!s) continue;
+    if (!s || !good || s.notRun) continue;
     scores[b] = s.pct;
     if (s.cases?.length) cases[b] = s.cases;
   }
@@ -236,9 +245,10 @@ export function entryOf(
     userTags: o.userTags,
     scores,
     cases,
-    ...(r && { overall: r.pct, tested: r.at }),
-    strengths: r?.strengths ?? [],
-    weaknesses: r?.weaknesses ?? [],
+    ...(r && good && { overall: r.rating, tested: r.at, sure: r.sure }),
+    ...(r && !good && { tested: r.at, untrusted: isV2(r) ? `new test, but not sure enough (${r.sure ?? 'low'}) to count` : 'old test, does not count' }),
+    strengths: good ? (r?.strengths ?? []) : [],
+    weaknesses: good ? (r?.weaknesses ?? []) : [],
   };
 }
 

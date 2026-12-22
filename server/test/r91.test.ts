@@ -5,8 +5,9 @@ import { benchmarksFor, BENCHMARKS, benchTagsFor } from '../src/agent/modelBench
 import { applyRoom, catalogTable, entryOf, pickForTask, rankModels, type CatalogEntry } from '../src/agent/modelCatalog.js';
 import { pickSwap } from '../src/agent/chatAgent.js';
 
+// R145: a trusted result of the new test (v2, sure not low); old results no longer rank.
 const bench = (scores: Record<string, number>, extra: Record<string, unknown> = {}) =>
-  ({ model: '', at: '2026-12-13T00:00:00Z', difficulty: 'normal', loadMs: 1, firstMs: 1, tps: 30, totalMs: 1, pct: 70, scores: Object.fromEntries(Object.entries(scores).map(([k, v]) => [k, { pct: v, ms: 1, note: '', sample: '' }])), ...extra }) as never;
+  ({ model: '', at: '2026-12-13T00:00:00Z', difficulty: 'normal', loadMs: 1, firstMs: 1, tps: 30, totalMs: 1, pct: 70, v: 2, rating: 70, sure: 'medium', scores: Object.fromEntries(Object.entries(scores).map(([k, v]) => [k, { pct: v, ms: 1, note: '', sample: '' }])), ...extra }) as never;
 
 describe('R91 vision benchmark', () => {
   it('draws real PNG pictures with known pixels', () => {

@@ -85,6 +85,34 @@ export interface PictureStyle {
   cfg?: number;
 }
 
+/**
+ * R143: the size the user asked for in their words: "512x512", "512 by 512", "1024×768", or "square". undefined: none.
+ * (The user asked for 512x512 and got 1216x832: a size only reached ComfyUI when the planner also named a model.)
+ */
+export function askedSize(text: string | undefined): { width: number; height: number } | undefined {
+  const t = text ?? '';
+  const m = t.match(/\b(\d{2,4})\s*(?:x|×|\*|by|bij)\s*(\d{2,4})\b/i);
+  if (m) {
+    const [w, h] = [Number(m[1]), Number(m[2])];
+    if (w >= 16 && h >= 16 && w <= 8192 && h <= 8192) return { width: w, height: h };
+  }
+  return /\bsquare\b|\bvierkant/i.test(t) ? { width: 1024, height: 1024 } : undefined;
+}
+
+/**
+ * R143: the size to render at for an asked size: the asked SHAPE, at the size the model draws well. SDXL-type models
+ * draw badly under ~1 megapixel, so "512x512" is 1024x1024 there (SD 1.5: 512x512 as asked). Multiples of 64.
+ */
+export function sizeFor(asked: { width: number; height: number }, sd15 = false): { width: number; height: number } {
+  const area = sd15 ? 512 * 512 : 1024 * 1024;
+  const r = asked.width / asked.height;
+  const at64 = (x: number) => Math.max(256, Math.min(2048, Math.round(x / 64) * 64));
+  const have = asked.width * asked.height;
+  // Big enough already (and not huge): kept as asked.
+  if (have >= area * 0.75 && have <= area * 2.5) return { width: at64(asked.width), height: at64(asked.height) };
+  return { width: at64(Math.sqrt(area * r)), height: at64(Math.sqrt(area / r)) };
+}
+
 async function optionsOf(base: string, node: string, input: string, signal?: AbortSignal): Promise<string[]> {
   const info = await json<Record<string, { input?: { required?: Record<string, unknown[]> } }>>(await fetch(`${base}/object_info/${node}`, { signal: signal ?? AbortSignal.timeout(20_000) }), 'object_info');
   return (info[node]?.input?.required?.[input]?.[0] ?? []) as string[];

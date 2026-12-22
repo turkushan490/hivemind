@@ -6,6 +6,7 @@
 //    and stop as soon as the asked number of good pictures is there.
 // Pure: ComfyUI, the vision model and the downloads come in as functions, so tests run with fakes.
 import type { PictureStyle } from './chatImages.js';
+import { buildPrompt, fixStep, plainTag, renderKey, TOP_WEIGHT, type PictureFix } from './pictureFix.js';
 
 /** The base model family of a checkpoint or LoRA. LoRAs only work on a checkpoint of their own family. */
 export type Family = 'flux' | 'pony' | 'illustrious' | 'sd3' | 'sd15' | 'sdxl' | 'other';
@@ -592,8 +593,18 @@ const has = (problems: string[], rx: RegExp) => problems.some((p) => rx.test(p))
  * What a failed check teaches: a stronger character LoRA when it does not look like the character, a weaker one when
  * bodies melt or double, and tags for the prompt and the negative. Returns the changed settings and a short note.
  */
-export function learnFrom(problems: string[], style: PictureStyle | undefined, fix: { prompt: Set<string>; negative: Set<string> }, sfw = true, others = false): { style?: PictureStyle; note: string } {
+export function learnFrom(
+  problems: string[],
+  style: PictureStyle | undefined,
+  fix: PictureFix,
+  sfw = true,
+  others = false,
+  ctx: { made?: string; asked?: string } = {},
+): { style?: PictureStyle; note: string; maxed: string[] } {
   const changes: string[] = [];
+  // R143: the note names only what is NEW in this try (it repeated everything ever learned as if it were new).
+  const hadPrompt = new Set(fix.prompt);
+  const hadNegative = new Set(fix.negative);
   let st = style ? { ...style, ...(style.loras && { loras: style.loras.map((l) => ({ ...l })) }) } : undefined;
   const main = st?.loras?.[0];
   if (has(problems, /does not look|doesn'?t look|wrong (?:character|species|shape|colou?r)|not the same|missing|different|costume|person|human/i)) {
@@ -609,12 +620,11 @@ export function learnFrom(problems: string[], style: PictureStyle | undefined, f
       fix.prompt.add('no humans');
     }
   }
-  // The picture check names the reference tags it misses ('missing "long tail"'): they go into the prompt.
-  for (const p of problems) {
-    const tag = p.match(/^missing "([^"]{2,40})"$/)?.[1];
-    // R71: never "solo"/"no humans" (or a pose of the references) when a human or a second subject was asked for.
-    if (tag && !(others && /^(?:solo|no humans|single character)$/i.test(tag))) fix.prompt.add(tag.replace(/([()])/g, '\\$1'));
-  }
+  // The picture check names the parts it misses ('missing "long tail"', "missing the tail"). R143: each climbs a ladder
+  // against the prompt the picture was really made with: added → stronger right behind the subject → maxed; words that
+  // fight the fix go out. R71: never "solo"/"no humans" when a human or a second subject was asked for.
+  const step = fixStep(problems, fix, { made: ctx.made ?? '', ...(ctx.asked !== undefined && { asked: ctx.asked }), flux: st?.arch === 'flux2', others });
+  const stepPrompt = new Set(step.changes.filter((c) => /^prompt \+ "/.test(c)).map((c) => c.slice(10, -1)));
   if (has(problems, /extra|merged|melt|cut in half|second|copy|duplicate|two |more of|limbs|heads?\b|paws?\b/i)) {
     if (main && (main.strength ?? 1) > 1.0) {
       main.strength = Math.round(((main.strength ?? 1) - 0.1) * 100) / 100;
@@ -631,17 +641,22 @@ export function learnFrom(problems: string[], style: PictureStyle | undefined, f
     for (const t of fix.negative) neg.add(t);
     st = { ...st, negative: [...neg].join(', ') };
   }
-  if (fix.prompt.size) changes.push(`prompt + "${[...fix.prompt].join(', ')}"`);
-  if (fix.negative.size && st) changes.push(`negative + "${[...fix.negative].join(', ')}"`);
-  return { style: st, note: changes.join('; ') || 'a new seed' };
+  // Only what is new: tags added now (the ladder says its own), then the ladder's other steps, then the new negatives.
+  const added = [...fix.prompt].filter((t) => !hadPrompt.has(t) || stepPrompt.has(plainTag(t)));
+  if (added.length) changes.push(`prompt + "${added.join(', ')}"`);
+  changes.push(...step.changes.filter((c) => !/^prompt \+ "|^negative \+ "/.test(c) && !/in the negative$/.test(c)));
+  const negNew = [...fix.negative].filter((t) => !hadNegative.has(t));
+  if (negNew.length && st) changes.push(`negative + "${negNew.join(', ')}"`);
+  if (step.maxed.length) changes.push(`${step.maxed.map((t) => `'${t}'`).join(', ')} still missing at the top weight (${TOP_WEIGHT}) — the prompt cannot push ${step.maxed.length > 1 ? 'them' : 'it'} further`);
+  return { style: st, note: changes.join('; ') || 'nothing in the prompt or settings to change for this — only a new seed', maxed: step.maxed };
 }
 
-/** The prompt with the trigger words first and what was learned at the end. */
-export function withLearned(prompt: string, triggers: string[], fix: Set<string>): string {
-  const low = prompt.toLowerCase();
-  const head = triggers.filter((t) => t && !low.includes(t.toLowerCase()));
-  const tail = [...fix].filter((t) => !low.includes(t.toLowerCase()));
-  return [...head, prompt, ...tail].join(', ');
+/**
+ * The prompt with the trigger words first and what was learned: R143 also the wanted character first, the boosted
+ * tags right behind the subject at their weight and the words that fought a fix taken out (plain words for FLUX.2).
+ */
+export function withLearned(prompt: string, triggers: string[], fix: Set<string> | PictureFix, o: { flux?: boolean; subject?: string } = {}): string {
+  return buildPrompt(prompt, triggers, fix, o);
 }
 
 /**
@@ -652,7 +667,20 @@ export function withLearned(prompt: string, triggers: string[], fix: Set<string>
  * the render budget).
  */
 export async function runPictureJob(
-  o: { prompts: string[]; style?: PictureStyle; triggers?: string[]; testTries?: number; fix?: { prompt: Set<string>; negative: Set<string> }; sfw?: boolean; others?: boolean; skipTest?: boolean },
+  o: {
+    prompts: string[];
+    style?: PictureStyle;
+    triggers?: string[];
+    testTries?: number;
+    fix?: PictureFix;
+    sfw?: boolean;
+    others?: boolean;
+    skipTest?: boolean;
+    /** R143: the user's own words: what they asked for is never "fixed" away (a sleeping Snorlax keeps closed eyes). */
+    asked?: string;
+    /** R143: the subject's name: boosted tags go right behind it in the prompt. */
+    subject?: string;
+  },
   d: PictureJobDeps,
 ): Promise<PictureJobResult> {
   const want = o.prompts.length;
@@ -661,6 +689,11 @@ export async function runPictureJob(
   // What earlier jobs of this turn learned is used from the first picture on.
   const fix = o.fix ?? { prompt: new Set<string>(), negative: new Set<string>() };
   let style = o.style;
+  /** The prompt of a slot with what was learned (R143: weights only for a model that reads them). */
+  const promptFor = (slot: number) => withLearned(o.prompts[slot], triggers, fix, { flux: style?.arch === 'flux2', ...(o.subject && { subject: o.subject }) });
+  /** R143: what each picture was really made with (prompt + settings): a retry must change one of them. */
+  const sent = new Map<number, { prompt: string; key: string }>();
+  const remember = (pic: JobPicture, prompt: string) => sent.set(pic.n, { prompt, key: renderKey(prompt, style) });
   const learned: string[] = [];
   const good: (JobPicture | undefined)[] = new Array(want).fill(undefined);
   const failed = new Map<number, { pic: JobPicture; problems: string[] }>();
@@ -678,7 +711,9 @@ export async function runPictureJob(
   const switchModel = (why: string): boolean => {
     const next = d.fallback?.(why, style);
     if (!next) return false;
-    style = next;
+    // R143: the negative learned so far goes with it (the new model started without it).
+    const neg = new Set([...(next.negative ?? '').split(','), ...fix.negative].map((s) => s.trim()).filter(Boolean));
+    style = neg.size ? { ...next, negative: [...neg].join(', ') } : next;
     wrongInRow = 0;
     switched.push(next.model);
     budget += Math.min(want, 2) + 1;
@@ -691,7 +726,9 @@ export async function runPictureJob(
   const render = async (prompt: string, remakeOf?: number): Promise<JobPicture> => {
     for (;;) {
       try {
-        return await d.render(prompt, style, remakeOf);
+        const pic = await d.render(prompt, style, remakeOf);
+        remember(pic, prompt);
+        return pic;
       } catch (e) {
         if (d.signal.aborted || !switchModel(`failed: ${(e as Error).message.slice(0, 160)}`)) throw e;
       }
@@ -709,7 +746,9 @@ export async function runPictureJob(
     }
     for (;;) {
       try {
-        return await d.renderMany(prompts, style, remakeOf);
+        const pics = await d.renderMany(prompts, style, remakeOf);
+        pics.forEach((pic, i) => remember(pic, prompts[i]));
+        return pics;
       } catch (e) {
         if (d.signal.aborted || !switchModel(`failed: ${(e as Error).message.slice(0, 160)}`)) throw e;
       }
@@ -720,26 +759,39 @@ export async function runPictureJob(
   const learn = (slot: number, pic: JobPicture, v: Verdict) => {
     const problems = v.problems.length ? v.problems : ['does not show what was asked'];
     const key = style ? styleKey(style) : '';
-    const cf = !cardFixed.has(key) ? d.cardFix?.(style, pic.prompt ?? withLearned(o.prompts[slot], triggers, fix.prompt)) : undefined;
+    const made = sent.get(pic.n) ?? { prompt: pic.prompt ?? promptFor(slot), key: renderKey(pic.prompt ?? promptFor(slot), style) };
+    const cf = !cardFixed.has(key) ? d.cardFix?.(style, made.prompt) : undefined;
     if (!cardFixed.has(key)) cardFixed.add(key);
     const l = cf
       ? (() => {
           for (const t of cf.add) fix.prompt.add(t);
-          return { style: cf.style, note: `LoRA card first: ${cf.note}` };
+          return { style: cf.style, note: `LoRA card first: ${cf.note}`, maxed: [] as string[] };
         })()
-      : learnFrom(problems, style, fix, o.sfw ?? true, o.others ?? false);
+      : learnFrom(problems, style, fix, o.sfw ?? true, o.others ?? false, { made: made.prompt, ...(o.asked !== undefined && { asked: o.asked }) });
     style = l.style ?? style;
-    d.learned?.(pic, l.note);
+    let note = l.note;
+    // R143: never the same prompt, negative and settings again: a part at the top weight, or nothing left to change,
+    // goes to another model or LoRA when there is one — else the note says that only the seed is new.
+    const same = renderKey(promptFor(slot), style) === made.key;
+    const stuck = l.maxed.length > 0 || same;
     const old = failed.get(slot);
     if (old) replaced.push(old.pic);
     failed.set(slot, { pic, problems });
-    if (++wrongInRow >= 2 && switchModel('made 2 wrong pictures in a row')) {
+    const why = l.maxed.length ? `still misses ${l.maxed.map((t) => `'${t}'`).join(', ')} at the top weight` : same ? 'has nothing left to change in the prompt or settings' : 'made 2 wrong pictures in a row';
+    wrongInRow++;
+    if ((stuck || wrongInRow >= 2) && switchModel(why)) {
       extraTries++;
+      note = `${note}; switching to another model (${short(style?.model ?? '')}${style?.loras?.length ? ` + ${style.loras.map((x) => short(x.name)).join(' + ')}` : ', no LoRA'})`;
+      d.learned?.(pic, note);
       learned.push(`picture ${pic.n}: ${problems.join('; ')} → another model: ${short(style?.model ?? '')}`);
-      return `${l.note}; switching to another model (${short(style?.model ?? '')}${style?.loras?.length ? ` + ${style.loras.map((x) => short(x.name)).join(' + ')}` : ', no LoRA'})`;
+      return note;
     }
-    learned.push(`picture ${pic.n}: ${problems.join('; ')} → ${l.note}`);
-    return l.note;
+    if (same && !/only a new seed/.test(note)) note = `${note} — nothing else is left to change and no other model fits: only the seed is new`;
+    else if (same) note = `${note}; no other model fits either`;
+    else if (l.maxed.length) note = `${note}; no other model or LoRA fits to try instead`;
+    d.learned?.(pic, note);
+    learned.push(`picture ${pic.n}: ${problems.join('; ')} → ${note}`);
+    return note;
   };
   /** No verdict (the checker failed or the GPU stayed busy): kept, but never counted as a good picture. */
   const notChecked = (slot: number, pic: JobPicture) => {
@@ -769,7 +821,7 @@ export async function runPictureJob(
     const maxTries = () => tries + Math.min(extraTries, 2) * 2;
     for (let t = 1; t <= maxTries() && !d.signal.aborted; t++) {
       d.note(`Rendering the test picture${t > 1 ? ` (try ${t} of ${maxTries()})` : ''}…`);
-      const pic = await render(withLearned(o.prompts[0], triggers, fix.prompt), failed.get(0)?.pic.n);
+      const pic = await render(promptFor(0), failed.get(0)?.pic.n);
       renders++;
       const v = await d.check(pic).catch((): Verdict => ({ problems: [] }));
       if (v.ok !== false) {
@@ -815,7 +867,7 @@ export async function runPictureJob(
       const slots = queue.splice(0, n);
       for (const slot of slots) tried.set(slot, (tried.get(slot) ?? 0) + 1);
       const pics = await renderBatch(
-        slots.map((slot) => withLearned(o.prompts[slot], triggers, fix.prompt)),
+        slots.map((slot) => promptFor(slot)),
         slots.map((slot) => failed.get(slot)?.pic.n),
       );
       renders += pics.length;
@@ -846,7 +898,7 @@ export async function runPictureJob(
     }
     const slot = queue.shift()!;
     tried.set(slot, (tried.get(slot) ?? 0) + 1);
-    const pic = await render(withLearned(o.prompts[slot], triggers, fix.prompt), failed.get(slot)?.pic.n);
+    const pic = await render(promptFor(slot), failed.get(slot)?.pic.n);
     renders++;
     const c: Promise<void> = d
       .check(pic)

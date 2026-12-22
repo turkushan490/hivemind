@@ -3,6 +3,25 @@ import { api } from '../api';
 import { toast } from '../notify';
 import { useStored } from '../stored';
 import { transcribe } from '../voice';
+import {
+  audioContext,
+  contextRunning,
+  envelopeOf,
+  micErrorProblem,
+  micSupport,
+  MIN_RECORDING_BYTES,
+  pickRecordType,
+  playUrl,
+  recordingType,
+  rmsOf,
+  talkDetector,
+  talkPress,
+  unlockAudio,
+  useRecorderInstead,
+  VOICE_MESSAGE,
+  type Playing,
+  type VoiceProblem,
+} from '../voiceCore';
 
 /**
  * HiveBot in the browser (H33): talk to the HiveBot workflow like to the robot — a face, open conversation (the
@@ -39,6 +58,8 @@ interface Job {
 }
 
 const FINISHED = new Set(['done', 'failed', 'cancelled']);
+
+const touchScreen = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
 /** This tab's own session (H30): kept in sessionStorage, so a reload keeps the conversation. */
 function sessionId(): string {
@@ -83,14 +104,28 @@ export function HiveBotPage({ active }: { active: boolean }) {
 
   // H35: every Stop (or barge-in) bumps this; anything started before it drops itself when it comes back.
   const gen = useRef(0);
-  const playing = useRef<{ a: HTMLAudioElement; done: () => void } | null>(null);
+  const playing = useRef<Playing | null>(null);
   const speakAbort = useRef<AbortController | null>(null);
   const voiceQueue = useRef<Promise<void>>(Promise.resolve());
+  const voiceWarned = useRef(false);
+  // A spoken answer the phone held back (no tap yet): the big "Tap to hear" button plays it.
+  const [waiting, setWaiting] = useState<Playing | null>(null);
   // The microphone recorder (used by Stop too).
   const stream = useRef<MediaStream | null>(null);
   const rec = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const lastStop = useRef(0);
+  // Why the live microphone can't be used (plain http, refused, in use): shown with the phone-recorder fallback.
+  const [micProblem, setMicProblem] = useState<VoiceProblem | null>(null);
+  // iPhone: the listening AudioContext waits for a tap; until then it would hear only silence.
+  const [needTap, setNeedTap] = useState(false);
+  // Bumped to open the microphone again (the screen locked, or "Try again").
+  const [micKey, setMicKey] = useState(0);
+  const file = useRef<HTMLInputElement>(null);
+  // Hold or tap to talk: when the press began, whether a tap keeps it recording, and a start still on its way.
+  const press = useRef({ at: 0, latched: false });
+  const starting = useRef(false);
+  const [latched, setLatched] = useState(false);
 
   // The listening settings from listening.md (H31): pause length and the longest question.
   useEffect(() => {
@@ -104,16 +139,14 @@ export function HiveBotPage({ active }: { active: boolean }) {
       .catch(() => {});
   }, [active]);
 
-  /** Stops the voice now. A voice still being made never plays; a paused one resolves its promise by hand. */
+  /** Stops the voice now. A voice still being made never plays; a playing (or held back) one ends its promise. */
   const stopVoice = () => {
     speakAbort.current?.abort();
     speakAbort.current = null;
     const p = playing.current;
     playing.current = null;
-    if (p) {
-      p.a.pause();
-      p.done(); // pause() never fires "ended": without this, whoever waits on the voice waits forever
-    }
+    p?.stop(); // resolves its "done", so whoever waits on the voice goes on
+    setWaiting(null);
     setLevel(0);
   };
 
@@ -135,45 +168,49 @@ export function HiveBotPage({ active }: { active: boolean }) {
     } catch {
       return; // stopped while the voice was being made
     }
-    if (!res.ok || g !== gen.current) return;
-    const url = URL.createObjectURL(await res.blob());
-    if (g !== gen.current) return URL.revokeObjectURL(url);
+    if (g !== gen.current) return;
+    if (!res.ok) {
+      // Never silent: say once why there is no voice (the answer is still shown as text).
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!voiceWarned.current) toast(`No voice for the answers: ${data.error ?? `HTTP ${res.status}`}. They are shown as text.`, 'info');
+      voiceWarned.current = true;
+      return;
+    }
+    voiceWarned.current = false;
+    const blob = await res.blob();
+    if (g !== gen.current) return;
+    const url = URL.createObjectURL(blob);
+    // The level meter comes from the decoded sound. Routing the <audio> through an AudioContext (as before) plays
+    // nothing at all on an iPhone while that context is suspended.
+    let env: number[] = [];
+    void envelopeOf(blob).then((e) => (env = e));
     setMode('speaking');
-    await new Promise<void>((resolve) => {
-      const a = new Audio(url);
-      let ctx: AudioContext | undefined;
-      let finished = false;
-      const done = () => {
-        if (finished) return;
-        finished = true;
-        if (playing.current?.a === a) playing.current = null;
-        void ctx?.close().catch(() => {});
-        setLevel(0);
-        URL.revokeObjectURL(url);
-        resolve();
-      };
-      playing.current = { a, done };
-      try {
-        ctx = new AudioContext();
-        const src = ctx.createMediaElementSource(a);
-        const an = ctx.createAnalyser();
-        an.fftSize = 256;
-        src.connect(an);
-        an.connect(ctx.destination);
-        const buf = new Uint8Array(an.frequencyBinCount);
-        const tick = () => {
-          if (playing.current?.a !== a) return;
-          an.getByteFrequencyData(buf);
-          setLevel(buf.reduce((n, v) => n + v, 0) / buf.length / 128);
-          requestAnimationFrame(tick);
-        };
-        tick();
-      } catch {}
-      a.onended = a.onerror = done;
-      void a.play().catch(done);
-    });
+    const p = await playUrl(url);
+    playing.current = p;
+    if (p.blocked) setWaiting(p);
+    const tick = () => {
+      if (playing.current !== p) return;
+      setLevel(env[Math.floor(p.position() * 20)] ?? 0);
+      requestAnimationFrame(tick);
+    };
+    tick();
+    const end = await p.done;
+    if (playing.current === p) playing.current = null;
+    setWaiting((w) => (w === p ? null : w));
+    setLevel(0);
+    URL.revokeObjectURL(url);
+    if (end === 'error' && g === gen.current) toast('This browser could not play the voice. The answer is shown as text.', 'info');
     if (modeRef.current === 'speaking' && !playing.current) setMode(rest());
   }
+
+  /** "Tap to hear": plays the answer the phone held back. Runs inside the tap. */
+  const hearNow = async () => {
+    const p = waiting;
+    if (!p) return;
+    unlockAudio();
+    if (await p.retry()) setWaiting(null);
+    else toast('The sound still would not play. Check that the phone is not on silent, and tap again.', 'info');
+  };
 
   /** Cancels a background job (an orb). */
   const cancelJob = async (j: Job) => {
@@ -199,6 +236,9 @@ export function HiveBotPage({ active }: { active: boolean }) {
     rec.current = null;
     chunks.current = [];
     busy.current = false;
+    press.current.latched = false;
+    setLatched(false);
+    if (!openRef.current && touchScreen()) releaseMic();
     const now = Date.now();
     if (now - lastStop.current < 3000) {
       for (const j of jobsRef.current) {
@@ -334,25 +374,50 @@ export function HiveBotPage({ active }: { active: boolean }) {
     });
     if (g !== gen.current) return; // Stop during the recording: thrown away
     rec.current = null;
-    const blob = new Blob(chunks.current, { type: r.mimeType || 'audio/webm' });
+    press.current.latched = false;
+    setLatched(false);
+    const blob = new Blob(chunks.current, { type: recordingType(chunks.current, r.mimeType) });
     chunks.current = [];
-    if (blob.size < 2000) return setMode(rest());
+    // Hold to talk on a phone: give the microphone back at once. While a page holds it, an iPhone plays the answer
+    // quietly through the earpiece. (A computer keeps it open, as before, so the next press starts instantly.)
+    if (!openRef.current && touchScreen()) releaseMic();
+    // Open conversation: a short noise is no question. Hold or tap to talk: say that nothing was recorded.
+    if (blob.size < (openRef.current ? 2000 : MIN_RECORDING_BYTES)) {
+      if (!openRef.current) toast(VOICE_MESSAGE.empty, 'info');
+      return setMode(rest());
+    }
+    await sendAudio(blob, g);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ask]);
+
+  /** A recording (live, or a file from the phone's recorder) to text, then the question. */
+  const sendAudio = async (audio: Blob, g = gen.current) => {
     setMode('thinking');
     try {
-      const text = await transcribe(blob);
+      const text = await transcribe(audio); // shows its own plain message when it fails
       if (g !== gen.current) return; // Stop while speech-to-text ran: no question
       if (text.trim()) await ask(text);
       else setMode(rest());
     } catch {
       if (g === gen.current) setMode(rest());
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ask]);
+  };
+
+  const releaseMic = () => {
+    stream.current?.getTracks().forEach((t) => t.stop());
+    stream.current = null;
+  };
 
   const startRecording = useCallback(() => {
     if (!stream.current || rec.current) return;
     chunks.current = [];
-    const r = new MediaRecorder(stream.current);
+    const type = pickRecordType(MediaRecorder);
+    let r: MediaRecorder;
+    try {
+      r = new MediaRecorder(stream.current, type ? { mimeType: type } : undefined);
+    } catch {
+      r = new MediaRecorder(stream.current);
+    }
     r.ondataavailable = (e) => e.data.size && chunks.current.push(e.data);
     r.start(250);
     rec.current = r;
@@ -363,74 +428,131 @@ export function HiveBotPage({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active || !open || guest === undefined) return;
     let stopped = false;
-    let ctx: AudioContext | undefined;
+    let source: MediaStreamAudioSourceNode | undefined;
+    const can = micSupport();
+    if (!can.ok) {
+      // Plain http (or a browser without recording): no live microphone. Say so; the phone's recorder still works.
+      setMicProblem(can.problem);
+      setMode('idle');
+      return;
+    }
     (async () => {
+      let s: MediaStream;
       try {
-        const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-        if (stopped) return s.getTracks().forEach((t) => t.stop());
-        stream.current = s;
-        ctx = new AudioContext();
-        const an = ctx.createAnalyser();
-        an.fftSize = 1024;
-        ctx.createMediaStreamSource(s).connect(an);
-        const buf = new Float32Array(an.fftSize);
-        let loudSince = 0;
-        let quietSince = 0;
-        let startedAt = 0;
-        setMode('listening');
-        const tick = () => {
-          if (stopped) return;
-          an.getFloatTimeDomainData(buf);
-          const rms = Math.sqrt(buf.reduce((n, v) => n + v * v, 0) / buf.length);
-          const now = Date.now();
-          const loud = rms > 0.025;
-          const m = modeRef.current;
-          if (m === 'speaking' && rms > 0.08) stop(); // barge in: talking over it stops everything, then it listens
-          if (m === 'listening') {
-            if (loud) {
-              loudSince ||= now;
-              if (now - loudSince > 180) {
-                startRecording();
-                startedAt = now;
-                quietSince = 0;
-              }
-            } else loudSince = 0;
-          } else if (m === 'hearing') {
-            if (loud) quietSince = 0;
-            else quietSince ||= now;
-            if ((quietSince && now - quietSince > silenceMs) || now - startedAt > maxSec * 1000) {
-              loudSince = 0;
-              void finishRecording();
-            }
-          }
-          requestAnimationFrame(tick);
-        };
-        tick();
-      } catch {
-        toast('No microphone: allow it in the browser (on a phone the page needs https)');
-        setMode('idle');
+        s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      } catch (err) {
+        if (!stopped) {
+          setMicProblem(micErrorProblem(err));
+          setMode('idle');
+        }
+        return;
       }
+      if (stopped) return s.getTracks().forEach((t) => t.stop());
+      setMicProblem(null);
+      stream.current = s;
+      // The screen locked or another app took the microphone: open it again (the effect runs anew).
+      s.getAudioTracks().forEach((t) => t.addEventListener('ended', () => !stopped && setMicKey((k) => k + 1)));
+      // One shared context for the page. On an iPhone it stays "suspended" until a tap and then hears only silence,
+      // so a question would never start: ask for that tap instead of waiting forever.
+      const ctx = audioContext();
+      if (!ctx) {
+        setMicProblem('unsupported');
+        return;
+      }
+      const an = ctx.createAnalyser();
+      an.fftSize = 1024;
+      source = ctx.createMediaStreamSource(s);
+      source.connect(an);
+      const buf = new Float32Array(an.fftSize);
+      if (!(await contextRunning(ctx))) setNeedTap(true);
+      if (stopped) return;
+      const step = talkDetector({ silenceMs, maxMs: maxSec * 1000 });
+      setMode('listening');
+      const tick = () => {
+        if (stopped) return;
+        if (ctx.state === 'running') {
+          an.getFloatTimeDomainData(buf);
+          const act = step(rmsOf(buf), Date.now(), modeRef.current);
+          if (act === 'barge') stop(); // barge in: talking over it stops everything, then it listens
+          else if (act === 'start') startRecording();
+          else if (act === 'finish') void finishRecording();
+        }
+        requestAnimationFrame(tick);
+      };
+      tick();
     })();
     return () => {
       stopped = true;
-      stream.current?.getTracks().forEach((t) => t.stop());
-      stream.current = null;
-      void ctx?.close();
+      source?.disconnect();
+      releaseMic();
     };
-  }, [active, open, guest, silenceMs, maxSec, startRecording, finishRecording]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, open, guest, silenceMs, maxSec, micKey, startRecording, finishRecording]);
 
-  // Hold to talk: the button or the space bar.
-  const holdStart = async () => {
-    if (open || busy.current) return;
+  // While the listening context waits for a tap, any tap on the page wakes it (and lets answers play).
+  useEffect(() => {
+    if (!needTap) return;
+    const wake = () => void contextRunning(audioContext()).then((ok) => ok && setNeedTap(false));
+    document.addEventListener('click', wake);
+    document.addEventListener('touchend', wake);
+    return () => {
+      document.removeEventListener('click', wake);
+      document.removeEventListener('touchend', wake);
+    };
+  }, [needTap]);
+
+  // Hold to talk: the button or the space bar. False when the microphone could not be opened (it says why).
+  const holdStart = async (): Promise<boolean> => {
+    if (open || busy.current) return false;
+    unlockAudio(); // still inside the key press or tap: the answer may play later
     stopVoice();
     if (!stream.current) {
+      const can = micSupport();
+      if (!can.ok) {
+        setMicProblem(can.problem);
+        toast(VOICE_MESSAGE[can.problem], 'info');
+        return false;
+      }
       try {
         stream.current = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-      } catch {
-        return toast('No microphone: allow it in the browser (on a phone the page needs https)');
+      } catch (err) {
+        const p = micErrorProblem(err);
+        setMicProblem(p);
+        toast(VOICE_MESSAGE[p], 'info');
+        return false;
       }
+      setMicProblem(null);
     }
     startRecording();
+    return true;
+  };
+
+  /**
+   * The talk button on a phone: hold it and let go to send, or tap once to start and once more to send. A touch the
+   * browser takes away (scrolling, the long-press menu) keeps recording instead of losing it.
+   */
+  const onTalk = (kind: 'down' | 'up' | 'cancel') => {
+    unlockAudio(); // a touch only counts as a tap on release: unlock on every event, so the answer may play
+    const now = Date.now();
+    const recording = !!rec.current || starting.current;
+    const r = talkPress({ recording, latched: press.current.latched }, kind, now - press.current.at);
+    if (kind === 'down') press.current.at = now;
+    // Released while the microphone was still opening (the first time the phone asks for permission): keep
+    // recording and let the next tap send, instead of sending nothing.
+    const latch = r.latched || (r.action === 'finish' && starting.current);
+    press.current.latched = latch;
+    setLatched(latch);
+    if (r.action === 'start') {
+      starting.current = true;
+      void holdStart()
+        .then((ok) => {
+          if (!ok) {
+            press.current.latched = false;
+            setLatched(false);
+          }
+        })
+        .finally(() => (starting.current = false));
+    } else if (r.action === 'finish' && !starting.current) void finishRecording();
   };
   // H36.4: while it hears you, Enter (with an empty text box) sends at once instead of waiting for the pause.
   useEffect(() => {
@@ -467,7 +589,10 @@ export function HiveBotPage({ active }: { active: boolean }) {
       <div
         className={`relative flex h-64 w-64 items-center justify-center ${mode === 'hearing' ? 'cursor-pointer' : ''}`}
         title={mode === 'hearing' ? 'Tap to send now' : undefined}
-        onClick={() => mode === 'hearing' && void finishRecording()}
+        onClick={() => {
+          unlockAudio();
+          if (mode === 'hearing') void finishRecording();
+        }}
       >
         <div
           className="absolute inset-0 rounded-full transition-transform duration-75"
@@ -520,10 +645,76 @@ export function HiveBotPage({ active }: { active: boolean }) {
         </div>
       )}
 
+      {waiting && (
+        <button type="button" className="btn min-h-14 w-full max-w-sm touch-manipulation select-none px-6 text-base" onClick={() => void hearNow()}>
+          ▶ Tap to hear the answer
+        </button>
+      )}
+      {needTap && !micProblem && (
+        <button
+          type="button"
+          className="btn min-h-14 w-full max-w-sm touch-manipulation select-none px-6 text-base"
+          onClick={() => {
+            unlockAudio();
+            void contextRunning(audioContext()).then((ok) => (ok ? setNeedTap(false) : toast('The browser still keeps the microphone asleep. Tap once more.', 'info')));
+          }}
+        >
+          🎤 Tap to start listening
+        </button>
+      )}
+      {micProblem && (
+        <div className="w-full max-w-md rounded-lg border border-amber-700/60 bg-amber-900/20 p-3 text-center text-sm text-amber-100">
+          <p>{VOICE_MESSAGE[micProblem]}</p>
+          <div className="mt-2 flex flex-wrap justify-center gap-2">
+            {useRecorderInstead(micProblem) && (
+              <button type="button" className="btn min-h-12 touch-manipulation px-5" onClick={() => (unlockAudio(), file.current?.click())}>
+                🎙 Record with your phone
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-ghost min-h-12 px-4"
+              onClick={() => {
+                setMicProblem(null);
+                setMicKey((k) => k + 1);
+              }}
+            >
+              Try the microphone again
+            </button>
+          </div>
+          {micProblem === 'insecure' && <p className="mt-2 text-xs text-amber-200/80">Typing below always works.</p>}
+        </div>
+      )}
+      <input
+        ref={file}
+        type="file"
+        accept="audio/*"
+        capture
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) void sendAudio(f);
+        }}
+      />
+
       <div className="flex flex-wrap items-center justify-center gap-2">
         {!open && (
-          <button className="btn min-h-12 px-6" onMouseDown={() => void holdStart()} onMouseUp={() => void finishRecording()} onTouchStart={() => void holdStart()} onTouchEnd={() => void finishRecording()}>
-            🎤 Hold to talk (or space)
+          <button
+            type="button"
+            className={`btn min-h-14 touch-none select-none px-6 ${mode === 'hearing' ? 'border-red-500 bg-red-500/20' : ''}`}
+            style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.preventDefault();
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              onTalk('down');
+            }}
+            onPointerUp={() => onTalk('up')}
+            onPointerCancel={() => onTalk('cancel')}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {latched ? '■ Tap to send' : mode === 'hearing' ? '🎤 Let go to send' : '🎤 Hold to talk (or space)'}
           </button>
         )}
         <button className="btn-ghost min-h-12 px-5 text-red-300" onClick={stop}>
@@ -535,6 +726,7 @@ export function HiveBotPage({ active }: { active: boolean }) {
         className="flex w-full gap-2"
         onSubmit={(e) => {
           e.preventDefault();
+          unlockAudio(); // the Send tap lets the spoken answer play on a phone
           void ask(typed);
           setTyped('');
         }}

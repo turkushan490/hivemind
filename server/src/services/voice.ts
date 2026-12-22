@@ -3,7 +3,7 @@ import { decrypt, encrypt } from '../crypto.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { ensureKokoro, KOKORO_VOICES, kokoroAvailable } from './kokoro.js';
 import { isCloneVoice, listClonedVoices, speakClone } from './voiceTraining.js';
-import { whisperAvailable, whisperTranscribe } from './whisper.js';
+import { audioToWav16k, whisperAvailable, whisperTranscribe } from './whisper.js';
 import { downloadFastWhisperModel, FAST_WHISPER_MODELS, fastWhisperFailed, fastWhisperReady, fastWhisperTranscribe } from './fastWhisper.js';
 import { fastSttAvailable, voiceEngineSettings } from './voiceTraining.js';
 import { logError } from '../errors.js';
@@ -205,9 +205,49 @@ const EXT: Record<string, string> = {
   'audio/wave': 'wav',
   'audio/flac': 'flac',
   'video/webm': 'webm',
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mp4',
+  // What a phone's own voice recorder makes (Android: .3gp / .amr; iPhone: .m4a, sometimes .caf).
+  'audio/3gpp': '3gp',
+  'audio/3gpp2': '3gp',
+  'video/3gpp': '3gp',
+  'video/3gpp2': '3gp',
+  'audio/amr': 'amr',
+  'audio/amr-wb': 'amr',
+  'audio/x-caf': 'caf',
+  'audio/adts': 'aac',
 };
 /** Whisper servers pick the decoder from the file name, so it needs the right extension. */
 export const audioExt = (mime: string) => EXT[mime.split(';')[0].trim().toLowerCase()] ?? 'webm';
+
+/** What an OpenAI-compatible speech server reads as is; anything else is made a WAV with ffmpeg first. */
+const SERVER_READS = new Set(['webm', 'ogg', 'mp4', 'm4a', 'mp3', 'wav', 'flac']);
+
+/**
+ * The real type of a recording, from its first bytes. Phones often send a wrong or empty type (a file picked from the
+ * recorder app, an iPhone that says audio/mp4 for a .caf), so the bytes win over the header. undefined = not known.
+ */
+export function sniffAudio(b: Buffer): string | undefined {
+  if (b.length < 12) return undefined;
+  const at = (s: number, e: number) => b.toString('latin1', s, e);
+  if (at(0, 4) === 'RIFF' && at(8, 12) === 'WAVE') return 'audio/wav';
+  if (at(0, 4) === 'OggS') return 'audio/ogg';
+  if (b.readUInt32BE(0) === 0x1a45dfa3) return 'audio/webm';
+  if (at(0, 4) === 'fLaC') return 'audio/flac';
+  if (at(0, 5) === '#!AMR') return 'audio/amr';
+  if (at(0, 4) === 'caff') return 'audio/x-caf';
+  if (at(4, 8) === 'ftyp') return at(8, 11) === '3gp' || at(8, 11) === '3g2' ? 'audio/3gpp' : 'audio/mp4';
+  if (at(0, 3) === 'ID3') return 'audio/mpeg';
+  // Raw AAC (ADTS) starts with 0xFFF, layer 00; an MP3 frame with 0xFFE and a layer that is not 00.
+  if (b[0] === 0xff && (b[1] & 0xf6) === 0xf0) return 'audio/adts';
+  if (b[0] === 0xff && (b[1] & 0xe0) === 0xe0 && (b[1] & 0x06) !== 0) return 'audio/mpeg';
+  return undefined;
+}
+
+/** The recording could not be read (an empty clip, or a format ffmpeg can't decode): the user should record again. */
+export class UnreadableAudio extends Error {
+  readonly code = 'unreadable_audio';
+}
 
 async function call(url: string, init: RequestInit, what: string): Promise<Response> {
   let res: Response;
@@ -236,9 +276,10 @@ export function cleanLanguage(language?: unknown): string | undefined {
 }
 
 /** Speech to text: returns the transcript. `language` overrides the saved Settings → Voice language for this call. */
-export async function transcribe(audio: Buffer, mime: string, userId: string, language?: string): Promise<string> {
+export async function transcribe(audio: Buffer, headerMime: string, userId: string, language?: string): Promise<string> {
   const s = load();
-  if (audio.length < 100) throw new Error('The recording is empty');
+  if (audio.length < 100) throw new UnreadableAudio('The recording is empty');
+  let mime = sniffAudio(audio) ?? headerMime;
   const lang = cleanLanguage(language) ?? s.sttLanguage;
   const prompt = sttPrompt(s.sttWords);
   // Built-in whisper.cpp: the browser sends a 16 kHz mono WAV; run it locally with the chosen model.
@@ -264,6 +305,16 @@ export async function transcribe(audio: Buffer, mime: string, userId: string, la
     return whisperTranscribe(audio, model, lang, prompt);
   }
   if (!s.sttUrl) throw new Error('Speech to text is not set up: pick the built-in engine or a server in Settings → Voice');
+  // A speech server picks its decoder from the file name and reads only the common types: a phone recorder's .amr,
+  // .3gp or .caf (or a type we can't tell) is made a 16 kHz WAV with the ffmpeg in the image first.
+  if (!SERVER_READS.has(EXT[mime.split(';')[0].trim().toLowerCase()] ?? '')) {
+    try {
+      audio = await audioToWav16k(audio);
+    } catch (err) {
+      throw new UnreadableAudio(`The recording could not be read (${mime.split(';')[0] || 'unknown type'}): ${(err as Error).message}`);
+    }
+    mime = 'audio/wav';
+  }
   const form = new FormData();
   form.append('file', new Blob([new Uint8Array(audio)], { type: mime.split(';')[0] }), `speech.${audioExt(mime)}`);
   form.append('model', s.sttModel || 'whisper-1');

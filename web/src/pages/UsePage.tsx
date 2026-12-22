@@ -12,7 +12,7 @@ import { IDLE, STATE_LABEL, STATE_TEXT, useRun } from '../run/state';
 import { PausePanel } from '../components/PausePanel';
 import { useStored } from '../stored';
 import { useOnUnlockChange } from '../unlock';
-import { MicButton, speak, SpeakButton, useVoice } from '../voice';
+import { MicButton, speak, SpeakButton, TapToHear, useVoice } from '../voice';
 import { QuestionBox, useAttachments } from '../components/QuestionBox';
 
 /** The simple screen: pick a saved canvas, ask, get the answer. What a phone or Home Assistant user sees. */
@@ -198,6 +198,8 @@ export function UsePage({ active, viewer, onProblem, onBuild }: { active: boolea
 
       {run.final && (
         <div className={`card space-y-2 ${run.final.status === 'done' ? 'border-emerald-800' : 'border-red-800'}`}>
+          {/* A phone that held back the spoken answer: one tap plays it. */}
+          <TapToHear className="w-full" />
           <div className="flex items-center gap-2">
             <span className="font-semibold text-emerald-300">Answer</span>
             {run.final.cost ? <span className="text-xs text-slate-500">${run.final.cost.toFixed(4)}</span> : null}

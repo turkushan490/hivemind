@@ -201,6 +201,24 @@ export function isWav16k(b: Buffer): boolean {
   return false;
 }
 
+/** The same conversion for a recording in memory (a phone's .amr / .3gp / .caf for a speech server that can't read it). */
+export async function audioToWav16k(audio: Buffer): Promise<Buffer> {
+  const base = join(tmpdir(), `hm-conv-${newId()}`);
+  const { writeFileSync } = await import('node:fs');
+  mkdirSync(dirname(base), { recursive: true });
+  try {
+    writeFileSync(`${base}.in`, audio);
+    await toWav(`${base}.in`, `${base}.wav`);
+    return readFileSync(`${base}.wav`);
+  } finally {
+    for (const f of [`${base}.in`, `${base}.wav`]) {
+      try {
+        rmSync(f, { force: true });
+      } catch {}
+    }
+  }
+}
+
 /** Any audio file → 16 kHz mono 16-bit WAV with ffmpeg (in the Docker image; the exe needs ffmpeg on the PATH). */
 async function toWav(src: string, dest: string): Promise<void> {
   try {

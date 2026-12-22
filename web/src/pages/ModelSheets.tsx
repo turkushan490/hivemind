@@ -16,8 +16,8 @@ const KIND = { chat: 'Chat', code: 'Coding' };
 const nameOf = (id: string) => id.split('/').slice(1).join('/') || id;
 
 /** R126: a datasheet per model: what it can do (Model test), how your answers went and why they failed. Auto reads it. */
-export function ModelSheets({ active }: { active: boolean }) {
-  const [open, setOpen] = useState(false);
+export function ModelSheets({ active, startOpen }: { active: boolean; startOpen?: boolean }) {
+  const [open, setOpen] = useState(!!startOpen);
   const [list, setList] = useState<Sheet[]>();
   const load = useCallback(() => {
     api<Sheet[]>('/api/models/sheets', { quiet: true })

@@ -12,9 +12,14 @@ export function TestDialog(p: {
   /** Open with this GPU ticked ("Test again" on the card it ran on). */
   gpu?: string;
   busy: boolean;
+  /** The saved test times ("Only between …"). */
+  times?: { from: string; to: string };
   onRun: (body: RunBody) => void;
   onClose: () => void;
 }) {
+  const [timed, setTimed] = useState(true);
+  const [from, setFrom] = useState(p.times?.from ?? '03:00');
+  const [to, setTo] = useState(p.times?.to ?? '08:00');
   const [all, setAll] = useState(!p.only?.length);
   const [picked, setPicked] = useState<string[]>(p.only ?? []);
   const [q, setQ] = useState('');
@@ -34,8 +39,13 @@ export function TestDialog(p: {
     else body.difficulties = [...LEVELS];
     if (!all) body.models = picked;
     if (gpus.length) body.gpus = gpus;
+    if (timed) {
+      body.timed = true;
+      if (from !== p.times?.from || to !== p.times?.to) body.times = { from, to };
+    }
     p.onRun(body);
   };
+  const timesBad = timed && (!from || !to || from === to);
   const radio = 'flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2';
   const on = (x: boolean) => (x ? 'border-indigo-500 bg-indigo-500/10' : 'border-[#30363d]');
 
@@ -89,6 +99,32 @@ export function TestDialog(p: {
         </div>
       </section>
 
+      <section>
+        <h4 className="mb-1 text-sm font-medium text-slate-200">When</h4>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className={`${radio} ${on(timed)}`}>
+            <input type="radio" checked={timed} onChange={() => setTimed(true)} className="mt-1" />
+            <span className="min-w-0">
+              <span className="flex flex-wrap items-center gap-1">
+                Only between
+                <input type="time" className="input w-[6.5rem] py-0.5" value={from} onChange={(e) => (setFrom(e.target.value), setTimed(true))} aria-label="From" />
+                and
+                <input type="time" className="input w-[6.5rem] py-0.5" value={to} onChange={(e) => (setTo(e.target.value), setTimed(true))} aria-label="To" />
+              </span>
+              <span className="block text-xs text-slate-400">Pauses at the end time and goes on by itself the next time. Outside these times it waits.</span>
+            </span>
+          </label>
+          <label className={`${radio} ${on(!timed)}`}>
+            <input type="radio" checked={!timed} onChange={() => setTimed(false)} className="mt-1" />
+            <span>
+              Start now
+              <span className="block text-xs text-slate-400">Runs until it is done, whatever the time.</span>
+            </span>
+          </label>
+        </div>
+        {timesBad && <p className="mt-1 text-xs text-amber-300">The start and end time must not be the same.</p>}
+      </section>
+
       {p.gpus.length > 0 && (
         <section>
           <h4 className="mb-1 text-sm font-medium text-slate-200">On which graphics card</h4>
@@ -136,7 +172,7 @@ export function TestDialog(p: {
       </details>
 
       <div className="flex flex-wrap items-center gap-2 pb-1">
-        <button className="btn" onClick={start} disabled={p.busy || !kinds.length || (!all && !picked.length)}>
+        <button className="btn" onClick={start} disabled={p.busy || timesBad || !kinds.length || (!all && !picked.length)}>
           {p.busy ? 'Starting…' : 'Start test'}
         </button>
         <span className="text-xs text-slate-400">It runs in the background and waits while a chat answers or a picture is made. You can leave this page.</span>

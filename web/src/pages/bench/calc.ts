@@ -413,6 +413,26 @@ export function etaMs(st: State, now = Date.now()): number | undefined {
   return ((now - start) / st.done) * (st.total - st.done);
 }
 
+/** "tonight at 03:00", "today at 13:00" or "tomorrow at 13:00" for the next opening of the test times. */
+export function whenText(iso: string, hhmm: string, now = Date.now()): string {
+  const away = (Date.parse(iso) - now) / 3600_000;
+  const h = Number(hhmm.slice(0, 2));
+  if (away <= 18 && (h < 9 || h >= 18)) return `tonight at ${hhmm}`;
+  if (new Date(iso).toDateString() === new Date(now).toDateString()) return `today at ${hhmm}`;
+  return away <= 48 ? `tomorrow at ${hhmm}` : `at ${hhmm}`;
+}
+
+/** The line for a test that keeps to its times: running until …, waiting for them, or paused until they open. */
+export function windowLine(st: State | null, now = Date.now()): string | null {
+  const w = st?.window;
+  if (!st || !w) return null;
+  if (st.status === 'running' && st.timed) return `Running until ${w.to}`;
+  if (st.status !== 'paused' || st.pausedBy !== 'window') return null;
+  const left = Math.max(0, st.total - st.done);
+  if (st.planned) return `Waiting: starts ${whenText(st.waitUntil ?? w.nextOpen, w.from, now)}, ${left} model${left === 1 ? '' : 's'} to go`;
+  return `Paused until ${w.from}: ${st.done} of ${st.total} done`;
+}
+
 /** The one line at the top of the page. */
 export function statusLine(st: State | null, rows: ModelRow[], now = Date.now(), date: (iso: string) => string = (s) => new Date(s).toLocaleDateString()): string {
   if (!st) return 'Loading…';
@@ -420,8 +440,9 @@ export function statusLine(st: State | null, rows: ModelRow[], now = Date.now(),
   if (st.status === 'running') {
     const eta = etaMs(st, now);
     const who = st.lanes?.length ? st.lanes.filter((l) => l.current).map((l) => `${niceName(l.current)} on ${l.gpuName}`).join(', ') : st.current ? niceName(st.current) : '';
-    return `Testing now${who ? `: ${who}` : ''} — ${st.done} of ${st.total || '?'} models done${eta !== undefined ? `, about ${fmtDuration(eta)} left` : ''}. ${tested}.`;
+    return `Testing now${who ? `: ${who}` : ''} — ${st.done} of ${st.total || '?'} models done${eta !== undefined ? `, about ${fmtDuration(eta)} left` : ''}.${st.timed && st.window ? ` Running until ${st.window.to}.` : ''} ${tested}.`;
   }
+  if (st.status === 'paused' && st.pausedBy === 'window') return `${windowLine(st, now)}. ${tested}.`;
   if (st.status === 'paused') return `Test paused after ${st.done} of ${st.total} models. ${tested}.`;
   if (!rows.length) return 'No model has been tested yet.';
   const last = st.finishedAt ?? rows.map((r) => r.at).sort().pop();

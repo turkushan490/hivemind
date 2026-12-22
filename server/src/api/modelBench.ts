@@ -2,7 +2,7 @@
 // See agent/modelBench.ts.
 import type { FastifyInstance } from 'fastify';
 import { requireAdmin, requireUser } from './auth.js';
-import { benchGpus, continueBench, getBench, nightlyBenchOn, pauseBench, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
+import { benchGpus, benchWindowInfo, continueBench, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { comfyNodeReview, HOST_NET_CMD } from '../agent/modelPrivacy.js';
 import { usableRows } from './providers.js';
 import { buildCatalog } from '../agent/modelCatalog.js';
@@ -27,7 +27,16 @@ export function modelBenchRoutes(app: FastifyInstance) {
     if (typeof model !== 'string' || !model) return reply.code(400).send({ error: 'Send {model}' });
     return { ok: true, removed: forgetModel(req.user!.id, model) };
   });
-  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), gpus: await benchGpus() }));
+  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), gpus: await benchGpus(), window: benchWindowInfo() }));
+  // R151: the times the Model test may run ({from, to} as "HH:MM", server-local); a waiting run follows them at once.
+  app.put('/api/models/bench/window', { preHandler: requireUser }, async (req, reply) => {
+    try {
+      const b = (req.body ?? {}) as { from?: unknown; to?: unknown };
+      return { ...(await setBenchTimes({ from: b.from, to: b.to })), window: benchWindowInfo() };
+    } catch (e) {
+      return reply.code((e as { statusCode?: number }).statusCode ?? 500).send({ error: (e as Error).message });
+    }
+  });
   // R104: the nightly test of new / changed models, on or off.
   app.put('/api/models/bench/nightly', { preHandler: requireAdmin }, async (req) => {
     setNightlyBench(((req.body ?? {}) as { on?: unknown }).on === true);

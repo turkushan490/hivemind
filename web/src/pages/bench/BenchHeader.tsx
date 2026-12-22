@@ -7,6 +7,28 @@ import { dateText } from './ui';
 
 export type Panel = 'compare' | 'export' | 'privacy' | 'sheets';
 
+/** The test times: from and to (the server's clock), saved at once. */
+export function TimesEditor(p: { from: string; to: string; onSave: (from: string, to: string) => void; onCancel: () => void }) {
+  const [from, setFrom] = useState(p.from);
+  const [to, setTo] = useState(p.to);
+  const bad = !from || !to || from === to;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm">
+      <span>Only between</span>
+      <input type="time" className="input w-[6.5rem] py-0.5" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="From" />
+      <span>and</span>
+      <input type="time" className="input w-[6.5rem] py-0.5" value={to} onChange={(e) => setTo(e.target.value)} aria-label="To" />
+      <button className="btn py-0.5" disabled={bad} onClick={() => p.onSave(from, to)}>
+        Save
+      </button>
+      <button className="btn-ghost py-0.5" onClick={p.onCancel}>
+        Cancel
+      </button>
+      {from && from === to && <span className="w-full text-xs text-amber-300">The start and end time must not be the same.</span>}
+    </div>
+  );
+}
+
 export function BenchHeader(p: {
   st: State | null;
   rows: ModelRow[];
@@ -17,9 +39,14 @@ export function BenchHeader(p: {
   onStop: () => void;
   onPanel: (x: Panel) => void;
   onNightly: (on: boolean) => void;
+  /** Save new test times (takes effect at once for a test that waits for them). */
+  onTimes?: (from: string, to: string) => void;
 }) {
   const { st } = p;
   const [menu, setMenu] = useState(false);
+  const [editTimes, setEditTimes] = useState(false);
+  const byTimes = st?.status === 'paused' && st.pausedBy === 'window';
+  const canChangeTimes = !!st?.window && !!p.onTimes && st.status === 'paused' && (byTimes || !!st.timed);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!menu) return;
@@ -55,10 +82,17 @@ export function BenchHeader(p: {
             </>
           ) : st?.status === 'paused' ? (
             <>
-              <button className="btn whitespace-nowrap" onClick={p.onContinue}>
-                ▶ Continue ({st.done} of {st.total} done)
-              </button>
-              <button className="btn-ghost" onClick={p.onStop} title="Forget the paused test">
+              {!byTimes && (
+                <button className="btn whitespace-nowrap" onClick={p.onContinue}>
+                  ▶ Continue ({st.done} of {st.total} done)
+                </button>
+              )}
+              {canChangeTimes && (
+                <button className="btn-ghost whitespace-nowrap" onClick={() => setEditTimes((x) => !x)} aria-expanded={editTimes}>
+                  Change times
+                </button>
+              )}
+              <button className="btn-ghost" onClick={p.onStop} title={byTimes ? 'Cancel the planned test' : 'Forget the paused test'}>
                 Stop
               </button>
             </>
@@ -102,6 +136,17 @@ export function BenchHeader(p: {
         </span>
       </div>
       <p className="mt-1 text-sm text-slate-300">{statusLine(st, p.rows, Date.now(), dateText)}</p>
+      {editTimes && canChangeTimes && st?.window && (
+        <TimesEditor
+          from={st.window.from}
+          to={st.window.to}
+          onSave={(f, t) => {
+            p.onTimes?.(f, t);
+            setEditTimes(false);
+          }}
+          onCancel={() => setEditTimes(false)}
+        />
+      )}
       {running && st && (
         <div className="mt-2 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-xs">
           <div className="h-1.5 overflow-hidden rounded bg-[#30363d]" role="progressbar" aria-valuemin={0} aria-valuemax={st.total} aria-valuenow={st.done}>

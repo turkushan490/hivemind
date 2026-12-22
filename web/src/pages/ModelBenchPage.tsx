@@ -43,9 +43,25 @@ export function ModelBenchPage({ active }: { active: boolean }) {
     return () => clearInterval(t);
   }, [active, st?.status, st?.pausing, load]);
 
-  const run = async (body: RunBody) => {
+  // A test that waits for its times: look now and then, so the page sees it start.
+  useEffect(() => {
+    if (!active || st?.status !== 'paused' || st.pausedBy !== 'window') return;
+    const t = setInterval(() => void load(), 30_000);
+    return () => clearInterval(t);
+  }, [active, st?.status, st?.pausedBy, load]);
+
+  const saveTimes = async (from: string, to: string) => {
+    try {
+      setSt(await api<State>('/api/models/bench/window', { method: 'PUT', body: { from, to } }));
+      return true;
+    } catch {
+      return false; /* toast shown */
+    }
+  };
+  const run = async ({ times, ...body }: RunBody) => {
     setBusy(true);
     try {
+      if (times && !(await saveTimes(times.from, times.to))) return;
       setSt(await api<State>('/api/models/bench/run', { method: 'POST', body }));
       setTesting(null);
     } catch {
@@ -115,8 +131,14 @@ export function ModelBenchPage({ active }: { active: boolean }) {
         onStop={() => void post('stop')}
         onPanel={setPanel}
         onNightly={nightly}
+        onTimes={(f, t) => void saveTimes(f, t)}
       />
-      {st?.status === 'paused' && (
+      {st?.status === 'paused' && st.pausedBy === 'window' && (
+        <div className="mb-3 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm text-slate-300">
+          🕒 Runs only between {st.window?.from} and {st.window?.to}, and goes on by itself then (also after an update). Stop cancels it.
+        </div>
+      )}
+      {st?.status === 'paused' && st.pausedBy !== 'window' && (
         <div className="mb-3 rounded-md border border-amber-700/60 bg-[#161b22] px-3 py-2 text-sm text-amber-200">
           ⏸ Paused after {st.done} of {st.total} models. Continue goes on with the models left (also after an update); Stop forgets it.
         </div>
@@ -168,6 +190,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
           only={testing.only}
           gpu={testing.gpu}
           busy={busy}
+          times={st?.window}
           onRun={(b) => void run(b)}
           onClose={() => setTesting(null)}
         />

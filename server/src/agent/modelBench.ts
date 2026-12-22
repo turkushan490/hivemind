@@ -23,11 +23,12 @@ import { runInNewContext } from 'node:vm';
 import { freemem } from 'node:os';
 import type { User } from '../api/auth.js';
 import type { ChatRequest, ToolDef } from '../providers/types.js';
-import { streamModel } from './chatAgentDeps.js';
+import { freeGpu, streamModel } from './chatAgentDeps.js';
 import { usableRows, allowedModelsOf } from '../api/providers.js';
 import { allowedFor } from '../services/access.js';
 import { db, getSetting, setSetting } from '../db/index.js';
-import { trainingWindow } from '../lab/window.js';
+import { now as clockNow } from '../clock.js';
+import { benchWindow, saveBenchWindow } from './benchWindow.js';
 import { logError } from '../errors.js';
 import { visionCases } from './benchPictures.js';
 import { OLD_NET_CASE, PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, ollamaNetWatch, privacyVerdict, readRouterNet, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
@@ -145,7 +146,22 @@ export interface BenchState {
   /** R105: the user asked to pause; the run stops after the test that is going now. */
   pausing?: boolean;
   /** R105: what is needed to go on after a pause or a restart: who ran it, its options, and the model × level pairs done. */
-  resume?: { userId: string; opts: BenchOptions; done: string[]; auto?: { done: number; tries: number } };
+  resume?: {
+    userId: string;
+    opts: BenchOptions;
+    done: string[];
+    auto?: { done: number; tries: number };
+    /** R151: the items a model had finished when the run paused (per resume key, per item id): not asked again. */
+    partial?: Record<string, Record<string, BenchCase>>;
+  };
+  /** R151: the run only works between the Model test's times (the nightly test always does). */
+  timed?: boolean;
+  /** R151: who paused it — the user (stays paused until Continue) or the time window (goes on when it opens). */
+  pausedBy?: 'user' | 'window';
+  /** R151: planned for the time window, not started yet. */
+  planned?: boolean;
+  /** R151: a run paused by the window goes on at or after this moment (ISO), once the window is open. */
+  waitUntil?: string;
   total: number;
   done: number;
   current: string;
@@ -239,6 +255,16 @@ function load(): BenchState {
     cutOff = state.status === 'running' && !state.pausing && !!state.resume;
     if (state.status === 'running') state.status = state.resume ? 'paused' : 'done';
     state.pausing = false;
+    // R151: a timed run cut off by a restart outside its window waits for the window (it does not go on now).
+    if (cutOff && state.timed) {
+      const w = benchWindow();
+      if (!w.open) {
+        cutOff = false;
+        state.pausedBy = 'window';
+        state.waitUntil = w.nextOpen.toISOString();
+      }
+    }
+    if (state.status === 'paused' && !state.pausedBy && !cutOff) state.pausedBy = 'user';
   } catch {
     state = { ...EMPTY };
   }
@@ -1127,7 +1153,14 @@ export interface BenchOptions {
   quick?: boolean;
   /** R145: time for one model's items, in minutes (default 25; quick 2). Long context has its own budget. */
   budgetMin?: number;
+  /** R151: only between the Model test's times: planned when they are not now, paused when they end. */
+  timed?: boolean;
 }
+
+/** R151: how often a timed run looks at the clock, how long an item asked before the end may still run, and how long
+ *  after the window opened a model that never fits a whole window may still start. Tests make them short. */
+export const benchTiming = { tickMs: 15_000, graceMs: 5 * 60_000, openSlackMs: 20 * 60_000 };
+const winText = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 
 /** R108: the GPUs (and the CPU) the Model test can pin a model to: the routes of the local ollama-gpu-router servers. */
 export async function benchGpus(): Promise<{ value: string; label: string }[]> {
@@ -1194,8 +1227,59 @@ const sameSlot = (x: BenchResult, model: string, gpu?: string) => x.model === mo
 
 /** Start a run in the background (no-op if one is already running). Results of earlier runs are kept per model. */
 export async function startBench(user: User, opts: BenchOptions = {}): Promise<BenchState> {
-  const st = load();
+  let st = load();
+  // R151: the nightly test never blocks a run a person asks for: it stops (what it did not reach comes next night).
+  if (running && st.status === 'running' && st.resume?.opts.nightly && !opts.nightly) {
+    running.abort();
+    await runDone;
+    st = load();
+  }
   if (running || st.status === 'running') return st;
+  // R151: a timed run (the nightly test always is) only works between the Model test's times; outside them it is
+  // planned: paused "by the window", it goes on by itself when the window opens (benchWindowTick).
+  if (opts.nightly) opts.timed = true;
+  const timed = opts.timed === true;
+  if (!timed) delete opts.timed;
+  const win = benchWindow();
+  if (timed && !win.open) {
+    const fresh = !opts.skip;
+    const { skip: _s0, ...keepOpts } = opts;
+    let total = st.total;
+    if (fresh) {
+      const lanes = Math.max(1, new Set([...(opts.gpus ?? []), ...(opts.gpu ? [opts.gpu] : [])]).size);
+      total = opts.models?.length ?? 0;
+      try {
+        const listed = await listModels(user);
+        total = opts.models?.length ? listed.models.filter((m) => opts.models!.includes(m)).length : listed.models.length;
+      } catch {
+        /* the count is only shown */
+      }
+      total *= lanes;
+    }
+    const picked0 = (opts.benchmarks ?? []).filter((b) => (BENCHMARKS as readonly string[]).includes(b));
+    state = {
+      ...st,
+      status: 'paused',
+      pausing: false,
+      pausedBy: 'window',
+      planned: fresh || !!st.planned,
+      timed: true,
+      waitUntil: win.nextOpen.toISOString(),
+      total,
+      done: fresh ? 0 : st.done,
+      current: '',
+      phase: `waiting for the time window (${win.from}–${win.to})`,
+      startedAt: fresh ? null : st.startedAt,
+      finishedAt: null,
+      benchmarks: picked0.length ? picked0 : [...BENCHMARKS],
+      quick: opts.quick === true,
+      etaMs: undefined,
+      lanes: undefined,
+      resume: { userId: user.id, opts: keepOpts, done: [...(opts.skip ?? [])], ...(!fresh && st.resume?.partial && { partial: st.resume.partial }) },
+    };
+    save();
+    return state;
+  }
   // R105: a new run replaces a paused one.
   // R145: every model gets the same items at every level in one pass (easy first, then normal, then hard), so the
   // old difficulty choice is gone; the resume keys keep their "normal|model" form.
@@ -1217,9 +1301,57 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   running = ctl;
   const skip = new Set(opts.skip ?? []);
   const { skip: _s, ...keep } = opts;
-  state = { ...st, status: 'running', pausing: false, total: 0, done: 0, current: '', phase: 'listing the models', startedAt: opts.skip ? (st.startedAt ?? new Date().toISOString()) : new Date().toISOString(), finishedAt: null, difficulty, benchmarks, skipped: [], gpuName, quick, etaMs: undefined, resume: { userId: user.id, opts: keep, done: [...skip] } };
+  const partial = opts.skip ? st.resume?.partial : undefined;
+  state = {
+    ...st,
+    status: 'running',
+    pausing: false,
+    pausedBy: undefined,
+    planned: false,
+    waitUntil: undefined,
+    timed: timed || undefined,
+    total: 0,
+    done: 0,
+    current: '',
+    phase: 'listing the models',
+    startedAt: opts.skip && st.startedAt ? st.startedAt : new Date().toISOString(),
+    finishedAt: null,
+    difficulty,
+    benchmarks,
+    skipped: [],
+    gpuName,
+    quick,
+    etaMs: undefined,
+    resume: { userId: user.id, opts: keep, done: [...skip], ...(partial && { partial }) },
+  };
   save();
-  void (async () => {
+  // R151: the end of the window: no new item or model after it (the item asked may run out, at most graceMs), then
+  // the run pauses "by the window" and goes on when the window opens again.
+  let closedAt: number | undefined;
+  let hard = false;
+  let leftOver = false;
+  const windowCheck = () => {
+    if (!timed || hard || ctl.signal.aborted) return;
+    const w = benchWindow();
+    if (w.open) return;
+    const t = clockNow().getTime();
+    closedAt ??= t;
+    if (!state!.pausing) {
+      state!.pausing = true;
+      state!.pausedBy = 'window';
+      state!.phase = `pausing — the time window ended at ${w.to}; the question asked now may finish`;
+      save();
+    }
+    if (t - closedAt >= benchTiming.graceMs) {
+      hard = true;
+      ctl.abort();
+    }
+  };
+  const watchT = timed ? setInterval(windowCheck, benchTiming.tickMs) : undefined;
+  watchT?.unref?.();
+  /** The model each lane tested last (it may still be loaded): unloaded when the window pauses the run. */
+  const lastOf: string[] = [];
+  runDone = (async () => {
     // R104: the Loaded models list says the Model test loaded these.
     useFromHere(opts.nightly ? 'Model test (nightly)' : 'Model test');
     try {
@@ -1238,9 +1370,26 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         state!.etaMs = Math.round((Math.max(0, state!.total - state!.done) * per) / lanes.length);
       };
       eta();
-      const testOne = async (model: string, _difficulty: Difficulty, gpu: string | undefined, laneName: string | undefined, lane: NonNullable<BenchState['lanes']>[number] | undefined, key: string) => {
+      // R151: how long a model will take: its last new-test run of the same kind, else the average so far, else a guess.
+      const estOf = (model: string, gpu: string | undefined) => {
+        const prev = state!.results.find((x) => sameSlot(x, model, gpu));
+        if (prev && isV2(prev) && !!prev.quick === quick && prev.totalMs > 0) return prev.totalMs;
+        return took.length ? took.reduce((a, b) => a + b, 0) / took.length : quick ? 3 * 60_000 : 12 * 60_000;
+      };
+      /** Starts now? Not when it clearly does not fit in what is left of the window — unless it would never fit in a
+       *  whole one: then it starts at the window's opening (big models go first for that). */
+      const fitsNow = (model: string, gpu: string | undefined) => {
+        const w = benchWindow();
+        if (!w.open) return false;
+        const t = clockNow().getTime();
+        const est = estOf(model, gpu);
+        if (est <= w.closesAt.getTime() - t + 60_000) return true;
+        return est > w.lengthMin * 60_000 && !!w.openedAt && t - w.openedAt.getTime() <= benchTiming.openSlackMs;
+      };
+      const testOne = async (model: string, _difficulty: Difficulty, gpu: string | undefined, laneName: string | undefined, lane: NonNullable<BenchState['lanes']>[number] | undefined, key: string, laneIx: number) => {
         state!.current = model;
         if (lane) lane.current = model;
+        lastOf[laneIx] = model;
         await chatQuiet(ctl.signal);
         const started = Date.now();
         const sizeBytes = listed.sizes[model];
@@ -1267,13 +1416,14 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           if (lane) lane.done += 1;
           return;
         }
-        const stop = () => ctl.signal.aborted || pauseNow();
+        const stop = () => (windowCheck(), ctl.signal.aborted || pauseNow());
         const real = askOf(user.id, model, ctl.signal, take);
         let tool: BenchResult['tool'];
         let where: RanOn | undefined;
         // One load: every item goes to this model in a row (only a chat that starts in between makes it wait).
+        // R151: the end of the time window does not cut an item in the middle (stop() keeps the next one from starting).
         const ask: Ask = async (req) => {
-          if (stop()) throw new NotRun('the test was paused or stopped');
+          if (ctl.signal.aborted || (pauseNow() && state!.pausedBy !== 'window')) throw new NotRun('the test was paused or stopped');
           await chatQuiet(ctl.signal);
           const rep = await real(req);
           if (req.tools?.length) tool = rep.calls.length ? 'native' : tool === 'native' ? tool : looksLikeToolText(rep.text) ? 'text' : (tool ?? 'none');
@@ -1297,6 +1447,14 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
               maxCtx: await maxCtxOf(model),
               fits: async (tokens) => ctxFits(tokens, { sizeBytes, freeBytes: await freeFor(model) }),
               realCtx: async () => (base ? (await ollamaPs(base, model))?.ctx : undefined),
+            },
+            // R151: what this model finished before a pause is kept and not asked again.
+            prior: state!.resume?.partial?.[key],
+            keep: (id, c) => {
+              const res = state!.resume;
+              if (!res) return;
+              ((res.partial ??= {})[key] ??= {})[id] = c;
+              save();
             },
           },
           { quick, budgetMs, benches: mine.filter((b) => b !== 'privacy') },
@@ -1343,6 +1501,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         state!.done += 1;
         if (lane) lane.done += 1;
         state!.resume?.done.push(key);
+        if (state!.resume?.partial) delete state!.resume.partial[key];
         took.push(Date.now() - started);
         eta();
         save();
@@ -1350,13 +1509,21 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       await Promise.all(
         lanes.map(async (l, i) => {
           await Promise.resolve();
+          const gpu = l.value || undefined;
+          const winLen = benchWindow().lengthMin * 60_000;
+          const order = timed ? [...models.filter((m) => estOf(m, gpu) > winLen), ...models.filter((m) => estOf(m, gpu) <= winLen)] : models;
           for (const difficulty of levels) {
             state!.difficulty = difficulty;
-            for (const model of models) {
+            for (const model of order) {
+              windowCheck();
               if (ctl.signal.aborted || pauseNow()) return;
               const key = l.value ? `${difficulty}|${l.value}|${model}` : `${difficulty}|${model}`;
               if (skip.has(key)) continue;
-              await testOne(model, difficulty, l.value || undefined, l.label || undefined, state!.lanes?.[i], key);
+              if (timed && !fitsNow(model, gpu)) {
+                leftOver = true; // left for the next window
+                continue;
+              }
+              await testOne(model, difficulty, gpu, l.label || undefined, state!.lanes?.[i], key, i);
             }
           }
         }),
@@ -1364,13 +1531,20 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
     } catch {
       /* leave whatever we have */
     } finally {
-      const paused = pauseNow() && !ctl.signal.aborted;
+      if (watchT) clearInterval(watchT);
+      const stopped = ctl.signal.aborted && !hard;
+      // R151: the window ended (the hard stop after the grace time is a pause too), or models were left for the next one.
+      const paused = !stopped && (pauseNow() || hard || leftOver);
+      if (paused && (hard || leftOver) && state!.pausedBy !== 'user') state!.pausedBy = 'window';
+      if (paused && !state!.pausedBy) state!.pausedBy = 'user';
+      const byWindow = paused && state!.pausedBy === 'window';
       state!.status = paused ? 'paused' : 'done';
       state!.pausing = false;
-      if (!paused) state!.resume = undefined;
+      if (!paused) Object.assign(state!, { resume: undefined, pausedBy: undefined, waitUntil: undefined, planned: false });
+      if (byWindow) state!.waitUntil = benchWindow().nextOpen.toISOString();
       state!.current = '';
       state!.etaMs = undefined;
-      state!.phase = ctl.signal.aborted ? 'stopped' : paused ? 'paused — press Continue to go on with the models left' : '';
+      state!.phase = stopped ? 'stopped' : byWindow ? `paused until the time window opens (${benchWindow().from}) — it goes on by itself` : paused ? 'paused — press Continue to go on with the models left' : '';
       state!.finishedAt = new Date().toISOString();
       if (opts.nightly && !paused) {
         const tested = state!.results.filter((x) => state!.startedAt && x.at >= state!.startedAt).map((x) => x.model);
@@ -1379,29 +1553,72 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       }
       save();
       running = null;
+      // R151: a pause by the window frees the GPU for whatever comes after the window.
+      if (byWindow) await Promise.all(lastOf.filter(Boolean).map((m) => freeGpu(user.id, m).catch(() => false)));
     }
   })();
   return state;
 }
+/** R151: the background part of the run going now (a person's run waits for a stopped nightly one to end). */
+let runDone: Promise<void> = Promise.resolve();
 
 /** Stop the running test (the call running now is cut off). */
 export function stopBench(): BenchState {
   running?.abort();
   const st = load();
   // Stop also ends a paused run (no Continue any more).
-  if (!running && st.status === 'paused') Object.assign(st, { status: 'done', resume: undefined, phase: 'stopped' }), save();
+  // R151: also a run that waits for its time window.
+  if (!running && st.status === 'paused') Object.assign(st, { status: 'done', resume: undefined, phase: 'stopped', pausedBy: undefined, waitUntil: undefined, planned: false }), save();
   return st;
 }
 const pauseNow = () => !!state?.pausing;
-/** R105: pause after the test that is going now (a test takes seconds to a few minutes). */
+/** R105: pause after the test that is going now (a test takes seconds to a few minutes). R151: a pause by the user
+ *  stays until the user continues — also when the run was waiting for its time window. */
 export function pauseBench(): BenchState {
   const st = load();
   if (running && st.status === 'running') {
     st.pausing = true;
+    st.pausedBy = 'user';
     st.phase = 'pausing — after the test that is going now';
+    save();
+  } else if (st.status === 'paused' && st.pausedBy === 'window') {
+    st.pausedBy = 'user';
+    st.waitUntil = undefined;
+    st.phase = 'paused — press Continue to go on with the models left';
     save();
   }
   return st;
+}
+
+/** R151: a run paused or planned by the time window goes on by itself once the window is open (also after a restart). */
+export async function benchWindowTick(): Promise<'continued' | 'waiting' | 'nothing'> {
+  const st = load();
+  if (running || st.status !== 'paused' || st.pausedBy !== 'window' || !st.resume) return 'nothing';
+  if (!benchWindow().open || (st.waitUntil && clockNow().getTime() < Date.parse(st.waitUntil))) return 'waiting';
+  const user = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(st.resume.userId) as User | undefined;
+  if (!user) return 'nothing';
+  await continueBench(user);
+  return 'continued';
+}
+
+/** R151: new times for the Model test; a run that waits for them goes by the new times at once. */
+export async function setBenchTimes(body: { from?: unknown; to?: unknown }): Promise<BenchState> {
+  saveBenchWindow(body);
+  const st = load();
+  if (st.status === 'paused' && st.pausedBy === 'window') {
+    const w = benchWindow();
+    st.waitUntil = (w.open ? clockNow() : w.nextOpen).toISOString();
+    st.phase = `waiting for the time window (${w.from}–${w.to})`;
+    save();
+    await benchWindowTick();
+  }
+  return load();
+}
+
+/** R151: the times for the page: from, to, whether they are the Model test's own, open now, next opening, closing. */
+export function benchWindowInfo() {
+  const w = benchWindow();
+  return { from: w.from, to: w.to, own: w.own, open: w.open, nextOpen: w.nextOpen.toISOString(), closesAt: w.closesAt.toISOString() };
 }
 /** R105: go on with a paused run: the model × level pairs not done yet. */
 export async function continueBench(user: User): Promise<BenchState> {
@@ -1514,7 +1731,8 @@ export async function nightlyBenchTick(d: NightlyBenchDeps): Promise<string[]> {
   const todo = [...untested(stamps, results), ...oldToRetest(stamps, results)];
   lastNight = d.night();
   setSetting(NIGHT_KEY, lastNight);
-  if (todo.length) await d.start(user, { models: todo, nightly: true });
+  // R151: always timed: it pauses at the end of the window and goes on the next night.
+  if (todo.length) await d.start(user, { models: todo, nightly: true, timed: true });
   return todo;
 }
 export const resetNightlyBench = () => {
@@ -1526,8 +1744,9 @@ let nightTimer: NodeJS.Timeout | undefined;
 export function startNightlyBench() {
   if (nightTimer) return;
   const deps: NightlyBenchDeps = {
-    open: () => trainingWindow().open,
-    night: () => nightOf(new Date()),
+    // R151: the Model test's own times (the training window when they are not set).
+    open: () => benchWindow().open,
+    night: () => nightOf(clockNow()),
     busy: async () => {
       const { runningTurns } = await import('../api/chats.js');
       const { liveRunCount } = await import('../events/runs.js');
@@ -1541,6 +1760,13 @@ export function startNightlyBench() {
     models: async (user) => (await listModels(user)).stamps,
     start: (user, opts) => startBench(user, opts),
   };
-  nightTimer = setInterval(() => void nightlyBenchTick(deps).catch(() => {}), 15 * 60_000);
+  // R151: every minute a run waiting for its window is looked at; the nightly check stays every 15 minutes.
+  let n = 0;
+  nightTimer = setInterval(() => {
+    void benchWindowTick()
+      .catch(() => 'nothing')
+      .then(() => (n++ % 15 === 0 ? nightlyBenchTick(deps) : undefined))
+      .catch(() => {});
+  }, 60_000);
   nightTimer.unref();
 }

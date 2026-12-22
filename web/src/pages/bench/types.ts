@@ -122,9 +122,29 @@ export interface State {
   gpuName?: string;
   lanes?: Lane[];
   etaMs?: number;
+  /** Only runs between the test times; paused by the user or by the times; planned and not started yet. */
+  timed?: boolean;
+  pausedBy?: 'user' | 'window';
+  planned?: boolean;
+  /** A run paused by the times goes on at or after this moment (ISO). */
+  waitUntil?: string;
+  /** The test times ("HH:MM", the server's local time), open now, next opening, closing. */
+  window?: TestTimes;
+}
+export interface TestTimes {
+  from: string;
+  to: string;
+  own: boolean;
+  open: boolean;
+  nextOpen: string;
+  closesAt: string;
 }
 /** What "Test models" sends to POST /api/models/bench/run. */
 export interface RunBody {
+  /** Only between the test times (planned when they are not now). */
+  timed?: boolean;
+  /** New test times to save first (not sent with the run). */
+  times?: { from: string; to: string };
   models?: string[];
   quick?: boolean;
   difficulty?: Difficulty;

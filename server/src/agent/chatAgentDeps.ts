@@ -230,8 +230,8 @@ async function isGpuModel(ownerId: string, modelId: string): Promise<boolean> {
   return !!provider.local && provider.exclusive !== false && !/(^|\/)hivemind-desk-/i.test(split.model);
 }
 
-/** Take a GPU model off the GPU right away (a CPU or cloud model: nothing to do). */
-async function freeGpu(ownerId: string, modelId: string): Promise<boolean> {
+/** Take a GPU model off the GPU right away (a CPU or cloud model: nothing to do). R151: also after a Model test pause. */
+export async function freeGpu(ownerId: string, modelId: string): Promise<boolean> {
   const split = splitModelId(modelId);
   if (!split) return false;
   const provider = await resolverFor(need(ownerId))(split.providerId);

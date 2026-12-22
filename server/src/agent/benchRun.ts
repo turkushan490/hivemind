@@ -17,6 +17,10 @@ export interface RunDeps {
   phase?(s: string): void;
   /** Long context ladder; none = the long benchmark is not run. */
   ctx?: Omit<CtxDeps, 'ask' | 'now' | 'stop'>;
+  /** R151: items this model already finished before a pause (by item id): used as they are, not asked again. */
+  prior?: Record<string, BenchCase>;
+  /** R151: an item finished (passed or failed, not "not run"): kept so a pause does not lose it. */
+  keep?(id: string, c: BenchCase): void;
 }
 export interface RunOpts {
   quick?: boolean;
@@ -71,6 +75,11 @@ export async function runModel(items: BenchItem[], d: RunDeps, o: RunOpts = {}):
         add(item.bench, { ...caseOf(item, { points: 0, max: 1, why: '' }, 0), why: `not asked: failed nearly all easy ${item.bench} items` });
         continue;
       }
+      const had = d.prior?.[item.id];
+      if (had && !had.notRun) {
+        add(item.bench, had);
+        continue;
+      }
       if (d.stop()) {
         add(item.bench, caseOf(item, { notRun: 'the test was stopped' }, 0));
         continue;
@@ -82,7 +91,9 @@ export async function runModel(items: BenchItem[], d: RunDeps, o: RunOpts = {}):
       d.phase?.(`${item.bench} (${level}): ${item.id}`);
       const s = d.now();
       try {
-        add(item.bench, caseOf(item, await item.run(ask), d.now() - s));
+        const c = caseOf(item, await item.run(ask), d.now() - s);
+        add(item.bench, c);
+        if (!c.notRun) d.keep?.(item.id, c);
       } catch (e) {
         add(item.bench, caseOf(item, { notRun: e instanceof NotRun ? e.message : `harness error: ${(e as Error).message.slice(0, 120)}` }, d.now() - s));
       }

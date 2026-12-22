@@ -143,9 +143,53 @@ export interface LocalVerdict {
  */
 const REAL_MISSING: Record<string, string> = { solo: 'a second copy', no_humans: 'a human in the picture' };
 
+/**
+ * R143: the subject's name, also when it is written in lower case: "nidoking" (from find_references) named nobody, so a
+ * Nidoqueen in the caption was never "another character" and passed in doubt. A lower-case subject only counts as a
+ * name when it is ONE word after the generic ones ("nidoking pokemon" → Nidoking); "a blue turtle" names nobody.
+ */
+export function subjectName(subject: string | undefined): string | undefined {
+  if (!subject) return undefined;
+  const named = namedSubject(subject);
+  if (named) return named;
+  const words = subject
+    .toLowerCase()
+    .replace(/\\?\([^)]*\\?\)/g, ' ')
+    .split(/[^\p{L}\p{N}'-]+/u)
+    .filter((w) => w && !/^(?:pok[eé]mon|character|creature|the|a|an|of|art|anime|fanart|picture|pictures|image|images|official)$/.test(w));
+  return words.length === 1 && words[0].length >= 4 && /^\p{L}/u.test(words[0]) ? words[0][0].toUpperCase() + words[0].slice(1) : undefined;
+}
+
+/**
+ * R143: the caption clearly names this part ("a long tail", "with sharp claws") — not negated ("without a tail", "no
+ * tail", "the tail is not visible"). The check said 'missing "tail"' while its own caption said "a long tail".
+ * Never a count tag ("solo", "no humans") and never a character tag: a caption cannot tell those.
+ */
+export function captionHas(caption: string | undefined, tag: string): boolean {
+  if (!caption || isCountTag(tag) || /\(/.test(tag)) return false;
+  const words = tag.replace(/_/g, ' ').toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length || words.length > 3) return false;
+  const head = words[words.length - 1];
+  const mods = words.slice(0, -1);
+  const isHead = (w: string) => w === head || w === `${head}s` || `${w}s` === head || w === `${head}es`;
+  const NEG = /^(?:no|not|without|lacks?|lacking|missing|absent|nor|never|hidden|none)$/;
+  for (const clause of caption.toLowerCase().split(/[.;!?]|,|\bbut\b|\bwhile\b|\bwhereas\b/)) {
+    const cw = clause.match(/[\p{L}\p{N}'-]+/gu) ?? [];
+    for (let i = 0; i < cw.length; i++) {
+      if (!isHead(cw[i])) continue;
+      const before = cw.slice(Math.max(0, i - 4), i);
+      if (mods.some((m) => !before.includes(m))) continue;
+      const after = cw.slice(i + 1, i + 4);
+      if (before.some((w) => NEG.test(w)) || (/^(?:is|are)$/.test(after[0] ?? '') && after.slice(1).some((w) => NEG.test(w) || w === 'not'))) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
 /** R53: the LoRA list has one made for this subject ("XLBlastoiseV2.safetensors" for Blastoise). */
 export function loraFitsSubject(loras: string[] | undefined, subject: string | undefined): boolean {
-  const name = subject ? namedSubject(subject) : undefined;
+  const name = subjectName(subject);
   if (!name || !loras?.length) return false;
   const k = nameKey(name).replace(/\s+/g, '');
   return k.length > 2 && loras.some((l) => nameKey(l.split('/').pop() ?? l).replace(/\s+/g, '').includes(k));
@@ -167,7 +211,8 @@ const nameKey = (s: string) => s.toLowerCase().replace(/_\(.*?\)$/, '').replace(
  * Only for a subject with a name; a caption without a name says nothing.
  */
 export function otherCharacter(r: Pick<PictureCheckResult, 'caption' | 'characters'>, subject: string | undefined): string | undefined {
-  const want = subject ? namedSubject(subject) : undefined;
+  // R143: also a lower-case subject ("nidoking"): it named nobody, so Nidoqueen pictures passed in doubt.
+  const want = subjectName(subject);
   if (!want) return undefined;
   const w = nameKey(want);
   const subj = nameKey(subject ?? '');
@@ -204,6 +249,8 @@ export function judgeLocal(
   // human or a second subject was asked for).
   const key = characterTags(o.common ?? [], { others: o.others }).filter((t) => t.share >= 0.6 || t.character).slice(0, 15);
   const have = new Set(Object.keys(r.tags ?? {}));
+  // R143: a part the caption clearly names counts as there ("a long tail" while the tagger missed "tail").
+  for (const t of key) if (!have.has(t.tag) && captionHas(r.caption, t.tag)) have.add(t.tag);
   const missing = key.filter((t) => !have.has(t.tag));
   if (key.length && r.tags) {
     const w = key.reduce((a, t) => a + t.share, 0);
@@ -235,7 +282,7 @@ export function judgeLocal(
   const named = otherCharacter(r, o.subject);
   const other = named && !(score >= low && loraFitsSubject(o.loras, o.subject)) ? named : undefined;
   if (other) {
-    problems.unshift(`shows ${other}, not ${namedSubject(o.subject ?? '') ?? 'the subject'}`);
+    problems.unshift(`shows ${other}, not ${subjectName(o.subject) ?? 'the subject'}`);
     score = Math.min(score, low - 1);
     faults.add('another character');
   }

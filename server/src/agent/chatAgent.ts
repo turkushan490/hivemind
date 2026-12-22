@@ -21,9 +21,11 @@ import { asksNewWork, closingFacts, closingPrompt, dropFalseRefusal, endsWithWra
 import { strayNote, strayTags, withoutStray } from './strayTags.js';
 import { reasonOf } from './chatTools.js';
 import { characterLoras, chatSubjects, forSubject, sceneQuery } from './subjects.js';
-import { checkpointFor, droppedCharacters, findModel, isPhotoModel, latestNamedModel, loraSubject, mainFamily, modelNamedIn, namedSubject, namedSubjects, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
+import { checkpointFor, droppedCharacters, familyOfStyle, findModel, isPhotoModel, latestNamedModel, loraSubject, mainFamily, modelNamedIn, namedSubject, namedSubjects, pictureCandidates, runPictureJob, styleKey, styleLabel, wantsPhoto, type PictureCandidates } from './picturePlan.js';
+import { newPictureFix } from './pictureFix.js';
+import { askedSize, sizeFor } from './chatImages.js';
 import { cardLookTags, cardNote, cardText, cardTriggers, dropClashes, fixFromCard, styleWithCards, type LoraCard } from './loraCard.js';
-import { characterTags, commonTags, echoesPrompt, hasOthers, judgeLocal, promptFromTags, refsRelated, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
+import { characterTags, commonTags, echoesPrompt, hasOthers, judgeLocal, promptFromTags, refsRelated, subjectName, tagText, verdictLine, type CommonTag } from './pictureVerdict.js';
 import { givenWhyText, pictureChoice, referenceName, sameModel, type GivenWhy, type StyleSource } from './modelPriority.js';
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
@@ -3718,7 +3720,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       pics.forEach((p, i) => {
         // R53: the subject with its NAME ("Blastoise"), not the request ("Make 10 more pictures"): the request alone named
         // nobody, so a look-alike went unseen while the details failed the picture.
-        const named = [subject, refSet?.subject, `${p.prompt ?? ''} ${text}`].find((x) => x && namedSubject(x));
+        // R143: a lower-case name counts too ("nidoking" from find_references): with none found, a Nidoqueen in the
+        // caption was never "another character" and the picture passed in doubt.
+        const named = [subject, refSet?.subject, `${p.prompt ?? ''} ${text}`].find((x) => x && subjectName(x));
         // R71: a human or a second subject in the picture's prompt or request: "solo"/"no humans" are no faults.
         // R79: several characters: each one's look counts, any of them may be named by the caption, none is "solo".
         const many = !refPic && extraRefs.length > 0;
@@ -3945,7 +3949,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       return room !== 'swap';
     };
     // What the picture checks taught this turn: every next picture (also of a later job) starts with it.
-    const pictureFix = { prompt: new Set<string>(), negative: new Set<string>() };
+    // R143: also the tags made stronger, the words taken out and the wanted character put first.
+    const pictureFix = newPictureFix();
     // R74: the LoRA cards of this turn (by LoRA name), the Civitai ids of LoRAs downloaded in it, and the look tags of
     // the running job's character LoRA (the picture check counts them like the references' shared tags).
     const cards = new Map<string, LoraCard>();
@@ -4175,6 +4180,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       onLearned?: (pic: ChatPicture, change: string) => void;
       /** R75: "Make them anyway": no test-picture gate (every picture is still checked). */
       skipTest?: boolean;
+      /** R143: the width/height the planner gave (also without a model). */
+      size?: { width: number; height: number };
     }) => {
       // R74: the character LoRA's card: its trigger words in every prompt (tags that fight them out), its look tags for
       // the picture check, and it is read first when a picture is wrong.
@@ -4184,6 +4191,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const jobTriggers = mainCard ? [...new Set([...cardTriggers(mainCard, cardRequest), ...o.triggers])] : o.triggers;
       const jobPrompts = mainCard ? o.prompts.map((p) => dropClashes(p, jobTriggers)) : o.prompts;
       cardLook = mainCard ? cardLookTags(mainCard, cardRequest) : [];
+      // R143: the size the user asked for: this message first, then the planner's width/height, then their last
+      // messages. "512x512" gave 1216x832: a size only reached ComfyUI when the planner named a model too.
+      const wantSize = askedSize(text) ?? o.size ?? [...input.history.filter((m) => m.role === 'user').slice(-4)].reverse().map((m) => askedSize(m.text)).find(Boolean);
+      const sized = (st: import('./chatImages.js').PictureStyle | undefined) => (st && wantSize ? { ...st, ...sizeFor(wantSize, familyOfStyle(st) === 'sd15') } : st);
+      const jobStyle = sized(o.style);
+      if (jobStyle && wantSize && (jobStyle.width !== o.style?.width || jobStyle.height !== o.style?.height))
+        o.note(`Size ${jobStyle.width}×${jobStyle.height}${jobStyle.width !== wantSize.width || jobStyle.height !== wantSize.height ? ` — the shape you asked for (${wantSize.width}×${wantSize.height}) at the size this model draws well` : ', as you asked'}`);
       const render = (prompt: string, st: import('./chatImages.js').PictureStyle | undefined, remakeOf?: number) =>
         new Promise<ChatPicture>((resolve, reject) => {
           let got: ChatPicture | undefined;
@@ -4270,11 +4284,22 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (!next) return undefined;
         tried.add(styleKey(next));
         o.note(`${failed ? styleLabel(failed).split(' (')[0] : 'The picture model'} ${why} — switching to ${styleLabel(next)}`, true);
-        return guardCreature(next, o.subject, o.prompts, sfw).style ?? next;
+        return sized(guardCreature(next, o.subject, o.prompts, sfw).style ?? next);
       };
       try {
         return await runPictureJob(
-          { prompts: jobPrompts, style: o.style, triggers: jobTriggers, fix: pictureFix, sfw, others: hasOthers(`${o.subject} ${o.prompts.join(' ')}`), ...(o.skipTest && { skipTest: true }) },
+          {
+            prompts: jobPrompts,
+            style: jobStyle,
+            triggers: jobTriggers,
+            fix: pictureFix,
+            sfw,
+            others: hasOthers(`${o.subject} ${o.prompts.join(' ')}`),
+            ...(o.skipTest && { skipTest: true }),
+            // R143: what the user asked for is never fixed away; boosted tags go right behind the subject's name.
+            asked: userWords,
+            ...(subjectName(o.subject) && { subject: subjectName(o.subject) }),
+          },
           {
             render,
             renderMany,
@@ -4525,6 +4550,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               triggers,
               subject,
               refN,
+              // R143: the planner's width/height count also when it named no model.
+              ...(Number(a.width) >= 64 && Number(a.height) >= 64 && { size: { width: Number(a.width), height: Number(a.height) } }),
               note,
               onStatus: (t) => (t.startsWith('⏱') ? note(t) : bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'running', detail: t })),
               onPicture: (pic, img, st, remakeOf) => {

@@ -139,7 +139,8 @@ export function GalleryCard({ gallery, onOpenImage, votes, onVote }: { gallery: 
         {gallery.rows.map((r) => (
           <div key={r.n} className="overflow-hidden rounded-md border border-[#30363d] bg-black" data-testid="gallery-row">
             <button className="group relative block w-full" onClick={() => onOpenImage?.(r.path)} title={r.name}>
-              <img src={fileUrl(r.path)} alt={`#${r.n}`} loading="lazy" className="aspect-[3/4] w-full object-cover transition group-hover:opacity-90" />
+              {/* R143: the whole picture (object-contain): a wide 1216×832 picture lost its sides in a 3:4 crop, so a face looked cut off. */}
+              <img src={fileUrl(r.path)} alt={`#${r.n}`} loading="lazy" className="aspect-square w-full object-contain transition group-hover:opacity-90" />
               <span className="absolute left-1 top-1 rounded bg-black/70 px-1.5 text-xs font-semibold text-white">#{r.n}</span>
             </button>
             <div className="space-y-0.5 px-1.5 py-1 text-[11px] leading-snug">
@@ -159,7 +160,7 @@ export function GalleryCard({ gallery, onOpenImage, votes, onVote }: { gallery: 
                     r.replaced.map((o) => (
                       <div key={o.n} className="mt-1 flex gap-1.5 text-[10px]">
                         <button className="shrink-0" onClick={() => onOpenImage?.(o.path)} title={o.name}>
-                          <img src={fileUrl(o.path)} alt={`#${o.n}`} loading="lazy" className="h-12 w-9 rounded object-cover opacity-80" />
+                          <img src={fileUrl(o.path)} alt={`#${o.n}`} loading="lazy" className="h-12 w-12 rounded bg-black object-contain opacity-80" />
                         </button>
                         <div className="min-w-0">
                           <span className="text-slate-400">#{o.n} </span>

@@ -22,8 +22,8 @@ export interface Wish {
 
 /** Tools that make or change something: a question never runs them. */
 export const MAKING_TOOLS = new Set(['make_pictures', 'install_lora', 'create_project', 'write_file', 'append_file', 'replace_in_file', 'write_code', 'copy_chat_picture', 'copy_chat_file', 'copy_files', 'make_workflow', 'make_chat_file']);
-/** Tools that can find a LoRA online (the "search online if we don't have one" fallback). */
-export const ONLINE_LORA_TOOLS = ['search_web', 'install_lora'];
+/** Tools that find a LoRA online and add it (R150): find_lora offers what it found, or installs when the user asked for that. */
+export const ONLINE_LORA_TOOLS = ['find_lora', 'install_lora'];
 
 const NUM: Record<string, number> = { one: 1, a: 1, an: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twee: 2, drie: 3, vier: 4, vijf: 5, zes: 6 };
 const LORA = '(?:lora|lore|loar|lorra)s?';
@@ -190,7 +190,9 @@ export function loraNextStep(f: LoraFacts, wishes: Wish[], canSearchOnline: bool
     lines.push(
       `No LoRA this chat may use matches "${f.search}".${f.hidden > 0 ? ' Do not say that none exists: say that none of the ones this chat may use fits.' : ''} Next: ${
         fb && canSearchOnline
-          ? `the user said "${fb.words}" — do that now: search_web for a fitting LoRA, then install_lora.`
+          ? `the user said "${fb.words}" — do that now: find_lora with the subject, then install_lora.`
+          : wantsLora && canSearchOnline
+            ? 'call find_lora with the subject: it looks online and offers the user what it found. Do NOT make pictures without a LoRA.'
           : wantsLora
             ? 'do NOT make pictures without a LoRA. Tell the user and ask (ask_user) what to do: search online for one, make them without a LoRA, or stop.'
             : 'search with other words, or make the pictures without a LoRA (the style in the prompt words).'
@@ -243,7 +245,9 @@ export class WishGuard {
     const used = (this.o.usedLoras ?? []).map(base);
     const fb = this.has('fallback');
     const ifNone = fb && this.o.canSearchOnline
-      ? `If none of them fits: the user said "${fb.words}" — do that first (search_web, then install_lora).`
+      ? `If none of them fits: the user said "${fb.words}" — do that first (find_lora, then install_lora).`
+      : this.o.canSearchOnline
+        ? 'If none fits: call find_lora, it looks online and offers the user what it found. Do NOT make pictures without one.'
       : 'If none fits: do NOT make pictures without one — tell the user what this chat has and ask (ask_user) what to do.';
     const other = this.has('otherLora');
     if (other) {
@@ -302,14 +306,15 @@ export class WishGuard {
     if (!refused && !none) return undefined;
     const fb = this.has('fallback');
     const searched = ONLINE_LORA_TOOLS.some((t) => o.ran(t) > 0);
-    if (fb && this.o.canSearchOnline && !searched && !this.fallbackPushed) {
+    if (this.o.canSearchOnline && !searched && !this.fallbackPushed) {
       this.fallbackPushed = true;
-      return { push: `No LoRA this chat may use fits "${wish.words}". The user already said what to do then: "${fb.words}". Do that now: search_web for a fitting LoRA, then install_lora with the one you found, then make the pictures with it. Do not make pictures without it.` };
+      if (!fb) return { push: `No LoRA this chat may use fits "${wish.words}". Call find_lora with the subject now: it looks online and offers the user what it found. Do not make pictures without a LoRA.` };
+      return { push: `No LoRA this chat may use fits "${wish.words}". The user already said what to do then: "${fb.words}". Do that now: find_lora with the subject, then install_lora with the best one it found, then make the pictures with it. Do not make pictures without it.` };
     }
     const facts = f
       ? `this chat may use ${f.visible} LoRA${f.visible === 1 ? '' : 's'}${f.search.trim() ? `, and none of ${f.visible === 1 ? 'it' : 'them'} fits "${f.search}"` : wish.kind === 'otherLora' ? `, and none is new for these pictures` : ''}${f.hidden > 0 ? `; ${f.hidden} more ${f.hidden === 1 ? 'is' : 'are'} behind the lock (unlock the chat, or make one normal on the Models page)` : ''}`
       : 'no LoRA that fits was found';
-    const tried = fb && searched ? ' The online search found nothing I could install.' : '';
+    const tried = searched ? ' The online search found nothing I could install.' : '';
     const buttons = [...(!searched && this.o.canSearchOnline ? ['Search online for a LoRA'] : []), 'Make them without a LoRA', 'Stop here'];
     return {
       text: `I can't do "${wish.words}" yet: ${facts}.${tried} I made no pictures, so nothing was made with something else instead.`,

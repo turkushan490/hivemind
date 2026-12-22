@@ -49,7 +49,7 @@ describe('R147: every tool call is checked against the wishes before it runs', (
   });
   it('with a fallback, the refusal says to search online first', () => {
     const g = new WishGuard(readWishes('Try a different LoRa.', ['search online for a lora if we don\'t have one']), { usedLoras: used, canSearchOnline: true });
-    expect(g.check('make_pictures', { prompts: ['x'] })).toMatch(/do that first \(search_web, then install_lora\)/);
+    expect(g.check('make_pictures', { prompts: ['x'] })).toMatch(/do that first \(find_lora, then install_lora\)/);
   });
   it('exactly N pictures over the whole turn; "no hats"; the size', () => {
     const g = new WishGuard(readWishes('make 2 pictures of a fox, no hats, 512x768'));
@@ -74,9 +74,9 @@ describe('R147: tool results, honest stops and claims', () => {
     const t = loraNextStep({ search: 'Nidoking', matched: 0, visible: 2, hidden: 513 }, readWishes('Try a different LoRa.'), true);
     expect(t).toMatch(/This chat may use 2 LoRAs; 513 more are behind the lock/);
     expect(t).toMatch(/Do not say that none exists/);
-    expect(t).toMatch(/do NOT make pictures without a LoRA/);
+    expect(t).toMatch(/do NOT make pictures without a LoRA/i);
     const fb = loraNextStep({ search: 'Nidoking', matched: 0, visible: 2, hidden: 0 }, readWishes('Try a different LoRa.', ['online search for a lora if we dont have one']), true);
-    expect(fb).toMatch(/do that now: search_web/);
+    expect(fb).toMatch(/do that now: find_lora/);
     expect(fb).not.toMatch(/behind the lock/);
   });
   it('a question to the user is seen', () => {
@@ -152,7 +152,7 @@ function fake(script: Step[], o: { supervisor?: string; loras?: string[]; prompt
     label: () => name,
     run: async (a) => {
       ran.push({ name, args: a });
-      return { text: name === 'search_web' ? 'No results for a Nidoking LoRA.' : 'Nothing installed.' };
+      return { text: name === 'find_lora' ? 'No results for a Nidoking LoRA.' : 'Nothing installed.' };
     },
   });
   const deps: Partial<ChatAgentDeps> = {
@@ -160,7 +160,7 @@ function fake(script: Step[], o: { supervisor?: string; loras?: string[]; prompt
     stream,
     supervisorTimeoutMs: 300,
     pollMs: 5,
-    tools: () => [web('search_web'), web('install_lora')],
+    tools: () => [web('find_lora'), web('install_lora')],
     imageModels: async (_u, hidden) => ({ checkpoints: ['ill.safetensors'], loras: hidden ? [...visible, ...Array.from({ length: 513 }, (_, i) => `other/l${i}.safetensors`)] : visible }),
     makeImages: async (m) => {
       made.push({ prompts: [...m.prompts], loras: (m.style?.loras ?? []).map((l) => l.name) });
@@ -225,11 +225,11 @@ describe('R147: the real turn, replayed with a fake model', () => {
     const f = fake([
       { tool: 'list_image_models', args: { search: 'Nidoking' } },
       { text: 'There is no Nidoking LoRA. Do you want me to stop?' },
-      { tool: 'search_web', args: { query: 'nidoking lora civitai' } },
+      { tool: 'find_lora', args: { query: 'nidoking lora civitai' } },
       { text: 'The search found nothing.' },
     ]);
     const evs = await turn('Try a different LoRa.', f, 'Oké I want you to make 4 images of nidoking do a online search for nidoking lora if we don\'t have one');
-    expect(f.ran.map((r) => r.name)).toContain('search_web');
+    expect(f.ran.map((r) => r.name)).toContain('find_lora');
     expect(f.made).toEqual([]);
     expect(asks(evs).pop()?.buttons).toEqual(['Make them without a LoRA', 'Stop here']);
     expect(doneText(evs)).toMatch(/The online search found nothing I could install/);

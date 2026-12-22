@@ -23,6 +23,26 @@ function Mark({ r }: { r: GalleryRow }) {
   );
 }
 
+/**
+ * R148: the short line under a picture. The detail check's line ("details: eyes ✕ pink, should be white · teeth ✓ ·
+ * tail ✓") shows each part in its own colour: ✕ red, ? amber, ✓ green; any other "why" stays one red line.
+ */
+export function WhyLine({ why, faint }: { why: string; faint?: boolean }) {
+  const m = why.match(/^details:\s*([\s\S]*)$/);
+  if (!m) return <div className={faint ? 'text-red-300/80' : 'text-red-300/90'}>{why}</div>;
+  const tone = (s: string) => (/^\S+ ✕/.test(s) ? 'text-red-300' : /^\S+ \?/.test(s) ? 'text-amber-300' : /^\S+ ✓/.test(s) ? 'text-emerald-300/90' : 'text-slate-400');
+  return (
+    <div className={`break-words ${faint ? 'opacity-80' : ''}`} data-testid="detail-line">
+      {m[1].split(' · ').map((s, i) => (
+        <span key={i} className={tone(s)}>
+          {i > 0 && <span className="text-slate-600"> · </span>}
+          {s}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 export type Votes = Map<string, { vote: PictureVote; why?: string }>;
 export type OnVote = (path: string, vote: PictureVote | 'none', why?: string) => void;
 
@@ -149,7 +169,7 @@ export function GalleryCard({ gallery, onOpenImage, votes, onVote }: { gallery: 
                 <span className="text-[10px] text-slate-500">{madeAt(r.at)}</span>
               </div>
               {r.style && <div className="truncate text-slate-400" title={r.style}>{r.style}</div>}
-              {r.why && <div className="text-red-300/90">{r.why}</div>}
+              {r.why && <WhyLine why={r.why} />}
               <VoteBar path={r.path} vote={voteOf(r)?.vote} why={voteOf(r)?.why} onVote={onVote} />
               {r.replaced.length > 0 && (
                 <div>
@@ -165,7 +185,7 @@ export function GalleryCard({ gallery, onOpenImage, votes, onVote }: { gallery: 
                         <div className="min-w-0">
                           <span className="text-slate-400">#{o.n} </span>
                           <Mark r={o} />
-                          {o.why && <div className="text-red-300/80">{o.why}</div>}
+                          {o.why && <WhyLine why={o.why} faint />}
                           <VoteBar path={o.path} vote={voteOf(o)?.vote} why={voteOf(o)?.why} onVote={onVote} small />
                         </div>
                       </div>

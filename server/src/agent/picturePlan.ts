@@ -221,7 +221,7 @@ export function autoStyle(o: { request: string; checkpoints: string[]; loras: Lo
     };
   }
   const missing = o.named;
-  const why = matches.length ? `the fitting LoRA (${short(matches[0].lora.name)}) has no checkpoint of its family installed` : `no installed LoRA fits${missing ? ` "${missing}"` : ' this request'}`;
+  const why = matches.length ? `the fitting LoRA (${short(matches[0].lora.name)}) has no checkpoint of its family installed` : `no installed LoRA fits${missing ? ` "${missing}"` : ' this request'} (not installed here; use find_lora to look online)`;
   if (o.reference) return { triggers: [], note: `${why} — FLUX Klein draws it, because only it keeps the character of your reference picture`, ...(missing && { missing }) };
   // No LoRA fits: the house default is WAI Illustrious (anime), unless the request asks for a photo — then the user's
   // main family (which may be a realistic checkpoint) is used instead.

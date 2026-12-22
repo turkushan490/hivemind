@@ -95,6 +95,8 @@ export interface ProjectScope {
   ids: string[];
   /** R81: the user's own words ask for a project ("make a project…"): a project made now is theirs, not chat-made. */
   asked?: boolean;
+  /** R150: the user's own words in this chat (this message and their earlier ones): a standing "search online" wish. */
+  said?: string;
 }
 
 /** R81: the message itself asks for a project ("make a project for it", "start a new project called…", "maak een project"). */
@@ -377,7 +379,9 @@ export function chatPresetTools(preset: string, text: string, skillWork = false)
   const workflow = /\bworkflows?\b/i.test(text) && /\b(make|build|create|maak|bouw)\b/i.test(text);
   return (name) => {
     if (name === 'create_project') return project;
-    if (name === 'make_pictures' || name === 'find_references' || name === 'install_lora') return pictures;
+    if (name === 'make_pictures' || name === 'find_references') return pictures;
+    // R150: a LoRA asked for by name, or a "Download …" button, may install one in a Chat chat too.
+    if (name === 'install_lora') return pictures || /\bloras?\b|^\s*download\b/i.test(text);
     if (name === 'make_workflow') return workflow;
     // R89: a skill only when the message is about skills.
     if (name === 'create_skill' || name === 'update_skill' || name === 'try_skill' || name === 'read_skill' || name === 'save_skill') return skillWork || /\bskills?\b/i.test(text);
@@ -508,7 +512,7 @@ export function intentNote(intents: Intent[] | undefined): string {
 const BUILD_TOOLS = new Set(['create_project', 'write_file', 'append_file', 'replace_in_file', 'write_code', 'test_site', 'copy_chat_picture', 'copy_chat_file', 'copy_files', 'make_workflow', 'install_lora', 'make_pictures', 'find_references']);
 const SEARCH_TOOLS = new Set(['search_web', 'fetch_page']);
 /** The only tools a "find / download a LoRA" request needs. */
-export const LORA_DOWNLOAD_TOOLS = new Set(['search_web', 'fetch_page', 'install_lora', 'lora_info', 'list_image_models']);
+export const LORA_DOWNLOAD_TOOLS = new Set(['search_web', 'fetch_page', 'find_lora', 'install_lora', 'lora_info', 'list_image_models']);
 /** "Find a Nidoking LoRA, give me the link and download it" — a LoRA to download or install, not pictures to make. */
 export function loraDownloadAsk(text: string): boolean {
   const t = text.trim();
@@ -1762,6 +1766,8 @@ export function imageModelList(all: { checkpoints: string[]; loras: string[] }, 
     `LoRAs${words.length ? ` matching "${search}"` : ''} (${lo.length} of ${all.loras.length}):`,
     // The overview lists LoRAs by folder (counts + examples): it said "none found" for 509 LoRAs (2026-12-11).
     words.length ? show(lo, 40) : loraFolders(all.loras),
+    // R150: "0 of 2" told it nothing; it concluded no LoRA exists anywhere.
+    ...(words.length && !lo.length ? ['Not installed here. Use find_lora to look online.'] : []),
     'Tip: a LoRA only works with a checkpoint of its family (Illustrious/Pony/SDXL/Flux…); lora_info tells which and gives its trigger words.',
   ].join('\n');
 }
@@ -3484,6 +3490,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       text: [workText, ...input.history.slice(-12).map((m) => `${m.text}\n${((m as { events?: ChatEvent[] }).events ?? []).map((e) => (e.type === 'tool' ? `${e.name} ${e.link ?? ''}` : '')).join('\n')}`)].join('\n').slice(-40_000),
       ids: input.attachments.filter((a) => a.kind === 'project').map((a) => (a as { id?: string }).id ?? '').filter(Boolean),
       ...(asksForProject(workText) && { asked: true }),
+      said: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText].join('\n').slice(-8000),
     };
     // R38: copy_chat_picture copies only pictures that passed, and no more than the user asked for in total.
     const pictureInfo = {
@@ -5989,7 +5996,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               const said = progressLine(j.c.name, j.args, 'done', { pictures: chatPictures.length });
               if (said) yield { type: 'say', text: said };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
-              if (o.r.event) yield o.r.event;
+              // R150: a tool that offers choices (find_lora's candidates) ends the turn with that question and its buttons.
+              if (o.r.event?.type === 'ask' && !input.job) askedUser ??= { question: o.r.event.question, buttons: o.r.event.buttons };
+              else if (o.r.event) yield o.r.event;
               for (const line of todo.take()) yield { type: 'say', text: line };
               failsInRow = 0;
               tried.push(`${j.c.name}${typeof j.args.path === 'string' ? ` ${j.args.path}` : ''}${typeof j.args.picture === 'number' ? ` (picture ${j.args.picture})` : ''}`);

@@ -1,6 +1,6 @@
 // R161: a chat about a 3D model, with the user's own messages of 2026-12-23.
 import { describe, expect, it } from 'vitest';
-import { about3d, asksFile3d, asksOnly, astray3d, isHollow, recentCard, wantsSolid, withoutShell } from '../src/agent/talk3d.js';
+import { about3d, asksFile3d, hideHelpers, onlyFile3d, scriptInText, asksOnly, astray3d, isHollow, recentCard, wantsSolid, withoutShell } from '../src/agent/talk3d.js';
 import { offer3d, shapeNo } from '../src/agent/model3dTool.js';
 
 const FIRST = 'can u make me small stl file od 3 d mdoel 10cm by 10cm by 5 cm';
@@ -48,6 +48,25 @@ describe('R161: talking about a 3D model', () => {
     expect(shapeNo(said, true)).toBe(false);
     expect(shapeNo('No, the handle is missing.', true)).toBe(true);
     expect(shapeNo('No, it is a box without the two holes.', true)).toBe(true);
+  });
+  it('only the file: code shows the card; anything more goes to the model', () => {
+    const c = { files: [{ format: 'stl', path: 'x', bytes: 1 }, { format: 'glb', path: 'y', bytes: 1 }] } as never;
+    for (const t of ['gif me fiel proplery', 'Geef me their files properly.', 'give me the stl', "where's the file?", 'send me the stl file please']) expect(onlyFile3d(t, c), t).toBe(true);
+    for (const t of ['give me an stl file of a mug', 'give me the file but bigger', 'give me the step file', BUCKET]) expect(onlyFile3d(t, c), t).toBe(false);
+  });
+  it('a helper shape is hidden, a real second part stays', () => {
+    const box = (name: string, bboxMin = [-50, -50, 0], bboxMax = [50, 50, 50]) => ({ name, bboxMin, bboxMax });
+    expect(hideHelpers('body = box(100, 100, 50, z0=0)\nsolid_box = body\nsolid_box', [box('body'), box('solid_box')])).toBe('_body = box(100, 100, 50, z0=0)\nsolid_box = _body\nsolid_box');
+    expect(hideHelpers('body = box(100, 100, 50)\nbracket = body | cut(cyl(5, 60))', [box('body'), box('bracket')])).toBe('_body = box(100, 100, 50)\nbracket = _body | cut(cyl(5, 60))');
+    // A lid next to the box, and a moved copy: both are real parts.
+    expect(hideHelpers('base = box(9, 9, 9)\nlid = box(9, 9, 1) | on(base)', [box('base'), box('lid', [-50, -50, 50], [50, 50, 52])])).toBeUndefined();
+    expect(hideHelpers('a = box(9, 9, 9)\nb = a | move(200, 0, 0)', [box('a'), box('b', [150, -50, 0], [250, 50, 50])])).toBeUndefined();
+  });
+  it('a script written as text is found, other code is not', () => {
+    const said = 'Here:\n```sculta\nunits("mm")\n# Solid\ncube = box(100, 100, 50)\ncube\n```\nTo generate the STL file, call `make_3d_model` with this script.';
+    expect(scriptInText(said)).toEqual({ script: 'units("mm")\n# Solid\ncube = box(100, 100, 50)\ncube', name: 'cube' });
+    expect(scriptInText('```python\nbox = make(1)\nx = box(1)\n```')).toBeUndefined();
+    expect(scriptInText('Done, version 2 is solid.')).toBeUndefined();
   });
   it('the tools that led it astray are gone, its own stay', () => {
     for (const t of ['create_project', 'copy_chat_file', 'read_file', 'list_files', 'list_projects', 'make_pictures', 'todo']) expect(astray3d(t), t).toBe(true);

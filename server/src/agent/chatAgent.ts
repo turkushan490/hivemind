@@ -61,7 +61,11 @@ import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from
 import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
 import { recallBlock } from '../services/recallBlock.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool } from './model3dTool.js';
+import { model3dSize } from '@hivemind/shared';
+import { fileAnswer3d, onlyFile3d, scriptInText } from './talk3d.js';
 import { about3d, asksFile3d, asksOnly, astray3d, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
+import { MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
+import { model3dAvailable } from '../services/model3d.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -2825,6 +2829,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // "keep going" after a stop: the tools the stopped message already ran count as done for this one too.
     const keepGoing = !cont && isKeepGoing(text);
     const lastAssistant = [...input.history].reverse().find((m) => m.role === 'assistant');
+    // R159: marks painted on a 3D model (checked by the API; a ▶ Continue carries the marks of the request it picks up).
+    const marks = input.job ? undefined : input.message.meta?.marks;
     // The answer to "GPU busy — wait, check on the CPU (slow), or skip the check?" from the turn before.
     const gpuAnswer = !cont && !input.job ? gpuChoice(lastAssistant, text) : undefined;
     const stuckLast = cont ? (input.history ?? []).find((m) => m.id === input.message.meta?.continueFrom)?.meta?.stuckPlan ?? lastAssistant?.meta?.stuckPlan : lastAssistant?.meta?.stuckPlan;
@@ -3000,6 +3006,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const dictated = !asked && looksDictated(text);
     if (input.job) plan = { level: input.job.level, action: 'answer', count: 1, why: `job ${input.job.index} of ${input.job.of}` };
     else if (retry) plan = { level: 'normal', action: 'images', count: retry.prompts.length, why: retry.anyway ? 'making them anyway, as asked' : 'trying another model or LoRA' };
+    // R159: painted marks are a change of that 3D model, decided in code (no planner: its picture is no picture ask).
+    else if (marks) plan = { level: 'normal', action: 'answer', count: 1, intents: [], why: THREE_D };
     else try {
       const recent = recentConversation(input.history);
       // The planner never makes the user wait in silence: a status every few seconds, and after plannerMs the keyword
@@ -3099,7 +3107,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // turn is only pictures or a picture check, and never over a pinned model or a mode the user chose (Auto only).
     // A change ("make the handle bigger") counts only right after an answer that made a model: R157's change words are
     // broad ("again", "add"), and a later unrelated question must not be lifted to the strong model.
-    const turn3d = !!deps.tools && !pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history));
+    const turn3d = !!deps.tools && ((!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
     if (turn3d && plan.action === 'images' && recentCard(input.history) && about3d(workText)) plan = { ...plan, action: 'answer', count: 1, why: 'about the 3D model in this chat' };
 
     // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
@@ -3380,8 +3388,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     let sendPictures = pictures;
     // R158: a 3D turn with a picture (this message's, or the latest earlier one when the message points at it: "make
     // this 3D") is a photo → 3D model: the vision model lists what a modeller needs, not how to redraw a character.
-    const photo3d = turn3d && plan.action === 'answer' && pictures.length > 0 && (!!input.message.images?.length || pointsAtPicture(workText)) ? pictures[0] : undefined;
-    if (turn3d && pictures.length && !photo3d) {
+    // R159: the picture of a message with marks is the user's view of the painted model: never a photo to model from.
+    const photo3d = !marks && turn3d && plan.action === 'answer' && pictures.length > 0 && (!!input.message.images?.length || pointsAtPicture(workText)) ? pictures[0] : undefined;
+    if (marks) {
+      // A model that sees gets that view; one that does not needs no description: the MARKS are the exact data.
+      const own = input.message.images?.length ? pictures.slice(0, 1) : [];
+      const sees = own.length && deps.canSee ? await deps.canSee(ownerId, model).catch(() => false) : own.length > 0;
+      sendPictures = sees ? own : [];
+      pictureNote = MARKS_PICTURE_NOTE;
+    } else if (turn3d && pictures.length && !photo3d) {
       // An earlier picture the message does not point at is no part of this 3D model.
       sendPictures = [];
     } else if (photo3d) {
@@ -5169,12 +5184,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R157: make_3d_model (and the Sculta reference in the system prompt) only in a turn about 3D: the words ask for a
     // 3D model / STL / 3D print…, or the chat has a model and this message changes it. Never when Sculta is not here.
-    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && !promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history));
+    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && ((!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
     const card3d = with3d ? recentCard(input.history) : undefined;
     // R158: the sizes the user asked for (this message and the earlier ones about the same model), read by code.
     const measures3d = with3d ? turnMeasures(input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).map((m) => m.text ?? ''), workText) : [];
     let t3d: Model3dAgentTool | undefined;
     let nudged3d = false;
+    let autoScript3d = false;
     if (with3d) {
       // Only a model that can see looks at the preview (the picture checker/reader set in Settings, or a local vision
       // model); none: the tool says nobody looked.
@@ -5185,7 +5201,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               .replace(/<think>[\s\S]*?<\/think>/g, '')
               .trim()
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), solid: wantsSolid([...input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).slice(-6).map((m) => m.text ?? ''), workText]) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), solid: wantsSolid([...input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).slice(-6).map((m) => m.text ?? ''), workText]), ...(marks && { marks }) });
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
@@ -5197,6 +5213,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       canSearchOnline: ONLINE_LORA_TOOLS.every((n) => toolByName.has(n)),
     });
     if (wishGuard.wishes.length) yield { type: 'watch', level: 'info', note: `Your wishes (kept as hard rules this turn): ${wishLines(wishGuard.wishes).join(' · ').slice(0, 400)}` };
+    // R161: only "give me the file": the card again, at once (a model remade the box, or read the old file as text).
+    if (card3d && !marks && !cont && onlyFile3d(workText, card3d)) {
+      answer = fileAnswer3d(card3d, model3dSize(card3d.size, card3d.unit), languageOf(text) === 'Dutch');
+      yield { type: 'token', text: answer };
+      yield { type: 'model3d', model: card3d };
+      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level } } };
+      return;
+    }
     // R147: a style word nobody knows decides the pictures ("cloarpainting"): ask once what is meant, never guess.
     const unclear = !input.job && !cont && !goAhead && !stuckPick && (toolByName.has('make_pictures') || plan.action === 'images') ? unclearStyle(workText, input.history.filter((m) => m.role === 'assistant').map((m) => m.text ?? '')) : undefined;
     if (unclear) {
@@ -5304,6 +5328,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           wishNote(wishGuard.wishes) +
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
           (with3d ? model3dNote(chat.id, { measures: measures3d }) : '') +
+          (marks ? (with3d ? marksBlock(marks) : '\n\nThe user painted marks on a 3D model, but the 3D tool is not available here: say so plainly and describe the change in words.') : '') +
           (tools.length && !readOnly ? '\n\nWORK LIKE THIS: for work of three or more steps, first call todo with your steps; a single step needs no list. Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },
       ...historyMessages(turnHistory),
@@ -5884,6 +5909,19 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             };
           }
         }
+        // R161: the finished 3D script written as text ("call make_3d_model with the script above"): code runs it.
+        if (!signal.aborted && !calls.size && t3d && !t3d.tried() && !autoScript3d && !asksOnly(workText)) {
+          const found = scriptInText(stepText);
+          if (found) {
+            autoScript3d = true;
+            looped = false;
+            calls.set(0, { id: `r161_${Date.now()}`, name: 'make_3d_model', arguments: JSON.stringify({ script: found.script, name: card3d?.name ?? found.name, ...(card3d && { change_of: card3d.name }) }) });
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: '' };
+            if (answer) yield { type: 'token', text: answer };
+            yield { type: 'watch', level: 'warn', note: `🧊 ${short} wrote the 3D script as text and did not run it — running it now` };
+          }
+        }
         // R152: stopped as a loop while it only wrote ABOUT calling a tool ("Step 2 (Doing): Calling make_pictures…" 165×).
         // Prompts it (or the user) did write are made by code; else it is asked once more, cleanly — its looped text is
         // not in the conversation — with tool use forced where the provider can; a second model failing too ends the turn.
@@ -6171,7 +6209,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         // R161: a message about the chat's 3D model that ends with no new version (it read or copied the old file and called it
         // solid): told once to really make it. A question, or only "give me the file", needs no new version.
-        if (!signal.aborted && !looped && !calls.size && t3d && card3d && !nudged3d && !t3d.made().length && !t3d.failedAfter() && !t3d.tried() && !asksOnly(workText) && !asksFile3d(workText) && roomForMore(step)) {
+        if (!signal.aborted && !looped && !calls.size && t3d && card3d && !nudged3d && !t3d.made().length && !t3d.failedAfter() && !t3d.tried() && (!!marks || (!asksOnly(workText) && !asksFile3d(workText))) && roomForMore(step)) {
           nudged3d = true;
           yield { type: 'watch', level: 'warn', note: '🧊 It answered without changing the 3D model — told it to really make the new version' };
           convo = [...convo, { role: 'assistant', content: stepText || '(no answer)' }, { role: 'user', content: NOT_CHANGED(card3d) }];
@@ -7073,7 +7111,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R161: nothing was made: say that, never "solid and verified"; and "give me the file" shows the card again.
     if (t3d && card3d && !t3d.made().length && !signal.aborted) {
       if (nudged3d && !t3d.tried()) finalText = honestNotChanged(card3d, languageOf(text) === 'Dutch');
-      if (asksFile3d(workText) || t3d.same()) yield { type: 'model3d', model: card3d };
+      if ((!marks && asksFile3d(workText)) || t3d.same()) yield { type: 'model3d', model: card3d };
     }
     try {
       finalText = await checkAnswerLinks(finalText, [...siteProjects], deps.checkUrl);

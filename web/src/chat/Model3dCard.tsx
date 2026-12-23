@@ -1,29 +1,34 @@
-// R157: a 3D model made in the chat (make_3d_model / Sculta): the preview picture first, "Turn it around" for a real 3D
-// view (three.js, loaded only then), its size, parts, whether it is fit for 3D printing, and a download per format.
-// A share page shows the picture and the facts only (the model files stay the owner's).
+// R157: a 3D model made in the chat (make_3d_model / Sculta): the preview picture first, a real 3D view (three.js,
+// loaded only then), its size, parts, whether it is fit for 3D printing, and a download per format.
+// R159: the GLB / STL / OBJ / 3MF button opens the model in the chat's 3D view (where marks can be painted); a separate,
+// clearly labelled ⤓ button downloads it. "v1 | v2 | v3" opens another version of the same model. A version made from
+// marks says what code saw at each mark ("Marks: 1 changed, 2 not changed").
+// A share page shows the picture and the facts only (the model files and the paint tools stay the owner's).
 import type { Model3dCard as Card } from '@hivemind/shared';
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { marksResultLine } from '@hivemind/shared';
+import { useMemo } from 'react';
 import { fileUrl } from '../components/AnswerView';
-import { cardFacts, webglAvailable } from './model3d';
-
-const Viewer = lazy(() => import('./Model3dViewer'));
+import { cardFacts, chatIdOfPath, webglAvailable } from './model3d';
+import { cardViewFile, open3d, useChatCards, versionsOf } from './model3dView';
 
 export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: boolean; onOpenImage?: (path: string) => void }) {
   const f = cardFacts(model);
-  const [open, setOpen] = useState(false);
   const webgl = useMemo(() => webglAvailable(), []);
-  const canTurn = !!own && !!f.glb && webgl;
+  const { cards } = useChatCards();
+  const view = cardViewFile(model);
+  const canView = !!own && !!view && webgl;
+  const chatId = chatIdOfPath(view?.path ?? model.script ?? '');
+  const openFile = (c: Card, path: string, bytes?: number) => {
+    if (chatId) open3d({ chatId, path, name: path.split('/').pop() ?? path, ...(bytes !== undefined && { bytes }), card: c });
+  };
+  const versions = canView ? versionsOf(cards, model) : [];
+  const marks = marksResultLine(model.marks);
   return (
     <div className="space-y-2 rounded-lg border border-[#30363d] bg-[#0d1117] p-2" data-testid="model3d-card">
       {model.preview && (
         <button className="block w-full overflow-hidden rounded-md border border-[#30363d] bg-black" onClick={() => onOpenImage?.(model.preview!)} title={`${f.title}: four views`}>
           <img src={fileUrl(model.preview)} alt={`${f.title}: front, side, top and 3D view`} loading="lazy" className="mx-auto aspect-square w-full max-w-md object-contain" />
         </button>
-      )}
-      {open && f.glb && (
-        <Suspense fallback={<div className="rounded-md border border-[#30363d] p-3 text-sm text-slate-400">Loading the 3D view…</div>}>
-          <Viewer url={fileUrl(f.glb, false)} title={f.title} onClose={() => setOpen(false)} />
-        </Suspense>
       )}
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-0.5">
         <span className="min-w-0 break-words text-sm font-semibold text-slate-100">🧊 {f.title}</span>
@@ -44,26 +49,55 @@ export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: bo
           📏 {f.asked}
         </div>
       )}
+      {marks && (
+        <div className={`px-0.5 text-xs ${model.marks?.every((m) => m.changed) ? 'text-emerald-300' : 'text-amber-300'}`} data-testid="model3d-marks" title="Code only sees THAT the surface at a mark changed, not whether it is what you meant">
+          🎨 {marks}
+        </div>
+      )}
       {f.unchecked && <div className="px-0.5 text-[11px] text-slate-400">{f.unchecked}</div>}
       {f.assumed && <div className="px-0.5 text-[11px] text-slate-400">No size was given: this size is an assumption. Give one size (e.g. the height) to scale it.</div>}
       {model.looked && <div className="px-0.5 text-[11px] text-slate-400">👁 A vision model looked: {model.looked}</div>}
       {model.warnings?.length ? <div className="px-0.5 text-[11px] text-amber-300/90">⚠ {model.warnings.join(' · ')}</div> : null}
       {own && (
         <div className="flex flex-wrap gap-1.5">
-          {!open && canTurn && (
-            <button className="rounded-md border border-indigo-500/50 bg-indigo-500/15 px-3 py-2 text-sm text-indigo-100 hover:bg-indigo-500/30" onClick={() => setOpen(true)}>
-              ⟳ Turn it around
+          {canView && view && (
+            <button className="min-h-11 rounded-md border border-indigo-500/50 bg-indigo-500/15 px-3 py-2 text-sm text-indigo-100 hover:bg-indigo-500/30" onClick={() => openFile(model, view.path, view.bytes)} aria-label={`Open ${f.title} in the 3D view: turn it around and paint marks`}>
+              🧊 3D view · paint marks
             </button>
           )}
-          {f.downloads.map((d) => (
-            <a key={d.path} href={fileUrl(d.path, false)} download={d.name} className="flex items-center gap-1.5 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm text-slate-100 hover:border-indigo-500" title={d.title}>
-              <span className="text-indigo-300">⤓</span> {d.label}
-              {d.size && <span className="text-[11px] text-slate-500">{d.size}</span>}
-            </a>
-          ))}
+          {f.downloads.map((d) => {
+            const opens = d.view && canView;
+            return (
+              <span key={d.path} className="flex items-stretch overflow-hidden rounded-md border border-[#30363d] bg-[#161b22]">
+                {opens && (
+                  <button className="flex min-h-11 items-center px-3 text-sm text-slate-100 hover:bg-indigo-500/20" onClick={() => openFile(model, d.path, d.bytes)} title={`Open ${d.name} in the 3D view`} aria-label={`Open ${d.name} in the 3D view`}>
+                    🧊 {d.label}
+                  </button>
+                )}
+                <a href={fileUrl(d.path, false)} download={d.name} className={`flex min-h-11 items-center gap-1.5 px-3 text-sm text-slate-100 hover:bg-[#21262d] ${opens ? 'border-l border-[#30363d]' : ''}`} title={d.title} aria-label={d.title}>
+                  <span className="text-indigo-300">⤓</span> {opens ? 'Download' : d.label}
+                  {d.size && <span className="text-[11px] text-slate-500">{d.size}</span>}
+                </a>
+              </span>
+            );
+          })}
         </div>
       )}
-      {own && f.glb && !webgl && <div className="px-0.5 text-[11px] text-slate-500">This browser has no WebGL, so there is no 3D view: the picture shows the model.</div>}
+      {versions.length > 1 && (
+        <div className="flex flex-wrap items-center gap-1 px-0.5 text-xs text-slate-400" role="group" aria-label={`Versions of ${model.name}`}>
+          Versions:
+          {versions.map((c) => {
+            const vf = cardViewFile(c)!;
+            const here = c.version === model.version;
+            return (
+              <button key={c.version} className={`min-h-9 min-w-9 rounded border px-2 ${here ? 'border-indigo-400 text-indigo-100' : 'border-[#30363d] text-slate-300 hover:bg-[#21262d]'}`} aria-label={`Open version ${c.version} in the 3D view`} onClick={() => openFile(c, vf.path, vf.bytes)}>
+                v{c.version}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {own && view && !webgl && <div className="px-0.5 text-[11px] text-slate-500">This browser has no WebGL, so there is no 3D view: the picture shows the model.</div>}
     </div>
   );
 }

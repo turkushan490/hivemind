@@ -1,6 +1,13 @@
 // R157: the logic of the 3D model card (kept apart from React so it can be tested).
 import type { ChatEvent, Model3dCard } from '@hivemind/shared';
 import { fileSizeLabel, MODEL3D_LABEL, model3dPrintable, model3dSize, model3dSizesLine } from '@hivemind/shared';
+import { view3dFormat } from './model3dView';
+
+/** R159: the chat a data path belongs to ("chats/<id>/…"), or '' for anything else. */
+export const chatIdOfPath = (path: string) => /^chats\/([\w-]{1,64})\//.exec(String(path ?? ''))?.[1] ?? '';
+
+/** R159: every 3D card in a chat's messages (for the "v1 | v2 | v3" switch), in order. */
+export const chatModels = (messages: readonly { events?: readonly ChatEvent[] }[]): Model3dCard[] => turnModels(messages.flatMap((m) => m.events ?? []));
 
 /** The 3D models of a turn, in order; the same model twice (a stored turn replayed) counts once. */
 export function turnModels(events: readonly ChatEvent[]): Model3dCard[] {
@@ -25,7 +32,8 @@ export interface CardFacts {
   printable: boolean;
   /** The .glb the 3D view opens (none: only the picture). */
   glb?: string;
-  downloads: { label: string; path: string; name: string; size: string; title: string }[];
+  /** R159: view = the chat's 3D view opens it (STL, GLB, OBJ, 3MF); bytes for the "too big" check. */
+  downloads: { label: string; path: string; name: string; size: string; title: string; view: boolean; bytes?: number }[];
   /** R158: "Asked vs made: 90 mm high → 90 ✓ · …" ('' when no size was asked: older cards too). */
   asked: string;
   /** R158: "Not checked by code: wall 2 mm · …" ('' when none). */
@@ -49,9 +57,17 @@ export function cardFacts(m: Model3dCard): CardFacts {
       ...files.map((f) => {
         const name = f.path.split('/').pop() ?? f.path;
         // R158: an STL has no unit: the card says it is in millimetres (only cards that know it).
-        return { label: MODEL3D_LABEL[f.format] ?? String(f.format).toUpperCase(), path: f.path, name, size: f.bytes ? fileSizeLabel(f.bytes) : '', title: `Download ${name}${f.format === 'stl' && m.stlMm ? ' (in mm)' : ''}` };
+        return {
+          label: MODEL3D_LABEL[f.format] ?? String(f.format).toUpperCase(),
+          path: f.path,
+          name,
+          size: f.bytes ? fileSizeLabel(f.bytes) : '',
+          title: `Download ${name}${f.format === 'stl' && m.stlMm ? ' (in mm)' : ''}`,
+          view: !!view3dFormat(f.path),
+          ...(typeof f.bytes === 'number' && { bytes: f.bytes }),
+        };
       }),
-      ...(m.script ? [{ label: 'Script', path: m.script, name: m.script.split('/').pop() ?? m.script, size: '', title: `Download ${m.script.split('/').pop() ?? m.script}` }] : []),
+      ...(m.script ? [{ label: 'Script', path: m.script, name: m.script.split('/').pop() ?? m.script, size: '', title: `Download ${m.script.split('/').pop() ?? m.script}`, view: false }] : []),
     ],
     asked: (() => {
       const line = model3dSizesLine(m.sizes);

@@ -3,7 +3,8 @@
 import { draftFromAnswer } from '../agent/skillTools.js';
 import { isWhy, ratedModel, rateModel } from '../agent/modelSheets.js';
 import type { Chat, ChatArtifact, ChatEvent, ChatFile, ChatTurnMessage } from '@hivemind/shared';
-import { CHAT_FILE_MAX, CHAT_FILES_PER_MESSAGE, createStamper, isStopMessage, turnEnding, turnTiming } from '@hivemind/shared';
+import { CHAT_FILE_MAX, CHAT_FILES_PER_MESSAGE, createStamper, isStopMessage, MARKS_DEFAULT_TEXT, turnEnding, turnTiming } from '@hivemind/shared';
+import { bodyMarks } from '../agent/model3dMarks.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { agentHistory, backgroundJobsEndedAt, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, stopChatWork, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
 import { RESTART_STOP, asksUser, turnUnfinished } from '@hivemind/shared';
@@ -473,7 +474,9 @@ async function continueChat(user: User, id: string, want: string, auto: boolean,
   const request = askedBy ? { text: `${askedBy}\n\n(Asked what I understood; the user answered: ${all[at].text})` } : all[at];
   const from = continueFrom(request, all[idx]);
   const history = agentHistory(all);
-  const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: auto ? '▶ Continue (auto)' : '▶ Continue', meta: { continueFrom: all[idx].id, ...(auto && { auto: true }) } });
+  // R159: the marks of the request go with the Continue (the work is still that 3D change).
+  const marks = all[at].meta?.marks;
+  const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: auto ? '▶ Continue (auto)' : '▶ Continue', meta: { continueFrom: all[idx].id, ...(auto && { auto: true }), ...(marks && { marks }) } });
   return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history, { continueFrom: from });
 }
 
@@ -497,7 +500,8 @@ export async function drainQueue(user: User, chatId: string): Promise<void> {
     const next = shiftQueue(chat.id);
     if (!next) return;
     const history = agentHistory(listMessages(user.id, chat.id));
-    const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: next.text, ...(next.images.length && { images: next.images }), ...(next.files.length && { meta: { files: next.files } }) });
+    const meta = { ...(next.files.length && { files: next.files }), ...(next.marks && { marks: next.marks }) };
+    const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: next.text, ...(next.images.length && { images: next.images }), ...(Object.keys(meta).length && { meta }) });
     await streamTurn({ user } as unknown as FastifyRequest, headlessReply(), chat, userMsg, history, { user });
   } catch (e) {
     logError({ source: 'server', message: `Chat queue: ${(e as Error).message}`, userId: user.id });
@@ -606,14 +610,15 @@ export function chatRoutes(app: FastifyInstance) {
   /** R68: a message typed while the answer runs: it waits on the server and goes out when the answer ends. */
   app.post('/api/chats/:id/queue', { preHandler: requireUser, bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
     const user = req.user!;
-    const body = (req.body ?? {}) as { text?: unknown; images?: unknown; files?: unknown };
+    const body = (req.body ?? {}) as { text?: unknown; images?: unknown; files?: unknown; marks?: unknown };
     try {
       const chat = seeChat(user, (req.params as { id: string }).id);
-      const text = String(body.text ?? '').trim();
+      const marks = bodyMarks(body.marks, chat.id);
+      const text = String(body.text ?? '').trim() || (marks ? MARKS_DEFAULT_TEXT : '');
       const files = messageFiles(user, chat, body.files);
       const raw = Array.isArray(body.images) ? (body.images as unknown[]).filter((x) => typeof x === 'string').map(String) : [];
       if (!text && !raw.length && !files.length) return reply.code(400).send({ error: 'Send some text (or a picture or file)' });
-      addToQueue(chat.id, { text, images: await savePictures(user, chat, raw), files });
+      addToQueue(chat.id, { text, images: await savePictures(user, chat, raw), files, ...(marks && { marks }) });
       if (!running.has(chat.id)) void drainQueue(user, chat.id);
       return { queue: listQueue(chat.id), running: running.has(chat.id) };
     } catch (e) {
@@ -966,14 +971,18 @@ export function chatRoutes(app: FastifyInstance) {
   app.post('/api/chats/:id/turn', { preHandler: requireUser, bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
     const user = req.user!;
     const id = (req.params as { id: string }).id;
-    const body = (req.body ?? {}) as { text?: unknown; images?: unknown; files?: unknown };
-    const text = String(body.text ?? '').trim();
+    const body = (req.body ?? {}) as { text?: unknown; images?: unknown; files?: unknown; marks?: unknown };
+    let text = String(body.text ?? '').trim();
     const raw = Array.isArray(body.images) ? (body.images as unknown[]).filter((x) => typeof x === 'string').map(String) : [];
     let chat: Chat;
     let images: string[];
     let files: ChatFile[];
+    // R159: marks painted on a 3D model in this chat (user data, checked strictly; an empty text gets a sentence).
+    let marks: ReturnType<typeof bodyMarks>;
     try {
       chat = seeChat(user, id);
+      marks = bodyMarks(body.marks, chat.id);
+      if (marks && !text) text = MARKS_DEFAULT_TEXT;
       files = messageFiles(user, chat, body.files);
       if (!text && !raw.length && !files.length) return reply.code(400).send({ error: 'Send some text (or a picture or file)' });
       images = await savePictures(user, chat, raw);
@@ -987,7 +996,7 @@ export function chatRoutes(app: FastifyInstance) {
     // was idle, and the next message stopped a running turn): it waits in this chat's line on the server, and the stream
     // follows the running answer; the message goes out as soon as it ends. Only Stop or a stop word stops it.
     if (!stopWord && running.has(chat.id)) {
-      addToQueue(chat.id, { text, images, files });
+      addToQueue(chat.id, { text, images, files, ...(marks && { marks }) });
       if (!running.has(chat.id)) void drainQueue(user, chat.id);
       return attachLive(reply, chat.id, { type: 'queued', queue: listQueue(chat.id) });
     }
@@ -1002,7 +1011,8 @@ export function chatRoutes(app: FastifyInstance) {
         logError({ source: 'server', message: `Chat compact: ${(e as Error).message}`, userId: user.id });
       }
     }
-    const userMsg = appendMessage(user.id, chat.id, { role: 'user', text, ...(images.length && { images }), ...(files.length && { meta: { files } }) });
+    const meta = { ...(files.length && { files }), ...(marks && { marks }) };
+    const userMsg = appendMessage(user.id, chat.id, { role: 'user', text, ...(images.length && { images }), ...(Object.keys(meta).length && { meta }) });
     return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history);
   });
 
@@ -1055,14 +1065,18 @@ export function chatRoutes(app: FastifyInstance) {
   app.post('/api/chats/:id/messages/:mid/edit', { preHandler: requireUser, bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
     const user = req.user!;
     const { id, mid } = req.params as { id: string; mid: string };
-    const body = (req.body ?? {}) as { text?: unknown; images?: unknown; files?: unknown };
-    const text = String(body.text ?? '').trim();
+    const body = (req.body ?? {}) as { text?: unknown; images?: unknown; files?: unknown; marks?: unknown };
+    let text = String(body.text ?? '').trim();
     const raw = Array.isArray(body.images) ? (body.images as unknown[]).filter((x) => typeof x === 'string').map(String) : [];
     let chat: Chat;
     let images: string[];
     let files: ChatFile[];
+    let marks: ReturnType<typeof bodyMarks>;
     try {
       chat = seeChat(user, id);
+      // R159: the edited message keeps its marks unless new ones are sent (null drops them).
+      marks = body.marks === undefined ? listMessages(user.id, chat.id).find((m) => m.id === mid)?.meta?.marks : bodyMarks(body.marks, chat.id);
+      if (marks && !text) text = MARKS_DEFAULT_TEXT;
       files = messageFiles(user, chat, body.files);
       if (!text && !raw.length && !files.length) return reply.code(400).send({ error: 'Send some text (or a picture or file)' });
       planEdit(listMessages(user.id, chat.id), mid); // a wrong message fails before anything stops
@@ -1090,7 +1104,7 @@ export function chatRoutes(app: FastifyInstance) {
         role: 'user',
         text,
         ...(images.length && { images }),
-        meta: { ...(files.length && { files }), versions: plan.versions, editedAt: new Date().toISOString() },
+        meta: { ...(files.length && { files }), ...(marks && { marks }), versions: plan.versions, editedAt: new Date().toISOString() },
       });
       const turn = streamTurn(req, reply, getChat(user.id, chat.id), userMsg, agentHistory(all.slice(0, plan.index)));
       editing.delete(chat.id);

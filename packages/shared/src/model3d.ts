@@ -10,6 +10,9 @@ export interface Model3dPart {
   watertight: boolean;
   verts?: number;
   faces?: number;
+  /** R159: the part's box in mm (Z-up), to name the part a mark is on (absent on older cards). */
+  min?: [number, number, number];
+  max?: [number, number, number];
 }
 
 export interface Model3dCard {
@@ -38,6 +41,10 @@ export interface Model3dCard {
   stlMm?: boolean;
   /** R158: no size was given, so the size is an assumption (the user can give one number to scale it). */
   sizeAssumed?: boolean;
+  /** R159: the box of all parts in mm (Z-up, Sculta's own report): the 3D view checks its axes and scale against it. */
+  box?: { min: [number, number, number]; max: [number, number, number] };
+  /** R159: this version was made from painted marks: what code saw at each mark. */
+  marks?: import('./model3dMarks.js').Model3dMarkResult[];
 }
 
 /** R158: one asked overall size against what was made (mm). */

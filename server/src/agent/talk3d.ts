@@ -81,3 +81,58 @@ export const honestNotChanged = (card: Model3dCard, dutch: boolean) =>
   dutch
     ? `Het is me niet gelukt om het model aan te passen: ${card.name} versie ${card.version} is nog steeds de oude. Zeg het nog eens met andere woorden, of druk op Opnieuw.`
     : `I did not manage to change the model: ${card.name} version ${card.version} is still the old one. Say it once more in other words, or press Retry.`;
+
+const FILLER =
+  /^(?:give|gif|giv|gimme|send|show|get|download|open|geef|stuur|laat|toon|where|wheres|waar|is|are|zijn|i|ik|we|want|need|wil|can|could|you|u|kun|kan|je|to|naar|for|voor|in|here|hier|have|has|heb|hebben|zien|see|the|de|het|a|an|een|my|me|mij|mijn|it|them|their|m|hem|this|that|deze|dit|die|dat|now|nu|again|nog|eens|even|just|only|alleen|ok|okay|yes|ja|please|pls|plz|alsjeblieft|aub|proper|properly|proplery|properley|properlly|goed|correct|correctly|real|actual|link|links|3d|model|and|en|also|ook|format|formaat|then|dan|so|dus|bro|man|still|nou|stl|glb|3mf|step|files?|fiels?|fil|bestand|bestanden|bestandje|downloads?)$/i;
+/** R161: the message asks for the file and for nothing else: code shows the card, no model makes a new one. */
+export function onlyFile3d(text: string, card: Pick<Model3dCard, 'files'>): boolean {
+  if (!asksFile3d(text)) return false;
+  const words = String(text).toLowerCase().replace(/['’]/g, '').match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (!words.every((w) => FILLER.test(w))) return false;
+  const formats = words.filter((w) => /^(?:stl|glb|3mf|step)$/.test(w));
+  return formats.every((f) => card.files.some((x) => x.format === f));
+}
+
+export const fileAnswer3d = (card: Model3dCard, size: string, dutch: boolean) =>
+  dutch
+    ? `Hier is ${card.name} versie ${card.version} (${size}). De kaart hieronder heeft de 3D-weergave en de downloads (${card.files.map((f) => f.format.toUpperCase()).join(', ')}).`
+    : `Here is ${card.name} version ${card.version} (${size}). The card below has the 3D view and the downloads (${card.files.map((f) => f.format.toUpperCase()).join(', ')}).`;
+
+type Box = { name: string; bboxMin?: readonly number[]; bboxMax?: readonly number[] };
+/**
+ * R161: "body = box(…)" and then "bucket = body | cut(hole)": Sculta exports both names, so the file held the block twice
+ * and the uncut one filled the hole. A part that a later line builds on, and whose box holds or is held by the result, is
+ * a helper: its name gets the underscore that hides it. Undefined: nothing to hide.
+ */
+export function hideHelpers(script: string, parts: readonly Box[]): string | undefined {
+  const lines = script.split('\n').map((l) => l.replace(/#.*$/, ''));
+  const inside = (a: Box, b: Box) =>
+    !!a.bboxMin && !!a.bboxMax && !!b.bboxMin && !!b.bboxMax && [0, 1, 2].every((i) => a.bboxMin![i] >= b.bboxMin![i] - 1e-4 && a.bboxMax![i] <= b.bboxMax![i] + 1e-4);
+  let out = script;
+  let shown = parts.length;
+  for (const p of parts) {
+    if (shown < 2 || !/^[A-Za-z]\w*$/.test(p.name) || new RegExp(`\\b_${p.name}\\b`).test(script)) continue;
+    // The result starts from this part ("bucket = body | …", "bucket = body"): only naming it (a lid placed on it) is no reason.
+    const from = new RegExp(`^\\s*([A-Za-z]\\w*)\\s*=\\s*\\(*\\s*${p.name}\\s*(?:[|+&-]|\\)|$)`);
+    const next = lines.map((l) => from.exec(l)?.[1]).filter((n) => n && n !== p.name);
+    if (!next.some((n) => parts.some((q) => q.name === n && (inside(p, q) || inside(q, p))))) continue;
+    out = out.replace(new RegExp(`(?<![\\w."'])${p.name}\\b`, 'g'), `_${p.name}`);
+    shown--;
+  }
+  return out === script ? undefined : out;
+}
+
+/**
+ * R161: the last whole Sculta script an answer wrote as text ("Call make_3d_model with the script above"), and a name for
+ * the model. Undefined when there is none.
+ */
+export function scriptInText(text: string): { script: string; name: string } | undefined {
+  const blocks = [...String(text ?? '').matchAll(/```([\w-]*)[^\n]*\n([\s\S]*?)```/g)]
+    .filter((m) => /^(?:sculta)?$/i.test(m[1]) || /^\s*units\(/m.test(m[2]))
+    .map((m) => m[2].trim())
+    .filter((s) => /^\s*[A-Za-z_]\w*\s*=/m.test(s) && /\b(?:box|cyl|sphere|cone|torus|tube|extrude|revolve|loft|sweep)\s*\(/.test(s));
+  const script = blocks[blocks.length - 1];
+  if (!script) return undefined;
+  const names = [...script.matchAll(/^([A-Za-z]\w*)\s*=(?!=)/gm)].map((m) => m[1]);
+  return { script, name: names[names.length - 1] ?? 'model' };
+}

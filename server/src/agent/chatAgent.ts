@@ -34,7 +34,7 @@ import { TodoList, todoTool } from './todo.js';
 import { cleanPrompt, shows, strayThing } from './promptClean.js';
 import { asksUser, falseClaims, loraCounts, loraNextStep, ONLINE_LORA_TOOLS, readWishes, saysCannot, unclearStyle, WishGuard, wishLines, wishNote } from './wishes.js';
 import { DIAGNOSE_AND_FIX, doneWhat, SUPERVISOR_IDLE_MS, supervise, supervisorLine, supervisorModels, supervisorPush, todoContractOk, type SupervisorVerdict } from './supervisor.js';
-import { chatRules, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
+import { chatRules, FORMAT_GUIDE, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
 import { askedLook, bestPref, chosenLook, isDisliked, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
 import { askAfterPictures, askAnswer, onlyTheAnswer, prefFromVote, reasonWords, voteNote, WHY_QUESTION, whyButtons } from './pictureVotes.js';
 import {
@@ -1149,6 +1149,9 @@ export function promptBlocks(text: string): string[] {
 export function systemPrompt(chat: Chat, ctx: TurnContext, plan: Plan, pictureNote: string, chatPictures: ChatPicture[] = [], helperNotes = '', small = false): string {
   // Brief 19: the behaviour rules — the short numbered ones for a small local model, the full ones otherwise.
   const parts = [chatRules(small)];
+  // R155: the layout guide for an answer a person reads in the chat; not when the answer is picture prompts. It comes
+  // before the mode, the skills and the memory, which all win where the user wants another format.
+  if (plan.action !== 'images') parts.push(FORMAT_GUIDE);
   if (chatPictures.length)
     parts.push(
       `Pictures made earlier in this chat (refer to them by number; "all of them" = all ${chatPictures.length}):

@@ -89,27 +89,69 @@ function tidyTable(lines: string[]): string[] {
   return [line(full[0]), `| ${sep.map((c, i) => (c.startsWith(':') && c.endsWith(':') ? `:${'-'.repeat(Math.max(1, w[i] - 2))}:` : c.endsWith(':') ? `${'-'.repeat(Math.max(1, w[i] - 1))}:` : '-'.repeat(w[i]))).join(' | ')} |`, ...full.slice(1).map(line)];
 }
 
-/** Tidy lists and tables in markdown text (outside code blocks). */
-export function tidyMarkdown(text: string): string {
+const FENCE = /^\s*(`{3,}|~{3,})/;
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+
+/**
+ * R155: an answer a small model put in bold as a whole ("**Sure! Here is … done.**", or every line on its own) is
+ * plain text again. Only when ALL prose is bold from its start to its end; code blocks are never touched.
+ */
+function unboldAll(lines: string[], inCode: boolean[]): string[] {
+  const prose = lines.map((l, i) => (inCode[i] || !l.trim() ? -1 : i)).filter((i) => i >= 0);
+  if (!prose.length) return lines;
+  const first = prose[0];
+  const last = prose[prose.length - 1];
+  const joined = prose.map((i) => lines[i].trim()).join('\n');
+  const marks = joined.split('**').length - 1;
+  // One bold span over the whole answer (bold cannot cross paragraphs, so the ** even show as stars there).
+  if (marks === 2 && /^\*\*(?!\*)/.test(joined) && /[^*]\*\*$/.test(joined) && (prose.length > 1 || joined.length >= 60)) {
+    return lines.map((l, i) => (i === first && i === last ? l.replace('**', '').replace(/\*\*(\s*)$/, '$1') : i === first ? l.replace('**', '') : i === last ? l.replace(/\*\*(\s*)$/, '$1') : l));
+  }
+  // Every prose line bold on its own (three or more lines).
+  const bold = (l: string) => /^\*\*(?!\*)[\s\S]*[^*\s]\*\*$/.test(l.trim()) && l.split('**').length === 3;
+  if (prose.length >= 3 && prose.every((i) => bold(lines[i]))) return lines.map((l, i) => (prose.includes(i) ? l.replace(/^(\s*)\*\*/, '$1').replace(/\*\*(\s*)$/, '$1') : l));
+  return lines;
+}
+
+/**
+ * Tidy lists and tables in markdown text (outside code blocks). R155 also mends the layout mistakes small models make:
+ * "##Title" (a heading without its space), a table glued to the line above (it then shows as plain text), an answer
+ * that is bold as a whole, and — when the text is final (`closeFences`, the default; off while it streams) — a code
+ * block that never closes. Text inside code is never changed. Callouts ("> [!NOTE]") and task lists pass unchanged.
+ */
+export function tidyMarkdown(text: string, opts: { closeFences?: boolean } = {}): string {
   const lines = text.split('\n');
   const out: string[] = [];
-  let fence = false;
+  const inCode: boolean[] = [];
+  const push = (l: string, code: boolean) => {
+    out.push(l);
+    inCode.push(code);
+  };
+  let fence = '';
   for (let i = 0; i < lines.length; ) {
     const l = lines[i];
-    if (/^\s*```/.test(l)) {
-      fence = !fence;
-      out.push(l);
+    const f = FENCE.exec(l)?.[1];
+    // A fence closes only with the same character, at least as long, and nothing after it.
+    if (f && (!fence || (f[0] === fence[0] && f.length >= fence.length && /^\s*[`~]+\s*$/.test(l)))) {
+      fence = fence ? '' : f;
+      push(l, true);
       i++;
       continue;
     }
     if (fence) {
-      out.push(l);
+      push(l, true);
       i++;
       continue;
     }
-    const kind = NUMBERED.test(l) ? 'n' : BULLET.test(l) ? 'b' : /^\s*\|.*\|\s*$/.test(l) ? 't' : '';
+    // "##Title" → "## Title" (two to six #, then a letter or digit; "#1" and "#hashtag" are no headings).
+    if (/^#{2,6}[\p{L}\p{N}]/u.test(l)) {
+      push(l.replace(/^(#{2,6})/, '$1 '), false);
+      i++;
+      continue;
+    }
+    const kind = NUMBERED.test(l) ? 'n' : BULLET.test(l) ? 'b' : TABLE_ROW.test(l) ? 't' : '';
     if (!kind) {
-      out.push(l);
+      push(l, false);
       i++;
       continue;
     }
@@ -118,13 +160,18 @@ export function tidyMarkdown(text: string): string {
     const block: string[] = [];
     while (j < lines.length) {
       const x = lines[j];
-      const same = kind === 'n' ? NUMBERED.test(x) : kind === 'b' ? BULLET.test(x) : /^\s*\|.*\|\s*$/.test(x);
+      const same = kind === 'n' ? NUMBERED.test(x) : kind === 'b' ? BULLET.test(x) : TABLE_ROW.test(x);
       if (!same || (kind !== 't' && (x.match(/^\s*/) ?? [''])[0] !== indent)) break;
       block.push(x);
       j++;
     }
-    out.push(...(kind === 't' ? (block.length >= 2 ? tidyTable(block) : block) : tidyList(block, kind === 'n')));
+    // A real table (its second row is the --- row) right under a line of text: an empty line first, or it is text.
+    const prev = out[out.length - 1];
+    if (kind === 't' && block.length >= 2 && !indent && cells(block[1]).every((c) => SEP_CELL.test(c)) && prev !== undefined && prev.trim() && !TABLE_ROW.test(prev) && !inCode[inCode.length - 1]) push('', false);
+    for (const x of kind === 't' ? (block.length >= 2 ? tidyTable(block) : block) : tidyList(block, kind === 'n')) push(x, false);
     i = j;
   }
-  return out.join('\n');
+  // A code block still open at the end of a final answer: closed, so the text after it is not swallowed next time.
+  if (fence && opts.closeFences !== false) push(fence[0].repeat(fence.length), true);
+  return unboldAll(out, inCode).join('\n');
 }

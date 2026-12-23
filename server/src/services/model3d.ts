@@ -51,6 +51,8 @@ export type ScultaResult =
       files: Partial<Record<Model3dFormat, Buffer>>;
       preview?: Buffer;
       ms: number;
+      /** R160: Sculta's NOTE lines on stderr (e.g. consumed helper parts that were exported too). */
+      notes?: string[];
     }
   | {
       ok: false;
@@ -436,7 +438,8 @@ export async function runSculta(o: {
     const { parts, size } = partsOf(j);
     const warnings = Array.isArray(j.warnings) ? j.warnings.map((w) => (typeof w === 'string' ? w : JSON.stringify(w)).slice(0, 300)).slice(0, 12) : [];
     if (j.boolean_approximate === true) warnings.push('A boolean was approximated: check the joins.');
-    return { ok: true, parts, warnings, unit: scriptUnit(script), size, files, ...(preview && { preview }), ms: Date.now() - t0 };
+    const notes = r.err.split('\n').map((l) => l.trim()).filter((l) => /^NOTE\b/i.test(l)).slice(0, 8);
+    return { ok: true, parts, warnings, unit: scriptUnit(script), size, files, ...(preview && { preview }), ms: Date.now() - t0, ...(notes.length && { notes }) };
   } finally {
     free();
     rmSync(dir, { recursive: true, force: true });

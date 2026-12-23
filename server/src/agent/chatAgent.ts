@@ -5585,6 +5585,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         directorNext = false;
         let gpuGone = '';
+        // R160: make_3d_model was called again after its tries were used up: this turn stops offering it.
+        if (t3d?.spent() && toolByName.has('make_3d_model')) {
+          tools = tools.filter((t) => t !== t3d);
+          toolByName.delete('make_3d_model');
+        }
         // Room to work: many local models ship with an 8k window, which a chat with tools (whole files as arguments)
         // fills up — the output is then cut off mid tool call. 32k fits a 9B model on a 16 GB card.
         const req: ChatRequest = {

@@ -1,0 +1,813 @@
+// R160: small models build a 3D model from simple blocks; code writes the Sculta script. Measured on the server: 9B-30B
+// models writing Sculta failed on PLACEMENT (centres, moves, rotations; holes went up instead of through), while the same
+// models giving JSON with x / y / z as [start, end] got the plate, the size and two through holes right on the first try.
+// So make_3d_model also takes `parts`, `holes` and `cuts`: this module reads them (messy input from weak models is the
+// normal case: "80 mm", {min,max}, one number, a JSON string), checks them by code with one concrete line per problem
+// (floating parts, holes through nothing, unit slips, a size off by a clear factor…), fixes what is safe to fix (start >
+// end, faces that only touch get 0.2 mm overlap, mirror copies) and writes a readable Sculta script with clear part names.
+// It never throws on bad input: it returns a text the model can act on.
+import type { Measure } from './measurements.js';
+import { sizeTolerance } from './measurements.js';
+
+export type Axis = 'x' | 'y' | 'z';
+export type Shape = 'box' | 'rounded_box' | 'cylinder' | 'cone' | 'sphere' | 'tube';
+export type Range = [number, number];
+export const SHAPES: readonly Shape[] = ['box', 'rounded_box', 'cylinder', 'cone', 'sphere', 'tube'];
+const AXES: readonly Axis[] = ['x', 'y', 'z'];
+
+export interface BlockPart {
+  name: string;
+  shape: Shape;
+  x: Range;
+  y: Range;
+  z: Range;
+  /** cylinder / cone / tube: the direction of its length. */
+  axis?: Axis;
+  /** tube: the wall thickness. */
+  wall?: number;
+  /** rounded_box: the edge radius. */
+  radius?: number;
+  /** cone: the diameter at its tip (0 = a point), and which end of its axis range the tip is at (default end). */
+  tip_diameter?: number;
+  tip?: 'start' | 'end';
+  /** 0..1 each. */
+  color?: [number, number, number];
+  /** A slant in degrees about one axis (turned about its own middle). */
+  slant?: { axis: Axis; deg: number };
+  /** Its own object (a lid next to a box): exported apart, never "floating". */
+  separate?: boolean;
+}
+
+export interface BlockHole {
+  name: string;
+  axis: Axis;
+  x: number;
+  y: number;
+  z: number;
+  diameter: number;
+  /** A blind hole this deep, from the face nearest its point. */
+  depth?: number;
+  /** The top diameter of a countersink at the face nearest its point. */
+  countersink?: number;
+}
+
+export interface Blocks {
+  parts: BlockPart[];
+  holes: BlockHole[];
+  cuts: BlockPart[];
+  mirror?: Axis;
+}
+
+export const MAX_PARTS = 60;
+/** Faces this close count as touching (closed by code); farther apart a part floats. */
+const TOUCH_GAP = 0.5;
+const OVERLAP = 0.2;
+
+// ---- Reading messy arguments ---------------------------------------------------------------------------------------
+
+const UNIT_MM: Record<string, number> = { mm: 1, cm: 10, m: 1000, in: 25.4, inch: 25.4, inches: 25.4, '"': 25.4 };
+
+/** A length in mm from a number or a string ("80", "80 mm", "8 cm", "-12,5mm"); undefined when it is none. */
+export function toMm(v: unknown): number | undefined {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v !== 'string') return undefined;
+  const m = /^\s*([-+]?\d+(?:[.,]\d+)?|[-+]?[.,]\d+)\s*(mm|cm|m|inch(?:es)?|in|")?\s*$/i.exec(v);
+  if (!m) return undefined;
+  const n = Number(m[1].replace(',', '.'));
+  return Number.isFinite(n) ? n * UNIT_MM[(m[2] ?? 'mm').toLowerCase()] : undefined;
+}
+
+const r3 = (n: number) => Math.round(n * 1000) / 1000;
+/** A number as the script writes it (at most 3 decimals, no trailing zeros, no -0). */
+export const fmt = (n: number) => {
+  const v = r3(n);
+  return String(Object.is(v, -0) ? 0 : v);
+};
+
+const parseJson = (s: string): unknown => {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return undefined;
+  }
+};
+
+type RangeRead = { range: Range; note?: string } | { error: string };
+
+/**
+ * A [start, end] range from what a weak model sends: [0, 80], ["0", "80 mm"], {min, max} / {start, end} / {from, to},
+ * "0-80", "0 to 80", "[0, 80]", or one number (a size centred at 0, said in a note). start > end is swapped silently.
+ */
+export function toRange(v: unknown, what: string): RangeRead {
+  let x = v;
+  if (typeof x === 'string') {
+    const t = x.trim();
+    if (/^[[{]/.test(t)) x = parseJson(t) ?? t;
+    else {
+      const m = /^\s*([-+]?[\d.,]+\s*[a-z"]*)\s*(?:to|tot|\.\.\.?|…|,|;|–|—|\s-\s|(?<=\d)-(?=[\d+-]))\s*([-+]?[\d.,]+\s*[a-z"]*)\s*$/i.exec(t);
+      if (m) x = [m[1], m[2]];
+    }
+  }
+  if (x && typeof x === 'object' && !Array.isArray(x)) {
+    const o = x as Record<string, unknown>;
+    const lo = o.min ?? o.start ?? o.from ?? o.lo ?? o.low ?? o.begin ?? o['0'];
+    const hi = o.max ?? o.end ?? o.to ?? o.hi ?? o.high ?? o['1'];
+    if (lo !== undefined && hi !== undefined) x = [lo, hi];
+    else {
+      const c = toMm(o.center ?? o.centre ?? o.mid ?? o.middle);
+      const s = toMm(o.size ?? o.length ?? o.width);
+      if (c !== undefined && s !== undefined) x = [c - Math.abs(s) / 2, c + Math.abs(s) / 2];
+    }
+  }
+  if (Array.isArray(x)) {
+    if (x.length === 1) x = x[0];
+    else if (x.length >= 2) {
+      const a = toMm(x[0]);
+      const b = toMm(x[1]);
+      if (a === undefined || b === undefined) return { error: `${what} must be two numbers [start, end] in mm, got ${JSON.stringify(v).slice(0, 60)}` };
+      if (a === b) return { error: `${what} starts and ends at ${fmt(a)}: give it a size, [start, end] with start < end` };
+      return { range: a < b ? [a, b] : [b, a] };
+    }
+  }
+  const one = toMm(x);
+  if (one !== undefined && one !== 0) {
+    const h = Math.abs(one) / 2;
+    return { range: [-h, h], note: `${what} was one number (${fmt(one)}): taken as a size centred at 0, [${fmt(-h)}, ${fmt(h)}]` };
+  }
+  if (v === undefined || v === null || v === '') return { error: `${what} is missing: give [start, end] in mm` };
+  return { error: `${what} must be [start, end] in mm, got ${JSON.stringify(v).slice(0, 60)}` };
+}
+
+const SHAPE_ALIAS: Record<string, Shape> = {
+  box: 'box', cube: 'box', cuboid: 'box', block: 'box', plate: 'box', board: 'box', slab: 'box', rect: 'box', rectangle: 'box', bar: 'box', beam: 'box', wall: 'box',
+  rounded_box: 'rounded_box', roundedbox: 'rounded_box', rounded: 'rounded_box', round_box: 'rounded_box', rounded_cube: 'rounded_box', rounded_rectangle: 'rounded_box', fillet_box: 'rounded_box',
+  cylinder: 'cylinder', cyl: 'cylinder', rod: 'cylinder', disc: 'cylinder', disk: 'cylinder', peg: 'cylinder', pin: 'cylinder', round: 'cylinder', post: 'cylinder', shaft: 'cylinder', dowel: 'cylinder',
+  cone: 'cone', taper: 'cone', tapered: 'cone', frustum: 'cone',
+  sphere: 'sphere', ball: 'sphere', ellipsoid: 'sphere', globe: 'sphere',
+  tube: 'tube', pipe: 'tube', ring: 'tube', hollow_cylinder: 'tube', sleeve: 'tube', bushing: 'tube',
+};
+const shapeOf = (v: unknown): Shape | 'hole' | undefined => {
+  const s = String(v ?? '').toLowerCase().trim().replace(/[\s-]+/g, '_');
+  if (/^(?:hole|bore|drill|drill_hole)$/.test(s)) return 'hole';
+  return SHAPE_ALIAS[s] ?? SHAPE_ALIAS[s.replace(/s$/, '')];
+};
+
+const axisOf = (v: unknown): Axis | undefined => {
+  const s = String(v ?? '').toLowerCase().trim();
+  if (s === 'x' || s === 'y' || s === 'z') return s;
+  if (/^(?:vertical|up|down|height|top|bottom|z[- ]?axis|top to bottom|up-?down)$/.test(s)) return 'z';
+  if (/^(?:front|back|depth|front to back|front-?back|y[- ]?axis|through)$/.test(s)) return 'y';
+  if (/^(?:left|right|width|side|sideways|left to right|left-?right|x[- ]?axis)$/.test(s)) return 'x';
+  return undefined;
+};
+
+const COLOURS: Record<string, [number, number, number]> = {
+  red: [0.8, 0.1, 0.1], green: [0.15, 0.6, 0.2], blue: [0.15, 0.3, 0.8], white: [0.95, 0.95, 0.95], black: [0.08, 0.08, 0.08], grey: [0.5, 0.5, 0.5], gray: [0.5, 0.5, 0.5],
+  yellow: [0.95, 0.8, 0.1], orange: [0.95, 0.5, 0.1], brown: [0.45, 0.28, 0.15], wood: [0.65, 0.45, 0.25], silver: [0.75, 0.75, 0.78], gold: [0.85, 0.65, 0.2],
+  pink: [0.95, 0.55, 0.7], purple: [0.5, 0.2, 0.6], beige: [0.85, 0.78, 0.62], terracotta: [0.72, 0.36, 0.24],
+};
+const colourOf = (v: unknown): [number, number, number] | undefined => {
+  if (v === undefined || v === null || v === '') return undefined;
+  let c: unknown = v;
+  if (typeof c === 'string') {
+    const s = c.trim().toLowerCase();
+    if (COLOURS[s]) return COLOURS[s];
+    const hex = /^#?([0-9a-f]{6})$/.exec(s);
+    if (hex) return [0, 2, 4].map((i) => r3(parseInt(hex[1].slice(i, i + 2), 16) / 255)) as [number, number, number];
+    c = s.startsWith('[') || s.startsWith('(') ? parseJson(s.replace(/^\(/, '[').replace(/\)$/, ']')) : s.split(/[\s,]+/);
+  }
+  if (Array.isArray(c) && c.length >= 3) {
+    const n = c.slice(0, 3).map((x) => Number(x));
+    if (n.every((x) => Number.isFinite(x) && x >= 0)) {
+      const k = n.some((x) => x > 1) ? 255 : 1;
+      return n.map((x) => r3(Math.min(1, x / k))) as [number, number, number];
+    }
+  }
+  return undefined;
+};
+
+/** {axis, deg} from {axis, deg|degrees|angle}, a number (about slant_axis, default x) or "20 about y" / "x 20". */
+const slantOf = (v: unknown, axisHint: unknown): { axis: Axis; deg: number } | undefined => {
+  if (v === undefined || v === null || v === '' || v === 0 || v === false) return undefined;
+  if (typeof v === 'object' && !Array.isArray(v)) {
+    const o = v as Record<string, unknown>;
+    const deg = Number(o.deg ?? o.degrees ?? o.angle ?? o.value);
+    const axis = axisOf(o.axis ?? o.about ?? axisHint) ?? 'x';
+    return Number.isFinite(deg) && deg !== 0 ? { axis, deg } : undefined;
+  }
+  if (typeof v === 'string') {
+    const deg = Number(/[-+]?\d+(?:\.\d+)?/.exec(v)?.[0]);
+    const axis = axisOf(/\b([xyz])\b/i.exec(v)?.[1]) ?? axisOf(axisHint) ?? 'x';
+    return Number.isFinite(deg) && deg !== 0 ? { axis, deg } : undefined;
+  }
+  const deg = Number(v);
+  return Number.isFinite(deg) && deg !== 0 ? { axis: axisOf(axisHint) ?? 'x', deg } : undefined;
+};
+
+/** A name as the script uses it ("Hook arm!" → hook_arm). */
+export const identOf = (v: unknown, fallback: string) => {
+  const s = String(v ?? '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 30)
+    .replace(/_+$/, '');
+  return !s ? fallback : /^\d/.test(s) ? `p_${s}` : s;
+};
+
+/** A list from an array, a JSON string of one, or one object. */
+const listOf = (v: unknown): { list: unknown[] } | { error: string } => {
+  if (v === undefined || v === null || v === '') return { list: [] };
+  // The argument check wraps a string in a list for an array parameter: ["[{...}]"].
+  let x: unknown = Array.isArray(v) && v.length === 1 && typeof v[0] === 'string' && /^\s*[[{]/.test(v[0]) ? v[0] : v;
+  if (typeof x === 'string') {
+    const t = x.trim();
+    x = parseJson(t) ?? parseJson(t.replace(/'/g, '"'));
+    if (x === undefined) return { error: `could not read it as JSON (${t.slice(0, 60)}…)` };
+  }
+  if (Array.isArray(x)) return { list: x };
+  if (x && typeof x === 'object') {
+    const o = x as Record<string, unknown>;
+    // {"plate": {...}, "arm": {...}}: named entries.
+    if (!('shape' in o) && !('x' in o) && !('axis' in o) && !('parts' in o) && Object.values(o).every((e) => e && typeof e === 'object' && !Array.isArray(e)))
+      return { list: Object.entries(o).map(([k, e]) => ({ name: k, ...(e as object) })) };
+    return { list: [o] };
+  }
+  return { error: 'it must be a list of objects' };
+};
+
+/** Does the call give blocks (parts / holes / cuts) at all? */
+export function hasBlocks(a: Record<string, unknown>): boolean {
+  const given = (v: unknown) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length);
+  return given(a.parts) || given(a.holes) || given(a.cuts) || given(a.blocks);
+}
+
+type PartRead = { part: BlockPart; asCut?: boolean } | { error: string };
+
+function readPart(raw: unknown, i: number, kind: 'part' | 'cut', notes: string[]): PartRead {
+  const label = `${kind} ${i + 1}`;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: `${label} must be an object like {"name":"plate","shape":"box","x":[-15,15],"y":[0,5],"z":[0,80]}` };
+  const o = raw as Record<string, unknown>;
+  const name = identOf(o.name ?? o.id ?? o.label, `${kind}_${i + 1}`);
+  const who = `${kind} ${name}`;
+  const shapeRaw = o.shape ?? o.type ?? o.kind ?? 'box';
+  const shape = shapeOf(shapeRaw);
+  if (!shape) return { error: `${who}: shape "${String(shapeRaw).slice(0, 30)}" is not known; use one of ${SHAPES.join(', ')}` };
+  // x/y/z from ranges, or from a size + a centre ("size":[30,5,80], "center":[0,2.5,40]).
+  const size = Array.isArray(o.size) ? o.size : Array.isArray(o.dimensions) ? o.dimensions : undefined;
+  const at = Array.isArray(o.center) ? o.center : Array.isArray(o.centre) ? o.centre : Array.isArray(o.position) ? o.position : Array.isArray(o.at) ? o.at : undefined;
+  const ranges: Partial<Record<Axis, Range>> = {};
+  for (const [n, ax] of AXES.entries()) {
+    let v = o[ax] ?? o[ax.toUpperCase()];
+    if (v === undefined && size && size.length >= 3) {
+      const s = toMm(size[n]);
+      const c = at && at.length >= 3 ? toMm(at[n]) : 0;
+      if (s !== undefined && c !== undefined) v = [c - Math.abs(s) / 2, c + Math.abs(s) / 2];
+    }
+    const r = toRange(v, `${who} ${ax}`);
+    if ('error' in r) return { error: r.error };
+    if (r.note) notes.push(r.note);
+    ranges[ax] = r.range;
+  }
+  const part: BlockPart = { name, shape: shape === 'hole' ? 'cylinder' : shape, x: ranges.x!, y: ranges.y!, z: ranges.z! };
+  if (part.shape === 'cylinder' || part.shape === 'cone' || part.shape === 'tube') {
+    const given = axisOf(o.axis ?? o.direction ?? o.along);
+    // No axis: the side whose two other sides are most alike (a round cross-section).
+    const sz = AXES.map((a) => part[a][1] - part[a][0]);
+    const guess = AXES.map((a, n) => ({ a, d: Math.abs(sz[(n + 1) % 3] - sz[(n + 2) % 3]) / Math.max(sz[(n + 1) % 3], sz[(n + 2) % 3]) })).sort((p, q) => p.d - q.d)[0].a;
+    part.axis = given ?? guess;
+  }
+  if (part.shape === 'tube') {
+    const w = toMm(o.wall ?? o.thickness ?? o.wall_thickness);
+    if (w !== undefined && w > 0) part.wall = w;
+  }
+  if (part.shape === 'rounded_box') {
+    const rr = toMm(o.radius ?? o.r ?? o.round ?? o.fillet);
+    if (rr !== undefined && rr > 0) part.radius = rr;
+  }
+  if (part.shape === 'cone') {
+    const t = toMm(o.tip_diameter ?? o.top_diameter ?? o.end_diameter);
+    if (t !== undefined && t >= 0) part.tip_diameter = t;
+    if (/^(?:start|bottom|begin|low|down)$/i.test(String(o.tip ?? o.narrow ?? ''))) part.tip = 'start';
+  }
+  const colourRaw = o.colour ?? o.color;
+  const colour = colourOf(colourRaw);
+  if (colour) part.color = colour;
+  else if (colourRaw !== undefined && colourRaw !== null && colourRaw !== '') notes.push(`${who}: colour "${String(colourRaw).slice(0, 20)}" not known, left out`);
+  const slant = slantOf(o.slant ?? o.tilt ?? o.rotate ?? o.rotation, o.slant_axis ?? o.tilt_axis);
+  if (slant) part.slant = slant;
+  if (kind === 'part' && (o.separate === true || o.separate === 'true' || o.loose === true)) part.separate = true;
+  const asCut = kind === 'part' && (shape === 'hole' || o.cut === true || o.subtract === true || o.remove === true || o.negative === true);
+  return { part, ...(asCut && { asCut }) };
+}
+
+function readHole(raw: unknown, i: number, notes: string[]): { hole: BlockHole } | { error: string } {
+  const label = `hole ${i + 1}`;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { error: `${label} must be an object like {"axis":"y","x":0,"y":2,"z":70,"diameter":5}` };
+  const o = raw as Record<string, unknown>;
+  const name = identOf(o.name, `hole_${i + 1}`);
+  const pt: Partial<Record<Axis, number>> = {};
+  for (const ax of AXES) {
+    const v = o[ax] ?? o[ax.toUpperCase()];
+    if (v === undefined || v === null || v === '') continue;
+    const one = toMm(v);
+    if (one !== undefined) pt[ax] = one;
+    else {
+      // A range: its middle.
+      const r = toRange(v, `${label} ${ax}`);
+      if ('error' in r) return { error: `${label} ${ax} must be one number (the middle of the hole), got ${JSON.stringify(v).slice(0, 40)}` };
+      pt[ax] = (r.range[0] + r.range[1]) / 2;
+    }
+  }
+  let axis = axisOf(o.axis ?? o.direction ?? o.along);
+  const missing = AXES.filter((a) => pt[a] === undefined);
+  // No axis but one coordinate left out: that is the way it goes.
+  if (!axis && missing.length === 1) axis = missing[0];
+  if (!axis) return { error: `${label}: give axis x, y or z (y = from front to back, z = from top to bottom, x = from left to right)` };
+  for (const a of missing) if (a !== axis) return { error: `${label}: give its middle point (x, y and z in mm; ${a} is missing)` };
+  const dRaw = o.diameter ?? o.d ?? o.size ?? o.width;
+  let d = toMm(dRaw);
+  if (d === undefined) {
+    const rr = toMm(o.radius ?? o.r);
+    if (rr !== undefined) d = rr * 2;
+  }
+  if (d === undefined && typeof dRaw === 'string') {
+    const m = /^\s*M(\d+(?:\.\d+)?)\s*$/i.exec(dRaw);
+    if (m) {
+      d = Number(m[1]) + 0.4;
+      notes.push(`${label} ${dRaw}: made ${fmt(d)} mm (screw clearance)`);
+    }
+  }
+  if (d === undefined || d <= 0) return { error: `${label}: give its diameter in mm (e.g. "diameter": 5)` };
+  const hole: BlockHole = { name, axis, x: pt.x ?? 0, y: pt.y ?? 0, z: pt.z ?? 0, diameter: Math.abs(d) };
+  const depth = toMm(o.depth ?? o.deep);
+  if (depth !== undefined && depth > 0) hole.depth = depth;
+  const cs = o.countersink ?? o.countersunk ?? o.csk;
+  if (cs === true || cs === 'true' || cs === 'yes') hole.countersink = r3(hole.diameter * 2);
+  else {
+    const c = toMm(cs);
+    if (c !== undefined && c > hole.diameter) hole.countersink = c;
+    else if (c !== undefined && c > 0) notes.push(`${label}: countersink ${fmt(c)} is not wider than the hole, left out`);
+  }
+  return { hole };
+}
+
+export type BlocksRead = { ok: true; blocks: Blocks; notes: string[] } | { ok: false; text: string };
+
+/** The blocks of a call, normalised (names unique, ranges ordered, mm), or one clear text why not. */
+export function readBlocks(a: Record<string, unknown>): BlocksRead {
+  const notes: string[] = [];
+  let src: Record<string, unknown> = a;
+  // {"blocks": {...}} or {"blocks": "<json>"}: one level deeper.
+  if (a.blocks !== undefined && a.parts === undefined) {
+    const b = typeof a.blocks === 'string' ? parseJson(a.blocks) : a.blocks;
+    if (b && typeof b === 'object' && !Array.isArray(b)) src = { ...a, ...(b as object) };
+    else if (Array.isArray(b)) src = { ...a, parts: b };
+  }
+  const errors: string[] = [];
+  const lists: Record<'parts' | 'holes' | 'cuts', unknown[]> = { parts: [], holes: [], cuts: [] };
+  for (const key of ['parts', 'holes', 'cuts'] as const) {
+    const l = listOf(src[key]);
+    if ('error' in l) errors.push(`"${key}": ${l.error}`);
+    else lists[key] = l.list;
+  }
+  // A whole blocks object given as the parts string.
+  const inner = lists.parts.length === 1 ? (lists.parts[0] as Record<string, unknown> | null) : null;
+  if (inner && typeof inner === 'object' && Array.isArray(inner.parts)) {
+    lists.parts = inner.parts as unknown[];
+    if (!lists.holes.length && Array.isArray(inner.holes)) lists.holes = inner.holes;
+    if (!lists.cuts.length && Array.isArray(inner.cuts)) lists.cuts = inner.cuts;
+    if (src.mirror === undefined && inner.mirror !== undefined) src = { ...src, mirror: inner.mirror };
+  }
+  if (errors.length) return { ok: false, text: errors.join('\n') };
+  if (lists.parts.length > MAX_PARTS * 2) return { ok: false, text: `${lists.parts.length} parts: at most ${MAX_PARTS}. Merge small parts into bigger blocks.` };
+  const parts: BlockPart[] = [];
+  const cuts: BlockPart[] = [];
+  const holes: BlockHole[] = [];
+  lists.parts.forEach((p, i) => {
+    const r = readPart(p, i, 'part', notes);
+    if ('error' in r) errors.push(r.error);
+    else (r.asCut ? cuts : parts).push(r.part);
+  });
+  lists.cuts.forEach((p, i) => {
+    const r = readPart(p, i, 'cut', notes);
+    if ('error' in r) errors.push(r.error);
+    else cuts.push(r.part);
+  });
+  lists.holes.forEach((h, i) => {
+    const r = readHole(h, i, notes);
+    if ('error' in r) errors.push(r.error);
+    else holes.push(r.hole);
+  });
+  if (errors.length) return { ok: false, text: errors.slice(0, 12).join('\n') };
+  if (!parts.length) return { ok: false, text: 'Give at least one part in "parts" (holes and cuts only remove).' };
+  // Unique names (the script needs them): plate, plate_2…
+  const seen = new Set<string>();
+  for (const p of [...parts, ...cuts, ...holes]) {
+    let n = p.name;
+    for (let i = 2; seen.has(n); i++) n = `${p.name}_${i}`;
+    p.name = n;
+    seen.add(n);
+  }
+  const m = src.mirror;
+  const mirror = m === true || m === 'true' ? 'x' : axisOf(Array.isArray(m) ? m[0] : m);
+  if (m !== undefined && m !== null && m !== '' && m !== false && m !== 'none' && !mirror) notes.push(`mirror "${String(m).slice(0, 10)}" not understood (use "x"), left out`);
+  return { ok: true, blocks: { parts, holes, cuts, ...(mirror && { mirror }) }, notes };
+}
+
+// ---- Geometry checks -----------------------------------------------------------------------------------------------
+
+const idx = (a: Axis) => (a === 'x' ? 0 : a === 'y' ? 1 : 2);
+const sizeOf = (p: Pick<BlockPart, Axis>, a: Axis) => p[a][1] - p[a][0];
+const vol = (p: BlockPart) => sizeOf(p, 'x') * sizeOf(p, 'y') * sizeOf(p, 'z');
+/** Positive: the gap between two boxes along an axis; negative: how deep they overlap; 0: they touch. */
+const gapOn = (p: Pick<BlockPart, Axis>, q: Pick<BlockPart, Axis>, a: Axis) => Math.max(p[a][0], q[a][0]) - Math.min(p[a][1], q[a][1]);
+const mirrorRange = (r: Range): Range => [-r[1], -r[0]];
+
+/** The mirror copies made by code (a part that is already the same on both sides gets none). */
+export function expandMirror(b: Blocks): Blocks {
+  const ax = b.mirror;
+  if (!ax) return b;
+  const flip = (p: BlockPart): BlockPart[] => {
+    if (Math.abs(p[ax][0] + p[ax][1]) < 0.01) return [];
+    const q: BlockPart = { ...p, name: `${p.name}_mirror`, [ax]: mirrorRange(p[ax]) };
+    if (p.shape === 'cone' && p.axis === ax) q.tip = p.tip === 'start' ? 'end' : 'start';
+    if (p.slant && p.slant.axis !== ax) q.slant = { axis: p.slant.axis, deg: -p.slant.deg };
+    return [q];
+  };
+  return {
+    parts: b.parts.flatMap((p) => [p, ...flip(p)]),
+    cuts: b.cuts.flatMap((p) => [p, ...flip(p)]),
+    holes: b.holes.flatMap((h) => (Math.abs(h[ax]) < 0.01 ? [h] : [h, { ...h, name: `${h.name}_mirror`, [ax]: -h[ax] }])),
+  };
+}
+
+const ROUND_CROSS = new Set<Shape>(['cylinder', 'cone', 'tube', 'sphere']);
+
+/**
+ * Faces that only touch (or are a hair apart) get OVERLAP by code: the smaller part grows into the other (a round part
+ * is moved instead when the face is on its round side, so it stays round). Returns how many joints were closed.
+ */
+export function closeTouching(parts: BlockPart[]): number {
+  let closed = 0;
+  for (let i = 0; i < parts.length; i++)
+    for (let j = i + 1; j < parts.length; j++) {
+      const p = parts[i];
+      const q = parts[j];
+      if (!!p.separate !== !!q.separate) continue;
+      const g = AXES.map((a) => gapOn(p, q, a));
+      const touch = AXES.filter((_, n) => g[n] > -OVERLAP + 1e-9 && g[n] <= TOUCH_GAP);
+      const over = AXES.filter((_, n) => g[n] < -1e-9);
+      if (touch.length !== 1 || over.length !== 2) continue;
+      const a = touch[0];
+      const need = g[idx(a)] + OVERLAP;
+      const [small, big] = vol(p) <= vol(q) ? [p, q] : [q, p];
+      const below = small[a][0] < big[a][0];
+      const round = ROUND_CROSS.has(small.shape) && (small.shape === 'sphere' || small.axis !== a);
+      const d = below ? need : -need;
+      if (round) small[a] = [small[a][0] + d, small[a][1] + d];
+      else if (below) small[a] = [small[a][0], small[a][1] + need];
+      else small[a] = [small[a][0] - need, small[a][1]];
+      closed++;
+    }
+  return closed;
+}
+
+const near = (x: number, y: number) => Math.abs(x - y) <= 0.01;
+const inside = (v: number, r: Range) => v >= r[0] - 0.01 && v <= r[1] + 0.01;
+/** The bounding box of parts, [min, max] per axis. */
+export const boundsOf = (parts: readonly Pick<BlockPart, Axis>[]): Record<Axis, Range> =>
+  Object.fromEntries(AXES.map((a) => [a, [Math.min(...parts.map((p) => p[a][0])), Math.max(...parts.map((p) => p[a][1]))]])) as Record<Axis, Range>;
+
+/** The parts a hole along an axis through its point runs through. */
+const holeHits = (h: BlockHole, parts: readonly BlockPart[], axis: Axis = h.axis) => parts.filter((p) => AXES.every((a) => a === axis || inside(h[a], p[a])));
+
+const AXIS_WAY: Record<Axis, string> = { x: 'left to right', y: 'front to back', z: 'top to bottom' };
+const SIDE_WORD: Record<Axis, string> = { x: 'width (x)', y: 'depth (y)', z: 'height (z)' };
+
+/** The checks before running (on the expanded, closed blocks): one concrete line per problem; empty: fine. */
+export function blockProblems(b: Blocks, measures: readonly Measure[] = []): string[] {
+  const out: string[] = [];
+  const parts = b.parts;
+  if (parts.length > MAX_PARTS) return [`${parts.length} parts: at most ${MAX_PARTS}. Merge small parts into bigger blocks.`];
+  // 1. The size against the asked size: a unit slip (all 10× off), or one side off by a clear factor.
+  const box = boundsOf(parts);
+  // Blocks have fixed directions: width = x, depth = y, height = z, length = the longer of x and y.
+  const span = { x: sizeOf(box, 'x'), y: sizeOf(box, 'y'), z: sizeOf(box, 'z') };
+  const sized = {
+    checks: measures
+      .filter((ms) => ms.overall)
+      .map((ms) => {
+        const a: Axis = ms.kind === 'height' ? 'z' : ms.kind === 'width' ? 'x' : ms.kind === 'depth' ? 'y' : span.x >= span.y ? 'x' : 'y';
+        return { measure: ms, axis: a.toUpperCase(), made: span[a], ok: Math.abs(span[a] - ms.mm) <= sizeTolerance(ms.mm) };
+      }),
+  };
+  if (sized.checks.length) {
+    const ratios = sized.checks.map((c) => c.made / c.measure.mm);
+    const slip = [0.1, 0.01, 0.001, 10].find((f) => ratios.every((q) => Math.abs(q / f - 1) <= 0.15));
+    if (slip) {
+      const c = sized.checks[0];
+      out.push(
+        `Everything is ${slip < 1 ? `${fmt(1 / slip)}× too small` : `${fmt(slip)}× too big`} for the asked size: the ${c.measure.kind} is ${fmt(c.made)} mm but ${fmt(c.measure.mm)} mm was asked. All numbers are millimetres (8 cm = 80): ${slip < 1 ? `multiply every number by ${fmt(1 / slip)}` : `divide every number by ${fmt(slip)}`}.`,
+      );
+    } else {
+      const misses = sized.checks.filter((c) => !c.ok);
+      const c = misses[0];
+      const q = c ? c.made / c.measure.mm : 1;
+      if (misses.length === 1 && (q >= 1.5 || q <= 1 / 1.5)) {
+        const a = c.axis.toLowerCase() as Axis;
+        // The part(s) that set that side: the one reaching highest, and (not for the height) the one reaching lowest.
+        const top = [...parts].sort((p, r) => r[a][1] - p[a][1])[0];
+        const low = [...parts].sort((p, r) => p[a][0] - r[a][0])[0];
+        const setters = a === 'z' || top === low ? `${top.name} (${a} up to ${fmt(top[a][1])})` : `${low.name} (${a} from ${fmt(low[a][0])}) and ${top.name} (${a} up to ${fmt(top[a][1])})`;
+        out.push(`The ${SIDE_WORD[a]} is ${fmt(c.made)} mm but ${fmt(c.measure.mm)} mm was asked (${q > 1 ? `${fmt(q)}× too big` : `${fmt(1 / q)}× too small`}): that side is set by ${setters}.`);
+      }
+    }
+  }
+  // 2. Parts that touch nothing: every group of joined parts must hold the biggest group or a separate part.
+  const parent = parts.map((_, i) => i);
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) if (AXES.every((a) => gapOn(parts[i], parts[j], a) <= TOUCH_GAP)) parent[find(i)] = find(j);
+  const groups = new Map<number, number[]>();
+  parts.forEach((_, i) => groups.set(find(i), [...(groups.get(find(i)) ?? []), i]));
+  const plain = [...groups.values()].filter((g) => !g.some((i) => parts[i].separate));
+  const weight = (g: number[]) => g.reduce((s, i) => s + vol(parts[i]), 0);
+  const main = [...plain].sort((g, h) => weight(h) - weight(g))[0] ?? [];
+  for (const g of plain) {
+    if (g === main) continue;
+    for (const i of g) {
+      const p = parts[i];
+      let best: { q: BlockPart; gaps: number[]; d: number } | undefined;
+      for (const j of main) {
+        const gaps = AXES.map((a) => Math.max(0, gapOn(p, parts[j], a)));
+        const d = Math.hypot(...gaps);
+        if (!best || d < best.d) best = { q: parts[j], gaps, d };
+      }
+      if (!best) continue;
+      const far = AXES.map((a, n) => ({ a, g: best!.gaps[n] }))
+        .filter((x) => x.g > TOUCH_GAP)
+        .sort((x, y) => y.g - x.g);
+      out.push(`${p.name} floats: nearest part ${best.q.name} is ${far.map((x, n) => `${fmt(x.g)} mm${n === 0 ? ' away' : ''} in ${x.a}`).join(' and ')}. Make it touch or overlap (or give "separate": true if it is its own object).`);
+    }
+  }
+  // 3. A part wholly inside another box does nothing.
+  for (const p of parts)
+    for (const q of parts) {
+      if (p === q || !!p.separate !== !!q.separate || (q.shape !== 'box' && q.shape !== 'rounded_box')) continue;
+      const same = AXES.every((a) => near(p[a][0], q[a][0]) && near(p[a][1], q[a][1]));
+      if (AXES.every((a) => p[a][0] >= q[a][0] - 0.01 && p[a][1] <= q[a][1] + 0.01) && !(same && parts.indexOf(p) < parts.indexOf(q))) {
+        out.push(`${p.name} is wholly inside ${q.name}: it adds nothing. Move it to where it shows, or leave it out.`);
+        break;
+      }
+    }
+  // 4. Holes through no part, or lengthwise through a thin part (it would split it); cuts that remove nothing.
+  for (const h of b.holes) {
+    const hits = holeHits(h, parts);
+    const others = AXES.filter((a) => a !== h.axis);
+    if (!hits.length) {
+      const would = others.map((a) => ({ a, hit: holeHits(h, parts, a)[0] })).find((x) => x.hit);
+      out.push(
+        `${h.name} along ${h.axis} at ${others.map((a) => `${a}=${fmt(h[a])}`).join(', ')} goes through no part.${would ? ` Along ${would.a} (${AXIS_WAY[would.a]}) it would go through ${would.hit!.name}.` : ' Put its middle point inside a part.'}`,
+      );
+      continue;
+    }
+    if (h.depth !== undefined) continue;
+    for (const p of hits) {
+      const len = sizeOf(p, h.axis);
+      const thin = [...others].sort((x, y) => sizeOf(p, x) - sizeOf(p, y))[0];
+      if (len >= 4 * sizeOf(p, thin) && h.diameter >= sizeOf(p, thin) - 0.01) {
+        out.push(`${h.name} along ${h.axis} runs lengthwise through ${p.name} (${fmt(len)} mm long) and would cut it in two: ${p.name} is only ${fmt(sizeOf(p, thin))} mm thick in ${thin}. A hole through it goes along ${thin} (${AXIS_WAY[thin]}).`);
+        break;
+      }
+    }
+  }
+  for (const c of b.cuts) if (!parts.some((p) => AXES.every((a) => gapOn(p, c, a) < 0))) out.push(`cut ${c.name} touches no part: it removes nothing. Put it where it should cut.`);
+  return out;
+}
+
+// ---- The script ----------------------------------------------------------------------------------------------------
+
+/** The turn that points a Z-up primitive along an axis; "start" points its top end to the low side. */
+const TURN: Record<Axis, Record<'end' | 'start', string>> = {
+  z: { end: '', start: ' | rot(180, 0, 0)' },
+  y: { end: ' | rot(-90, 0, 0)', start: ' | rot(90, 0, 0)' },
+  x: { end: ' | rot(0, 90, 0)', start: ' | rot(0, -90, 0)' },
+};
+const rotAbout = (axis: Axis, deg: number) => ` | rot(${axis === 'x' ? fmt(deg) : 0}, ${axis === 'y' ? fmt(deg) : 0}, ${axis === 'z' ? fmt(deg) : 0})`;
+
+/** One shape at the origin, as Sculta (before its slant and move). */
+function shapeExpr(p: BlockPart): string {
+  const s = { x: sizeOf(p, 'x'), y: sizeOf(p, 'y'), z: sizeOf(p, 'z') };
+  if (p.shape === 'box') return `box(${fmt(s.x)}, ${fmt(s.y)}, ${fmt(s.z)})`;
+  if (p.shape === 'rounded_box') {
+    const r = Math.max(0.1, Math.min(p.radius ?? 2, Math.min(s.x, s.y, s.z) / 2 - 0.05));
+    return `box(${fmt(s.x)}, ${fmt(s.y)}, ${fmt(s.z)}) | bevel(all, ${fmt(r)}, segs=3)`;
+  }
+  if (p.shape === 'sphere') return `sphere(${fmt(s.x / 2)}, segs=48)${near(s.x, s.y) && near(s.x, s.z) ? '' : ` | scale(1, ${fmt(s.y / s.x)}, ${fmt(s.z / s.x)})`}`;
+  const axis = p.axis ?? 'z';
+  const len = s[axis];
+  const [u, v] = AXES.filter((a) => a !== axis);
+  const d = s[u];
+  // A cross-section that is not round: stretched along the second cross side after the turn (world directions).
+  const f = (a: Axis) => (a === v ? fmt(s[v] / d) : '1');
+  const stretch = near(s[u], s[v]) ? '' : ` | scale(${f('x')}, ${f('y')}, ${f('z')})`;
+  if (p.shape === 'cylinder') return `cyl(${fmt(d / 2)}, ${fmt(len)}, segs=48)${TURN[axis].end}${stretch}`;
+  if (p.shape === 'tube') {
+    const wall = Math.max(0.2, Math.min(p.wall ?? Math.max(1, d * 0.1), d / 2 - 0.2));
+    return `pipe(${fmt(d / 2)}, ${fmt(d / 2 - wall)}, ${fmt(len)})${TURN[axis].end}${stretch}`;
+  }
+  const tip = Math.min(d / 2, Math.max(0.05, (p.tip_diameter ?? 0) / 2));
+  return `cone(${fmt(d / 2)}, ${fmt(tip)}, ${fmt(len)}, segs=48)${TURN[axis][p.tip ?? 'end']}${stretch}`;
+}
+
+const mid = (r: Range) => (r[0] + r[1]) / 2;
+const moveTo = (p: BlockPart) => ` | move(${fmt(mid(p.x))}, ${fmt(mid(p.y))}, ${fmt(mid(p.z))})`;
+const rangeText = (p: BlockPart) => AXES.map((a) => `${a} ${fmt(p[a][0])}..${fmt(p[a][1])}`).join(', ');
+
+function partLines(p: BlockPart, ident: string, what = ''): [string, string] {
+  const desc = `${p.shape}${p.axis ? ` along ${p.axis}` : ''}${p.slant ? `, slanted ${fmt(p.slant.deg)}° about ${p.slant.axis}` : ''}`;
+  const colour = p.color ? ` | color(${p.color.map(fmt).join(', ')})` : '';
+  return [`# ${what}${p.name}: ${desc}, ${rangeText(p)}`, `${ident} = ${shapeExpr(p)}${p.slant ? rotAbout(p.slant.axis, p.slant.deg) : ''}${moveTo(p)}${colour}`];
+}
+
+/** The cutters of a hole: the hole (out on both sides, or blind from the nearest face) and its countersink. */
+function holeLines(h: BlockHole, hits: readonly BlockPart[], all: readonly BlockPart[]): string[] {
+  const a = h.axis;
+  const box = boundsOf(all);
+  const hit = hits.length ? boundsOf(hits) : box;
+  // The face it starts from: the one of the parts it hits nearest its point.
+  // A point in the middle: the top (z), the front (y, the side you see) or the right (x).
+  const dHigh = Math.abs(h[a] - hit[a][1]);
+  const dLow = Math.abs(h[a] - hit[a][0]);
+  const fromHigh = Math.abs(dHigh - dLow) < 0.01 ? a !== 'y' : dHigh < dLow;
+  const face = fromHigh ? hit[a][1] : hit[a][0];
+  const [lo, hi] = h.depth !== undefined ? (fromHigh ? [face - h.depth, face + 1] : [face - 1, face + h.depth]) : [box[a][0] - 1, box[a][1] + 1];
+  const at = (c: number) => AXES.map((x) => fmt(x === a ? c : h[x])).join(', ');
+  const where = AXES.filter((x) => x !== a).map((x) => `${x}=${fmt(h[x])}`).join(', ');
+  const lines = [
+    `# ${h.name}: Ø${fmt(h.diameter)} ${h.depth !== undefined ? `${fmt(h.depth)} deep from the ${fromHigh ? 'high' : 'low'} ${a} side` : `right through, ${AXIS_WAY[a]}`}, at ${where}`,
+    `_${h.name} = cyl(${fmt(h.diameter / 2)}, ${fmt(hi - lo)}, segs=32)${TURN[a].end} | move(${at((lo + hi) / 2)})`,
+  ];
+  if (h.countersink !== undefined) {
+    // A 90° countersink at that face, 0.5 mm out of it.
+    const depth = (h.countersink - h.diameter) / 2 + 0.5;
+    const c0 = fromHigh ? face + 0.5 - depth : face - 0.5;
+    lines.push(`_${h.name}_countersink = cone(${fmt(h.diameter / 2)}, ${fmt(h.countersink / 2 + 0.5)}, ${fmt(depth)}, segs=32)${TURN[a][fromHigh ? 'end' : 'start']} | move(${at(c0 + depth / 2)})`);
+  }
+  return lines;
+}
+
+/** The whole script from (checked) blocks. `name` is the finished object's name. */
+export function blocksScript(b: Blocks, name: string): string {
+  const parts = b.parts;
+  const main = identOf(name, 'model');
+  const used = new Set<string>([main, ...parts.map((p) => `_${p.name}`)]);
+  const top = (n: string) => {
+    let x = n;
+    for (let i = 2; used.has(x); i++) x = `${n}_${i}`;
+    used.add(x);
+    return x;
+  };
+  const objects: { ident: string; parts: BlockPart[] }[] = [];
+  const joined = parts.filter((p) => !p.separate);
+  if (joined.length) objects.push({ ident: main, parts: joined });
+  for (const p of parts.filter((x) => x.separate)) objects.push({ ident: top(p.name), parts: [p] });
+  const box = boundsOf(parts);
+  const count = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const L: string[] = [
+    'units("mm")',
+    `# ${main}: made from blocks by HiveMind. ${[count(parts.length, 'part'), ...(b.holes.length ? [count(b.holes.length, 'hole')] : []), ...(b.cuts.length ? [count(b.cuts.length, 'cut')] : [])].join(', ')}. x = left-right, y = front(-)/back(+), z = up. About ${fmt(sizeOf(box, 'x'))} x ${fmt(sizeOf(box, 'y'))} x ${fmt(sizeOf(box, 'z'))} mm.`,
+  ];
+  for (const p of joined) L.push(...partLines(p, `_${p.name}`));
+  const cutsOf = new Map<string, string[]>(objects.map((o) => [o.ident, []]));
+  for (const c of b.cuts) {
+    L.push(...partLines(c, `_${c.name}`, 'cut '));
+    for (const o of objects) if (o.parts.some((p) => AXES.every((a) => gapOn(p, c, a) < 0))) cutsOf.get(o.ident)!.push(`_${c.name}`);
+  }
+  for (const h of b.holes) {
+    const hits = holeHits(h, parts);
+    L.push(...holeLines(h, hits, parts));
+    for (const o of objects) if (o.parts.some((p) => hits.includes(p))) cutsOf.get(o.ident)!.push(`_${h.name}`, ...(h.countersink !== undefined ? [`_${h.name}_countersink`] : []));
+  }
+  const tail = (ident: string) => cutsOf.get(ident)!.map((c) => `\n  | cut(${c})`).join('');
+  for (const o of objects) {
+    if (o.ident !== main) {
+      // A separate object is written straight under its own name.
+      const [comment, line] = partLines(o.parts[0], o.ident, 'separate object ');
+      L.push(comment, line + tail(o.ident));
+    } else L.push(`${main} = _${o.parts[0].name}${o.parts.slice(1).map((p) => `\n  | add(_${p.name})`).join('')}${tail(main)}`);
+  }
+  return L.join('\n') + '\n';
+}
+
+/** The blocks as compact JSON (saved next to the script, and shown back to the model to change one number). */
+export function blocksJson(b: Blocks): string {
+  const part = (p: BlockPart) => ({
+    name: p.name,
+    shape: p.shape,
+    x: p.x.map(r3),
+    y: p.y.map(r3),
+    z: p.z.map(r3),
+    ...(p.axis && { axis: p.axis }),
+    ...(p.wall !== undefined && { wall: r3(p.wall) }),
+    ...(p.radius !== undefined && { radius: r3(p.radius) }),
+    ...(p.tip_diameter !== undefined && { tip_diameter: r3(p.tip_diameter) }),
+    ...(p.tip === 'start' && { tip: 'start' }),
+    ...(p.color && { color: p.color }),
+    ...(p.slant && { slant: p.slant }),
+    ...(p.separate && { separate: true }),
+  });
+  return JSON.stringify({
+    parts: b.parts.map(part),
+    ...(b.holes.length && { holes: b.holes.map((h) => ({ ...h, x: r3(h.x), y: r3(h.y), z: r3(h.z) })) }),
+    ...(b.cuts.length && { cuts: b.cuts.map(part) }),
+    ...(b.mirror && { mirror: b.mirror }),
+  });
+}
+
+export type BlocksScript = { ok: true; script: string; blocks: Blocks; notes: string[]; partNames: string[] } | { ok: false; text: string };
+
+/** Read → expand the mirror → close touching faces → check → write. Never throws. */
+export function blocksToScript(a: Record<string, unknown>, o: { name: string; measures?: readonly Measure[] }): BlocksScript {
+  try {
+    const read = readBlocks(a);
+    if (!read.ok) return read;
+    const full = expandMirror(read.blocks);
+    // Copies: the closing must not change the saved blocks.
+    const work: Blocks = { parts: full.parts.map((p) => ({ ...p })), cuts: full.cuts, holes: full.holes };
+    const closed = closeTouching(work.parts);
+    const problems = blockProblems(work, o.measures ?? []);
+    if (problems.length) return { ok: false, text: [...problems.map((p) => `- ${p}`), ...read.notes.map((n) => `(note: ${n})`)].join('\n') };
+    const copies = full.parts.length - read.blocks.parts.length;
+    const notes = [...read.notes, ...(closed ? [`${closed} joint${closed === 1 ? '' : 's'} that only touched got ${OVERLAP} mm overlap`] : []), ...(copies ? [`mirror ${read.blocks.mirror}: ${copies} cop${copies === 1 ? 'y' : 'ies'}`] : [])];
+    return { ok: true, script: blocksScript(work, o.name), blocks: read.blocks, notes, partNames: work.parts.map((p) => p.name) };
+  } catch (e) {
+    return { ok: false, text: `The blocks could not be read (${e instanceof Error ? e.message : String(e)}). Send parts as a list of {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]} in mm.` };
+  }
+}
+
+// ---- Consumed helpers without "_" ----------------------------------------------------------------------------------
+
+/** The names in Sculta's "NOTE: --scene includes 2 consumed helper part(s) [hook, plate]; prefix helpers with '_'". */
+export function consumedHelpers(text: string): string[] {
+  const m = /consumed helper part(?:\(s\)|s)?\s*\[([^\]]*)\]/i.exec(String(text ?? ''));
+  if (!m) return [];
+  return [...new Set(m[1].split(',').map((s) => s.trim().replace(/^["'`]|["'`]$/g, '')).filter((s) => /^[A-Za-z]\w*$/.test(s)))];
+}
+
+/** Those names become helpers (_name) everywhere in the script outside strings, comments and keyword arguments. */
+export function prefixHelpers(script: string, names: readonly string[]): string | undefined {
+  // The script with strings and comments blanked (same length), so a name inside one is not touched.
+  const code = script.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, (s) => s[0] + ' '.repeat(s.length - 2) + s[0]).replace(/#[^\n]*/g, (s) => ' '.repeat(s.length));
+  const defined = (n: string) => new RegExp(`^\\s*${n}\\s*=(?!=)`, 'm').test(code);
+  const todo = names.filter((n) => defined(n) && !defined(`_${n}`));
+  if (!todo.length) return undefined;
+  const at: number[] = [];
+  for (const n of todo)
+    for (const m of code.matchAll(new RegExp(`(?<![\\w.])${n}(?!\\w)`, 'g'))) {
+      const i = m.index!;
+      // A keyword argument inside a call ("r=5") or a call of a function with that name is not the part.
+      const before = code.slice(0, i);
+      const after = code.slice(i + n.length);
+      if (/[(,]\s*$/.test(before) && /^\s*=(?!=)/.test(after)) continue;
+      if (/^\s*\(/.test(after)) continue;
+      at.push(i);
+    }
+  let out = script;
+  for (const i of at.sort((p, q) => q - p)) out = `${out.slice(0, i)}_${out.slice(i)}`;
+  return out === script ? undefined : out;
+}
+
+// ---- Texts for the model -------------------------------------------------------------------------------------------
+
+/** R160: the block way, first and recommended (the direction text and examples of the prototype). */
+export const BLOCKS_GUIDE = `3D MODELS (tool make_3d_model). BEST WAY: give "parts" (and "holes", "cuts") instead of a script; code writes the script. Numbers in mm (8 cm = 80).
+Directions: x = left (-) to right (+), 0 is the middle. y = front (-) to back (+): what sticks out towards the viewer has negative y. z = down to up, the lowest point is 0.
+parts: {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]}; the shape fills that space. Shapes: box, rounded_box (radius), cylinder, cone (tip_diameter), tube (wall), sphere; cylinder/cone/tube get "axis" = the direction of their length. Optional: "color", "slant":{"axis","deg"}, "separate":true (its own object, e.g. a lid). Parts that belong together must touch or overlap.
+holes: {"axis","x","y","z","diameter"}: a round hole right through along axis (y = front to back, z = top to bottom, x = left to right) at that middle point; "depth" makes it blind; "countersink" = its top diameter. cuts: like parts, removed. "mirror":"x" copies all to the other side.
+A picture from an angle makes front parts look shifted to the left or right: give x around 0 (like [-8, 8]) unless clearly off to one side. The user's sizes are for the whole object. Work out every part first, also small ones, then check each sits where the picture shows it.
+Example, an upright board 60 wide, 4 thick, 90 high with a shelf 40 deep in front and two screw holes:
+{"name":"bracket","parts":[{"name":"board","shape":"box","x":[-30,30],"y":[0,4],"z":[0,90]},{"name":"shelf","shape":"box","x":[-30,30],"y":[-40,1],"z":[20,24]}],"holes":[{"axis":"y","x":-20,"y":2,"z":75,"diameter":4},{"axis":"y","x":20,"y":2,"z":75,"diameter":4}]}
+Example, a box with a lid (two parts):
+{"name":"box","parts":[{"name":"tray","shape":"box","x":[-40,40],"y":[-30,30],"z":[0,40]},{"name":"lid","shape":"box","x":[-40,40],"y":[-30,30],"z":[50,54],"separate":true}],"cuts":[{"name":"inside","shape":"box","x":[-38,38],"y":[-28,28],"z":[2,41]}]}`;
+
+/** R160: the Sculta language, shorter, for the shapes blocks cannot do (gears, threads, lathe shapes, text). */
+export const SCULTA_SHORT = `SCULTA 3D, only for shapes blocks cannot do (gears, threads, lathe/revolved shapes, text): give a whole Sculta script in "script" instead of parts.
+Rules: start with units("mm"). Z-up; X = width, Y = depth (front is -Y), Z = height. Primitives are centred at (0,0,0) unless at=(x,y,z) or z0=Z. Every top-level name is exported; helpers start with _. # comment. A line going on with an op starts with |. Joined parts overlap a little; cutters stick out on both sides. Never load().
+Prims: box(sx,sy,sz) cyl(r,h,segs=32) cone(r0,r1,h) sphere(r) torus(R,r) pipe(ro,ri,h) [ro = OUTER radius, first] revolve([(r,z),...],segs=48) extrude2d([(x,y),...],z0,z1) gear(z,m=,h=,bore=) arc_tube(center=,rx=,rz=,start=,end=,r=) thread(r0,r1,pitch,turns) text3d("T",height=,depth=).
+Ops (| op): add(b) cut(b) intersect(b) mirror(x) array(n,step) radial(n,r=) shell(t,open_top=true) bevel(vertical|top_rim|all, w) move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align_z0(z) mat(name, color=(r,g,b)) color(r,g,b).
+Example (a mug):
+units("mm")
+_body = cyl(40, 90, segs=48, z0=0) | shell(5, open_top=true)
+_handle = arc_tube(center=(38, 0, 45), rx=22, rz=25, start=-85, end=85, r=5)
+mug = _body | add(_handle)
+A hole through an upright plate: cyl(2.5, 20) | rot(90, 0, 0) | move(x, 0, z). Send the WHOLE script or the WHOLE blocks in every call.`;
+
+/** R160: after failed scripts, the way that works for small models. */
+export const BLOCKS_OFFER =
+  'Scripts keep failing: build it from blocks instead (no script): "parts" with x, y, z as [start, end] in mm, "holes" with axis, x, y, z, diameter. Code writes the script.';
+
+/** Where a model's blocks are saved: next to its script. */
+export const blocksPathOf = (scriptPath: string) => scriptPath.replace(/\.sculta$/, '.blocks.json');

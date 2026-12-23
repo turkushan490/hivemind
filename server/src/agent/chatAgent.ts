@@ -61,6 +61,7 @@ import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from
 import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
 import { recallBlock } from '../services/recallBlock.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool } from './model3dTool.js';
+import { about3d, asksFile3d, asksOnly, astray3d, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -3098,7 +3099,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // turn is only pictures or a picture check, and never over a pinned model or a mode the user chose (Auto only).
     // A change ("make the handle bigger") counts only right after an answer that made a model: R157's change words are
     // broad ("again", "add"), and a later unrelated question must not be lifted to the strong model.
-    const turn3d = !!deps.tools && !pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []));
+    const turn3d = !!deps.tools && !pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history));
+    if (turn3d && plan.action === 'images' && recentCard(input.history) && about3d(workText)) plan = { ...plan, action: 'answer', count: 1, why: 'about the 3D model in this chat' };
 
     // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
     // normal level, deep/ultra = hard level). The model does not jump between messages, so the chat stays consistent.
@@ -5167,10 +5169,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R157: make_3d_model (and the Sculta reference in the system prompt) only in a turn about 3D: the words ask for a
     // 3D model / STL / 3D print…, or the chat has a model and this message changes it. Never when Sculta is not here.
-    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && !promptOnly && offer3d(workText, historyHas3d(input.history));
+    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && !promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history));
+    const card3d = with3d ? recentCard(input.history) : undefined;
     // R158: the sizes the user asked for (this message and the earlier ones about the same model), read by code.
     const measures3d = with3d ? turnMeasures(input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).map((m) => m.text ?? ''), workText) : [];
     let t3d: Model3dAgentTool | undefined;
+    let nudged3d = false;
     if (with3d) {
       // Only a model that can see looks at the preview (the picture checker/reader set in Settings, or a local vision
       // model); none: the tool says nobody looked.
@@ -5181,9 +5185,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               .replace(/<think>[\s\S]*?<\/think>/g, '')
               .trim()
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), solid: wantsSolid([...input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).slice(-6).map((m) => m.text ?? ''), workText]) });
       if (!tools.length) tools = [...extraTools()];
-      tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model'), t3d];
+      tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     }
     // R147: the user's wishes (this message + the standing ones earlier in the chat) as data: every tool call is
@@ -6165,6 +6169,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (!leftOver) leftOver = capped;
           }
         }
+        // R161: a message about the chat's 3D model that ends with no new version (it read or copied the old file and called it
+        // solid): told once to really make it. A question, or only "give me the file", needs no new version.
+        if (!signal.aborted && !looped && !calls.size && t3d && card3d && !nudged3d && !t3d.made().length && !t3d.failedAfter() && !t3d.tried() && !asksOnly(workText) && !asksFile3d(workText) && roomForMore(step)) {
+          nudged3d = true;
+          yield { type: 'watch', level: 'warn', note: '🧊 It answered without changing the 3D model — told it to really make the new version' };
+          convo = [...convo, { role: 'assistant', content: stepText || '(no answer)' }, { role: 'user', content: NOT_CHANGED(card3d) }];
+          answer = '';
+          yield { type: 'redo', note: 'the 3D model was not changed yet — making it now' };
+          continue;
+        }
         // The answer only promises more work ("I'll check the pictures, then…") or writes a tool call as text: nothing
         // happens after a final answer, so it is told to do it now (twice at most), with a step or two more if needed.
         // R54: a picture ask that ends with NO picture made and no tool run is a promise too, whatever the words (OmniCoder
@@ -7055,6 +7069,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         finalText = fixed.text;
         yield { type: 'watch', level: 'info', note: '🧊 The answer said the 3D model could not be made, but a version was made this turn: corrected.' };
       }
+    }
+    // R161: nothing was made: say that, never "solid and verified"; and "give me the file" shows the card again.
+    if (t3d && card3d && !t3d.made().length && !signal.aborted) {
+      if (nudged3d && !t3d.tried()) finalText = honestNotChanged(card3d, languageOf(text) === 'Dutch');
+      if (asksFile3d(workText) || t3d.same()) yield { type: 'model3d', model: card3d };
     }
     try {
       finalText = await checkAnswerLinks(finalText, [...siteProjects], deps.checkUrl);

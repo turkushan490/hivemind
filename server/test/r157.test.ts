@@ -286,9 +286,9 @@ describe('R157: the make_3d_model tool', () => {
     expect(asked[0]).toContain('a mug with a handle');
     expect(r1.text).toContain('improve it ONCE');
     expect((r1.event as { model: Model3dCard }).model.looked).toBe('No, the handle is missing.');
-    const r2 = await t.run({ script: MUG, name: 'mug', change_of: 'mug' }, sig());
+    const r2 = await t.run({ script: MUG + '\n_x2 = box(1, 1, 1)', name: 'mug', change_of: 'mug' }, sig());
     expect(r2.text).toContain('Do not improve it again');
-    const r3 = await t.run({ script: MUG, name: 'mug', change_of: 'mug' }, sig());
+    const r3 = await t.run({ script: MUG + '\n_x3 = box(1, 1, 1)', name: 'mug', change_of: 'mug' }, sig());
     expect(asked.length).toBe(2);
     expect(r3.text).not.toContain('improve it ONCE');
   });

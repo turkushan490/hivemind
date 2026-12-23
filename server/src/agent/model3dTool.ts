@@ -13,6 +13,7 @@ import { safePath } from '../services/files.js';
 import { model3dAvailable, runSculta, SCULTA_REFERENCE, scriptHint, type ScultaPart } from '../services/model3d.js';
 import { SCRIPT_UNIT_MM, stlToMm } from '../services/stlUnits.js';
 import type { AgentTool } from './chatAgent.js';
+import { about3d, isHollow, withoutShell } from './talk3d.js';
 import { checkSizes, measureLabel, measurementsBlock, measurementsOf, sizeReport, type Measure } from './measurements.js';
 
 /** Words that clearly ask for a 3D model (English and Dutch). R158: also "this in 3D" / "dit als 3D" about a picture. */
@@ -49,9 +50,10 @@ export const changes3d = (text: string) => {
 };
 
 /** Whether this turn gets make_3d_model (and the Sculta reference): never when Sculta is not here. */
-export function offer3d(text: string, chatHasModel: boolean, available = model3dAvailable()): boolean {
+export function offer3d(text: string, chatHasModel: boolean, available = model3dAvailable(), fresh = false): boolean {
   if (!available) return false;
-  return asks3d(text) || (chatHasModel && changes3d(text));
+  // R161: right after a 3D card every message is about it, unless it clearly is not (no list of change words is complete).
+  return asks3d(text) || (chatHasModel && changes3d(text)) || (fresh && about3d(text));
 }
 
 /** Did an earlier answer in this chat make a 3D model? */
@@ -253,24 +255,31 @@ export interface Model3dToolOpts {
   measures?: readonly Measure[];
   /** R158: the user's picture the model is made from: the viewer sees it next to the preview. */
   photo?: { data: Buffer; ext: string };
+  /** R161: the user said it must be solid ("not a bucket"): code takes shell() out. */
+  solid?: boolean;
 }
 
 /** R158: what make_3d_model made this turn (the answer must never say it could not be made). */
-export type Model3dAgentTool = AgentTool & { made(): { name: string; version: number }[]; failedAfter(): boolean };
+export type Model3dAgentTool = AgentTool & { made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean };
 
 /** Phrases about how a preview is drawn, not about the shape ("the top view", "scale indicators"). */
 const VIEW_PHRASES = /\b(?:(?:front|side|top|back|bottom|3d|iso(?:metric)?)\s+views?|scale\s+(?:indicators?|references?|bars?|lines?|markers?)|reference\s+objects?|rulers?)\b/gi;
 const SHAPE_WORDS =
   /\b(?:handles?|lids?|holes?|spouts?|legs?|arms?|wheels?|base|bottom|top|sides?|walls?|edges?|rims?|openings?|parts?|shapes?|shaped|cylinder|cylindrical|box|boxy|cube|sphere|spherical|round|rounded|square|flat|curved|straight|missing|extra|broken|detached|floating|disconnected|gaps?|merged|hollow|solid|profile|body|neck|head|tail|feet|foot|knobs?|slots?|tabs?|hooks?|teeth|threads?|ears?|wings?|roof|doors?|windows?|stems?|caps?|blades?|tips?|inside out|upside down)\b/i;
 
+/** R161: with the asked sizes measured and right, "a rectangle, not a square" is no fault (it made a 5 cm block 10 cm high). */
+const PROPORTION_WORDS = /\b(?:squares?|cubes?|cubic|rectang\w*|flat|box(?:es|y)?|block|shapes?|shaped|sides?|top|bottom|base|proportions?|taller|wider)\b/gi;
+/** A script without its comments and spaces: two of the same make the same model. */
+const scriptKey = (s: string) => s.replace(/#[^\n]*/g, '').replace(/\s+/g, '');
+
 /**
  * R158: is the viewer's "no" about a concrete wrong or missing shape? A "no" only about size, scale, labels, the
  * background, colour or render style is not (size is checked by code; "lacks scale indicators to confirm it's 9 cm high"
  * made a 4B model add a scale bar and break a good mug).
  */
-export function shapeNo(said: string): boolean {
+export function shapeNo(said: string, sizesRight = false): boolean {
   if (!/^\W*(?:no|nee|not really)\b/i.test(said)) return false;
-  return SHAPE_WORDS.test(said.replace(/^\W*(?:no|nee|not really)\b/i, '').replace(VIEW_PHRASES, ' '));
+  return SHAPE_WORDS.test(said.replace(/^\W*(?:no|nee|not really)\b/i, '').replace(VIEW_PHRASES, ' ').replace(sizesRight ? PROPORTION_WORDS : /$^/, ' '));
 }
 
 /** The look at the preview: which picture is which, and that size is not the viewer's job. */
@@ -293,6 +302,9 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   let stopped = '';
   const made: { name: string; version: number }[] = [];
   let failedAfter = false;
+  let ran = false;
+  let same = false;
+  let rightSize = 0;
   /** The line that keeps a made version standing when a later call fails. */
   const stands = () => {
     const last = made[made.length - 1];
@@ -301,6 +313,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   return {
     made: () => made.slice(),
     failedAfter: () => failedAfter,
+    tried: () => ran,
+    same: () => same,
     def: {
       type: 'function',
       function: {
@@ -338,6 +352,9 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       }
       script = script.replace(/\r\n/g, '\n');
       const formats = formatsOf(a.formats);
+      const filled = o.solid ? withoutShell(script) : undefined;
+      if (filled) script = filled;
+      ran = true;
       let r = await runSculta({ script, formats, signal });
       if (!r.ok && /empty scene/i.test(r.error)) {
         const shown = unhideLast(script);
@@ -377,6 +394,18 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           failed: true,
         };
       }
+      // R161: the same script again is no new version, and a version with a wrong size never replaces one with the right size.
+      const lastV = before[before.length - 1];
+      if (lastV && scriptKey(readText(lastV.script)) === scriptKey(script)) {
+        same = true;
+        return { text: `Nothing changed: this script is the same as ${slug} version ${lastV.version}, so no new version was saved (the user still gets its card). If version ${lastV.version} already is what the user asked, stop and say so in one sentence. If not, change the script.`, failed: true };
+      }
+      const toMm = SCRIPT_UNIT_MM[r.unit] ?? 1000;
+      const off = checkSizes(o.measures ?? [], [r.size[0] * toMm, r.size[1] * toMm, r.size[2] * toMm]).checks.filter((c) => !c.ok);
+      if (off.length && rightSize) {
+        failedAfter = true;
+        return { text: `Not kept: this one has a wrong size (${off.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`).join('; ')}). ${slug} version ${rightSize} has the right sizes and stands: show that one and stop.`, failed: true };
+      }
       // Saved like every chat file (locked/unlocked, sharing, trash, size): one folder per version, the old one stays.
       const version = (before[before.length - 1]?.version ?? 0) + 1;
       const sub = `3d/${slug}-v${version}`;
@@ -402,6 +431,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const measures = o.measures ?? [];
       const sized = checkSizes(measures, sizeMm);
       const misses = sized.checks.filter((c) => !c.ok);
+      const allRight = sized.checks.length >= 2 && !misses.length;
+      if (sized.checks.length && !misses.length) rightSize = version;
       let sizeNote = '';
       if (misses.length) {
         if (sizeFixes < MAX_SIZE_FIXES) {
@@ -424,7 +455,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         if (looked) {
           const no = /^\W*(no|nee|not really)\b/i.test(looked);
           // R158: only a concrete wrong or missing shape is a "no" worth an improvement (checked in code too).
-          const real = no && shapeNo(looked);
+          const real = no && shapeNo(looked, allRight);
           lookNote = `A vision model looked at the preview: "${looked}"${
             no && !real
               ? ' That is not about a wrong or missing shape (size is checked by code, not by the viewer): do NOT change the model for it, and do not add scale bars, labels or anything else.'
@@ -457,6 +488,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         `✓ Made ${slug} version ${version}${changeOf ? ` (a change of version ${version - 1}, which stays)` : ''}: ${model3dSize(card.size, card.unit)} (W × D × H, X × Y × Z), ${card.parts.length} part${card.parts.length === 1 ? '' : 's'}.`,
         `Parts (W × D × H, bounding box min → max, volume): ${r.parts.map((p) => SHAPE_OF(p, r.unit)).join('; ')}.`,
         ...sizeReport(sized),
+        ...(filled ? ['The user wants it SOLID: code took shell() out of your script, so it is solid now.'] : isHollow(script) ? ['It is HOLLOW (shell in the script). Say so. If the user did not ask for something hollow (a mug, box, tray…), make it once more without shell().'] : ['It is solid (no shell).']),
         ...(sizeNote ? [sizeNote] : []),
         ...(card.sizeAssumed ? ['No size was given: say plainly that this size is an assumption and which one number the user can give to scale it.'] : []),
         printable ? 'Every part is closed: fit for 3D printing.' : 'Not every part is closed (watertight): say so if the user wants to 3D print it.',

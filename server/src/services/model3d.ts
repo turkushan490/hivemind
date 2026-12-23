@@ -479,5 +479,6 @@ _shelf = box(60, 40, 4, z0=20) | move(0, -20, 0)
 _screw = cyl(2, 20) | rot(90, 0, 0)
 bracket = _wall | add(_shelf) | cut(_screw, at=[(-20,0,75), (20,0,75)])
 (bracket: an upright plate 60 wide, 4 deep, 90 high; the shelf sticks out to the front; a hole through an upright plate is a cyl turned with rot(90, 0, 0), a hole through a flat plate is not turned.)
+Everything is SOLID unless the user asks for something hollow (a mug, an open box, a tray): only then use shell(). "10 by 10 by 5 cm" alone is just box(100, 100, 50, z0=0).
 First think of each part as: what it is, its width x depth x height, and where its middle is. Then write it. The finished part has a name WITHOUT _ and joins every helper.
 Use real sizes in mm (a mug is about 80 mm wide and 90 mm high). Send the WHOLE script in every call. On an error you get the line and a hint: fix that line and call again.`;

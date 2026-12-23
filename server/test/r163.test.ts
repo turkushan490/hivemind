@@ -1,6 +1,6 @@
 // R163: his real chat of 2026-12-24: the only 3D card seven answers back, "can u give me fiules ?", a file still hollow.
 import { describe, expect, it } from 'vitest';
-import { anyCard, asksFile3d, onlyFile3d, recentCard, unslip, wantsSolid } from '../src/agent/talk3d.js';
+import { anyCard, asksFile3d, namesFiles3d, onlyFile3d, onlySolid, withoutFileLines, recentCard, unslip, wantsSolid } from '../src/agent/talk3d.js';
 
 const card = { name: 'cube-10x10x5', version: 1, unit: 'mm', size: [100, 100, 50], parts: [], files: [{ format: 'glb', path: 'a', bytes: 1 }, { format: 'stl', path: 'b', bytes: 1 }], script: 'x' };
 const u = (text: string) => ({ role: 'user', text });
@@ -30,5 +30,19 @@ describe('R163: the files, also late in the chat and with typing slips', () => {
   });
   it('"make the handle solid" is not the whole mug', () => {
     expect(wantsSolid(['make a mug', 'make the handle solid'])).toBe(false);
+  });
+  it('filling the cup is done by code; other wishes go to the model', () => {
+    const his = "I want you to show me the GUI in the 3D model, so you can actually get to it, also the cube that he gave me has still like, it's like a cup, like the inside is empty, I don't want it to be empty, I want it to be filled, I want it to be a complete square.";
+    expect(onlySolid(his)).toBe(true);
+    expect(onlySolid('There needs to be a full square, like not an empty space, not like a bucket.')).toBe(true);
+    for (const x of ['make it solid and 6 cm high', 'solid but with a hole in it', 'make it a cup', 'make the handle solid']) expect(onlySolid(x), x).toBe(false);
+  });
+  it('file lists and dead links go out, the rest stays', () => {
+    const his = 'Done.\n\n### Your Files (Click to Open/Download)\n\n| File | Link |\n| --- | --- |\n| `cube-10x10x5.stl` | [x](/api/projects/site/E8/cube-10x10x5.stl) |\n\nIt weighs 620 g in PLA.';
+    expect(namesFiles3d(his, { name: 'cube-10x10x5' })).toBe(true);
+    expect(namesFiles3d('It weighs 620 g.', { name: 'cube-10x10x5' })).toBe(false);
+    const out = withoutFileLines(his);
+    expect(out).not.toMatch(/api\/projects|\.stl|\| File/);
+    expect(out).toContain('It weighs 620 g in PLA.');
   });
 });

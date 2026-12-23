@@ -235,3 +235,27 @@ export function wantsHoles(messages: readonly string[]): boolean {
 }
 /** A script that takes nothing away can have no hole (a hook lost its two screw holes; the answer still named them). */
 export const noHoles = (script: string) => !/\b(?:cut|pipe|shell|diff|difference|subtract|holes)\s*[(=]|[\w)]\s+-\s+[A-Za-z_]/.test(script.replace(/#[^\n]*/g, ''));
+
+const MORE = /\d|\b(?:holes?|gat(?:en)?|handles?|handvat|lid|deksel|legs?|poten|add|voeg|toevoegen|colou?r|kleur|round(?:ed)?|rond|higher|lower|taller|wider|bigger|smaller|thicker|thinner|hoger|lager|breder|groter|kleiner|dikker|dunner|text|tekst|logo|cut|instead|another|new|nieuwe?|but keep|except|behalve)\b/i;
+/** R163: "it's like a cup, I want it filled, a complete square" and nothing else: code fills the hollow model itself. */
+export const onlySolid = (text: string) => wantsSolid([text]) && !MORE.test(String(text ?? '').replace(/\b3 ?-?d\b/gi, ''));
+
+const FILE_LINE = /\/api\/(?:projects|files)\/|\b[\w.-]+\.(?:stl|glb|3mf|step|sculta)\b|-preview\.png\b/i;
+/** Does the answer hand out the model's files as text (names, dead links)? Then the card belongs under it. */
+export const namesFiles3d = (answer: string, card: Pick<Model3dCard, 'name'>) => {
+  const t = String(answer ?? '').toLowerCase();
+  return new RegExp(`${card.name.toLowerCase().replace(/[^a-z0-9]+/g, '.?')}(?:-preview)?\\.(?:stl|glb|3mf|step|sculta|png)`).test(t);
+};
+/** The card is under the answer: file lists, tables and links in the text (they opened a "site") are left out. */
+export function withoutFileLines(answer: string): string {
+  return String(answer ?? '')
+    .split(/\n{2,}/)
+    .map((p) => {
+      if (!FILE_LINE.test(p)) return p;
+      if (/^\s*\|/m.test(p)) return p.split('\n').filter((l) => !/^\s*\|/.test(l) && !FILE_LINE.test(l)).join('\n');
+      return p.split('\n').filter((l) => !FILE_LINE.test(l)).join('\n');
+    })
+    .filter((p, i, all) => p.trim() && !(/^(?:#{1,6} |\*\*)?[^\n.]{0,60}(?:files?|bestanden|download)[^\n.]{0,40}:?\**\s*$/i.test(p.trim()) && (i === all.length - 1 || !all[i + 1]?.trim())))
+    .join('\n\n')
+    .trim();
+}

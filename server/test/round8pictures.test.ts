@@ -135,7 +135,7 @@ describe('R53: the picture check fails only real problems', () => {
     expect(echoesPrompt('Blastoise standing in a shallow stream with reeds, brown shell, two water cannons, watercolor style.', prompt)).toBe(true);
   });
 
-  it('a vision model that gives no answer passes a picture IN DOUBT (only details differ) and says why it had no verdict', async () => {
+  it('a vision model that gives no answer leaves a picture under the bar NOT SURE (R153: never good) and says why it had no verdict', async () => {
     const s = studio('c53');
     const eyeAsks: number[] = [];
     const stream: ChatAgentDeps['stream'] = async function* (_o, modelId) {
@@ -161,8 +161,9 @@ describe('R53: the picture check fails only real problems', () => {
     };
     const evs = await run('Make 1 more picture of Blastoise', { settings: () => SETTINGS, stream, makeImages: s.makeImages, pictures, pictureCheck, pollMs: 5 }, setOf(2, { chatId: 'c53' }), 'c53');
     const v = evs.filter((e): e is Extract<ChatEvent, { type: 'verdict' }> => e.type === 'verdict').pop()!;
-    expect(v.ok).toBe(true);
-    expect(v.problems.join(' ')).toMatch(/passed in doubt/);
+    // R153: no answer is never "good" with a picture under the bar: not sure (kept, not counted as good).
+    expect(v.ok).toBeUndefined();
+    expect(v.problems.join(' ')).toMatch(/not sure: \d+%, under the 80% bar, and the vision model gave no answer/);
     expect(v.problems.join(' ')).not.toMatch(/Slowpoke/);
     // It asked twice (one retry), then said why there was no verdict.
     expect(eyeAsks.length).toBe(2);

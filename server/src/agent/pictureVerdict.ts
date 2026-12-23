@@ -3,6 +3,7 @@
 // missing. A score in doubt is handed to a vision model (qwen3-vl) for a second look. Pure, so it is easy to test.
 import type { PictureCheckResult } from '../services/pictureCheck.js';
 import { namedSubject } from './picturePlan.js';
+import { lookAlikeName } from './promptClean.js';
 
 /** Tags that say how a picture was drawn or posted, not what the subject looks like. */
 const META = new Set(
@@ -134,6 +135,8 @@ export interface LocalVerdict {
   seen?: string;
   /** R53: a real problem (another creature, a human, a second copy, broken anatomy, text, nsfw) — not only small details. */
   real?: boolean;
+  /** R153: the caption names a look-alike ("Nidoqueen" for Nidoking): never a pass without a tie-break. */
+  lookAlike?: string;
 }
 
 /**
@@ -280,7 +283,18 @@ export function judgeLocal(
   // R53: not when a LoRA made for the subject drew it and the shape fits (score at the doubt bar or above): the
   // captioner then names a look-alike (Blastoise read as "Slowking", "Rhydon", "Slowpoke") — that name is no proof.
   const named = otherCharacter(r, o.subject);
-  const other = named && !(score >= low && loraFitsSubject(o.loras, o.subject)) ? named : undefined;
+  // R153: the caption named Nidoqueen for a Nidoking on nearly every picture, and they passed as "looks right": the
+  // name was only read after "Pokémon"/"character"/"of" ("A purple Nidoqueen stands …" named nobody), and with a LoRA
+  // for the subject a named look-alike was ignored altogether. Now a look-alike name anywhere in the caption is never
+  // a pass by itself: the tagger's character tag or the second look breaks the tie, else it is "not sure".
+  const want = subjectName(o.subject);
+  const tagsSaySubject = !!want && (r.characters ?? []).some((c) => nameKey(c).includes(nameKey(want)));
+  // R53 stays: with the subject's LoRA, a caption naming some other creature ("Slowpoke" for Blastoise) is no proof;
+  // only a name that looks like the subject's ("Nidoqueen" for Nidoking) keeps it from passing.
+  const similar = want ? lookAlikeName(r.caption, want) : undefined;
+  const loraLook = score >= low && loraFitsSubject(o.loras, o.subject);
+  const other = named && !loraLook && !tagsSaySubject ? named : undefined;
+  const lookAlike = !other && !tagsSaySubject && similar && (!named || named.toLowerCase().startsWith(similar.toLowerCase().slice(0, 4))) ? similar : undefined;
   if (other) {
     problems.unshift(`shows ${other}, not ${subjectName(o.subject) ?? 'the subject'}`);
     score = Math.min(score, low - 1);
@@ -297,6 +311,7 @@ export function judgeLocal(
   // Gengar site showed "matches the prompt text 100%" as a pass (R24, 2026-12-11). Doubt: the vision model decides.
   // Another character named: wrong at once, also without references (never "in doubt" and passed by a second look).
   if (other) return { ...verdict, ok: false };
+  if (lookAlike) return { ...verdict, doubt: true, lookAlike, problems: [...problems, `the caption names ${lookAlike}, not ${want}`] };
   if (!refs.length && !key.length) return { ...verdict, doubt: true, problems: [...new Set([...problems, 'no reference pictures to compare with'])] };
   if (!weight) return { ...verdict, doubt: true };
   if (score >= pass && !faults.size) return { ...verdict, ok: true };

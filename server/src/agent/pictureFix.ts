@@ -252,6 +252,16 @@ export function fixStep(problems: string[], fix: PictureFix, o: { made: string; 
       }
     }
   }
+  // R153: something the user refused is in the picture ("has ice cream, you said no …"): out of the prompt and into the
+  // negative (its weight is set where the prompt is cleaned before the render, stronger each time it comes back).
+  for (const p of problems) {
+    const m = p.match(/^has (.+?), you said no\b/);
+    if (!m) continue;
+    const thing = m[1].toLowerCase();
+    if (!fix.drop.has(thing)) fix.drop.add(thing);
+    fix.negative.add(thing);
+    changes.push(`'${thing}' out of the prompt and stronger in the negative (you said no)`);
+  }
   // Another character was drawn ("shows Nidoqueen, not Nidoking").
   for (const p of problems) {
     const m = p.match(/^shows (.+?), not (.+)$/);

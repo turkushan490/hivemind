@@ -4,6 +4,8 @@
 // in the chat that were not taken back) are kept as short data with the user's own words; code checks every tool call
 // against them before it runs, and a wish that cannot be met ends the turn with a question instead of a substitute.
 
+import { asksFor, canonicalThing, readRefusals } from './promptClean.js';
+
 export type WishKind = 'otherLora' | 'lora' | 'noLora' | 'count' | 'size' | 'not' | 'only' | 'first' | 'fallback' | 'answer';
 
 export interface Wish {
@@ -18,6 +20,8 @@ export interface Wish {
   h?: number;
   /** It comes from an earlier message of this chat and still stands. */
   standing?: boolean;
+  /** R153: a refusal of something that was already in a picture ("remove that", "why is there …"): it came back. */
+  back?: boolean;
 }
 
 /** Tools that make or change something: a question never runs them. */
@@ -35,7 +39,7 @@ const NOT_A_NAME = /^(?:a|an|any|the|different|other|another|new|no|that|this|th
 const COUNT = /\b(?:make|generate|create|draw|render|paint|try|maak|teken|give me)\s+(?:me\s+|us\s+)?(?:[a-z]+\s+){0,2}?(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|twee|drie|vier|vijf|zes)\s+(?:new\s+|more\s+|other\s+|nieuwe\s+)?(?:pictures?|images?|photos?|pics?|afbeeldingen|plaatjes|foto'?s)\b/i;
 const MAKE = /\b(?:make|generate|create|draw|render|redo|remake|try|maak|teken|build|install|download|paint|another|again|instead|version|change|fix|add|remove|update|put|turn|give it|use)\b/i;
 const SIZE = /\b(\d{3,4})\s*[x×]\s*(\d{3,4})\b/;
-const NOT_X = /\b(?:no|without|zonder|geen)\s+([a-z][a-z-]{2,20}(?:\s+[a-z][a-z-]{2,20})?)(?=\s*(?:[,.;!?]|$|\b(?:and|or|but|please|en|of)\b))/gi;
+const NOT_X = /\b(?:no|without|zonder|geen)\s+([a-z][a-z-]{2,20}(?:\s+[a-z][a-z-]{2,20}){0,2})(?=\s*(?:[,.;!?]|$|\b(?:and|or|but|please|en|of)\b))/gi;
 // "no problem", "no more", "no I meant": not a thing to keep out of a picture.
 const NOT_STOP = /^(?:lora|loras|lore|problem|problems|need|idea|way|matter|thanks|thank|more|longer|one|pictures?|images?|text|tools?|worries|rush|hurry|wait|you|that|this|the|it|its|not|longer|offence|clue|online|search)\b/i;
 const ONLY = /\b(?:only|alleen)\s+([^,.;!?\n]{2,50})/i;
@@ -68,10 +72,27 @@ function nots(text: string): Wish[] {
   for (const m of text.matchAll(NOT_X)) {
     const thing = m[1].toLowerCase().trim().replace(/\s+(?:please|thanks|anymore|now|ok|okay|this time)$/, '');
     if (NOT_STOP.test(thing) || NO_LORA.test(m[0])) continue;
-    // One thing, singular: "hats" → hat, "dresses" → dress, "glasses" stays.
-    const one = /(?:ss|sh|ch|x)es$/.test(thing) && !/glasses$/.test(thing) ? thing.slice(0, -2) : /[^s]s$/.test(thing) ? thing.slice(0, -1) : thing;
+    // R153: "why is there no tail", "it has no horn": something that must be there is missing — no "not" wish.
+    if (/\b(?:there|have|has|had|got|heeft|er)\s*$/i.test(text.slice(0, m.index))) continue;
+    // One thing, singular: "hats" → hat, "dresses" → dress, "glasses" stays. R153: spellings and near words of one
+    // thing are one thing ("no icecream", "no ice cream cone" → ice cream).
+    const one = canonicalThing(thing);
     if (one.length < 3 || out.some((w) => w.value === one)) continue;
     out.push({ kind: 'not', words: m[0].trim(), value: one });
+  }
+  return out;
+}
+
+/**
+ * R153: the "not" wishes of one message: "no X" and every refusal shape ("remove that", "stop with the icecream", "why
+ * is there an ice cream cone", "haal het ijsje weg"). `last` is what "remove that" means when the message names nothing.
+ */
+function allNots(text: string, last?: string): Wish[] {
+  const out = nots(text);
+  for (const r of readRefusals(text, last)) {
+    const had = out.find((w) => w.value === r.thing);
+    if (had) had.back = true;
+    else out.push({ kind: 'not', words: r.words, value: r.thing, back: true });
   }
   return out;
 }
@@ -99,7 +120,10 @@ export function readWishes(text: string, earlier: string[] = []): Wish[] {
   }
   const s = SIZE.exec(t);
   if (s) out.push({ kind: 'size', words: s[0], w: Number(s[1]), h: Number(s[2]) });
-  out.push(...nots(t));
+  // R153: "remove that" with nothing named in the message: the last thing complained about before.
+  let lastRefused: string | undefined;
+  for (const m of earlier) lastRefused = readRefusals(m, lastRefused).pop()?.thing ?? lastRefused;
+  out.push(...allNots(t, lastRefused));
   const only = ONLY.exec(t);
   if (only && !/\b(?:only\s+(?:the\s+)?prom)/i.test(only[0])) out.push({ kind: 'only', words: only[0].trim() });
   const first = FIRST.exec(t);
@@ -112,13 +136,19 @@ export function readWishes(text: string, earlier: string[] = []): Wish[] {
     else if (ONLINE.test(m) && /\blora|lore\b/i.test(m)) fallback = sentence(m, said(m, ONLINE)!);
   }
   if (fallback) out.push({ kind: 'fallback', words: fallback, value: 'search online for a LoRA', standing: !ONLINE.test(t) });
-  // An earlier "no hats" on a picture ask stands until a later message names the thing without "no".
+  // An earlier "no hats" on a picture ask stands until a later message names the thing without "no". R153: so does
+  // every earlier refusal ("stop with the icecream"), on any message, until the user asks for that thing again.
+  let before: string | undefined;
   for (const [i, m] of earlier.entries()) {
-    if (!MAKE.test(m)) continue;
-    for (const w of nots(m)) {
+    const ws = MAKE.test(m) ? allNots(m, before) : allNots(m, before).filter((w) => w.back);
+    before = readRefusals(m, before).pop()?.thing ?? before;
+    for (const w of ws) {
       const later = [...earlier.slice(i + 1), t];
-      const back = later.some((l) => new RegExp(`\\b${w.value}`, 'i').test(l) && !nots(l).some((x) => x.value === w.value));
-      if (!back && !out.some((o) => o.kind === 'not' && o.value === w.value)) out.push({ ...w, standing: true });
+      const askedAgain = later.some((l) => asksFor(l, w.value!) && !allNots(l).some((x) => x.value === w.value));
+      const had = out.find((o) => o.kind === 'not' && o.value === w.value);
+      if (had) {
+        if (w.back) had.back = true;
+      } else if (!askedAgain) out.push({ ...w, standing: true });
     }
   }
   return out;

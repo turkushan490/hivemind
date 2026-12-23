@@ -548,7 +548,9 @@ describe('chat agent — tools', () => {
       if (id === 'p/eye') {
         const user = req.messages.find((x) => x.role === 'user')!;
         seen.push({ subject: String(user.content), images: user.images?.length ?? 0 });
-        const second = /snorlax eating/.test(String(user.content));
+        // R153: the check no longer sends the prompt (the vision model only repeated it): it tells the pictures apart
+        // by what it sees — here the picture file in the last image.
+        const second = !/picture-1\.png/.test(String((user.images?.at(-1) as { data?: Buffer } | undefined)?.data ?? ''));
         yield { type: 'token', text: second ? '{"ok":false,"problems":["a small second Snorlax inside the belly"],"seen":"two Snorlax"}' : '{"ok":true,"problems":[],"seen":"one Snorlax sleeping"}' };
         yield { type: 'done' };
         return;
@@ -560,7 +562,7 @@ describe('chat agent — tools', () => {
       prompts.push(...o.prompts);
       o.prompts.forEach((pr, i) => o.onImage({ path: `chats/c1/picture-${(o.firstNumber ?? 1) + i}.png`, name: `picture-${(o.firstNumber ?? 1) + i}.png`, prompt: pr }));
     };
-    const evs = await turn('build a snorlax site', deps({ stream, tools: () => projectTools([]), makeImages, pictures: (_o, paths) => paths.map(() => ({ data: Buffer.from('png'), ext: 'png' })) }));
+    const evs = await turn('build a snorlax site', deps({ stream, tools: () => projectTools([]), makeImages, pictures: (_o, paths) => paths.map((p) => ({ data: Buffer.from(p), ext: 'png' })) }));
     // The test picture passes; the second keeps failing: the job makes it again itself (3 tries), with what it learned.
     expect(seen).toHaveLength(4);
     expect(seen.every((x) => /exactly one Snorlax/.test(x.subject))).toBe(true);
@@ -610,7 +612,9 @@ describe('chat agent — tools', () => {
     ]);
     const stream: ChatAgentDeps['stream'] = async function* (o, id, req, sig) {
       if (id === 'p/eye') {
-        const isOld = !/better/.test(JSON.stringify(req.messages));
+        // R153: told apart by the picture it sees (the check no longer sends the prompt).
+        const last = req.messages.flatMap((x) => x.images ?? []).at(-1) as { data?: Buffer } | undefined;
+        const isOld = /picture-1\.png/.test(String(last?.data ?? ''));
         yield { type: 'token', text: isOld ? '{"ok":false,"problems":["two Snorlax"]}' : '{"ok":true,"problems":[]}' };
         yield { type: 'done' };
         return;
@@ -622,7 +626,7 @@ describe('chat agent — tools', () => {
       o.onImage({ path: 'chats/c1/picture-2.png', name: 'picture-2.png', prompt: o.prompts[0] });
     };
     const pics = [msg('assistant', 'here', ['chats/c1/picture-1.png'])];
-    const evs = await turn('check picture 1 yourself and fix it', deps({ stream, tools: () => projectTools([]), makeImages, pictures: (_o, p) => p.map(() => ({ data: Buffer.from('x'), ext: 'png' })) }), { history: pics });
+    const evs = await turn('check picture 1 yourself and fix it', deps({ stream, tools: () => projectTools([]), makeImages, pictures: (_o, p) => p.map((x) => ({ data: Buffer.from(x), ext: 'png' })) }), { history: pics });
     expect(evs.some((e) => e.type === 'watch' && /failed the check and was not remade/.test(e.note))).toBe(true);
     expect(made).toHaveLength(1);
   });

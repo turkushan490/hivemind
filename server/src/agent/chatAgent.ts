@@ -31,6 +31,7 @@ import { givenWhyText, pictureChoice, referenceName, sameModel, type GivenWhy, t
 import { ANSWER_MAX_CHARS, TOOL_ARG_MAX_CHARS, TOOL_CALL_MAX_MS, toolCallRunaway } from './runaway.js';
 import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureCheck.js';
 import { TodoList, todoTool } from './todo.js';
+import { cleanPrompt, shows, strayThing } from './promptClean.js';
 import { asksUser, falseClaims, loraCounts, loraNextStep, ONLINE_LORA_TOOLS, readWishes, saysCannot, unclearStyle, WishGuard, wishLines, wishNote } from './wishes.js';
 import { DIAGNOSE_AND_FIX, doneWhat, SUPERVISOR_IDLE_MS, supervise, supervisorLine, supervisorModels, supervisorPush, todoContractOk, type SupervisorVerdict } from './supervisor.js';
 import { chatRules, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
@@ -3711,7 +3712,31 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const v = await checkLocal(pics, subject, refN, note);
         if (v) return v;
       }
-      return checkPicturesVision(pics, subject, refN, note);
+      // R153: the vision model's own words count too (no local caption here).
+      return (await checkPicturesVision(pics, subject, refN, note)).map((v, i) => askedCheck(pics[i], v, v.seen, undefined, note));
+    };
+    /**
+     * R153: the checker SAW the ice cream ("holding a swirled ice cream cone in her right hand") and still passed the
+     * picture. A refused thing in the caption or tags makes it WRONG whatever its score (the fix ladder makes it again,
+     * stronger in the negative); something striking nobody asked for that the subject holds is said and takes the
+     * picture out of "good" (not sure) — never a loop of remakes for a rock or water.
+     */
+    const askedCheck = (pic: ChatPicture, v: PictureVerdict, caption: string | undefined, tags: Record<string, number> | undefined, note: (t: string, warn?: boolean) => void): PictureVerdict => {
+      if (v.busy || v.skipped || (!caption && !tags)) return v;
+      for (const r of refusedNow()) {
+        const where = shows(caption, tags, r.thing);
+        if (!where) continue;
+        refusedSeen.set(r.thing, (refusedSeen.get(r.thing) ?? 0) + 1);
+        note(`Picture ${pic.n}: has ${r.thing} (${where}) — you said no ("${r.words}"): wrong whatever its score`, true);
+        const { unsure: _u, ...rest } = v;
+        return { ...rest, ok: false, problems: [`has ${r.thing}, you said no ("${r.words}")`, ...v.problems.filter((p) => !/^(?:not sure|not checked)/.test(p))] };
+      }
+      const stray = strayThing(caption, { asked: userWords, prompt: pic.prompt, refTags: (refSet?.common ?? []).map((c) => c.tag), others: hasOthers(`${pic.prompt ?? ''} ${userWords}`) });
+      if (!stray) return v;
+      note(`Picture ${pic.n}: something nobody asked for — "${stray.words}"${v.ok === true && stray.held ? ' (not counted as good)' : ''}`, true);
+      if (v.ok !== true || !stray.held) return v;
+      const { ok: _ok, ...rest } = v;
+      return { ...rest, unsure: true, details: `not sure: ${stray.words} — nobody asked for ${stray.thing}`, problems: [...v.problems, `${stray.words} — nobody asked for it`] };
     };
     /**
      * The local picture check: the whole list in ONE batch (one load, then unloaded) against the references — CLIP
@@ -3746,6 +3771,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const verdicts: PictureVerdict[] = [];
       const realProblem: boolean[] = [];
       const doubt: number[] = [];
+      // R153: the caption names a look-alike of the subject (Nidoqueen for Nidoking): only a second look breaks the tie.
+      const lookAlike: (string | undefined)[] = [];
       pics.forEach((p, i) => {
         // R53: the subject with its NAME ("Blastoise"), not the request ("Make 10 more pictures"): the request alone named
         // nobody, so a look-alike went unseen while the details failed the picture.
@@ -3763,6 +3790,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (lv.doubt) doubt.push(i);
         verdicts.push({ ...(lv.ok !== undefined && { ok: lv.ok }), problems: lv.problems, ...(!lv.textOnly && { score: lv.score }), ...(lv.seen && { seen: lv.seen }), by: 'local' });
         realProblem[i] = !!lv.real;
+        lookAlike[i] = lv.lookAlike;
       });
       // In doubt: the vision model takes a second look, all of them in one turn on the GPU.
       // R72: the second look goes to the smallest vision model first (the 27B on Q2 took 499 s and gave no verdict).
@@ -3781,10 +3809,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         else if (s && s.ok !== undefined)
           // R37: the line under the picture is the real captioner's (the local check), never the vision model's words.
           verdicts[i] = { ...v, ok: s.ok, problems: s.ok ? [] : [...new Set([...s.problems, ...v.problems])], seen: v.seen ?? s.seen, by: 'vision', ...(s.ok && (v.score ?? 0) < (bandLow + bandPass) / 2 && { disagree: true }) };
-        // No second look came back. R53: in doubt with only small details missing passes IN DOUBT (it was retried
-        // already); only a real problem (another creature, a human, a second copy…) or a text-only score fails it.
-        else if ((v.score ?? 0) >= bandPass) verdicts[i] = { ...v, ok: true };
-        else if (!realProblem[i] && v.score !== undefined) verdicts[i] = { ...v, ok: true, problems: [...new Set([...v.problems, `passed in doubt (${v.score}%): the vision model gave no answer and only small details differ`])] };
+        // No second look came back. R153: a look-alike named by the caption, or a score under the bar, is never "good"
+        // without an answer: "not sure" (kept, not counted as good, not made again in a loop).
+        else if (lookAlike[i] || (!realProblem[i] && v.score !== undefined && v.score < bandPass)) {
+          const { ok: _ok, ...rest } = v;
+          const why = lookAlike[i] ? `the caption names ${lookAlike[i]} and the vision model gave no answer to tell` : `${v.score}%, under the ${bandPass}% bar, and the vision model gave no answer`;
+          verdicts[i] = { ...rest, unsure: true, details: `not sure: ${why}`, problems: [...new Set([...v.problems, `not sure: ${why}`])] };
+        } else if ((v.score ?? 0) >= bandPass) verdicts[i] = { ...v, ok: true };
         else if (realProblem[i]) verdicts[i] = { ...v, ok: false, problems: [...new Set([...v.problems, `in doubt (${v.score ?? '?'}%, under the ${bandPass}% bar) and the vision model gave no answer`])] };
         // R72: no answer is "not checked", never WRONG.
         else {
@@ -3795,6 +3826,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R148: the details (eyes, teeth, the head in the picture) of every picture that passed so far — not when the
       // vision model just gave no answer to the second look of this batch (asking it three more times only waits).
       const silent = doubt.some((_, k) => !second[k] || (second[k].ok === undefined && !second[k].busy));
+      // R153: something the user refused, or nobody asked for, in the caption or tags — before the details are asked.
+      pics.forEach((p, i) => (verdicts[i] = askedCheck(p, verdicts[i], out.results[i]?.caption, out.results[i]?.tags, note)));
       if (!refPic) await checkDetails(pics, verdicts, out.results, note, silent ? 'the vision model gave no answer to the second look' : undefined);
       pics.forEach((p, i) => {
         if (verdicts[i].ok !== undefined) gpuBusyPics.delete(p.n);
@@ -3992,6 +4025,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         checkEndedAt = Date.now();
       }
     };
+    // R153: pictures whose check already went to the next vision model after an echo (once each).
+    const echoTried = new Set<number>();
+    /** R153: what the second look is told the picture must show: the subject's name, else the short request — never the prompt. */
+    const checkSubject = (subject: string, pic: ChatPicture) => {
+      const name = subjectName(subject) ?? subjectName(refSet?.subject) ?? subjectName(pic.recipe?.subject);
+      const said = (subject || pic.recipe?.subject || text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+      return name && said ? `${name} (${said})` : name || said || 'the subject asked for';
+    };
     const checkOneNow = async (pic: ChatPicture, subject: string, refN: number | undefined, how: { cpu?: true; gpuHeld?: true; gpuOnly?: true }, why?: (t: string) => void, eyes = checker): Promise<PictureVerdict> => {
       // R72: a hard time limit (90 s; on the CPU, as asked, 6 min): the 27B vision model ran 499 s and gave no verdict.
       const limit = deps.checkMs ?? (how.cpu ? 6 * 60_000 : 90_000);
@@ -4033,7 +4074,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               { role: 'system', content: PICTURE_CHECK },
               {
                 role: 'user',
-                content: `${ref.length ? 'The FIRST image is the REFERENCE: it shows the subject the way it really looks. The LAST image is the NEW picture to check.\n' : 'There is no reference picture: judge the NEW picture on its own.\n'}It must show: ${subject || pic.prompt || 'what the prompt says'}\nThe prompt it was made from: ${(pic.prompt ?? '').slice(0, 1200)}\n${sfw ? 'These pictures MUST be safe for work: any nudity or sexual content makes it wrong.' : 'This chat allows adult content: do not fail a picture for nudity (still report "nsfw" honestly).'} Check the NEW picture.${extra}`,
+                // R153: the prompt itself is not sent: every second look of a 94-picture chat came back as the prompt
+                // repeated ("its answer only repeated the prompt"), so nothing was judged and the pictures passed in
+                // doubt. Only the short subject goes along; "seen" must be the model's own look at the picture.
+                content: `${ref.length ? 'The FIRST image is the REFERENCE: it shows the subject the way it really looks. The LAST image is the NEW picture to check.\n' : 'There is no reference picture: judge the NEW picture on its own.\n'}It must show: ${checkSubject(subject, pic)}\nFirst look at the NEW picture and write in "seen" what YOU see in it, in your own words (the subject, what it holds, what is around it) — not what it should show.\n${sfw ? 'These pictures MUST be safe for work: any nudity or sexual content makes it wrong.' : 'This chat allows adult content: do not fail a picture for nudity (still report "nsfw" honestly).'} Check the NEW picture.${extra}`,
                 images: [...ref, ...images],
               },
             ],
@@ -4056,6 +4100,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R37: an answer that only repeats the prompt is no look at the picture (picture 17 "passed" on its own prompt).
       const echo = v.ok !== undefined && echoesPrompt(v.seen, `${pic.prompt ?? ''} ${subject}`);
       if (echo) v = { problems: [] };
+      // R153: a model that echoes the prompt is not asked again: the next vision model looks once instead.
+      if (echo && !signal.aborted && !echoTried.has(pic.n)) {
+        echoTried.add(pic.n);
+        const next = eyes !== checker ? checker : await smallerEyes(eyes).catch(() => undefined);
+        if (next && next !== eyes) {
+          why?.(`The vision model (${short(eyes)}) only repeated the prompt for picture ${pic.n} — ${short(next)} looks once instead`);
+          return checkOneNow(pic, subject, refN, how, why, next);
+        }
+      }
       // R53: say WHY there is no verdict (the user saw "the vision model gave no answer" with no reason at all).
       if (v.ok === undefined && !signal.aborted) {
         const reason = `${echo ? 'its answer only repeated the prompt' : !last.trim() ? (Date.now() - t0 >= (limit) / 2 ? 'it timed out' : 'an empty answer (error or out of memory)') : 'its answer had no JSON verdict'} (${((Date.now() - t0) / 1000).toFixed(0)} s)`;
@@ -4080,6 +4133,45 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // What the picture checks taught this turn: every next picture (also of a later job) starts with it.
     // R143: also the tags made stronger, the words taken out and the wanted character put first.
     const pictureFix = newPictureFix();
+    // R153: what the user refused, and how often the check saw it come back this turn (its weight in the negative).
+    const refusedSeen = new Map<string, number>();
+    const refusedNow = () =>
+      wishGuard.wishes
+        .filter((w) => w.kind === 'not' && w.value)
+        .map((w) => {
+          // Came back before (a complaint, an earlier message) 1.3; seen again by the check this turn one step more.
+          const back = w.back || w.standing;
+          const seen = (refusedSeen.get(w.value!) ?? 0) > 0;
+          return { thing: w.value!, words: w.words, weight: back ? (seen ? 1.5 : 1.3) : seen ? 1.3 : 1 };
+        });
+    const cleanedLines = new Set<string>();
+    /**
+     * R153: every render's prompt and negative cleaned in code (first try, retry, redo, like, model switch, the auto
+     * path): "no X" to the negative, food colours to plain colours, contradictions settled, refused things out of the
+     * prompt and (weighted) in the negative. One short watch line when something changed.
+     */
+    const cleanForRender = (prompts: string[], st: import('./chatImages.js').PictureStyle | undefined, note: (t: string, warn?: boolean) => void) => {
+      let negative = st?.negative ?? '';
+      const lines: string[] = [];
+      const out = prompts.map((p) => {
+        const r = cleanPrompt(p, negative, {
+          asked: userWords,
+          refused: refusedNow(),
+          refTags: [...(refSet?.common ?? []).map((c) => c.tag), ...cardLook],
+          keepNegative: [...SFW_NEG.split(', '), ...NO_HUMANS_NEG.split(', ')],
+          flux: st?.arch === 'flux2',
+        });
+        negative = r.negative;
+        lines.push(...r.changes);
+        return r.prompt || p;
+      });
+      const line = [...new Set(lines)].join('; ');
+      if (line && !cleanedLines.has(line)) {
+        cleanedLines.add(line);
+        note(`🧹 Prompt cleaned before rendering: ${line}`);
+      }
+      return { prompts: out, style: st && negative !== (st.negative ?? '') ? { ...st, negative } : st };
+    };
     // R74: the LoRA cards of this turn (by LoRA name), the Civitai ids of LoRAs downloaded in it, and the look tags of
     // the running job's character LoRA (the picture check counts them like the references' shared tags).
     const cards = new Map<string, LoraCard>();
@@ -4327,10 +4419,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const jobStyle = sized(o.style);
       if (jobStyle && wantSize && (jobStyle.width !== o.style?.width || jobStyle.height !== o.style?.height))
         o.note(`Size ${jobStyle.width}×${jobStyle.height}${jobStyle.width !== wantSize.width || jobStyle.height !== wantSize.height ? ` — the shape you asked for (${wantSize.width}×${wantSize.height}) at the size this model draws well` : ', as you asked'}`);
-      const render = (prompt: string, st: import('./chatImages.js').PictureStyle | undefined, remakeOf?: number) =>
+      const render = (prompt0: string, st0: import('./chatImages.js').PictureStyle | undefined, remakeOf?: number) =>
         new Promise<ChatPicture>((resolve, reject) => {
           let got: ChatPicture | undefined;
           const t0 = Date.now();
+          // R153: cleaned in code right before the render.
+          const {
+            prompts: [prompt],
+            style: st,
+          } = cleanForRender([prompt0], st0, o.note);
           deps.makeImages!({
             ownerId,
             chat,
@@ -4354,9 +4451,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         });
       // R25: a batch goes to ComfyUI as ONE queue (one makeImages call, the pictures back to back on the loaded model)
       // instead of one call per picture ("Making picture 1 of 1" ×5, 28 s each on the Gengar site, 2026-12-11).
-      const renderMany = (prompts: string[], st: import('./chatImages.js').PictureStyle | undefined, remakeOf: (number | undefined)[] = []) =>
+      const renderMany = (prompts0: string[], st0: import('./chatImages.js').PictureStyle | undefined, remakeOf: (number | undefined)[] = []) =>
         new Promise<ChatPicture[]>((resolve, reject) => {
           const made: ChatPicture[] = [];
+          // R153: cleaned in code right before the render.
+          const { prompts, style: st } = cleanForRender(prompts0, st0, o.note);
           deps.makeImages!({
             ownerId,
             chat,

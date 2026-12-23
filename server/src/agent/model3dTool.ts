@@ -17,7 +17,7 @@ import { model3dAvailable, runSculta, scriptHint, type ScultaPart } from '../ser
 import { SCRIPT_UNIT_MM, stlToMm } from '../services/stlUnits.js';
 import { BLOCKS_GUIDE, BLOCKS_OFFER, blocksJson, blocksPathOf, blocksToScript, consumedHelpers, hasBlocks, prefixHelpers, SCULTA_SHORT, type Blocks } from './blocks3d.js';
 import type { AgentTool } from './chatAgent.js';
-import { about3d, hideHelpers, isHollow, withoutShell } from './talk3d.js';
+import { about3d, hideHelpers, isHollow, noHoles, sizedObject, withoutShell } from './talk3d.js';
 import { checkSizes, measureLabel, measurementsBlock, measurementsOf, sizeReport, type Measure } from './measurements.js';
 
 /** Words that clearly ask for a 3D model (English and Dutch). R158: also "this in 3D" / "dit als 3D" about a picture. */
@@ -57,7 +57,7 @@ export const changes3d = (text: string) => {
 export function offer3d(text: string, chatHasModel: boolean, available = model3dAvailable(), fresh = false): boolean {
   if (!available) return false;
   // R161: right after a 3D card every message is about it, unless it clearly is not (no list of change words is complete).
-  return asks3d(text) || (chatHasModel && changes3d(text)) || (fresh && about3d(text));
+  return asks3d(text) || sizedObject(text) || (chatHasModel && changes3d(text)) || (fresh && about3d(text));
 }
 
 /** Did an earlier answer in this chat make a 3D model? */
@@ -264,6 +264,8 @@ export interface Model3dToolOpts {
   photo?: { data: Buffer; ext: string };
   /** R161: the user said it must be solid ("not a bucket"): code takes shell() out. */
   solid?: boolean;
+  /** R161: the user asked for holes: a model without any is not right yet. */
+  holes?: boolean;
   /** R159: the marks the user painted (checked against the new version of that model). */
   marks?: Model3dMarks;
 }
@@ -272,7 +274,7 @@ export interface Model3dToolOpts {
 export const MAX_MARK_FIXES = 2;
 
 /** R158: what make_3d_model made this turn (the answer must never say it could not be made). */
-export type Model3dAgentTool = AgentTool & { made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
+export type Model3dAgentTool = AgentTool & { made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
 
 /** Phrases about how a preview is drawn, not about the shape ("the top view", "scale indicators"). */
 const VIEW_PHRASES = /\b(?:(?:front|side|top|back|bottom|3d|iso(?:metric)?)\s+views?|scale\s+(?:indicators?|references?|bars?|lines?|markers?)|reference\s+objects?|rulers?)\b/gi;
@@ -320,6 +322,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   let ran = false;
   let same = false;
   let rightSize = 0;
+  let open: { fix: string; user: string[] } | undefined;
   let spent = false;
   /** The line that keeps a made version standing when a later call fails. */
   const stands = () => {
@@ -353,6 +356,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
     failedAfter: () => failedAfter,
     tried: () => ran,
     same: () => same,
+    open: () => open,
     spent: () => spent,
     def: {
       type: 'function',
@@ -420,7 +424,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         spent = true;
         return { text: stopped, failed: true };
       }
-      const changeOf = typeof a.change_of === 'string' && a.change_of.trim() ? modelSlug(a.change_of) : '';
+      // R159/R161: painted marks are always about the painted model (a 9B gave the result a new name: nothing was checked).
+      const changeOf = o.marks?.model ? o.marks.model : typeof a.change_of === 'string' && a.change_of.trim() ? modelSlug(a.change_of) : '';
       const slug = changeOf || modelSlug(a.name);
       const before = modelVersions(o.chat.id, slug);
       if (changeOf && !before.length) {
@@ -604,6 +609,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       // R159: marks painted on this model: did the surface at each mark change? (Code sees THAT, never what was meant.)
       let marksNote: string[] = [];
       let marksResult: Model3dCard['marks'];
+      let spilledMarks: NonNullable<Model3dCard['marks']> = [];
       if (o.marks?.model === slug && stlData) {
         let oldStl: Buffer | undefined;
         try {
@@ -615,13 +621,17 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         const check = checkMarks(o.marks, stlData, oldStl);
         if (check) {
           marksResult = check.results;
+          spilledMarks = check.spilled;
           marksNote = [...check.lines];
-          if (check.unchanged.length) {
-            const which = check.unchanged.map((x) => `mark ${x.n} (${x.where}): nothing changed there`).join('; ');
+          if (check.unchanged.length || check.spilled.length) {
+            const which = [
+              ...check.unchanged.map((x) => `mark ${x.n} (${x.where}): nothing changed there`),
+              ...check.spilled.map((x) => `mark ${x.n} (${x.where}): the part of that side WITHOUT paint changed too, only the painted part should (unless the user's words ask for the whole side)`),
+            ].join('; ');
             if (markFixes < MAX_MARK_FIXES) {
               markFixes++;
               marksNote.push(`${which}: fix it now with change_of "${slug}" and the whole script.`);
-            } else marksNote.push(`${which}. Do not try again this turn: say honestly which mark was not changed.`);
+            } else marksNote.push(`${which}. Do not try again this turn: say honestly which mark is not right yet.`);
           }
           marksNote.push('Never claim a change is what the user meant: say only what changed.');
         }
@@ -650,6 +660,15 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...(stlMm && files.some((f) => f.format === 'stl') && { stlMm: true }),
         ...(!changeOf && !measures.some((m) => m.overall) && !sized.unchecked.some((m) => !m.part && (m.kind === 'diameter' || m.kind === 'radius' || m.kind === 'other')) && { sizeAssumed: true }),
       };
+      const badMarks = (marksResult ?? []).filter((x) => !x.changed);
+      const lostHoles = !!o.holes && noHoles(script);
+      open =
+        lostHoles || misses.length || badMarks.length || spilledMarks.length
+          ? {
+              fix: [...(lostHoles ? ['the user asked for holes and there is no hole in it (put them in "holes", or cut() in a script)'] : []), ...misses.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`), ...badMarks.map((x) => `mark ${x.n} (${x.where}): nothing changed there`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): the part of that side without paint changed too; only the painted part should`)].join('; '),
+              user: [...(lostHoles ? ['the holes you asked for are missing'] : []), ...misses.map((c) => `${measureLabel(c.measure)} → ${Math.round(c.made * 10) / 10} mm`), ...badMarks.map((x) => `mark ${x.n} (${x.where}): not changed`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): more changed than the painted part`)],
+            }
+          : undefined;
       const printable = model3dPrintable(card.parts);
       const text = [
         `✓ Made ${slug} version ${version}${changeOf ? ` (a change of version ${version - 1}, which stays)` : ''}: ${model3dSize(card.size, card.unit)} (W × D × H, X × Y × Z), ${card.parts.length} part${card.parts.length === 1 ? '' : 's'}.`,
@@ -657,6 +676,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...sizeReport(sized),
         ...(filled ? ['The user wants it SOLID: code took shell() out of your script, so it is solid now.'] : isHollow(script) ? ['It is HOLLOW (shell in the script). Say so. If the user did not ask for something hollow (a mug, box, tray…), make it once more without shell().'] : ['No shell() in it: solid, apart from what the script cuts out.']),
         ...(sizeNote ? [sizeNote] : []),
+        ...(!!o.holes && noHoles(script) ? [`The user asked for holes, but there is NO hole in this model: make it again with change_of "${slug}" and the holes.`] : []),
         ...marksNote,
         ...(card.sizeAssumed ? ['No size was given: say plainly that this size is an assumption and which one number the user can give to scale it.'] : []),
         printable ? 'Every part is closed: fit for 3D printing.' : 'Not every part is closed (watertight): say so if the user wants to 3D print it.',

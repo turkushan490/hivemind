@@ -75,12 +75,12 @@ export function withoutShell(script: string): string | undefined {
 export const isHollow = (script: string) => /\bshell\s*\(/.test(script.replace(/#[^\n]*/g, ''));
 
 export const NOT_CHANGED = (card: Model3dCard) =>
-  `Nothing changed: you made no new version, the user still has ${card.name} version ${card.version}, the one they are not happy with. Reading or copying the old file changes nothing. Call make_3d_model NOW with change_of "${card.name}" and the WHOLE changed script (a real tool call), so that it does what the user asked. Then answer in one or two sentences.`;
+  `Nothing was made: you made no real make_3d_model call, so the user has nothing new. The newest model is still ${card.name} version ${card.version}. Reading or copying an old file, or writing about it, changes nothing. Call make_3d_model NOW (a real tool call) and make what the user asked in the last message: another object than ${card.name}: leave change_of out and give it its own name; a change of ${card.name}: change_of "${card.name}" with everything it needs. Then answer in one or two sentences.`;
 
 export const honestNotChanged = (card: Model3dCard, dutch: boolean) =>
   dutch
-    ? `Het is me niet gelukt om het model aan te passen: ${card.name} versie ${card.version} is nog steeds de oude. Zeg het nog eens met andere woorden, of druk op Opnieuw.`
-    : `I did not manage to change the model: ${card.name} version ${card.version} is still the old one. Say it once more in other words, or press Retry.`;
+    ? `Het is me nu niet gelukt: er is geen nieuw 3D-model gemaakt. Het nieuwste is nog steeds ${card.name} versie ${card.version}. Zeg het nog eens met andere woorden, of druk op Opnieuw.`
+    : `I did not manage it this time: no new 3D model was made. The newest is still ${card.name} version ${card.version}. Say it once more in other words, or press Retry.`;
 
 const FILLER =
   /^(?:give|gif|giv|gimme|send|show|get|download|open|geef|stuur|laat|toon|where|wheres|waar|is|are|zijn|i|ik|we|want|need|wil|can|could|you|u|kun|kan|je|to|naar|for|voor|in|here|hier|have|has|heb|hebben|zien|see|the|de|het|a|an|een|my|me|mij|mijn|it|them|their|m|hem|this|that|deze|dit|die|dat|now|nu|again|nog|eens|even|just|only|alleen|ok|okay|yes|ja|please|pls|plz|alsjeblieft|aub|proper|properly|proplery|properley|properlly|goed|correct|correctly|real|actual|link|links|3d|model|and|en|also|ook|format|formaat|then|dan|so|dus|bro|man|still|nou|stl|glb|3mf|step|files?|fiels?|fil|bestand|bestanden|bestandje|downloads?)$/i;
@@ -136,3 +136,62 @@ export function scriptInText(text: string): { script: string; name: string } | u
   const names = [...script.matchAll(/^([A-Za-z]\w*)\s*=(?!=)/gm)].map((m) => m[1]);
   return { script, name: names[names.length - 1] ?? 'model' };
 }
+
+/** R161: the make_3d_model arguments an answer wrote as text: a Sculta script, or the blocks as JSON ({ parts: […] }). */
+export function callInText(text: string): { args: Record<string, unknown>; name: string } | undefined {
+  for (const m of [...String(text ?? '').matchAll(/```[\w-]*[^\n]*\n([\s\S]*?)```/g)].reverse()) {
+    if (!/^\s*\{[\s\S]*"parts"\s*:/.test(m[1])) continue;
+    try {
+      let o = JSON.parse(m[1]) as Record<string, unknown>;
+      if (o.arguments && typeof o.arguments === 'object') o = o.arguments as Record<string, unknown>;
+      if (!Array.isArray(o.parts) || !o.parts.length) continue;
+      return { args: o, name: typeof o.name === 'string' && o.name.trim() ? o.name.trim() : 'model' };
+    } catch {
+      /* cut off or no JSON */
+    }
+  }
+  const s = scriptInText(text);
+  return s && { args: { script: s.script }, name: s.name };
+}
+
+const MAKES_A = /\b(?:make|create|design|build|model|maak|ontwerp|bouw)\b(?:\s+(?:me|mij|us|ons|now|nu|also|ook))*\s+(?:a|an|een|another|nog een|some)\s+([^.!?\n]*)/i;
+const FEATURE =
+  /^(?:\S+\s+){0,3}?(?:holes?|gat(?:en)?|gaten|handles?|handvat|oor|lid|deksel|slots?|gleuf|cuts?|gaps?|openings?|opening|edges?|rand(?:en)?|corners?|hoek(?:en)?|walls?|wand(?:en)?|bottom|bodem|top|sides?|kant(?:en)?|change|version|versie|copy|kopie|bit|beetje|little|lot|bigger|smaller|taller|thicker|thinner|higher|lower|groter|kleiner|hoger|dikker)\b(?=\s+(?:of|in|on|through|at|to|with|for|from|that|which|than|and|handles?|handvat|lid|holes?|base|walls?|\d|van|door|op|met|naar|en)\b|\s*$|\s*[,;:(])/i;
+/** R161: another object than the one on the table ("make a wall hook …"): it takes no sizes or wishes of the old one. */
+export function newObject3d(text: string): boolean {
+  const t = String(text ?? '').replace(/\b(?:for|voor)\s+(?:the|my|this|that|de|het|mijn|deze|dit)\b/gi, 'for a');
+  const m = MAKES_A.exec(t);
+  if (!m || FEATURE.test(m[1])) return false;
+  return !/\b(?:it|this|that|him|the|de|het|deze|dit|dat|hem|erin|eraan|erop)\b/i.test(t);
+}
+/** The user's messages about the object on the table: from the newest one that asked for a new object. */
+export function sameObject(earlier: readonly string[], now: string): string[] {
+  if (newObject3d(now)) return [];
+  for (let i = earlier.length - 1; i >= 0; i--) if (newObject3d(earlier[i])) return earlier.slice(i);
+  return [...earlier];
+}
+
+/** R161: code measured something wrong and the model stopped ("exactly 80 mm" under a card that says 8 mm). */
+export const NOT_RIGHT = (name: string, version: number, fix: string) =>
+  `Not right yet. Code measured ${name} version ${version}: ${fix}. Do not write an answer now. Call make_3d_model with change_of "${name}" and the WHOLE corrected model (a real tool call). Height is z, width is x, depth is y.`;
+export const honestWrong = (name: string, version: number, wrong: readonly string[], dutch: boolean) =>
+  dutch
+    ? `**${name} versie ${version} klopt nog niet helemaal.** Gemeten door code: ${wrong.join('; ')}. Zeg wat er anders moet, of druk op Opnieuw.`
+    : `**${name} version ${version} is not fully right yet.** Measured by code: ${wrong.join('; ')}. Say what to change, or press Retry.`;
+
+/** R161: "make a wall hook, 8 cm high": a thing with a size in mm or cm is a 3D model, also without the word 3D. */
+export const sizedObject = (text: string) =>
+  about3d(text) && newObject3d(text) && /\d\s?(?:mm|cm)\b/i.test(text) && !/\b(?:pictures?|images?|photos?|posters?|logos?|banners?|buttons?|css|html|svg|pdf|tables?|labels?|text|tekst|plaatje|afbeelding|knop|tabel|list|lijst|plan|drawing|tekening)\b/i.test(text);
+
+const HOLES = /\b(?:screw ?|drill ?|schroef|boor)?(?:holes?|gat(?:en|je|jes)?|gaten)\b/i;
+const NO_HOLES = /\b(?:no|without|remove|fill|close|delete|geen|zonder|verwijder|dicht|vul|weg)\b[^.!?\n]{0,30}\b(?:\w*holes?|\w*gat(?:en)?)\b|\b(?:\w*holes?|\w*gat(?:en)?)\b[^.!?\n]{0,20}\b(?:away|gone|out|weg|dicht)\b/i;
+/** R161: does the user want holes in this object? The newest message about holes decides. */
+export function wantsHoles(messages: readonly string[]): boolean {
+  for (const t of [...messages].reverse()) {
+    if (NO_HOLES.test(t)) return false;
+    if (HOLES.test(t)) return true;
+  }
+  return false;
+}
+/** A script that takes nothing away can have no hole (a hook lost its two screw holes; the answer still named them). */
+export const noHoles = (script: string) => !/\b(?:cut|pipe|shell|diff|difference|subtract|holes)\s*[(=]|[\w)]\s+-\s+[A-Za-z_]/.test(script.replace(/#[^\n]*/g, ''));

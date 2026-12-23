@@ -62,9 +62,9 @@ import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryC
 import { recallBlock } from '../services/recallBlock.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
-import { fileAnswer3d, onlyFile3d, scriptInText } from './talk3d.js';
+import { fileAnswer3d, callInText, honestWrong, newObject3d, NOT_RIGHT, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
 import { about3d, asksFile3d, asksOnly, astray3d, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
-import { MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
+import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/model3d.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
@@ -705,8 +705,12 @@ export class ThinkSplitter {
 /** The JSON object a model replied with: after any thinking, the last `{…}` that parses ("${main}" braces in text are skipped). */
 export function lastJson(raw: string): Record<string, unknown> {
   const s = raw.includes('</think>') ? raw.slice(raw.lastIndexOf('</think>') + 8) : raw;
-  for (let end = s.lastIndexOf('}'); end >= 0; end = s.lastIndexOf('}', end - 1)) {
-    for (let start = s.lastIndexOf('{', end); start >= 0; start = s.lastIndexOf('{', start - 1)) {
+  // R162: lastIndexOf(x, -1) looks at position 0 again: a reply that starts with "{" and was cut off looped here for ever
+  // and froze the whole server. So position 0 is always the last one tried, and the number of tries is capped.
+  let tries = 0;
+  for (let end = s.lastIndexOf('}'); end >= 0; end = end > 0 ? s.lastIndexOf('}', end - 1) : -1) {
+    for (let start = s.lastIndexOf('{', end); start >= 0; start = start > 0 ? s.lastIndexOf('{', start - 1) : -1) {
+      if (++tries > 4000) return {};
       try {
         const v = JSON.parse(s.slice(start, end + 1));
         if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
@@ -5187,10 +5191,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && ((!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
     const card3d = with3d ? recentCard(input.history) : undefined;
     // R158: the sizes the user asked for (this message and the earlier ones about the same model), read by code.
-    const measures3d = with3d ? turnMeasures(input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).map((m) => m.text ?? ''), workText) : [];
+    const earlier3d = with3d ? sameObject(input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).map((m) => m.text ?? ''), marks ? '' : workText) : [];
+    const measures3d = with3d ? turnMeasures(earlier3d, workText) : [];
     let t3d: Model3dAgentTool | undefined;
-    let nudged3d = false;
-    let autoScript3d = false;
+    let nudged3d = 0;
+    let fixed3d = 0;
+    let codeMarks3d = false;
+    let autoScript3d = 0;
     if (with3d) {
       // Only a model that can see looks at the preview (the picture checker/reader set in Settings, or a local vision
       // model); none: the tool says nobody looked.
@@ -5201,7 +5208,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               .replace(/<think>[\s\S]*?<\/think>/g, '')
               .trim()
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), solid: wantsSolid([...input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).slice(-6).map((m) => m.text ?? ''), workText]), ...(marks && { marks }) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), solid: wantsSolid([...earlier3d.slice(-6), workText]), holes: wantsHoles([...earlier3d.slice(-6), workText]), ...(marks && { marks }) });
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
@@ -5328,7 +5335,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           wishNote(wishGuard.wishes) +
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
           (with3d ? model3dNote(chat.id, { measures: measures3d }) : '') +
-          (marks ? (with3d ? marksBlock(marks) : '\n\nThe user painted marks on a 3D model, but the 3D tool is not available here: say so plainly and describe the change in words.') : '') +
+          (marks ? (with3d ? marksBlock(marks, workText) : '\n\nThe user painted marks on a 3D model, but the 3D tool is not available here: say so plainly and describe the change in words.') : '') +
           (tools.length && !readOnly ? '\n\nWORK LIKE THIS: for work of three or more steps, first call todo with your steps; a single step needs no list. Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },
       ...historyMessages(turnHistory),
@@ -5915,16 +5922,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
         }
         // R161: the finished 3D script written as text ("call make_3d_model with the script above"): code runs it.
-        if (!signal.aborted && !calls.size && t3d && !t3d.tried() && !autoScript3d && !asksOnly(workText)) {
-          const found = scriptInText(stepText);
+        if (!signal.aborted && !calls.size && t3d && !t3d.made().length && autoScript3d < 3 && !asksOnly(workText)) {
+          const found = callInText(stepText);
           if (found) {
-            autoScript3d = true;
+            autoScript3d++;
             looped = false;
-            calls.set(0, { id: `r161_${Date.now()}`, name: 'make_3d_model', arguments: JSON.stringify({ script: found.script, name: card3d?.name ?? found.name, ...(card3d && { change_of: card3d.name }) }) });
+            calls.set(0, { id: `r161_${Date.now()}`, name: 'make_3d_model', arguments: JSON.stringify({ ...found.args, name: found.name, change_of: undefined, ...(card3d && (marks || !newObject3d(workText)) && { name: card3d.name, change_of: card3d.name }) }) });
             answer = answer.slice(0, answer.length - stepText.length);
             yield { type: 'redo', note: '' };
             if (answer) yield { type: 'token', text: answer };
-            yield { type: 'watch', level: 'warn', note: `🧊 ${short} wrote the 3D script as text and did not run it — running it now` };
+            yield { type: 'watch', level: 'warn', note: `🧊 ${short} wrote the 3D model as text and did not make it — making it now` };
           }
         }
         // R152: stopped as a loop while it only wrote ABOUT calling a tool ("Step 2 (Doing): Calling make_pictures…" 165×).
@@ -6212,10 +6219,36 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (!leftOver) leftOver = capped;
           }
         }
+        // R161: code measured a wrong size or mark and the model stopped anyway: back to work, twice at most.
+        const open3d = t3d?.open();
+        const made3d = t3d?.made().at(-1);
+        // A plain mark ("this side 2 cm higher") it got wrong or did not do: code makes the change itself, exactly.
+        if (!signal.aborted && !calls.size && marks && t3d && !codeMarks3d && !t3d.spent() && (open3d || !made3d) && roomForMore(step)) {
+          codeMarks3d = true;
+          const script = applyMarks(marks, workText);
+          if (script) {
+            looped = false;
+            calls.set(0, { id: `r161m_${Date.now()}`, name: 'make_3d_model', arguments: JSON.stringify({ script, name: marks.model, change_of: marks.model }) });
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: '' };
+            if (answer) yield { type: 'token', text: answer };
+            yield { type: 'watch', level: 'info', note: `🧊 ${short} did not get the painted place right — code makes that change exactly` };
+          }
+        }
+        if (!signal.aborted && !looped && !calls.size && open3d && made3d && fixed3d < 2 && !t3d!.spent() && roomForMore(step)) {
+          fixed3d++;
+          forceTools = true;
+          yield { type: 'watch', level: 'warn', note: `🧊 It stopped while the model is not right (${open3d.user.join('; ')}) — told it to fix that (${fixed3d} of 2)` };
+          convo = [...convo, { role: 'user', content: NOT_RIGHT(made3d.name, made3d.version, open3d.fix) }];
+          answer = '';
+          yield { type: 'redo', note: 'the 3D model is not right yet — fixing it' };
+          continue;
+        }
         // R161: a message about the chat's 3D model that ends with no new version (it read or copied the old file and called it
         // solid): told once to really make it. A question, or only "give me the file", needs no new version.
-        if (!signal.aborted && !looped && !calls.size && t3d && card3d && !nudged3d && !t3d.made().length && !t3d.failedAfter() && !t3d.tried() && (!!marks || (!asksOnly(workText) && !asksFile3d(workText))) && roomForMore(step)) {
-          nudged3d = true;
+        if (!signal.aborted && !looped && !calls.size && t3d && card3d && nudged3d < 2 && !t3d.made().length && !t3d.failedAfter() && !t3d.tried() && (!!marks || (!asksOnly(workText) && !asksFile3d(workText))) && roomForMore(step)) {
+          nudged3d++;
+          forceTools = true;
           yield { type: 'watch', level: 'warn', note: '🧊 It answered without changing the 3D model — told it to really make the new version' };
           convo = [...convo, { role: 'assistant', content: stepText || '(no answer)' }, { role: 'user', content: NOT_CHANGED(card3d) }];
           answer = '';
@@ -7114,6 +7147,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
     }
     // R161: nothing was made: say that, never "solid and verified"; and "give me the file" shows the card again.
+    {
+      const open3d = t3d?.open();
+      const last3d = t3d?.made().at(-1);
+      if (open3d && last3d && !signal.aborted) finalText = honestWrong(last3d.name, last3d.version, open3d.user, languageOf(text) === 'Dutch');
+    }
     if (t3d && card3d && !t3d.made().length && !signal.aborted) {
       if (nudged3d && !t3d.tried()) finalText = honestNotChanged(card3d, languageOf(text) === 'Dutch');
       if ((!marks && asksFile3d(workText)) || t3d.same()) yield { type: 'model3d', model: card3d };

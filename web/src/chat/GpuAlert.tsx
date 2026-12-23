@@ -5,7 +5,7 @@ import type { GpuCard, GpuHealth, ModelPlace } from '@hivemind/shared';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { useStored } from '../stored';
-import { dismiss, eventKey, noticeCards, noticeText, placeLabel, type GpuEv, type GpuNoticeText } from './gpuNotice';
+import { dismiss, eventKey, noticeCards, noticeText, placeLabel, turnLine, type GpuEv, type GpuNoticeText } from './gpuNotice';
 
 const LOOK = {
   gone: { box: 'border-red-600/70 bg-red-950/70 text-red-100', icon: '⛔', todo: 'text-red-200' },
@@ -31,9 +31,18 @@ export function GpuCardBox({ t, live = true, children, testId }: { t: GpuNoticeT
   );
 }
 
-/** The warning card at the start of a turn (stored with the turn; older turns: their R152 line). */
+/** The warning at the start of a turn (stored with the turn; older turns: their R152 line). One short line: the full
+ * notice with what to do stands above the conversation, and two big red boxes would fill a phone. */
 export function GpuTurnCard({ ev, live }: { ev: GpuEv; live?: boolean }) {
-  return <GpuCardBox t={noticeText(ev)} live={live} testId="turn-gpu" />;
+  const look = LOOK[ev.level];
+  return (
+    <div role={live ? 'alert' : 'note'} data-testid="turn-gpu" data-level={ev.level} className={`flex min-w-0 items-start gap-2 rounded-md border px-2.5 py-1 text-xs ${look.box}`}>
+      <span aria-hidden className="shrink-0">
+        {look.icon}
+      </span>
+      <span className="min-w-0 break-words">{turnLine(ev)}</span>
+    </div>
+  );
 }
 
 /**
@@ -61,7 +70,7 @@ export function GpuNotice() {
   const forget = (c: GpuCard) =>
     void api('/api/gpu-health/forget', { method: 'POST', body: { id: c.id } }).then(() => api<GpuHealth>('/api/gpu-health', { quiet: true }).then(setHealth), () => undefined);
   return (
-    <div className="shrink-0 space-y-1.5 px-3 pt-2 sm:px-4" data-testid="gpu-notice">
+    <div className="shrink-0 space-y-1.5 px-3 py-2 sm:px-4" data-testid="gpu-notice">
       {cards.map((c) => (
         <GpuCardBox key={eventKey(c)} t={noticeText({ level: c.state === 'hot' ? 'hot' : 'gone', card: c.name, since: c.since, temp: c.temp }, health?.admin)}>
           <div className="mt-1.5 flex flex-wrap gap-2 text-xs">

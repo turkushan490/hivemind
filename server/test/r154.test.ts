@@ -201,3 +201,26 @@ describe('R154: the warning in a turn', () => {
     expect(evs.some((e) => e.type === 'gpu')).toBe(false);
   });
 });
+
+describe('R154: a failed look at the cards is no false alarm', () => {
+  it('one empty answer (timeout) keeps the cards; three in a row mean gone; a good look starts over', async () => {
+    resetGpuHealth();
+    let saved: GpuStore | undefined;
+    setGpuStoreIO({ load: () => saved, save: (x) => void (saved = x) });
+    const at = async (text: string, min: number) => (await gpuCards(async () => text, undefined, t0 + min * 61_000)).map((c) => c.state);
+    expect(await at(both(), 0)).toEqual(['ok', 'ok']);
+    expect(await at('\n', 1)).toEqual(['ok', 'ok']);
+    // The same cached look asked again does not count twice.
+    expect((await gpuCards(async () => '\n', undefined, t0 + 61_000 + 5_000)).map((c) => c.state)).toEqual(['ok', 'ok']);
+    expect(await at('\n', 2)).toEqual(['ok', 'ok']);
+    expect(await at(both(), 3)).toEqual(['ok', 'ok']);
+    expect(await at('\n', 4)).toEqual(['ok', 'ok']);
+    expect(await at('\n', 5)).toEqual(['ok', 'ok']);
+    expect(await at('\n', 6)).toEqual(['gone', 'gone']);
+    expect(await at(both(), 7)).toEqual(['ok', 'ok']);
+    // "No devices were found" is real news at once.
+    expect(await at('No devices were found\n', 8)).toEqual(['gone', 'gone']);
+    setGpuStoreIO(undefined);
+    resetGpuHealth();
+  });
+});

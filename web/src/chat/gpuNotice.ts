@@ -43,6 +43,14 @@ export function noticeText(n: { level: 'gone' | 'hot'; card: string; since?: num
   };
 }
 
+/** The short line inside a turn: "Tesla T4 dropped out at 03:38, so this answer may be very slow." */
+export function turnLine(n: { level: 'gone' | 'hot'; card: string; since?: number; temp?: number }, now = Date.now()): string {
+  const name = n.card || 'A graphics card';
+  if (n.level === 'hot') return `${name} was ${n.temp !== undefined ? `${Math.round(n.temp)} °C` : 'too hot'} during this answer.`;
+  const when = whenText(n.since, now);
+  return `${name} dropped out${when ? ` ${when}` : ''}, so this answer may be very slow.`;
+}
+
 /** One event = one card in one state since one moment: a dismissed event stays dismissed, a new one shows again. */
 export const eventKey = (c: Pick<GpuCard, 'id' | 'state' | 'since'>) => `${c.id}:${c.state}:${c.since ?? 0}`;
 

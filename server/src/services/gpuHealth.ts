@@ -181,6 +181,13 @@ async function storeIO(): Promise<GpuStoreIO> {
   return io;
 }
 
+/** nvidia-smi ran but said nothing about any card (it timed out, or was busy): no news, not "every card is gone". */
+export const smiBlank = (smi: string | undefined) => smi !== undefined && !smiCards(smi).length && !smiFault(smi) && !/No devices were found|NVIDIA-SMI has failed/i.test(smi);
+/** So many blank looks in a row (about a minute apart) do count: then the driver itself hangs. */
+const BLANK_MAX = 3;
+let blanks = 0;
+let blankAt = 0;
+
 type Log = (message: string, detail?: string) => void;
 /**
  * The cards right now. nvidia-smi is read at most once a minute (cached), the state is saved only when it changes, and
@@ -190,6 +197,14 @@ export async function gpuCards(read: () => Promise<string | undefined>, log?: Lo
   const text = await smiText(read, now);
   const x = await storeIO();
   const prev = store ?? x.load() ?? { cards: {} };
+  // One look that failed (a 10 s timeout) keeps what we knew; only several in a row mean the cards are gone.
+  if (smiBlank(text)) {
+    if (smiCache && smiCache.at !== blankAt) {
+      blankAt = smiCache.at;
+      blanks++;
+    }
+    if (blanks < BLANK_MAX) return cardsOf(prev);
+  } else blanks = 0;
   const next = stepCards(prev, text, now);
   if (shapeOf(prev) !== shapeOf(next)) {
     try {
@@ -245,5 +260,7 @@ export function startGpuHealth(read: () => Promise<string | undefined>, log: Log
 export function resetGpuHealth() {
   active = '';
   smiCache = undefined;
+  blanks = 0;
+  blankAt = 0;
   store = undefined;
 }

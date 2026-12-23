@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEvent, GpuHealth } from '@hivemind/shared';
-import { dismiss, eventKey, LEGACY_GPU_LINE, noticeCards, noticeText, placeLabel, turnGpu, whenText } from './gpuNotice';
+import { dismiss, eventKey, LEGACY_GPU_LINE, noticeCards, noticeText, placeLabel, turnGpu, whenText, turnLine } from './gpuNotice';
 import { shape } from './TurnView';
 
 const now = new Date(2026, 11, 23, 9, 15).getTime();
@@ -94,5 +94,14 @@ describe('R154: where the running model is', () => {
     expect(placeLabel({ where: 'unknown' })).toBeUndefined();
     expect(placeLabel({ where: 'gpu' })).toBeUndefined();
     expect(placeLabel(null)).toBeUndefined();
+  });
+});
+
+describe('R154: the short line inside a turn', () => {
+  it('names the card, when, or the temperature', () => {
+    const now = new Date(2026, 11, 23, 12, 0).getTime();
+    expect(turnLine({ level: 'gone', card: 'Tesla T4', since: new Date(2026, 11, 23, 3, 38).getTime() }, now)).toBe('Tesla T4 dropped out at 03:38, so this answer may be very slow.');
+    expect(turnLine({ level: 'gone', card: '' }, now)).toBe('A graphics card dropped out, so this answer may be very slow.');
+    expect(turnLine({ level: 'hot', card: 'Tesla T4', temp: 92.6 }, now)).toBe('Tesla T4 was 93 °C during this answer.');
   });
 });

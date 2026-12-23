@@ -60,9 +60,9 @@ import { ARG_ERROR, CallLoops, checkArgs, Mistakes, Reflections, repairedArgs, r
 import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from './writtenChoices.js';
 import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
 import { recallBlock } from '../services/recallBlock.js';
-import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool } from './model3dTool.js';
+import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
-import { fileAnswer3d, callInText, honestWrong, newObject3d, NOT_RIGHT, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
+import { fileAnswer3d, anyCard, callInText, honestWrong, isHollow, withoutShell, newObject3d, NOT_RIGHT, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
 import { about3d, asksFile3d, asksOnly, astray3d, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
 import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/model3d.js';
@@ -3111,7 +3111,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // turn is only pictures or a picture check, and never over a pinned model or a mode the user chose (Auto only).
     // A change ("make the handle bigger") counts only right after an answer that made a model: R157's change words are
     // broad ("again", "add"), and a later unrelated question must not be lifted to the strong model.
-    const turn3d = !!deps.tools && ((!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
+    // R163: "give me the files" finds the chat's 3D model however long ago it was made, whatever the planner thought.
+    const oldCard = deps.tools && !input.job && !cont && !marks && model3dAvailable() ? anyCard(input.history) : undefined;
+    const fileCard = oldCard && onlyFile3d(workText, oldCard) ? oldCard : undefined;
+    if (fileCard) plan = { ...plan, action: 'answer', count: 1, why: 'the files of the 3D model in this chat' };
+    const turn3d = !!deps.tools && (!!fileCard || (!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
     if (turn3d && plan.action === 'images' && recentCard(input.history) && about3d(workText)) plan = { ...plan, action: 'answer', count: 1, why: 'about the 3D model in this chat' };
 
     // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
@@ -5188,8 +5192,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R157: make_3d_model (and the Sculta reference in the system prompt) only in a turn about 3D: the words ask for a
     // 3D model / STL / 3D print…, or the chat has a model and this message changes it. Never when Sculta is not here.
-    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && ((!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
-    const card3d = with3d ? recentCard(input.history) : undefined;
+    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && (!!fileCard || (!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
+    const card3d = with3d ? fileCard ?? recentCard(input.history) : undefined;
     // R158: the sizes the user asked for (this message and the earlier ones about the same model), read by code.
     const earlier3d = with3d ? sameObject(input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).map((m) => m.text ?? ''), marks ? '' : workText) : [];
     const measures3d = with3d ? turnMeasures(earlier3d, workText) : [];
@@ -5208,7 +5212,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               .replace(/<think>[\s\S]*?<\/think>/g, '')
               .trim()
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), solid: wantsSolid([...earlier3d.slice(-6), workText]), holes: wantsHoles([...earlier3d.slice(-6), workText]), ...(marks && { marks }) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
@@ -5219,12 +5223,32 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       usedLoras: (keptRecipe ? styleOfRecipe(keptRecipe)?.loras ?? [] : []).map((l) => l.name),
       canSearchOnline: ONLINE_LORA_TOOLS.every((n) => toolByName.has(n)),
     });
-    if (wishGuard.wishes.length) yield { type: 'watch', level: 'info', note: `Your wishes (kept as hard rules this turn): ${wishLines(wishGuard.wishes).join(' · ').slice(0, 400)}` };
+    if (wishGuard.wishes.length && !fileCard) yield { type: 'watch', level: 'info', note: `Your wishes (kept as hard rules this turn): ${wishLines(wishGuard.wishes).join(' · ').slice(0, 400)}` };
     // R161: only "give me the file": the card again, at once (a model remade the box, or read the old file as text).
-    if (card3d && !marks && !cont && onlyFile3d(workText, card3d)) {
-      answer = fileAnswer3d(card3d, model3dSize(card3d.size, card3d.unit), languageOf(text) === 'Dutch');
+    if (fileCard) {
+      const nl = languageOf(text) === 'Dutch';
+      let show = fileCard;
+      let fixedNote = '';
+      // R163: the user said "not hollow" and the newest file still is: that file is not the one they want. Code fills it.
+      const src = readText(fileCard.script);
+      const solidSrc = t3d && isHollow(src) && wantsSolid([...earlier3d, workText]) ? withoutShell(src) : undefined;
+      if (t3d && solidSrc) {
+        const args = { script: solidSrc, name: fileCard.name, change_of: fileCard.name };
+        const name = t3d.label(args);
+        yield { type: 'tool', name, status: 'start' };
+        const r = await t3d.run(args, signal).catch((e: unknown) => {
+          if (signal.aborted) throw e;
+          return { text: errText(e), failed: true as const, event: undefined };
+        });
+        yield { type: 'tool', name, status: r.failed ? 'error' : 'done', detail: r.text };
+        if (r.event?.type === 'model3d') {
+          show = r.event.model;
+          fixedNote = nl ? 'Het oude bestand was nog hol; ik heb het nu massief gemaakt. ' : 'The old file was still hollow, so I made it solid now. ';
+        } else fixedNote = nl ? 'Let op: dit bestand is nog hol; massief maken lukte nu niet. ' : 'Note: this file is still hollow; making it solid did not work this time. ';
+      }
+      answer = fixedNote + fileAnswer3d(show, model3dSize(show.size, show.unit), nl);
       yield { type: 'token', text: answer };
-      yield { type: 'model3d', model: card3d };
+      yield { type: 'model3d', model: show };
       yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level } } };
       return;
     }

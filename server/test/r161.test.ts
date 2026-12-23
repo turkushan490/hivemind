@@ -18,7 +18,7 @@ describe('R161: talking about a 3D model', () => {
     expect(offer3d(BUCKET, false, true, false)).toBe(false);
   });
   it('the newest card of the last four answers', () => {
-    const h = [answer([{ type: 'model3d', model: card }]), { role: 'user', text: 'x' }, answer(), answer()];
+    const h = [answer([{ type: 'model3d', model: card }]), { role: 'user', text: 'what is PLA?' }, answer(), answer()];
     expect(recentCard(h)?.name).toBe('cube');
     expect(recentCard([...h, answer(), answer()])).toBeUndefined();
   });

@@ -136,7 +136,7 @@ export function chatModels(chatId: string): { slug: string; version: number; scr
   return [...latest.values()];
 }
 
-const readText = (path: string) => {
+export const readText = (path: string) => {
   try {
     return readFileSync(safePath(path), 'utf8');
   } catch {

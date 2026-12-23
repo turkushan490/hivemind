@@ -10,8 +10,41 @@ type Msg = { role?: string; text?: string; events?: readonly ChatEvent[] };
 export function recentCard(history: readonly unknown[], answers = 4): Model3dCard | undefined {
   const last = (history as readonly Msg[]).filter((m) => m.role === 'assistant').slice(-answers);
   for (const m of [...last].reverse()) for (const e of [...(m.events ?? [])].reverse()) if (e.type === 'model3d') return e.model;
-  return undefined;
+  // R163: older, but every message since was about it ("give me the files" five times): still the subject of the chat.
+  const all = history as readonly Msg[];
+  const at = lastCardAt(all);
+  if (at < 0 || !all.slice(at + 1).every((m) => m.role !== 'user' || !String(m.text ?? '').trim() || CHATTER.test(String(m.text)) || about3d(String(m.text)))) return undefined;
+  return anyCard(all);
 }
+
+const lastCardAt = (all: readonly Msg[]) => {
+  for (let i = all.length - 1; i >= 0; i--) if (all[i].events?.some((e) => e.type === 'model3d')) return i;
+  return -1;
+};
+/** R163: the newest 3D card of the whole chat, however long ago ("can u give me fiules ?" seven answers later). */
+export function anyCard(history: readonly unknown[]): Model3dCard | undefined {
+  const all = history as readonly Msg[];
+  const cards = (all[lastCardAt(all)]?.events ?? []).filter((e): e is Extract<ChatEvent, { type: 'model3d' }> => e.type === 'model3d');
+  return cards[cards.length - 1]?.model;
+}
+
+/** One typing slip away: a letter too many, too few, wrong, or two swapped. */
+function slip(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  const [x, y] = [a.slice(i), b.slice(i)];
+  return x.slice(1) === y || x === y.slice(1) || x.slice(1) === y.slice(1) || (x.length > 1 && x[0] === y[1] && x[1] === y[0] && x.slice(2) === y.slice(2));
+}
+const MEANT = ['files', 'file', 'download', 'downloads', 'bestand', 'bestanden', 'click', 'clik', 'please', 'properly', 'open'];
+const REAL_WORDS = new Set('fill fills five film films fine fire fires mile miles pile piles tile tiles while life filed filled field fields fix flies pen oven opens opened clock cluck brick'.split(' '));
+/** R163: the words with their typing slips put right ("fiules" → "files", "lcik" → "click"), for the checks here only. */
+export const unslip = (text: string) =>
+  String(text ?? '').replace(/[A-Za-z]{4,}/g, (w) => {
+    const l = w.toLowerCase();
+    return REAL_WORDS.has(l) || (MEANT.includes(l) && l !== 'clik') ? w : (MEANT.find((m) => slip(l, m)) ?? w).replace(/^clik$/i, 'click');
+  });
 
 const CHATTER = /^\s*(?:ok(?:ay|e|é)?|thanks?(?: you)?|thx|ty|dank(?: je| u)?(?: wel)?|dankjewel|bedankt|nice|cool|great|perfect|good(?: job)?|mooi|top|goed(?: zo)?|super|lol|haha+|hi|hey|hello|hoi|yes|no|ja|nee|bye|doei)[\s!.,]*$/i;
 /** Another job than the model on the table. */
@@ -34,11 +67,16 @@ export const astray3d = (name: string) => /project|file|folder|site|code|command
 
 const FILE_NOUN = String.raw`(?:files?|fiels?|fil|stl|glb|3mf|step|bestand(?:en)?|bestandje|downloads?|download ?link)`;
 const FILE_ASK = new RegExp(
-  String.raw`\b(?:give|gif|giv|gimme|send|show|get|download|geef|stuur|laat|toon|where|waar|link|need|want|wil)\b[^\n]{0,60}\b${FILE_NOUN}\b|^\s*(?:the |de |het )?${FILE_NOUN}\b|\b(?:give|gif|send|show|geef|stuur|download)\b(?: me| mij)? (?:it|them|hem|het|m|the model|het model)(?: to me| here| please| now| again| nog eens| even| nu)*[\s.!?]*$`,
+  String.raw`\b(?:give|gif|giv|gimme|send|show|get|have|heb|hebben|download|geef|stuur|laat|toon|where|waar|link|need|want|wil)\b[^\n]{0,60}\b${FILE_NOUN}\b|^\s*(?:the |de |het )?${FILE_NOUN}\b|\b(?:give|gif|send|show|geef|stuur|download)\b(?: me| mij)? (?:it|them|hem|het|m|the model|het model)(?: to me| here| please| now| again| nog eens| even| nu)*[\s.!?]*$`,
   'i',
 );
+/** R163: "i can('t) click on them", "ik kan ze niet openen": the user wants to get at the files. */
+const OPEN_ASK = /\b(?:can'?t|cannot|can|want|kan|kon|wil|how|hoe|doesn'?t|nothing)\b[^.!?\n]{0,30}\b(?:click|open|download|klik|klikken|openen|downloaden)\b/i;
 /** "Give me the file properly", "waar is de stl": the card has to be there again. */
-export const asksFile3d = (text: string) => String(text ?? '').trim().length <= 160 && FILE_ASK.test(String(text ?? ''));
+export const asksFile3d = (text: string) => {
+  const t = unslip(text).trim();
+  return t.length <= 160 && (FILE_ASK.test(t) || OPEN_ASK.test(t));
+};
 
 /** A question about the model ("how heavy is it?"): it may be answered without making a new version. */
 export const asksOnly = (text: string) => {
@@ -52,6 +90,8 @@ const HOLLOW = /\b(?:hollow|bucket|mug|cup|bowl|vase|pot|tray|bin|container|encl
 /** Does the user want it solid? The newest message that says something about it decides. */
 export function wantsSolid(messages: readonly string[]): boolean {
   for (const t of [...messages].reverse()) {
+    // "make the handle solid" is about the handle, not the whole model.
+    if (/\b(?:handles?|lid|base|bottom|walls?|legs?|handvat|oor|deksel|bodem|wand)\b/i.test(t) && !HOLLOW.test(t)) continue;
     if (SOLID.test(t)) return true;
     if (HOLLOW.test(t)) return false;
   }
@@ -83,11 +123,11 @@ export const honestNotChanged = (card: Model3dCard, dutch: boolean) =>
     : `I did not manage it this time: no new 3D model was made. The newest is still ${card.name} version ${card.version}. Say it once more in other words, or press Retry.`;
 
 const FILLER =
-  /^(?:give|gif|giv|gimme|send|show|get|download|open|geef|stuur|laat|toon|where|wheres|waar|is|are|zijn|i|ik|we|want|need|wil|can|could|you|u|kun|kan|je|to|naar|for|voor|in|here|hier|have|has|heb|hebben|zien|see|the|de|het|a|an|een|my|me|mij|mijn|it|them|their|m|hem|this|that|deze|dit|die|dat|now|nu|again|nog|eens|even|just|only|alleen|ok|okay|yes|ja|please|pls|plz|alsjeblieft|aub|proper|properly|proplery|properley|properlly|goed|correct|correctly|real|actual|link|links|3d|model|and|en|also|ook|format|formaat|then|dan|so|dus|bro|man|still|nou|stl|glb|3mf|step|files?|fiels?|fil|bestand|bestanden|bestandje|downloads?)$/i;
+  /^(?:click|klik|klikken|openen|downloaden|cant|cannot|not|niet|nothing|niks|doesnt|does|do|on|op|ze|them|those|these|all|alle|both|any|some|why|waarom|how|hoe|what|wat|there|daar|er|u|ur|your|jouw|still|again|with|met|work|works|werkt|give|gif|giv|gimme|send|show|get|download|open|geef|stuur|laat|toon|where|wheres|waar|is|are|zijn|i|ik|we|want|need|wil|can|could|you|u|kun|kan|je|to|naar|for|voor|in|here|hier|have|has|heb|hebben|zien|see|the|de|het|a|an|een|my|me|mij|mijn|it|them|their|m|hem|this|that|deze|dit|die|dat|now|nu|again|nog|eens|even|just|only|alleen|ok|okay|yes|ja|please|pls|plz|alsjeblieft|aub|proper|properly|proplery|properley|properlly|goed|correct|correctly|real|actual|link|links|3d|model|and|en|also|ook|format|formaat|then|dan|so|dus|bro|man|still|nou|stl|glb|3mf|step|files?|fiels?|fil|bestand|bestanden|bestandje|downloads?)$/i;
 /** R161: the message asks for the file and for nothing else: code shows the card, no model makes a new one. */
 export function onlyFile3d(text: string, card: Pick<Model3dCard, 'files'>): boolean {
   if (!asksFile3d(text)) return false;
-  const words = String(text).toLowerCase().replace(/['’]/g, '').match(/[\p{L}\p{N}]+/gu) ?? [];
+  const words = unslip(text).toLowerCase().replace(/['’]/g, '').match(/[\p{L}\p{N}]+/gu) ?? [];
   if (!words.every((w) => FILLER.test(w))) return false;
   const formats = words.filter((w) => /^(?:stl|glb|3mf|step)$/.test(w));
   return formats.every((f) => card.files.some((x) => x.format === f));

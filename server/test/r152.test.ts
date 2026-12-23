@@ -294,9 +294,11 @@ describe('R152: a graphics card that dropped out', () => {
       yield { type: 'token', text: modelId === 'r152/plan' ? '{"level":"normal","action":"answer","intents":["answer"],"why":"a greeting"}' : 'Hello!' };
       yield { type: 'done' };
     };
-    const evs = await run('Hi', { settings: () => SETTINGS, stream, tools: someTools, pictures, gpuTrouble: async () => GPU_GONE_LINE }, [], 'r152e');
-    const says = evs.filter((e) => e.type === 'say' && e.text === GPU_GONE_LINE);
+    // R154: one warning card (a 'gpu' event that names the card) instead of a say + watch line.
+    const evs = await run('Hi', { settings: () => SETTINGS, stream, tools: someTools, pictures, gpuTrouble: async () => ({ level: 'gone' as const, card: 'Tesla T4' }) }, [], 'r152e');
+    const says = evs.filter((e) => e.type === 'gpu' && e.card === 'Tesla T4');
     expect(says).toHaveLength(1);
+    expect(evs.some((e) => (e.type === 'say' && e.text === GPU_GONE_LINE) || (e.type === 'watch' && e.note === GPU_GONE_LINE))).toBe(false);
     const firstToken = evs.findIndex((e) => e.type === 'token');
     expect(evs.indexOf(says[0])).toBeLessThan(firstToken);
   });

@@ -394,6 +394,8 @@ export type ChatEvent = (
   | { type: 'supervisor'; ok: boolean; note: string; model?: string; ms?: number }
   /** A short line the agent tells the user while it works: its plan before building, and progress as parts start/finish. */
   | { type: 'say'; text: string }
+  /** R154: a graphics card dropped out (or runs too hot) at the start of a turn: a warning card that names it. */
+  | { type: 'gpu'; level: 'gone' | 'hot'; card: string; since?: number; temp?: number; why?: string }
   | PictureVerdictEvent
   | { type: 'timing'; timing: TurnTiming }
   | { type: 'done'; message: ChatTurnMessage }

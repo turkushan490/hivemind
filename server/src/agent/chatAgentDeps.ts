@@ -21,7 +21,8 @@ import { allowedModelsOf, colibriGpuHost, GPU_MARGIN, gpuFreerFor, resolverFor, 
 import { holdHost, holdHostShared, hostBusy, hostHolder, hostWaitingFor } from '../engine/run.js';
 import { splitModelId } from '../services/v1Models.js';
 import { gpuLabel, routerStatus } from '../services/routerStatus.js';
-import { gpuGoneWhy, noteGpuGone, smiText } from '../services/gpuHealth.js';
+import { gpuCards, gpuGoneWhy, noteGpuGone, smiText, turnNotice, type GpuTurnNotice } from '../services/gpuHealth.js';
+import type { ModelPlace } from '@hivemind/shared';
 import { pinGpu } from '../services/modelUse.js';
 import type { ResolvedProvider } from '../engine/run.js';
 import { skillsForRun } from '../services/skills.js';
@@ -236,17 +237,42 @@ async function isGpuModel(ownerId: string, modelId: string): Promise<boolean> {
  * model is loaded fully on the processor although a GPU has room. A desk model / CPU-only server (on the CPU on purpose)
  * never gives one. nvidia-smi at most once a minute; logged once per event.
  */
-async function gpuTrouble(ownerId: string, modelId: string): Promise<string | undefined> {
+async function gpuTrouble(ownerId: string, modelId: string): Promise<GpuTurnNotice | undefined> {
   const split = splitModelId(modelId);
   if (!split) return undefined;
   const provider = await resolverFor(need(ownerId))(split.providerId);
   if (!provider.local || provider.exclusive === false || isDesk(split.model)) return undefined;
   const { smiOutput } = await import('../engines/localEngine.js');
+  const log = (message: string, detail?: string) => logError({ source: 'provider', message, ...(detail && { detail }) });
+  // R154: the cards (named, with since when); the same cached nvidia-smi read.
+  const cards = await gpuCards(smiOutput, log).catch(() => []);
   const smi = await smiText(smiOutput);
   const loaded = (await provider.adapter.loaded?.().catch(() => []))?.find((m) => sameModel(m.model, split.model));
   const router = provider.baseUrl ? await routerStatus(provider.baseUrl, 60_000).catch(() => null) : null;
   const why = gpuGoneWhy({ smi, gpuModel: true, ...(loaded && { loaded }), hostBusy: hostBusy(provider.hostKey), router });
-  return noteGpuGone(why, (message, detail) => logError({ source: 'provider', message, ...(detail && { detail }) })) || undefined;
+  noteGpuGone(why, log);
+  return turnNotice(cards, why);
+}
+
+/**
+ * R154: where a model runs right now, for the running status of a turn. 'cpu' only for a model that belongs on a GPU
+ * (a local GPU server, not the desk model, not a CPU-only server or a model the owner put on the processor): those are
+ * on the processor on purpose and never get the "slow" label. Cheap: Ollama's /api/ps and the router's cached status.
+ */
+export async function modelPlace(ownerId: string, modelId: string): Promise<ModelPlace> {
+  const split = splitModelId(modelId);
+  if (!split) return { where: 'unknown' };
+  const provider = await resolverFor(need(ownerId))(split.providerId).catch(() => undefined);
+  if (!provider?.local || provider.exclusive === false || isDesk(split.model)) return { where: 'unknown' };
+  const loaded = (await provider.adapter.loaded?.().catch(() => []))?.find((m) => sameModel(m.model, split.model));
+  if (!loaded) return { where: 'unknown' };
+  if (loaded.gpu) return /^cpu$/i.test(loaded.gpu) ? { where: 'cpu' } : { where: 'gpu', gpu: gpuLabel(loaded.gpu) };
+  if (loaded.sizeBytes > 0 && loaded.vramBytes === 0) return { where: 'cpu' };
+  if (!(loaded.vramBytes > 0)) return { where: 'unknown' };
+  // Without the router: the card's name when this server has exactly one working card.
+  const { smiOutput } = await import('../engines/localEngine.js');
+  const up = (await gpuCards(smiOutput).catch(() => [])).filter((c) => c.state !== 'gone' && c.id !== 'fault');
+  return up.length === 1 ? { where: 'gpu', gpu: up[0].name } : { where: 'gpu' };
 }
 
 /** Take a GPU model off the GPU right away (a CPU or cloud model: nothing to do). R151: also after a Model test pause. */

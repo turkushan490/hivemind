@@ -17,6 +17,7 @@ import { MicButton } from '../voice';
 import { fileUrl } from '../components/AnswerView';
 import { AttachMenu, KINDS, kindForSlash, MODE_SEARCH, ModelChooser, type AttachKind } from '../chat/AttachMenu';
 import { TurnView } from '../chat/TurnView';
+import { GpuNotice } from '../chat/GpuAlert';
 import { UserMessage, type EditedMessage } from '../chat/UserMessage';
 import { canEdit, lastEditable, shownMessages } from '../chat/editMessage';
 import { ExportMenu, MapButton, PanelToggle, PhoneMoreMenu, TrashButton } from '../chat/ChatHeaderActions';
@@ -1272,6 +1273,8 @@ export function ChatPage({ active }: { active: boolean }) {
           )}
         </div>
 
+        {/* R154: a graphics card that dropped out or runs too hot — above the conversation, so it is seen without scrolling. */}
+        <GpuNotice />
         {/* Conversation: the only part that scrolls. */}
         <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 space-y-4 overflow-auto px-4 py-4">
           {current && messages.length === 0 && !live && (

@@ -7,6 +7,8 @@ import { useState } from 'react';
 import { AnswerView, fileUrl, rawFile } from '../components/AnswerView';
 import { StepTime, stepTimes, stepTimeText, TimingSummary, useNow } from './Timing';
 import { LinkText } from '../components/LinkText';
+import { GpuTurnCard, PlaceTag } from './GpuAlert';
+import { isLegacyGpuLine, turnGpu } from './gpuNotice';
 
 /** Collapses a turn's event stream into what the page shows. */
 interface Shaped {
@@ -114,7 +116,8 @@ export function shape(events: ChatEvent[]): Shaped {
         break;
       }
       case 'watch':
-        s.notices.push({ kind: 'watch', text: ev.note, ok: ev.level === 'info', ev });
+        // R154: the old R152 GPU line is shown as the warning card (turnGpu), not a second time here.
+        if (!isLegacyGpuLine(ev)) s.notices.push({ kind: 'watch', text: ev.note, ok: ev.level === 'info', ev });
         break;
       case 'verdict':
         if (ev.path) s.verdicts.set(ev.path, ev);
@@ -123,7 +126,7 @@ export function shape(events: ChatEvent[]): Shaped {
         s.timing = ev.timing;
         break;
       case 'say':
-        s.says.push(ev.text);
+        if (!isLegacyGpuLine(ev)) s.says.push(ev.text);
         break;
       case 'image':
         s.images.push({ path: ev.path, name: ev.name, prompt: ev.prompt });
@@ -331,6 +334,7 @@ export function TurnView({
   onOpenImage?: (path: string) => void;
 }) {
   const s = shape(events);
+  const gpuEv = turnGpu(events);
   const gallery = turnGallery(events, s);
   const times = stepTimes(events);
   // Live: every second (running timers); an older turn only for its "2 min ago".
@@ -366,7 +370,9 @@ export function TurnView({
             {s.statusAt !== undefined && <span className="tabular-nums text-slate-500"> · ⏱ {fmtDuration(now - s.statusAt)}</span>}
           </span>
         )}
+        {live && s.model && !s.error && <PlaceTag model={s.model.model} status={s.status} />}
       </div>
+      {gpuEv && <GpuTurnCard ev={gpuEv} live={live} />}
       {s.thinking && <Thinking text={s.thinking} live={live && !s.text} />}
       {s.chips.length > 0 && (
         <div className="space-y-1.5">

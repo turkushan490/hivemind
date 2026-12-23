@@ -1456,3 +1456,4 @@ export * from './chat.js';
 export * from './timing.js';
 export * from './gallery.js';
 export * from './tidy.js';
+export * from './gpu.js';

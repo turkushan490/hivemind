@@ -130,6 +130,13 @@ const { nightTick } = await import('./services/nightWork.js');
 (await import('./services/comfyLeash.js')).startComfyLeash();
 // R92: a model loaded partly on the CPU (the GPU was full then) moves fully onto the GPU once VRAM is free, between requests.
 (await import('./services/gpuWatcher.js')).startGpuWatcher();
+// R154: each graphics card's state (ok / hot / gone) once a minute, so the chat notice says when it happened.
+{
+  const { startGpuHealth } = await import('./services/gpuHealth.js');
+  const { smiOutput } = await import('./engines/localEngine.js');
+  const { logError } = await import('./errors.js');
+  startGpuHealth(smiOutput, (message, detail) => logError({ source: 'provider', message, ...(detail && { detail }) }));
+}
 (await import('./services/chatMemory.js')).startChatMemoryTidy();
 // R58: "Learn about me every night" (per user, off by default).
 (await import('./services/nightlyMemory.js')).startNightlyMemory();

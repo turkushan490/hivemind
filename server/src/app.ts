@@ -26,6 +26,7 @@ import { buildRoutes } from './api/build.js';
 import { datasetRoutes } from './api/datasets.js';
 import { libraryRoutes } from './api/library.js';
 import { machineRoutes } from './api/machines.js';
+import { gpuHealthRoutes } from './api/gpuHealth.js';
 import { memoryRoutes } from './api/memory.js';
 import { memoryFilesRoutes } from './api/memoryFiles.js';
 import { chatMemoryRoutes } from './api/chatMemory.js';
@@ -134,6 +135,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   problemRoutes(app);
   memoryRoutes(app);
   machineRoutes(app);
+  gpuHealthRoutes(app);
   memoryFilesRoutes(app);
   chatMemoryRoutes(app);
   unlockRoutes(app);

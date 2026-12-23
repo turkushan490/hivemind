@@ -227,8 +227,8 @@ export interface ChatAgentDeps {
   stallMs?: number;
   /** R152: a plain text answer in a tool turn that streams this long with no tool call and nothing new is a loop (default 5 minutes). */
   textLoopMs?: number;
-  /** R152: one line for the start of the turn when a graphics card dropped out (models then run on the processor). */
-  gpuTrouble?(ownerId: string, model: string): Promise<string | undefined>;
+  /** R152/R154: a warning card at the start of the turn when a graphics card dropped out or runs too hot. */
+  gpuTrouble?(ownerId: string, model: string): Promise<Omit<Extract<ChatEvent, { type: 'gpu' }>, 'type'> | undefined>;
   /** R82: the supervisor's time limit (default 20 s) and the no-progress time after which it looks mid-turn (default 2 min). */
   supervisorTimeoutMs?: number;
   supervisorIdleMs?: number;
@@ -5254,11 +5254,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R152: a graphics card that dropped out makes every local model crawl on the processor: say so once, first. Only a
     // message, never a wait of more than a moment (the check is cached; nvidia-smi runs at most once a minute).
     if (deps.gpuTrouble && !reusePrompts) {
-      const gpuLine = await Promise.race([deps.gpuTrouble(ownerId, model).catch(() => undefined), new Promise<undefined>((r) => setTimeout(r, 3000, undefined).unref())]);
-      if (gpuLine) {
-        yield { type: 'say', text: gpuLine };
-        yield { type: 'watch', level: 'warn', note: gpuLine };
-      }
+      const gpu = await Promise.race([deps.gpuTrouble(ownerId, model).catch(() => undefined), new Promise<undefined>((r) => setTimeout(r, 3000, undefined).unref())]);
+      // R154: one warning card that names the card (not a say AND a watch line with the same text).
+      if (gpu) yield { type: 'gpu', ...gpu };
     }
     // Say the plan before building (tool work only, not on a Continue: that one says what is left).
     const said = tools.length && !cont ? planLine(plan) : undefined;

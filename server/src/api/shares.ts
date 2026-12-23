@@ -66,6 +66,8 @@ export function chatFiles(chat: Chat, messages: StoredMessage[]): Set<string> {
     fromText(m.text);
     for (const ev of m.events ?? []) {
       if (ev.type === 'image') out.add(ev.path);
+      // R157: a 3D model's preview picture (share pages show the picture; the model files stay the owner's).
+      else if (ev.type === 'model3d' && ev.model.preview) out.add(ev.model.preview);
       else if (ev.type === 'done') for (const p of ev.message.images ?? []) out.add(p);
     }
   }

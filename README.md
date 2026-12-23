@@ -21,6 +21,7 @@ It also does chat and voice, pictures with ComfyUI, websites, memory, skills, an
 - **Websites and files:** AIs build websites into projects, with a live preview, an editor and Git.
 - **Images:** Image blocks draw with your own ComfyUI or an image API; a Check picture block scores them against reference pictures (OpenCLIP, WD14 tags, JoyCaption).
 - **Chat and voice:** ask your workflows with the microphone and hear the answer.
+- **3D models in the chat:** ask "make a 3D model of a mug" (or an STL, a 3D print, a STEP file) and the agent writes a short script, makes a watertight model and shows it in the answer: a four-view picture, a 3D view you can turn and zoom, its size, whether it is fit for 3D printing, and downloads as GLB, STL, 3MF, STEP or OBJ. "Make the handle bigger" makes a new version; the files stay in the chat's own folder. Made with [Sculta](https://github.com/wrong-nebula/sculta) (see License); without it (the Windows .exe) the chat simply does not offer 3D models.
 - **Memory and skills:** Markdown memory files the models read and write, and `SKILL.md` skills they follow.
 - **HiveBot:** a robot companion with its own characters, voices and background jobs.
 - **API:** every saved canvas is a model on an OpenAI-compatible `/v1` API.
@@ -203,3 +204,5 @@ Layout: `packages/shared` (canvas and event types), `server` (Fastify + TypeScri
 ## License
 
 [AGPL-3.0](LICENSE). For a commercial license without AGPL obligations, open an issue.
+
+The Docker image also ships [Sculta](https://github.com/wrong-nebula/sculta) v0.4.7 by wrong-nebula (GPL-3.0) for 3D models in the chat: the unchanged release binary, run as a separate program from `/opt/sculta`, with its version, licence and source link in `/opt/sculta/ABOUT.txt`.

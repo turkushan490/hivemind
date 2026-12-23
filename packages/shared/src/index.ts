@@ -1457,3 +1457,4 @@ export * from './timing.js';
 export * from './gallery.js';
 export * from './tidy.js';
 export * from './gpu.js';
+export * from './model3d.js';

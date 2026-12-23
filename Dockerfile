@@ -50,6 +50,18 @@ RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DWHISPER_
  && cmake --build build -j --target whisper-cli \
  && mkdir -p /opt/whisper && cp build/bin/whisper-cli /opt/whisper/whisper-cli && strip /opt/whisper/whisper-cli
 
+# ---- Sculta (GPL-3.0, github.com/wrong-nebula/sculta): a short script → a watertight 3D model (chat: make_3d_model) ----
+# One static 4 MB binary, no Blender, no GPU. The download is checked against this sha256: a different file fails the build.
+FROM debian:bookworm-slim AS sculta
+ARG SCULTA_VERSION=v0.4.7
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://github.com/wrong-nebula/sculta/releases/download/${SCULTA_VERSION}/sculta-linux-x86_64-musl.tar.gz" -o /tmp/sculta.tgz \
+ && echo "6372c368ff2fd2c5525d400ef1746ea8765617c0c0f701809933027d6d107f29  /tmp/sculta.tgz" | sha256sum -c - \
+ && mkdir -p /tmp/sculta /opt/sculta && tar -xzf /tmp/sculta.tgz -C /tmp/sculta \
+ && cp "$(find /tmp/sculta -type f -name sculta | head -n 1)" /opt/sculta/sculta && chmod 755 /opt/sculta/sculta \
+ && printf 'Sculta %s\nLicence: GPL-3.0 (the unchanged release binary, run as a separate program)\nSource: https://github.com/wrong-nebula/sculta/tree/%s\n' "${SCULTA_VERSION}" "${SCULTA_VERSION}" > /opt/sculta/ABOUT.txt \
+ && /opt/sculta/sculta --help >/dev/null
+
 # ---- runtime: the training stack (PyTorch, CUDA, Unsloth, TRL, llama.cpp) with HiveMind on top ----
 # Without a GPU everything except training works as before; with --gpus=all the built-in trainer can fine-tune models.
 FROM unsloth/unsloth:core
@@ -115,6 +127,8 @@ RUN (ldconfig -p | grep -q 'libgomp.so.1' || (apt-get update && apt-get install 
 COPY --from=router /ollama-gpu-router /opt/ollama-gpu-router
 # tini as the first process: it clears away finished programs whose parent is gone (a model server stopped with its engine).
 RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/* && tini --version
+# Sculta: 3D models in the chat (only the binary and a note with its version, licence and source).
+COPY --from=sculta /opt/sculta /opt/sculta
 # HiveMind's own code last: a code change only rebuilds these small layers, never the heavy installs above.
 COPY --from=build /app/server/dist ./server/dist
 # Scripts of the built-in trainer (copied into the Lab folder at start, run with the image's Python).

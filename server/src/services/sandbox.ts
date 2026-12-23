@@ -43,8 +43,8 @@ export function refusedCommand(commands: string, opts: { lan?: boolean } = {}): 
   return undefined;
 }
 
-/** The build user's ids when HiveMind runs as root (the Dockerfile adds hmbuild). */
-function sandboxUser(): { uid: number; gid: number } | undefined {
+/** The build user's ids when HiveMind runs as root (the Dockerfile adds hmbuild). Also used by Sculta (model3d.ts). */
+export function sandboxUser(): { uid: number; gid: number } | undefined {
   if (process.platform === 'win32' || process.getuid?.() !== 0) return;
   try {
     const uid = Number(execFileSync('id', ['-u', 'hmbuild'], { encoding: 'utf8' }).trim());
@@ -55,7 +55,7 @@ function sandboxUser(): { uid: number; gid: number } | undefined {
   }
 }
 
-function chownTree(dir: string, uid: number, gid: number) {
+export function chownTree(dir: string, uid: number, gid: number) {
   chownSync(dir, uid, gid);
   for (const name of readdirSync(dir)) {
     const full = join(dir, name);

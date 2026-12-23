@@ -396,6 +396,8 @@ export type ChatEvent = (
   | { type: 'say'; text: string }
   /** R154: a graphics card dropped out (or runs too hot) at the start of a turn: a warning card that names it. */
   | { type: 'gpu'; level: 'gone' | 'hot'; card: string; since?: number; temp?: number; why?: string }
+  /** R157: a 3D model made with make_3d_model: the card with its preview, size, parts and downloads. */
+  | { type: 'model3d'; model: import('./model3d.js').Model3dCard }
   | PictureVerdictEvent
   | { type: 'timing'; timing: TurnTiming }
   | { type: 'done'; message: ChatTurnMessage }

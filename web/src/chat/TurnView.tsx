@@ -9,6 +9,8 @@ import { StepTime, stepTimes, stepTimeText, TimingSummary, useNow } from './Timi
 import { LinkText } from '../components/LinkText';
 import { GpuTurnCard, PlaceTag } from './GpuAlert';
 import { isLegacyGpuLine, turnGpu } from './gpuNotice';
+import { Model3dCard } from './Model3dCard';
+import { turnModels } from './model3d';
 
 /** Collapses a turn's event stream into what the page shows. */
 interface Shaped {
@@ -336,6 +338,7 @@ export function TurnView({
   const s = shape(events);
   const gpuEv = turnGpu(events);
   const gallery = turnGallery(events, s);
+  const models = turnModels(events);
   const times = stepTimes(events);
   // Live: every second (running timers); an older turn only for its "2 min ago".
   const now = useNow(live ? 1000 : events.some((e) => e.at !== undefined) ? 30_000 : false);
@@ -446,6 +449,10 @@ export function TurnView({
           ))}
         </div>
       )}
+      {/* R157: 3D models made in this turn (also in stored turns; a share page shows the picture). */}
+      {models.map((m) => (
+        <Model3dCard key={m.script || `${m.name}-${m.version}`} model={m} own={own} onOpenImage={onOpenImage} />
+      ))}
       {s.skills.map((k) => (
         <SkillCard key={k.id} {...k} own={own} />
       ))}

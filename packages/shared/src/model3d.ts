@@ -1,0 +1,51 @@
+// R157: 3D models made in the chat with Sculta (make_3d_model). The card in the answer is a 'model3d' event: the
+// preview picture, the size, the parts and a download per format. Every file lives in the chat's own folder.
+
+/** The formats a model can be saved in (no .blend: that needs Blender; no usdz/fbx: Sculta 0.4.7 has none). */
+export const MODEL3D_FORMATS = ['glb', 'stl', '3mf', 'step', 'obj'] as const;
+export type Model3dFormat = (typeof MODEL3D_FORMATS)[number];
+
+export interface Model3dPart {
+  name: string;
+  watertight: boolean;
+  verts?: number;
+  faces?: number;
+}
+
+export interface Model3dCard {
+  /** The model's name ("mug"), the same for every version. */
+  name: string;
+  /** 1 for the first model of that name in this chat, 2 for its first change, … */
+  version: number;
+  /** The script's unit ("mm", "cm", "m", "in", …). */
+  unit: string;
+  /** Width × depth × height of all parts together, in that unit. */
+  size: [number, number, number];
+  parts: Model3dPart[];
+  /** The four-view picture (data path in the chat's folder). */
+  preview?: string;
+  files: { format: Model3dFormat; path: string; bytes: number }[];
+  /** The script it was made from (.sculta). */
+  script: string;
+  warnings?: string[];
+  /** What a vision model said about the preview (absent: nobody looked). */
+  looked?: string;
+}
+
+/** "105 × 80 × 90 mm" (at most one decimal, no trailing zeros). */
+export function model3dSize(size: readonly number[], unit: string): string {
+  const n = (x: number) => (Number.isFinite(x) ? String(Math.round(x * 10) / 10) : '?');
+  return `${size.slice(0, 3).map(n).join(' × ')} ${unit}`.trim();
+}
+
+/** Only when EVERY part is closed (watertight) is the model fit for 3D printing. */
+export const model3dPrintable = (parts: readonly Pick<Model3dPart, 'watertight'>[]) => parts.length > 0 && parts.every((p) => p.watertight);
+
+/** The label of a download button. */
+export const MODEL3D_LABEL: Record<Model3dFormat, string> = { glb: 'GLB', stl: 'STL', '3mf': '3MF', step: 'STEP', obj: 'OBJ' };
+
+/** The format of a file path, or undefined for other files. */
+export function model3dFormatOf(path: string): Model3dFormat | undefined {
+  const ext = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase();
+  return (MODEL3D_FORMATS as readonly string[]).includes(ext ?? '') ? (ext as Model3dFormat) : undefined;
+}

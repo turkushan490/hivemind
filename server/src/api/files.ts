@@ -11,6 +11,8 @@ const MIME: Record<string, string> = {
   '.json': 'application/json; charset=utf-8', '.csv': 'text/csv; charset=utf-8', '.zip': 'application/zip',
   // Recordings and spoken answers (Speak block, Voice trainer) play in the browser.
   '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac', '.mp4': 'video/mp4', '.webm': 'video/webm',
+  // R157: 3D models made in the chat (Sculta) and their script.
+  '.glb': 'model/gltf-binary', '.stl': 'model/stl', '.3mf': 'model/3mf', '.step': 'model/step', '.obj': 'model/obj', '.sculta': 'text/plain; charset=utf-8',
 };
 
 export function fileRoutes(app: FastifyInstance) {

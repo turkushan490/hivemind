@@ -60,6 +60,7 @@ import { ARG_ERROR, CallLoops, checkArgs, Mistakes, Reflections, repairedArgs, r
 import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from './writtenChoices.js';
 import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
 import { recallBlock } from '../services/recallBlock.js';
+import { asks3d, historyHas3d, model3dNote, model3dTool, offer3d } from './model3dTool.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -441,7 +442,7 @@ export interface AgentTool {
   def: ToolDef;
   /** What the user sees while it runs ("Writing index.html"). */
   label(args: Record<string, unknown>): string;
-  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact; /** A card for the answer (R127: a drafted skill). */ event?: ChatEvent }>;
+  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact; /** A card for the answer (R127: a drafted skill). */ event?: ChatEvent; /** R157: it did not work (the chip shows ✕), yet the text is what the model needs to go on (e.g. a script's error line). */ failed?: boolean }>;
 }
 
 // ---- Planning --------------------------------------------------------------------------------------
@@ -491,7 +492,7 @@ export function intentsOf(text: string): Intent[] {
   if (MEMORY_ASK.test(t) && !PROJECT_ASK.test(t) && !PICTURE_ASK.test(t)) return ['memory'];
   const listing = LIST_ASK.test(t);
   if (listing) out.push('list');
-  if (PICTURE_ASK.test(t) && !saysNoPictures(t) && !listing) out.push((countIn(t) ?? 1) > 1 || SERIES_ASK.test(t) ? 'pictures' : 'picture');
+  if (PICTURE_ASK.test(t) && !saysNoPictures(t) && !listing && !asks3d(t)) out.push((countIn(t) ?? 1) > 1 || SERIES_ASK.test(t) ? 'pictures' : 'picture');
   if (PROJECT_ASK.test(t)) out.push('project');
   if (CODE_ASK.test(t)) out.push('code');
   if (SEARCH_ASK.test(t)) out.push('search');
@@ -972,16 +973,19 @@ export function onlyComplexity(note: string): boolean {
 
 /** R122: the fallback plan's reason when only a written prompt is asked for (parsePlan then drops the picture parts). */
 const PROMPT_ONLY = 'a written prompt, no pictures';
+/** R157: the fallback plan's reason for a 3D model ask (parsePlan then never makes it a picture task). */
+export const THREE_D = 'a 3D model, not a picture';
 
 export function heuristicPlan(text: string, hasSkills: boolean): Plan {
   const t = text.trim();
+  const model3d = asks3d(t);
   const forWork = PICTURE_ASK.test(t) && picturesForWork(t);
-  const images = PICTURE_ASK.test(t) && !saysNoPictures(t) && !forWork;
+  const images = PICTURE_ASK.test(t) && !saysNoPictures(t) && !forWork && !model3d;
   const count = countIn(t) ?? 1;
   // A coding/rebuild/fix task is hard work for the strong model, however short the message is.
   const hard = needsHardWork(t);
   const easy = !hasSkills && !images && (MEMORY_ASK.test(t) || t.length <= 24 || (t.length <= 60 && /^(hi|hey|hello|yo|thanks|thank you|ok|okay|yes|no|sure|cool)\b/i.test(t)));
-  return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, intents: intentsOf(t), why: promptOnlyAsk(t) ? PROMPT_ONLY : saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
+  return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, intents: intentsOf(t), why: promptOnlyAsk(t) ? PROMPT_ONLY : model3d ? THREE_D : saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
@@ -992,6 +996,7 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 - action "show": the user wants to SEE pictures that were ALREADY made in this chat ("give me the images u made that are good till now", "which one is the best", "send me the good ones"): nothing new is made. Only when pictures were made earlier in this chat.
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
 - "don't make images", "only update the prompt" = action "answer", never "images".
+- A 3D model, an STL/GLB/STEP file or something to 3D print ("make a 3D model of a mug", "maak een 3D-model") = action "answer" (the assistant makes it with its 3D tool), never "images". "A picture in 3D style" or "a 3D render of a cat" is a picture.
 - "make/write a prompt for a video (or picture)" = the user wants the prompt TEXT: action "answer", intents ["answer"], no picture steps. Only when they also ask for the picture itself is it a picture task.
 - Pictures as PART of building or changing a site, game, app or files ("add a feeding mechanic … if images are needed make them too") = action "answer": the assistant writes the code and makes the pictures with its make_pictures tool. "images" is only for a request that is just pictures.
 - level "easy": greetings, small talk, thanks, quick questions, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts, and clear jobs of several tool steps (look something up, download a model or LoRA, make a picture in ComfyUI, check it). "hard": ONLY heavy reasoning, code, websites/projects/apps, long analysis. The number of steps never makes a task hard. "keep going"/"continue" = the same level as the task it continues.
@@ -1075,7 +1080,7 @@ export function toolCallFromText(text: string, toolNames: Set<string>): { id: st
   return undefined;
 }
 
-function parsePlan(raw: string, fallback: Plan): Plan {
+export function parsePlan(raw: string, fallback: Plan): Plan {
   const j = lastJson(raw) as Partial<Plan> & { count?: unknown };
   if (!Object.keys(j).length) return fallback;
   try {
@@ -1087,6 +1092,9 @@ function parsePlan(raw: string, fallback: Plan): Plan {
     if ((promptOnly || fallback.why === 'no pictures') && action === 'images') action = 'answer';
     // Code work that also needs pictures: the agent with its tools (it makes the pictures with make_pictures).
     if (fallback.why === 'pictures for the work' && action === 'images') action = 'answer';
+    // R157: "make a 3D model of a mug" is made with make_3d_model, never as pictures (a planner reads "model" as a picture).
+    const model3d = fallback.why === THREE_D;
+    if (model3d && action === 'images') action = 'answer';
     const said0 = typeof j.unclear === 'string' ? j.unclear.trim().slice(0, 240) : '';
     // "Complex / several actions" is never unclear: a clear request is done, not asked about.
     const unclear = onlyComplexity(said0) ? '' : said0;
@@ -1097,7 +1105,7 @@ function parsePlan(raw: string, fallback: Plan): Plan {
     const steps = (action === 'answer' || action === 'ask') && Array.isArray(j.steps) ? j.steps.map(buttonText).map((x) => x.trim()).filter((x) => x && !(promptOnly && PLAN_PICTURES.test(x) && !/\bprompts?\b/i.test(x))).slice(0, 6) : [];
     const n = Number(j.count);
     const count = action === 'images' ? Math.max(1, Math.min(MAX_PICTURES, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
-    const said = Array.isArray(j.intents) ? (j.intents as unknown[]).map((x) => String(x).toLowerCase().trim()).filter((x): x is Intent => (INTENTS as readonly string[]).includes(x) && !(promptOnly && (x === 'picture' || x === 'pictures'))) : [];
+    const said = Array.isArray(j.intents) ? (j.intents as unknown[]).map((x) => String(x).toLowerCase().trim()).filter((x): x is Intent => (INTENTS as readonly string[]).includes(x) && !((promptOnly || model3d) && (x === 'picture' || x === 'pictures'))) : [];
     // The planner's reading, plus what the words clearly say (a small planner misses "search" or a picture series).
     const intents = [...new Set([...(said.length ? said : []), ...(fallback.intents ?? []).filter((x) => x !== 'answer' || !said.length)])];
     return {
@@ -1978,6 +1986,8 @@ const TOOL_WORK: readonly Intent[] = ['picture', 'pictures', 'project', 'code'];
  */
 export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'> & Partial<Pick<Plan, 'why' | 'steps'>>, text = ''): boolean {
   if (plan.action === 'images') return true;
+  // R157: a 3D model is made with a tool.
+  if (asks3d(text)) return true;
   const intents = plan.intents;
   // No reading of the message (a job of a split task, a continue): the old behaviour, it is tool work.
   if (!intents?.length) return true;
@@ -3177,7 +3187,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // that look, in code: never an agent turn (the 4B said it "made files", then built a project nobody asked for,
     // copied pictures into it and ran 3 background rounds). The count: the pictures named, the number given, else the
     // same number as the last set; unclear → asked with buttons.
-    const look = !retry && !cont && !input.job ? restyleCount(workText, { chatPictures: chatPictures.length, last: lastPictureSet(input.history as { role: string; events?: { type: string; [k: string]: unknown }[] }[]) }) : undefined;
+    const look = !retry && !cont && !input.job && !asks3d(workText) ? restyleCount(workText, { chatPictures: chatPictures.length, last: lastPictureSet(input.history as { role: string; events?: { type: string; [k: string]: unknown }[] }[]) }) : undefined;
     if (look && 'ask' in look && !asked && !lastAsked) {
       answer = look.ask;
       yield { type: 'ask', question: look.ask, buttons: look.buttons };
@@ -3343,7 +3353,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         else if (ev.type === 'status') yield { ...ev, text: `${tag}: ${ev.text}` };
         else if (ev.type === 'watch') yield { ...ev, note: `${tag}: ${ev.note}` };
         else if (ev.type === 'error') yield { type: 'watch', level: 'warn', note: `${tag} failed: ${ev.message}` };
-        else if (ev.type === 'image' || ev.type === 'artifact' || ev.type === 'verify' || ev.type === 'skill') yield ev;
+        else if (ev.type === 'image' || ev.type === 'artifact' || ev.type === 'verify' || ev.type === 'skill' || ev.type === 'model3d') yield ev;
       }
       answer = jobTasks.map((t, i) => `**Job ${i + 1} — ${t}**\n${stripToolNote(results[i]).trim() || '(no summary)'}`).join('\n\n');
       yield { type: 'token', text: answer };
@@ -5125,6 +5135,24 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       tools = tools.filter((t) => LORA_DOWNLOAD_TOOLS.has(t.def.function.name));
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     }
+    // R157: make_3d_model (and the Sculta reference in the system prompt) only in a turn about 3D: the words ask for a
+    // 3D model / STL / 3D print…, or the chat has a model and this message changes it. Never when Sculta is not here.
+    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && !promptOnly && offer3d(workText, historyHas3d(input.history));
+    if (with3d) {
+      // Only a model that can see looks at the preview (the picture checker/reader set in Settings, or a local vision
+      // model); none: the tool says nobody looked.
+      const eyes3d = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || viewerPick || visionTagged;
+      const see3d = eyes3d
+        ? async (images: Buffer[], question: string, sig: AbortSignal) =>
+            (await collect(deps, ownerId, eyes3d, { model: eyes3d, think: false, temperature: 0.1, maxTokens: 300, messages: [{ role: 'system', content: 'You look at a rendered 3D model for an assistant. Be concrete, short and honest; say when you cannot tell.' }, { role: 'user', content: question.slice(0, 1200), images: images.map((data) => ({ data, ext: 'png' })) }] }, sig))
+              .replace(/<think>[\s\S]*?<\/think>/g, '')
+              .trim()
+        : undefined;
+      const t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText });
+      if (!tools.length) tools = [...extraTools()];
+      tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model'), t3d];
+      toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+    }
     // R147: the user's wishes (this message + the standing ones earlier in the chat) as data: every tool call is
     // checked against them before it runs, and one that cannot be met ends the turn with a question.
     const wishGuard = new WishGuard(input.job ? [] : readWishes(workText, earlierAsks.slice(-10)), {
@@ -5238,6 +5266,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           strayNote(stray) +
           wishNote(wishGuard.wishes) +
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
+          (with3d ? model3dNote(chat.id) : '') +
           (tools.length && !readOnly ? '\n\nWORK LIKE THIS: for work of three or more steps, first call todo with your steps; a single step needs no list. Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },
       ...historyMessages(turnHistory),
@@ -6375,7 +6404,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               result = o.r.text;
               progress.tools.push({ label: j.name, result: o.r.text.slice(0, 400), ...(o.r.link && { link: o.r.link }) });
               keep();
-              yield { type: 'tool', name: j.name, status: 'done', detail: stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }), ...timeOf(j) };
+              yield { type: 'tool', name: j.name, status: o.r.failed ? 'error' : 'done', detail: o.r.failed ? o.r.text.slice(0, 1800) : stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }), ...timeOf(j) };
               const said = progressLine(j.c.name, j.args, 'done', { pictures: chatPictures.length });
               if (said) yield { type: 'say', text: said };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };

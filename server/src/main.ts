@@ -96,6 +96,8 @@ try {
 }
 // Project builds run as their own user: the data folder (database, secret key, files) is closed to it first.
 lockDataDir();
+// R157: temporary Sculta folders a crash left behind.
+(await import('./services/model3d.js')).cleanScultaLeftovers();
 
 const app = await buildApp();
 

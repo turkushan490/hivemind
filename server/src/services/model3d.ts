@@ -199,6 +199,13 @@ export function scriptHint(error: string, script = ''): string {
     const call = /\bpipe\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*,/.exec(script);
     return `pipe(ro, ri, h): the OUTER radius comes FIRST and must be larger than the inner one, e.g. pipe(40, 35, 90) is a tube 40 mm outside and 35 mm inside.${call ? ` Swap them: pipe(${call[2]}, ${call[1]}, …).` : ''} The wall is ro - ri.`;
   }
+  if (/empty scene/.test(e)) return 'Nothing was exported: every name starts with _. Names with _ are helpers; give the finished part a name WITHOUT _ (hook = _plate | add(_arm)).';
+  // Turning a cutter: rot= belongs on the primitive or after a |, never on cut()/add().
+  if (/unknown (?:keyword )?argument '?rot'?/.test(e))
+    return 'cut() and add() take no rot=: turn the cutter itself first, e.g. cut(cyl(2.5, 20) | rot(90, 0, 0) | move(0, 0, 60)) is a hole from front to back at height 60.';
+  // Sculta itself names the right argument: that beats a guess of ours.
+  const meant = /did you mean '(\w+)'\?(?: \(valid: ([^)]+)\))?/i.exec(error);
+  if (meant) return `Use ${meant[1]} instead${meant[2] ? ` (allowed there: ${meant[2]})` : ''}.`;
   const quoted = /[`'"]([A-Za-z_]\w*)[`'"]/.exec(error)?.[1] ?? /\b(?:argument|keyword|kwarg|parameter|name|identifier|function|variable)\s+([A-Za-z_]\w*)/i.exec(error)?.[1];
   const fnRaw = /\b(?:for|of|in|to)\s+[`'"]?([A-Za-z_]\w*)[`'"]?\s*\(?/i.exec(error)?.[1]?.toLowerCase();
   const fn = fnRaw && SCULTA_ARGS[fnRaw] ? fnRaw : undefined;
@@ -411,7 +418,7 @@ export async function runSculta(o: {
       const error = said.slice(0, 600);
       const line = errorLine(error);
       // An export or system error is no fault of the script.
-      const system = !line && /export failed|os error|permission denied|read-only file system/i.test(error);
+      const system = !line && !/empty scene/i.test(error) && /export failed|os error|permission denied|read-only file system/i.test(error);
       return { ok: false, kind: system ? 'failed' : 'script', error, ...(line && { line }) };
     }
     const files: Partial<Record<Model3dFormat, Buffer>> = {};
@@ -451,7 +458,7 @@ export function cleanScultaLeftovers() {
  * bolt, flange).
  */
 export const SCULTA_REFERENCE = `SCULTA 3D (tool make_3d_model): write a Sculta-Pipe script; HiveMind runs it, shows the model and gives the files.
-Rules: Z-up. Start with units("mm") for real objects (the default is metres). Every part you want is a top-level name; helper parts start with _ and are not exported. # starts a comment (// is floor division). A line that goes on with an op starts with |. Primitives are centred at (0,0,0) unless at=(x,y,z) or z0=Z is given. Joined parts should overlap a little; cutters must be taller than what they cut. Never use load().
+Rules: Z-up. Start with units("mm") for real objects (the default is metres). Every part you want is a top-level name; helper parts start with _ and are not exported. # starts a comment (// is floor division). A line that goes on with an op starts with |. Primitives are centred at (0,0,0) unless at=(x,y,z) or z0=Z is given. Axes: X = width (left-right), Y = depth (front is -Y), Z = height (up): box(width, depth, height), and cyl/cone/pipe stand upright along Z. All numbers in mm: 8 cm = 80. Joined parts should overlap a little; cutters must be taller than what they cut. Never use load().
 Prims: box(sx,sy,sz) cyl(r,h,segs=32) cone(r0,r1,h,segs=32) sphere(r,segs=32) icosphere(r,subdiv=1) torus(R,r,segs=32) pipe(ro,ri,h) [ro = OUTER radius, first and larger than ri] revolve([(r,z),...],segs=32) extrude2d([(x,y),...],z0,z1,holes=) loft([(z,[(x,y),...]),...]) gear(z,m=,h=,bore=) arc_tube(center=,rx=,rz=,start=-90,end=90,r=) tube([(x,y,z),...],r=) thread(r0,r1,pitch,turns) text3d("T",height=,depth=). Common args: at=(x,y,z) or at=[...], z0=Z, rot=(rx,ry,rz).
 Ops (| op, or op(m,...)): add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=z) shell(t,open_top=true) subsurf(levels=1) bevel(vertical|top_rim|bottom_rim|outer_rim|all, w, segs=1) extrude(top|bottom|sides, d) inset(top|bottom|sides, amt, depth=0) move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z, min|center|max, val) on(base) align_z0(z) mat(name, color=(r,g,b), metallic=0, roughness=0.5) color(r,g,b) smooth(angle=35) flat().
 Language: name = expr | op; scalars persist (w = 40); def f(a=1)=expr; [e for i in range(n)]; math + - * / sqrt sin cos tan atan2 abs pi.
@@ -467,4 +474,10 @@ _head = cyl(7, 4, segs=6, z0=0)
 _shank = thread(3.2, 4.2, 1.6, 6) | align_z0(3.8)
 bolt = _head | add(_shank)
 flange = box(40, 20, 4) | cut(cyl(5, 10)) | cut(cyl(2.5, 10), at=[(-14,-5,0), (-14,5,0), (14,-5,0), (14,5,0)])
+_wall = box(60, 4, 90, z0=0)
+_shelf = box(60, 40, 4, z0=20) | move(0, -20, 0)
+_screw = cyl(2, 20) | rot(90, 0, 0)
+bracket = _wall | add(_shelf) | cut(_screw, at=[(-20,0,75), (20,0,75)])
+(bracket: an upright plate 60 wide, 4 deep, 90 high; the shelf sticks out to the front; a hole through an upright plate is a cyl turned with rot(90, 0, 0), a hole through a flat plate is not turned.)
+First think of each part as: what it is, its width x depth x height, and where its middle is. Then write it. The finished part has a name WITHOUT _ and joins every helper.
 Use real sizes in mm (a mug is about 80 mm wide and 90 mm high). Send the WHOLE script in every call. On an error you get the line and a hint: fix that line and call again.`;

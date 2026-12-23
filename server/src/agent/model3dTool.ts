@@ -197,7 +197,19 @@ function model3dNoteBase(chatId: string): string {
   return `\n\n${SCULTA_REFERENCE}\nCall make_3d_model; never paste a script and say a model was made. The user gets a card with the preview, a 3D view and the downloads: do not repeat links or the script unless asked.${earlier}`;
 }
 
-export const MAX_3D_FAILS = 3;
+export const MAX_3D_FAILS = 5;
+
+/**
+ * Every part was named as a helper (_hook = …), so Sculta had nothing to export: the last one is the finished part, so it
+ * loses its _ (everywhere in the script). Undefined when there is none, or the plain name is taken.
+ */
+export function unhideLast(script: string): string | undefined {
+  const names = [...script.matchAll(/^(_[A-Za-z]\w*)\s*=(?!=)/gm)].map((m) => m[1]);
+  const last = names[names.length - 1];
+  const plain = last?.replace(/^_+/, '');
+  if (!last || !plain || new RegExp(`\\b${plain}\\b`).test(script)) return undefined;
+  return script.replace(new RegExp(`\\b${last}\\b`, 'g'), plain);
+}
 
 export const MAX_SIZE_FIXES = 2;
 
@@ -326,7 +338,14 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       }
       script = script.replace(/\r\n/g, '\n');
       const formats = formatsOf(a.formats);
-      const r = await runSculta({ script, formats, signal });
+      let r = await runSculta({ script, formats, signal });
+      if (!r.ok && /empty scene/i.test(r.error)) {
+        const shown = unhideLast(script);
+        if (shown) {
+          script = shown;
+          r = await runSculta({ script, formats, signal });
+        }
+      }
       if (!r.ok) {
         if (r.kind === 'stopped') throw Object.assign(new Error('Stopped'), { name: 'AbortError' });
         if (made.length) failedAfter = true;

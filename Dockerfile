@@ -65,9 +65,9 @@ RUN curl -fsSL "https://github.com/wrong-nebula/sculta/releases/download/${SCULT
 # ---- runtime: the training stack (PyTorch, CUDA, Unsloth, TRL, llama.cpp) with HiveMind on top ----
 # Without a GPU everything except training works as before; with --gpus=all the built-in trainer can fine-tune models.
 FROM unsloth/unsloth:core
-COPY --from=node:24-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=deps /usr/local/bin/node /usr/local/bin/node
 # npm and npx for project builds (Build block), git for projects on GitHub, and the unprivileged user builds run as.
-COPY --from=node:24-slim /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+COPY --from=deps /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && (command -v git >/dev/null || (apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*)) \

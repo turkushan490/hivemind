@@ -237,6 +237,15 @@ describe('R157: the make_3d_model tool', () => {
     expect((await t.run({ script: MUG, name: 'x', change_of: 'vase' }, sig())).text).toContain('no 3D model "vase"');
   });
 
+  it('only helper names: the last one is the finished part; real error words get the right hint', async () => {
+    expect(tool.unhideLast('units("mm")\n_p = box(1,1,1)\n_hook = _p | add(_p)\n  | mat("x")')).toBe('units("mm")\n_p = box(1,1,1)\nhook = _p | add(_p)\n  | mat("x")');
+    expect(tool.unhideLast('_hook = box(1,1,1)\n# hook')).toBeUndefined();
+    const { scriptHint } = await import('../src/services/model3d.js');
+    expect(scriptHint("line 2: | cut(): unknown keyword argument 'rot' — did you mean 'at'? (valid: other, at)")).toContain('rot(90, 0, 0)');
+    expect(scriptHint("line 2: box(): unknown keyword argument 'zz' — did you mean 'z0'? (valid: at, z0)")).toContain('Use z0 instead (allowed there: at, z0)');
+    expect(scriptHint('scene export failed: operation failed: cannot export empty scene to GLB')).toContain('WITHOUT _');
+  });
+
   it('an unlocked chat keeps its model files hidden like its pictures', async () => {
     const c = chatOf('unlocked');
     const r = await tool.model3dTool({ user: { id: 'm1' }, chat: c }).run({ script: MUG, name: 'mug' }, sig());
@@ -244,7 +253,7 @@ describe('R157: the make_3d_model tool', () => {
     for (const p of [card.files[0].path, card.preview!, card.script]) expect((db.prepare('SELECT hidden, owner_id FROM files WHERE path = ?').get(p) as { hidden: number; owner_id: string })).toEqual({ hidden: 1, owner_id: 'm1' });
   });
 
-  it('an error gives the line, the message and one hint; after 3 failed scripts it stops and says what failed', async () => {
+  it('an error gives the line, the message and one hint; after 5 failed scripts it stops and says what failed', async () => {
     const t = tool.model3dTool({ user: { id: 'm1' }, chat: chatOf() });
     const bad = 'units("mm")\nBAD = box(1,';
     const r1 = await t.run({ script: bad, name: 'b' }, sig());
@@ -252,9 +261,10 @@ describe('R157: the make_3d_model tool', () => {
     expect(r1.text).toContain('Line 2: BAD = box(1,');
     expect(r1.text).toContain("Error: line 2: expected ')', got end of input");
     expect(r1.text).toContain('Hint: A bracket is not closed');
-    expect((await t.run({ script: bad, name: 'b' }, sig())).text).toContain('try 2 of 3');
+    expect((await t.run({ script: bad, name: 'b' }, sig())).text).toContain('try 2 of 5');
+    for (let i = 0; i < 2; i++) await t.run({ script: bad, name: 'b' }, sig());
     const r3 = await t.run({ script: bad, name: 'b' }, sig());
-    expect(r3.text).toContain('3 scripts failed');
+    expect(r3.text).toContain('5 scripts failed');
     expect(r3.text).toContain('STOP');
     // Even a good script is not run any more this turn.
     writeFileSync(join(fakeDir, 'log.json'), '{}');

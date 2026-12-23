@@ -21,6 +21,7 @@ import { allowedModelsOf, colibriGpuHost, GPU_MARGIN, gpuFreerFor, resolverFor, 
 import { holdHost, holdHostShared, hostBusy, hostHolder, hostWaitingFor } from '../engine/run.js';
 import { splitModelId } from '../services/v1Models.js';
 import { gpuLabel, routerStatus } from '../services/routerStatus.js';
+import { gpuGoneWhy, noteGpuGone, smiText } from '../services/gpuHealth.js';
 import { pinGpu } from '../services/modelUse.js';
 import type { ResolvedProvider } from '../engine/run.js';
 import { skillsForRun } from '../services/skills.js';
@@ -228,6 +229,24 @@ async function isGpuModel(ownerId: string, modelId: string): Promise<boolean> {
   if (!split) return false;
   const provider = await resolverFor(need(ownerId))(split.providerId);
   return !!provider.local && provider.exclusive !== false && !/(^|\/)hivemind-desk-/i.test(split.model);
+}
+
+/**
+ * R152: one line for the start of a turn when a graphics card dropped out — nvidia-smi reports a card error, or this GPU
+ * model is loaded fully on the processor although a GPU has room. A desk model / CPU-only server (on the CPU on purpose)
+ * never gives one. nvidia-smi at most once a minute; logged once per event.
+ */
+async function gpuTrouble(ownerId: string, modelId: string): Promise<string | undefined> {
+  const split = splitModelId(modelId);
+  if (!split) return undefined;
+  const provider = await resolverFor(need(ownerId))(split.providerId);
+  if (!provider.local || provider.exclusive === false || isDesk(split.model)) return undefined;
+  const { smiOutput } = await import('../engines/localEngine.js');
+  const smi = await smiText(smiOutput);
+  const loaded = (await provider.adapter.loaded?.().catch(() => []))?.find((m) => sameModel(m.model, split.model));
+  const router = provider.baseUrl ? await routerStatus(provider.baseUrl, 60_000).catch(() => null) : null;
+  const why = gpuGoneWhy({ smi, gpuModel: true, ...(loaded && { loaded }), hostBusy: hostBusy(provider.hostKey), router });
+  return noteGpuGone(why, (message, detail) => logError({ source: 'provider', message, ...(detail && { detail }) })) || undefined;
 }
 
 /** Take a GPU model off the GPU right away (a CPU or cloud model: nothing to do). R151: also after a Model test pause. */
@@ -942,6 +961,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     checkerTurn,
     gpuBusy,
     isGpuModel,
+    gpuTrouble,
     modelSize: async (ownerId, modelId) => {
       const i = await info(ownerId, modelId).catch(() => undefined);
       const size = (i?.mi as { size?: number; sizeBytes?: number } | undefined)?.size ?? (i?.mi as { sizeBytes?: number } | undefined)?.sizeBytes;

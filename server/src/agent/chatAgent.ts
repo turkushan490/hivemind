@@ -54,7 +54,7 @@ import {
   usesChatPictures,
   WANTS_NEW_PICTURES,
 } from './pictureRecipe.js';
-import { LoopGuard, type LoopVerdict } from '../providers/loopGuard.js';
+import { collapseRepeats, FreshLines, LoopGuard, oneCopy, type LoopVerdict } from '../providers/loopGuard.js';
 import { ARG_ERROR, CallLoops, checkArgs, Mistakes, Reflections, repairedArgs, repairPrompt, STILL_MAKING, trimToolOutput } from './agentLoop.js';
 import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from './writtenChoices.js';
 import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
@@ -224,6 +224,10 @@ export interface ChatAgentDeps {
   warmChat?(ownerId: string, model: string, numCtx?: number): Promise<void>;
   /** Watchdog: a step that gives nothing back for this long is stopped and tried again (default 12 minutes). */
   stallMs?: number;
+  /** R152: a plain text answer in a tool turn that streams this long with no tool call and nothing new is a loop (default 5 minutes). */
+  textLoopMs?: number;
+  /** R152: one line for the start of the turn when a graphics card dropped out (models then run on the processor). */
+  gpuTrouble?(ownerId: string, model: string): Promise<string | undefined>;
   /** R82: the supervisor's time limit (default 20 s) and the no-progress time after which it looks mid-turn (default 2 min). */
   supervisorTimeoutMs?: number;
   supervisorIdleMs?: number;
@@ -1811,7 +1815,8 @@ function historyMessages(history: ChatTurnMessage[]): ChatMessage[] {
       const events = (m as { events?: ChatEvent[] }).events ?? [];
       const used = events.filter((e): e is Extract<ChatEvent, { type: 'tool' }> => e.type === 'tool' && e.status !== 'start').map((e) => `${e.name} ${e.status === 'error' ? '✕' : '✓'}`);
       // Kept inside the answer (Qwen/colibri refuse a later system message); it is stripped if a model repeats it.
-      const text = stripToolNote(m.text);
+      // R152: a looped answer (also one stored before R152) goes back once with "(repeated)": never an example to copy.
+      const text = collapseRepeats(stripToolNote(m.text));
       // R50: the pictures are a card in the chat, not lines in the answer: the model still reads them (number, score, ✓/✕).
       const listed = events.find((e): e is Extract<ChatEvent, { type: 'gallery' }> => e.type === 'gallery')?.gallery;
       const gallery = listed ?? (events.some((e) => e.type === 'image') ? pictureGallery(events) : undefined);
@@ -5147,6 +5152,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const checkSkills = ctx.skills.length > 0 && plan.skills !== false;
     const mustCheck = checkSkills || plan.action === 'images';
     const sizeNote = size ? ` (${(size / 1024 ** 3).toFixed(1)} GB)` : '';
+    // R152: a graphics card that dropped out makes every local model crawl on the processor: say so once, first. Only a
+    // message, never a wait of more than a moment (the check is cached; nvidia-smi runs at most once a minute).
+    if (deps.gpuTrouble && !reusePrompts) {
+      const gpuLine = await Promise.race([deps.gpuTrouble(ownerId, model).catch(() => undefined), new Promise<undefined>((r) => setTimeout(r, 3000, undefined).unref())]);
+      if (gpuLine) {
+        yield { type: 'say', text: gpuLine };
+        yield { type: 'watch', level: 'warn', note: gpuLine };
+      }
+    }
     // Say the plan before building (tool work only, not on a Continue: that one says what is left).
     const said = tools.length && !cont ? planLine(plan) : undefined;
     if (said) yield { type: 'say', text: said };
@@ -5199,6 +5213,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let fakeWork = 0;
       // "Keep <model>" (R35): the user chose this model — it is never handed over to another one on its own.
       let handedOver = pickedModel === 'keep';
+      // R152: a step stopped as a loop while it only wrote ABOUT calling a tool is asked again ONCE (clean, tool use
+      // forced where the provider can); when the handed-over model fails too, the turn ends with one honest line.
+      let loopRetried = false;
+      let handedOff = false;
+      let forceTools = false;
+      let talkOnlyEnd = '';
+      const textLoopMs = deps.textLoopMs ?? 5 * 60_000;
       let cutOffs = 0;
       // R46: the window always holds the whole prompt + the tool list + room to answer (a model's own 8k window cut
       // the tools off): 32k, or 64k when the prompt is bigger than that.
@@ -5382,8 +5403,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // Desk models already run with a far bigger window: asking for 32k would reload them smaller.
           ...(!/(^|\/)hivemind-desk-/i.test(stepModel) && { numCtx }),
           ...(think !== undefined && { think }),
-          ...(tools.length && { tools: tools.map((t) => t.def) }),
+          ...(tools.length && { tools: tools.map((t) => t.def), ...(forceTools && { toolChoice: 'required' }) }),
         };
+        forceTools = false;
+        // R152: the time guard — when this step's text last brought a new line, and when its text started.
+        const fresh = new FreshLines();
+        let textFrom = 0;
         const waitStart = Date.now();
         let lastSaid = 0;
         let brokenCall = '';
@@ -5493,6 +5518,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 looped = true;
                 break;
               }
+              // R152: a tool turn's plain text that streams on and on (5 minutes) with no tool call and nothing new for
+              // half that time is a loop too, whatever the repeats look like. A long real answer keeps bringing new lines.
+              fresh.push(chunk.text);
+              textFrom ||= Date.now();
+              if (tools.length && toolWork && !calls.size && Date.now() - textFrom > textLoopMs && Date.now() - fresh.lastNewAt > textLoopMs / 2) {
+                yield { type: 'loop', note: `it wrote for over ${Math.round(textLoopMs / 60_000) || 1} minutes without calling a tool and without anything new — stopped it as a loop` };
+                looped = true;
+                break;
+              }
               outTokens++;
               yield* pieces(split.push(chunk.text));
               if (answer.length > ANSWER_MAX_CHARS) {
@@ -5564,6 +5598,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           signal.removeEventListener('abort', onStop);
         }
         yield* pieces(split.flush());
+        // R152: a text the guard (or the size cap) stopped keeps ONE copy of the part it repeated — in the answer, the
+        // stored message and anything sent back to a model.
+        if ((looped || answerCut) && stepText) {
+          const once = oneCopy(stepText);
+          if (once.length < stepText.length) {
+            answer = answer.slice(0, answer.length - stepText.length) + once;
+            stepText = once;
+            yield { type: 'redo', note: '' };
+            if (answer) yield { type: 'token', text: answer };
+          }
+        }
         if (gpuGone) {
           // What this step already wrote is dropped; the director does the step again from the same conversation
           // (so prompts and files written earlier stay as they are — nothing is written twice).
@@ -5673,8 +5718,47 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             };
           }
         }
+        // R152: stopped as a loop while it only wrote ABOUT calling a tool ("Step 2 (Doing): Calling make_pictures…" 165×).
+        // Prompts it (or the user) did write are made by code; else it is asked once more, cleanly — its looped text is
+        // not in the conversation — with tool use forced where the provider can; a second model failing too ends the turn.
+        if (!signal.aborted && looped && !calls.size && tools.length && !toolsRan && toolWork) {
+          const pics = picturesAsked && toolByName.has('make_pictures') && !pictureCalls && !madeImages.length && !bgJobs.some((j) => j.status === 'running');
+          const found = pics && autoPictures < 1 ? [promptsInText(stepText), promptsInText(workText)].find((f) => f.prompts.length) : undefined;
+          const drop = function* (note: string): Generator<ChatEvent> {
+            answer = answer.slice(0, answer.length - stepText.length);
+            stepText = '';
+            yield { type: 'redo', note };
+            if (answer) yield { type: 'token', text: answer };
+          };
+          if (found) {
+            autoPictures++;
+            yield* drop('');
+            calls.set(0, { id: `r152_${Date.now()}`, name: 'make_pictures', arguments: JSON.stringify({ prompts: found.prompts, ...(found.negative && { negative: found.negative }) }) });
+            looped = false;
+            yield { type: 'watch', level: 'warn', note: `${short} looped while only writing about make_pictures — making the ${found.prompts.length} prompt${found.prompts.length > 1 ? 's' : ''} already written now` };
+          } else if (!loopRetried && fakeWork + promiseNudges < 2 && !handedOff) {
+            // Once, and only for a model not reminded twice already (the older paths take it from there) and not the
+            // model it was handed to.
+            loopRetried = true;
+            forceTools = true;
+            looped = false;
+            guard = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
+            yield* drop('it only wrote about calling a tool and repeated itself — asking it once more, plainly');
+            yield { type: 'watch', level: 'warn', note: `${short} repeated itself and only wrote about calling a tool — its text is dropped and it is asked once more, with a tool call required` };
+            convo = [
+              ...convo,
+              { role: 'user', content: `Your last reply only SAID you would call a tool and repeated itself; it was dropped. Do not describe steps. Reply with one real tool call now${pics ? ' — make_pictures, with a short prompt per picture' : ''}.` },
+            ];
+            continue;
+          } else if (handedOver || !toolModel(model)) {
+            const who = handedOff ? 'two models' : short;
+            talkOnlyEnd = pics
+              ? `I could not start the pictures: ${who} only wrote about it. Press Try again or pick another model.`
+              : `I could not do the work: ${who} only wrote about calling the tools. Press Try again or pick another model.`;
+          }
+        }
         // Still only claims after two reminders: this model's tool calls never arrive. Hand the work to a model that can.
-        if (!signal.aborted && !calls.size && tools.length && !toolsRan && !handedOver && toolWork && ((fakeWork >= 2 && (looped || CLAIMS_WORK.test(stepText))) || (looped && step === 1))) {
+        if (!signal.aborted && !calls.size && tools.length && !toolsRan && !handedOver && toolWork && ((fakeWork >= 2 && (looped || CLAIMS_WORK.test(stepText))) || (looped && (step === 1 || loopRetried)))) {
           const other = toolModel(model);
           if (other) {
             handedOver = true;
@@ -5703,6 +5787,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             // The same fake text three times also trips the loop guard: the new model starts with a clean one.
             looped = false;
             guard = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
+            forceTools = loopRetried;
+            handedOff = true;
             convo = [...convo, { role: 'user', content: 'Nothing has been created yet. Do the work now by calling the tools, one at a time. Only describe what the tool results say.' }];
             yield { type: 'redo', note: 'the model could not use tools — another model does the work now' };
             continue;
@@ -6384,7 +6470,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         });
       }
       // Work is still left when the turn ends: say so plainly, so the user knows and ▶ Continue picks it up.
-      if (!signal.aborted && tools.length && !leftOver) {
+      // R152: two tries (or two models) only wrote about calling the tool: one plain, honest line and the usual buttons —
+      // never a third long wait (no stronger tier, no skill-check rewrite).
+      if (talkOnlyEnd && !signal.aborted) {
+        answer = talkOnlyEnd;
+        yield { type: 'redo', note: '' };
+        yield { type: 'token', text: answer };
+        yield { type: 'watch', level: 'warn', note: `Ended the turn: ${talkOnlyEnd}` };
+        stuckPlan = recoveryPlan({ step: stepsRun, tried, leftOver: 'the model only wrote about calling the tool, it never called it', picturesAreTheGoal: picturesAsked });
+        stuckButtons = stuckPlan.options.map((o) => o.label);
+        yield { type: 'ask', question: '', buttons: stuckButtons };
+      }
+      if (!signal.aborted && tools.length && !leftOver && !talkOnlyEnd) {
         const still = bgJobs.filter((j) => j.status === 'running');
         // R80: a picture turn that ended in a loop with no picture (and no stronger model left to try): say so, never an
         // empty-answer error and never a silent end.
@@ -6458,6 +6555,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         throw new Error(`${model} gave an empty answer${looped ? ' (it was looping)' : ''}`);
       }
+      if (talkOnlyEnd) break;
 
       // Pictures need prompts: a missing block is a broken rule even without a skill.
       const blocks = plan.action === 'images' ? promptBlocks(answer) : [];

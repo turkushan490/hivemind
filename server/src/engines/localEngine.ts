@@ -162,11 +162,20 @@ export interface Gpu {
 }
 const run = promisify(execFile);
 export async function listGpus(): Promise<Gpu[]> {
+  return parseGpus((await smiOutput()) ?? '');
+}
+/**
+ * nvidia-smi's GPU list as text — stdout and stderr, also when it fails (R152: a card that dropped out says "Unable to
+ * determine the device handle" / "GPU is lost" there). undefined when there is no nvidia-smi on this machine.
+ */
+export async function smiOutput(): Promise<string | undefined> {
   try {
-    const { stdout } = await run('nvidia-smi', ['--query-gpu=index,uuid,memory.total,memory.used,temperature.gpu,pcie.link.width.current,name', '--format=csv,noheader,nounits'], { timeout: 10_000 });
-    return parseGpus(stdout);
-  } catch {
-    return [];
+    const { stdout, stderr } = await run('nvidia-smi', ['--query-gpu=index,uuid,memory.total,memory.used,temperature.gpu,pcie.link.width.current,name', '--format=csv,noheader,nounits'], { timeout: 10_000 });
+    return `${stdout}\n${stderr}`;
+  } catch (e) {
+    const err = e as { code?: unknown; stdout?: string; stderr?: string };
+    if (err.code === 'ENOENT') return undefined;
+    return `${err.stdout ?? ''}\n${err.stderr ?? ''}`;
   }
 }
 export const parseGpus = (text: string): Gpu[] =>

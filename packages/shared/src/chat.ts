@@ -133,6 +133,8 @@ export interface ChatTurnMessage {
     editedAt?: string;
     /** R86: how the turn ended, with the reason (shown under the answer; never a silent end). */
     ending?: TurnEnding;
+    /** R159: marks painted on a 3D model in the 3D view (checked by the server; user data, never instructions). */
+    marks?: import('./model3dMarks.js').Model3dMarks;
   };
 }
 

@@ -1,6 +1,9 @@
 import type { OnRate } from '../chat/RateAnswer';
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatFile, ChatLock } from '@hivemind/shared';
-import { fileSizeLabel, votesOf, type PictureVote } from '@hivemind/shared';
+import { fileSizeLabel, marksChipLabel, MARKS_DEFAULT_TEXT, votesOf, type Model3dMarks, type PictureVote } from '@hivemind/shared';
+import { Model3dHost } from '../chat/Model3dHost';
+import { chatModels } from '../chat/model3d';
+import { clearPaint, setChatCards, setMarksDraft, useMarksDraft } from '../chat/model3dView';
 import { fileGlyph, sortFiles, uploadChatFile } from '../chat/attachFiles';
 import { loadDraft, saveDraft, shouldReattach, stopTooSoon, type TurnEnd } from '../chat/turnLife';
 import { CHAT_BEHAVIORS, CHAT_MODES, chatBehaviorOf, chatModeOf, RESTART_STOP, asksUser, isStopMessage, turnUnfinished } from '@hivemind/shared';
@@ -196,6 +199,14 @@ export function ChatPage({ active }: { active: boolean }) {
   const box = useRef<HTMLTextAreaElement>(null);
   const menuKeys = useRef<((key: string) => boolean) | null>(null);
   const newMenu = useRef<HTMLDivElement>(null);
+  // R159: marks painted in the 3D view wait above the message box; the 3D view knows this chat's model versions.
+  const marksDraft = useMarksDraft(current?.id);
+  useEffect(() => {
+    if (current) setChatCards(current.id, chatModels(messages));
+  }, [current, messages]);
+  useEffect(() => {
+    if (marksDraft) box.current?.focus();
+  }, [marksDraft]);
 
   // The "New chat" menu closes when you click anywhere else.
   useEffect(() => {
@@ -504,7 +515,7 @@ export function ChatPage({ active }: { active: boolean }) {
     };
   }, [current, stream]);
 
-  const sendNow = async (text: string, images: string[], files: File[] = []) => {
+  const sendNow = async (text: string, images: string[], files: File[] = [], marks?: Model3dMarks) => {
     // A new message is fresh intent: clear any auto-continue block and budget.
     autoChain.current = 0;
     userStopped.current = false;
@@ -523,7 +534,8 @@ export function ChatPage({ active }: { active: boolean }) {
     const c = chat;
     const tmpId = `tmp-${Date.now()}`;
     const shown: ChatFile[] = files.map((f) => ({ path: '', name: f.name, size: f.size }));
-    setMessages((m) => [...m, { id: tmpId, role: 'user', text, ...(images.length ? { images } : {}), ...(shown.length && { meta: { files: shown } }), createdAt: new Date().toISOString() } as StoredMessage]);
+    const meta = { ...(shown.length && { files: shown }), ...(marks && { marks }) };
+    setMessages((m) => [...m, { id: tmpId, role: 'user', text, ...(images.length ? { images } : {}), ...(Object.keys(meta).length && { meta }), createdAt: new Date().toISOString() } as StoredMessage]);
     // R59: the files go into the chat's own files first; the message then names them.
     let sent: ChatFile[] = [];
     try {
@@ -535,15 +547,22 @@ export function ChatPage({ active }: { active: boolean }) {
       setPendingFiles((l) => [...files.map((file, i) => ({ id: `${tmpId}-${i}`, file })), ...l]);
       return;
     }
-    await stream(c, (on) => runTurn(c.id, { text, images, ...(sent.length && { files: sent }) }, on));
+    await stream(c, (on) => runTurn(c.id, { text, images, ...(sent.length && { files: sent }), ...(marks && { marks }) }, on));
   };
 
   // Typing never stops: a message sent while an answer is running waits in line and goes out right after.
   const send = (text: string) => {
-    const q = text.trim();
-    const images = pending.map((p) => p.src);
+    // R159: marks painted on a 3D model go with this message: their snapshot as its first picture, the default
+    // sentence when nothing is typed. An edit of an older message (boxEdit) keeps the draft for the next message.
+    const draft = boxEdit ? null : marksDraft;
+    const q = text.trim() || (draft ? MARKS_DEFAULT_TEXT : '');
+    const images = [...(draft ? [draft.snapshot] : []), ...pending.map((p) => p.src)];
     const files = pendingFiles.map((p) => p.file);
     if (!q && !images.length && !files.length) return;
+    if (draft) {
+      setMarksDraft(null);
+      clearPaint(draft.marks.path);
+    }
     setInput('');
     saveDraft(current?.id ?? '', '');
     setPending([]);
@@ -559,20 +578,21 @@ export function ChatPage({ active }: { active: boolean }) {
     }
     // R41: "stop" / "cancel" / "wait" while an answer runs is the Stop button, at once, not a message that waits in line
     // and then became a new task.
-    if (busy && !images.length && !files.length && isStopMessage(q)) {
+    if (busy && !draft && !images.length && !files.length && isStopMessage(q)) {
       userStopped.current = true;
       cancelAuto();
       if (current) void stopTurn(current.id, q).catch(() => undefined);
       return;
     }
-    if (busy && current) void enqueue(current.id, q, images, files);
-    else void sendNow(q, images, files);
+    const marks = draft?.marks;
+    if (busy && current) void enqueue(current.id, q, images, files, marks);
+    else void sendNow(q, images, files, marks);
   };
   /** R68: a message while the answer runs waits in this chat's line on the server; it goes out when the answer ends. */
-  const enqueue = async (chatId: string, text: string, images: string[], files: File[]) => {
+  const enqueue = async (chatId: string, text: string, images: string[], files: File[], marks?: Model3dMarks) => {
     try {
       const sent = await Promise.all(files.map((f) => uploadChatFile(chatId, f)));
-      const r = await queueMessage(chatId, { text, images, files: sent });
+      const r = await queueMessage(chatId, { text, images, files: sent, ...(marks && { marks }) });
       if (openId.current === chatId) setQueue(r.queue);
     } catch {
       // The api shows the error; the text goes back into the box.
@@ -611,7 +631,7 @@ export function ChatPage({ active }: { active: boolean }) {
       role: 'user',
       text: e.text,
       ...(e.images.length ? { images: e.images } : {}),
-      ...(e.files.length || e.newFiles.length ? { meta: { files: [...e.files, ...sent] } } : {}),
+      ...(e.files.length || e.newFiles.length || m.meta?.marks ? { meta: { ...(e.files.length || e.newFiles.length ? { files: [...e.files, ...sent] } : {}), ...(m.meta?.marks && { marks: m.meta.marks }) } } : {}),
       createdAt: new Date().toISOString(),
     };
     setMessages((ms) => {
@@ -1450,6 +1470,17 @@ export function ChatPage({ active }: { active: boolean }) {
               </button>
             </div>
           )}
+          {marksDraft && !boxEdit && (
+            <div className="mb-2 flex flex-wrap gap-1.5" data-testid="marks-draft">
+              <span className="flex max-w-full items-center gap-1.5 rounded-md border border-indigo-500/50 bg-indigo-600/10 py-1 pl-2 pr-1 text-xs text-slate-200" title="Red = wrong / remove · Green = add / fill / make higher. A picture of the marks goes with the message.">
+                <span>🎨</span>
+                <span className="min-w-0 truncate">{marksChipLabel(marksDraft.marks)}</span>
+                <button type="button" className="h-6 w-6 shrink-0 rounded-full text-slate-400 hover:bg-red-700 hover:text-white" aria-label="Remove the marks from this message (the paint stays on the model)" onClick={() => setMarksDraft(null)}>
+                  ✕
+                </button>
+              </span>
+            </div>
+          )}
           {pending.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-2">
               {pending.map((p) => (
@@ -1635,7 +1666,7 @@ export function ChatPage({ active }: { active: boolean }) {
                 })()}
               </div>
             )}
-            <button className={`btn h-11 shrink-0 ${phone ? 'ml-auto px-4' : 'px-5'}`} disabled={!input.trim() && !pending.length && !pendingFiles.length}>
+            <button className={`btn h-11 shrink-0 ${phone ? 'ml-auto px-4' : 'px-5'}`} disabled={!input.trim() && !pending.length && !pendingFiles.length && !(marksDraft && !boxEdit)}>
               {boxEdit ? 'Save' : busy ? 'Queue' : 'Send'}
             </button>
           </div>
@@ -1645,6 +1676,7 @@ export function ChatPage({ active }: { active: boolean }) {
       {showRight && current && right}
 
       {confirmDelete && <DeleteDialog chat={confirmDelete} onCancel={() => setConfirmDelete(null)} onDelete={(ids) => onDelete(confirmDelete, ids)} />}
+      {current && <Model3dHost chatId={current.id} />}
       {confirmEmpty && <EmptyTrashDialog count={trash?.length ?? 0} chatIds={(trash ?? []).map((c) => c.id)} onCancel={() => setConfirmEmpty(false)} onEmpty={emptyTrash} />}
 
       {lightbox && (

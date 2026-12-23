@@ -1,11 +1,13 @@
 // R77: one message you sent, with ✏️ Edit (opens it in place: text, pictures and files — remove or add — then Save &
 // send or Cancel) and, for an edited message, its versions ("‹ 1/2 ›"). Old versions are read only.
 import type { ChatFile } from '@hivemind/shared';
-import { fileSizeLabel } from '@hivemind/shared';
+import { fileSizeLabel, marksChipLabel } from '@hivemind/shared';
 import { useEffect, useRef, useState } from 'react';
 import { fileUrl } from '../components/AnswerView';
 import { fileGlyph } from './attachFiles';
 import type { StoredMessage } from './chatApi';
+import { chatIdOfPath } from './model3d';
+import { open3d, view3dFormat } from './model3dView';
 
 const isLink = (p: string) => p.startsWith('data:') || /^https?:/.test(p);
 
@@ -67,6 +69,15 @@ export function UserMessage({
               </>
             );
             const cls = 'flex max-w-full items-center gap-1.5 rounded-md border border-[#30363d] bg-[#161b22] px-2 py-1 text-xs text-slate-200';
+            const chatId = f.path ? chatIdOfPath(f.path) : '';
+            if (f.path && chatId && view3dFormat(f.path))
+              // R159: an uploaded STL / GLB / OBJ / 3MF opens in the chat's 3D view.
+              return (
+                <button key={f.path} type="button" className={`${cls} hover:border-indigo-400`} title={`${f.name}: open in the 3D view`} aria-label={`Open ${f.name} in the 3D view`} onClick={() => open3d({ chatId, path: f.path!, name: f.name, bytes: f.size })}>
+                  {inner}
+                  <span className="shrink-0 text-indigo-300">🧊 View</span>
+                </button>
+              );
             return f.path ? (
               <a key={f.path} href={fileUrl(f.path)} target="_blank" rel="noreferrer" className={`${cls} hover:border-indigo-400`} title={f.path}>
                 {inner}
@@ -79,6 +90,13 @@ export function UserMessage({
           })}
         </div>
       ) : null}
+      {m.meta?.marks && !m.meta.continueFrom && (
+        <div className="flex justify-end">
+          <span className="rounded-md border border-[#30363d] bg-[#161b22] px-2 py-1 text-xs text-slate-200" data-testid="marks-chip" title="Marks painted on the 3D model (red = wrong / remove, green = add / fill / make higher)">
+            🎨 {marksChipLabel(m.meta.marks)}
+          </span>
+        </div>
+      )}
       {m.text && <div className={`whitespace-pre-wrap rounded-2xl px-4 py-2 text-sm text-slate-100 ${old ? 'border border-dashed border-[#30363d] bg-indigo-600/10' : 'bg-indigo-600/25'}`}>{m.text}</div>}
       {(editable || nav) && (
         // Desktop: shows on hover. Phone: always there (no hover), big enough to tap.

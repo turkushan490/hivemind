@@ -1,10 +1,12 @@
 // R68: messages typed while a chat's answer runs wait in line ON THE SERVER, per chat: they survive switching chats or
 // tabs, a reload and a phone that sleeps, and the next one goes out as soon as that chat's answer ends.
-import type { ChatFile } from '@hivemind/shared';
+import type { ChatFile, Model3dMarks } from '@hivemind/shared';
 import { randomUUID } from 'node:crypto';
 import { db, getSetting, setSetting } from '../db/index.js';
 
 export interface QueuedMessage {
+  /** R159: marks painted on a 3D model (already checked), kept until the message goes out. */
+  marks?: Model3dMarks;
   id: string;
   text: string;
   /** Saved picture paths (data-folder paths). */
@@ -33,10 +35,10 @@ function save(chatId: string, list: QueuedMessage[]) {
   else db.prepare('DELETE FROM settings WHERE key = ?').run(key(chatId));
 }
 
-export function addToQueue(chatId: string, m: { text: string; images?: string[]; files?: ChatFile[] }): QueuedMessage {
+export function addToQueue(chatId: string, m: { text: string; images?: string[]; files?: ChatFile[]; marks?: Model3dMarks }): QueuedMessage {
   const list = listQueue(chatId);
   if (list.length >= QUEUE_MAX) throw Object.assign(new Error(`At most ${QUEUE_MAX} messages can wait for one chat`), { statusCode: 409 });
-  const item: QueuedMessage = { id: randomUUID(), text: m.text, images: m.images ?? [], files: m.files ?? [], at: new Date().toISOString() };
+  const item: QueuedMessage = { id: randomUUID(), text: m.text, images: m.images ?? [], files: m.files ?? [], at: new Date().toISOString(), ...(m.marks && { marks: m.marks }) };
   save(chatId, [...list, item]);
   return item;
 }

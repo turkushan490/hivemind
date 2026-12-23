@@ -5,9 +5,12 @@
 // R158: the sizes the user asked for are data (measurements.ts), checked by code against the real bounding box after
 // each run; the tool result gives every part's size and place; the STL is always there, in millimetres; a viewer sees
 // the user's photo next to the preview and never judges size; a version that was made is never reported as failed.
-import type { Chat, ChatEvent, Model3dCard, Model3dFormat } from '@hivemind/shared';
+// R159: a change made from painted marks is checked by code: every mark's surface against the new version ("mark 2
+// (green, top of the handle): nothing changed there: fix it"), and a big change far from the marks is said too.
+import type { Chat, ChatEvent, Model3dCard, Model3dFormat, Model3dMarks } from '@hivemind/shared';
 import { MODEL3D_FORMATS, model3dPrintable, model3dSize } from '@hivemind/shared';
 import { readFileSync } from 'node:fs';
+import { checkMarks } from './model3dMarks.js';
 import { listChatFolder, saveInChatFolder } from '../services/chatFolder.js';
 import { safePath } from '../services/files.js';
 import { model3dAvailable, runSculta, SCULTA_REFERENCE, scriptHint, type ScultaPart } from '../services/model3d.js';
@@ -241,7 +244,12 @@ export interface Model3dToolOpts {
   measures?: readonly Measure[];
   /** R158: the user's picture the model is made from: the viewer sees it next to the preview. */
   photo?: { data: Buffer; ext: string };
+  /** R159: the marks the user painted (checked against the new version of that model). */
+  marks?: Model3dMarks;
 }
+
+/** R159: rounds of "a mark did not change: fix it" per turn (like the size fixes). */
+export const MAX_MARK_FIXES = 2;
 
 /** R158: what make_3d_model made this turn (the answer must never say it could not be made). */
 export type Model3dAgentTool = AgentTool & { made(): { name: string; version: number }[]; failedAfter(): boolean };
@@ -278,6 +286,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   const errors: string[] = [];
   let looks = 0;
   let sizeFixes = 0;
+  let markFixes = 0;
   let stopped = '';
   const made: { name: string; version: number }[] = [];
   let failedAfter = false;
@@ -365,12 +374,14 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const files: Model3dCard['files'] = [];
       // R158: the STL is in millimetres whatever unit the script used (measured against Sculta's size, then scaled).
       let stlMm = false;
+      let stlData: Buffer | undefined;
       for (const f of formats) {
         let data = r.files[f];
         if (data && f === 'stl') {
           const mm = stlToMm(data, r.unit, r.size);
           data = mm.data;
           stlMm = mm.mm;
+          stlData = data;
         }
         if (data) files.push({ format: f, path: save(`${slug}.${f}`, data), bytes: data.length });
       }
@@ -417,12 +428,52 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           }`;
         } else lookNote = 'The vision model gave no answer: do not say the preview was checked.';
       } else if (o.lookAt && r.preview) lookNote = 'No more looks this turn: show the model and let the user say what to change.';
+      // R159: the boxes in mm (Z-up, Sculta's own report): the 3D view checks its axes against them and names parts.
+      const mm3 = (v: readonly number[]): [number, number, number] => [v[0] * perUnit, v[1] * perUnit, v[2] * perUnit];
+      const boxed = r.parts.filter((p) => p.bboxMin && p.bboxMax);
+      const box: Model3dCard['box'] =
+        boxed.length && boxed.length === r.parts.length
+          ? { min: mm3([0, 1, 2].map((i) => Math.min(...boxed.map((p) => p.bboxMin![i])))), max: mm3([0, 1, 2].map((i) => Math.max(...boxed.map((p) => p.bboxMax![i])))) }
+          : undefined;
+      // R159: marks painted on this model: did the surface at each mark change? (Code sees THAT, never what was meant.)
+      let marksNote: string[] = [];
+      let marksResult: Model3dCard['marks'];
+      if (o.marks?.model === slug && stlData) {
+        let oldStl: Buffer | undefined;
+        try {
+          const f = listChatFolder(o.chat.id).find((x) => x.path.includes(`/3d/${slug}-v${o.marks!.version}/`) && x.path.endsWith('.stl'));
+          if (f) oldStl = readFileSync(safePath(f.path));
+        } catch {
+          /* no earlier STL: only the marks themselves are checked */
+        }
+        const check = checkMarks(o.marks, stlData, oldStl);
+        if (check) {
+          marksResult = check.results;
+          marksNote = [...check.lines];
+          if (check.unchanged.length) {
+            const which = check.unchanged.map((x) => `mark ${x.n} (${x.where}): nothing changed there`).join('; ');
+            if (markFixes < MAX_MARK_FIXES) {
+              markFixes++;
+              marksNote.push(`${which}: fix it now with change_of "${slug}" and the whole script.`);
+            } else marksNote.push(`${which}. Do not try again this turn: say honestly which mark was not changed.`);
+          }
+          marksNote.push('Never claim a change is what the user meant: say only what changed.');
+        }
+      }
       const card: Model3dCard = {
         name: slug,
         version,
         unit: r.unit,
         size: r.size,
-        parts: r.parts.map((p) => ({ name: p.name, watertight: p.watertight, ...(p.verts !== undefined && { verts: p.verts }), ...(p.faces !== undefined && { faces: p.faces }) })),
+        parts: r.parts.map((p) => ({
+          name: p.name,
+          watertight: p.watertight,
+          ...(p.verts !== undefined && { verts: p.verts }),
+          ...(p.faces !== undefined && { faces: p.faces }),
+          ...(p.bboxMin && p.bboxMax && { min: mm3(p.bboxMin), max: mm3(p.bboxMax) }),
+        })),
+        ...(box && { box }),
+        ...(marksResult && { marks: marksResult }),
         ...(preview && { preview }),
         files,
         script: scriptPath,
@@ -439,6 +490,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         `Parts (W × D × H, bounding box min → max, volume): ${r.parts.map((p) => SHAPE_OF(p, r.unit)).join('; ')}.`,
         ...sizeReport(sized),
         ...(sizeNote ? [sizeNote] : []),
+        ...marksNote,
         ...(card.sizeAssumed ? ['No size was given: say plainly that this size is an assumption and which one number the user can give to scale it.'] : []),
         printable ? 'Every part is closed: fit for 3D printing.' : 'Not every part is closed (watertight): say so if the user wants to 3D print it.',
         r.warnings.length ? `Warnings: ${r.warnings.join(' | ')}` : 'No warnings.',

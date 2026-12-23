@@ -1458,3 +1458,5 @@ export * from './gallery.js';
 export * from './tidy.js';
 export * from './gpu.js';
 export * from './model3d.js';
+export * from './meshGeom.js';
+export * from './model3dMarks.js';

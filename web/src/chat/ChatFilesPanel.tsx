@@ -7,7 +7,8 @@ import { api } from '../api';
 import { fileUrl } from '../components/AnswerView';
 import { toast } from '../notify';
 import { isSkillFile, saveFileAsSkill, SKILLS_LINK } from './skillSave';
-import { chatFilesToProject, deleteChatFolderFile, loadChatFolder, sizeLabel, toProjectToast, type ChatFolder } from './chatFolder';
+import { open3d, useChatCards, view3dFormat } from './model3dView';
+import { chatFilesToProject,deleteChatFolderFile, loadChatFolder, sizeLabel, toProjectToast, type ChatFolder } from './chatFolder';
 
 export function ChatFilesPanel({ chatId, refresh = 0, onPicture, initial, unlocked = false }: { chatId: string; refresh?: number; onPicture?: (path: string) => void; initial?: ChatFolder; unlocked?: boolean }) {
   // R89: skill-like files saved into HiveMind's skills (path → the new skill's name).
@@ -24,6 +25,12 @@ export function ChatFilesPanel({ chatId, refresh = 0, onPicture, initial, unlock
     } finally {
       setSavingSkill('');
     }
+  };
+  const { cards } = useChatCards();
+  // R159: a model file the agent made opens with its card (true size, axes, part boxes, versions).
+  const cardOf = (path: string) => {
+    const card = cards.find((c) => (Array.isArray(c.files) ? c.files : []).some((x) => x.path === path));
+    return card ? { card } : {};
   };
   const [folder, setFolder] = useState<ChatFolder | null>(initial ?? null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -107,9 +114,16 @@ export function ChatFilesPanel({ chatId, refresh = 0, onPicture, initial, unlock
             ) : (
               <span className="shrink-0">📄</span>
             )}
-            <a href={fileUrl(f.path)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-slate-200 hover:underline" title={`${f.name} — open`}>
-              {f.name}
-            </a>
+            {view3dFormat(f.path) ? (
+              // R159: a 3D file opens in the chat's 3D view (turn it, paint marks); ⬇ still downloads it.
+              <button className="min-w-0 flex-1 truncate text-left text-indigo-200 hover:underline" title={`${f.name} — open in the 3D view`} aria-label={`Open ${f.name} in the 3D view`} onClick={() => open3d({ chatId, path: f.path, name: f.name, bytes: f.size, ...cardOf(f.path) })}>
+                🧊 {f.name}
+              </button>
+            ) : (
+              <a href={fileUrl(f.path)} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-slate-200 hover:underline" title={`${f.name} — open`}>
+                {f.name}
+              </a>
+            )}
             <span className="shrink-0 text-[11px] text-slate-500">{sizeLabel(f.size)}</span>
             <a href={fileUrl(f.path, false)} download={f.name} className="shrink-0 px-1 text-xs text-slate-400 hover:text-slate-200" title="Download">
               ⬇

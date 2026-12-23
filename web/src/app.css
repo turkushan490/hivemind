@@ -100,25 +100,94 @@ html {
 @keyframes hm-pop { from { opacity: 0; transform: scale(0.85); filter: blur(6px); } to { opacity: 1; transform: none; filter: none; } }
 .hm-pop { animation: hm-pop 0.6s ease-out; }
 
-/* Formatted answers (Markdown) */
-.hm-md > * + * { margin-top: 0.6em; }
-.hm-md h1, .hm-md h2, .hm-md h3 { font-weight: 600; color: #f1f5f9; }
-.hm-md h1 { font-size: 1.25rem; } .hm-md h2 { font-size: 1.1rem; } .hm-md h3 { font-size: 1rem; }
-.hm-md ul { list-style: disc; padding-left: 1.3em; } .hm-md ol { list-style: decimal; padding-left: 1.3em; }
-.hm-md a { color: #a5b4fc; text-decoration: underline; }
-.hm-md code { background: #21262d; padding: 0.1em 0.35em; border-radius: 4px; font-size: 0.85em; }
-.hm-md pre { background: #0d1117; border: 1px solid #30363d; padding: 0.75em; border-radius: 8px; overflow-x: auto; }
-.hm-md pre code { background: none; padding: 0; }
-/* Picture prompts are prose: wrap them instead of scrolling sideways. */
-.hm-md pre:has(> code.language-prompt), .hm-md pre:has(> code.language-text) { white-space: pre-wrap; word-break: break-word; overflow-x: hidden; }
-.hm-md img { max-width: 100%; border-radius: 8px; border: 1px solid #30363d; }
+/* Formatted answers (Markdown). R155: a type scale, callouts, code with colours, task lists, calm tables.
+   Colour means something: blue = info, green = good/done, amber = careful, red = wrong, indigo = HiveMind's accent.
+   Every text colour here has at least 4.5:1 contrast on its background (web/src/chat/answerLook.test.ts computes it).
+   Local fonts only: the system's own sans and mono. */
+.hm-md {
+  --hm-bg: #161b22; --hm-page: #0d1117; --hm-border: #30363d;
+  --hm-text: #d1d9e0; --hm-strong: #f0f6fc; --hm-muted: #9198a1; --hm-heading: #f0f6fc; --hm-h4: #c7d2fe;
+  --hm-link: #a5b4fc; --hm-code-text: #e6edf3; --hm-code-inline-bg: #262c36; --hm-code-bg: #0d1117; --hm-code-bar: #9198a1;
+  --hm-info: #58a6ff; --hm-good: #3fb950; --hm-careful: #d29922; --hm-wrong: #ff7b72; --hm-accent: #a5b4fc;
+  --hm-note-bg: #15212f; --hm-tip-bg: #14231a; --hm-important-bg: #1c1d33; --hm-warning-bg: #261f12; --hm-caution-bg: #2a1517;
+  --hm-row-hover: #1c2129; --hm-th-bg: #1c2129;
+  --hm-syn-keyword: #ff7b72; --hm-syn-string: #a5d6ff; --hm-syn-number: #79c0ff; --hm-syn-title: #d2a8ff; --hm-syn-builtin: #ffa657;
+  --hm-syn-comment: #9198a1; --hm-syn-tag: #7ee787; --hm-syn-add: #aff5b4; --hm-syn-del: #ffdcd7;
+  --hm-mono: ui-monospace, SFMono-Regular, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif;
+  font-size: 0.9375rem; line-height: 1.6; color: var(--hm-text); overflow-wrap: anywhere;
+}
+/* A readable line length on wide screens; tables and code may use the whole width. */
+.hm-md > :where(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, .hm-callout, dl) { max-width: 72ch; }
+.hm-md > * + * { margin-top: 0.8em; }
+.hm-md > * + :is(h1, h2, h3, h4, h5, h6) { margin-top: 1.5em; }
+.hm-md > :is(h1, h2, h3, h4, h5, h6) + * { margin-top: 0.4em; }
+.hm-md h1, .hm-md h2, .hm-md h3, .hm-md h4, .hm-md h5, .hm-md h6 { color: var(--hm-heading); line-height: 1.3; text-wrap: balance; }
+.hm-md h1 { font-size: 1.6em; font-weight: 700; letter-spacing: -0.01em; }
+.hm-md h2 { font-size: 1.32em; font-weight: 650; }
+.hm-md h3 { font-size: 1.12em; font-weight: 600; }
+.hm-md h4 { font-size: 1em; font-weight: 600; color: var(--hm-h4); }
+.hm-md h5, .hm-md h6 { font-size: 0.8em; font-weight: 600; color: var(--hm-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.hm-md strong { color: var(--hm-strong); font-weight: 650; }
+.hm-md ul { list-style: disc; padding-left: 1.4em; } .hm-md ol { list-style: decimal; padding-left: 1.5em; font-variant-numeric: tabular-nums; }
+.hm-md ul ul { list-style: circle; } .hm-md li > :is(ul, ol) { margin-top: 0.2em; }
+.hm-md li + li { margin-top: 0.25em; } .hm-md li::marker { color: var(--hm-muted); }
+.hm-md a { color: var(--hm-link); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--hm-link) 45%, transparent); text-underline-offset: 0.18em; }
+.hm-md a:hover { text-decoration-color: currentColor; }
+.hm-md :not(pre) > code { font-family: var(--hm-mono); background: var(--hm-code-inline-bg); color: var(--hm-code-text); padding: 0.12em 0.38em; border-radius: 5px; font-size: 0.86em; }
+.hm-md kbd { font-family: var(--hm-mono); font-size: 0.8em; color: var(--hm-code-text); background: var(--hm-code-inline-bg); border: 1px solid var(--hm-border); border-bottom-width: 2px; border-radius: 5px; padding: 0.05em 0.4em; white-space: nowrap; }
+.hm-md hr { border: 0; border-top: 1px solid var(--hm-border); margin: 1.6em 0; max-width: 72ch; }
+.hm-md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--hm-border); }
+.hm-md blockquote { border-left: 3px solid var(--hm-border); padding-left: 0.9em; color: var(--hm-muted); }
+.hm-md blockquote > * + *, .hm-md .hm-callout > * + * { margin-top: 0.5em; }
+
+/* Callouts: > [!NOTE] / [!TIP] / [!IMPORTANT] / [!WARNING] / [!CAUTION] */
+.hm-md .hm-callout { --c: var(--hm-info); --cb: var(--hm-note-bg); border: 1px solid color-mix(in srgb, var(--c) 35%, transparent); border-left: 3px solid var(--c); background: var(--cb); border-radius: 8px; padding: 0.6em 0.9em; }
+.hm-md .hm-callout-tip { --c: var(--hm-good); --cb: var(--hm-tip-bg); }
+.hm-md .hm-callout-important { --c: var(--hm-accent); --cb: var(--hm-important-bg); }
+.hm-md .hm-callout-warning { --c: var(--hm-careful); --cb: var(--hm-warning-bg); }
+.hm-md .hm-callout-caution { --c: var(--hm-wrong); --cb: var(--hm-caution-bg); }
+.hm-md .hm-callout-title { display: flex; align-items: center; gap: 0.45em; color: var(--c); font-weight: 600; }
+.hm-md .hm-callout-icon { flex: none; }
+
+/* Code blocks: a bar with the language and Copy, then the code (colours once the block is closed). */
+.hm-md .hm-code { border: 1px solid var(--hm-border); border-radius: 8px; background: var(--hm-code-bg); overflow: hidden; }
+.hm-md .hm-code-bar { display: flex; align-items: center; justify-content: space-between; gap: 0.5em; padding: 0.2em 0.4em 0.2em 0.8em; border-bottom: 1px solid var(--hm-border); font-size: 0.75rem; color: var(--hm-code-bar); }
+.hm-md .hm-code-lang { font-family: var(--hm-mono); letter-spacing: 0.02em; }
+.hm-md .hm-copy { color: var(--hm-code-bar); border: 1px solid transparent; border-radius: 5px; padding: 0.1em 0.55em; cursor: pointer; }
+.hm-md .hm-copy:hover, .hm-md .hm-copy:focus-visible { color: var(--hm-strong); border-color: var(--hm-border); background: #21262d; }
+.hm-md pre { margin: 0; padding: 0.75em 0.9em; overflow-x: auto; font-family: var(--hm-mono); font-size: 0.82rem; line-height: 1.55; color: var(--hm-code-text); tab-size: 4; }
+.hm-md pre code { font-family: inherit; background: none; padding: 0; }
+/* Picture prompts and plain text are prose: wrap them instead of scrolling sideways. */
+.hm-md pre:has(> code.language-prompt), .hm-md pre:has(> code.language-text), .hm-md pre:has(> code.language-txt) { white-space: pre-wrap; word-break: break-word; overflow-x: hidden; font-family: inherit; font-size: 0.875rem; }
+.hm-md .hljs-keyword, .hm-md .hljs-selector-tag, .hm-md .hljs-type, .hm-md .hljs-doctag, .hm-md .hljs-template-tag { color: var(--hm-syn-keyword); }
+.hm-md .hljs-string, .hm-md .hljs-regexp, .hm-md .hljs-meta .hljs-string, .hm-md .hljs-char { color: var(--hm-syn-string); }
+.hm-md .hljs-number, .hm-md .hljs-literal, .hm-md .hljs-attr, .hm-md .hljs-attribute, .hm-md .hljs-variable.constant_, .hm-md .hljs-selector-attr, .hm-md .hljs-selector-class, .hm-md .hljs-selector-id, .hm-md .hljs-operator { color: var(--hm-syn-number); }
+.hm-md .hljs-title, .hm-md .hljs-title.function_, .hm-md .hljs-title.class_, .hm-md .hljs-section { color: var(--hm-syn-title); }
+.hm-md .hljs-built_in, .hm-md .hljs-variable, .hm-md .hljs-params, .hm-md .hljs-symbol, .hm-md .hljs-property { color: var(--hm-syn-builtin); }
+.hm-md .hljs-comment, .hm-md .hljs-quote, .hm-md .hljs-meta { color: var(--hm-syn-comment); }
+.hm-md .hljs-comment { font-style: italic; }
+.hm-md .hljs-name, .hm-md .hljs-tag, .hm-md .hljs-selector-pseudo, .hm-md .hljs-bullet { color: var(--hm-syn-tag); }
+.hm-md .hljs-addition { color: var(--hm-syn-add); background: #12261e; }
+.hm-md .hljs-deletion { color: var(--hm-syn-del); background: #301216; }
+.hm-md .hljs-emphasis { font-style: italic; } .hm-md .hljs-strong { font-weight: 700; }
+
+/* Task lists: - [x] done / - [ ] still to do */
+.hm-md li:has(> .hm-check), .hm-md li:has(> p > .hm-check) { list-style: none; margin-left: -1.4em; }
+.hm-md .hm-check { display: inline-block; width: 1em; height: 1em; margin-right: 0.45em; vertical-align: -0.15em; border: 1.5px solid var(--hm-muted); border-radius: 4px; }
+.hm-md .hm-check-on { border-color: var(--hm-good); background: var(--hm-good) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%230d1117' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 85% no-repeat; }
+.hm-md li:has(> .hm-check-on) { color: var(--hm-muted); }
+
 /* R50: a table never pushes the chat wider than a phone: it scrolls sideways; numbers line up. */
-.hm-md table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; font-variant-numeric: tabular-nums; }
-.hm-md th, .hm-md td { border: 1px solid #30363d; padding: 0.3em 0.6em; text-align: left; vertical-align: top; min-width: 3em; max-width: 24em; }
+.hm-md .hm-table { max-width: 100%; overflow-x: auto; border: 1px solid var(--hm-border); border-radius: 8px; }
+.hm-md table { border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 0.92em; }
+.hm-md th, .hm-md td { border-bottom: 1px solid var(--hm-border); padding: 0.4em 0.75em; text-align: left; vertical-align: top; min-width: 3em; max-width: 24em; }
+.hm-md :is(th, td) + :is(th, td) { border-left: 1px solid var(--hm-border); }
+.hm-md tbody tr:last-child td { border-bottom: 0; }
 .hm-md td:last-child, .hm-md th:last-child { min-width: 10em; }
-.hm-md th { background: #0d1117; color: #f1f5f9; font-weight: 600; } .hm-md tr:nth-child(even) td { background: rgba(255,255,255,0.02); }
-.hm-md li + li { margin-top: 0.15em; } .hm-md ol { font-variant-numeric: tabular-nums; }
-.hm-md blockquote { border-left: 3px solid #6366f1; padding-left: 0.8em; color: #94a3b8; }
+.hm-md th { background: var(--hm-th-bg); color: var(--hm-strong); font-weight: 600; }
+.hm-md tbody tr:hover td { background: var(--hm-row-hover); }
+.hm-md th[align="right"], .hm-md td[align="right"] { text-align: right; } .hm-md th[align="center"], .hm-md td[align="center"] { text-align: center; }
 
 /* Decisions (Jev): bars fill from zero when the answer lands, the pick glows, a flash sweeps the bar */
 .hm-dbar { transition: width 0.75s cubic-bezier(0.22, 1.2, 0.36, 1); }

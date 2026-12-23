@@ -1,9 +1,8 @@
 import type { OutputFile } from '@hivemind/shared';
-import DOMPurify from 'dompurify';
-import { marked } from 'marked';
-import { useEffect, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { toast } from '../notify';
 import { externalLinks } from './links';
+import { highlightPending, renderMarkdown } from './markdown';
 
 let fileRoute: ((path: string, inline: boolean) => string) | undefined;
 /** The shared-chat page (no login) opens files through its link instead of /api/files. */
@@ -44,11 +43,31 @@ export function linkFileAddresses(html: string): string {
     .join('');
 }
 
-/** Markdown → safe HTML; hm-file: links become pictures/downloads from the files folder. */
-function render(text: string): string {
-  const html = marked.parse(text, { async: false, breaks: true }) as string;
-  const withFiles = html.replace(/(src|href)="hm-file:([^"]+)"/g, (_, attr, p) => `${attr}="${fileUrl(decodeURIComponent(p))}"`);
-  return externalLinks(DOMPurify.sanitize(linkFileAddresses(withFiles), { ADD_ATTR: ['target'] }));
+/**
+ * Markdown → safe HTML (R155: callouts, code blocks with copy and colours, task lists; see markdown.ts); hm-file: links
+ * become pictures/downloads from the files folder. `live`: still streaming.
+ */
+export function render(text: string, live = false): { html: string; pending: { lang: string; code: string }[] } {
+  const out = renderMarkdown(text, {
+    live,
+    before: (html) => linkFileAddresses(html.replace(/(src|href)="hm-file:([^"]+)"/g, (_, attr, p) => `${attr}="${fileUrl(decodeURIComponent(p))}"`)),
+  });
+  return { ...out, html: externalLinks(out.html) };
+}
+
+/** The copy button of a code block (one listener for the whole answer). */
+function copyCode(e: { target: EventTarget }) {
+  const b = (e.target as Element).closest?.('button.hm-copy');
+  if (!b) return;
+  const code = b.closest('.hm-code')?.querySelector('code')?.textContent ?? '';
+  void navigator.clipboard?.writeText(code.replace(/\n$/, '')).then(
+    () => {
+      toast('Copied', 'ok');
+      b.textContent = 'Copied ✓';
+      setTimeout(() => (b.textContent = 'Copy'), 1500);
+    },
+    () => toast('Could not copy: the browser did not allow it', 'info'),
+  );
 }
 
 /**
@@ -117,7 +136,7 @@ export function FileChips({ files, onPreviewHtml }: { files: OutputFile[]; onPre
 }
 
 /** A final answer: formatted text, a live preview when it made a website, and the files it saved. */
-export function AnswerView({ text, files = [], compact }: { text?: string; files?: OutputFile[]; compact?: boolean }) {
+export function AnswerView({ text, files = [], compact, live }: { text?: string; files?: OutputFile[]; compact?: boolean; live?: boolean }) {
   const inlineHtml = useMemo(() => findHtml(text), [text]);
   const [fileHtml, setFileHtml] = useState<string>();
   const html = fileHtml ?? inlineHtml;
@@ -125,7 +144,21 @@ export function AnswerView({ text, files = [], compact }: { text?: string; files
   useEffect(() => {
     if (html) setTab('preview');
   }, [!!html]);
-  const rendered = useMemo(() => (text ? render(text) : ''), [text]);
+  // R155: a long streaming answer is rendered when the browser has a moment, not on every word.
+  const shown = useDeferredValue(text);
+  const [coloured, setColoured] = useState(0);
+  const out = useMemo(() => (shown ? render(shown, !!live) : { html: '', pending: [] }), [shown, live, coloured]);
+  useEffect(() => {
+    if (!out.pending.length) return;
+    let gone = false;
+    highlightPending(out.pending)
+      .then(() => !gone && setColoured((n) => n + 1))
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, [out]);
+  const rendered = out.html;
 
   return (
     <div className="space-y-2">
@@ -153,7 +186,7 @@ export function AnswerView({ text, files = [], compact }: { text?: string; files
           <pre className="max-h-[60vh] overflow-auto rounded-md bg-[#0d1117] p-3 text-xs text-slate-300">{html}</pre>
         </div>
       )}
-      {(!html || tab === 'answer') && text && <div className="hm-md text-sm leading-relaxed text-slate-200" dangerouslySetInnerHTML={{ __html: rendered }} />}
+      {(!html || tab === 'answer') && text && <div className="hm-md" onClick={copyCode} dangerouslySetInnerHTML={{ __html: rendered }} />}
       <FileChips files={files} onPreviewHtml={(h) => setFileHtml(h)} />
     </div>
   );

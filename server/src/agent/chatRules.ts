@@ -86,6 +86,21 @@ User: make the site 6 pictures and use Blastoise colours
 Good: read the page (it has 5 pictures) → make_pictures with 1 prompt and "like": 5 → copy_chat_picture → replace_in_file for the colours → test_site → "Added picture 6 and switched to Blastoise blue and cream. Test passed: <link from the tool>"
 Bad: 6 new pictures, another picture model, or rewriting the whole page.`;
 
+/**
+ * R155: how an answer for a person in the chat is laid out. Short on purpose (small models have 8-32K windows) and only
+ * sent where the answer is read by a person in HiveMind's chat (systemPrompt): never with picture prompts, JSON, tool or
+ * planner calls, checkers, helpers, file contents, the voice/HiveBot route, /v1 or connected chat apps. The user's own
+ * format wishes, the mode and attached skills come later in the prompt and always win.
+ */
+export const FORMAT_GUIDE = `LAYOUT OF YOUR ANSWER (the user's own format wishes, the mode and attached skills always win over this)
+- Start with the answer itself.
+- A short question gets a few plain sentences: no headings.
+- Headings (##) only for a long answer with several parts.
+- Compare things on several points in a table; steps to follow as a numbered list.
+- Bold only the few words that matter most.
+- At most one callout, only for a real warning or tip: a line "> [!WARNING]" or "> [!TIP]", the text on the next "> " line.
+- Code, commands and config in fenced blocks with the language (\`\`\`python).`;
+
 /** Local model names that say their size: "qwen3:8b", "OmniCoder-Qwen3.5-9B", "gemma3-4b-it". */
 const PARAMS = /(?:^|[^a-z0-9.])(\d{1,3}(?:\.\d+)?)\s*b(?![a-z0-9])/i;
 /** A mixture of experts names its total and active size ("30b-a3b"): the total decides. */

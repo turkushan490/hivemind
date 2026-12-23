@@ -266,6 +266,9 @@ export function speakable(md: string): string {
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
+    // R155: "> [!WARNING]" is read as "Warning:", a task "- [x]" without its box.
+    .replace(/^(\s*>\s*)\[!(note|tip|important|warning|caution)\][^\S\n]*/gim, (_, q: string, t: string) => `${q}${t[0].toUpperCase()}${t.slice(1).toLowerCase()}: `)
+    .replace(/^(\s*[-*+]\s+)\[[ xX]\]\s+/gm, '$1')
     .replace(/^#+\s*/gm, '')
     .replace(/[*_~>|]+/g, '')
     .replace(/^\s*[-+]\s+/gm, '')

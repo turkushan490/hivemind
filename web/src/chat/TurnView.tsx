@@ -177,7 +177,7 @@ export function shape(events: ChatEvent[]): Shaped {
   }
   s.text = withoutClosing(s.text, s.closing);
   if (s.images.length || s.gallery) s.text = dropPictureLines(s.text);
-  s.text = tidyMarkdown(s.text);
+  s.text = tidyMarkdown(s.text, { closeFences: s.done }); // R155: a block still streaming stays open (no colours yet)
   return s;
 }
 
@@ -429,7 +429,7 @@ export function TurnView({
           ))}
         </div>
       )}
-      {s.text ? <AnswerView text={s.text} compact /> : live && !s.error && <span className="text-sm text-slate-500">…</span>}
+      {s.text ? <AnswerView text={s.text} compact live={!!live && !s.done} /> : live && !s.error && <span className="text-sm text-slate-500">…</span>}
       {own && s.files.length > 0 && (
         <div className="flex flex-wrap gap-2" data-testid="made-files">
           {s.files.map((f) => (

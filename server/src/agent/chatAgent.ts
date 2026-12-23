@@ -3358,7 +3358,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
 
     // 2a. Separate problems at the same time: each gets its own agent run (own steps, own browser test), side by side.
     // The user confirmed the tasks listed in the question: those (all, or the ones picked) become the jobs.
-    let jobTasks = plan.tasks ?? [];
+    // R163: one 3D model is one piece of work: "show it and fill it" became 2 website jobs with 8 helpers (8 minutes, nothing made).
+    let jobTasks = turn3d && !namesProject(workText) ? [] : plan.tasks ?? [];
     let jobFiles = jobTasks.map((t, i) => taskFiles(t, plan.files?.[i]));
     const confirmed = asked?.askedTasks?.length ? confirmedTasks(asked.askedTasks, text) : undefined;
     if (asked?.askedTasks && confirmed) {

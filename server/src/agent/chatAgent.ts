@@ -3489,7 +3489,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
 
     // 2b. Ultra: helpers each work out one part first (same main model), the main model then checks and finishes.
     let helperNotes = '';
-    if (effMode === 'ultra' && plan.action === 'answer') {
+    if (effMode === 'ultra' && plan.action === 'answer' && !(turn3d && !namesProject(workText))) {
       // A retry of the same message keeps the parts and the helpers that already finished.
       const saved = progress.helpers?.parts.length ? progress.helpers : undefined;
       if (!saved) yield { type: 'status', text: 'Ultra: splitting the job for the helpers…' };

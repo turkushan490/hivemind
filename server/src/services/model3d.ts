@@ -89,14 +89,134 @@ export const errorLine = (error: string): number | undefined => {
   return Number.isInteger(n) && n > 0 ? n : undefined;
 };
 
-/** One short hint for a small model that has to repair its script. */
-export function scriptHint(error: string): string {
+/**
+ * R158: the functions of Sculta 0.4.7 and their arguments, from `sculta spec` (the order of the positional ones is the
+ * spec's: pipe(ro, ri, h) has the OUTER radius first). Used to name the nearest valid name in a hint.
+ */
+export const SCULTA_ARGS: Record<string, readonly string[]> = {
+  box: ['sx', 'sy', 'sz'],
+  cyl: ['r', 'h', 'segs', 'axis'],
+  cone: ['r0', 'r1', 'h', 'segs'],
+  sphere: ['r', 'segs', 'rings'],
+  icosphere: ['r', 'subdiv'],
+  torus: ['R', 'r', 'segs', 'rings'],
+  pipe: ['ro', 'ri', 'h'],
+  revolve: ['points', 'segs'],
+  extrude2d: ['points', 'z0', 'z1', 'holes'],
+  loft: ['sections', 't'],
+  sheet: ['rows', 't', 'closed'],
+  gear: ['z', 'm', 'h', 'bore'],
+  arc_tube: ['center', 'rx', 'rz', 'start', 'end', 'r'],
+  tube: ['points', 'r'],
+  thread: ['r0', 'r1', 'pitch', 'turns'],
+  text3d: ['text', 'height', 'depth'],
+  add: ['b', 'at'],
+  cut: ['b', 'at'],
+  intersect: ['b'],
+  union: ['parts'],
+  mirror: ['axis'],
+  array: ['n', 'step'],
+  radial: ['n', 'r', 'axis'],
+  shell: ['t', 'open_top'],
+  subsurf: ['levels', 'crease'],
+  bevel: ['edges', 'w', 'segs'],
+  extrude: ['faces', 'd'],
+  inset: ['faces', 'amt', 'depth'],
+  move: ['x', 'y', 'z'],
+  rot: ['rx', 'ry', 'rz'],
+  scale: ['sx', 'sy', 'sz'],
+  align: ['axis', 'where', 'val'],
+  on: ['base'],
+  align_z0: ['z'],
+  mat: ['name', 'color', 'metallic', 'roughness', 'alpha', 'emissive', 'transmission', 'double_sided'],
+  color: ['r', 'g', 'b', 'a'],
+  smooth: ['angle'],
+  flat: [],
+  group: ['path'],
+  inst: ['p', 'at', 'rot', 'group'],
+  units: ['unit'],
+  del: ['name'],
+  range: ['n'],
+  len: ['x'],
+  sum: ['xs'],
+  sqrt: ['x'],
+  sin: ['x'],
+  cos: ['x'],
+  tan: ['x'],
+  asin: ['x'],
+  acos: ['x'],
+  atan: ['x'],
+  atan2: ['y', 'x'],
+  abs: ['x'],
+};
+/** The primitives: they also take at=, z0= and rot=. */
+const PRIMS = new Set(['box', 'cyl', 'cone', 'sphere', 'icosphere', 'torus', 'pipe', 'revolve', 'extrude2d', 'loft', 'sheet', 'gear', 'arc_tube', 'tube', 'thread', 'text3d']);
+const PRIM_COMMON = ['at', 'z0', 'rot'];
+/** Words a model brings from other tools, and the Sculta name for them. */
+const ALIAS: Record<string, string> = {
+  cylinder: 'cyl', cube: 'box', cuboid: 'box', ball: 'sphere', ring: 'torus', difference: 'cut', subtract: 'cut', minus: 'cut', translate: 'move', rotate: 'rot',
+  fillet: 'bevel', chamfer: 'bevel', hollow: 'shell', merge: 'add', join: 'add', combine: 'add', material: 'mat', colour: 'color', linear_extrude: 'extrude2d',
+  rotate_extrude: 'revolve', polygon: 'extrude2d', text: 'text3d', radius: 'r', height: 'h', segments: 'segs', thickness: 't', width: 'w', position: 'at', pos: 'at',
+  offset: 'at', center: 'at', centre: 'at', outer: 'ro', inner: 'ri', r_out: 'ro', r_in: 'ri', outer_radius: 'ro', inner_radius: 'ri', rotation: 'rot',
+};
+
+function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...new Array<number>(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+
+/** The valid name nearest to a wrong one (a known alias first, then by spelling), or undefined when none is close. */
+export function nearestName(wrong: string, valid: readonly string[]): string | undefined {
+  const w = wrong.trim();
+  const near = (x: string, y: string) => editDistance(x.toLowerCase(), y.toLowerCase()) <= Math.max(1, Math.floor(x.length / 3));
+  const alias = ALIAS[w.toLowerCase()];
+  if (alias && valid.includes(alias)) return alias;
+  let best: string | undefined;
+  let bestD = Infinity;
+  for (const v of valid) {
+    if (v === w) continue;
+    const d = editDistance(w.toLowerCase(), v.toLowerCase());
+    if (d < bestD) [best, bestD] = [v, d];
+  }
+  if (best !== undefined && near(w, best)) return best;
+  // A misspelt word from another tool ("hieght" → height → h).
+  const typo = Object.keys(ALIAS).find((k) => near(w, k) && valid.includes(ALIAS[k]));
+  return typo ? ALIAS[typo] : undefined;
+}
+
+/** The names a script defines (name = …), so "unknown name body" can point at "_body". */
+const definedNames = (script: string) => [...script.matchAll(/^\s*([A-Za-z_]\w*)\s*=(?!=)/gm)].map((m) => m[1]);
+
+/** One short hint, with the fix, for a small model that has to repair its script. */
+export function scriptHint(error: string, script = ''): string {
   const e = error.toLowerCase();
   if (/load\(|escapes allowed directory|filesystem/.test(e)) return 'Do not use load(): build the model from primitives (box, cyl, sphere, revolve, extrude2d…) and ops.';
+  // "pipe requires 0 < r_in (1.6) < r_out (1.5)": the radii were swapped (three times in a row on the server).
+  if (/\bpipe\b|r_in|r_out|inner radius|outer radius/.test(e)) {
+    const call = /\bpipe\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*,/.exec(script);
+    return `pipe(ro, ri, h): the OUTER radius comes FIRST and must be larger than the inner one, e.g. pipe(40, 35, 90) is a tube 40 mm outside and 35 mm inside.${call ? ` Swap them: pipe(${call[2]}, ${call[1]}, …).` : ''} The wall is ro - ri.`;
+  }
+  const quoted = /[`'"]([A-Za-z_]\w*)[`'"]/.exec(error)?.[1] ?? /\b(?:argument|keyword|kwarg|parameter|name|identifier|function|variable)\s+([A-Za-z_]\w*)/i.exec(error)?.[1];
+  const fnRaw = /\b(?:for|of|in|to)\s+[`'"]?([A-Za-z_]\w*)[`'"]?\s*\(?/i.exec(error)?.[1]?.toLowerCase();
+  const fn = fnRaw && SCULTA_ARGS[fnRaw] ? fnRaw : undefined;
+  if (/unknown (?:argument|keyword|kwarg|parameter)|unexpected (?:keyword )?argument|no (?:such )?(?:argument|parameter)/.test(e)) {
+    const args = fn ? [...SCULTA_ARGS[fn], ...(PRIMS.has(fn) ? PRIM_COMMON : [])] : [...new Set([...Object.values(SCULTA_ARGS).flat(), ...PRIM_COMMON])];
+    const near = quoted ? nearestName(quoted, args) : undefined;
+    return `${quoted ? `"${quoted}" is no argument${fn ? ` of ${fn}()` : ''}` : 'That argument does not exist'}${near ? `: use ${near}=` : ''}. ${
+      fn ? `${fn}() takes: ${SCULTA_ARGS[fn].join(', ')}${PRIMS.has(fn) ? ' (and at=, z0=, rot=)' : ''}.` : 'Use only the arguments in the Sculta reference.'
+    }`;
+  }
+  if (/unknown (?:function|op|primitive|name|identifier|variable|call)|not defined|undefined|no such|is not a function/.test(e)) {
+    const near = quoted ? nearestName(quoted, [...Object.keys(SCULTA_ARGS), ...definedNames(script)]) : undefined;
+    return `${quoted ? `"${quoted}" is not known` : 'That name is not known'}${near ? `: use ${near}` : ''}. Use only the functions in the Sculta reference, and define every name before you use it (_name = … for helper parts).`;
+  }
   if (/expected '\)'|unclosed|end of input|unbalanced/.test(e)) return 'A bracket is not closed: count ( and ) on that line. A pipe that goes on the next line starts that line with |.';
-  if (/unknown (function|op|primitive|name|identifier|keyword|argument)|not defined|undefined|no such/.test(e)) return 'Use only the functions and arguments in the Sculta reference, and define every name before you use it (_name = … for helper parts).';
   if (/expected/.test(e)) return 'The syntax is wrong on that line: compare it with the reference (name = expr | op(...)), keyword arguments as name=value.';
-  if (/watertight|manifold|boolean/.test(e)) return 'Make parts that are joined overlap a little, and cutters taller than what they cut.';
+  if (/watertight|manifold|boolean|self-?intersect/.test(e))
+    return 'The solid is not closed: make joined parts overlap a little (0.2–0.5 mm) instead of only touching, make every cutter taller than what it cuts (out on both sides), and apply bevel() before shell().';
   return 'Fix that line and send the whole script again.';
 }
 
@@ -332,7 +452,7 @@ export function cleanScultaLeftovers() {
  */
 export const SCULTA_REFERENCE = `SCULTA 3D (tool make_3d_model): write a Sculta-Pipe script; HiveMind runs it, shows the model and gives the files.
 Rules: Z-up. Start with units("mm") for real objects (the default is metres). Every part you want is a top-level name; helper parts start with _ and are not exported. # starts a comment (// is floor division). A line that goes on with an op starts with |. Primitives are centred at (0,0,0) unless at=(x,y,z) or z0=Z is given. Joined parts should overlap a little; cutters must be taller than what they cut. Never use load().
-Prims: box(sx,sy,sz) cyl(r,h,segs=32) cone(r0,r1,h,segs=32) sphere(r,segs=32) icosphere(r,subdiv=1) torus(R,r,segs=32) pipe(ro,ri,h) revolve([(r,z),...],segs=32) extrude2d([(x,y),...],z0,z1,holes=) loft([(z,[(x,y),...]),...]) gear(z,m=,h=,bore=) arc_tube(center=,rx=,rz=,start=-90,end=90,r=) tube([(x,y,z),...],r=) thread(r0,r1,pitch,turns) text3d("T",height=,depth=). Common args: at=(x,y,z) or at=[...], z0=Z, rot=(rx,ry,rz).
+Prims: box(sx,sy,sz) cyl(r,h,segs=32) cone(r0,r1,h,segs=32) sphere(r,segs=32) icosphere(r,subdiv=1) torus(R,r,segs=32) pipe(ro,ri,h) [ro = OUTER radius, first and larger than ri] revolve([(r,z),...],segs=32) extrude2d([(x,y),...],z0,z1,holes=) loft([(z,[(x,y),...]),...]) gear(z,m=,h=,bore=) arc_tube(center=,rx=,rz=,start=-90,end=90,r=) tube([(x,y,z),...],r=) thread(r0,r1,pitch,turns) text3d("T",height=,depth=). Common args: at=(x,y,z) or at=[...], z0=Z, rot=(rx,ry,rz).
 Ops (| op, or op(m,...)): add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=z) shell(t,open_top=true) subsurf(levels=1) bevel(vertical|top_rim|bottom_rim|outer_rim|all, w, segs=1) extrude(top|bottom|sides, d) inset(top|bottom|sides, amt, depth=0) move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z, min|center|max, val) on(base) align_z0(z) mat(name, color=(r,g,b), metallic=0, roughness=0.5) color(r,g,b) smooth(angle=35) flat().
 Language: name = expr | op; scalars persist (w = 40); def f(a=1)=expr; [e for i in range(n)]; math + - * / sqrt sin cos tan atan2 abs pi.
 Example (a mug, tested):

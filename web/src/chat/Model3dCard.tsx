@@ -39,6 +39,13 @@ export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: bo
           </span>
         )}
       </div>
+      {f.asked && (
+        <div className={`px-0.5 text-xs tabular-nums ${model.sizes?.every((s) => s.ok) ? 'text-emerald-300' : 'text-amber-300'}`} data-testid="model3d-asked">
+          📏 {f.asked}
+        </div>
+      )}
+      {f.unchecked && <div className="px-0.5 text-[11px] text-slate-400">{f.unchecked}</div>}
+      {f.assumed && <div className="px-0.5 text-[11px] text-slate-400">No size was given: this size is an assumption. Give one size (e.g. the height) to scale it.</div>}
       {model.looked && <div className="px-0.5 text-[11px] text-slate-400">👁 A vision model looked: {model.looked}</div>}
       {model.warnings?.length ? <div className="px-0.5 text-[11px] text-amber-300/90">⚠ {model.warnings.join(' · ')}</div> : null}
       {own && (
@@ -49,7 +56,7 @@ export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: bo
             </button>
           )}
           {f.downloads.map((d) => (
-            <a key={d.path} href={fileUrl(d.path, false)} download={d.name} className="flex items-center gap-1.5 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm text-slate-100 hover:border-indigo-500" title={`Download ${d.name}`}>
+            <a key={d.path} href={fileUrl(d.path, false)} download={d.name} className="flex items-center gap-1.5 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm text-slate-100 hover:border-indigo-500" title={d.title}>
               <span className="text-indigo-300">⤓</span> {d.label}
               {d.size && <span className="text-[11px] text-slate-500">{d.size}</span>}
             </a>

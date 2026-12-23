@@ -30,6 +30,34 @@ export interface Model3dCard {
   warnings?: string[];
   /** What a vision model said about the preview (absent: nobody looked). */
   looked?: string;
+  /** R158: the overall sizes the user asked for against the real bounding box, in mm (absent: no size was asked). */
+  sizes?: Model3dSizeCheck[];
+  /** R158: sizes the user gave that code cannot check (wall 2 mm, hole 5 mm…), as labels. */
+  unchecked?: string[];
+  /** R158: the STL download is in millimetres (absent on older cards: not said). */
+  stlMm?: boolean;
+  /** R158: no size was given, so the size is an assumption (the user can give one number to scale it). */
+  sizeAssumed?: boolean;
+}
+
+/** R158: one asked overall size against what was made (mm). */
+export interface Model3dSizeCheck {
+  /** "height", "width", "depth" or "length". */
+  what: string;
+  asked: number;
+  made: number;
+  ok: boolean;
+}
+
+/** R158: "90 mm high → 90 ✓ · 80 mm wide → 84 ✕" ('' when there is nothing). */
+export function model3dSizesLine(sizes: readonly Model3dSizeCheck[] | undefined): string {
+  if (!Array.isArray(sizes) || !sizes.length) return '';
+  const word: Record<string, string> = { height: 'high', width: 'wide', depth: 'deep', length: 'long' };
+  const n = (x: number) => (Number.isFinite(x) ? String(Math.round(x * 10) / 10) : '?');
+  return sizes
+    .filter((s) => s && typeof s.asked === 'number')
+    .map((s) => `${n(s.asked)} mm ${word[s.what] ?? s.what} → ${n(s.made)} ${s.ok ? '✓' : '✕'}`)
+    .join(' · ');
 }
 
 /** "105 × 80 × 90 mm" (at most one decimal, no trailing zeros). */

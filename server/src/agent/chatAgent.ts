@@ -2421,6 +2421,9 @@ export function confirmedTasks(tasks: string[], answer: string): number[] | unde
 const PICTURE_TASK = /\b(?:pictures?|images?|photos?|drawings?|render|lora|illustrations?|art(?:work)?)\b/i;
 const FOLLOW_UP_TASK = /^(?:also\s+)?(?:verify|check|ensure|make sure|confirm|test|validate|review|compare|style|theme|polish|look)\b|\b(?:styled?|themed?)\b|\bis (?:really|correct)\b|\bare (?:really|correct)\b/i;
 
+/** Making a new part of one site ("Create style.css file", "set up the project"): the page, its style and its script are one piece of work. */
+const NEW_PART_TASK = /^(?:(?:also|then|and)\s+)?(?:create|write|make|add|build|generate|set ?up|maak|schrijf)\b(?:.*\b[\w-]+\.(?:html?|css|m?js|json)\b|[^.]{0,40}\bproject\b)/i;
+
 /**
  * Tasks that are not really separate: picture work (make, check, style the pictures) belongs together, and a task that
  * checks, verifies or styles what another one makes is folded into it. Two independent fixes stay two jobs.
@@ -2429,6 +2432,12 @@ export function mergeDependentTasks(tasks: string[]): string[] {
   if (tasks.length < 2) return tasks;
   // Pictures are involved: the whole request is one piece of work (the site needs the pictures; the check needs them).
   if (tasks.some((t) => PICTURE_TASK.test(t)) && tasks.every((t) => PICTURE_TASK.test(t) || FOLLOW_UP_TASK.test(t))) return [tasks.join('; ')];
+  // R169: one site split over two jobs blocked each other (index.html of job 1, app.js of job 2; neither could test it).
+  if (tasks.filter((t) => NEW_PART_TASK.test(t)).length > 1) {
+    const first = tasks.findIndex((t) => NEW_PART_TASK.test(t));
+    const whole = tasks.filter((t) => NEW_PART_TASK.test(t)).join('; ');
+    tasks = tasks.flatMap((t, i) => (i === first ? [whole] : NEW_PART_TASK.test(t) ? [] : [t]));
+  }
   const out: string[] = [];
   for (const t of tasks) {
     if (out.length && FOLLOW_UP_TASK.test(t)) out[out.length - 1] = `${out[out.length - 1]}; ${t}`;

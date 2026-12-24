@@ -119,6 +119,9 @@ describe('item 17 — dependent parts are one job', () => {
     expect(mergeDependentTasks(['make a website with six Gengar images in the project folder', 'verify the images are really Gengar', 'make the website Gengar styled'])).toHaveLength(1);
   });
   it('two independent fixes stay two', () => {
+    // R169: the files of one new site are one job, in the order asked; a fix in an existing file stays its own job
+    expect(mergeDependentTasks(['Create index.html file', 'Create style.css file', 'Create app.js file'])).toEqual(['Create index.html file; Create style.css file; Create app.js file']);
+    expect(mergeDependentTasks(['fix the menu in nav.js', 'fix the score in game.js'])).toHaveLength(2);
     expect(mergeDependentTasks(['fix the menu scrolling', 'make the game work'])).toEqual(['fix the menu scrolling', 'make the game work']);
   });
   it('a check is folded into the task it checks', () => {

@@ -5854,6 +5854,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         // Room to work: many local models ship with an 8k window, which a chat with tools (whole files as arguments)
         // fills up — the output is then cut off mid tool call. 32k fits a 9B model on a 16 GB card.
+        // R171: files are typed live while a site is made; after its first browser test (small fixes, the answer) the
+        // tools go the standard way: with results as plain text a 9B model kept changing index.html, or answered about something else.
+        if (ranOk.get('test_site')) rawTools.add(stepModel);
         const req: ChatRequest = {
           model: stepModel,
           // R86: tool results older than the last few go to a one-line preview before every call (no model call).

@@ -132,7 +132,9 @@ describe('R167 — the conversation in the same format', () => {
     expect(out[0].content).toContain('"name":"write_file"');
     expect(out[0].content.endsWith('make it')).toBe(true);
     expect(read(out[1].content, 3)).toMatchObject({ calls: [{ name: 'write_file', args }, { name: 'read_file', args: {} }] });
-    expect(out[2].content).toBe('<tool_result name="write_file">\nwritten\n</tool_result>\n<tool_result name="read_file">\ntext\n</tool_result>');
+    expect(out[2].content).toContain('<tool_result name="write_file">\nwritten\n</tool_result>\n<tool_result name="read_file">\ntext\n</tool_result>');
+    // R171: the last results say what was asked, so a small model goes on with that
+    expect(out[2].content).toContain('not a message from the user. The last message was: "make it"');
     expect(JSON.stringify(out)).not.toMatch(/toolCalls|toolCallId/);
   });
 });

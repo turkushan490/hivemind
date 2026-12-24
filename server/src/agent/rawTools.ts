@@ -50,6 +50,12 @@ export function rawToolMessages(messages: ChatMessage[], tools: ToolDef[], promp
     results = undefined;
     out.push(toolCalls?.length ? { ...m, content: [m.content.trimEnd(), ...toolCalls.map((c) => callBlock(c.name, parseArgs(c.arguments)))].filter(Boolean).join('\n') } : { ...m });
   }
+  // R171: results look like a user message here: the last ones say whose they are and what was asked, or a small model
+  // forgets the request and answers something else.
+  if (results && out.at(-1) === results) {
+    const asked = messages.filter((m) => m.role === 'user').at(-1)?.content.trim().replace(/\s+/g, ' ');
+    if (asked) results.content += `\n(These are the results of your calls, not a message from the user. The last message was: "${asked.slice(0, 600)}". Go on with that: the next call, or the answer when it is done.)`;
+  }
   const at = out.findIndex((m) => m.role === 'system');
   if (at >= 0) out[at].content += `\n\n${prompt}`;
   else {

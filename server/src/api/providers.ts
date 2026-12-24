@@ -2,7 +2,7 @@ import { PROVIDER_PRESETS, type ModelInfo, type ModelRef, type ProviderInfo, typ
 import type { FastifyInstance } from 'fastify';
 import { decrypt, encrypt, newId } from '../crypto.js';
 import { db, getSetting, setSetting } from '../db/index.js';
-import type { ResolvedProvider } from '../engine/run.js';
+import { hostBusy, type ResolvedProvider } from '../engine/run.js';
 import { createAdapter } from '../providers/index.js';
 import { trainingServices } from '../lab/services.js';
 import { isOllamaDecisionModel, SPAM_TEST, SPAM_TEST_STATE } from '../providers/decisions.js';
@@ -317,6 +317,60 @@ export function gpuFreerFor(user: User) {
       }),
     );
   };
+}
+
+/**
+ * H37.8: the name of a ComfyUI that is working right now and would have to give its memory back before this model can
+ * load. Undefined: nothing in the way (the model is loaded or fits, ComfyUI is idle, or HiveMind itself holds this
+ * GPU: then the GPU queue takes care of it). Like gpuFreerFor, but it only looks.
+ */
+export async function comfyInTheWay(user: User, hostKey: string, exceptProviderId: string, need: GpuNeed): Promise<string | undefined> {
+  if (hostBusy(hostKey)) return undefined;
+  const mine = visibleRows(user);
+  const own = mine.find((r) => r.id === exceptProviderId);
+  const busy: { row: ProviderRow; a: ReturnType<typeof adapterFor> }[] = [];
+  for (const row of mine) {
+    if (row.kind !== 'comfyui' || !row.enabled || !row.local || row.cpu_only || row.id === exceptProviderId || gpuHostOf(row) !== hostKey) continue;
+    const a = adapterFor(row);
+    if (await a.busy?.().catch(() => false)) busy.push({ row, a });
+  }
+  if (!busy.length) return undefined;
+  if (own && need.model && (await adapterFor(own).loaded?.().catch(() => undefined))?.some((m) => sameModel(m.model, need.model!))) return undefined;
+  for (const { row, a } of busy) {
+    const free = need.bytes ? await a.vramFree?.().catch(() => undefined) : undefined;
+    if (free === undefined || free < need.bytes! * 1.15 + GPU_MARGIN) return row.name;
+  }
+  return undefined;
+}
+
+/** H37.8: every ComfyUI this user may manage gives its GPU memory back (its own POST /free). */
+export async function freeComfyFor(user: User): Promise<{ freed: string[]; failed: { name: string; error: string }[] }> {
+  const freed: string[] = [];
+  const failed: { name: string; error: string }[] = [];
+  for (const r of usableRows(user).filter((x) => x.enabled && x.kind === 'comfyui')) {
+    if (!canEdit(user, r)) {
+      failed.push({ name: r.name, error: 'Only an admin can do this for a shared provider' });
+      continue;
+    }
+    try {
+      await adapterFor(r).freeMemory?.();
+      freed.push(r.name);
+    } catch (e) {
+      failed.push({ name: r.name, error: (e as Error).message });
+    }
+  }
+  return { freed, failed };
+}
+
+/**
+ * H37.2: every model this user may use, the local ones first. A provider whose list can't be read is left out. fresh:
+ * asks the providers again instead of using the list of the last ten minutes.
+ */
+export async function usableModels(user: User, fresh = false): Promise<{ providerId: string; model: string; local: boolean }[]> {
+  const access = allowedFor(user);
+  const rows = usableRows(user, access).filter((r) => r.enabled);
+  const lists = await Promise.all(rows.map((r) => allowedModelsOf(r, access, fresh).catch(() => [] as ModelInfo[])));
+  return rows.flatMap((r, i) => lockImages(user, lists[i]).map((m) => ({ providerId: r.id, model: m.model, local: !!r.local }))).sort((a, b) => Number(b.local) - Number(a.local));
 }
 
 /**

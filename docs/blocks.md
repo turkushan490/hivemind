@@ -111,5 +111,5 @@ These are not in the block panel. The Builder AI, HiveBot or a workflow saved as
 | **Read memory** (`readMemory`) | Reads Markdown memory files and passes their text on. Give it paths, or put a small "picker" model before it. |
 | **Write memory** (`writeMemory`) | Writes what is wired into it to a memory file (replace, append or move). Keeps versions and who changed it. |
 | **Skill** (`skill`) | **Read:** lists your skills, or gives one whole. **Save:** the `SKILL.md` wired in becomes a skill. See [skills.md](skills.md). |
-| **Run workflow** (`runWorkflow`) | Starts another saved canvas as a background job, so a long build runs while the conversation goes on. |
+| **Run workflow** (`runWorkflow`) | Starts another saved canvas as a background job, so a long build runs while the conversation goes on. `jobTimeLimitMin` is its time limit in minutes (default 60, 0 = no limit); on the Question block it counts for every background job of that canvas. |
 | **Say now** (`sayNow`) | Sends a short line to the robot or app straight away while the rest of the workflow keeps running. |

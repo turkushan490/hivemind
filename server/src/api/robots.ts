@@ -13,9 +13,10 @@ import {
   setGithubRepo,
 } from '../services/installers.js';
 import { changePin, createRobot, deleteRobot, heartbeat, listRobots, newRobotToken, robotById, robotConfig, robotEvent, setReinstall, updateRobot, type RobotRow } from '../services/robots.js';
-import { getJob, jobsDone, jobsRunning, jobView, listJobs, markSeen, moveJob, resumeCheckpoint } from '../services/robotJobs.js';
-import { cancelRun, startRun } from '../events/runs.js';
-import { gpuFreerFor, resolverFor, trainingFor } from './providers.js';
+import { cancelJob, getJob, jobLimitOf, jobsDone, jobsRunning, jobView, listJobs, markSeen, moveJob, pauseJob, resumeCheckpoint, resumeJob } from '../services/robotJobs.js';
+import { answerNotice, markNoticeSeen, noticesOf, openQuestionOf } from '../services/jobNotices.js';
+import { startRun } from '../events/runs.js';
+import { freeComfyFor, gpuFreerFor, resolverFor, trainingFor } from './providers.js';
 import { sourceOf } from './runs.js';
 import { priorityFor } from '../services/priority.js';
 import { db } from '../db/index.js';
@@ -137,19 +138,58 @@ export function robotRoutes(app: FastifyInstance) {
   app.post('/api/robot/jobs/:id/seen', { preHandler: requireUser }, async (req, reply) =>
     markSeen(req.user!.id, (req.params as { id: string }).id) ? { ok: true } : reply.code(404).send({ error: 'No such job' }),
   );
+  /** { children?: false } — H37.3: what a job started is paused, resumed and cancelled with it, unless children is false. */
+  const withChildren = (req: FastifyRequest) => (req.body as { children?: unknown } | undefined)?.children !== false;
   app.post('/api/robot/jobs/:id/cancel', { preHandler: requireUser }, async (req, reply) => {
     const j = getJob(req.user!.id, (req.params as { id: string }).id);
     if (!j) return reply.code(404).send({ error: 'No such job' });
-    cancelRun(j.run_id, req.user!, 'Cancelled by the robot');
-    return { ok: true };
+    return { ok: true, cancelled: cancelJob(req.user!.id, j.id, withChildren(req), 'Cancelled by the robot') };
   });
-  /** Starts the job again from one block (after a failed step was fixed); what came before it is kept. */
+  /** H37.5: pauses a job softly: the block or agent step that runs finishes, nothing new starts, the clock stands still. */
+  app.post('/api/robot/jobs/:id/pause', { preHandler: requireUser }, async (req, reply) => {
+    const j = getJob(req.user!.id, (req.params as { id: string }).id);
+    if (!j) return reply.code(404).send({ error: 'No such job' });
+    const paused = pauseJob(req.user!.id, j.id, withChildren(req));
+    return paused.length ? { ok: true, paused } : reply.code(409).send({ error: 'The job is not running' });
+  });
+  /** H37.8/H37.9: answers a job's question: { answer, noticeId? } — "free" or "wait" for the GPU, yes or no, or text. */
+  app.post('/api/robot/jobs/:id/answer', { preHandler: requireUser }, async (req, reply) => {
+    const u = req.user!;
+    const j = getJob(u.id, (req.params as { id: string }).id);
+    if (!j) return reply.code(404).send({ error: 'No such job' });
+    const b = (req.body ?? {}) as { answer?: unknown; noticeId?: unknown };
+    const answer = typeof b.answer === 'string' ? b.answer.trim() : '';
+    if (!answer) return reply.code(400).send({ error: 'Send { answer }' });
+    const open = typeof b.noticeId === 'string' && b.noticeId ? noticesOf(u.id, { jobId: j.id, limit: 1000 }).find((n) => n.id === b.noticeId) : openQuestionOf(u.id, j.id);
+    const r = open ? answerNotice(u.id, open.id, answer) : 'none';
+    if (r === 'unclear') return reply.code(400).send({ error: 'Answer yes or no' });
+    return r === 'ok' ? { ok: true, noticeId: open!.id } : reply.code(404).send({ error: 'This job has no open question' });
+  });
+  /** H37.9: what the owner's jobs said or asked, newest last (unseen=1: only what nobody said out loud yet). */
+  app.get('/api/robot/notices', { preHandler: requireUser }, async (req) => {
+    const q = (req.query ?? {}) as { unseen?: string };
+    return { notices: noticesOf(req.user!.id, { unseen: q.unseen === '1' || q.unseen === 'true', limit: 50 }) };
+  });
+  app.post('/api/robot/notices/:id/seen', { preHandler: requireUser }, async (req, reply) =>
+    markNoticeSeen(req.user!.id, (req.params as { id: string }).id) ? { ok: true } : reply.code(404).send({ error: 'No such notice' }),
+  );
+  /** H37.8: ComfyUI gives its GPU memory back. */
+  app.post('/api/robot/models/free-comfy', { preHandler: requireUser }, async (req) => freeComfyFor(req.user!));
+  /**
+   * Without fromNode (H37.5): goes on with a paused job. With fromNode: starts the job again from that block (after a
+   * failed step was fixed); what came before it is kept.
+   */
   app.post('/api/robot/jobs/:id/resume', { preHandler: requireUser }, async (req, reply) =>
     safe(reply, () => {
       const u = req.user!;
       const j = getJob(u.id, (req.params as { id: string }).id);
       if (!j) throw Object.assign(new Error('No such job'), { statusCode: 404 });
       const from = String((req.body as { fromNode?: unknown } | undefined)?.fromNode ?? '');
+      if (!from) {
+        const resumed = resumeJob(u.id, j.id, withChildren(req));
+        if (!resumed.length) throw Object.assign(new Error('The job is not paused (send fromNode to start it again from a block)'), { statusCode: 409 });
+        return { ok: true, resumed };
+      }
       const r = resumeCheckpoint(j, from);
       // The workflow as it is saved now (the step may have been fixed), else as it ran.
       const saved = j.canvas_id ? (db.prepare('SELECT graph FROM canvases WHERE id = ? AND owner_id = ?').get(j.canvas_id, u.id) as { graph: string } | undefined) : undefined;
@@ -165,7 +205,7 @@ export function robotRoutes(app: FastifyInstance) {
         freeGpu: gpuFreerFor(u),
         training: trainingFor(u),
         source: sourceOf(u, '/v1'),
-        timeLimitMin: 60,
+        timeLimitMin: jobLimitOf(graph),
         // A resumed project build is background work: back of the queue by default, so spoken chats go ahead (H8).
         priority: priorityFor(u, (req.body as { priority?: unknown } | undefined)?.priority ?? 200),
         resumable: { userId: u.id, providerUserId: u.id },

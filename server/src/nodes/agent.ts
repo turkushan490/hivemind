@@ -5,8 +5,10 @@ import type { NodeType } from '@hivemind/shared';
 import type { ChatMessage } from '../providers/types.js';
 import type { NodeContext, NodeDefinition, NodeInput } from './index.js';
 import { fill, NODES } from './index.js';
+import { BLOCKS } from '../builder/index.js';
+import { doingOf, jobGoing, jobText, modelLines } from './jobTools.js';
 
-export const AGENT_TOOLS = ['readMemory', 'writeMemory', 'search', 'listProjects', 'createProject', 'readProject', 'writeFiles', 'shell', 'browser', 'workflow', 'runWorkflow', 'askCharacter', 'sayNow', 'pause'] as const;
+export const AGENT_TOOLS = ['readMemory', 'writeMemory', 'search', 'listProjects', 'createProject', 'readProject', 'writeFiles', 'shell', 'browser', 'workflow', 'runWorkflow', 'jobs', 'askCharacter', 'askTeam', 'models', 'sayNow', 'pause'] as const;
 export type AgentTool = (typeof AGENT_TOOLS)[number];
 
 /** How each tool is called: what goes in "input", for the model. */
@@ -20,10 +22,14 @@ const TOOL_HELP: Record<AgentTool, string> = {
   writeFiles: '{"project": "name or id", "path": "index.html"} followed by the whole file in a ``` code block after the JSON (one file per step) — or {"project", "files": [{"path", "content"}]} for small files',
   shell: '{"commands": "...", "project": "name (optional)", "shell": "bash" | "pwsh"} — run commands in a sandbox (go, dotnet, node, python, wine)',
   browser: '{"steps": "goto /index.html\\nclick Shop\\neval document.querySelector(\'#score\').textContent\\ntext #score\\nscreenshot\\nconsole", "project": "name (optional)"} or {"test": true, "project": "name"} — a headless browser. "eval <js>" returns a value; "text <selector>" returns one element\'s text.',
-  workflow: '{"op": "list" | "create" | "update" | "run" | "delete", "id": "hivebot-ws-<you>-1", "graph": {...}, "question": "..."} — your own workflows',
-  runWorkflow: '{"canvas": "id or name", "question": "..."} — start another workflow as a background job',
+  workflow:
+    '{"op": "list" | "models" | "blocks" | "create" | "update" | "run" | "delete", "id": "hivebot-ws-<you>-1", "name": "Cat breeds", "graph": {"nodes": [{"id": "in", "type": "input"}, {"id": "a", "type": "llm", "config": {"model": {"providerId": "...", "model": "..."}, "prompt": "... {{question}}"}}, {"id": "out", "type": "output"}], "edges": [{"source": "in", "target": "a"}, {"source": "a", "target": "out"}]}, "question": "...", "background": true} — your own workflows. models = the exact model names to use, blocks = every block type. run gives the answer, or each block that failed and why; with "background": true it is a job of its own (you get its job id at once; see the jobs tool)',
+  runWorkflow: '{"canvas": "id or name", "question": "...", "title": "short name"} — start another workflow as a background job (you get its job id)',
+  jobs: '{"op": "list" | "status" | "wait" | "pause" | "resume" | "cancel", "id": "job_...", "maxWait": 0} — the background jobs you started. wait = until it is done (at most maxWait seconds, 0 = as long as it takes): its answer, or the block that failed and why',
   askCharacter: '{"character": "jarvis", "question": "..."} — ask a teammate one question and get the answer',
-  sayNow: '{"text": "..."} — tell the owner something right away (a progress line)',
+  askTeam: '{"characters": ["jarvis", "ultron"], "question": "..."} — ask several teammates the same question at the same time; you get every answer',
+  models: '{"op": "loaded" | "unload" | "freeComfy" | "list", "model": "name or all"} — what is in the memory now, unload a model (or all), give the GPU memory of ComfyUI back, or every model name',
+  sayNow: '{"text": "...", "urgent": false} — tell the owner something right away (a progress line; urgent: even while something else is being said)',
   pause: '{"question": "..."} — ask the owner and wait (do this before paying, ordering, sending or pushing to GitHub)',
 };
 
@@ -116,12 +122,28 @@ async function asBlock(ctx: NodeContext, type: NodeType, config: Record<string, 
 
 export const AGENT_NODE: NodeDefinition = {
   usesModel: true,
-  check: (c) => (c.maxSteps !== undefined && (c.maxSteps < 1 || c.maxSteps > 50) ? 'Agent: 1–50 steps' : undefined),
+  // H37.6: 0 = no limit (the owner can always pause or stop it, and a loop that is stuck ends by itself).
+  check: (c) =>
+    c.maxSteps !== undefined && !(c.maxSteps >= 0 && c.maxSteps <= 10_000)
+      ? 'Agent: 0–10000 steps (0 = no limit)'
+      : c.maxMinutes !== undefined && !(c.maxMinutes >= 0 && c.maxMinutes <= 20_160)
+        ? 'Agent: 0–20160 minutes (0 = no limit)'
+        : undefined,
   async execute(ctx) {
     const c = ctx.node.config;
     const allowed = (c.agentTools?.length ? c.agentTools : ['readMemory', 'search', 'sayNow']).filter((t): t is AgentTool => (AGENT_TOOLS as readonly string[]).includes(t));
-    const maxSteps = Math.min(50, Math.max(1, c.maxSteps ?? 12));
-    const deadline = Date.now() + Math.min(240, Math.max(1, c.maxMinutes ?? 20)) * 60_000;
+    const maxSteps = c.maxSteps === 0 ? Infinity : Math.max(1, Math.round(c.maxSteps ?? 12));
+    const minutes = c.maxMinutes ?? 20;
+    // Its own clock stands still with the run's: paused, or waiting for the owner (H37.5).
+    const now = () => Date.now() - (ctx.services.stoodStill?.() ?? 0);
+    const deadline = minutes === 0 ? Infinity : now() + minutes * 60_000;
+    const limited = Number.isFinite(maxSteps);
+    /** H37.4: the step it is on, as a short line on the block and in the job. */
+    const show = (n: number, tool: string, doing: string) => {
+      const note = `step ${n}${limited ? `/${maxSteps}` : ''}: ${doing}`.slice(0, 200);
+      if (ctx.agentStep) ctx.agentStep({ step: n, maxSteps: limited ? maxSteps : null, tool, doing: doing.slice(0, 160) }, note);
+      else ctx.progress(note);
+    };
     const input = ctx.inputs.map((i) => i.text).join('\n\n');
     const task = (c.prompt?.trim() ? fill(c.prompt, ctx, input) : input || ctx.question).trim();
     const who = ctx.vars.character ? `You are ${ctx.vars.character}. ` : '';
@@ -132,7 +154,7 @@ export const AGENT_NODE: NodeDefinition = {
       '  {"answer": "<text>"}  when the task is done (or cannot be done: say why).',
       'Tools:',
       ...allowed.map((t) => `- ${t}: ${TOOL_HELP[t]}`),
-      `You have at most ${maxSteps} steps. Check your work (run it, open it, read it back) before you answer.`,
+      `${limited ? `You have at most ${maxSteps} steps.` : 'Take the steps you need.'} Check your work (run it, open it, read it back) before you answer.`,
       'Never say something is done unless a tool result said so: a failed or missing writeFiles means the site is NOT ready.',
       'Never pay, order, send messages or push to GitHub without a pause step the owner approved, unless the task says so.',
     ].join('\n');
@@ -154,6 +176,10 @@ export const AGENT_NODE: NodeDefinition = {
       const head = messages.slice(0, 2);
       const tail = messages.slice(-4);
       const done = log.slice(0, Math.max(0, log.length - 2));
+      // Without a step limit even the one-line steps pile up: only the newest ones that fit in a third of the memory.
+      let room = budget / 3;
+      const from = done.length - [...done].reverse().findIndex((l, k) => k > 0 && (room -= l.length) < 0);
+      if (from <= done.length) done.splice(0, from, `(${from} older steps left out)`);
       messages.splice(0, messages.length, ...head, {
         role: 'user',
         content: `Earlier steps, shortened to fit your memory (what you wrote is saved: read files or memory again when you need the details):\n${done.join('\n')}`,
@@ -164,10 +190,20 @@ export const AGENT_NODE: NodeDefinition = {
     };
     let lastKey = '';
     let repeats = 0;
+    // H37.6: the same call 6 times ends the loop: it is stuck. A new change to a file starts the count again (testing
+    // after every fix is no loop).
+    const calls = new Map<string, number>();
+    const CHANGES = new Set(['writeFiles', 'writeMemory', 'createProject']);
+    // H37.9: a tool that fails three times in a row is told to the owner (when this is a background job).
+    const fails = new Map<string, number>();
+    let ended = '';
     for (let n = 1; n <= maxSteps; n++) {
       if (ctx.signal?.aborted) throw new Error('Cancelled');
-      if (Date.now() > deadline) {
-        log.push(`(stopped: the ${c.maxMinutes ?? 20} minutes were up)`);
+      // H37.5: paused by the owner: it waits here and goes on with this same step.
+      await ctx.services.hold?.();
+      if (ctx.signal?.aborted) throw new Error('Cancelled');
+      if (now() > deadline) {
+        ended = `the ${minutes} minutes were up`;
         break;
       }
       compact();
@@ -187,15 +223,25 @@ export const AGENT_NODE: NodeDefinition = {
       const i = step.input;
       let result: string;
       // The same call three times in a row: tell the model to use what it has (H29).
+      // Looking at a job again is no repeat: the job moves on.
+      const looking = tool === 'jobs' && !['pause', 'resume', 'cancel'].includes(str(i.op));
       const key = `${tool} ${JSON.stringify(i)}`;
-      repeats = key === lastKey ? repeats + 1 : 1;
+      repeats = key === lastKey && !looking ? repeats + 1 : 1;
       lastKey = key;
+      const times = looking ? 0 : (calls.get(key) ?? 0) + 1;
+      if (times === 1 && ((CHANGES.has(tool)) || (tool === 'workflow' && (i.op === 'create' || i.op === 'update')))) calls.clear();
+      if (times) calls.set(key, times);
+      if (times >= 6) {
+        ended = `stuck: the same ${tool} step 6 times`;
+        break;
+      }
       if (repeats >= 3) {
         messages.push({ role: 'user', content: `You already did exactly this (${tool}) ${repeats - 1} times and got the same result. Do not repeat it: use what you have, try something different, or answer.` });
-        ctx.progress(`step ${n}: same ${tool} again, told to move on`);
+        show(n, tool, `the same ${tool} again, told to move on`);
         continue;
       }
-      ctx.progress(`step ${n}: ${tool} ${str(i).slice(0, 120)}`);
+      show(n, tool, doingOf(tool, i));
+      let failed = '';
       try {
         if (!allowed.includes(tool)) throw new Error(`"${tool}" is not one of your tools (${allowed.join(', ')})`);
         switch (tool) {
@@ -258,17 +304,101 @@ export const AGENT_NODE: NodeDefinition = {
             );
             break;
           case 'workflow':
+            if (i.op === 'blocks') {
+              result = Object.entries(BLOCKS).map(([k, v]) => `- ${k}: ${v.length > 200 ? `${v.slice(0, 200)}…` : v}`).join('\n');
+              break;
+            }
             result = await asBlock(
               ctx,
               'workflow',
-              { wfOp: str(i.op) || 'list', ...(i.id !== undefined && { canvas: str(i.id) }), ...(i.question !== undefined && { prompt: str(i.question) }) },
-              i.graph ? JSON.stringify({ graph: i.graph }) : '',
+              {
+                wfOp: str(i.op) || 'list',
+                ...(i.id !== undefined && { canvas: str(i.id) }),
+                ...(i.question !== undefined && { prompt: str(i.question) }),
+                ...(i.background === true && { background: true }),
+                ...(i.maxWait !== undefined && { maxWait: Math.max(0, Number(i.maxWait) || 0) }),
+              },
+              i.graph ? JSON.stringify({ graph: i.graph, ...(i.name !== undefined && { name: str(i.name) }) }) : '',
               n,
             );
+            if (i.op === 'run') failed = /gave no answer \([a-z]+\)\./.exec(result) ? result : '';
             break;
           case 'runWorkflow':
-            result = await asBlock(ctx, 'runWorkflow', { canvas: str(i.canvas), prompt: str(i.question) }, '', n);
+            result = await asBlock(ctx, 'runWorkflow', { canvas: str(i.canvas), prompt: str(i.question), ...(i.title !== undefined && { jobTitle: str(i.title) }) }, '', n);
             break;
+          case 'jobs': {
+            const svc = ctx.services.jobs;
+            if (!svc) throw new Error('Jobs are not available here');
+            const op = str(i.op) || 'list';
+            const id = str(i.id).trim();
+            const none = `You started no job ${id}`;
+            if (op === 'list') {
+              result = (await svc.list()).map(jobText).join('\n') || 'You have not started any jobs.';
+            } else if (!id) {
+              throw new Error(`jobs ${op} needs "id" (the job id you got when you started it, or from list)`);
+            } else if (op === 'status') {
+              const j = await svc.status(id);
+              result = j ? jobText(j) : none;
+            } else if (op === 'wait') {
+              const max = Math.max(0, Number(i.maxWait) || 0);
+              const until = Math.min(max ? Date.now() + max * 1000 : Infinity, minutes ? Date.now() + deadline - now() : Infinity);
+              let j = await svc.wait(id, 0);
+              // In rounds of a minute, so the step says how far that job is.
+              while (j && jobGoing(j.status) && Date.now() < until && !ctx.signal?.aborted) {
+                const p = j.progress;
+                show(n, 'jobs', `waiting for "${j.title ?? id}"${p.total ? ` (${p.done}/${p.total} blocks)` : ''}${p.agent ? `: ${p.agent.doing}` : ''}`);
+                j = await svc.wait(id, Math.min(60, (until - Date.now()) / 1000), ctx.signal);
+              }
+              if (ctx.signal?.aborted) throw new Error('Cancelled');
+              result = j ? jobText(j) : none;
+              if (j?.status === 'failed') failed = `"${j.title ?? id}": ${j.error ?? 'failed'}`;
+            } else if (op === 'pause' || op === 'resume' || op === 'cancel') {
+              const ok = await svc[op](id, i.children !== false);
+              result = ok ? `${{ pause: 'Paused', resume: 'Going on with', cancel: 'Cancelled' }[op]} ${id}` : `Could not ${op} ${id}: you did not start it, or it is not ${op === 'resume' ? 'paused' : 'running'}`;
+            } else {
+              throw new Error(`jobs: unknown op "${op}" (list, status, wait, pause, resume, cancel)`);
+            }
+            break;
+          }
+          case 'askTeam': {
+            const ask = ctx.services.askCanvas;
+            if (!ask) throw new Error('Asking the team is not available here');
+            const me = (ctx.vars.character ?? '').toLowerCase();
+            const mates = [...new Set((Array.isArray(i.characters) ? i.characters : []).map((x) => str(x).trim().toLowerCase()))].filter((m) => m && m !== me).slice(0, 8);
+            if (!mates.length) throw new Error('askTeam needs "characters": the teammates to ask (not yourself)');
+            // H37.7: at the same time, each in a run of its own with its own name, so each one answers as itself.
+            const answers = await Promise.all(
+              mates.map((m) =>
+                ask({ canvas: c.agentAskCanvas?.trim() || 'hivebot', question: str(i.question), vars: { ...ctx.vars, character: m, from: ctx.vars.character ?? 'agent' }, signal: ctx.signal }).catch((e) => `(no answer: ${(e as Error).message})`),
+              ),
+            );
+            if (ctx.signal?.aborted) throw new Error('Cancelled');
+            result = mates.map((m, k) => `## ${m}\n${answers[k]}`).join('\n\n');
+            break;
+          }
+          case 'models': {
+            const svc = ctx.services.models;
+            if (!svc) throw new Error('The models tool is not available here');
+            const op = str(i.op) || 'loaded';
+            if (op === 'loaded') {
+              const gb = (b?: number) => (b === undefined ? '?' : `${(b / 1e9).toFixed(1)} GB`);
+              result =
+                (await svc.loaded()).map((s) => `${s.server}: ${s.models.map((m) => `${m.model} (${gb(m.sizeBytes)}, ${m.vramBytes ? `${gb(m.vramBytes)} on the GPU` : 'not on the GPU'})`).join(', ') || 'nothing loaded'}`).join('\n') ||
+                'There are no local AI servers.';
+            } else if (op === 'unload') {
+              const name = str(i.model).trim();
+              if (!name) throw new Error('models unload needs "model" (a name, or "all")');
+              const r = await svc.unload(name);
+              result = `${r.unloaded.length ? `Unloaded: ${r.unloaded.join(', ')}` : 'Nothing unloaded'}${r.failed.length ? `\nNot unloaded: ${r.failed.map((f) => `${f.model} (${f.error})`).join(', ')}` : ''}`;
+            } else if (op === 'freeComfy') {
+              result = await svc.freeComfy();
+            } else if (op === 'list') {
+              result = modelLines(await svc.list());
+            } else {
+              throw new Error(`models: unknown op "${op}" (loaded, unload, freeComfy, list)`);
+            }
+            break;
+          }
           case 'askCharacter': {
             if (!ctx.services.askCanvas) throw new Error('Asking a teammate is not available here');
             const mate = str(i.character).trim().toLowerCase();
@@ -277,15 +407,16 @@ export const AGENT_NODE: NodeDefinition = {
             break;
           }
           case 'sayNow':
-            ctx.say?.(str(i.text));
+            ctx.say?.(str(i.text), { urgent: i.urgent === true });
             result = 'Said.';
             break;
           case 'pause': {
             if (!ctx.services.pause) throw new Error('Asking the owner is not available here');
-            const r = await ctx.services.pause.wait({ nodeId: ctx.node.id, title: `${ctx.vars.character ?? 'Agent'} asks`, message: str(i.question), input: log.join('\n').slice(-20_000) }, ctx.signal);
+            const r = await ctx.services.pause.wait({ nodeId: ctx.node.id, title: `${ctx.vars.character ?? 'Agent'} asks`, message: str(i.question), input: log.join('\n').slice(-20_000), anyAnswer: true }, ctx.signal);
             if (r.action === 'stop') throw new Error('Stopped');
-            approved = r.action !== 'reject';
-            result = r.action === 'reject' ? `The owner said no${r.comment ? `: ${r.comment}` : ''}` : `The owner said yes${r.text ? `: ${r.text}` : ''}${r.comment ? ` (${r.comment})` : ''}`;
+            // Only a clear yes counts for paying, ordering, sending or pushing; other text is just an answer (H37.9).
+            approved = r.action !== 'reject' && r.approved !== false;
+            result = r.approved === false ? `The owner answered (this is not a yes to paying, ordering, sending or pushing): ${r.text ?? ''}` : r.action === 'reject' ? `The owner said no${r.comment ? `: ${r.comment}` : ''}` : `The owner said yes${r.text ? `: ${r.text}` : ''}${r.comment ? ` (${r.comment})` : ''}`;
             break;
           }
           default:
@@ -293,7 +424,8 @@ export const AGENT_NODE: NodeDefinition = {
         }
       } catch (e) {
         if ((e as Error).message === 'Cancelled' || (e as Error).message === 'Stopped') throw e;
-        result = `ERROR: ${(e as Error).message}`;
+        failed = (e as Error).message;
+        result = `ERROR: ${failed}`;
         // A project that isn't found: show the ones that exist, so "doc counter" (misheard) finds "Dog Clicker" instead of
         // a new project being made (HiveBot, 2026-11-19).
         if (/Project ".*" not found/.test(result) && ctx.services.projects?.list) {
@@ -301,15 +433,20 @@ export const AGENT_NODE: NodeDefinition = {
           if (names.length) result += `\nExisting projects (newest first): ${names.join(', ')}. If the owner means one of these (speech to text mishears names), use that one; only make a new project when he asked for a new one.`;
         }
       }
+      const inARow = failed ? (fails.get(tool) ?? 0) + 1 : 0;
+      fails.set(tool, inARow);
+      if (inARow === 3) ctx.services.failedThree?.(`${doingOf(tool, i)} failed three times: ${failed.replace(/\s+/g, ' ').slice(0, 300)}`);
       const short = result.length > 12_000 ? `${result.slice(0, 12_000)}\n…(cut)` : result;
       log.push(`${n}. ${tool} ${str(i).slice(0, 200)} → ${result.replace(/\s+/g, ' ').slice(0, 200)}`);
       messages.push({ role: 'user', content: `Result of ${tool}:\n${short}\n\nNext step (one JSON object).` });
     }
-    // Out of steps: ask for the best answer it has.
-    messages.push({ role: 'user', content: 'No steps left. Reply now with {"answer": "..."}: what you did and what is left.' });
+    // Out of steps or time, or stuck: ask for the best answer it has.
+    ended ||= `after ${maxSteps} steps`;
+    log.push(`(stopped: ${ended})`);
+    messages.push({ role: 'user', content: 'Stop here, no more tools. Reply now with {"answer": "..."}: what you did and what is left.' });
     const last = parseStep(await ctx.callModel(messages));
-    ctx.progress(`stopped after ${maxSteps} steps`);
-    const answer = last && 'answer' in last ? last.answer : `Stopped after ${maxSteps} steps without a final answer.`;
+    ctx.progress(`stopped: ${ended}`);
+    const answer = last && 'answer' in last ? last.answer : `Stopped (${ended}) without a final answer.`;
     return c.agentLog ? `${answer}\n\n---\nSteps:\n${log.join('\n')}` : answer;
   },
 };

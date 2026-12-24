@@ -1,7 +1,8 @@
 import type { CanvasGraph, RunEvent } from '@hivemind/shared';
 import { newId } from '../crypto.js';
 import { db } from '../db/index.js';
-import { runSnapshot } from '../events/runs.js';
+import { cancelRun, holdRun, releaseRun, runHeld, runSnapshot, runWaiting, TOOK_TOO_LONG } from '../events/runs.js';
+import { noticesOf, openQuestionOf } from './jobNotices.js';
 import type { Checkpoint } from '../engine/run.js';
 
 /**
@@ -21,31 +22,84 @@ export interface JobRow {
   title: string | null;
   seen: number;
   created_at: string;
+  /** H37.3: the job that started this one. */
+  parent_id: string | null;
 }
 
-export function createJob(o: { runId: string; ownerId: string; robotId?: string; canvasId?: string; character?: string; title?: string }): string {
+export function createJob(o: { runId: string; ownerId: string; robotId?: string; canvasId?: string; character?: string; title?: string; parentId?: string }): string {
   const id = `job_${newId().replace(/[^a-zA-Z0-9]/g, 'x')}`;
-  db.prepare('INSERT INTO robot_jobs (id, run_id, owner_id, robot_id, canvas_id, character, title) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+  // H37.3: a child job shows on the same robot, as the same character unless another was given.
+  const parent = o.parentId ? getJob(o.ownerId, o.parentId) : undefined;
+  db.prepare('INSERT INTO robot_jobs (id, run_id, owner_id, robot_id, canvas_id, character, title, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
     id,
     o.runId,
     o.ownerId,
-    o.robotId ?? null,
+    o.robotId ?? parent?.robot_id ?? null,
     o.canvasId ?? null,
-    o.character?.slice(0, 40) ?? null,
+    (o.character || parent?.character || '').slice(0, 40) || null,
     o.title?.slice(0, 200) ?? null,
+    parent?.id ?? null,
   );
   return id;
 }
 
 export const getJob = (ownerId: string, id: string) => db.prepare('SELECT * FROM robot_jobs WHERE id = ? AND owner_id = ?').get(id, ownerId) as JobRow | undefined;
 
-type Status = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+/** The jobs this job started (H37.3). */
+export const childrenOf = (ownerId: string, id: string) =>
+  db.prepare('SELECT * FROM robot_jobs WHERE owner_id = ? AND parent_id = ? ORDER BY created_at, rowid').all(ownerId, id) as unknown as JobRow[];
 
-const statusOf = (s: string, events: RunEvent[]): Status => {
-  if (s === 'running' || s === 'paused') return events.some((e) => e.type === 'node_start' && e.nodeType !== 'input') ? 'running' : 'queued';
-  // A step that failed makes the job failed, even when the run itself went to its end.
-  if (s === 'done') return events.some((e) => e.type === 'error' && e.nodeId && e.nodeType !== 'output') ? 'failed' : 'done';
-  if (s === 'cancelled') return 'cancelled';
+/** Everything a job started, and what those started. */
+export function descendantsOf(ownerId: string, id: string): JobRow[] {
+  const out: JobRow[] = [];
+  const seen = new Set([id]);
+  for (const todo = [id]; todo.length; ) {
+    for (const c of childrenOf(ownerId, todo.shift()!)) {
+      if (seen.has(c.id)) continue;
+      seen.add(c.id);
+      out.push(c);
+      todo.push(c.id);
+    }
+  }
+  return out;
+}
+
+/** 1 for a job nobody's job started, 2 for its children, … */
+export function depthOf(ownerId: string, id: string): number {
+  let n = 0;
+  for (let j = getJob(ownerId, id); j && n < 50; j = j.parent_id ? getJob(ownerId, j.parent_id) : undefined) n++;
+  return n;
+}
+
+/** The job and, when asked, everything it started. */
+const family = (ownerId: string, id: string, children: boolean): JobRow[] => {
+  const j = getJob(ownerId, id);
+  return j ? [j, ...(children ? descendantsOf(ownerId, id) : [])] : [];
+};
+
+/** H37.5: pauses a job softly (what runs finishes, nothing new starts); the ids that are paused now. */
+export const pauseJob = (ownerId: string, id: string, children: boolean) => family(ownerId, id, children).filter((j) => holdRun(j.run_id, ownerId)).map((j) => j.id);
+
+/** H37.5: goes on with a paused job; the ids that go on. */
+export const resumeJob = (ownerId: string, id: string, children: boolean) => family(ownerId, id, children).filter((j) => releaseRun(j.run_id, ownerId)).map((j) => j.id);
+
+/** Cancels a job; the ids that were stopped. */
+export const cancelJob = (ownerId: string, id: string, children: boolean, reason = 'Cancelled by the owner') =>
+  family(ownerId, id, children).filter((j) => cancelRun(j.run_id, ownerId, reason)).map((j) => j.id);
+
+/** H37.6: a background job's time limit in minutes: its canvas's own (on the Input block), else 60. 0 = no limit. */
+export const jobLimitOf = (graph: CanvasGraph) => graph.nodes.find((n) => n.type === 'input')?.config.jobTimeLimitMin ?? 60;
+
+type Status = 'queued' | 'running' | 'paused' | 'done' | 'failed' | 'cancelled';
+
+const tookTooLong = (e: RunEvent) => e.type === 'error' && !e.nodeId && !!e.error?.startsWith(TOOK_TOO_LONG);
+
+const statusOf = (s: string, events: RunEvent[], held: boolean): Status => {
+  if (s === 'running' || s === 'paused') return held ? 'paused' : events.some((e) => e.type === 'node_start' && e.nodeType !== 'input') ? 'running' : 'queued';
+  // A step that failed makes the job failed, even when the run itself went to its end; so does an error of the whole run.
+  if (s === 'done') return events.some((e) => e.type === 'error' && e.nodeType !== 'output') ? 'failed' : 'done';
+  // Its time limit stopped it: nobody cancelled it.
+  if (s === 'cancelled') return events.some(tookTooLong) ? 'failed' : 'cancelled';
   return 'failed';
 };
 
@@ -53,7 +107,7 @@ const statusOf = (s: string, events: RunEvent[]): Status => {
 export function jobView(j: JobRow, detail = false) {
   const snap = runSnapshot(j.run_id, j.owner_id);
   const events = snap?.events ?? [];
-  const status = snap ? statusOf(snap.status, events) : 'failed';
+  const status = snap ? statusOf(snap.status, events, runHeld(j.run_id)) : 'failed';
   const graph = events.find((e) => e.type === 'run_start')?.graph as CanvasGraph | undefined;
   const label = (id?: string) => {
     const n = graph?.nodes.find((x) => x.id === id);
@@ -64,8 +118,16 @@ export function jobView(j: JobRow, detail = false) {
   const started = new Map(events.filter((e) => e.type === 'node_start').map((e) => [e.nodeId!, e.ts]));
   const running = [...started.keys()].filter((id) => !done.some((d) => d.nodeId === id) && !events.some((e) => e.type === 'error' && e.nodeId === id));
   const total = (graph?.nodes ?? []).filter((n) => n.type !== 'input' && n.type !== 'output').length;
-  // The first block that failed (the ones after it only say "All inputs failed").
-  const error = events.find((e) => e.type === 'error' && e.nodeId && e.nodeType !== 'output');
+  // The first block that failed (the ones after it only say "All inputs failed"), else an error of the whole run.
+  const errors = events.filter((e) => e.type === 'error' && e.nodeType !== 'output');
+  const error = errors.find(tookTooLong) ?? errors.find((e) => e.nodeId && e.error !== 'All inputs failed') ?? errors.find((e) => !e.nodeId) ?? errors[0];
+  const going = status === 'running' || status === 'paused' || status === 'queued';
+  // H37.4: what the Agent block does now. H37.8/H37.9: what the job waits for, and what it wants to say or ask.
+  const agent = going ? events.findLast((e) => e.type === 'node_progress' && e.agent) : undefined;
+  const waiting = going ? runWaiting(j.run_id) : undefined;
+  const children = childrenOf(j.owner_id, j.id).map((c) => c.id);
+  const notices = noticesOf(j.owner_id, { jobId: j.id, unseen: true });
+  const question = going ? openQuestionOf(j.owner_id, j.id) : undefined;
   const final = snap?.final ?? events.find((e) => e.type === 'run_done')?.final;
   const last = done.filter((e) => e.nodeType !== 'output' && e.nodeType !== 'input').at(-1);
   const files = done.flatMap((e) => e.files ?? []).map((f) => ({ name: f.path.split('/').pop()!, path: f.path, url: `/api/files/raw?path=${encodeURIComponent(f.path)}` }));
@@ -74,6 +136,8 @@ export function jobView(j: JobRow, detail = false) {
   const finishedAt = events.find((e) => e.type === 'run_done')?.ts;
   return {
     jobId: j.id,
+    ...(j.parent_id && { parentId: j.parent_id }),
+    ...(children.length && { children }),
     character: j.character ?? undefined,
     title: j.title ?? undefined,
     status,
@@ -81,13 +145,17 @@ export function jobView(j: JobRow, detail = false) {
     createdAt: `${j.created_at.replace(' ', 'T')}Z`,
     ...(finishedAt && { finishedAt: new Date(finishedAt).toISOString() }),
     ...(status === 'done' && final !== undefined && { answer: final }),
-    ...(status === 'failed' && error && { error: error.error, failedNode: error.nodeId, failedLabel: label(error.nodeId) }),
+    ...(status === 'failed' && error && { error: error.error, ...(error.nodeId && { failedNode: error.nodeId, failedLabel: label(error.nodeId) }) }),
     progress: {
       done: done.filter((e) => e.nodeType !== 'input' && e.nodeType !== 'output').length,
       total,
       ...(running[0] && { now: label(running[0]), nowNode: running[0], ...(liveTps && { tokensPerSecond: Math.round(liveTps * 10) / 10 }) }),
       ...(last?.text && { lastOutput: last.text.slice(0, 300), lastLabel: label(last.nodeId) }),
+      ...(agent?.agent && { agent: agent.agent }),
+      ...(waiting && { waiting }),
     },
+    ...(notices.length && { notices }),
+    ...(question && { question }),
     files,
     ...(detail && {
       runId: j.run_id,
@@ -120,7 +188,7 @@ export function jobsDone(ownerId: string, robotId?: string): number {
 
 /** Jobs still going (the heartbeat says how many, so the robot shows its orbs without polling) — H8. */
 export function jobsRunning(ownerId: string, robotId?: string): number {
-  return listJobs(ownerId, robotId).filter((j) => j.status === 'running' || j.status === 'queued').length;
+  return listJobs(ownerId, robotId).filter((j) => j.status === 'running' || j.status === 'queued' || j.status === 'paused').length;
 }
 
 export const markSeen = (ownerId: string, id: string) => db.prepare('UPDATE robot_jobs SET seen = 1 WHERE id = ? AND owner_id = ?').run(id, ownerId).changes > 0;

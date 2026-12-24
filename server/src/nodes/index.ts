@@ -1,4 +1,5 @@
-import { AUTO_TIER_TEXT, AUTO_TIERS, JUDGE_SYSTEM, REVIEW_SYSTEM, type AutoTier, type CanvasNode, type DecisionEvent, type DecisionSpec, type NodeConfig, type ModelRef, type NodeType, type OutputFile, type SearchSource } from '@hivemind/shared';
+import type { JobServices, ModelServices } from './jobTools.js';
+import { AUTO_TIER_TEXT, AUTO_TIERS, JUDGE_SYSTEM, REVIEW_SYSTEM, type AgentStep, type AutoTier, type CanvasNode, type DecisionEvent, type DecisionSpec, type NodeConfig, type ModelRef, type NodeType, type OutputFile, type SearchSource } from '@hivemind/shared';
 import type { DecisionRequest, DecisionResult } from '../providers/decisions.js';
 import type { ChatMessage } from '../providers/types.js';
 import { DECIDE_NODE, DEFAULT_THRESHOLD, toView } from './decide.js';
@@ -150,7 +151,17 @@ export interface NodeServices {
   /** Agent askCharacter (H21): runs a canvas (id or name) with these vars and waits for its answer. */
   askCanvas?(o: { canvas: string; question: string; vars: Record<string, string>; signal?: AbortSignal }): Promise<string>;
   /** runWorkflow block (H12): start another canvas as a background job (shows in /api/robot/jobs). */
-  runCanvas?(o: { canvas: string; question: string; priority?: number; title?: string; character?: string; vars?: Record<string, string> }): Promise<{ jobId: string; runId: string; title: string }>;
+  runCanvas?(o: { canvas: string; question: string; priority?: number; title?: string; character?: string; vars?: Record<string, string>; timeLimitMin?: number }): Promise<{ jobId: string; runId: string; title: string }>;
+  /** H37.1: the background jobs started from this run's job: look, wait, pause, resume, cancel. */
+  jobs?: JobServices;
+  /** H37.8: the loaded models, unloading them, giving ComfyUI's GPU memory back, every model name. */
+  models?: ModelServices;
+  /** H37.5: a run paused by its owner waits here (the Agent block between its steps). */
+  hold?(): Promise<void>;
+  /** H37.5: how long (ms) this run has stood still so far: paused, or waiting for its owner or the GPU question. */
+  stoodStill?(): number;
+  /** H37.9: tells the owner of a background job that something failed three times in a row. */
+  failedThree?(text: string): void;
   /**
    * callWorkflow block (H6): run another saved canvas (id or name) inline and wait for its final answer. The vars are
    * passed on (with a hidden depth counter the service uses to stop runaway recursion). Status is the sub-run's status.
@@ -187,7 +198,9 @@ export interface NodeContext {
   /** A short status line shown on the block while it works (with a decision: the probability bars). */
   progress(note: string, decision?: DecisionEvent): void;
   /** Sends a short line to the robot/client right away (H12 sayNow), without waiting for the answer. */
-  say?(text: string): void;
+  say?(text: string, opts?: { urgent?: boolean }): void;
+  /** H37.4: an Agent block's step (shown on the block, and in its job's progress). */
+  agentStep?(step: AgentStep, note: string): void;
   /** Asks a decision model (the block's own, or the one given); usage and cost are recorded like model calls. */
   decide(req: Omit<DecisionRequest, 'model'>, model?: ModelRef): Promise<DecisionResult>;
   /** Judge / Vote: which wired-in block gave the best answer, out of which ones (for the leaderboard). */
@@ -212,6 +225,10 @@ export interface NodeDefinition {
   minModels?: number;
   execute(ctx: NodeContext): Promise<string>;
 }
+
+/** H37.6: a job's time limit in minutes; 0 = none, at most two weeks. */
+const jobLimitProblem = (c: NodeConfig) =>
+  c.jobTimeLimitMin !== undefined && !(Number.isFinite(c.jobTimeLimitMin) && c.jobTimeLimitMin >= 0 && c.jobTimeLimitMin <= 20_160) ? 'Job time limit: 0–20160 minutes (0 = no limit)' : undefined;
 
 /** Parse a list of memory file paths from text: a JSON array, or one per line / comma-separated. Keeps .md paths. */
 export function memoryPathList(spec: string): string[] {
@@ -664,6 +681,7 @@ export async function jevRank(ctx: NodeContext, candidates: NodeInput[]): Promis
 export const NODES: Record<NodeType, NodeDefinition> = {
   input: {
     usesModel: false,
+    check: jobLimitProblem,
     async execute(ctx) {
       return ctx.question;
     },
@@ -1174,6 +1192,7 @@ export const NODES: Record<NodeType, NodeDefinition> = {
   },
   runWorkflow: {
     usesModel: false,
+    check: jobLimitProblem,
     async execute(ctx) {
       const svc = ctx.services.runCanvas;
       if (!svc) throw new Error('Starting another workflow is not available here');
@@ -1183,7 +1202,7 @@ export const NODES: Record<NodeType, NodeDefinition> = {
       const question = (ctx.node.config.prompt ? fill(ctx.node.config.prompt, ctx, input) : input || ctx.question).trim();
       const title = ctx.node.config.jobTitle ? fill(ctx.node.config.jobTitle, ctx, '').trim() : undefined;
       const character = ctx.node.config.jobCharacter ? fill(ctx.node.config.jobCharacter, ctx, '').trim() : undefined;
-      const r = await svc({ canvas, question, priority: ctx.node.config.jobPriority, title, character });
+      const r = await svc({ canvas, question, priority: ctx.node.config.jobPriority, title, character, timeLimitMin: ctx.node.config.jobTimeLimitMin });
       ctx.progress(`Started "${r.title}" as a background job`);
       return `Started background job ${r.jobId}: ${r.title}.`;
     },

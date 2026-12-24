@@ -17,7 +17,7 @@ import { noteRun } from '../services/activity.js';
 import { allowedFor, notAllowed } from '../services/access.js';
 import { priorityFor } from '../services/priority.js';
 import { noteCall } from '../services/activity.js';
-import { createJob } from '../services/robotJobs.js';
+import { createJob, jobLimitOf } from '../services/robotJobs.js';
 import { recallFor } from '../agent/chatAgentDeps.js';
 import { recallBlock } from '../services/recallBlock.js';
 import { isUnlocked } from '../services/unlock.js';
@@ -228,8 +228,8 @@ export function v1Routes(app: FastifyInstance) {
         training: trainingFor(user),
         source: sourceOf(user, '/v1'),
         priority,
-        // A background job may take an hour, and goes on after a restart.
-        ...(vars.background === 'true' && { timeLimitMin: 60, resumable: { userId: user.id, providerUserId: providerUser.id } }),
+        // A background job may take an hour (or what its canvas says, H37.6), and goes on after a restart.
+        ...(vars.background === 'true' && { timeLimitMin: jobLimitOf(graph), resumable: { userId: user.id, providerUserId: providerUser.id } }),
       });
     } catch (err) {
       const code = (err as { statusCode?: number }).statusCode;

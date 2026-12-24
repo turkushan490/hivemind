@@ -86,7 +86,7 @@ describe('Agent block (H21)', () => {
     expect(sent[0][0]).not.toContain('- shell:');
     expect(sent.at(-1)!.join('\n')).toContain('Result of readMemory:\nFile topics/shop.md:\nThe shop opens at 9.');
     expect(notes.some((n) => /step 3: not JSON/.test(n))).toBe(true);
-    expect(notes.some((n) => n.startsWith('step 2: writeMemory'))).toBe(true);
+    expect(notes.some((n) => /^step 2\/\d+: writing memory topics\/shop\.md/.test(n))).toBe(true);
   });
 
   it('the same tool call three times in a row is stopped (H29)', async () => {
@@ -116,5 +116,58 @@ describe('Agent block (H21)', () => {
     expect(await agent.AGENT_NODE.execute(c)).toBe('Jarvis says: add a Shop button.');
     expect(asked[0]).toEqual({ canvas: 'hivebot', q: 'What is missing?', who: 'jarvis', from: 'ultron' });
     expect(asked).toHaveLength(2);
+  });
+});
+
+describe('Agent block: limits, stuck loops and the team (H37)', () => {
+  const same = '{"tool": "readMemory", "input": {"paths": ["topics/x.md"]}}';
+  const other = '{"tool": "readMemory", "input": {"index": true}}';
+
+  it('0 steps = no limit, but the same call six times ends it', async () => {
+    const { c, sent } = ctx({ agentTools: ['readMemory'], maxSteps: 0, maxMinutes: 0 }, [...Array.from({ length: 40 }, (_, i) => (i % 2 ? other : same))]);
+    expect(await agent.AGENT_NODE.execute(c)).toMatch(/^Stopped \(stuck: the same readMemory step 6 times\)/);
+    expect(sent.length).toBe(12);
+  });
+
+  it('testing again after every change is no loop', async () => {
+    const work = Array.from({ length: 10 }, (_, i) => [`{"tool": "writeMemory", "input": {"path": "topics/n.md", "text": "try ${i}"}}`, same]).flat();
+    const { c } = ctx({ agentTools: ['readMemory', 'writeMemory'], maxSteps: 0 }, [...work, '{"answer": "fixed"}']);
+    expect(await agent.AGENT_NODE.execute(c)).toBe('fixed');
+  });
+
+  it('checks the limits', () => {
+    const check = agent.AGENT_NODE.check!;
+    expect([{ maxSteps: 0 }, { maxSteps: 500, maxMinutes: 0 }, {}].map((c) => check(c as never))).toEqual([undefined, undefined, undefined]);
+    expect(check({ maxSteps: -1 } as never)).toMatch(/steps/);
+    expect(check({ maxMinutes: Number.NaN } as never)).toMatch(/minutes/);
+  });
+
+  it("its clock stands still while the run does", async () => {
+    let still = 0;
+    const { c } = ctx({ agentTools: ['readMemory'], maxMinutes: 0.001 }, [same, '{"answer": "in time"}'], {
+      hold: async () => {
+        await new Promise((r) => setTimeout(r, 80));
+        still += 80;
+      },
+      stoodStill: () => still,
+    });
+    expect(await agent.AGENT_NODE.execute(c)).toBe('in time');
+  });
+
+  it('asks teammates at the same time, each as itself; one that fails does not stop the rest', async () => {
+    let atOnce = 0;
+    let most = 0;
+    const { c, sent } = ctx({ agentTools: ['askTeam'] }, ['{"tool": "askTeam", "input": {"characters": ["Jev", "jarvis", "ultron", "ghost", "jev"], "question": "ok?"}}', '{"answer": "done"}'], {
+      askCanvas: async (o: { vars: Record<string, string> }) => {
+        most = Math.max(most, ++atOnce);
+        await new Promise((r) => setTimeout(r, 20));
+        atOnce--;
+        if (o.vars.character === 'ghost') throw new Error('asleep');
+        return `I am ${o.vars.character}, asked by ${o.vars.from}`;
+      },
+    });
+    await agent.AGENT_NODE.execute(c);
+    expect(most).toBe(3);
+    expect(sent.at(-1)!.at(-1)).toContain('## jev\nI am jev, asked by ultron\n\n## jarvis\nI am jarvis, asked by ultron\n\n## ghost\n(no answer: asleep)');
   });
 });

@@ -72,6 +72,11 @@ export interface EngineDeps {
   priority?: number;
   /** H22: a block with preferNight waits for the night window first. */
   waitNight?(signal: AbortSignal, onWait: (note: string) => void): Promise<void>;
+  /** H37.5: a run paused by its owner waits here before each block starts; held() says whether it is paused now. */
+  hold?(): Promise<void>;
+  held?(): boolean;
+  /** H37.8: before a block waits for this GPU: a background job may have to ask "free ComfyUI or wait?" first. */
+  askGpu?(nodeId: string, hostKey: string, providerId: string, need: { model: string; bytes?: number }): Promise<void>;
   /** H16: blocks after an Output (the memory tail) wait for this once the answer is out (the robot's voice is done). */
   afterAnswer?(answeredAt: number): Promise<void>;
   /**
@@ -542,7 +547,9 @@ export async function runGraph(
     const primary: ModelRef | undefined = model ?? node.config.models?.[0];
     const usesModels = def.usesModel || !!def.minModels;
     const provider = usesModels && primary ? await deps.resolve(primary.providerId).catch(() => undefined) : undefined;
-    const heldHost = provider?.local && provider.exclusive !== false ? provider.hostKey : undefined;
+    // An Agent takes the GPU per model call, not for its whole task: while it is paused, waits for the owner or for a
+    // workflow it started, others (that workflow too) can use the GPU.
+    const heldHost = provider?.local && provider.exclusive !== false && node.type !== 'agent' ? provider.hostKey : undefined;
     const blockName = node.label || model?.model || node.type;
     const lockLabel = deps.lockLabel ? `${deps.lockLabel}: ${blockName}` : blockName;
 
@@ -774,10 +781,14 @@ export async function runGraph(
           mayUse(m);
           const p = await deps.resolve(m.providerId);
           // Another AI server on the same GPU (ComfyUI) gives its memory back before a local model loads, when it wouldn't fit.
-          if (p.local && p.exclusive !== false) await deps.services?.freeGpu?.(p.hostKey, m.providerId, { model: m.model, bytes: (await p.modelInfo(m.model).catch(() => undefined))?.sizeBytes }).catch(() => {});
+          const need = p.local && p.exclusive !== false ? { model: m.model, bytes: (await p.modelInfo(m.model).catch(() => undefined))?.sizeBytes } : undefined;
+          const freeGpu = async () => need && (await deps.services?.freeGpu?.(p.hostKey, m.providerId, need).catch(() => {}));
           // A different local GPU than the one this block holds: wait for that GPU too.
-          if (p.local && p.exclusive !== false && p.hostKey !== heldHost)
-            return withHostLock(p.hostKey, () => call(messages, m, node.config.think, json, false, false, live), { signal, label: lockLabel, priority: deps.priority });
+          if (need && p.hostKey !== heldHost) {
+            await deps.askGpu?.(node.id, p.hostKey, m.providerId, need);
+            return withHostLock(p.hostKey, async () => (await freeGpu(), call(messages, m, node.config.think, json, false, false, live)), { signal, label: lockLabel, priority: deps.priority });
+          }
+          await freeGpu();
           return call(messages, m, node.config.think, json, false, false, live);
         },
         lastCutOff: () => lastCut,
@@ -820,7 +831,8 @@ export async function runGraph(
           for (const c of children.get(node.id)!) if (!ids.includes(c)) blocked.add(`${node.id}->${c}`);
         },
         progress: (note, decision) => deps.emit({ ...base, type: 'node_progress', note, ...(decision && { decision }) }),
-        say: (text) => deps.emit({ ...base, type: 'say', text }),
+        agentStep: (agent, note) => deps.emit({ ...base, type: 'node_progress', note, agent }),
+        say: (text, o) => deps.emit({ ...base, type: 'say', text, ...(o?.urgent && { urgent: true }) }),
         pickWinner: (winnerId, contenderIds) => {
           const nameOf = (id: string) => {
             const n = byId.get(id);
@@ -908,9 +920,15 @@ export async function runGraph(
       }
     };
 
+    const hold = async () => {
+      await deps.hold?.();
+      if (signal.aborted) throw new Error(cancelText(signal));
+    };
     try {
+      await hold();
       if (node.config.preferNight && deps.waitNight) await deps.waitNight(signal, (note) => deps.emit({ ...base, type: 'node_progress', note }));
       if (heldHost) {
+        if (deps.askGpu) await deps.askGpu(node.id, heldHost, primary!.providerId, { model: primary!.model, bytes: (await provider!.modelInfo(primary!.model).catch(() => undefined))?.sizeBytes });
         deps.emit({ ...base, type: 'node_queued' });
         const fb = node.config.fallback;
         if (fb?.model?.model && model && fb.afterSeconds > 0 && !fallbackFor && allowed(fb.model)) {
@@ -941,7 +959,19 @@ export async function runGraph(
             signal.removeEventListener('abort', stop);
           }
         }
-        await withHostLock(heldHost, exec, { signal, label: lockLabel, priority: deps.priority });
+        // Paused while it stood in the queue: give the turn back and stand in line again when the run goes on.
+        for (let ran = false; !ran; ) {
+          await hold();
+          await withHostLock(
+            heldHost,
+            async () => {
+              if (deps.held?.()) return;
+              ran = true;
+              await exec();
+            },
+            { signal, label: lockLabel, priority: deps.priority },
+          );
+        }
         return;
       }
       await exec();

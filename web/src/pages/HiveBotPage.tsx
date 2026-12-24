@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { FINISHED, jobLine, newNotices, type Job } from '../hivebotJobs';
 import { toast } from '../notify';
 import { useStored } from '../stored';
 import { transcribe } from '../voice';
@@ -48,17 +49,6 @@ const MODE_TEXT: Record<Mode, string> = {
   locked: 'LOCKED (GUEST)',
 };
 
-interface Job {
-  jobId: string;
-  title?: string;
-  status: string;
-  character?: string;
-  createdAt?: string;
-  finishedAt?: string;
-}
-
-const FINISHED = new Set(['done', 'failed', 'cancelled']);
-
 const touchScreen = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
 /** This tab's own session (H30): kept in sessionStorage, so a reload keeps the conversation. */
@@ -100,6 +90,8 @@ export function HiveBotPage({ active }: { active: boolean }) {
   voiceOnRef.current = voiceOn;
   const characterRef = useRef(character);
   characterRef.current = character;
+  const guestRef = useRef(guest);
+  guestRef.current = guest;
   const rest = (): Mode => (openRef.current ? 'listening' : 'idle');
 
   // H35: every Stop (or barge-in) bumps this; anything started before it drops itself when it comes back.
@@ -218,6 +210,22 @@ export function HiveBotPage({ active }: { active: boolean }) {
     setJobs((list) => list.map((x) => (x.jobId === j.jobId ? { ...x, status: 'cancelled', finishedAt: new Date().toISOString() } : x)));
   };
 
+  /** H37.5: pauses a background job, or goes on with it. */
+  const pauseJob = async (j: Job) => {
+    const paused = j.status === 'paused';
+    await api(`/api/robot/jobs/${j.jobId}/${paused ? 'resume' : 'pause'}`, { method: 'POST' })
+      .then(() => setJobs((list) => list.map((x) => (x.jobId === j.jobId ? { ...x, status: paused ? 'running' : 'paused' } : x))))
+      .catch(() => {});
+  };
+
+  /** H37.8/H37.9: answers the question a job waits for. */
+  const answerJob = async (j: Job, answer: string) => {
+    if (!j.question || !answer.trim()) return;
+    await api(`/api/robot/jobs/${j.jobId}/answer`, { method: 'POST', body: { answer, noticeId: j.question.id } })
+      .then(() => setJobs((list) => list.map((x) => (x.jobId === j.jobId ? { ...x, question: undefined } : x))))
+      .catch(() => {});
+  };
+
   /**
    * Stop: the voice, the question that runs (the server cancels its run when the stream closes), a recording that is
    * still going (thrown away) and a transcription on its way. Never leaves the page stuck. Pressed twice within 3 s:
@@ -251,6 +259,8 @@ export function HiveBotPage({ active }: { active: boolean }) {
 
   // Background jobs as orbs (like the robot); "your website is done" is spoken when one finishes.
   const seen = useRef(new Set<string>());
+  // H37.9: the jobs' notices this page has said (or shown) already.
+  const noticed = useRef(new Set<string>());
   const jobsRef = useRef<Job[]>([]);
   jobsRef.current = jobs;
   useEffect(() => {
@@ -265,6 +275,18 @@ export function HiveBotPage({ active }: { active: boolean }) {
             if (FINISHED.has(j.status)) seen.current.add(j.jobId);
           }
           first = false;
+          // What a job says or asks: said at once (an urgent one cuts off what is being said) and marked, so the robot
+          // doesn't say it too. Not for a guest: it is the owner's.
+          for (const n of guestRef.current ? [] : newNotices(list, noticed.current)) {
+            noticed.current.add(n.id);
+            const who = n.character ?? characterRef.current;
+            setLog((l) => [...l, { who, text: n.text }]);
+            if (n.speak) {
+              if (n.urgent && modeRef.current === 'speaking') stopVoice();
+              void say(n.text, who);
+            }
+            void api(`/api/robot/notices/${n.id}/seen`, { method: 'POST', quiet: true }).catch(() => {});
+          }
           setJobs(list);
         })
         .catch(() => {});
@@ -628,22 +650,60 @@ export function HiveBotPage({ active }: { active: boolean }) {
                   ? 'border-slate-600 text-slate-400'
                   : j.status === 'failed'
                     ? 'border-red-600 text-red-300'
-                    : 'animate-pulse border-sky-500 text-sky-200 hover:border-red-400';
+                    : j.status === 'paused'
+                      ? 'border-amber-500 text-amber-200 hover:border-red-400'
+                      : 'animate-pulse border-sky-500 text-sky-200 hover:border-red-400';
             return (
-              <button
-                key={j.jobId}
-                disabled={!live}
-                title={live ? `${j.title ?? 'Job'} · ${j.status} — click to cancel` : `${j.title ?? 'Job'} · ${j.status}`}
-                className={`flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs ${look}`}
-                onClick={() => live && confirm(`Cancel "${j.title ?? 'this job'}"?`) && void cancelJob(j)}
-              >
-                <span className="h-2 w-2 rounded-full" style={{ background: LOOK[j.character ?? '']?.color ?? '#94a3b8' }} />
-                {(j.title ?? 'Job').slice(0, 32)}
-              </button>
+              <div key={j.jobId} className="flex items-center gap-1">
+                <button
+                  disabled={!live}
+                  title={live ? `${j.title ?? 'Job'} · ${jobLine(j)} — click to cancel` : `${j.title ?? 'Job'} · ${j.status}`}
+                  className={`flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs ${look}`}
+                  onClick={() => live && confirm(`Cancel "${j.title ?? 'this job'}"?`) && void cancelJob(j)}
+                >
+                  <span className="h-2 w-2 rounded-full" style={{ background: LOOK[j.character ?? '']?.color ?? '#94a3b8' }} />
+                  {(j.title ?? 'Job').slice(0, 32)}
+                </button>
+                {live && (
+                  <button
+                    type="button"
+                    className="rounded-full border border-[#30363d] px-2 py-0.5 text-xs text-slate-300 hover:border-amber-400"
+                    title={j.status === 'paused' ? 'Go on with this job' : 'Pause this job (the step that runs now finishes first)'}
+                    aria-label={`${j.status === 'paused' ? 'Go on with' : 'Pause'} ${j.title ?? 'this job'}`}
+                    onClick={() => void pauseJob(j)}
+                  >
+                    {j.status === 'paused' ? '▶' : '⏸'}
+                  </button>
+                )}
+              </div>
             );
           })}
         </div>
       )}
+
+      {!guest &&
+        jobs
+          .filter((j) => j.question)
+          .map((j) => (
+            <div key={j.question!.id} className="w-full max-w-md rounded-lg border border-amber-700/60 bg-amber-900/20 p-3 text-sm text-amber-100">
+              <p className="text-xs text-amber-200/80">{j.title ?? 'A job'} asks</p>
+              <p className="mt-1 whitespace-pre-wrap">{j.question!.text}</p>
+              <form
+                className="mt-2 flex flex-wrap gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void answerJob(j, String(new FormData(e.currentTarget).get('answer') ?? ''));
+                }}
+              >
+                {(j.question!.kind === 'gpu' ? [['free', 'Free the GPU'], ['wait', 'Wait']] : [['yes', 'Yes'], ['no', 'No']]).map(([answer, label]) => (
+                  <button key={answer} type="button" className="btn-ghost min-h-10 px-4" onClick={() => void answerJob(j, answer)}>
+                    {label}
+                  </button>
+                ))}
+                {j.question!.kind !== 'gpu' && <input name="answer" className="input flex-1 text-xs" placeholder="or type an answer, then Enter" />}
+              </form>
+            </div>
+          ))}
 
       {waiting && (
         <button type="button" className="btn min-h-14 w-full max-w-sm touch-manipulation select-none px-6 text-base" onClick={() => void hearNow()}>

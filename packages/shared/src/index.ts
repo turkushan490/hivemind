@@ -154,7 +154,11 @@ export interface NodeConfig {
   browserTest?: boolean;
   /** workflow (H20): what to do (list | create | update | run | delete), whose workspace (default {{vars.character}}),
    * and after how many unused days a workflow it makes is deleted (default 7). The id goes in `canvas`. */
-  wfOp?: 'list' | 'create' | 'update' | 'run' | 'delete';
+  wfOp?: 'list' | 'models' | 'create' | 'update' | 'run' | 'delete';
+  /** workflow run (H37.1): start it as a background job (a child of this run's job) instead of waiting for its answer. */
+  background?: boolean;
+  /** workflow run: how long to wait for the answer, in seconds (default 300, 0 = until it ends). */
+  maxWait?: number;
   /** Agent (H21): the tools it may use, at most this many steps (default 12) and minutes (default 20), the canvas that
    * answers askCharacter (default "hivebot", with vars.character = the teammate), and the steps under the answer. */
   agentTools?: string[];
@@ -187,6 +191,9 @@ export interface NodeConfig {
   jobTitle?: string;
   jobCharacter?: string;
   jobPriority?: number;
+  /** H37.6: the background job's time limit in minutes, 0 = none. On runWorkflow: for the job it starts; on an Input
+   * block: for every background job of this canvas. Default 60. */
+  jobTimeLimitMin?: number;
   /** Save file: the name (may use {{date}} and {{question}}) and the format. */
   format?: SaveFormat;
   /** Image: size, steps, guidance, LoRA (ComfyUI), and what not to draw. */
@@ -862,6 +869,10 @@ export interface RunEvent {
   fallbackFor?: string;
   /** node_progress: what the block is doing right now. */
   note?: string;
+  /** node_progress of an Agent block (H37.4): which step it is on and what it does. */
+  agent?: AgentStep;
+  /** say (H37.9): tell the owner at once, even while something else is being said. */
+  urgent?: boolean;
   /** node_progress: a decision model's answer, for the probability bars. */
   decision?: DecisionEvent;
   /** node_done / run_done: files the block (or the whole run) wrote. */
@@ -880,6 +891,15 @@ export interface RunEvent {
 
 export type PauseAction = 'continue' | 'reject' | 'stop';
 
+/** H37.4: an Agent block's step, in its node_progress event and in a job's progress. maxSteps null = no limit. */
+export interface AgentStep {
+  step: number;
+  maxSteps: number | null;
+  tool: string;
+  /** A short readable line: "testing the site in the browser". */
+  doing: string;
+}
+
 /** What a paused run shows: the block, its title and message, and what came into it. */
 export interface PauseInfo {
   nodeId: string;
@@ -895,6 +915,8 @@ export interface PauseInfo {
   /** When nobody answers: what happens, and when (ms since epoch). */
   timeoutAt?: number;
   onTimeout?: PauseAction;
+  /** An agent's question: any text is an answer, not only yes or no. */
+  anyAnswer?: boolean;
 }
 
 /** POST /api/runs/:id/resume body. */

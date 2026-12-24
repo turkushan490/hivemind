@@ -47,6 +47,8 @@ describe('R163: the files, also late in the chat and with typing slips', () => {
     expect(newObject3d('make the third hole bigger')).toBe(false);
     expect(onlyFile3d(his, card as never)).toBe(false);
     expect(asksFile3d(his)).toBe(true);
+    expect(asksFile3d('Gave me the files now. Also make a third cube that is 30 by 10 by 7.')).toBe(true);
+    expect(newObject3d('Gave me the files now. Also make a third cube that is 30 by 10 by 7.')).toBe(true);
     expect(withUnit(his, ['a box 10cm by 10cm by 5 cm', 'nice'])).toContain('30 cm x 10 cm x 7 cm');
     expect(withUnit('30 by 10 by 7 mm', ['5 cm'])).toBe('30 by 10 by 7 mm');
     expect(withUnit('30 by 10 by 7, with a round hole of 2 cm', ['5 mm'])).toBe('30 cm x 10 cm x 7 cm, with a round hole of 2 cm');

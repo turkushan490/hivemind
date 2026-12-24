@@ -77,7 +77,7 @@ export const astray3d = (name: string) => !FITS_3D.test(name);
 
 const FILE_NOUN = String.raw`(?:files?|fiels?|fil|stl|glb|3mf|step|bestand(?:en)?|bestandje|downloads?|download ?link)`;
 const FILE_ASK = new RegExp(
-  String.raw`\b(?:give|gif|giv|gimme|send|show|get|have|heb|hebben|download|geef|stuur|laat|toon|where|waar|link|need|want|wil)\b[^\n]{0,60}\b${FILE_NOUN}\b|^\s*(?:the |de |het )?${FILE_NOUN}\b|\b(?:give|gif|send|show|geef|stuur|download)\b(?: me| mij)? (?:it|them|hem|het|m|the model|het model)(?: to me| here| please| now| again| nog eens| even| nu)*[\s.!?]*$`,
+  String.raw`\b(?:give|gave|gives?|giving|gif|giv|gimme|hand|send|show|get|have|heb|hebben|download|geef|stuur|laat|toon|where|waar|link|need|want|wil)\b[^\n]{0,60}\b${FILE_NOUN}\b|^\s*(?:the |de |het )?${FILE_NOUN}\b|\b(?:give|gif|send|show|geef|stuur|download)\b(?: me| mij)? (?:it|them|hem|het|m|the model|het model)(?: to me| here| please| now| again| nog eens| even| nu)*[\s.!?]*$`,
   'i',
 );
 /** R163: "i can('t) click on them", "ik kan ze niet openen": the user wants to get at the files. */

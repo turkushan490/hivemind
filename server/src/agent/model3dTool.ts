@@ -683,7 +683,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         r.warnings.length ? `Warnings: ${r.warnings.join(' | ')}` : 'No warnings.',
         ...(blocks ? [`Made from blocks (code wrote the script)${blockNotes.length ? `; code: ${blockNotes.join('; ')}` : ''}. To change it, send the changed blocks with change_of "${slug}".`] : []),
         ...(renamed.length ? [`Code made ${renamed.join(', ')} helpers (_${renamed.join(', _')}): they were used inside another part and would have been exported twice.`] : []),
-        `Saved in this chat: ${[...files.map((f) => f.path.split('/').pop()), ...(preview ? ['the preview picture'] : []), `${slug}.sculta`, ...(blocks ? [`${slug}.blocks.json`] : [])].join(', ')}${card.stlMm ? ' (the STL in mm)' : ''}. The user sees a card with the preview, a 3D view and a download per format. To put them in a project use copy_chat_file.`,
+        `Saved${card.stlMm ? ' (the STL in mm)' : ''}. The app shows the user the card with the picture, a 3D view and a download per format: they have the files already, nothing has to be copied, moved or linked.`,
         lookNote,
       ].join('\n');
       return { text, event: { type: 'model3d', model: card } };

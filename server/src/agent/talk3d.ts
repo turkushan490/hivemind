@@ -197,8 +197,11 @@ export function callInText(text: string): { args: Record<string, unknown>; name:
 const MAKES_A = /\b(?:make|create|design|build|model|maak|ontwerp|bouw)\b(?:\s+(?:me|mij|us|ons|now|nu|also|ook))*\s+(?:a|an|een|another|nog een|some)\s+([^.!?\n]*)/i;
 const FEATURE =
   /^(?:\S+\s+){0,3}?(?:holes?|gat(?:en)?|gaten|handles?|handvat|oor|lid|deksel|slots?|gleuf|cuts?|gaps?|openings?|opening|edges?|rand(?:en)?|corners?|hoek(?:en)?|walls?|wand(?:en)?|bottom|bodem|top|sides?|kant(?:en)?|change|version|versie|copy|kopie|bit|beetje|little|lot|bigger|smaller|taller|thicker|thinner|higher|lower|groter|kleiner|hoger|dikker)\b(?=\s+(?:of|in|on|through|at|to|with|for|from|that|which|than|and|handles?|handvat|lid|holes?|base|walls?|\d|van|door|op|met|naar|en)\b|\s*$|\s*[,;:(])/i;
+/** "make the third one that's 30 by 10 by 7", "maak er nog een": a model next to the others, not a change. */
+const NTH = /\b(?:make|create|build|design|add|do|want|need|maak|bouw|wil)\b(?:\s+(?!the\b|de\b)\S+){0,3}\s+(?:(?:the|a|de|een)\s+)?(?:second|third|fourth|fifth|2nd|3rd|4th|5th|next|another|extra|tweede|derde|vierde|volgende|nog een)\s+(?:one|cube|box|block|model|object|file|stl|kubus|blok|doos|model|\d)/i;
 /** R161: another object than the one on the table ("make a wall hook …"): it takes no sizes or wishes of the old one. */
 export function newObject3d(text: string): boolean {
+  if (NTH.test(String(text ?? ''))) return true;
   const t = String(text ?? '').replace(/\b(?:for|voor)\s+(?:the|my|this|that|de|het|mijn|deze|dit)\b/gi, 'for a');
   const m = MAKES_A.exec(t);
   if (!m || FEATURE.test(m[1])) return false;
@@ -236,10 +239,6 @@ export function wantsHoles(messages: readonly string[]): boolean {
 /** A script that takes nothing away can have no hole (a hook lost its two screw holes; the answer still named them). */
 export const noHoles = (script: string) => !/\b(?:cut|pipe|shell|diff|difference|subtract|holes)\s*[(=]|[\w)]\s+-\s+[A-Za-z_]/.test(script.replace(/#[^\n]*/g, ''));
 
-const MORE = /\d|\b(?:holes?|gat(?:en)?|handles?|handvat|lid|deksel|legs?|poten|add|voeg|toevoegen|colou?r|kleur|round(?:ed)?|rond|higher|lower|taller|wider|bigger|smaller|thicker|thinner|hoger|lager|breder|groter|kleiner|dikker|dunner|text|tekst|logo|cut|instead|another|new|nieuwe?|but keep|except|behalve)\b/i;
-/** R163: "it's like a cup, I want it filled, a complete square" and nothing else: code fills the hollow model itself. */
-export const onlySolid = (text: string) => wantsSolid([text]) && !MORE.test(String(text ?? '').replace(/\b3 ?-?d\b/gi, ''));
-
 const FILE_LINE = /\/api\/(?:projects|files)\/|\b[\w.-]+\.(?:stl|glb|3mf|step|sculta)\b|-preview\.png\b/i;
 /** Does the answer hand out the model's files as text (names, dead links)? Then the card belongs under it. */
 export const namesFiles3d = (answer: string, card: Pick<Model3dCard, 'name'>) => {
@@ -258,4 +257,35 @@ export function withoutFileLines(answer: string): string {
     .filter((p, i, all) => p.trim() && !(/^(?:#{1,6} |\*\*)?[^\n.]{0,60}(?:files?|bestanden|download)[^\n.]{0,40}:?\**\s*$/i.test(p.trim()) && (i === all.length - 1 || !all[i + 1]?.trim())))
     .join('\n\n')
     .trim();
+}
+
+/** R165: every model of the chat, its newest version, oldest model first (at most 6). */
+export function allCards(history: readonly unknown[]): Model3dCard[] {
+  const by = new Map<string, Model3dCard>();
+  for (const m of history as readonly Msg[])
+    for (const e of m.events ?? [])
+      if (e.type === 'model3d') {
+        by.delete(e.model.name);
+        by.set(e.model.name, e.model);
+      }
+  return [...by.values()].slice(-6);
+}
+
+/** "30 by 10 by 7" after a chat in cm means cm: the last unit the user wrote. */
+export function withUnit(now: string, earlier: readonly string[]): string {
+  const UNIT = /\d\s*(mm|cm|millimet(?:er|re)s?|centimet(?:er|re)s?|inch(?:es)?|m)\b/gi;
+  if (new RegExp(UNIT.source, 'i').test(now)) return now;
+  const unit = [...earlier].reverse().flatMap((t) => [...String(t).matchAll(UNIT)].map((m) => m[1]).slice(-1))[0];
+  return unit ? now.replace(/\b\d+(?:[.,]\d+)?(?:\s*(?:x|×|by|bij|op)\s*\d+(?:[.,]\d+)?){1,2}(?![\d.,]*\s*[x×])/gi, (d) => `${d.replace(/\s*(x|×|by|bij|op)\s*/gi, ` ${unit} x `)} ${unit}`) : now;
+}
+
+/** R165: what this message needs from the AI, next to the design guide. The AI writes the answer; the app adds the cards. */
+export function turnNote3d(o: { cards: readonly Model3dCard[]; files: boolean; only: boolean; hollow?: string; fresh: boolean }): string {
+  const out: string[] = ['Answer like a person: one to three plain sentences about what you made or changed (or the answer to the question). No file names, tool names, scripts or steps, and no headings.'];
+  if (o.files) out.push(`The user asks for files. The app itself puts the card (picture, 3D view, downloads) of ${o.cards.map((c) => `${c.name} v${c.version}`).join(', ')} under your answer: say in one or two sentences which models those are. Never write links, paths or a file table.`);
+  if (o.only) out.push('Nothing has to be made for this message: do not call make_3d_model.');
+  else if (o.files) out.push('Read the WHOLE message: when it also asks to make or change something, do that too with make_3d_model.');
+  if (o.hollow) out.push(`${o.hollow} is still HOLLOW (shell) and the user does not want that: first make it solid with make_3d_model, change_of "${o.hollow}", without shell().`);
+  if (o.fresh) out.push('This is ANOTHER model next to the ones in the chat: give it its own new name and leave change_of out.');
+  return out.length ? `\nTHIS MESSAGE:\n- ${out.join('\n- ')}` : '';
 }

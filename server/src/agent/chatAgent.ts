@@ -60,9 +60,9 @@ import { ARG_ERROR, CallLoops, checkArgs, Mistakes, Reflections, repairedArgs, r
 import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from './writtenChoices.js';
 import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
 import { recallBlock } from '../services/recallBlock.js';
-import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
+import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
-import { fileAnswer3d, anyCard, namesFiles3d, onlySolid, withoutFileLines, callInText, honestWrong, isHollow, withoutShell, newObject3d, NOT_RIGHT, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
+import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
 import { about3d, asksFile3d, asksOnly, astray3d, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
 import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/model3d.js';
@@ -2920,40 +2920,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // The answer to a question asked first: the work is the original message plus this answer.
     const asked = !input.job && !cont && lastAssistant?.meta?.askedFor ? lastAssistant.meta : undefined;
     let workText = asked ? `${asked.askedFor}\n\n(Asked what I understood; the user answered: ${text})` : text;
-    // R163: the files of the chat's 3D model, and filling a hollow one, are exact steps: code does them at once, before any
-    // planner or model (his chat waited minutes for a model that then wrote dead links).
-    const oldCard = deps.tools && !input.job && !cont && !marks && model3dAvailable() ? anyCard(input.history) : undefined;
-    const fileCard = oldCard && !asked && !input.message.images?.length && !input.attachments?.length && !namesProject(workText) && (onlyFile3d(workText, oldCard) || (onlySolid(workText) && isHollow(readText(oldCard.script)))) ? oldCard : undefined;
-    if (fileCard) {
-      const nl = languageOf(text) === 'Dutch';
-      let show = fileCard;
-      let fixedNote = '';
-      // R163: the user said "not hollow" and the newest file still is: that file is not the one they want. Code fills it.
-      const earlier = sameObject(input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).map((m) => m.text ?? ''), workText);
-      const src = readText(fileCard.script);
-      const solidSrc = isHollow(src) && wantsSolid([...earlier, workText]) ? withoutShell(src) : undefined;
-      if (solidSrc) {
-        const t3d = model3dTool({ user: { id: ownerId }, chat, request: () => workText, measures: turnMeasures(earlier, workText), solid: true });
-        const args = { script: solidSrc, name: fileCard.name, change_of: fileCard.name };
-        const name = t3d.label(args);
-        yield { type: 'tool', name, status: 'start' };
-        const r = await t3d.run(args, signal).catch((e: unknown) => {
-          if (signal.aborted) throw e;
-          return { text: errText(e), failed: true as const, event: undefined };
-        });
-        yield { type: 'tool', name, status: r.failed ? 'error' : 'done', detail: r.text };
-        if (r.event?.type === 'model3d') {
-          show = r.event.model;
-          fixedNote = nl ? 'Het oude bestand was nog hol; ik heb het nu massief gemaakt. ' : 'The old file was still hollow, so I made it solid now. ';
-        } else fixedNote = nl ? 'Let op: dit bestand is nog hol; massief maken lukte nu niet. ' : 'Note: this file is still hollow; making it solid did not work this time. ';
-      }
-      if (!fixedNote && isHollow(readText(show.script)) && onlySolid(workText)) fixedNote = nl ? 'Let op: dit bestand is nog hol; massief maken lukte nu niet. ' : 'Note: this file is still hollow; making it solid did not work this time. ';
-      answer = fixedNote + fileAnswer3d(show, model3dSize(show.size, show.unit), nl);
-      yield { type: 'token', text: answer };
-      yield { type: 'model3d', model: show };
-      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { level } } };
-      return;
-    }
+    // R165: the AI answers everything itself (no fixed replies); code only knows which models the chat has, so the 3D tool
+    // is there and the cards are under the answer.
+    const chatCards = deps.tools && !input.job && !cont && !marks && model3dAvailable() ? allCards(input.history) : [];
+    const oldCard = chatCards.at(-1);
+    const wantsFiles = !!oldCard && !namesProject(workText) && asksFile3d(workText);
     const lastAsked = !!lastAssistant && (!!lastAssistant.meta?.buttons?.length || /\?\s*$/.test(lastAssistant.text.trim()));
     // R67: the picture models / LoRAs / styles the user picked or liked (chat memory, this chat's own space).
     const prefText = () => {
@@ -3145,8 +3116,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // turn is only pictures or a picture check, and never over a pinned model or a mode the user chose (Auto only).
     // A change ("make the handle bigger") counts only right after an answer that made a model: R157's change words are
     // broad ("again", "add"), and a later unrelated question must not be lifted to the strong model.
-    const turn3d = !!deps.tools && ((!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
-    if (turn3d && plan.action === 'images' && recentCard(input.history) && about3d(workText)) plan = { ...plan, action: 'answer', count: 1, why: 'about the 3D model in this chat' };
+    const turn3d = !!deps.tools && (wantsFiles || (!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
+    if (turn3d && plan.action === 'images' && (wantsFiles || (recentCard(input.history) && about3d(workText)))) plan = { ...plan, action: 'answer', count: 1, why: 'about the 3D model in this chat' };
 
     // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
     // normal level, deep/ultra = hard level). The model does not jump between messages, so the chat stays consistent.
@@ -5223,11 +5194,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R157: make_3d_model (and the Sculta reference in the system prompt) only in a turn about 3D: the words ask for a
     // 3D model / STL / 3D print…, or the chat has a model and this message changes it. Never when Sculta is not here.
-    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && ((!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
-    const card3d = with3d ? recentCard(input.history) : undefined;
+    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && (wantsFiles || (!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
+    const card3d = with3d ? recentCard(input.history) ?? (wantsFiles ? oldCard : undefined) : undefined;
     // R158: the sizes the user asked for (this message and the earlier ones about the same model), read by code.
     const earlier3d = with3d ? sameObject(input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).map((m) => m.text ?? ''), marks ? '' : workText) : [];
-    const measures3d = with3d ? turnMeasures(earlier3d, workText) : [];
+    const measures3d = with3d ? turnMeasures(earlier3d, withUnit(workText, input.history.filter((m) => m.role === 'user').map((m) => m.text ?? ''))) : [];
+    // The newest file is still hollow although the user said it may not be: handing it over again is not enough.
+    const stillHollow = !!card3d && !marks && !newObject3d(workText) && wantsSolid([...earlier3d, workText]) && isHollow(readText(card3d.script));
+    const filesOnly3d = wantsFiles && !!card3d && !stillHollow && onlyFile3d(workText, card3d);
     let t3d: Model3dAgentTool | undefined;
     let nudged3d = 0;
     let fixed3d = 0;
@@ -5361,7 +5335,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           strayNote(stray) +
           wishNote(wishGuard.wishes) +
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
-          (with3d ? model3dNote(chat.id, { measures: measures3d }) : '') +
+          (with3d ? model3dNote(chat.id, { measures: measures3d }) + turnNote3d({ cards: chatCards, files: wantsFiles, only: filesOnly3d, hollow: stillHollow ? card3d?.name : undefined, fresh: newObject3d(workText) }) : '') +
           (marks ? (with3d ? marksBlock(marks, workText) : '\n\nThe user painted marks on a 3D model, but the 3D tool is not available here: say so plainly and describe the change in words.') : '') +
           (tools.length && !readOnly ? '\n\nWORK LIKE THIS: for work of three or more steps, first call todo with your steps; a single step needs no list. Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },
@@ -5949,7 +5923,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
         }
         // R161: the finished 3D script written as text ("call make_3d_model with the script above"): code runs it.
-        if (!signal.aborted && !calls.size && t3d && !t3d.made().length && autoScript3d < 3 && !asksOnly(workText)) {
+        if (!signal.aborted && !calls.size && t3d && !t3d.made().length && autoScript3d < 3 && !asksOnly(workText) && !filesOnly3d) {
           const found = callInText(stepText);
           if (found) {
             autoScript3d++;
@@ -6273,7 +6247,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         // R161: a message about the chat's 3D model that ends with no new version (it read or copied the old file and called it
         // solid): told once to really make it. A question, or only "give me the file", needs no new version.
-        if (!signal.aborted && !looped && !calls.size && t3d && card3d && nudged3d < 2 && !t3d.made().length && !t3d.failedAfter() && !t3d.tried() && (!!marks || (!asksOnly(workText) && !asksFile3d(workText))) && roomForMore(step)) {
+        if (!signal.aborted && !looped && !calls.size && t3d && card3d && nudged3d < 2 && !t3d.made().length && !t3d.failedAfter() && !t3d.tried() && (!!marks || (!asksOnly(workText) && !filesOnly3d)) && roomForMore(step)) {
           nudged3d++;
           forceTools = true;
           yield { type: 'watch', level: 'warn', note: '🧊 It answered without changing the 3D model — told it to really make the new version' };
@@ -7184,12 +7158,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R163: he wants the same card every time (picture, 3D view, downloads). No version made this turn, but the answer is
     // about the chat's model or hands out its files as text: the card goes under it, always, and dead links go out.
-    if (!signal.aborted && !input.job && !t3d?.made().length) {
-      const show = card3d ?? (oldCard && namesFiles3d(finalText, oldCard) ? oldCard : undefined);
-      if (show) {
-        const rest = withoutFileLines(finalText);
-        finalText = asksFile3d(workText) || !rest ? fileAnswer3d(show, model3dSize(show.size, show.unit), languageOf(text) === 'Dutch') : rest;
-        yield { type: 'model3d', model: show };
+    if (!signal.aborted && !input.job) {
+      const made = new Set(t3d?.made().map((m) => modelSlug(m.name)) ?? []);
+      const rest = chatCards.filter((c) => !made.has(modelSlug(c.name)));
+      const show = wantsFiles ? rest : made.size ? [] : card3d ? [card3d] : oldCard && namesFiles3d(finalText, oldCard) ? [oldCard] : [];
+      if (show.length || made.size) {
+        const last = show.at(-1);
+        finalText = withoutFileLines(finalText) || (last ? fileAnswer3d(last, model3dSize(last.size, last.unit), languageOf(text) === 'Dutch') : finalText);
+        for (const model of show) yield { type: 'model3d', model };
       }
     }
     try {

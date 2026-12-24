@@ -358,13 +358,36 @@ export interface RecalledMemory {
   link?: string;
 }
 
+export type LiveKind = 'thinking' | 'text' | 'code';
+export interface LiveEvent extends EventTiming {
+  type: 'live';
+  stream: string;
+  kind: LiveKind;
+  step?: number;
+  tool?: string;
+  file?: string;
+  text: string;
+  cut?: boolean;
+}
+/** R164: two live deltas belong together (same stream, kind, step, tool and file). */
+export function sameLive(a: LiveEvent, b: LiveEvent): boolean {
+  return a.stream === b.stream && a.kind === b.kind && a.step === b.step && a.tool === b.tool && a.file === b.file;
+}
+
 export type ChatEvent = (
   | { type: 'token'; text: string }
   /** R69: the memories code put into this turn's context (shown as "🧠 used N memories" under the answer). */
   | { type: 'memories'; items: RecalledMemory[] }
   | { type: 'thinking'; text: string }
+  /**
+   * R164: what a part of the turn types right now, for the user to follow (never answer text, never sent to a model,
+   * never read aloud, never on a share). stream: 'main', a job id ('job2') or a helper key ('helper1'); kind 'code' =
+   * a tool call's arguments as they stream (decoded, so real line breaks). text is a delta; cut = older text was cut.
+   */
+  | LiveEvent
   | { type: 'model'; model: string; level: ChatLevel; reason: string; mode?: ChatMode; /** R126: the kind of work (ratings are kept per kind). */ kind?: 'chat' | 'code' }
-  | { type: 'tool'; name: string; status: 'start' | 'done' | 'error'; detail?: string; link?: string }
+  /** R164: asked = what the call was asked, in plain words (on its start, so a running step shows it). */
+  | { type: 'tool'; name: string; status: 'start' | 'done' | 'error'; detail?: string; link?: string; asked?: string }
   | { type: 'workflow'; id: string; name: string; status: 'made' | 'running' | 'done' | 'error'; runId?: string }
   | { type: 'artifact'; artifact: ChatArtifact }
   | { type: 'ask'; question: string; buttons: string[] }

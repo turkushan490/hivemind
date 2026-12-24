@@ -123,6 +123,8 @@ export interface ChatTurnMessage {
     files?: ChatFile[];
     /** R67: the look question's model buttons (label → checkpoint): the answer picks one and it is remembered. */
     pictureChoices?: { label: string; model: string }[];
+    /** R167: the answer asked whether to keep this chat model or switch to one that can call tools (its own words). */
+    modelAsk?: { keep: string; other: string };
     /** R73: "Is this what you want?" was asked about these pictures (👍 yes / 👎 no / closer, but…). */
     pictureAsk?: { paths: string[]; ns: number[] };
     /** R73: "What's wrong with it?" was asked after a 👎 on these pictures. */

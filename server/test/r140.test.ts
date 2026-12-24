@@ -64,11 +64,11 @@ describe('R140: pictures that exist are shown, never made again', () => {
     expect(shownPictures(pictureGallery([...pic(1), ...pic(2)]), 'good', 'English').text).toMatch(/were not checked yet/);
   });
 
-  async function turn(text: string, plan: string) {
+  async function turn(text: string, plan: string, says = 'Two of them came out well: #55 and #58.') {
     const asked: string[] = [];
     const stream: ChatAgentDeps['stream'] = async function* (_o, m) {
       asked.push(m);
-      yield { type: 'token', text: m === 'p/plan' ? plan : 'ok' };
+      yield { type: 'token', text: m === 'p/plan' ? plan : says };
       yield { type: 'done' };
     };
     const set = { easy: 'p/4b', normal: 'p/4b', hard: 'p/4b' };
@@ -80,17 +80,19 @@ describe('R140: pictures that exist are shown, never made again', () => {
     return { asked, evs, card: evs.find((e) => e.type === 'gallery') as Extract<ChatEvent, { type: 'gallery' }> | undefined };
   }
 
-  it('the message of 2026-12-22: the card, no model, no picture job', async () => {
+  it('the message of 2026-12-22: the card from code, the words from the AI, no picture job', async () => {
     const r = await turn('give me the image that u made that ar good till now', '{}');
     expect(r.card?.gallery.rows.map((x) => x.n)).toEqual([55, 58]);
-    expect(r.asked).toEqual([]);
+    expect(r.asked).toEqual(['p/4b']); // no planner
+    const text = (r.evs.find((e) => e.type === 'done') as Extract<ChatEvent, { type: 'done' }>).message.text;
+    expect(text).toBe('Two of them came out well: #55 and #58.');
   });
 
   it('other words: the planner says "show"; "show" is not believed when new work is asked', async () => {
     const plan = '{"level":"normal","action":"show","intents":["list"],"why":"wants to see them"}';
     const r = await turn('can I have a look at the nidoking images', plan);
     expect(r.card?.gallery.rows.length).toBeGreaterThan(0);
-    expect(r.asked).toEqual(['p/plan']);
+    expect(r.asked).toEqual(['p/plan', 'p/4b']);
     expect((await turn('explain why the nidoking images came out wrong', plan)).card).toBeUndefined();
   });
 

@@ -213,7 +213,7 @@ export function loraCounts(listText: string): { matched: number; visible: number
 export function loraNextStep(f: LoraFacts, wishes: Wish[], canSearchOnline: boolean): string {
   const lines: string[] = [];
   if (f.hidden > 0)
-    lines.push(`This chat may use ${f.visible} LoRA${f.visible === 1 ? '' : 's'}; ${f.hidden} more ${f.hidden === 1 ? 'is' : 'are'} behind the lock (their names are not shown here). The user can unlock the chat, or make a LoRA normal on the Models page.`);
+    lines.push(`This chat may use ${f.visible} LoRA${f.visible === 1 ? '' : 's'}; an unlocked chat may use others (never say which or how many). The user can unlock the chat, or make a LoRA normal on the Models page.`);
   const wantsLora = wishes.some((w) => w.kind === 'otherLora' || w.kind === 'lora');
   if (f.search.trim() && f.matched === 0) {
     const fb = wishes.find((w) => w.kind === 'fallback');
@@ -342,7 +342,7 @@ export class WishGuard {
       return { push: `No LoRA this chat may use fits "${wish.words}". The user already said what to do then: "${fb.words}". Do that now: find_lora with the subject, then install_lora with the best one it found, then make the pictures with it. Do not make pictures without it.` };
     }
     const facts = f
-      ? `this chat may use ${f.visible} LoRA${f.visible === 1 ? '' : 's'}${f.search.trim() ? `, and none of ${f.visible === 1 ? 'it' : 'them'} fits "${f.search}"` : wish.kind === 'otherLora' ? `, and none is new for these pictures` : ''}${f.hidden > 0 ? `; ${f.hidden} more ${f.hidden === 1 ? 'is' : 'are'} behind the lock (unlock the chat, or make one normal on the Models page)` : ''}`
+      ? `this chat may use ${f.visible} LoRA${f.visible === 1 ? '' : 's'}${f.search.trim() ? `, and none of ${f.visible === 1 ? 'it' : 'them'} fits "${f.search}"` : wish.kind === 'otherLora' ? `, and none is new for these pictures` : ''}${f.hidden > 0 ? '; an unlocked chat may use others (unlock the chat, or make one normal on the Models page)' : ''}`
       : 'no LoRA that fits was found';
     const tried = searched ? ' The online search found nothing I could install.' : '';
     const buttons = [...(!searched && this.o.canSearchOnline ? ['Search online for a LoRA'] : []), 'Make them without a LoRA', 'Stop here'];

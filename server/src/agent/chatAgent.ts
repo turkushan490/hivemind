@@ -18,7 +18,7 @@ import { NEEDS, TASKS, catalogTable, modelDetails, pickForTask, pickNote, planCh
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
 import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished, votesOf } from '@hivemind/shared';
-import { asksNewWork, closingFacts, closingPrompt, dropFalseRefusal, endsWithWrapUp, finishClosing, otherWords, showKind, shownPictures, showPicturesAsk, type ShowKind } from './pictureClosing.js';
+import { asksNewWork, closingFacts, closingPrompt, dropFalseRefusal, endsWithWrapUp, factsText, finishClosing, otherWords, showKind, shownPictures, showPicturesAsk, type ShowKind } from './pictureClosing.js';
 import { strayNote, strayTags, withoutStray } from './strayTags.js';
 import { reasonOf } from './chatTools.js';
 import { characterLoras, chatSubjects, forSubject, sceneQuery } from './subjects.js';
@@ -64,6 +64,7 @@ import { recallBlock } from '../services/recallBlock.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
 import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
+import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint, promisesPictures, refusalProblem, secondWish, turnNotePictures, verdictClash, withoutClaims } from './talkPictures.js';
 import { about3d, asksFile3d, asksOnly, astray3d, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
 import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/model3d.js';
@@ -458,6 +459,10 @@ export interface Plan {
   level: ChatLevel;
   action: Action;
   count: number;
+  /** R167: the user did not say how many: the AI writes 1 to `count` prompts. */
+  upTo?: boolean;
+  /** R167: the message has a second wish that may ask for this many pictures on top of `count` (the AI decides). */
+  extra?: number;
   question?: string;
   buttons?: string[];
   /** Whether the attached skills fit this message (false: a plain question — no skill check). */
@@ -1212,8 +1217,8 @@ ${helperNotes}`);
       `The user wants ${plan.count} picture${plan.count > 1 ? 's' : ''} made. HiveMind makes them right after your answer from your prompts${
         pictureNote ? ", using the user's picture as the reference, so the character keeps its look" : ''
       }.
-Write exactly ${plan.count} image prompt${plan.count > 1 ? 's' : ''}, each in its own fenced block that starts with \`\`\`prompt and ends with \`\`\`. ${plan.count > 1 ? 'Every prompt must be clearly different (pose, angle or action) as the user asked.' : ''}
-Write each prompt the way the attached skills say (if any). Describe the character exactly as they look so they stay the same. Before the blocks write at most one short sentence. Do not ask the user to describe the picture — you can see it.`,
+Write ${plan.upTo ? `1 to ${plan.count}` : `exactly ${plan.count}`} image prompt${plan.count > 1 ? 's' : ''}${plan.extra ? `, and after those one more for every extra picture the message also asks for (at most ${plan.extra} more)` : ''}, each in its own fenced block that starts with \`\`\`prompt and ends with \`\`\`. ${plan.count > 1 ? 'Every prompt must be clearly different (pose, angle or action) as the user asked.' : ''}
+Write each prompt the way the attached skills say (if any). Describe the character exactly as they look so they stay the same. Before the blocks write at most one short sentence (when the message also asks something else, answer that there too). Do not ask the user to describe the picture — you can see it.`,
     );
   }
   return parts.join('\n\n');
@@ -1655,10 +1660,10 @@ export function modelSwitchQuestion(model: string, other: string): { question: s
 }
 
 /** The user's answer to that question (the last assistant message asked it), else undefined. */
-export function modelChoice(lastAssistant: { text?: string; meta?: { buttons?: string[] } } | undefined, answer: string): 'keep' | 'switch' | undefined {
+export function modelChoice(lastAssistant: { text?: string; meta?: { buttons?: string[]; modelAsk?: unknown } } | undefined, answer: string): 'keep' | 'switch' | undefined {
   const b = lastAssistant?.meta?.buttons ?? [];
   // Only this question (a picture-model "Keep X / Switch to Y" from R32 is another one).
-  if (!/the model this chat uses/.test(lastAssistant?.text ?? '') || !b.some((x) => /^Keep /.test(x)) || !b.some((x) => /^Switch to /.test(x))) return undefined;
+  if (!(lastAssistant?.meta?.modelAsk || /the model this chat uses/.test(lastAssistant?.text ?? '')) || !b.some((x) => /^Keep /.test(x)) || !b.some((x) => /^Switch to /.test(x))) return undefined;
   if (/^\s*switch\b|\bswitch to\b|\bthe other\b/i.test(answer)) return 'switch';
   if (/^\s*keep\b|\bstay\b|\byes\b|go ahead/i.test(answer)) return 'keep';
   return undefined;
@@ -2692,21 +2697,24 @@ async function turnClosing(input: ChatTurnInput, deps: ChatAgentDeps, seen: Chat
   const facts = closingFacts(pictures ? g : undefined, { ...(work && { work }), ...(ask && { ask }), ...(subject && subject.length <= 60 && { subject }) });
   const lang = languageOf(input.message.text ?? '') ?? (/[a-z]/i.test(input.message.text ?? '') ? 'English' : undefined);
   const model = message.meta?.model;
+  // R167: an empty or untrue closing is asked for once more with the facts; only then code writes it.
   let raw = '';
-  if (model) {
+  for (let again = false; model; again = true) {
     const ctl = new AbortController();
     const stop = () => ctl.abort();
     input.signal.addEventListener('abort', stop, { once: true });
     const timer = setTimeout(stop, CLOSING_MS);
     try {
       const p = closingPrompt(facts, lang);
-      raw = await collect(deps, input.ownerId, model, { model, think: false, temperature: 0.4, maxTokens: 160, messages: [{ role: 'system', content: p.system }, { role: 'user', content: p.user }] }, ctl.signal);
+      const before: ChatMessage[] = again ? [{ role: 'assistant', content: raw.trim() || '(empty)' }, { role: 'user', content: askAgain('it was empty or said something the facts do not say', factsText(facts)) }] : [];
+      raw = await collect(deps, input.ownerId, model, { model, think: false, temperature: 0.4, maxTokens: 160, messages: [{ role: 'system', content: p.system }, { role: 'user', content: p.user }, ...before] }, ctl.signal);
     } catch {
-      raw = '';
+      break;
     } finally {
       clearTimeout(timer);
       input.signal.removeEventListener('abort', stop);
     }
+    if (again || input.signal.aborted || finishClosing(raw, facts, lang).by === 'model') break;
   }
   return finishClosing(raw, facts, lang).text;
 }
@@ -2781,6 +2789,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
   let stuckButtons: string[] | undefined;
   let stuckPlan: StuckPlan | undefined;
   let stuckQuestion: string | undefined;
+  // R167: what code knows about the pictures of this message, for the AI (right before the message), and the buttons
+  // that go under its answer when it asks about an open point.
+  const picFacts: string[] = [];
+  let offer: { buttons: string[]; choices?: { label: string; model: string }[] } | undefined;
+  // Every picture asked for is already there: no picture may be made or demanded this turn.
+  let noNewPictures = false;
   // R82: the supervisor's question for the user when the turn ends not done (shown with the ▶ Continue buttons).
   let supervisorAsk: string | undefined;
   // Set when a picture job never passed: "Try another model or LoRA" picks it up with these prompts.
@@ -2843,8 +2857,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const stuckPick = stuckChoice(stuckLast, input.message.text ?? '', !!cont);
     // "Try another model or LoRA" after a picture job that never passed: the same prompts again, on models not used yet.
     // R75: "Make them anyway" after a failed test picture: the same prompts and models, without the test-picture gate.
-    const anyway = !cont && !input.job && !!lastAssistant?.meta?.pictureRetry && ANYWAY_RX.test(text.trim());
-    const retry = !cont && !input.job && lastAssistant?.meta?.pictureRetry && (anyway || RETRY_RX.test(text.trim())) ? { ...lastAssistant.meta.pictureRetry, ...(anyway && { anyway: true }) } : undefined;
+    const anyway = !cont && !input.job && !!lastAssistant?.meta?.pictureRetry && ANYWAY_RX.test(text.trim()) && !secondWish(text).rest;
+    const retry = !cont && !input.job && lastAssistant?.meta?.pictureRetry && (anyway || (RETRY_RX.test(text.trim()) && (text.trim().startsWith(RETRY_CHOICES[0]) || !secondWish(text).rest))) ? { ...lastAssistant.meta.pictureRetry, ...(anyway && { anyway: true }) } : undefined;
     const prevUser = [...input.history].reverse().find((m) => m.role === 'user' && m.id !== input.message.id);
     const stopped = keepGoing && !before && prevUser ? deps.progress?.load(`${chat.id}:${prevUser.id}`) : undefined;
     const progress: TurnProgress = { ...(before?.helpers && { helpers: before.helpers }), tools: [...(before?.tools ?? stopped?.tools ?? [])] };
@@ -2856,13 +2870,86 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
     };
 
-    // R64: a locked chat blocks NSFW and nothing else — an NSFW request gets a short friendly no and no pictures, in
-    // code (no model, no picture job). Unlocked chats have no limits (only the hard line about minors, in the rules).
-    if (lock === 'locked' && !input.job && !cont && nsfwAsk(text)) {
-      answer = LOCKED_NO;
-      yield { type: 'watch', level: 'info', note: '🔒 This chat is locked: NSFW is for unlocked mode, so no pictures and no model run.' };
+    // R167: the AI writes every answer, also where code already knows the facts (no fixed replies). It gets the facts right
+    // before the message and NO tools; its text is shown once it is true. Empty or wrong: it is asked once more with the
+    // facts. Only when that fails too, the false sentences go and the plain facts are shown.
+    type SayAs = {
+      model: string;
+      facts: string[];
+      /** The facts in plain words, for when the AI fails twice. */
+      plain: string;
+      /** Why this text may not be shown (undefined: fine). */
+      problem?: (t: string) => string | undefined;
+      /** A text the AI already wrote this turn: checked first, written again only when it is wrong. */
+      wrote?: string;
+      /** The text is right or wrong as a whole (a refusal, a question): no part of a wrong one is kept. */
+      whole?: boolean;
+      /** false: the chat so far is not sent. */
+      history?: boolean;
+    };
+    const say = async function* (o: SayAs): AsyncGenerator<ChatEvent, string> {
+      const facts = o.facts.join('\n');
+      const why = (t: string) => (t.trim() ? o.problem?.(t) : 'it was empty');
+      const msgs: ChatMessage[] = [
+        { role: 'system', content: `${chatRules(isSmallModel(o.model))}${lock === 'locked' ? `\n\n${LOCKED_NOTE}` : ''}` },
+        ...(o.history === false ? [] : historyMessages(input.history).slice(-6)),
+        { role: 'system', content: `Reply in the same language as the next user message (English when unsure).${turnNotePictures(o.facts)}\n- You have no tools now: write only the answer${o.wrote === undefined ? ', one to three plain sentences' : ''}. No headings, no file names, no list of every picture.` },
+        { role: 'user', content: withLanguage(text || '(see the chat)', text) },
+      ];
+      const write = async (messages: ChatMessage[]) => {
+        try {
+          return stripToolNote(ThinkSplitter.strip(await collect(deps, ownerId, o.model, { model: o.model, think: false, temperature: 0.4, maxTokens: o.wrote === undefined ? 600 : 2000, messages: foldSystem(messages) }, signal))).trim();
+        } catch (e) {
+          if (signal.aborted) throw e;
+          return '';
+        }
+      };
+      yield { type: 'status', text: 'Writing…' };
+      let out = o.wrote ?? (await write(msgs));
+      let bad = why(out);
+      if (bad) {
+        yield { type: 'watch', level: 'info', note: `The answer was not right yet (${bad}): the AI writes it again with the facts` };
+        const again = await write([...msgs, { role: 'assistant', content: out.trim() || '(empty)' }, { role: 'user', content: askAgain(bad, facts) }]);
+        if (again) out = again;
+        bad = why(out);
+      }
+      if (signal.aborted) throw new Error('Stopped');
+      if (!bad) return out;
+      yield { type: 'watch', level: 'warn', note: `The AI gave no right answer twice (${bad}): the plain facts are shown` };
+      const rest = o.whole ? '' : withoutClaims(out, (x) => why(x));
+      return [why(rest) ? '' : rest, o.plain].filter(Boolean).join('\n\n');
+    };
+    /** The model that speaks before the planner chose one: pinned, else the one of this mode, else any that answers. */
+    const talkModel = async (easy = false): Promise<string> => {
+      const pin = [...input.attachments].reverse().find((a) => a.kind === 'model')?.id;
+      if (pin) return pin;
+      const set = settings[lock];
+      const last = lastAssistant?.meta?.model;
+      const first = easy ? set.easy : last && [set.easy, set.normal, set.hard].includes(last) ? last : mode === 'fast' ? set.easy : set.normal;
+      const all = [first, set.normal, set.easy, planner].filter((m, i, a): m is string => !!m && a.indexOf(m) === i);
+      if (deps.available) for (const m of all) if (await deps.available(ownerId, m).catch(() => false)) return m;
+      return all[0] ?? planner;
+    };
+    let modelShown = false;
+    /** A whole answer from say(): the model line, the text and the end of the turn. */
+    const sayAll = async function* (o: SayAs & { reason: string; meta?: ChatTurnMessage['meta']; buttons?: string[]; level?: ChatLevel }): AsyncGenerator<ChatEvent> {
+      model = o.model;
+      const lv = o.level ?? 'easy';
+      level = lv;
+      if (!modelShown) yield { type: 'model', model: o.model, level: lv, reason: o.reason };
+      answer = yield* say(o);
       yield { type: 'token', text: answer };
-      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { level: 'easy' } } };
+      if (o.buttons?.length) yield { type: 'ask', question: '', buttons: o.buttons };
+      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model: o.model, level: lv, ...(o.buttons?.length && { buttons: o.buttons }), ...o.meta } } };
+    };
+
+    // R64: a locked chat blocks NSFW and nothing else. The lock is code: an NSFW request (also one picked up again with
+    // Continue or "keep going") gets no planner, no tools and no picture job. R167: only the words of the short no come
+    // from the AI; a text that is no refusal, twice, becomes the fixed line. Unlocked chats have no limits (only the
+    // hard line about minors, in the rules).
+    if (lock === 'locked' && !input.job && (nsfwAsk(text) || (keepGoing && nsfwAsk(prevUser?.text ?? '')))) {
+      yield { type: 'watch', level: 'info', note: '🔒 This chat is locked: NSFW is for unlocked mode, so no pictures.' };
+      yield* sayAll({ model: await talkModel(true), reason: 'a short answer, no tools', facts: [LOCKED_FACTS], plain: LOCKED_NO, problem: refusalProblem, whole: true, history: false });
       return;
     }
     // A button answer to "GPU busy — wait, CPU or skip?" resumes the paused check in code: no planner, no new LLM turn
@@ -2896,24 +2983,36 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // recipe once, wrong-and-remade ones folded under their remake — never a list the model writes (it repeated the
     // full recipe on every line, added a second verdict list and put the numbers out of order).
     // R140: "give me the good ones" / "the best one so far" too: only those, or an honest "none is good, this is closest".
-    const showExisting = (kind: ShowKind): ChatEvent[] => {
+    // R167: the card comes from code, the words from the AI.
+    const showExisting = async function* (kind: ShowKind): AsyncGenerator<ChatEvent, boolean> {
       const all = pictureGallery(chatPictureEvents(input.history as { role: string; events?: ChatEvent[] }[]));
-      if (!all.rows.length) return [];
+      if (!all.rows.length) return false;
       const shown = shownPictures(all, kind, languageOf(text));
-      answer = shown.text;
-      return [
-        { type: 'gallery', gallery: shown.gallery },
-        { type: 'token', text: answer },
-        { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { level: 'easy' } } },
+      yield { type: 'gallery', gallery: shown.gallery };
+      const rows = shown.gallery.rows.flatMap((r) => [r, ...r.replaced]);
+      const verdicts = new Map(rows.map((r) => [r.n, { ok: r.vote === 'up' ? true : r.vote === 'down' ? false : r.ok }]));
+      const facts = [
+        `The user wants to see pictures that exist. The app already shows them as a card right above your answer: ${galleryText(shown.gallery).replace(/\n- /g, '; ').replace(/^- /, '')}.`,
+        `In short: ${shown.text}`,
+        'Nothing was made now. Say in one or two sentences what the card shows; do not repeat the list.',
       ];
+      yield* sayAll({
+        model: await talkModel(),
+        reason: 'the pictures of this chat, shown again',
+        facts,
+        plain: shown.text,
+        whole: true,
+        problem: (t) => {
+          if (/^\s*(?:[-*•✓✕]|\d+[.)])\s|^\s*\|/m.test(t)) return 'the card already shows the list: no list, only one or two sentences';
+          const made = madeUpNumbers(t, facts.join('\n'));
+          return promisesPictures(t) ?? (made.length ? `${made.join(', ')} is not in the facts` : verdictClash(t, verdicts));
+        },
+      });
+      return true;
     };
     const wantsToSee = !cont && !input.job && chatPictures.length ? showPicturesAsk(text) : undefined;
     if (wantsToSee) {
-      const evs = showExisting(wantsToSee);
-      if (evs.length) {
-        yield* evs;
-        return;
-      }
+      if (yield* showExisting(wantsToSee)) return;
     }
 
     // 1. Plan.
@@ -2972,10 +3071,6 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
       };
       const nums = (pics: ChatPicture[]) => pics.map((p) => `#${p.n}`).join(', ');
-      const finish = (answerText: string, meta: ChatTurnMessage['meta'] = {}): ChatEvent => ({
-        type: 'done',
-        message: { id: randomUUID(), role: 'assistant', text: answerText, createdAt: new Date().toISOString(), meta: { level: 'easy', ...meta } },
-      });
       const pa = lastAssistant.meta.pictureAsk;
       const pw = lastAssistant.meta.pictureWhy;
       const said = pa ? askAnswer(text) : undefined;
@@ -2984,21 +3079,26 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (said === 'yes') {
           yield* vote(pics, 'up');
           if (onlyTheAnswer(text)) {
-            const answerText = lang === 'Dutch'
-              ? `Top — ${nums(pics)} bewaard als voorbeeld dat je goed vindt; de volgende afbeeldingen beginnen met dezelfde look. Wil je er meer van?`
-              : `Great — ${nums(pics)} saved as a liked example; the next pictures start with the same look. Want more like it?`;
-            yield { type: 'token', text: answerText };
-            yield finish(answerText);
+            const facts = [`The user says ${nums(pics)} is what they want (👍). The app saved it as a liked example: the next pictures start with the same look. Nothing was made now.`, 'React in one or two short sentences; you may offer more like it.'];
+            const plain = lang === 'Dutch' ? `${nums(pics)} is bewaard als voorbeeld dat je goed vindt; de volgende afbeeldingen beginnen met dezelfde look.` : `${nums(pics)} is saved as a liked example; the next pictures start with the same look.`;
+            yield* sayAll({ model: await talkModel(), reason: 'your answer about the pictures', facts, plain, problem: (t) => promisesPictures(t) ?? madeUpNumbers(t, facts[0]).map((x) => `${x} is not in the facts`)[0] });
             return;
           }
         } else if (said === 'no') {
           yield* vote(pics, 'down');
           if (onlyTheAnswer(text)) {
-            const q = WHY_QUESTION[lang];
             const buttons = whyButtons(lang);
-            yield { type: 'token', text: q };
-            yield { type: 'ask', question: q, buttons };
-            yield finish(q, { buttons, pictureWhy: { paths: pics.map((p) => p.path), ns: pics.map((p) => p.n) } });
+            const facts = [`The user says ${nums(pics)} is NOT what they want (👎). Nothing was made again yet: first ask in ONE short question what is wrong with it, and say you make it again with that fixed.`, `The app puts these buttons under your question: ${buttons.map((b) => `"${b}"`).join(', ')}. Do not list them.`];
+            yield* sayAll({
+              model: await talkModel(),
+              reason: 'your answer about the pictures',
+              facts,
+              plain: WHY_QUESTION[lang],
+              problem: (t) => (asksBack(t) ? madeUpNumbers(t, facts[0]).map((x) => `${x} is not in the facts`)[0] : 'it does not ask what is wrong'),
+              whole: true,
+              buttons,
+              meta: { pictureWhy: { paths: pics.map((p) => p.path), ns: pics.map((p) => p.n) } },
+            });
             return;
           }
           workText = `${text}\n\n(About picture ${nums(pics)}: the user says it is NOT what they want (👎). Make it again with what they said fixed; do not reuse a look they gave 👎.)`;
@@ -3068,11 +3168,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R140: said in other words, but the planner read it as "show what is there": shown, unless new work is asked too.
     if (plan.show && !cont && !input.job && !asked && chatPictures.length && !asksNewWork(text) && otherWords(text).length <= 2) {
-      const evs = showExisting(showKind(text));
-      if (evs.length) {
-        yield* evs;
-        return;
-      }
+      if (yield* showExisting(showKind(text))) return;
     }
     // "go ahead" after the question round: start now, no more questions.
     const goAhead = !input.job && !cont && lastAsked && isGoAhead(text);
@@ -3086,9 +3182,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const wanted = Math.max(plan.count, Math.min(MAX_PICTURES, cont.prompts.length));
         const missing = wanted - cont.madeImages;
         if (missing <= 0) {
-          answer = `All ${wanted} picture${wanted > 1 ? 's were' : ' was'} already made in the earlier answer — nothing left to make.`;
-          yield { type: 'token', text: answer };
-          yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { level } } };
+          // R167: nothing is made again (no tools here); the AI says so and finishes what words are still missing.
+          const facts = [
+            `The user pressed "Continue". ${wanted === 1 ? 'The 1 picture' : `All ${wanted} pictures`} of this request ${wanted === 1 ? 'was' : 'were'} already made in the earlier answer: none is missing, and none is made now.`,
+            `What the earlier answer did: ${cont.summary.slice(0, 1500)}`,
+            'Say that in one sentence. When the request also asked for something in words that the earlier answer did not give, give it now.',
+          ];
+          yield* sayAll({ model: await talkModel(), reason: 'every picture was already made', facts, plain: `All ${wanted} picture${wanted > 1 ? 's were' : ' was'} already made in the earlier answer — nothing left to make.`, problem: (t) => promisesPictures(t) ?? countClash(t, [wanted, cont.madeImages, 0]), level });
           return;
         }
         if (cont.prompts.length >= wanted) reusePrompts = cont.prompts.slice(cont.madeImages, wanted);
@@ -3207,6 +3307,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const why = await deps.whyUnavailable?.(ownerId, gone).catch(() => undefined);
       deps.problem?.(`Chat: ${gone} was not available${why ? ` (${why})` : ''}, so ${model} answered instead. Is it installed, and is its AI provider running?`);
     }
+    modelShown = true;
     yield { type: 'model', model, level, reason, mode: effMode, kind: coding || turn3d ? 'code' : 'chat' };
 
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
@@ -3217,32 +3318,42 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // that look, in code: never an agent turn (the 4B said it "made files", then built a project nobody asked for,
     // copied pictures into it and ran 3 background rounds). The count: the pictures named, the number given, else the
     // same number as the last set; unclear → asked with buttons.
-    const look = !retry && !cont && !input.job && !asks3d(workText) ? restyleCount(workText, { chatPictures: chatPictures.length, last: lastPictureSet(input.history as { role: string; events?: { type: string; [k: string]: unknown }[] }[]) }) : undefined;
-    if (look && 'ask' in look && !asked && !lastAsked) {
-      answer = look.ask;
-      yield { type: 'ask', question: look.ask, buttons: look.buttons };
-      yield { type: 'token', text: answer };
-      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, buttons: look.buttons, askedFor: text.slice(0, 6000) } } };
-      return;
+    // R167: code only counts and tells the AI; a second wish in the same message ("… and also add a third one of a cat")
+    // is not part of that count, and gets its own picture on top.
+    const wish = secondWish(workText);
+    const look = !retry && !cont && !input.job && !asks3d(workText) ? restyleCount(wish.main, { chatPictures: chatPictures.length, last: lastPictureSet(input.history as { role: string; events?: { type: string; [k: string]: unknown }[] }[]) }) : undefined;
+    if (look && 'ask' in look && !asked && !lastAsked && !saysNoPictures(workText)) {
+      const last = lastPictureSet(input.history as { role: string; events?: { type: string; [k: string]: unknown }[] }[])?.n ?? chatPictures.length;
+      plan = { ...plan, action: 'images', count: Math.min(MAX_PICTURES, Math.max(1, last)), upTo: true, ...(wish.extra && { extra: wish.extra }), intents: ['pictures'], why: `${plan.why} (a look change; how many is open)` };
+      picFacts.push(openPoint(`the user wants the pictures of this chat in a new look, but not how many. The chat has ${chatPictures.length}, the last set was ${last}.`, look.buttons, true));
+      offer = { buttons: look.buttons };
     }
     if (look && 'count' in look && !saysNoPictures(workText)) {
-      if (plan.action !== 'images') yield { type: 'watch', level: 'info', note: `🎨 A new look for the pictures of this chat: that is a picture set, not a project or files.` };
-      plan = { ...plan, action: 'images', count: look.count, intents: ['pictures'], why: `${plan.why} (a look change: ${look.count} picture${look.count > 1 ? 's' : ''}, ${look.why})` };
-      yield { type: 'say', text: `Making ${look.count} picture${look.count > 1 ? 's' : ''} in the new look — ${look.why}.` };
+      yield { type: 'watch', level: 'info', note: `🎨 A new look for the pictures of this chat: ${look.count} picture${look.count > 1 ? 's' : ''}, ${look.why} — a picture set, not a project or files.` };
+      plan = { ...plan, action: 'images', count: look.count, ...(wish.extra && { extra: wish.extra }), intents: ['pictures'], why: `${plan.why} (a look change: ${look.count} picture${look.count > 1 ? 's' : ''}, ${look.why})` };
+      picFacts.push(`The user wants pictures of this chat in a new look: ${look.count} (${look.why}). Keep each one's subject and scene, change the look.`);
     }
     // R34: "make it six" / "6 in total" with good pictures already in the chat: only the missing ones (in code, not a
-    // rule the model may ignore). None missing: say so instead of making more.
-    if (plan.action === 'images' && !retry && !cont && !input.job) {
-      const need = picturesStillNeeded(workText, chatGood.length || undefined);
-      if (need === 0) {
-        answer = `You already have ${chatGood.length} good picture${chatGood.length > 1 ? 's' : ''} (picture${chatGood.length > 1 ? 's' : ''} ${chatGood.join(', ')}) — as many as you asked for, so I made no new ones.`;
-        yield { type: 'token', text: answer };
-        yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level } } };
+    // rule the model may ignore). None missing: the AI says so, and nothing is made.
+    if (plan.action === 'images' && !retry && !cont && !input.job && !look) {
+      const need = picturesStillNeeded(wish.main, chatGood.length || undefined);
+      const have = `This chat already has ${chatGood.length} good picture${chatGood.length > 1 ? 's' : ''} (${chatGood.map((n) => `#${n}`).join(', ')})`;
+      if (need === 0 && !wish.work) {
+        const facts = [`${have}: as many as the user asks for in total. None is missing, so none is made now.`, 'Tell them that in one or two sentences.'];
+        yield* sayAll({ model, reason, level, facts, plain: `${have}, as many as you asked for: no new ones were made.`, problem: (t) => promisesPictures(t) ?? madeUpNumbers(t, facts[0]).map((x) => `${x} is not in the facts`)[0] ?? countClash(t, [chatGood.length, 0]) });
         return;
       }
-      if (need !== undefined && need !== plan.count) {
+      if (need === 0) {
+        picFacts.push(`${have}, as many as the user asks for in total: do not make those again.`);
+        if (wish.extra) plan = { ...plan, count: wish.extra, why: `${plan.why} (${chatGood.length} good already, ${wish.extra} extra)` };
+        else {
+          noNewPictures = true;
+          plan = { ...plan, action: 'answer', count: 1, intents: (plan.intents ?? []).filter((i) => i !== 'picture' && i !== 'pictures'), why: `${plan.why} (every picture is there; the rest of the message is left)` };
+        }
+      } else if (need !== undefined && need !== plan.count) {
         yield { type: 'watch', level: 'info', note: `This chat already has ${chatGood.length} good picture${chatGood.length > 1 ? 's' : ''} (${chatGood.join(', ')}): making only the ${need} missing one${need > 1 ? 's' : ''}, ${pictureTotal(workText)} in total as asked.` };
-        plan = { ...plan, count: need, why: `${plan.why} (${chatGood.length} good already, ${need} missing)` };
+        plan = { ...plan, count: need, ...(wish.extra && { extra: wish.extra }), why: `${plan.why} (${chatGood.length} good already, ${need} missing)` };
+        picFacts.push(`${have}; the user wants ${pictureTotal(wish.main)} in total, so ${need} ${need > 1 ? 'are' : 'is'} missing.`);
       }
     }
     // R45: "make a website with these 6 pictures": the chat's own good pictures go on the site, never new ones — not
@@ -3301,19 +3412,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               .map((s) => s.model)
           : [];
         const q = pictureLookAsk({ subject: namedSubject(text), models });
-        yield { type: 'watch', level: 'info', note: '❓ Asking first — the look of the picture is open (anime or realistic, which model). Why: one question beats a picture in the wrong look.' };
-        yield { type: 'ask', question: q.question, buttons: q.buttons };
-        answer = q.question;
-        yield {
-          type: 'done',
-          message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, buttons: q.buttons, askedFor: text.slice(0, 6000), ...(q.choices.length && { pictureChoices: q.choices }) } },
-        };
-        return;
+        // R167: the AI asks (or goes on when the message settles it); the buttons are the real models.
+        picFacts.push(openPoint('the look of the picture is not settled (anime or realistic, which picture model), and nothing is known about what this user likes. One question beats a picture in the wrong look.', q.buttons, plan.action === 'images'));
+        offer = { buttons: q.buttons, ...(q.choices.length && { choices: q.choices }) };
       }
     }
     // Creative work asks first (once): what a game should be (pictures: the R67 look question above). Never when the
     // chat already settled it, after a question, when told to find it out itself, or on a Continue.
-    if (!input.job && !cont && !asked && !keepGoing && !lastAsked) {
+    if (!input.job && !cont && !asked && !keepGoing && !lastAsked && !offer) {
       const c = creativeAsk({
         text,
         plan,
@@ -3323,11 +3429,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         skills: ctx.skills.length,
       });
       if (c) {
-        yield { type: 'watch', level: 'info', note: `❓ Asking first — ${c.why}. Why: creative work goes the way you want it, not the way a guess goes.` };
-        yield { type: 'ask', question: c.question, buttons: c.buttons };
-        answer = c.question;
-        yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, buttons: c.buttons, askedFor: text.slice(0, 6000) } } };
-        return;
+        picFacts.push(openPoint(`${c.why} (rules and goal, controls, look).`, c.buttons, false));
+        offer = { buttons: c.buttons };
       }
     }
 
@@ -3653,9 +3756,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // Ask instead of switching: Keep <model> / Switch to <other>. The answer comes back as the next message.
         const q = modelSwitchQuestion(model, other);
         yield { type: 'watch', level: 'info', note: `❓ ${q.why} — asking first, no silent switch.` };
-        yield { type: 'ask', question: q.question, buttons: q.buttons };
-        answer = q.question;
-        yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level, buttons: q.buttons, askedFor: workText.slice(0, 6000) } } };
+        // R167: the model asks it in its own words; the buttons are code.
+        yield* sayAll({
+          model,
+          reason: 'asking which model does this work',
+          level,
+          facts: [`You are ${shortModel(model)}, the model this chat uses. This message needs tools (pictures, files), and you did not manage to call tools in an earlier chat. Nothing was done yet and nothing is done now.`, `Ask the user in one or two short sentences: keep ${shortModel(model)} (it tries, and stays the model of this chat), or switch to ${shortModel(other)} for this? The app puts the buttons ${q.buttons.map((b) => `"${b}"`).join(' and ')} under it.`],
+          plain: q.question,
+          problem: (t) => (asksBack(t) ? undefined : 'it does not ask whether to keep the model or switch'),
+          whole: true,
+          buttons: q.buttons,
+          meta: { modelAsk: { keep: model, other }, askedFor: workText.slice(0, 6000) },
+        });
         return;
       }
       if (other) {
@@ -3734,7 +3846,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const siteFromChatNote = siteFromChat.length
       ? `\n\nTHE PICTURES FOR THIS SITE ALREADY EXIST: the user means the pictures of this chat. Copy pictures ${siteFromChat.join(', ')} into the project with copy_chat_picture (one file each) and use them in the page. Do NOT call make_pictures: no new pictures unless the user asks for new ones.`
       : '';
-    let picturesLeft = picturesStillNeeded(workText, sitePictures?.count);
+    let picturesLeft = noNewPictures ? 0 : picturesStillNeeded(wish.main, sitePictures?.count);
+    if (picturesLeft !== undefined && !noNewPictures) picturesLeft += wish.extra;
     const picturesFirstLeft = picturesLeft;
     // Pictures that failed their check and were not remade yet: the agent may not finish while there are any.
     const wrongPics = new Map<number, string>();
@@ -5040,8 +5153,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 },
                 label: (a: Record<string, unknown>) => `Looking for picture models${a.search ? ` (${String(a.search)})` : ''}`,
                 run: async (a: Record<string, unknown>) => {
-                  // R147: a locked chat sees only the LoRAs it may use; it hears HOW MANY more are behind the lock (only
-                  // the total — never their names, never whether one of them would fit), and what to do next.
+                  // R147: a locked chat sees only the LoRAs it may use; it hears that an
+                  // unlocked chat may use others (never which or how many), and what to do next.
                   const search = String(a.search ?? '');
                   const mine = await deps.imageModels!(ownerId, !sfw);
                   const all = sfw ? await deps.imageModels!(ownerId, true).catch(() => undefined) : undefined;
@@ -5256,19 +5369,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     });
     if (wishGuard.wishes.length) yield { type: 'watch', level: 'info', note: `Your wishes (kept as hard rules this turn): ${wishLines(wishGuard.wishes).join(' · ').slice(0, 400)}` };
     // R147: a style word nobody knows decides the pictures ("cloarpainting"): ask once what is meant, never guess.
-    const unclear = !input.job && !cont && !goAhead && !stuckPick && (toolByName.has('make_pictures') || plan.action === 'images') ? unclearStyle(workText, input.history.filter((m) => m.role === 'assistant').map((m) => m.text ?? '')) : undefined;
+    const unclear = !input.job && !cont && !asked && !goAhead && !stuckPick && (toolByName.has('make_pictures') || plan.action === 'images') ? unclearStyle(workText, input.history.filter((m) => m.role === 'assistant').map((m) => m.text ?? '')) : undefined;
     if (unclear) {
-      answer = unclear.question;
-      yield { type: 'watch', level: 'info', note: `"${unclear.word}" is not a style I know — asking once what is meant instead of guessing` };
-      yield { type: 'token', text: answer };
-      yield { type: 'ask', question: unclear.question, buttons: unclear.buttons };
-      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level } } };
-      return;
+      yield { type: 'watch', level: 'info', note: `"${unclear.word}" is not a style I know — the AI asks once when it is not clear what is meant` };
+      picFacts.push(openPoint(`"${unclear.word}" is not a known style (maybe a typing slip). Name the word when you ask, and never guess silently.`, unclear.buttons, plan.action === 'images'));
+      offer ??= { buttons: unclear.buttons };
     }
     // R71: a clear "check picture N" runs check_picture for exactly those pictures — no model in between to call the
     // wrong tool or invent scores. The answer says only what the check returned.
     const checkTool = toolByName.get('check_picture');
-    if (checkAsk?.direct && checkNums.length && checkTool) {
+    if (checkAsk?.direct && checkNums.length && checkTool && !wish.work) {
+      let facts: string[] = [];
+      let plain = '';
       const args = { pictures: checkNums };
       const name = checkTool.label(args);
       const t0 = Date.now();
@@ -5285,16 +5397,29 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (signal.aborted) throw got.e;
             const why = errText(got.e) || 'the check gave no reason';
             yield { type: 'tool', name, status: 'error', detail: why };
-            answer = `I could not check picture${checkNums.length > 1 ? 's' : ''} ${checkNums.join(', ')}: ${why}`;
+            plain = `Picture${checkNums.length > 1 ? 's' : ''} ${checkNums.join(', ')} could not be checked: ${why}`;
+            facts = [`The user asked for a picture check. It ran and FAILED, so nothing is known about these pictures. ${plain}`];
           } else {
             yield { type: 'tool', name, status: 'done', detail: got.r.text.slice(0, 1800) };
-            answer = checkNums.map((n) => checkedLine(n, lastVerdicts.get(n))).join('\n');
+            plain = checkNums.map((n) => checkedLine(n, lastVerdicts.get(n))).join('\n');
+            facts = [`The user asked for a picture check. The app just ran it; this is all it found:\n${plain}`, 'Tell the user what came out, per picture, with what is wrong or not sure and why. "Not sure" is not "not checked".'];
           }
           break;
         }
       }
-      yield { type: 'token', text: answer };
-      yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level } } };
+      const known = new Map(checkNums.map((n) => [n, { ok: lastVerdicts.get(n)?.ok }]));
+      yield* sayAll({
+        model,
+        reason,
+        level,
+        facts,
+        plain,
+        problem: (t) => {
+          const made = madeUpNumbers(t, plain);
+          if (made.length) return `${made.join(', ')} is not in the facts`;
+          return verdictClash(t, known) ?? falseCheckClaim(t, checkNums.filter((n) => lastVerdicts.get(n)?.ok === undefined && !lastVerdicts.get(n)?.unsure));
+        },
+      });
       try {
         deps.progress?.clear(`${chat.id}:${input.message.id}`);
       } catch {
@@ -5367,7 +5492,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       },
       ...historyMessages(turnHistory),
       // Right before the message: small models drift into the language of an earlier answer otherwise.
-      { role: 'system', content: `Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.${with3d ? turnNote3d({ cards: chatCards, files: wantsFiles, only: filesOnly3d, hollow: stillHollow ? card3d?.name : undefined, fresh: newObject3d(workText) }) : ''}` },
+      { role: 'system', content: `Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.${with3d ? turnNote3d({ cards: chatCards, files: wantsFiles, only: filesOnly3d, hollow: stillHollow ? card3d?.name : undefined, fresh: newObject3d(workText) }) : ''}${turnNotePictures(picFacts)}` },
       {
         role: 'user',
         content: cont ? withLanguage('Continue: finish the request that stopped — only what is still left, nothing that was already done.', text) : withLanguage(text || (input.message.meta?.files?.length ? `(Sent ${input.message.meta.files.map((f) => f.name).join(', ')}: read the attached file text and say briefly what it is; ask what to do with it if that is unclear.)` : '(see the picture)'), text),
@@ -5478,7 +5603,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // question about the pictures ("what prompt did you use?").
       const afterPictures = !![...input.history].reverse().find((m) => m.role === 'assistant')?.images?.length && !ASKS_QUESTION.test(workText.trim()) && !saysNoPictures(workText);
       let autoPictures = 0;
-      const picturesAsked = plan.action !== 'images' && !saysNoPictures(workText) && (!!plan.intents?.some((i) => i === 'picture' || i === 'pictures') || PICTURE_ASK.test(workText) || /\b(?:more|again|another|other)\b[^.?!\n]{0,30}\b(?:lora|model|style)\b/i.test(workText) || planSaysPictures(plan));
+      const picturesAsked = plan.action !== 'images' && !noNewPictures && !saysNoPictures(workText) && (!!plan.intents?.some((i) => i === 'picture' || i === 'pictures') || PICTURE_ASK.test(workText) || /\b(?:more|again|another|other)\b[^.?!\n]{0,30}\b(?:lora|model|style)\b/i.test(workText) || planSaysPictures(plan));
       // Steps can run a little past maxSteps while it waits for its own jobs or is told to do what it promised.
       let limit = maxSteps;
       // Steps in a row that changed nothing (only failures or repeats, no to-do step done): at 3 it stops and asks.
@@ -6178,8 +6303,19 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               // The facts from the tools, not the model's words (it said "no such LoRA exists" for a locked one).
               answer = answer.slice(0, answer.length - stepText.length);
               yield { type: 'redo', note: '' };
-              const line = `${answer.trim() ? '\n\n' : ''}${h.text} ${h.question}`;
-              answer += line;
+              // R167: the AI says it, in its own words when they are true; else once more with the facts.
+              const words = yield* say({
+                model,
+                facts: [`Nothing was made. ${h.text}`, `Tell the user that and ask what to do. The app puts these buttons under your question: ${h.buttons.map((b) => `"${b}"`).join(', ')}. Do not list them.`],
+                plain: `${h.text} ${h.question}`,
+                whole: true,
+                wrote: stepText,
+                problem: (t) =>
+                  (/\bno\b[^.!?\n]{0,40}\bloras?\b|\bloras?\b[^.!?\n]{0,30}\b(?:not exist|n't exist|bestaat niet)|\bgeen\b[^.!?\n]{0,40}\bloras?\b/i.test(t) && !/\b(?:this chat|here|fits?|found|deze chat|hier|past|gevonden|installed|available)\b/i.test(t) ? 'it says no such LoRA exists, but only the ones this chat may use were looked at' : undefined) ??
+                  promisesPictures(t) ??
+                  (asksBack(t) ? undefined : 'it does not ask the user what to do'),
+              });
+              answer += `${answer.trim() ? '\n\n' : ''}${words}`;
               yield { type: 'token', text: answer };
               askedUser = { question: h.question, buttons: h.buttons };
             } else {
@@ -6750,7 +6886,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // (Not on the "images" path: its pictures are made in code after this text.)
       if (!signal.aborted && tools.length && answer.trim() && plan.action !== 'images') {
         const fix = falseClaims(answer, { pictures: madeImages.length, jobsRunning: bgJobs.some((j) => j.status === 'running'), ran: (n) => ranOk.get(n) ?? 0 });
-        const gaveUp = madeImages.length && wishGuard.has('noLora') && /\bI can't do "[^"]*lor/i.test(lastAssistant?.text ?? '') ? 'Made without a LoRA, as you chose: none that fits is available in this chat.' : '';
+        const gaveUp = madeImages.length && wishGuard.has('noLora') && (lastAssistant?.meta?.buttons?.includes('Make them without a LoRA') || /\bI can't do "[^"]*lor/i.test(lastAssistant?.text ?? '')) ? 'Made without a LoRA, as you chose: none that fits is available in this chat.' : '';
         const lines = [...fix.map((f) => `**Note:** ${f}`), ...(gaveUp ? [gaveUp] : [])];
         if (lines.length) {
           if (fix.length) yield { type: 'watch', level: 'warn', note: `The answer claimed what did not happen — added: ${fix.join(' ')}` };
@@ -6865,11 +7001,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const blocks = plan.action === 'images' ? promptBlocks(answer) : [];
       const problems: string[] = [];
       // R52: fewer prompts than pictures asked for is filled up in code (step 5), never a redo a small model fails again.
-      if (plan.action === 'images' && !blocks.length) problems.push(`Write exactly ${plan.count} prompts, each in its own \`\`\`prompt block (found ${blocks.length}).`);
+      // R167: it may ask about the open point instead (then there are no prompts yet).
+      const askedBack = plan.action === 'images' && !blocks.length && !!offer && asksBack(answer);
+      if (plan.action === 'images' && !blocks.length && !askedBack) problems.push(`Write ${plan.upTo ? `1 to ${plan.count}` : `exactly ${plan.count}`} prompts, each in its own \`\`\`prompt block (found ${blocks.length}).`);
+      // R167: "… and also add a third one of a cat": the second wish is asked for once when it seems forgotten.
+      if (plan.extra && blocks.length && blocks.length <= plan.count && attempt === 1 && !plan.upTo)
+        problems.push(`You wrote ${blocks.length} prompt${blocks.length > 1 ? 's' : ''}. The message also says "${wish.rest.slice(0, 200)}": when that asks for another picture, write a prompt for it too (after the first ${plan.count}). When it does not, give the same answer again.`);
       // Pictures: once the prompts are written the big GPU model is done — it goes off the GPU so ComfyUI gets all of it,
       // and the small desk model (CPU) does the rest (the skill check).
       let checker = model;
-      if (plan.action === 'images' && !problems.length && deps.freeGpu && model !== planner && deps.makeImages) {
+      if (plan.action === 'images' && blocks.length && !problems.length && deps.freeGpu && model !== planner && deps.makeImages) {
         yield { type: 'status', text: `Prompts written — turning ${short} off the GPU so the pictures get all of it; the desk model (CPU) does the rest…` };
         if (await deps.freeGpu(ownerId, model).catch(() => false)) checker = planner;
       }
@@ -6903,7 +7044,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
       if (!problems.length) {
         verified = mustCheck ? true : undefined;
-        if (mustCheck) yield { type: 'verify', ok: true, note: checkSkills ? `Checked against ${ctx.skills.map((s) => s.name).join(', ')}` : 'Prompts ready' };
+        if (mustCheck && !askedBack) yield { type: 'verify', ok: true, note: checkSkills ? `Checked against ${ctx.skills.map((s) => s.name).join(', ')}` : 'Prompts ready' };
         break;
       }
       verified = false;
@@ -6963,12 +7104,24 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const total = pictureInfo.wanted();
       const sum = pictureSummary(all, turnVerdicts, turnMadeWith, picJobs.reduce((a, j) => a + j.want, 0), { ...(total && { total, earlier: chatGood }) });
       const notChecked = [...new Set([...turnVerdicts.keys(), ...turnMadeWith.keys()])].filter((n) => turnVerdicts.get(n)?.ok === undefined);
-      // R39: a turn that only made pictures answers from the finished jobs, not with what the model wrote while they ran
-      // ("Picture 9 … is now being checked", "All 6" next to 13 pictures, "Waiting for picture generation").
-      if (!coding && !siteProjects.size && !askedUser && picturesOnlyAsk(workText)) {
-        answer = pictureDoneLine(all, turnVerdicts, { ...(total && { total, earlier: chatGood }) });
-        yield { type: 'redo', note: '' };
-        yield { type: 'token', text: answer };
+      // R39: a turn that made pictures tells what the finished jobs say, not what the model wrote while they ran ("Picture
+      // 9 … is now being checked", "All 6" next to 13 pictures, "Waiting for picture generation"). R167: the AI writes it
+      // again with the facts; its own text stays when it is true.
+      if (!coding && !siteProjects.size && !askedUser && !stuckButtons && !bgJobs.some((j) => j.status === 'running')) {
+        const only = picturesOnlyAsk(workText);
+        const numbers = [...new Set([...turnVerdicts.keys(), ...turnMadeWith.keys()])].sort((a, b) => a - b);
+        const plain = pictureDoneLine(all, turnVerdicts, { ...(total && { total, earlier: chatGood }) });
+        const nGood = numbers.filter((n) => turnVerdicts.get(n)?.ok === true).length;
+        const facts = [`The picture work of this message is finished. ${plain}`, ...numbers.map((n) => checkedLine(n, turnVerdicts.get(n))), ...(sum.text ? [`The app shows this under your answer (do not repeat it): ${sum.text}`] : []), 'The app shows the pictures and their checks as a card.'];
+        const counts = [0, numbers.length, nGood, all.good.length, all.replaced.length, notChecked.length, chatGood.length, chatGood.length + nGood, ...(total && total <= chatGood.length + nGood ? [total] : [])];
+        const problem = (t: string) =>
+          dropStaleProgress(t) !== t.trim() ? 'it says the pictures are still being made or checked, but that is finished' : verdictClash(t, turnVerdicts) ?? falseCheckClaim(t, notChecked) ?? (only ? countClash(t, counts) : undefined);
+        const now = yield* say({ model, facts, plain, problem, wrote: answer });
+        if (now !== answer) {
+          answer = now;
+          yield { type: 'redo', note: '' };
+          yield { type: 'token', text: answer };
+        }
       }
       const claim = falseCheckClaim(answer, notChecked);
       const body = `${claim ? `⚠ ${claim}\n` : ''}${sum.text}`.trim();
@@ -6985,6 +7138,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
 
     // 5. Make the pictures.
     if (plan.action === 'images') {
+      // R167: the AI decides about the second wish and an open count, inside the limits code gives.
+      const wrote = promptBlocks(answer).length;
+      if (!reusePrompts && wrote) {
+        if (plan.upTo) plan = { ...plan, count: Math.min(MAX_PICTURES, wrote, plan.count + (plan.extra ?? 0)) };
+        else if (plan.extra && wrote > plan.count) plan = { ...plan, count: Math.min(MAX_PICTURES, wrote, plan.count + plan.extra) };
+      }
       let prompts = (reusePrompts ?? promptBlocks(answer).slice(0, plan.count)).map(resolvePromptVars).filter(Boolean);
       // R147: this path has no tool call to refuse: a part of a prompt with a thing the user said no to ("no hats") is left out.
       const saidNo = wishGuard.wishes.filter((w) => w.kind === 'not').map((w) => w.value!);
@@ -7224,6 +7383,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     } catch {
       /* the answer stays as it is */
     }
+    // R167: it asked about the open point in its own words: the real choices go under it as buttons.
+    if (offer && !stuckButtons && !askedUser && !madeImages.length && !signal.aborted && asksBack(finalText)) {
+      askedUser = { question: '', buttons: offer.buttons };
+      yield { type: 'ask', question: '', buttons: offer.buttons };
+    }
     // R70: a question the model WROTE with its options (no ask_user call) gets the same buttons as ask_user.
     if (!stuckButtons && !askedUser && !signal.aborted && !input.job) {
       const wrote = writtenChoices(finalText);
@@ -7241,7 +7405,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         ...(madeImages.length && { images: madeImages.map((i) => i.path) }),
         createdAt: new Date().toISOString(),
         meta: { model, level, ...(doneLine && { doneCheck: doneLine }), ...(verified !== undefined && { verified }), ...(stats && { stats }), ...(pictureRetry && { pictureRetry }), ...(stuckPlan && stuckButtons && { stuckPlan }),
-          ...(stuckButtons ? { buttons: stuckButtons, stuck: true } : askedUser && { buttons: askedUser.buttons.length ? askedUser.buttons : ['Yes, go ahead'], askedFor: text.slice(0, 6000) }) },
+          ...(stuckButtons ? { buttons: stuckButtons, stuck: true } : askedUser && { buttons: askedUser.buttons.length ? askedUser.buttons : ['Yes, go ahead'], askedFor: text.slice(0, 6000), ...(offer?.choices && !madeImages.length && { pictureChoices: offer.choices }) }) },
       },
     };
     // Finished: a later retry of this message starts fresh.

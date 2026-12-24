@@ -70,14 +70,15 @@ describe('R147: every tool call is checked against the wishes before it runs', (
 });
 
 describe('R147: tool results, honest stops and claims', () => {
-  it('a locked chat hears how many LoRAs are behind the lock — only the total — and what to do next', () => {
+  it('a locked chat hears that unlocking may help — never which or how many LoRAs are locked — and what to do next', () => {
     const t = loraNextStep({ search: 'Nidoking', matched: 0, visible: 2, hidden: 513 }, readWishes('Try a different LoRa.'), true);
-    expect(t).toMatch(/This chat may use 2 LoRAs; 513 more are behind the lock/);
+    expect(t).toMatch(/This chat may use 2 LoRAs; an unlocked chat may use others/);
+    expect(t).not.toMatch(/513/);
     expect(t).toMatch(/Do not say that none exists/);
     expect(t).toMatch(/do NOT make pictures without a LoRA/i);
     const fb = loraNextStep({ search: 'Nidoking', matched: 0, visible: 2, hidden: 0 }, readWishes('Try a different LoRa.', ['online search for a lora if we dont have one']), true);
     expect(fb).toMatch(/do that now: find_lora/);
-    expect(fb).not.toMatch(/behind the lock/);
+    expect(fb).not.toMatch(/unlocked chat/);
   });
   it('a question to the user is seen', () => {
     expect(asksUser('No Nidoking LoRA is here. I can switch model or stop, which would you like?')).toBe(true);
@@ -195,12 +196,14 @@ describe('R147: the real turn, replayed with a fake model', () => {
     const a = asks(evs).pop();
     expect(a?.buttons).toEqual(['Search online for a LoRA', 'Make them without a LoRA', 'Stop here']);
     const t = doneText(evs);
-    expect(t).toMatch(/I can't do "Try a different LoRa\." yet: this chat may use 2 LoRAs, and none of them fits "Nidoking"; 513 more are behind the lock/);
+    expect(t).toMatch(/I can't do "Try a different LoRa\." yet: this chat may use 2 LoRAs, and none of them fits "Nidoking"; an unlocked chat may use others/);
+    expect(t).not.toMatch(/513/);
     expect(t).not.toMatch(/no Nidoking LoRA at all/);
-    // The model heard the wish in its refusal, and the hidden total in the list (only the number).
+    // The model heard the wish in its refusal, and that the lock keeps some out (never how many).
     const tools = f.agentReqs.flatMap((r) => r.messages.filter((m) => m.role === 'tool').map((m) => String(m.content)));
     expect(tools.join('\n')).toMatch(/Not run — the user asked "Try a different LoRa\.", but this call has no LoRA/);
-    expect(tools.join('\n')).toMatch(/513 more are behind the lock/);
+    expect(tools.join('\n')).toMatch(/an unlocked chat may use others/);
+    expect(tools.join('\n')).not.toMatch(/513/);
     expect(tools.join('\n')).not.toMatch(/other\/l\d+/);
     expect(evs.some((e) => e.type === 'supervisor' && /waiting for you/.test(e.note))).toBe(true);
   });

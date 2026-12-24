@@ -34,7 +34,7 @@ export function rawToolsPrompt(tools: ToolDef[]): string {
 const callBlock = (name: string, args: unknown) => `\`\`\`tool_call\n${JSON.stringify({ name, arguments: args })}\n\`\`\``;
 
 /** The conversation with its earlier tool calls and results written in the same format, and the tools described. */
-export function rawToolMessages(messages: ChatMessage[], tools: ToolDef[]): ChatMessage[] {
+export function rawToolMessages(messages: ChatMessage[], tools: ToolDef[], prompt = rawToolsPrompt(tools)): ChatMessage[] {
   const out: ChatMessage[] = [];
   let results: ChatMessage | undefined;
   for (const { toolCalls, toolCallId, toolName, ...m } of messages) {
@@ -50,7 +50,6 @@ export function rawToolMessages(messages: ChatMessage[], tools: ToolDef[]): Chat
     results = undefined;
     out.push(toolCalls?.length ? { ...m, content: [m.content.trimEnd(), ...toolCalls.map((c) => callBlock(c.name, parseArgs(c.arguments)))].filter(Boolean).join('\n') } : { ...m });
   }
-  const prompt = rawToolsPrompt(tools);
   const at = out.findIndex((m) => m.role === 'system');
   if (at >= 0) out[at].content += `\n\n${prompt}`;
   else {

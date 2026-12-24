@@ -94,8 +94,8 @@ export interface ChatRequest {
   messages: ChatMessage[];
   temperature?: number;
   maxTokens?: number;
-  /** Ask for a JSON object as the answer (where the provider supports forcing it). */
-  json?: boolean;
+  /** Ask for a JSON object as the answer, or for JSON in exactly this shape (a JSON schema), where the provider can force it. */
+  json?: boolean | Record<string, unknown>;
   /** false: ask a thinking model to answer straight away; true: think first; 'high': think longer and harder. */
   think?: boolean | 'high';
   /** Context size in tokens (Ollama num_ctx); other providers ignore it. */

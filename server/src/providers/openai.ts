@@ -80,7 +80,7 @@ export function openaiAdapter(cfg: ProviderConfig): ProviderAdapter {
     async *stream(req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamChunk> {
       // think: false also for cloud reasoning models (Gemini, gpt-oss), which otherwise think before every answer.
       const effort = req.think === false ? noThinking(cfg.preset, req.model) : req.think === 'high' ? moreThinking(cfg.preset, req.model) : undefined;
-      const send = (withEffort: boolean) =>
+      const send = (withEffort: boolean, choice = true) =>
         fetch(`${base}/chat/completions`, {
         method: 'POST',
         signal,
@@ -95,7 +95,7 @@ export function openaiAdapter(cfg: ProviderConfig): ProviderAdapter {
           ...(req.json && ['openai', 'groq'].includes(cfg.preset) && { response_format: { type: 'json_object' } }),
           ...(req.temperature !== undefined && { temperature: req.temperature }),
           ...(req.maxTokens !== undefined && { max_tokens: req.maxTokens }),
-          ...toolFields(req),
+          ...toolFields(choice ? req : { ...req, toolChoice: undefined }),
         }),
       });
       let res = await send(true);
@@ -103,6 +103,11 @@ export function openaiAdapter(cfg: ProviderConfig): ProviderAdapter {
       if (effort && res.status === 400) {
         const detail = await res.clone().text().catch(() => '');
         if (/reasoning|effort|thinking/i.test(detail)) res = await send(false);
+      }
+      // An engine that does not know tool_choice "required": the same step without it, never a failed turn.
+      if (req.toolChoice === 'required' && (res.status === 400 || res.status === 422)) {
+        const detail = await res.clone().text().catch(() => '');
+        if (/tool.?choice|required/i.test(detail)) res = await send(true, false);
       }
       await checkResponse(res, `${cfg.preset} chat`);
       let usage: { prompt_tokens?: number; completion_tokens?: number } | undefined;

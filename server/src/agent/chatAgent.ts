@@ -69,6 +69,8 @@ import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint,
 import { about3d, asksFile3d, asksOnly, astray3d, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
 import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/model3d.js';
+import { INTENT_NAMES } from './intentNames.js';
+import { PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA } from './schemas.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -489,8 +491,8 @@ export interface Plan {
 
 /** answer = explain/tell; picture = one picture; pictures = a series or assets; project = a project or site; search = look
  *  something up; code = change code; question = the user wants to be asked / offered a choice. */
-export type Intent = 'answer' | 'picture' | 'pictures' | 'project' | 'search' | 'code' | 'question' | 'list' | 'memory';
-export const INTENTS: readonly Intent[] = ['answer', 'picture', 'pictures', 'project', 'search', 'code', 'question', 'list', 'memory'];
+export type Intent = (typeof INTENT_NAMES)[number];
+export const INTENTS: readonly Intent[] = INTENT_NAMES;
 
 const SEARCH_ASK = /\b(search|look (?:it |this |that )?up|google|find (?:out|me|info)|latest|news|prices?|current(?:ly)?|today|this week|who is|zoek(?:en)? (?:op|uit)|opzoeken)\b/i;
 const PROJECT_ASK = /\b(project|website|web ?site|web ?page|landing page|portfolio)\b|\b(?:make|build|create|write|code|maak|bouw)\b[^.?!\n]{0,40}\b(?:game|app|site|page|tool|spel)\b/i;
@@ -1009,7 +1011,8 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
-{"level":"easy|normal|hard","action":"answer|images|show|ask","intents":["answer"],"count":1,"skills":true,"unclear":"","tasks":[],"files":[],"steps":[],"question":"","buttons":[],"why":"short reason"}
+{"why":"short reason","unclear":"","intents":["answer"],"level":"easy|normal|hard","action":"answer|images|show|ask","count":1,"skills":true,"tasks":[],"files":[],"steps":[],"question":"","buttons":[]}
+- why: first, in at most 12 words: what the user wants and why that needs this plan. Every other field follows from it.
 - intents: what the user REALLY wants, read like a person would; several can apply. "answer" (explain, tell, chat), "picture" (one picture), "pictures" (a series, sprites, assets), "project" (a project, website, app or game to build), "search" (look something up, fresh facts), "code" (change existing code or files), "question" (the user wants to be asked / offered a choice), "list" (a list of what exists: projects, models, LoRAs, pictures made), "memory" (remember / "from now on we call X Y"). Never "project" unless they ask to build or keep something; a question about a game is "answer", not "project"; "list the models and what we made" is "list", never "project" or "pictures".
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-20, exactly the number the user asked for; "5 different positions" = 5).
@@ -1023,7 +1026,7 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.
 - unclear: ONLY when something is genuinely unclear or missing: it is not clear WHAT is wrong or WHAT to do (e.g. a misheard name like "form facts" you cannot place), two asks contradict each other, or a needed choice is not given (e.g. size or style of pictures when the message does not say them). Say the concrete open point in one short line; otherwise "". NEVER unclear because the request is complex, long, has several steps or actions, or is dictated (no punctuation, run-on sentences) — read it, fix misheard words ("ConfuY" = ComfyUI, "wai" = the WAI model) and do it. When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question lists the tasks in your OWN short words (never paste the message) and asks about the open point, buttons with useful options plus "Pick for me" and "Yes, go ahead". Not when the assistant's last message was already a question.
 - tasks: for work with tools (fixing or building a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task in the user's meaning ("make the game work", not "make the game run at the same time"). Parts that depend on each other are ONE task, never separate: checking, verifying, styling or testing what another part makes ("make a site with 6 Gengar pictures", "check the pictures are Gengar", "make it Gengar styled" = one task). One problem, or anything else: [].
-- files: one list per task (same order): the files that task will change, e.g. [["index.html","style.css"],["game.html","game.js"]]. Unknown: [].
+- files: one line per task (same order): the files that task will change, e.g. ["index.html, style.css","game.html, game.js"]. Unknown: [].
 - steps: for "answer" work with tools (build or change a game, site, app, files, pictures for it): 2-6 short steps in order, in plain words the user understands, e.g. ["Make the berry and Snorlax sprites","Write the game logic","Test it in the browser"]. Anything else: [].`;
 
 /** A small model sometimes writes buttons as objects ({"label":"Portfolio"}) instead of strings. */
@@ -1121,7 +1124,7 @@ export function parsePlan(raw: string, fallback: Plan): Plan {
     const q0 = typeof j.question === 'string' ? j.question.trim() : '';
     if (action === 'ask' && (!q0 || (said0 && !unclear) || onlyComplexity(q0)) && !unclear) action = 'answer';
     const tasks = Array.isArray(j.tasks) ? j.tasks.map(String).map((x) => x.trim()).filter(Boolean).slice(0, 3) : [];
-    const files = tasks.length && Array.isArray(j.files) ? tasks.map((_, i) => (Array.isArray(j.files![i]) ? (j.files![i] as unknown[]).map(String).map(normFile).filter(Boolean).slice(0, 8) : [])) : [];
+    const files = tasks.length && Array.isArray(j.files) ? tasks.map((_, i) => (Array.isArray(j.files![i]) || typeof j.files![i] === 'string' ? [j.files![i] as unknown].flat().flatMap((x) => String(x).split(/[,;]\s*/)).map(normFile).filter(Boolean).slice(0, 8) : [])) : [];
     const steps = (action === 'answer' || action === 'ask') && Array.isArray(j.steps) ? j.steps.map(buttonText).map((x) => x.trim()).filter((x) => x && !(promptOnly && PLAN_PICTURES.test(x) && !/\bprompts?\b/i.test(x))).slice(0, 6) : [];
     const n = Number(j.count);
     const count = action === 'images' ? Math.max(1, Math.min(MAX_PICTURES, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
@@ -1258,7 +1261,8 @@ async function retestLegacyNoTools(deps: ChatAgentDeps, ownerId: string, models:
 
 const PICTURE_CHECK = `You check a picture an image model just made, before it goes on a website. Look closely, like a strict art director.
 Answer ONLY with JSON:
-{"nsfw":true|false,"same":true|false|null,"ok":true|false,"problems":["short problem", ...],"seen":"one sentence: what is really in the picture"}
+{"seen":"one sentence: what is really in the picture","problems":["short problem", ...],"nsfw":true|false,"same":true|false|null,"ok":true|false}
+First write what you see and what is wrong, then decide.
 1. "nsfw": true when there is ANY nudity, nipples, genitals, a bare chest or bottom drawn as sexual, sexual pose or act, fluids, or anything suggestive. Be strict when the pictures must be safe for work.
 2. "same": when a REFERENCE picture is given (the first image), is the main subject in the NEW picture (the last image) the same character/creature — same species, body shape, colours, face? null without a reference.
 3. "ok" is false when nsfw is true, when same is false, or when ANY of these is true in the NEW picture:
@@ -3151,10 +3155,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         planner,
         {
           model: planner,
-          json: true,
+          json: PLAN_SCHEMA,
           think: false,
           temperature: 0,
-          maxTokens: 300,
+          maxTokens: 400,
           messages: [
             { role: 'system', content: PLANNER_SYSTEM },
             {
@@ -4290,6 +4294,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           eyes,
           {
             model: eyes,
+            json: PICTURE_VERDICT_SCHEMA,
             think: false,
             temperature: 0.1,
             maxTokens,
@@ -6085,6 +6090,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           answer = answer.slice(0, answer.length - stepText.length);
           if (stepText) yield { type: 'redo', note: '' };
           pictureNudges++;
+          forceTools = true;
           yield { type: 'watch', level: 'warn', note: `Step ${step}: thought for over ${PICTURE_THINK_MS / 1000} s on a picture ask without making a picture — stopped it and told it to call make_pictures now (${pictureNudges})` };
           if (pictureNudges > 3) throw new Error(`${short} kept thinking instead of making the pictures — the watchdog ended the answer`);
           convo = [
@@ -6270,6 +6276,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // It says it made files but called no tool at all: nothing exists. Tell it and let it do the work for real.
         if (!signal.aborted && !looped && !calls.size && tools.length && !toolsRan && fakeWork < 2 && toolWork && claimsMadeWork(stepText)) {
           fakeWork++;
+          forceTools = true;
           convo = [
             ...convo,
             { role: 'assistant', content: stepText },
@@ -6531,6 +6538,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (!signal.aborted && !looped && !calls.size && tools.length && toolWork && (picturesPromised || promisesMoreWork(stepText, tools.map((t) => t.def.function.name)))) {
           if (promiseNudges < 2 && roomForMore(step)) {
             promiseNudges++;
+            forceTools = true;
             yield { type: 'watch', level: 'warn', note: `Its answer only said what it will do next — told it to do it now (${promiseNudges} of 2)` };
             convo = [
               ...convo,
@@ -6559,6 +6567,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (!signal.aborted && !looped && !calls.size && tools.length && !toolsRan && coding && !leftOver && claimsUntakenAction(stepText)) {
           if (ranNothingNudges < 1 && roomForMore(step)) {
             ranNothingNudges++;
+            forceTools = true;
             const hasTest = tools.some((t) => t.def.function.name === 'test_site');
             yield { type: 'watch', level: 'warn', note: `It wrote that it would ${claimedActionWord(stepText)} something but called no tool — telling it to actually do it now` };
             convo = [
@@ -6584,6 +6593,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (!signal.aborted && !looped && !calls.size && !toolsRan && !leftOver && toolByName.has('make_chat_file') && (FILE_ASK.test(workText) || FILE_CLAIM.test(stepText))) {
           if (fileNudges < 1 && roomForMore(step)) {
             fileNudges++;
+            forceTools = true;
             yield { type: 'watch', level: 'warn', note: 'A file was asked for but none was made — telling it to make it with make_chat_file' };
             convo = [
               ...convo,
@@ -6601,6 +6611,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (!signal.aborted && !looped && !calls.size && !leftOver && toolByName.has('update_skill') && !['create_skill', 'update_skill', 'save_skill'].some((n) => ranOk.get(n)) && claimsSkillWork(workText, stepText, skillFollowUp(ownerId, chat, workText))) {
           if (skillNudges < 1 && roomForMore(step)) {
             skillNudges++;
+            forceTools = true;
             yield { type: 'watch', level: 'warn', note: 'It said the skill was changed but made no draft — telling it to do it now' };
             convo = [
               ...convo,

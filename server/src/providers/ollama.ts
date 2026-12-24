@@ -23,6 +23,8 @@ export const isDeskModel = (model: string) => /^hivemind-desk-[a-z0-9._-]+(:late
  * must ask for the same context size, or it and hivemind-desk-cpu push each other out on every call. */
 /** Models whose chat template refuses our system message ("System message must be at the beginning"): folded right away. */
 const foldsSystem = new Set<string>();
+/** Servers that could not use a JSON schema as `format`: they get plain "json". */
+const noSchema = new Set<string>();
 const sharesDeskRunner = (model: string, cpuOnly?: boolean) => !!cpuOnly && /^hivebot-desk(:latest)?$/i.test(model);
 
 export const localName = (model: string) => model.trim().replace(/^(?:https?:\/\/)?(?:www\.)?(?:ollama\.com|registry\.ollama\.ai)\//i, '');
@@ -189,7 +191,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
             model,
             messages: ollamaMessages(messages),
             stream: true,
-            ...(req.json && { format: 'json' }),
+            ...(req.json && { format: req.json === true || noSchema.has(base) ? 'json' : req.json }),
             ...(req.think !== undefined && { think: ollamaThink(req.think, model) }),
             ...(keepAlive(req.keepAlive) && { keep_alive: keepAlive(req.keepAlive) }),
             ...(req.tools?.length && { tools: req.tools }),
@@ -218,6 +220,14 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
           gpuFullNote(model, cfg.id);
           yield { type: 'note', text: 'The GPU was full (ComfyUI?) — answered from RAM' };
           res = await chat(req.messages);
+        }
+      }
+      if (!res.ok && typeof req.json === 'object' && !noSchema.has(base)) {
+        // An old Ollama knows only format "json", and some schemas it cannot turn into a grammar: plain JSON then.
+        const detail = await res.clone().text().catch(() => '');
+        if (/\bformat\b|schema|grammar/i.test(detail)) {
+          noSchema.add(base);
+          res = await chat(sentMessages);
         }
       }
       if (!res.ok && req.messages.some((m) => m.role === 'system')) {

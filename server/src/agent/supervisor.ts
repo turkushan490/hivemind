@@ -4,6 +4,7 @@
 // answer that is not that JSON falls back to the code checks alone.
 import type { ChatModelSettings } from '@hivemind/shared';
 import type { ChatRequest } from '../providers/types.js';
+import { SUPERVISOR_SCHEMA } from './schemas.js';
 import type { TodoItem } from './todo.js';
 
 export interface SupervisorVerdict {
@@ -43,7 +44,8 @@ export const SUPERVISOR_SYSTEM = [
   'You are the supervisor of an AI agent. The agent wants to end its turn. Decide if the user\'s goal is really done,',
   'judging ONLY by what the tools really did (not by what the answer claims). Judge any goal, whatever its subject.',
   'Reply with ONE compact JSON object and nothing else:',
-  '{"done":true|false,"missing":["short things still missing"],"next":"one instruction for the agent to do now","askUser":"only when the USER must decide something, else omit"}',
+  '{"why":"what the tools really did for the goal, one short line","missing":["short things still missing"],"done":true|false,"next":"one instruction for the agent to do now, or empty","askUser":"only when the USER must decide something, else empty"}',
+  'Write "why" first, then decide.',
   'Rules: pictures asked but 0 made = not done. Open to-do steps = not done unless the answer asks the user or says why they are skipped.',
   'A plain question answered with text is done. Never ask the user what the agent can find out or do itself.',
   "The user's WISHES are hard rules: never tell the agent to skip, change or break one. An answer that says plainly a wish cannot be met (with the reason) and asks the user what to do = done.",
@@ -133,7 +135,7 @@ export async function supervise(
       const req: ChatRequest = {
         model: m,
         messages: supervisorMessages(input),
-        json: true,
+        json: SUPERVISOR_SCHEMA,
         think: false,
         temperature: 0,
         maxTokens: 300,

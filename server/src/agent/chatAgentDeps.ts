@@ -11,6 +11,7 @@ import { chatFolderNote } from '../services/chatFolder.js';
 import { extname } from 'node:path';
 import type { Chat, ChatAttachment } from '@hivemind/shared';
 import { CHAT_FILE_TEXT_MAX, seesPictures } from '@hivemind/shared';
+import { countForced, requiredToolStream, schemaToolStream } from './forceCall.js';
 import { rawToolStream, useRawTools } from './rawTools.js';
 import { fileTextForModel } from '../services/chatFiles.js';
 import { db, getSetting, setSetting } from '../db/index.js';
@@ -98,6 +99,11 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
   const raw = provider.kind === 'ollama' && !!req.rawTools && getChatModelSettings(ownerId).liveToolCalls !== false;
   const run = (r: ChatRequest, sig: AbortSignal) => {
     const adapter = (x: ChatRequest, g: AbortSignal) => provider.adapter.stream(x, g);
+    // A chat step that must bring a tool call: tool_choice where the engine knows it, a schema on Ollama (it ignores that).
+    if (r.rawTools && r.tools?.length && r.toolChoice === 'required') {
+      if (raw) useRawTools(r); // native tools from here on
+      return (provider.kind === 'ollama' ? schemaToolStream : requiredToolStream)(adapter, r, sig, (...what) => countForced(modelId, ...what));
+    }
     return raw && useRawTools(r) ? rawToolStream(adapter, r, sig) : adapter(r, sig);
   };
   // CPU-only servers, cloud models and servers that run side by side need no turn on the GPU.

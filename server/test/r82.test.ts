@@ -5,6 +5,7 @@ import type { Chat, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivem
 import type { ChatRequest } from '../src/providers/types.js';
 import { chatAgentTurn, type AgentTool, type ChatAgentDeps } from '../src/agent/chatAgent.js';
 import { DEFAULT_CHAT_MODEL_SETTINGS, normalizeChatModelSettings } from '../src/agent/chatModelSettings.js';
+import { SUPERVISOR_SCHEMA } from '../src/agent/schemas.js';
 import { doneWhat, parseVerdict, supervise, supervisorLine, supervisorMessages, supervisorModels, todoContractOk } from '../src/agent/supervisor.js';
 
 const SUP = 'ollama-cpu/qwen3.5:4b';
@@ -104,7 +105,7 @@ describe('R82 supervisor — parsing and calling', () => {
   it('asks the CPU Ollama in JSON mode without thinking', async () => {
     let req: ChatRequest | undefined;
     await supervise(async (_m, r) => ((req = r), '{"done":true}'), [SUP], { goal: 'g', plan: [], todo: [], did: [] });
-    expect(req).toMatchObject({ json: true, think: false, cpu: true });
+    expect(req).toMatchObject({ json: SUPERVISOR_SCHEMA, think: false, cpu: true });
   });
 });
 

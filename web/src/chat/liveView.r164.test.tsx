@@ -140,3 +140,18 @@ describe('R164: a running step opens its own live text', () => {
     v.unmount();
   });
 });
+
+describe('R167 — the status line is said once', () => {
+  it('the box does not repeat the status shown above it, and says the last other thing instead', () => {
+    const events: ChatEvent[] = [
+      { type: 'tool', name: 'Writing a.css', status: 'done', at: now - 9000 },
+      { type: 'status', text: 'Step 2: reads the results… 5s', at: now - 6000 },
+      { type: 'status', text: 'Step 2: reads the results… 10s', at: now - 1000 },
+    ];
+    const { host, unmount } = mount(events);
+    expect(host.textContent!.match(/reads the results/g)).toHaveLength(1);
+    expect(host.querySelector('[data-testid="live-last"]')!.textContent).toMatch(/Last: ✓ Writing a\.css/);
+    expect(host.textContent).not.toMatch(/No sign of life/);
+    unmount();
+  });
+});

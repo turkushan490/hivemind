@@ -11,6 +11,7 @@ import { chatFolderNote } from '../services/chatFolder.js';
 import { extname } from 'node:path';
 import type { Chat, ChatAttachment } from '@hivemind/shared';
 import { CHAT_FILE_TEXT_MAX, seesPictures } from '@hivemind/shared';
+import { rawToolStream, useRawTools } from './rawTools.js';
 import { fileTextForModel } from '../services/chatFiles.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { builderSystemPrompt, builderUserPrompt, parseReply, toGraph } from '../builder/index.js';
@@ -93,11 +94,17 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
   if (!split) throw new Error(`No model set (got "${modelId || '(empty)'}") — pick one in Settings → Chat.`);
   const user = need(ownerId);
   const provider = await resolverFor(user)(split.providerId);
+  // R167: an Ollama model types its tool calls as text (shown live) unless that is off in Settings → Chat.
+  const raw = provider.kind === 'ollama' && !!req.rawTools && getChatModelSettings(ownerId).liveToolCalls !== false;
+  const run = (r: ChatRequest, sig: AbortSignal) => {
+    const adapter = (x: ChatRequest, g: AbortSignal) => provider.adapter.stream(x, g);
+    return raw && useRawTools(r) ? rawToolStream(adapter, r, sig) : adapter(r, sig);
+  };
   // CPU-only servers, cloud models and servers that run side by side need no turn on the GPU.
   // A CPU-only call (the picture checker) runs next to ComfyUI: it never waits for or takes the GPU.
   // gpuHeld: the picture checker's own turn on the GPU (checkerTurn holds it, or it fits next to ComfyUI).
   if (!provider.local || req.cpu || req.gpuHeld || (provider.exclusive === false && !provider.sharesGpu)) {
-    yield* provider.adapter.stream({ ...req, model: split.model }, signal);
+    yield* run({ ...req, model: split.model }, signal);
     return;
   }
   // A "parallel" Ollama on this GPU: side by side with its own models, but it waits for the picture check / ComfyUI /
@@ -107,7 +114,7 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
     if (busy) yield { type: 'note', text: `Waiting for the GPU — ${busy} is using it…` };
     const release = await holdHostShared(provider.hostKey, { signal });
     try {
-      yield* provider.adapter.stream({ ...req, model: split.model }, signal);
+      yield* run({ ...req, model: split.model }, signal);
     } finally {
       release();
     }
@@ -123,7 +130,7 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
       const releaseLane = await holdHost(key, { signal, label: 'Chat', model: `chat:${modelId}` });
       try {
         yield { type: 'note', text: `${hostHolder(provider.hostKey) ?? 'Another job'} is using the main GPU — running on the ${lane.name} instead` };
-        yield* provider.adapter.stream({ ...req, model: split.model, route: lane.uuid }, signal);
+        yield* run({ ...req, model: split.model, route: lane.uuid }, signal);
       } finally {
         releaseLane();
       }
@@ -139,7 +146,7 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
   try {
     const bytes = (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes;
     await gpuFreerFor(user)(provider.hostKey, split.providerId, { model: split.model, ...(bytes && { bytes }) }).catch(() => {});
-    yield* provider.adapter.stream({ ...req, model: split.model }, signal);
+    yield* run({ ...req, model: split.model }, signal);
   } finally {
     release();
   }

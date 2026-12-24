@@ -10,6 +10,8 @@ import { itemLabel, listItems } from '../nodes/projects.js';
 
 export interface ResolvedProvider {
   adapter: ProviderAdapter;
+  /** What kind of server it is (ollama, openai…). */
+  kind?: string;
   /** Runs on local hardware (shows the GPU bar). */
   local: boolean;
   /** Local and not switched to parallel: one job at a time per host (VRAM). */
@@ -668,7 +670,7 @@ export async function runGraph(
               out += chunk.text;
               const secs = (Date.now() - firstAnswer) / 1000;
               if (!live.quiet) deps.emit({ ...base, type: 'token', model: ref.model, text: chunk.text, tokens, tokensPerSec: secs > 0.2 ? tokens / secs : undefined, ...(first && live.fresh && { replace: true }) });
-            } else if (chunk.type === 'tool_call') {
+            } else if (chunk.type === 'tool_call' || chunk.type === 'tool_typing' || chunk.type === 'tool_retry') {
               // Blocks offer no tools; only /v1 calls for coding agents do.
             } else {
               // Prefer the provider's exact token count over the number of chunks.

@@ -220,6 +220,7 @@ export function resolverFor(user: User) {
     if (!row.enabled) throw new Error(`Provider "${row.name}" is disabled`);
     return {
       adapter: adapterFor(row),
+      kind: row.kind,
       local: !!row.local,
       // Parallel on: this server's models don't wait for each other. Colibri on the CPU holds no GPU.
       // CPU only (an Ollama set to num_gpu 0) holds no GPU either.

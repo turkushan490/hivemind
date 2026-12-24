@@ -96,7 +96,7 @@ export function LastSign({ last, now, quietSince }: { last?: { what: string; at:
  * "What it is doing now": under the status line while a turn runs — the newest lines of the stream that writes, one
  * tab per stream (a dot on the ones writing now). Collapsible; the choice is remembered.
  */
-export function LiveNowBox({ events, now }: { events: ChatEvent[]; now: number }) {
+export function LiveNowBox({ events, now, status }: { events: ChatEvent[]; now: number; /** The status line shown above the box: not said again in it. */ status?: string }) {
   const streams = useMemo(() => liveStreams(events), [events]);
   const changed = useLastChange(events);
   const [open, setOpen] = useState(() => {
@@ -116,7 +116,8 @@ export function LiveNowBox({ events, now }: { events: ChatEvent[]; now: number }
   }, [open]);
   const auto = activeStream(streams);
   const shown = streams.find((s) => s.key === picked) ?? streams.find((s) => s.key === auto) ?? streams[0];
-  const last = lastSign(events);
+  const last = lastSign(events, undefined, status);
+  const newest = lastSign(events);
   const writingNow = (key: string) => {
     const s = streams.find((x) => x.key === key);
     return s?.lastAt !== undefined ? now - s.lastAt < 3000 : key === 'main' && now - changed < 3000;
@@ -155,7 +156,7 @@ export function LiveNowBox({ events, now }: { events: ChatEvent[]; now: number }
             </div>
           )}
           {shown ? <LiveText segs={shown.segs} writing={writingNow(shown.key)} className="max-h-48" testId="live-now-text" /> : <div className="text-slate-500">Nothing typed yet — the lines above say what it waits for.</div>}
-          <LastSign last={last} now={now} quietSince={Math.max(changed, last?.at ?? 0)} />
+          <LastSign last={last} now={now} quietSince={Math.max(changed, newest?.at ?? 0)} />
         </div>
       )}
     </section>

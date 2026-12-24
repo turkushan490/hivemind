@@ -543,6 +543,8 @@ export interface ChatModelSettings {
   supervisor?: { enabled: boolean; locked: string; unlocked: string; on: 'cpu' | 'gpu' };
   /** R92: move a model that was loaded partly on the CPU (the GPU was full then) fully onto the GPU once VRAM is free, between requests. On by default. */
   gpuMove?: boolean;
+  /** R167: Ollama models write their tool calls as text, so a file shows while it is typed (default on). */
+  liveToolCalls?: boolean;
 }
 
 /** R60: one file in a chat's own folder (files/chats/<id>/): a picture it made or a file added to it. */

@@ -381,7 +381,7 @@ export function TurnView({
         {live && s.model && !s.error && <PlaceTag model={s.model.model} status={s.status} />}
       </div>
       {/* R164: follow what it does — the newest lines of what it (or a job, a helper) types right now. */}
-      {live && own && !s.error && <LiveNowBox events={events} now={now} />}
+      {live && own && !s.error && <LiveNowBox events={events} now={now} status={s.status} />}
       {gpuEv && <GpuTurnCard ev={gpuEv} live={live} />}
       {s.thinking && <Thinking text={s.thinking} live={live && !s.text} />}
       {chips.length > 0 && (

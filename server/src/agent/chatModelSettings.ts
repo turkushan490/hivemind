@@ -63,6 +63,7 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
   pictureCheck: { enabled: true, pass: 80, doubt: 60 },
   supervisor: DEFAULT_SUPERVISOR,
   gpuMove: true,
+  liveToolCalls: true,
 };
 
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim().slice(0, 300) : '');
@@ -111,6 +112,7 @@ export function normalizeChatModelSettings(raw: unknown, base: ChatModelSettings
     })(),
     supervisor: normalizeSupervisor(o.supervisor, base.supervisor ?? DEFAULT_SUPERVISOR),
     gpuMove: typeof o.gpuMove === 'boolean' ? o.gpuMove : (base.gpuMove ?? true),
+    liveToolCalls: typeof o.liveToolCalls === 'boolean' ? o.liveToolCalls : (base.liveToolCalls ?? true),
   };
 }
 

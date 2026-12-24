@@ -141,11 +141,18 @@ export function ofJob(ev: ChatEvent, n: number): boolean {
   }
 }
 
-/** The newest event with a time and a line: the last thing that happened (only job n's, when given). */
-export function lastSign(events: ChatEvent[], job?: number): { what: string; at: number } | undefined {
+/** The same status line, also when only its numbers moved on ("… 12s", "… 17s"). */
+const sameStatus = (a: string, b: string) => a.replace(/[\d,.]+/g, '') === b.replace(/[\d,.]+/g, '');
+
+/**
+ * The newest event with a time and a line: the last thing that happened (only job n's, when given). `shown`: a status
+ * line that is on the screen already, so it is passed over.
+ */
+export function lastSign(events: ChatEvent[], job?: number, shown?: string): { what: string; at: number } | undefined {
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i];
     if (job !== undefined && !ofJob(ev, job)) continue;
+    if (shown && ev.type === 'status' && sameStatus(ev.text, shown)) continue;
     const at = ev.type === 'live' ? (ev.endedAt ?? ev.at) : ev.at;
     if (at === undefined) continue;
     const what = eventLine(ev);

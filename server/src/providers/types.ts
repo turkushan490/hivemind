@@ -31,7 +31,7 @@ export interface ChatMessage {
 
 const mime = (ext: string) => `image/${ext.toLowerCase().replace('jpg', 'jpeg')}`;
 
-const parseArgs = (s: string): Record<string, unknown> => {
+export const parseArgs = (s: string): Record<string, unknown> => {
   try {
     const v = JSON.parse(s || '{}');
     return v && typeof v === 'object' && !Array.isArray(v) ? v : { value: v };
@@ -105,6 +105,11 @@ export interface ChatRequest {
   /** Tools the model may call (/v1 for coding agents), and OpenAI's tool_choice. */
   tools?: ToolDef[];
   toolChoice?: unknown;
+  /**
+   * R167: the caller can show a tool call while it is typed (`tool_typing` chunks), so an Ollama model may write its
+   * calls as text (agent/rawTools.ts). The models in it stay on native tools; a model whose call broke is added.
+   */
+  rawTools?: Set<string>;
   stop?: string | string[];
   topP?: number;
   /** Run on the CPU only (Ollama num_gpu 0): it then needs no turn on the GPU (the picture checker while ComfyUI draws). */
@@ -131,6 +136,10 @@ export type StreamChunk =
   | { type: 'thinking'; text: string }
   /** A tool call, whole or in pieces: the first piece of a call has its id and name, later ones add to its arguments. */
   | { type: 'tool_call'; index: number; id?: string; name?: string; arguments?: string; extra?: Record<string, unknown> }
+  /** Raw tool mode: arguments of a call being typed. Only to show; the whole call comes later as `tool_call`. */
+  | { type: 'tool_typing'; index: number; id?: undefined; name?: string; arguments?: string; extra?: undefined }
+  /** Raw tool mode: what this step wrote so far does not count, the step starts again. */
+  | { type: 'tool_retry' }
   /** genMs: pure generation time when the provider reports it (more exact tok/s). stopped: cut off at maxTokens.
    *  budget: the token budget used in the end, when the provider asked again with a bigger one. */
   | { type: 'done'; inputTokens?: number; outputTokens?: number; genMs?: number; loadMs?: number; stopped?: 'length'; budget?: number };

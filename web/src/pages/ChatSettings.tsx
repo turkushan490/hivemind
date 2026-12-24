@@ -144,6 +144,11 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
         <span className="font-medium">🚀 Move models to the GPU when it frees up</span>
         <span className="text-xs text-slate-500">a model loaded partly on the CPU (the GPU was full then) is reloaded fully on the GPU once there is room — only between requests, never during an answer</span>
       </label>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={settings.liveToolCalls !== false} onChange={(e) => void save({ liveToolCalls: e.target.checked })} />
+        <span className="font-medium">✍ Show local models typing files live</span>
+        <span className="text-xs text-slate-500">Ollama models only: you see a file word by word while the model writes it. Turn it off if a model uses its tools worse this way</span>
+      </label>
       <ImageSettings settings={settings} providers={providers} save={save} />
       <div className="flex justify-end border-t border-[#30363d] pt-3">
         <button

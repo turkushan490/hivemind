@@ -5416,6 +5416,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
       // Each tier starts with a clean loop guard: the stronger model's repeats are judged on their own, not against the first.
       if (escalated) guard = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
+    // R167: models whose typed tool call broke in this turn: native tools from then on.
+    const rawTools = new Set<string>();
     for (let attempt = 1; attempt <= (reusePrompts ? 0 : 3); attempt++) {
       yield { type: 'status', text: attempt > 1 ? `Writing it again (try ${attempt} of 3)…` : 'Writing…' };
       answer = '';
@@ -5582,7 +5584,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'status', text: `Step ${step}: making room — earlier files are shortened in its memory (they stay in the project)…` };
           yield { type: 'watch', level: 'info', note: `Memory ${Math.round((lastIn / CHAT_CONTEXT) * 100)}% full — shortened the files it already wrote${numCtx > CHAT_CONTEXT ? ` and gave it a ${numCtx / 1024}k window` : ''}` };
         }
-        const split = new ThinkSplitter();
+        let split = new ThinkSplitter();
         let stepText = '';
         let stepThink = 0;
         const pieces = function* (parts: { kind: 'text' | 'think' | 'reclass'; text: string }[]): Generator<ChatEvent> {
@@ -5606,6 +5608,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         };
         const calls = new Map<number, ToolCall>();
         const argsLive = new Map<number, ArgsDecoder>();
+        // R167: calls that are only being typed (raw tool mode): shown, and dropped unless the whole call comes.
+        const typed = new Set<number>();
+        // A typed call gets the time a silent native one had (the stall limit): a slow model may need minutes for a file.
+        let callMaxMs = toolMaxMs;
         let phase: '' | 'thinking' | 'writing' = '';
         // The director: the always-loaded CPU desk model takes the step when the GPU model's GPU is busy (ComfyUI draws)
         // or the GPU model failed/was unloaded in this step — the turn never waits on or dies with a GPU model.
@@ -5636,7 +5642,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // Desk models already run with a far bigger window: asking for 32k would reload them smaller.
           ...(!/(^|\/)hivemind-desk-/i.test(stepModel) && { numCtx }),
           ...(think !== undefined && { think }),
-          ...(tools.length && { tools: tools.map((t) => t.def), ...(forceTools && { toolChoice: 'required' }) }),
+          ...(tools.length && { tools: tools.map((t) => t.def), rawTools, ...(forceTools && { toolChoice: 'required' }) }),
         };
         forceTools = false;
         // R164: how much it got to read (about 4 characters a token), for the waiting lines.
@@ -5680,7 +5686,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               }
               // A tool call still streaming after its time limit: stopped, whatever keeps arriving (R22 — the stall check
               // below never fires while argument chunks keep coming, which is how 22 minutes went by).
-              const slow = calls.size && callStart ? toolCallRunaway('', Date.now() - callStart, { maxMs: toolMaxMs, maxChars: toolMaxChars }, false) : undefined;
+              const slow = calls.size && callStart ? toolCallRunaway('', Date.now() - callStart, { maxMs: callMaxMs, maxChars: toolMaxChars }, false) : undefined;
               if (slow) {
                 runaway = `${[...calls.values()][0]?.name || 'tool'} call ${slow}`;
                 stepCtl.abort();
@@ -5774,14 +5780,29 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 stepCtl.abort();
                 break;
               }
-            } else if (chunk.type === 'tool_call') {
+            } else if (chunk.type === 'tool_retry') {
+              calls.clear();
+              typed.clear();
+              argsLive.clear();
+              callStart = argsChecked = 0;
+              callMaxMs = toolMaxMs;
+              split = new ThinkSplitter();
+              if (stepText) yield* pieces([{ kind: 'reclass', text: '' }]);
+            } else if (chunk.type === 'tool_call' || chunk.type === 'tool_typing') {
               firstAt ??= Date.now();
+              const shown = chunk.type === 'tool_call' && typed.delete(chunk.index);
+              if (shown) calls.delete(chunk.index);
+              if (chunk.type === 'tool_typing' && !typed.has(chunk.index)) {
+                typed.add(chunk.index);
+                callStart = argsChecked = 0;
+                callMaxMs = Math.max(toolMaxMs, stallMs);
+              }
               const c = calls.get(chunk.index) ?? { id: chunk.id || `call_${step}_${chunk.index}`, name: '', arguments: '' };
               if (chunk.name) c.name = chunk.name;
               if (chunk.arguments) c.arguments += chunk.arguments;
               if (chunk.extra) c.extra = chunk.extra;
               calls.set(chunk.index, c);
-              if (chunk.arguments) {
+              if (chunk.arguments && !shown) {
                 let dec = argsLive.get(chunk.index);
                 if (!dec) argsLive.set(chunk.index, (dec = new ArgsDecoder()));
                 const got = dec.push(chunk.arguments);
@@ -5791,7 +5812,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               callStart ||= Date.now();
               const grew = c.arguments.length - argsChecked >= 500;
               if (grew) argsChecked = c.arguments.length;
-              const why = toolCallRunaway(c.arguments, Date.now() - callStart, { maxMs: toolMaxMs, maxChars: toolMaxChars }, grew);
+              const why = toolCallRunaway(c.arguments, Date.now() - callStart, { maxMs: callMaxMs, maxChars: toolMaxChars }, grew);
               if (why) {
                 runaway = `${c.name || 'tool'} call ${why}`;
                 stepCtl.abort();
@@ -5842,6 +5863,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         } finally {
           signal.removeEventListener('abort', onStop);
         }
+        for (const i of typed) calls.delete(i);
         yield* pieces(split.flush());
         yield* mainLive.flush();
         // R152: a text the guard (or the size cap) stopped keeps ONE copy of the part it repeated — in the answer, the

@@ -397,7 +397,6 @@ export function warnings(row: ModelRow, r: Res, now = Date.now()): string[] {
 }
 
 export function fmtDuration(ms: number): string {
-  if (ms < 0) ms = 0; // the browser's clock runs a little behind the server's
   const m = Math.round(ms / 60_000);
   if (m < 1) return 'less than a minute';
   if (m < 60) return `${m} min`;

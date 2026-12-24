@@ -157,6 +157,7 @@ export function turnTiming(events: Ev[]): TurnTiming | undefined {
 
 /** 3.2 s · 41 s · 2 min 05 s */
 export function fmtDuration(ms: number): string {
+  if (ms < 0) ms = 0; // the browser's clock runs a little behind the server's
   if (ms < 10_000) return `${(ms / 1000).toFixed(1)} s`;
   const s = Math.round(ms / 1000);
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`;

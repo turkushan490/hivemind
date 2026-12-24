@@ -2055,6 +2055,10 @@ const CLAIMED_ACTION = /\b(?:i'?ll|i will|let me|now|i'?m|going to|then)?\s*(tes
 export const FILE_ASK = /\b(make|create|write|give|send|maak|schrijf|geef|stuur)\b[^.?!\n]{0,60}\b(file|bestand|script|\.?(bat|cmd|ps1|py|sh|txt|csv|json|ya?ml|ini|md))\b/i;
 /** R114: the answer says a file was made or saved. */
 export const FILE_CLAIM = /\b(i'?ve|i have|i)\s+(created|made|saved|written|generated)\b[^.\n]{0,40}\b(file|script)\b|\b(ik heb)\b[^.\n]{0,30}\b(bestand|file)\b[^.\n]{0,30}\b(gemaakt|opgeslagen)\b/i;
+/** R170: a project was made this turn, nothing was written in it, and the code stands in the answer. */
+export function codeOnlyInAnswer(text: string, projectMade: boolean, filesWritten: number): boolean {
+  return projectMade && !filesWritten && /```[^\n]*\n(?:[^\n]*\n){3,}/.test(text);
+}
 export function claimsUntakenAction(text: string): boolean {
   const t = stripToolNote(text).trim();
   return !!t && CLAIMED_ACTION.test(t);
@@ -5743,6 +5747,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // C — it claimed it tested/ran/fixed/built something while calling NO tool: once, we make it actually do it.
       let ranNothingNudges = 0;
       let fileNudges = 0;
+      let projectNudges = 0;
       let skillNudges = 0;
       const nudges: string[] = [];
       // R82: what the tools really did (name + result), for the supervisor; its pushes and mid-turn looks.
@@ -6623,6 +6628,25 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             continue;
           }
           leftOver = 'no file was made: it never called make_chat_file';
+        }
+        // R170 — AN EMPTY PROJECT, THE CODE IN THE ANSWER: create_project ran, then index.html was pasted in the chat
+        // (2026-12-24). Once: write the files for real; still nothing → not finished.
+        if (!signal.aborted && !looped && !calls.size && !leftOver && toolByName.has('write_file') && codeOnlyInAnswer(stepText, !!ranOk.get('create_project'), written.size)) {
+          if (projectNudges < 1 && roomForMore(step)) {
+            projectNudges++;
+            forceTools = true;
+            yield { type: 'watch', level: 'warn', note: 'The project is still empty: the code was pasted in the chat — telling it to write the files with write_file' };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              { role: 'user', content: 'The project is still empty: code pasted in the chat is not a file. Call write_file now for each file of the project, with the whole content, then test the site and answer in one or two sentences.' },
+            ];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'the project is still empty — writing the files for real now' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+          leftOver = 'the project is empty: it never called write_file';
         }
         // R127 — A SKILL CHANGE CLAIMED, NO CARD: "Added step 2.5, press Save on the card" after only reading the skill.
         if (!signal.aborted && !looped && !calls.size && !leftOver && toolByName.has('update_skill') && !['create_skill', 'update_skill', 'save_skill'].some((n) => ranOk.get(n)) && claimsSkillWork(workText, stepText, skillFollowUp(ownerId, chat, workText))) {

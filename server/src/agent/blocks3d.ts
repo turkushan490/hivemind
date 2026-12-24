@@ -727,7 +727,7 @@ export function blocksJson(b: Blocks): string {
   });
 }
 
-export type BlocksScript = { ok: true; script: string; blocks: Blocks; notes: string[]; partNames: string[] } | { ok: false; text: string };
+export type BlocksScript = { ok: true; script: string; blocks: Blocks; notes: string[]; partNames: string[]; /** R172: every block with its box in mm, and the ones that are their own object. */ boxes: { name: string; min: number[]; max: number[] }[]; separate: string[] } | { ok: false; text: string };
 
 /** Read → expand the mirror → close touching faces → check → write. Never throws. */
 export function blocksToScript(a: Record<string, unknown>, o: { name: string; measures?: readonly Measure[] }): BlocksScript {
@@ -742,7 +742,7 @@ export function blocksToScript(a: Record<string, unknown>, o: { name: string; me
     if (problems.length) return { ok: false, text: [...problems.map((p) => `- ${p}`), ...read.notes.map((n) => `(note: ${n})`)].join('\n') };
     const copies = full.parts.length - read.blocks.parts.length;
     const notes = [...read.notes, ...(closed ? [`${closed} joint${closed === 1 ? '' : 's'} that only touched got ${OVERLAP} mm overlap`] : []), ...(copies ? [`mirror ${read.blocks.mirror}: ${copies} cop${copies === 1 ? 'y' : 'ies'}`] : [])];
-    return { ok: true, script: blocksScript(work, o.name), blocks: read.blocks, notes, partNames: work.parts.map((p) => p.name) };
+    return { ok: true, script: blocksScript(work, o.name), blocks: read.blocks, notes, partNames: work.parts.map((p) => p.name), boxes: work.parts.map((p) => ({ name: p.name, min: AXES.map((a) => p[a][0]), max: AXES.map((a) => p[a][1]) })), separate: work.parts.filter((p) => p.separate).map((p) => p.name) };
   } catch (e) {
     return { ok: false, text: `The blocks could not be read (${e instanceof Error ? e.message : String(e)}). Send parts as a list of {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]} in mm.` };
   }
@@ -795,7 +795,7 @@ Example, a box with a lid (two parts):
 
 /** R160: the Sculta language, shorter, for the shapes blocks cannot do (gears, threads, lathe shapes, text). */
 export const SCULTA_SHORT = `SCULTA 3D, only for shapes blocks cannot do (gears, threads, lathe/revolved shapes, text): give a whole Sculta script in "script" instead of parts.
-Rules: start with units("mm"). Z-up; X = width, Y = depth (front is -Y), Z = height. Primitives are centred at (0,0,0) unless at=(x,y,z) or z0=Z. Every top-level name is exported; helpers start with _. # comment. A line going on with an op starts with |. Joined parts overlap a little; cutters stick out on both sides. Never load().
+Rules: start with units("mm"). Z-up; X = width, Y = depth (front is -Y), Z = height. Primitives are centred at (0,0,0) unless at=(x,y,z) or z0=Z. Every top-level name is exported; helpers start with _. # comment. A line going on with an op starts with |. Joined parts sink into each other (1 mm or more, also in a figure: head into neck, arm into body); code measures the model and a piece that hangs loose is not finished. Objects meant to be loose (a lid): add a line # separate: lid. Cutters stick out on both sides. Never load().
 Prims: box(sx,sy,sz) cyl(r,h,segs=32) cone(r0,r1,h) sphere(r) torus(R,r) pipe(ro,ri,h) [ro = OUTER radius, first] revolve([(r,z),...],segs=48) extrude2d([(x,y),...],z0,z1) gear(z,m=,h=,bore=) arc_tube(center=,rx=,rz=,start=,end=,r=) thread(r0,r1,pitch,turns) text3d("T",height=,depth=).
 Ops (| op): add(b) cut(b) intersect(b) mirror(x) array(n,step) radial(n,r=) shell(t,open_top=true) bevel(vertical|top_rim|all, w) move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align_z0(z) mat(name, color=(r,g,b)) color(r,g,b).
 Example (a mug):

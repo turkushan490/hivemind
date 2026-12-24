@@ -8,7 +8,7 @@
 // R159: a change made from painted marks is checked by code: every mark's surface against the new version ("mark 2
 // (green, top of the handle): nothing changed there: fix it"), and a big change far from the marks is said too.
 import type { Chat, ChatEvent, Model3dCard, Model3dFormat, Model3dMarks } from '@hivemind/shared';
-import { MODEL3D_FORMATS, model3dPrintable, model3dSize } from '@hivemind/shared';
+import { MODEL3D_FORMATS, model3dPrintState, model3dSize, stlTriangles } from '@hivemind/shared';
 import { readFileSync } from 'node:fs';
 import { checkMarks } from './model3dMarks.js';
 import { listChatFolder, saveInChatFolder } from '../services/chatFolder.js';
@@ -17,6 +17,7 @@ import { model3dAvailable, runSculta, scriptHint, type ScultaPart } from '../ser
 import { SCRIPT_UNIT_MM, stlToMm } from '../services/stlUnits.js';
 import { BLOCKS_GUIDE, BLOCKS_OFFER, blocksJson, blocksPathOf, blocksToScript, consumedHelpers, hasBlocks, prefixHelpers, SCULTA_SHORT, type Blocks } from './blocks3d.js';
 import type { AgentTool } from './chatAgent.js';
+import { floatLines, modelPieces, separateIn } from './pieces3d.js';
 import { about3d, hideHelpers, isHollow, noHoles, sizedObject, withoutShell } from './talk3d.js';
 import { checkSizes, measureLabel, measurementsBlock, measurementsOf, sizeReport, type Measure } from './measurements.js';
 
@@ -162,7 +163,7 @@ export function turnMeasures(earlierUserTexts: readonly string[], current: strin
 
 /** R158: the honest limit, said in every 3D turn. */
 const LIMIT_NOTE =
-  'Sculta is good for objects of clear shapes. For an organic figure (an animal, a character) make a simplified version of basic shapes and say so up front in one sentence.';
+  'Sculta is good for objects of clear shapes. For an organic figure (an animal, a character) make a simplified version of basic shapes and say so up front in one sentence. Build it from the body outwards: every next part (neck, head, arm, hand, horn, tail) starts INSIDE the part it is attached to, never beside it.';
 /** R158: no size at all: never block on it. */
 const ASSUME_NOTE =
   'The user gave no size: do not ask, choose a sensible real-world size, make it, and then say plainly that this size is an assumption and which ONE number (e.g. the height in mm) they can give to scale it.';
@@ -272,6 +273,8 @@ export interface Model3dToolOpts {
 
 /** R159: rounds of "a mark did not change: fix it" per turn (like the size fixes). */
 export const MAX_MARK_FIXES = 2;
+/** R172: rounds of "a piece hangs loose: attach it" per turn. */
+export const MAX_FLOAT_FIXES = 2;
 
 /** R158: what make_3d_model made this turn (the answer must never say it could not be made). */
 export type Model3dAgentTool = AgentTool & { made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
@@ -283,8 +286,8 @@ const SHAPE_WORDS =
 
 /** R161: with the asked sizes measured and right, "a rectangle, not a square" is no fault (it made a 5 cm block 10 cm high). */
 const PROPORTION_WORDS = /\b(?:squares?|cubes?|cubic|rectang\w*|flat|box(?:es|y)?|block|shapes?|shaped|sides?|top|bottom|base|proportions?|taller|wider)\b/gi;
-/** A script without its comments and spaces: two of the same make the same model. */
-const scriptKey = (s: string) => s.replace(/#[^\n]*/g, '').replace(/\s+/g, '');
+/** A script without its comments and spaces: two of the same make the same model (R172: "# separate: lid" counts). */
+const scriptKey = (s: string) => s.replace(/#(?!\s*separate\s*:)[^\n]*/gi, '').replace(/\s+/g, '');
 
 /**
  * R158: is the viewer's "no" about a concrete wrong or missing shape? A "no" only about size, scale, labels, the
@@ -316,6 +319,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   let looks = 0;
   let sizeFixes = 0;
   let markFixes = 0;
+  let floatFixes = 0;
   let stopped = '';
   const made: { name: string; version: number }[] = [];
   let failedAfter = false;
@@ -437,11 +441,13 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       let blocks: Blocks | undefined;
       let blockNotes: string[] = [];
       let partNames: string[] = [];
+      let boxes: { name: string; min: number[]; max: number[] }[] = [];
+      let separate: string[] = [];
       if (hasBlocks(a)) {
         if (script.trim()) return blockFail('- Give EITHER "script" OR "parts" / "holes" / "cuts", not both. Blocks for most objects; a script only for gears, threads, lathe shapes or text.');
         const b = blocksToScript(a, { name: slug, measures: o.measures });
         if (!b.ok) return blockFail(b.text);
-        ({ script, blocks, notes: blockNotes, partNames } = b);
+        ({ script, blocks, notes: blockNotes, partNames, boxes, separate } = b);
       }
       if (!script.trim()) {
         // A change without a script: the old script is the starting point, sent back to edit.
@@ -636,6 +642,18 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           marksNote.push('Never claim a change is what the user meant: say only what changed.');
         }
       }
+      // R172: is it one piece? Measured on the made STL, so also for scripts the AI writes ("watertight" says nothing about it).
+      const pieces = stlMm && stlData ? modelPieces(stlTriangles(stlData), { parts: boxed.map((p) => ({ name: p.name, min: mm3(p.bboxMin!), max: mm3(p.bboxMax!) })), blocks: boxes, separate: [...separate, ...separateIn(script)] }) : undefined;
+      const loose = pieces?.floating ?? [];
+      const looseLines = floatLines(loose, r.unit, perUnit);
+      let looseNote = '';
+      if (loose.length) {
+        const how = `Attach each one so it sinks into its neighbour (or, only if it really is an object of its own, ${blocks ? 'give that part "separate": true' : 'add a line "# separate: its_name" to the script'})`;
+        if (floatFixes < MAX_FLOAT_FIXES) {
+          floatFixes++;
+          looseNote = `NOT one piece: ${loose.length} piece${loose.length === 1 ? '' : 's'} hang${loose.length === 1 ? 's' : ''} loose in the air (measured by code):\n${looseLines.map((l) => `- ${l}`).join('\n')}\n${how}: fix it now with change_of "${slug}" and the whole ${blocks ? 'blocks' : 'script'}.`;
+        } else looseNote = `Still not one piece: ${loose.map((p) => p.name).slice(0, 8).join(', ')} hang${loose.length === 1 ? 's' : ''} loose in the air. Do not try again this turn: show it and say this honestly.`;
+      }
       const card: Model3dCard = {
         name: slug,
         version,
@@ -650,6 +668,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         })),
         ...(box && { box }),
         ...(marksResult && { marks: marksResult }),
+        ...(pieces && { pieces: { count: pieces.count, floating: loose.map((p) => p.name).slice(0, 20), ...(pieces.apart && { apart: pieces.apart }) } }),
         ...(preview && { preview }),
         files,
         script: scriptPath,
@@ -663,13 +682,18 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const badMarks = (marksResult ?? []).filter((x) => !x.changed);
       const lostHoles = !!o.holes && noHoles(script);
       open =
-        lostHoles || misses.length || badMarks.length || spilledMarks.length
+        lostHoles || misses.length || loose.length || badMarks.length || spilledMarks.length
           ? {
-              fix: [...(lostHoles ? ['the user asked for holes and there is no hole in it (put them in "holes", or cut() in a script)'] : []), ...misses.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`), ...badMarks.map((x) => `mark ${x.n} (${x.where}): nothing changed there`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): the part of that side without paint changed too; only the painted part should`)].join('; '),
-              user: [...(lostHoles ? ['the holes you asked for are missing'] : []), ...misses.map((c) => `${measureLabel(c.measure)} → ${Math.round(c.made * 10) / 10} mm`), ...badMarks.map((x) => `mark ${x.n} (${x.where}): not changed`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): more changed than the painted part`)],
+              fix: [...(lostHoles ? ['the user asked for holes and there is no hole in it (put them in "holes", or cut() in a script)'] : []), ...misses.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`), ...looseLines, ...badMarks.map((x) => `mark ${x.n} (${x.where}): nothing changed there`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): the part of that side without paint changed too; only the painted part should`)].join('; '),
+              user: [...(lostHoles ? ['the holes you asked for are missing'] : []), ...misses.map((c) => `${measureLabel(c.measure)} → ${Math.round(c.made * 10) / 10} mm`), ...(loose.length ? [`${loose.length} loose piece${loose.length === 1 ? '' : 's'} in the air (${[...new Set(loose.map((p) => p.name))].slice(0, 5).join(', ')}), not ready for 3D printing`] : []), ...badMarks.map((x) => `mark ${x.n} (${x.where}): not changed`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): more changed than the painted part`)],
             }
           : undefined;
-      const printable = model3dPrintable(card.parts);
+      const PRINT = {
+        ready: `Every part is closed and nothing hangs in the air${pieces && pieces.count > 1 ? ` (${pieces.count} loose pieces standing on the ground: fine for separate objects; if it should be one object, make them overlap)` : ' (one piece)'}: fit for 3D printing.`,
+        closed: pieces ? `Every part is closed; ${pieces.apart} separate object${pieces.apart === 1 ? ' is' : 's are'} drawn above the ground: for 3D printing the user lays ${pieces.apart === 1 ? 'it' : 'them'} flat in the slicer.` : 'Every part is closed. Whether all parts are attached was not measured: do not say it is ready for 3D printing.',
+        floating: 'NOT ready for 3D printing: loose pieces in the air. Never say it is.',
+        open: 'Not every part is closed (watertight): say so if the user wants to 3D print it.',
+      }[model3dPrintState(card)];
       const text = [
         `✓ Made ${slug} version ${version}${changeOf ? ` (a change of version ${version - 1}, which stays)` : ''}: ${model3dSize(card.size, card.unit)} (W × D × H, X × Y × Z), ${card.parts.length} part${card.parts.length === 1 ? '' : 's'}.`,
         `Parts (W × D × H, bounding box min → max, volume): ${r.parts.map((p) => SHAPE_OF(p, r.unit)).join('; ')}.`,
@@ -679,7 +703,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...(!!o.holes && noHoles(script) ? [`The user asked for holes, but there is NO hole in this model: make it again with change_of "${slug}" and the holes.`] : []),
         ...marksNote,
         ...(card.sizeAssumed ? ['No size was given: say plainly that this size is an assumption and which one number the user can give to scale it.'] : []),
-        printable ? 'Every part is closed: fit for 3D printing.' : 'Not every part is closed (watertight): say so if the user wants to 3D print it.',
+        ...(looseNote ? [looseNote] : []),
+        PRINT,
         r.warnings.length ? `Warnings: ${r.warnings.join(' | ')}` : 'No warnings.',
         ...(blocks ? [`Made from blocks (code wrote the script)${blockNotes.length ? `; code: ${blockNotes.join('; ')}` : ''}. To change it, send the changed blocks with change_of "${slug}".`] : []),
         ...(renamed.length ? [`Code made ${renamed.join(', ')} helpers (_${renamed.join(', _')}): they were used inside another part and would have been exported twice.`] : []),

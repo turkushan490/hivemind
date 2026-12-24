@@ -25,7 +25,8 @@ describe('R157: the 3D model card', () => {
     expect(f.title).toBe('mug');
     expect(f.size).toBe('105 × 80 × 90 mm');
     expect(f.parts).toBe('1 part');
-    expect(f.printable).toBe(true);
+    // R172: an older card was never measured for loose pieces: closed, no more than that.
+    expect(f.print).toMatchObject({ state: 'closed', text: 'closed (loose pieces not checked)' });
     expect(f.glb).toBe('chats/c1/3d/mug-v1/mug.glb');
     expect(f.downloads.map((d) => d.label)).toEqual(['GLB', 'STL', 'Script']);
     expect(f.downloads[0]).toMatchObject({ name: 'mug.glb', size: '20.5 KB' });
@@ -33,11 +34,18 @@ describe('R157: the 3D model card', () => {
 
   it('"fit for 3D printing" only when EVERY part is closed; versions and odd sizes', () => {
     const f = cardFacts(card({ version: 3, size: [12.345, 8, 0.05], parts: [{ name: 'a', watertight: true }, { name: 'b', watertight: false }] }));
-    expect(f.printable).toBe(false);
+    expect(f.print.state).toBe('open');
     expect(f.parts).toBe('2 parts');
     expect(f.title).toBe('mug · version 3');
     expect(f.size).toBe('12.3 × 8 × 0.1 mm');
-    expect(cardFacts(card({ parts: [] })).printable).toBe(false);
+    expect(cardFacts(card({ parts: [] })).print.state).toBe('open');
+  });
+
+  it('R172: fit for 3D printing only when nothing hangs in the air', () => {
+    expect(cardFacts(card({ pieces: { count: 1, floating: [] } })).print).toMatchObject({ state: 'ready', text: '✓ closed, one piece, fit for 3D printing' });
+    expect(cardFacts(card({ pieces: { count: 3, floating: ['arm', 'horn'] } })).print).toMatchObject({ state: 'floating', text: '⚠ 2 loose pieces in the air: not ready for 3D printing', title: 'Hanging loose: arm, horn' });
+    expect(cardFacts(card({ pieces: { count: 2, floating: [], apart: 1 } })).print.state).toBe('closed');
+    expect(cardFacts(card({ pieces: { count: 2, floating: [] } })).print.text).toContain('2 separate pieces, fit');
   });
 
   it('no .glb: no 3D view, the picture and the other downloads stay', () => {
@@ -61,7 +69,7 @@ describe('R157: the 3D model card', () => {
     ] as unknown as ChatEvent[];
     expect(turnModels(events).map((m) => m.version)).toEqual([1, 2]);
     const partial = cardFacts({ name: 'old', version: 1, files: [] } as unknown as Model3dCard);
-    expect(partial).toMatchObject({ title: 'old', size: '', parts: '0 parts', printable: false, downloads: [] });
+    expect(partial).toMatchObject({ title: 'old', size: '', parts: '0 parts', print: { state: 'open' }, downloads: [] });
   });
 
   it('WebGL: a canvas without it keeps the picture only', () => {

@@ -43,8 +43,19 @@ export interface Model3dCard {
   sizeAssumed?: boolean;
   /** R159: the box of all parts in mm (Z-up, Sculta's own report): the 3D view checks its axes and scale against it. */
   box?: { min: [number, number, number]; max: [number, number, number] };
+  /** R172: measured on the made STL: how many loose pieces, and which hang in the air (absent: not measured, older cards). */
+  pieces?: Model3dPieces;
   /** R159: this version was made from painted marks: what code saw at each mark. */
   marks?: import('./model3dMarks.js').Model3dMarkResult[];
+}
+
+/** R172: is it in one piece? */
+export interface Model3dPieces {
+  count: number;
+  /** The names of pieces that hang loose in the air. */
+  floating: string[];
+  /** Objects made to be loose (a lid) but drawn above the ground. */
+  apart?: number;
 }
 
 /** R158: one asked overall size against what was made (mm). */
@@ -73,8 +84,18 @@ export function model3dSize(size: readonly number[], unit: string): string {
   return `${size.slice(0, 3).map(n).join(' × ')} ${unit}`.trim();
 }
 
-/** Only when EVERY part is closed (watertight) is the model fit for 3D printing. */
-export const model3dPrintable = (parts: readonly Pick<Model3dPart, 'watertight'>[]) => parts.length > 0 && parts.every((p) => p.watertight);
+/**
+ * R172: what can be said about printing. "ready" only when every part is closed (watertight) AND the pieces were
+ * measured and none hangs in the air; "closed" when they were not measured (older cards) or a loose object is drawn
+ * in the air on purpose (a lid above its box).
+ */
+export type Model3dPrintState = 'ready' | 'closed' | 'floating' | 'open';
+export function model3dPrintState(m: Partial<Pick<Model3dCard, 'parts' | 'pieces'>>): Model3dPrintState {
+  const parts = Array.isArray(m.parts) ? m.parts : [];
+  if (m.pieces?.floating?.length) return 'floating';
+  if (!parts.length || !parts.every((p) => p.watertight)) return 'open';
+  return m.pieces && !m.pieces.apart ? 'ready' : 'closed';
+}
 
 /** The label of a download button. */
 export const MODEL3D_LABEL: Record<Model3dFormat, string> = { glb: 'GLB', stl: 'STL', '3mf': '3MF', step: 'STEP', obj: 'OBJ' };

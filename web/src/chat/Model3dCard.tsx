@@ -34,15 +34,9 @@ export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: bo
         <span className="min-w-0 break-words text-sm font-semibold text-slate-100">🧊 {f.title}</span>
         {f.size && <span className="text-sm tabular-nums text-slate-300">{f.size}</span>}
         <span className="text-xs text-slate-400">{f.parts}</span>
-        {f.printable ? (
-          <span className="text-xs text-emerald-300" title="Every part is watertight (closed)">
-            ✓ closed, fit for 3D printing
-          </span>
-        ) : (
-          <span className="text-xs text-amber-300" title="Not every part is watertight">
-            ⚠ not closed: check before 3D printing
-          </span>
-        )}
+        <span className={`text-xs ${f.print.state === 'ready' ? 'text-emerald-300' : f.print.state === 'closed' ? 'text-slate-400' : 'text-amber-300'}`} title={f.print.title} data-testid="model3d-print">
+          {f.print.text}
+        </span>
       </div>
       {f.asked && (
         <div className={`px-0.5 text-xs tabular-nums ${model.sizes?.every((s) => s.ok) ? 'text-emerald-300' : 'text-amber-300'}`} data-testid="model3d-asked">

@@ -220,7 +220,8 @@ describe('R157: the make_3d_model tool', () => {
     const names = folder.listChatFolder(c.id).map((f) => f.name).sort();
     expect(names).toEqual(['mug-preview.png', 'mug.3mf', 'mug.glb', 'mug.sculta', 'mug.stl']);
     expect(r.text).toContain('105 × 80 × 90 mm');
-    expect(r.text).toContain('fit for 3D printing');
+    // R172: the fake STL is no mesh, so nothing was measured: never called ready for printing.
+    expect(r.text).toContain('do not say it is ready for 3D printing');
     expect(r.text).toContain('do not say it was checked');
     // A change is a new version; the old one stays.
     const r2 = await t.run({ script: MUG.replace('r=5', 'r=7'), name: 'mug', change_of: 'mug' }, sig());

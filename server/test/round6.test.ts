@@ -126,7 +126,11 @@ describe('R34: "make it six" makes only the missing pictures, one job at a time'
     expect(reqs.some((r) => /The user wants 2 pictures made/.test(String(r.messages[0]?.content)))).toBe(true);
     expect(evs.some((e) => e.type === 'watch' && /making only the 2 missing ones, 6 in total/.test(e.note))).toBe(true);
     const enough = await run('make it four', { settings: () => SETTINGS, stream }, stepOne());
-    expect(done(enough).message.text).toMatch(/You already have 4 good pictures \(pictures 1, 2, 3, 5\)/);
+    // The fake only writes prompts: that is no answer here (nothing is made), so the plain facts are shown after two tries.
+    expect(done(enough).message.text).toMatch(/already has 4 good pictures \(#1, #2, #3, #5\)/);
+    expect(enough.some((e) => e.type === 'image' || (e.type === 'tool' && /^Making/.test(e.name)))).toBe(false);
+    const said = await run('make it four', { settings: () => SETTINGS, stream: async function* (_o, id) { yield { type: 'token', text: id === 'p/plan' ? '{"level":"normal","action":"images","count":4}' : 'You have all four already.' }; yield { type: 'done' }; } }, stepOne());
+    expect(done(said).message.text).toBe('You have all four already.');
   });
 });
 
@@ -137,6 +141,7 @@ describe('R35: the chat model is never switched without asking', () => {
     const evs = await run('Make it six.', { settings: () => SETTINGS, stream: m.stream, tools: noTools, makeImages: async () => {} }, stepOne('p/9b'));
     const ask = evs.find((e) => e.type === 'ask') as Extract<ChatEvent, { type: 'ask' }>;
     expect(ask.buttons).toEqual(['Keep 9b', 'Switch to 8b']);
+    expect(done(evs).message.meta?.modelAsk).toEqual({ keep: 'p/9b', other: 'p/8b' });
     expect(evs.filter((e) => e.type === 'model').map((e) => (e as { model: string }).model)).toEqual(['p/9b']);
     expect(m.reqs.filter((r) => r.req.tools?.length)).toHaveLength(0);
     // "Keep 9b": the 9B does the work — no stand-in, no 4B for the steps.

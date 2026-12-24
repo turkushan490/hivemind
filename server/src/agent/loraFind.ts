@@ -89,7 +89,7 @@ export const NO_LORA_BUTTON = 'Go on without a LoRA';
 /** The offer: one button per candidate and one to go on without. */
 export const offerButtons = (list: FoundLora[]) => [...list.map((c) => `Download ${c.title}`.slice(0, 80)), NO_LORA_BUTTON];
 export function offerQuestion(subject: string, list: FoundLora[]): string {
-  const lines = list.map((c) => `- ${c.title} (${c.family}${c.fits ? '' : ', another base model'}) — ${c.page}`);
+  const lines = list.map((c) => `- ${c.title} — ${site(c)}, ${mb(c.sizeBytes)} (${c.family}${c.fits ? '' : ', another base model'}) — ${c.page}`);
   return `No LoRA for ${subject} is installed here, but I found ${list.length === 1 ? 'this one' : 'these'} online:\n${lines.join('\n')}\nShall I download one?`;
 }
 
@@ -98,7 +98,12 @@ export function offerQuestion(subject: string, list: FoundLora[]): string {
  * ("search online if we don't have one"), or pressed a "Download …" button. "Try a different LoRA" alone is no.
  */
 export function mayDownload(said: string): boolean {
-  const t = said.slice(-8000);
+  // R168: "don't download a LoRA" / "without downloading" is no yes.
+  const t = said
+    .slice(-8000)
+    .split(/(?<=[.?!\n,;])/)
+    .filter((s) => !/\b(?:don'?t|do not|never|not|without|no|niet|geen|zonder|nooit)\b[^\n]{0,30}\b(?:download|install|search|zoek|look)\w*/i.test(s))
+    .join('');
   return (
     /\b(?:find|get|grab|fetch|download|install|search(?: for)?|look (?:for|up)|zoek(?:en)?|haal)\b[^.?!\n]{0,60}\bloras?\b/i.test(t) ||
     /\bloras?\b[^.?!\n]{0,60}\b(?:download|install|online)\b/i.test(t) ||
@@ -106,6 +111,32 @@ export function mayDownload(said: string): boolean {
     /\bdownload (?:one|it|that|this)\b/i.test(t) ||
     /(?:^|\n)\s*download\b/i.test(t)
   );
+}
+
+/** A "Download <title>" button press is a yes for that one LoRA only. */
+const BUTTON = /^\s*download\s+\S/i;
+/**
+ * R168: may this turn download without asking first? Yes when THIS message asks for it, or an earlier one gave a standing
+ * wish ("search online if we don't have one"). An earlier button press or an earlier "download a Gengar LoRA" was about
+ * that LoRA only. `now` = the newest message (else the last line of `said`).
+ */
+export function downloadAsked(said: string, now?: string): boolean {
+  const lines = said.split('\n');
+  const last = now ?? lines.at(-1) ?? '';
+  if (mayDownload(last)) return true;
+  const earlier = now === undefined ? lines.slice(0, -1) : lines;
+  return earlier.some((l) => !BUTTON.test(l) && /\b(?:if|when|whenever|always|als|wanneer|altijd)\b/i.test(l) && mayDownload(l));
+}
+
+/** R168: the answer to an offer: the LoRA the user picked, none, or undefined (they said something else). */
+export function offerAnswer(list: FoundLora[], text: string): { pick?: FoundLora } | undefined {
+  const t = text.trim();
+  if (t === NO_LORA_BUTTON || /^(?:no|nope|nee|without|zonder|skip|go on)\b/i.test(t)) return {};
+  if (/\b(?:don'?t|do not|niet|geen)\b/i.test(t)) return undefined;
+  const byButton = BUTTON.test(t) ? list.find((c) => t.toLowerCase().startsWith(`download ${c.title}`.slice(0, 80).toLowerCase())) : undefined;
+  const nr = t.match(/^(?:download\s+)?(?:the\s+)?(?:number\s+|nr\.?\s*|c)?([1-5])\b/i)?.[1];
+  const pick = byButton ?? (nr ? list[Number(nr) - 1] : undefined) ?? (/^(?:yes|yeah|yep|ok(?:ay)?|sure|please|ja|graag|download (?:it|that|this|one))\b/i.test(t) ? list[0] : undefined);
+  return pick && { pick };
 }
 
 /** The candidates offered per chat (a button press comes back as the next message), for 2 hours. */

@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { GalleryCard, madeAt } from './GalleryCard';
+import { VerdictLine } from './Timing';
 import { dropPictureLines, shape, turnGallery, withoutClosing } from './TurnView';
 
 const img = (n: number, prompt: string): ChatEvent => ({ type: 'image', path: `chats/c/picture-${n}.png`, name: `picture-${n}.png`, prompt, recipe: { model: 'realgood/waiIllustriousSDXL_v170.safetensors', loras: [{ name: 'char/XLBlastoiseV2.safetensors' }] } });
@@ -65,5 +66,19 @@ describe('R51: the closing comes after the card', () => {
     expect(s.closing).toBe(closing);
     expect(s.text).toBe('Here you go.');
     expect(withoutClosing('abc', undefined)).toBe('abc');
+  });
+});
+
+describe('R168: "not sure" is not "not checked"', () => {
+  it('the card and the line under a picture say not sure, with the reason', () => {
+    const v = { type: 'verdict', n: 1, path: 'chats/c/picture-1.png', problems: ['not sure: two tails?'], unsure: true, next: 'not sure about the details' } as const;
+    const evs = [img(1, 'x'), { ...v, problems: [...v.problems] }] as ChatEvent[];
+    const card = renderToStaticMarkup(createElement(GalleryCard, { gallery: turnGallery(evs, shape(evs))! }));
+    expect(card).toContain('not sure');
+    expect(card).toContain('two tails?');
+    expect(card).not.toContain('not checked');
+    const line = renderToStaticMarkup(createElement(VerdictLine, { v: { ...v, problems: [...v.problems] } }));
+    expect(line).toContain('? not sure');
+    expect(line).not.toContain('not checked');
   });
 });

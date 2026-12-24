@@ -1,7 +1,9 @@
 // The Model test keeps to its times: the lines on top, the "When" choice in the dialog, Change times while it waits.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { BenchHeader } from './BenchHeader';
+import { BenchHeader, WaitingNote } from './BenchHeader';
+import { PrivacyPanel } from './PrivacyPanel';
+import { TimedRun } from './ui';
 import { statusLine, whenText, windowLine } from './calc';
 import { TestDialog } from './TestDialog';
 import type { State } from './types';
@@ -45,5 +47,25 @@ describe('test times on the page', () => {
     expect(dlg).toContain('value="22:00"');
     expect(dlg).toContain('value="06:00"');
     expect(dlg).toContain('Start now');
+  });
+
+  it('Compare and Test all keep to the times: "waits until 03:00" and "Run now anyway"', () => {
+    const sent: boolean[] = [];
+    const closed = html(<PrivacyPanel busy={false} times={win} onTestAll={noop} onClose={noop} />);
+    expect(closed).toContain('waits until 03:00');
+    expect(closed).toContain('Run now anyway');
+    const open = html(<PrivacyPanel busy={false} times={{ ...win, open: true }} onTestAll={noop} onClose={noop} />);
+    expect(open).not.toContain('Run now anyway');
+    // The button itself sends a timed run, the other one a run right now.
+    const buttons = (TimedRun({ label: 'Test these', times: win, onRun: (t) => sent.push(t) }).props.children as React.ReactElement<{ onClick(): void; children: React.ReactElement<{ onClick(): void }>[] }>[]);
+    buttons[0].props.onClick();
+    (buttons[1].props as unknown as { children: React.ReactElement<{ onClick(): void }>[] }).children[1].props.onClick();
+    expect(sent).toEqual([true, false]);
+  });
+
+  it('a waiting test says until when and can be started anyway', () => {
+    const note = html(<WaitingNote st={{ ...base, pausedBy: 'window', planned: true, timed: true }} busy={false} onNow={noop} />);
+    expect(note).toContain('Waits until 03:00.');
+    expect(note).toContain('Run now anyway');
   });
 });

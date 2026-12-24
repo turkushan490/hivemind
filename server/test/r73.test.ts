@@ -154,8 +154,8 @@ describe('R73 — after pictures it asks, it does not decide', () => {
 });
 
 describe("R73 — the answer is the user's: 👍 saves, 👎 asks what is wrong, the reason remakes", () => {
-  it('"👍 Yes, that\'s it" votes up, saves a liked example in the chat\'s space and answers without a model', async () => {
-    const m = models('should not be called');
+  it('"👍 Yes, that\'s it" votes up, saves a liked example in the chat\'s space, and the AI answers', async () => {
+    const m = models('Nice, I will remember that look!');
     const { mem, files } = memory();
     const d = { settings: () => SETTINGS, stream: m.stream, chatMemory: mem } as unknown as ChatAgentDeps;
     const evs = await turn("👍 Yes, that's it", d, chat('unlocked'), pictureHistory());
@@ -167,22 +167,22 @@ describe("R73 — the answer is the user's: 👍 saves, 👎 asks what is wrong,
       /^- liked: model=realgood\/waiIllustriousSDXL_v170.safetensors; loras=snorlax_xl.safetensors; style=anime; for=Snorlax; settings=832x1216, 28 steps, cfg 6; prompt=snorlax sitting in a field/,
     );
     expect(files.has('locked/picture-preferences.md')).toBe(false);
-    expect(done(evs).message.text).toMatch(/^Great — #2, #1 saved as a liked example/);
-    expect(m.calls).toEqual([]);
+    expect(done(evs).message.text).toBe('Nice, I will remember that look!');
+    expect(m.calls).toHaveLength(1);
   });
 
   it('"👎 No" votes down, saves a dislike and asks "what\'s wrong?" with the reason buttons; the reason remakes', async () => {
-    const m = models('should not be called');
+    const m = models('Oh no! What is off about it?');
     const { mem, files } = memory();
     const d = { settings: () => SETTINGS, stream: m.stream, chatMemory: mem } as unknown as ChatAgentDeps;
     const evs = await turn('👎 No', d, chat(), pictureHistory());
     expect(evs.filter((e) => e.type === 'vote').map((e) => (e as { vote: string }).vote)).toEqual(['down', 'down']);
     expect(files.get('locked/picture-preferences.md')).toMatch(/^- disliked: model=realgood/);
     const q = done(evs).message;
-    expect(q.text).toMatch(/^What's wrong with it\?/);
+    expect(q.text).toBe('Oh no! What is off about it?');
     expect(q.meta?.buttons).toEqual(['Wrong character', 'Wrong style', 'Bad anatomy', 'Not what I asked', 'Something else…']);
     expect(q.meta?.pictureWhy?.ns).toEqual([2, 1]);
-    expect(m.calls).toEqual([]);
+    expect(m.calls).toHaveLength(1);
 
     // The reason: the dislike gets it, and the turn goes on as a real turn (the remake of exactly those pictures).
     const history = [...pictureHistory(), msg('user', '👎 No'), Object.assign(q, { events: evs.filter((e) => e.type !== 'done' && e.type !== 'token') })];

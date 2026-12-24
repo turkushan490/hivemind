@@ -219,20 +219,28 @@ describe('R55: "make it pixel art" right after a set redoes the set', () => {
     expect(restyleCount('Make it pixel art', { chatPictures: 0 })).toBeUndefined();
   });
 
-  it('a 9B that writes 3 pixel prompts after a set of 8 makes 8 and says so', async () => {
+  it('a 9B that writes 3 pixel prompts after a set of 8 makes 8, and the AI is told why', async () => {
     const s = studio('c56');
-    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId) {
+    let note = '';
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (/THIS MESSAGE/.test(JSON.stringify(req.messages))) note += JSON.stringify(req.messages);
       yield { type: 'token', text: modelId === 'p/plan' ? '{"level":"normal","action":"images","count":1,"why":"pixel art"}' : prompts(3, 'pixel art') };
       yield { type: 'done' };
     };
     const evs = await run('Make it pixel art', { settings: () => SETTINGS, stream, makeImages: s.makeImages }, setOf(8, { chatId: 'c56' }), 'c56');
     expect(s.rendered).toHaveLength(8);
-    expect(evs.some((e) => e.type === 'say' && /Making 8 pictures in the new look — the same number as the last set \(8\)/.test(e.text))).toBe(true);
+    expect(note).toMatch(/pictures of this chat in a new look: 8 \(the same number as the last set \(8\)\)/);
+    expect(evs.some((e) => e.type === 'say')).toBe(false);
   });
 
   it('not right after the set: asks with buttons, and the answer "Just 1 picture" makes 1', async () => {
     const s = studio('c57');
-    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId) {
+    const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+      if (/OPEN POINT:/.test(JSON.stringify(req.messages))) {
+        yield { type: 'token', text: 'All eight of them, or just one to try?' };
+        yield { type: 'done' };
+        return;
+      }
       yield { type: 'token', text: modelId === 'p/plan' ? '{"level":"normal","action":"images","count":1,"why":"pixel art"}' : prompts(4, 'pixel art') };
       yield { type: 'done' };
     };

@@ -1,5 +1,6 @@
 // Small pieces the Model test page uses everywhere. A score is never shown by colour alone: it gets a mark and words.
-import type { Res } from './types';
+import { whenText } from './calc';
+import type { Res, TestTimes } from './types';
 
 export const dateText = (iso: string | undefined) => (iso ? new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '—');
 
@@ -37,6 +38,28 @@ export function Counts({ c }: { c: { passed: number; failed: number; notRun: num
   return (
     <span className="whitespace-nowrap text-xs" title={`${c.passed} passed, ${c.failed} failed, ${c.notRun} not run`}>
       <span className="text-emerald-300">✓{c.passed}</span> <span className="text-red-300">✗{c.failed}</span> <span className="text-slate-400">–{c.notRun}</span>
+    </span>
+  );
+}
+
+/** A test button that keeps to the test times: outside them it says when it starts, and "Run now anyway" skips them. */
+export function TimedRun(p: { label: string; title?: string; disabled?: boolean; primary?: boolean; times?: TestTimes; onRun: (timed: boolean) => void }) {
+  const waits = p.times && !p.times.open;
+  return (
+    <span className="flex flex-wrap items-center gap-2">
+      <button className={`${p.primary ? 'btn' : 'btn-ghost'} whitespace-nowrap py-0.5 text-xs`} disabled={p.disabled} onClick={() => p.onRun(true)} title={p.title}>
+        {p.label}
+      </button>
+      {waits && (
+        <>
+          <span className="text-xs text-amber-300" title={`Starts ${whenText(p.times!.nextOpen, p.times!.from)}`}>
+            waits until {p.times!.from}
+          </span>
+          <button className="btn-ghost whitespace-nowrap py-0.5 text-xs" disabled={p.disabled} onClick={() => p.onRun(false)}>
+            Run now anyway
+          </button>
+        </>
+      )}
     </span>
   );
 }

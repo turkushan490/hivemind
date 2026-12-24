@@ -1466,9 +1466,9 @@ describe('chat agent — ▶ Continue', () => {
     expect(sys).toMatch(/make only the 2 missing pictures/);
   });
 
-  it('all pictures already made: continue says so and makes nothing', async () => {
+  it('all pictures already made: continue makes nothing, and the AI says so from the facts', async () => {
     let made = 0;
-    const m = fakeModels({ plan: '{"level":"normal","action":"images","count":2}' });
+    const m = fakeModels({ plan: '{"level":"normal","action":"images","count":2}', answers: ['Both of them are there already, so I made nothing new.'] });
     const prevUser = msg('user', 'make 2 pictures');
     const prev = stopped('```prompt\na\n```\n```prompt\nb\n```', [], { error: 'Stopped.' }, ['p1.png', 'p2.png']);
     const evs = await collect(
@@ -1476,7 +1476,10 @@ describe('chat agent — ▶ Continue', () => {
       deps({ stream: m.stream, makeImages: async () => void made++ }),
     );
     expect(made).toBe(0);
-    expect(done(evs).message.text).toMatch(/already made/);
+    expect(done(evs).message.text).toBe('Both of them are there already, so I made nothing new.');
+    const asked = m.reqs.at(-1)!.req;
+    expect(asked.tools).toBeUndefined();
+    expect(JSON.stringify(asked.messages)).toMatch(/All 2 pictures of this request were already made/);
   });
 });
 
@@ -1813,7 +1816,7 @@ describe('chat agent — the CPU desk model directs (GPU models only for their s
     expect(lc.batches).toEqual([['chats/c1/p-1.png', 'chats/c1/p-2.png', 'chats/c1/p-3.png']]);
   });
 
-  it('R71: "check only the last picture" checks exactly that picture itself — no model call, no made-up scores', async () => {
+  it('R71: "check only the last picture" checks exactly that picture itself; made-up scores of the AI never reach the user', async () => {
     const g = gpuStudio({ room: 'swap' });
     const lc = localCheck(0.33);
     let modelCalls = 0;
@@ -1829,10 +1832,19 @@ describe('chat agent — the CPU desk model directs (GPU models only for their s
     const history = [msg('user', 'make snorlax pictures'), msg('assistant', 'Here they are', ['chats/c1/p-1.png', 'chats/c1/p-2.png', 'chats/c1/p-3.png'])];
     const evs = await turn('check only the last picture', { ...g.d, stream, pictureCheck: lc.pictureCheck }, { history });
     expect(lc.batches).toEqual([['chats/c1/p-3.png']]);
-    expect(modelCalls).toBe(0);
+    // Its answer named pictures and scores the check never gave: asked once more, then the plain facts.
+    expect(modelCalls).toBe(2);
     const done = evs.find((e): e is Extract<ChatEvent, { type: 'done' }> => e.type === 'done');
     expect(done?.message.text).toMatch(/^Picture 3: /);
     expect(done?.message.text).not.toMatch(/passed|Picture 1|Picture 2/);
+    // R167: words that fit what the check found stay as the AI wrote them.
+    const honest: ChatAgentDeps['stream'] = async function* (o, modelId, req, sig) {
+      if (isPlan(req) || modelId === 'p/eye') return yield* g.d.stream(o, modelId, req, sig);
+      yield { type: 'token', text: 'I looked at the last one again; the result is on its card.' };
+      yield { type: 'done' };
+    };
+    const own = await turn('check only the last picture', { ...g.d, stream: honest, pictureCheck: lc.pictureCheck }, { history });
+    expect(own.find((e): e is Extract<ChatEvent, { type: 'done' }> => e.type === 'done')?.message.text).toBe('I looked at the last one again; the result is on its card.');
     const model = evs.find((e): e is Extract<ChatEvent, { type: 'model' }> => e.type === 'model');
     expect(model?.reason ?? '').not.toMatch(/coding task/);
   });
@@ -1870,11 +1882,12 @@ describe('chat agent — talks with the user', () => {
 
   it('in a turn: the picture question comes with buttons, nothing is made, and the answer is acted on without asking again', async () => {
     let made = 0;
-    const m = fakeModels({ plan: '{"level":"normal","action":"images","count":3}', answers: ['```prompt\na\n```\n```prompt\nb\n```\n```prompt\nc\n```'] });
+    const m = fakeModels({ plan: '{"level":"normal","action":"images","count":3}', answers: ['Should Snorlax be anime or more like a photo?', '```prompt\na\n```\n```prompt\nb\n```\n```prompt\nc\n```'] });
     const evs = await turn('make 3 pictures of snorlax', deps({ stream: m.stream, makeImages: async () => void made++ }));
     const ask = evs.find((e) => e.type === 'ask') as Extract<ChatEvent, { type: 'ask' }>;
-    // R67: one short look question, the models as buttons, "Pick for me" last.
-    expect(ask.question).toMatch(/Which look should/);
+    // R67: one short look question, the models as buttons, "Pick for me" last. R167: the AI asks it in its own words.
+    expect(done(evs).message.text).toBe('Should Snorlax be anime or more like a photo?');
+    expect(done(evs).message.meta?.askedFor).toBe('make 3 pictures of snorlax');
     expect(ask.buttons.at(-1)).toBe('Pick for me');
     expect(made).toBe(0);
     const history = [msg('user', 'make 3 pictures of snorlax'), done(evs).message];

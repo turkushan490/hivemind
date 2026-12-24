@@ -1,6 +1,8 @@
 // Privacy: what model files can and cannot do, a check of the ComfyUI custom nodes, and a privacy test of every model.
 import { useState } from 'react';
 import { api } from '../../api';
+import type { TestTimes } from './types';
+import { TimedRun } from './ui';
 
 interface Comfy {
   id: string;
@@ -10,7 +12,7 @@ interface Comfy {
   error?: string;
 }
 
-export function PrivacyPanel({ busy, onTestAll, onClose }: { busy: boolean; onTestAll: () => void; onClose: () => void }) {
+export function PrivacyPanel({ busy, times, onTestAll, onClose }: { busy: boolean; times?: TestTimes; onTestAll: (timed: boolean) => void; onClose: () => void }) {
   const [priv, setPriv] = useState<{ comfy: Comfy[]; hostCmd: string } | null>(null);
   const [checking, setChecking] = useState(false);
   const checkNodes = async () => {
@@ -28,9 +30,7 @@ export function PrivacyPanel({ busy, onTestAll, onClose }: { busy: boolean; onTe
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <b className="text-sm text-slate-200">Privacy</b>
         <span className="ml-auto flex flex-wrap gap-2">
-          <button className="btn-ghost py-0.5 text-xs" onClick={onTestAll} disabled={busy} title="Only the privacy test, on every local model (fast: one answer per model)">
-            🔒 Privacy test all models
-          </button>
+          <TimedRun label="🔒 Privacy test all models" disabled={busy} times={times} onRun={onTestAll} title="Only the privacy test, on every local model (fast: one answer per model)" />
           <button className="btn py-0.5 text-xs" onClick={checkNodes} disabled={checking}>
             {checking ? 'Checking…' : 'Check ComfyUI custom nodes'}
           </button>

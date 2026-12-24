@@ -2,10 +2,10 @@
 // each row starred. "not tested" stays "not tested", never 0. A button tests just these models at the ticked levels.
 import { useState } from 'react';
 import { benchAtLevel, isNew, levelViews, niceName, placeOf, placeText, rowKey, type ModelRow } from './calc';
-import { BENCHES, LEVELS, LEVEL_NAME, type Bench, type Difficulty, type Res } from './types';
-import { Pct, Sure } from './ui';
+import { BENCHES, LEVELS, LEVEL_NAME, type Bench, type Difficulty, type Res, type TestTimes } from './types';
+import { Pct, Sure, TimedRun } from './ui';
 
-export function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l: Difficulty[]) => void; running: boolean; onRun: () => void; onClear: () => void }) {
+export function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l: Difficulty[]) => void; running: boolean; times?: TestTimes; onRun: (timed: boolean) => void; onClear: () => void }) {
   const sameModel = new Set(p.models.map((m) => m.model)).size < p.models.length;
   const title = (m: Res) => (sameModel ? `${niceName(m.model)} · ${placeText(placeOf(m))}` : niceName(m.model));
   const lv = p.models.map(levelViews);
@@ -33,9 +33,7 @@ export function Compare(p: { models: Res[]; levels: Difficulty[]; setLevels: (l:
               {LEVEL_NAME[d]}
             </label>
           ))}
-          <button className="btn whitespace-nowrap py-0.5 text-xs" disabled={p.running || !p.levels.length || !p.models.length} onClick={p.onRun} title="Tests only these models, once per ticked level">
-            Test these
-          </button>
+          <TimedRun label="Test these" primary disabled={p.running || !p.levels.length || !p.models.length} times={p.times} onRun={p.onRun} title="Tests only these models, once per ticked level" />
           <button className="btn-ghost py-0.5 text-xs" onClick={p.onClear}>
             Close
           </button>

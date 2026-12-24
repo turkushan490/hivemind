@@ -96,7 +96,7 @@ export function askAnswer(text: string): 'yes' | 'no' | 'closer' | undefined {
 }
 
 /** Only the answer ("Yes", "👎 No", "nee"): nothing more asked in the same message. */
-export const onlyTheAnswer = (text: string) => text.trim().length <= 30 && !/\b(?:make|maak|more|meer|another|again|opnieuw|now|nu)\b/i.test(text);
+export const onlyTheAnswer = (text: string) => text.trim().length <= 30 && !/\b(?:make|maak|more|meer|another|again|opnieuw|now|nu|and|but|also|add|with|en|maar|ook|met)\b/i.test(text);
 
 /** The preference a vote on a picture saves (liked example or disliked recipe), or undefined without a recipe. */
 export function prefFromVote(o: { vote: PictureVote; recipe?: PictureRecipe; prompt?: string; why?: string }): Omit<PicturePref, 'date'> | undefined {

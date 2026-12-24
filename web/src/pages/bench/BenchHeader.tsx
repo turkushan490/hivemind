@@ -29,6 +29,20 @@ export function TimesEditor(p: { from: string; to: string; onSave: (from: string
   );
 }
 
+/** A test that waits for the test times: until when, and "Run now anyway". */
+export function WaitingNote({ st, busy, onNow }: { st: State; busy: boolean; onNow: () => void }) {
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm text-slate-300">
+      <span className="min-w-0 flex-1">
+        🕒 <b className="text-amber-200">Waits until {st.window?.from}.</b> Runs only between {st.window?.from} and {st.window?.to}, and goes on by itself then (also after an update). Stop cancels it.
+      </span>
+      <button className="btn-ghost whitespace-nowrap" disabled={busy} onClick={onNow} title="Starts now and runs until it is done, whatever the time">
+        Run now anyway
+      </button>
+    </div>
+  );
+}
+
 export function BenchHeader(p: {
   st: State | null;
   rows: ModelRow[];

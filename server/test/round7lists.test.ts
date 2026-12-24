@@ -120,7 +120,7 @@ describe('R50: one clean gallery card from the stored picture events', () => {
     expect(six.text).toBe('**Use:** pictures 1, 2, 3, 6, 7, 8 — the 6 you asked for (1, 2, 3 from before). Not needed: 10, 11, 12, 13, 14. Pictures 5, 9 were wrong and made again.');
   });
 
-  it('"make a list of the images you made" is the card from the events, in code — no model writes it', async () => {
+  it('"make a list of the images you made" is the card from the events, in code — a list the model writes never shows', async () => {
     expect(listPicturesAsk('make a list of the images you made')).toBe(true);
     expect(listPicturesAsk('Which pictures have you made so far?')).toBe(true);
     expect(listPicturesAsk('geef een lijst van de afbeeldingen die je gemaakt hebt')).toBe(true);
@@ -144,7 +144,8 @@ describe('R50: one clean gallery card from the stored picture events', () => {
       expect(done(evs).message.text).toBe('The 4 pictures made in this chat (1 wrong one that was made again is folded under the remake):');
       expect(evs.some((e) => e.type === 'closing')).toBe(false);
     }
-    expect(asked).toEqual([]);
+    // R167: the AI writes the words. This one wrote made-up numbers twice, so the plain facts were shown (above).
+    expect(asked).toHaveLength(4);
   });
 
   it('the model still reads the pictures of an earlier turn (number, score, ✓/✕) though the text has no list', async () => {

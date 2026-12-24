@@ -10,7 +10,7 @@ import { createProject, findProject, listProjects, projectTree, readProjectFile,
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
 import { moreTools } from './moreTools.js';
 import { candidateKey } from './loraDownload.js';
-import { candidateText, mayDownload, offerButtons, offerQuestion, parseLoraLink, pickCandidate, rememberCandidates } from './loraFind.js';
+import { candidateText, downloadAsked, offerButtons, offerQuestion, parseLoraLink, pickCandidate, rememberCandidates } from './loraFind.js';
 import { skillTools } from './skillTools.js';
 
 const str = (v: unknown, what: string): string => {
@@ -571,8 +571,9 @@ export function chatTools(o: {
     });
   }
 
-  // R150: what the user said in this chat (their own words only): a wish to find/download a LoRA lets it download at once.
-  const userAsked = () => mayDownload(o.scope?.said ?? '');
+  // R150/R168: the user's own words only: this message asks to find/download a LoRA, or an earlier standing wish. An
+  // earlier "Download …" button was a yes for that LoRA alone.
+  const userAsked = () => downloadAsked(o.scope?.said ?? '', o.scope?.now);
   const famOf = (v: unknown) => (typeof v === 'string' && v.trim() ? (v.trim().toLowerCase() as import('./picturePlan.js').Family) : undefined);
   // The offer: the candidates as a question with a button each; the turn ends there and the user picks.
   const offer = (subject: string, list: import('./loraFind.js').FoundLora[], text: string) => ({
@@ -629,6 +630,9 @@ export function chatTools(o: {
         const fam = famOf(a.family);
         // A found candidate (id, title, button text) or a link: exactly that one.
         let candidate: import('./loraDownload.js').LoraCandidate | undefined = pickCandidate(chat.id, ref);
+        // R168: a "Download <title>" button is a yes for exactly that LoRA, whatever the model asks for.
+        const pressed = /^\s*download\s/i.test(o.scope?.now ?? '') ? pickCandidate(chat.id, o.scope!.now!) : undefined;
+        if (pressed) candidate = pressed;
         const link = !candidate && parseLoraLink(ref);
         if (link && link.site === 'other') throw new Error(`Only Civitai and Hugging Face LoRA links can be installed (not ${link.host})`);
         if (link) {

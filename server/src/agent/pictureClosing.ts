@@ -18,6 +18,8 @@ export interface ClosingFacts {
   passed: number[];
   wrong: number[];
   notChecked: number[];
+  /** R168: checked, but the check is not sure: [number, about what]. */
+  notSure?: [number, string][];
   /** Wrong pictures that were made again: [wrong, remake]. */
   remade: [number, number][];
   best?: { n: number; score?: number };
@@ -45,7 +47,8 @@ export function closingFacts(g: PictureGallery | undefined, o: { want?: number; 
     made: all.length,
     passed,
     wrong: wrongRows.map((r) => r.n),
-    notChecked: shown.filter((r) => r.ok === undefined).map((r) => r.n),
+    notChecked: shown.filter((r) => r.ok === undefined && !r.unsure).map((r) => r.n),
+    ...(shown.some((r) => r.unsure) && { notSure: shown.filter((r) => r.unsure).map((r): [number, string] => [r.n, r.why ?? 'the check could not tell']) }),
     remade,
     ...(scored[0] && passed.length > 1 && { best: { n: scored[0].n, ...(scored[0].score !== undefined && { score: scored[0].score }) } }),
     ...(wrongRows[0]?.why && { why: wrongRows[0].why }),
@@ -69,6 +72,7 @@ export function factsText(f: ClosingFacts): string {
     for (const [w, r] of f.remade) lines.push(`#${w} was wrong${f.why ? ` (${f.why})` : ''} and was made again as #${r}.`);
     const left = f.wrong.filter((w) => !f.remade.some(([x]) => x === w));
     if (left.length) lines.push(`Still wrong, left out: ${list(left)}${f.why ? ` (${f.why})` : ''}.`);
+    if (f.notSure?.length) lines.push(`Checked, but not sure (not a pass, not wrong; the user should look): ${f.notSure.map(([n, why]) => `#${n} (${why})`).join(', ')}.`);
     if (f.notChecked.length) lines.push(`Not checked: ${list(f.notChecked)}.`);
   }
   if (f.ask) lines.push(`The user is asked: ${f.ask}`);
@@ -187,7 +191,7 @@ export function factsHold(text: string, f: ClosingFacts): boolean {
     if (/\b(?:remake|redo|re-?do|make (?:it |that |this )?again|fix|regenerat\w*|try again|another try|opnieuw|herstel)\b/i.test(s))
       for (const m of s.matchAll(/(?:#|\b(?:picture|image|afbeelding|plaatje)\s+#?)(\d+)\b/gi)) if (remadeOld.has(Number(m[1]))) return false;
   for (const m of text.matchAll(/(?:#|\b(?:picture|image|afbeelding|plaatje)\s+(?:no\.?\s*|nr\.?\s*)?#?)(\d+)\b/gi)) if (!known.has(Number(m[1]))) return false;
-  const counts = new Set([f.made, f.passed.length, f.wrong.length, f.remade.length, f.notChecked.length, ...(f.want ? [f.want] : [])]);
+  const counts = new Set([f.made, f.passed.length, f.wrong.length, f.remade.length, f.notChecked.length, f.notSure?.length ?? 0, ...(f.want ? [f.want] : [])]);
   for (const m of text.matchAll(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|een|twee|drie|vier|vijf|zes|zeven|acht|negen|tien)\s+(?:new\s+|more\s+|good\s+|\w+\s+)?(?:pictures?|images?|afbeeldingen|plaatjes)\b/gi)) {
     const n = /^\d+$/.test(m[1]) ? Number(m[1]) : WORDS[m[1].toLowerCase()];
     if (n !== undefined && !counts.has(n)) return false;
@@ -322,12 +326,26 @@ export function shownPictures(g: PictureGallery, kind: ShowKind, lang: Lang): { 
   }
   const open = all.filter((r) => r.ok === undefined && r.vote !== 'down');
   const near = all.filter((r) => r.ok !== undefined || r.vote === 'down').sort((a, b) => Number(a.vote === 'down') - Number(b.vote === 'down') || wrongOne(a) - wrongOne(b) || byScore(a, b));
+  // R168: "not sure" was checked: said with its reason, never as "not checked".
+  const notSure = open.filter((r) => r.unsure);
+  const unchecked = open.length - notSure.length;
+  const said = (rs: GalleryRow[]) => rs.map((r) => `#${r.n}${r.why ? ` (${r.why})` : ''}`).join(', ');
   // Nothing was checked: no claim about good or wrong, just show them.
+  if (!near.length && notSure.length)
+    return {
+      gallery: card(open),
+      text: nl
+        ? `De controle is niet zeker over ${said(notSure)}.${unchecked ? ` ${unchecked} niet gecontroleerd.` : ''} Kijk zelf even:`
+        : `The check is not sure about ${said(notSure)}.${unchecked ? ` ${unchecked} not checked.` : ''} Have a look yourself:`,
+    };
   if (!near.length)
     return { gallery: card(open), text: nl ? `De ${plural(open.length)} uit deze chat ${open.length === 1 ? 'is' : 'zijn'} nog niet gecontroleerd — kijk zelf even:` : `The ${plural(open.length)} in this chat ${open.length === 1 ? 'was' : 'were'} not checked yet — have a look yourself:` };
   const top = near[0];
   const why = top.vote === 'down' ? top.voteWhy : top.why;
-  const unsure = open.length ? (nl ? ` ${open.length} ${open.length === 1 ? 'is' : 'zijn'} niet gecontroleerd.` : ` ${open.length} ${open.length === 1 ? 'was' : 'were'} not checked.`) : '';
+  const unsure = [
+    ...(notSure.length ? [nl ? ` Niet zeker over ${said(notSure)}.` : ` Not sure about ${said(notSure)}.`] : []),
+    ...(unchecked ? [nl ? ` ${unchecked} ${unchecked === 1 ? 'is' : 'zijn'} niet gecontroleerd.` : ` ${unchecked} ${unchecked === 1 ? 'was' : 'were'} not checked.`] : []),
+  ].join('');
   return {
     gallery: card([top]),
     text: nl

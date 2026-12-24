@@ -1,5 +1,5 @@
 import type { ChatEvent, PictureRecipe, PictureVerdictEvent, PictureVote } from './chat.js';
-import { votesOf } from './chat.js';
+import { isUnsure, votesOf } from './chat.js';
 
 /**
  * R50: the pictures of a turn (or a whole chat) as ONE clean card: per picture its number, a short recipe name, the
@@ -14,9 +14,11 @@ export interface GalleryRow {
   /** Short recipe name ("waiIllustriousSDXL + XLBlastoiseV2 + Water-Color-Style"); left out when the card has one recipe. */
   style?: string;
   score?: number;
-  /** true = passed the check, false = wrong, undefined = not checked. */
+  /** true = passed the check, false = wrong, undefined = not checked (or not sure, see `unsure`). */
   ok?: boolean;
-  /** What was wrong (only when ok is false), short. */
+  /** R168: it was checked, but the check is not sure (`why` says about what). */
+  unsure?: boolean;
+  /** What was wrong, or what the check is not sure about, short. */
   why?: string;
   /** When it was made (ms). */
   at?: number;
@@ -100,6 +102,7 @@ export function pictureGallery(events: ChatEvent[]): PictureGallery {
       ...(v?.score !== undefined && { score: v.score }),
       ...(v?.ok !== undefined && { ok: v.ok }),
       ...(v?.ok === false && v.problems.length > 0 && { why: shortWhy(v.problems) }),
+      ...(v && isUnsure(v) && { unsure: true, why: shortWhy([...new Set(v.problems.map((p) => p.replace(/^not sure:?\s*/i, '')))]) || 'the check could not tell' }),
       ...(im.at !== undefined && { at: im.at }),
       ...(im.remakeOf !== undefined && im.remakeOf !== im.n && { remakeOf: im.remakeOf }),
       ...(votes.get(im.path) && { vote: votes.get(im.path)!.vote, ...(votes.get(im.path)!.why && { voteWhy: votes.get(im.path)!.why }) }),
@@ -151,12 +154,12 @@ export function galleryAll(g: PictureGallery): GalleryRow[] {
 
 /** The gallery as plain markdown (the saved answer text, the model's history, Copy): one line per picture, sorted. */
 export function galleryText(g: PictureGallery): string {
-  const mark = (r: GalleryRow) => (r.ok === true ? '✓' : r.ok === false ? '✕' : '? not checked');
+  const mark = (r: GalleryRow) => (r.ok === true ? '✓' : r.ok === false ? '✕' : r.unsure ? '? not sure' : '? not checked');
   const line = (r: GalleryRow): string => {
     const voted = r.vote === 'up' ? '👍 you liked it' : r.vote === 'down' ? `👎 you did not like it${r.voteWhy ? ` (${r.voteWhy})` : ''}` : '';
     const bits = [`#${r.n}`, r.score !== undefined ? `${r.score}%` : '', mark(r), r.style ? `(${r.style})` : '', r.why ? `— ${r.why}` : '', voted].filter(Boolean);
     const folded = r.replaced.length
-      ? ` · remake of #${r.replaced.map((o) => o.n).join(', #')} (${r.replaced.map((o) => `${o.score !== undefined ? `${o.score}% ` : ''}✕${o.why ? ` ${o.why}` : ''}`).join('; ')})`
+      ? ` · remake of #${r.replaced.map((o) => o.n).join(', #')} (${r.replaced.map((o) => `${o.score !== undefined ? `${o.score}% ` : ''}${mark(o)}${o.why ? ` ${o.why}` : ''}`).join('; ')})`
       : '';
     return `${bits.join(' ')}${folded}`;
   };

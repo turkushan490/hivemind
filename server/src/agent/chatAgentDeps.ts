@@ -1035,7 +1035,10 @@ export function defaultChatDeps(): ChatAgentDeps {
     },
     // Only through ComfyUI's own API (its LoRA Manager extension), into loras/HiveMind/ — never a folder path.
     downloadLora: async (ownerId, o) =>
-      usable(ownerId, !o.sfw, await findAndDownloadLora({ subject: o.subject, family: o.family, comfyUrl: baseUrlOf(getChatModelSettings(ownerId).images.providerId), sfw: o.sfw, hfToken: hfToken(), civitaiKey: civitaiKey(ownerId), signal: o.signal, ...lockAware(ownerId, !o.sfw) })),
+      usable(ownerId, !o.sfw, await findAndDownloadLora({ ...(o.candidate && { candidates: [o.candidate] }), subject: o.subject, family: o.family, comfyUrl: baseUrlOf(getChatModelSettings(ownerId).images.providerId), sfw: o.sfw, hfToken: hfToken(), civitaiKey: civitaiKey(ownerId), signal: o.signal, ...lockAware(ownerId, !o.sfw) })),
+    // R168: what could be downloaded (nothing is): offered to the user first. Only LoRAs of the model's family.
+    findLora: async (ownerId, o) =>
+      (await findLoras({ subject: o.subject, family: o.family, sfw: o.sfw, civitaiKey: civitaiKey(ownerId), hfToken: hfToken(), signal: o.signal })).list.filter((c) => c.fits),
     makeImages: (o) =>
       makeImages({
         user: need(o.ownerId),

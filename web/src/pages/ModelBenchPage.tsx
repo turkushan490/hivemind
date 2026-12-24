@@ -3,7 +3,7 @@
 // it. The parts live in ./bench; the calculations in ./bench/calc.ts. Backed by /api/models/bench.
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
-import { BenchHeader, type Panel } from './bench/BenchHeader';
+import { BenchHeader, WaitingNote, type Panel } from './bench/BenchHeader';
 import { BestFor } from './bench/BestFor';
 import { bestFor, filterRows, fitChoices, groupRows, niceName, rowKey, sortRows, type Filter, type SortKey } from './bench/calc';
 import { Compare, ComparePicker } from './bench/Compare';
@@ -70,9 +70,9 @@ export function ModelBenchPage({ active }: { active: boolean }) {
       setBusy(false);
     }
   };
-  const post = async (what: 'pause' | 'continue' | 'stop') => {
+  const post = async (what: 'pause' | 'continue' | 'stop', body?: { now: boolean }) => {
     try {
-      setSt(await api<State>(`/api/models/bench/${what}`, { method: 'POST' }));
+      setSt(await api<State>(`/api/models/bench/${what}`, { method: 'POST', ...(body && { body }) }));
     } catch {
       /* toast shown */
     }
@@ -134,9 +134,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
         onTimes={(f, t) => void saveTimes(f, t)}
       />
       {st?.status === 'paused' && st.pausedBy === 'window' && (
-        <div className="mb-3 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm text-slate-300">
-          🕒 Runs only between {st.window?.from} and {st.window?.to}, and goes on by itself then (also after an update). Stop cancels it.
-        </div>
+        <WaitingNote st={st} busy={busy} onNow={() => void post('continue', { now: true })} />
       )}
       {st?.status === 'paused' && st.pausedBy !== 'window' && (
         <div className="mb-3 rounded-md border border-amber-700/60 bg-[#161b22] px-3 py-2 text-sm text-amber-200">
@@ -145,7 +143,7 @@ export function ModelBenchPage({ active }: { active: boolean }) {
       )}
 
       {panel === 'export' && st && <ExportPanel results={st.results} picked={cmp} onClose={() => setPanel(null)} />}
-      {panel === 'privacy' && <PrivacyPanel busy={busy || running} onTestAll={() => void run({ benchmarks: ['privacy'], difficulty: 'normal' })} onClose={() => setPanel(null)} />}
+      {panel === 'privacy' && <PrivacyPanel busy={busy || running} times={st?.window} onTestAll={(timed) => void run({ timed, benchmarks: ['privacy'], difficulty: 'normal' })} onClose={() => setPanel(null)} />}
       {panel === 'compare' && <ComparePicker rows={byName} onPick={compare} onClose={() => setPanel(null)} />}
       {panel === 'sheets' && <ModelSheets active={active} startOpen />}
       {cmpResults.length > 0 && (
@@ -154,7 +152,8 @@ export function ModelBenchPage({ active }: { active: boolean }) {
           levels={cmpLevels}
           setLevels={setCmpLevels}
           running={busy || running}
-          onRun={() => void run({ models: [...new Set(cmpResults.map((r) => r.model))], difficulties: cmpLevels })}
+          times={st?.window}
+          onRun={(timed) => void run({ timed, models: [...new Set(cmpResults.map((r) => r.model))], difficulties: cmpLevels })}
           onClear={() => setCmp([])}
         />
       )}

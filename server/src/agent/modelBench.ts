@@ -1620,11 +1620,13 @@ export function benchWindowInfo() {
   const w = benchWindow();
   return { from: w.from, to: w.to, own: w.own, open: w.open, nextOpen: w.nextOpen.toISOString(), closesAt: w.closesAt.toISOString() };
 }
-/** R105: go on with a paused run: the model × level pairs not done yet. */
-export async function continueBench(user: User): Promise<BenchState> {
+/** R105: go on with a paused run: the model × level pairs not done yet. R168: `now` = "Run now anyway": the run stops
+ *  following the test times (a nightly one becomes the user's own run). */
+export async function continueBench(user: User, now = false): Promise<BenchState> {
   const st = load();
   if (running || st.status !== 'paused' || !st.resume) return st;
-  return startBench(user, { ...st.resume.opts, skip: st.resume.done });
+  const { timed, nightly, ...opts } = st.resume.opts;
+  return startBench(user, { ...opts, ...(!now && { ...(timed && { timed }), ...(nightly && { nightly }) }), skip: st.resume.done });
 }
 
 /** R130: after a restart (an update) a run that was going goes on by itself; one the user paused stays paused.

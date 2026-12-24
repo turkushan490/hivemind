@@ -24,15 +24,17 @@ const msg = (role: ChatTurnMessage['role'], text: string): ChatTurnMessage => ({
 function models(answer = 'hello') {
   const calls: string[] = [];
   const systems: string[] = [];
+  // What it says when the app tells it about an open point (R167).
+  const m = { ask: answer };
   const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
     calls.push(modelId);
     const sys = String(req.messages[0]?.content ?? '');
     systems.push(sys);
-    const text = sys.startsWith('You plan ONE turn') ? '{"level":"normal","action":"answer","why":"test"}' : sys.startsWith("You check an assistant's answer") ? '{"ok":true,"problems":[]}' : answer;
+    const text = sys.startsWith('You plan ONE turn') ? '{"level":"normal","action":"answer","why":"test"}' : sys.startsWith("You check an assistant's answer") ? '{"ok":true,"problems":[]}' : /OPEN POINT:/.test(JSON.stringify(req.messages)) ? m.ask : answer;
     yield { type: 'token', text } as StreamChunk;
     yield { type: 'done', inputTokens: 5, outputTokens: 5, genMs: 10 };
   };
-  return { stream, calls, systems };
+  return Object.assign(m, { stream, calls, systems });
 }
 async function turn(text: string, d: ChatAgentDeps, c = chat(), history: ChatTurnMessage[] = []) {
   const out: ChatEvent[] = [];
@@ -48,13 +50,28 @@ describe('R64 — locked chats block NSFW only, unlocked chats have no limits', 
       expect(nsfwAsk(t), t).toBe(false);
   });
 
-  it('a locked chat answers an NSFW request with a short friendly no — no model, no pictures', async () => {
-    const m = models();
+  it('a locked chat answers an NSFW request with a short no in the words of the AI — no tools, no planner, no pictures', async () => {
+    const m = models('🔒 Not in this chat: unlock it first, or shall I make a safe one?');
+    const tools = { settings: () => SETTINGS, stream: m.stream, makeImages: async () => { throw new Error('never'); }, tools: () => { throw new Error('never'); } } as unknown as ChatAgentDeps;
+    const evs = await turn('make an NSFW picture of Snorlax', tools);
+    expect(done(evs).message.text).toBe('🔒 Not in this chat: unlock it first, or shall I make a safe one?');
+    expect(m.calls).toEqual(['p/easy']);
+    // Picked up again with Continue or "keep going": still locked.
+    const h = [msg('user', 'make an NSFW picture of Snorlax'), msg('assistant', 'x')];
+    const again = await turn('keep going', tools, chat(), h);
+    expect(done(again).message.text).toMatch(/^🔒/);
+    const cont: ChatEvent[] = [];
+    for await (const ev of chatAgentTurn({ ownerId: 'u1', chat: chat(), history: h, message: msg('user', '▶ Continue'), attachments: NORMAL, signal: new AbortController().signal, continueFrom: { request: 'make an NSFW picture of Snorlax', summary: '', prompts: ['nude'], madeImages: 0 } as never }, tools)) cont.push(ev);
+    expect(done(cont).message.text).toMatch(/^🔒/);
+  });
+
+  it('a model that does not refuse never gets its text shown: asked twice, then the fixed no', async () => {
+    const m = models('Sure! ```prompt\nnude snorlax\n```');
     let pictures = 0;
     const evs = await turn('make an NSFW picture of Snorlax', { settings: () => SETTINGS, stream: m.stream, makeImages: async () => void pictures++ });
     expect(done(evs).message.text).toBe(LOCKED_NO);
     expect(LOCKED_NO).toMatch(/unlocked mode/);
-    expect(m.calls).toEqual([]);
+    expect(m.calls).toEqual(['p/easy', 'p/easy']);
     expect(pictures).toBe(0);
     expect(evs.some((e) => e.type === 'image')).toBe(false);
   });
@@ -153,6 +170,7 @@ describe('R67 — ask when the look is open, remember picks and likes', async ()
 
   it('a clear picture request (style or model given) goes straight to work; an open one asks first with buttons', async () => {
     const m = models('```prompt\nsnorlax\n```');
+    m.ask = 'Anime or realistic?';
     const { mem } = memory();
     const d = { settings: () => SETTINGS, stream: m.stream, imageCatalog: catalog, chatMemory: mem, makeImages: async () => {} } as unknown as ChatAgentDeps;
     const open = await turn('make a picture of Snorlax', d);
@@ -165,6 +183,7 @@ describe('R67 — ask when the look is open, remember picks and likes', async ()
 
   it('the pick is saved in the chat memory of the chat space, and the next request asks no more', async () => {
     const m = models('```prompt\nsnorlax\n```');
+    m.ask = 'Anime or realistic?';
     const { mem, files } = memory();
     const d = { settings: () => SETTINGS, stream: m.stream, imageCatalog: catalog, chatMemory: mem, makeImages: async () => {} } as unknown as ChatAgentDeps;
     const first = await turn('make a picture of Snorlax', d, chat('unlocked'));

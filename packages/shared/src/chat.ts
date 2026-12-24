@@ -116,7 +116,9 @@ export interface ChatTurnMessage {
     /** A user "▶ Continue" message: the id of the assistant turn it picks up. */
     continueFrom?: string;
     /** A picture job that never passed its check: what "Try another model or LoRA" needs (prompts, models used). */
-    pictureRetry?: { request: string; prompts: string[]; models: string[]; /** R54: the model + LoRA sets tried (styleKey), so a retry really switches. */ styles?: string[]; /** R75: set only while a "Make them anyway" turn runs (never stored). */ anyway?: boolean };
+    pictureRetry?: { request: string; prompts: string[]; models: string[]; /** R54: the model + LoRA sets tried (styleKey), so a retry really switches. */ styles?: string[]; /** R75: set only while a "Make them anyway" turn runs (never stored). */ anyway?: boolean; /** R168: set only while the answer to a LoRA offer runs (never stored). */ go?: boolean };
+    /** R168: a LoRA was offered before the pictures were made: what the answer ("Download …" / "Go on without a LoRA") picks up. */
+    loraOffer?: { subject: string; request: string; prompts: string[]; list: { title: string; page: string; [k: string]: unknown }[] };
     /** R80: the turn's "definition of done" check: what the plan expected and what the tools really did ("Done check: ✓ 4/4 pictures, ✓ checked"). */
     doneCheck?: string;
     /** R59: files from the PC sent with this user message (saved in the chat's own files). */
@@ -300,7 +302,13 @@ export interface PictureVerdictEvent {
   next?: string;
   /** The score and the vision model disagree (the vision model says it is right, the score is low): the user decides. */
   disagree?: boolean;
+  /** R168: it WAS checked, but the check could not tell (the reason is the first problem). Not the same as "not checked". */
+  unsure?: boolean;
 }
+
+/** R168: checked, but not sure (also for answers saved before the event said so itself). */
+export const isUnsure = (v: { ok?: boolean; unsure?: boolean; next?: string; problems?: string[] }): boolean =>
+  v.ok === undefined && (v.unsure === true || /^not sure\b/i.test(v.next ?? '') || !!v.problems?.some((p) => /^not sure\b/i.test(p)));
 
 /** The time a turn took, at its end: total, per phase, and the biggest wait. */
 export interface TurnTiming {

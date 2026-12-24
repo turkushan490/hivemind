@@ -11,6 +11,7 @@
 //                rules; a broken rule means the answer is written again with that feedback (at most 3 tries).
 //   5. make    — for pictures: each ```prompt block becomes a picture (FLUX.2 Klein, keeping the user's character).
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
+import { downloadAsked, NO_LORA_BUTTON, offerAnswer, offerButtons, offerQuestion, rememberCandidates } from './loraFind.js';
 import { ArgsDecoder, askedLine, LiveBatch } from './liveView.js';
 import { asksToSave, claimsSkillWork, draftNote, skillFollowUp } from './skillTools.js';
 import { isOpenModel } from './chatModelSettings.js';
@@ -108,6 +109,8 @@ export interface ProjectScope {
   asked?: boolean;
   /** R150: the user's own words in this chat (this message and their earlier ones): a standing "search online" wish. */
   said?: string;
+  /** R168: this message alone. */
+  now?: string;
 }
 
 /** R81: the message itself asks for a project ("make a project for it", "start a new project called…", "maak een project"). */
@@ -296,7 +299,9 @@ export interface ChatAgentDeps {
   /** Checkpoints and LoRAs with each LoRA's base family and trigger words (to pick the LoRA that fits a request). */
   imageCatalog?(ownerId: string, request: string, hidden?: boolean): Promise<{ checkpoints: string[]; unets?: string[]; clips?: string[]; vaes?: string[]; loras: import('./picturePlan.js').LoraEntry[] }>;
   /** Find a LoRA for a character/style on Civitai / Hugging Face and put it in ComfyUI (undefined: nothing fits). */
-  downloadLora?(ownerId: string, o: { subject: string; family: import('./picturePlan.js').Family; sfw: boolean; signal: AbortSignal }): Promise<import('./loraDownload.js').DownloadedLora | undefined>;
+  downloadLora?(ownerId: string, o: { subject: string; family: import('./picturePlan.js').Family; sfw: boolean; signal: AbortSignal; /** R168: exactly this one (the user picked it). */ candidate?: import('./loraDownload.js').LoraCandidate }): Promise<import('./loraDownload.js').DownloadedLora | undefined>;
+  /** R168: LoRAs online that fit (nothing is downloaded): offered to the user before one is installed. */
+  findLora?(ownerId: string, o: { subject: string; family: import('./picturePlan.js').Family; sfw: boolean; signal: AbortSignal }): Promise<import('./loraFind.js').FoundLora[]>;
   /**
    * The local Picture check inside HiveMind (OpenCLIP bigG + WD14 tags + JoyCaption, uncensored, no cloud): a LIST of
    * pictures per call — one GPU turn, one load, all pictures, then always unloaded. 'busy': the GPU could not be had.
@@ -742,7 +747,7 @@ export function fillPrompts(prompts: string[], count: number): string[] {
  * the tools REALLY did, so a turn whose result does not match its plan is never reported as done.
  */
 export function doneCheck(o: {
-  pictures?: { want?: number; made: number; unchecked: number; running?: number };
+  pictures?: { want?: number; made: number; unchecked: number; /** R168: checked, but the check is not sure. */ unsure?: number; running?: number };
   files?: { written: number };
   site?: { built: boolean; tested: boolean; problems?: boolean };
   question?: { asked: boolean };
@@ -751,12 +756,12 @@ export function doneCheck(o: {
   const parts: string[] = [];
   const missing: string[] = [];
   if (o.pictures) {
-    const { made, unchecked, running = 0 } = o.pictures;
+    const { made, unchecked, unsure = 0, running = 0 } = o.pictures;
     const want = Math.max(o.pictures.want ?? 1, made ? 0 : 1);
     const enough = made >= want;
     parts.push(`${enough ? '✓' : '✗'} ${o.pictures.want ? `${made}/${want}` : made} picture${(o.pictures.want ?? made) === 1 ? '' : 's'}`);
     if (!enough) missing.push(running ? `${want - made} picture${want - made === 1 ? ' is' : 's are'} still rendering` : `${want - made} of ${want} picture${want === 1 ? ' was' : 's were'} not made`);
-    if (made) parts.push(unchecked ? `✗ ${unchecked} not checked` : '✓ checked');
+    if (made) parts.push(...(unchecked ? [`✗ ${unchecked} not checked`] : []), ...(unsure ? [`? ${unsure} not sure`] : []), ...(!unchecked && !unsure ? ['✓ checked'] : []));
   }
   if (o.files) {
     parts.push(`${o.files.written ? '✓' : '✗'} ${o.files.written} file${o.files.written === 1 ? '' : 's'} written`);
@@ -1304,10 +1309,12 @@ export function disagreeQuestion(verdicts: Map<number, PictureVerdict>): string 
  * The model's text claims checks that did not happen ("all other pictures passed checks" while they were "not checked
  * (GPU busy)", 2026-12-11): the correction, from the real results; undefined when the text claims nothing wrong.
  */
-export function falseCheckClaim(text: string, notChecked: number[]): string | undefined {
-  if (!notChecked.length) return undefined;
+export function falseCheckClaim(text: string, notChecked: number[], notSure: number[] = []): string | undefined {
+  if (!notChecked.length && !notSure.length) return undefined;
   const says = /\b(all|every|each|other|rest)\b[^.\n]{0,60}\b(passed|checked|verified|look(?:s|ed)? (?:right|good|correct))\b|\b(passed|verified) (?:the |all )?(?:checks?|the picture check)\b/i.test(text);
-  return says ? `Not true: picture${notChecked.length > 1 ? 's' : ''} ${notChecked.join(', ')} ${notChecked.length > 1 ? 'were' : 'was'} NOT checked — the list below is what really happened.` : undefined;
+  if (!says) return undefined;
+  const are = (ns: number[], what: string) => (ns.length ? [`picture${ns.length > 1 ? 's' : ''} ${ns.join(', ')} ${ns.length > 1 ? 'were' : 'was'} ${what}`] : []);
+  return `Not true: ${[...are(notChecked, 'NOT checked'), ...are(notSure, 'checked but the check is NOT SURE')].join('; ')} — the list below is what really happened.`;
 }
 
 /** A link a model made up: a placeholder host ("your-hive-mind-server.com", example.com, yourdomain…). */
@@ -1416,6 +1423,7 @@ export function verdictEvent(pic: { n: number; path: string }, v: PictureVerdict
     ...(v.seen && { seen: v.seen }),
     ...(v.by && { by: v.by }),
     ...(v.disagree && { disagree: true }),
+    ...(v.unsure && v.ok === undefined && { unsure: true }),
     next:
       next ??
       (v.skipped
@@ -1494,7 +1502,11 @@ export function pictureSummary(
   // All passed: the card shows every picture and the closing names the best one (R51) — no "Use" line to repeat it.
   if (good.size >= want) return { text: out.join('\n'), list };
   if (!good.size && !r.bad.length && unchecked.size) {
-    out.push(`The pictures were made but could not be checked — look at them yourself.`);
+    const torn = [...unchecked].filter((n) => verdicts.get(n)?.unsure);
+    const rest = unchecked.size - torn.length;
+    // R168: "not sure" was checked: said with its reason.
+    if (torn.length) out.push(`The check is not sure about ${torn.map((n) => `picture ${n} (${(verdicts.get(n)!.details ?? 'it could not tell').replace(/^not sure:\s*/i, '')})`).join(', ')}${rest ? `; ${rest} ${rest === 1 ? 'was' : 'were'} not checked` : ''} — look at ${unchecked.size === 1 ? 'it' : 'them'} yourself.`);
+    else out.push(`The pictures were made but could not be checked — look at them yourself.`);
     return { text: out.join('\n'), list };
   }
   const best = bestGood ?? closest;
@@ -2803,6 +2815,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
   let askedUser: { question: string; buttons: string[] } | undefined;
   // R85: a character drawn without its LoRA (none in the checkpoint's family): the user picks how, with buttons.
   let loraQuestion: { question: string; buttons: string[] } | undefined;
+  // R168: a LoRA found online for this turn's pictures: offered, never downloaded before the user's yes.
+  let loraOffer: { subject: string; list: import('./loraFind.js').FoundLora[]; request?: string; prompts?: string[] } | undefined;
   // R80: the turn's definition-of-done line (shown under the answer).
   let doneLine: string | undefined;
   // R80: the tools that really ran (ok), to compare the result with the plan.
@@ -2858,7 +2872,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // "Try another model or LoRA" after a picture job that never passed: the same prompts again, on models not used yet.
     // R75: "Make them anyway" after a failed test picture: the same prompts and models, without the test-picture gate.
     const anyway = !cont && !input.job && !!lastAssistant?.meta?.pictureRetry && ANYWAY_RX.test(text.trim()) && !secondWish(text).rest;
-    const retry = !cont && !input.job && lastAssistant?.meta?.pictureRetry && (anyway || (RETRY_RX.test(text.trim()) && (text.trim().startsWith(RETRY_CHOICES[0]) || !secondWish(text).rest))) ? { ...lastAssistant.meta.pictureRetry, ...(anyway && { anyway: true }) } : undefined;
+    // R168: the answer to a LoRA offer: the same prompts go on, with the LoRA the user picked or without one.
+    const offered = !cont && !input.job ? lastAssistant?.meta?.loraOffer : undefined;
+    const offerSaid = offered && offerAnswer(offered.list as unknown as import('./loraFind.js').FoundLora[], text);
+    const loraAnswer = offered && offerSaid && { subject: offered.subject.toLowerCase(), ...offerSaid };
+    const retry = offered && loraAnswer && !secondWish(text).rest && offered.prompts.length ? { request: offered.request, prompts: offered.prompts, models: [] as string[], styles: [] as string[], anyway: false, go: true } : !cont && !input.job && lastAssistant?.meta?.pictureRetry && (anyway || (RETRY_RX.test(text.trim()) && (text.trim().startsWith(RETRY_CHOICES[0]) || !secondWish(text).rest))) ? { ...lastAssistant.meta.pictureRetry, ...(anyway && { anyway: true }) } : undefined;
     const prevUser = [...input.history].reverse().find((m) => m.role === 'user' && m.id !== input.message.id);
     const stopped = keepGoing && !before && prevUser ? deps.progress?.load(`${chat.id}:${prevUser.id}`) : undefined;
     const progress: TurnProgress = { ...(before?.helpers && { helpers: before.helpers }), tools: [...(before?.tools ?? stopped?.tools ?? [])] };
@@ -3019,7 +3037,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     yield { type: 'agent', phase: 'planning' };
     yield { type: 'status', text: 'Reading your message…' };
     // The answer to a question asked first: the work is the original message plus this answer.
-    const asked = !input.job && !cont && lastAssistant?.meta?.askedFor ? lastAssistant.meta : undefined;
+    const asked = !input.job && !cont && !retry && lastAssistant?.meta?.askedFor ? lastAssistant.meta : undefined;
     let workText = asked ? `${asked.askedFor}\n\n(Asked what I understood; the user answered: ${text})` : text;
     // R165: the AI answers everything itself (no fixed replies); code only knows which models the chat has, so the 3D tool
     // is there and the cards are under the answer.
@@ -3116,7 +3134,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // Dictated (long, few periods) is only a hint to read carefully — never a reason to ask by itself.
     const dictated = !asked && looksDictated(text);
     if (input.job) plan = { level: input.job.level, action: 'answer', count: 1, why: `job ${input.job.index} of ${input.job.of}` };
-    else if (retry) plan = { level: 'normal', action: 'images', count: retry.prompts.length, why: retry.anyway ? 'making them anyway, as asked' : 'trying another model or LoRA' };
+    else if (retry) plan = { level: 'normal', action: 'images', count: retry.prompts.length, why: retry.go ? 'going on with the pictures' : retry.anyway ? 'making them anyway, as asked' : 'trying another model or LoRA' };
     // R159: painted marks are a change of that 3D model, decided in code (no planner: its picture is no picture ask).
     else if (marks) plan = { level: 'normal', action: 'answer', count: 1, intents: [], why: THREE_D };
     else try {
@@ -3712,6 +3730,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       ids: input.attachments.filter((a) => a.kind === 'project').map((a) => (a as { id?: string }).id ?? '').filter(Boolean),
       ...(asksForProject(workText) && { asked: true }),
       said: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText].join('\n').slice(-8000),
+      now: text,
     };
     // R38: copy_chat_picture copies only pictures that passed, and no more than the user asked for in total.
     const pictureInfo = {
@@ -4429,9 +4448,45 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const liked = pref?.kind === 'liked' ? pref.file : undefined;
         return { ...pictureChoice({ asked, liked, kept }), ...(asked && { asked }), ...(liked && { liked }) };
       })());
+    // R168: subjects this chat was offered a LoRA for before: never offered again by itself.
+    const offeredBefore = new Set(input.history.map((m) => m.meta?.loraOffer?.subject.toLowerCase()).filter(Boolean));
+    /**
+     * R168: a LoRA that is not installed. Downloaded only when the user picked it from the offer, or when their own words
+     * asked for a download; else it is looked up and offered (name, site, size). Undefined = none now.
+     */
+    const getLora = async (subject: string, family: import('./picturePlan.js').Family, note: (t: string, warn?: boolean) => void) => {
+      const picked = loraAnswer?.subject === subject.toLowerCase() ? loraAnswer.pick : undefined;
+      if (loraAnswer && !loraAnswer.pick) return undefined;
+      const failed = (e: Error) => {
+        note(`Could not get a LoRA for "${subject}": ${e.message}`, true);
+        return undefined;
+      };
+      if (picked || (!loraAnswer && downloadAsked(projectScope.said ?? '', text))) {
+        note(`Installing a ${family} LoRA for ${subject}${picked ? `: ${picked.title}` : ' — looking on Civitai and Hugging Face'} (.safetensors only)…`);
+        const got = await deps.downloadLora?.(ownerId, { subject, family, sfw, signal, ...(picked && { candidate: picked }) }).catch(failed);
+        if (got) {
+          note(`Downloaded LoRA ${got.name.split('/').pop()} (${(got.sizeBytes / 1024 ** 2).toFixed(0)} MB) from ${got.page}${got.triggers.length ? ` — trigger words: ${got.triggers.join(', ')}` : ''}`);
+          if (got.versionId || got.modelId) cardIds.set(got.name, { ...(got.versionId && { versionId: got.versionId }), ...(got.modelId && { modelId: got.modelId }) });
+        } else if (!signal.aborted) {
+          note(`No ${family} LoRA for "${subject}" was installed`, true);
+          if (picked) loraFailed = picked.title;
+        }
+        return got;
+      }
+      // A background job has nobody to ask: it goes on without.
+      if (input.job || loraOffer || !deps.findLora || offeredBefore.has(subject.toLowerCase())) return undefined;
+      note(`No installed ${family} LoRA for "${subject}" — looking on Civitai and Hugging Face (nothing is downloaded without your OK)…`);
+      const list = (await deps.findLora(ownerId, { subject, family, sfw, signal }).catch(failed)) ?? [];
+      if (list.length) {
+        loraOffer = { subject, list };
+        rememberCandidates(chat.id, list);
+      } else if (!signal.aborted) note(`No ${family} LoRA for "${subject}" found on Civitai or Hugging Face`);
+      return undefined;
+    };
+    let loraFailed = '';
     const pickPictureStyle = async (
       request: string,
-      o: { reference?: boolean; given?: import('./chatImages.js').PictureStyle; givenWhy?: GivenWhy; note: (t: string, warn?: boolean) => void; subjects?: string[] },
+      o: { reference?: boolean; given?: import('./chatImages.js').PictureStyle; givenWhy?: GivenWhy; note: (t: string, warn?: boolean) => void; subjects?: string[]; /** R168: stop at a LoRA offer (the user answers before anything is drawn). */ askFirst?: boolean },
     ): Promise<(PictureCandidates & { given?: import('./chatImages.js').PictureStyle; charTriggers?: string[] }) | undefined> => {
       if (!deps.imageCatalog) return undefined;
       const cat = await deps.imageCatalog(ownerId, request, lock === 'unlocked').catch(() => undefined);
@@ -4469,16 +4524,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let triedMissing = '';
       if (auto.missing && !o.given && !o.reference && deps.downloadLora && fam && fam !== 'flux' && LORA_WORTHY.test(request)) {
         triedMissing = auto.missing.toLowerCase();
-        o.note(`No installed LoRA fits "${auto.missing}" — looking on Civitai and Hugging Face for a ${fam} LoRA (.safetensors only)…`);
-        const got = await deps.downloadLora(ownerId, { subject: auto.missing, family: fam, sfw, signal }).catch((e: Error) => {
-          o.note(`Could not get a LoRA for "${auto.missing}": ${e.message}`, true);
-          return undefined;
-        });
+        const got = await getLora(auto.missing, fam, o.note);
         if (got) {
-          o.note(`Downloaded LoRA ${got.name.split('/').pop()} (${(got.sizeBytes / 1024 ** 2).toFixed(0)} MB) from ${got.page}${got.triggers.length ? ` — trigger words: ${got.triggers.join(', ')}` : ''}`);
-          if (got.versionId || got.modelId) cardIds.set(got.name, { ...(got.versionId && { versionId: got.versionId }), ...(got.modelId && { modelId: got.modelId }) });
           auto = candidates([...cat.loras, { name: got.name, family: got.family, triggers: got.triggers }]);
-        } else if (!signal.aborted) o.note(`No ${fam} LoRA for "${auto.missing}" found on Civitai or Hugging Face`);
+          // The user picked it: it is used, also when its file name does not say the subject.
+          if (loraAnswer?.pick && !auto.list.some((x) => x.loras?.some((l) => l.name === got.name))) {
+            const withIt = (x: import('./chatImages.js').PictureStyle) => (x.arch !== 'flux2' && familyOfStyle(x) === got.family ? { ...x, loras: [...(x.loras ?? []), { name: got.name, strength: 0.8 }] } : x);
+            auto = { ...auto, list: auto.list.map(withIt), ...(auto.style && { style: withIt(auto.style) }), triggers: [...new Set([...auto.triggers, ...got.triggers.slice(0, 2)])].filter(Boolean) };
+          }
+        }
+        if (loraOffer && o.askFirst) return auto;
       }
       // R85: every character the request names must end up with a LoRA or a reason. One whose installed LoRA is for
       // another family than the checkpoint that draws (Snorlax: Pony, on WAI Illustrious) gets one of the right family:
@@ -4493,16 +4548,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             let add: { name: string; triggers: string[] } | undefined = d.installed;
             if (add) o.note(add.name === d.lora ? `${d.subject}: adding its LoRA ${sh(add.name)} too (every named character gets its LoRA)` : `${d.subject} LoRA ${sh(d.lora)} is ${d.loraFamily} — using the installed ${d.family} one: ${sh(add.name)}`);
             else if (deps.downloadLora) {
-              o.note(`${d.subject} LoRA is ${d.loraFamily} — installing ${/^[aeiou]/i.test(d.family) ? 'an' : 'a'} ${d.family} one: looking on Civitai and Hugging Face (.safetensors only)…`);
-              const got = await deps.downloadLora(ownerId, { subject: d.subject, family: d.family, sfw, signal }).catch((e: Error) => {
-                o.note(`Could not get a ${d.family} LoRA for ${d.subject}: ${e.message}`, true);
-                return undefined;
-              });
-              if (got) {
-                o.note(`Installed LoRA ${sh(got.name)} for ${d.subject} (${(got.sizeBytes / 1024 ** 2).toFixed(0)} MB) from ${got.page}${got.triggers.length ? ` — trigger words: ${got.triggers.join(', ')}` : ''}`);
-                if (got.versionId || got.modelId) cardIds.set(got.name, { ...(got.versionId && { versionId: got.versionId }), ...(got.modelId && { modelId: got.modelId }) });
-                add = got;
-              }
+              o.note(`The installed ${d.subject} LoRA is ${d.loraFamily}; ${sh(firstStyle.model)} needs ${/^[aeiou]/i.test(d.family) ? 'an' : 'a'} ${d.family} one`);
+              add = await getLora(d.subject, d.family, o.note);
+              if (loraOffer && o.askFirst) return auto;
             }
             if (add) {
               const lora = add;
@@ -4513,6 +4561,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (signal.aborted) break;
             const other = checkpointFor(d.loraFamily, cat.checkpoints, { request, sfw });
             o.note(`No ${d.family} LoRA for ${d.subject} found — ${sh(firstStyle.model)} draws ${d.subject} without a LoRA (the installed ${sh(d.lora)} is ${d.loraFamily})`, true);
+            // R168: the user already chose to go on without, or gets the offer to download one.
+            if ((loraAnswer && !loraAnswer.pick) || loraOffer) continue;
             loraQuestion ??= {
               question: `There is no ${d.family} LoRA for ${d.subject}, so ${sh(firstStyle.model)} drew ${d.subject} without one. How do you want it?`,
               buttons: [...(other ? [`Use ${sh(other.name).replace(/\.(safetensors|ckpt)$/i, '')} with the ${d.subject} LoRA`] : []), `Keep ${sh(firstStyle.model).replace(/\.(safetensors|ckpt)$/i, '')} without a ${d.subject} LoRA`],
@@ -4961,7 +5011,20 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             // Every fitting installed model, best first: a model that fails is swapped for the next one by itself.
             // R79: every named character of the picture (the chat's established one first), never "Pok" or a scene.
             const subjects = pictureSubjects(text, `${subject} ${prompts.join(' ')}`);
-            const auto = await pickPictureStyle(`${subject} ${prompts.join(' ')} ${text}`.slice(0, 4000), { note, ...(picked && { given: picked, ...(givenWhy && { givenWhy }) }), ...(!base && subjects.length && { subjects }) });
+            const auto = await pickPictureStyle(`${subject} ${prompts.join(' ')} ${text}`.slice(0, 4000), { note, ...(picked && { given: picked, ...(givenWhy && { givenWhy }) }), ...(!base && subjects.length && { subjects }), askFirst: picturesOnlyAsk(workText) && !siteProjects.size });
+            if (loraOffer && !loraOffer.prompts) {
+              loraOffer = { ...loraOffer, request: `${subject}\n${text}`.trim().slice(0, 2000), prompts: prompts.slice(0, MAX_PICTURES) };
+              const q = { question: offerQuestion(loraOffer.subject, loraOffer.list), buttons: offerButtons(loraOffer.list) };
+              if (picturesOnlyAsk(workText) && !siteProjects.size) {
+                // R168: only pictures were asked for: the question comes before anything is drawn.
+                job.status = 'done';
+                job.detail = 'waiting for your choice of LoRA — nothing made yet';
+                bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'done', detail: job.detail });
+                return { text: `A LoRA for ${loraOffer.subject} was found online. Nothing is downloaded or made yet: the user is asked with buttons — stop now.`, event: { type: 'ask' as const, ...q } };
+              }
+              // Other work goes on; the question comes at the end.
+              loraQuestion ??= { ...q, question: `The pictures were made without a LoRA for ${loraOffer.subject}. ${q.question} Then I make them again with it.` };
+            }
             if (!picked) {
               picked = auto?.list[0] ?? auto?.style;
               triggers = auto?.triggers ?? [];
@@ -5417,7 +5480,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         problem: (t) => {
           const made = madeUpNumbers(t, plain);
           if (made.length) return `${made.join(', ')} is not in the facts`;
-          return verdictClash(t, known) ?? falseCheckClaim(t, checkNums.filter((n) => lastVerdicts.get(n)?.ok === undefined && !lastVerdicts.get(n)?.unsure));
+          return verdictClash(t, known) ?? falseCheckClaim(t, checkNums.filter((n) => lastVerdicts.get(n)?.ok === undefined && !lastVerdicts.get(n)?.unsure), checkNums.filter((n) => lastVerdicts.get(n)?.unsure));
         },
       });
       try {
@@ -5516,7 +5579,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     if (said) yield { type: 'say', text: said };
     // Continue of a picture turn whose prompts are all written: no model call, only the missing pictures are made.
     if (reusePrompts) {
-      answer = retry?.anyway
+      answer = retry?.go
+        ? loraAnswer?.pick
+          ? `Downloading the LoRA ${loraAnswer.pick.title}, then making the picture${reusePrompts.length > 1 ? 's' : ''} with it.`
+          : `Making the picture${reusePrompts.length > 1 ? 's' : ''} without a LoRA.`
+        : retry?.anyway
         ? `Making all ${reusePrompts.length} with the same settings, as you asked — each picture is still checked.`
         : retry
         ? `Trying again with another model or LoRA (not ${retry.models.map((m) => m.split('/').pop()).join(', ')}), with the same prompt${reusePrompts.length > 1 ? 's' : ''}.`
@@ -5673,7 +5740,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const wrote = ['write_file', 'append_file', 'replace_in_file', 'write_code'].reduce((n, k) => n + (ranOk.get(k) ?? 0), 0);
         return doneCheck({
           ...(picturesAsked && toolByName.has('make_pictures') && {
-            pictures: { want: countIn(workText), made: madeImages.length, unchecked: uncheckedPics.size, running: bgJobs.filter((j) => j.status === 'running').length },
+            pictures: { want: countIn(workText), made: madeImages.length, unchecked: uncheckedPics.size, unsure: [...lastVerdicts.values()].filter((v) => v.unsure && v.ok === undefined).length, running: bgJobs.filter((j) => j.status === 'running').length },
           }),
           ...(coding && !siteWork && (!siteProjects.size || wrote > 0) && toolByName.has('write_file') && { files: { written: wrote } }),
           ...(siteProjects.size > 0 && siteWork && { site: { built: wrote > 0 || siteProjects.size > 0, tested: (ranOk.get('test_site') ?? 0) > 0, problems: siteProblems } }),
@@ -6823,7 +6890,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             step,
             tried: tried.slice(-8),
             open: todo.open().map((i) => i.text),
-            unchecked: [...new Set([...turnVerdicts.keys(), ...turnMadeWith.keys()])].filter((n) => turnVerdicts.get(n)?.ok === undefined),
+            unchecked: [...new Set([...turnVerdicts.keys(), ...turnMadeWith.keys()])].filter((n) => turnVerdicts.get(n)?.ok === undefined && !turnVerdicts.get(n)?.unsure),
             siteFiles: siteFiles.text() || undefined,
           });
           stuckPlan = diag.plan;
@@ -7103,7 +7170,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       };
       const total = pictureInfo.wanted();
       const sum = pictureSummary(all, turnVerdicts, turnMadeWith, picJobs.reduce((a, j) => a + j.want, 0), { ...(total && { total, earlier: chatGood }) });
-      const notChecked = [...new Set([...turnVerdicts.keys(), ...turnMadeWith.keys()])].filter((n) => turnVerdicts.get(n)?.ok === undefined);
+      const open = [...new Set([...turnVerdicts.keys(), ...turnMadeWith.keys()])].filter((n) => turnVerdicts.get(n)?.ok === undefined);
+      const notSure = open.filter((n) => turnVerdicts.get(n)?.unsure);
+      const notChecked = open.filter((n) => !notSure.includes(n));
       // R39: a turn that made pictures tells what the finished jobs say, not what the model wrote while they ran ("Picture
       // 9 … is now being checked", "All 6" next to 13 pictures, "Waiting for picture generation"). R167: the AI writes it
       // again with the facts; its own text stays when it is true.
@@ -7113,9 +7182,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const plain = pictureDoneLine(all, turnVerdicts, { ...(total && { total, earlier: chatGood }) });
         const nGood = numbers.filter((n) => turnVerdicts.get(n)?.ok === true).length;
         const facts = [`The picture work of this message is finished. ${plain}`, ...numbers.map((n) => checkedLine(n, turnVerdicts.get(n))), ...(sum.text ? [`The app shows this under your answer (do not repeat it): ${sum.text}`] : []), 'The app shows the pictures and their checks as a card.'];
-        const counts = [0, numbers.length, nGood, all.good.length, all.replaced.length, notChecked.length, chatGood.length, chatGood.length + nGood, ...(total && total <= chatGood.length + nGood ? [total] : [])];
+        const counts = [0, numbers.length, nGood, all.good.length, all.replaced.length, notChecked.length, notSure.length, chatGood.length, chatGood.length + nGood, ...(total && total <= chatGood.length + nGood ? [total] : [])];
         const problem = (t: string) =>
-          dropStaleProgress(t) !== t.trim() ? 'it says the pictures are still being made or checked, but that is finished' : verdictClash(t, turnVerdicts) ?? falseCheckClaim(t, notChecked) ?? (only ? countClash(t, counts) : undefined);
+          dropStaleProgress(t) !== t.trim() ? 'it says the pictures are still being made or checked, but that is finished' : verdictClash(t, turnVerdicts) ?? falseCheckClaim(t, notChecked, notSure) ?? (only ? countClash(t, counts) : undefined);
         const now = yield* say({ model, facts, plain, problem, wrote: answer });
         if (now !== answer) {
           answer = now;
@@ -7123,7 +7192,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'token', text: answer };
         }
       }
-      const claim = falseCheckClaim(answer, notChecked);
+      const claim = falseCheckClaim(answer, notChecked, notSure);
       const body = `${claim ? `⚠ ${claim}\n` : ''}${sum.text}`.trim();
       const line = body ? `${answer.trim() ? '\n\n' : ''}${body}` : '';
       answer += line;
@@ -7219,7 +7288,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const job = (async () => {
           // R79: every named character (the chat's established one first): own LoRA and own references each.
           const subjects = pictureSubjects(request, prompts.join(' '));
-          const auto = await pickPictureStyle(`${request}\n${prompts.join('\n')}`.slice(0, 4000), { reference: !!pictures[0], note, ...(subjects.length && { subjects }) });
+          const auto = await pickPictureStyle(`${request}\n${prompts.join('\n')}`.slice(0, 4000), { reference: !!pictures[0], note, askFirst: true, ...(subjects.length && { subjects }) });
+          // R168: a LoRA was found online: the user is asked before anything is downloaded or drawn.
+          if (loraOffer) return;
+          if (loraFailed) {
+            const line = `\n\nThe LoRA ${loraFailed} could not be installed, so I go on without it.`;
+            answer += line;
+            push({ type: 'token', text: line });
+          }
           const subject = request.slice(0, 600);
           // R24: a named character's references are fetched (or read before) before its first picture, as in make_pictures.
           // R75: a capitalized common word ("Side view of snorlax") is no name; a lower-case name the fitting LoRA has counts.
@@ -7234,9 +7310,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // "Try another model or LoRA": the models of the last try go to the end of the line.
           // R54: by model AND LoRAs when the last try says which sets it used (the same model with another LoRA is another try).
           const usedBefore = (c: import('./chatImages.js').PictureStyle) => (retry?.styles?.length ? retry.styles.includes(styleKey(c)) : !!retry?.models.includes(c.model));
-          const list = auto?.list && retry && !retry.anyway ? [...auto.list.filter((c) => !usedBefore(c)), ...auto.list.filter(usedBefore)] : auto?.list;
+          const list = auto?.list && retry && !retry.anyway && !retry.go ? [...auto.list.filter((c) => !usedBefore(c)), ...auto.list.filter(usedBefore)] : auto?.list;
           // R54: say which model/LoRA it switches to (the button promised another one; the user saw no change).
-          if (retry && !retry.anyway) {
+          if (retry && !retry.anyway && !retry.go) {
             const next = list?.find((c) => !usedBefore(c));
             const line = next
               ? `\n\nSwitching to ${recipeLabel(next)} (the last try used ${retry.models.map((m) => recipeLabel({ model: m })).join(', ')}).`
@@ -7248,14 +7324,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // R78: never over the model the user named, nor over their 👍 model (asked → liked → kept → auto).
           const choice = await turnChoice();
           const keepOk = choice.use === 'kept' || (choice.use === 'asked' && sameModel(choice.asked, keptRecipe?.model));
-          const keep = !retry && keptRecipe && keepOk && !ASKS_STYLE_SWITCH.test(request) ? styleOfRecipe(keptRecipe) : undefined;
+          const keep = (!retry || retry.go) && !loraAnswer?.pick && keptRecipe && keepOk && !ASKS_STYLE_SWITCH.test(request) ? styleOfRecipe(keptRecipe) : undefined;
           if (keep) note(`Keeping the look of the pictures before: ${recipeLabel(keptRecipe!)}`);
           const guarded = guardCreature(keep ?? list?.[0] ?? auto?.style, subject, prompts, sfw);
           const r = (result = await runPictures({
             prompts: guarded.prompts,
             style: guarded.style,
             ...(list && !keep && { candidates: list }),
-            ...(retry && !retry.anyway && { avoid: retry.models, ...(retry.styles?.length && { avoidStyles: retry.styles }) }),
+            ...(retry && !retry.anyway && !retry.go && { avoid: retry.models, ...(retry.styles?.length && { avoidStyles: retry.styles }) }),
             ...(retry?.anyway && { skipTest: true }),
             triggers: auto?.triggers ?? [],
             subject,
@@ -7299,7 +7375,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'tool', name: label, status: 'error', detail: (failure as Error).message };
           throw failure;
         }
-        yield { type: 'tool', name: label, status: 'done' };
+        yield { type: 'tool', name: label, status: 'done', ...(loraOffer && { detail: 'waiting for your choice of LoRA — nothing made yet' }) };
+        if (loraOffer) {
+          // The prompts are kept with the offer, not in the text (a text with prompts and no pictures looks cut off).
+          loraOffer = { ...loraOffer, request: request.slice(0, 2000), prompts: prompts.slice(0, MAX_PICTURES) };
+          loraQuestion = { question: offerQuestion(loraOffer.subject, loraOffer.list), buttons: offerButtons(loraOffer.list) };
+          answer = '';
+          yield { type: 'redo', note: '' };
+        }
         // The outcome in plain words (none/only N passed, a model switch); each picture's score and verdict is the
         // gallery card under the pictures (R50), and the closing after it names the best one (R51).
         if (result) {
@@ -7405,7 +7488,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         ...(madeImages.length && { images: madeImages.map((i) => i.path) }),
         createdAt: new Date().toISOString(),
         meta: { model, level, ...(doneLine && { doneCheck: doneLine }), ...(verified !== undefined && { verified }), ...(stats && { stats }), ...(pictureRetry && { pictureRetry }), ...(stuckPlan && stuckButtons && { stuckPlan }),
-          ...(stuckButtons ? { buttons: stuckButtons, stuck: true } : askedUser && { buttons: askedUser.buttons.length ? askedUser.buttons : ['Yes, go ahead'], askedFor: text.slice(0, 6000), ...(offer?.choices && !madeImages.length && { pictureChoices: offer.choices }) }) },
+          ...(stuckButtons ? { buttons: stuckButtons, stuck: true } : askedUser && { buttons: askedUser.buttons.length ? askedUser.buttons : ['Yes, go ahead'], askedFor: text.slice(0, 6000), ...(offer?.choices && !madeImages.length && { pictureChoices: offer.choices }), ...(loraOffer?.prompts && askedUser.buttons.includes(NO_LORA_BUTTON) && { loraOffer: { subject: loraOffer.subject, request: loraOffer.request ?? '', prompts: loraOffer.prompts, list: loraOffer.list.map((c) => ({ ...c })) } }) }) },
       },
     };
     // Finished: a later retry of this message starts fresh.

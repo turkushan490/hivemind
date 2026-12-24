@@ -254,7 +254,7 @@ describe('R150 — in a real turn (fake models)', () => {
     };
     const imageCatalog: ChatAgentDeps['imageCatalog'] = async () => ({ checkpoints: [WAI], loras: [{ name: 'HiveMind/Gengar_Illustrious.safetensors', family: 'illustrious', triggers: ['gengar'] }] });
     const evs: ChatEvent[] = [];
-    for await (const ev of chatAgentTurn({ ownerId: 'u1', chat, history: [], message: msg('Make a picture of Nidoking, the pokemon, on a beach, anime style'), attachments: [], signal: new AbortController().signal }, { settings: () => SETTINGS, stream, makeImages, imageCatalog, downloadLora }))
+    for await (const ev of chatAgentTurn({ ownerId: 'u1', chat, history: [msg("If there is no LoRA for something, download one")], message: msg("Make a picture of Nidoking, the pokemon, on a beach, anime style"), attachments: [], signal: new AbortController().signal }, { settings: () => SETTINGS, stream, makeImages, imageCatalog, downloadLora }))
       evs.push(ev);
     expect(net.posted(), JSON.stringify(evs.filter((e) => e.type === 'watch'))).toEqual([5011]);
     expect(styles.length).toBeGreaterThan(0);

@@ -130,6 +130,18 @@ describe('R151 timed runs', () => {
     expect(m.getBench().resume).toBeUndefined();
   });
 
+  it('R168: "Run now anyway" on a waiting run starts it at once and it stops following the times', async () => {
+    cur = local(22, 14);
+    const m = await boot();
+    await m.startBench(user, opts());
+    await m.continueBench(user);
+    expect(m.getBench()).toMatchObject({ status: 'paused', pausedBy: 'window' }); // a plain Continue still waits
+    await m.continueBench(user, true);
+    await vi.waitFor(() => expect(m.getBench().status).toBe('done'));
+    expect(hooks.calls).toEqual([...rep(A), ...rep(B)]);
+    expect(m.getBench().timed).toBeFalsy();
+  });
+
   it('Start now ignores the window', async () => {
     cur = local(22, 14);
     const m = await boot();

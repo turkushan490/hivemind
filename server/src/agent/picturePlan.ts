@@ -490,7 +490,7 @@ export function sentenceStartNames(request: string): string[] {
 }
 
 function namesIn(request: string): { name: string; start: boolean }[] {
-  const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|Oké|Okey|Oke|Continue|Retry|Stop|Sure|Thanks|Thank|Sorry|Wait|Send|Find|Search|Try|Keep|Doe|Ga|Ja|Nee|Probeer|Zoek|Stuur|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No|Check|Online|ComfyUI|Comfy|LoRA|Lora|Loras|LoRAs|WAI|Wai|Flux|FLUX|Illustrious|Pony|SDXL|Ask|Hey|If|Tell|Website|Site|NSFW|SFW|Nude|Naked|Sexy|Hentai|Lewd|Erotic|Explicit|Uncensored|Realistic|Photorealistic|Photo|Anime|Cartoon|Picture|Pictures|Image|Images|Generate|Render|Paint|Cute|Another|Again|More)$/i;
+  const skip = /^(I|I'm|I'll|Make|Please|Can|Could|Hey|Okay|Ok|Oké|Okey|Oke|Continue|Retry|Stop|Sure|Thanks|Thank|Sorry|Wait|Send|Find|Search|Download|Install|Get|Grab|Fetch|Try|Keep|Doe|Ga|Ja|Nee|Probeer|Zoek|Stuur|The|This|That|These|Those|Draw|Create|Give|Show|Use|And|But|So|Also|Then|Now|Yes|No|Check|Online|ComfyUI|Comfy|LoRA|Lora|Loras|LoRAs|WAI|Wai|Flux|FLUX|Illustrious|Pony|SDXL|Ask|Hey|If|Tell|Website|Site|NSFW|SFW|Nude|Naked|Sexy|Hentai|Lewd|Erotic|Explicit|Uncensored|Realistic|Photorealistic|Photo|Anime|Cartoon|Picture|Pictures|Image|Images|Generate|Render|Paint|Cute|Another|Again|More)$/i;
   // R78: a contraction is a plain word ("We've", "I'd", "Let's", "Don't"): "We've" became the character of a Snorlax.
   const plain = (w: string) => w.toLowerCase().replace(/['’]s$/, '');
   const common = (w: string) => skip.test(w) || /['’](?:ve|d|ll|re|m|t)$/i.test(w) || STOP.has(plain(w)) || NOT_A_NAME.has(plain(w));
@@ -534,6 +534,9 @@ export interface JobPicture {
 export interface Verdict {
   ok?: boolean;
   problems: string[];
+  /** R168: checked, but the check is not sure (with `details`: about what). */
+  unsure?: true;
+  details?: string;
 }
 
 export interface PictureJobDeps {
@@ -834,7 +837,9 @@ export async function runPictureJob(
         d.note(
           v.ok === true
             ? `The test picture (picture ${pic.n}) passed${t > 1 ? ` on try ${t}` : ''} — making the other ${want - 1} with these settings`
-            : `The test picture (picture ${pic.n}) could NOT be checked — making the other ${want - 1} unchecked; you are asked about the check at the end`,
+            : v.unsure
+              ? `The check is not sure about the test picture (picture ${pic.n}): ${(v.details ?? v.problems[0] ?? 'it could not tell').replace(/^not sure:\s*/i, '')} — making the other ${want - 1} with these settings`
+              : `The test picture (picture ${pic.n}) could NOT be checked — making the other ${want - 1} unchecked; you are asked about the check at the end`,
           v.ok !== true,
         );
         break;

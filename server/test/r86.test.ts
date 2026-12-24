@@ -21,9 +21,9 @@ const SETTINGS: ChatModelSettings = {
 const at = new Date().toISOString();
 const chat = (id: string): Chat => ({ id, title: 't', lock: 'unlocked', preset: 'agent', attachments: [], artifacts: [], createdAt: at, updatedAt: at });
 const user = (text: string): ChatTurnMessage => ({ id: `u-${Math.random()}`, role: 'user', text, createdAt: at });
-async function run(id: string, text: string, d: Partial<ChatAgentDeps>): Promise<ChatEvent[]> {
+async function run(id: string, text: string, d: Partial<ChatAgentDeps>, history: ChatTurnMessage[] = []): Promise<ChatEvent[]> {
   const out: ChatEvent[] = [];
-  for await (const e of chatAgentTurn({ ownerId: 'u1', chat: chat(id), history: [], message: user(text), attachments: [{ kind: 'mode', id: 'normal', name: 'Normal' }], signal: new AbortController().signal }, { settings: () => SETTINGS, stream: d.stream!, ...d } as ChatAgentDeps)) out.push(e);
+  for await (const e of chatAgentTurn({ ownerId: 'u1', chat: chat(id), history, message: user(text), attachments: [{ kind: 'mode', id: 'normal', name: 'Normal' }], signal: new AbortController().signal }, { settings: () => SETTINGS, stream: d.stream!, ...d } as ChatAgentDeps)) out.push(e);
   return out;
 }
 const notes = (evs: ChatEvent[]) => evs.filter((e): e is Extract<ChatEvent, { type: 'watch' }> => e.type === 'watch').map((e) => e.note);
@@ -219,7 +219,7 @@ describe('R85 — a character LoRA of another family is replaced, never just dro
     expect(droppedCharacters({ request: req, loras: [SNORLAX_PONY], model: PONY, used: [SNORLAX_PONY.name] })).toEqual([]);
   });
 
-  function pictureTurn(id: string, downloadLora?: ChatAgentDeps['downloadLora']) {
+  function pictureTurn(id: string, downloadLora?: ChatAgentDeps['downloadLora'], history: ChatTurnMessage[] = []) {
     const styles: { model: string; loras?: { name: string }[] }[] = [];
     const stream: ChatAgentDeps['stream'] = async function* (_o, modelId) {
       yield { type: 'token', text: modelId === 'p/plan' ? '{"level":"normal","action":"images","count":1,"why":"pictures"}' : '```prompt\nsophocles and snorlax at the beach\n```' };
@@ -230,15 +230,15 @@ describe('R85 — a character LoRA of another family is replaced, never just dro
       o.prompts.forEach((pr, i) => o.onImage({ path: `chats/${id}/picture-${i + 1}.png`, name: 'x.png', prompt: pr }));
     };
     const imageCatalog: ChatAgentDeps['imageCatalog'] = async () => ({ checkpoints: [PONY, WAI], loras: [SNORLAX_PONY, SOPHOCLES_IL] });
-    return { styles, run: () => run(id, 'sophocles and snorlax at the beach, with wai', { stream, makeImages, imageCatalog, ...(downloadLora && { downloadLora }) }) };
+    return { styles, run: () => run(id, 'sophocles and snorlax at the beach, with wai', { stream, makeImages, imageCatalog, ...(downloadLora && { downloadLora }) }, history) };
   }
 
   it('installs an Illustrious Snorlax LoRA and draws with both, saying so', async () => {
     const asked: string[] = [];
-    const t = pictureTurn('r85a', async (_u, o) => (asked.push(`${o.subject}/${o.family}`), { name: 'char/snorlax_il.safetensors', page: 'https://civitai.com/models/1', sizeBytes: 2 ** 20 * 200, triggers: ['snorlax'], family: 'illustrious', source: 'civitai' }));
+    const t = pictureTurn('r85a', async (_u, o) => (asked.push(`${o.subject}/${o.family}`), { name: 'char/snorlax_il.safetensors', page: 'https://civitai.com/models/1', sizeBytes: 2 ** 20 * 200, triggers: ['snorlax'], family: 'illustrious', source: 'civitai' }), [{ id: 'u0', role: 'user', text: 'If a LoRA is missing, download one', createdAt: '2026-12-11T00:00:00.000Z' }]);
     const evs = await t.run();
     expect(asked).toEqual(['Snorlax/illustrious']);
-    expect(notes(evs).some((n) => /Snorlax LoRA is pony — installing an? illustrious one/.test(n))).toBe(true);
+    expect(notes(evs).some((n) => /installed Snorlax LoRA is pony; .* needs an illustrious one/.test(n))).toBe(true);
     expect(t.styles[0].model).toBe(WAI);
     expect((t.styles[0].loras ?? []).map((l) => l.name)).toEqual(expect.arrayContaining([SOPHOCLES_IL.name, 'char/snorlax_il.safetensors']));
   });

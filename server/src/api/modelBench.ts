@@ -53,8 +53,9 @@ export function modelBenchRoutes(app: FastifyInstance) {
     );
     return { comfy, hostCmd: HOST_NET_CMD };
   });
-  // R105: pause after the current test; continue with the models left (also after a restart).
+  // R105: pause after the current test; continue with the models left (also after a restart). R168: {now: true} = "Run
+  // now anyway": it no longer waits for the test times.
   app.post('/api/models/bench/pause', { preHandler: requireUser }, async () => pauseBench());
-  app.post('/api/models/bench/continue', { preHandler: requireUser }, async (req) => continueBench(req.user!));
+  app.post('/api/models/bench/continue', { preHandler: requireUser }, async (req) => continueBench(req.user!, ((req.body ?? {}) as { now?: unknown }).now === true));
   app.post('/api/models/bench/stop', { preHandler: requireUser }, async () => stopBench());
 }

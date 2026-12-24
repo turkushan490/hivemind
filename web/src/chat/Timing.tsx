@@ -1,7 +1,7 @@
 // How long each step of a chat turn took (from the times the server stamps on its events), a running timer for the
 // step in progress, the turn's timing summary, and a picture's verdict under the picture.
 import type { ChatEvent, PictureVerdictEvent, TurnTiming } from '@hivemind/shared';
-import { fmtDuration, laneOf } from '@hivemind/shared';
+import { fmtDuration, isUnsure, laneOf } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
 import { elapsedSince } from './turnLife';
 
@@ -74,7 +74,7 @@ export function TimingSummary({ timing }: { timing: TurnTiming }) {
 export function VerdictLine({ v }: { v: PictureVerdictEvent }) {
   const mark = v.disagree ? '?' : v.ok === true ? '✓' : v.ok === false ? '✗' : '?';
   const tone = v.disagree || v.ok === undefined ? 'text-amber-300' : v.ok ? 'text-emerald-300' : 'text-red-300';
-  const word = v.disagree ? 'doubt' : v.ok === true ? 'good' : v.ok === false ? 'wrong' : 'not checked';
+  const word = v.disagree ? 'doubt' : v.ok === true ? 'good' : v.ok === false ? 'wrong' : isUnsure(v) ? 'not sure' : 'not checked';
   return (
     <div className={`px-1 py-0.5 text-left text-[10px] leading-snug ${tone}`} title={v.seen ? `The checker sees: ${v.seen}` : undefined}>
       <span className="font-semibold">

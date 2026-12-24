@@ -780,6 +780,17 @@ describe('chat agent — tools', () => {
     expect(notes.some((n) => /Used all \d+ tool steps/.test(n))).toBe(false);
     expect(m.reqs.some((r) => r.messages.some((x) => /used all your tool steps/.test(String(x.content))))).toBe(false);
   });
+  it('the work card gets the to-do list with its states; lines that repeat it are marked', async () => {
+    const list = (s: string) => [{ name: 'todo', arguments: `{"items":[{"text":"Write it","status":"${s}"}]}` }];
+    const m = toolModel([list('doing'), [{ name: 'write_file', arguments: '{"project":"p","path":"a.html","content":"x"}' }], list('done')]);
+    const evs = await turn('build a big site', deps({ stream: m.stream, tools: () => projectTools([]) }));
+    const plans = evs.flatMap((e) => (e.type === 'plan' && e.own ? [e.steps] : []));
+    expect(plans[0]).toEqual([{ text: 'Write it', status: 'doing' }]);
+    expect(plans.at(-1)).toEqual([{ text: 'Write it', status: 'done' }]);
+    const says = evs.flatMap((e) => (e.type === 'say' ? [e] : []));
+    expect(says.find((e) => e.text.startsWith('My to-do list'))?.of).toBe('plan');
+    expect(says.find((e) => e.text.startsWith('Writing a.html'))?.of).toBe('tool');
+  });
   it('watchdog: a step that gives nothing back is stopped and tried again in small steps', async () => {
     let n = 0;
     const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req, signal) {

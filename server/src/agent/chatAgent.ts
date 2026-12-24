@@ -2267,9 +2267,12 @@ export function creativeAsk(o: {
   return undefined;
 }
 
+/** The steps the user is told before the work starts: the planner's, or the separate tasks. */
+const planSteps = (plan: Plan): string[] => (plan.steps?.length ? plan.steps : (plan.tasks?.length ?? 0) >= 2 ? plan.tasks! : []);
+
 /** The plan said before building: "I'm going to: 1) … 2) … 3) …". */
 export function planLine(plan: Plan): string | undefined {
-  const steps = plan.steps?.length ? plan.steps : (plan.tasks?.length ?? 0) >= 2 ? plan.tasks! : [];
+  const steps = planSteps(plan);
   if (!steps.length) return undefined;
   return `I'm going to: ${steps.map((x, i) => `${i + 1}) ${x.replace(/[.\s]+$/, '')}`).join(' ')}`;
 }
@@ -5581,7 +5584,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // Say the plan before building (tool work only, not on a Continue: that one says what is left).
     const said = tools.length && !cont ? planLine(plan) : undefined;
-    if (said) yield { type: 'say', text: said };
+    if (said) {
+      yield { type: 'say', text: said, of: 'plan' };
+      yield { type: 'plan', steps: planSteps(plan).map((x) => ({ text: x, status: 'todo' })) };
+    }
     // Continue of a picture turn whose prompts are all written: no model call, only the missing pictures are made.
     if (reusePrompts) {
       answer = retry?.go
@@ -6767,7 +6773,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             began.set(j, Date.now());
             yield { type: 'tool', name: j.name, status: 'start', at: Date.now(), asked: askedLine(j.args) };
             const say = progressLine(j.c.name, j.args, 'start', { pictures: chatPictures.length });
-            if (say) yield { type: 'say', text: say };
+            if (say) yield { type: 'say', text: say, of: 'tool' };
           }
           const all = await Promise.all(runnable.map(runOne));
           runnable.forEach((j, i) => outcomes.set(j, all[i]));
@@ -6785,7 +6791,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               began.set(j, Date.now());
               yield { type: 'tool', name: j.name, status: 'start', at: Date.now(), asked: askedLine(j.args) };
               const say = progressLine(j.c.name, j.args, 'start', { pictures: chatPictures.length });
-              if (say) yield { type: 'say', text: say };
+              if (say) yield { type: 'say', text: say, of: 'tool' };
             }
             const o = outcomes.get(j) ?? (await runOne(j));
             if (o.ok) {
@@ -6808,12 +6814,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               keep();
               yield { type: 'tool', name: j.name, status: o.r.failed ? 'error' : 'done', detail: o.r.failed ? o.r.text.slice(0, 1800) : stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }), ...timeOf(j) };
               const said = progressLine(j.c.name, j.args, 'done', { pictures: chatPictures.length });
-              if (said) yield { type: 'say', text: said };
+              if (said) yield { type: 'say', text: said, of: 'tool' };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
               // R150: a tool that offers choices (find_lora's candidates) ends the turn with that question and its buttons.
               if (o.r.event?.type === 'ask' && !input.job) askedUser ??= { question: o.r.event.question, buttons: o.r.event.buttons };
               else if (o.r.event) yield o.r.event;
-              for (const line of todo.take()) yield { type: 'say', text: line };
+              for (const line of todo.take()) yield { type: 'say', text: line, of: 'plan' };
+              if (j.c.name === 'todo' && todo.items.length) yield { type: 'plan', steps: todo.items.map((x) => ({ ...x })), own: true };
               failsInRow = 0;
               tried.push(`${j.c.name}${typeof j.args.path === 'string' ? ` ${j.args.path}` : ''}${typeof j.args.picture === 'number' ? ` (picture ${j.args.picture})` : ''}`);
               did.push(`${tried[tried.length - 1]}: ${o.r.text.replace(/\s+/g, ' ').trim().slice(0, 90)}`);

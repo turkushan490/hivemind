@@ -428,7 +428,11 @@ export type ChatEvent = (
   /** R82: the supervisor's verdict before the turn ends ("✓ done (4/4 pictures)" / "missing … → asked the agent …"). */
   | { type: 'supervisor'; ok: boolean; note: string; model?: string; ms?: number }
   /** A short line the agent tells the user while it works: its plan before building, and progress as parts start/finish. */
-  | { type: 'say'; text: string }
+  /** of: the line repeats what the work card shows already (the plan, a tool's row), so the page does not show it twice. */
+  | { type: 'say'; text: string; of?: 'plan' | 'tool' }
+  /** The numbered steps of the work card, whole each time: the planner's plan first, then the agent's own to-do list
+   *  (own: true — only that one keeps states). */
+  | { type: 'plan'; steps: { text: string; status: 'todo' | 'doing' | 'done' | 'dropped' }[]; own?: true }
   /** R154: a graphics card dropped out (or runs too hot) at the start of a turn: a warning card that names it. */
   | { type: 'gpu'; level: 'gone' | 'hot'; card: string; since?: number; temp?: number; why?: string }
   /** R157: a 3D model made with make_3d_model: the card with its preview, size, parts and downloads. */

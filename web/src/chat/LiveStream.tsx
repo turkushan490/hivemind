@@ -1,4 +1,4 @@
-// R164: follow the AI while it works — the "What it is doing now" box (one tab per stream that types: the main agent,
+// R164: follow the AI while it works — the "What it types now" box (in the work card) (one tab per stream that types: the main agent,
 // each job, each helper) and the live content of a step that is opened (its code, its helper's text, its job's log).
 // Live text is drawn as plain text, one element per piece (no markdown): a long stream stays smooth.
 import type { ChatEvent } from '@hivemind/shared';
@@ -93,7 +93,7 @@ export function LastSign({ last, now, quietSince }: { last?: { what: string; at:
 }
 
 /**
- * "What it is doing now": under the status line while a turn runs — the newest lines of the stream that writes, one
+ * "What it types now": in the work card while a turn runs — the newest lines of the stream that writes, one
  * tab per stream (a dot on the ones writing now). Collapsible; the choice is remembered.
  */
 export function LiveNowBox({ events, now, status }: { events: ChatEvent[]; now: number; /** The status line shown above the box: not said again in it. */ status?: string }) {
@@ -129,7 +129,7 @@ export function LiveNowBox({ events, now, status }: { events: ChatEvent[]; now: 
           <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-50" />
           <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
         </span>
-        <span className="font-medium">What it is doing now</span>
+        <span className="font-medium">What it types now</span>
         {!open && shown && <span className="min-w-0 truncate text-slate-500">· {shown.name}</span>}
         <span className="ml-auto text-[10px] text-slate-500">{open ? '▾' : '▸'}</span>
       </button>

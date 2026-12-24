@@ -1,9 +1,6 @@
 import type { AgentPhase, ChatEvent } from '@hivemind/shared';
 import { CHAT_MODES } from '@hivemind/shared';
-import { fmtDuration } from '@hivemind/shared';
 import { useEffect, useRef, useState } from 'react';
-import { StepTime, stepTimes } from './Timing';
-import { StepLive, type StepRef } from './LiveStream';
 
 const PHASE: Record<AgentPhase, { label: string; tone: string }> = {
   planning: { label: 'Reading your message', tone: 'text-sky-300' },
@@ -25,16 +22,14 @@ const clock = (ms: number) => {
 const shortModel = (m: string) => m.split('/').slice(1).join('/') || m;
 
 /**
- * The right-hand "Agent" panel: whether the agent is working, what it is doing right now (phase, step, the words it is
- * writing), how full its memory is, which skills and tools it uses, its background jobs and what the watchdog saw.
+ * The right-hand "Agent" panel: whether the agent is working, its phase and step, the model, how full its memory is and
+ * the skills it uses. What it does (steps, tool calls, live text, watchdog) is in the turn's work card, not here again.
  */
 export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; skills: string[] }) {
   const active = !!events;
   const started = useRef<number>(Date.now());
   const lastChange = useRef<{ n: number; at: number }>({ n: 0, at: Date.now() });
   const [now, setNow] = useState(Date.now());
-  // R164: the tool or job row that is open (the same content as its step in the chat: asked, typed, its log).
-  const [open, setOpen] = useState<string | null>(null);
   useEffect(() => {
     if (!active) return;
     started.current = Date.now();
@@ -58,45 +53,14 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
 
   const rev = [...events].reverse();
   const where = rev.find((e) => e.type === 'agent') as Extract<ChatEvent, { type: 'agent' }> | undefined;
-  const status = rev.find((e) => e.type === 'status') as Extract<ChatEvent, { type: 'status' }> | undefined;
   const model = rev.find((e) => e.type === 'model') as Extract<ChatEvent, { type: 'model' }> | undefined;
   const phase = PHASE[where?.phase ?? 'planning'];
-  // What it is writing right now: the newest answer words, or its thinking when it only thinks.
-  const lastTool = events.map((e) => e.type).lastIndexOf('tool');
-  const since = events.slice(lastTool + 1);
-  const writing = since.filter((e) => e.type === 'token').map((e) => (e as { text: string }).text).join('');
-  const thinking = since.filter((e) => e.type === 'thinking').map((e) => (e as { text: string }).text).join('');
-  const tail = (writing.trim() ? writing : thinking).slice(-420);
-  // Tools: the newest state of each, newest first.
-  const tools = new Map<string, { status: string; detail?: string; link?: string; start?: number; end?: number; asked?: string }>();
-  for (const e of events)
-    if (e.type === 'tool')
-      tools.set(e.name, {
-        status: e.status,
-        detail: e.detail,
-        link: e.link ?? tools.get(e.name)?.link,
-        start: e.status === 'start' ? e.at : (e.startedAt ?? tools.get(e.name)?.start),
-        end: e.status === 'start' ? undefined : (e.endedAt ?? e.at),
-        asked: e.asked ?? tools.get(e.name)?.asked,
-      });
-  const times = stepTimes(events);
-  const jobStart = new Map<string, number>();
-  for (const e of events) if (e.type === 'job' && e.at !== undefined && !jobStart.has(e.id)) jobStart.set(e.id, e.at);
-  const toolList = [...tools.entries()].reverse();
-  const running = toolList.filter(([, t]) => t.status === 'start').length;
-  const jobs = new Map<string, Extract<ChatEvent, { type: 'job' }>>();
-  for (const e of events) if (e.type === 'job') jobs.set(e.id, e);
-  const watch = events.filter((e) => e.type === 'watch') as Extract<ChatEvent, { type: 'watch' }>[];
+  const calls = events.filter((e) => e.type === 'tool' && e.status === 'start').length;
+  const jobs = new Set(events.flatMap((e) => (e.type === 'job' ? [e.id] : []))).size;
   const inUse = where?.skills?.length ? where.skills : skills;
   const quiet = now - lastChange.current.at;
   const ctx = where?.ctxUsed && where.ctxSize ? Math.min(100, Math.round((where.ctxUsed / where.ctxSize) * 100)) : undefined;
   const modeLabel = model?.mode ? CHAT_MODES.find((m) => m.id === model.mode)?.label : undefined;
-  const rowButton = (key: string, label: string) => ({
-    type: 'button' as const,
-    'aria-expanded': open === key,
-    title: `${label} — click to see what it was asked and what it typed`,
-    onClick: () => setOpen(open === key ? null : key),
-  });
 
   return (
     <div className="space-y-2 text-xs">
@@ -112,31 +76,19 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
         <div className={`mt-1 font-medium ${phase.tone}`}>
           {phase.label}
           {where?.step ? ` · step ${where.step}${where.maxSteps ? ` of ${where.maxSteps}` : ''}` : ''}
-          {running > 1 ? ` · ${running} tools at once` : ''}
         </div>
         {model && (
           <div className="mt-0.5 truncate text-slate-400" title={model.reason}>
             ◆ {shortModel(model.model)} {modeLabel ? `· ${modeLabel}` : ''} ({model.level})
           </div>
         )}
-        {status && (
-          <div className="mt-1 text-slate-300">
-            {status.text}
-            {status.at !== undefined && <span className="tabular-nums text-slate-500"> · ⏱ {fmtDuration(now - status.at)}</span>}
+        {(calls > 0 || jobs > 0) && (
+          <div className="mt-0.5 text-slate-500">
+            {[calls && `${calls} tool call${calls === 1 ? '' : 's'}`, jobs && `${jobs} job${jobs === 1 ? '' : 's'}`].filter(Boolean).join(' · ')} — see the work card in the chat
           </div>
         )}
         {quiet > 60_000 && <div className="mt-1 text-amber-300">No new output for {clock(quiet)} — the watchdog steps in at 12 minutes.</div>}
       </div>
-
-      {tail && (
-        <div>
-          <div className="mb-0.5 text-[10px] uppercase tracking-wide text-slate-500">{writing.trim() ? 'Writing now' : 'Thinking now'}</div>
-          <pre className={`max-h-40 overflow-hidden whitespace-pre-wrap break-words rounded-md bg-[#0d1117] p-2 font-mono text-[11px] leading-snug ${writing.trim() ? 'text-slate-300' : 'italic text-violet-300/80'}`}>
-            …{tail}
-            <span className="animate-pulse">▍</span>
-          </pre>
-        </div>
-      )}
 
       {ctx !== undefined && (
         <div>
@@ -163,80 +115,6 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
           <p className="text-slate-500">No skills attached.</p>
         )}
       </div>
-
-      <div>
-        <div className="mb-0.5 text-[10px] uppercase tracking-wide text-slate-500">Tools ({toolList.length})</div>
-        {toolList.length ? (
-          <ul className="max-h-48 space-y-0.5 overflow-auto">
-            {toolList.slice(0, 30).map(([name, t]) => {
-              const key = `tool:${name}`;
-              const step: StepRef = { key, kind: 'tool', label: name, status: t.status, ...(t.detail && { detail: t.detail }), ...(t.asked && { asked: t.asked }), ...(t.start !== undefined && { start: t.start }), ...(t.end !== undefined && { end: t.end }) };
-              return (
-                <li key={name} className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className={t.status === 'start' ? 'animate-pulse text-indigo-300' : t.status === 'error' ? 'text-red-300' : 'text-emerald-300'}>
-                      {t.status === 'start' ? '●' : t.status === 'error' ? '✕' : '✓'}
-                    </span>
-                    <button {...rowButton(key, name)} className="min-w-0 truncate text-left text-slate-300 hover:text-white hover:underline">
-                      {name}
-                    </button>
-                    {t.link && (
-                      <a href={t.link} target="_blank" rel="noreferrer" className="shrink-0 text-[10px] text-indigo-300 hover:underline" title="Open what it made">
-                        ↗
-                      </a>
-                    )}
-                    {t.start !== undefined && (
-                      <span className="ml-auto shrink-0 tabular-nums text-[10px] text-slate-500">{t.end !== undefined ? fmtDuration(t.end - t.start) : `⏱ ${fmtDuration(now - t.start)}`}</span>
-                    )}
-                  </div>
-                  {open === key && <StepLive events={events} step={step} now={now} />}
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <p className="text-slate-500">None used yet.</p>
-        )}
-      </div>
-
-      {jobs.size > 0 && (
-        <div>
-          <div className="mb-0.5 text-[10px] uppercase tracking-wide text-slate-500">Background jobs</div>
-          <ul className="space-y-0.5">
-            {[...jobs.values()].map((j) => {
-              const key = `job:${j.id}`;
-              const start = j.startedAt ?? jobStart.get(j.id);
-              const end = j.status === 'running' ? undefined : (j.endedAt ?? j.at);
-              const step: StepRef = { key, kind: 'job', label: j.name, status: j.status, ...(j.detail && { detail: j.detail }), ...(start !== undefined && { start }), ...(end !== undefined && { end }) };
-              return (
-                <li key={j.id} className={`min-w-0 space-y-1 ${j.status === 'running' ? 'text-pink-200' : j.status === 'error' ? 'text-red-300' : 'text-emerald-300'}`}>
-                  <button {...rowButton(key, j.name)} className="min-w-0 break-words text-left hover:underline">
-                    {j.status === 'running' ? <span className="animate-pulse">● </span> : j.status === 'error' ? '✕ ' : '✓ '}
-                    {/^Job \d+: /.test(j.name) ? '🔀' : '🖼'} {j.name}
-                    {j.detail ? <span className="text-slate-500"> — {j.detail}</span> : null}
-                  </button>
-                  <StepTime start={start} end={end} running={j.status === 'running'} now={now} />
-                  {open === key && <StepLive events={events} step={step} now={now} />}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
-
-      {watch.length > 0 && (
-        <div>
-          <div className="mb-0.5 text-[10px] uppercase tracking-wide text-slate-500">Watchdog</div>
-          <ul className="space-y-0.5">
-            {watch.slice(-5).map((w, i) => (
-              <li key={i} className={w.level === 'warn' ? 'text-amber-300' : 'text-sky-300/80'}>
-                👁 {w.note}
-                {times.get(w) && <StepTime start={times.get(w)!.start} end={times.get(w)!.end} running now={now} />}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
     </div>
   );
 }

@@ -5,13 +5,15 @@ import { SkillCard } from './SkillCard';
 import { RateAnswer, type OnRate } from './RateAnswer';
 import { useState } from 'react';
 import { AnswerView, fileUrl, rawFile } from '../components/AnswerView';
-import { StepTime, stepTimes, stepTimeText, TimingSummary, useNow } from './Timing';
+import { TimingSummary, useNow } from './Timing';
 import { LinkText } from '../components/LinkText';
 import { GpuTurnCard, PlaceTag } from './GpuAlert';
 import { isLegacyGpuLine, turnGpu } from './gpuNotice';
 import { Model3dCard } from './Model3dCard';
 import { turnModels } from './model3d';
-import { LiveNowBox, StepLive, writingStep } from './LiveStream';
+import { writingStep } from './LiveStream';
+import { toolKey } from './live';
+import { WorkCard, type CardNotice } from './WorkCard';
 
 /** Collapses a turn's event stream into what the page shows. */
 interface Shaped {
@@ -94,8 +96,11 @@ export function shape(events: ChatEvent[]): Shaped {
       case 'tool': {
         const made = ev.status === 'done' ? rawFile(ev.link) : undefined;
         if (made) s.files = [...s.files.filter((f) => f.path !== made.path), made];
-        const key = `tool:${ev.name}`;
-        const c = chipAt(key);
+        // Every call has its own row: a call that starts while there is one with this name is the next one; an end
+        // belongs to the oldest one still running.
+        const same = s.chips.filter((x) => x.kind === 'tool' && x.label === ev.name);
+        const key = toolKey(ev.name, same.length + 1);
+        const c = ev.status === 'start' ? undefined : (same.find((x) => x.status === 'start') ?? same.at(-1));
         const start = ev.status === 'start' ? ev.at : (ev.startedAt ?? c?.start);
         const end = ev.status === 'start' ? undefined : (ev.endedAt ?? ev.at);
         if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail), (c.link = ev.link ?? c.link), (c.start = start), (c.end = end), (c.asked = ev.asked ?? c.asked));
@@ -130,7 +135,8 @@ export function shape(events: ChatEvent[]): Shaped {
         s.timing = ev.timing;
         break;
       case 'say':
-        if (!isLegacyGpuLine(ev)) s.says.push(ev.text);
+        // The plan and the tool rows are in the work card: not said a second time under it.
+        if (!isLegacyGpuLine(ev) && !ev.of) s.says.push(ev.text);
         break;
       case 'image':
         s.images.push({ path: ev.path, name: ev.name, prompt: ev.prompt });
@@ -196,14 +202,6 @@ export function turnGallery(events: ChatEvent[], s: Pick<Shaped, 'gallery' | 'im
   const extra: ChatEvent[] = s.images.filter((im) => !known.has(im.path)).map((im) => ({ type: 'image', path: im.path, name: im.name }));
   return pictureGallery([...events, ...extra]);
 }
-
-const TONE: Record<string, string> = {
-  start: 'border-indigo-500/40 text-indigo-200',
-  running: 'border-indigo-500/40 text-indigo-200',
-  done: 'border-emerald-600/40 text-emerald-200',
-  made: 'border-emerald-600/40 text-emerald-200',
-  error: 'border-red-700/50 text-red-200',
-};
 
 /** P8: the whole model name (without the provider); the pill wraps it to 2 lines and a tap shows all of it. */
 const shortModel = (m: string) => m.split('/').slice(1).join('/') || m;
@@ -341,14 +339,12 @@ export function TurnView({
   const gpuEv = turnGpu(events);
   const gallery = turnGallery(events, s);
   const models = turnModels(events);
-  const times = stepTimes(events);
   // Live: every second (running timers); an older turn only for its "2 min ago".
   const now = useNow(live ? 1000 : events.some((e) => e.at !== undefined) ? 30_000 : false);
   // R164: a file still being typed for a tool call is a running step of its own (its code opens like any step's).
   const typing = live ? writingStep(events) : undefined;
   const chips = typing ? [...s.chips, typing] : s.chips;
   const [copied, setCopied] = useState(false);
-  const [openChip, setOpenChip] = useState<string | null>(null);
   const [showPrompts, setShowPrompts] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const [fullModel, setFullModel] = useState(false);
@@ -372,78 +368,20 @@ export function TurnView({
             <span className="shrink-0 text-slate-500">· {s.model.mode && s.model.mode !== 'normal' ? `${CHAT_MODES.find((m) => m.id === s.model!.mode)?.label ?? s.model.mode} (${s.model.level} model)` : s.model.level}</span>
           </span>
         )}
-        {live && s.status && !s.error && (
-          <span className="animate-pulse text-xs text-slate-400">
-            {s.status}
-            {s.statusAt !== undefined && <span className="tabular-nums text-slate-500"> · ⏱ {fmtDuration(now - s.statusAt)}</span>}
-          </span>
-        )}
         {live && s.model && !s.error && <PlaceTag model={s.model.model} status={s.status} />}
       </div>
-      {/* R164: follow what it does — the newest lines of what it (or a job, a helper) types right now. */}
-      {live && own && !s.error && <LiveNowBox events={events} now={now} status={s.status} />}
       {gpuEv && <GpuTurnCard ev={gpuEv} live={live} />}
       {s.thinking && <Thinking text={s.thinking} live={live && !s.text} />}
-      {chips.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap gap-1.5">
-            {chips.map((c) => {
-              const running = c.status === 'start' || c.status === 'running';
-              const canOpen = (!!c.detail || !!c.asked || running || c.start !== undefined) && c.kind !== 'workflow';
-              const isOpen = openChip === c.key;
-              const toggle = () => setOpenChip(isOpen ? null : c.key);
-              return (
-                <span
-                  key={c.key}
-                  role={canOpen ? 'button' : undefined}
-                  tabIndex={canOpen ? 0 : undefined}
-                  aria-expanded={canOpen ? isOpen : undefined}
-                  data-testid="step-chip"
-                  onClick={canOpen ? toggle : undefined}
-                  onKeyDown={
-                    canOpen
-                      ? (e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            toggle();
-                          }
-                        }
-                      : undefined
-                  }
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${TONE[c.status] ?? 'border-[#30363d] text-slate-300'} ${canOpen ? 'cursor-pointer hover:brightness-125' : ''} ${isOpen ? 'ring-1 ring-indigo-400/60' : ''}`}
-                  title={`${canOpen ? 'Click to see what this step did' : (c.detail ?? '')}${c.start !== undefined ? `\n${stepTimeText(c.start, c.end, now, running)}` : ''}`}
-                >
-                  {c.kind === 'workflow' ? '⚙️' : c.kind === 'job' ? '' : '🛠️'}{' '}
-                  {c.link ? (
-                    <a href={c.link} target="_blank" rel="noreferrer" className="underline decoration-dotted hover:text-white" onClick={(e) => e.stopPropagation()}>
-                      {c.label}
-                    </a>
-                  ) : (
-                    c.label
-                  )}
-                  {c.status === 'start' || c.status === 'running' ? <span className="animate-pulse">…</span> : c.status === 'error' ? ` ✕ ${c.detail ?? ''}` : ' ✓'}
-                  {c.start !== undefined && <span className="tabular-nums text-[10px] opacity-70">{c.end !== undefined ? fmtDuration(c.end - c.start) : running ? `⏱ ${fmtDuration(now - c.start)}` : ''}</span>}
-                  {canOpen && <span className="ml-0.5 text-[10px] opacity-70">{isOpen ? '▾' : '▸'}</span>}
-                </span>
-              );
-            })}
+      {/* All it does for this answer, once: steps, what it does now and why, tool calls, live text, folded notes. */}
+      <WorkCard events={events} rows={chips} notices={s.notices.filter((n): n is CardNotice => n.kind !== 'verify')} live={live && !s.error} own={own} now={now} />
+      {s.notices
+        .filter((n) => n.kind === 'verify')
+        .map((n, i) => (
+          <div key={i} className={`text-xs ${n.ok ? 'text-emerald-300' : 'text-amber-300'}`}>
+            {n.ok ? '✓ ' : '⚠ '}
+            {n.text}
           </div>
-          {/* The open step — what it was asked, what it types or typed (code, a helper's text, a job's log), its result. */}
-          {openChip &&
-            (() => {
-              const c = chips.find((x) => x.key === openChip);
-              if (!c) return null;
-              return <StepLive events={events} step={c} now={now} />;
-            })()}
-        </div>
-      )}
-      {s.notices.map((n, i) => (
-        <div key={i} className={`text-xs ${n.kind === 'verify' ? (n.ok ? 'text-emerald-300' : 'text-amber-300') : n.kind === 'redo' ? 'text-amber-300/80' : n.kind === 'watch' ? (n.ok ? 'text-sky-300/80' : 'text-amber-300') : n.kind === 'supervisor' ? (n.ok ? 'text-emerald-300/80' : 'text-amber-300') : 'text-slate-400'}`}>
-          {n.kind === 'verify' ? (n.ok ? '✓ ' : '⚠ ') : n.kind === 'redo' ? '↻ Writing it again: ' : n.kind === 'watch' ? '👁 Watchdog: ' : n.kind === 'supervisor' ? '🧭 Supervisor: ' : '↻ '}
-          {n.text}
-          {n.ev && times.get(n.ev) && <StepTime start={times.get(n.ev)!.start} end={times.get(n.ev)!.end} running={live} now={now} />}
-        </div>
-      ))}
+        ))}
       {/* What the agent told the user while working: its plan first, then a line as each part starts or finishes. */}
       {s.says.length > 0 && (
         <div className="space-y-0.5 border-l-2 border-indigo-500/40 pl-2 text-sm text-slate-200">

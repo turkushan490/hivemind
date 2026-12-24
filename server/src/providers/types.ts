@@ -93,6 +93,8 @@ export interface ChatRequest {
   model: string;
   messages: ChatMessage[];
   temperature?: number;
+  /** The same seed gives the same answer again (Ollama; the agent test). */
+  seed?: number;
   maxTokens?: number;
   /** Ask for a JSON object as the answer, or for JSON in exactly this shape (a JSON schema), where the provider can force it. */
   json?: boolean | Record<string, unknown>;

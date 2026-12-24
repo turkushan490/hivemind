@@ -394,7 +394,7 @@ export function App() {
         )}
         {opened.has('modelbench') && (
           <div hidden={tab !== 'modelbench'}>
-            <ModelBenchPage active={tab === 'modelbench'} />
+            <ModelBenchPage active={tab === 'modelbench'} isAdmin={me.role === 'admin'} />
           </div>
         )}
         {opened.has('active') && (

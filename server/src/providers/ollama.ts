@@ -197,6 +197,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
             ...(req.tools?.length && { tools: req.tools }),
             options: {
               ...(req.temperature !== undefined && { temperature: req.temperature }),
+              ...(req.seed !== undefined && { seed: req.seed }),
               ...(numPredict !== undefined && { num_predict: numPredict }),
               ...(req.numCtx !== undefined && { num_ctx: req.numCtx }),
               ...(req.topP !== undefined && { top_p: req.topP }),

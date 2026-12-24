@@ -329,6 +329,8 @@ export interface ChatAgentDeps {
   loraCard?(ownerId: string, name: string, o: { sfw: boolean; versionId?: number; modelId?: number; signal?: AbortSignal }): Promise<import('./loraCard.js').LoraCard | undefined>;
   designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
   loopGuard?(): LoopChecker;
+  /** The agent test: every tool call of the turn once it is over. ran: false = refused by code before it ran. */
+  onTool?(c: { name: string; args: Record<string, unknown>; ran: boolean; ok: boolean; result: string }): void;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
   tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; scope?: ProjectScope; pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined }; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
   /** R29: the project this chat works on and how many pictures it already holds. */
@@ -6783,6 +6785,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const stepErrors = new Set<string>();
         for (const j of jobs) {
           let result: string;
+          let outcomeOk = false;
           if (j.fixed !== undefined) {
             result = j.fixed;
             if (!j.tool && mistakes.add('invalid_tool_call', `There is no tool "${j.c.name}"`)) mistakeHit = true;
@@ -6795,6 +6798,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             }
             const o = outcomes.get(j) ?? (await runOne(j));
             if (o.ok) {
+              outcomeOk = !o.r.failed;
               toolsRan++;
               mistakes.ok();
               if (j.repaired) yield { type: 'watch', level: 'info', note: `${j.c.name} failed on its arguments — one small repair call fixed them and it ran again` };
@@ -6875,6 +6879,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               else if (toolByName.has('todo')) nudges.push(`That step failed (${j.c.name}). Add a step to your to-do list to fix it or to try another way, then carry on.`);
             }
           }
+          deps.onTool?.({ name: j.c.name, args: j.args, ran: j.fixed === undefined, ok: j.fixed === undefined && !!outcomeOk, result });
           convo.push({ role: 'tool', content: result.slice(0, 8000), toolCallId: j.c.id, toolName: j.c.name });
         }
         yield* drain();

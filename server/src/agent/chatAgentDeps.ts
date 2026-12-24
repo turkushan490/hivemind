@@ -12,6 +12,7 @@ import { extname } from 'node:path';
 import type { Chat, ChatAttachment } from '@hivemind/shared';
 import { CHAT_FILE_TEXT_MAX, seesPictures } from '@hivemind/shared';
 import { countForced, requiredToolStream, schemaToolStream } from './forceCall.js';
+import { EVAL_USER } from './evalUser.js';
 import { rawToolStream, useRawTools } from './rawTools.js';
 import { fileTextForModel } from '../services/chatFiles.js';
 import { db, getSetting, setSetting } from '../db/index.js';
@@ -102,7 +103,7 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
     // A chat step that must bring a tool call: tool_choice where the engine knows it, a schema on Ollama (it ignores that).
     if (r.rawTools && r.tools?.length && r.toolChoice === 'required') {
       if (raw) useRawTools(r); // native tools from here on
-      return (provider.kind === 'ollama' ? schemaToolStream : requiredToolStream)(adapter, r, sig, (...what) => countForced(modelId, ...what));
+      return (provider.kind === 'ollama' ? schemaToolStream : requiredToolStream)(adapter, r, sig, (...what) => countForced(ownerId === EVAL_USER ? `agent test: ${modelId}` : modelId, ...what));
     }
     return raw && useRawTools(r) ? rawToolStream(adapter, r, sig) : adapter(r, sig);
   };

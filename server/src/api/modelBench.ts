@@ -3,6 +3,7 @@
 import type { FastifyInstance } from 'fastify';
 import { requireAdmin, requireUser } from './auth.js';
 import { benchGpus, benchWindowInfo, continueBench, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
+import { agentEvalModels, getAgentEval, nextModel, pauseAgentEval, setAgentEval, startAgentEval, stopAgentEval } from '../agent/agentEval.js';
 import { comfyNodeReview, HOST_NET_CMD } from '../agent/modelPrivacy.js';
 import { usableRows } from './providers.js';
 import { buildCatalog } from '../agent/modelCatalog.js';
@@ -42,7 +43,7 @@ export function modelBenchRoutes(app: FastifyInstance) {
     setNightlyBench(((req.body ?? {}) as { on?: unknown }).on === true);
     return { nightlyOn: nightlyBenchOn() };
   });
-  app.post('/api/models/bench/run', { preHandler: requireUser }, async (req) => startBench(req.user!, (req.body ?? {}) as BenchOptions));
+  app.post('/api/models/bench/run', { preHandler: requireUser }, async (req) => (pauseAgentEval(), startBench(req.user!, (req.body ?? {}) as BenchOptions)));
   // R88: ComfyUI custom node packs to review (not from the official registry / network-looking), per ComfyUI server,
   // plus the host command for other containers' connections (shown, never run).
   app.get('/api/models/bench/privacy', { preHandler: requireUser }, async (req) => {
@@ -56,6 +57,15 @@ export function modelBenchRoutes(app: FastifyInstance) {
   // R105: pause after the current test; continue with the models left (also after a restart). R168: {now: true} = "Run
   // now anyway": it no longer waits for the test times.
   app.post('/api/models/bench/pause', { preHandler: requireUser }, async () => pauseBench());
-  app.post('/api/models/bench/continue', { preHandler: requireUser }, async (req) => continueBench(req.user!, ((req.body ?? {}) as { now?: unknown }).now === true));
+  app.post('/api/models/bench/continue', { preHandler: requireUser }, async (req) => (pauseAgentEval(), continueBench(req.user!, ((req.body ?? {}) as { now?: unknown }).now === true)));
   app.post('/api/models/bench/stop', { preHandler: requireUser }, async () => stopBench());
+  // The agent test (agent/agentEval.ts): results and progress, start one model now, go on, stop, and its settings.
+  app.get('/api/models/agent-test', { preHandler: requireUser }, async () => ({ ...getAgentEval(), window: benchWindowInfo() }));
+  app.post('/api/models/agent-test/run', { preHandler: requireAdmin }, async (req) => {
+    const model = ((req.body ?? {}) as { model?: unknown }).model;
+    startAgentEval(typeof model === 'string' ? model : (nextModel(agentEvalModels(), getAgentEval().runs) ?? ''));
+    return { ...getAgentEval(), window: benchWindowInfo() };
+  });
+  app.post('/api/models/agent-test/stop', { preHandler: requireAdmin }, async () => (stopAgentEval(), { ...getAgentEval(), window: benchWindowInfo() }));
+  app.put('/api/models/agent-test', { preHandler: requireAdmin }, async (req) => (setAgentEval((req.body ?? {}) as { nightly?: unknown; models?: unknown }), { ...getAgentEval(), window: benchWindowInfo() }));
 }

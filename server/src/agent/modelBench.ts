@@ -1089,7 +1089,7 @@ function ollamaBase(model: string): string | undefined {
   return row?.kind === 'ollama' ? row.base_url : undefined;
 }
 
-async function listModels(user: User): Promise<{ models: string[]; stamps: Record<string, string>; sizes: Record<string, number>; skipped: BenchState['skipped'] }> {
+export async function listModels(user: User): Promise<{ models: string[]; stamps: Record<string, string>; sizes: Record<string, number>; skipped: BenchState['skipped'] }> {
   const access = allowedFor(user);
   const rows = usableRows(user, access).filter((r) => r.local && !/comfyui/i.test(r.preset));
   const ids: string[] = [];
@@ -1696,7 +1696,7 @@ let lastNight = getSetting(NIGHT_KEY) ?? '';
 export const nightlyBenchOn = () => getSetting(AUTO_KEY) !== 'off';
 export const setNightlyBench = (on: boolean) => setSetting(AUTO_KEY, on ? 'on' : 'off');
 /** The night a moment belongs to (before noon = the night that began the evening before). */
-const nightOf = (d: Date) => new Date(d.getTime() - 12 * 3600_000).toDateString();
+export const nightOf = (d: Date) => new Date(d.getTime() - 12 * 3600_000).toDateString();
 /** Models never tested, or changed (pulled again) since their test. R145: a model with only an OLD result is not in
  *  this list (`oldToRetest` gives those, a few a night), or the first night would test everything at once. */
 export function untested(stamps: Record<string, string>, results: BenchResult[]): string[] {
@@ -1742,6 +1742,23 @@ export const resetNightlyBench = () => {
   setSetting(NIGHT_KEY, '');
 };
 
+/** A chat answers, a workflow runs or ComfyUI has work: no night test starts. */
+export async function serverBusy(): Promise<boolean> {
+  const { runningTurns } = await import('../api/chats.js');
+  const { liveRunCount } = await import('../events/runs.js');
+  if (runningTurns() > 0 || liveRunCount() > 0) return true;
+  const { comfyQueue } = await import('./chatImages.js');
+  const ids = (db.prepare("SELECT id FROM providers WHERE kind = 'comfyui' AND enabled = 1").all() as { id: string }[]).map((p) => p.id);
+  for (const id of ids) if (((await comfyQueue(id).catch(() => 0)) ?? 0) > 0) return true;
+  return false;
+}
+/** Tonight's Model test is over (or there is none): the agent test may take the rest of the night. */
+export const benchDoneTonight = (night = nightOf(clockNow())): boolean => {
+  const st = load();
+  if (running || st.status === 'running' || (st.status === 'paused' && st.pausedBy === 'window')) return false;
+  return !nightlyBenchOn() || lastNight === night;
+};
+
 let nightTimer: NodeJS.Timeout | undefined;
 export function startNightlyBench() {
   if (nightTimer) return;
@@ -1749,15 +1766,7 @@ export function startNightlyBench() {
     // R151: the Model test's own times (the training window when they are not set).
     open: () => benchWindow().open,
     night: () => nightOf(clockNow()),
-    busy: async () => {
-      const { runningTurns } = await import('../api/chats.js');
-      const { liveRunCount } = await import('../events/runs.js');
-      if (runningTurns() > 0 || liveRunCount() > 0) return true;
-      const { comfyQueue } = await import('./chatImages.js');
-      const ids = (db.prepare("SELECT id FROM providers WHERE kind = 'comfyui' AND enabled = 1").all() as { id: string }[]).map((p) => p.id);
-      for (const id of ids) if (((await comfyQueue(id).catch(() => 0)) ?? 0) > 0) return true;
-      return false;
-    },
+    busy: serverBusy,
     owner: () => db.prepare("SELECT id, username, role FROM users WHERE role = 'admin' ORDER BY created_at LIMIT 1").get() as User | undefined,
     models: async (user) => (await listModels(user)).stamps,
     start: (user, opts) => startBench(user, opts),

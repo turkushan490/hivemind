@@ -165,7 +165,7 @@ export function startCanvasRun(user: User, body: RunRequest, opts: { scheduled?:
 export function resumeStoppedRuns(): number {
   let n = 0;
   for (const r of stoppedRuns()) {
-    const { meta, state, events } = r.cp;
+    const { meta, state, events, held } = r.cp;
     const user = userById(meta.userId);
     const providerUser = userById(meta.providerUserId) ?? user;
     if (!user || !providerUser) {
@@ -185,8 +185,9 @@ export function resumeStoppedRuns(): number {
         training: trainingFor(user),
         source: meta.source,
         priority: meta.priority,
+        timeLimitMin: meta.timeLimitMin,
         resumable: { userId: meta.userId, providerUserId: meta.providerUserId },
-        resume: { runId: r.id, checkpoint: state, events, startedAt: Date.parse(`${r.startedAt.replace(' ', 'T')}Z`) || Date.now() },
+        resume: { runId: r.id, checkpoint: state, events, held, startedAt: Date.parse(`${r.startedAt.replace(' ', 'T')}Z`) || Date.now() },
       });
       n++;
     } catch (err) {

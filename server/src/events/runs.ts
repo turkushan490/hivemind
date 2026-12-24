@@ -22,6 +22,11 @@ import * as memFiles from '../services/memoryFiles.js';
 import { canvasHidden, isUnlocked } from '../services/unlock.js';
 import { beginWork } from '../services/workTracker.js';
 import { useAs } from '../services/modelUse.js';
+import { sameModel } from '../modelName.js';
+import { addNotice, closeQuestion, closeQuestionsOf, closeStaleQuestions, onAnswer, saysFree, yesOrNo } from '../services/jobNotices.js';
+import { jobGoing, type JobInfo } from '../nodes/jobTools.js';
+
+export { sameModel };
 
 type Listener = (ev: RunEvent) => void;
 
@@ -36,6 +41,8 @@ export interface ResumeMeta {
   source: string;
   /** GPU priority (1 = first … 200), so a run picked up after a restart keeps its place in the queue. */
   priority?: number;
+  /** The run's own time limit in minutes (a background job's; 0 = none), kept after a restart. */
+  timeLimitMin?: number;
 }
 
 /** runs.checkpoint: how it was started, how far it got, and its events so far. */
@@ -43,6 +50,8 @@ export interface StoredCheckpoint {
   meta: ResumeMeta;
   state: Checkpoint;
   events: RunEvent[];
+  /** H37.5: its owner had paused it, so after a restart it is still paused (and can be resumed). */
+  held?: boolean;
 }
 
 /** A block of a live run that waits for or uses a model (Activity page, Unload). */
@@ -84,16 +93,43 @@ interface LiveRun {
   ended: Promise<void>;
   end: () => void;
   /** Pause blocks waiting for a person, by node id. */
-  pauses: Map<string, { info: PauseInfo; answer: (r: { action: PauseAction; text?: string; comment?: string }) => void }>;
+  pauses: Map<string, { info: PauseInfo; answer: (r: { action: PauseAction; text?: string; comment?: string; approved?: boolean }) => void }>;
   /** Stops the run-time clock while a Pause waits (and starts it again after). */
   clock?: { pause(): void; resume(): void };
+  /** H37.5: paused by its owner: no new block or agent step starts, and the clock stands still. */
+  held?: { wake: Promise<void>; release: () => void };
+  /** H37.8: what the GPU question waits for: the owner's answer, or ComfyUI. */
+  waiting?: 'gpu' | 'owner';
+  /** Blocks at work now (not a For each, whose blocks count themselves), and how many of them only wait. */
+  active: Set<string>;
+  resting: number;
+  /** The run that waits for this one inside one of its blocks (a teammate's answer, a workflow run in place). */
+  parentRun?: string;
+  /** Jobs started from this run while it isn't (part of) a job itself: a chat that starts workflows. */
+  started: Set<string>;
+  /** How it ended. */
+  status?: RunStatus;
+  emit: EngineDeps['emit'];
 }
 
 /** Active runs live in memory (event bus); finished runs are stored with all events for replay. */
 const live = new Map<string, LiveRun>();
 
 /** How long a cancelWhenAlone run may go on with nobody following it (tests make it short). */
-export const runTiming = { aloneMs: 30_000 };
+export const runTiming = {
+  aloneMs: 30_000,
+  /** H37.8: how often a job that waits for ComfyUI looks again, and after how long it goes on anyway. */
+  gpuWaitMs: 30_000,
+  gpuMaxMs: 2 * 3600_000,
+  /** A question of an agent or a background job that nobody answers counts as a "no" after this long. */
+  askMs: 24 * 3600_000,
+};
+
+/** The error of a run that its time limit stopped starts with this. */
+export const TOOK_TOO_LONG = 'Run stopped: it took longer than';
+
+/** How deep jobs may start jobs that start jobs… (a workflow that starts itself would never stop). */
+const MAX_JOB_DEPTH = 5;
 
 export function startRun(opts: {
   ownerId: string;
@@ -125,8 +161,10 @@ export function startRun(opts: {
    */
   resumable?: { userId: string; providerUserId: string };
   /** Go on with a run that a restart stopped: its id, what its blocks had done, and its events so far. */
-  resume?: { runId: string; checkpoint: Checkpoint; events: RunEvent[]; startedAt: number };
-  /** Minutes the run may take (background jobs: 60); default RUN_TIMEOUT_MINUTES. */
+  resume?: { runId: string; checkpoint: Checkpoint; events: RunEvent[]; startedAt: number; held?: boolean };
+  /** The run whose block waits for this one: it is paused with it, and belongs to its job. */
+  parentRun?: string;
+  /** Minutes the run may take (background jobs: 60 unless set, 0 = no limit); default RUN_TIMEOUT_MINUTES. */
   timeLimitMin?: number;
   /** A new run that keeps these block outputs and runs the rest (a background job started again from a block). */
   startFrom?: Checkpoint;
@@ -175,6 +213,11 @@ export function startRun(opts: {
     ended,
     end,
     pauses: new Map(),
+    active: new Set(),
+    resting: 0,
+    started: new Set(),
+    parentRun: opts.parentRun,
+    emit: () => {},
     ...(opts.cancelWhenAlone && { alone: { followers: 0 } }),
     ...(canvasHidden(opts.canvasId) && { hidden: true }),
   };
@@ -186,7 +229,7 @@ export function startRun(opts: {
   const sp = (guest?: boolean): memFiles.Space => (run.hidden ? 'hidden' : !!guest);
   // What it takes to start this run again after a restart; its progress is added as blocks finish.
   const meta: ResumeMeta | undefined = opts.resumable && !opts.cancelWhenAlone && !opts.chat
-    ? { ...opts.resumable, graph: opts.graph, canvasId: opts.canvasId, question: opts.question, vars: opts.vars ?? {}, source, priority }
+    ? { ...opts.resumable, graph: opts.graph, canvasId: opts.canvasId, question: opts.question, vars: opts.vars ?? {}, source, priority, ...(opts.timeLimitMin !== undefined && { timeLimitMin: opts.timeLimitMin }) }
     : undefined;
   if (opts.resume) {
     db.prepare("UPDATE runs SET status = 'running' WHERE id = ?").run(id);
@@ -205,7 +248,7 @@ export function startRun(opts: {
     if (!meta || run.finished) return;
     // Live tokens and thinking are left out: the finished blocks' own events carry their text.
     const events = run.events.filter((e) => e.type !== 'token' && e.type !== 'thinking');
-    db.prepare('UPDATE runs SET checkpoint = ? WHERE id = ?').run(JSON.stringify({ meta, state: cp, events } satisfies StoredCheckpoint), id);
+    db.prepare('UPDATE runs SET checkpoint = ? WHERE id = ?').run(JSON.stringify({ meta, state: cp, events, ...(run.held && { held: true }) } satisfies StoredCheckpoint), id);
   };
   if (meta && !opts.resume) saveCheckpoint({ outputs: {}, failed: [], skipped: [], blocked: [], loops: {} });
   // The client may never connect at all: the clock runs from the start.
@@ -215,6 +258,8 @@ export function startRun(opts: {
   /** Blocks in progress, from the run's own events. */
   const track = (ev: RunEvent) => {
     if (!ev.nodeId) return;
+    if (ev.type === 'node_start' && ev.nodeType !== 'foreach' && ev.nodeType !== 'collect') run.active.add(ev.nodeId);
+    else if (ev.type === 'node_done' || ev.type === 'error' || ev.type === 'node_skipped') run.active.delete(ev.nodeId);
     const b = run.blocks.get(ev.nodeId);
     if (ev.type === 'node_queued' || ev.type === 'node_start') {
       const node = nodeOf(ev.nodeId);
@@ -262,35 +307,167 @@ export function startRun(opts: {
       const where = node ? `${name}${ev.model && ev.model !== name ? ` (${ev.model})` : ''}: ` : '';
       logError({ source: 'run', message: `${where}${ev.error}`, userId: opts.ownerId, runId: id });
     }
+    // H37.9: nobody follows a background job live: what it says becomes a notice, which the robot and the page say.
+    if (ev.type === 'say' && ev.text) noticeFor(run, { text: ev.text, urgent: ev.urgent, character: opts.vars?.character });
     for (const l of run.listeners) l(ev);
   };
+  run.emit = emit;
 
   // A run that hangs (a server that never answers) is stopped, so it can't hold the GPU forever. Time spent
   // waiting at a Pause block doesn't count.
   const limitMin = opts.timeLimitMin ?? (Number(process.env.RUN_TIMEOUT_MINUTES) || 30);
-  let left = limitMin * 60_000;
+  // setTimeout can't wait longer than this (24 days).
+  let left = Math.min(limitMin * 60_000, 2 ** 31 - 1);
   let since = Date.now();
   let limit: NodeJS.Timeout | undefined;
   const arm = () => {
     since = Date.now();
+    if (limitMin <= 0) return; // H37.6: no limit
     limit = setTimeout(() => {
       if (run.finished) return;
-      emit({ type: 'error', error: `Run stopped: it took longer than ${limitMin} minutes (RUN_TIMEOUT_MINUTES)` });
+      emit({ type: 'error', error: `${TOOK_TOO_LONG} ${limitMin} minutes${opts.timeLimitMin === undefined ? ' (RUN_TIMEOUT_MINUTES)' : ''}` });
       run.abort.abort();
     }, Math.max(0, left));
     limit.unref();
   };
   arm();
+  // A Pause block, the owner's pause (H37.5) and a GPU question (H37.8) may overlap: it runs again after the last one.
+  let stops = 0;
+  let stopped = 0;
   run.clock = {
     pause: () => {
+      if (stops++ > 0) return;
       clearTimeout(limit);
       left -= Date.now() - since;
+      since = Date.now();
     },
     resume: () => {
+      if (stops === 0 || --stops > 0) return;
+      stopped += Date.now() - since;
       if (!run.finished && !run.abort.signal.aborted) arm();
     },
   };
-  run.abort.signal.addEventListener('abort', () => clearTimeout(limit), { once: true });
+  run.abort.signal.addEventListener(
+    'abort',
+    () => {
+      clearTimeout(limit);
+      run.held?.release();
+    },
+    { once: true },
+  );
+  // Paused before a restart, or started by a run that is paused: it starts paused.
+  if (opts.resume?.held || (opts.parentRun && live.get(opts.parentRun)?.held)) hold(run);
+
+  /** Whose AI servers this run uses (a shared canvas: its owner's). */
+  const providerUser = (): User =>
+    (opts.resumable && opts.resumable.providerUserId !== opts.ownerId && (db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(opts.resumable.providerUserId) as User | undefined)) || runUser();
+  const runUser = (): User => opts.user ?? { id: opts.ownerId, username: 'owner', role: 'admin' };
+  /**
+   * H37.8: a background job asks before it takes GPU memory from a ComfyUI that is working. "Wait" and no answer do the
+   * same: look again every 30 seconds and go on once the model fits or ComfyUI is done. It never waits for ever.
+   */
+  let asking: Promise<void> | undefined;
+  let freeUntil = 0;
+  const askGpu = (nodeId: string, hostKey: string, providerId: string, need: { model: string; bytes?: number }): Promise<void> => {
+    if (!jobOf(run) || Date.now() < freeUntil) return Promise.resolve();
+    return (asking ??= (async () => {
+      const { comfyInTheWay } = await import('../api/providers.js');
+      const look = () => comfyInTheWay(providerUser(), hostKey, providerId, need).catch(() => undefined);
+      const name = await look();
+      if (!name) return;
+      const signal = run.abort.signal;
+      const rests = run.active.has(nodeId);
+      if (rests) run.resting++;
+      run.waiting = 'owner';
+      run.clock!.pause();
+      let wake = () => {};
+      let free = false;
+      const question = noticeFor(run, { kind: 'gpu', text: `${name} is using the GPU right now. Shall I free it, or wait until it is done?`, character: opts.vars?.character });
+      if (question)
+        onAnswer(question, (answer) => {
+          free = saysFree(answer);
+          if (!free) run.waiting = 'gpu';
+          wake();
+          return true;
+        });
+      const onAbort = () => wake();
+      signal.addEventListener('abort', onAbort);
+      try {
+        emit({ type: 'node_progress', nodeId, note: `Waiting: ${name} is using the GPU (free it or wait?)` });
+        for (const end = Date.now() + runTiming.gpuMaxMs; !free && !signal.aborted && Date.now() < end; ) {
+          await new Promise<void>((r) => {
+            const t = setTimeout(r, runTiming.gpuWaitMs);
+            wake = () => (clearTimeout(t), r());
+            // Answered while it was looking.
+            if (free || signal.aborted) wake();
+          });
+          if (!free && !signal.aborted && !(await look())) break;
+        }
+        if (signal.aborted) throw new Error(cancelText(signal));
+        // "Free it" counts for a while: an agent isn't to ask again at every step.
+        if (free) freeUntil = Date.now() + 15 * 60_000;
+        emit({ type: 'node_progress', nodeId, note: free ? `Freeing the GPU memory of ${name}` : 'Going on: the GPU is free' });
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+        if (question) closeQuestion(question);
+        if (rests) run.resting--;
+        run.waiting = undefined;
+        run.clock!.resume();
+      }
+    })().finally(() => (asking = undefined)));
+  };
+  /** Waits for something else inside a block of this run: the run itself does nothing meanwhile (night work). */
+  const resting = async <T>(fn: () => Promise<T>): Promise<T> => {
+    run.resting++;
+    try {
+      return await fn();
+    } finally {
+      run.resting--;
+    }
+  };
+  /** H12/H37.3: starts a canvas as a background job; a child of this run's job when it has one. */
+  const startJob = async (row: { id: string; graph: string; name: string }, o: { question: string; priority?: number; title?: string; character?: string; vars?: Record<string, string>; timeLimitMin?: number }) => {
+    const providers = await import('../api/providers.js');
+    const jobs = await import('../services/robotJobs.js');
+    const u = runUser();
+    const graph = JSON.parse(row.graph) as CanvasGraph;
+    const parentId = jobOf(run);
+    if (parentId && jobs.depthOf(u.id, parentId) >= MAX_JOB_DEPTH) throw new Error(`A job may start jobs at most ${MAX_JOB_DEPTH} deep (does a workflow start itself?)`);
+    const bgRunId = startRun({
+      ownerId: u.id,
+      user: u,
+      canvasId: row.id,
+      graph,
+      question: o.question || 'Go',
+      // H27: the job knows who started it and for which project (the parent run's vars, the character on top).
+      vars: { ...(opts.vars?.project && { project: opts.vars.project }), ...(opts.vars?.character && { character: opts.vars.character }), ...(o.character && { character: o.character }), ...(o.vars ?? {}) },
+      resolve: providers.resolverFor(u),
+      freeGpu: providers.gpuFreerFor(u),
+      training: providers.trainingFor(u),
+      source: '/v1',
+      priority: o.priority ?? 100,
+      timeLimitMin: o.timeLimitMin ?? jobs.jobLimitOf(graph),
+      resumable: { userId: u.id, providerUserId: u.id },
+    });
+    const jobId = jobs.createJob({ runId: bgRunId, ownerId: u.id, robotId: u.scope?.robot, canvasId: row.id, character: o.character, title: o.title || o.question.slice(0, 80) || row.name, parentId });
+    if (!parentId) topOf(run).started.add(jobId);
+    return { jobId, runId: bgRunId, title: o.title || row.name };
+  };
+  /** H37.1: the jobs this run may look at and steer: what its own job (or this chat) started, and what those started. */
+  const reachable = async (): Promise<string[]> => {
+    const { descendantsOf } = await import('../services/robotJobs.js');
+    const own = jobOf(run);
+    const roots = own ? [own] : [...topOf(run).started];
+    return [...new Set([...(own ? [] : roots), ...roots.flatMap((r) => descendantsOf(opts.ownerId, r).map((j) => j.id))])];
+  };
+  const jobInfo = async (jobId: string): Promise<JobInfo | undefined> => {
+    const jobs = await import('../services/robotJobs.js');
+    const row = jobs.getJob(opts.ownerId, jobId);
+    return row && jobs.jobView(row);
+  };
+  /** Pause, resume or cancel: only a job this run may steer, so never its own or one above it. */
+  const steer = async (what: 'pauseJob' | 'resumeJob' | 'cancelJob', jobId: string, children: boolean) =>
+    (await reachable()).includes(jobId) && (await import('../services/robotJobs.js'))[what](opts.ownerId, jobId, children).length > 0;
 
   // R104: the Loaded models list says this workflow (and who started it) loaded / used its models.
   const useLabel = run.hidden ? 'Workflow (hidden)' : `Workflow “${canvasName ?? 'unsaved'}”${source === 'Screen' ? '' : ` · ${source}`}`;
@@ -303,6 +480,9 @@ export function startRun(opts: {
       ...(opts.resume && { resume: opts.resume.checkpoint }),
       ...(opts.startFrom && !opts.resume && { resume: opts.startFrom, startFrom: true }),
       save: saveCheckpoint,
+      hold: () => whileHeld(run),
+      held: () => !!run.held,
+      askGpu,
       lockLabel: source.includes(': ') ? source.slice(source.indexOf(': ') + 2) : (canvasName ?? source),
       priority,
       waitNight: (signal: AbortSignal, onWait: (note: string) => void) => import('../services/nightWork.js').then((m) => m.waitForNight(signal, onWait)),
@@ -366,35 +546,47 @@ export function startRun(opts: {
                   freeGpu: opts.freeGpu,
                   source: `Agent: ${canvasName ?? source}`,
                   priority,
+                  parentRun: id,
                 });
                 const stop = () => cancelRun(sub, opts.user ?? opts.ownerId, 'The agent that asked stopped');
                 o.signal?.addEventListener('abort', stop, { once: true });
                 try {
-                  await runEnded(sub, 15 * 60_000);
+                  const ended = await resting(() => runEnded(sub, 15 * 60_000));
                   const snap = runSnapshot(sub, opts.ownerId);
                   const done = snap?.events.find((e) => e.type === 'run_done');
-                  return done?.final ?? snap?.final ?? `${o.vars.character ?? 'The teammate'} gave no answer`;
+                  const who = o.vars.character ?? 'The teammate';
+                  return done?.final ?? snap?.final ?? (ended ? runOutcome(sub, opts.ownerId, who) : `${who} gave no answer`);
                 } finally {
                   o.signal?.removeEventListener('abort', stop);
                 }
               },
               workspaces: {
                 list: (character: string) => ws.listWorkspace(opts.ownerId, character),
-                save: (character: string, o: { id: string; name?: string; graphText: string; ttlDays?: number; create: boolean }) => {
+                save: async (character: string, o: { id: string; name?: string; graphText: string; ttlDays?: number; create: boolean }) => {
                   let graph: CanvasGraph;
                   try {
                     graph = ws.graphFrom(o.graphText);
                   } catch (e) {
                     return { ok: false as const, problems: [(e as Error).message] };
                   }
-                  return ws.saveWorkspace(opts.ownerId, character, { id: o.id, name: o.name, graph, ttlDays: o.ttlDays, create: o.create });
+                  // H37.2: a model name that doesn't exist is reported now, not as a run that ends after 0 seconds. The
+                  // lists are kept for ten minutes: before it complains, it asks the providers again.
+                  const { usableModels } = await import('../api/providers.js');
+                  let extraProblems = ws.modelProblems(graph, await usableModels(runUser()));
+                  if (extraProblems.length) extraProblems = ws.modelProblems(graph, await usableModels(runUser(), true));
+                  return ws.saveWorkspace(opts.ownerId, character, { id: o.id, name: o.name, graph, ttlDays: o.ttlDays, create: o.create, extraProblems });
                 },
                 remove: (character: string, cid: string) => ws.deleteWorkspace(opts.ownerId, character, cid),
                 // Runs it like the robot would (same owner and token), waits for the answer up to timeoutSec.
-                run: async (character: string, cid: string, question: string, o: { timeoutSec: number; signal?: AbortSignal }) => {
+                run: async (character: string, cid: string, question: string, o: { timeoutSec: number; signal?: AbortSignal; background?: boolean }) => {
                   const clean = ws.checkId(character, cid);
                   const row = db.prepare('SELECT graph, name FROM canvases WHERE id = ? AND owner_id = ?').get(clean, opts.ownerId) as { graph: string; name: string } | undefined;
                   if (!row) return `There is no ${clean}`;
+                  // H37.1: in the background it is a job of its own, a child of this run's job.
+                  if (o.background) {
+                    const j = await startJob({ id: clean, ...row }, { question, title: row.name, character });
+                    return `Started "${row.name}" as background job ${j.jobId}`;
+                  }
                   const sub = startRun({
                     ownerId: opts.ownerId,
                     user: opts.user,
@@ -406,17 +598,15 @@ export function startRun(opts: {
                     freeGpu: opts.freeGpu,
                     source: `Workflow: ${canvasName ?? source}`,
                     priority,
+                    parentRun: id,
                   });
                   const stop = () => cancelRun(sub, opts.user ?? opts.ownerId, 'The workflow that started it stopped');
                   o.signal?.addEventListener('abort', stop, { once: true });
                   try {
-                    const ended = await runEnded(sub, Math.min(3600, Math.max(10, o.timeoutSec)) * 1000);
+                    // 0: until it ends (its own time limit ends it).
+                    const ended = await resting(() => runEnded(sub, o.timeoutSec === 0 ? 2 ** 31 - 1 : Math.min(3600, Math.max(10, o.timeoutSec)) * 1000));
                     if (!ended) return `${row.name} is still running (run ${sub}); its answer comes later in Activity`;
-                    // The answer: the live run's run_done event, else the stored run.
-                    const snap = runSnapshot(sub, opts.ownerId);
-                    const done = snap?.events.find((e) => e.type === 'run_done');
-                    const final = done?.final ?? snap?.final;
-                    return final ? `${row.name} answered:\n${final}` : `${row.name} finished without an answer (${done?.status ?? snap?.status ?? 'unknown'})`;
+                    return runOutcome(sub, opts.ownerId, row.name);
                   } finally {
                     o.signal?.removeEventListener('abort', stop);
                   }
@@ -441,31 +631,54 @@ export function startRun(opts: {
             remove: (path: string, guest?: boolean) => memFiles.remove(opts.ownerId, path, sp(guest)),
           },
           // runWorkflow (H12): start another canvas as a background job, for the owner / robot.
-          runCanvas: async (o: { canvas: string; question: string; priority?: number; title?: string; character?: string; vars?: Record<string, string> }) => {
+          runCanvas: async (o: { canvas: string; question: string; priority?: number; title?: string; character?: string; vars?: Record<string, string>; timeLimitMin?: number }) => {
             const runsApi = await import('../api/runs.js');
-            const providers = await import('../api/providers.js');
-            const jobs = await import('../services/robotJobs.js');
-            const u: User = opts.user ?? { id: opts.ownerId, username: 'owner', role: 'admin' };
+            const u = runUser();
             const row = runsApi.canvasFor(u, o.canvas) ?? runsApi.canvasesFor(u).find((r) => r.name === o.canvas);
             if (!row) throw new Error(`No canvas "${o.canvas}"`);
-            const bgRunId = startRun({
-              ownerId: u.id,
-              user: u,
-              canvasId: row.id,
-              graph: JSON.parse(row.graph) as CanvasGraph,
-              question: o.question || 'Go',
-              // H27: the job knows who started it and for which project (the parent run's vars, the character on top).
-              vars: { ...(opts.vars?.project && { project: opts.vars.project }), ...(opts.vars?.character && { character: opts.vars.character }), ...(o.character && { character: o.character }), ...(o.vars ?? {}) },
-              resolve: providers.resolverFor(u),
-              freeGpu: providers.gpuFreerFor(u),
-              training: providers.trainingFor(u),
-              source: '/v1',
-              priority: o.priority ?? 100,
-              timeLimitMin: 60,
-              resumable: { userId: u.id, providerUserId: u.id },
-            });
-            const jobId = jobs.createJob({ runId: bgRunId, ownerId: u.id, robotId: u.scope?.robot, canvasId: row.id, character: o.character, title: o.title || o.question.slice(0, 80) || row.name });
-            return { jobId, runId: bgRunId, title: o.title || row.name };
+            return startJob(row, o);
+          },
+          jobs: {
+            own: () => jobOf(run),
+            list: async () => (await Promise.all((await reachable()).map(jobInfo))).filter((j) => !!j),
+            status: async (jobId: string) => (jobId === jobOf(run) || (await reachable()).includes(jobId) ? jobInfo(jobId) : undefined),
+            wait: async (jobId: string, maxWaitSec: number, signal?: AbortSignal) => {
+              if (!(await reachable()).includes(jobId)) return undefined;
+              const { getJob } = await import('../services/robotJobs.js');
+              return resting(async () => {
+                const end = Date.now() + Math.max(0, maxWaitSec) * 1000;
+                for (;;) {
+                  const info = await jobInfo(jobId);
+                  if (!info || !jobGoing(info.status) || signal?.aborted || Date.now() >= end) return info;
+                  // In short rounds: a job started again from a block goes on in a new run, and this run may be stopped.
+                  await runEnded(getJob(opts.ownerId, jobId)?.run_id ?? '', Math.max(1, Math.min(1000, end - Date.now())));
+                }
+              });
+            },
+            pause: (jobId: string, children: boolean) => steer('pauseJob', jobId, children),
+            resume: (jobId: string, children: boolean) => steer('resumeJob', jobId, children),
+            cancel: (jobId: string, children: boolean) => steer('cancelJob', jobId, children),
+          },
+          models: {
+            loaded: async () => {
+              const { loadedFor } = await import('../api/memory.js');
+              return (await loadedFor(runUser())).map((p) => ({ server: p.name, models: p.models.map((m) => ({ model: m.model, sizeBytes: m.sizeBytes, vramBytes: m.vramBytes })) }));
+            },
+            unload: async (model: string) => {
+              const { unloadFor } = await import('../api/memory.js');
+              const { getJob } = await import('../services/robotJobs.js');
+              // It may only stop what it started itself: never its own run, one above it, or someone's chat.
+              const mine = new Set((await reachable()).map((j) => getJob(opts.ownerId, j)?.run_id));
+              const r = await unloadFor(runUser(), model === 'all' ? {} : { model }, { mayStop: (runId) => mine.has(topOf(live.get(runId) ?? run).id) });
+              return r ?? { unloaded: [], failed: [{ model, error: 'There is no local AI server' }] };
+            },
+            freeComfy: async () => {
+              const { freeComfyFor } = await import('../api/providers.js');
+              const { freed, failed } = await freeComfyFor(runUser());
+              if (!freed.length && !failed.length) return 'There is no ComfyUI here';
+              return [freed.length && `Freed the GPU memory of ${freed.join(', ')}`, ...failed.map((f) => `Not freed: ${f.name} (${f.error})`)].filter(Boolean).join('\n');
+            },
+            list: async () => (await import('../api/providers.js')).usableModels(runUser()),
           },
           // callWorkflow (H6): run another saved canvas inline and wait for its final answer, for the owner / robot.
           callCanvas: async (o: { canvas: string; question: string; vars?: Record<string, string>; signal?: AbortSignal }) => {
@@ -489,11 +702,12 @@ export function startRun(opts: {
               access,
               source: `Call: ${canvasName ?? source}`,
               priority,
+              parentRun: id,
             });
             const stop = () => cancelRun(sub, opts.user ?? opts.ownerId, 'The calling workflow stopped');
             o.signal?.addEventListener('abort', stop, { once: true });
             try {
-              const ended = await runEnded(sub, 15 * 60_000);
+              const ended = await resting(() => runEnded(sub, 15 * 60_000));
               const snap = runSnapshot(sub, opts.ownerId);
               const done = snap?.events.find((e) => e.type === 'run_done');
               const answer = done?.final ?? snap?.final ?? '';
@@ -504,7 +718,10 @@ export function startRun(opts: {
             }
           },
         }),
-        pause: { wait: (info, signal) => waitAtPause(run, info, emit, signal) },
+        pause: { wait: (info, signal) => resting(() => waitAtPause(run, info, emit, signal)) },
+        hold: () => resting(() => whileHeld(run)),
+        stoodStill: () => stopped + (stops > 0 ? Date.now() - since : 0),
+        failedThree: (text) => void noticeFor(run, { kind: 'failed3', text, character: opts.vars?.character }),
         skills: skillsForRun(fileUser, { hidden: run.hidden }),
         // Voice blocks: the person who runs it (not viewers, not limited API tokens).
         ...(!opts.user?.scope && fileUser.role !== 'viewer' && { voice: voiceServicesFor(fileUser) }),
@@ -534,7 +751,11 @@ export function startRun(opts: {
 
 function finish(run: LiveRun, status: RunStatus, final?: string, cost?: number) {
   run.finished = true;
+  run.status = status;
+  run.held?.release();
+  closeQuestionsOf(run.id);
   run.pauses.clear();
+  run.active.clear();
   run.blocks.clear();
   if (run.alone?.timer) clearTimeout(run.alone.timer);
   db.prepare("UPDATE runs SET status = ?, final = ?, cost = ?, finished_at = datetime('now'), events = ?, checkpoint = NULL WHERE id = ?").run(
@@ -557,7 +778,7 @@ function watchAlone(run: LiveRun) {
   if (a.timer) clearTimeout(a.timer);
   a.timer = setTimeout(() => {
     // A run waiting at a Pause waits for a person, not a client: the clock starts again when it goes on.
-    if (run.pauses.size) return;
+    if (run.pauses.size || run.held) return;
     if (!run.finished && a.followers === 0) run.abort.abort(`Stopped: nobody followed the run for ${Math.round(runTiming.aloneMs / 1000)} seconds`);
   }, runTiming.aloneMs);
   a.timer.unref();
@@ -567,16 +788,21 @@ function watchAlone(run: LiveRun) {
  * A Pause block waits here until the run's owner (or an admin) answers, the block's time runs out, or the run is
  * stopped. While any Pause waits, the run is "paused": its time limit and cancelWhenAlone clock stand still.
  */
-function waitAtPause(run: LiveRun, info: PauseInfo, emit: EngineDeps['emit'], signal?: AbortSignal): Promise<{ action: PauseAction; text?: string; comment?: string }> {
+function waitAtPause(run: LiveRun, info: PauseInfo, emit: EngineDeps['emit'], signal?: AbortSignal): Promise<{ action: PauseAction; text?: string; comment?: string; approved?: boolean }> {
+  const job = jobOf(run);
+  // Nobody follows a background job, and an agent's question may come when nobody is there: no answer is a "no" in the end.
+  if (!info.timeoutAt && (job || info.anyAnswer)) info = { ...info, timeoutAt: Date.now() + runTiming.askMs, onTimeout: 'reject' };
   return new Promise((resolve, reject) => {
+    let question: string | undefined;
     let timer: NodeJS.Timeout | undefined;
     const done = () => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       run.pauses.delete(info.nodeId);
+      if (question) closeQuestion(question);
       if (!run.pauses.size) {
         run.clock?.resume();
-        if (!run.finished) db.prepare("UPDATE runs SET status = 'running' WHERE id = ? AND status = 'paused'").run(run.id);
+        if (!run.finished && !run.held) db.prepare("UPDATE runs SET status = 'running' WHERE id = ? AND status = 'paused'").run(run.id);
         if (run.alone && run.alone.followers === 0 && !run.finished) watchAlone(run);
       }
     };
@@ -599,6 +825,17 @@ function waitAtPause(run: LiveRun, info: PauseInfo, emit: EngineDeps['emit'], si
       },
     });
     emit({ type: 'paused', nodeId: info.nodeId, nodeType: 'pause', pause: info });
+    // H37.9: a job's question is asked by the robot or the page; the answer comes back here as text.
+    if (job) question = noticeFor(run, { kind: 'question', text: [info.title, info.message].filter(Boolean).join(': ') });
+    if (question)
+      onAnswer(question, (text) => {
+        const said = yesOrNo(text);
+        const pause = run.pauses.get(info.nodeId);
+        if (!pause || (!said && !info.anyAnswer)) return false;
+        // The text of a yes goes on only for an agent: at a Pause block it would replace what the block passes on.
+        pause.answer(said === 'no' ? { action: 'reject', comment: text } : { action: 'continue', ...(info.anyAnswer && { text }), ...(!said && { approved: false }) });
+        return true;
+      });
     if (info.timeoutAt) {
       timer = setTimeout(() => run.pauses.get(info.nodeId)?.answer({ action: info.onTimeout ?? 'continue', comment: 'Nobody answered in time' }), Math.max(0, info.timeoutAt - Date.now()));
       timer.unref();
@@ -628,8 +865,127 @@ export function resumeRun(runId: string, who: Pick<User, 'id' | 'role' | 'scope'
 /** A full admin (not a limited token) may see and stop every run. */
 export const isFullAdmin = (user: Pick<User, 'role' | 'scope'>) => user.role === 'admin' && !user.scope;
 
-/** How many runs are going right now (night work waits until the GPU is quiet). */
+/** How many runs are going right now. */
 export const liveRunCount = () => [...live.values()].filter((r) => !r.finished).length;
+
+/**
+ * Live runs that really do something (night work waits only for these). Not one that is paused or waits for its owner,
+ * for the GPU or for another run, once every block that had started is waiting too.
+ */
+export const busyRunCount = () =>
+  [...live.values()].filter((r) => !r.finished && !((r.held || r.waiting || r.resting > 0) && r.active.size <= r.resting)).length;
+
+/** The run that a person or a job started: the top of runs that wait for each other. */
+function topOf(run: LiveRun): LiveRun {
+  let top = run;
+  for (let up = run.parentRun; up && live.has(up); up = top.parentRun) top = live.get(up)!;
+  return top;
+}
+
+/** The background job this run is, or works for (a run inside a job's block belongs to that job). */
+function jobOf(run: LiveRun): string | undefined {
+  return (db.prepare('SELECT id FROM robot_jobs WHERE run_id = ? AND owner_id = ?').get(topOf(run).id, run.ownerId) as { id: string } | undefined)?.id;
+}
+
+/** H37.9: a notice for the owner of the job this run works for. Undefined when it is no job. */
+function noticeFor(run: LiveRun, o: { text: string; kind?: 'say' | 'question' | 'gpu' | 'failed3'; urgent?: boolean; character?: string }): string | undefined {
+  const jobId = jobOf(run);
+  // A hidden (unlock mode) workflow: its words are never said out loud. Its question is asked without them.
+  if (jobId && (run.hidden || topOf(run).hidden) && o.kind !== 'gpu') {
+    if (o.kind !== 'question') return undefined;
+    o = { ...o, text: 'A job has a question for you. Look at it on the screen.' };
+  }
+  return jobId && addNotice({ ...o, jobId, runId: run.id, ownerId: run.ownerId });
+}
+
+/** A paused run waits here until it goes on, or is stopped. */
+async function whileHeld(run: LiveRun) {
+  while (run.held && !run.finished && !run.abort.signal.aborted) await run.held.wake;
+}
+
+/** The live runs that a block of this run waits for. */
+const innerRuns = (run: LiveRun) => [...live.values()].filter((r) => r.parentRun === run.id && !r.finished);
+
+function hold(run: LiveRun) {
+  if (run.held || run.finished) return;
+  let wakeUp!: () => void;
+  const wake = new Promise<void>((r) => (wakeUp = r));
+  run.held = {
+    wake,
+    release: () => {
+      run.held = undefined;
+      wakeUp();
+    },
+  };
+  run.clock?.pause();
+  // Also in the checkpoint: after a restart it is still paused.
+  db.prepare("UPDATE runs SET status = 'paused', checkpoint = CASE WHEN checkpoint IS NULL THEN NULL ELSE json_set(checkpoint, '$.held', json('true')) END WHERE id = ? AND status IN ('running', 'paused')").run(run.id);
+  run.emit({ type: 'node_progress', note: 'Paused by the owner' });
+  for (const r of innerRuns(run)) hold(r);
+}
+
+function release(run: LiveRun) {
+  if (!run.held || run.finished) return;
+  run.held.release();
+  run.clock?.resume();
+  db.prepare("UPDATE runs SET status = ?, checkpoint = CASE WHEN checkpoint IS NULL THEN NULL ELSE json_remove(checkpoint, '$.held') END WHERE id = ? AND status = 'paused'").run(run.pauses.size ? 'paused' : 'running', run.id);
+  run.emit({ type: 'node_progress', note: 'Going on' });
+  if (run.alone && run.alone.followers === 0 && !run.pauses.size) watchAlone(run);
+  for (const r of innerRuns(run)) release(r);
+}
+
+/** H37.5: pauses a live run softly: what runs now finishes, nothing new starts. False: not theirs, or not going. */
+export function holdRun(runId: string, ownerId: string): boolean {
+  const run = live.get(runId);
+  if (!run || run.finished || run.abort.signal.aborted || run.ownerId !== ownerId) return false;
+  hold(run);
+  return true;
+}
+
+/** H37.5: goes on with a run paused by holdRun. False when it wasn't paused. */
+export function releaseRun(runId: string, ownerId: string): boolean {
+  const run = live.get(runId);
+  if (!run || run.finished || run.ownerId !== ownerId || !run.held) return false;
+  release(run);
+  return true;
+}
+
+export const runHeld = (runId: string) => !!live.get(runId)?.held;
+
+/** What a live run (or a run inside it) waits for: its owner (a Pause or a question) or the GPU. */
+export function runWaiting(runId: string): 'gpu' | 'owner' | undefined {
+  const run = live.get(runId);
+  if (!run || run.finished) return undefined;
+  if (run.waiting || run.pauses.size) return run.waiting ?? 'owner';
+  for (const r of innerRuns(run)) {
+    const w = runWaiting(r.id);
+    if (w) return w;
+  }
+  return undefined;
+}
+
+/**
+ * H37.2: what a finished run gave, as text an agent can act on: its answer, and every block that failed (label, id and
+ * error), not just "finished without an answer".
+ */
+export function runOutcome(runId: string, ownerId: string, name: string): string {
+  const snap = runSnapshot(runId, ownerId);
+  const events = snap?.events ?? [];
+  const done = events.find((e) => e.type === 'run_done');
+  const final = done?.final ?? snap?.final;
+  const graph = events.find((e) => e.type === 'run_start')?.graph as CanvasGraph | undefined;
+  const lines = events
+    .filter((e) => e.type === 'error' && e.error !== 'All inputs failed')
+    .slice(0, 8)
+    .map((e) => {
+      const n = e.nodeId ? graph?.nodes.find((x) => x.id === e.nodeId) : undefined;
+      return `- ${n ? `"${n.label || n.type}" (${n.id}, ${n.type}${e.model ? `, ${e.model}` : ''})` : 'the run'}: ${e.error}`;
+    });
+  if (final && !lines.length) return `${name} answered:\n${final}`;
+  if (final) return `${name} answered, but these blocks failed:\n${lines.join('\n')}\n\nThe answer:\n${final}`;
+  const status = done?.status ?? snap?.status ?? 'unknown';
+  return `${name} gave no answer (${status}).${lines.length ? `\nWhat failed:\n${lines.join('\n')}` : ' No block failed: is the last block wired into an Output block?'}`;
+}
 
 /**
  * Sends every past event, then live ones until the run ends. Returns an unsubscribe function.
@@ -691,14 +1047,6 @@ export async function runEnded(runId: string, ms: number): Promise<boolean> {
   return ok;
 }
 
-/** "llama3" and "llama3:latest" are the same model; "ollama.com/" prefixes are dropped. */
-export const sameModel = (a: string, b: string) => {
-  const norm = (m: string) => {
-    const n = m.trim().replace(/^(?:https?:\/\/)?(?:www\.)?(?:ollama\.com|registry\.ollama\.ai)\//i, '').toLowerCase();
-    return n.includes(':') ? n : `${n}:latest`;
-  };
-  return norm(a) === norm(b);
-};
 
 /** Live runs with a block using or waiting for a model on this provider (any model when none is given). */
 export function liveRunsUsing(providerId: string, model?: string): { runId: string; ownerId: string; canvasName?: string; state: 'waiting' | 'running'; models: string[] }[] {
@@ -761,6 +1109,7 @@ export function activeRuns(user: Pick<User, 'id' | 'role' | 'scope'>): ActiveRun
  * finish. They become errors, with the reason stored in their events.
  */
 export function closeStaleRuns(): number {
+  closeStaleQuestions();
   const rows = db.prepare("SELECT id, events FROM runs WHERE status IN ('running', 'paused') AND checkpoint IS NULL").all() as { id: string; events: string | null }[];
   const now = Date.now();
   for (const r of rows) {
@@ -811,7 +1160,7 @@ export function giveUp(runId: string, why: string) {
 /** A run as it is now: live (its events so far) or stored. Undefined when it isn't this owner's. */
 export function runSnapshot(runId: string, ownerId: string): { status: string; events: RunEvent[]; final?: string; startedAt: number } | undefined {
   const r = live.get(runId);
-  if (r && r.ownerId === ownerId) return { status: r.finished ? 'done' : 'running', events: r.events, startedAt: r.startedAt };
+  if (r && r.ownerId === ownerId) return { status: r.finished ? (r.status ?? 'done') : 'running', events: r.events, startedAt: r.startedAt };
   const row = db.prepare('SELECT status, final, events, started_at FROM runs WHERE id = ? AND owner_id = ?').get(runId, ownerId) as
     | { status: string; final: string | null; events: string | null; started_at: string }
     | undefined;

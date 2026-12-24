@@ -324,6 +324,22 @@ function KindSettings(p: Props) {
       );
     case 'judge':
       return <JevScoreOption {...p} />;
+    case 'input':
+      return (
+        <label className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+          As a background job: at most
+          <input
+            type="number"
+            min={0}
+            max={20160}
+            className="input w-20 py-0.5 text-xs"
+            placeholder="60"
+            value={p.config.jobTimeLimitMin ?? ''}
+            onChange={(e) => p.onChange({ jobTimeLimitMin: e.target.value ? Math.min(20160, Math.max(0, Math.round(Number(e.target.value)))) : undefined })}
+          />
+          minutes (0 = no limit)
+        </label>
+      );
     case 'template':
       return (
         <label className="block space-y-1">
@@ -538,6 +554,18 @@ function KindSettings(p: Props) {
                 onChange={(e) => p.onChange({ jobPriority: e.target.value ? Math.min(200, Math.max(1, Math.round(Number(e.target.value)))) : undefined })}
               />
             </label>
+            <label className="block w-24 space-y-1" title="How long the job may take, in minutes. 0 = no limit. Time it is paused doesn't count.">
+              <Label>Minutes</Label>
+              <input
+                type="number"
+                min={0}
+                max={20160}
+                className="input text-xs"
+                placeholder="60"
+                value={p.config.jobTimeLimitMin ?? ''}
+                onChange={(e) => p.onChange({ jobTimeLimitMin: e.target.value ? Math.min(20160, Math.max(0, Math.round(Number(e.target.value)))) : undefined })}
+              />
+            </label>
           </div>
         </div>
       );
@@ -722,7 +750,7 @@ function KindSettings(p: Props) {
         </div>
       );
     case 'agent': {
-      const ALL = ['readMemory', 'writeMemory', 'search', 'listProjects', 'createProject', 'readProject', 'writeFiles', 'shell', 'browser', 'workflow', 'runWorkflow', 'askCharacter', 'sayNow', 'pause'];
+      const ALL = ['readMemory', 'writeMemory', 'search', 'listProjects', 'createProject', 'readProject', 'writeFiles', 'shell', 'browser', 'workflow', 'runWorkflow', 'jobs', 'askCharacter', 'askTeam', 'models', 'sayNow', 'pause'];
       const tools = p.config.agentTools ?? ['readMemory', 'search', 'sayNow'];
       return (
         <div className="space-y-2">
@@ -759,16 +787,17 @@ function KindSettings(p: Props) {
           <div className="flex flex-wrap gap-3 text-xs text-slate-300">
             <label className="flex items-center gap-1">
               At most
-              <input className="input w-16 py-0.5 text-xs" type="number" min={1} max={50} placeholder="12" value={p.config.maxSteps ?? ''} onChange={(e) => p.onChange({ maxSteps: e.target.value ? Number(e.target.value) : undefined })} />
+              <input className="input w-16 py-0.5 text-xs" type="number" min={0} max={10000} placeholder="12" value={p.config.maxSteps ?? ''} onChange={(e) => p.onChange({ maxSteps: e.target.value ? Number(e.target.value) : undefined })} />
               steps
             </label>
             <label className="flex items-center gap-1">
               and
-              <input className="input w-16 py-0.5 text-xs" type="number" min={1} max={240} placeholder="20" value={p.config.maxMinutes ?? ''} onChange={(e) => p.onChange({ maxMinutes: e.target.value ? Number(e.target.value) : undefined })} />
+              <input className="input w-16 py-0.5 text-xs" type="number" min={0} max={20160} placeholder="20" value={p.config.maxMinutes ?? ''} onChange={(e) => p.onChange({ maxMinutes: e.target.value ? Number(e.target.value) : undefined })} />
               minutes
             </label>
+            <span className="self-center text-slate-500">0 = no limit</span>
           </div>
-          {tools.includes('askCharacter') && (
+          {(tools.includes('askCharacter') || tools.includes('askTeam')) && (
             <label className="block space-y-1">
               <Label>Teammates answer through</Label>
               <input className="input text-xs" placeholder="hivebot (the canvas, with vars.character = the teammate)" value={p.config.agentAskCanvas ?? ''} onChange={(e) => p.onChange({ agentAskCanvas: e.target.value || undefined })} />
@@ -794,7 +823,7 @@ function KindSettings(p: Props) {
       return (
         <div className="space-y-2">
           <div className="flex flex-wrap gap-1">
-            {(['list', 'create', 'update', 'run', 'delete'] as const).map((m) => (
+            {(['list', 'models', 'create', 'update', 'run', 'delete'] as const).map((m) => (
               <button
                 key={m}
                 className={`rounded-md border px-2 py-1 text-xs ${(p.config.wfOp ?? 'list') === m ? 'border-sky-400 bg-sky-400/15 text-sky-100' : 'border-[#30363d] text-slate-400'}`}
@@ -808,10 +837,16 @@ function KindSettings(p: Props) {
             <Label>Workspace (character)</Label>
             <input className="input text-xs" placeholder="{{vars.character}}" value={p.config.workspace ?? ''} onChange={(e) => p.onChange({ workspace: e.target.value || undefined })} />
           </label>
-          {(p.config.wfOp ?? 'list') !== 'list' && (
+          {!['list', 'models'].includes(p.config.wfOp ?? 'list') && (
             <label className="block space-y-1">
               <Label>Workflow id</Label>
               <input className="input text-xs" placeholder={'hivebot-ws-ultron-1 (empty: {"id": …} from the block before)'} value={p.config.canvas ?? ''} onChange={(e) => p.onChange({ canvas: e.target.value || undefined })} />
+            </label>
+          )}
+          {p.config.wfOp === 'run' && (
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input type="checkbox" checked={!!p.config.background} onChange={(e) => p.onChange({ background: e.target.checked || undefined })} />
+              Start it as a background job (don&apos;t wait for its answer)
             </label>
           )}
           {(p.config.wfOp === 'create' || p.config.wfOp === 'update') && (

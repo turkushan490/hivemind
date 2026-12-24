@@ -36,7 +36,8 @@ export interface ProjectServices {
 
 export interface PauseServices {
   /** Waits until the person answers (or the block's time runs out). Stop cancels the run. */
-  wait(info: PauseInfo, signal?: AbortSignal): Promise<{ action: PauseAction; text?: string; comment?: string }>;
+  /** approved false: the owner answered, but not with a clear yes (an agent's question). */
+  wait(info: PauseInfo, signal?: AbortSignal): Promise<{ action: PauseAction; text?: string; comment?: string; approved?: boolean }>;
 }
 
 const err = (message: string) => new Error(message);

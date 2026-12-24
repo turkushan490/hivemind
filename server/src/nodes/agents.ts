@@ -1,4 +1,5 @@
 // HiveBot round 5: blocks that let the characters act — run commands (shell, H18), use a browser (H19), make their own workflows (H20).
+import { modelLines } from './jobTools.js';
 import type { NodeDefinition } from './index.js';
 import { fill } from './index.js';
 import { projectOf } from './projects.js';
@@ -29,9 +30,10 @@ export interface BrowserServices {
 /** H20: a character's own workflows (services/workspaces.ts), checked by HiveMind. */
 export interface WorkspaceServices {
   list(character: string): { id: string; name: string; updatedAt: string; ttlDays: number; lastRun?: { at: string; status: string }; sizeBytes: number }[];
-  save(character: string, o: { id: string; name?: string; graphText: string; ttlDays?: number; create: boolean }): { ok: true; id: string } | { ok: false; problems: string[] };
+  save(character: string, o: { id: string; name?: string; graphText: string; ttlDays?: number; create: boolean }): Promise<{ ok: true; id: string } | { ok: false; problems: string[] }>;
   remove(character: string, id: string): boolean;
-  run(character: string, id: string, question: string, o: { timeoutSec: number; signal?: AbortSignal }): Promise<string>;
+  /** timeoutSec 0 = until it ends. background (H37.1): starts it as a job of its own and says its id at once. */
+  run(character: string, id: string, question: string, o: { timeoutSec: number; signal?: AbortSignal; background?: boolean }): Promise<string>;
 }
 
 const inputOf = (ctx: Parameters<NodeDefinition['execute']>[0]) => ctx.inputs.map((i) => i.text).join('\n');
@@ -143,6 +145,12 @@ export const AGENT_NODES: Record<'shell' | 'browser' | 'workflow', NodeDefinitio
         if (parsed && typeof parsed === 'object') json = parsed as typeof json;
       } catch {}
       const id = (c.canvas?.trim() ? fill(c.canvas, ctx, input) : json.id ?? '').trim();
+      if (op === 'models') {
+        // H37.2: the exact model names a workflow may use.
+        const all = (await ctx.services.models?.list()) ?? [];
+        ctx.progress(`${all.length} models`);
+        return modelLines(all);
+      }
       if (op === 'list') {
         const list = svc.list(character);
         ctx.progress(`${list.length} workflow${list.length === 1 ? '' : 's'}`);
@@ -158,12 +166,12 @@ export const AGENT_NODES: Record<'shell' | 'browser' | 'workflow', NodeDefinitio
       }
       if (op === 'run') {
         const question = (c.prompt?.trim() ? fill(c.prompt, ctx, input) : json.question ?? ctx.question).trim();
-        ctx.progress(`Running ${id}…`);
-        return svc.run(character, id, question, { timeoutSec: c.timeoutSec ?? 300, signal: ctx.signal });
+        ctx.progress(c.background ? `Starting ${id} in the background…` : `Running ${id}…`);
+        return svc.run(character, id, question, { timeoutSec: c.maxWait ?? c.timeoutSec ?? 300, signal: ctx.signal, background: !!c.background });
       }
       // create / update: the graph JSON comes from the input (a model wrote it).
       const graphText = json.graph ? JSON.stringify(json.graph) : input;
-      const r = svc.save(character, { id, name: json.name, graphText, ttlDays: c.ttlDays ?? json.ttlDays, create: op === 'create' });
+      const r = await svc.save(character, { id, name: json.name, graphText, ttlDays: c.ttlDays ?? json.ttlDays, create: op === 'create' });
       if (!r.ok) {
         ctx.progress(`${r.problems.length} problem${r.problems.length === 1 ? '' : 's'} in the graph`);
         // Back to the model as text, so it can fix its JSON (the run goes on).

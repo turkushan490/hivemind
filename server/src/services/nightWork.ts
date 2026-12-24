@@ -1,7 +1,7 @@
 // H13 — Night work on Tower: when the GPU is quiet (00:00–06:00), sort the memory, write Jarvis's fix list, and train,
 // each as a background priority-100 job, then leave a morning report. "Run the night work now" starts it at once.
 import { db, getSetting, setSetting } from '../db/index.js';
-import { activeRuns, liveRunCount, runEnded, startRun } from '../events/runs.js';
+import { activeRuns, busyRunCount, runEnded, startRun } from '../events/runs.js';
 import { logError } from '../errors.js';
 import { appendLog } from '../logfile.js';
 import * as memFiles from './memoryFiles.js';
@@ -46,8 +46,11 @@ function owner(s: NightWorkSettings): User | undefined {
   return row;
 }
 
-/** True while the GPU is likely busy (a run is going). Night work then waits for the next hour. */
-const gpuBusy = () => liveRunCount() > 0;
+/**
+ * True while the GPU is likely busy (a run is going). Night work then waits for the next hour. A run that is paused, or
+ * waits for its owner or the GPU, doesn't count (H37): else one open question keeps the night work away for days.
+ */
+const gpuBusy = () => busyRunCount() > 0;
 
 /** Jarvis's fix list from the last 24 h: Problems, failed runs, and the robot's log digest → characters/jarvis/fix-next-update.md. */
 function writeFixList(ownerId: string): string {

@@ -7,7 +7,26 @@ HiveBot is a **robot companion** that runs on HiveMind. It has characters (Jev, 
 - You speak; HiveMind writes down what you said and decides **which character** answers, from the name you used and the conversation so far.
 - The character runs its workflows, reads and writes its [memory files](memory.md), and answers out loud.
 - Long tasks (such as building a website) run as **background jobs**. The robot keeps talking and tells you when a job is done.
+- A background job can **say something, ask you a question, or tell you that a step failed three times**. The robot and the HiveBot page say it at once. Answer on the page, or let the robot send your answer.
+- You can **pause** a job and go on later (⏸ and ▶ next to the job on the page). The step that runs now finishes first. Time it is paused doesn't count, and after a restart it is still paused.
+- When ComfyUI is making pictures and a job needs the GPU, the job asks: **free ComfyUI or wait?** Without an answer it waits, looks again every 30 seconds, and goes on after two hours at the latest.
+- A question that nobody answers for a day counts as a **no**.
 - Quick chat goes ahead of background work in the [GPU queue](ollama.md#the-gpu-queue).
+
+## Jobs API (for the robot or your own app)
+
+All of these work only for the owner of the job.
+
+| Call | What it does |
+|---|---|
+| `GET /api/robot/jobs` | The jobs. `status` is `queued`, `running`, `paused`, `done`, `failed` or `cancelled`. Also: `parentId` and `children` (jobs started by a job), `progress.agent` (`step`, `maxSteps`, `tool`, `doing`), `progress.waiting` (`gpu` or `owner`), `notices` (not said yet) and `question` (waits for an answer now). |
+| `POST /api/robot/jobs/:id/pause` | Pauses the job and the jobs it started. `{"children": false}`: only this one. |
+| `POST /api/robot/jobs/:id/resume` | Goes on with a paused job. With `{"fromNode": "…"}`: starts a finished job again from that block. |
+| `POST /api/robot/jobs/:id/cancel` | Stops the job and the jobs it started. |
+| `POST /api/robot/jobs/:id/answer` | `{"answer": "free"}` or `"wait"` for the GPU question, else yes, no or text. `noticeId` picks a question. |
+| `GET /api/robot/notices?unseen=1` | Everything the jobs said that nobody said out loud yet. |
+| `POST /api/robot/notices/:id/seen` | Marks one as said. |
+| `POST /api/robot/models/free-comfy` | ComfyUI gives its GPU memory back. |
 
 ## Set it up
 

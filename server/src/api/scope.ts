@@ -47,6 +47,11 @@ const SCOPED_ROUTES = new Set([
   'POST /api/robot/jobs/:id/seen',
   'POST /api/robot/jobs/:id/cancel',
   'POST /api/robot/jobs/:id/resume',
+  // H37: pause a job, answer its question, and what the jobs say.
+  'POST /api/robot/jobs/:id/pause',
+  'POST /api/robot/jobs/:id/answer',
+  'GET /api/robot/notices',
+  'POST /api/robot/notices/:id/seen',
   'GET /api/workflows/:id/schedule',
   'PUT /api/workflows/:id/schedule',
   'DELETE /api/workflows/:id/schedule',
@@ -63,6 +68,10 @@ const ROBOT_ROUTES = new Set([
   'GET /api/installers/:app/:version/:file',
   'GET /api/workspaces/:character',
   'GET /api/robot/rules',
+  // H37.8: what is loaded, unloading it, and ComfyUI's GPU memory (the routes check what the owner may do).
+  'POST /api/robot/models/free-comfy',
+  'GET /api/memory',
+  'POST /api/memory/unload',
 ]);
 
 /** Only for tokens with skills: true (their user's own skills; the routes check ownership themselves). */

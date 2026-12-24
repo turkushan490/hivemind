@@ -370,7 +370,7 @@ describe('R158: in a real chat turn', () => {
     });
     // Auto: script work like code, not the smallest model.
     const modelEv = r.out.find((e) => e.type === 'model') as Extract<ChatEvent, { type: 'model' }>;
-    expect(modelEv).toMatchObject({ model: 'p/hard', level: 'hard', kind: 'code' });
+    expect(modelEv).toMatchObject({ model: 'p/normal', level: 'normal', kind: 'code' });
     expect(modelEv.reason).toContain('3D model is script work');
     // The sizes are in the instructions as data.
     expect(r.systems[0]).toContain('MEASUREMENTS');
@@ -429,7 +429,7 @@ describe('R158: in a real chat turn', () => {
     const model3d = { type: 'model3d', model: { name: 'mug', version: 1, unit: 'mm', size: [1, 1, 1], parts: [], files: [], script: 'x' } };
     const right = [{ id: 'a1', role: 'assistant', text: 'Here is the mug.', createdAt: now, events: [model3d] }];
     const change = await turn({ text: 'make the handle bigger', calls: [{ script: MUG, name: 'mug', change_of: 'mug' }], final: 'ok', history: right });
-    expect(change.out.find((e) => e.type === 'model')).toMatchObject({ level: 'hard', kind: 'code' });
+    expect(change.out.find((e) => e.type === 'model')).toMatchObject({ level: 'normal', kind: 'code' });
     const later = [...right, { id: 'u2', role: 'user', text: 'what is PLA?', createdAt: now }, { id: 'a2', role: 'assistant', text: 'A plastic.', createdAt: now }];
     const again = await turn({ text: 'explain that again please', calls: [], final: 'ok', history: later });
     expect(again.out.find((e) => e.type === 'model')).not.toMatchObject({ kind: 'code' });

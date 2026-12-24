@@ -3133,7 +3133,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // In Auto, a coding task is at least "hard" — not a new small site/page (the coder model writes its files): the
     // "6 Gengar pictures" site went to Deep thinking for 58 s + 4 min.
     if (coding && !smallSite(workText) && !lightSiteEdit(workText)) autoLevel = maxLevel(autoLevel, 'hard');
-    if (turn3d && !cont) autoLevel = maxLevel(autoLevel, 'hard');
+    // R166: since the blocks (R160) a normal model makes a box in half a minute; the deep one thought 7 min 42 s about it.
+    // Deep only for a long, detailed design the planner itself calls hard.
+    if (turn3d && !cont && !coding) autoLevel = autoLevel === 'hard' && workText.length > 300 ? 'hard' : 'normal';
     // R31: a light change to an existing site is normal work (16 572 chars of TwIL thinking for "6 pictures + colours").
     if (mode === 'auto' && coding && !cont && !keepGoing && autoLevel === 'hard' && lightSiteEdit(workText)) {
       autoLevel = 'normal';
@@ -5359,13 +5361,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           strayNote(stray) +
           wishNote(wishGuard.wishes) +
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
-          (with3d ? model3dNote(chat.id, { measures: measures3d }) + turnNote3d({ cards: chatCards, files: wantsFiles, only: filesOnly3d, hollow: stillHollow ? card3d?.name : undefined, fresh: newObject3d(workText) }) : '') +
+          (with3d ? model3dNote(chat.id, { measures: measures3d }) : '') +
           (marks ? (with3d ? marksBlock(marks, workText) : '\n\nThe user painted marks on a 3D model, but the 3D tool is not available here: say so plainly and describe the change in words.') : '') +
           (tools.length && !readOnly ? '\n\nWORK LIKE THIS: for work of three or more steps, first call todo with your steps; a single step needs no list. Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },
       ...historyMessages(turnHistory),
       // Right before the message: small models drift into the language of an earlier answer otherwise.
-      { role: 'system', content: 'Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.' },
+      { role: 'system', content: `Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.${with3d ? turnNote3d({ cards: chatCards, files: wantsFiles, only: filesOnly3d, hollow: stillHollow ? card3d?.name : undefined, fresh: newObject3d(workText) }) : ''}` },
       {
         role: 'user',
         content: cont ? withLanguage('Continue: finish the request that stopped — only what is still left, nothing that was already done.', text) : withLanguage(text || (input.message.meta?.files?.length ? `(Sent ${input.message.meta.files.map((f) => f.name).join(', ')}: read the attached file text and say briefly what it is; ask what to do with it if that is unclear.)` : '(see the picture)'), text),
@@ -6692,6 +6694,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           stuckQuestion = diag.question;
           leftOver = diag.leftOver;
           yield { type: 'watch', level: 'warn', note: `No progress 3 steps in a row — it stops and asks you instead of going round in circles${todo.open().length ? ` (open: ${todo.open().map((i) => i.text).join('; ').slice(0, 200)})` : ''}` };
+        }
+        // R166: the model is made and measured right: circling after that is not "stuck", the work is done.
+        if (stuckStop && t3d?.made().length && !t3d.open() && !marks) {
+          stuckStop = false;
+          stuckPlan = undefined;
+          stuckQuestion = undefined;
+          leftOver = '';
+          endedClean = true;
+          break;
         }
         // R138: the limit is a budget, not a wall: a step that did something new (stale 0) at the limit gets more steps,
         // so a turn that is busy finding out why and fixing it is not cut off ("Used all 10 tool steps" mid-fix).

@@ -182,7 +182,7 @@ describe('R159: a chat turn with marks', () => {
     } as ChatModelSettings;
   };
 
-  it('the snapshot is no photo to model from, the planner is skipped, the 3D tool is offered at the code level, an unchanged mark comes back', async () => {
+  it('the snapshot is no photo to model from, the planner is skipped, the 3D tool is offered, an unchanged mark comes back', async () => {
     const { chat, stlPath } = await plateChat();
     const settings = await SETTINGS();
     const planner: ChatRequest[] = [];
@@ -225,7 +225,7 @@ describe('R159: a chat turn with marks', () => {
     expect(systems[0]).not.toContain('<picture-facts>');
     expect(out.some((e) => e.type === 'image' || e.type === 'gallery')).toBe(false);
     // The 3D change at the code level, with the MARKS block and the snapshot note.
-    expect(out.find((e) => e.type === 'model')).toMatchObject({ level: 'hard', kind: 'code' });
+    expect(out.find((e) => e.type === 'model')).toMatchObject({ level: 'normal', kind: 'code' });
     expect(offered[0]).toContain('make_3d_model');
     expect(systems[0]).toContain('MARKS ON THE 3D MODEL: the user painted plate version 1');
     expect(systems[0]).toContain("the user's own view of the 3D model with their red/green paint");

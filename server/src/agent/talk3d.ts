@@ -6,10 +6,18 @@ import type { ChatEvent, Model3dCard } from '@hivemind/shared';
 
 type Msg = { role?: string; text?: string; events?: readonly ChatEvent[] };
 
+const cardsOf = (m: Msg) => (m.events ?? []).flatMap((e) => (e.type === 'model3d' ? [e.model] : []));
+/** The model an answer is about: the one it made, not an older one whose card it only showed again under it. */
+function subject(all: readonly Msg[], m: Msg): Model3dCard | undefined {
+  const before = new Set(all.slice(0, all.indexOf(m)).flatMap(cardsOf).map((c) => `${c.name} ${c.version}`));
+  const cards = cardsOf(m);
+  return cards.filter((c) => !before.has(`${c.name} ${c.version}`)).at(-1) ?? cards.at(-1);
+}
+
 /** The newest 3D card of the chat's last few answers (undefined: the talk is not about a model any more). */
 export function recentCard(history: readonly unknown[], answers = 4): Model3dCard | undefined {
   const last = (history as readonly Msg[]).filter((m) => m.role === 'assistant').slice(-answers);
-  for (const m of [...last].reverse()) for (const e of [...(m.events ?? [])].reverse()) if (e.type === 'model3d') return e.model;
+  for (const m of [...last].reverse()) if (cardsOf(m).length) return subject(history as readonly Msg[], m);
   // R163: older, but every message since was about it ("give me the files" five times): still the subject of the chat.
   const all = history as readonly Msg[];
   const at = lastCardAt(all);
@@ -24,8 +32,8 @@ const lastCardAt = (all: readonly Msg[]) => {
 /** R163: the newest 3D card of the whole chat, however long ago ("can u give me fiules ?" seven answers later). */
 export function anyCard(history: readonly unknown[]): Model3dCard | undefined {
   const all = history as readonly Msg[];
-  const cards = (all[lastCardAt(all)]?.events ?? []).filter((e): e is Extract<ChatEvent, { type: 'model3d' }> => e.type === 'model3d');
-  return cards[cards.length - 1]?.model;
+  const m = all[lastCardAt(all)];
+  return m && subject(all, m);
 }
 
 /** One typing slip away: a letter too many, too few, wrong, or two swapped. */
@@ -62,8 +70,10 @@ export function about3d(text: string): boolean {
 
 /** The user names projects or sites themselves (then those tools stay in a 3D turn). */
 export const namesProject = (text: string) => /\b(?:projects?|projecten|websites?|sites?|folders?|map(?:pen)?|repo|github)\b/i.test(String(text ?? ''));
-/** Tools that led a 3D turn astray: projects, files, sites, code. */
-export const astray3d = (name: string) => /project|file|folder|site|code|command|build|github|git_|run_|deploy|workflow|todo|picture|copy|save/i.test(name);
+/** R166: only what a 3D model can need stays in a 3D turn: with the block made, "show me the GUI" from an earlier message sent
+ * the model to test_site and twice to list_models (AI models), 9 minutes, "Stuck at step 5". */
+const FITS_3D = /^(?:make_3d_model|ask_user|web_search|search_web|fetch_page|look_at|memory_\w+)$/;
+export const astray3d = (name: string) => !FITS_3D.test(name);
 
 const FILE_NOUN = String.raw`(?:files?|fiels?|fil|stl|glb|3mf|step|bestand(?:en)?|bestandje|downloads?|download ?link)`;
 const FILE_ASK = new RegExp(
@@ -239,7 +249,7 @@ export function wantsHoles(messages: readonly string[]): boolean {
 /** A script that takes nothing away can have no hole (a hook lost its two screw holes; the answer still named them). */
 export const noHoles = (script: string) => !/\b(?:cut|pipe|shell|diff|difference|subtract|holes)\s*[(=]|[\w)]\s+-\s+[A-Za-z_]/.test(script.replace(/#[^\n]*/g, ''));
 
-const FILE_LINE = /\/api\/(?:projects|files)\/|\b[\w.-]+\.(?:stl|glb|3mf|step|sculta)\b|-preview\.png\b/i;
+const FILE_LINE = /\/api\/(?:projects|files)\/|\b[\w.-]+\.(?:stl|glb|3mf|step|sculta)\b|-preview\.png\b|\.blocks\.json\b|\bcopy_chat_file\b|\bchats\/[\w-]+\/3d\b/i;
 /** Does the answer hand out the model's files as text (names, dead links)? Then the card belongs under it. */
 export const namesFiles3d = (answer: string, card: Pick<Model3dCard, 'name'>) => {
   const t = String(answer ?? '').toLowerCase();
@@ -254,7 +264,8 @@ export function withoutFileLines(answer: string): string {
       if (/^\s*\|/m.test(p)) return p.split('\n').filter((l) => !/^\s*\|/.test(l) && !FILE_LINE.test(l)).join('\n');
       return p.split('\n').filter((l) => !FILE_LINE.test(l)).join('\n');
     })
-    .filter((p, i, all) => p.trim() && !(/^(?:#{1,6} |\*\*)?[^\n.]{0,60}(?:files?|bestanden|download)[^\n.]{0,40}:?\**\s*$/i.test(p.trim()) && (i === all.length - 1 || !all[i + 1]?.trim())))
+    // A small model says the same paragraph again after its tool call.
+    .filter((p, i, all) => p.trim() && all.findIndex((q) => q.trim() === p.trim()) === i && !(/^(?:#{1,6} |\*\*)?[^\n.]{0,60}(?:files?|bestanden|downloads?|paths?|paden|project)[^\n.]{0,40}:?\**\s*$/i.test(p.trim()) && (i === all.length - 1 || !all[i + 1]?.trim())))
     .join('\n\n')
     .trim();
 }
@@ -265,6 +276,7 @@ export function allCards(history: readonly unknown[]): Model3dCard[] {
   for (const m of history as readonly Msg[])
     for (const e of m.events ?? [])
       if (e.type === 'model3d') {
+        if (by.get(e.model.name)?.version === e.model.version) continue; // only shown again
         by.delete(e.model.name);
         by.set(e.model.name, e.model);
       }
@@ -274,14 +286,16 @@ export function allCards(history: readonly unknown[]): Model3dCard[] {
 /** "30 by 10 by 7" after a chat in cm means cm: the last unit the user wrote. */
 export function withUnit(now: string, earlier: readonly string[]): string {
   const UNIT = /\d\s*(mm|cm|millimet(?:er|re)s?|centimet(?:er|re)s?|inch(?:es)?|m)\b/gi;
-  if (new RegExp(UNIT.source, 'i').test(now)) return now;
-  const unit = [...earlier].reverse().flatMap((t) => [...String(t).matchAll(UNIT)].map((m) => m[1]).slice(-1))[0];
-  return unit ? now.replace(/\b\d+(?:[.,]\d+)?(?:\s*(?:x|×|by|bij|op)\s*\d+(?:[.,]\d+)?){1,2}(?![\d.,]*\s*[x×])/gi, (d) => `${d.replace(/\s*(x|×|by|bij|op)\s*/gi, ` ${unit} x `)} ${unit}`) : now;
+  // Sizes without a unit of their own ("30 by 10 by 7, with a hole of 2 cm"): the unit used nearby, this message first.
+  const BARE = /\b\d+(?:[.,]\d+)?(?:\s*(?:x|×|by|bij|op)\s*\d+(?:[.,]\d+)?){1,2}(?![.,]?\d)(?!\s*(?:x|×|by|bij|op)\s*\d)(?!\s*(?:mm|cm|millimet|centimet|inch|m\b|"))/gi;
+  const unit = [now, ...[...earlier].reverse()].map((t) => [...String(t).matchAll(UNIT)].map((m) => m[1]).at(-1)).find(Boolean);
+  return unit ? now.replace(BARE, (d) => `${d.replace(/\s*(x|×|by|bij|op)\s*/gi, ` ${unit} x `)} ${unit}`) : now;
 }
 
 /** R165: what this message needs from the AI, next to the design guide. The AI writes the answer; the app adds the cards. */
 export function turnNote3d(o: { cards: readonly Model3dCard[]; files: boolean; only: boolean; hollow?: string; fresh: boolean }): string {
   const out: string[] = ['Answer like a person: one to three plain sentences about what you made or changed (or the answer to the question). No file names, tool names, scripts or steps, and no headings.'];
+  out.push('Do only what THIS newest message asks; requests in earlier messages are finished. Once the model is made and the check is right, write your answer and stop.');
   if (o.files) out.push(`The user asks for files. The app itself puts the card (picture, 3D view, downloads) of ${o.cards.map((c) => `${c.name} v${c.version}`).join(', ')} under your answer: say in one or two sentences which models those are. Never write links, paths or a file table.`);
   if (o.only) out.push('Nothing has to be made for this message: do not call make_3d_model.');
   else if (o.files) out.push('Read the WHOLE message: when it also asks to make or change something, do that too with make_3d_model.');

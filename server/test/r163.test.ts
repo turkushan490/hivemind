@@ -1,6 +1,6 @@
 // R163: his real chat of 2026-12-24: the only 3D card seven answers back, "can u give me fiules ?", a file still hollow.
 import { describe, expect, it } from 'vitest';
-import { anyCard, asksFile3d, namesFiles3d, onlyFile3d, allCards, newObject3d, turnNote3d, withoutFileLines, withUnit, recentCard, unslip, wantsSolid } from '../src/agent/talk3d.js';
+import { astray3d, anyCard, asksFile3d, namesFiles3d, onlyFile3d, allCards, newObject3d, turnNote3d, withoutFileLines, withUnit, recentCard, unslip, wantsSolid } from '../src/agent/talk3d.js';
 
 const card = { name: 'cube-10x10x5', version: 1, unit: 'mm', size: [100, 100, 50], parts: [], files: [{ format: 'glb', path: 'a', bytes: 1 }, { format: 'stl', path: 'b', bytes: 1 }], script: 'x' };
 const u = (text: string) => ({ role: 'user', text });
@@ -31,6 +31,15 @@ describe('R163: the files, also late in the chat and with typing slips', () => {
   it('"make the handle solid" is not the whole mug', () => {
     expect(wantsSolid(['make a mug', 'make the handle solid'])).toBe(false);
   });
+  it('R166: "that one" is the model just made, not the old one shown again under it', () => {
+    const c3 = { ...card, name: 'solid-30x10x7' };
+    const h = [...HIS, u('files and a third one'), a([{ type: 'model3d', model: c3 }, { type: 'model3d', model: card }])];
+    expect(recentCard(h)?.name).toBe('solid-30x10x7');
+    expect(anyCard(h)?.name).toBe('solid-30x10x7');
+    expect(allCards(h).map((c) => c.name)).toEqual(['cube-10x10x5', 'solid-30x10x7']);
+    for (const n of ['list_models', 'test_site', 'todo', 'copy_chat_file', 'list_pictures']) expect(astray3d(n), n).toBe(true);
+    for (const n of ['make_3d_model', 'web_search', 'ask_user', 'memory_save']) expect(astray3d(n), n).toBe(false);
+  });
   it('R165: a third one next to the others, with the unit of the chat', () => {
     const his = 'give me the files and make the third one that\'s 30 by 10 by 7';
     expect(newObject3d(his)).toBe(true);
@@ -40,6 +49,9 @@ describe('R163: the files, also late in the chat and with typing slips', () => {
     expect(asksFile3d(his)).toBe(true);
     expect(withUnit(his, ['a box 10cm by 10cm by 5 cm', 'nice'])).toContain('30 cm x 10 cm x 7 cm');
     expect(withUnit('30 by 10 by 7 mm', ['5 cm'])).toBe('30 by 10 by 7 mm');
+    expect(withUnit('30 by 10 by 7, with a round hole of 2 cm', ['5 mm'])).toBe('30 cm x 10 cm x 7 cm, with a round hole of 2 cm');
+    expect(withUnit('make 30x10x70mm', ['5 cm'])).toBe('make 30x10x70mm');
+    expect(withUnit('30 by 10 by 7', ['make a box'])).toBe('30 by 10 by 7');
     const two = [...HIS, a([{ type: 'model3d', model: { ...card, name: 'lid' } }]), a([{ type: 'model3d', model: { ...card, version: 2 } }])];
     expect(allCards(two).map((c) => `${c.name} ${c.version}`)).toEqual(['lid 1', 'cube-10x10x5 2']);
     expect(turnNote3d({ cards: allCards(HIS) , files: true, only: true, fresh: false })).toMatch(/do not call make_3d_model/);
@@ -52,5 +64,14 @@ describe('R163: the files, also late in the chat and with typing slips', () => {
     const out = withoutFileLines(his);
     expect(out).not.toMatch(/api\/projects|\.stl|\| File/);
     expect(out).toContain('It weighs 620 g in PLA.');
+  });
+});
+
+describe('R165: junk of a small model under the card', () => {
+  it('paths, blocks files and tool names go out', () => {
+    const his = "The files are ready.\n\n**cube-30x10x7** (the 30×10×7 cm model):\n- `cube-30x10x7.blocks.json` — blocks definition\n\n**Paths:**\n- `chats/vJieA3TCwdTY/3d/cube-30x10x7-v1/`\n\nUse `copy_chat_file` to move any into a project folder.";
+    const out = withoutFileLines(his);
+    expect(out).toContain('The files are ready.');
+    expect(out).not.toMatch(/Paths|copy_chat_file|blocks\.json|chats\//);
   });
 });

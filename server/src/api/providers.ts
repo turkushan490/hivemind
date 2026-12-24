@@ -7,7 +7,7 @@ import { createAdapter } from '../providers/index.js';
 import { trainingServices } from '../lab/services.js';
 import { isOllamaDecisionModel, SPAM_TEST, SPAM_TEST_STATE } from '../providers/decisions.js';
 import { logError } from '../errors.js';
-import type { GpuNeed } from '../nodes/index.js';
+import type { ComfyAsk, GpuNeed } from '../nodes/index.js';
 import { sameModel } from '../events/runs.js';
 import { requireUser, type User } from './auth.js';
 import { canvasAllowed, datasetAllowed, trainingAllowed } from './scope.js';
@@ -99,6 +99,21 @@ export function adapterFor(row: ProviderRow) {
 export async function allowedModelsOf(row: ProviderRow, access: Access, fresh = false): Promise<ModelInfo[]> {
   const list = await modelsOf(row, fresh);
   return access.everything ? list : list.filter((m) => access.model(row.id, m.model));
+}
+
+/**
+ * H37.2/H37.8: every model this user may use, per enabled provider (like GET /api/models), and the providers whose list
+ * could not be read (their models are not checked).
+ */
+export async function usableModels(user: User): Promise<{ models: ModelInfo[]; unreadable: string[]; providers: ProviderRow[] }> {
+  const access = allowedFor(user);
+  const rows = usableRows(user, access).filter((r) => r.enabled);
+  const results = await Promise.allSettled(rows.map((r) => allowedModelsOf(r, access)));
+  return {
+    models: results.flatMap((r) => (r.status === 'fulfilled' ? r.value : [])),
+    unreadable: rows.filter((_, i) => results[i].status === 'rejected').map((r) => r.id),
+    providers: rows,
+  };
 }
 
 // Model lists are cached briefly: OpenRouter's catalog is large and changes rarely.
@@ -265,7 +280,8 @@ const GPU_MARGIN = 1.5 * 1024 ** 3;
  * (at most 20 s) until Ollama has really let its models go, so the next model doesn't start on a full GPU.
  */
 export function gpuFreerFor(user: User) {
-  return async (hostKey: string, exceptProviderId?: string, need: GpuNeed = {}) => {
+  // H37.8: `ask` (a background job's run): before ComfyUI gives its memory back, the owner is asked "free it or wait?".
+  return async (hostKey: string, exceptProviderId?: string, need: GpuNeed = {}, ask?: ComfyAsk) => {
     // A provider on the same server (Ollama and its "decision models") shares that server's memory, which
     // Ollama manages itself: unloading it would reload the model on every call.
     const own = visibleRows(user).find((r) => r.id === exceptProviderId);
@@ -282,6 +298,15 @@ export function gpuFreerFor(user: User) {
         if (need.bytes && a.vramFree) {
           const free = await a.vramFree().catch(() => undefined);
           if (free !== undefined && free >= need.bytes * 1.15 + GPU_MARGIN) return;
+        }
+        if (ask && r.kind === 'comfyui' && a.freeMemory) {
+          const bytes = need.bytes;
+          const fits = async () => {
+            if (!bytes || !a.vramFree) return false;
+            const free = await a.vramFree().catch(() => undefined);
+            return free !== undefined && free >= bytes * 1.15 + GPU_MARGIN;
+          };
+          if ((await ask({ name: r.name, busy: () => (a.busy ? a.busy().catch(() => false) : Promise.resolve(false)), fits })) === 'fits') return;
         }
         await a.freeMemory?.();
         // Ollama answers at once but lets go of the memory a moment later.

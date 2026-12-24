@@ -63,6 +63,14 @@ const ROBOT_ROUTES = new Set([
   'GET /api/installers/:app/:version/:file',
   'GET /api/workspaces/:character',
   'GET /api/robot/rules',
+  // H37: pause / resume a job and its children, answer its question, its notices, the GPU and the loaded models.
+  'POST /api/robot/jobs/:id/pause',
+  'POST /api/robot/jobs/:id/answer',
+  'GET /api/robot/notices',
+  'POST /api/robot/notices/:id/seen',
+  'POST /api/robot/models/free-comfy',
+  'GET /api/memory',
+  'POST /api/memory/unload',
 ]);
 
 /** Only for tokens with skills: true (their user's own skills; the routes check ownership themselves). */

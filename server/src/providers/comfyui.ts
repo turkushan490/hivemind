@@ -75,6 +75,13 @@ export function comfyAdapter(cfg: ProviderConfig): ProviderAdapter & { loras(): 
       return data.devices?.[0]?.vram_free;
     },
 
+    async busy() {
+      const res = await fetch(`${base}/queue`, { signal: AbortSignal.timeout(10_000) });
+      if (!res.ok) return false;
+      const q = (await res.json()) as { queue_running?: unknown[]; queue_pending?: unknown[] };
+      return (q.queue_running?.length ?? 0) + (q.queue_pending?.length ?? 0) > 0;
+    },
+
     async freeMemory() {
       await fetch(`${base}/free`, { signal: AbortSignal.timeout(20_000), method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) });
     },

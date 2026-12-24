@@ -67,6 +67,8 @@ export interface EngineDeps {
   priority?: number;
   /** H22: a block with preferNight waits for the night window first. */
   waitNight?(signal: AbortSignal, onWait: (note: string) => void): Promise<void>;
+  /** H37.5: a paused run waits here before each block starts (resolves at once when it isn't paused). */
+  hold?(signal: AbortSignal): Promise<void>;
   /** H16: blocks after an Output (the memory tail) wait for this once the answer is out (the robot's voice is done). */
   afterAnswer?(answeredAt: number): Promise<void>;
   /**
@@ -655,7 +657,8 @@ export async function runGraph(
           for (const c of children.get(node.id)!) if (!ids.includes(c)) blocked.add(`${node.id}->${c}`);
         },
         progress: (note, decision) => deps.emit({ ...base, type: 'node_progress', note, ...(decision && { decision }) }),
-        say: (text) => deps.emit({ ...base, type: 'say', text }),
+        agentStep: (agent, note) => deps.emit({ ...base, type: 'node_progress', note, agent }),
+        say: (text, o) => deps.emit({ ...base, type: 'say', text, ...(o?.urgent && { urgent: true }) }),
         pickWinner: (winnerId, contenderIds) => {
           const nameOf = (id: string) => {
             const n = byId.get(id);
@@ -743,6 +746,7 @@ export async function runGraph(
     };
 
     try {
+      if (deps.hold) await deps.hold(signal);
       if (node.config.preferNight && deps.waitNight) await deps.waitNight(signal, (note) => deps.emit({ ...base, type: 'node_progress', note }));
       if (heldHost) {
         deps.emit({ ...base, type: 'node_queued' });

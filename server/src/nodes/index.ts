@@ -1,4 +1,4 @@
-import { AUTO_TIER_TEXT, AUTO_TIERS, JUDGE_SYSTEM, REVIEW_SYSTEM, type AutoTier, type CanvasNode, type DecisionEvent, type DecisionSpec, type NodeConfig, type ModelRef, type NodeType, type OutputFile, type SearchSource } from '@hivemind/shared';
+import { AUTO_TIER_TEXT, AUTO_TIERS, JUDGE_SYSTEM, REVIEW_SYSTEM, type AgentStep, type AutoTier, type CanvasNode, type DecisionEvent, type DecisionSpec, type NodeConfig, type ModelRef, type NodeType, type OutputFile, type SearchSource } from '@hivemind/shared';
 import type { DecisionRequest, DecisionResult } from '../providers/decisions.js';
 import type { ChatMessage } from '../providers/types.js';
 import { DECIDE_NODE, DEFAULT_THRESHOLD, toView } from './decide.js';
@@ -16,6 +16,23 @@ export interface GpuNeed {
   model?: string;
   /** Its size on disk; it needs about that much GPU memory, plus room for its context. */
   bytes?: number;
+}
+
+/**
+ * H37.8: asked before ComfyUI has to give its GPU memory back for a background job. "free" frees it now; "fits" means
+ * the model fits after all (ComfyUI keeps its models). It may wait as long as it likes (the owner said "wait").
+ */
+export type ComfyAsk = (o: { name: string; busy(): Promise<boolean>; fits(): Promise<boolean>; signal?: AbortSignal }) => Promise<'free' | 'fits'>;
+
+/**
+ * A character's answer without its own name in front ("Jev: The lamp is off." → "The lamp is off."): small models add
+ * it even when told not to, and the robot then says "Jev" out loud (owner, 2026-11-23).
+ */
+export function withoutOwnName(text: string, character?: string): string {
+  if (!character) return text;
+  const name = character.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const cut = text.replace(new RegExp(`^[\\s*_]*${name}[*_]*\\s*:[*_]*\\s*`, 'i'), '');
+  return cut.trim() ? cut : text;
 }
 
 /** Output of an upstream node, as seen by the node that runs next. */
@@ -40,7 +57,7 @@ export interface NodeServices {
   /** Writes into the files folder without overwriting; returns the path used. */
   saveFile?(path: string, data: Buffer | string): OutputFile;
   /** Unloads idle models of the local AI servers on this GPU host (before an image model needs the memory). */
-  freeGpu?(hostKey: string, exceptProviderId?: string, need?: GpuNeed): Promise<void>;
+  freeGpu?(hostKey: string, exceptProviderId?: string, need?: GpuNeed, ask?: ComfyAsk): Promise<void>;
   /** Home Assistant address and token (Settings → Home Assistant), or undefined when not set up. */
   homeAssistant?(): { url: string; token: string } | undefined;
   /** Training blocks: datasets, training jobs and deploying models, for the user who runs the canvas (not viewers). */
@@ -117,8 +134,51 @@ export interface NodeServices {
   workspaces?: WorkspaceServices;
   /** Agent askCharacter (H21): runs a canvas (id or name) with these vars and waits for its answer. */
   askCanvas?(o: { canvas: string; question: string; vars: Record<string, string>; signal?: AbortSignal }): Promise<string>;
-  /** runWorkflow block (H12): start another canvas as a background job (shows in /api/robot/jobs). */
-  runCanvas?(o: { canvas: string; question: string; priority?: number; title?: string; character?: string; vars?: Record<string, string> }): Promise<{ jobId: string; runId: string; title: string }>;
+  /** runWorkflow block (H12): start another canvas as a background job (shows in /api/robot/jobs). H37.3: a job started
+   * from a run that is itself a job becomes its child (same character unless given). */
+  runCanvas?(o: { canvas: string; question: string; priority?: number; title?: string; character?: string; vars?: Record<string, string>; timeLimitMin?: number }): Promise<{ jobId: string; runId: string; title: string }>;
+  /** H37.1: the jobs this run started (its children) and its own job: look, wait, pause, resume, cancel. */
+  jobs?: JobServices;
+  /** H37.8: the loaded models, unloading them, and giving ComfyUI's GPU memory back. */
+  models?: ModelServices;
+  /** H37.5: a paused run waits here (the Agent block between its steps); resolves at once when it isn't paused. */
+  hold?(signal?: AbortSignal): Promise<void>;
+}
+
+/** H37.1: what the agent's jobs tool can do. Everything is limited to this run's own job and the jobs it started. */
+export interface JobServices {
+  /** This run's own job id, when it is a job. */
+  own(): string | undefined;
+  list(): Promise<JobInfo[]>;
+  status(id: string): Promise<JobInfo | undefined>;
+  /** Until the job ends, or maxWaitSec (0 = no limit); returns at once when the signal aborts. */
+  wait(id: string, maxWaitSec: number, signal?: AbortSignal): Promise<JobInfo | undefined>;
+  pause(id: string, children: boolean): Promise<boolean>;
+  resume(id: string, children: boolean): Promise<boolean>;
+  cancel(id: string, children: boolean): Promise<boolean>;
+}
+
+/** A job as a tool sees it (robotJobs.jobView, short). */
+export interface JobInfo {
+  jobId: string;
+  title?: string;
+  character?: string;
+  status: string;
+  parentId?: string;
+  children?: string[];
+  answer?: string;
+  error?: string;
+  failedLabel?: string;
+  progress: { done: number; total: number; now?: string; agent?: AgentStep; waiting?: 'gpu' | 'owner' };
+}
+
+/** H37.8: models for the agent's models tool. */
+export interface ModelServices {
+  loaded(): Promise<{ server: string; models: { model: string; sizeBytes?: number; vramBytes?: number }[] }[]>;
+  unload(model: string): Promise<{ unloaded: string[]; failed: { model: string; error: string }[] }>;
+  freeComfy(): Promise<string>;
+  /** Every model this owner can use: "providerId model" lines (for writing workflows). */
+  list(): Promise<{ providerId: string; model: string; local?: boolean }[]>;
 }
 
 /** A chat sent through /v1: its system messages and the turns before the last question. */
@@ -146,7 +206,9 @@ export interface NodeContext {
   /** A short status line shown on the block while it works (with a decision: the probability bars). */
   progress(note: string, decision?: DecisionEvent): void;
   /** Sends a short line to the robot/client right away (H12 sayNow), without waiting for the answer. */
-  say?(text: string): void;
+  say?(text: string, opts?: { urgent?: boolean }): void;
+  /** H37.4: an Agent block's step (shown on the block and in its job's progress). */
+  agentStep?(step: AgentStep, note: string): void;
   /** Asks a decision model (the block's own, or the one given); usage and cost are recorded like model calls. */
   decide(req: Omit<DecisionRequest, 'model'>, model?: ModelRef): Promise<DecisionResult>;
   /** Judge / Vote: which wired-in block gave the best answer, out of which ones (for the leaderboard). */
@@ -487,7 +549,7 @@ export const NODES: Record<NodeType, NodeDefinition> = {
             })()
           : withSystem(system, user);
       // A fixed model answers as it is (no fallback).
-      if (!ctx.node.config.auto) return ask(ctx, messages);
+      if (!ctx.node.config.auto) return withoutOwnName(await ask(ctx, messages), ctx.vars.character);
       // Auto: the decision model picks which model answers, from the question (and what is wired in).
       const pick = await autoPick(ctx, prev.length ? `${ctx.question}\n\n${labelled(prev)}` : ctx.question);
       const a = ctx.node.config.auto;
@@ -496,7 +558,7 @@ export const NODES: Record<NodeType, NodeDefinition> = {
       for (;;) {
         tried.add(tier);
         try {
-          return await ask(ctx, messages, a[tier]!);
+          return withoutOwnName(await ask(ctx, messages, a[tier]!), ctx.vars.character);
         } catch (err) {
           // A model that is gone, rate-limited or down: the answer still comes, from another size.
           const next = canFallBack(err) && !ctx.signal?.aborted ? fallbackOrder(pick.tiers, pick.tier).find((t) => !tried.has(t)) : undefined;
@@ -965,7 +1027,7 @@ export const NODES: Record<NodeType, NodeDefinition> = {
       const question = (ctx.node.config.prompt ? fill(ctx.node.config.prompt, ctx, input) : input || ctx.question).trim();
       const title = ctx.node.config.jobTitle ? fill(ctx.node.config.jobTitle, ctx, '').trim() : undefined;
       const character = ctx.node.config.jobCharacter ? fill(ctx.node.config.jobCharacter, ctx, '').trim() : undefined;
-      const r = await svc({ canvas, question, priority: ctx.node.config.jobPriority, title, character });
+      const r = await svc({ canvas, question, priority: ctx.node.config.jobPriority, title, character, ...(ctx.node.config.jobTimeLimitMin !== undefined && { timeLimitMin: ctx.node.config.jobTimeLimitMin }) });
       ctx.progress(`Started "${r.title}" as a background job`);
       return `Started background job ${r.jobId}: ${r.title}.`;
     },

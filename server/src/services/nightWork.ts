@@ -1,7 +1,7 @@
 // H13 — Night work on Tower: when the GPU is quiet (00:00–06:00), sort the memory, write Jarvis's fix list, and train,
 // each as a background priority-100 job, then leave a morning report. "Run the night work now" starts it at once.
 import { db, getSetting, setSetting } from '../db/index.js';
-import { activeRuns, liveRunCount, runEnded, startRun } from '../events/runs.js';
+import { activeRuns, busyRunCount, runEnded, startRun } from '../events/runs.js';
 import { logError } from '../errors.js';
 import { appendLog } from '../logfile.js';
 import * as memFiles from './memoryFiles.js';
@@ -46,8 +46,75 @@ function owner(s: NightWorkSettings): User | undefined {
   return row;
 }
 
-/** True while the GPU is likely busy (a run is going). Night work then waits for the next hour. */
-const gpuBusy = () => liveRunCount() > 0;
+/**
+ * True while the GPU is likely busy (a run is going). Night work then waits for the next hour. An agent job the owner
+ * paused, or one waiting for his answer or for the GPU, doesn't count (H37.10): else the night work never runs.
+ */
+const gpuBusy = () => busyRunCount() > 0;
+
+/**
+ * H37.10: the workflows the characters made today (hivebot-ws-*) are written into their memory and deleted, so they can
+ * be pulled back later: characters/<c>/workflows/<id>.md (what it was for, its graph, its last runs) and a line in
+ * characters/<c>/workflows/index.md. Never hidden workflows; never one that is running right now.
+ */
+export function archiveWorkspaces(user: User): string {
+  const rows = db
+    .prepare("SELECT id, name, graph, updated_at, created_at FROM canvases WHERE owner_id = ? AND id LIKE 'hivebot-ws-%' AND hidden = 0 ORDER BY id")
+    .all(user.id) as { id: string; name: string; graph: string; updated_at: string; created_at: string }[];
+  const busy = new Set(activeRuns(user).map((r) => r.canvasId).filter(Boolean));
+  let n = 0;
+  let kept = 0;
+  const day = new Date().toISOString().slice(0, 10);
+  for (const r of rows) {
+    if (busy.has(r.id)) {
+      kept++;
+      continue;
+    }
+    const character = /^hivebot-ws-([a-z0-9]+)-/.exec(r.id)?.[1];
+    if (!character) continue;
+    const runs = db
+      .prepare('SELECT id, started_at, status, question, final, events FROM runs WHERE canvas_id = ? ORDER BY started_at DESC LIMIT 5')
+      .all(r.id) as { id: string; started_at: string; status: string; question: string | null; final: string | null; events: string | null }[];
+    const runLines = runs.flatMap((x) => {
+      let errors: string[] = [];
+      try {
+        errors = (JSON.parse(x.events ?? '[]') as { type: string; nodeId?: string; error?: string }[])
+          .filter((e) => e.type === 'error' && e.error && e.error !== 'All inputs failed')
+          .slice(0, 5)
+          .map((e) => `  - error${e.nodeId ? ` in ${e.nodeId}` : ''}: ${e.error}`);
+      } catch {}
+      return [
+        `- ${x.started_at} · ${x.status} · question: ${(x.question ?? '').replace(/\s+/g, ' ').slice(0, 200)}`,
+        ...errors,
+        ...(x.final ? [`  - answer: ${x.final.replace(/\s+/g, ' ').slice(0, 600)}`] : []),
+      ];
+    });
+    const last = runs[0];
+    const md = [
+      `# ${r.name}`,
+      '',
+      `Workflow \`${r.id}\` made by ${character} (made ${r.created_at}, last changed ${r.updated_at}). Archived by the night work on ${day}; to use it again, build it from the graph below.`,
+      '',
+      '## Last runs',
+      ...(runLines.length ? runLines : ['- never ran']),
+      '',
+      '## The graph',
+      '```json',
+      r.graph,
+      '```',
+    ].join('\n');
+    try {
+      memFiles.write(user.id, `characters/${character}/workflows/${r.id}.md`, md, { by: 'night' });
+      memFiles.write(user.id, `characters/${character}/workflows/index.md`, `- [${r.name}](${r.id}.md) · ${day} · ${last ? `last run ${last.status}` : 'never ran'}\n`, { by: 'night', mode: 'append' });
+      db.prepare('DELETE FROM canvases WHERE id = ? AND owner_id = ?').run(r.id, user.id);
+      appendLog('server', `Night work: archived ${r.id} ("${r.name}") to characters/${character}/workflows/`);
+      n++;
+    } catch (err) {
+      logError({ source: 'server', message: `Night work: could not archive ${r.id}: ${(err as Error).message}` });
+    }
+  }
+  return `Workflows: ${n} archived into memory${kept ? `, ${kept} kept (running)` : ''}`;
+}
 
 /** Jarvis's fix list from the last 24 h: Problems, failed runs, and the robot's log digest → characters/jarvis/fix-next-update.md. */
 function writeFixList(ownerId: string): string {
@@ -119,6 +186,12 @@ export async function runNightWork(reason: string): Promise<{ ran: string[]; ski
       ran.push(writeFixList(user.id));
     } catch (err) {
       skipped.push(`fix list: ${(err as Error).message}`);
+    }
+    // Before the memory sort, so the sort sees the archived workflows too.
+    try {
+      ran.push(archiveWorkspaces(user));
+    } catch (err) {
+      skipped.push(`workflows archive: ${(err as Error).message}`);
     }
     if (s.memorySortCanvas) ran.push(`memory sort — ${await runCanvasJob(user, s.memorySortCanvas, 'Sort and merge the memory: merge duplicate topics, move files into logical folders, rewrite index.md. Never delete facts.').catch((e) => `failed: ${(e as Error).message}`)}`);
     else skipped.push('memory sort: no canvas set');

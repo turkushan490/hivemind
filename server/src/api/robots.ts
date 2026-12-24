@@ -13,9 +13,10 @@ import {
   setGithubRepo,
 } from '../services/installers.js';
 import { changePin, createRobot, deleteRobot, heartbeat, listRobots, newRobotToken, robotById, robotConfig, robotEvent, setReinstall, updateRobot, type RobotRow } from '../services/robots.js';
-import { getJob, jobsDone, jobsRunning, jobView, listJobs, markSeen, moveJob, resumeCheckpoint } from '../services/robotJobs.js';
-import { cancelRun, startRun } from '../events/runs.js';
-import { gpuFreerFor, resolverFor, trainingFor } from './providers.js';
+import { cancelJob, getJob, jobsDone, jobsRunning, jobView, listJobs, markSeen, moveJob, pauseJob, resumeCheckpoint, resumeJob } from '../services/robotJobs.js';
+import { answerNotice, markNoticeSeen, noticesOf, openQuestionOf } from '../services/jobNotices.js';
+import { startRun } from '../events/runs.js';
+import { adapterFor, gpuFreerFor, resolverFor, trainingFor, usableRows } from './providers.js';
 import { sourceOf } from './runs.js';
 import { priorityFor } from '../services/priority.js';
 import { db } from '../db/index.js';
@@ -137,19 +138,65 @@ export function robotRoutes(app: FastifyInstance) {
   app.post('/api/robot/jobs/:id/seen', { preHandler: requireUser }, async (req, reply) =>
     markSeen(req.user!.id, (req.params as { id: string }).id) ? { ok: true } : reply.code(404).send({ error: 'No such job' }),
   );
+  /** { children?: true } — H37.3: an agent's workflows are cancelled with it unless children is false. */
+  const childrenOf = (req: FastifyRequest) => (req.body as { children?: unknown } | undefined)?.children !== false;
   app.post('/api/robot/jobs/:id/cancel', { preHandler: requireUser }, async (req, reply) => {
     const j = getJob(req.user!.id, (req.params as { id: string }).id);
     if (!j) return reply.code(404).send({ error: 'No such job' });
-    cancelRun(j.run_id, req.user!, 'Cancelled by the robot');
-    return { ok: true };
+    return { ok: true, cancelled: cancelJob(req.user!.id, j.id, childrenOf(req)) };
   });
-  /** Starts the job again from one block (after a failed step was fixed); what came before it is kept. */
+  /** H37.5: pauses a job softly (the step that runs finishes, nothing new starts), with its children unless children: false. */
+  app.post('/api/robot/jobs/:id/pause', { preHandler: requireUser }, async (req, reply) => {
+    const j = getJob(req.user!.id, (req.params as { id: string }).id);
+    if (!j) return reply.code(404).send({ error: 'No such job' });
+    return { ok: true, paused: pauseJob(req.user!.id, j.id, childrenOf(req)) };
+  });
+  /** H37.8/H37.9: answers a job's question ({ answer, noticeId? }): "free" / "wait" for the GPU, or text. */
+  app.post('/api/robot/jobs/:id/answer', { preHandler: requireUser }, async (req, reply) => {
+    const u = req.user!;
+    const j = getJob(u.id, (req.params as { id: string }).id);
+    if (!j) return reply.code(404).send({ error: 'No such job' });
+    const b = (req.body ?? {}) as { answer?: unknown; noticeId?: unknown };
+    const answer = typeof b.answer === 'string' ? b.answer.trim() : '';
+    if (!answer) return reply.code(400).send({ error: 'Send { answer }' });
+    const nid = typeof b.noticeId === 'string' && b.noticeId ? b.noticeId : openQuestionOf(u.id, j.id);
+    if (!nid || !answerNotice(u.id, nid, answer)) return reply.code(404).send({ error: 'This job has no open question' });
+    return { ok: true, noticeId: nid };
+  });
+  /** H37.9: the owner's job notices (unseen=1: only the ones not said yet), newest last. */
+  app.get('/api/robot/notices', { preHandler: requireUser }, async (req) => {
+    const q = (req.query ?? {}) as { unseen?: string };
+    return { notices: noticesOf(req.user!.id, { unseen: q.unseen === '1' || q.unseen === 'true', limit: 50 }) };
+  });
+  app.post('/api/robot/notices/:id/seen', { preHandler: requireUser }, async (req, reply) =>
+    markNoticeSeen(req.user!.id, (req.params as { id: string }).id) ? { ok: true } : reply.code(404).send({ error: 'No such notice' }),
+  );
+  /** H37.8: ComfyUI gives its GPU memory back (its own POST /free; no Docker). */
+  app.post('/api/robot/models/free-comfy', { preHandler: requireUser }, async (req) => {
+    const rows = usableRows(req.user!).filter((r) => r.enabled && r.kind === 'comfyui');
+    const freed: string[] = [];
+    const failed: { name: string; error: string }[] = [];
+    for (const r of rows) {
+      try {
+        await adapterFor(r).freeMemory?.();
+        freed.push(r.name);
+      } catch (e) {
+        failed.push({ name: r.name, error: (e as Error).message });
+      }
+    }
+    return { freed, failed };
+  });
+  /**
+   * Without fromNode (H37.5): goes on with a paused job, and its children unless children: false.
+   * With fromNode: starts the job again from that block (after a failed step was fixed); what came before it is kept.
+   */
   app.post('/api/robot/jobs/:id/resume', { preHandler: requireUser }, async (req, reply) =>
     safe(reply, () => {
       const u = req.user!;
       const j = getJob(u.id, (req.params as { id: string }).id);
       if (!j) throw Object.assign(new Error('No such job'), { statusCode: 404 });
       const from = String((req.body as { fromNode?: unknown } | undefined)?.fromNode ?? '');
+      if (!from) return { ok: true, resumed: resumeJob(u.id, j.id, childrenOf(req)) };
       const r = resumeCheckpoint(j, from);
       // The workflow as it is saved now (the step may have been fixed), else as it ran.
       const saved = j.canvas_id ? (db.prepare('SELECT graph FROM canvases WHERE id = ? AND owner_id = ?').get(j.canvas_id, u.id) as { graph: string } | undefined) : undefined;

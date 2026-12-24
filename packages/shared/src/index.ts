@@ -149,7 +149,11 @@ export interface NodeConfig {
   browserTest?: boolean;
   /** workflow (H20): what to do (list | create | update | run | delete), whose workspace (default {{vars.character}}),
    * and after how many unused days a workflow it makes is deleted (default 7). The id goes in `canvas`. */
-  wfOp?: 'list' | 'create' | 'update' | 'run' | 'delete';
+  wfOp?: 'list' | 'create' | 'update' | 'run' | 'delete' | 'models';
+  /** workflow run (H37.1): start it as a background job (a child of this run's job, with an orb) instead of waiting. */
+  background?: boolean;
+  /** workflow run (H37.1): how long to wait for the answer, in seconds (default 300, 0 = until it ends). */
+  maxWait?: number;
   /** Agent (H21): the tools it may use, at most this many steps (default 12) and minutes (default 20), the canvas that
    * answers askCharacter (default "hivebot", with vars.character = the teammate), and the steps under the answer. */
   agentTools?: string[];
@@ -179,6 +183,9 @@ export interface NodeConfig {
   jobTitle?: string;
   jobCharacter?: string;
   jobPriority?: number;
+  /** runWorkflow / workflow run (H37.6): the job's time limit in minutes (0 = none). Default: the started canvas's own
+   * jobTimeLimitMin (set on its Input block), else 60. */
+  jobTimeLimitMin?: number;
   /** Save file: the name (may use {{date}} and {{question}}) and the format. */
   format?: SaveFormat;
   /** Image: size, steps, guidance, LoRA (ComfyUI), and what not to draw. */
@@ -457,6 +464,10 @@ export interface AccessProfile {
   /** Built in, not editable or deletable ("Everything"). */
   builtin?: boolean;
   providers: Record<string, ProviderAccess>;
+  /** Rollout R1: this profile's runs never take a GPU place before this (1 first … 200); empty = as asked. */
+  priority?: number;
+  /** Rollout R1: at most this many runs per day (night work and robots not counted); empty = no limit. */
+  dailyRuns?: number;
 }
 
 export const EVERYTHING_PROFILE = 'everything';
@@ -755,6 +766,10 @@ export interface RunEvent {
   fallbackFor?: string;
   /** node_progress: what the block is doing right now. */
   note?: string;
+  /** node_progress of an Agent block (H37.4): which step it is on and what it does. maxSteps null = no limit. */
+  agent?: AgentStep;
+  /** say (H37.9): tell the owner at once, even when the robot is talking. */
+  urgent?: boolean;
   /** node_progress: a decision model's answer, for the probability bars. */
   decision?: DecisionEvent;
   /** node_done / run_done: files the block (or the whole run) wrote. */
@@ -772,6 +787,15 @@ export interface RunEvent {
 }
 
 export type PauseAction = 'continue' | 'reject' | 'stop';
+
+/** H37.4: an Agent block's step, in its node_progress event and in a job's progress. */
+export interface AgentStep {
+  step: number;
+  maxSteps: number | null;
+  tool: string;
+  /** A short readable line: "testing the site in the browser", "waiting for \"Cat breeds\" (2/4 blocks)". */
+  doing: string;
+}
 
 /** What a paused run shows: the block, its title and message, and what came into it. */
 export interface PauseInfo {

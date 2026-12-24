@@ -86,7 +86,7 @@ describe('Agent block (H21)', () => {
     expect(sent[0][0]).not.toContain('- shell:');
     expect(sent.at(-1)!.join('\n')).toContain('Result of readMemory:\nFile topics/shop.md:\nThe shop opens at 9.');
     expect(notes.some((n) => /step 3: not JSON/.test(n))).toBe(true);
-    expect(notes.some((n) => n.startsWith('step 2: writeMemory'))).toBe(true);
+    expect(notes.some((n) => /^step 2\/\d+: writing memory/.test(n))).toBe(true);
   });
 
   it('the same tool call three times in a row is stopped (H29)', async () => {

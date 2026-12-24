@@ -5,14 +5,15 @@ import { newId } from '../crypto.js';
 import { db } from '../db/index.js';
 import { cancelText, clampPriority, hostHolder, runGraph, type Checkpoint, type EngineDeps } from '../engine/run.js';
 import { runLimits } from '../services/runLimits.js';
-import type { ChatContext, NodeServices } from '../nodes/index.js';
+import type { ChatContext, ComfyAsk, JobInfo, NodeServices } from '../nodes/index.js';
+import { addNotice, waitForAnswer } from '../services/jobNotices.js';
 import { logError } from '../errors.js';
 import { memoryFor } from '../services/memory.js';
 import type { User } from '../api/auth.js';
 import { scopedMemory } from '../api/scope.js';
 import { readPage, webSearch } from '../services/search.js';
 import { kindOf, readOwnFile, writeUnique } from '../services/files.js';
-import { allowedFor, checkGraph, type Access } from '../services/access.js';
+import { allowedFor, checkGraph, getProfile, userProfileId, type Access } from '../services/access.js';
 import { homeAssistantConnection } from '../services/homeassistant.js';
 import { projectServicesFor } from '../services/projectRun.js';
 import { skillsForRun } from '../services/skills.js';
@@ -84,13 +85,24 @@ interface LiveRun {
   pauses: Map<string, { info: PauseInfo; answer: (r: { action: PauseAction; text?: string; comment?: string }) => void }>;
   /** Stops the run-time clock while a Pause waits (and starts it again after). */
   clock?: { pause(): void; resume(): void };
+  /** H37.5: paused by the owner (soft): blocks and agent steps wait before they start; the clock stands still. */
+  held?: { since: number; wake: Promise<void>; release: () => void };
+  /** H37.8: what it waits for besides a Pause block: the owner's "free ComfyUI or wait?" answer, or the GPU. */
+  waiting?: 'gpu' | 'owner';
+  /** How it ended (a finished run kept in memory for a minute shows this, not "done"). */
+  status?: RunStatus;
+  /** Adds an event to the run (a pause by the owner shows on it). */
+  emit?: EngineDeps['emit'];
 }
 
 /** Active runs live in memory (event bus); finished runs are stored with all events for replay. */
 const live = new Map<string, LiveRun>();
 
 /** How long a cancelWhenAlone run may go on with nobody following it (tests make it short). */
-export const runTiming = { aloneMs: 30_000 };
+export const runTiming = { aloneMs: 30_000, gpuWaitMs: 30_000 };
+
+/** The owner's answer to "free ComfyUI or wait?" that means wait (anything else frees it). */
+export const WAIT_WORDS = /\b(?:wait|later|leave|don't|do not|no|nee|wacht|laat)\b/i;
 
 export function startRun(opts: {
   ownerId: string;
@@ -104,7 +116,7 @@ export function startRun(opts: {
   /** /v1 conversations: system messages and earlier turns ({{system}}, {{history}}). */
   chat?: ChatContext;
   resolve: EngineDeps['resolve'];
-  freeGpu?: (hostKey: string, exceptProviderId?: string) => Promise<void>;
+  freeGpu?: NodeServices['freeGpu'];
   /** Training blocks' services (datasets, training jobs, deploy); left out for viewers and limited tokens. */
   training?: NodeServices['training'];
   /** Who or what started it: "Screen", "API: <token>", "/v1: <token>", "Schedule", "Batch". */
@@ -123,7 +135,7 @@ export function startRun(opts: {
   resumable?: { userId: string; providerUserId: string };
   /** Go on with a run that a restart stopped: its id, what its blocks had done, and its events so far. */
   resume?: { runId: string; checkpoint: Checkpoint; events: RunEvent[]; startedAt: number };
-  /** Minutes the run may take (background jobs: 60); default RUN_TIMEOUT_MINUTES. */
+  /** Minutes the run may take (background jobs: 60, 0 = no limit, H37.6); default RUN_TIMEOUT_MINUTES. */
   timeLimitMin?: number;
   /** A new run that keeps these block outputs and runs the rest (a background job started again from a block). */
   startFrom?: Checkpoint;
@@ -133,7 +145,18 @@ export function startRun(opts: {
   title?: string;
 }): string {
   const access = opts.access ?? (opts.user ? allowedFor(opts.user) : undefined);
-  const priority = clampPriority(opts.priority);
+  let priority = clampPriority(opts.priority);
+  // Rollout R1: a profile's limits. Its runs never take a GPU place before its priority (guests behind the owner), and
+  // at most dailyRuns runs per day (night work, robots and the admin are not limited).
+  if (opts.user && opts.user.role !== 'admin' && !opts.user.scope?.robot) {
+    const prof = getProfile(userProfileId(opts.user));
+    if (prof?.priority && priority < prof.priority) priority = prof.priority;
+    if (prof?.dailyRuns) {
+      const today = (db.prepare("SELECT COUNT(*) AS n FROM runs WHERE owner_id = ? AND started_at >= datetime('now', 'start of day')").get(opts.ownerId) as { n: number }).n;
+      if (today >= prof.dailyRuns)
+        throw Object.assign(new Error(`Your daily limit of ${prof.dailyRuns} runs is used up; it starts again tomorrow`), { statusCode: 429 });
+    }
+  }
   if (access) checkGraph(opts.graph, access);
   // Files: what the run saves belongs to whoever runs it; it reads only their files (an admin's: all).
   const fileUser = opts.user ?? { id: opts.ownerId, role: 'user' as const };
@@ -244,8 +267,11 @@ export function startRun(opts: {
       const where = node ? `${name}${ev.model && ev.model !== name ? ` (${ev.model})` : ''}: ` : '';
       logError({ source: 'run', message: `${where}${ev.error}`, userId: opts.ownerId, runId: id });
     }
+    // H37.9: a background job's "say now" goes to nobody live: it becomes a notice the robot and the page say at once.
+    if (ev.type === 'say' && ev.text) addNotice({ runId: id, ownerId: opts.ownerId, text: ev.text, urgent: ev.urgent, character: opts.vars?.character });
     for (const l of run.listeners) l(ev);
   };
+  run.emit = emit;
 
   // A run that hangs (a server that never answers) is stopped, so it can't hold the GPU forever. Time spent
   // waiting at a Pause block doesn't count.
@@ -255,6 +281,7 @@ export function startRun(opts: {
   let limit: NodeJS.Timeout | undefined;
   const arm = () => {
     since = Date.now();
+    if (limitMin <= 0) return;
     limit = setTimeout(() => {
       if (run.finished) return;
       emit({ type: 'error', error: `Run stopped: it took longer than ${limitMin} minutes (RUN_TIMEOUT_MINUTES)` });
@@ -263,16 +290,146 @@ export function startRun(opts: {
     limit.unref();
   };
   arm();
+  // Re-entrant: a Pause block, the owner's pause (H37.5) and a GPU question (H37.8) may overlap.
+  let stops = 0;
   run.clock = {
     pause: () => {
+      if (stops++ > 0) return;
       clearTimeout(limit);
       left -= Date.now() - since;
     },
     resume: () => {
+      if (stops === 0 || --stops > 0) return;
       if (!run.finished && !run.abort.signal.aborted) arm();
     },
   };
-  run.abort.signal.addEventListener('abort', () => clearTimeout(limit), { once: true });
+  run.abort.signal.addEventListener(
+    'abort',
+    () => {
+      clearTimeout(limit);
+      run.held?.release();
+    },
+    { once: true },
+  );
+
+  /** Is this run a background job (only jobs ask the owner about the GPU and tell things as notices)? */
+  const ownJob = () => (db.prepare('SELECT id FROM robot_jobs WHERE run_id = ?').get(id) as { id: string } | undefined)?.id;
+  // H37.8: a job asks before ComfyUI gives its GPU memory back. "Free" frees it now; "wait" checks every 30 s and
+  // goes on as soon as the model fits or ComfyUI has nothing left to do (then it frees it).
+  const askComfy: ComfyAsk = async (o) => {
+    if (!ownJob()) return 'free';
+    if (await o.fits()) return 'fits';
+    run.waiting = 'owner';
+    run.clock?.pause();
+    try {
+      const nid = addNotice({ runId: id, ownerId: opts.ownerId, kind: 'gpu', urgent: true, text: `${o.name} is using the GPU right now. Shall I free it, or wait until it's done?` });
+      emit({ type: 'node_progress', note: `Waiting: ${o.name} holds the GPU (free it or wait?)` });
+      const answer = nid ? await waitForAnswer(nid, run.abort.signal) : 'free';
+      if (!WAIT_WORDS.test(answer)) return 'free';
+      run.waiting = 'gpu';
+      emit({ type: 'node_progress', note: `Waiting until ${o.name} is done with the GPU` });
+      for (;;) {
+        if (await o.fits()) return 'fits';
+        if (!(await o.busy())) return 'free';
+        await new Promise<void>((res, rej) => {
+          const t = setTimeout(res, runTiming.gpuWaitMs);
+          t.unref();
+          run.abort.signal.addEventListener('abort', () => (clearTimeout(t), rej(new Error(cancelText(run.abort.signal)))), { once: true });
+        });
+      }
+    } finally {
+      run.waiting = undefined;
+      run.clock?.resume();
+    }
+  };
+  const freeGpu: NodeServices['freeGpu'] = opts.freeGpu && ((h, e, need) => opts.freeGpu!(h, e, need, askComfy));
+  /** H37.5: a held run waits here (before each block and between agent steps). */
+  const hold = async (signal?: AbortSignal) => {
+    while (run.held && !run.abort.signal.aborted && !signal?.aborted) await run.held.wake;
+  };
+  /** Jobs this run started while it isn't a job itself (a chat that starts workflows). */
+  const started = new Set<string>();
+  const myJobs = () => {
+    const own = ownJob();
+    return own ? [own] : [...started];
+  };
+  const runUser = (): User => opts.user ?? { id: opts.ownerId, username: 'owner', role: 'admin' };
+  /** H12/H37.3: starts a canvas as a background job; a child of this run's job when it is one. */
+  const startJob = async (row: { id: string; graph: string; name: string }, o: { question: string; priority?: number; title?: string; character?: string; vars?: Record<string, string>; timeLimitMin?: number }) => {
+    const providers = await import('../api/providers.js');
+    const jobs = await import('../services/robotJobs.js');
+    const u = runUser();
+    const graph = JSON.parse(row.graph) as CanvasGraph;
+    const parentId = ownJob();
+    // H37.6: the job's time limit: given, else the canvas's own (on its Input block), else 60 minutes; 0 = none.
+    const limitMin = o.timeLimitMin ?? graph.nodes.find((n) => n.type === 'input')?.config.jobTimeLimitMin ?? 60;
+    const bgRunId = startRun({
+      ownerId: u.id,
+      user: u,
+      canvasId: row.id,
+      graph,
+      question: o.question || 'Go',
+      // H27: the job knows who started it and for which project (the parent run's vars, the character on top).
+      vars: { ...(opts.vars?.project && { project: opts.vars.project }), ...(opts.vars?.character && { character: opts.vars.character }), ...(o.character && { character: o.character }), ...(o.vars ?? {}) },
+      resolve: providers.resolverFor(u),
+      freeGpu: providers.gpuFreerFor(u),
+      training: providers.trainingFor(u),
+      source: '/v1',
+      priority: o.priority ?? 100,
+      timeLimitMin: limitMin,
+      resumable: { userId: u.id, providerUserId: u.id },
+    });
+    const jobId = jobs.createJob({ runId: bgRunId, ownerId: u.id, robotId: u.scope?.robot, canvasId: row.id, character: o.character ?? opts.vars?.character, title: o.title || o.question.slice(0, 80) || row.name, parentId });
+    if (!parentId) started.add(jobId);
+    return { jobId, runId: bgRunId, title: o.title || row.name };
+  };
+  /** Waits for a run to end (sec 0 = as long as it takes, H37.6), or the signal. True when it ended. */
+  const untilEnded = async (runId: string, sec: number, signal?: AbortSignal) => {
+    const end = sec > 0 ? Date.now() + sec * 1000 : Infinity;
+    while (!signal?.aborted) {
+      const left = end - Date.now();
+      if (left <= 0) return false;
+      if (await runEnded(runId, Math.min(left, 5_000))) return true;
+    }
+    return false;
+  };
+  const jobInfo = async (jobId: string): Promise<JobInfo | undefined> => {
+    const jobs = await import('../services/robotJobs.js');
+    const row = jobs.getJob(opts.ownerId, jobId);
+    if (!row) return undefined;
+    const v = jobs.jobView(row);
+    return {
+      jobId: v.jobId,
+      title: v.title,
+      character: v.character,
+      status: v.status,
+      ...(v.parentId && { parentId: v.parentId }),
+      ...(v.children && { children: v.children }),
+      ...('answer' in v && v.answer !== undefined && { answer: v.answer }),
+      ...('error' in v && v.error && { error: v.error, failedLabel: v.failedLabel }),
+      progress: { done: v.progress.done, total: v.progress.total, ...(v.progress.now && { now: v.progress.now }), ...(v.progress.agent && { agent: v.progress.agent }), ...(v.progress.waiting && { waiting: v.progress.waiting }) },
+    };
+  };
+  /** The jobs this run may look at and steer: its own job's (or its own started) jobs and everything they started. */
+  const reachable = async (): Promise<string[]> => {
+    const jobs = await import('../services/robotJobs.js');
+    const own = ownJob();
+    const roots = own ? [own] : [...started];
+    const out = new Set<string>(own ? [] : roots);
+    for (const r of roots) for (const d of jobs.descendantsOf(opts.ownerId, r)) out.add(d.id);
+    return [...out];
+  };
+  /** Runs of this run's job and the jobs above it: an Unload by the agent never stops itself or its parents. */
+  const ownChain = () => {
+    const ids = [id];
+    for (let jid = ownJob(), n = 0; jid && n < 20; n++) {
+      const row = db.prepare('SELECT parent_id FROM robot_jobs WHERE id = ?').get(jid) as { parent_id: string | null } | undefined;
+      jid = row?.parent_id ?? undefined;
+      const r = jid ? (db.prepare('SELECT run_id FROM robot_jobs WHERE id = ?').get(jid) as { run_id: string } | undefined) : undefined;
+      if (r) ids.push(r.run_id);
+    }
+    return ids;
+  };
 
   runGraph(opts.graph, opts.question, {
       resolve: opts.resolve,
@@ -283,6 +440,7 @@ export function startRun(opts: {
       ...(opts.resume && { resume: opts.resume.checkpoint }),
       ...(opts.startFrom && !opts.resume && { resume: opts.startFrom, startFrom: true }),
       save: saveCheckpoint,
+      hold,
       lockLabel: source.includes(': ') ? source.slice(source.indexOf(': ') + 2) : (canvasName ?? source),
       priority,
       waitNight: (signal: AbortSignal, onWait: (note: string) => void) => import('../services/nightWork.js').then((m) => m.waitForNight(signal, onWait)),
@@ -310,7 +468,8 @@ export function startRun(opts: {
           const saved = writeUnique(path, data, opts.ownerId);
           return { path: saved, kind: kindOf(saved) };
         },
-        freeGpu: opts.freeGpu,
+        freeGpu,
+        hold,
         homeAssistant: homeAssistantConnection,
         readFile: (path) => readOwnFile(fileUser, path),
         lanAllowed: fileUser.role === 'admin',
@@ -359,21 +518,30 @@ export function startRun(opts: {
               },
               workspaces: {
                 list: (character: string) => ws.listWorkspace(opts.ownerId, character),
-                save: (character: string, o: { id: string; name?: string; graphText: string; ttlDays?: number; create: boolean }) => {
+                save: async (character: string, o: { id: string; name?: string; graphText: string; ttlDays?: number; create: boolean }) => {
                   let graph: CanvasGraph;
                   try {
                     graph = ws.graphFrom(o.graphText);
                   } catch (e) {
                     return { ok: false as const, problems: [(e as Error).message] };
                   }
-                  return ws.saveWorkspace(opts.ownerId, character, { id: o.id, name: o.name, graph, ttlDays: o.ttlDays, create: o.create });
+                  // H37.2: a model name that doesn't exist made the workflow end after 0 s with no reason: check them all.
+                  const providers = await import('../api/providers.js');
+                  const modelProblems = ws.modelProblems(graph, await providers.usableModels(runUser()));
+                  const r = ws.saveWorkspace(opts.ownerId, character, { id: o.id, name: o.name, graph, ttlDays: o.ttlDays, create: o.create, extraProblems: modelProblems });
+                  return r;
                 },
                 remove: (character: string, cid: string) => ws.deleteWorkspace(opts.ownerId, character, cid),
                 // Runs it like the robot would (same owner and token), waits for the answer up to timeoutSec.
-                run: async (character: string, cid: string, question: string, o: { timeoutSec: number; signal?: AbortSignal }) => {
+                run: async (character: string, cid: string, question: string, o: { timeoutSec: number; signal?: AbortSignal; background?: boolean; timeLimitMin?: number }) => {
                   const clean = ws.checkId(character, cid);
                   const row = db.prepare('SELECT graph, name FROM canvases WHERE id = ? AND owner_id = ?').get(clean, opts.ownerId) as { graph: string; name: string } | undefined;
                   if (!row) return `There is no ${clean}`;
+                  // H37.1: in the background it is a job of its own (an orb), a child of this run's job.
+                  if (o.background) {
+                    const j = await startJob({ id: clean, graph: row.graph, name: row.name }, { question, title: row.name, character, timeLimitMin: o.timeLimitMin });
+                    return `Started "${row.name}" in the background as job ${j.jobId}. Check it with the jobs tool: {"op":"wait","id":"${j.jobId}"} (or "status").`;
+                  }
                   const sub = startRun({
                     ownerId: opts.ownerId,
                     user: opts.user,
@@ -389,13 +557,9 @@ export function startRun(opts: {
                   const stop = () => cancelRun(sub, opts.user ?? opts.ownerId, 'The workflow that started it stopped');
                   o.signal?.addEventListener('abort', stop, { once: true });
                   try {
-                    const ended = await runEnded(sub, Math.min(3600, Math.max(10, o.timeoutSec)) * 1000);
+                    const ended = await untilEnded(sub, o.timeoutSec > 0 ? Math.max(10, o.timeoutSec) : 0, o.signal);
                     if (!ended) return `${row.name} is still running (run ${sub}); its answer comes later in Activity`;
-                    // The answer: the live run's run_done event, else the stored run.
-                    const snap = runSnapshot(sub, opts.ownerId);
-                    const done = snap?.events.find((e) => e.type === 'run_done');
-                    const final = done?.final ?? snap?.final;
-                    return final ? `${row.name} answered:\n${final}` : `${row.name} finished without an answer (${done?.status ?? snap?.status ?? 'unknown'})`;
+                    return runOutcome(sub, opts.ownerId, row.name);
                   } finally {
                     o.signal?.removeEventListener('abort', stop);
                   }
@@ -420,31 +584,67 @@ export function startRun(opts: {
             remove: (path: string, guest?: boolean) => memFiles.remove(opts.ownerId, path, sp(guest)),
           },
           // runWorkflow (H12): start another canvas as a background job, for the owner / robot.
-          runCanvas: async (o: { canvas: string; question: string; priority?: number; title?: string; character?: string; vars?: Record<string, string> }) => {
+          runCanvas: async (o: { canvas: string; question: string; priority?: number; title?: string; character?: string; vars?: Record<string, string>; timeLimitMin?: number }) => {
             const runsApi = await import('../api/runs.js');
-            const providers = await import('../api/providers.js');
-            const jobs = await import('../services/robotJobs.js');
-            const u: User = opts.user ?? { id: opts.ownerId, username: 'owner', role: 'admin' };
+            const u = runUser();
             const row = runsApi.canvasFor(u, o.canvas) ?? runsApi.canvasesFor(u).find((r) => r.name === o.canvas);
             if (!row) throw new Error(`No canvas "${o.canvas}"`);
-            const bgRunId = startRun({
-              ownerId: u.id,
-              user: u,
-              canvasId: row.id,
-              graph: JSON.parse(row.graph) as CanvasGraph,
-              question: o.question || 'Go',
-              // H27: the job knows who started it and for which project (the parent run's vars, the character on top).
-              vars: { ...(opts.vars?.project && { project: opts.vars.project }), ...(opts.vars?.character && { character: opts.vars.character }), ...(o.character && { character: o.character }), ...(o.vars ?? {}) },
-              resolve: providers.resolverFor(u),
-              freeGpu: providers.gpuFreerFor(u),
-              training: providers.trainingFor(u),
-              source: '/v1',
-              priority: o.priority ?? 100,
-              timeLimitMin: 60,
-              resumable: { userId: u.id, providerUserId: u.id },
-            });
-            const jobId = jobs.createJob({ runId: bgRunId, ownerId: u.id, robotId: u.scope?.robot, canvasId: row.id, character: o.character, title: o.title || o.question.slice(0, 80) || row.name });
-            return { jobId, runId: bgRunId, title: o.title || row.name };
+            return startJob(row, o);
+          },
+          // H37.1: the agent's jobs tool. Only this run's own job and the jobs it (and they) started.
+          jobs: {
+            own: () => ownJob(),
+            list: async () => (await Promise.all((await reachable()).map(jobInfo))).filter((j): j is JobInfo => !!j),
+            status: async (jid: string) => ((await reachable()).includes(jid) || jid === ownJob() ? jobInfo(jid) : undefined),
+            wait: async (jid: string, maxWaitSec: number, signal?: AbortSignal) => {
+              if (!(await reachable()).includes(jid)) return undefined;
+              const jobs = await import('../services/robotJobs.js');
+              const end = maxWaitSec > 0 ? Date.now() + maxWaitSec * 1000 : Infinity;
+              for (;;) {
+                const info = await jobInfo(jid);
+                if (!info || !['running', 'queued', 'paused'].includes(info.status) || signal?.aborted || Date.now() >= end) return info;
+                // A resumed job moves to a new run: read the row again each round.
+                const runId = jobs.getJob(opts.ownerId, jid)?.run_id;
+                const before = Date.now();
+                if (runId) await untilEnded(runId, Math.max(1, Math.min(10, (end - Date.now()) / 1000)), signal);
+                if (Date.now() - before < 1000) await new Promise((r) => setTimeout(r, 1000));
+              }
+            },
+            pause: async (jid: string, children: boolean) => ((await reachable()).includes(jid) ? (await import('../services/robotJobs.js')).pauseJob(opts.ownerId, jid, children).length > 0 : false),
+            resume: async (jid: string, children: boolean) => ((await reachable()).includes(jid) ? (await import('../services/robotJobs.js')).resumeJob(opts.ownerId, jid, children).length > 0 : false),
+            cancel: async (jid: string, children: boolean) => ((await reachable()).includes(jid) ? (await import('../services/robotJobs.js')).cancelJob(opts.ownerId, jid, children).length > 0 : false),
+          },
+          // H37.8: the agent's models tool.
+          models: {
+            loaded: async () => {
+              const mem = await import('../api/memory.js');
+              return (await mem.loadedFor(runUser())).map((p) => ({ server: p.name, models: p.models.map((m) => ({ model: m.model, sizeBytes: m.sizeBytes, vramBytes: m.vramBytes })) }));
+            },
+            unload: async (model: string) => {
+              const mem = await import('../api/memory.js');
+              const r = await mem.unloadFor(runUser(), model && model !== 'all' ? { model } : {}, ownChain());
+              return r ? { unloaded: r.unloaded, failed: r.failed } : { unloaded: [], failed: [{ model, error: 'No local AI server' }] };
+            },
+            freeComfy: async () => {
+              const providers = await import('../api/providers.js');
+              const rows = providers.usableRows(runUser()).filter((r) => r.enabled && r.kind === 'comfyui');
+              if (!rows.length) return 'There is no ComfyUI here';
+              const done: string[] = [];
+              for (const r of rows) {
+                try {
+                  await providers.adapterFor(r).freeMemory?.();
+                  done.push(r.name);
+                } catch (e) {
+                  done.push(`${r.name} failed: ${(e as Error).message}`);
+                }
+              }
+              return `Freed the GPU memory of ${done.join(', ')}`;
+            },
+            list: async () => {
+              const providers = await import('../api/providers.js');
+              const { models, providers: rows } = await providers.usableModels(runUser());
+              return models.map((m) => ({ providerId: m.providerId, model: m.model, local: !!rows.find((r) => r.id === m.providerId)?.local }));
+            },
           },
         }),
         pause: { wait: (info, signal) => waitAtPause(run, info, emit, signal) },
@@ -469,6 +669,8 @@ export function startRun(opts: {
 
 function finish(run: LiveRun, status: RunStatus, final?: string, cost?: number) {
   run.finished = true;
+  run.status = status;
+  run.held?.release();
   run.pauses.clear();
   run.blocks.clear();
   if (run.alone?.timer) clearTimeout(run.alone.timer);
@@ -746,10 +948,76 @@ export function giveUp(runId: string, why: string) {
 /** A run as it is now: live (its events so far) or stored. Undefined when it isn't this owner's. */
 export function runSnapshot(runId: string, ownerId: string): { status: string; events: RunEvent[]; final?: string; startedAt: number } | undefined {
   const r = live.get(runId);
-  if (r && r.ownerId === ownerId) return { status: r.finished ? 'done' : 'running', events: r.events, startedAt: r.startedAt };
+  if (r && r.ownerId === ownerId) return { status: r.finished ? (r.status ?? 'done') : 'running', events: r.events, startedAt: r.startedAt };
   const row = db.prepare('SELECT status, final, events, started_at FROM runs WHERE id = ? AND owner_id = ?').get(runId, ownerId) as
     | { status: string; final: string | null; events: string | null; started_at: string }
     | undefined;
   if (!row) return undefined;
   return { status: row.status, events: JSON.parse(row.events ?? '[]') as RunEvent[], ...(row.final !== null && { final: row.final }), startedAt: Date.parse(`${row.started_at.replace(' ', 'T')}Z`) };
 }
+
+/**
+ * H37.2: what a finished run gave, as text an agent can act on: its answer, else every block that failed (its label,
+ * id and error), not just "finished without an answer".
+ */
+export function runOutcome(runId: string, ownerId: string, name: string): string {
+  const snap = runSnapshot(runId, ownerId);
+  const events = snap?.events ?? [];
+  const done = events.find((e) => e.type === 'run_done');
+  const final = done?.final ?? snap?.final;
+  const graph = events.find((e) => e.type === 'run_start')?.graph as CanvasGraph | undefined;
+  const errors = events.filter((e) => e.type === 'error' && e.error !== 'All inputs failed');
+  const lines = errors.slice(0, 8).map((e) => {
+    const n = e.nodeId ? graph?.nodes.find((x) => x.id === e.nodeId) : undefined;
+    return `- ${n ? `"${n.label || n.type}" (${n.id}, ${n.type}${e.model ? `, ${e.model}` : ''})` : 'the run'}: ${e.error}`;
+  });
+  if (final && !lines.length) return `${name} answered:\n${final}`;
+  if (final) return `${name} answered, but these blocks failed:\n${lines.join('\n')}\n\nThe answer:\n${final}`;
+  const status = done?.status ?? snap?.status ?? 'unknown';
+  return `${name} gave no answer (${status}).${lines.length ? `\nWhat failed:\n${lines.join('\n')}` : '\nNo block failed: is the last block wired into an Output block?'}`;
+}
+
+/** H37.5: pauses a live run softly (its running block finishes; nothing new starts). False when it isn't the owner's. */
+export function holdRun(runId: string, ownerId: string): boolean {
+  const run = live.get(runId);
+  if (!run || run.finished || run.ownerId !== ownerId) return false;
+  if (run.held) return true;
+  let wakeUp!: () => void;
+  const wake = new Promise<void>((r) => (wakeUp = r));
+  run.held = {
+    since: Date.now(),
+    wake,
+    release: () => {
+      run.held = undefined;
+      wakeUp();
+    },
+  };
+  run.clock?.pause();
+  db.prepare("UPDATE runs SET status = 'paused' WHERE id = ? AND status = 'running'").run(runId);
+  run.emit?.({ type: 'node_progress', note: 'Paused by the owner' });
+  return true;
+}
+
+/** H37.5: goes on with a run paused by holdRun. */
+export function releaseRun(runId: string, ownerId: string): boolean {
+  const run = live.get(runId);
+  if (!run || run.finished || run.ownerId !== ownerId || !run.held) return false;
+  run.held.release();
+  run.clock?.resume();
+  if (!run.pauses.size) db.prepare("UPDATE runs SET status = 'running' WHERE id = ? AND status = 'paused'").run(runId);
+  run.emit?.({ type: 'node_progress', note: 'Going on' });
+  return true;
+}
+
+/** Is this live run paused by the owner (H37.5)? */
+export const runHeld = (runId: string) => !!live.get(runId)?.held;
+
+/** What a live run waits for: the owner (a Pause block or a question) or the GPU (H37.8). */
+export function runWaiting(runId: string): 'gpu' | 'owner' | undefined {
+  const run = live.get(runId);
+  if (!run || run.finished) return undefined;
+  return run.waiting ?? (run.pauses.size ? 'owner' : undefined);
+}
+
+/** Live runs that are busy, not paused by the owner or waiting for an answer (night work waits only for these). */
+export const busyRunCount = () => [...live.values()].filter((r) => !r.finished && !r.held && !r.waiting && !r.pauses.size).length;

@@ -2,7 +2,7 @@ import type { ProviderMemory } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { describe, logError } from '../errors.js';
 import { cancelRun, isFullAdmin, liveRunsUsing, runEnded, sameModel } from '../events/runs.js';
-import { requireUser } from './auth.js';
+import { requireUser, type User } from './auth.js';
 import { adapterFor, canEdit, originOf, rowFor, usableRows, visibleRows, type ProviderRow } from './providers.js';
 import { allowedFor } from '../services/access.js';
 import { warmInfo } from '../services/keepWarm.js';
@@ -26,8 +26,16 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function memoryRoutes(app: FastifyInstance) {
   /** What every local provider (Ollama) holds in RAM/VRAM right now, and the live runs using each model. */
-  app.get('/api/memory', { preHandler: requireUser }, async (req): Promise<ProviderMemory[]> => {
-    const user = req.user!;
+  app.get('/api/memory', { preHandler: requireUser }, async (req): Promise<ProviderMemory[]> => loadedFor(req.user!));
+
+  app.post('/api/memory/unload', { preHandler: requireUser }, async (req, reply) => {
+    const r = await unloadFor(req.user!, (req.body ?? {}) as { providerId?: string; model?: string });
+    return r ?? reply.code(404).send({ error: 'Provider not found' });
+  });
+}
+
+/** What every local provider (Ollama) holds in RAM/VRAM right now, and the live runs using each model. */
+export async function loadedFor(user: User): Promise<ProviderMemory[]> {
     // Only providers and models this user may use (Settings → Access): the names of the others stay hidden.
     const access = allowedFor(user);
     const rows = usableRows(user, access).filter((r) => r.enabled && r.local && adapterFor(r).loaded);
@@ -49,19 +57,19 @@ export function memoryRoutes(app: FastifyInstance) {
         }
       }),
     );
-  });
+}
 
-  /**
-   * Body: { providerId?, model? }. No providerId = every local provider; no model = everything loaded.
-   * Live runs using (or waiting for) the model are stopped first: Ollama answers "ok" to an unload while a
-   * request still uses the model, and keeps it. Afterwards the model must really be gone, else it is reported.
-   */
-  app.post('/api/memory/unload', { preHandler: requireUser }, async (req, reply) => {
-    const user = req.user!;
-    const body = (req.body ?? {}) as { providerId?: string; model?: string };
+/**
+ * Body: { providerId?, model? }. No providerId = every local provider; no model = everything loaded.
+ * Live runs using (or waiting for) the model are stopped first: Ollama answers "ok" to an unload while a
+ * request still uses the model, and keeps it. Afterwards the model must really be gone, else it is reported.
+ * keepRuns (H37.8, the agent's models tool): runs that are never stopped (the agent's own); their models stay.
+ * Undefined: no such provider.
+ */
+export async function unloadFor(user: User, body: { providerId?: string; model?: string }, keepRuns: string[] = []) {
     const local = visibleRows(user).filter((r) => r.enabled && r.local);
     const picked = body.providerId ? [rowFor(user, body.providerId)].filter((r) => !!r) : local;
-    if (picked.length === 0) return reply.code(404).send({ error: 'Provider not found' });
+    if (picked.length === 0) return undefined;
     // One call per server (H36.3); the runs of every provider pointing at it are stopped.
     const groups = byServer(local, user).filter((g) => g.some((r) => picked.some((p) => p.id === r.id)));
     if (body.providerId && !groups.length) groups.push(picked);
@@ -82,11 +90,11 @@ export function memoryRoutes(app: FastifyInstance) {
         const stopped: string[] = [];
         const kept: string[] = [];
         for (const run of groupOf(r).flatMap((g) => liveRunsUsing(g.id, body.model))) {
-          if (cancelRun(run.runId, user, 'Stopped by Unload')) {
+          if (!keepRuns.includes(run.runId) && cancelRun(run.runId, user, 'Stopped by Unload')) {
             stopped.push(run.runId);
           } else {
             kept.push(...(body.model ? [body.model] : run.models));
-            failed.push({ model: body.model ?? run.models.join(', '), error: `In use by a run of another user${run.canvasName ? ` (${run.canvasName})` : ''}` });
+            failed.push({ model: body.model ?? run.models.join(', '), error: keepRuns.includes(run.runId) ? 'In use by this agent itself' : `In use by a run of another user${run.canvasName ? ` (${run.canvasName})` : ''}` });
           }
         }
         stoppedRuns += stopped.length;
@@ -116,5 +124,4 @@ export function memoryRoutes(app: FastifyInstance) {
     }
     for (const f of failed) logError({ source: 'provider', message: `Unload ${f.model} failed: ${f.error}`, userId: user.id });
     return { unloaded, failed, stoppedRuns };
-  });
 }

@@ -58,6 +58,57 @@ export function graphProblems(graph: CanvasGraph, ownerId: string): string[] {
   return [...new Set(problems)];
 }
 
+/** How far apart two names are (edits), for "did you mean". */
+function distance(a: string, b: string): number {
+  const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const up = prev[j];
+      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = up;
+    }
+  }
+  return prev[b.length];
+}
+
+const normModel = (m: string) => {
+  const n = m.trim().toLowerCase();
+  return n.includes(':') ? n : `${n}:latest`;
+};
+
+/** The names closest to a model name that doesn't exist (at most 3). */
+export function closestModels(want: string, have: string[]): string[] {
+  const w = want.toLowerCase();
+  return [...new Set(have)]
+    .map((m) => ({ m, d: m.toLowerCase().includes(w.split(':')[0]) ? 0 : distance(w, m.toLowerCase()) }))
+    .sort((a, b) => a.d - b.d)
+    .slice(0, 3)
+    .map((x) => x.m);
+}
+
+/**
+ * H37.2: models a graph names that its provider doesn't have (with the closest names), and a block without a model
+ * where one is needed. Providers whose list can't be read now are not checked.
+ */
+export function modelProblems(graph: CanvasGraph, usable: { models: { providerId: string; model: string }[]; unreadable: string[] }): string[] {
+  const problems: string[] = [];
+  const byProvider = new Map<string, string[]>();
+  for (const m of usable.models) byProvider.set(m.providerId, [...(byProvider.get(m.providerId) ?? []), m.model]);
+  for (const n of graph.nodes) {
+    for (const ref of [n.config?.model, ...(n.config?.models ?? [])]) {
+      if (!ref?.providerId || !ref.model || usable.unreadable.includes(ref.providerId)) continue;
+      const have = byProvider.get(ref.providerId);
+      if (!have) continue; // no such provider: graphProblems says so
+      if (have.some((h) => normModel(h) === normModel(ref.model))) continue;
+      const near = closestModels(ref.model, have);
+      problems.push(`"${n.label ?? n.id}": provider "${ref.providerId}" has no model "${ref.model}"${near.length ? ` (closest: ${near.map((x) => `"${x}"`).join(', ')})` : ''}`);
+    }
+  }
+  return problems;
+}
+
 export interface WorkspaceCanvas {
   id: string;
   name: string;
@@ -92,7 +143,7 @@ export function checkId(character: string, id: string): string {
 export function saveWorkspace(
   ownerId: string,
   character: string,
-  o: { id: string; name?: string; graph: CanvasGraph; ttlDays?: number; create: boolean },
+  o: { id: string; name?: string; graph: CanvasGraph; ttlDays?: number; create: boolean; extraProblems?: string[] },
 ): { ok: true; id: string } | { ok: false; problems: string[] } {
   const ws = workspaceOf(character);
   const id = checkId(character, o.id);
@@ -100,7 +151,8 @@ export function saveWorkspace(
   if (existing && existing.owner_id !== ownerId) throw err(`workflow: ${id} belongs to someone else`);
   if (o.create && existing) throw err(`workflow: ${id} already exists (use update)`);
   if (!o.create && !existing) throw err(`workflow: there is no ${id} to update (use create)`);
-  const problems = graphProblems(o.graph, ownerId);
+  // H37.2: every problem at once (the engine's, and model names that don't exist), so one fix round is enough.
+  const problems = [...new Set([...graphProblems(o.graph, ownerId), ...(o.extraProblems ?? [])])];
   if (problems.length) return { ok: false, problems };
   const ttl = Math.min(365, Math.max(1, Math.round(o.ttlDays ?? 7)));
   db.prepare(

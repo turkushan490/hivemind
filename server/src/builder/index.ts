@@ -44,7 +44,7 @@ export interface BuilderReply {
   canvas: BuilderCanvas | null;
 }
 
-const BLOCKS: Record<NodeType, string> = {
+export const BLOCKS: Record<NodeType, string> = {
   input: 'the question comes in here. Exactly one per canvas.',
   llm: 'one model answers. Needs "model". Optional "prompt" with {{question}} and {{inputs}}, optional "system". Or, when decision models exist, "auto": {"small": model, "medium": model, "large": model} (no "model"): a decision model picks the size per question ("smart router").',
   review: 'one model critiques and ranks the answers wired into it (anonymously). Needs "model".',

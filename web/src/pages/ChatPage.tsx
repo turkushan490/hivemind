@@ -1,6 +1,6 @@
 import type { OnRate } from '../chat/RateAnswer';
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatFile, ChatLock } from '@hivemind/shared';
-import { fileSizeLabel, marksChipLabel, MARKS_DEFAULT_TEXT, votesOf, type Model3dMarks, type PictureVote } from '@hivemind/shared';
+import { fileSizeLabel, LIVE_KEEP_RUNNING, LiveJoin, marksChipLabel, MARKS_DEFAULT_TEXT, votesOf, type Model3dMarks, type PictureVote } from '@hivemind/shared';
 import { Model3dHost } from '../chat/Model3dHost';
 import { chatModels } from '../chat/model3d';
 import { clearPaint, setChatCards, setMarksDraft, useMarksDraft } from '../chat/model3dView';
@@ -422,6 +422,7 @@ export function ChatPage({ active }: { active: boolean }) {
     setBusy(true);
     stick.current = true;
     const events: ChatEvent[] = [];
+    const liveJoin = new LiveJoin(events, LIVE_KEEP_RUNNING);
     setLive([]);
     lastEventAt.current = Date.now();
     const turn = start((ev) => {
@@ -438,7 +439,9 @@ export function ChatPage({ active }: { active: boolean }) {
         setMessages((m) => [...m.filter((x) => !x.id.startsWith('tmp-') && x.id !== ev.message.id), ev.message]);
         return;
       }
-      events.push(ev);
+      // R164: live text comes in small pieces: joined per stream, only the newest 60 KB of each kept.
+      if (ev.type === 'live') liveJoin.add(ev);
+      else events.push(ev);
       setLive([...events]);
     });
     abort.current = turn.abort;

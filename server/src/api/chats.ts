@@ -3,7 +3,7 @@
 import { draftFromAnswer } from '../agent/skillTools.js';
 import { isWhy, ratedModel, rateModel } from '../agent/modelSheets.js';
 import type { Chat, ChatArtifact, ChatEvent, ChatFile, ChatTurnMessage } from '@hivemind/shared';
-import { CHAT_FILE_MAX, CHAT_FILES_PER_MESSAGE, createStamper, isStopMessage, MARKS_DEFAULT_TEXT, turnEnding, turnTiming } from '@hivemind/shared';
+import { CHAT_FILE_MAX, CHAT_FILES_PER_MESSAGE, createStamper, isStopMessage, LIVE_KEEP_RUNNING, LIVE_KEEP_STORED, LiveJoin, MARKS_DEFAULT_TEXT, turnEnding, turnTiming } from '@hivemind/shared';
 import { bodyMarks } from '../agent/model3dMarks.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { agentHistory, backgroundJobsEndedAt, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, stopChatWork, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
@@ -251,11 +251,15 @@ export async function streamTurn(
   let closed = false;
   const liveTurn = { events: [] as LiveEvent[], subs: new Set<(ev: LiveEvent | null) => void>() };
   liveTurns.set(chat.id, liveTurn);
+  // R164: live text (what jobs, helpers and tool calls type) is joined per stream and only the newest part is kept.
+  const liveKept = new LiveJoin(liveTurn.events, LIVE_KEEP_RUNNING);
   const send = (ev: LiveEvent) => {
-    if (!closed) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    // A shared link's guest never gets the live view (only the owner's own pages do).
+    if (!closed && !(ev.type === 'live' && opts.onCutOff)) res.write(`data: ${JSON.stringify(ev)}\n\n`);
     // Tokens are many and small: a page that attaches later gets them merged into a few events.
     const last = liveTurn.events[liveTurn.events.length - 1];
-    if ((ev.type === 'token' || ev.type === 'thinking') && last?.type === ev.type) last.text += ev.text;
+    if (ev.type === 'live') liveKept.add(ev);
+    else if ((ev.type === 'token' || ev.type === 'thinking') && last?.type === ev.type) last.text += ev.text;
     else liveTurn.events.push(ev.type === 'token' || ev.type === 'thinking' ? { ...ev } : ev);
     for (const s of liveTurn.subs) s(ev);
   };
@@ -290,6 +294,7 @@ export async function streamTurn(
   live.set({ token: hiddenTurn ? 'Chat 🔓 (unlocked)' : `${opts.onCutOff ? 'Shared chat' : 'Chat'}: ${chat.title}`.slice(0, 60), state: 'reading the prompt' });
 
   const events: ChatEvent[] = [];
+  const storedLive = new LiveJoin(events, LIVE_KEEP_STORED);
   const newArtifacts: ChatArtifact[] = [];
   let doneMessage: ChatTurnMessage | undefined;
   // Pictures a background job finishes after this turn ended: added to the saved answer (and the chat's files) then.
@@ -331,7 +336,9 @@ export async function streamTurn(
       }
       // Tokens and thinking come one word at a time: saved merged (a long answer was thousands of tiny events).
       const prev = events[events.length - 1];
-      if ((ev.type === 'token' || ev.type === 'thinking') && prev?.type === ev.type) prev.text += ev.text;
+      // R164: live text is saved joined per stream, the newest 16 KB of each (so the steps keep what was typed).
+      if (ev.type === 'live') storedLive.add(ev);
+      else if ((ev.type === 'token' || ev.type === 'thinking') && prev?.type === ev.type) prev.text += ev.text;
       else events.push(ev.type === 'token' || ev.type === 'thinking' ? { ...ev } : ev);
       if (ev.type === 'model') live.set({ model: ev.model, state: 'writing' });
       else if (ev.type === 'agent') live.set({ state: ev.phase === 'tools' ? 'calling a tool' : ev.phase === 'loading' ? 'loading the model' : ev.phase === 'writing' ? 'writing' : 'thinking' });

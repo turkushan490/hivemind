@@ -281,7 +281,7 @@ describe('R160: the tool with blocks', () => {
     const r = await t.run({ name: 'wall hook', ...HOOK }, sig());
     expect(r.failed).toBeUndefined();
     expect(r.text).toContain('Made from blocks (code wrote the script); code: 1 joint that only touched got 0.2 mm overlap');
-    expect(r.text).toContain('wall-hook.blocks.json');
+    expect(r.text).toContain('they have the files already');
     expect(r.text).toContain('80 mm high → 80 mm (Z) ✓');
     const card = (r.event as { model: Model3dCard }).model;
     const blocksFile = join(process.env.DATA_DIR!, 'files', card.script.replace(/\.sculta$/, '.blocks.json'));

@@ -11,6 +11,7 @@ import { GpuTurnCard, PlaceTag } from './GpuAlert';
 import { isLegacyGpuLine, turnGpu } from './gpuNotice';
 import { Model3dCard } from './Model3dCard';
 import { turnModels } from './model3d';
+import { LiveNowBox, StepLive, writingStep } from './LiveStream';
 
 /** Collapses a turn's event stream into what the page shows. */
 interface Shaped {
@@ -18,7 +19,7 @@ interface Shaped {
   status?: string;
   thinking: string;
   text: string;
-  chips: { key: string; kind: 'tool' | 'workflow' | 'job'; label: string; status: string; detail?: string; link?: string; start?: number; end?: number }[];
+  chips: { key: string; kind: 'tool' | 'workflow' | 'job'; label: string; status: string; detail?: string; link?: string; start?: number; end?: number; /** R164: what it was asked (plain words). */ asked?: string }[];
   notices: { kind: 'loop' | 'verify' | 'redo' | 'watch' | 'supervisor'; text: string; ok?: boolean; ev?: ChatEvent }[];
   /** The newest verdict of each picture, by its path. */
   verdicts: Map<string, PictureVerdictEvent>;
@@ -97,8 +98,8 @@ export function shape(events: ChatEvent[]): Shaped {
         const c = chipAt(key);
         const start = ev.status === 'start' ? ev.at : (ev.startedAt ?? c?.start);
         const end = ev.status === 'start' ? undefined : (ev.endedAt ?? ev.at);
-        if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail), (c.link = ev.link ?? c.link), (c.start = start), (c.end = end));
-        else s.chips.push({ key, kind: 'tool', label: ev.name, status: ev.status, detail: ev.detail, ...(ev.link && { link: ev.link }), start, end });
+        if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail), (c.link = ev.link ?? c.link), (c.start = start), (c.end = end), (c.asked = ev.asked ?? c.asked));
+        else s.chips.push({ key, kind: 'tool', label: ev.name, status: ev.status, detail: ev.detail, ...(ev.link && { link: ev.link }), ...(ev.asked && { asked: ev.asked }), start, end });
         break;
       }
       case 'workflow': {
@@ -111,7 +112,8 @@ export function shape(events: ChatEvent[]): Shaped {
       case 'job': {
         const key = `job:${ev.id}`;
         const c = chipAt(key);
-        const label = `🖼 ${ev.name} (background)`;
+        // R164: a job of a turn split into parts ("Job 2: …") is no picture job.
+        const label = /^Job \d+: /.test(ev.name) ? `🔀 ${ev.name}` : `🖼 ${ev.name} (background)`;
         const end = ev.status === 'running' ? undefined : (ev.endedAt ?? ev.at);
         if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail), (c.start = ev.startedAt !== undefined && end ? ev.startedAt : (c.start ?? ev.at)), (c.end = end));
         else s.chips.push({ key, kind: 'job', label, status: ev.status, detail: ev.detail, start: ev.at, end });
@@ -342,6 +344,9 @@ export function TurnView({
   const times = stepTimes(events);
   // Live: every second (running timers); an older turn only for its "2 min ago".
   const now = useNow(live ? 1000 : events.some((e) => e.at !== undefined) ? 30_000 : false);
+  // R164: a file still being typed for a tool call is a running step of its own (its code opens like any step's).
+  const typing = live ? writingStep(events) : undefined;
+  const chips = typing ? [...s.chips, typing] : s.chips;
   const [copied, setCopied] = useState(false);
   const [openChip, setOpenChip] = useState<string | null>(null);
   const [showPrompts, setShowPrompts] = useState(false);
@@ -375,20 +380,36 @@ export function TurnView({
         )}
         {live && s.model && !s.error && <PlaceTag model={s.model.model} status={s.status} />}
       </div>
+      {/* R164: follow what it does — the newest lines of what it (or a job, a helper) types right now. */}
+      {live && own && !s.error && <LiveNowBox events={events} now={now} />}
       {gpuEv && <GpuTurnCard ev={gpuEv} live={live} />}
       {s.thinking && <Thinking text={s.thinking} live={live && !s.text} />}
-      {s.chips.length > 0 && (
+      {chips.length > 0 && (
         <div className="space-y-1.5">
           <div className="flex flex-wrap gap-1.5">
-            {s.chips.map((c) => {
-              const canOpen = (!!c.detail || c.start !== undefined) && c.kind !== 'workflow';
+            {chips.map((c) => {
               const running = c.status === 'start' || c.status === 'running';
+              const canOpen = (!!c.detail || !!c.asked || running || c.start !== undefined) && c.kind !== 'workflow';
               const isOpen = openChip === c.key;
+              const toggle = () => setOpenChip(isOpen ? null : c.key);
               return (
                 <span
                   key={c.key}
                   role={canOpen ? 'button' : undefined}
-                  onClick={canOpen ? () => setOpenChip(isOpen ? null : c.key) : undefined}
+                  tabIndex={canOpen ? 0 : undefined}
+                  aria-expanded={canOpen ? isOpen : undefined}
+                  data-testid="step-chip"
+                  onClick={canOpen ? toggle : undefined}
+                  onKeyDown={
+                    canOpen
+                      ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            toggle();
+                          }
+                        }
+                      : undefined
+                  }
                   className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${TONE[c.status] ?? 'border-[#30363d] text-slate-300'} ${canOpen ? 'cursor-pointer hover:brightness-125' : ''} ${isOpen ? 'ring-1 ring-indigo-400/60' : ''}`}
                   title={`${canOpen ? 'Click to see what this step did' : (c.detail ?? '')}${c.start !== undefined ? `\n${stepTimeText(c.start, c.end, now, running)}` : ''}`}
                 >
@@ -407,17 +428,12 @@ export function TurnView({
               );
             })}
           </div>
-          {/* The open step's detail — what it searched, the file it wrote, the image prompt, the helper's notes. */}
+          {/* The open step — what it was asked, what it types or typed (code, a helper's text, a job's log), its result. */}
           {openChip &&
             (() => {
-              const c = s.chips.find((x) => x.key === openChip);
-              if (!c || (!c.detail && c.start === undefined)) return null;
-              return (
-                <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border border-[#30363d] bg-[#0d1117] p-2 text-[11px] text-slate-300">
-                  {c.start !== undefined && <div className="mb-1 text-[10px] text-slate-500">{stepTimeText(c.start, c.end, now, c.status === 'start' || c.status === 'running')}</div>}
-                  {c.detail}
-                </pre>
-              );
+              const c = chips.find((x) => x.key === openChip);
+              if (!c) return null;
+              return <StepLive events={events} step={c} now={now} />;
             })()}
         </div>
       )}

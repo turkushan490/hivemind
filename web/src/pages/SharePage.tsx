@@ -78,6 +78,7 @@ export function SharePage({ token }: { token: string }) {
         return;
       }
       if (ev.type === 'queued') return; // R68: only the owner's own page shows a waiting line
+      if (ev.type === 'live') return; // R164: the live view is the owner's own (the server does not send it here either)
       events.push(ev);
       setLive([...events]);
     });

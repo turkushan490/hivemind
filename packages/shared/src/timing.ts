@@ -62,7 +62,9 @@ export function createStamper(o: { idleMs?: number } = {}) {
   return function stamp(ev: Ev, now = Date.now()): Ev[] {
     const extra: Ev[] = [];
     const at = ev.at ?? now;
-    if (ev.type === 'token' || ev.type === 'thinking') {
+    if (ev.type === 'token' || ev.type === 'thinking' || ev.type === 'live') {
+      // R164: live text is a sign of life like words are (no idle line, no step); it keeps its time for "last seen".
+      if (ev.type === 'live') ev.at = at;
       lastAny = at;
       lastResult = undefined;
       return extra;

@@ -11,6 +11,7 @@
 //                rules; a broken rule means the answer is written again with that feedback (at most 3 tries).
 //   5. make    — for pictures: each ```prompt block becomes a picture (FLUX.2 Klein, keeping the user's character).
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
+import { ArgsDecoder, askedLine, LiveBatch } from './liveView.js';
 import { asksToSave, claimsSkillWork, draftNote, skillFollowUp } from './skillTools.js';
 import { isOpenModel } from './chatModelSettings.js';
 import { NEEDS, TASKS, catalogTable, modelDetails, pickForTask, pickNote, planChoices, rankModels, type Need, type Task } from './modelCatalog.js';
@@ -2637,7 +2638,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
           /* the memory never breaks a turn */
         }
     }
-    if (ev.type !== 'token' && ev.type !== 'thinking') seen.push(ev);
+    // R164: live text (what a job/helper/tool call types) is for the user to follow, never part of what the turn did.
+    if (ev.type !== 'token' && ev.type !== 'thinking' && ev.type !== 'live') seen.push(ev);
     yield ev;
   }
 }
@@ -3370,8 +3372,23 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       for (const g of groups)
         for (const [k, i] of g.entries()) yield { type: 'job', id: `job${i + 1}`, name: name(i), status: 'running', ...(k > 0 && { detail: `waits for job ${g[k - 1] + 1} (same files)` }) };
       const results = jobTasks.map(() => '');
+      // R164: each job's words and thinking go on as its own live stream ("job2"); what it streams itself (a tool
+      // call's code, its helpers) keeps its place under the job ("job2" / "job2.helper1").
+      const jobLive = new LiveBatch();
       for await (const [, [i, ev]] of mergeRuns(runs)) {
         const tag = `Job ${i + 1}`;
+        const stream = `job${i + 1}`;
+        yield* jobLive.due();
+        if (ev.type === 'token' || ev.type === 'thinking') {
+          yield* jobLive.push({ stream, kind: ev.type === 'token' ? 'text' : 'thinking', text: ev.text });
+          continue;
+        }
+        if (ev.type === 'live') {
+          yield* jobLive.flush(stream);
+          yield { ...ev, stream: ev.stream === 'main' ? stream : `${stream}.${ev.stream}` };
+          continue;
+        }
+        if (ev.type === 'done' || ev.type === 'error' || ev.type === 'tool') yield* jobLive.flush(stream);
         if (ev.type === 'done') {
           results[i] = ev.message.text;
           const failed = ev.message.meta?.error;
@@ -3382,6 +3399,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         else if (ev.type === 'error') yield { type: 'watch', level: 'warn', note: `${tag} failed: ${ev.message}` };
         else if (ev.type === 'image' || ev.type === 'artifact' || ev.type === 'verify' || ev.type === 'skill' || ev.type === 'model3d') yield ev;
       }
+      yield* jobLive.flush();
       answer = jobTasks.map((t, i) => `**Job ${i + 1} — ${t}**\n${stripToolNote(results[i]).trim() || '(no summary)'}`).join('\n\n');
       yield { type: 'token', text: answer };
       yield { type: 'done', message: { id: randomUUID(), role: 'assistant', text: answer, createdAt: new Date().toISOString(), meta: { model, level } } };
@@ -3479,7 +3497,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'tool', name, status: 'done', detail: 'done before the retry' };
           continue;
         }
-        yield { type: 'tool', name, status: 'start' };
+        yield { type: 'tool', name, status: 'start', asked: `its part: ${parts[i]}` };
         try {
           // Streamed (not collected) so the user sees the helper work: characters written and time.
           const hStart = Date.now();
@@ -3497,8 +3515,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               { role: 'user', content: `The user's request: ${text}\n\nYOUR PART: ${parts[i]}` },
             ]),
           };
+          // R164: what the helper writes is shown as it comes (its own live stream), not only how many characters.
+          const helperLive = new LiveBatch();
+          const stream = `helper${i + 1}`;
           for await (const c of ticking(deps.stream(ownerId, model, helperReq, signal), 3000)) {
             if (c.type === 'token') out += c.text;
+            if (c.type === 'token' || c.type === 'thinking') yield* helperLive.push({ stream, kind: c.type === 'token' ? 'text' : 'thinking', text: c.text });
+            else if (c.type === 'tick') yield* helperLive.due();
             const seen = c.type === 'token' || c.type === 'thinking' ? c.text.length : 0;
             if (seen || c.type === 'tick') {
               if (Date.now() - lastSay < 3000) continue;
@@ -3511,6 +3534,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               };
             }
           }
+          yield* helperLive.flush();
           const note = ThinkSplitter.strip(out).slice(0, 6000);
           notes.push(partNote(i, note));
           helpers.notes[i] = note;
@@ -5246,7 +5270,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const args = { pictures: checkNums };
       const name = checkTool.label(args);
       const t0 = Date.now();
-      yield { type: 'tool', name, status: 'start', at: t0 };
+      yield { type: 'tool', name, status: 'start', at: t0, asked: askedLine(args) };
       const run = checkTool.run(args, signal).then(
         (r) => ({ r }),
         (e: unknown) => ({ e }),
@@ -5538,6 +5562,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // when steps are added, e.g. to fix a failed one). maxSteps stays only the safety cap, never shown.
       let todoSig = '';
       let stepsRun = 0;
+      // R164: a tool call's arguments as they stream (the file being written) go out as live code, decoded.
+      const mainLive = new LiveBatch();
       for (let step = 1; step <= limit; step++) {
         stepsRun = step;
         const sig = todo.items.map((i) => i.status).join(',');
@@ -5577,6 +5603,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
         };
         const calls = new Map<number, ToolCall>();
+        const argsLive = new Map<number, ArgsDecoder>();
         let phase: '' | 'thinking' | 'writing' = '';
         // The director: the always-loaded CPU desk model takes the step when the GPU model's GPU is busy (ComfyUI draws)
         // or the GPU model failed/was unloaded in this step — the turn never waits on or dies with a GPU model.
@@ -5610,6 +5637,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           ...(tools.length && { tools: tools.map((t) => t.def), ...(forceTools && { toolChoice: 'required' }) }),
         };
         forceTools = false;
+        // R164: how much it got to read (about 4 characters a token), for the waiting lines.
+        const promptTok = Math.round(req.messages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : 0), 0) / 4);
         // R152: the time guard — when this step's text last brought a new line, and when its text started.
         const fresh = new FreshLines();
         let textFrom = 0;
@@ -5641,6 +5670,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (signal.aborted) break;
             if (chunk.type === 'tick') {
               yield* drain();
+              yield* mainLive.due();
               if (capThinking && thinkFrom && !calls.size && Date.now() - thinkFrom > PICTURE_THINK_MS) {
                 thinkCapped = true;
                 stepCtl.abort();
@@ -5664,26 +5694,29 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               // Writing a long tool call (a whole file) streams nothing until it is done: say it is still busy.
               const quiet = Math.round((Date.now() - lastChunk) / 1000);
               const total = took(Date.now() - startedAt);
+              // R164: only what is known — sent, loaded, read, how much came so far — never a guess of what it does.
+              const soFar = stepText.length + stepThink;
+              const shown = soFar ? `${soFar.toLocaleString('en')} characters so far this step` : 'nothing written yet this step';
               if (checksRunning && quiet >= 10) yield { type: 'status', text: `Step ${step}: waiting — the picture checker is using the GPU; ${short} goes on when it is done… ${quiet}s · ${total} in total` };
-              else if (phase && quiet >= 10) yield { type: 'status', text: `Step ${step}: still writing with ${short}… ${quiet}s · ${total} in total (a whole file for a tool shows up when it is done)` };
+              else if (phase && quiet >= 10)
+                yield { type: 'status', text: `Step ${step}: ${short} sent nothing new for ${quiet}s (${shown}; a tool call that is not streamed shows up only once it is complete) · ${total} in total` };
               if (!phase) {
                 const secs = Math.round((Date.now() - waitStart) / 1000);
-                // Past the prompt reading, a silent model is writing a tool call: Ollama only hands it over when it is complete.
                 if (step > 1 || attempt > 1 || (secs > 60 && !loading)) {
                   if (secs >= 20)
                     yield {
                       type: 'status',
-                      text: `Step ${step}: ${short} is working — probably writing a file for a tool call, which only shows up once it is finished… ${took(secs * 1000)} · ${total} in total`,
+                      text: `Step ${step}: ${short} has sent nothing back for ${took(secs * 1000)} — it got ~${promptTok.toLocaleString('en')} tokens to read; a tool call that is not streamed shows up only once it is complete · ${total} in total`,
                     };
-                  else yield { type: 'status', text: `Step ${step}: reading the tool results and working out the next move… ${secs}s · ${total} in total` };
+                  else yield { type: 'status', text: `Step ${step}: ${short} reads ~${promptTok.toLocaleString('en')} tokens (the tool results) before it writes… ${secs}s · ${total} in total` };
                   continue;
                 }
                 yield {
                   type: 'status',
                   text:
                     step === 1 && attempt === 1
-                      ? `Loading ${short}${sizeNote} and reading the conversation… ${secs}s — big models can take a few minutes, please wait`
-                      : `Step ${step}: reading the tool results and working out the next move… ${secs}s · ${total} in total`,
+                      ? `${loading ? `Loading ${short}${sizeNote} and reading` : `${short} is reading`} the conversation (~${promptTok.toLocaleString('en')} tokens)… ${secs}s — big models can take a few minutes, please wait`
+                      : `Step ${step}: ${short} reads ~${promptTok.toLocaleString('en')} tokens (the tool results) before it writes… ${secs}s · ${total} in total`,
                 };
               }
               continue;
@@ -5746,6 +5779,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               if (chunk.arguments) c.arguments += chunk.arguments;
               if (chunk.extra) c.extra = chunk.extra;
               calls.set(chunk.index, c);
+              if (chunk.arguments) {
+                let dec = argsLive.get(chunk.index);
+                if (!dec) argsLive.set(chunk.index, (dec = new ArgsDecoder()));
+                const got = dec.push(chunk.arguments);
+                yield* mainLive.push({ stream: 'main', kind: 'code', step, ...(c.name && { tool: c.name }), ...(got.file && { file: got.file }), text: got.text });
+              }
               // R22: the arguments are checked as they stream — size at once, repetition each time they grew by 500 chars.
               callStart ||= Date.now();
               const grew = c.arguments.length - argsChecked >= 500;
@@ -5802,6 +5841,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           signal.removeEventListener('abort', onStop);
         }
         yield* pieces(split.flush());
+        yield* mainLive.flush();
         // R152: a text the guard (or the size cap) stopped keeps ONE copy of the part it repeated — in the answer, the
         // stored message and anything sent back to a model.
         if ((looped || answerCut) && stepText) {
@@ -6487,7 +6527,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (together) {
           for (const j of runnable) {
             began.set(j, Date.now());
-            yield { type: 'tool', name: j.name, status: 'start', at: Date.now() };
+            yield { type: 'tool', name: j.name, status: 'start', at: Date.now(), asked: askedLine(j.args) };
             const say = progressLine(j.c.name, j.args, 'start', { pictures: chatPictures.length });
             if (say) yield { type: 'say', text: say };
           }
@@ -6505,7 +6545,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           } else {
             if (!together) {
               began.set(j, Date.now());
-              yield { type: 'tool', name: j.name, status: 'start', at: Date.now() };
+              yield { type: 'tool', name: j.name, status: 'start', at: Date.now(), asked: askedLine(j.args) };
               const say = progressLine(j.c.name, j.args, 'start', { pictures: chatPictures.length });
               if (say) yield { type: 'say', text: say };
             }
@@ -6986,7 +7026,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (!deps.makeImages) yield { type: 'status', text: 'Pictures are not set up on this server (Settings → Chat → Pictures).' };
       else if (prompts.length) {
         yield { type: 'agent', phase: 'pictures' };
-        yield { type: 'tool', name: label, status: 'start' };
+        yield { type: 'tool', name: label, status: 'start', asked: prompts.map((p, k) => `${k + 1}) ${p.slice(0, 140)}`).join('\n') };
         const queue: ChatEvent[] = [];
         let wake: (() => void) | undefined;
         const push = (ev: ChatEvent) => {

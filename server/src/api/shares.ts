@@ -23,6 +23,7 @@ import {
 import { ownPath } from '../services/files.js';
 import { requireUser, type User } from './auth.js';
 import { savePictures, streamTurn, turnRunning } from './chats.js';
+import { withoutLiveText } from '../agent/liveView.js';
 
 function bad(reply: FastifyReply, e: unknown): FastifyReply {
   const status = (e as { statusCode?: number }).statusCode ?? 500;
@@ -129,7 +130,8 @@ export function shareRoutes(app: FastifyInstance) {
       title: chat.title,
       kind: share.kind,
       busy: turnRunning(chat.id),
-      messages: listMessages(share.ownerId, chat.id),
+      // R164: the live view (what the AI typed while it worked) is the owner's own: never on a share page.
+      messages: listMessages(share.ownerId, chat.id).map(withoutLiveText),
     };
   });
 

@@ -78,7 +78,7 @@ describe('more agent tools', () => {
   });
 
   it("looks at a screenshot in the chat's own files by name; a wrong number names those files; another chat's stay closed", async () => {
-    const { saveInChatFolder } = await import('../src/services/chatFolder.js'); const { db } = await import('../src/db/index.js'); db.prepare("INSERT OR IGNORE INTO users (id, username, password_hash) VALUES ('u1', 'u1-more', 'x')").run();
+    const { saveInChatFolder } = await import('../src/services/chatFolder.js'); const { db } = await import('../src/db/index.js'); db.prepare("INSERT OR IGNORE INTO users (id, username, pw_hash) VALUES ('u1', 'u1-more', 'x')").run();
     const mine = saveInChatFolder(user.id, { id: 'chatshots1', lock: 'locked' }, 'browser-example.com.jpg', Buffer.from([1]));
     const other = saveInChatFolder(user.id, { id: 'chatshots2', lock: 'locked' }, 'secret.jpg', Buffer.from([2]));
     const t = tools({ chatId: 'chatshots1', lookAt: async (imgs) => `saw ${imgs[0][0]}` });

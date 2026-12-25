@@ -132,6 +132,9 @@ const QUEUE_MAX = 5;
 
 export const hivebotTurnRunning = (chatId: string) => live.has(chatId);
 export const runningRows = () => new Set([...live.values()].map((t) => t.rowId));
+/** R189: the running HiveBot answers for Activity (who, which chat, what they sent so far). Read only. */
+export const liveHiveBotTurns = () =>
+  [...live.values()].map((t) => ({ ownerId: t.ownerId, chatId: t.chatId, lock: t.lock, hidden: t.hidden, events: t.events as readonly HiveBotEvent[] }));
 
 /** Stop the running answer of a chat (it is saved as stopped). */
 export function stopHiveBotTurn(chatId: string): boolean {

@@ -1,7 +1,9 @@
 import type { CanvasGraph, LoadedModel, RunEvent } from '@hivemind/shared';
 import { takeKeysOutDeep } from '../services/vault.js';
 import { rulesFor } from '../services/hivebotRules.js';
-import { pickCharacter, recordTurn, sessionFor, sessionHistory, type Pick, type Session } from '../services/hivebotSessions.js';
+import { pickCharacter, recordTurn, sessionFor, sessionGuest, sessionHistory, type Pick, type Session } from '../services/hivebotSessions.js';
+import { robotLocked } from '../services/hivebotChats.js';
+import { attachJobToChat, chatForJob } from '../services/jobChat.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { validateGraph } from '../engine/graph.js';
 import { checkVars } from '../engine/vars.js';
@@ -26,6 +28,22 @@ import { beginWork } from '../services/workTracker.js';
 import { useFromHere } from '../services/modelUse.js';
 import { liveSpeechFor, speakRequestOf, type LiveSpeech, type SpeakRequest } from '../services/liveSpeech.js';
 
+
+/**
+ * R189: links a background job to its HiveBot chat; the chat's id, or undefined (no chat, or a chatId the caller may not
+ * use: the job still runs, as before, without a chat). A robot without a session uses its own device's chat.
+ */
+function linkJobChat(user: NonNullable<FastifyRequest['user']>, jobId: string, o: { chatId?: string; device?: string; guest: boolean }): string | undefined {
+  try {
+    const device = o.device ?? (user.scope?.robot ? `robot-${user.scope.robot}` : undefined);
+    const chat = chatForJob(user.id, { chatId: o.chatId, device, guest: o.guest });
+    if (!chat) return undefined;
+    attachJobToChat(user.id, jobId, chat);
+    return chat.id;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Bearer API token (or the web session), answered in OpenAI's error format. */
 async function requireToken(req: FastifyRequest, reply: FastifyReply) {
@@ -254,7 +272,9 @@ export function v1Routes(app: FastifyInstance) {
     // "That needs more time": the run goes on by itself; the robot asks later (GET /api/robot/jobs).
     if (vars.background === 'true') {
       const jobId = createJob({ runId, ownerId: user.id, robotId: user.scope?.robot, canvasId: row.id, character: vars.character, title: vars.job || question.slice(0, 80) });
-      return reply.code(202).send({ jobId, runId, status: 'queued' });
+      // R189: the job belongs to a HiveBot chat (hivemind_vars.chatId, else the session's or robot's current chat).
+      const linked = linkJobChat(user, jobId, { chatId: vars.chatId, device: session?.id, guest: session ? sessionGuest(session) : vars.locked === 'true' || robotLocked(user.scope?.robot) });
+      return reply.code(202).send({ jobId, runId, status: 'queued', ...(linked && { chatId: linked, savedInChat: true }) });
     }
     const progress = vars.progress === 'true';
     const labelOf = (id?: string) => {

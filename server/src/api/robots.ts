@@ -13,7 +13,14 @@ import {
   setGithubRepo,
 } from '../services/installers.js';
 import { changePin, createRobot, deleteRobot, heartbeat, listRobots, newRobotToken, robotById, robotConfig, robotEvent, setReinstall, updateRobot, type RobotRow } from '../services/robots.js';
-import { cancelJob, getJob, jobLimitOf, jobsDone, jobsRunning, jobView, listJobs, markSeen, moveJob, pauseJob, resumeCheckpoint, resumeJob } from '../services/robotJobs.js';
+import { cancelJob, createJob, getJob, jobLimitOf, jobsDone, jobsRunning, jobView, listJobs, markSeen, moveJob, pauseJob, resumeCheckpoint, resumeJob } from '../services/robotJobs.js';
+import type { CanvasGraph } from '@hivemind/shared';
+import { attachJobToChat, chatForJob, startJobChatSaver, withChat } from '../services/jobChat.js';
+import { robotLocked } from '../services/hivebotChats.js';
+import { findCanvas } from '../services/openaiCompat.js';
+import { checkVars } from '../engine/vars.js';
+import { validateGraph } from '../engine/graph.js';
+import { canvasesFor, runSetup } from './runs.js';
 import { answerNotice, markNoticeSeen, noticesOf, openQuestionOf } from '../services/jobNotices.js';
 import { startRun } from '../events/runs.js';
 import { freeComfyFor, gpuFreerFor, resolverFor, trainingFor } from './providers.js';
@@ -130,11 +137,66 @@ export function robotRoutes(app: FastifyInstance) {
 
   // ---- background jobs (the robot, the app, or the owner) ----
   const robotIdOf = (u: User) => u.scope?.robot;
-  app.get('/api/robot/jobs', { preHandler: requireUser }, async (req) => listJobs(req.user!.id, robotIdOf(req.user!)));
+  // R189: each job says which HiveBot chat it belongs to (chatId), and savedInChat when HiveMind saves its result there.
+  startJobChatSaver();
+  app.get('/api/robot/jobs', { preHandler: requireUser }, async (req) => listJobs(req.user!.id, robotIdOf(req.user!)).map(withChat));
   app.get('/api/robot/jobs/:id', { preHandler: requireUser }, async (req, reply) => {
     const j = getJob(req.user!.id, (req.params as { id: string }).id);
-    return j ? jobView(j, true) : reply.code(404).send({ error: 'No such job' });
+    return j ? withChat(jobView(j, true)) : reply.code(404).send({ error: 'No such job' });
   });
+  /**
+   * R189: starts a saved workflow as a background job that belongs to a HiveBot chat:
+   * {workflow, question?, values?, character?, title?, chatId?, device?, guest?, priority?} → 202 {jobId, runId, chatId?,
+   * savedInChat?}. Without chatId: the device's current HiveBot chat (as chats/turn). A locked caller only reaches a guest
+   * chat. Hidden workflows are never started from here (HiveBot never sees them).
+   */
+  app.post('/api/robot/jobs', { preHandler: requireUser, bodyLimit: 256 * 1024 }, async (req, reply) =>
+    safe(reply, async () => {
+      const u = req.user!;
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+      const name = str(b.workflow, 200);
+      if (!name) throw Object.assign(new Error('Send { workflow } (its name or id)'), { statusCode: 400 });
+      const row = findCanvas(canvasesFor(u).filter((r) => !r.hidden), name);
+      if (!row) throw Object.assign(new Error(`No workflow "${name}"`), { statusCode: 404 });
+      const guest = b.guest === true || b.locked === true || robotLocked(u.scope?.robot);
+      const chat = chatForJob(u.id, { chatId: str(b.chatId, 100) || undefined, device: str(b.device, 100) || (u.scope?.robot ? `robot-${u.scope.robot}` : undefined), guest });
+      let vars: Record<string, string>;
+      try {
+        vars = checkVars(b.values && typeof b.values === 'object' && !Array.isArray(b.values) ? (b.values as Record<string, unknown>) : {});
+      } catch (e) {
+        throw Object.assign(new Error((e as Error).message), { statusCode: 400 });
+      }
+      const character = str(b.character, 30).toLowerCase() || undefined;
+      if (character) vars.character = character;
+      const question = str(b.question, 20_000) || 'Go';
+      const { graph = JSON.parse(row.graph) as CanvasGraph, providerUser } = runSetup(u, row, undefined);
+      try {
+        validateGraph(graph);
+      } catch (e) {
+        throw Object.assign(new Error(`"${row.name}" can't run: ${(e as Error).message}`), { statusCode: 400 });
+      }
+      const runId = startRun({
+        ownerId: u.id,
+        user: u,
+        canvasId: row.id,
+        graph,
+        question,
+        vars,
+        resolve: resolverFor(providerUser),
+        freeGpu: gpuFreerFor(providerUser),
+        training: trainingFor(u),
+        source: sourceOf(u, '/v1'),
+        priority: priorityFor(u, b.priority ?? 200),
+        timeLimitMin: jobLimitOf(graph),
+        resumable: { userId: u.id, providerUserId: providerUser.id },
+      });
+      const jobId = createJob({ runId, ownerId: u.id, robotId: u.scope?.robot, canvasId: row.id, character, title: str(b.title, 120) || `${row.name}: ${question}`.slice(0, 120) });
+      if (chat) attachJobToChat(u.id, jobId, chat);
+      reply.code(202);
+      return { jobId, runId, status: 'queued', ...(chat && { chatId: chat.id, savedInChat: true }) };
+    }),
+  );
   app.post('/api/robot/jobs/:id/seen', { preHandler: requireUser }, async (req, reply) =>
     markSeen(req.user!.id, (req.params as { id: string }).id) ? { ok: true } : reply.code(404).send({ error: 'No such job' }),
   );

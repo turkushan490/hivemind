@@ -5,6 +5,7 @@ import { activeRuns, isFullAdmin } from '../events/runs.js';
 import { apiCalls, liveCalls } from '../services/activity.js';
 import { requireUser } from './auth.js';
 import { activeHereticJobs, hereticProgress } from '../lab/heretic.js';
+import { activeChats, withChats, type LiveAnswer } from '../services/activityChats.js';
 
 /** Training states that hold (or are about to take) the GPU. */
 const TRAINING_NOW = ['starting', 'waiting', 'loading', 'training', 'exporting', 'importing'];
@@ -37,7 +38,15 @@ export function activityRoutes(app: FastifyInstance) {
         kind: 'heretic',
         pct: hereticProgress(h).pct,
       });
-    return { runs: activeRuns(user), training, apiCalls: liveCalls(all ? undefined : user.id) };
+    // R189: running chat answers (own and HiveBot chats), and each run under the chat that started it.
+    const { liveChatTurns } = await import('./chats.js');
+    const { liveHiveBotTurns } = await import('../services/hivebotTurn.js');
+    const chats = activeChats(
+      user,
+      liveChatTurns().map((t) => ({ kind: 'chat' as const, chatId: t.chatId, startedAt: t.startedAt, events: t.events as LiveAnswer['events'] })),
+      liveHiveBotTurns().map((t) => ({ kind: 'hivebot' as const, chatId: t.chatId, ownerId: t.ownerId, hidden: t.hidden, events: t.events as LiveAnswer['events'] })),
+    );
+    return { runs: withChats(user, activeRuns(user)), training, apiCalls: liveCalls(all ? undefined : user.id), chats };
   });
 
   /** ?limit=200 (at most 1000), ?token=<name>, ?failed=1. */

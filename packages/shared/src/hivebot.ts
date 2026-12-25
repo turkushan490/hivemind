@@ -50,6 +50,8 @@ export interface HiveBotChatEvent {
   mode: 'talk' | 'agent';
   /** The same messageId was sent before: nothing new runs (done = answered then; running = follow it with …/live). */
   repeat?: 'done' | 'running';
+  /** R190: who answers. A second `chat` event in the same stream = another character took over (hand_over). */
+  character?: string;
 }
 
 /** A message waits behind a running answer of the same chat (it runs next). */

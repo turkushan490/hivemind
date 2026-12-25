@@ -40,6 +40,7 @@ import { getChat, robotLocked } from './hivebotChats.js';
 import { dropQueued, queuedMessageId, resumeHiveBotQueue, saveQueued } from './hivebotQueue.js';
 import { confirmSpoken, mapSpoken, offeredButtons, securityButton, setPending, takePending, type Ask } from './hivebotSpokenChoice.js';
 import { firstSentences, shortEnough, Speaker, speakable } from './hivebotSpeak.js';
+import { handedOverNow, handOverTool, handOverWaiting, markHandedOver, takeHandOver, toolCheck, toolsNote } from './hivebotTools.js';
 import { beginWork } from './workTracker.js';
 
 // ---- settings ----
@@ -105,9 +106,31 @@ export function talkWorkflow(ownerId: string, character: string | undefined): { 
 const personaOf = (ownerId: string, character: string | undefined) =>
   talkWorkflow(ownerId, character).system ?? `You are ${nameOf(character)}, one of the owner's HiveBot characters. Stay in character.`;
 
-/** What the agent gets as a note: who speaks, and that the chat keeps the full answer. */
-const characterNote = (ownerId: string, character: string | undefined) =>
-  `${personaOf(ownerId, character)}\nThis is a HiveBot chat: the user talks to you on the robot, the app or the HiveBot page, often by voice. Answer as ${nameOf(character)}, in your own voice. The chat keeps your full answer (files, code, pictures, links); a short spoken version is made from it.`;
+/**
+ * What the agent gets as a note: who speaks, that the chat keeps the full answer, R190: which tools this character has
+ * (and hand_over), who else spoke in this chat, and who handed this request over.
+ */
+const characterNote = (ownerId: string, character: string | undefined, chatId?: string) => {
+  const others = chatId ? othersInChat(chatId, character) : [];
+  const handed = chatId ? handedOverNow(chatId) : undefined;
+  const tools = toolsNote(ownerId, character);
+  return [
+    `${personaOf(ownerId, character)}\nThis is a HiveBot chat: the user talks to you on the robot, the app or the HiveBot page, often by voice. Answer as ${nameOf(character)}, in your own voice. The chat keeps your full answer (files, code, pictures, links); a short spoken version is made from it.`,
+    ...(others.length
+      ? [
+          `Other HiveBot characters spoke in this chat too: ${others.map(nameOf).join(', ')}. Their answers in the history start with their name in brackets, e.g. "[${nameOf(others[0])}]". Any character may go on in this chat: build on what they made and say it was theirs; never claim their work as your own.`,
+        ]
+      : []),
+    ...(handed ? [`${nameOf(handed.from)} handed this request to you${handed.why ? ` (${handed.why})` : ''}: do it now with your own tools.`] : []),
+    ...(tools ? [tools] : []),
+  ].join('\n');
+};
+
+/** R190: the other characters that answered in this chat (not this one). */
+function othersInChat(chatId: string, character: string | undefined): string[] {
+  const rows = db.prepare("SELECT DISTINCT character FROM hivebot_chat_messages WHERE chat_id = ? AND role = 'assistant' AND character IS NOT NULL").all(chatId) as { character: string }[];
+  return rows.map((r) => r.character).filter((c) => c && c !== character);
+}
 
 // ---- live turns ----
 
@@ -200,7 +223,8 @@ export async function hivebotMessage(m: MessageInput): Promise<void> {
   // A locked chat only talks; auto = talk for a small question, the agent for work.
   // Something sent along (a picture, a file, 3D marks) is work for the agent: the talk model can't see it.
   const mode: 'talk' | 'agent' = lock === 'locked' ? 'talk' : m.mode === 'auto' ? (smallAsk(m.text) && !pressedButton(chat.id, m.text) && !hasAlong(m.along) ? 'talk' : 'agent') : m.mode;
-  const head = { type: 'chat', chatId: chat.id, title: chat.title, isNew: m.isNew, lock, mode } as const;
+  const character = m.character || chat.character;
+  const head = { type: 'chat', chatId: chat.id, title: chat.title, isNew: m.isNew, lock, mode, ...(character && { character }) } as const;
   if (m.messageId) {
     const seen = byMessageId(chat.id, m.messageId);
     if (seen) {
@@ -229,7 +253,8 @@ export async function hivebotMessage(m: MessageInput): Promise<void> {
   let position = 0;
   let queueId = m.queueId;
   try {
-    while (live.has(chat.id)) {
+    // R190: also behind a hand-over that is about to run (the next character goes on with the same request first).
+    while (live.has(chat.id) || handOverWaiting(chat.id)) {
       if (!position) {
         if ((queued.get(chat.id) ?? 0) >= QUEUE_MAX) {
           m.send({ type: 'error', message: `${QUEUE_MAX} messages already wait for this chat. Wait until the answer is done.` });
@@ -249,7 +274,7 @@ export async function hivebotMessage(m: MessageInput): Promise<void> {
         });
         m.send({ type: 'queued', position });
       }
-      await live.get(chat.id)!.done.catch(() => {});
+      await (live.get(chat.id)?.done ?? handOverWaiting(chat.id))?.catch(() => {});
     }
   } finally {
     if (position) queued.set(chat.id, Math.max(0, (queued.get(chat.id) ?? 1) - 1));
@@ -261,6 +286,33 @@ export async function hivebotMessage(m: MessageInput): Promise<void> {
   const text = choice?.text ?? m.text;
   const finalMode: 'talk' | 'agent' = choice?.text ? 'agent' : mode;
   await runTurn({ ...m, text, mode: finalMode, lock });
+  await handOverTurn(m, lock);
+}
+
+/**
+ * R190 (§5): the character that answered called hand_over: the character it named goes on with the same request in
+ * the same chat (its own name, voice and tools; the user's message is not stored twice). Only after a finished answer
+ * in an unlocked chat that is still unlocked; a stopped answer drops it.
+ */
+async function handOverTurn(m: MessageInput, lock: 'locked' | 'unlocked') {
+  const h = takeHandOver(m.chat.id);
+  if (!h) return;
+  try {
+    const rows = storedMessages(m.chat.id, 3);
+    const last = rows[rows.length - 1];
+    const user = [...rows].reverse().find((r) => r.role === 'user');
+    if (lock !== 'unlocked' || !callerUnlocked(m.caller) || !last || last.role !== 'assistant' || last.status !== 'done' || !user) return;
+    m.send({ type: 'chat', chatId: m.chat.id, title: m.chat.title, isNew: false, lock, mode: 'agent', character: h.to });
+    markHandedOver(m.chat.id, h);
+    try {
+      // No messageId: the retry key stays with the first answer.
+      await runTurn({ ...m, messageId: undefined, character: h.to, text: user.text, mode: 'agent', lock, userRow: user.id });
+    } finally {
+      markHandedOver(m.chat.id, undefined);
+    }
+  } finally {
+    h.release();
+  }
 }
 
 /**
@@ -374,12 +426,12 @@ export function resumeQueuedHiveBotMessages(): Promise<number> {
   });
 }
 
-async function runTurn(m: MessageInput & { mode: 'talk' | 'agent'; lock: 'locked' | 'unlocked' }) {
+async function runTurn(m: MessageInput & { mode: 'talk' | 'agent'; lock: 'locked' | 'unlocked'; /** R190: a hand-over answers this stored user message again. */ userRow?: number }) {
   const { chat, caller } = m;
   const ownerId = caller.ownerId;
   const character = m.character || chat.character;
-  const userRow = addUserMessage(ownerId, chat.id, m.text, m.messageId, m.lock === 'unlocked' ? m.along : undefined);
-  const userStored = storedMessages(chat.id, 1).find((x) => x.id === userRow) ?? ({ id: userRow, role: 'user', text: m.text, createdAt: Date.now() } as HiveBotStoredMessage);
+  const userRow = m.userRow ?? addUserMessage(ownerId, chat.id, m.text, m.messageId, m.lock === 'unlocked' ? m.along : undefined);
+  const userStored = storedMessages(chat.id, m.userRow ? 5 : 1).find((x) => x.id === userRow) ?? ({ id: userRow, role: 'user', text: m.text, createdAt: Date.now() } as HiveBotStoredMessage);
   const userMsg = asTurnMessage(userStored);
   const rowId = startAnswer(chat.id, character, m.messageId);
   const controller = new AbortController();
@@ -448,19 +500,32 @@ async function runTurn(m: MessageInput & { mode: 'talk' | 'agent'; lock: 'locked
 }
 
 function wrapDeps(base: ChatAgentDeps, o: { ownerId: string; chat: HiveBotChat; character?: string; caller: HiveBotCaller }): ChatAgentDeps {
+  // R190 (§5): the character's tool groups, enforced here (every tool offered or called is checked, also the agent's
+  // own picture, 3D and memory tools). Undefined: this character may use everything.
+  const allow = toolCheck(o.ownerId, o.character);
+  const check = (name: string) => !NEVER.has(name) && (!allow || allow(name));
+  const handOver = allow && o.chat.lock === 'unlocked' ? handOverTool({ ownerId: o.ownerId, chatId: o.chat.id, ...(o.character && { character: o.character }) }) : undefined;
   return {
     ...base,
     stream: localOnly(base.stream, o.ownerId),
     // The agent's own planner / helpers may pick a cloud model by themselves: the stream refuses it (never silently).
     tools: base.tools
       ? (x) => [
-          ...base.tools!({ ...x, hivebotUnlocked: () => o.chat.lock === 'unlocked' && callerUnlocked(o.caller) }).filter((t: AgentTool) => !NEVER.has(t.def.function.name)),
-          ...(o.chat.lock === 'unlocked' ? hivebotChatReadTools({ ownerId: o.ownerId, chatId: o.chat.id, unlocked: () => callerUnlocked(o.caller) }) : []),
+          ...base.tools!({ ...x, hivebotUnlocked: () => o.chat.lock === 'unlocked' && callerUnlocked(o.caller) }).filter((t: AgentTool) => check(t.def.function.name)),
+          ...(o.chat.lock === 'unlocked' ? hivebotChatReadTools({ ownerId: o.ownerId, chatId: o.chat.id, unlocked: () => callerUnlocked(o.caller) }).filter((t) => !allow || allow(t.def.function.name)) : []),
+          ...(handOver ? [handOver] : []),
         ]
       : undefined,
+    ...(allow && {
+      allowTool: (name: string) => allow(name),
+      // The direct paths that need no tool call: off with their group.
+      ...(!allow('make_pictures') && { makeImages: undefined }),
+      ...(!allow('make_3d_from_picture') && { mesh3d: undefined }),
+      ...(!allow('make_workflow') && { designWorkflow: undefined }),
+    }),
     context: async (ownerId, chat, attachments) => {
       const c = base.context ? await base.context(ownerId, chat, attachments) : { skills: [], notes: [] };
-      return { ...c, notes: [...c.notes, { kind: 'character', name: nameOf(o.character), text: characterNote(o.ownerId, o.character) }] };
+      return { ...c, notes: [...c.notes, { kind: 'character', name: nameOf(o.character), text: characterNote(o.ownerId, o.character, o.chat.id) }] };
     },
   };
 }
@@ -535,7 +600,8 @@ async function agentTurn(a: TurnArgs & { userMsg: ChatTurnMessage }): Promise<{ 
     void spokenLine(a, fast, `The user asked: «${a.userMsg.text.slice(0, 500)}». This takes a little while. Say in one short sentence, in your own voice, that you are on it. Only that sentence.`)
       .then((line) => line && a.speaker.ack(line))
       .catch(() => {});
-  const history = agentHistoryOf(a.chat.id, a.before);
+  // R190 (§6): answers of other characters carry their name, so this one never claims their work.
+  const history = agentHistoryOf(a.chat.id, a.before, a.character ?? 'hivebot');
   let done: ChatTurnMessage | undefined;
   for await (const ev of chatAgentTurn({ ownerId: a.ownerId, chat: agentChatOf(a.chat), history, message: a.userMsg, attachments: [], signal: a.signal }, a.deps)) {
     if (ev.type === 'done') {

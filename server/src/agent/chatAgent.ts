@@ -342,6 +342,11 @@ export interface ChatAgentDeps {
   loopGuard?(): LoopChecker;
   /** The agent test: every tool call of the turn once it is over. ran: false = refused by code before it ran. */
   onTool?(c: { name: string; args: Record<string, unknown>; ran: boolean; ok: boolean; result: string }): void;
+  /**
+   * R190: a last check on every tool (HiveBot characters with fewer tools): a name it refuses is never offered to the
+   * model and never runs, also the agent's own tools (pictures, 3D, memory). Undefined: every tool.
+   */
+  allowTool?(name: string): boolean;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
   tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; hivebotUnlocked?: () => boolean; scope?: ProjectScope; pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined }; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
   /** R29: the project this chat works on and how many pictures it already holds. */
@@ -3413,6 +3418,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     if (plan.action === 'ask' && (keepGoing || lastAsked || asked)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
     // A "Chat" chat makes pictures only when the message asks for them, never because the planner guessed so.
     if (plan.action === 'images' && !retry && !chatPresetAllowsPictures(chat.preset, workText)) plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (Chat mode: no pictures unless asked)` };
+    // R190: a character that may not make pictures answers with its own tools instead (it can hand the request over).
+    if (plan.action === 'images' && deps.allowTool && !deps.allowTool('make_pictures')) plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (this character may not make pictures)` };
     // R55/R56: a look change on this chat's pictures ("make it pixel art", "go back to watercolor") is ONE picture set in
     // that look, in code: never an agent turn (the 4B said it "made files", then built a project nobody asked for,
     // copied pictures into it and ran 3 background rounds). The count: the pictures named, the number given, else the
@@ -3819,6 +3826,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       ok: (n: number): boolean | undefined => (n <= earlierPictures ? chatGood.includes(n) : lastVerdicts.get(n)?.ok),
       wanted: () => (WANTS_NEW_PICTURES.test(workText) ? undefined : pictureTotal(workText)),
     };
+    // R190: what the model is offered: only the tools this character may use (deps.allowTool), whatever was added later.
+    const mayOffer = (list: AgentTool[]) => (deps.allowTool ? list.filter((t) => deps.allowTool!(t.def.function.name)) : list);
     const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo }) : [];
     // A job running next to others may not write their files. ('let': an escalation (B) rebuilds the tools for the stronger model.)
     let tools = input.job?.theirs?.length ? guardJobWrites(allTools, input.job.theirs) : allTools;
@@ -5935,7 +5944,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // Desk models already run with a far bigger window: asking for 32k would reload them smaller.
           ...(!/(^|\/)hivemind-desk-/i.test(stepModel) && { numCtx }),
           ...(think !== undefined && { think }),
-          ...(tools.length && { tools: tools.map((t) => t.def), rawTools, ...(forceTools && { toolChoice: 'required' }) }),
+          ...(mayOffer(tools).length && { tools: mayOffer(tools).map((t) => t.def), rawTools, ...(forceTools && { toolChoice: 'required' }) }),
         };
         forceTools = false;
         // R164: how much it got to read (about 4 characters a token), for the waiting lines.
@@ -6809,7 +6818,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           } catch {
             /* bad JSON: the tool says what it misses */
           }
-          const tool = toolByName.get(c.name);
+          // R190: a tool this character may not use does not exist for it (also when the model names it anyway).
+          const tool = deps.allowTool && !deps.allowTool(c.name) ? undefined : toolByName.get(c.name);
           // R86 item 4: the arguments are checked against the tool's schema (plain fixes made, the rest is an error).
           const checked = tool ? checkArgs(tool.def, args) : undefined;
           if (checked) args = checked.args;
@@ -6823,7 +6833,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             : again
               ? `Not run: ${again}. That path is closed — do not call it again. Use the results you already have, try something else, or finish.`
               : !tool
-                ? `There is no tool "${c.name}". The tools are: ${[...toolByName.keys()].join(', ')}.`
+                ? `There is no tool "${c.name}". The tools are: ${mayOffer([...toolByName.values()]).map((t) => t.def.function.name).join(', ')}.`
                 : wishErr;
           return { c, args, tool, fixed, again, wishErr, argError: checked?.error, repaired: false, name: tool && fixed === undefined ? tool.label(args) : '' };
         });

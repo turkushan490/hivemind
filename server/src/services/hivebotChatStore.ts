@@ -217,9 +217,18 @@ export function historyRows(chatId: string, before?: number): HiveBotStoredMessa
   return s ? all.filter((m) => m.id > s.upTo) : all;
 }
 
-/** historyRows as the agent's history, the summary first. */
-export function agentHistoryOf(chatId: string, before?: number): ChatTurnMessage[] {
-  const msgs = historyRows(chatId, before).map(asTurnMessage);
+/** R190 (§6): "Ultron" for "ultron" (the name an answer starts with in another character's history). */
+const nameOf = (c: string) => c.charAt(0).toUpperCase() + c.slice(1);
+
+/**
+ * historyRows as the agent's history, the summary first. R190 (§6): with `forCharacter`, an answer another character
+ * gave starts with its name in brackets ("[Ultron] …"), so the one answering now knows who did what.
+ */
+export function agentHistoryOf(chatId: string, before?: number, forCharacter?: string): ChatTurnMessage[] {
+  const msgs = historyRows(chatId, before).map((m) => {
+    const t = asTurnMessage(m);
+    return forCharacter && m.role === 'assistant' && m.character && m.character !== forCharacter ? { ...t, text: `[${nameOf(m.character)}] ${t.text}` } : t;
+  });
   const s = summaryOf(chatId);
   return s ? [{ id: `hbs-${chatId}`, role: 'summary', text: s.text, createdAt: new Date().toISOString() }, ...msgs] : msgs;
 }

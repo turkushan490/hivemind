@@ -552,7 +552,6 @@ const PHONE_ICONS: Record<Tab, string> = {
   chat: '💬',
   canvas: '🕸',
   map: '🗺',
-  active: '▶',
   hivebot: '🤖',
   skills: '🧩',
   projects: '📁',

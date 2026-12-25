@@ -1012,7 +1012,7 @@ export function ChatPage({ active }: { active: boolean }) {
             void loadTrash();
           }}
         >
-          Trash{trash?.length ? ` (${trash.length})` : ''}
+          Bin{trash?.length ? ` (${trash.length})` : ''}
         </button>
         {!showTrash && (
           <button className={`rounded px-2 py-1 ${archivePick ? 'bg-[#21262d] text-slate-100' : 'text-slate-400 hover:text-slate-200'}`} title="Archive chats: a summary + the whole chat compressed, in Memory" onClick={() => setArchivePick((p) => (p ? null : new Set()))}>
@@ -1037,7 +1037,7 @@ export function ChatPage({ active }: { active: boolean }) {
         </div>
       )}
       <div className="min-h-0 flex-1 space-y-0.5 overflow-auto">
-        {list.length === 0 && <div className="px-2 py-4 text-center text-xs text-slate-500">{showTrash ? 'Trash is empty.' : filter ? 'No chat matches.' : 'No chats yet.'}</div>}
+        {list.length === 0 && <div className="px-2 py-4 text-center text-xs text-slate-500">{showTrash ? 'The bin is empty.' : filter ? 'No chat matches.' : 'No chats yet.'}</div>}
         {list.map((c) => (
           <div key={c.id} className={`group flex items-center gap-1 rounded-md px-2 py-1.5 text-sm ${current?.id === c.id && !showTrash ? 'bg-[#21262d]' : 'hover:bg-[#161b22]'}`}>
             {archivePick && !showTrash && (
@@ -1075,7 +1075,7 @@ export function ChatPage({ active }: { active: boolean }) {
                 <button className="text-xs text-slate-500 opacity-0 hover:text-amber-300 group-hover:opacity-100" title={c.pinned ? 'Unpin' : 'Pin'} onClick={() => patchChat(c.id, { pinned: !c.pinned }).then(() => loadChats())}>
                   📌
                 </button>
-                <button className="text-xs text-slate-500 opacity-0 hover:text-red-300 group-hover:opacity-100" title="Move to trash" onClick={() => onTrash(c)}>
+                <button className="text-xs text-slate-500 opacity-0 hover:text-red-300 group-hover:opacity-100" title="To the bin (you can put it back)" onClick={() => onTrash(c)}>
                   🗑
                 </button>
               </>
@@ -1085,7 +1085,7 @@ export function ChatPage({ active }: { active: boolean }) {
       </div>
       {showTrash && (trash?.length ?? 0) > 0 && (
         <button className="btn-ghost w-full text-xs text-red-300" onClick={() => setConfirmEmpty(true)}>
-          Empty trash ({trash!.length})
+          Empty bin ({trash!.length})
         </button>
       )}
       {listSwitch}
@@ -1858,7 +1858,7 @@ function EmptyTrashDialog({ count, chatIds, onCancel, onEmpty }: { count: number
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onCancel}>
       <div className="card w-full max-w-sm space-y-3" onClick={(e) => e.stopPropagation()}>
         <p className="text-sm text-slate-200">
-          Delete all {count} chat{count === 1 ? '' : 's'} in the trash for good? This can't be undone.
+          Delete all {count} chat{count === 1 ? '' : 's'} in the bin for good? This can't be undone.
         </p>
         <p className="text-xs text-slate-400" data-testid="chat-files-line">
           {deleteFolderLine(folder, count)}
@@ -1872,7 +1872,7 @@ function EmptyTrashDialog({ count, chatIds, onCancel, onEmpty }: { count: number
             Cancel
           </button>
           <button className="btn bg-red-600 px-3 text-sm hover:bg-red-500" onClick={() => onEmpty(withArtifacts)}>
-            Empty trash
+            Empty bin
           </button>
         </div>
       </div>

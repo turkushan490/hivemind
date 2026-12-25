@@ -223,7 +223,7 @@ export async function runHiveBotNight(ownerId: string, deps: HiveBotNightDeps, b
     const from = Math.min(s.lastCutoff ?? cutoff - DAY, cutoff - DAY);
     const chats = db
       .prepare(
-        `SELECT c.id, c.memory_upto FROM hivebot_chats c WHERE c.owner_id = ? AND c.guest = 0
+        `SELECT c.id, c.memory_upto FROM hivebot_chats c WHERE c.owner_id = ? AND c.deleted_at IS NULL AND c.guest = 0
          AND EXISTS (SELECT 1 FROM hivebot_chat_messages m WHERE m.chat_id = c.id AND m.id > c.memory_upto AND m.created_at >= ? AND m.created_at < ?)
          ORDER BY c.updated_at`,
       )
@@ -279,7 +279,7 @@ export async function runHiveBotNight(ownerId: string, deps: HiveBotNightDeps, b
     if (s.mode === 'archive') {
       const old = now.getTime() - s.archiveDays * DAY;
       const candidates = db
-        .prepare('SELECT id, guest, updated_at FROM hivebot_chats WHERE owner_id = ? AND archived_at IS NULL AND pinned = 0 AND updated_at < ?')
+        .prepare('SELECT id, guest, updated_at FROM hivebot_chats WHERE owner_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND pinned = 0 AND updated_at < ?')
         .all(ownerId, cutoff) as { id: string; guest: number; updated_at: number }[];
       const unread = db.prepare('SELECT 1 FROM hivebot_chat_messages m JOIN hivebot_chats c ON c.id = m.chat_id WHERE c.id = ? AND m.id > c.memory_upto AND m.created_at < ? LIMIT 1');
       for (const c of candidates) {

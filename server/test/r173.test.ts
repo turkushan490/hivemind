@@ -40,7 +40,7 @@ describe('turns: one device, one current chat', () => {
     age(a.chatId, 31);
     const b = (await turn({ device: 'pc-2', question: 'later talk', answer: 'ok' })).json();
     expect(b.isNew).toBe(true);
-    expect((await post('/api/hivebot/chats/new', { device: 'pc-2' })).json()).toEqual({ ok: true });
+    expect((await post('/api/hivebot/chats/new', { device: 'pc-2' })).json()).toMatchObject({ ok: true });
     const c = (await turn({ device: 'pc-2', question: 'after new', answer: 'ok' })).json();
     expect(c.isNew).toBe(true);
     const g = (await turn({ device: 'pc-2', question: 'a guest asks', answer: 'ok', guest: true })).json();
@@ -104,9 +104,9 @@ describe('open, list, rename, pin, delete', () => {
     const renamed = (await app.inject({ method: 'PATCH', url: `/api/hivebot/chats/${a.chatId}`, headers: bearer(), payload: { title: 'About quokkas', pinned: true } })).json();
     expect(renamed.chat).toMatchObject({ title: 'About quokkas', titleSet: true, pinned: true });
     expect((await get('/api/hivebot/chats?limit=1')).json().chats[0].id).toBe(a.chatId);
-    expect((await app.inject({ method: 'DELETE', url: `/api/hivebot/chats/${a.chatId}`, headers: bearer() })).json()).toEqual({ ok: true });
+    expect((await app.inject({ method: 'DELETE', url: `/api/hivebot/chats/${a.chatId}`, headers: bearer() })).json()).toMatchObject({ ok: true });
     expect((await get(`/api/hivebot/chats/${a.chatId}`)).statusCode).toBe(404);
-    expect((db.prepare('SELECT COUNT(*) AS n FROM hivebot_chat_messages WHERE chat_id = ?').get(a.chatId) as { n: number }).n).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM hivebot_chat_messages WHERE chat_id = ?').get(a.chatId) as { n: number }).n).toBe(2);
   });
 
   it('pages with before', async () => {

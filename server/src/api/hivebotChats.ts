@@ -1,3 +1,6 @@
+import { isUnlocked } from '../services/unlock.js';
+import { ownsHiveBotChat } from '../services/hivebotChats.js';
+import { binLog, byWhat, emptyHiveBotBin, purgeHiveBotChat, restoreHiveBotChat } from '../services/chatBin.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { authenticate, requireUser } from './auth.js';
 import {
@@ -353,15 +356,32 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     }
   });
 
-  // R187: deleting a HiveBot chat removes its own files too (they were left behind); project files always stay.
+  /** A delete puts the chat in the bin (messages and files stay); a running answer is stopped first. */
   app.delete('/api/hivebot/chats/:id', { preHandler: requireUser }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
-    if (!deleteChat(req.user!.id, id)) return reply.code(404).send({ error: 'No such HiveBot chat' });
-    try {
-      removeChatFolder(id);
-    } catch {}
-    return { ok: true };
+    if (ownsHiveBotChat(req.user!.id, id)) stopHiveBotTurn(id);
+    if (!deleteChat(req.user!.id, id, byWhat(req.user!))) return reply.code(404).send({ error: 'No such HiveBot chat' });
+    return { ok: true, bin: true };
   });
+  // The bin: only the owner on the page, never a token, the robot or an agent. It is never emptied by itself.
+  const ownerOnly = (req: FastifyRequest, reply: FastifyReply) => (req.user!.scope ? (reply.code(403).send({ error: 'Only the owner can do this, on the page' }), false) : true);
+  app.get('/api/hivebot/bin', { preHandler: requireUser }, async (req, reply) => {
+    if (!ownerOnly(req, reply)) return reply;
+    return { ...listHiveBotChats(req.user!.id, { bin: true, limit: 200 }), log: binLog(req.user!.id, isUnlocked(req.user!)) };
+  });
+  app.post('/api/hivebot/bin/:id/restore', { preHandler: requireUser }, async (req, reply) => {
+    if (!ownerOnly(req, reply)) return reply;
+    return restoreHiveBotChat(req.user!.id, (req.params as { id: string }).id, 'the page') ? { ok: true } : reply.code(404).send({ error: 'Not in the bin' });
+  });
+  app.delete('/api/hivebot/bin/:id', { preHandler: requireUser }, async (req, reply) => {
+    if (!ownerOnly(req, reply)) return reply;
+    return purgeHiveBotChat(req.user!.id, (req.params as { id: string }).id, 'the page') ? { ok: true } : reply.code(404).send({ error: 'Not in the bin' });
+  });
+  app.delete('/api/hivebot/bin', { preHandler: requireUser }, async (req, reply) => {
+    if (!ownerOnly(req, reply)) return reply;
+    return { deleted: emptyHiveBotBin(req.user!.id, 'the page') };
+  });
+
 
   /**
    * R187: a HiveBot chat's own files (pictures, 3D models, uploads), as the own chats' "Chat files". Only the owner on

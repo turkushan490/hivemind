@@ -831,6 +831,22 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE hivebot_chats ADD COLUMN memory_upto INTEGER NOT NULL DEFAULT 0;
   CREATE INDEX idx_hivebot_chats_archived ON hivebot_chats(owner_id, archived_at);
   `,
+  `
+  -- The bin (owner's decision 2026-12-26: a chat stays until he removes it himself). deleted_at = in the bin; it stays there
+  -- until restored or deleted for good, never emptied by itself. chat_bin_log = what happened to a chat and by what; never a title or text.
+  ALTER TABLE hivebot_chats ADD COLUMN deleted_at INTEGER;
+  CREATE TABLE chat_bin_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    what TEXT NOT NULL,
+    by_what TEXT NOT NULL,
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_chat_bin_log_owner ON chat_bin_log(owner_id, id);
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

@@ -67,7 +67,7 @@ function saveMessage(ownerId: string, chatId: string, character: string | undefi
     JSON.stringify(events),
     now,
   );
-  db.prepare('UPDATE hivebot_chats SET updated_at = ? WHERE id = ? AND owner_id = ?').run(now, chatId, ownerId);
+  db.prepare('UPDATE hivebot_chats SET updated_at = ?, archived_at = NULL WHERE id = ? AND owner_id = ?').run(now, chatId, ownerId);
 }
 
 /**

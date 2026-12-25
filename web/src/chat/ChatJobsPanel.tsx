@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { RunCard } from '../pages/ActiveWorkflows';
 
 /**
  * R181 (C3/C6): the workflow jobs a chat started (run_workflow), with their step, question, result or error — also hours
@@ -7,6 +8,7 @@ import { api } from '../api';
  */
 interface JobView {
   jobId: string;
+  runId?: string;
   title?: string;
   status: 'queued' | 'running' | 'paused' | 'done' | 'failed' | 'cancelled';
   answer?: unknown;
@@ -18,6 +20,26 @@ interface JobView {
 }
 
 const MARK: Record<JobView['status'], string> = { queued: '⏳', running: '⚙️', paused: '⏸', done: '✓', failed: '✕', cancelled: '■' };
+
+/** The job's workflow on its small live canvas (a finished one replays its end state): open while it runs, one click later. */
+function JobCanvas({ job }: { job: JobView }) {
+  const going = job.status === 'queued' || job.status === 'running' || job.status === 'paused';
+  const [open, setOpen] = useState(going);
+  const [at] = useState(() => Date.now());
+  if (!job.runId) return null;
+  return (
+    <>
+      <button type="button" className="mt-1 text-[11px] text-indigo-300 hover:underline" onClick={() => setOpen((o) => !o)}>
+        {open ? 'Hide the workflow' : 'Show the workflow'}
+      </button>
+      {open && (
+        <div className="mt-1">
+          <RunCard compact card={{ runId: job.runId, canvasName: job.title, source: 'chat', owner: '', mine: true, startedAt: at, question: '', ...(!going && { finishedAt: at }) }} />
+        </div>
+      )}
+    </>
+  );
+}
 
 export function ChatJobsPanel({ kind, chatId }: { kind: 'chat' | 'hivebot'; chatId: string }) {
   const [jobs, setJobs] = useState<JobView[]>([]);
@@ -65,6 +87,7 @@ export function ChatJobsPanel({ kind, chatId }: { kind: 'chat' | 'hivebot'; chat
             </div>
           )}
           {j.status === 'done' && j.answer !== undefined && <div className="line-clamp-3 break-words text-slate-400">{String(j.answer).slice(0, 400)}</div>}
+          <JobCanvas job={j} />
           {j.files.length > 0 && (
             <div className="mt-0.5 flex flex-wrap gap-1">
               {j.files.slice(0, 6).map((f) => (

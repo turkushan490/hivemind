@@ -87,7 +87,7 @@ export interface HiveBotReadScope {
 }
 
 export function searchHiveBotChats(s: HiveBotReadScope, query: string, days?: number): Omit<Hit, 'score' | 'sortKey'>[] {
-  const where = ['c.owner_id = ?'];
+  const where = ['c.owner_id = ?', 'c.deleted_at IS NULL'];
   const args: (string | number)[] = [s.ownerId];
   if (s.lock) where.push('c.lock = ?'), args.push(s.lock);
   if (s.except) where.push('c.id <> ?'), args.push(s.except);
@@ -100,7 +100,7 @@ export function searchHiveBotChats(s: HiveBotReadScope, query: string, days?: nu
 }
 
 export function readHiveBotChat(s: HiveBotReadScope, id: string): string | undefined {
-  const where = ['id = ?', 'owner_id = ?'];
+  const where = ['id = ?', 'owner_id = ?', 'deleted_at IS NULL'];
   const args: string[] = [id, s.ownerId];
   if (s.lock) where.push('lock = ?'), args.push(s.lock);
   const c = db.prepare(`SELECT id, title, lock FROM hivebot_chats WHERE ${where.join(' AND ')}`).get(...args) as Row | undefined;

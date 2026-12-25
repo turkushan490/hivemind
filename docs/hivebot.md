@@ -142,3 +142,12 @@ Jarvis answers and can keep the fact in its memory files (see them on the **Memo
 ### Talk hands work to the agent
 
 The talk model begins its answer with `[[WORK]]` when real work is asked. HiveMind never shows, speaks or saves the mark; the same message goes on as an agent turn in the same chat (`services/workMark.ts`). A locked chat only talks and says so. Clients that call `POST /api/hivebot/chats/message` with `mode: "talk"` or `"auto"` must not send the message again themselves.
+
+## HiveBot chats: archive, bin, memory and jobs (1.0.191)
+
+- **Chats stay forever.** Nothing deletes a chat by age, size or number. `DELETE /api/hivebot/chats/:id` puts it in the bin (`{ok, bin: true}`), with its messages and files.
+- **Bin** (only the owner, signed in on the page; every token gets 403): `GET /api/hivebot/bin` → `{chats, log}`, `POST /api/hivebot/bin/:id/restore`, `DELETE /api/hivebot/bin/:id` (for good), `DELETE /api/hivebot/bin` (all). `log` says when a chat was binned, put back or deleted and by what, never its title or text. `DELETE /api/chats/:id` works the same: the first one bins the chat, only one that is in the bin is deleted for good.
+- **Archive:** `GET /api/hivebot/chats?archived=0|1|all`, `PATCH /api/hivebot/chats/:id {archived}`. Opening an archived chat or talking in it puts it back in the list. `q` also searches texts and the names of what was made; a hit has `snippet` and `found`.
+- **Night memory:** `GET /api/hivebot/chats/settings` → `{cloud, nightMemory}` (a token), plus `night` for the owner. `nightMemory: true`: HiveMind makes the memory from the HiveBot chats itself.
+- **Jobs in a chat:** `POST /api/robot/jobs {workflow, question?, values?, character?, chatId?, device?, guest?}` → 202 `{jobId, runId, chatId?, savedInChat?}`. With `savedInChat: true` HiveMind saves the result in the chat; do not save it again.
+- **Tools per character:** the owner ticks them on the HiveBot page (`GET|PUT /api/hivebot/tools`, no tokens). The server checks every tool. A character without the tool hands the request to one that has it, in the same chat.

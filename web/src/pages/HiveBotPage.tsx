@@ -4,7 +4,7 @@ import { FINISHED, jobLine, newNotices, type Job } from '../hivebotJobs';
 import { toast } from '../notify';
 import { useStored } from '../stored';
 import { transcribe } from '../voice';
-import { HIVEBOT_LOOK, HiveBotChatList, type HiveBotChat, type HiveBotMessage } from './HiveBotChatList';
+import { HIVEBOT_LOOK, HiveBotChatList, type HiveBotChat, type HiveBotMessage, HiveBotNightSettings } from './HiveBotChatList';
 import { HiveBotCloudSwitch, HiveBotLiveWork, HiveBotToolSettings } from '../chat/HiveBotChatView';
 import {
   audioContext,
@@ -60,7 +60,7 @@ function sessionId(): string {
   }
 }
 
-export function HiveBotPage({ active }: { active: boolean }) {
+export function HiveBotPage({ active, openRequest }: { active: boolean; openRequest?: { id: string; n: number } }) {
   const [character, setCharacter] = useState('vision');
   const [mode, setMode] = useState<Mode>('idle');
   const [log, setLog] = useState<{ who: string; text: string }[]>([]);
@@ -623,6 +623,14 @@ export function HiveBotPage({ active }: { active: boolean }) {
     setLog(messages.map((m) => ({ who: m.role === 'user' ? 'you' : (m.character ?? c.character ?? 'vision'), text: m.text })));
     setListOpen(false);
   };
+  // R189: Activity asks to open this chat.
+  useEffect(() => {
+    if (!openRequest) return;
+    void api<{ chat: HiveBotChat; messages: HiveBotMessage[] }>('/api/hivebot/chats/open', { body: { device: session.current, chatId: openRequest.id, last: 200 } })
+      .then((r) => openChat(r.chat, r.messages))
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequest?.n]);
   /** R173: the next question starts a new chat. */
   const newChat = () => {
     stop();
@@ -851,6 +859,7 @@ export function HiveBotPage({ active }: { active: boolean }) {
         <HiveBotCloudSwitch />
       </div>
       {!guest && <HiveBotToolSettings />}
+      {!guest && <HiveBotNightSettings />}
 
       <div className="w-full space-y-2">
         {log.slice(-60).map((l, i) => (

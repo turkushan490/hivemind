@@ -2,6 +2,7 @@
 // read and continue later. Strictly apart from the own HiveMind chats: own tables (hivebot_chats,
 // hivebot_chat_messages), never the chats tables, so the chat list, its search, shares, chat memory, nightly memory
 // and chat exports never see them. Kept until deleted. A PIN said out loud never gets stored.
+import { logBin } from './chatBin.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { db } from '../db/index.js';
 import { rulesFor } from './hivebotRules.js';
@@ -178,7 +179,7 @@ export function setDevice(ownerId: string, device: string, chatId: string | null
   ).run(ownerId, device, chatId, opened ? 1 : 0, Date.now());
 }
 
-const chatRow = (ownerId: string, id: string) => db.prepare('SELECT * FROM hivebot_chats WHERE id = ? AND owner_id = ?').get(id, ownerId) as Row | undefined;
+const chatRow = (ownerId: string, id: string) => db.prepare('SELECT * FROM hivebot_chats WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(id, ownerId) as Row | undefined;
 export const cleanDevice = (v: unknown) => (typeof v === 'string' ? v.slice(0, 80).trim() : '');
 
 /** The chat a device's next turn joins (undefined = a new one): its current chat, while recent or opened by hand, of the same guest kind. */
@@ -236,7 +237,7 @@ export function recordChatTurn(ownerId: string, t: TurnInput): { chatId: string;
   const turnId = clip(t.turnId, 100).trim() || undefined;
   if (turnId) {
     const seen = db
-      .prepare('SELECT c.id, c.title, c.guest FROM hivebot_chat_messages m JOIN hivebot_chats c ON c.id = m.chat_id WHERE c.owner_id = ? AND m.turn_id = ? LIMIT 1')
+      .prepare('SELECT c.id, c.title, c.guest FROM hivebot_chat_messages m JOIN hivebot_chats c ON c.id = m.chat_id WHERE c.owner_id = ? AND c.deleted_at IS NULL AND m.turn_id = ? LIMIT 1')
       .get(ownerId, turnId) as { id: string; title: string; guest: number } | undefined;
     // A guest never gets to see an owner chat's title.
     if (seen) return { chatId: seen.id, title: t.guest && !seen.guest ? '' : seen.title, isNew: false };
@@ -310,6 +311,8 @@ export interface ListOptions {
   before?: number;
   /** R191: the daily list (default), only the archive, or both. */
   archived?: ArchivedFilter;
+  /** Only the chats in the bin. */
+  bin?: boolean;
 }
 
 /** R191: which chats a list shows: the daily list (default), only the archive, or both. */
@@ -403,7 +406,8 @@ export function listHiveBotChats(ownerId: string, o: ListOptions = {}): { chats:
     where.push('c.guest = ?');
     args.push(o.guest ? 1 : 0);
   }
-  const archived = o.archived ?? 'no';
+  where.push(o.bin ? 'c.deleted_at IS NOT NULL' : 'c.deleted_at IS NULL');
+  const archived = o.bin ? 'all' : (o.archived ?? 'no');
   if (archived === 'no') where.push('c.archived_at IS NULL');
   else if (archived === 'only') where.push('c.archived_at IS NOT NULL');
   const ch = charOf(o.character);
@@ -443,7 +447,7 @@ export function listHiveBotChats(ownerId: string, o: ListOptions = {}): { chats:
 export function findChat(ownerId: string, query: string, o: { guestOnly?: boolean } = {}): { best?: HiveBotChat; candidates?: HiveBotChat[] } {
   const words = [...new Set(clip(query, 300).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 2))].slice(0, 8);
   if (!words.length) return {};
-  const rows = db.prepare(`SELECT * FROM hivebot_chats WHERE owner_id = ? ${o.guestOnly ? 'AND guest = 1' : ''} ORDER BY updated_at DESC LIMIT 1000`).all(ownerId) as Row[];
+  const rows = db.prepare(`SELECT * FROM hivebot_chats WHERE owner_id = ? AND deleted_at IS NULL ${o.guestOnly ? 'AND guest = 1' : ''} ORDER BY updated_at DESC LIMIT 1000`).all(ownerId) as Row[];
   const inText = db.prepare("SELECT 1 FROM hivebot_chat_messages WHERE chat_id = ? AND lower(text) LIKE ? ESCAPE '\\' LIMIT 1");
   const scored = rows
     .map((r) => ({ r, score: words.reduce((s, w) => s + (String(r.title).toLowerCase().includes(w) ? 3 : 0) + (inText.get(r.id as string, likeOf(w)) ? 1 : 0), 0) }))
@@ -491,11 +495,16 @@ export function updateChat(ownerId: string, id: string, p: { title?: unknown; pi
   return toChat(chatRow(ownerId, id)!);
 }
 
-export function deleteChat(ownerId: string, id: string): boolean {
+export const ownsHiveBotChat = (ownerId: string, id: string) => !!chatRow(ownerId, id);
+
+/** A delete puts the chat in the bin, with its messages and files; only the owner deletes it for good (chatBin.ts). */
+export function deleteChat(ownerId: string, id: string, by = 'the page'): boolean {
   if (!chatRow(ownerId, id)) return false;
-  db.prepare('DELETE FROM hivebot_chat_messages WHERE chat_id = ?').run(id);
+  db.prepare('DELETE FROM hivebot_chat_queue WHERE chat_id = ? AND owner_id = ?').run(id, ownerId);
   db.prepare('UPDATE hivebot_chat_devices SET chat_id = NULL, opened = 0 WHERE owner_id = ? AND chat_id = ?').run(ownerId, id);
-  return db.prepare('DELETE FROM hivebot_chats WHERE id = ? AND owner_id = ?').run(id, ownerId).changes > 0;
+  const ok = db.prepare('UPDATE hivebot_chats SET deleted_at = ? WHERE id = ? AND owner_id = ?').run(Date.now(), id, ownerId).changes > 0;
+  if (ok) logBin(ownerId, 'hivebot', id, 'bin', by);
+  return ok;
 }
 
 // ---- robots ----

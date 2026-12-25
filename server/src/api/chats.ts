@@ -1,5 +1,6 @@
 // HiveMind Chat API (own chat, not HiveBot): the chat list, one chat with its messages, and the streaming turn
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
+import { byWhat, logBin } from '../services/chatBin.js';
 import { isSpoken } from '../agent/spokenTurn.js';
 import { enterGpuClass, noteTalk } from '../services/gpuPriority.js';
 import { openVaultTurn } from '../services/vault.js';
@@ -968,6 +969,7 @@ export function chatRoutes(app: FastifyInstance) {
     try {
       const chat = trashChat(req.user!.id, (req.params as { id: string }).id);
       deleteSharesOfChat(chat.id);
+      logBin(req.user!.id, 'chat', chat.id, 'bin', byWhat(req.user!), chat.lock === 'unlocked');
       return chat;
     } catch (e) {
       return bad(reply, e);
@@ -976,7 +978,9 @@ export function chatRoutes(app: FastifyInstance) {
 
   app.post('/api/chats/:id/restore', { preHandler: requireUser }, async (req, reply) => {
     try {
-      return restoreChat(req.user!.id, (req.params as { id: string }).id);
+      const back = restoreChat(req.user!.id, (req.params as { id: string }).id);
+      logBin(req.user!.id, 'chat', back.id, 'restored', byWhat(req.user!), back.lock === 'unlocked');
+      return back;
     } catch (e) {
       return bad(reply, e);
     }
@@ -987,9 +991,20 @@ export function chatRoutes(app: FastifyInstance) {
     try {
       const q = req.query as { artifacts?: string; only?: string };
       const only = q.only !== undefined ? q.only.split(',').filter(Boolean) : undefined;
+      // Deleting for good is only for a chat that is in the trash; any other delete just puts it there.
+      const binId = (req.params as { id: string }).id;
+      const inBin = getChat(req.user!.id, binId);
+      if (!inBin.deletedAt) {
+        trashChat(req.user!.id, binId);
+        deleteSharesOfChat(binId);
+        logBin(req.user!.id, 'chat', binId, 'bin', byWhat(req.user!), inBin.lock === 'unlocked');
+        return { ok: true, bin: true, artifacts: [], chatFiles: { count: 0, bytes: 0 } };
+      }
+      if (req.user!.scope) return reply.code(403).send({ error: 'Only the owner can delete a chat for good, on the page' });
       const gone = deleteChat(req.user!.id, (req.params as { id: string }).id, { deleteArtifacts: q.artifacts === '1' || only !== undefined, ...(only && { only }) });
       if (only === undefined) clearQueue((req.params as { id: string }).id);
       if (only === undefined) unmirrorChat(req.user!, (req.params as { id: string }).id);
+      logBin(req.user!.id, 'chat', binId, 'deleted', 'the page', inBin.lock === 'unlocked');
       return { ok: true, ...gone };
     } catch (e) {
       return bad(reply, e);

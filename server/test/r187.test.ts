@@ -167,9 +167,11 @@ describe('R187 point 2: a HiveBot chat takes pictures and files, like the own ch
     // A locked caller does not see an unlocked chat's files; a file of another chat is refused.
     expect((await app.inject({ method: 'GET', url: `/api/hivebot/chats/${chatId}/files?locked=true`, headers: bearer() })).statusCode).toBe(403);
     expect((await post('/api/hivebot/chats/message', { device: 'pc-r187', chatId, text: 'x', files: [{ path: 'chats/other/files/a.txt' }] })).statusCode).toBe(400);
-    // Deleting the chat removes its files.
+    // Deleting puts the chat in the bin with its files; only deleting it for good there removes them.
     expect((await app.inject({ method: 'DELETE', url: `/api/hivebot/chats/${chatId}`, headers: bearer() })).statusCode).toBe(200);
     const { listChatFolder } = await import('../src/services/chatFolder.js');
+    expect(listChatFolder(chatId).length).toBeGreaterThan(0);
+    expect((await app.inject({ method: 'DELETE', url: `/api/hivebot/bin/${chatId}`, headers: bearer() })).statusCode).toBe(200);
     expect(listChatFolder(chatId)).toHaveLength(0);
   });
 

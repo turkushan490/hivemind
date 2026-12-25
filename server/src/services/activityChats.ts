@@ -44,7 +44,7 @@ export function activeChats(user: User, own: LiveAnswer[], hivebot: (LiveAnswer 
   }
   for (const a of hivebot) {
     if (a.ownerId !== user.id || a.hidden) continue;
-    const c = db.prepare('SELECT title, character FROM hivebot_chats WHERE id = ? AND owner_id = ?').get(a.chatId, user.id) as { title: string; character: string | null } | undefined;
+    const c = db.prepare('SELECT title, character FROM hivebot_chats WHERE id = ? AND owner_id = ? AND deleted_at IS NULL').get(a.chatId, user.id) as { title: string; character: string | null } | undefined;
     if (!c) continue;
     const spoke = [...a.events].reverse().find((e) => e.type === 'speak' && typeof e.character === 'string')?.character as string | undefined;
     const first = a.events.find((e) => typeof e.at === 'number')?.at as number | undefined;

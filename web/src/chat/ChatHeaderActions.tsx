@@ -101,12 +101,12 @@ export function ExportMenu({ chatId, labels }: { chatId: string; labels?: boolea
   );
 }
 
-/** Moves the chat to the trash (it can be put back from the Trash tab). */
+/** Moves the chat to the trash (it can be put back from the Bin tab). */
 export function TrashButton({ onTrash, labels }: { onTrash: () => void; labels?: boolean }) {
   return (
-    <button className="btn-ghost flex items-center gap-1.5 px-2 py-1 text-xs hover:text-red-300" title="Move to trash (you can put it back from the Trash tab)" aria-label="Move to trash" onClick={onTrash}>
+    <button className="btn-ghost flex items-center gap-1.5 px-2 py-1 text-xs hover:text-red-300" title="Move to the bin (you can put it back from the Bin tab)" aria-label="Move to trash" onClick={onTrash}>
       <TrashIcon />
-      <span className={labels ? '' : 'hidden sm:inline'}>Move to trash</span>
+      <span className={labels ? '' : 'hidden sm:inline'}>Move to bin</span>
     </button>
   );
 }

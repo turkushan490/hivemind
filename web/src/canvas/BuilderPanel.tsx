@@ -64,7 +64,7 @@ export function BuilderPanel(props: {
     setText('');
     setBusy(Date.now());
     try {
-      // The Builder runs as a workflow run (live in Active workflows): start it, then ask for the result until it is there.
+      // The Builder runs as a workflow run (live in Activity): start it, then ask for the result until it is there.
       let { runId } = await api<{ runId: string }>('/api/builder', { body: { message: message.trim(), history, graph: props.graph }, quiet: true });
       let r: { status: string; runId?: string; note?: string; reply: string; graph?: CanvasGraph; fixes: string[]; warnings?: string[]; questions?: string[]; ms: number };
       for (;;) {
@@ -197,7 +197,7 @@ export function BuilderPanel(props: {
         {busy !== null && (
           <div className="mr-6 flex items-center gap-2 rounded-2xl rounded-bl-sm border border-violet-800/60 bg-violet-950/30 px-3 py-2 text-sm text-violet-200">
             <span className="hm-core-dot" />
-            Designing your workflow… {((now - busy) / 1000).toFixed(0)}s <span className="text-xs text-slate-400">(watch it in Active workflows)</span>
+            Designing your workflow… {((now - busy) / 1000).toFixed(0)}s <span className="text-xs text-slate-400">(watch it in Activity)</span>
           </div>
         )}
       </div>

@@ -75,7 +75,7 @@ export function builderRoutes(app: FastifyInstance) {
   });
 
   /**
-   * The Builder runs as a real workflow run (shown live in Active workflows, never cut off by a proxy's timeout):
+   * The Builder runs as a real workflow run (shown live in Activity, never cut off by a proxy's timeout):
    * POST starts it and returns { runId } at once; GET /api/builder/:runId gives { status: "running" } until the plan
    * is there, then { reply, graph?, fixes, model, ms }. A plan that can't be used is asked again once (a new runId).
    */

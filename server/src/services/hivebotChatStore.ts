@@ -60,7 +60,7 @@ export function byMessageId(chatId: string, messageId: string): { user: HiveBotS
 export function chatOfMessageId(ownerId: string, messageId: string): string | undefined {
   return (
     db
-      .prepare("SELECT c.id FROM hivebot_chat_messages m JOIN hivebot_chats c ON c.id = m.chat_id WHERE c.owner_id = ? AND m.message_id = ? AND m.role = 'user' LIMIT 1")
+      .prepare("SELECT c.id FROM hivebot_chat_messages m JOIN hivebot_chats c ON c.id = m.chat_id WHERE c.owner_id = ? AND c.deleted_at IS NULL AND m.message_id = ? AND m.role = 'user' LIMIT 1")
       .get(ownerId, messageId) as { id: string } | undefined
   )?.id;
 }

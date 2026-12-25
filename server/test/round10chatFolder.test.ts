@@ -96,6 +96,7 @@ describe('R60: the chat folder', () => {
     await call('f1', 'POST', `/api/chats/${c.id}/restore`);
     expect((await listOf(c.id)).count).toBe(2);
 
+    await call('f1', 'POST', `/api/chats/${c.id}/trash`); // for good only from the bin
     const del = await call('f1', 'DELETE', `/api/chats/${c.id}?only=proj`);
     expect(del.json()).toMatchObject({ ok: true, chatFiles: { count: 2 } });
     expect(existsSync(files.safePath(`chats/${c.id}`))).toBe(false);

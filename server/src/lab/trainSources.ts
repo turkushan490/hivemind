@@ -56,7 +56,7 @@ export function listSources(user: Who): SourceList {
     .prepare(
       `SELECT COALESCE(m.character, c.character, 'auto') AS character, c.guest AS locked, COUNT(*) AS turns
        FROM hivebot_chat_messages m JOIN hivebot_chats c ON c.id = m.chat_id
-       WHERE c.owner_id = ? AND m.role = 'assistant' GROUP BY 1, 2`,
+       WHERE c.owner_id = ? AND c.deleted_at IS NULL AND m.role = 'assistant' GROUP BY 1, 2`,
     )
     .all(user.id) as { character: string; locked: number; turns: number }[];
   const bots = new Map<string, { character: string; turns: number; hidden: boolean }>();
@@ -148,7 +148,7 @@ export function examplesFor(user: Who, pick: SourcePick, goals: Goal[]): { items
     // R173: every HiveBot chat (of that guest kind) where this character answered; only its own answers become examples.
     const chats = db
       .prepare(
-        `SELECT c.id, c.character FROM hivebot_chats c WHERE c.owner_id = ? AND c.guest = ? AND EXISTS (SELECT 1 FROM hivebot_chat_messages m
+        `SELECT c.id, c.character FROM hivebot_chats c WHERE c.owner_id = ? AND c.deleted_at IS NULL AND c.guest = ? AND EXISTS (SELECT 1 FROM hivebot_chat_messages m
            WHERE m.chat_id = c.id AND m.role = 'assistant' AND COALESCE(m.character, c.character, 'auto') = ?)`,
       )
       .all(user.id, lockedPick ? 1 : 0, character) as { id: string; character: string | null }[];

@@ -102,6 +102,7 @@ describe('chat store + API', () => {
     // Give it an artifact through the store directly (no agent lane yet).
     const { addArtifacts } = await import('../src/services/chatStore.js');
     addArtifacts('a', c.id, [{ kind: 'workflow', id: 'wf1', name: 'My workflow' }]);
+    await api('a', 'POST', `/api/chats/${c.id}/trash`); // for good only from the bin
     const del = await api('a', 'DELETE', `/api/chats/${c.id}?artifacts=1`);
     expect(del.statusCode).toBe(200);
     expect((del.json() as { artifacts: { id: string }[] }).artifacts.map((a) => a.id)).toEqual(['wf1']);
@@ -201,6 +202,7 @@ describe('chat store + API', () => {
     appendMessage('a', c.id, { role: 'user', text: 'one' });
     appendMessage('a', c.id, { role: 'assistant', text: 'two', events: [{ type: 'token', text: 'two' }, { type: 'done', message: { id: 'm', role: 'assistant', text: 'two', createdAt: 'x' } }] });
     expect(((await api('a', 'GET', `/api/chats/${c.id}`)).json() as { messages: unknown[] }).messages).toHaveLength(2);
+    await api('a', 'POST', `/api/chats/${c.id}/trash`);
     await api('a', 'DELETE', `/api/chats/${c.id}`);
     const left = db.prepare('SELECT COUNT(*) AS n FROM chat_messages WHERE chat_id = ?').get(c.id) as { n: number };
     expect(left.n).toBe(0);

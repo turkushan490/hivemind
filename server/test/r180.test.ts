@@ -135,7 +135,7 @@ describe('C5: local models only', () => {
     // Tokens may not change the setting; the owner may.
     const robot = (await post('/api/robots', { name: 'cloud-bot', board: 'cores3' })).json();
     expect((await app.inject({ method: 'PUT', url: '/api/hivebot/chats/settings', headers: as(robot.token), payload: { cloud: true } })).statusCode).toBe(403);
-    expect((await app.inject({ method: 'PUT', url: '/api/hivebot/chats/settings', headers: bearer(), payload: { cloud: true } })).json()).toEqual({ cloud: true });
+    expect((await app.inject({ method: 'PUT', url: '/api/hivebot/chats/settings', headers: bearer(), payload: { cloud: true } })).json()).toMatchObject({ cloud: true });
     const ok = await send({ text: 'Is it cold now?', guest: true, device: 'pc-cloud' });
     expect(spoken(ok.ev)[0]?.kind).toBe('answer');
   });
@@ -230,7 +230,8 @@ describe('robot tokens, app tokens and locks', () => {
     const ok = await send({ text: 'hi there?', guest: true }, as(appTok.token));
     expect(ok.res.statusCode).toBe(200);
     expect((await get('/api/chats', as(appTok.token))).statusCode).toBe(403);
-    expect((await get('/api/hivebot/chats/settings', as(appTok.token))).statusCode).toBe(403);
+    // R191: a token reads only whether cloud models and night memory are on, never the owner's other settings.
+    expect(Object.keys((await get('/api/hivebot/chats/settings', as(appTok.token))).json()).sort()).toEqual(['cloud', 'nightMemory']);
     expect((await app.inject({ method: 'PATCH', url: `/api/tokens/${appTok.id}`, headers: bearer(), payload: { hivebotChats: false } })).json().scope.hivebotChats).toBeUndefined();
   });
 
@@ -240,6 +241,35 @@ describe('robot tokens, app tokens and locks', () => {
     expect((await send({ text: 'hi?', chatId: 'hb-guessed000000' })).res.statusCode).toBe(404);
     expect((await get(`/api/hivebot/chats/${ownerChat}/live`, bearer('u2'))).statusCode).toBe(404);
     expect((await post(`/api/hivebot/chats/${ownerChat}/stop`, {}, bearer('u2'))).statusCode).toBe(404);
+  });
+});
+
+describe('R190: a character without the tool hands over in the same chat', () => {
+  it('Jev never gets the 3D tool, calls hand_over, and Ultron goes on with it: names kept per message, the question stored once', async () => {
+    const tool = (name: string) => ({ def: { type: 'function', function: { name, description: name, parameters: { type: 'object', properties: {} } } }, run: async () => ({ text: `${name} did it` }) });
+    const offered: { names: string[] }[] = [];
+    const stream: ChatAgentDeps['stream'] = async function* (_o, _m, req) {
+      const names = (req.tools ?? []).map((t) => t.function.name);
+      if (names.length) offered.push({ names });
+      const sys = String(req.messages[0]?.content ?? '');
+      if (sys.startsWith('You plan ONE turn')) yield { type: 'token', text: '{"level":"normal","action":"answer","why":"test"}' } as StreamChunk;
+      else if (names.includes('hand_over') && !req.messages.some((m) => m.role === 'tool')) yield { type: 'tool_call', index: 0, id: 'h1', name: 'hand_over', arguments: '{"to":"ultron","why":"a 3D model"}' } as StreamChunk;
+      else yield { type: 'token', text: names.includes('hand_over') ? 'Ultron takes this one over.' : 'I am on it, the mug is made.' } as StreamChunk;
+      yield { type: 'done', inputTokens: 5, outputTokens: 5, genMs: 100 } as StreamChunk;
+    };
+    turnMod.setHiveBotDeps(() => ({ settings: () => SETTINGS, stream, tools: () => [tool('search_web'), tool('run_workflow')] as never }), async () => true);
+    const { ev } = await send({ text: 'Run my mug workflow and tell me when it is finished please', mode: 'agent', character: 'jev', device: 'pc-jev' });
+    const chatId = chatOf(ev).chatId;
+    const jev = offered.find((o) => o.names.includes('hand_over'))!;
+    expect(jev.names).toContain('search_web');
+    expect(jev.names).not.toContain('run_workflow');
+    expect(offered.some((o) => o.names.includes('run_workflow') && !o.names.includes('hand_over'))).toBe(true);
+    let msgs: { role: string; character?: string }[] = [];
+    for (let i = 0; i < 50 && msgs.length < 3; i++) {
+      msgs = (await get(`/api/hivebot/chats/${chatId}`)).json().messages;
+      if (msgs.length < 3) await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(msgs.map((m) => (m.role === 'user' ? 'user' : m.character))).toEqual(['user', 'jev', 'ultron']);
   });
 });
 

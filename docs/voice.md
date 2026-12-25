@@ -59,6 +59,20 @@ The server takes recordings up to 25 MB in any common format: webm/opus from Chr
 
 Markdown, links and code blocks are stripped before the text is spoken. Answers are cut at 4096 characters.
 
+### Copied voices (`clone:<name>`): Lab → Voices → Voices that can speak
+
+Lab → Voices has two parts with a switch at the top: **Recognise who is talking** (the same Who is talking as in Settings → Voice) and **Voices that can speak**. The second makes a copy of a voice without a workflow:
+
+1. **Make a new voice** → a name.
+2. Recordings: **Record here** (sentences to read, with a level meter; each take is saved in Files → `voices/<name>/recordings/`), **Upload files**, or pick audio / video **From Files**. At least a minute of clear speech; 3–10 minutes is better.
+3. Tick **This is my own voice, or I have permission from this person**. The server refuses without it, and keeps who confirmed it and when in `/data/voices/<name>/sources.json` (with the recordings used).
+
+The server then runs one job: clips (Audio prep) → what is said (speech to text) → the voice (the same functions as the Voice trainer blocks) → a test sentence in Files → outputs. The steps show live; you can leave the page, and cancel it. Only one voice is made at a time; a restart in the middle marks the job failed (press Try again).
+
+- Each voice card: **Play a test**, minutes of speech, where it is used, **Use this voice** (for the chat = the default voice, or for a HiveBot character / app name in Voices for apps), **Make it better** (more recordings, made again; the version before stays 7 days and **Put back previous version** brings it back), **Rename** (only while nothing uses it), **Delete**.
+- **Copy** vs **Fast voice (Piper)**: a copy is ready in minutes and uses the graphics card a little each time it speaks; a Piper voice trains for hours at night and then speaks on the CPU. With Piper training switched on, **Make a fast voice (Piper) from it** starts a Piper training from the recordings the copy was made from.
+- Changing voices needs an admin logged in on the page (not an API token). Everyone can see the list.
+
 ### Piper voices (`piper:<name>`), on the CPU
 
 Piper voices run inside HiveMind on the CPU, so they speak even while the GPU is busy. One resident process (`server/piper/serve.py`) keeps the voices loaded (up to 6) and speaks with onnxruntime and espeak, the same libraries the built-in Kokoro voice uses. A 15-word sentence takes about 0.2–0.35 s on a desktop CPU; the first load of a voice takes a few seconds, so the voices that apps use are loaded shortly after the start.
@@ -87,13 +101,14 @@ What an admin must check once: the image build prints `piper training ok` (the o
 - `POST /api/voice/speak`: the body is `{ "text": "…" }`; the answer is the audio (`audio/mpeg`).
 - `GET`/`PUT /api/settings/voice`: keys are never sent back, only whether one is saved.
 - Piper: `GET /api/voice/piper` (voices, training state, your jobs), `PUT`/`DELETE /api/voice/piper/:name` (settings, delete), `POST /api/voice/piper/import` `{onnx, json?, name?}`, `PUT /api/voice/piper-training` `{enabled}`, `POST /api/voice/piper/train` `{voice, files, base?, providerId?, device?}`, `GET /api/voice/piper/train/:id`, `POST /api/voice/piper/train/:id/pause|resume|cancel`. Changing things is for admins with a full login.
+- Copied voices (Lab → Voices): `GET /api/voice/lab` (voices with where they are used, engine state, your jobs), `POST /api/voice/lab/recordings?name=` (raw audio → a file in Files), `POST /api/voice/lab/make` `{name, files, consent: true, better?}`, `GET /api/voice/lab/jobs/:id`, `POST /api/voice/lab/jobs/:id/cancel`, `POST /api/voice/lab/voices/:name/use` `{for: "default"}` or `{for: "character", character}`, `POST /api/voice/lab/voices/:name/rename` `{to}`, `DELETE /api/voice/lab/voices/:name`, `POST /api/voice/lab/voices/:name/piper` `{base?, device?}`. `GET /api/voice/voices` (every voice, for pickers) keeps its shape.
 - `GET /api/voice/fast-whisper`, `POST /api/voice/fast-whisper/:id/download`, `DELETE /api/voice/fast-whisper/:id`: the fast engine's models (download and delete are for admins); `/api/voice/whisper/…` does the same for whisper.cpp.
 
 Both routes accept the session cookie or an API token. A phone app can use them too.
 
 ## Who is talking (voice ID)
 
-Settings → Voice → **Who is talking** lets HiveBot hear whether it is you, someone you know, itself, or a stranger or the TV. It runs on the CPU beside speech to text (about 25 ms for a 3 s recording) and only reports; HiveBot decides what a sentence may do. **It is not a lock:** a recording or a cloned voice can fool it.
+Settings → Voice → **Who is talking** (also in Lab → Voices → Recognise who is talking, as cards per person with Teach again, Test my voice and a guided **Add a person**) lets HiveBot hear whether it is you, someone you know, itself, or a stranger or the TV. It runs on the CPU beside speech to text (about 25 ms for a 3 s recording) and only reports; HiveBot decides what a sentence may do. **It is not a lock:** a recording or a cloned voice can fool it.
 
 1. Switch on **Recognise voices** (downloads a 26 MB model once).
 2. **Learn my voice here** and read the sentences: at least 5 good ones with 10 s of speech. Do it on every device you talk to: **Learn on …** opens learning on a robot or the PC app for 10 minutes.

@@ -1,5 +1,6 @@
 // HiveMind Chat API (own chat, not HiveBot): the chat list, one chat with its messages, and the streaming turn
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
+import { isSpoken } from '../agent/spokenTurn.js';
 import { openVaultTurn } from '../services/vault.js';
 import { vaultAfterTurn } from '../services/vaultChat.js';
 import { draftFromAnswer } from '../agent/skillTools.js';
@@ -328,7 +329,7 @@ export async function streamTurn(
   turnVotes.set(chat.id, votesOfTurn);
   try {
     for await (const ev of chatAgentTurn(
-      { ownerId: user.id, chat, history, message: userMsg, attachments: chat.attachments, signal: controller.signal, ...(opts.continueFrom && { continueFrom: opts.continueFrom }), onLate: (late) => lateSink(late) },
+      { ownerId: user.id, chat, history, message: userMsg, ...(userMsg.meta?.saidAloud && { spoken: true }), attachments: chat.attachments, signal: controller.signal, ...(opts.continueFrom && { continueFrom: opts.continueFrom }), onLate: (late) => lateSink(late) },
       defaultChatDeps(),
     )) {
       // Every step gets its time (and a silent wait after a result its own "idle" line), stored with the events.
@@ -994,7 +995,7 @@ export function chatRoutes(app: FastifyInstance) {
   app.post('/api/chats/:id/turn', { preHandler: requireUser, bodyLimit: 64 * 1024 * 1024 }, async (req, reply) => {
     const user = req.user!;
     const id = (req.params as { id: string }).id;
-    const body = (req.body ?? {}) as { text?: unknown; images?: unknown; files?: unknown; marks?: unknown };
+    const body = (req.body ?? {}) as { text?: unknown; images?: unknown; files?: unknown; marks?: unknown; spoken?: unknown };
     let text = String(body.text ?? '').trim();
     const raw = Array.isArray(body.images) ? (body.images as unknown[]).filter((x) => typeof x === 'string').map(String) : [];
     let chat: Chat;
@@ -1034,7 +1035,8 @@ export function chatRoutes(app: FastifyInstance) {
         logError({ source: 'server', message: `Chat compact: ${(e as Error).message}`, userId: user.id });
       }
     }
-    const meta = { ...(files.length && { files }), ...(marks && { marks }) };
+    // R184: said in conversation mode: stored on the message (the model answers for the ear; r188 gives it the GPU first).
+    const meta = { ...(files.length && { files }), ...(marks && { marks }), ...(isSpoken(body.spoken) && { saidAloud: true }) };
     const userMsg = appendMessage(user.id, chat.id, { role: 'user', text, ...(images.length && { images }), ...(Object.keys(meta).length && { meta }) });
     return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history);
   });

@@ -11,6 +11,7 @@
 //                rules; a broken rule means the answer is written again with that feedback (at most 3 tries).
 //   5. make    — for pictures: each ```prompt block becomes a picture (FLUX.2 Klein, keeping the user's character).
 // Everything outside (models, files, ComfyUI) comes through ChatAgentDeps so tests run offline with fakes.
+import { spokenNote } from './spokenTurn.js';
 import { downloadAsked, NO_LORA_BUTTON, offerAnswer, offerButtons, offerQuestion, rememberCandidates } from './loraFind.js';
 import { ArgsDecoder, askedLine, LiveBatch } from './liveView.js';
 import { asksToSave, claimsSkillWork, draftNote, skillFollowUp } from './skillTools.js';
@@ -98,6 +99,8 @@ export interface ChatTurnInput {
   job?: { index: number; of: number; task: string; level: ChatLevel; mine?: string[]; theirs?: { job: number; file: string }[] };
   /** A "▶ Continue" turn: picks up an earlier turn that stopped, failed or ran out of steps (see continueFrom()). */
   continueFrom?: ContinueFrom;
+  /** R184: said in conversation mode (turn body `spoken: true`); r188 gives such a turn the graphics card first. */
+  spoken?: boolean;
   /**
    * Background jobs that still run when the turn ends (out of steps, stopped, given up waiting) go on making pictures:
    * what they make after the turn is over comes here once they settle, to be added to the saved answer.
@@ -5617,7 +5620,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         role: 'system',
         content:
           systemPrompt(chat, ctx, plan, pictureNote, chatPictures, helperNotes, smallRules) +
-          resumeNote + continueNote + contNote + gpuNote + siteFromChatNote +
+          resumeNote + continueNote + contNote + gpuNote + siteFromChatNote + spokenNote(input.message) +
           (stuckPick && stuckLast
             ? `\n\nTHE USER CHOSE "${stuckPick.label}" after the last answer got stuck at step ${stuckLast.step} (${stuckLast.cause}; it had tried: ${stuckLast.tried.join('; ')}). Do exactly this now: ${stuckPick.do} Do NOT repeat the calls that got stuck.`
             : '') +

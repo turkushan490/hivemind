@@ -11,6 +11,7 @@
 //   Local models only, unless the owner allowed cloud models for HiveBot chats. Locking HiveBot halfway: the work goes
 //   on, but nothing more is sent (shown or spoken) until he unlocks; tools that read his chats check the lock each call.
 import { noteTalk, withGpuClass } from './gpuPriority.js';
+import { WorkMark, workNote } from './workMark.js';
 import type { ChatEvent, ChatTurnMessage, HiveBotEvent, HiveBotStoredMessage } from '@hivemind/shared';
 import { RESTART_STOP } from '@hivemind/shared';
 import { chatAgentTurn, historyTokens, smallAsk, summarizeHistory, type AgentTool, type ChatAgentDeps } from '../agent/chatAgent.js';
@@ -412,11 +413,25 @@ async function runTurn(m: MessageInput & { mode: 'talk' | 'agent'; lock: 'locked
   send({ type: 'user', message: userMsg });
   let text = '';
   let meta: HiveBotStoredMessage['meta'] = { mode: m.mode };
+  let ranAs = m.mode;
   let status: 'done' | 'stopped' | 'error' = 'done';
   const deps = wrapDeps(depsFactory(), { ownerId, chat, character, caller });
   try {
-    if (m.mode === 'talk') ({ text, meta } = await withGpuClass('conversation', () => (noteTalk(chat.id, `your talk with ${nameOf(character)}`), talkTurn({ deps, ownerId, chat, character, text: m.text, before: userRow, signal: controller.signal, send, keep, speaker })), `your talk with ${nameOf(character)}`));
-    else ({ text, meta } = await withGpuClass('background', () => agentTurn({ deps, ownerId, chat, character, userMsg, before: userRow, signal: controller.signal, send, keep, speaker })));
+    let mode = m.mode;
+    let acked = false;
+    if (mode === 'talk') {
+      noteTalk(chat.id, `your talk with ${nameOf(character)}`);
+      // The talk model may hand real work to the agent ([[WORK]]): the same message goes on as an agent turn. A locked chat only talks.
+      const said = await withGpuClass('conversation', () => talkTurn({ deps, ownerId, chat, character, text: m.text, canWork: m.lock === 'unlocked', before: userRow, signal: controller.signal, send, keep, speaker }), `your talk with ${nameOf(character)}`);
+      ({ text, meta } = said);
+      if (said.work && !controller.signal.aborted) {
+        mode = 'agent';
+        acked = !!said.text;
+        if (acked) for (const f of [keep, send]) f({ type: 'token', text: '\n\n' });
+      }
+    }
+    if (mode === 'agent') ({ text, meta } = await withGpuClass('background', () => agentTurn({ deps, ownerId, chat, character, userMsg, acked, before: userRow, signal: controller.signal, send, keep, speaker })));
+    ranAs = mode;
     if (meta?.error) status = controller.signal.aborted ? 'stopped' : 'error';
   } catch (e) {
     status = controller.signal.aborted ? 'stopped' : 'error';
@@ -433,7 +448,7 @@ async function runTurn(m: MessageInput & { mode: 'talk' | 'agent'; lock: 'locked
     endWork();
   }
   try {
-    meta = { ...meta, mode: m.mode, ...(speaker.said.length && { spoken: speaker.said.join(' ') }) };
+    meta = { ...meta, mode: ranAs, ...(speaker.said.length && { spoken: speaker.said.join(' ') }) };
     finishAnswer(ownerId, rowId, { text, events, meta, status, character });
     const saved = storedMessages(chat.id, 3).find((x) => x.id === rowId);
     if (saved) send({ type: 'done', message: asTurnMessage(saved) });
@@ -481,7 +496,7 @@ interface TurnArgs {
 const talkModel = async (deps: ChatAgentDeps, ownerId: string, character: string | undefined) => talkWorkflow(ownerId, character).model ?? (await deps.settings(ownerId)).planner.locked;
 
 /** talk: HiveBot's own talk model straight away (no planner), each sentence spoken as soon as it is written. */
-async function talkTurn(a: TurnArgs & { text: string }): Promise<{ text: string; meta: HiveBotStoredMessage['meta'] }> {
+async function talkTurn(a: TurnArgs & { text: string; canWork: boolean }): Promise<{ text: string; meta: HiveBotStoredMessage['meta']; work?: boolean }> {
   const model = await talkModel(a.deps, a.ownerId, a.character);
   if (!model) throw new Error('No talk model is set (Settings → Chat → planner model).');
   const history = historyRows(a.chat.id, a.before)
@@ -492,7 +507,7 @@ async function talkTurn(a: TurnArgs & { text: string }): Promise<{ text: string;
   const messages: ChatMessage[] = [
     {
       role: 'system',
-      content: `${personaOf(a.ownerId, a.character)}\nYou are speaking out loud: answer in 1 to 3 short spoken sentences, plain words, no lists, code, tables, links or markdown.${s ? `\nEarlier in this talk (summary): ${s.text.slice(0, 4000)}` : ''}`,
+      content: `${personaOf(a.ownerId, a.character)}\nYou are speaking out loud: answer in 1 to 3 short spoken sentences, plain words, no lists, code, tables, links or markdown.${workNote(a.canWork)}${s ? `\nEarlier in this talk (summary): ${s.text.slice(0, 4000)}` : ''}`,
     },
     ...history,
     { role: 'user', content: a.text },
@@ -501,17 +516,20 @@ async function talkTurn(a: TurnArgs & { text: string }): Promise<{ text: string;
   a.keep(ev);
   a.send(ev);
   let text = '';
-  const started = Date.now();
-  for await (const c of a.deps.stream(a.ownerId, model, { model, messages, think: false, maxTokens: 400 }, a.signal)) {
-    if (c.type !== 'token') continue;
-    text += c.text;
-    const tok: ChatEvent = { type: 'token', text: c.text };
+  const mark = new WorkMark();
+  const show = (piece: string) => {
+    if (!piece) return;
+    text += piece;
+    const tok: ChatEvent = { type: 'token', text: piece };
     a.keep(tok);
     a.send(tok);
-    a.speaker.stream(c.text, 'answer');
-  }
+    a.speaker.stream(piece, 'answer');
+  };
+  const started = Date.now();
+  for await (const c of a.deps.stream(a.ownerId, model, { model, messages, think: false, maxTokens: 400 }, a.signal)) if (c.type === 'token') show(mark.push(c.text));
+  show(mark.end());
   a.speaker.flush(asksUser(text) ? 'ask' : 'answer');
-  return { text: text.trim(), meta: { model, stats: { model, outputTokens: 0, seconds: Math.round((Date.now() - started) / 100) / 10 } } };
+  return { text: text.trim(), ...(mark.found && a.canWork && { work: true }), meta: { model, stats: { model, outputTokens: 0, seconds: Math.round((Date.now() - started) / 100) / 10 } } };
 }
 
 /** Long chats are summarised for the model (C4); the messages stay. Over ~24k tokens: all but the last 20 messages. */
@@ -527,11 +545,11 @@ async function compactIfLong(a: TurnArgs, model: string) {
 }
 
 /** agent: the chat agent, with a quick model-written "on it", progress at most every 30 s, and a short spoken result. */
-async function agentTurn(a: TurnArgs & { userMsg: ChatTurnMessage }): Promise<{ text: string; meta: HiveBotStoredMessage['meta'] }> {
+async function agentTurn(a: TurnArgs & { userMsg: ChatTurnMessage; /** The talk model already said it is on it. */ acked?: boolean }): Promise<{ text: string; meta: HiveBotStoredMessage['meta'] }> {
   const fast = await talkModel(a.deps, a.ownerId, a.character);
   if (fast) await compactIfLong(a, fast);
   // The first spoken word within ~2 s: the talk model says it is on it, while the agent plans (unless the agent is first).
-  if (fast)
+  if (fast && !a.acked)
     void spokenLine(a, fast, `The user asked: «${a.userMsg.text.slice(0, 500)}». This takes a little while. Say in one short sentence, in your own voice, that you are on it. Only that sentence.`)
       .then((line) => line && a.speaker.ack(line))
       .catch(() => {});

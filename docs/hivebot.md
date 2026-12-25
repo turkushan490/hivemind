@@ -138,3 +138,7 @@ On the **HiveBot** page, say or type:
 > *"Jarvis, remember that I like my coffee black."*
 
 Jarvis answers and can keep the fact in its memory files (see them on the **Memory** page). Ask *"Jarvis, how do I take my coffee?"* later and it looks it up.
+
+### Talk hands work to the agent
+
+The talk model begins its answer with `[[WORK]]` when real work is asked. HiveMind never shows, speaks or saves the mark; the same message goes on as an agent turn in the same chat (`services/workMark.ts`). A locked chat only talks and says so. Clients that call `POST /api/hivebot/chats/message` with `mode: "talk"` or `"auto"` must not send the message again themselves.

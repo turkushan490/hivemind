@@ -82,6 +82,17 @@ When you start talking and the card is busy:
 - **Nothing moves while nobody needs the room.** An unused model stays loaded, so the next answer is fast. HiveMind only unloads it when another job waits for that card, or when a model there is running partly on the CPU.
 - **No back and forth.** A model is not moved again within 90 seconds. A desk model that a workflow keeps loaded for 24 hours does not come straight back while others wait.
 
+**A full card never sends a model straight to the processor.** When a card says "out of memory", HiveMind first tries the cards again. It does this up to 3 times in about 20 seconds, making room in between. With ollama-gpu-router it takes another card that has room, and the chat says so, for example "The RTX 3080 was full: using the Tesla T4". Only when no card can hold the model does it run on the processor, and the chat says plainly that this is much slower. If a card frees up before any answer text has been shown, the processor run stops and starts again on that card. Its processor copy is unloaded right after, so the next call goes to a card again.
+
+**ComfyUI gets room on its own card.** HiveMind reads which card ComfyUI uses from ComfyUI itself. Before pictures (and 3D and training jobs that use it), it makes room there:
+- idle models are unloaded;
+- models with no call running are moved to the other card when they fit there;
+- the voice engine lets go of its memory when nobody is talking.
+
+Background work never unloads the model of a conversation that is going on. If ComfyUI still runs out of memory, the job waits for room and tries again a few times instead of failing.
+
+A chat counts as "a chat you are using" while its page is open. When nobody has it open, it is background work. HiveBot's long agent jobs are background too, but its spoken lines are conversation.
+
 A conversation ends after about 75 seconds without a message. When it has ended, its model is the first to go if background work needs the room.
 
 Turn this on or off in **Settings → Chat → Who gets the graphics card**. You can also set how many minutes count as "unused" (default 3). The last 20 decisions are listed there and on **Activity**, for example "Unloaded qwen3.5:4b: unused for 3 min, needed for your talk with Jarvis".

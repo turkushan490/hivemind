@@ -1,6 +1,7 @@
 // HiveMind Chat API (own chat, not HiveBot): the chat list, one chat with its messages, and the streaming turn
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
 import { isSpoken } from '../agent/spokenTurn.js';
+import { enterGpuClass } from '../services/gpuPriority.js';
 import { openVaultTurn } from '../services/vault.js';
 import { vaultAfterTurn } from '../services/vaultChat.js';
 import { draftFromAnswer } from '../agent/skillTools.js';
@@ -258,6 +259,8 @@ export async function streamTurn(
   let closed = false;
   const liveTurn = { events: [] as LiveEvent[], subs: new Set<(ev: LiveEvent | null) => void>() };
   liveTurns.set(chat.id, liveTurn);
+  // R188b: on the GPU this chat is "watched" while its page (or a second tab) is open, "background" when nobody looks.
+  enterGpuClass(() => (!closed || liveTurn.subs.size ? 'watched' : 'background'));
   // R164: live text (what jobs, helpers and tool calls type) is joined per stream and only the newest part is kept.
   const liveKept = new LiveJoin(liveTurn.events, LIVE_KEEP_RUNNING);
   const send = (ev: LiveEvent) => {

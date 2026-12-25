@@ -273,7 +273,7 @@ async function runTurn(m: MessageInput & { mode: 'talk' | 'agent'; lock: 'locked
   const deps = wrapDeps(depsFactory(), { ownerId, chat, character, caller });
   try {
     if (m.mode === 'talk') ({ text, meta } = await withGpuClass('conversation', () => (noteTalk(chat.id, `your talk with ${nameOf(character)}`), talkTurn({ deps, ownerId, chat, character, text: m.text, before: userRow, signal: controller.signal, send, keep, speaker })), `your talk with ${nameOf(character)}`));
-    else ({ text, meta } = await agentTurn({ deps, ownerId, chat, character, userMsg, before: userRow, signal: controller.signal, send, keep, speaker }));
+    else ({ text, meta } = await withGpuClass('background', () => agentTurn({ deps, ownerId, chat, character, userMsg, before: userRow, signal: controller.signal, send, keep, speaker })));
     if (meta?.error) status = controller.signal.aborted ? 'stopped' : 'error';
   } catch (e) {
     status = controller.signal.aborted ? 'stopped' : 'error';
@@ -428,7 +428,10 @@ async function spokenLine(a: TurnArgs, model: string, ask: string): Promise<stri
     { role: 'system', content: `${personaOf(a.ownerId, a.character)}\nYou are speaking out loud: plain words only.` },
     { role: 'user', content: ask },
   ];
-  for await (const c of a.deps.stream(a.ownerId, model, { model, messages, think: false, maxTokens: 160 }, a.signal)) if (c.type === 'token') out += c.text;
+  // R188b: a spoken line is conversation (first on the GPU), also inside a long background agent turn.
+  await withGpuClass('conversation', async () => {
+    for await (const c of a.deps.stream(a.ownerId, model, { model, messages, think: false, maxTokens: 160 }, a.signal)) if (c.type === 'token') out += c.text;
+  });
   return speakable(out);
 }
 

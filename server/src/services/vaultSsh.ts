@@ -252,6 +252,24 @@ const READ_SUB: Record<string, RegExp> = {
   top: /^-b/,
 };
 
+/** Reading programs that can also change something: with one of these words the owner is asked. */
+const WRITES: Record<string, RegExp> = {
+  sort: /^(-[a-zA-Z]*o|--o|--comp)/,
+  tree: /^(-[a-zA-Z]*o|--output)/,
+  date: /^(-[a-zA-Z]*s|--s|\d)/,
+  hostname: /^([^-]|-[a-zA-Z]*[Fb]|--(file|boot))/,
+  dmesg: /^(-[a-zA-Z]*[CcDEn]|--(clear|read-clear|console))/,
+  journalctl: /^(-[a-zA-Z]*f|--(vacuum|rotate|flush|sync|relinquish|smart|setup|update|follow|cursor-file))/,
+  ss: /^(-[a-zA-Z]*[KD]|--(kill|diag))/,
+  file: /^(-[a-zA-Z]*C|--compile)/,
+  sensors: /^(-[a-zA-Z]*s|--set)/,
+  find: /^-(delete|exec|ok|fprint|fls)/,
+  ip: /^(add|del|delete|set|change|replace|append|flush|save|restore|-b|-batch|-force)/,
+  git: /^(-c|-C|--o|--ext-diff|--textconv|--exec|--config)/,
+  zpool: /^-c/,
+  docker: /^(-f|--follow)$/,
+};
+
 /**
  * Is this command clearly only reading? Every part (split at | ; && ||) must start with a known reading program, with
  * no writing to files, no sudo, no command substitution. When in doubt: false (the owner is asked).
@@ -269,7 +287,14 @@ export function readOnlyCommand(command: string): boolean {
     const [prog, sub] = words;
     if (/^(sudo|su|doas|xargs|tee|sh|bash|zsh|env|nohup|timeout|nice|exec|eval|watch)$/.test(prog) && prog !== 'env') return false;
     if (prog === 'env' && words.length > 1) return false;
-    if (prog === 'find' && /\s-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)\b/.test(part)) return false;
+    // Quotes and backslashes can hide a word (`so"rt"`, `-\o`): the check below reads the words without them.
+    const plain = words.slice(1).map((w) => w.replace(/["'\\]/g, ''));
+    if (WRITES[prog] && plain.some((w) => WRITES[prog].test(w))) return false;
+    // A variable can turn into any word (`sort $X`).
+    if (WRITES[prog] && /\$/.test(part)) return false;
+    // uniq IN OUT writes OUT; git branch/remote with a name makes, moves or removes it.
+    if (prog === 'uniq' && plain.filter((w) => !w.startsWith('-')).length > 1) return false;
+    if (prog === 'git' && (sub === 'branch' || sub === 'remote') && plain.slice(1).some((w) => !/^(-a|-r|-v|-vv|--all|--list|--show-current)$/.test(w))) return false;
     if (prog === 'tail' && /\s-f\b|--follow/.test(part)) return false;
     if (prog === 'ping' && !/\s-c\s*\d+/.test(part)) return false;
     if (READERS.has(prog)) continue;

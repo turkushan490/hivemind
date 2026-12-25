@@ -95,6 +95,8 @@ const HIVEBOT_ROUTES = new Set([
   'POST /api/hivebot/chats/open',
   'GET /api/hivebot/chats',
   'GET /api/hivebot/chats/:id',
+  // R191: HiveBot reads nightMemory here (its own night memory sort stops then); a token gets no other settings.
+  'GET /api/hivebot/chats/settings',
 ]);
 
 /** Only for tokens with skills: true (their user's own skills; the routes check ownership themselves). */

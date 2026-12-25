@@ -145,6 +145,8 @@ const { nightTick } = await import('./services/nightWork.js');
 (await import('./services/chatMemory.js')).startChatMemoryTidy();
 // R58: "Learn about me every night" (per user, off by default).
 (await import('./services/nightlyMemory.js')).startNightlyMemory();
+// R191: memory from the HiveBot chats of the day, then the archive (per owner, default on: "archive").
+(await import('./services/hivebotNight.js')).startHiveBotNight();
 // R84: new or changed models get their Model test at night (training window, nothing else running).
 const bench = await import('./agent/modelBench.js');
 bench.startNightlyBench();

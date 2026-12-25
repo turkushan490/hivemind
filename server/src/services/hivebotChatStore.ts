@@ -122,7 +122,8 @@ export function addUserMessage(ownerId: string, chatId: string, text: string, me
   const r = db
     .prepare("INSERT INTO hivebot_chat_messages (chat_id, role, text, turn_id, message_id, status, meta, created_at) VALUES (?, 'user', ?, ?, ?, 'done', ?, ?)")
     .run(chatId, scrubPin(ownerId, text.slice(0, MAX_TEXT)), messageId ?? null, messageId ?? null, meta, now);
-  db.prepare('UPDATE hivebot_chats SET updated_at = ? WHERE id = ?').run(now, chatId);
+  // R191: somebody talks in an archived chat: it goes back to the list.
+  db.prepare('UPDATE hivebot_chats SET updated_at = ?, archived_at = NULL WHERE id = ?').run(now, chatId);
   return Number(r.lastInsertRowid);
 }
 

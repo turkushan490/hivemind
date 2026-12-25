@@ -25,6 +25,12 @@ export interface HiveBotChat {
   updatedAt: number;
   /** Questions and answers in it. */
   messages?: number;
+  /** R191: in the archive (never deleted: it comes back to the list when somebody talks in it or opens it). */
+  archived?: boolean;
+  archivedAt?: number;
+  /** R191: a search hit: a short piece of text around the match, and where it was found. */
+  snippet?: string;
+  found?: 'title' | 'text' | 'made';
 }
 
 export interface HiveBotMessage {
@@ -55,6 +61,7 @@ const toChat = (r: Row): HiveBotChat => ({
   createdAt: Number(r.created_at),
   updatedAt: Number(r.updated_at),
   ...(r.messages !== undefined && { messages: Number(r.messages) }),
+  ...(r.archived_at ? { archived: true, archivedAt: Number(r.archived_at) } : {}),
 });
 const toMessage = (r: Row): HiveBotMessage => ({
   id: Number(r.id),
@@ -265,7 +272,8 @@ export function recordChatTurn(ownerId: string, t: TurnInput): { chatId: string;
     const add = db.prepare('INSERT INTO hivebot_chat_messages (chat_id, role, character, text, turn_id, created_at) VALUES (?, ?, ?, ?, ?, ?)');
     if (question) add.run(chat.id, 'user', null, question, turnId ?? null, now);
     if (answer) add.run(chat.id, 'assistant', character ?? null, answer, turnId ?? null, now);
-    db.prepare('UPDATE hivebot_chats SET character = COALESCE(?, character), updated_at = ? WHERE id = ?').run(character ?? null, now, chat.id);
+    // R191: talking in an archived chat puts it back in the list.
+    db.prepare('UPDATE hivebot_chats SET character = COALESCE(?, character), updated_at = ?, archived_at = NULL WHERE id = ?').run(character ?? null, now, chat.id);
     setDevice(ownerId, device, chat.id, false);
     db.exec('COMMIT');
   } catch (e) {
@@ -300,9 +308,93 @@ export interface ListOptions {
   limit?: number;
   /** updatedAt (ms) of the last chat already shown: the next page. */
   before?: number;
+  /** R191: the daily list (default), only the archive, or both. */
+  archived?: ArchivedFilter;
 }
 
-/** The owner's HiveBot chats, newest first; the first page starts with the pinned ones. */
+/** R191: which chats a list shows: the daily list (default), only the archive, or both. */
+export type ArchivedFilter = 'no' | 'only' | 'all';
+export const archivedFilterOf = (v: unknown): ArchivedFilter => (v === '1' || v === 'true' || v === 'only' ? 'only' : v === 'all' ? 'all' : 'no');
+
+/** R191: a short piece of text around the first place `q` is in `text` (whitespace folded). */
+export function snippetOf(text: string, q: string, around = 60): string | undefined {
+  const t = text.replace(/\s+/g, ' ').trim();
+  const at = t.toLowerCase().indexOf(q.toLowerCase());
+  if (at < 0) return undefined;
+  const from = Math.max(0, at - around);
+  const to = Math.min(t.length, at + q.length + around);
+  return `${from > 0 ? '…' : ''}${t.slice(from, to).trim()}${to < t.length ? '…' : ''}`;
+}
+
+const parseJson = (v: unknown): unknown => {
+  if (typeof v !== 'string' || !v) return undefined;
+  try {
+    return JSON.parse(v);
+  } catch {
+    return undefined;
+  }
+};
+const baseName = (p: unknown) => (typeof p === 'string' ? (p.split(/[\\/]/).pop() ?? '') : '');
+
+/**
+ * R191: the names of what an answer made (pictures, 3D models and their files, files, workflows, skills), from its
+ * stored events and meta. Never tool logs or errors: only these names are searched, not the raw events.
+ */
+export function madeNames(events: unknown, meta: unknown): string[] {
+  const out = new Set<string>();
+  const add = (v: unknown) => {
+    if (typeof v === 'string' && v.trim()) out.add(v.trim().slice(0, 200));
+  };
+  const ev = parseJson(events);
+  if (Array.isArray(ev))
+    for (const e of ev as Record<string, unknown>[]) {
+      if (!e || typeof e !== 'object') continue;
+      if (e.type === 'image') {
+        add(e.name);
+        add(baseName(e.path));
+      } else if (e.type === 'model3d' && e.model && typeof e.model === 'object') {
+        const m = e.model as { name?: unknown; files?: { path?: unknown }[] };
+        add(m.name);
+        for (const f of Array.isArray(m.files) ? m.files : []) add(baseName(f?.path));
+      } else if (e.type === 'artifact' && e.artifact && typeof e.artifact === 'object') {
+        const a = e.artifact as { name?: unknown; path?: unknown };
+        add(a.name);
+        add(baseName(a.path));
+      } else if (e.type === 'workflow' || e.type === 'skill') add(e.name);
+    }
+  const me = parseJson(meta) as { files?: { name?: unknown; path?: unknown }[]; images?: unknown[] } | undefined;
+  if (me && typeof me === 'object') {
+    for (const f of Array.isArray(me.files) ? me.files : []) {
+      add(f?.name);
+      add(baseName(f?.path));
+    }
+    for (const i of Array.isArray(me.images) ? me.images : []) add(baseName(i));
+  }
+  return [...out];
+}
+
+/** R191: where `q` is in a chat (text first, then what was made, then the title) and a short piece around it. */
+function hitOf(r: Row, q: string): { snippet: string; found: 'title' | 'text' | 'made' } | undefined {
+  const id = r.id as string;
+  const msg = db.prepare("SELECT text FROM hivebot_chat_messages WHERE chat_id = ? AND lower(text) LIKE ? ESCAPE '\\' ORDER BY id LIMIT 1").get(id, likeOf(q)) as { text: string } | undefined;
+  const fromText = msg && snippetOf(msg.text, q);
+  if (fromText) return { snippet: fromText, found: 'text' };
+  const rows = db
+    .prepare("SELECT events, meta FROM hivebot_chat_messages WHERE chat_id = ? AND (events LIKE ? ESCAPE '\\' OR meta LIKE ? ESCAPE '\\') ORDER BY id LIMIT 50")
+    .all(id, likeOf(q), likeOf(q)) as { events: string | null; meta: string | null }[];
+  for (const m of rows) {
+    const name = madeNames(m.events, m.meta).find((n) => n.toLowerCase().includes(q.toLowerCase()));
+    if (name) return { snippet: `Made: ${name}`, found: 'made' };
+  }
+  const t = snippetOf(String(r.title ?? ''), q);
+  return t ? { snippet: t, found: 'title' } : undefined;
+}
+
+/**
+ * The owner's HiveBot chats, newest first; the first page starts with the pinned ones. R191: the daily list leaves out
+ * archived chats unless `archived` says so; `q` searches titles, message texts and the names of what was made, and
+ * each hit gets a short piece of text around the match.
+ */
 export function listHiveBotChats(ownerId: string, o: ListOptions = {}): { chats: HiveBotChat[]; more: boolean } {
   const limit = Math.max(1, Math.min(Math.floor(Number(o.limit)) || 50, 200));
   const where: string[] = ['c.owner_id = ?'];
@@ -311,6 +403,9 @@ export function listHiveBotChats(ownerId: string, o: ListOptions = {}): { chats:
     where.push('c.guest = ?');
     args.push(o.guest ? 1 : 0);
   }
+  const archived = o.archived ?? 'no';
+  if (archived === 'no') where.push('c.archived_at IS NULL');
+  else if (archived === 'only') where.push('c.archived_at IS NOT NULL');
   const ch = charOf(o.character);
   if (ch) {
     where.push('(c.character = ? OR EXISTS (SELECT 1 FROM hivebot_chat_messages m WHERE m.chat_id = c.id AND m.character = ?))');
@@ -318,16 +413,27 @@ export function listHiveBotChats(ownerId: string, o: ListOptions = {}): { chats:
   }
   const q = clip(o.q, 200).trim();
   if (q) {
-    where.push("(lower(c.title) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM hivebot_chat_messages m WHERE m.chat_id = c.id AND lower(m.text) LIKE ? ESCAPE '\\'))");
-    args.push(likeOf(q), likeOf(q));
+    // events/meta only pick candidates: hitOf keeps a chat only for a text, a title or a made name (never a tool log).
+    where.push(
+      "(lower(c.title) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM hivebot_chat_messages m WHERE m.chat_id = c.id AND (lower(m.text) LIKE ? ESCAPE '\\' OR m.events LIKE ? ESCAPE '\\' OR m.meta LIKE ? ESCAPE '\\')))",
+    );
+    args.push(likeOf(q), likeOf(q), likeOf(q), likeOf(q));
   }
   const sel = `SELECT c.*, (SELECT COUNT(*) FROM hivebot_chat_messages m WHERE m.chat_id = c.id) AS messages FROM hivebot_chats c WHERE ${where.join(' AND ')}`;
   const before = Number(o.before) || 0;
-  const pinned = before ? [] : (db.prepare(`${sel} AND c.pinned = 1 ORDER BY c.updated_at DESC LIMIT 100`).all(...args) as Row[]);
+  // Pinned chats lead the first page of the list; the archive alone is simply newest first.
+  const pinFirst = archived !== 'only';
+  const pinned = pinFirst && !before ? (db.prepare(`${sel} AND c.pinned = 1 ORDER BY c.updated_at DESC LIMIT 100`).all(...args) as Row[]) : [];
   const rest = db
-    .prepare(`${sel} AND c.pinned = 0 ${before ? 'AND c.updated_at < ?' : ''} ORDER BY c.updated_at DESC LIMIT ?`)
+    .prepare(`${sel} ${pinFirst ? 'AND c.pinned = 0' : ''} ${before ? 'AND c.updated_at < ?' : ''} ORDER BY c.updated_at DESC LIMIT ?`)
     .all(...args, ...(before ? [before] : []), limit + 1) as Row[];
-  return { chats: [...pinned, ...rest.slice(0, limit)].map(toChat), more: rest.length > limit };
+  let chats = [...pinned, ...rest.slice(0, limit)].map((r) => ({ r, c: toChat(r) }));
+  if (q)
+    chats = chats.flatMap((x) => {
+      const hit = hitOf(x.r, q);
+      return hit ? [{ r: x.r, c: { ...x.c, ...hit } }] : [];
+    });
+  return { chats: chats.map((x) => x.c), more: rest.length > limit };
 }
 
 /**
@@ -354,10 +460,24 @@ export function openOnDevice(ownerId: string, device: string, chatId: string, la
   const got = getChat(ownerId, chatId, { last: last ?? 50 });
   if (!got) return undefined;
   setDevice(ownerId, cleanDevice(device) || 'unknown', chatId, true);
+  // R191: opening an archived chat puts it back in the list.
+  if (got.chat.archived) {
+    setArchived(ownerId, chatId, false);
+    const { archived: _a, archivedAt: _b, ...chat } = got.chat;
+    return { ...got, chat };
+  }
   return got;
 }
 
-export function updateChat(ownerId: string, id: string, p: { title?: unknown; pinned?: unknown }): HiveBotChat | undefined {
+/** R191: into the archive (true) or back into the list (false). Never deletes anything. */
+export function setArchived(ownerId: string, id: string, on: boolean, at = Date.now()): boolean {
+  const r = on
+    ? db.prepare('UPDATE hivebot_chats SET archived_at = ? WHERE id = ? AND owner_id = ?').run(at, id, ownerId)
+    : db.prepare('UPDATE hivebot_chats SET archived_at = NULL WHERE id = ? AND owner_id = ?').run(id, ownerId);
+  return r.changes > 0;
+}
+
+export function updateChat(ownerId: string, id: string, p: { title?: unknown; pinned?: unknown; archived?: unknown }): HiveBotChat | undefined {
   if (!chatRow(ownerId, id)) return undefined;
   if (typeof p.title === 'string') {
     const t = p.title.replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -365,6 +485,9 @@ export function updateChat(ownerId: string, id: string, p: { title?: unknown; pi
     db.prepare('UPDATE hivebot_chats SET title = ?, title_set = 1 WHERE id = ?').run(t, id);
   }
   if (typeof p.pinned === 'boolean') db.prepare('UPDATE hivebot_chats SET pinned = ? WHERE id = ?').run(p.pinned ? 1 : 0, id);
+  // R191: by hand into the archive or back; pinning a chat puts it back in the list.
+  if (p.pinned === true) setArchived(ownerId, id, false);
+  else if (typeof p.archived === 'boolean') setArchived(ownerId, id, p.archived);
   return toChat(chatRow(ownerId, id)!);
 }
 

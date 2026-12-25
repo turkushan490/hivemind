@@ -1,8 +1,8 @@
 // Measures voice ID (R174) inside the container: the time the check adds to a 3 s recording, and the scores between
 // Kokoro voices (same voice, other sentence vs another voice). Speaks with Kokoro on the CPU; touches no database.
-// Usage: docker exec hivemind node /app/server/voiceid/bench.mjs [model.onnx] [dist dir] [worker.py]
+// Usage: docker exec hivemind node /app/server/voiceid/bench.mjs [model.onnx] [voiceIdDsp.ts] [worker.py]
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -10,9 +10,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const model = process.argv[2] ?? '/data/voiceid/voxceleb_resnet34_LM.onnx';
-const dist = process.argv[3] ?? resolve(here, '../dist/services');
+const dsp = [process.argv[3], join(here, 'voiceIdDsp.ts'), resolve(here, '../src/services/voiceIdDsp.ts')].find((p) => p && existsSync(p));
 const workerPy = process.argv[4] ?? resolve(here, 'worker.py');
-const { readWav, resampleTo16k, modelInput, fbank, meanPrint, dot } = await import(pathToFileURL(join(dist, 'voiceIdDsp.js')).href);
+const { readWav, resampleTo16k, modelInput, fbank, meanPrint, dot } = await import(pathToFileURL(dsp).href);
 const python = '/opt/unsloth-venv/bin/python';
 const env = { ...process.env, PYTHONPATH: '/opt/kokoro-lib', OMP_NUM_THREADS: '2', CUDA_VISIBLE_DEVICES: '' };
 

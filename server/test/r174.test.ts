@@ -195,6 +195,19 @@ describe('R174 voice ID over the API', () => {
   });
 });
 
+describe('R174 the whole app', () => {
+  it('lets sound through to the voice routes only (other writes must be JSON)', async () => {
+    const whole = await (await import('../src/app.js')).buildApp({ web: false } as never);
+    try {
+      for (const u of ['transcribe', 'burst', 'speakers/check?device=browser', 'speakers/owner/samples?device=browser'])
+        expect([u, (await whole.inject({ method: 'POST', url: `/api/voice/${u}`, headers: { 'content-type': 'audio/wav' }, payload: wav(300) })).statusCode]).toEqual([u, 401]);
+      expect((await whole.inject({ method: 'POST', url: '/api/voice/speakers/owner/finish', headers: { 'content-type': 'audio/wav' }, payload: wav(300) })).statusCode).toBe(415);
+    } finally {
+      await whole.close();
+    }
+  });
+});
+
 describe('R174 the model file and the worker', () => {
   it('a file with the wrong checksum is never used; the right one is', async () => {
     const m = await import('../src/services/voiceIdModel.js');

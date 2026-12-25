@@ -136,7 +136,7 @@ COPY --from=build /app/server/trainer ./server/trainer
 COPY server/colibri/helper.py ./server/colibri/helper.py
 COPY server/kokoro/serve.py ./server/kokoro/serve.py
 COPY server/voice/worker.py ./server/voice/worker.py
-COPY server/voiceid ./server/voiceid
+COPY server/voiceid server/src/services/voiceIdDsp.ts ./server/voiceid/
 COPY server/piccheck/worker.py ./server/piccheck/worker.py
 # Skills that come with HiveMind (the workflow guide), installed and shared at start.
 COPY server/skills ./server/skills

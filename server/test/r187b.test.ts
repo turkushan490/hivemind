@@ -207,6 +207,24 @@ describe('(4) votes in a HiveBot chat', () => {
   });
 });
 
+describe('(3) Try again keeps the pictures and files', () => {
+  it('a stored picture path and a chat file go along again with the same message', async () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+    const post = (payload: object) => app.inject({ method: 'POST', url: '/api/hivebot/chats/message', headers: bearer(), payload: { device: 'retry-1', mode: 'agent', ...payload } });
+    const first = await post({ text: 'Use this', images: [png] });
+    const chatId = (JSON.parse(first.body.split('\n\n')[0].slice(6)) as { chatId: string }).chatId;
+    const sent = users(chatId).length && store.storedMessages(chatId).filter((m) => m.role === 'user').pop()!;
+    const pics = sent ? (sent.meta?.images ?? []) : [];
+    expect(pics).toHaveLength(1);
+    const up = (await app.inject({ method: 'POST', url: `/api/hivebot/chats/${chatId}/files`, headers: bearer(), payload: { name: 'a.txt', data: Buffer.from('x').toString('base64') } })).json();
+    // What the web's ↻ Try again sends: the same text with the stored picture path and the file.
+    expect((await post({ chatId, text: 'Use this', images: pics, files: [up] })).statusCode).toBe(200);
+    const again = store.storedMessages(chatId).filter((m) => m.role === 'user').pop()!;
+    expect(again.meta?.images).toEqual(pics);
+    expect(again.meta?.files?.[0].path).toBe(up.path);
+  });
+});
+
 describe('(5) a robot keeps the small body unless its chat is unlocked for it', () => {
   it('locked robot: a big message is refused before it is read; unlocked robot: pictures may go along', async () => {
     const made = (await import('../src/services/robots.js')).createRobot('u1', { name: 'Desk' });

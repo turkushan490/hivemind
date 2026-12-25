@@ -2,7 +2,7 @@
 // are never mixed: this file talks only to /api/hivebot/chats/*. Sending, following live and stopping use r180's
 // routes (POST /api/hivebot/chats/message, GET .../:id/live, POST .../:id/stop); an older server answers 404 and the
 // view says it can only show the chat.
-import type { ChatEvent, ChatFile, ChatFolderEntry, Model3dMarks } from '@hivemind/shared';
+import type { ChatEvent, ChatFile, ChatFolderEntry, Model3dMarks, PictureVote } from '@hivemind/shared';
 import { api } from '../api';
 import type { HiveBotChat, HiveBotMessage } from '../pages/HiveBotChatList';
 import { readTurn } from './chatApi';
@@ -58,6 +58,10 @@ export function sendHiveBotMessage(
 export const attachHiveBot = (chatId: string, onEvent: (ev: ChatEvent) => void) => readTurn(`/api/hivebot/chats/${encodeURIComponent(chatId)}/live`, { method: 'GET' }, (ev) => onEvent(ev as ChatEvent));
 
 export const stopHiveBot = (chatId: string) => api<{ stopped: boolean }>(`/api/hivebot/chats/${encodeURIComponent(chatId)}/stop`, { method: 'POST', quiet: true });
+
+/** R187: 👍/👎 on a picture of a HiveBot chat (kept on its answer and in the picture preferences). */
+export const voteHiveBotPicture = (chatId: string, path: string, vote: PictureVote | 'none', why?: string) =>
+  api<{ ok: boolean; saved?: string }>(`/api/hivebot/chats/${encodeURIComponent(chatId)}/pictures/vote`, { method: 'POST', body: { path, vote, ...(why && { why }) }, quiet: true });
 
 // R187: a HiveBot chat's own files (owner only).
 const filesUrl = (chatId: string) => `/api/hivebot/chats/${encodeURIComponent(chatId)}/files`;

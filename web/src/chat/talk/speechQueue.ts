@@ -97,7 +97,11 @@ export class SpeechQueue {
 
   /** Reads a whole text now (stops what was being read). onDone: when it is over or stopped. */
   say(text: string, onDone?: () => void) {
+    // What was read before is over now: its onDone runs (its 🔊 button shows "Read aloud" again).
+    const before = this.onDone;
+    this.onDone = undefined;
     this.stop();
+    before?.();
     this.key = undefined;
     this.silenced = false;
     this.ended = true;

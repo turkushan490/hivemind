@@ -125,13 +125,22 @@ export function TalkView({ onSend, answering, answer, onClose }: { onSend: (text
   };
   const cleanup = useRef<() => void>(() => undefined);
 
+  // Starts once the voice settings are known (or after 2 s without them); stops everything when the view closes.
+  const loaded = voice !== null;
   useEffect(() => {
-    void start();
+    if (loaded) void start();
+    const t = loaded ? undefined : setTimeout(() => void start(), 2000);
     return () => {
-      cleanup.current();
+      if (t) clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voice?.sttReady]);
+  }, [loaded]);
+  useEffect(
+    () => () => {
+      cleanup.current();
+    },
+    [],
+  );
 
   const close = () => {
     cleanup.current();

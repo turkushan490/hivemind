@@ -19,6 +19,20 @@ Set it up in **Settings → Voice**. The Docker image has built-in speech-to-tex
 
 > The microphone only works in the browser over **HTTPS** (or on `localhost`). Behind a reverse proxy, set `SECURE_COOKIES=true`.
 
+## Read aloud and conversation mode in the chat
+
+Works in your own chats and in HiveBot chats on the Chat page.
+
+- **🔊 Read aloud** next to *Copy* on every answer. Long answers are read one sentence at a time, so you hear the start within a couple of seconds. Code blocks, tables and links are skipped. Tap it again (■ Stop) to stop. Only one voice talks at a time: starting a new read stops the old one.
+- **🔈 Voice menu** next to the message box:
+  - *Read answers aloud while they are written*: on or off, remembered in this browser.
+  - *Voice*: the default from Settings → Voice, a Piper voice made in Lab → Voices, a cloned voice or a built-in one. Remembered per user in this browser. HiveBot chats always use the character's own voice.
+  - *Stop reading*.
+- **🗣 Conversation mode** opens a full view over the chat. Talk, then pause. It writes down what you said, sends it into this same chat (so tools and history work), reads the answer while it is written, and then listens again. Talk while it speaks to interrupt it. The circle shows the state: *Listening*, *Hearing you*, *Thinking*, *Speaking*. Use **Mute** to stop it listening and **End** to close the view. Everything said stays in the chat as text.
+  - It needs speech to text (Settings → Voice) and the microphone, which means https. If something is missing, the view says so. On a phone, tap *Tap to start listening* if it asks. The screen stays on while the view is open, where the browser allows it.
+  - Spoken turns are marked `spoken: true` on the turn (stored as `saidAloud` on the message). The model is asked to answer in short spoken sentences. The answer is never a fixed reply.
+- **"Read that to me"**, typed or said: the chat agent has a `read_aloud` tool (`what: "last_answer"` or `"text"`). The agent decides when to use it, and the page reads the text once. It is not read again after a reload or reconnect.
+
 ## The chat opens websites itself
 
 Ask for example *"Open these five shops, find the price of a red lamp and compare them"*. The chat opens up to 8 pages side by side, reads them, scrolls, clicks, fills in forms and goes back. Each step shows in the answer with a small picture.

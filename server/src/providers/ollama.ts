@@ -1,6 +1,9 @@
 import type { ModelInfo } from '@hivemind/shared';
 import { readLines } from './lines.js';
 import { callStarted, moveSettled } from '../services/gpuWatcher.js';
+import { cpuNote, laneWithRoom, movedNote, retryOnGpu, sleepFor, type Lane } from '../services/gpuFallback.js';
+import { clearFellToCpu, currentGpuClass, currentGpuLabel, makeRoom, noteFellToCpu, releaseIdleVoice } from '../services/gpuPriority.js';
+import { gpuLabel, routerStatus } from '../services/routerStatus.js';
 import { biggerBudget, thinkSplitter } from './think.js';
 import { checkResponse, foldSystem, ollamaMessages, ProviderError, type ChatRequest, type LoadedModel, type ProviderAdapter, type PullProgress, type ProviderConfig, type StreamChunk } from './types.js';
 import { gpuPinFor, modelUse, noteUse } from '../services/modelUse.js';
@@ -182,11 +185,14 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
       let cpu = !!cfg.cpuOnly || isDeskModel(model) || !!req.cpu;
       let numPredict = req.maxTokens;
       let sentMessages = foldsSystem.has(model) ? foldSystem(req.messages) : req.messages;
+      // R188b: the card the call is pinned to (a router lane), and this try's own stop (a processor call that moves to a card).
+      let route = req.route;
+      let attempt = new AbortController();
       const chat = (messages: ChatRequest['messages']) =>
         fetch(`${base}/api/chat`, {
           method: 'POST',
-          signal,
-          headers: { 'content-type': 'application/json', ...(req.route ? { 'X-Ollama-Route': req.route } : pinHeader(model)) },
+          signal: AbortSignal.any([signal, attempt.signal]),
+          headers: { 'content-type': 'application/json', ...(route ? { 'X-Ollama-Route': route } : pinHeader(model)) },
           body: JSON.stringify({
             model,
             messages: ollamaMessages(messages),
@@ -213,14 +219,43 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
           }),
         });
       let res = await chat(sentMessages);
+      // R188b: on the processor only because every card was full: watched, and moved to a card when one frees up.
+      let cpuBecauseFull = false;
+      let size: number | undefined;
       // gpuOnly (the picture checker): never silently on the CPU — the error goes up and the chat asks the user.
       if (!res.ok && !cpu && !req.gpuOnly) {
         const detail = await res.clone().text().catch(() => '');
         if (gpuFull(detail)) {
-          cpu = true;
-          gpuFullNote(model, cfg.id);
-          yield { type: 'note', text: 'The GPU was full (ComfyUI?) — answered from RAM' };
-          res = await chat(req.messages);
+          // R188b: never straight to the processor: try the cards again (another card, room made, a short wait) first.
+          const self = this;
+          const r = await retryOnGpu(
+            {
+              chat: (lane) => ((route = lane ?? req.route), chat(sentMessages)),
+              lanes: () => routerLanes(base),
+              sizeBytes: async () => (size = await modelSize(base, model)),
+              makeRoom: async () => {
+                const card = { base, loaded: () => self.loaded!(), unload: (m: string) => self.unload!(m), pinned: (m: string) => isDeskModel(localName(m)) };
+                const notes = await makeRoom(card, { model, ...(size && { bytes: size }) }, currentGpuClass(), currentGpuLabel(), { anyClass: true });
+                const voice = size ? await releaseIdleVoice(size, model) : undefined;
+                return voice ? [...notes, voice] : notes;
+              },
+              isFull: gpuFull,
+              sleep: sleepFor,
+              ...(retryWaits && { waits: retryWaits }),
+            },
+            signal,
+          );
+          for (const text of r.notes) yield { type: 'note', text };
+          if (r.res) res = r.res;
+          else if (!signal.aborted) {
+            route = req.route;
+            cpu = true;
+            cpuBecauseFull = true;
+            noteFellToCpu(base, model);
+            gpuFullNote(model, cfg.id);
+            yield { type: 'note', text: cpuNote(model) };
+            res = await chat(req.messages);
+          }
         }
       }
       if (!res.ok && typeof req.json === 'object' && !noSchema.has(base)) {
@@ -263,12 +298,30 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
       let biggerTried = false;
       let inTokens = 0;
       let outTokens = 0;
+      // R188b: something the user sees (answer text or a tool call) was sent: from then on a processor call is never restarted.
+      let visible = false;
+      let moveTo: Lane | undefined;
+      let moveTried = false;
+      const watch = cpuBecauseFull
+        ? setInterval(() => {
+            if (visible || moveTried || moveTo) return;
+            void (async () => {
+              const lane = laneWithRoom(await routerLanes(base), size ?? (await modelSize(base, model)));
+              if (lane && !visible && !moveTried && !moveTo) {
+                moveTo = lane;
+                attempt.abort();
+              }
+            })().catch(() => {});
+          }, cpuWatchMs)
+        : undefined;
+      try {
       for (;;) {
         const split = thinkSplitter();
         let answered = false;
         let thought = false;
         let tools = false;
         let last: { genMs?: number; loadMs?: number; stopped?: boolean } | undefined;
+        try {
         for await (const line of readLines(res.body!)) {
           if (!line.trim()) continue;
           const msg = JSON.parse(line) as {
@@ -289,13 +342,13 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
           if (msg.message?.content) {
             for (const c of split.push(msg.message.content)) {
               if (c.type === 'thinking') thought = true;
-              if (c.type === 'token' && c.text.trim()) answered = true;
+              if (c.type === 'token' && c.text.trim()) answered = visible = true;
               yield c;
             }
           }
           // Ollama sends each tool call whole (arguments as an object): it gets an id here.
           for (const c of msg.message?.tool_calls ?? []) {
-            tools = true;
+            tools = visible = true;
             const args = c.function?.arguments;
             yield { type: 'tool_call', index: toolIndex++, id: c.id || `call_${Math.random().toString(36).slice(2, 12)}`, name: c.function?.name ?? '', arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}) };
           }
@@ -310,6 +363,23 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
             };
             break;
           }
+        }
+        } catch (e) {
+          // R188b: the processor call was stopped because a card has room now (nothing visible was sent): again on that card.
+          if (!moveTo || signal.aborted || visible) throw e;
+          const lane: Lane = moveTo;
+          moveTo = undefined;
+          moveTried = true;
+          await unloadCpuCopy(base, model);
+          clearFellToCpu(base, model);
+          cpu = false;
+          cpuBecauseFull = false;
+          route = lane.uuid;
+          attempt = new AbortController();
+          yield { type: 'note', text: movedNote(model, lane.name) };
+          res = await chat(sentMessages);
+          await checkResponse(res, 'Ollama /api/chat');
+          continue;
         }
         for (const c of split.flush()) {
           if (c.type === 'token') answered = true;
@@ -337,6 +407,12 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
           ...(biggerTried && { budget: numPredict }),
         };
         return;
+      }
+      } finally {
+        if (watch) clearInterval(watch);
+        // R188b: the processor copy goes at once, so the next call loads on a card (the router keeps a model where it was
+        // asked for with num_gpu 0, and its idle mover leaves such models alone).
+        if (cpuBecauseFull) void unloadCpuCopy(base, model).then(() => clearFellToCpu(base, model));
       }
     },
   };
@@ -370,4 +446,47 @@ function gpuFullNote(model: string, provider: string) {
 export function ollamaThink(think: boolean | 'high', model: string): boolean | string {
   if (/gpt-oss/i.test(model)) return think === false ? 'low' : think === 'high' ? 'high' : 'medium';
   return think !== false;
+}
+
+/** R188b: waits between the GPU tries after "out of memory", and how often a processor call looks for a free card (tests set them). */
+let retryWaits: number[] | undefined;
+let cpuWatchMs = 5000;
+export function setGpuRetryTiming(o: { waits?: number[]; watchMs?: number }) {
+  retryWaits = o.waits;
+  cpuWatchMs = o.watchMs ?? 5000;
+}
+
+/** R188b: the router's graphics cards with their free memory; undefined for a plain Ollama. */
+async function routerLanes(base: string): Promise<Lane[] | undefined> {
+  const st = await routerStatus(base, 2000).catch(() => null);
+  if (!st) return undefined;
+  return st.routes.filter((r) => !r.cpu && r.uuid).map((r) => ({ uuid: r.uuid!, name: gpuLabel(r.name), ...(r.freeBytes !== undefined && { freeBytes: r.freeBytes }) }));
+}
+
+/** R188b: a model's file size from /api/tags (cached for a minute per server). */
+const sizes = new Map<string, { at: number; sizes: Map<string, number> }>();
+async function modelSize(base: string, model: string): Promise<number | undefined> {
+  let c = sizes.get(base);
+  if (!c || Date.now() - c.at > 60_000) {
+    try {
+      const res = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(10_000) });
+      const data = (await res.json()) as { models?: { name: string; size?: number }[] };
+      c = { at: Date.now(), sizes: new Map((data.models ?? []).filter((m) => m.size).map((m) => [m.name, m.size!] as [string, number])) };
+      sizes.set(base, c);
+    } catch {
+      return undefined;
+    }
+  }
+  return c.sizes.get(model) ?? c.sizes.get(`${model}:latest`);
+}
+
+/** R188b: unloads the model's processor copy (on a router: its CPU route; on a plain Ollama: the model). */
+async function unloadCpuCopy(base: string, model: string): Promise<void> {
+  const router = !!(await routerStatus(base, 5000).catch(() => null));
+  await fetch(`${base}/api/generate`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(router && { 'X-Ollama-Route': 'cpu' }) },
+    body: JSON.stringify({ model, keep_alive: 0 }),
+    signal: AbortSignal.timeout(15_000),
+  }).catch(() => undefined);
 }

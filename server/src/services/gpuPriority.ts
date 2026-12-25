@@ -67,13 +67,28 @@ export function setGpuClock(fn: () => number) {
 
 // ---- the class of the work going on now ----
 
-const als = new AsyncLocalStorage<{ cls: GpuClass; label?: string }>();
+type ClassOf = GpuClass | (() => GpuClass);
+const als = new AsyncLocalStorage<{ cls: ClassOf; label?: string }>();
 
 /** Runs fn as work of this class: model calls inside it take the class's GPU priority. Set once, by who calls. */
-export function withGpuClass<T>(cls: GpuClass, fn: () => T, label?: string): T {
+export function withGpuClass<T>(cls: ClassOf, fn: () => T, label?: string): T {
   return als.run({ cls, label }, fn);
 }
-export const currentGpuClass = (): GpuClass | undefined => als.getStore()?.cls;
+/**
+ * The rest of the calling async function (and what it starts) is work of this class. A function is asked at each model
+ * call: a chat is "watched" while someone has it open and "background" when nobody does (R188b).
+ */
+export function enterGpuClass(cls: ClassOf, label?: string) {
+  als.enterWith({ cls, label });
+}
+export const currentGpuClass = (): GpuClass | undefined => {
+  const c = als.getStore()?.cls;
+  try {
+    return typeof c === 'function' ? c() : c;
+  } catch {
+    return undefined;
+  }
+};
 export const currentGpuLabel = (): string | undefined => als.getStore()?.label;
 
 /**
@@ -147,6 +162,34 @@ export function modelCallStarted(base: string, model: string, cls: GpuClass | un
   };
 }
 export const modelUse = (base: string, model: string): Readonly<Use> | undefined => uses.get(mkey(base, model));
+
+// ---- models on the processor only because every card was full (R188b) ----
+
+const fellToCpu = new Map<string, number>();
+/** This model was loaded on the processor only because the GPU was full: it belongs on a card (watcher, restart). */
+export function noteFellToCpu(base: string, model: string) {
+  fellToCpu.set(mkey(base, model), clock());
+}
+export function clearFellToCpu(base: string, model: string) {
+  fellToCpu.delete(mkey(base, model));
+}
+export const isFellToCpu = (base: string, model: string) => fellToCpu.has(mkey(base, model));
+
+// ---- the voice engine (Whisper / speech, ~2-3 GB): conversation while talking, idle otherwise ----
+
+let voiceRelease: ((needBytes: number) => Promise<boolean>) | undefined;
+export function setVoiceRelease(fn: ((needBytes: number) => Promise<boolean>) | undefined) {
+  voiceRelease = fn;
+}
+/** Lets the voice engine give back its card memory when no conversation goes on (it never stops a running call). */
+export async function releaseIdleVoice(needBytes: number, whom: string): Promise<string | undefined> {
+  if (!voiceRelease || talkActive() || !(needBytes > 0)) return undefined;
+  const freed = await voiceRelease(needBytes).catch(() => false);
+  if (!freed) return undefined;
+  const text = `Unloaded the voice engine: no conversation going on, needed for ${whom}`;
+  noteDecision(text);
+  return text;
+}
 
 /** Minimum time between two moves (unload / reload) of one model: no ping-pong. */
 export const MIN_MOVE_MS = 90_000;
@@ -287,8 +330,15 @@ async function unloadPicks(t: CardTarget, picks: UnloadPick[], whom: string): Pr
  * only); others wait their turn as before. Not with conversation-first off, nor when the model is loaded already.
  * Returns the notes for the waiting chat.
  */
-export async function makeRoom(t: CardTarget, need: { model: string; bytes?: number }, cls: GpuClass | undefined = currentGpuClass(), label = currentGpuLabel()): Promise<string[]> {
-  if (!gpuPrioritySettings().conversationFirst || (cls !== 'conversation' && cls !== 'watched')) return [];
+export async function makeRoom(
+  t: CardTarget,
+  need: { model: string; bytes?: number },
+  cls: GpuClass | undefined = currentGpuClass(),
+  label = currentGpuLabel(),
+  o: { anyClass?: boolean } = {},
+): Promise<string[]> {
+  // anyClass: the card said "out of memory" for this load: idle models make room whoever asks (recent ones only for a conversation).
+  if (!gpuPrioritySettings().conversationFirst || (!o.anyClass && cls !== 'conversation' && cls !== 'watched')) return [];
   const loaded = await t.loaded().catch(() => undefined);
   if (!loaded || loaded.some((m) => tagged(m.model) === tagged(need.model))) return [];
   const freeBytes = t.free ? await t.free().catch(() => undefined) : undefined;
@@ -318,6 +368,8 @@ export const pausedNote = (job: string, talk: string) => `Paused ${job}'s next s
 export function resetGpuPriority() {
   talks.clear();
   uses.clear();
+  fellToCpu.clear();
+  voiceRelease = undefined;
   unloadedAt.clear();
   decisions.length = 0;
   clock = () => Date.now();

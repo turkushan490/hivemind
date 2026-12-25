@@ -51,14 +51,16 @@ beforeEach(() => {
 });
 
 describe('H36.1: a full GPU answers from RAM', () => {
-  it('asks again with num_gpu 0 and says so on the block', async () => {
+  it('R188b: tries the GPU 3 more times first, then asks with num_gpu 0 and says so honestly', async () => {
     o.full = true;
+    ollamaMod.setGpuRetryTiming({ waits: [1, 1, 1] });
     const a = ollamaMod.ollamaAdapter({ id: 'ollama', kind: 'ollama', preset: 'ollama', baseUrl: 'http://gpu.test:11434' });
     const chunks = [];
     for await (const c of a.stream({ model: 'qwen3.5:9b', messages: [{ role: 'user', content: 'x' }] }, new AbortController().signal)) chunks.push(c);
-    expect(chunks).toContainEqual({ type: 'note', text: 'The GPU was full (ComfyUI?) — answered from RAM' });
+    ollamaMod.setGpuRetryTiming({});
+    expect(chunks).toContainEqual(expect.objectContaining({ type: 'note', text: expect.stringMatching(/^No graphics card had room for qwen3\.5:9b within 20 s/) }));
     expect(chunks).toContainEqual({ type: 'token', text: 'hi' });
-    expect(o.chats.map((c) => c.num_gpu)).toEqual([undefined, 0]);
+    expect(o.chats.map((c) => c.num_gpu)).toEqual([undefined, undefined, undefined, undefined, 0]);
     expect(ollamaMod.gpuFull('a 404')).toBe(false);
   });
 });

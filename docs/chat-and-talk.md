@@ -68,6 +68,17 @@ Ask the chat to find, run or change your workflows: *"run the weather workflow f
 - **Hidden workflows** only exist for an unlocked chat while unlock mode is on; never in a HiveBot chat.
 - **home** (Home Assistant): list devices and switch them, only in an unlocked chat and only for the admin. Locks, alarms and covers are asked first.
 
+## 3D models from a picture
+
+Ask for a 3D model of a figure, animal, character or anything with a natural shape (*"make a 3D model of a small dragon"*, *"turn picture 2 into an STL"*). The chat uses your ComfyUI to turn a picture into a real textured mesh with TRELLIS.2 (several pictures of the same thing from other sides: Pixal3D). Technical parts with exact sizes (a bracket, a box, a mount) are still built from blocks; the AI picks the right way.
+
+- **What is needed:** ComfyUI set in Settings → Chat → Pictures, with the TRELLIS.2 nodes and files: the TRELLIS.2 model, the DINOv3 vision model, the shape and texture VAEs and the birefnet background remover. HiveMind reads them from ComfyUI by file name. When something is missing, the chat just doesn't offer this, and nothing is downloaded.
+- **No picture?** The chat first makes one with its picture tool: one subject, whole, plain background, seen from the front at an angle. It's checked before the 3D step.
+- **What comes out:** a card with renders from several sides, the picture it was made from, a 3D view you can turn and paint on, and downloads as GLB (with colours) and STL. The STL is in millimetres, scaled to the height you asked for. With no height it's 100 mm, and the card says that's a guess.
+- **Printing:** code measures the mesh: whether it's closed, whether pieces hang in the air, and how much of it stands flat on the bed. The answer only says it's fit to print when those checks say so.
+- **Make it better:** *"improve it"* or *"give it longer ears"* makes a new try. A named change is first made in the picture, otherwise it tries again in good quality. A vision model compares the old and new versions with the picture. The new one is only kept when it is better; if not, the chat says so and the old version stays.
+- **Time:** a draft takes a few minutes on the graphics card, good quality longer. It waits its turn with pictures and can be stopped.
+
 ## Chat from other apps
 
 Every saved canvas is a chat model on the [OpenAI-compatible API](api.md). Send the whole conversation in `messages` and the canvas gets it as `{{history}}`. This works with Open WebUI, Home Assistant, phone apps and anything that speaks OpenAI.

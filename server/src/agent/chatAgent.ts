@@ -72,6 +72,8 @@ import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint,
 import { about3d, asksFile3d, asksOnly, astray3d, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
 import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/model3d.js';
+import { chatMesh3dTool, pictureCheckFor } from './mesh3dWire.js';
+import { mesh3dNote } from './mesh3dTool.js';
 import { INTENT_NAMES } from './intentNames.js';
 import { PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA } from './schemas.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
@@ -305,6 +307,8 @@ export interface ChatAgentDeps {
   }): Promise<unknown>;
   /** ComfyUI lets go of the GPU after a picture job. */
   releaseImages?(ownerId: string): Promise<void>;
+  /** R186: picture → 3D mesh (TRELLIS.2 / Pixal3D on the owner's ComfyUI). */
+  mesh3d?: import('./mesh3dWire.js').Mesh3dDep;
   /** Checkpoints and LoRAs with each LoRA's base family and trigger words (to pick the LoRA that fits a request). */
   imageCatalog?(ownerId: string, request: string, hidden?: boolean): Promise<{ checkpoints: string[]; unets?: string[]; clips?: string[]; vaes?: string[]; loras: import('./picturePlan.js').LoraEntry[] }>;
   /** Find a LoRA for a character/style on Civitai / Hugging Face and put it in ComfyUI (undefined: nothing fits). */
@@ -5489,6 +5493,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     let fixed3d = 0;
     let codeMarks3d = false;
     let autoScript3d = 0;
+    let withMesh3d = false;
     if (with3d) {
       // Only a model that can see looks at the preview (the picture checker/reader set in Settings, or a local vision
       // model); none: the tool says nobody looked.
@@ -5502,6 +5507,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
+      // R186: picture → 3D next to make_3d_model, only when the owner's ComfyUI has every node and file for it.
+      if (deps.mesh3d && !marks && (await deps.mesh3d.available(ownerId).catch(() => false))) {
+        withMesh3d = true;
+        tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_from_picture'), chatMesh3dTool({ dep: deps.mesh3d, ownerId, chat, chatPictures: () => chatPictures, ...(deps.makeImages && { makeImages: deps.makeImages }), ...(see3d && { lookAt: see3d }), checkPicture: pictureCheckFor(deps.pictureCheck, ownerId, chat, settings.pictureCheck ?? {}) })];
+      }
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     }
     // R147: the user's wishes (this message + the standing ones earlier in the chat) as data: every tool call is
@@ -5630,6 +5640,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           wishNote(wishGuard.wishes) +
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
           (with3d ? model3dNote(chat.id, { measures: measures3d }) : '') +
+          (withMesh3d ? mesh3dNote(chat.id) : '') +
           (marks ? (with3d ? marksBlock(marks, workText) : '\n\nThe user painted marks on a 3D model, but the 3D tool is not available here: say so plainly and describe the change in words.') : '') +
           (tools.length && !readOnly ? '\n\nWORK LIKE THIS: for work of three or more steps, first call todo with your steps; a single step needs no list. Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },

@@ -47,6 +47,24 @@ export interface Model3dCard {
   pieces?: Model3dPieces;
   /** R159: this version was made from painted marks: what code saw at each mark. */
   marks?: import('./model3dMarks.js').Model3dMarkResult[];
+  /** R186: made from a picture (TRELLIS.2 / Pixal3D on ComfyUI), not from a script: `script` is then its recipe (.json). */
+  mesh?: Model3dMeshInfo;
+}
+
+/** R186: a mesh made from a picture. */
+export interface Model3dMeshInfo {
+  /** The picture it was made from (a copy in the version's folder). */
+  picture: string;
+  /** Rendered views of the textured model (front first). */
+  views?: string[];
+  quality: 'draft' | 'good';
+  seed: number;
+  /** Several views of the same thing (Pixal3D) instead of one picture. */
+  multi?: boolean;
+  /** How much of the model stands flat on the printer bed (mm²). */
+  baseMm2?: number;
+  /** A change of an earlier version: what the vision model said when it compared them. */
+  compared?: string;
 }
 
 /** R172: is it in one piece? */

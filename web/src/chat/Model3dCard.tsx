@@ -11,6 +11,28 @@ import { fileUrl } from '../components/AnswerView';
 import { cardFacts, chatIdOfPath, webglAvailable } from './model3d';
 import { cardViewFile, open3d, useChatCards, versionsOf } from './model3dView';
 
+/** R186: a model made from a picture: the picture it was made from and the other sides, and how it was made. */
+function MeshStrip({ model, title, onOpenImage }: { model: Card; title: string; onOpenImage?: (path: string) => void }) {
+  const mesh = model.mesh!;
+  const others = (mesh.views ?? []).filter((p) => p !== model.preview).slice(0, 3);
+  const thumbs = [{ path: mesh.picture, label: 'The picture it was made from' }, ...others.map((p, i) => ({ path: p, label: `Another side (${i + 1})` }))];
+  return (
+    <div className="space-y-1" data-testid="model3d-mesh">
+      <div className="grid grid-cols-4 gap-1">
+        {thumbs.map((t) => (
+          <button key={t.path} className="overflow-hidden rounded border border-[#30363d] bg-black" onClick={() => onOpenImage?.(t.path)} title={t.label} aria-label={`${title}: ${t.label}`}>
+            <img src={fileUrl(t.path)} alt={t.label} loading="lazy" className="aspect-square w-full object-contain" />
+          </button>
+        ))}
+      </div>
+      <div className="px-0.5 text-[11px] text-slate-400">
+        🖼 Made from a picture{mesh.multi ? ' (several sides)' : ''} on ComfyUI, {mesh.quality === 'good' ? 'good quality' : 'draft quality'}. Ask to improve it: a new version is only kept when it looks better.
+      </div>
+      {mesh.compared && <div className="px-0.5 text-[11px] text-slate-400">⚖ Compared with the version before: {mesh.compared}</div>}
+    </div>
+  );
+}
+
 export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: boolean; onOpenImage?: (path: string) => void }) {
   const f = cardFacts(model);
   const webgl = useMemo(() => webglAvailable(), []);
@@ -26,10 +48,11 @@ export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: bo
   return (
     <div className="space-y-2 rounded-lg border border-[#30363d] bg-[#0d1117] p-2" data-testid="model3d-card">
       {model.preview && (
-        <button className="block w-full overflow-hidden rounded-md border border-[#30363d] bg-black" onClick={() => onOpenImage?.(model.preview!)} title={`${f.title}: four views`}>
-          <img src={fileUrl(model.preview)} alt={`${f.title}: front, side, top and 3D view`} loading="lazy" className="mx-auto aspect-square w-full max-w-md object-contain" />
+        <button className="block w-full overflow-hidden rounded-md border border-[#30363d] bg-black" onClick={() => onOpenImage?.(model.preview!)} title={model.mesh ? `${f.title}: front` : `${f.title}: four views`}>
+          <img src={fileUrl(model.preview)} alt={model.mesh ? `${f.title}: the 3D model from the front` : `${f.title}: front, side, top and 3D view`} loading="lazy" className="mx-auto aspect-square w-full max-w-md object-contain" />
         </button>
       )}
+      {model.mesh && <MeshStrip model={model} title={f.title} onOpenImage={onOpenImage} />}
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-0.5">
         <span className="min-w-0 break-words text-sm font-semibold text-slate-100">🧊 {f.title}</span>
         {f.size && <span className="text-sm tabular-nums text-slate-300">{f.size}</span>}

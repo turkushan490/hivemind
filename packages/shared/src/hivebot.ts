@@ -74,7 +74,8 @@ export interface HiveBotStoredMessage {
   /** The agent's steps (tools, files, pictures) as in a normal chat. */
   events?: ChatEvent[];
   /** Files, pictures, model, and what was said out loud. */
-  meta?: ChatTurnMessage['meta'] & { spoken?: string; mode?: 'talk' | 'agent' };
+  /** R187: a user message's pictures (data-folder paths) are kept in meta.images; files and 3D marks in meta.files / meta.marks. */
+  meta?: ChatTurnMessage['meta'] & { spoken?: string; mode?: 'talk' | 'agent'; images?: string[] };
   createdAt: number;
 }
 

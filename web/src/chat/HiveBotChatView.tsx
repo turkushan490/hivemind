@@ -1,16 +1,31 @@
-import type { ChatEvent, ChatTurnMessage } from '@hivemind/shared';
+import type { ChatEvent, ChatFile, ChatTurnMessage } from '@hivemind/shared';
+import { MARKS_DEFAULT_TEXT, marksChipLabel, turnUnfinished } from '@hivemind/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { fileUrl } from '../components/AnswerView';
 import { HIVEBOT_LOOK, type HiveBotChat, type HiveBotMessage } from '../pages/HiveBotChatList';
 import { ChatJobsPanel } from './ChatJobsPanel';
-import { answerSoFar, attachHiveBot, getHiveBotChat, sendHiveBotMessage, stopHiveBot } from './hivebotChatApi';
+import { HiveBotFiles } from './HiveBotFiles';
+import { answerSoFar, attachHiveBot, getHiveBotChat, sendHiveBotMessage, stopHiveBot, uploadHiveBotFile } from './hivebotChatApi';
 import { LiveNowBox } from './LiveStream';
+import { chatModels } from './model3d';
+import { Model3dHost } from './Model3dHost';
+import { clearPaint, setChatCards, setMarksDraft, useMarksDraft } from './model3dView';
 import { TurnView } from './TurnView';
 import { speech } from '../voice';
 import { ChatVoiceControls } from './talk/ChatVoiceControls';
 import { TalkView } from './talk/TalkView';
 import { useAutoRead, useReadAlong } from './talk/readAlong';
+
+/** R187: a picture picked on the PC as a data URL (sent along with the next message). */
+const asDataUrl = (f: File) =>
+  new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(new Error(`Could not read ${f.name}`));
+    r.readAsDataURL(f);
+  });
+const PICTURE = /^image\/(png|jpe?g|webp|gif)$/i;
 
 /**
  * R181 (C6): on the HiveBot page, what HiveBot is doing now in the open chat (the normal chat's live view) and the
@@ -98,6 +113,13 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
   const [now, setNow] = useState(Date.now());
   const [cantSend, setCantSend] = useState(false);
   const [picture, setPicture] = useState<string | null>(null);
+  // R187: pictures and files waiting to go with the next message, and the chat's files panel.
+  const [pics, setPics] = useState<string[]>([]);
+  const [upFiles, setUpFiles] = useState<ChatFile[]>([]);
+  const [showFiles, setShowFiles] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const marksDraft = useMarksDraft(chatId);
   const abort = useRef<(() => void) | null>(null);
   const running = useRef<string | undefined>(undefined);
   const bottom = useRef<HTMLDivElement>(null);
@@ -151,6 +173,36 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
     return () => clearInterval(t);
   }, [live]);
   useEffect(() => void bottom.current?.scrollIntoView({ block: 'end' }), [messages.length, live?.length]);
+  // R187: the 3D cards of this chat, for the 3D view (versions) and the files list.
+  useEffect(() => {
+    if (chatId) setChatCards(chatId, chatModels(messages));
+  }, [chatId, messages]);
+  useEffect(() => {
+    setPics([]);
+    setUpFiles([]);
+  }, [chatId]);
+
+  /** Pictures go along as pictures; other files are put in the chat's files first (a new chat: after its first message). */
+  const addFiles = async (list: FileList | null) => {
+    if (!list?.length) return;
+    setAdding(true);
+    try {
+      for (const f of [...list].slice(0, 8)) {
+        if (PICTURE.test(f.type)) {
+          const d = await asDataUrl(f);
+          setPics((p) => [...p, d].slice(0, 8));
+        } else if (chatId) {
+          const saved = await uploadHiveBotFile(chatId, f);
+          setUpFiles((u) => [...u, saved]);
+        } else setProblem('Send a first message, then add files (pictures can go along right away).');
+      }
+    } catch (e) {
+      setProblem((e as Error).message);
+    } finally {
+      setAdding(false);
+      if (picker.current) picker.current.value = '';
+    }
+  };
 
   // R184: read answers aloud (the 🔈 toggle, conversation mode) in the character's own voice; read_aloud plays once.
   const [autoRead, setAutoRead] = useAutoRead();
@@ -169,20 +221,35 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
   });
 
   const send = async (text: string, spoken = false) => {
-    const t = text.trim();
+    // Marks painted on a 3D model go along: their snapshot as the first picture, the default sentence when nothing is typed.
+    const draft = marksDraft;
+    const t = text.trim() || (draft ? MARKS_DEFAULT_TEXT : '') || (pics.length || upFiles.length ? 'Look at what I sent.' : '');
     if (!t || busy) return;
+    const along = { images: [...(draft ? [draft.snapshot] : []), ...pics], files: upFiles, ...(draft && { marks: draft.marks }) };
+    if (draft) {
+      setMarksDraft(null);
+      clearPaint(draft.marks.path);
+    }
+    setPics([]);
+    setUpFiles([]);
     setInput('');
     setBusy(true);
     setMine(t);
     setLive([]);
     let id = chatId;
     running.current = chatId;
-    const turn = sendHiveBotMessage(id ?? '', t, (ev) => {
-      // The stream starts with the chat it runs in (a new chat gets its id here, so Stop works at once).
-      const head = ev as unknown as { type: string; chatId?: string };
-      if (head.type === 'chat' && head.chatId) running.current = id = head.chatId;
-      setLive((l) => [...(l ?? []), ev]);
-    }, spoken);
+    const turn = sendHiveBotMessage(
+      id ?? '',
+      t,
+      (ev) => {
+        // The stream starts with the chat it runs in (a new chat gets its id here, so Stop works at once).
+        const head = ev as unknown as { type: string; chatId?: string };
+        if (head.type === 'chat' && head.chatId) running.current = id = head.chatId;
+        setLive((l) => [...(l ?? []), ev]);
+      },
+      along,
+      spoken,
+    );
     abort.current = turn.abort;
     try {
       await turn.done;
@@ -204,6 +271,10 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
   };
 
   const lastId = messages[messages.length - 1]?.id;
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+  /** R187: ↻ Try again sends the last message again; ▶ Continue asks it to go on (its history shows where it stopped). */
+  const retry = () => lastUser && void send(lastUser.text);
+  const unfinished = (m: HiveBotMessage) => !!turnUnfinished({ role: m.role, text: m.text, ...(m.meta && { meta: m.meta }), ...(m.events && { events: m.events }) }) || m.status === 'stopped' || m.status === 'error';
   const lock = chat ? (chat.guest ? { icon: '🔒', title: 'Locked: a guest talk' } : { icon: '🔓', title: 'Unlocked: your own HiveBot talk' }) : undefined;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2" data-testid="hivebot-chat-view">
@@ -220,8 +291,19 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
         )}
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-200">{chat?.title ?? (chatId ? '' : 'New HiveBot chat')}</h2>
         <span className="shrink-0 rounded bg-[#21262d] px-1.5 py-0.5 text-[11px] text-slate-400">HiveBot</span>
+        {chatId && chat && !chat.guest && (
+          <button type="button" className={`btn-ghost shrink-0 px-2 text-xs ${showFiles ? 'text-sky-300' : ''}`} onClick={() => setShowFiles((s) => !s)} aria-expanded={showFiles} title="Pictures, 3D models and files of this talk">
+            Files
+          </button>
+        )}
       </div>
       {problem && <p className="rounded-md border border-amber-700/50 bg-amber-900/20 px-2 py-1.5 text-xs text-amber-200">{problem}</p>}
+      {showFiles && chatId && (
+        <div className="max-h-48 overflow-y-auto rounded-lg border border-[#30363d] p-2">
+          <HiveBotFiles chatId={chatId} refresh={messages.length} onPicture={setPicture} />
+        </div>
+      )}
+      {chatId && <Model3dHost chatId={chatId} />}
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
         {!chatId && !mine && <p className="py-6 text-center text-xs text-slate-500">Type to start a new HiveBot chat. It is kept apart from your own chats.</p>}
         {messages.map((m) => {
@@ -235,9 +317,33 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
               )}
               {m.role === 'assistant' && (m.events?.length || m.meta || m.status === 'stopped' || m.status === 'error') && m.status !== 'running' ? (
                 // The agent's answers: the same view as the own chats (steps, pictures, files, question buttons, errors).
-                <TurnView own events={turnOf(m)} onAnswer={busy || m.id !== lastId ? undefined : (t) => void send(t)} onOpenImage={setPicture} speakVoice={m.character ?? ''} />
+                <TurnView
+                  own
+                  events={turnOf(m)}
+                  onAnswer={busy || m.id !== lastId ? undefined : (t) => void send(t)}
+                  onRetry={!busy && m.id === lastId && lastUser && !chat?.guest ? retry : undefined}
+                  onContinue={!busy && m.id === lastId && !chat?.guest && unfinished(m) ? () => void send('Go on where you stopped.') : undefined}
+                  onOpenImage={setPicture}
+                  speakVoice={m.character ?? ''}
+                />
               ) : (
-                <div className="whitespace-pre-wrap break-words">{m.text || (m.status === 'running' && !live ? 'Working on it…' : '')}</div>
+                <>
+                  {m.role === 'user' && (m.meta?.images?.length || m.meta?.files?.length) ? (
+                    <div className="mb-1 flex flex-wrap gap-1">
+                      {(m.meta.images ?? []).map((p) => (
+                        <button key={p} type="button" onClick={() => setPicture(p)} aria-label="Open the picture">
+                          <img src={fileUrl(p)} alt="" className="h-14 w-14 rounded object-cover" />
+                        </button>
+                      ))}
+                      {(m.meta.files ?? []).map((f) => (
+                        <a key={f.path} href={fileUrl(f.path)} target="_blank" rel="noreferrer" className="max-w-full truncate rounded bg-black/20 px-1.5 py-0.5 text-xs text-sky-200">
+                          📄 {f.name}
+                        </a>
+                      ))}
+                    </div>
+                  ) : null}
+                  <div className="whitespace-pre-wrap break-words">{m.text || (m.status === 'running' && !live ? 'Working on it…' : '')}</div>
+                </>
               )}
             </div>
           );
@@ -258,6 +364,34 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
         </button>
       )}
       {cantSend && <p className="text-xs text-amber-300">This HiveMind can show HiveBot chats here, but not answer in them yet (it needs the HiveBot agent update).</p>}
+      {(pics.length > 0 || upFiles.length > 0 || marksDraft) && (
+        <div className="flex flex-wrap gap-1 text-xs" data-testid="hivebot-along">
+          {marksDraft && (
+            <span className="flex max-w-full items-center gap-1 rounded-full bg-[#21262d] px-2 py-0.5 text-slate-200">
+              <span className="min-w-0 truncate">{marksChipLabel(marksDraft.marks)}</span>
+              <button type="button" className="text-slate-400 hover:text-red-400" aria-label="Remove the marks from this message (the paint stays on the model)" onClick={() => setMarksDraft(null)}>
+                ✕
+              </button>
+            </span>
+          )}
+          {pics.map((p, i) => (
+            <span key={`p${i}`} className="flex items-center gap-1 rounded-full bg-[#21262d] py-0.5 pl-0.5 pr-2">
+              <img src={p} alt="" className="h-6 w-6 rounded-full object-cover" />
+              <button type="button" className="text-slate-400 hover:text-red-400" aria-label="Remove this picture" onClick={() => setPics((l) => l.filter((_, k) => k !== i))}>
+                ✕
+              </button>
+            </span>
+          ))}
+          {upFiles.map((f) => (
+            <span key={f.path} className="flex max-w-full items-center gap-1 rounded-full bg-[#21262d] px-2 py-0.5 text-slate-200">
+              <span className="min-w-0 truncate">📄 {f.name}</span>
+              <button type="button" className="text-slate-400 hover:text-red-400" aria-label={`Don't send ${f.name}`} onClick={() => setUpFiles((l) => l.filter((x) => x.path !== f.path))}>
+                ✕
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <form
         className="flex items-end gap-2"
         onSubmit={(e) => {
@@ -265,6 +399,14 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
           void send(input);
         }}
       >
+        {!chat?.guest && (
+          <>
+            <input ref={picker} type="file" multiple className="hidden" onChange={(e) => void addFiles(e.target.files)} />
+            <button type="button" className="btn-ghost min-h-10 shrink-0 px-2 text-lg" onClick={() => picker.current?.click()} disabled={adding} aria-label="Add pictures or files to the message" title="Add pictures or files">
+              {adding ? '…' : '+'}
+            </button>
+          </>
+        )}
         <textarea
           className="input min-h-10 flex-1 resize-none text-sm"
           rows={phone ? 1 : 2}
@@ -287,7 +429,7 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
             Stop
           </button>
         ) : (
-          <button type="submit" className="btn min-h-10 px-3 text-sm" disabled={!input.trim()}>
+          <button type="submit" className="btn min-h-10 px-3 text-sm" disabled={!input.trim() && !pics.length && !upFiles.length && !marksDraft}>
             Send
           </button>
         )}

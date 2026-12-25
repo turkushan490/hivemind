@@ -20,7 +20,7 @@ Below, every block, grouped as in the block panel on the left of the canvas.
 |---|---|
 | **Question** (`input`) | Where the question comes in. Every canvas starts here. You can attach pictures, files and audio. |
 | **AI model** (`llm`) | Answers with one model. Gets the question, or the answers of the blocks wired into it. Has its own system prompt, temperature, context size, JSON mode and skills. |
-| **Agent** (`agent`) | A character that does a task itself, step by step, with tools: memory, search, project files, shell, browser, its own workflows and teammates. |
+| **Agent** (`agent`) | A character that does a task itself, step by step, with tools: memory, search, project files, shell, browser, its own workflows and teammates. *Tool set* **Everything the chat has** (the default in HiveBot's own workflows) hands the task to the chat agent in a HiveBot chat, with all of the chat's tools, so you can follow it there ([hivebot.md](hivebot.md#one-agent-for-all-of-hivebot)). |
 | **Review** (`review`) | Critiques and ranks the answers wired into it. Model names are hidden (Answer A, B, C), so no model is favoured. |
 | **Judge** (`judge`) | Merges all incoming answers and reviews into one final answer, and notes where the models disagreed. |
 | **Final answer** (`output`) | The result of the canvas: what Use mode, the API, HiveBot and Home Assistant get back. |

@@ -152,6 +152,8 @@ export interface NodeServices {
   workspaces?: WorkspaceServices;
   /** Agent askCharacter (H21): runs a canvas (id or name) with these vars and waits for its answer. */
   askCanvas?(o: { canvas: string; question: string; vars: Record<string, string>; signal?: AbortSignal }): Promise<string>;
+  /** R187: the chat agent does an Agent block's task in a HiveBot chat (services/hivebotAgentWork.ts); undefined = it may not. */
+  chatAgent?(o: { toolSet?: 'chat' | 'own'; task: string; character?: string; signal?: AbortSignal; onStep?: (note: string) => void }): Promise<string | undefined>;
   /** runWorkflow block (H12): start another canvas as a background job (shows in /api/robot/jobs). */
   runCanvas?(o: { canvas: string; question: string; priority?: number; title?: string; character?: string; vars?: Record<string, string>; timeLimitMin?: number }): Promise<{ jobId: string; runId: string; title: string }>;
   /** H37.1: the background jobs started from this run's job: look, wait, pause, resume, cancel. */

@@ -32,6 +32,7 @@ import {
   startAnswer,
   storedMessages,
   summaryOf,
+  type SentAlong,
 } from './hivebotChatStore.js';
 import type { HiveBotChat } from './hivebotChats.js';
 import { robotLocked } from './hivebotChats.js';
@@ -167,9 +168,13 @@ export interface MessageInput {
   character?: string;
   mode: 'talk' | 'agent' | 'auto';
   messageId?: string;
+  /** R187: pictures, chat files and 3D marks sent with the message (already checked by the route). */
+  along?: SentAlong;
   /** Events for this request's stream. */
   send: (e: HiveBotEvent) => void;
 }
+
+const hasAlong = (a: SentAlong | undefined) => !!(a && (a.images?.length || a.files?.length || a.marks));
 
 /** The text is a button of the last answer ("Yes, …", "Run …"): it goes to the agent that asked, however short it is. */
 export function pressedButton(chatId: string, text: string): boolean {
@@ -186,7 +191,8 @@ export async function hivebotMessage(m: MessageInput): Promise<void> {
   const { chat } = m;
   const lock = chat.lock;
   // A locked chat only talks; auto = talk for a small question, the agent for work.
-  const mode: 'talk' | 'agent' = lock === 'locked' ? 'talk' : m.mode === 'auto' ? (smallAsk(m.text) && !pressedButton(chat.id, m.text) ? 'talk' : 'agent') : m.mode;
+  // Something sent along (a picture, a file, 3D marks) is work for the agent: the talk model can't see it.
+  const mode: 'talk' | 'agent' = lock === 'locked' ? 'talk' : m.mode === 'auto' ? (smallAsk(m.text) && !pressedButton(chat.id, m.text) && !hasAlong(m.along) ? 'talk' : 'agent') : m.mode;
   const head = { type: 'chat', chatId: chat.id, title: chat.title, isNew: m.isNew, lock, mode } as const;
   if (m.messageId) {
     const seen = byMessageId(chat.id, m.messageId);
@@ -228,7 +234,7 @@ async function runTurn(m: MessageInput & { mode: 'talk' | 'agent'; lock: 'locked
   const { chat, caller } = m;
   const ownerId = caller.ownerId;
   const character = m.character || chat.character;
-  const userRow = addUserMessage(ownerId, chat.id, m.text, m.messageId);
+  const userRow = addUserMessage(ownerId, chat.id, m.text, m.messageId, m.lock === 'unlocked' ? m.along : undefined);
   const userStored = storedMessages(chat.id, 1).find((x) => x.id === userRow) ?? ({ id: userRow, role: 'user', text: m.text, createdAt: Date.now() } as HiveBotStoredMessage);
   const userMsg = asTurnMessage(userStored);
   const rowId = startAnswer(chat.id, character, m.messageId);

@@ -108,12 +108,20 @@ export function chatForMessage(
   return { chat: getChat(ownerId, id, { last: 1 })!.chat, isNew: true };
 }
 
-/** The user's message (PIN taken out). Returns its row id. */
-export function addUserMessage(ownerId: string, chatId: string, text: string, messageId: string | undefined): number {
+/** R187: what was sent along with a message: pictures, files of the chat's folder, marks painted on a 3D model. */
+export interface SentAlong {
+  images?: string[];
+  files?: NonNullable<HiveBotStoredMessage['meta']>['files'];
+  marks?: NonNullable<HiveBotStoredMessage['meta']>['marks'];
+}
+
+/** The user's message (PIN taken out), with what was sent along (R187). Returns its row id. */
+export function addUserMessage(ownerId: string, chatId: string, text: string, messageId: string | undefined, along?: SentAlong): number {
   const now = Date.now();
+  const meta = along && (along.images?.length || along.files?.length || along.marks) ? JSON.stringify({ ...(along.images?.length && { images: along.images }), ...(along.files?.length && { files: along.files }), ...(along.marks && { marks: along.marks }) }) : null;
   const r = db
-    .prepare("INSERT INTO hivebot_chat_messages (chat_id, role, text, turn_id, message_id, status, created_at) VALUES (?, 'user', ?, ?, ?, 'done', ?)")
-    .run(chatId, scrubPin(ownerId, text.slice(0, MAX_TEXT)), messageId ?? null, messageId ?? null, now);
+    .prepare("INSERT INTO hivebot_chat_messages (chat_id, role, text, turn_id, message_id, status, meta, created_at) VALUES (?, 'user', ?, ?, ?, 'done', ?, ?)")
+    .run(chatId, scrubPin(ownerId, text.slice(0, MAX_TEXT)), messageId ?? null, messageId ?? null, meta, now);
   db.prepare('UPDATE hivebot_chats SET updated_at = ? WHERE id = ?').run(now, chatId);
   return Number(r.lastInsertRowid);
 }
@@ -166,11 +174,14 @@ export function asTurnMessage(m: HiveBotStoredMessage): ChatTurnMessage & { even
   const meta = { ...(m.meta ?? {}) } as NonNullable<HiveBotStoredMessage['meta']>;
   delete meta.spoken;
   delete meta.mode;
+  const images = meta.images;
+  delete meta.images;
   if (m.status === 'stopped' && !meta.error) meta.error = 'It was stopped before it was done.';
   return {
     id: agentMessageId(m.id),
     role: m.role,
     text: m.text,
+    ...(images?.length && { images }),
     createdAt: new Date(m.createdAt).toISOString(),
     ...(Object.keys(meta).length && { meta }),
     ...(m.events?.length && { events: m.events }),

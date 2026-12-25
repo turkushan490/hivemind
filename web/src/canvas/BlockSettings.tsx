@@ -774,6 +774,17 @@ function KindSettings(p: Props) {
             <Label>Task</Label>
             <textarea className="input min-h-20 text-xs" placeholder="Empty: the text wired in. {{inputs}}, {{question}}, {{vars.x}} are filled in." value={p.config.prompt ?? ''} onChange={(e) => p.onChange({ prompt: e.target.value || undefined })} />
           </label>
+          <label className="block space-y-1">
+            <Label>Tool set</Label>
+            <Select className="input text-xs" value={p.config.agentToolSet ?? ''} onChange={(e) => p.onChange({ agentToolSet: (e.target.value || undefined) as NodeConfig['agentToolSet'] })}>
+              <option value="">Default (everything in HiveBot&apos;s own workflows, else the tools below)</option>
+              <option value="chat">Everything the chat has (files, sites, pictures, 3D, workflows…)</option>
+              <option value="own">Only the tools below</option>
+            </Select>
+            <p className="text-xs text-slate-500">
+              Everything: the chat agent does the task in a HiveBot chat, where you can follow it. Locked or guest talks, hidden workflows and limited tokens keep the tools below.
+            </p>
+          </label>
           <div className="space-y-1">
             <Label>Tools it may use</Label>
             <div className="flex flex-wrap gap-1">

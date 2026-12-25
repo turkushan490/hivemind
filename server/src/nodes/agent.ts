@@ -146,6 +146,11 @@ export const AGENT_NODE: NodeDefinition = {
     };
     const input = ctx.inputs.map((i) => i.text).join('\n\n');
     const task = (c.prompt?.trim() ? fill(c.prompt, ctx, input) : input || ctx.question).trim();
+    // R187: HiveBot's own agents (and blocks set to "everything the chat has") hand the task to the chat agent, in a HiveBot chat.
+    if (ctx.services.chatAgent) {
+      const done = await ctx.services.chatAgent({ ...(c.agentToolSet && { toolSet: c.agentToolSet }), task, ...(ctx.vars.character && { character: ctx.vars.character }), ...(ctx.signal && { signal: ctx.signal }), onStep: (n) => ctx.progress(n) });
+      if (done !== undefined) return done;
+    }
     const who = ctx.vars.character ? `You are ${ctx.vars.character}. ` : '';
     const system = [
       `${who}${c.system?.trim() ? fill(c.system, ctx, input) : 'You get a task and do it yourself with tools, one step at a time.'}`,

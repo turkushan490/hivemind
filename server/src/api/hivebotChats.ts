@@ -14,8 +14,13 @@ import {
   updateChat,
   type ChatKind,
 } from '../services/hivebotChats.js';
-import type { HiveBotEvent } from '@hivemind/shared';
-import { chatForMessage, chatOfMessageId, closeInterruptedHiveBotTurns, storedMessages } from '../services/hivebotChatStore.js';
+import { MARKS_DEFAULT_TEXT, type HiveBotEvent } from '@hivemind/shared';
+import { agentChatOf, chatForMessage, chatOfMessageId, closeInterruptedHiveBotTurns, storedMessages, type SentAlong } from '../services/hivebotChatStore.js';
+import { chatFolderSummary, deleteChatFolderFile, listChatFolder, removeChatFolder } from '../services/chatFolder.js';
+import { saveChatFile } from '../services/chatFiles.js';
+import { bodyMarks } from '../agent/model3dMarks.js';
+import { messageFiles, savePictures } from './chats.js';
+import type { HiveBotChat } from '../services/hivebotChats.js';
 import { cloudAllowed, followHiveBotTurn, hivebotMessage, runningRows, setCloudAllowed, stopHiveBotTurn, whereItStopped, type HiveBotCaller } from '../services/hivebotTurn.js';
 
 /**
@@ -61,6 +66,20 @@ function sse(reply: FastifyReply) {
   };
 }
 
+/**
+ * R187: pictures, files and 3D marks sent with a message into an unlocked HiveBot chat, checked as in the own chats.
+ * Pictures: data URLs or the owner's own files only (no links fetched by the server). Files: only this chat's folder.
+ */
+async function alongOf(req: FastifyRequest, chat: HiveBotChat, b: Body): Promise<SentAlong | undefined> {
+  if (chat.lock !== 'unlocked') return undefined;
+  const asChat = agentChatOf(chat);
+  const raw = Array.isArray(b.images) ? b.images.filter((x): x is string => typeof x === 'string' && !/^https?:/i.test(x)) : [];
+  const images = raw.length ? await savePictures(req.user!, asChat, raw) : [];
+  const files = messageFiles(req.user!, asChat, b.files);
+  const marks = bodyMarks(b.marks, chat.id);
+  return images.length || files.length || marks ? { ...(images.length && { images }), ...(files.length && { files }), ...(marks && { marks }) } : undefined;
+}
+
 function fail(reply: FastifyReply, e: unknown) {
   const code = (e as { statusCode?: number }).statusCode;
   if (!code) throw e;
@@ -79,11 +98,16 @@ export function hivebotChatRoutes(app: FastifyInstance) {
    * {device, kind, chatId?, character, text, mode: talk|agent|auto, guest?, locked?, messageId?}. The work goes on when
    * the client leaves; GET …/:id/live joins again. A locked caller only ever gets a locked chat, which only talks.
    */
-  app.post('/api/hivebot/chats/message', { preHandler: requireUser, bodyLimit: 64 * 1024 }, async (req, reply) => {
+  // R187: room for pictures sent along (as in the own chats: up to 8, each under 15 MB).
+  app.post('/api/hivebot/chats/message', { preHandler: requireUser, bodyLimit: 40 * 1024 * 1024 }, async (req, reply) => {
     const b = bodyOf(req);
     const device = deviceOf(req, b.device);
-    const text = typeof b.text === 'string' ? b.text.trim().slice(0, 20_000) : '';
+    let text = typeof b.text === 'string' ? b.text.trim().slice(0, 20_000) : '';
     if (!device) return reply.code(400).send({ error: 'Send { device } (which robot, app or tab this is)' });
+    const sendsAlong = (Array.isArray(b.images) && b.images.length > 0) || (Array.isArray(b.files) && b.files.length > 0) || (b.marks !== undefined && b.marks !== null);
+    // Marks alone: the same default sentence as the own chats (the user's own request, not an answer).
+    if (!text && b.marks) text = MARKS_DEFAULT_TEXT;
+    if (!text && sendsAlong) text = 'Look at what I sent.';
     if (!text) return reply.code(400).send({ error: 'Send { text }' });
     const mode = MODES.includes(b.mode as (typeof MODES)[number]) ? (b.mode as (typeof MODES)[number]) : 'auto';
     const kind: ChatKind = req.user!.scope?.robot ? 'robot' : KINDS.includes(b.kind as ChatKind) ? (b.kind as ChatKind) : 'pc';
@@ -100,9 +124,18 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     } catch (e) {
       return fail(reply, e);
     }
+    let along: SentAlong | undefined;
+    if (sendsAlong) {
+      if (target.chat.lock !== 'unlocked') return reply.code(403).send({ error: 'A locked guest talk can only talk: pictures and files are not taken' });
+      try {
+        along = await alongOf(req, target.chat, b);
+      } catch (e) {
+        return reply.code((e as { statusCode?: number }).statusCode ?? 400).send({ error: (e as Error).message });
+      }
+    }
     const out = sse(reply);
     try {
-      await hivebotMessage({ caller: callerOf(req, guest), chat: target.chat, isNew: target.isNew, text, character, mode, messageId, send: out.send });
+      await hivebotMessage({ caller: callerOf(req, guest), chat: target.chat, isNew: target.isNew, text, character, mode, messageId, ...(along && { along }), send: out.send });
     } catch (e) {
       out.send({ type: 'error', message: (e as Error).message });
     } finally {
@@ -248,7 +281,54 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     }
   });
 
-  app.delete('/api/hivebot/chats/:id', { preHandler: requireUser }, async (req, reply) =>
-    deleteChat(req.user!.id, (req.params as { id: string }).id) ? { ok: true } : reply.code(404).send({ error: 'No such HiveBot chat' }),
-  );
+  // R187: deleting a HiveBot chat removes its own files too (they were left behind); project files always stay.
+  app.delete('/api/hivebot/chats/:id', { preHandler: requireUser }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!deleteChat(req.user!.id, id)) return reply.code(404).send({ error: 'No such HiveBot chat' });
+    try {
+      removeChatFolder(id);
+    } catch {}
+    return { ok: true };
+  });
+
+  /**
+   * R187: a HiveBot chat's own files (pictures, 3D models, uploads), as the own chats' "Chat files". Only the owner on
+   * his own screen (tokens are refused by scope.ts), never a locked caller for an unlocked chat.
+   */
+  const ownChat = (req: FastifyRequest, reply: FastifyReply) => {
+    const got = getChat(req.user!.id, (req.params as { id: string }).id, { last: 1 });
+    if (!got) return void reply.code(404).send({ error: 'No such HiveBot chat' });
+    if (req.user!.scope) return void reply.code(403).send({ error: 'Only the owner can open the files of a HiveBot chat' });
+    if (!got.chat.guest && lockedOf(req, (req.query as Record<string, unknown> | undefined)?.locked)) return void reply.code(403).send({ error: LOCKED });
+    return got.chat;
+  };
+  app.get('/api/hivebot/chats/:id/files', { preHandler: requireUser }, async (req, reply) => {
+    const chat = ownChat(req, reply);
+    if (!chat) return reply;
+    return { files: listChatFolder(chat.id), ...chatFolderSummary(chat.id) };
+  });
+  app.delete('/api/hivebot/chats/:id/files', { preHandler: requireUser }, async (req, reply) => {
+    const chat = ownChat(req, reply);
+    if (!chat) return reply;
+    try {
+      deleteChatFolderFile(chat.id, String((req.query as { path?: string }).path ?? ''));
+    } catch (e) {
+      return reply.code((e as { statusCode?: number }).statusCode ?? 400).send({ error: (e as Error).message });
+    }
+    return { ok: true, ...chatFolderSummary(chat.id) };
+  });
+  /** One file from the PC for the next message ({name, data: base64}); a guest talk takes none. */
+  app.post('/api/hivebot/chats/:id/files', { preHandler: requireUser, bodyLimit: 40 * 1024 * 1024 }, async (req, reply) => {
+    const chat = ownChat(req, reply);
+    if (!chat) return reply;
+    if (chat.lock !== 'unlocked') return reply.code(403).send({ error: 'A locked guest talk can only talk: files are not taken' });
+    const b = bodyOf(req);
+    const b64 = String(b.data ?? '').replace(/^data:[^,]*,/, '');
+    if (!b64) return reply.code(400).send({ error: 'Send the file as {name, data} (base64)' });
+    try {
+      return saveChatFile(req.user!.id, agentChatOf(chat), String(b.name ?? 'file'), Buffer.from(b64, 'base64'));
+    } catch (e) {
+      return reply.code((e as { statusCode?: number }).statusCode ?? 400).send({ error: (e as Error).message });
+    }
+  });
 }

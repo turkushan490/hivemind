@@ -164,6 +164,9 @@ export interface NodeConfig {
   /** Agent (H21): the tools it may use, at most this many steps (default 12) and minutes (default 20), the canvas that
    * answers askCharacter (default "hivebot", with vars.character = the teammate), and the steps under the answer. */
   agentTools?: string[];
+  /** R187 Agent: "chat" = everything the chat has (the chat agent does the task in a HiveBot chat, so it can be seen
+   * there); "own" = only agentTools. Unset: "chat" in HiveBot's own character workflows, else "own". */
+  agentToolSet?: 'chat' | 'own';
   /** Agent: the only memory files its writeMemory may write (one per line; "folder/" = everything in it). Empty: any. */
   agentWritePaths?: string;
   maxSteps?: number;

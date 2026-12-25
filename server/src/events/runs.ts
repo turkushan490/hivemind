@@ -516,6 +516,11 @@ export function startRun(opts: {
         readFile: (path) => readOwnFile(fileUser, path, { run: true }),
         lanAllowed: fileUser.role === 'admin',
         training: opts.training,
+        // R187: HiveBot's agents do their work with the chat agent, in a HiveBot chat (lock checks in hivebotAgentWork.ts).
+        chatAgent: (o) =>
+          import('../services/hivebotAgentWork.js').then((m) =>
+            m.agentBlockWork({ ...o, ownerId: opts.ownerId, ...(opts.user?.scope?.robot && { robotId: opts.user.scope.robot }), limitedToken: !!opts.user?.scope, canvasId: opts.canvasId, hidden: !!run.hidden, vars: opts.vars ?? {} }),
+          ),
         // Projects: the runner's own. Not for limited API tokens, except a robot's own token — the robot starts its
         // own project jobs (build/fix a HiveMind project by voice) when the PC app is off (H7).
         ...((!opts.user?.scope || opts.user.scope.robot) && { projects: projectServicesFor(fileUser, { id, source: canvasName ? `Run: ${canvasName}` : `Run: ${source}` }) }),

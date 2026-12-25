@@ -20,6 +20,7 @@ import { colibriRoutes } from './api/colibri.js';
 import { engineRoutes } from './api/engines.js';
 import { robotRoutes } from './api/robots.js';
 import { hivebotChatRoutes } from './api/hivebotChats.js';
+import { hivebotToolRoutes } from './api/hivebotTools.js';
 import { chatJobRoutes } from './api/chatJobs.js';
 import { exportRoutes } from './api/exports.js';
 import { fileRoutes } from './api/files.js';
@@ -184,6 +185,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   engineRoutes(app);
   robotRoutes(app);
   hivebotChatRoutes(app);
+  hivebotToolRoutes(app); // R190: tools per HiveBot character
   chatJobRoutes(app); // R181: the workflow jobs a chat started
   t3Routes(app);
   chatsRoutes(app);

@@ -31,10 +31,34 @@ const PICTURE = /^image\/(png|jpe?g|webp|gif)$/i;
  * R181 (C6): on the HiveBot page, what HiveBot is doing now in the open chat (the normal chat's live view) and the
  * workflow jobs it started. Joins the chat's live answer again whenever it ends; nothing to show: nothing is drawn.
  */
-export function HiveBotLiveWork({ chatId, onDone }: { chatId: string; onDone?: () => void }) {
+/**
+ * R190 (§9): who answers now in a live HiveBot answer: the newest `speak` line or `chat` head that names a character
+ * (a hand-over to another character halfway shows the new one).
+ */
+export function liveCharacter(events: readonly { type: string }[] | null | undefined): string | undefined {
+  if (!events) return undefined;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i] as { type: string; character?: unknown };
+    if ((e.type === 'speak' || e.type === 'chat') && typeof e.character === 'string' && e.character) return e.character;
+  }
+  return undefined;
+}
+
+export function HiveBotLiveWork({ chatId, onDone, onLive }: {
+  chatId: string;
+  onDone?: () => void;
+  /** R190 (§9): work runs in this chat (and who answers), so the HiveBot page keeps the right face moving. */
+  onLive?: (s: { working: boolean; character?: string }) => void;
+}) {
   const [live, setLive] = useState<ChatEvent[] | null>(null);
   const [now, setNow] = useState(Date.now());
   const [round, setRound] = useState(0);
+  const who = liveCharacter(live as { type: string }[] | null);
+  const working = !!live;
+  useEffect(() => {
+    onLive?.({ working, ...(who && { character: who }) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [working, who]);
   useEffect(() => {
     let gone = false;
     let started = false;
@@ -373,6 +397,11 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
         {mine && <div className="ml-auto max-w-[85%] rounded-lg bg-[#1f2a44] px-3 py-2 text-sm text-slate-100">{mine}</div>}
         {live && (
           <div className="space-y-2" data-testid="hivebot-live">
+            {liveCharacter(live as { type: string }[]) && (
+              <div className="text-xs font-semibold" style={{ color: HIVEBOT_LOOK[liveCharacter(live as { type: string }[])!]?.color ?? '#94a3b8' }}>
+                {HIVEBOT_LOOK[liveCharacter(live as { type: string }[])!]?.title ?? liveCharacter(live as { type: string }[])} is answering
+              </div>
+            )}
             <LiveNowBox events={live} now={now} />
             <TurnView own live events={live.filter((e) => !NOT_CHAT.has(e.type))} onOpenImage={setPicture} />
           </div>
@@ -457,6 +486,78 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
         )}
       </form>
     </div>
+  );
+}
+
+interface ToolView {
+  groups: { id: string; label: string; hint: string }[];
+  characters: { name: string; groups: string[]; defaults: string[]; custom: boolean }[];
+}
+
+/**
+ * R190 (§5): per character, the kinds of tools it may use in HiveBot chats (the server enforces it). A character with
+ * fewer tools hands a bigger request to one that has them, in the same chat.
+ */
+export function HiveBotToolSettings() {
+  const [v, setV] = useState<ToolView | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    void api<ToolView>('/api/hivebot/tools', { quiet: true })
+      .then(setV)
+      .catch(() => setProblem('These settings could not be loaded. Only the owner can see them, signed in on their own screen.'));
+  }, []);
+  const save = async (body: { character: string; groups?: string[]; reset?: boolean }) => {
+    try {
+      setV(await api<ToolView>('/api/hivebot/tools', { method: 'PUT', body }));
+      setProblem(null);
+    } catch (e) {
+      setProblem((e as Error).message);
+    }
+  };
+  return (
+    <details className="w-full rounded-lg border border-[#30363d] p-3 text-sm" data-testid="hivebot-tool-settings">
+      <summary className="cursor-pointer text-slate-200">What each character may do</summary>
+      <p className="mt-2 text-xs text-slate-400">
+        Tick what a character may use when it works in a HiveBot chat. HiveMind checks it on every step, not only in the prompt. When a request needs something a character may not do, it says so and hands the
+        request to a character that may, in the same chat. Locked chats only talk, and the vault is never used, whatever is ticked here.
+      </p>
+      {problem && <p className="mt-2 text-xs text-amber-300">{problem}</p>}
+      {v && (
+        <div className="mt-3 space-y-3">
+          {v.characters.map((c) => {
+            const look = HIVEBOT_LOOK[c.name];
+            const all = v.groups.every((g) => c.groups.includes(g.id));
+            return (
+              <fieldset key={c.name} className="rounded-md border border-[#21262d] p-2">
+                <legend className="flex flex-wrap items-center gap-2 px-1">
+                  <span className="text-xs font-semibold" style={{ color: look?.color ?? '#94a3b8' }}>
+                    {look?.title ?? c.name.charAt(0).toUpperCase() + c.name.slice(1)}
+                  </span>
+                  <span className="text-[11px] text-slate-500">{all ? 'everything' : `${c.groups.length} of ${v.groups.length}`}{c.custom ? '' : ' (default)'}</span>
+                  {c.custom && (
+                    <button type="button" className="text-[11px] text-sky-300 hover:underline" onClick={() => void save({ character: c.name, reset: true })}>
+                      Back to default
+                    </button>
+                  )}
+                </legend>
+                <div className="flex flex-wrap gap-x-4 gap-y-1">
+                  {v.groups.map((g) => (
+                    <label key={g.id} className="flex min-h-8 items-center gap-1.5 text-xs text-slate-300" title={g.hint}>
+                      <input
+                        type="checkbox"
+                        checked={c.groups.includes(g.id)}
+                        onChange={(e) => void save({ character: c.name, groups: e.target.checked ? [...c.groups, g.id] : c.groups.filter((x) => x !== g.id) })}
+                      />
+                      {g.label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            );
+          })}
+        </div>
+      )}
+    </details>
   );
 }
 

@@ -5,7 +5,7 @@ import { toast } from '../notify';
 import { useStored } from '../stored';
 import { transcribe } from '../voice';
 import { HIVEBOT_LOOK, HiveBotChatList, type HiveBotChat, type HiveBotMessage } from './HiveBotChatList';
-import { HiveBotCloudSwitch, HiveBotLiveWork } from '../chat/HiveBotChatView';
+import { HiveBotCloudSwitch, HiveBotLiveWork, HiveBotToolSettings } from '../chat/HiveBotChatView';
 import {
   audioContext,
   contextRunning,
@@ -76,6 +76,8 @@ export function HiveBotPage({ active }: { active: boolean }) {
   const [chatId, setChatId] = useState<string | undefined>();
   const [listOpen, setListOpen] = useState(false);
   const [listKey, setListKey] = useState(0);
+  // R190 (§9): work runs in the open chat (also started on the robot), and who answers it now.
+  const [work, setWork] = useState<{ working: boolean; character?: string }>({ working: false });
   const session = useRef(sessionId());
   const abort = useRef<AbortController | null>(null);
   const busy = useRef(false);
@@ -600,7 +602,12 @@ export function HiveBotPage({ active }: { active: boolean }) {
     };
   });
 
-  const look = LOOK[character] ?? { color: '#94a3b8', title: character };
+  // R190 (§9): the face of whoever answers now: the open chat's live answer names it (also after a switch halfway).
+  const working = work.working && !!chatId;
+  const face = (working && work.character) || character;
+  const look = LOOK[face] ?? { color: '#94a3b8', title: face };
+  // The face keeps moving while work runs in the chat, not only while it talks.
+  const busyFace = mode === 'thinking' || (working && mode !== 'speaking' && mode !== 'hearing');
   // Running orbs, plus finished ones of the last 10 minutes (old failures don't pile up).
   const shownJobs = jobs
     .filter((j) => !FINISHED.has(j.status) || Date.now() - Date.parse(j.finishedAt ?? j.createdAt ?? '') < 10 * 60_000)
@@ -655,7 +662,7 @@ export function HiveBotPage({ active }: { active: boolean }) {
           style={{ background: `radial-gradient(circle, ${look.color}55 0%, ${look.color}11 60%, transparent 70%)`, transform: `scale(${1 + Math.min(0.35, level * 0.5)})` }}
         />
         <div
-          className={`relative flex h-44 w-44 items-center justify-center rounded-full border-4 ${mode === 'thinking' ? 'animate-pulse' : ''}`}
+          className={`relative flex h-44 w-44 items-center justify-center rounded-full border-4 ${busyFace ? 'animate-pulse' : ''}`}
           style={{ borderColor: look.color, boxShadow: `0 0 ${20 + level * 60}px ${look.color}` }}
         >
           <div className="flex gap-6">
@@ -669,7 +676,7 @@ export function HiveBotPage({ active }: { active: boolean }) {
         <div className="text-2xl font-semibold" style={{ color: look.color }}>
           {look.title}
         </div>
-        <div className="mt-1 text-xs tracking-widest text-slate-400">{MODE_TEXT[shownMode]}</div>
+        <div className="mt-1 text-xs tracking-widest text-slate-400">{working && shownMode !== 'speaking' && shownMode !== 'hearing' ? `WORKING ON IT · ${MODE_TEXT[shownMode]}` : MODE_TEXT[shownMode]}</div>
         {mode === 'hearing' && <div className="mt-1 text-xs text-slate-500">tap the face to send</div>}
       </div>
 
@@ -843,6 +850,7 @@ export function HiveBotPage({ active }: { active: boolean }) {
         </label>
         <HiveBotCloudSwitch />
       </div>
+      {!guest && <HiveBotToolSettings />}
 
       <div className="w-full space-y-2">
         {log.slice(-60).map((l, i) => (
@@ -862,7 +870,7 @@ export function HiveBotPage({ active }: { active: boolean }) {
           <div className="w-full text-xs text-slate-400" title={guest ? 'Locked: a guest talk' : 'Unlocked: your own HiveBot talk'}>
             {guest ? '🔒 Locked chat' : '🔓 Unlocked chat'}
           </div>
-          <HiveBotLiveWork chatId={chatId} onDone={() => setListKey((k) => k + 1)} />
+          <HiveBotLiveWork chatId={chatId} onDone={() => setListKey((k) => k + 1)} onLive={setWork} />
         </>
       )}
       <p className="text-center text-xs text-slate-500">

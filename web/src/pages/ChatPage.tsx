@@ -962,7 +962,7 @@ export function ChatPage({ active }: { active: boolean }) {
 
   // ---- Left: chats + trash ----
   const left = (
-    <aside className={`${phone ? 'fixed inset-0 z-40 bg-[#0d1117] p-3' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`}>
+    <aside className={`${phone ? 'fixed inset-0 z-40 bg-[#0d1117] p-3 pb-[calc(4.5rem+env(safe-area-inset-bottom))]' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`}>
       <div className="flex items-center gap-2">
         <div className="relative flex-1" ref={newMenu}>
           <button className="btn w-full text-sm" onClick={() => setNewOpen((o) => !o)}>
@@ -1249,7 +1249,7 @@ export function ChatPage({ active }: { active: boolean }) {
   // R181: the HiveBot chats in the same page: their own list (search, character, lock mark, guests) and chat view.
   if (listMode === 'hivebot') {
     const hbLeft = (
-      <aside className={`${phone ? 'fixed inset-0 z-40 bg-[#0d1117] p-3' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`}>
+      <aside className={`${phone ? 'fixed inset-0 z-40 bg-[#0d1117] p-3 pb-[calc(4.5rem+env(safe-area-inset-bottom))]' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`}>
         <div className="min-h-0 flex-1">
           <HiveBotChatList
             device={CHAT_PAGE_DEVICE}

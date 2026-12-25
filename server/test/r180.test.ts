@@ -160,6 +160,28 @@ describe('C1/C5: the agent in an unlocked chat', () => {
     expect(got.messages.at(-1)).toMatchObject({ role: 'assistant', status: 'done' });
     expect(got.messages.at(-1).meta.mode).toBe('agent');
   });
+  it('a pressed button of the last answer goes to the agent, however short; the same words without a button are small talk', async () => {
+    useFake(fake(() => 'Fine.'));
+    const id = chatOf((await send({ text: 'Is it cold?', device: 'pc-button' })).ev).chatId;
+    const say = async () => chatOf((await send({ text: 'Yes, lamp', mode: 'auto', chatId: id, device: 'pc-button' })).ev).mode;
+    expect(await say()).toBe('talk');
+    const ask = JSON.stringify([{ type: 'ask', question: 'Turn on the lamp?', buttons: ['Yes, lamp', 'No'] }]);
+    db.prepare("UPDATE hivebot_chat_messages SET events = ? WHERE id = (SELECT MAX(id) FROM hivebot_chat_messages WHERE chat_id = ? AND role = 'assistant')").run(ask, id);
+    expect(await say()).toBe('agent');
+  });
+  it('gets the workflow tools as a HiveBot chat, with the live lock', async () => {
+    const f = fake((req) => (req.tools?.length ? 'Here they are.' : 'On it.'));
+    const { chatTools } = await import('../src/agent/chatTools.js');
+    let live: (() => boolean) | undefined;
+    const base = f.deps;
+    f.deps = () => ({ ...base(), tools: (x) => ((live = x.hivebotUnlocked), chatTools({ ...x, user: db.prepare('SELECT * FROM users WHERE id = ?').get(x.ownerId) as never })) });
+    useFake(f);
+    await send({ text: 'which workflows do I have, list them all and tell me what each of them does', mode: 'agent', device: 'pc-wf' });
+    expect(live?.()).toBe(true);
+    const names = f.reqs.flatMap((r) => (r.req.tools ?? []).map((t) => t.function.name));
+    expect(names).toContain('list_workflows');
+    expect(names.some((n) => /^vault_|ask_secret|ssh_run/.test(n))).toBe(false);
+  });
 });
 
 describe('robot tokens, app tokens and locks', () => {

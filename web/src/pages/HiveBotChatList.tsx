@@ -1,3 +1,4 @@
+import type { ChatEvent, ChatTurnMessage } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 
@@ -25,6 +26,10 @@ export interface HiveBotMessage {
   character?: string;
   text: string;
   createdAt: number;
+  /** R180: the agent's answers. */
+  status?: 'done' | 'running' | 'stopped' | 'error';
+  events?: ChatEvent[];
+  meta?: ChatTurnMessage['meta'];
 }
 
 /** The characters' colours and names (the HiveBot page and the HiveBot list on the Chat page). */

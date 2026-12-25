@@ -171,6 +171,13 @@ export interface MessageInput {
   send: (e: HiveBotEvent) => void;
 }
 
+/** The text is a button of the last answer ("Yes, …", "Run …"): it goes to the agent that asked, however short it is. */
+export function pressedButton(chatId: string, text: string): boolean {
+  const last = storedMessages(chatId, 3).filter((x) => x.role === 'assistant' && x.status !== 'running').pop();
+  const buttons = [...(last?.meta?.buttons ?? []), ...(last?.events ?? []).flatMap((e) => (e.type === 'ask' ? e.buttons : []))];
+  return buttons.includes(text.trim());
+}
+
 /**
  * Runs one message in a HiveBot chat; resolves when its answer is saved. A retry of a messageId already seen sends
  * what it got then (repeat: done) or follows the running answer (repeat: running). A message while an answer runs waits.
@@ -179,7 +186,7 @@ export async function hivebotMessage(m: MessageInput): Promise<void> {
   const { chat } = m;
   const lock = chat.lock;
   // A locked chat only talks; auto = talk for a small question, the agent for work.
-  const mode: 'talk' | 'agent' = lock === 'locked' ? 'talk' : m.mode === 'auto' ? (smallAsk(m.text) ? 'talk' : 'agent') : m.mode;
+  const mode: 'talk' | 'agent' = lock === 'locked' ? 'talk' : m.mode === 'auto' ? (smallAsk(m.text) && !pressedButton(chat.id, m.text) ? 'talk' : 'agent') : m.mode;
   const head = { type: 'chat', chatId: chat.id, title: chat.title, isNew: m.isNew, lock, mode } as const;
   if (m.messageId) {
     const seen = byMessageId(chat.id, m.messageId);

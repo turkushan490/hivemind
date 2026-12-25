@@ -1,10 +1,12 @@
-import type { ChatEvent } from '@hivemind/shared';
+import type { ChatEvent, ChatTurnMessage } from '@hivemind/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { fileUrl } from '../components/AnswerView';
 import { HIVEBOT_LOOK, type HiveBotChat, type HiveBotMessage } from '../pages/HiveBotChatList';
 import { ChatJobsPanel } from './ChatJobsPanel';
 import { answerSoFar, attachHiveBot, getHiveBotChat, sendHiveBotMessage, stopHiveBot } from './hivebotChatApi';
 import { LiveNowBox } from './LiveStream';
+import { TurnView } from './TurnView';
 
 /**
  * R181 (C6): on the HiveBot page, what HiveBot is doing now in the open chat (the normal chat's live view) and the
@@ -59,6 +61,15 @@ export function HiveBotLiveWork({ chatId, onDone }: { chatId: string; onDone?: (
   );
 }
 
+/** Events of a HiveBot stream that the normal answer view doesn't know. */
+const NOT_CHAT = new Set<string>(['chat', 'queued', 'speak', 'user']);
+
+/** A stored answer as the events the normal answer view draws. */
+function turnOf(m: HiveBotMessage): ChatEvent[] {
+  const message = { id: String(m.id), role: 'assistant', text: m.text, createdAt: new Date(m.createdAt).toISOString(), ...(m.meta && { meta: m.meta }) } as ChatTurnMessage;
+  return [...(m.events ?? []).filter((e) => !NOT_CHAT.has(e.type)), { type: 'done', message }];
+}
+
 /**
  * R181: a HiveBot chat inside the Chat page (and the live work on the HiveBot page, C6): read it, follow what HiveBot is
  * doing now (also when it was started by voice on the robot), and go on typing. Who answered stays on each answer.
@@ -82,6 +93,7 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
   const [input, setInput] = useState('');
   const [now, setNow] = useState(Date.now());
   const [cantSend, setCantSend] = useState(false);
+  const [picture, setPicture] = useState<string | null>(null);
   const abort = useRef<(() => void) | null>(null);
   const running = useRef<string | undefined>(undefined);
   const bottom = useRef<HTMLDivElement>(null);
@@ -134,7 +146,7 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, [live]);
-  useEffect(() => bottom.current?.scrollIntoView({ block: 'end' }), [messages.length, live?.length]);
+  useEffect(() => void bottom.current?.scrollIntoView({ block: 'end' }), [messages.length, live?.length]);
 
   const send = async (text: string) => {
     const t = text.trim();
@@ -171,8 +183,7 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
     if (id) void stopHiveBot(id).catch(() => undefined);
   };
 
-  const ask = live ? [...live].reverse().find((e): e is Extract<ChatEvent, { type: 'ask' }> => e.type === 'ask') : undefined;
-  const writing = live ? answerSoFar(live) : '';
+  const lastId = messages[messages.length - 1]?.id;
   const lock = chat ? (chat.guest ? { icon: '🔒', title: 'Locked: a guest talk' } : { icon: '🔓', title: 'Unlocked: your own HiveBot talk' }) : undefined;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2" data-testid="hivebot-chat-view">
@@ -202,7 +213,12 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
                   {who?.title ?? m.character ?? 'HiveBot'}
                 </div>
               )}
-              <div className="whitespace-pre-wrap break-words">{m.text}</div>
+              {m.role === 'assistant' && (m.events?.length || m.meta || m.status === 'stopped' || m.status === 'error') && m.status !== 'running' ? (
+                // The agent's answers: the same view as the own chats (steps, pictures, files, question buttons, errors).
+                <TurnView own events={turnOf(m)} onAnswer={busy || m.id !== lastId ? undefined : (t) => void send(t)} onOpenImage={setPicture} />
+              ) : (
+                <div className="whitespace-pre-wrap break-words">{m.text || (m.status === 'running' && !live ? 'Working on it…' : '')}</div>
+              )}
             </div>
           );
         })}
@@ -210,21 +226,17 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
         {live && (
           <div className="space-y-2" data-testid="hivebot-live">
             <LiveNowBox events={live} now={now} />
-            {writing && <div className="whitespace-pre-wrap break-words text-sm text-slate-200">{writing}</div>}
-            {ask && (
-              <div className="flex flex-wrap gap-1">
-                {ask.buttons.map((b) => (
-                  <button key={b} type="button" className="btn px-2 py-1 text-xs" disabled={busy} onClick={() => void send(b)}>
-                    {b}
-                  </button>
-                ))}
-              </div>
-            )}
+            <TurnView own live events={live.filter((e) => !NOT_CHAT.has(e.type))} onOpenImage={setPicture} />
           </div>
         )}
         {chatId && <ChatJobsPanel kind="hivebot" chatId={chatId} />}
         <div ref={bottom} />
       </div>
+      {picture && (
+        <button type="button" className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-6" onClick={() => setPicture(null)} aria-label="Close the picture">
+          <img src={/^https?:/.test(picture) ? picture : fileUrl(picture)} alt="" className="max-h-full max-w-full object-contain" />
+        </button>
+      )}
       {cantSend && <p className="text-xs text-amber-300">This HiveMind can show HiveBot chats here, but not answer in them yet (it needs the HiveBot agent update).</p>}
       <form
         className="flex items-end gap-2"

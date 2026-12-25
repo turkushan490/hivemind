@@ -23,6 +23,8 @@ import type { User } from '../api/auth.js';
 import { allowedFor } from '../services/access.js';
 import { allowedModelsOf, colibriGpuHost, GPU_MARGIN, gpuFreerFor, resolverFor, usableRows } from '../api/providers.js';
 import { holdHost, holdHostShared, hostBusy, hostHolder, hostWaitingFor } from '../engine/run.js';
+import { currentGpuClass, gpuPriority, makeRoom, ollamaCard } from '../services/gpuPriority.js';
+import { isDeskModel } from '../providers/ollama.js';
 import { splitModelId } from '../services/v1Models.js';
 import { gpuLabel, routerStatus } from '../services/routerStatus.js';
 import { gpuCards, gpuGoneWhy, noteGpuGone, smiText, turnNotice, type GpuTurnNotice } from '../services/gpuHealth.js';
@@ -135,7 +137,7 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
     const lane = await freeLane(user, provider, split.model);
     if (lane) {
       const key = `${provider.hostKey}#${lane.uuid}`;
-      const releaseLane = await holdHost(key, { signal, label: 'Chat', model: `chat:${modelId}` });
+      const releaseLane = await holdHost(key, { signal, label: 'Chat', model: `chat:${modelId}`, priority: gpuPriority({ cls: currentGpuClass() ?? 'watched' }) });
       try {
         yield { type: 'note', text: `${hostHolder(provider.hostKey) ?? 'Another job'} is using the main GPU — running on the ${lane.name} instead` };
         yield* run({ ...req, model: split.model, route: lane.uuid }, signal);
@@ -150,9 +152,12 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
   // later frees it again, so the two never fight over the memory.
   const busy = hostBusy(provider.hostKey) ? (hostHolder(provider.hostKey) ?? 'another job') : undefined;
   if (busy) yield { type: 'note', text: `Waiting for the GPU — ${busy} is using it…` };
-  const release = await holdHost(provider.hostKey, { signal, label: 'Chat', model: `chat:${modelId}` });
+  // R188: a conversation goes first (then a chat someone watches, then background work), and idle models make room for it.
+  const release = await holdHost(provider.hostKey, { signal, label: 'Chat', model: `chat:${modelId}`, priority: gpuPriority({ cls: currentGpuClass() ?? 'watched' }) });
   try {
     const bytes = (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes;
+    const card = ollamaCard(provider, (m) => isDeskModel(m.split('/').pop()!));
+    if (card) for (const text of await makeRoom(card, { model: split.model, ...(bytes && { bytes }) }, currentGpuClass() ?? 'watched').catch(() => [])) yield { type: 'note', text };
     await gpuFreerFor(user)(provider.hostKey, split.providerId, { model: split.model, ...(bytes && { bytes }) }).catch(() => {});
     yield* run({ ...req, model: split.model }, signal);
   } finally {

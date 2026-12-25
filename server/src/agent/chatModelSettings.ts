@@ -4,6 +4,7 @@
 import type { ChatLevel, ChatModelSettings } from '@hivemind/shared';
 import { db } from '../db/index.js';
 import { DEFAULT_SUPERVISOR, normalizeSupervisor } from './supervisor.js';
+import { DEFAULT_GPU_PRIORITY, normalizeGpuPriority, type GpuPrioritySettings } from '../services/gpuPriority.js';
 
 const LEVELS: ChatLevel[] = ['easy', 'normal', 'hard'];
 
@@ -64,6 +65,7 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
   supervisor: DEFAULT_SUPERVISOR,
   gpuMove: true,
   liveToolCalls: true,
+  gpuPriority: { ...DEFAULT_GPU_PRIORITY },
 };
 
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim().slice(0, 300) : '');
@@ -113,6 +115,7 @@ export function normalizeChatModelSettings(raw: unknown, base: ChatModelSettings
     supervisor: normalizeSupervisor(o.supervisor, base.supervisor ?? DEFAULT_SUPERVISOR),
     gpuMove: typeof o.gpuMove === 'boolean' ? o.gpuMove : (base.gpuMove ?? true),
     liveToolCalls: typeof o.liveToolCalls === 'boolean' ? o.liveToolCalls : (base.liveToolCalls ?? true),
+    gpuPriority: normalizeGpuPriority(o.gpuPriority, base.gpuPriority ?? DEFAULT_GPU_PRIORITY),
   };
 }
 
@@ -155,4 +158,20 @@ export function gpuMoveEnabled(): boolean {
   } catch {
     return true;
   }
+}
+
+/** R188: the GPU priority settings are one per server: an admin's, the one saved last (else the defaults). */
+export function gpuPriorityFromSettings(): GpuPrioritySettings {
+  try {
+    const rows = db
+      .prepare("SELECT s.settings FROM chat_model_settings s JOIN users u ON u.id = s.owner_id WHERE u.role = 'admin' ORDER BY s.updated_at DESC")
+      .all() as { settings: string }[];
+    for (const r of rows) {
+      try {
+        const g = (JSON.parse(r.settings) as { gpuPriority?: unknown }).gpuPriority;
+        if (g && typeof g === 'object') return normalizeGpuPriority(g);
+      } catch {}
+    }
+  } catch {}
+  return DEFAULT_GPU_PRIORITY;
 }

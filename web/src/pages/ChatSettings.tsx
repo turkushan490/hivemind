@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { ModelPicker } from '../components/ModelPicker';
 import { PictureCheckCard } from '../components/PictureCheckCard';
+import { GpuPrioritySettings } from '../components/GpuPriority';
 import { toast } from '../notify';
 import { useUnlock } from '../unlock';
 import { MemoriesLine } from '../chat/TurnView';
@@ -149,6 +150,7 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
         <span className="font-medium">✍ Show local models typing files live</span>
         <span className="text-xs text-slate-500">Ollama models only: you see a file word by word while the model writes it. Turn it off if a model uses its tools worse this way</span>
       </label>
+      <GpuPrioritySettings settings={settings} save={save} />
       <ImageSettings settings={settings} providers={providers} save={save} />
       <div className="flex justify-end border-t border-[#30363d] pt-3">
         <button

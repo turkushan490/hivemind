@@ -9,6 +9,7 @@
 
 import type { LoadedModel } from '@hivemind/shared';
 import { useAs } from './modelUse.js';
+import { clearFellToCpu, idleSweep, isFellToCpu, modelCallStarted } from './gpuPriority.js';
 
 const key = (base: string, model: string) => `${base}|${model}`;
 const inflight = new Map<string, number>();
@@ -22,10 +23,13 @@ export function callStarted(base: string, model: string, keepAlive?: string): ()
   const k = key(base, model);
   inflight.set(k, (inflight.get(k) ?? 0) + 1);
   if (keepAlive) keeps.set(k, keepAlive);
+  // R188: when it was last used, and by which class of work (idle models make room for others).
+  const used = modelCallStarted(base, model);
   let ended = false;
   return () => {
     if (ended) return;
     ended = true;
+    used();
     const n = (inflight.get(k) ?? 1) - 1;
     if (n > 0) inflight.set(k, n);
     else inflight.delete(k);
@@ -71,6 +75,10 @@ export interface WatcherDeps {
   targets(): Promise<WatchTarget[]>;
   enabled(): boolean;
   hostBusy(hostKey: string): boolean;
+  /** R188: who waits for this host's GPU (a label), or undefined. */
+  hostWaiter?(hostKey: string): string | undefined;
+  /** R188: models the owner pinned or desk models: never unloaded for being idle. */
+  pinned?(model: string): boolean;
   /** Takes the GPU lock; rejects when it isn't free within waitMs. */
   hold(hostKey: string, waitMs: number): Promise<() => void>;
   log(message: string, detail?: string): void;
@@ -107,8 +115,10 @@ const OFF_MAIN = 1024 ** 3;
  * A model partly on the CPU, or mostly on the other GPU, that would now fit fully on the main GPU (pure, for the
  * tests). A model fully on the CPU (embeddings, the CPU fallback) is left alone; one too big for the main GPU too.
  */
-export function movable(m: LoadedModel, g: MainGpu): { cpuPct: number; onOther: number } | undefined {
-  if (!(m.sizeBytes > 0) || !(m.vramBytes > 0)) return undefined;
+export function movable(m: LoadedModel, g: MainGpu, belongsOnCard = false): { cpuPct: number; onOther: number } | undefined {
+  // R188b: fully on the processor is left alone (embeddings, desk models, the owner's choice), unless it landed there
+  // only because every card was full (belongsOnCard): then it moves too.
+  if (!(m.sizeBytes > 0) || (!(m.vramBytes > 0) && !belongsOnCard)) return undefined;
   const p = placement(m, g);
   if (fullyOnMain(m, p)) return undefined;
   if (m.sizeBytes + MOVE_MARGIN > g.free + p.onMain) return undefined;
@@ -146,12 +156,19 @@ export async function checkOnce(deps: WatcherDeps, now = Date.now()): Promise<st
 }
 
 async function checkTarget(t: WatchTarget, deps: WatcherDeps): Promise<string | undefined> {
-  const loaded = await t.ollama.loaded();
+  let loaded = await t.ollama.loaded();
   if (!loaded.some((m) => m.vramBytes > 0)) return undefined;
+  // R188: idle models (no call for N minutes) make room when someone waits for this GPU, or a model runs partly on the CPU.
+  const split = loaded.find((m) => m.vramBytes > 0 && m.sizeBytes > 0 && m.vramBytes < m.sizeBytes * 0.98 && inflight.get(key(t.base, m.model)));
+  const waiting = deps.hostWaiter?.(t.hostKey);
+  if (waiting || split) {
+    const freed = await idleSweep({ base: t.base, loaded: async () => loaded, unload: (m) => t.ollama.unload(m), pinned: deps.pinned }, { waiting, partlyOnCpu: split?.model }).catch(() => []);
+    if (freed.length) loaded = await t.ollama.loaded();
+  }
   const g = await t.gpu().catch(() => undefined);
   if (!g || typeof g.free !== 'number') return undefined;
   for (const m of loaded) {
-    const fit = movable(m, g);
+    const fit = movable(m, g, isFellToCpu(t.base, m.model));
     if (!fit) continue;
     const k = key(t.base, m.model);
     if ((failedAt.get(k) ?? 0) > Date.now() - RETRY_MS) continue;
@@ -200,6 +217,7 @@ async function move(t: WatchTarget, m: LoadedModel, k: string, fit: { cpuPct: nu
       const note = `🚀 GPU free again — moved ${name} fully onto the ${where} (was ${was})`;
       notes.set(k, note);
       failedAt.delete(k);
+      clearFellToCpu(t.base, m.model);
       deps.log(`GPU watcher: moved ${m.model} fully onto the ${where} (was ${was}, ${gb(m.sizeBytes)})`);
       return note;
     }
@@ -265,6 +283,8 @@ export function startGpuWatcher(everyMs = 15_000) {
       }
     },
     hostBusy: (k) => runMod?.hostBusy(k) ?? true,
+    hostWaiter: (k) => runMod?.hostWaiter(k),
+    pinned: (m) => isDesk(m),
     hold: (k, waitMs) => {
       if (!runMod) return Promise.reject(new Error('not ready'));
       return runMod.holdHost(k, { signal: AbortSignal.timeout(waitMs), label: 'GPU watcher (moving a model onto the GPU)' });
@@ -272,6 +292,8 @@ export function startGpuWatcher(everyMs = 15_000) {
     log: (message, detail) => void import('../errors.js').then(({ logError }) => logError({ source: 'provider', message, ...(detail && { detail }) })),
   };
   let runMod: typeof import('../engine/run.js') | undefined;
+  let isDesk: (m: string) => boolean = () => true;
+  void import('../providers/ollama.js').then((m) => (isDesk = (x) => m.isDeskModel(x.split('/').pop()!)));
   let gpuMoveOn: () => boolean = () => true;
   void import('../engine/run.js').then((m) => (runMod = m));
   void import('../agent/chatModelSettings.js').then((m) => (gpuMoveOn = m.gpuMoveEnabled));

@@ -190,6 +190,13 @@ function takeBest(waiters: Waiter[], loaded?: string): Waiter | undefined {
   return waiters.splice(best, 1)[0];
 }
 
+type QueueJump = (went: { label?: string; priority: number }, held: { label?: string; priority: number }) => void;
+let queueJump: QueueJump | undefined;
+/** R188: told when a job goes ahead of one that waited longer (for "Paused … for your talk" in Activity). */
+export function onQueueJump(fn: QueueJump | undefined) {
+  queueJump = fn;
+}
+
 /** Whether a job for this model waits for the host's GPU: then the model stays loaded for it (no unload + reload). */
 export const hostWaitingFor = (key: string, model: string): boolean => !!queues.get(key)?.waiters.some((w) => w.model === model);
 
@@ -233,6 +240,15 @@ export async function withHostLock<T>(key: string, fn: () => Promise<T>, opts: {
     q.holder = undefined;
     if (opts.model) q.lastModel = opts.model;
     const next = takeBest(q.waiters, q.lastModel);
+    // R188: a job that went ahead of one waiting longer (a conversation before a background job's next step): said once.
+    if (next && queueJump) {
+      const skipped = q.waiters.filter((w) => w.seq < next.seq && w.priority > next.priority).sort((a, b) => a.seq - b.seq)[0];
+      if (skipped) {
+        try {
+          queueJump({ label: next.label, priority: next.priority }, { label: skipped.label, priority: skipped.priority });
+        } catch {}
+      }
+    }
     // Wake the next job (the GPU stays busy, now held by it); none waiting → free the host.
     if (next) next.wake();
     else {

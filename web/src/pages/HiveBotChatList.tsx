@@ -203,7 +203,9 @@ export function HiveBotChatList({
                 <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
                   {who && <span style={{ color: who.color }}>{who.title}</span>}
                   <span>{when(c.updatedAt)}</span>
-                  {c.messages !== undefined && <span>· {Math.ceil(c.messages / 2)} turns</span>}
+                  {c.messages !== undefined && <span>
+                      · {Math.ceil(c.messages / 2)} {c.messages <= 2 ? 'turn' : 'turns'}
+                    </span>}
                 </div>
               </button>
               <div className="mt-1 flex gap-1">

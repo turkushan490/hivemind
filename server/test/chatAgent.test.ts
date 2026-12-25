@@ -1318,11 +1318,12 @@ describe('chat agent — history and waiting', () => {
     expect(agentHistory([m1, m2]).length).toBe(2);
   });
   it('ticks while a slow model loads', async () => {
+    const out: unknown[] = [];
+    // Loads until two ticks were seen (a fixed 35 ms was too short on a busy PC); 3 s at most.
     async function* slow() {
-      await new Promise((r) => setTimeout(r, 35));
+      for (let i = 0; i < 300 && out.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
       yield 'x';
     }
-    const out: unknown[] = [];
     for await (const v of ticking(slow(), 10)) out.push(v);
     expect(out.filter((v) => (v as { type?: string }).type === 'tick').length).toBeGreaterThanOrEqual(2);
     expect(out.at(-1)).toBe('x');

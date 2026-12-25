@@ -63,7 +63,14 @@ export class Mistakes {
   private n = 0;
   private by = new Map<MistakeReason, number>();
   private last = '';
+  /** R177: one tool failed again and again this turn (other calls between did not make it work). */
+  private sameTool = '';
   constructor(private readonly limit = MISTAKE_LIMIT) {}
+  /** R177: the same tool failed `times` times this turn, with successes of other tools in between: stop like at the limit. */
+  toolKeepsFailing(tool: string, times: number, error: string): void {
+    this.sameTool = `${tool} failed ${times} times this turn`;
+    this.last = error.replace(/\s+/g, ' ').trim().slice(0, 240);
+  }
   /** Count one; true when this one reaches the limit. */
   add(reason: MistakeReason, error: string): boolean {
     this.n++;
@@ -80,6 +87,7 @@ export class Mistakes {
   }
   /** "3 mistakes in a row (2 tool calls that failed, 1 invalid tool call)". */
   reason(): string {
+    if (this.sameTool) return this.sameTool;
     const parts = [...this.by.entries()].sort((a, b) => b[1] - a[1]).map(([r, k]) => `${k} ${MISTAKE_WORDS[r][k === 1 ? 0 : 1]}`);
     return `${this.n} mistakes in a row (${parts.join(', ')})`;
   }

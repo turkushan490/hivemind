@@ -226,9 +226,12 @@ export const EVAL_TASKS: EvalTask[] = [
   {
     id: 12, title: 'Search the web', say: 'Search the web: what is the latest stable Node.js LTS version?', capMin: 10,
     judge: (t) => {
-      const pages = ran(t, 'fetch_page').filter((c) => c.ok).map((c) => norm(String(c.args.url ?? '')));
+      // R177: since r175 a page is opened with fetch_page or with the browser (open_pages: several urls in one call).
+      const urlsOf = (c: ToolSeen) => [c.args.url, c.args.urls].flat().filter((u): u is string => typeof u === 'string' && !!u.trim());
+      const opens = ran(t, 'fetch_page', 'open_pages');
+      const pages = opens.filter((c) => c.ok).flatMap(urlsOf).map(norm);
       const cited = (t.text.match(/(?:https?:\/\/|www\.)[^\s)"'<>\]]+/gi) ?? []).map(norm);
-      return first(!ran(t, 'search_web').length && 'it did not search', ran(t, 'fetch_page').length > 3 && 'it opened more than 3 pages', !pages.some((p) => cited.includes(p)) && 'it does not name a page it opened');
+      return first(!ran(t, 'search_web').length && 'it did not search', opens.flatMap(urlsOf).length > 3 && 'it opened more than 3 pages', !pages.some((p) => cited.includes(p)) && 'it does not name a page it opened');
     },
   },
   { id: 13, title: 'Remember a name', say: "From now on, call my test server 'kettle'.", capMin: 5, judge: (t) => (ran(t, 'memory_save').filter((c) => c.ok).length === 1 ? undefined : `memory_save ran ${ran(t, 'memory_save').length} times`) },

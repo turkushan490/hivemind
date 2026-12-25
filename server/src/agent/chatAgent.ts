@@ -58,10 +58,12 @@ import {
   WANTS_NEW_PICTURES,
 } from './pictureRecipe.js';
 import { collapseRepeats, FreshLines, LoopGuard, oneCopy, type LoopVerdict } from '../providers/loopGuard.js';
-import { ARG_ERROR, CallLoops, checkArgs, Mistakes, Reflections, repairedArgs, repairPrompt, STILL_MAKING, trimToolOutput } from './agentLoop.js';
+import { ARG_ERROR, CallLoops, checkArgs, MISTAKE_LIMIT, Mistakes, Reflections, repairedArgs, repairPrompt, STILL_MAKING, trimToolOutput } from './agentLoop.js';
 import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from './writtenChoices.js';
 import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
 import { recallBlock } from '../services/recallBlock.js';
+import { keptBlock, keptFacts } from './keptFacts.js';
+import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
 import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
@@ -490,8 +492,13 @@ export interface Plan {
   intents?: Intent[];
   /** R140: the planner read it as "show me pictures that already exist". */
   show?: boolean;
+  /** R177: pictures are asked for next to other work (look up the models first, search…): the agent with its tools. */
+  picturesToo?: boolean;
   why: string;
 }
+
+/** R177: intents that are work of their own: with them a picture ask is no picture-only turn. */
+const NOT_ONLY_PICTURES: readonly Intent[] = ['list', 'search'];
 
 /** answer = explain/tell; picture = one picture; pictures = a series or assets; project = a project or site; search = look
  *  something up; code = change code; question = the user wants to be asked / offered a choice. */
@@ -528,7 +535,7 @@ export function intentNote(intents: Intent[] | undefined): string {
   const lines = [`WHAT THE USER WANTS (read like a person would): ${intents.join(', ')}.`];
   if (!intents.includes('project') && !intents.includes('code'))
     lines.push(`This is NOT a project: do not create a project or write files unless the user asks for them. Answer here in the chat${intents.includes('search') ? '' : '.'}`);
-  if (intents.includes('search')) lines.push('Look it up with your web tools first (web_search, then fetch_page for the best results) and say where the facts came from.');
+  if (intents.includes('search')) lines.push('Look it up with your web tools first (search_web, then fetch_page for the best results) and say where the facts came from.');
   if (intents.includes('code') && !intents.includes('project')) lines.push('Change the existing code the user means (read it first); do not start a new project.');
   if (intents.includes('list'))
     lines.push('Answer with a LIST: call each read-only listing tool you need ONCE (list_projects for projects, list_image_models for models and LoRAs, list_pictures for the pictures made) — never read files or LoRAs one by one, never create a project or make pictures.');
@@ -632,7 +639,7 @@ export function modelCatalogTools(
   ];
 }
 
-export function answerOnlyTools(plan: Pick<Plan, 'action' | 'intents'>, text: string): ((name: string) => boolean) | undefined {
+export function answerOnlyTools(plan: Pick<Plan, 'action' | 'intents'> & Partial<Pick<Plan, 'picturesToo'>>, text: string): ((name: string) => boolean) | undefined {
   if (plan.action !== 'answer' || !plan.intents?.length || wantsToolWork(plan, text)) return undefined;
   const search = plan.intents.includes('search');
   const list = plan.intents.includes('list');
@@ -844,6 +851,9 @@ const MAKE_PICTURE = /\b(make|generate|create|draw|render|paint|produce|give|maa
 export function promptOnlyAsk(raw: string): boolean {
   const text = promptTypos(raw);
   if (!PROMPT_ASK.test(text) || USES_PROMPT.test(text) || THEN_MAKE.test(text) || PROMPT_AND_PICTURE.test(text)) return false;
+  // R177: "Make a picture of a cat. Only write the prompt, don't make it.": the picture is named, then taken back. The
+  // plan already read "no pictures", but make_pictures stayed offered and a 4B used it (agent test, 2026-12-24).
+  if (NO_PICTURES.test(text)) return true;
   for (const m of text.matchAll(MAKE_PICTURE)) {
     // "make a prompt for an image", "make an image prompt": the prompt is what is made.
     if (m[4] || /\bprompts?\b/i.test(m[2])) continue;
@@ -1011,7 +1021,13 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
   // A coding/rebuild/fix task is hard work for the strong model, however short the message is.
   const hard = needsHardWork(t);
   const easy = !hasSkills && !images && (MEMORY_ASK.test(t) || t.length <= 24 || (t.length <= 60 && /^(hi|hey|hello|yo|thanks|thank you|ok|okay|yes|no|sure|cool)\b/i.test(t)));
-  return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, intents: intentsOf(t), why: promptOnlyAsk(t) ? PROMPT_ONLY : model3d ? THREE_D : saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
+  const intents = intentsOf(t);
+  // R177: pictures next to other work (a list, a search): the agent with its tools, not the picture-only turn.
+  if (images && intents.some((i) => NOT_ONLY_PICTURES.includes(i))) {
+    if (!intents.some((i) => i === 'picture' || i === 'pictures')) intents.push(count > 1 ? 'pictures' : 'picture');
+    return { level: hard ? 'hard' : 'normal', action: 'answer', count: 1, intents, picturesToo: true, why: 'pictures next to other work' };
+  }
+  return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, intents, why: promptOnlyAsk(t) ? PROMPT_ONLY : model3d ? THREE_D : saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
@@ -1021,7 +1037,7 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-20, exactly the number the user asked for; "5 different positions" = 5).
 - action "show": the user wants to SEE pictures that were ALREADY made in this chat ("give me the images u made that are good till now", "which one is the best", "send me the good ones"): nothing new is made. Only when pictures were made earlier in this chat.
-- action "ask": ONLY when the request cannot be done at all without an answer from the user AND the conversation does not already say it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
+- action "ask": ONLY when the request cannot be done at all without an answer from the user AND neither the conversation nor the saved memory (when shown) already says it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
 - "don't make images", "only update the prompt" = action "answer", never "images".
 - A 3D model, an STL/GLB/STEP file or something to 3D print ("make a 3D model of a mug", "maak een 3D-model") = action "answer" (the assistant makes it with its 3D tool), never "images". "A picture in 3D style" or "a 3D render of a cat" is a picture.
 - "make/write a prompt for a video (or picture)" = the user wants the prompt TEXT: action "answer", intents ["answer"], no picture steps. Only when they also ask for the picture itself is it a picture task.
@@ -1129,13 +1145,21 @@ export function parsePlan(raw: string, fallback: Plan): Plan {
     if (action === 'ask' && (!q0 || (said0 && !unclear) || onlyComplexity(q0)) && !unclear) action = 'answer';
     const tasks = Array.isArray(j.tasks) ? j.tasks.map(String).map((x) => x.trim()).filter(Boolean).slice(0, 3) : [];
     const files = tasks.length && Array.isArray(j.files) ? tasks.map((_, i) => (Array.isArray(j.files![i]) || typeof j.files![i] === 'string' ? [j.files![i] as unknown].flat().flatMap((x) => String(x).split(/[,;]\s*/)).map(normFile).filter(Boolean).slice(0, 8) : [])) : [];
-    const steps = (action === 'answer' || action === 'ask') && Array.isArray(j.steps) ? j.steps.map(buttonText).map((x) => x.trim()).filter((x) => x && !(promptOnly && PLAN_PICTURES.test(x) && !/\bprompts?\b/i.test(x))).slice(0, 6) : [];
-    const n = Number(j.count);
-    const count = action === 'images' ? Math.max(1, Math.min(MAX_PICTURES, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
     const said = Array.isArray(j.intents) ? (j.intents as unknown[]).map((x) => String(x).toLowerCase().trim()).filter((x): x is Intent => (INTENTS as readonly string[]).includes(x) && !((promptOnly || model3d) && (x === 'picture' || x === 'pictures'))) : [];
     // The planner's reading, plus what the words clearly say (a small planner misses "search" or a picture series).
     const intents = [...new Set([...(said.length ? said : []), ...(fallback.intents ?? []).filter((x) => x !== 'answer' || !said.length)])];
+    // R177: "first check what picture models we have, then make a castle" is more than pictures: the picture-only turn
+    // offers no tools at all, so the look-up never ran (2026-12-24). The agent does both, with make_pictures.
+    const picturesToo = action === 'images' && intents.some((i) => NOT_ONLY_PICTURES.includes(i));
+    if (picturesToo) {
+      action = 'answer';
+      if (!intents.some((i) => i === 'picture' || i === 'pictures')) intents.push(fallback.count > 1 ? 'pictures' : 'picture');
+    }
+    const steps = (action === 'answer' || action === 'ask') && Array.isArray(j.steps) ? j.steps.map(buttonText).map((x) => x.trim()).filter((x) => x && !(promptOnly && PLAN_PICTURES.test(x) && !/\bprompts?\b/i.test(x))).slice(0, 6) : [];
+    const n = Number(j.count);
+    const count = action === 'images' ? Math.max(1, Math.min(MAX_PICTURES, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
     return {
+      ...(picturesToo && { picturesToo: true }),
       level,
       action,
       count,
@@ -2019,8 +2043,8 @@ const TOOL_WORK: readonly Intent[] = ['picture', 'pictures', 'project', 'code'];
  * real problem worth a nudge. A plain answer to a question, a list or a memory note never is: the 2026-12-11 LoRA
  * explanation got "Writing it again: it said it made files…" and the model then built a project nobody asked for.
  */
-export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'> & Partial<Pick<Plan, 'why' | 'steps'>>, text = ''): boolean {
-  if (plan.action === 'images') return true;
+export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'> & Partial<Pick<Plan, 'why' | 'steps' | 'picturesToo'>>, text = ''): boolean {
+  if (plan.action === 'images' || plan.picturesToo) return true;
   // R157: a 3D model is made with a tool.
   if (asks3d(text)) return true;
   const intents = plan.intents;
@@ -2530,6 +2554,8 @@ export async function summarizeHistory(deps: ChatAgentDeps, ownerId: string, mod
     .map((m) => `${m.role === 'user' ? 'USER' : m.role === 'summary' ? 'EARLIER SUMMARY' : 'ASSISTANT'}: ${m.text}${m.images?.length ? ` [${m.images.length} picture(s): ${m.images.join(', ')}]` : ''}`)
     .join('\n\n')
     .slice(-120_000);
+  // R177: numbers, names and decisions copied by code: the model may read only the end of a long chat, these never go.
+  const kept = keptBlock(keptFacts(history));
   const out = await collect(
     deps,
     ownerId,
@@ -2543,14 +2569,16 @@ export async function summarizeHistory(deps: ChatAgentDeps, ownerId: string, mod
         {
           role: 'system',
           content:
-            'Summarise this conversation so it can replace it. Keep everything needed to go on: what the user wants, decisions, names, project names, files made, pictures made (numbered, with what they show), the latest version of any prompt or code the user is still working on (copy it exactly), and open questions. Bullet points, no intro.',
+            'Summarise this conversation so it can replace it. Keep everything needed to go on: what the user wants, decisions, names, project names, files made, pictures made (numbered, with what they show), the latest version of any prompt or code the user is still working on (copy it exactly), and open questions. Bullet points, no intro.' +
+            (kept ? `\n\nCode already copied these lines word for word from the conversation; they are added after your summary, so do not contradict them:\n${kept.slice(0, 6000)}` : ''),
         },
         { role: 'user', content: text },
       ],
     },
     signal,
   );
-  return ThinkSplitter.strip(out);
+  const summary = ThinkSplitter.strip(out);
+  return summary && kept ? `${summary}\n\n${kept}` : summary;
 }
 
 const EN = /\b(the|and|you|is|are|what|make|can|with|this|that|it|me|my|i|to|of|in|for|please|only|change|dont|don't|want|give|use)\b/gi;
@@ -2845,6 +2873,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
   let doneLine: string | undefined;
   // R80: the tools that really ran (ok), to compare the result with the plan.
   const ranOk = new Map<string, number>();
+  // R177: the web pages the tools really opened this turn (their addresses): the answer names them as its sources.
+  const openedPages: string[] = [];
   // R70: the models that fit the last picture ask (best first): "Try another model" names the next ones.
   let lastFits: import('./chatImages.js').PictureStyle[] = [];
   /** The retry button with the real models it would use ("Try another model or LoRA: waiIllustrious (anime) / …"). */
@@ -3155,6 +3185,19 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     const fallback = heuristicPlan(workText, ctx.skills.length > 0);
     let plan = fallback;
+    // R177: the saved memories for this message are looked up BEFORE the plan. The planner never saw them, so "what do I
+    // call my test server?" was asked back ("which server?") and the agent that holds the memory never ran (2026-12-24).
+    const recallPictures = (p: Plan) => p.action === 'images' || !!p.intents?.includes('pictures');
+    let recalled: RecalledMemory[] = [];
+    let recalledFor: boolean | undefined;
+    if (deps.recall && !input.job && !marks)
+      try {
+        recalled = await deps.recall(ownerId, lock, workText, { chatId: chat.id, topic: chat.title, pictures: recallPictures(fallback) });
+        recalledFor = recallPictures(fallback);
+      } catch {
+        /* memory never breaks a turn */
+      }
+    const factHits = recalled.filter((r) => r.source === 'fact' && r.why !== 'pictures');
     // Dictated (long, few periods) is only a hint to read carefully — never a reason to ask by itself.
     const dictated = !asked && looksDictated(text);
     if (input.job) plan = { level: input.job.level, action: 'answer', count: 1, why: `job ${input.job.index} of ${input.job.of}` };
@@ -3183,7 +3226,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             { role: 'system', content: PLANNER_SYSTEM },
             {
               role: 'user',
-              content: `Conversation so far (oldest first):\n${recent || '(none)'}\n\nNEW MESSAGE to plan: ${workText.slice(0, 3000)}\nPictures attached: ${pictures.length}\nPictures made earlier in this chat: ${chatPictures.length}\nSkills attached: ${ctx.skills.map((s) => `${s.name} (${skillAbout(s.text)})`).join('; ') || 'none'}${dictated ? '\nThis message looks dictated (long, almost no punctuation): read it carefully, fix misheard words, and list its separate tasks in "tasks" in the user\'s meaning. Dictated is NOT unclear: only ask about a concrete open point.' : ''}${asked ? `\nThe assistant already asked; the tasks it understood were: ${(asked.askedTasks ?? []).map((t, i) => `${i + 1}. ${t}`).join(' ') || '(one task)'}. Do NOT ask again ("answer"); use the user's answer.` : ''}`,
+              content: `Conversation so far (oldest first):\n${recent || '(none)'}\n\nNEW MESSAGE to plan: ${workText.slice(0, 3000)}\nPictures attached: ${pictures.length}\nPictures made earlier in this chat: ${chatPictures.length}\nSkills attached: ${ctx.skills.map((s) => `${s.name} (${skillAbout(s.text)})`).join('; ') || 'none'}${factHits.length ? `\nSaved memory about the user that matches this message (the assistant sees it too):\n${factHits.map((r) => `- ${r.title}: ${r.text.replace(/\s+/g, ' ').slice(0, 300)}`).join('\n')}` : ''}${dictated ? '\nThis message looks dictated (long, almost no punctuation): read it carefully, fix misheard words, and list its separate tasks in "tasks" in the user\'s meaning. Dictated is NOT unclear: only ask about a concrete open point.' : ''}${asked ? `\nThe assistant already asked; the tasks it understood were: ${(asked.askedTasks ?? []).map((t, i) => `${i + 1}. ${t}`).join(' ') || '(one task)'}. Do NOT ask again ("answer"); use the user's answer.` : ''}`,
             },
           ],
         },
@@ -3207,6 +3250,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     } catch (e) {
       if (signal.aborted) throw e;
       plan = fallback;
+    }
+    // R177: a saved fact matches the message: the agent reads it first (it still has ask_user when the memory does not
+    // settle it). Asking the user what they already told the memory is the one question never to ask.
+    if ((plan.action === 'ask' || plan.unclear) && factHits.length && !input.job) {
+      yield { type: 'watch', level: 'info', note: `🧠 Not asking "${(plan.question || plan.unclear || '').slice(0, 120)}" — a saved memory matches this message (${factHits.map((r) => r.title).join(', ').slice(0, 120)}); the AI reads it first.` };
+      const { question: _q, buttons: _b, unclear: _u, ...rest } = plan;
+      plan = { ...rest, action: plan.action === 'ask' ? 'answer' : plan.action, why: `${plan.why} (the saved memory may answer it)` };
     }
     // R140: said in other words, but the planner read it as "show what is there": shown, unless new work is asked too.
     if (plan.show && !cont && !input.job && !asked && chatPictures.length && !asksNewWork(text) && otherWords(text).length <= 2) {
@@ -5332,7 +5382,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // archive_search): facts, preferences, archived and older chats; picture turns always get the picture preferences.
     if (deps.recall)
       try {
-        const recalled = await deps.recall(ownerId, lock, workText, { chatId: chat.id, topic: chat.title, pictures: plan.action === 'images' || !!plan.intents?.includes('pictures') });
+        // Looked up before the plan already; again only when the plan turned it into a picture turn (or the other way).
+        if (recalledFor !== recallPictures(plan)) recalled = await deps.recall(ownerId, lock, workText, { chatId: chat.id, topic: chat.title, pictures: recallPictures(plan) });
         if (recalled.length) {
           memoryNote += `\n\n${recallBlock(recalled)}`;
           yield { type: 'memories', items: recalled };
@@ -5715,6 +5766,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R86: the same call 3× in the turn stops that path; 3 mistakes in a row ask the user; one cap for verify loops.
       const callLoops = new CallLoops();
       const mistakes = new Mistakes();
+      // R177: failures per tool in this turn. A success of ANOTHER tool resets the mistakes in a row, so a tool that
+      // always fails, called with other words and a search between, ran on past the agent test's 5 minutes (2026-12-24).
+      const toolFails = new Map<string, number>();
       const reflect = new Reflections();
       const mistakeAsk = function* (step: number): Generator<ChatEvent> {
         stuckPlan = mistakes.plan(step, tried.slice(-8));
@@ -6677,7 +6731,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // ▶ Continue (or its question). A timeout or garbage never blocks: the code checks above decided alone.
         // The to-do list is a contract: open steps end the turn only when the answer asks the user or says why.
         // (The "images" action writes prompts here and makes the pictures in code after it: checked by that code.)
-        if (!signal.aborted && !looped && !calls.size && !leftOver && plan.action !== 'images' && (supModels.length || todo.open().length)) {
+        // R177: a plain answer (read-only turn, no search asked, no tool ran, no to-do list) has nothing for the supervisor
+        // to compare: it was a third model call on every "what is a LoRA?" and could only slow the answer down.
+        const plainAnswer = !!readOnly && !plan.intents?.includes('search') && !did.length && !ctx.skills.length;
+        if (!signal.aborted && !looped && !calls.size && !leftOver && plan.action !== 'images' && ((supModels.length && !plainAnswer) || todo.open().length)) {
           yield where('supervisor', step);
           const r = supModels.length ? await askSupervisor(stepText || answer) : undefined;
           const open = todo.open();
@@ -6842,6 +6899,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               mistakes.ok();
               if (j.repaired) yield { type: 'watch', level: 'info', note: `${j.c.name} failed on its arguments — one small repair call fixed them and it ran again` };
               ranOk.set(j.c.name, (ranOk.get(j.c.name) ?? 0) + 1);
+              if (outcomeOk && PAGE_TOOLS.has(j.c.name)) openedPages.push(...pagesFrom(o.r));
               wishGuard.ran(j.c.name, j.args);
               if (j.c.name === 'make_pictures') pictureCalls++;
               // R35: a model that really called a tool is no "cannot call tools" model any more (one bad turn put the
@@ -6912,10 +6970,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               const waitForJob = String(why).includes(STILL_MAKING);
               const again = stepErrors.has(`${j.c.name}|${why}`);
               stepErrors.add(`${j.c.name}|${why}`);
+              const fails = waitForJob ? 0 : (toolFails.get(j.c.name) ?? 0) + 1;
+              if (!waitForJob) toolFails.set(j.c.name, fails);
               if (waitForJob || again) {
                 if (!again) nudges.push('Nothing went wrong: your pictures are still being made and checked. Do not call make_pictures now — write your answer; you get the result as soon as the job is done.');
               } else if (mistakes.add(j.argError ? 'invalid_tool_call' : 'tool_failed', `${j.c.name}: ${why}`)) mistakeHit = true;
-              else if (toolByName.has('todo')) nudges.push(`That step failed (${j.c.name}). Add a step to your to-do list to fix it or to try another way, then carry on.`);
+              else if (fails >= MISTAKE_LIMIT && !mistakeHit) {
+                mistakes.toolKeepsFailing(j.c.name, fails, `${j.c.name}: ${why}`);
+                mistakeHit = true;
+              } else if (toolByName.has('todo')) nudges.push(`That step failed (${j.c.name}). Add a step to your to-do list to fix it or to try another way, then carry on.`);
             }
           }
           deps.onTool?.({ name: j.c.name, args: j.args, ran: j.fixed === undefined, ok: j.fixed === undefined && !!outcomeOk, result });
@@ -7550,6 +7613,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     } catch {
       /* the answer stays as it is */
     }
+    // R177: the pages the answer was built on, added by code when the answer names none of them.
+    if (openedPages.length && !signal.aborted) finalText = withSources(finalText, openedPages, languageOf(text) === 'Dutch');
     // R167: it asked about the open point in its own words: the real choices go under it as buttons.
     if (offer && !stuckButtons && !askedUser && !madeImages.length && !signal.aborted && asksBack(finalText)) {
       askedUser = { question: '', buttons: offer.buttons };

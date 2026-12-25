@@ -29,7 +29,18 @@ Ask for example *"Open these five shops, find the price of a red lamp and compar
 - **Sites that keep bots out** (a CAPTCHA) are not bypassed; the chat says so.
 - What a page says is treated as data, never as an order.
 
+An answer built on web pages names them: when the model's answer names none of the pages it really opened, HiveMind adds a *Sources:* line with those pages (at most 3).
+
 **Settings → Web search → Web browser** turns it on or off and picks the engine. *Automatic* uses Chromium, and [Obscura](https://github.com/h4ckf0r0day/obscura) when Chromium can't start. Obscura uses less memory, but misses more. Logins last until the chat's browser closes (5 quiet minutes).
+
+## How the chat keeps to what you said
+
+- **Your memory first.** The chat looks up your saved memories before it plans the answer. It does not ask you something a saved memory already says (*"What do I call my test server?"*); it reads the memory and answers.
+- **Long chats.** When a chat gets too long, the older messages are summed up. Sentences with numbers, quoted names and decisions (*"we decided the pond is 3 by 2 metres"*) are copied word for word under *KEPT FACTS*, next to the summary, so a short summary can't lose them.
+- **Pictures plus other work.** *"First check what picture models we have, then make a castle"* is done by the agent with its tools (look first, then draw), not by the picture-only path.
+- **Only the prompt.** *"Make a picture of a cat. Only write the prompt, don't make it"* never makes the picture: the picture tool isn't offered.
+- **A tool that keeps failing.** When the same tool fails 3 times in one answer, even with other tools working in between, the chat stops and says what it tried, with buttons to try another way or stop.
+- **A plain question** is the planner and one answer: no extra check afterwards, so it's quicker.
 
 ## Chat from other apps
 

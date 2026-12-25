@@ -111,12 +111,11 @@ describe('the sandbox', () => {
 });
 
 describe('whole turns of the real chat agent', () => {
-  // Today a plain answer takes three model calls (planner, answer, supervisor), so task 1 (at most two) fails: that is
-  // what the test is there to show.
+  // R177: a plain answer is the planner and the answer: the supervisor has nothing to compare there (it was a third call).
   it('a short answer: the numbers are kept; temperature 0 and a fixed seed are sent', async () => {
     const e = env(['A LoRA is a small add-on for a model. It teaches it one style or subject.'], [1]);
     const r = (await group(e))![1];
-    expect(r).toMatchObject({ ok: false, why: '3 model calls', calls: 3, toolCalls: 0, badCalls: 0, lines: 2 });
+    expect(r).toMatchObject({ ok: true, calls: 2, toolCalls: 0, badCalls: 0, lines: 2 });
     expect(r.promptTokens).toBeGreaterThan(0);
     expect(r.firstMs).toBeLessThanOrEqual(r.ms);
     expect(e.asked.every((q) => q.temperature === 0 && q.seed === 101)).toBe(true);

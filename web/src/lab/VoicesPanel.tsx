@@ -3,6 +3,9 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { Select } from '../components/Select';
 import { toast } from '../notify';
+import { WhoIsTalking } from '../pages/WhoIsTalking';
+import { useStored } from '../stored';
+import { SpeakingVoices } from './voices/SpeakingVoices';
 
 /**
  * Lab → Voices (R178): Piper voices that speak on the CPU (piper:<name>), and their training. Training is behind the
@@ -64,6 +67,8 @@ const eta = (s?: number) => (s == null ? '' : s < 90 ? `${Math.round(s)} s left`
 
 export function VoicesPanel({ providers }: { providers: ProviderInfo[] }) {
   const [info, setInfo] = useState<PiperInfo>();
+  const [stored, setPart] = useStored<VoicePart>('lab.voices.part', 'recognise');
+  const part: VoicePart = stored in PARTS ? stored : 'recognise';
   const [testText, setTestText] = useState('Good evening. Everything is ready when you are.');
   const [playing, setPlaying] = useState<string>();
   const audio = useRef<HTMLAudioElement | null>(null);
@@ -102,11 +107,45 @@ export function VoicesPanel({ providers }: { providers: ProviderInfo[] }) {
   };
 
   if (!info) return <p className="text-sm text-slate-400">Loading…</p>;
+  const speakingParts = <PiperParts info={info} providers={providers} testText={testText} setTestText={setTestText} playing={playing} play={(v) => void play(v)} load={load} />;
   return (
     <div className="space-y-4">
+      <nav className="flex gap-1 rounded-lg bg-[#161b22] p-0.5" role="tablist" aria-label="Voices">
+        {(Object.keys(PARTS) as VoicePart[]).map((p) => (
+          <button key={p} role="tab" aria-selected={part === p} onClick={() => setPart(p)} className={`flex-1 rounded-md px-3 py-1.5 text-sm ${part === p ? 'bg-indigo-500/25 text-indigo-100' : 'text-slate-400 hover:text-white'}`}>
+            {PARTS[p].title}
+          </button>
+        ))}
+      </nav>
+      <p className="text-xs text-slate-400">{PARTS[part].what}</p>
+      {part === 'recognise' ? (
+        <section className="card">
+          <WhoIsTalking isAdmin={info.canManage} where="lab" />
+        </section>
+      ) : (
+        <>
+          <SpeakingVoices piper={{ enabled: info.training.enabled, onStarted: load }} />
+          {speakingParts}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The two parts of Lab → Voices (R183), each with one sentence saying what it is for. */
+const PARTS = {
+  recognise: { title: 'Recognise who is talking', what: 'Teach HiveBot the voices of you and the people around you, so it knows who is talking to it.' },
+  speak: { title: 'Voices that can speak', what: 'Make voices HiveBot can read aloud with: a copy of your own voice, or of someone who said yes.' },
+} as const;
+type VoicePart = keyof typeof PARTS;
+
+/** The Piper part (R178): fast voices on the CPU and their training. */
+function PiperParts({ info, providers, testText, setTestText, playing, play, load }: { info: PiperInfo; providers: ProviderInfo[]; testText: string; setTestText: (t: string) => void; playing?: string; play: (v: string) => void; load: () => void }) {
+  return (
+    <>
       <section className="card space-y-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h3 className="font-semibold">Piper voices</h3>
+          <h3 className="font-semibold">Fast voices (Piper)</h3>
           <span className="text-xs text-slate-400">Fast voices on the CPU, no GPU needed. Use them as piper:&lt;name&gt; in Speak, Voices for apps or the API.</span>
         </div>
         {!info.available && <p className="rounded-md bg-amber-500/10 p-2 text-xs text-amber-200">Piper can&apos;t run here yet: the speech runtime (onnxruntime and espeak) is missing in this install.</p>}
@@ -127,7 +166,7 @@ export function VoicesPanel({ providers }: { providers: ProviderInfo[] }) {
       </section>
 
       {info.canManage && <Training info={info} providers={providers} onChanged={load} />}
-    </div>
+    </>
   );
 }
 

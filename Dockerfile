@@ -134,7 +134,8 @@ RUN ( /opt/unsloth-venv/bin/python -m venv /opt/heretic-venv \
 # fits HiveMind's AGPL-3.0; run as a separate program) in its own venv on top of the training stack's PyTorch (same .pth
 # trick as Heretic). Speaking Piper voices does not need this (server/piper/serve.py runs the ONNX files with the
 # onnxruntime above). Optional: if it can't be installed, the image still builds and training says it is missing.
-ARG PIPER_TRAIN_REF=v1.3.0
+# setuptools goes in this venv itself: it brings distutils, which Python 3.12 no longer has and Cython needs.
+ARG PIPER_TRAIN_REF=v1.9.2
 RUN ( /opt/unsloth-venv/bin/python -m venv /opt/piper-train-venv \
    && SP_BASE=$(/opt/unsloth-venv/bin/python -c 'import site; print(site.getsitepackages()[0])') \
    && SP_NEW=$(/opt/piper-train-venv/bin/python -c 'import site; print(site.getsitepackages()[0])') \

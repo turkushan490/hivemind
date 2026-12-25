@@ -164,7 +164,7 @@ const deviceRow = (ownerId: string, device: string) =>
     | { chat_id: string | null; opened: number; updated_at: number }
     | undefined;
 
-function setDevice(ownerId: string, device: string, chatId: string | null, opened: boolean) {
+export function setDevice(ownerId: string, device: string, chatId: string | null, opened: boolean) {
   db.prepare(
     `INSERT INTO hivebot_chat_devices (owner_id, device, chat_id, opened, updated_at) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(owner_id, device) DO UPDATE SET chat_id = excluded.chat_id, opened = excluded.opened, updated_at = excluded.updated_at`,

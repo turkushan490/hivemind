@@ -9,6 +9,7 @@ import { readOwnFile, writeUnique } from '../services/files.js';
 import { webBrowserSettings } from '../services/webBrowser.js';
 import { browserTools } from './browserTools.js';
 import { vaultTools } from './vaultTools.js';
+import { ownChatReadTools } from './crossChatTools.js';
 import { createProject, findProject, listProjects, projectTree, readProjectFile, readProjectText, recordChanges, siteUrl, writeProjectFile } from '../services/projects.js';
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
 import { moreTools } from './moreTools.js';
@@ -683,6 +684,8 @@ export function chatTools(o: {
   tools.push(...moreTools({ user, chatPictures: o.chatPictures, project, ...(o.lookAt && { lookAt: o.lookAt }) }));
   // R179: the vault (vault_list, ask_secret, ssh_run): each tool checks the owner started this turn on his screen.
   tools.push(...vaultTools({ userId: user.id, chatId: chat.id }));
+  // R180: his own chat may look into HiveBot chats (read only; only a turn he started on his own screen).
+  tools.push(...ownChatReadTools({ userId: user.id, chatId: chat.id, model: o.model, ...(o.scope?.now && { now: o.scope.now }) }));
   return tools;
 }
 

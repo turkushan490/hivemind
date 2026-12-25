@@ -13,6 +13,7 @@ import { startScheduler } from './services/schedules.js';
 import { seedBuiltinSkills } from './services/skills.js';
 import { closeStaleRuns } from './events/runs.js';
 import { closeInterruptedTurns, stopAllTurns } from './api/chats.js';
+import { stopAllHiveBotTurns } from './services/hivebotTurn.js';
 import { fileProgressStore } from './services/chatProgress.js';
 import { resumeStoppedRuns } from './api/runs.js';
 import { lockDataDir } from './services/build.js';
@@ -76,7 +77,7 @@ const stop = async () => {
   // Running runs stop here and go on after the restart (their progress is stored after every block).
   setTimeout(() => process.exit(0), 5000).unref();
   // Chat answers being written stop now and are saved as "stopped by the restart", so the chat shows ▶ Continue.
-  await stopAllTurns(3500).catch(() => 0);
+  await Promise.all([stopAllTurns(3500).catch(() => 0), stopAllHiveBotTurns(3500).catch(() => {})]);
   await app.close().catch(() => {});
   process.exit(0);
 };

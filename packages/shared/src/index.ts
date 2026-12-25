@@ -1486,3 +1486,4 @@ export * from './gpu.js';
 export * from './model3d.js';
 export * from './meshGeom.js';
 export * from './model3dMarks.js';
+export * from './hivebot.js';

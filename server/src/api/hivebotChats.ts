@@ -14,6 +14,9 @@ import {
   updateChat,
   type ChatKind,
 } from '../services/hivebotChats.js';
+import type { HiveBotEvent } from '@hivemind/shared';
+import { chatForMessage, chatOfMessageId, closeInterruptedHiveBotTurns, storedMessages } from '../services/hivebotChatStore.js';
+import { cloudAllowed, followHiveBotTurn, hivebotMessage, runningRows, setCloudAllowed, stopHiveBotTurn, whereItStopped, type HiveBotCaller } from '../services/hivebotTurn.js';
 
 /**
  * R173: HiveBot chats (services/hivebotChats.ts), strictly apart from the own chats (/api/chats). The robot and the
@@ -31,6 +34,32 @@ const lockedOf = (req: FastifyRequest, flag: unknown) => yes(flag) || robotLocke
 /** The device: what the caller sends, else (a robot) the robot itself. */
 const deviceOf = (req: FastifyRequest, v: unknown) => cleanDevice(v) || (req.user!.scope?.robot ? `robot-${req.user!.scope.robot}` : '');
 const LOCKED = 'Locked: only guest chats can be opened';
+/** R180: who asks, for the agent runner (the lock is asked again during a turn). */
+const callerOf = (req: FastifyRequest, locked: boolean): HiveBotCaller => ({ ownerId: req.user!.id, ...(req.user!.scope?.robot && { robotId: req.user!.scope.robot }), locked });
+const MODES = ['talk', 'agent', 'auto'] as const;
+
+/** An SSE stream on the raw reply; the turn goes on when the client leaves. */
+function sse(reply: FastifyReply) {
+  reply.hijack();
+  const res = reply.raw;
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+  let closed = false;
+  res.on('close', () => (closed = true));
+  const ping = setInterval(() => !closed && res.write(': working\n\n'), 10_000);
+  return {
+    send: (e: HiveBotEvent) => {
+      if (!closed) res.write(`data: ${JSON.stringify(e)}\n\n`);
+    },
+    end: () => {
+      clearInterval(ping);
+      if (!closed) {
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
+      closed = true;
+    },
+  };
+}
 
 function fail(reply: FastifyReply, e: unknown) {
   const code = (e as { statusCode?: number }).statusCode;
@@ -39,6 +68,90 @@ function fail(reply: FastifyReply, e: unknown) {
 }
 
 export function hivebotChatRoutes(app: FastifyInstance) {
+  // R180: answers cut off by a restart become stopped (the chat stays complete; "go on" continues the work).
+  try {
+    const skip = runningRows();
+    closeInterruptedHiveBotTurns((id) => skip.has(id));
+  } catch {}
+
+  /**
+   * R180 C1: one message into a HiveBot chat → a stream (SSE) of ChatEvents plus `speak` lines (HiveBotEvent).
+   * {device, kind, chatId?, character, text, mode: talk|agent|auto, guest?, locked?, messageId?}. The work goes on when
+   * the client leaves; GET …/:id/live joins again. A locked caller only ever gets a locked chat, which only talks.
+   */
+  app.post('/api/hivebot/chats/message', { preHandler: requireUser, bodyLimit: 64 * 1024 }, async (req, reply) => {
+    const b = bodyOf(req);
+    const device = deviceOf(req, b.device);
+    const text = typeof b.text === 'string' ? b.text.trim().slice(0, 20_000) : '';
+    if (!device) return reply.code(400).send({ error: 'Send { device } (which robot, app or tab this is)' });
+    if (!text) return reply.code(400).send({ error: 'Send { text }' });
+    const mode = MODES.includes(b.mode as (typeof MODES)[number]) ? (b.mode as (typeof MODES)[number]) : 'auto';
+    const kind: ChatKind = req.user!.scope?.robot ? 'robot' : KINDS.includes(b.kind as ChatKind) ? (b.kind as ChatKind) : 'pc';
+    const guest = yes(b.guest) || lockedOf(req, b.locked);
+    const owner = req.user!.id;
+    const messageId = typeof b.messageId === 'string' && b.messageId.trim() ? b.messageId.trim().slice(0, 100) : undefined;
+    const character = typeof b.character === 'string' && b.character.trim() ? b.character.trim().slice(0, 30).toLowerCase() : undefined;
+    let chatId = typeof b.chatId === 'string' && b.chatId ? b.chatId : undefined;
+    // A retry without chatId goes to the chat the first try went to.
+    if (!chatId && messageId) chatId = chatOfMessageId(owner, messageId);
+    let target;
+    try {
+      target = chatForMessage(owner, { device, kind, chatId, guest, character, firstText: text });
+    } catch (e) {
+      return fail(reply, e);
+    }
+    const out = sse(reply);
+    try {
+      await hivebotMessage({ caller: callerOf(req, guest), chat: target.chat, isNew: target.isNew, text, character, mode, messageId, send: out.send });
+    } catch (e) {
+      out.send({ type: 'error', message: (e as Error).message });
+    } finally {
+      out.end();
+    }
+    return reply;
+  });
+
+  /** R180: join the running answer of a chat again (what it did so far, then live). Nothing runs → 204. */
+  app.get('/api/hivebot/chats/:id/live', { preHandler: requireUser }, async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const got = getChat(req.user!.id, (req.params as { id: string }).id, { last: 1 });
+    if (!got) return reply.code(404).send({ error: 'No such HiveBot chat' });
+    const locked = lockedOf(req, q.locked);
+    if (!got.chat.guest && locked) return reply.code(403).send({ error: LOCKED });
+    let out: ReturnType<typeof sse> | undefined;
+    let off: (() => void) | undefined;
+    await new Promise<void>((resolve) => {
+      off = followHiveBotTurn(got.chat.id, callerOf(req, locked), (e) => {
+        if (!e) return resolve();
+        out ??= sse(reply);
+        out.send(e);
+      });
+      if (!off) resolve();
+      else req.raw.on('close', resolve);
+    });
+    off?.();
+    if (!out) return reply.code(204).send();
+    out.end();
+    return reply;
+  });
+
+  /** R180: stop the running answer of a chat (saved as stopped). */
+  app.post('/api/hivebot/chats/:id/stop', { preHandler: requireUser }, async (req, reply) => {
+    const got = getChat(req.user!.id, (req.params as { id: string }).id, { last: 1 });
+    if (!got) return reply.code(404).send({ error: 'No such HiveBot chat' });
+    if (!got.chat.guest && lockedOf(req, bodyOf(req).locked)) return reply.code(403).send({ error: LOCKED });
+    return { stopped: stopHiveBotTurn(got.chat.id) };
+  });
+
+  /** R180: Settings → HiveBot chats (the owner on his own screen; tokens are refused by scope.ts). */
+  app.get('/api/hivebot/chats/settings', { preHandler: requireUser }, async (req) => ({ cloud: cloudAllowed(req.user!.id) }));
+  app.put('/api/hivebot/chats/settings', { preHandler: requireUser }, async (req, reply) => {
+    if (req.user!.scope) return reply.code(403).send({ error: 'Only the owner can change this' });
+    const b = bodyOf(req);
+    if (typeof b.cloud !== 'boolean') return reply.code(400).send({ error: 'Send { cloud: true | false }' });
+    setCloudAllowed(req.user!.id, b.cloud);
+    return { cloud: cloudAllowed(req.user!.id) };
+  });
   /** One question and its answer: {device, kind, character, question, answer, guest?, turnId?, chatId?} → {chatId, title, isNew}. */
   app.post('/api/hivebot/chats/turn', { preHandler: requireUser, bodyLimit: 256 * 1024 }, async (req, reply) => {
     const b = bodyOf(req);
@@ -96,7 +209,15 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     const chat = getChat(owner, chatId, { last: 1 });
     if (!chat) return reply.code(404).send({ error: 'No such HiveBot chat' });
     if (locked && !chat.chat.guest) return reply.code(403).send({ error: LOCKED });
-    return openOnDevice(owner, device, chatId, last);
+    const opened = openOnDevice(owner, device, chatId, last);
+    if (!opened) return reply.code(404).send({ error: 'No such HiveBot chat' });
+    // R180 C4: with events and meta; with speak: one spoken sentence about where it stopped (written by the talk model).
+    const messages = storedMessages(chatId, last ?? 50);
+    if (!yes(b.speak)) return { ...opened, messages };
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort('slow'), 15_000);
+    const spoken = await whereItStopped(owner, opened.chat, typeof b.character === 'string' ? b.character.toLowerCase() : opened.chat.character, ctl.signal).finally(() => clearTimeout(timer));
+    return { ...opened, messages, ...(spoken && { spoken }) };
   });
 
   /** ?q=&character=&guest=1|0&limit=&before= — newest first, pinned ones on top of the first page. */
@@ -113,7 +234,8 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     const got = getChat(req.user!.id, (req.params as { id: string }).id, { last: Number(q.last) > 0 ? Number(q.last) : undefined });
     if (!got) return reply.code(404).send({ error: 'No such HiveBot chat' });
     if (!got.chat.guest && lockedOf(req, q.locked)) return reply.code(403).send({ error: LOCKED });
-    return got;
+    // R180: messages with the agent's events, meta and status (files, pictures, what it did).
+    return { chat: got.chat, messages: storedMessages(got.chat.id, Number(q.last) > 0 ? Number(q.last) : undefined) };
   });
 
   /** {title?, pinned?} */

@@ -37,6 +37,8 @@ export interface TokenScope {
   robot?: string;
   /** May upload releases to Installers (an app's build script). */
   installers?: boolean;
+  /** R180: the HiveBot app: only /api/hivebot/chats/* (its owner's HiveBot chats). /api/chats stays closed. */
+  hivebotChats?: boolean;
 }
 
 declare module 'fastify' {
@@ -346,7 +348,7 @@ export function authRoutes(app: FastifyInstance) {
   );
 
   app.post('/api/tokens', { preHandler: requireUser }, async (req, reply) => {
-    const body = (req.body ?? {}) as { name?: string; canvases?: unknown; memory?: unknown; training?: unknown; datasets?: unknown; skills?: unknown; models?: unknown; installers?: unknown; profileId?: unknown };
+    const body = (req.body ?? {}) as { name?: string; canvases?: unknown; memory?: unknown; training?: unknown; datasets?: unknown; skills?: unknown; models?: unknown; installers?: unknown; hivebotChats?: unknown; profileId?: unknown };
     const name = String(body.name ?? '').trim();
     if (!name) return reply.code(400).send({ error: 'Give the token a name' });
     // A limited token can't make tokens with more rights than itself.
@@ -367,7 +369,8 @@ export function authRoutes(app: FastifyInstance) {
       const skills = body.skills === true;
       const models = body.models === true;
       const installers = body.installers === true;
-      if (canvases || memory || datasets || training || skills || models || installers)
+      const hivebotChats = body.hivebotChats === true;
+      if (canvases || memory || datasets || training || skills || models || installers || hivebotChats)
         scope = {
           canvases: canvases ?? [],
           memory: memory ?? [],
@@ -376,6 +379,7 @@ export function authRoutes(app: FastifyInstance) {
           ...(skills && { skills }),
           ...(models && { models }),
           ...(installers && { installers }),
+          ...(hivebotChats && { hivebotChats }),
         };
     } catch (err) {
       return reply.code(400).send({ error: (err as Error).message });
@@ -401,10 +405,10 @@ export function authRoutes(app: FastifyInstance) {
   /** A limited token's skills permission, switched on or off later (the rest of its scope stays as made). */
   app.patch('/api/tokens/:id', { preHandler: requireUser }, async (req, reply) => {
     if (req.user!.scope) return reply.code(403).send({ error: 'A limited API token cannot change tokens' });
-    const { skills, models, installers } = (req.body ?? {}) as { skills?: unknown; models?: unknown; installers?: unknown };
-    const flags = [skills, models, installers];
+    const { skills, models, installers, hivebotChats } = (req.body ?? {}) as { skills?: unknown; models?: unknown; installers?: unknown; hivebotChats?: unknown };
+    const flags = [skills, models, installers, hivebotChats];
     if (flags.some((f) => f !== undefined && typeof f !== 'boolean') || flags.every((f) => f === undefined))
-      return reply.code(400).send({ error: 'Send skills, models and/or installers as true or false' });
+      return reply.code(400).send({ error: 'Send skills, models, installers and/or hivebotChats as true or false' });
     const row = db.prepare('SELECT scope FROM api_tokens WHERE id = ? AND user_id = ?').get((req.params as { id: string }).id, req.user!.id) as { scope: string | null } | undefined;
     if (!row) return reply.code(404).send({ error: 'No such token' });
     if (!row.scope) return reply.code(400).send({ error: 'This token is not limited: it may already do everything its user may' });
@@ -415,6 +419,8 @@ export function authRoutes(app: FastifyInstance) {
     else if (models === false) delete scope.models;
     if (installers === true) scope.installers = true;
     else if (installers === false) delete scope.installers;
+    if (hivebotChats === true) scope.hivebotChats = true;
+    else if (hivebotChats === false) delete scope.hivebotChats;
     db.prepare('UPDATE api_tokens SET scope = ? WHERE id = ?').run(JSON.stringify(scope), (req.params as { id: string }).id);
     return { ok: true, scope };
   });

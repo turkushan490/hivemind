@@ -79,9 +79,18 @@ const ROBOT_ROUTES = new Set([
   'POST /api/robot/models/free-comfy',
   'GET /api/memory',
   'POST /api/memory/unload',
-  // R173: HiveBot chats: save a turn, start a new chat, open one, list and read (a locked robot: guest chats only).
-  // Renaming, pinning and deleting stay with the owner.
+]);
+
+/**
+ * R173/R180: HiveBot chats, for a robot's own token and for a token with hivebotChats (the HiveBot app): save a turn,
+ * send a message (the agent), follow and stop it, start a new chat, open one, list and read (a locked robot: guest chats
+ * only; the routes check). Renaming, pinning, deleting and the settings stay with the owner. /api/chats stays closed.
+ */
+const HIVEBOT_ROUTES = new Set([
   'POST /api/hivebot/chats/turn',
+  'POST /api/hivebot/chats/message',
+  'GET /api/hivebot/chats/:id/live',
+  'POST /api/hivebot/chats/:id/stop',
   'POST /api/hivebot/chats/new',
   'POST /api/hivebot/chats/open',
   'GET /api/hivebot/chats',
@@ -151,6 +160,10 @@ export async function scopeGuard(req: FastifyRequest, reply: FastifyReply) {
   }
   // The HiveBot app checks for and downloads its own update with its installers token.
   if ((route === 'GET /api/installers' || route === 'GET /api/installers/:app/:version/:file') && user.scope.installers === true) return;
+  if (HIVEBOT_ROUTES.has(route)) {
+    if (!user.scope.robot && user.scope.hivebotChats !== true) return deny('use HiveBot chats (a robot token, or a token with the HiveBot chats permission)');
+    return;
+  }
   if (ROBOT_ROUTES.has(route)) {
     if (!user.scope.robot) return deny('use the robot API (only a robot token may)');
     return;

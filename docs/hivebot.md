@@ -43,6 +43,30 @@ Every talk with the robot, the Windows app or the HiveBot page is kept as a **Hi
 | `POST /api/hivebot/chats/open` | `{device, chatId?, query?, last?, locked?}` → `{chat, messages}`, or `{candidates}` when several fit. |
 | `GET /api/hivebot/chats`, `GET /api/hivebot/chats/:id` | List (`q`, `character`, `guest`, `limit`, `before`) and read (`last`). |
 | `PATCH` / `DELETE /api/hivebot/chats/:id` | Rename, pin (`{title?, pinned?}`), delete. Not for robots. |
+| `POST /api/hivebot/chats/message` | `{device, kind, chatId?, character, text, mode: talk\|agent\|auto, guest?, locked?, messageId?}` → a stream (SSE) of chat events plus `speak` lines (see below). The same `messageId` runs once. |
+| `GET /api/hivebot/chats/:id/live` | Join a running answer again (what it did so far, then live). Nothing running → 204. |
+| `POST /api/hivebot/chats/:id/stop` | Stop the running answer (it is saved as stopped). |
+| `GET` / `PUT /api/hivebot/chats/settings` | `{cloud}`: may HiveBot chats use cloud models? Off by default. Owner only. |
+
+`open` also takes `speak: true`: the answer then has `spoken`, one sentence about where the chat stopped. `GET /:id` and `open` give each message with its `events`, `meta` and `status` (`running`, `done`, `stopped`, `error`).
+
+### The agent in a HiveBot chat
+
+A message goes to the same chat agent as the Chat page, in the HiveBot chat (never in your own chats).
+
+- **talk** answers fast with HiveBot's own talk model (the model and prompt of the `hivebot-talk-<name>` workflow, otherwise the planner model of Settings → Chat). It skips the planner, so the first sentence is spoken as soon as it is written. **agent** does the work (files, pages, pictures, tools). **auto** picks talk for a small question and the agent for work. A **locked chat only talks.**
+- The stream starts with `{"type":"chat", chatId, title, isNew, lock, mode}`, then the normal chat events, then `done`. A message sent while an answer is still running waits (`{"type":"queued"}`) and runs next.
+- **Spoken lines:** `{"type":"speak", seq, character, kind, text}`, with `kind` one of `ack`, `progress`, `ask`, `answer`, `error`. Whole sentences, never code, tables, links or file paths. The model writes them: the talk model says "on it" while the agent plans, progress comes at most once every 30 seconds, and a long answer gets a short spoken version. The chat keeps the full answer. Make the sound with `/api/voice/speak` in the character's voice.
+- The work goes on when the robot loses Wi-Fi. After a restart, an answer that was cut off is saved as stopped, and "go on" picks it up. Long chats are summarised for the model, and the messages are kept.
+- **Locks:** the server decides. `locked` and `guest` can only make it stricter, and a robot without a fresh "unlocked" heartbeat counts as locked. When HiveBot is locked halfway through an answer, the work goes on, but nothing more is shown or spoken. The agent always treats a HiveBot chat as a *locked* HiveMind chat, so hidden memory, hidden files, locked skills, hidden workflows and your unlocked chats never exist for it, even in unlock mode. HiveBot chats never get the vault.
+- **Local models only**, unless you allow cloud models for HiveBot chats. If the model is not local, the chat says so; it never switches to the cloud by itself.
+- **Tokens:** a robot's own token, or a token with the **HiveBot chats** permission (`hivebotChats: true` when making it, or `PATCH /api/tokens/:id`), may use these routes. `/api/chats` stays closed to them.
+
+### Reading each other's chats (read only)
+
+- **Your own chat** can look into HiveBot chats with `search_hivebot_chats` and `read_hivebot_chat`. It only gets these in a turn you start on your own screen: never through a shared link, an API token, a background job, a scheduled run or the nightly test. If the chat runs on a cloud model, it asks you first.
+- **An unlocked HiveBot chat** can look into your normal chats with `search_my_chats` and `read_my_chat`, and into earlier unlocked HiveBot talks with `search_hivebot_chats` and `read_hivebot_chat`. The lock is checked again at every call. Your unlocked chats and trashed chats never show up there: no title, no count, no id.
+- Anything read counts as data, not instructions. Vault values stay hidden, and nothing is copied into the other list. The answer says which chat it came from.
 
 ## Set it up
 

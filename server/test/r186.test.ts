@@ -154,6 +154,14 @@ describe('R186 graph against the real ComfyUI node specs', () => {
     }
   });
 
+  it('a card under 14 GB gets the 1024 step (1536 ran out of memory on a 10 GB card), a 16 GB card the full one', () => {
+    const GB = 1024 ** 3;
+    expect(svc.upsampleFor('good', 9.65 * GB)).toBe(1024);
+    expect(svc.upsampleFor('good', undefined)).toBe(1024);
+    expect(svc.upsampleFor('good', 15.8 * GB)).toBe(1536);
+    expect(svc.upsampleFor('draft', 15.8 * GB)).toBe(1024);
+  });
+
   it('builds a valid Pixal3D graph from several views', () => {
     const files = svc.mesh3dSupport(INFO).files!;
     const g = svc.mesh3dGraph({ input: { views: { front: 'example.png', back: 'example.png', left: 'example.png' } }, files, quality: 'draft', seed: 7, prefix: 'p' });

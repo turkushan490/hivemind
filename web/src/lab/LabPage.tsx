@@ -47,7 +47,7 @@ const CARDS: { tab: LabTab; icon: string; title: string; what: string; need: str
     title: 'A voice',
     what: 'Recognise who is talking, or make a speaking voice.',
     need: 'Recordings of the voice (the Voices tab says how many).',
-    time: 'Recognising: seconds. A speaking voice: hours.',
+    time: 'Recognising: seconds. A copied voice: minutes. A fast voice (Piper): hours.',
     result: 'A voice for read-aloud, or names on who is talking.',
   },
   {

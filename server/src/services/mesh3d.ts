@@ -87,11 +87,17 @@ export function mesh3dSupport(info: ObjectInfo): Mesh3dSupport {
   };
 }
 
-/** The settings of the two qualities (T4 16 GB: "good" stays inside the template's own values). */
+/** The settings of the two qualities ("good" on a 16 GB card; a smaller card gets SMALL_CARD_UPSAMPLE). */
 export const QUALITY: Record<Mesh3dQuality, { upsample: number; remesh: number; faces: number; texture: number; timeoutMs: number }> = {
   draft: { upsample: 1024, remesh: 512, faces: 150_000, texture: 1024, timeoutMs: 20 * 60_000 },
   good: { upsample: 1536, remesh: 768, faces: 300_000, texture: 2048, timeoutMs: 40 * 60_000 },
 };
+
+/** On a card under 14 GB, 1536 runs out of memory in the shape decode (RTX 3080 10 GB, tested); 1024 takes 45 s there. */
+export const SMALL_CARD_UPSAMPLE = 1024;
+const BIG_CARD = 14 * 1024 ** 3;
+export const upsampleFor = (quality: Mesh3dQuality, vramTotal: number | undefined) =>
+  vramTotal !== undefined && vramTotal >= BIG_CARD ? QUALITY[quality].upsample : Math.min(QUALITY[quality].upsample, SMALL_CARD_UPSAMPLE);
 
 /** The views rendered of the finished mesh (degrees around the up axis): the card and the before/after look. */
 export const VIEWS = [
@@ -110,7 +116,7 @@ export type Mesh3dInput = { image: string } | { views: { front: string; left?: s
  * → conditioning → structure, shape, upsample and texture sampling → solid remesh → decimated (also so the viewer copes)
  * → unwrapped and baked texture → GLB, plus a render per view.
  */
-export function mesh3dGraph(o: { input: Mesh3dInput; files: Mesh3dFiles; quality: Mesh3dQuality; seed: number; prefix: string }): Graph {
+export function mesh3dGraph(o: { input: Mesh3dInput; files: Mesh3dFiles; quality: Mesh3dQuality; seed: number; prefix: string; upsample?: number }): Graph {
   const q = QUALITY[o.quality];
   const L = (id: string, i = 0): Link => [id, i];
   const multi = 'views' in o.input;
@@ -147,7 +153,7 @@ export function mesh3dGraph(o: { input: Mesh3dInput; files: Mesh3dFiles; quality
   g.structure = { class_type: 'VaeDecodeStructureTrellis2', inputs: { samples: L('sample_structure'), vae: L('shape_vae'), resolution: '32' } };
   g.shape_stage = { class_type: 'Trellis2ShapeStage', inputs: { positive: L('cond', 0), negative: L('cond', 1), voxel: L('structure') } };
   g.sample_shape = ks('rescale_shape', o.seed, 20, 7.5, 'normal', 'shape_stage', L('shape_stage', 2));
-  g.upsample = { class_type: 'Trellis2UpsampleStage', inputs: { positive: L('shape_stage', 0), negative: L('shape_stage', 1), shape_latent: L('sample_shape'), vae: L('shape_vae'), target_resolution: q.upsample } };
+  g.upsample = { class_type: 'Trellis2UpsampleStage', inputs: { positive: L('shape_stage', 0), negative: L('shape_stage', 1), shape_latent: L('sample_shape'), vae: L('shape_vae'), target_resolution: o.upsample ?? q.upsample } };
   g.sample_detail = ks('rescale_shape', o.seed, 12, 7.5, 'simple', 'upsample', L('upsample', 2));
   g.shape = { class_type: 'VaeDecodeShapeTrellis', inputs: { samples: L('sample_detail'), vae: L('shape_vae') } };
   g.texture_stage = { class_type: 'Trellis2TextureStage', inputs: { positive: L('upsample', 0), negative: L('upsample', 1), shape_latent: L('sample_detail') } };
@@ -289,13 +295,17 @@ export async function runMesh3d(o: Mesh3dRunOpts): Promise<Mesh3dRun> {
       fd.append('overwrite', 'true');
       return (await json<{ name: string }>(await f(`${base}/upload/image`, { method: 'POST', body: fd, signal: o.signal }), 'upload')).name;
     };
+    const stats = (await f(`${base}/system_stats`, { signal: AbortSignal.timeout(10_000) })
+      .then((x) => (x.ok ? x.json() : undefined))
+      .catch(() => undefined)) as { devices?: { vram_total?: number }[] } | undefined;
+    const upsample = upsampleFor(o.quality, stats?.devices?.[0]?.vram_total);
     let input: Mesh3dInput;
     if (multi && o.views) {
       const views: { front: string; left?: string; back?: string; right?: string } = { front: await upload(o.views.front, 'front') };
       for (const side of ['left', 'back', 'right'] as const) if (o.views[side]) views[side] = await upload(o.views[side]!, side);
       input = { views };
     } else input = { image: await upload(o.picture ?? o.views!.front, 'picture') };
-    const graph = mesh3dGraph({ input, files: support.files!, quality: o.quality, seed, prefix: `hivemind3d/m${seed}` });
+    const graph = mesh3dGraph({ input, files: support.files!, quality: o.quality, seed, prefix: `hivemind3d/m${seed}`, upsample });
     const queued = await json<{ prompt_id?: string; node_errors?: unknown; error?: unknown }>(
       await f(`${base}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph, client_id: 'hivemind-3d' }), signal: o.signal }),
       'prompt',

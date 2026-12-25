@@ -1,12 +1,12 @@
-import type { ChatEvent, ChatFile, ChatTurnMessage } from '@hivemind/shared';
-import { MARKS_DEFAULT_TEXT, marksChipLabel, turnUnfinished } from '@hivemind/shared';
+import type { ChatEvent, ChatFile, ChatTurnMessage, PictureVote } from '@hivemind/shared';
+import { MARKS_DEFAULT_TEXT, marksChipLabel, turnUnfinished, votesOf } from '@hivemind/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { fileUrl } from '../components/AnswerView';
 import { HIVEBOT_LOOK, type HiveBotChat, type HiveBotMessage } from '../pages/HiveBotChatList';
 import { ChatJobsPanel } from './ChatJobsPanel';
 import { HiveBotFiles } from './HiveBotFiles';
-import { answerSoFar, attachHiveBot, getHiveBotChat, sendHiveBotMessage, stopHiveBot, uploadHiveBotFile } from './hivebotChatApi';
+import { answerSoFar, attachHiveBot, getHiveBotChat, sendHiveBotMessage, stopHiveBot, uploadHiveBotFile, voteHiveBotPicture } from './hivebotChatApi';
 import { LiveNowBox } from './LiveStream';
 import { chatModels } from './model3d';
 import { Model3dHost } from './Model3dHost';
@@ -120,6 +120,7 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
   const [adding, setAdding] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const marksDraft = useMarksDraft(chatId);
+  const [myVotes, setMyVotes] = useState<Map<string, { vote: PictureVote; why?: string } | null>>(new Map());
   const abort = useRef<(() => void) | null>(null);
   const running = useRef<string | undefined>(undefined);
   const bottom = useRef<HTMLDivElement>(null);
@@ -180,6 +181,7 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
   useEffect(() => {
     setPics([]);
     setUpFiles([]);
+    setMyVotes(new Map());
   }, [chatId]);
 
   /** Pictures go along as pictures; other files are put in the chat's files first (a new chat: after its first message). */
@@ -220,19 +222,26 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
     lastAnswer: () => [...messages].reverse().find((m) => m.role === 'assistant')?.text ?? '',
   });
 
-  const send = async (text: string, spoken = false) => {
+  /** again: Try again sends the old message's own pictures (stored paths) and files with it (R187). */
+  const send = async (text: string, spoken = false, again?: { images?: string[]; files?: ChatFile[] }) => {
     // Marks painted on a 3D model go along: their snapshot as the first picture, the default sentence when nothing is typed.
-    const draft = marksDraft;
-    const t = text.trim() || (draft ? MARKS_DEFAULT_TEXT : '') || (pics.length || upFiles.length ? 'Look at what I sent.' : '');
+    const draft = again ? null : marksDraft;
+    const ownPics = again ? [] : pics;
+    const ownFiles = again ? [] : upFiles;
+    const t = text.trim() || (draft ? MARKS_DEFAULT_TEXT : '') || (ownPics.length || ownFiles.length || again ? 'Look at what I sent.' : '');
     if (!t || busy) return;
-    const along = { images: [...(draft ? [draft.snapshot] : []), ...pics], files: upFiles, ...(draft && { marks: draft.marks }) };
+    const along = again
+      ? { images: again.images ?? [], files: again.files ?? [] }
+      : { images: [...(draft ? [draft.snapshot] : []), ...ownPics], files: ownFiles, ...(draft && { marks: draft.marks }) };
     if (draft) {
       setMarksDraft(null);
       clearPaint(draft.marks.path);
     }
-    setPics([]);
-    setUpFiles([]);
-    setInput('');
+    if (!again) {
+      setPics([]);
+      setUpFiles([]);
+      setInput('');
+    }
     setBusy(true);
     setMine(t);
     setLive([]);
@@ -272,8 +281,19 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
 
   const lastId = messages[messages.length - 1]?.id;
   const lastUser = [...messages].reverse().find((m) => m.role === 'user');
-  /** R187: ↻ Try again sends the last message again; ▶ Continue asks it to go on (its history shows where it stopped). */
-  const retry = () => lastUser && void send(lastUser.text);
+  /** R187: ↻ Try again sends the last message again, with its pictures and files; ▶ Continue asks it to go on. */
+  const retry = () => lastUser && void send(lastUser.text, false, { images: lastUser.meta?.images ?? [], files: (lastUser.meta?.files ?? []).filter((f) => f.path) });
+  // R187: 👍/👎 on pictures, as in the own chats (newest wins; mine shows at once).
+  const votes = votesOf([...messages.flatMap((x) => (x.role === 'assistant' ? (x.events ?? []) : [])), ...(live ?? [])]);
+  for (const [p, v] of myVotes) {
+    if (v) votes.set(p, v);
+    else votes.delete(p);
+  }
+  const onVote = (path: string, vote: PictureVote | 'none', why?: string) => {
+    if (!chatId) return;
+    setMyVotes((m) => new Map(m).set(path, vote === 'none' ? null : { vote, ...(why && { why }) }));
+    void voteHiveBotPicture(chatId, path, vote, why).catch(() => setProblem('Your vote could not be saved right now; try again in a moment.'));
+  };
   const unfinished = (m: HiveBotMessage) => !!turnUnfinished({ role: m.role, text: m.text, ...(m.meta && { meta: m.meta }), ...(m.events && { events: m.events }) }) || m.status === 'stopped' || m.status === 'error';
   const lock = chat ? (chat.guest ? { icon: '🔒', title: 'Locked: a guest talk' } : { icon: '🔓', title: 'Unlocked: your own HiveBot talk' }) : undefined;
   return (
@@ -325,6 +345,8 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
                   onContinue={!busy && m.id === lastId && !chat?.guest && unfinished(m) ? () => void send('Go on where you stopped.') : undefined}
                   onOpenImage={setPicture}
                   speakVoice={m.character ?? ''}
+                  votes={votes}
+                  onVote={chat && !chat.guest ? onVote : undefined}
                 />
               ) : (
                 <>

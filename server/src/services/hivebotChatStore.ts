@@ -150,6 +150,14 @@ export function finishAnswer(ownerId: string, rowId: number, a: { text: string; 
   if (chatId) db.prepare('UPDATE hivebot_chats SET character = COALESCE(?, character), updated_at = ? WHERE id = ?').run(a.character ?? null, Date.now(), chatId);
 }
 
+/** R187: events added to a saved answer later (a 👍/👎 on one of its pictures). */
+export function addAnswerEvents(rowId: number, add: ChatEvent[]) {
+  const row = db.prepare("SELECT events FROM hivebot_chat_messages WHERE id = ? AND role = 'assistant'").get(rowId) as { events: string | null } | undefined;
+  if (!row) return;
+  const events = [...(parse<ChatEvent[]>(row.events) ?? []), ...add];
+  db.prepare('UPDATE hivebot_chat_messages SET events = ? WHERE id = ?').run(JSON.stringify(events), rowId);
+}
+
 /**
  * At start: answers still marked running were cut off by a restart. They become stopped (text and events stay), so the
  * chat is complete and "go on" continues the work. Only rows not running in this process (`skip`).

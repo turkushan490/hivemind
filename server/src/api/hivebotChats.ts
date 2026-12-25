@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { requireUser } from './auth.js';
+import { authenticate, requireUser } from './auth.js';
 import {
   cleanDevice,
   deleteChat,
@@ -15,13 +15,27 @@ import {
   type ChatKind,
 } from '../services/hivebotChats.js';
 import { MARKS_DEFAULT_TEXT, type HiveBotEvent } from '@hivemind/shared';
-import { agentChatOf, chatForMessage, chatOfMessageId, closeInterruptedHiveBotTurns, storedMessages, type SentAlong } from '../services/hivebotChatStore.js';
+import { addAnswerEvents, agentChatOf, chatForMessage, chatOfMessageId, closeInterruptedHiveBotTurns, storedMessages, type SentAlong } from '../services/hivebotChatStore.js';
 import { chatFolderSummary, deleteChatFolderFile, listChatFolder, removeChatFolder } from '../services/chatFolder.js';
 import { saveChatFile } from '../services/chatFiles.js';
 import { bodyMarks } from '../agent/model3dMarks.js';
+import { PREF_DESCRIPTION, PREF_FILE, PREF_NAME, withPref } from '../agent/picturePrefs.js';
+import { prefFromVote, voteNote } from '../agent/pictureVotes.js';
+import { imageEventOf, matchPicture, picturePaths } from '../agent/voteMatch.js';
+import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { messageFiles, savePictures } from './chats.js';
 import type { HiveBotChat } from '../services/hivebotChats.js';
-import { cloudAllowed, followHiveBotTurn, hivebotMessage, runningRows, setCloudAllowed, stopHiveBotTurn, whereItStopped, type HiveBotCaller } from '../services/hivebotTurn.js';
+import { callerUnlocked, cloudAllowed, followHiveBotTurn, hivebotMessage, resumeQueuedHiveBotMessages, runningRows, setCloudAllowed, stopHiveBotTurn, whereItStopped, type HiveBotCaller } from '../services/hivebotTurn.js';
+
+/** R187: a robot's message keeps the old small body unless its chat is unlocked for that robot (pictures go along then). */
+export const ROBOT_BODY_MAX = 64 * 1024;
+/** A locked robot's big body is refused before it is read. */
+async function robotBodyGate(req: FastifyRequest, reply: FastifyReply) {
+  const len = Number(req.headers['content-length'] ?? 0);
+  if (len <= ROBOT_BODY_MAX && !req.headers['transfer-encoding']) return;
+  const robot = authenticate(req)?.scope?.robot;
+  if (robot && robotLocked(robot)) return reply.code(413).send({ error: `A locked robot may send at most ${ROBOT_BODY_MAX / 1024} KB` });
+}
 
 /**
  * R173: HiveBot chats (services/hivebotChats.ts), strictly apart from the own chats (/api/chats). The robot and the
@@ -92,6 +106,8 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     const skip = runningRows();
     closeInterruptedHiveBotTurns((id) => skip.has(id));
   } catch {}
+  // R187: messages that waited behind an answer when HiveMind stopped run now (after the routes are up).
+  setImmediate(() => void resumeQueuedHiveBotMessages().catch(() => {}));
 
   /**
    * R180 C1: one message into a HiveBot chat → a stream (SSE) of ChatEvents plus `speak` lines (HiveBotEvent).
@@ -99,7 +115,7 @@ export function hivebotChatRoutes(app: FastifyInstance) {
    * the client leaves; GET …/:id/live joins again. A locked caller only ever gets a locked chat, which only talks.
    */
   // R187: room for pictures sent along (as in the own chats: up to 8, each under 15 MB).
-  app.post('/api/hivebot/chats/message', { preHandler: requireUser, bodyLimit: 40 * 1024 * 1024 }, async (req, reply) => {
+  app.post('/api/hivebot/chats/message', { onRequest: robotBodyGate, preHandler: requireUser, bodyLimit: 40 * 1024 * 1024 }, async (req, reply) => {
     const b = bodyOf(req);
     const device = deviceOf(req, b.device);
     let text = typeof b.text === 'string' ? b.text.trim().slice(0, 20_000) : '';
@@ -124,6 +140,14 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     } catch (e) {
       return fail(reply, e);
     }
+    // R187: a robot whose chat is not unlocked for it keeps the old small body.
+    const robotId = req.user!.scope?.robot;
+    if (robotId && !(target.chat.lock === 'unlocked' && callerUnlocked(callerOf(req, guest)))) {
+      const size = Number(req.headers['content-length'] ?? 0) || Buffer.byteLength(JSON.stringify(b));
+      if (size > ROBOT_BODY_MAX) return reply.code(413).send({ error: `This chat is not unlocked for the robot: at most ${ROBOT_BODY_MAX / 1024} KB` });
+    }
+    // R187: a robot's text is spoken (unless it says otherwise); others say so with spoken: true.
+    const spoken = robotId ? !no(b.spoken) : yes(b.spoken);
     let along: SentAlong | undefined;
     if (sendsAlong) {
       if (target.chat.lock !== 'unlocked') return reply.code(403).send({ error: 'A locked guest talk can only talk: pictures and files are not taken' });
@@ -135,7 +159,7 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     }
     const out = sse(reply);
     try {
-      await hivebotMessage({ caller: callerOf(req, guest), chat: target.chat, isNew: target.isNew, text, character, mode, messageId, ...(along && { along }), send: out.send });
+      await hivebotMessage({ caller: callerOf(req, guest), chat: target.chat, isNew: target.isNew, text, character, mode, messageId, ...(along && { along }), ...(spoken && { spoken: true }), send: out.send });
     } catch (e) {
       out.send({ type: 'error', message: (e as Error).message });
     } finally {
@@ -302,6 +326,46 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     if (!got.chat.guest && lockedOf(req, (req.query as Record<string, unknown> | undefined)?.locked)) return void reply.code(403).send({ error: LOCKED });
     return got.chat;
   };
+  /**
+   * R187: 👍/👎 on a picture of a HiveBot chat ({path, vote: up | down | none, why?}), as in the own chats: kept on the
+   * answer that made it (the agent reads votes from its history) and in the picture preferences of the locked space
+   * (what the agent of a HiveBot chat sees). Owner only.
+   */
+  app.post('/api/hivebot/chats/:id/pictures/vote', { preHandler: requireUser }, async (req, reply) => {
+    const chat = ownChat(req, reply);
+    if (!chat) return reply;
+    const b = bodyOf(req);
+    const vote = b.vote === 'up' || b.vote === 'down' || b.vote === 'none' ? b.vote : undefined;
+    const path = typeof b.path === 'string' ? b.path : '';
+    const why = vote === 'down' && typeof b.why === 'string' && b.why.trim() ? b.why.trim().slice(0, 200) : undefined;
+    if (!vote || !path) return reply.code(400).send({ error: 'Send {path, vote: "up" | "down" | "none"}' });
+    let img: ReturnType<typeof imageEventOf>;
+    let found = false;
+    for (const m of [...storedMessages(chat.id, 200)].reverse()) {
+      if (m.role !== 'assistant') continue;
+      const hit = matchPicture(path, picturePaths(m.events, m.meta?.images));
+      if (!hit) continue;
+      addAnswerEvents(m.id, [{ type: 'vote', path: hit, vote, ...(why && { why }) }]);
+      img = imageEventOf(m.events, hit);
+      found = true;
+      break;
+    }
+    if (!found) return reply.code(404).send({ error: 'That picture is not in this HiveBot chat' });
+    let saved: string | undefined;
+    const pref = vote === 'none' ? undefined : prefFromVote({ vote, recipe: img?.recipe, prompt: img?.prompt, why });
+    const mem = defaultChatDeps().chatMemory;
+    if (pref && mem && vote !== 'none') {
+      try {
+        const text = mem.read(req.user!.id, 'locked', PREF_FILE);
+        mem.save(req.user!.id, 'locked', { name: PREF_NAME, description: PREF_DESCRIPTION, body: withPref(text, { ...pref, date: new Date().toISOString().slice(0, 10) }) });
+        saved = voteNote({ vote, recipe: img?.recipe, why });
+      } catch {
+        /* the vote stays on the picture even when the memory cannot be written */
+      }
+    }
+    return { ok: true, vote, ...(why && { why }), ...(saved && { saved }) };
+  });
+
   app.get('/api/hivebot/chats/:id/files', { preHandler: requireUser }, async (req, reply) => {
     const chat = ownChat(req, reply);
     if (!chat) return reply;

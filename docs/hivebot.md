@@ -94,6 +94,22 @@ The same as the own chats: steps, pictures, **3D cards with the 3D window** (pai
 
 Deleting a HiveBot chat also deletes its files. Files copied into a project stay.
 
+- **Try again** sends your last message again with its pictures and files.
+- **👍/👎 on pictures** works as in the own chats (`POST /api/hivebot/chats/:id/pictures/vote` `{path, vote: up|down|none, why?}`, owner only). The vote is kept on the answer and in the picture preferences that HiveBot chats use.
+- **Messages that wait** behind a running answer are stored, so a restart doesn't lose them: they run in order when HiveMind is back. The same `messageId` still runs once.
+- **Robots** keep the old small message size (64 KB) unless their chat is unlocked for them (a fresh "unlocked" heartbeat). Only then can pictures go along.
+
+### Answering a question by voice
+
+When the last answer offered buttons, a spoken sentence (a robot's message, or `spoken: true`) can pick one of them:
+
+- HiveBot's talk model reads the sentence and the buttons and says which button it means, or that it is unclear. When it is unclear, your sentence goes to the agent as you said it.
+- A plain choice (nothing happens in the world) is picked only on a sure match.
+- A button that **does something** or can't be undone is picked only on a sure match, and only after HiveBot said the choice out loud and you said yes in your very next sentence. Anything else in that sentence and nothing is pressed.
+- **Locks, alarms and garage doors are never done by voice**, even when you say the button's exact words. HiveBot tells you to tap the button on a screen.
+- Guest talks and locked robots never pick buttons by voice. Without a talk model, nothing is pressed by voice.
+- A robot can send `spoken: false` for typed text.
+
 ### Reading each other's chats (read only)
 
 - **Your own chat** can look into HiveBot chats with `search_hivebot_chats` and `read_hivebot_chat`. It only gets these in a turn you start on your own screen: never through a shared link, an API token, a background job, a scheduled run or the nightly test. If the chat runs on a cloud model, it asks you first with a button; only that button counts.

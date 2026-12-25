@@ -5,7 +5,9 @@
 // when ticked one by one.
 import { db } from '../db/index.js';
 import { isUnlocked, type UnlockUser } from '../services/unlock.js';
+import { holdOut } from './compare.js';
 import { addItems, createDataset, exportDataset, listDatasets, type NewItem } from './datasets.js';
+import { appLabel, sizeAdvice } from './origins.js';
 
 export const GOALS = {
   style: 'Talk the way the user likes: their tone, language and character.',
@@ -29,8 +31,8 @@ export interface SourceList {
   chats: { id: string; title: string; hidden: boolean; turns: number; updatedAt: string }[];
   memory: { key: string; entries: number }[];
   bots: { character: string; turns: number; hidden: boolean }[];
-  apps: { source: string; runs: number }[];
-  datasets: { id: string; name: string; kind: string; items: number }[];
+  apps: { source: string; runs: number; label: string; lastAt: string }[];
+  datasets: { id: string; name: string; kind: string; items: number; description?: string }[];
 }
 
 type Who = UnlockUser & { id: string };
@@ -65,9 +67,11 @@ export function listSources(user: Who): SourceList {
     cur.turns += b.turns;
     bots.set(k, cur);
   }
-  const apps = db
-    .prepare("SELECT source, COUNT(*) AS runs FROM runs WHERE owner_id = ? AND source LIKE '%: %' AND final IS NOT NULL AND status = 'done' GROUP BY source ORDER BY runs DESC")
-    .all(user.id) as { source: string; runs: number }[];
+  const apps = (
+    db
+      .prepare("SELECT source, COUNT(*) AS runs, MAX(started_at) AS lastAt FROM runs WHERE owner_id = ? AND source LIKE '%: %' AND final IS NOT NULL AND status = 'done' GROUP BY source ORDER BY runs DESC")
+      .all(user.id) as { source: string; runs: number; lastAt: string }[]
+  ).map((a) => ({ ...a, label: appLabel(a.source) }));
   return {
     unlocked,
     chats: chats.map((c) => ({ id: c.id, title: c.title, hidden: c.lock === 'unlocked', turns: c.turns, updatedAt: c.updatedAt })),
@@ -76,7 +80,7 @@ export function listSources(user: Who): SourceList {
     apps,
     datasets: listDatasets(user.id)
       .filter((d) => d.kind === 'text')
-      .map((d) => ({ id: d.id, name: d.name, kind: d.kind, items: d.items })),
+      .map((d) => ({ id: d.id, name: d.name, kind: d.kind, items: d.items, ...(d.description && { description: d.description.slice(0, 160) }) })),
   };
 }
 
@@ -204,6 +208,7 @@ export function previewSources(user: Who, pick: SourcePick, goals: Goal[]) {
     samples: at.map((i) => ({ input: String(items[i].input).slice(-600), output: String(items[i].output).slice(0, 600) })),
     skipped,
     system: systemFor(goals),
+    advice: sizeAdvice(items.length),
   };
 }
 
@@ -220,16 +225,20 @@ const describePick = (p: SourcePick) =>
     .slice(0, 400);
 
 /** Writes the examples into a new text dataset (named after the model) and returns it. */
-export function buildDataset(user: Who, pick: SourcePick, goals: Goal[], name: string) {
+export function buildDataset(user: Who, pick: SourcePick, goals: Goal[], name: string, opts: { testRun?: boolean } = {}) {
   const { items } = examplesFor(user, pick, goals);
   if (!items.length) throw Object.assign(new Error('Nothing to train on: pick chats, memory, bots, apps or datasets that have answers'), { statusCode: 400 });
+  // R185: under 20 examples only a test run starts; three examples are kept aside for the before/after test.
+  const advice = sizeAdvice(items.length, opts.testRun);
+  if (advice.level === 'refuse') throw Object.assign(new Error(advice.text), { statusCode: 400 });
+  const { train, test, heldOut } = holdOut(items);
   const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
   const ds = createDataset(user.id, {
     name: `Build an AI: ${name} (${stamp})`.slice(0, 100),
     kind: 'text',
     description: `Made from: ${describePick(pick)}. Goals: ${goals.join(', ') || 'none'}.`,
   });
-  return { datasetId: ds.id, examples: addItems(ds.id, 'lab', items) };
+  return { datasetId: ds.id, examples: addItems(ds.id, 'lab', train), test, heldOut, advice };
 }
 
 export const parseGoals = (g: unknown): Goal[] => (Array.isArray(g) ? g.filter((x): x is Goal => typeof x === 'string' && x in GOALS) : []);

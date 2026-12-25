@@ -1248,6 +1248,25 @@ export interface Dataset {
   items: number;
   /** Examples waiting for review (they are not trained on until accepted). */
   pending: number;
+  /** R185: where the examples come from, in words (GET /api/datasets/overview only). */
+  origin?: DatasetOrigin;
+}
+
+/** R185: a dataset's origin and what it is good for, in plain words. */
+export interface DatasetOrigin {
+  group: 'text' | 'pictures' | 'voices' | 'decisions';
+  /** One line per source: "👍 on answers in chats: 12". */
+  from: string[];
+  /** Newest example (UTC, "YYYY-MM-DD HH:MM:SS"). */
+  lastAt?: string;
+  uses: string;
+  /** What is missing to train with it, and how to get it. */
+  missing?: string;
+  /** Extra explanation (e.g. who fills it). */
+  note?: string;
+  /** The Lab tab "Train with this" opens. */
+  trainIn: 'build' | 'pictures' | 'voices' | 'model';
+  ready: boolean;
 }
 
 /**

@@ -816,6 +816,14 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_hivebot_chat_queue_chat ON hivebot_chat_queue(chat_id, id);
   `,
+  `
+  -- R189: a robot job that belongs to a HiveBot chat saves its result there (services/jobChat.ts). save = 0: the chat
+  -- only follows it (a job the agent started), 1: its result is still to be saved, 2: saved. asked = the last question
+  -- notice saved as a message.
+  ALTER TABLE chat_jobs ADD COLUMN save INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE chat_jobs ADD COLUMN asked TEXT;
+  CREATE INDEX idx_chat_jobs_job ON chat_jobs(job_id);
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

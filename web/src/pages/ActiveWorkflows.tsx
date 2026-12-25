@@ -1,7 +1,7 @@
 import type { ActiveRun, ActivityRunning } from '@hivemind/shared';
 import { Background, BackgroundVariant, Controls, ReactFlow, ReactFlowProvider, useReactFlow, type Edge } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { useStored } from '../stored';
 import { toFlow } from '../canvas/CanvasPage';
@@ -124,8 +124,13 @@ export function merge(old: Card[], runs: ActiveRun[], firstLoad: boolean): Card[
   return out;
 }
 
-/** One run: its workflow on a small canvas that can't be edited, and what the chosen block writes, live. */
-function RunCard({ card }: { card: Card }) {
+export type RunCardInfo = Card;
+
+/**
+ * One run: its workflow on a small canvas that can't be edited, and what the chosen block writes, live. compact = a
+ * lower card without the clock (Activity's list, the workflow card in a chat); actions = buttons in its header.
+ */
+export function RunCard({ card, compact, actions }: { card: Card; compact?: boolean; actions?: ReactNode }) {
   const run = useRun(undefined, true);
   const [flow, setFlow] = useState<{ nodes: HiveFlowNode[]; edges: Edge[] } | null>(null);
   const [picked, setPicked] = useState<string | undefined>();
@@ -204,13 +209,16 @@ function RunCard({ card }: { card: Card }) {
         <label className="flex items-center gap-1 text-xs text-slate-400" title="The view moves to the block that is working">
           <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} /> Follow
         </label>
-        <span className="ml-auto text-xs text-slate-500">
-          {done ? `took ${since(card.startedAt, card.finishedAt)}` : `running ${since(card.startedAt)}`} · started {new Date(card.startedAt).toLocaleTimeString()}
-        </span>
+        {!compact && (
+          <span className="ml-auto text-xs text-slate-500">
+            {done ? `took ${since(card.startedAt, card.finishedAt)}` : `running ${since(card.startedAt)}`} · started {new Date(card.startedAt).toLocaleTimeString()}
+          </span>
+        )}
+        {actions && <span className={`${compact ? 'ml-auto' : ''} flex flex-wrap items-center gap-2`}>{actions}</span>}
       </div>
       {card.question && <p className="truncate text-xs text-slate-400" title={card.question}>Question: {card.question}</p>}
-      <div className="grid gap-2 lg:grid-cols-[minmax(0,7fr)_minmax(0,3fr)]">
-        <div className="h-[calc(100dvh-260px)] min-h-[380px] overflow-hidden rounded-lg border border-[#30363d] bg-[#0d1117]">
+      <div className={`grid gap-2 ${compact ? 'md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]' : 'lg:grid-cols-[minmax(0,7fr)_minmax(0,3fr)]'}`}>
+        <div className={`${compact ? 'h-64' : 'h-[calc(100dvh-260px)] min-h-[380px]'} overflow-hidden rounded-lg border border-[#30363d] bg-[#0d1117]`}>
           {flow ? (
             <Clock.Provider value={Date.now}>
               <RunViews.Provider value={run.views}>
@@ -242,7 +250,7 @@ function RunCard({ card }: { card: Card }) {
             <div className="p-3 text-xs text-slate-500">Connecting…</div>
           )}
         </div>
-        <div className="flex h-[calc(100dvh-260px)] min-h-[380px] flex-col rounded-lg border border-[#30363d] bg-[#0d1117] max-lg:h-72 max-lg:min-h-0">
+        <div className={`flex ${compact ? 'h-64 max-md:h-48' : 'h-[calc(100dvh-260px)] min-h-[380px] max-lg:h-72 max-lg:min-h-0'} flex-col rounded-lg border border-[#30363d] bg-[#0d1117]`}>
           <div className="flex items-center gap-2 border-b border-[#30363d] px-3 py-1.5 text-xs">
             <span className="font-semibold text-slate-300">{run.final?.text && !picked ? 'Final answer' : shownNode ? shownNode.data.label || shownNode.data.config.model?.model || shownNode.data.kind : 'Waiting for the first block'}</span>
             {shown && !(run.final?.text && !picked) && <span className={STATE_TEXT[shown.state]}>{shown.state}</span>}

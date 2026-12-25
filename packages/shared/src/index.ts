@@ -1134,6 +1134,22 @@ export interface ActiveRun {
   blocks: ActiveBlock[];
   /** Pause blocks waiting for a person. */
   paused?: PauseInfo[];
+  /** R189: the chat that started it (a run_workflow call or a robot job): Activity shows it under that chat. */
+  chat?: { kind: 'chat' | 'hivebot'; id: string };
+  /** R189: the background job this run is (robot jobs, workflows a chat started). */
+  job?: { id: string; character?: string; title?: string };
+}
+
+/** R189: a chat answer being written now (Activity): own chats and HiveBot chats. */
+export interface ActiveChat {
+  kind: 'chat' | 'hivebot';
+  chatId: string;
+  title: string;
+  /** The HiveBot character that answers (HiveBot chats). */
+  character?: string;
+  /** What it does now: the running tool step, else the agent's phase, else "writing". */
+  step: string;
+  startedAt: number;
 }
 
 export interface ActiveTraining {
@@ -1154,6 +1170,8 @@ export interface ActivityRunning {
   training: ActiveTraining[];
   /** /v1 calls straight to a model (coding agents like T3 Code) that are going on now. */
   apiCalls?: LiveApiCall[];
+  /** R189: the caller's own chat answers going on now (hidden chats only while unlock mode is on). */
+  chats?: ActiveChat[];
 }
 
 /** One /v1 model call going on now: what it is doing, how far it is, how fast. */

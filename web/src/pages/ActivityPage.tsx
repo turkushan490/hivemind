@@ -1,6 +1,8 @@
 import { Select } from '../components/Select';
-import type { ActivityRunning, ActiveRun, ApiCall, RunEvent } from '@hivemind/shared';
+import type { ActiveChat, ActivityRunning, ActiveRun, ApiCall, RunEvent } from '@hivemind/shared';
+import { ReactFlowProvider } from '@xyflow/react';
 import { useEffect, useRef, useState } from 'react';
+import { merge, RunCard, type RunCardInfo } from './ActiveWorkflows';
 import { api } from '../api';
 import { toast } from '../notify';
 import { PausePanel } from '../components/PausePanel';
@@ -13,9 +15,97 @@ const since = (ms: number) => {
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 };
 
+const nameOf = (c: string) => c.charAt(0).toUpperCase() + c.slice(1);
+
+/** One chat in the list: its running answer (if any) and the workflow runs it started. */
+export interface ChatListItem {
+  type: 'chat';
+  kind: 'chat' | 'hivebot';
+  id: string;
+  chat?: ActiveChat;
+  cards: RunCardInfo[];
+  startedAt: number;
+}
+export type ListItem = ChatListItem | { type: 'run'; card: RunCardInfo; run?: ActiveRun; startedAt: number };
+
 /**
- * What is running now and what came in through the API. Polls every 3 seconds while open. An admin sees
- * everything, anyone else only their own.
+ * R189: one list, newest first: each chat that answers now or started a run (its runs under it, never a second time
+ * on their own), and the other workflow runs as their own items.
+ */
+export function activityItems(now: ActivityRunning | null, cards: RunCardInfo[], chatOfRun: Map<string, { kind: 'chat' | 'hivebot'; id: string }>): ListItem[] {
+  const chats = new Map<string, ChatListItem>();
+  const key = (kind: string, id: string) => `${kind}:${id}`;
+  for (const c of now?.chats ?? []) chats.set(key(c.kind, c.chatId), { type: 'chat', kind: c.kind, id: c.chatId, chat: c, cards: [], startedAt: c.startedAt });
+  const runs = new Map((now?.runs ?? []).map((r) => [r.runId, r]));
+  const out: ListItem[] = [];
+  for (const card of cards) {
+    const link = chatOfRun.get(card.runId);
+    if (!link) {
+      out.push({ type: 'run', card, run: runs.get(card.runId), startedAt: card.startedAt });
+      continue;
+    }
+    const k = key(link.kind, link.id);
+    const item = chats.get(k) ?? { type: 'chat' as const, kind: link.kind, id: link.id, cards: [], startedAt: card.startedAt };
+    item.cards.push(card);
+    item.startedAt = Math.max(item.startedAt, card.startedAt);
+    chats.set(k, item);
+  }
+  return [...out, ...chats.values()].sort((a, b) => b.startedAt - a.startedAt);
+}
+
+/** A chat in Activity: who answers, what it does now, its runs; click opens the chat. */
+function ChatItem({ item, isAdmin, onOpen, onStopRun }: { item: ChatListItem; isAdmin: boolean; onOpen: () => void; onStopRun: (c: RunCardInfo) => void }) {
+  const c = item.chat;
+  const stopChat = async () => {
+    try {
+      await api(item.kind === 'hivebot' ? `/api/hivebot/chats/${encodeURIComponent(item.id)}/stop` : `/api/chats/${encodeURIComponent(item.id)}/stop`, { method: 'POST', body: {} });
+      toast('Stopped the answer', 'ok');
+    } catch {}
+  };
+  const who = item.kind === 'hivebot' ? `HiveBot${c?.character ? ` · ${nameOf(c.character)}` : ''}` : 'Chat';
+  return (
+    <div className="card space-y-2" data-testid="activity-chat">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${c ? 'animate-pulse bg-emerald-400' : 'bg-slate-500'}`} />
+        <button className="min-w-0 truncate text-left font-semibold hover:underline" title="Open this chat" onClick={onOpen}>
+          {c?.title || (item.kind === 'hivebot' ? 'HiveBot chat' : 'Chat')}
+        </button>
+        <span className="rounded bg-[#21262d] px-1.5 text-xs text-slate-300">{who}</span>
+        {c ? <span className="text-xs text-emerald-300">{c.step}</span> : <span className="text-xs text-slate-400">work this chat started</span>}
+        {c && <span className="text-xs text-slate-500">{since(c.startedAt)}</span>}
+        <span className="ml-auto" />
+        <button className="text-xs text-sky-400 hover:underline" onClick={onOpen}>
+          Open chat
+        </button>
+        {c && (
+          <button className="btn bg-red-600 px-2 py-0.5 text-xs hover:bg-red-500" onClick={() => void stopChat()}>
+            Stop
+          </button>
+        )}
+      </div>
+      {item.cards.map((card) => (
+        <ReactFlowProvider key={card.runId}>
+          <RunCard
+            card={card}
+            compact
+            actions={
+              !card.finishedAt && (card.mine || isAdmin) ? (
+                <button className="btn bg-red-600 px-2 py-0.5 text-xs hover:bg-red-500" onClick={() => onStopRun(card)}>
+                  Stop
+                </button>
+              ) : undefined
+            }
+          />
+        </ReactFlowProvider>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Activity: everything that is running now (chat answers, workflows on their live canvas, robot jobs, training) and
+ * what came in through the API. Polls every 3 seconds while open. An admin sees every workflow, anyone else only
+ * their own; chats are only ever the caller's own (hidden ones only while unlock mode is on).
  */
 export function ActivityPage({
   active,
@@ -23,12 +113,14 @@ export function ActivityPage({
   onOpenLab,
   onOpenUncensor,
   onFollow,
+  onOpenChat,
 }: {
   active: boolean;
   isAdmin: boolean;
   onOpenLab: () => void;
   onOpenUncensor: () => void;
   onFollow: (runId: string, title: string) => void;
+  onOpenChat: (kind: 'chat' | 'hivebot', id: string) => void;
 }) {
   const [now, setNow] = useState<ActivityRunning | null>(null);
   const [calls, setCalls] = useState<ApiCall[]>([]);
@@ -57,12 +149,33 @@ export function ActivityPage({
   const [tokens, setTokens] = useState<string[]>([]);
   useEffect(() => setTokens((old) => [...new Set([...old, ...calls.map((c) => c.token)])].sort()), [calls]);
 
-  const stop = async (r: ActiveRun) => {
+  const stop = async (r: Pick<ActiveRun, 'runId' | 'canvasName'>) => {
     try {
       await api(`/api/runs/${r.runId}/cancel`, { method: 'POST' });
       toast(`Stopped ${r.canvasName ?? 'the run'}`, 'ok');
     } catch {}
   };
+  const stopRun = (c: RunCardInfo) => void stop(c);
+
+  // R189: the workflow runs as live cards (finished ones stay a while, marked), each remembered with the chat that
+  // started it, so a run a chat started is shown once: under that chat.
+  const [cards, setCards] = useState<RunCardInfo[]>([]);
+  const chatOfRun = useRef(new Map<string, { kind: 'chat' | 'hivebot'; id: string }>());
+  const firstLoad = useRef(true);
+  useEffect(() => {
+    if (!now) return;
+    for (const r of now.runs) if (r.chat) chatOfRun.current.set(r.runId, r.chat);
+    const first = firstLoad.current;
+    firstLoad.current = false;
+    setCards((old) => merge(old, now.runs, first));
+  }, [now]);
+  // The highlight on a new card fades after a few seconds.
+  useEffect(() => {
+    if (!cards.some((c) => c.fresh)) return;
+    const t = setTimeout(() => setCards((cs) => cs.map((c) => (c.fresh ? { ...c, fresh: false } : c))), 4000);
+    return () => clearTimeout(t);
+  }, [cards]);
+  const items = activityItems(now, cards, chatOfRun.current);
 
   const waiting = (now?.runs ?? []).flatMap((r) => (r.mine || isAdmin ? (r.paused ?? []).map((p) => ({ run: r, pause: p })) : []));
 
@@ -83,9 +196,44 @@ export function ActivityPage({
         </section>
       )}
       <section className="space-y-2">
-        <h2 className="font-semibold">Running now</h2>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h2 className="font-semibold">Running now</h2>
+          <span className="text-xs text-slate-500">Chat answers, workflows, robot jobs and training, newest on top. Click a chat item to open its chat.</span>
+          {cards.some((c) => c.finishedAt) && (
+            <button className="btn-ghost ml-auto text-xs" onClick={() => setCards((cs) => cs.filter((c) => !c.finishedAt))}>
+              Clear finished
+            </button>
+          )}
+        </div>
         {!now && <p className="text-sm text-slate-400">Loading…</p>}
-        {now && now.runs.length === 0 && now.training.length === 0 && !now.apiCalls?.length && <p className="text-sm text-slate-400">Nothing is running.</p>}
+        {now && items.length === 0 && now.training.length === 0 && !now.apiCalls?.length && (
+          <p className="text-sm text-slate-400">Nothing is running. Leave this page open: work shows up here the moment it starts — from a chat, HiveBot, the API, a schedule or the robot.</p>
+        )}
+        {items.map((it) =>
+          it.type === 'chat' ? (
+            <ChatItem key={`chat-${it.kind}-${it.id}`} item={it} isAdmin={isAdmin} onOpen={() => onOpenChat(it.kind, it.id)} onStopRun={stopRun} />
+          ) : (
+            <ReactFlowProvider key={it.card.runId}>
+              <RunCard
+                card={it.card}
+                compact
+                actions={
+                  <>
+                    {it.run?.job?.character && <span className="text-xs text-slate-400">for {nameOf(it.run.job.character)}</span>}
+                    <button className="text-xs text-sky-400 hover:underline" title="Open it on the Workflow page, live, with its animations" onClick={() => onFollow(it.card.runId, `${it.card.canvasName ?? 'Workflow'} · ${it.card.source}`)}>
+                      Open workflow
+                    </button>
+                    {!it.card.finishedAt && (it.card.mine || isAdmin) && (
+                      <button className="btn bg-red-600 px-2 py-0.5 text-xs hover:bg-red-500" onClick={() => stopRun(it.card)}>
+                        Stop
+                      </button>
+                    )}
+                  </>
+                }
+              />
+            </ReactFlowProvider>
+          ),
+        )}
         {now?.apiCalls?.map((c) => (
           <div key={`api-${c.id}`} className="card space-y-1">
             <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -108,7 +256,11 @@ export function ActivityPage({
             {c.text && <pre className="max-h-24 overflow-auto text-xs whitespace-pre-wrap text-slate-300">{c.text}</pre>}
           </div>
         ))}
-        {now?.runs.map((r) => (
+        {(now?.runs.length ?? 0) > 0 && (
+          <details className="text-sm">
+            <summary className="cursor-pointer text-xs text-slate-400">Workflow details: GPU priority, blocks waiting for the GPU, and the text log ({now!.runs.length})</summary>
+            <div className="mt-2 space-y-2">
+        {now!.runs.map((r) => (
           <div key={r.runId} className="card space-y-2">
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span className="font-medium">{r.canvasName ?? 'Ad-hoc workflow'}</span>
@@ -157,6 +309,9 @@ export function ActivityPage({
             {watch === r.runId && <LiveRun runId={r.runId} />}
           </div>
         ))}
+            </div>
+          </details>
+        )}
         {now?.training.map((t) => (
           <div key={t.id} className="card flex flex-wrap items-center gap-2 text-sm">
             <span className="font-medium">{t.kind === 'heretic' ? t.name : `Training ${t.name}`}</span>

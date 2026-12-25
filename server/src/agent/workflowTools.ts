@@ -268,12 +268,18 @@ export function workflowTools(
         // A short job answers here; a long one goes on by itself.
         const { getJob, jobView } = await import('../services/robotJobs.js');
         const until = Date.now() + (deps.waitMs ?? 45_000);
+        // R189: the live workflow card in this message (stored with it: opened tomorrow it shows the finished run).
+        const card = (status: 'running' | 'done' | 'error'): ChatEvent => ({ type: 'workflow', id: jobId, name: r.name, status, runId: getJob(user.id, jobId)?.run_id });
         for (;;) {
           const j = getJob(user.id, jobId);
           const v = j && jobView(j);
-          if (v && (v.status === 'done' || v.status === 'failed' || v.status === 'cancelled' || v.question)) return { text: `Job ${jobId} (${r.name}):\n${statusText(v)}`, failed: v.status !== 'done' && !v.question };
+          if (v && (v.status === 'done' || v.status === 'failed' || v.status === 'cancelled' || v.question))
+            return { text: `Job ${jobId} (${r.name}):\n${statusText(v)}`, failed: v.status !== 'done' && !v.question, event: card(v.question ? 'running' : v.status === 'done' ? 'done' : 'error') };
           if (Date.now() >= until || signal.aborted)
-            return { text: `"${r.name}" runs as background job ${jobId}${v ? ` (${v.status}${v.progress.now ? `, now: ${v.progress.now}` : ''})` : ''}. It goes on by itself and this chat follows it; workflow_status with this job id says how it is doing.` };
+            return {
+              text: `"${r.name}" runs as background job ${jobId}${v ? ` (${v.status}${v.progress.now ? `, now: ${v.progress.now}` : ''})` : ''}. It goes on by itself and this chat follows it; workflow_status with this job id says how it is doing.`,
+              event: card('running'),
+            };
           await new Promise((res) => setTimeout(res, 500));
         }
       },

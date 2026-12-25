@@ -158,6 +158,9 @@ const turnVotes = new Map<string, { known: () => ChatEvent[]; add: (ev: ChatEven
 
 /** Is an answer of this chat running right now? (A shared link's guest waits until it is done.) */
 export const turnRunning = (chatId: string) => running.has(chatId);
+/** R189: the running own-chat answers for Activity (which chat, since when, what they sent so far). Read only. */
+export const liveChatTurns = () =>
+  [...running.entries()].map(([chatId, c]) => ({ chatId, startedAt: startedAt.get(c) ?? Date.now(), events: (liveTurns.get(chatId)?.events ?? []) as readonly LiveEvent[] }));
 /** A chat that is answering or still saving its answer: never archived. */
 const chatBusy = (chatId: string) => running.has(chatId) || liveTurns.has(chatId) || savedOf.has(chatId);
 /** How many chat answers are being written right now (an update waits for 0 before it restarts HiveMind). */

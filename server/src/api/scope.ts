@@ -43,6 +43,7 @@ const SCOPED_ROUTES = new Set([
   'GET /api/skills',
   // Background jobs it started (its own user's).
   'GET /api/robot/jobs',
+  'POST /api/robot/jobs',
   'GET /api/robot/jobs/:id',
   'POST /api/robot/jobs/:id/seen',
   'POST /api/robot/jobs/:id/cancel',

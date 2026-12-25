@@ -4,7 +4,6 @@ import { MemoryButton } from './components/MemoryButton';
 import { Toasts } from './components/Toasts';
 import { CanvasPage, type FollowRequest } from './canvas/CanvasPage';
 import { ActivityPage } from './pages/ActivityPage';
-import { ActiveWorkflowsPage } from './pages/ActiveWorkflows';
 import { HiveBotPage } from './pages/HiveBotPage';
 import { FilesPage } from './pages/FilesPage';
 import { SkillsPanel } from './pages/GithubSkills';
@@ -36,7 +35,7 @@ interface Me {
   role: 'admin' | 'user' | 'viewer';
 }
 
-const TABS = { use: 'Use', chat: 'Chat', canvas: 'Workflow', map: 'Map', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', machines: 'Machines', run: 'Quick council', stats: 'Stats', lab: 'Lab', modelbench: 'Model test', activity: 'Activity', settings: 'Settings', shares: 'Shared links', vault: 'Vault', problems: 'Problems' } as const;
+const TABS = { use: 'Use', chat: 'Chat', canvas: 'Workflow', map: 'Map', activity: 'Activity', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', machines: 'Machines', run: 'Quick council', stats: 'Stats', lab: 'Lab', modelbench: 'Model test', settings: 'Settings', shares: 'Shared links', vault: 'Vault', problems: 'Problems' } as const;
 type Tab = keyof typeof TABS;
 /** Viewers only use canvases and the typed chat. */
 const VIEWER_TABS: Tab[] = ['use', 'chat', 'map', 'activity', 'settings', 'problems'];
@@ -48,9 +47,16 @@ const PHONE_LABEL: Partial<Record<Tab, string>> = { canvas: 'Workflows' };
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   const [needsSetup, setNeedsSetup] = useState(false);
-  const [storedTab, setStoredTab] = useStored<Tab>('tab', 'canvas');
+  const [rawTab, setStoredTab] = useStored<Tab>('tab', 'canvas');
+  // R189: "Active workflows" is part of Activity now (old links and a stored tab go there).
+  const storedTab: Tab = (rawTab as string) === 'active' ? 'activity' : rawTab;
   // ?tab=… in the address wins (a tab opened with the middle mouse button), and switching keeps the address current.
-  const [urlTab] = useState(() => new URLSearchParams(location.search).get('tab') as Tab | null);
+  const [urlTab] = useState(() => {
+    const t = new URLSearchParams(location.search).get('tab');
+    return (t === 'active' ? 'activity' : t) as Tab | null;
+  });
+  // R189: Activity → a HiveBot chat: the HiveBot page opens it (also when it mounts later).
+  const [hivebotOpen, setHivebotOpen] = useState<{ id: string; n: number }>();
   const setTab = (t: Tab) => {
     setStoredTab(t);
     try {
@@ -390,17 +396,12 @@ export function App() {
         )}
         {opened.has('hivebot') && (
           <div hidden={tab !== 'hivebot'}>
-            <HiveBotPage active={tab === 'hivebot'} />
+            <HiveBotPage active={tab === 'hivebot'} openRequest={hivebotOpen} />
           </div>
         )}
         {opened.has('modelbench') && (
           <div hidden={tab !== 'modelbench'}>
             <ModelBenchPage active={tab === 'modelbench'} isAdmin={me.role === 'admin'} />
-          </div>
-        )}
-        {opened.has('active') && (
-          <div hidden={tab !== 'active'}>
-            <ActiveWorkflowsPage active={tab === 'active'} />
           </div>
         )}
         {opened.has('activity') && (
@@ -421,6 +422,18 @@ export function App() {
               onFollow={(runId, title) => {
                 setFollowRequest((f) => ({ runId, title, n: (f?.n ?? 0) + 1 }));
                 setTab('canvas');
+              }}
+              onOpenChat={(kind, id) => {
+                if (kind === 'hivebot') {
+                  setHivebotOpen((o) => ({ id, n: (o?.n ?? 0) + 1 }));
+                  if (allowed('hivebot')) setTab('hivebot');
+                  return;
+                }
+                // The Chat page reads this when it mounts; an open one hears the event.
+                try {
+                  localStorage.setItem('hm.chatv2.current', JSON.stringify(id));
+                } catch {}
+                window.dispatchEvent(new CustomEvent('hm:open-chat', { detail: { id } }));
               }}
             />
           </div>

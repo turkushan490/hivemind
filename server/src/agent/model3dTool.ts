@@ -11,6 +11,7 @@ import type { Chat, ChatEvent, Model3dCard, Model3dFormat, Model3dMarks } from '
 import { MODEL3D_FORMATS, model3dPrintState, model3dSize, stlTriangles } from '@hivemind/shared';
 import { readFileSync } from 'node:fs';
 import { checkMarks } from './model3dMarks.js';
+import { lastVersion } from './mesh3dTool.js';
 import { listChatFolder, saveInChatFolder } from '../services/chatFolder.js';
 import { safePath } from '../services/files.js';
 import { model3dAvailable, runSculta, scriptHint, type ScultaPart } from '../services/model3d.js';
@@ -539,7 +540,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         return { text: `Not kept: this one has a wrong size (${off.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`).join('; ')}). ${slug} version ${rightSize} has the right sizes and stands: show that one and stop.`, failed: true };
       }
       // Saved like every chat file (locked/unlocked, sharing, trash, size): one folder per version, the old one stays.
-      const version = (before[before.length - 1]?.version ?? 0) + 1;
+      // R186: a model of the same name made from a picture counts too (never the same version folder twice).
+      const version = Math.max(before[before.length - 1]?.version ?? 0, lastVersion(o.chat.id, slug)) + 1;
       const sub = `3d/${slug}-v${version}`;
       const save = (name: string, data: Buffer | string) => saveInChatFolder(o.user.id, o.chat, name, data, { sub });
       const files: Model3dCard['files'] = [];

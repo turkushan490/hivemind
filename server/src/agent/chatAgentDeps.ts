@@ -53,6 +53,7 @@ import { matchLoras } from './picturePlan.js';
 import { token as hfToken } from '../lab/hf.js';
 import { civitaiKey } from '../api/chatSettings.js';
 import { chatTools, projectInScope } from './chatTools.js';
+import { mesh3dDep } from './mesh3dWire.js';
 import { fileProgressStore } from '../services/chatProgress.js';
 
 const userById = (id: string): User | undefined => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as User | undefined;
@@ -1049,6 +1050,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     // R168: what could be downloaded (nothing is): offered to the user first. Only LoRAs of the model's family.
     findLora: async (ownerId, o) =>
       (await findLoras({ subject: o.subject, family: o.family, sfw: o.sfw, civitaiKey: civitaiKey(ownerId), hfToken: hfToken(), signal: o.signal })).list.filter((c) => c.fits),
+    mesh3d: mesh3dDep(need),
     makeImages: (o) =>
       makeImages({
         user: need(o.ownerId),

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ChatModelSettings } from '@hivemind/shared';
 import type { ChatAgentDeps } from '../src/agent/chatAgent.js';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { testApp } from './helpers.js';
+import { bearer, testApp } from './helpers.js';
 
 // R187: every HiveBot agent uses the chat agent (all its tools), and its work is seen in a HiveBot chat.
 let app: FastifyInstance;
@@ -93,14 +93,14 @@ describe('R187 point 1: one agent for all of HiveBot', () => {
     useFake();
     db.prepare("INSERT INTO hivebot_sessions (owner_id, id, kind, who, history, locked, last_used) VALUES ('u1', 'guest-tab', 'browser', 'x', '[]', 1, ?)").run(Date.now());
     const steps: string[] = [];
-    const cases = [
+    const cases: { vars: Record<string, string>; hidden?: boolean; limitedToken?: boolean; toolSet?: 'own' }[] = [
       { vars: { session: 'guest-tab' } },
       { vars: { locked: 'true' } },
       { vars: {}, hidden: true },
       { vars: {}, limitedToken: true },
       { vars: {}, toolSet: 'own' as const },
     ];
-    for (const c of cases) expect(await work.agentBlockWork({ ...base, canvasId: 'hivebot', device: undefined, ...c, onStep: (n) => steps.push(n) } as Parameters<typeof work.agentBlockWork>[0])).toBeUndefined();
+    for (const c of cases) expect(await work.agentBlockWork({ ...base, canvasId: 'hivebot', ...c, onStep: (n: string) => void steps.push(n) })).toBeUndefined();
     expect(chatsOn('guest-tab')).toHaveLength(0);
     expect(steps.filter((s) => s.startsWith('own tools only'))).toHaveLength(4);
   });
@@ -128,9 +128,56 @@ describe('R187 point 1: one agent for all of HiveBot', () => {
       decide: async () => ({}) as never,
       generateImage: async () => [],
       attach: () => {},
-      services: { chatAgent: async (o) => (o.toolSet === 'chat' && o.character === 'jarvis' ? `chat agent did: ${o.task}` : undefined) },
+      services: { chatAgent: async (o: { toolSet?: string; character?: string; task: string }) => (o.toolSet === 'chat' && o.character === 'jarvis' ? `chat agent did: ${o.task}` : undefined) },
     } as unknown as Parameters<typeof AGENT_NODE.execute>[0]);
     expect(got).toBe('chat agent did: Build a site');
     expect(asked).toBe(0);
+  });
+});
+
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const post = (url: string, payload: Record<string, unknown>) => app.inject({ method: 'POST', url, headers: bearer(), payload });
+const sse = (body: string) =>
+  body
+    .split('\n\n')
+    .map((b) => b.trim())
+    .filter((b) => b.startsWith('data: ') && b !== 'data: [DONE]')
+    .map((b) => JSON.parse(b.slice(6)) as Record<string, unknown> & { type: string });
+
+describe('R187 point 2: a HiveBot chat takes pictures and files, like the own chats', () => {
+  it('pictures and chat files go along with a message, are stored with it, and reach the agent; the files list works', async () => {
+    useFake('Got it.');
+    const first = await post('/api/hivebot/chats/message', { device: 'pc-r187', kind: 'pc', character: 'jarvis', text: 'Hello, start a talk', mode: 'agent' });
+    const chatId = (sse(first.body).find((e) => e.type === 'chat') as unknown as { chatId: string }).chatId;
+    const up = await post(`/api/hivebot/chats/${chatId}/files`, { name: 'notes.txt', data: Buffer.from('cat facts').toString('base64') });
+    expect(up.statusCode).toBe(200);
+    const file = up.json() as { path: string; name: string };
+    expect(file.path.startsWith(`chats/${chatId}/files/`)).toBe(true);
+    const res = await post('/api/hivebot/chats/message', { device: 'pc-r187', chatId, character: 'jarvis', text: 'Use these', mode: 'auto', images: [PNG], files: [file] });
+    expect(res.statusCode).toBe(200);
+    const head = sse(res.body).find((e) => e.type === 'chat') as unknown as { mode: string };
+    // auto + something sent along = the agent (the talk model can't see pictures).
+    expect(head.mode).toBe('agent');
+    const got = (await app.inject({ method: 'GET', url: `/api/hivebot/chats/${chatId}`, headers: bearer() })).json() as { messages: { role: string; text: string; meta?: { images?: string[]; files?: { path: string }[] } }[] };
+    const user = got.messages.filter((m) => m.role === 'user').pop()!;
+    expect(user.meta?.images?.[0]).toMatch(new RegExp(`^chats/${chatId}/`));
+    expect(user.meta?.files?.[0].path).toBe(file.path);
+    const list = (await app.inject({ method: 'GET', url: `/api/hivebot/chats/${chatId}/files`, headers: bearer() })).json() as { files: { path: string }[]; count: number };
+    expect(list.files.some((f) => f.path === file.path)).toBe(true);
+    // A locked caller does not see an unlocked chat's files; a file of another chat is refused.
+    expect((await app.inject({ method: 'GET', url: `/api/hivebot/chats/${chatId}/files?locked=true`, headers: bearer() })).statusCode).toBe(403);
+    expect((await post('/api/hivebot/chats/message', { device: 'pc-r187', chatId, text: 'x', files: [{ path: 'chats/other/files/a.txt' }] })).statusCode).toBe(400);
+    // Deleting the chat removes its files.
+    expect((await app.inject({ method: 'DELETE', url: `/api/hivebot/chats/${chatId}`, headers: bearer() })).statusCode).toBe(200);
+    const { listChatFolder } = await import('../src/services/chatFolder.js');
+    expect(listChatFolder(chatId)).toHaveLength(0);
+  });
+
+  it('a guest talk takes no pictures or files, and links are never fetched', async () => {
+    useFake();
+    const guest = await post('/api/hivebot/chats/message', { device: 'pc-guest', guest: true, text: 'Look', images: [PNG] });
+    expect(guest.statusCode).toBe(403);
+    const link = await post('/api/hivebot/chats/message', { device: 'pc-link', text: 'Look at this', images: ['http://127.0.0.1:1/x.png'], mode: 'talk' });
+    expect(link.statusCode).toBe(200);
   });
 });

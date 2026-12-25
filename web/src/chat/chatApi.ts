@@ -134,7 +134,7 @@ export const continueTurn = (chatId: string, onEvent: (ev: TurnEvent) => void, m
 
 export function runTurn(
   chatId: string,
-  input: { text?: string; images?: string[]; files?: ChatFile[]; marks?: Model3dMarks; messageId?: string; auto?: boolean },
+  input: { text?: string; images?: string[]; files?: ChatFile[]; marks?: Model3dMarks; messageId?: string; auto?: boolean; /** R184: said in conversation mode. */ spoken?: boolean },
   onEvent: (ev: TurnEvent) => void,
   path: 'turn' | 'retry' | 'continue' = 'turn',
 ): { done: Promise<TurnEnd>; abort: () => void } {

@@ -7,6 +7,10 @@ import { ChatJobsPanel } from './ChatJobsPanel';
 import { answerSoFar, attachHiveBot, getHiveBotChat, sendHiveBotMessage, stopHiveBot } from './hivebotChatApi';
 import { LiveNowBox } from './LiveStream';
 import { TurnView } from './TurnView';
+import { speech } from '../voice';
+import { ChatVoiceControls } from './talk/ChatVoiceControls';
+import { TalkView } from './talk/TalkView';
+import { useAutoRead, useReadAlong } from './talk/readAlong';
 
 /**
  * R181 (C6): on the HiveBot page, what HiveBot is doing now in the open chat (the normal chat's live view) and the
@@ -148,7 +152,23 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
   }, [live]);
   useEffect(() => void bottom.current?.scrollIntoView({ block: 'end' }), [messages.length, live?.length]);
 
-  const send = async (text: string) => {
+  // R184: read answers aloud (the 🔈 toggle, conversation mode) in the character's own voice; read_aloud plays once.
+  const [autoRead, setAutoRead] = useAutoRead();
+  const [talkOpen, setTalkOpen] = useState(false);
+  const character = [...messages].reverse().find((m) => m.role === 'assistant' && m.character)?.character;
+  // One key per live answer (the 10 s reload of the messages must not make it look like a new turn).
+  const liveSeq = useRef(0);
+  const wasLive = useRef(false);
+  if (live && !wasLive.current) liveSeq.current++;
+  wasLive.current = !!live;
+  const readKey = live ? `hivebot:${chatId ?? 'new'}:${liveSeq.current}` : undefined;
+  useReadAlong(speech, readKey, live, {
+    auto: autoRead || talkOpen,
+    voice: character,
+    lastAnswer: () => [...messages].reverse().find((m) => m.role === 'assistant')?.text ?? '',
+  });
+
+  const send = async (text: string, spoken = false) => {
     const t = text.trim();
     if (!t || busy) return;
     setInput('');
@@ -162,7 +182,7 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
       const head = ev as unknown as { type: string; chatId?: string };
       if (head.type === 'chat' && head.chatId) running.current = id = head.chatId;
       setLive((l) => [...(l ?? []), ev]);
-    });
+    }, spoken);
     abort.current = turn.abort;
     try {
       await turn.done;
@@ -215,7 +235,7 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
               )}
               {m.role === 'assistant' && (m.events?.length || m.meta || m.status === 'stopped' || m.status === 'error') && m.status !== 'running' ? (
                 // The agent's answers: the same view as the own chats (steps, pictures, files, question buttons, errors).
-                <TurnView own events={turnOf(m)} onAnswer={busy || m.id !== lastId ? undefined : (t) => void send(t)} onOpenImage={setPicture} />
+                <TurnView own events={turnOf(m)} onAnswer={busy || m.id !== lastId ? undefined : (t) => void send(t)} onOpenImage={setPicture} speakVoice={m.character ?? ''} />
               ) : (
                 <div className="whitespace-pre-wrap break-words">{m.text || (m.status === 'running' && !live ? 'Working on it…' : '')}</div>
               )}
@@ -260,6 +280,8 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
           }}
           aria-label="Message to HiveBot"
         />
+        <ChatVoiceControls auto={autoRead} setAuto={setAutoRead} onTalk={() => setTalkOpen(true)} fixedVoice={character ?? ''} />
+        {talkOpen && <TalkView answering={busy || !!live} answer={live ? answerSoFar(live) : ''} onSend={(t) => void send(t, true)} onClose={() => setTalkOpen(false)} />}
         {busy || live ? (
           <button type="button" className="btn min-h-10 px-3 text-sm" onClick={stop}>
             Stop

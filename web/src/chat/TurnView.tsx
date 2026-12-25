@@ -15,6 +15,7 @@ import { turnModels } from './model3d';
 import { writingStep } from './LiveStream';
 import { toolKey } from './live';
 import { WorkCard, type CardNotice } from './WorkCard';
+import { ReadAloud } from './talk/ReadAloud';
 
 /** Collapses a turn's event stream into what the page shows. */
 interface Shaped {
@@ -325,8 +326,11 @@ export function TurnView({
   onVote,
   onRate,
   own,
+  speakVoice,
 }: {
   events: ChatEvent[];
+  /** R184: the voice 🔊 Read aloud uses (HiveBot chats: the character's own); undefined = the chat's chosen voice. */
+  speakVoice?: string;
   /** R73: the chat's 👍/👎 per picture, and how to give one. */
   votes?: Votes;
   onVote?: OnVote;
@@ -517,6 +521,8 @@ export function TurnView({
                 {copied ? '✓ Copied' : '⧉ Copy'}
               </button>
             )}
+            {/* R184: read aloud in pieces (code and tables left out), with the chat's voice; only on own pages. */}
+            {own && s.text && <ReadAloud text={[s.text, s.closing].filter(Boolean).join('\n\n')} voiceId={speakVoice} />}
             {onContinue && !s.error && (
               <button className="rounded px-1.5 py-0.5 text-xs text-emerald-400/80 hover:bg-[#21262d] hover:text-emerald-200" onClick={onContinue} title="Go on from where it stopped — keeps what is already done">
                 ▶ Continue

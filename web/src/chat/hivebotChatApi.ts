@@ -33,8 +33,9 @@ export const CHAT_PAGE_DEVICE = 'chat-page';
 export const getHiveBotChat = (id: string) => api<{ chat: HiveBotChat; messages: HiveBotMessage[] }>(`/api/hivebot/chats/${encodeURIComponent(id)}?last=200`, { quiet: true });
 
 /** One message to a HiveBot chat; the answer comes as the normal chat events (plus `speak`, not read aloud here). */
-export function sendHiveBotMessage(chatId: string, text: string, onEvent: (ev: ChatEvent) => void): { done: Promise<TurnEnd>; abort: () => void } {
-  const body = { device: CHAT_PAGE_DEVICE, kind: 'browser', ...(chatId && { chatId }), text, mode: 'auto', messageId: `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` };
+export function sendHiveBotMessage(chatId: string, text: string, onEvent: (ev: ChatEvent) => void, spoken = false): { done: Promise<TurnEnd>; abort: () => void } {
+  // R184: spoken = said in conversation mode (the server may give it the graphics card first).
+  const body = { device: CHAT_PAGE_DEVICE, kind: 'browser', ...(chatId && { chatId }), text, mode: 'auto', ...(spoken && { spoken: true }), messageId: `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` };
   return readTurn('/api/hivebot/chats/message', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, (ev) => onEvent(ev as ChatEvent));
 }
 

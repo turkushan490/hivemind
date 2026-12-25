@@ -24,7 +24,7 @@ export interface Status {
   windows: { robot?: string; device: string; until: number }[];
   self: { voice: string; made: boolean; error?: string }[];
 }
-interface Person {
+export interface Person {
   name: string;
   role: 'owner' | 'known';
   devices: { device: string; samples: number; learned: number; speechSeconds: number; createdAt: string }[];
@@ -36,7 +36,7 @@ interface Pending {
   speechSeconds: number;
   needed: { samples: number; speechSeconds: number };
 }
-type Check = Speaker & { at: string; device: string; ms?: number };
+export type Check = Speaker & { at: string; device: string; ms?: number };
 
 /** Read aloud one by one; after the last one it starts again until there is enough speech. */
 export const SENTENCES = [
@@ -62,6 +62,21 @@ export function saidBy(s: Speaker): string {
 export function deviceText(d: Person['devices'][number]): string {
   if (!d.samples) return d.learned < 5 ? `${d.device} (getting to know it: ${d.learned} of 5)` : `${d.device} (learned by itself, ${d.learned} sentences)`;
   return `${d.device} (taught ${new Date(d.createdAt).toLocaleDateString()}${d.learned ? `, ${d.learned} sentences learned since` : ''})`;
+}
+
+/** What teaching a voice needs (the server's SAMPLES_NEEDED / SPEECH_NEEDED). */
+export const NEEDED = { samples: 5, speechSeconds: 10 };
+
+/** How far teaching is, 0–100: both enough sentences and enough seconds of speech are needed. */
+export function teachProgress(samples: number, seconds: number, needed = NEEDED): number {
+  return Math.round(Math.min(1, samples / needed.samples, seconds / needed.speechSeconds) * 100);
+}
+
+/** One person's card: taught or not, when they were last heard and the score of that check. */
+export function personSummary(p: Person, checks: Check[]): { taught: boolean; lastHeard?: string; lastScore?: number } {
+  const taught = p.devices.some((d) => d.samples > 0 || d.learned >= 5);
+  const mine = checks.find((c) => (p.name === 'owner' ? c.decision === 'owner' : c.decision === 'known' && c.name === p.name));
+  return { taught, ...(mine && { lastHeard: mine.at }), ...(mine?.score !== undefined && { lastScore: mine.score }) };
 }
 
 /** The state of voice ID in one line, and whether that is a problem. */
@@ -129,7 +144,7 @@ async function sendAudio<T>(path: string, audio: Blob): Promise<T | undefined> {
 }
 
 /** Teaching a voice in the browser: one sentence at a time. */
-function Learn({ name, onDone }: { name: string; onDone: () => void }) {
+function Learn({ name, onDone }: { name: string; onDone: (finished: boolean) => void }) {
   const rec = useRecorder();
   const [n, setN] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -158,7 +173,7 @@ function Learn({ name, onDone }: { name: string; onDone: () => void }) {
     try {
       await api(`${base}/${what}?device=browser`, { method: 'POST', body: {} });
       if (what === 'finish') toast('Voice learned. The recordings are deleted.', 'info');
-      onDone();
+      onDone(what === 'finish');
     } catch {
       /* toast shown */
     } finally {
@@ -168,9 +183,17 @@ function Learn({ name, onDone }: { name: string; onDone: () => void }) {
   return (
     <div className="space-y-2 rounded-md border border-indigo-500/50 bg-[#161b22] p-3">
       <div className="text-xs text-slate-400">
-        Read this aloud in your normal voice, somewhere quiet. Sentence {n + 1}; at least 5 are needed ({got.samples} done, {got.seconds} s of speech).
+        Teaching {name === 'owner' ? 'your voice' : name}: press Record, read the sentence aloud in a normal voice somewhere quiet, then press Stop. Sentence {n + 1}.
       </div>
       <p className="text-base text-slate-100">“{SENTENCES[n % SENTENCES.length]}”</p>
+      <div className="space-y-0.5">
+        <div className="h-1.5 overflow-hidden rounded bg-[#21262d]" role="progressbar" aria-valuenow={teachProgress(got.samples, got.seconds)} aria-valuemin={0} aria-valuemax={100}>
+          <div className="h-full bg-indigo-400" style={{ width: `${teachProgress(got.samples, got.seconds)}%` }} />
+        </div>
+        <span className="text-xs text-slate-500">
+          {got.samples} of {NEEDED.samples} sentences · {got.seconds} of {NEEDED.speechSeconds} s of speech{got.ready ? ' · enough: press Finish (more sentences make it surer)' : ''}
+        </span>
+      </div>
       {last && !last.usable && <p className="text-xs text-amber-300">Not used, say it again: {last.reason}</p>}
       <div className="flex flex-wrap gap-2">
         <button className="btn" disabled={busy} onClick={() => void press()}>
@@ -189,7 +212,10 @@ function Learn({ name, onDone }: { name: string; onDone: () => void }) {
   );
 }
 
-export function WhoIsTalking({ isAdmin }: { isAdmin: boolean }) {
+/** Settings → Voice and Lab → Voices show this same component (`where` only changes the pointer to the other place). */
+export function WhoIsTalking({ isAdmin, where = 'settings' }: { isAdmin: boolean; where?: 'settings' | 'lab' }) {
+  const [adding, setAdding] = useState(false);
+  const [justTaught, setJustTaught] = useState<string>();
   const [s, setS] = useState<Status>();
   const [people, setPeople] = useState<Person[]>([]);
   const [pending, setPending] = useState<Pending[]>([]);
@@ -269,7 +295,13 @@ export function WhoIsTalking({ isAdmin }: { isAdmin: boolean }) {
       <h3 className="text-sm font-semibold">Who is talking</h3>
       <p className="text-xs text-slate-400">
         HiveBot hears whether it is you, someone you know, itself, or a stranger or the TV. It is not a lock: a recording of your voice can fool it, so it never replaces the PIN. Voices are stored encrypted and never leave this server.
+        {where === 'settings' ? ' The same is in Lab → Voices.' : ' The same is in Settings → Voice.'}
       </p>
+      {s.available && !s.enabled && (
+        <p className="rounded-md bg-amber-500/10 p-2 text-xs text-amber-200" role="note">
+          Recognising voices is switched off, so HiveBot treats everyone the same. {isAdmin ? 'Tick “Recognise voices” below to switch it on (the first time it downloads its voice model, and shows how far that is).' : 'An admin can switch it on.'}
+        </p>
+      )}
       <label className="flex items-center gap-2">
         <input type="checkbox" disabled={!isAdmin || !s.available} checked={s.enabled} onChange={(e) => void save({ enabled: e.target.checked })} />
         Recognise voices
@@ -287,17 +319,36 @@ export function WhoIsTalking({ isAdmin }: { isAdmin: boolean }) {
         <>
           <div className="space-y-1">
             {!people.length && <p className="text-slate-300">No voice learned yet. Until then HiveBot listens to everyone.</p>}
-            {people.map((p) => (
-              <div key={p.name} className="flex flex-wrap items-center gap-2 rounded-md border border-[#30363d] px-3 py-2">
-                <b>{p.name === 'owner' ? 'You' : p.name}</b>
-                <span className="text-xs text-slate-400">{p.devices.map(deviceText).join(', ')}</span>
-                {isAdmin && (
-                  <button className="btn-ghost ml-auto py-0.5 text-xs" onClick={() => void forget(p.name)}>
-                    Forget
-                  </button>
-                )}
-              </div>
-            ))}
+            {people.map((p) => {
+              const sum = personSummary(p, checks);
+              return (
+                <div key={p.name} className="space-y-1 rounded-md border border-[#30363d] px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <b>{p.name === 'owner' ? 'You' : p.name}</b>
+                    <span className={`rounded px-1.5 text-[11px] ${sum.taught ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-200'}`}>{sum.taught ? 'Taught' : 'Not taught yet'}</span>
+                    <span className="text-xs text-slate-400">
+                      {sum.lastHeard
+                        ? `Last heard ${new Date(sum.lastHeard).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}${sum.lastScore !== undefined ? `, score ${sum.lastScore.toFixed(2)}` : ''}`
+                        : 'Not heard yet'}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-500">{p.devices.map(deviceText).join(', ')}</div>
+                  {isAdmin && !learning && (
+                    <div className="flex flex-wrap gap-1">
+                      <button className="btn-ghost py-0.5 text-xs" onClick={() => (setJustTaught(undefined), setLearning(p.name))}>
+                        Teach again
+                      </button>
+                      <button className="btn-ghost py-0.5 text-xs" disabled={testing} onClick={() => void test()}>
+                        {rec.recording ? '■ Stop' : 'Test my voice'}
+                      </button>
+                      <button className="btn-ghost ml-auto py-0.5 text-xs text-rose-300" onClick={() => void forget(p.name)}>
+                        Forget
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
             {pending
               .filter((p) => p.device !== 'browser')
               .map((p) => (
@@ -311,17 +362,60 @@ export function WhoIsTalking({ isAdmin }: { isAdmin: boolean }) {
             <Learn
               key={learning}
               name={learning}
-              onDone={() => {
+              onDone={(finished) => {
+                if (finished) setJustTaught(learning);
                 setLearning(undefined);
                 void load();
               }}
             />
           )}
-          {isAdmin && !learning && (
+          {isAdmin && justTaught && !learning && (
+            <div className="space-y-1 rounded-md border border-emerald-500/40 bg-emerald-500/5 p-3">
+              <p>
+                Done: {justTaught === 'owner' ? 'your voice' : `${justTaught}'s voice`} is taught. Now test it: press the button, say a full sentence, then press Stop.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button className="btn" disabled={testing} onClick={() => void test()}>
+                  {testing ? 'Listening back…' : rec.recording ? '■ Stop' : '● Test now'}
+                </button>
+                <button className="btn-ghost" onClick={() => setJustTaught(undefined)}>
+                  Later
+                </button>
+              </div>
+            </div>
+          )}
+          {isAdmin && adding && !learning && (
+            <div className="space-y-2 rounded-md border border-indigo-500/50 bg-[#161b22] p-3">
+              <p className="text-xs text-slate-400">Step 1 of 3: their name. Then they read a few sentences aloud (about a minute), then you test it.</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input className="input w-48 py-1" placeholder="Name, e.g. sam" aria-label="Name of the person" value={newName} onChange={(e) => setNewName(e.target.value)} />
+                <button
+                  className="btn"
+                  disabled={!nameOk}
+                  onClick={() => {
+                    setLearning(named);
+                    setNewName('');
+                    setAdding(false);
+                    setJustTaught(undefined);
+                  }}
+                >
+                  Next: read sentences
+                </button>
+                <button className="btn-ghost" onClick={() => setAdding(false)}>
+                  Cancel
+                </button>
+              </div>
+              {newName && !nameOk && <p className="text-xs text-amber-300">Use letters, digits, - or _ (no spaces).</p>}
+            </div>
+          )}
+          {isAdmin && !learning && !adding && (
             <div className="space-y-2">
               <div className="flex flex-wrap gap-2">
-                <button className="btn" onClick={() => setLearning('owner')}>
-                  Learn my voice here
+                <button className="btn" onClick={() => (setJustTaught(undefined), setLearning('owner'))}>
+                  {people.some((p) => p.name === 'owner') ? 'Teach my voice again here' : 'Teach my voice here'}
+                </button>
+                <button className="btn-ghost" onClick={() => setAdding(true)}>
+                  + Add a person
                 </button>
                 {robots.map((r) => (
                   <button key={r.id} className="btn-ghost" onClick={() => void open({ robot: r.id })}>
@@ -338,19 +432,6 @@ export function WhoIsTalking({ isAdmin }: { isAdmin: boolean }) {
                   Learning is open on {w.robot ? (robots.find((r) => r.id === w.robot)?.name ?? 'the robot') : 'the PC app'} until {new Date(w.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: say “learn my voice” there.
                 </p>
               ))}
-              <div className="flex flex-wrap items-center gap-2">
-                <input className="input w-40 py-1" placeholder="Someone else's name" aria-label="Name of someone else" value={newName} onChange={(e) => setNewName(e.target.value)} />
-                <button
-                  className="btn-ghost"
-                  disabled={!nameOk}
-                  onClick={() => {
-                    setLearning(named);
-                    setNewName('');
-                  }}
-                >
-                  Learn their voice
-                </button>
-              </div>
             </div>
           )}
 

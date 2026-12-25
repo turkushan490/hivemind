@@ -17,6 +17,8 @@ import { moreTools } from './moreTools.js';
 import { candidateKey } from './loraDownload.js';
 import { candidateText, downloadAsked, offerButtons, offerQuestion, parseLoraLink, pickCandidate, rememberCandidates } from './loraFind.js';
 import { skillTools } from './skillTools.js';
+import { readAloudTools } from './readAloudTool.js';
+import { listMessages } from '../services/chatStore.js';
 
 const str = (v: unknown, what: string): string => {
   const s = typeof v === 'string' ? v.trim() : '';
@@ -691,6 +693,8 @@ export function chatTools(o: {
   tools.push(...ownChatReadTools({ userId: user.id, chatId: chat.id, model: o.model, ...(o.scope?.now && { now: o.scope.now }) }));
   // R181 (C3): find, run, follow, steer and change workflows; home (Home Assistant) only in an unlocked chat.
   tools.push(...workflowTools({ user: o.user, chatId: chat.id, ...(o.hivebotUnlocked ? { kind: 'hivebot' as const, unlocked: o.hivebotUnlocked } : { kind: 'chat' as const, unlocked: () => chat.lock === 'unlocked' }), ...(o.scope?.now && { now: o.scope.now }), model: o.model, ...(o.designWorkflow && { designWorkflow: o.designWorkflow }) }));
+  // R184: "read that to me": the page reads the last answer (this chat's own messages) or a given text aloud.
+  tools.push(...readAloudTools({ lastAnswer: () => listMessages(o.user.id, chat.id).filter((m) => m.role === 'assistant').pop()?.text }));
   return tools;
 }
 

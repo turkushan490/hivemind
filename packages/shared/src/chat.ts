@@ -89,6 +89,8 @@ export interface ChatTurnMessage {
   meta?: {
     model?: string;
     level?: ChatLevel;
+    /** R184: a user message said in conversation mode (turn body `spoken: true`): the answer is read aloud. */
+    saidAloud?: boolean;
     /** Quick-answer buttons the assistant offered with a question. */
     buttons?: string[];
     /** The buttons ask how to go on after a turn that could not finish (▶ Continue still shows). */
@@ -432,6 +434,9 @@ export type ChatEvent = (
   /** A short line the agent tells the user while it works: its plan before building, and progress as parts start/finish. */
   /** of: the line repeats what the work card shows already (the plan, a tool's row), so the page does not show it twice. */
   | { type: 'say'; text: string; of?: 'plan' | 'tool' }
+  /** R184: the agent's read_aloud tool: the page reads this text aloud once (what 'last_answer' without text: the
+   *  page reads the answer before this turn itself). */
+  | { type: 'read_aloud'; what: 'last_answer' | 'text'; text?: string }
   /** The numbered steps of the work card, whole each time: the planner's plan first, then the agent's own to-do list
    *  (own: true — only that one keeps states). */
   | { type: 'plan'; steps: { text: string; status: 'todo' | 'doing' | 'done' | 'dropped' }[]; own?: true }

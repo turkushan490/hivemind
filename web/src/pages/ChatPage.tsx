@@ -16,7 +16,11 @@ import { toast } from '../notify';
 import { useOnUnlockFlip, useUnlock } from '../unlock';
 import { useIsPhone } from '../phone';
 import { useStored } from '../stored';
-import { MicButton } from '../voice';
+import { MicButton, speech, useChatVoice } from '../voice';
+import { ChatVoiceControls } from '../chat/talk/ChatVoiceControls';
+import { TalkView } from '../chat/talk/TalkView';
+import { useAutoRead, useReadAlong } from '../chat/talk/readAlong';
+import { answerSoFar } from '../chat/hivebotChatApi';
 import { fileUrl } from '../components/AnswerView';
 import { AttachMenu, KINDS, kindForSlash, MODE_SEARCH, ModelChooser, type AttachKind } from '../chat/AttachMenu';
 import { TurnView } from '../chat/TurnView';
@@ -505,6 +509,16 @@ export function ChatPage({ active }: { active: boolean }) {
   }, []);
   streamRef.current = stream;
   messagesRef.current = messages;
+  // R184: read the running answer aloud (the 🔈 toggle or conversation mode) and play the agent's read_aloud, once.
+  const [autoRead, setAutoRead] = useAutoRead();
+  const [talkOpen, setTalkOpen] = useState(false);
+  const [chatVoice] = useChatVoice();
+  const readKey = live && current ? `${current.id}:${[...messages].reverse().find((m) => m.role === 'user')?.id ?? ''}` : undefined;
+  useReadAlong(speech, readKey, live, {
+    auto: autoRead || talkOpen,
+    voice: chatVoice,
+    lastAnswer: () => [...messagesRef.current].reverse().find((m) => m.role === 'assistant')?.text ?? '',
+  });
   // Back on the page (tab visible again, phone awake, network back): attach to an answer still running on the server.
   useEffect(() => {
     const back = () => {
@@ -527,7 +541,7 @@ export function ChatPage({ active }: { active: boolean }) {
     };
   }, [current, stream]);
 
-  const sendNow = async (text: string, images: string[], files: File[] = [], marks?: Model3dMarks) => {
+  const sendNow = async (text: string, images: string[], files: File[] = [], marks?: Model3dMarks, spoken = false) => {
     // A new message is fresh intent: clear any auto-continue block and budget.
     autoChain.current = 0;
     userStopped.current = false;
@@ -559,7 +573,7 @@ export function ChatPage({ active }: { active: boolean }) {
       setPendingFiles((l) => [...files.map((file, i) => ({ id: `${tmpId}-${i}`, file })), ...l]);
       return;
     }
-    await stream(c, (on) => runTurn(c.id, { text, images, ...(sent.length && { files: sent }), ...(marks && { marks }) }, on));
+    await stream(c, (on) => runTurn(c.id, { text, images, ...(sent.length && { files: sent }), ...(marks && { marks }), ...(spoken && { spoken: true }) }, on));
   };
 
   // Typing never stops: a message sent while an answer is running waits in line and goes out right after.
@@ -1697,6 +1711,16 @@ export function ChatPage({ active }: { active: boolean }) {
               autoFocus={!phone}
             />
             <MicButton onText={(t) => setInput((v) => (v.trim() ? `${v.trimEnd()} ${t}` : t))} />
+            <ChatVoiceControls auto={autoRead} setAuto={setAutoRead} onTalk={() => setTalkOpen(true)} />
+            {talkOpen && (
+              <TalkView
+                answering={busy}
+                answer={live ? answerSoFar(live) : ''}
+                // Into this chat, as a spoken turn (a message while it still answers waits in line, like typing).
+                onSend={(t) => (busy && current ? void enqueue(current.id, t, [], []) : void sendNow(t, [], [], undefined, true))}
+                onClose={() => setTalkOpen(false)}
+              />
+            )}
             {current && (
               <div className="relative shrink-0">
                 {(() => {

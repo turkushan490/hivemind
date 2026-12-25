@@ -2,6 +2,7 @@ import type { VoiceSettings } from '@hivemind/shared';
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { reportProblem, toast } from './notify';
+import { SpeechQueue, type PieceSound, type SpeechState } from './chat/talk/speechQueue';
 import {
   fileAudioType,
   micErrorProblem,
@@ -259,9 +260,17 @@ const MicIcon = () => (
 
 // ---- Text to speech ----
 
-/** Markdown, code and links read badly aloud. */
-export function speakable(md: string): string {
-  return md
+/** Markdown, code and links read badly aloud. skipCode (R184): code blocks, tables and bare links are left out in words. */
+export function speakable(md: string, o: { skipCode?: boolean } = {}): string {
+  const base = o.skipCode
+    ? md
+        .replace(/```[\s\S]*?(```|$)/g, ' ')
+        .split('\n')
+        .filter((l) => !/^\s*\|/.test(l))
+        .join('\n')
+        .replace(/\bhttps?:\/\/\S+/gi, ' ')
+    : md;
+  return base
     .replace(/```[\s\S]*?```/g, ' (code) ')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
@@ -276,57 +285,134 @@ export function speakable(md: string): string {
     .slice(0, 4096);
 }
 
-let current: { stop: () => void } | null = null;
+// R184: every read-aloud goes through one queue, piece by piece (sound within ~2 s for a long answer, one voice at a
+// time): the 🔊 button, reading answers while they are written, the agent's read_aloud tool and conversation mode.
 
-/** Reads text aloud with the browser voice or the text-to-speech server; resolves when done. */
-export async function speak(text: string, voice: VoiceSettings | null, onEnd?: () => void): Promise<void> {
-  current?.stop();
-  const say = speakable(text);
-  if (!say) return;
-  if (voice?.ttsMode === 'server' || voice?.ttsMode === 'builtin') {
-    const res = await fetch('/api/voice/speak', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: say }) }).catch(() => null);
-    if (!res) throw new Error("Can't reach the HiveMind server");
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.problemId ? `${data.error} (problem #${data.problemId})` : (data.error ?? `HTTP ${res.status}`));
-    }
-    const url = URL.createObjectURL(await res.blob());
+/** One piece from the text-to-speech server: fetched now, played when its turn comes. */
+async function serverPiece(text: string, voiceId: string | undefined, signal: AbortSignal): Promise<() => Promise<PieceSound>> {
+  const res = await fetch('/api/voice/speak', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, ...(voiceId && { voice: voiceId }) }), signal }).catch((e: Error) => {
+    if (e.name === 'AbortError') throw e;
+    return null;
+  });
+  if (!res) throw new Error("Can't reach the HiveMind server");
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.problemId ? `${data.error} (problem #${data.problemId})` : (data.error ?? `HTTP ${res.status}`));
+  }
+  const blob = await res.blob();
+  return async () => {
+    const url = URL.createObjectURL(blob);
     // The shared <audio> element that the last tap unlocked: a new Audio() here, after the wait, stays mute on a phone.
     const p = await playUrl(url);
-    const stop = () => p.stop();
-    current = { stop };
     if (p.blocked) setBlocked(p);
-    void p.done.then((end) => {
+    const done = p.done.then((end) => {
       URL.revokeObjectURL(url);
-      if (current?.stop === stop) current = null;
       if (blockedPlay === p) setBlocked(null);
       if (end === 'error') toast('This browser could not play the audio from the text-to-speech server');
-      onEnd?.();
     });
-    return;
-  }
-  if (!('speechSynthesis' in window)) throw new Error('This browser has no built-in voice. Choose a text-to-speech server in Settings → Voice.');
-  const u = new SpeechSynthesisUtterance(say);
-  u.lang = document.documentElement.lang || navigator.language;
-  const stop = () => {
-    speechSynthesis.cancel();
-    onEnd?.();
+    return { done, stop: () => p.stop() };
   };
-  current = { stop };
-  u.onend = () => {
-    if (current?.stop === stop) current = null;
-    onEnd?.();
-  };
-  u.onerror = (e) => {
-    if (e.error === 'not-allowed') toast('The browser held back the voice. Tap 🔊 Read aloud to hear it.', 'info');
-    else if (e.error !== 'canceled' && e.error !== 'interrupted') toast(`The browser voice failed (${e.error}). Try again, or choose a text-to-speech server in Settings → Voice.`);
-    onEnd?.();
-  };
-  speechSynthesis.cancel();
-  speechSynthesis.speak(u);
 }
 
-export const stopSpeaking = () => current?.stop();
+/** One piece in the browser's own voice. */
+function browserPiece(text: string): () => Promise<PieceSound> {
+  return async () => {
+    if (!('speechSynthesis' in window)) throw new Error('This browser has no built-in voice. Choose a text-to-speech server in Settings → Voice.');
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = document.documentElement.lang || navigator.language;
+    let stopped = false;
+    const done = new Promise<void>((resolve) => {
+      u.onend = () => resolve();
+      u.onerror = (e) => {
+        if (e.error === 'not-allowed') toast('The browser held back the voice. Tap 🔊 Read aloud to hear it.', 'info');
+        else if (!stopped && e.error !== 'canceled' && e.error !== 'interrupted') toast(`The browser voice failed (${e.error}). Try again, or choose a text-to-speech server in Settings → Voice.`);
+        resolve();
+      };
+    });
+    speechSynthesis.speak(u);
+    return {
+      done,
+      stop: () => {
+        stopped = true;
+        speechSynthesis.cancel();
+      },
+    };
+  };
+}
+
+/** The page's one speech queue. */
+export const speech = new SpeechQueue({
+  clean: (piece) => speakable(piece, { skipCode: true }),
+  prepare: async (text, voiceId, signal) => {
+    const v = await loadVoice();
+    if (v?.ttsMode === 'server' || v?.ttsMode === 'builtin') return serverPiece(text, voiceId, signal);
+    return browserPiece(text);
+  },
+  onError: (e) => toast(`Could not read aloud: ${e.message}`),
+});
+
+/** 'speaking' while the queue reads something. */
+export function useSpeechState(): SpeechState {
+  const [s, setS] = useState<SpeechState>(speech.state);
+  useEffect(() => speech.subscribe(setS), []);
+  return s;
+}
+
+/**
+ * Reads text aloud with the browser voice or the text-to-speech server, in pieces. Resolves when it has started;
+ * onEnd runs when it is over or stopped. voiceId: a voice from /api/voice/voices (the chat's choice).
+ */
+export async function speak(text: string, _voice: VoiceSettings | null, onEnd?: () => void, voiceId?: string): Promise<void> {
+  const say = speakable(text, { skipCode: true });
+  if (!say) {
+    onEnd?.();
+    return;
+  }
+  speech.voice = voiceId;
+  speech.say(text, onEnd);
+}
+
+export const stopSpeaking = () => speech.stop();
+
+// ---- The chat's voice (R184): a voice from /api/voice/voices, remembered per user in this browser ----
+
+let meId: Promise<string> | null = null;
+const userKey = () => (meId ??= api<{ id?: string }>('/api/auth/me', { quiet: true }).then((m) => m.id ?? 'me', () => 'me'));
+const voiceListeners = new Set<(v: string) => void>();
+let chosenVoice: string | null = null;
+
+/** The chosen voice id ('' = the default from Settings → Voice). */
+export async function loadChatVoice(): Promise<string> {
+  if (chosenVoice !== null) return chosenVoice;
+  const id = await userKey();
+  try {
+    chosenVoice = localStorage.getItem(`hm.chatVoice.${id}`) ?? '';
+  } catch {
+    chosenVoice = '';
+  }
+  return chosenVoice;
+}
+
+export async function saveChatVoice(v: string) {
+  chosenVoice = v;
+  voiceListeners.forEach((l) => l(v));
+  const id = await userKey();
+  try {
+    localStorage.setItem(`hm.chatVoice.${id}`, v);
+  } catch {
+    /* a convenience only */
+  }
+}
+
+export function useChatVoice(): [string, (v: string) => void] {
+  const [v, setV] = useState(chosenVoice ?? '');
+  useEffect(() => {
+    voiceListeners.add(setV);
+    void loadChatVoice().then(setV);
+    return () => void voiceListeners.delete(setV);
+  }, []);
+  return [v, (x: string) => void saveChatVoice(x)];
+}
 
 // ---- An answer the browser would not play yet (no tap since the page opened): one "Tap to hear" ----
 
@@ -369,7 +455,7 @@ export function TapToHear({ className = '' }: { className?: string }) {
 }
 
 /** 🔊 on answers: read aloud, click again to stop. */
-export function SpeakButton({ text, className = '' }: { text: string; className?: string }) {
+export function SpeakButton({ text, className = '', voiceId }: { text: string; className?: string; /** R184: a voice from /api/voice/voices ('' / undefined = the default). */ voiceId?: string }) {
   const voice = useVoice();
   const [on, setOn] = useState(false);
   const waiting = !!useBlockedSound();
@@ -386,7 +472,7 @@ export function SpeakButton({ text, className = '' }: { text: string; className?
         unlockAudio(); // in the tap, before the voice is fetched: the phone may play it when it arrives
         setOn(true);
         try {
-          await speak(text, voice, () => setOn(false));
+          await speak(text, voice, () => setOn(false), voiceId || undefined);
         } catch (err) {
           setOn(false);
           toast(`Could not read aloud: ${(err as Error).message}`);

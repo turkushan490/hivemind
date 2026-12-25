@@ -341,7 +341,7 @@ export async function runMesh3d(o: Mesh3dRunOpts): Promise<Mesh3dRun> {
           const res = await f(`${base}/view?${new URLSearchParams({ filename: file.filename, subfolder: file.subfolder ?? '', type: file.type ?? 'output' })}`, { signal: o.signal });
           if (!res.ok) throw new Error(`ComfyUI view: HTTP ${res.status}`);
           const len = Number(res.headers.get('content-length') ?? 0);
-          const tooBig = (n: number) => new Error(`The 3D model is too big (${Math.round(n / 1024 / 1024)} MB; at most ${Math.round(max / 1024 / 1024)} MB)`);
+          const tooBig = (n: number) => new Error(`The 3D model is too big (${Math.round(n / 1024 / 1024)} MB; at most ${Math.round(max / 1024 / 1024)} MB)${o.quality === 'good' ? ': try quality "draft"' : ''}`);
           if (len > max) throw tooBig(len);
           const data = Buffer.from(await res.arrayBuffer());
           if (data.length > max) throw tooBig(data.length);

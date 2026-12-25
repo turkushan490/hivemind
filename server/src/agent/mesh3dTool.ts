@@ -6,6 +6,7 @@
 // tool, or a new seed at "good" quality) and code lets a vision model compare old and new against the source picture:
 // the new one is only kept when it is better, otherwise the old one stays and the answer says so.
 import type { Chat, Model3dCard } from '@hivemind/shared';
+import { CHAT_FILE_MAX } from '@hivemind/shared';
 import { readFileSync } from 'node:fs';
 import { listChatFolder, saveInChatFolder } from '../services/chatFolder.js';
 import { safePath } from '../services/files.js';
@@ -154,6 +155,9 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
   const made: { name: string; version: number }[] = [];
   let runs = 0;
   const read = (path: string) => o.readPicture?.(path) ?? readFile(path);
+  // A recipe is a file in the chat's folder: the paths in it are only followed inside this chat's 3D folders.
+  const own = (path: unknown): path is string => typeof path === 'string' && path.startsWith(`chats/${o.chat.id}/3d/`) && !path.split('/').includes('..');
+  const readOwn = (path: unknown) => (own(path) ? read(path) : undefined);
   return {
     made: () => made.slice(),
     def: {
@@ -226,7 +230,7 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
         source = read(p.path);
         sourceFrom = `picture ${p.n}`;
       }
-      const oldSource = prev ? read(prev.picture) : undefined;
+      const oldSource = prev ? readOwn(prev.picture) : undefined;
       if (!source && changeOf && oldSource) {
         source = oldSource;
         sourceFrom = `the picture of ${slug} version ${prevMesh!.version} (new seed)`;
@@ -284,7 +288,7 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
       // An improvement: a vision model compares old and new renders against the source picture; code reads the verdict.
       let compared = '';
       if (prev && o.lookAt) {
-        const oldRenders = (['front', 'three_quarter'] as const).map((k) => (prev.renders?.[k] ? read(prev.renders[k]!) : undefined)).filter((x): x is Pic => !!x);
+        const oldRenders = (['front', 'three_quarter'] as const).map((k) => readOwn(prev.renders?.[k])).filter((x): x is Pic => !!x);
         const newRenders = (['front', 'three_quarter'] as const).flatMap((k) => (r.views[k] ? [{ data: r.views[k]!, ext: 'png' }] : []));
         const n = Math.min(oldRenders.length, newRenders.length);
         if (n) {
@@ -304,7 +308,8 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
       const sub = `3d/${slug}-v${version}`;
       const save = (name: string, data: Buffer | string) => saveInChatFolder(o.user.id, o.chat, name, data, { sub });
       const files: Model3dCard['files'] = [{ format: 'glb', path: save(`${slug}.glb`, r.glb), bytes: r.glb.length }];
-      if (facts) files.push({ format: 'stl', path: save(`${slug}.stl`, facts.stl), bytes: facts.stl.length });
+      const stlTooBig = !!facts && facts.stl.length > CHAT_FILE_MAX;
+      if (facts && !stlTooBig) files.push({ format: 'stl', path: save(`${slug}.stl`, facts.stl), bytes: facts.stl.length });
       const ext = (x: string) => (x === 'jpeg' ? 'jpg' : /^(png|jpg|webp)$/.test(x) ? x : 'png');
       const picturePath = save(`${slug}-source.${ext(source.ext)}`, source.data);
       const sidePaths: NonNullable<MeshRecipe['views']> = {};
@@ -345,7 +350,7 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
         script: recipePath,
         ...(looked && { looked }),
         ...(asked && facts && { sizes: [{ what: 'height', asked, made: Math.round(facts.size[2] * 10) / 10, ok: heightOk }] }),
-        ...(facts && { stlMm: true }),
+        ...(facts && !stlTooBig && { stlMm: true }),
         ...(heightAssumed && { sizeAssumed: true }),
         mesh: {
           picture: picturePath,
@@ -364,6 +369,7 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
           ? `Size ${facts.size.map((x) => Math.round(x)).join(' × ')} mm (W × D × H), ${facts.triangles} triangles; the STL is in mm, scaled to ${heightMm} mm high.`
           : `Only the GLB was saved: code could not measure it (${measureError}), so there is no STL and nothing is known about printing: say so.`,
         ...(facts ? printLines(facts) : []),
+        stlTooBig ? `The STL would be ${Math.round(facts!.stl.length / 1024 / 1024)} MB, over the chat file limit, so only the GLB was saved: say so (quality "draft" makes a smaller one).` : '',
         heightAssumed ? `No height was given: ${heightMm} mm is an assumption; say so, and that one number (the height in mm) rescales it.` : '',
         compared
           ? `A vision model compared it with version ${prevMesh!.version} and the source picture and found the NEW one better: "${compared.replace(/\s+/g, ' ').slice(0, 400)}"`

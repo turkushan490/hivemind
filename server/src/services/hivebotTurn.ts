@@ -35,7 +35,9 @@ import {
   type SentAlong,
 } from './hivebotChatStore.js';
 import type { HiveBotChat } from './hivebotChats.js';
-import { robotLocked } from './hivebotChats.js';
+import { getChat, robotLocked } from './hivebotChats.js';
+import { dropQueued, queuedMessageId, resumeHiveBotQueue, saveQueued } from './hivebotQueue.js';
+import { confirmSpoken, mapSpoken, offeredButtons, securityButton, setPending, takePending, type Ask } from './hivebotSpokenChoice.js';
 import { firstSentences, shortEnough, Speaker, speakable } from './hivebotSpeak.js';
 import { beginWork } from './workTracker.js';
 
@@ -170,6 +172,10 @@ export interface MessageInput {
   messageId?: string;
   /** R187: pictures, chat files and 3D marks sent with the message (already checked by the route). */
   along?: SentAlong;
+  /** R187: the message was spoken (a robot's or app's voice): a sentence may pick one of the offered buttons. */
+  spoken?: boolean;
+  /** R187: the stored queue row this message is (a restart runs what was waiting). */
+  queueId?: number;
   /** Events for this request's stream. */
   send: (e: HiveBotEvent) => void;
 }
@@ -210,24 +216,161 @@ export async function hivebotMessage(m: MessageInput): Promise<void> {
       if (seen.answer) m.send({ type: 'done', message: asTurnMessage(seen.answer) });
       return;
     }
+    // R187: the same message still waits in the stored queue (a retry while it waits): it runs once.
+    if (!m.queueId && queuedMessageId(chat.id, m.messageId)) {
+      m.send({ ...head, repeat: 'running' });
+      m.send({ type: 'queued', position: Math.max(1, queued.get(chat.id) ?? 1) });
+      return;
+    }
   }
   m.send(head);
-  // Waits behind a running answer of this chat (the queue), in order.
+  // Waits behind a running answer of this chat (the queue), in order. R187: also stored, so a restart runs it.
   let position = 0;
-  while (live.has(chat.id)) {
-    if (!position) {
-      if ((queued.get(chat.id) ?? 0) >= QUEUE_MAX) {
-        m.send({ type: 'error', message: `${QUEUE_MAX} messages already wait for this chat. Wait until the answer is done.` });
-        return;
+  let queueId = m.queueId;
+  try {
+    while (live.has(chat.id)) {
+      if (!position) {
+        if ((queued.get(chat.id) ?? 0) >= QUEUE_MAX) {
+          m.send({ type: 'error', message: `${QUEUE_MAX} messages already wait for this chat. Wait until the answer is done.` });
+          return;
+        }
+        position = (queued.get(chat.id) ?? 0) + 1;
+        queued.set(chat.id, position);
+        queueId ??= saveQueued(m.caller.ownerId, chat.id, {
+          text: m.text,
+          ...(m.character && { character: m.character }),
+          mode: m.mode,
+          ...(m.messageId && { messageId: m.messageId }),
+          ...(m.along && { along: m.along }),
+          ...(m.caller.robotId && { robotId: m.caller.robotId }),
+          locked: m.caller.locked,
+          ...(m.spoken && { spoken: true }),
+        });
+        m.send({ type: 'queued', position });
       }
-      position = (queued.get(chat.id) ?? 0) + 1;
-      queued.set(chat.id, position);
-      m.send({ type: 'queued', position });
+      await live.get(chat.id)!.done.catch(() => {});
     }
-    await live.get(chat.id)!.done.catch(() => {});
+  } finally {
+    if (position) queued.set(chat.id, Math.max(0, (queued.get(chat.id) ?? 1) - 1));
   }
-  if (position) queued.set(chat.id, Math.max(0, (queued.get(chat.id) ?? 1) - 1));
-  await runTurn({ ...m, mode, lock });
+  if (queueId !== undefined) dropQueued(queueId);
+  // R187: a spoken sentence may pick one of the buttons the last answer offered (asked of the talk model).
+  const choice = m.spoken && lock === 'unlocked' && callerUnlocked(m.caller) ? await spokenTurn(m) : undefined;
+  if (choice?.handled) return;
+  const text = choice?.text ?? m.text;
+  const finalMode: 'talk' | 'agent' = choice?.text ? 'agent' : mode;
+  await runTurn({ ...m, text, mode: finalMode, lock });
+}
+
+/**
+ * R187: a spoken sentence and the buttons of the last answer. Gives the button to press ({text}), or handled = it
+ * answered itself (the choice said aloud to confirm, or "that needs a tap"), or undefined = the sentence goes on as it is.
+ */
+async function spokenTurn(m: MessageInput): Promise<{ text?: string; handled?: boolean } | undefined> {
+  const { chat } = m;
+  const offered = offeredButtons(storedMessages(chat.id, 3));
+  const waiting = takePending(chat.id);
+  if (!offered.buttons.length && !waiting) return undefined;
+  const character = m.character || chat.character;
+  const deps = wrapDeps(depsFactory(), { ownerId: m.caller.ownerId, chat, character, caller: m.caller });
+  const model = await talkModel(deps, m.caller.ownerId, character);
+  if (!model) {
+    if (!offered.buttons.includes(m.text.trim())) return undefined;
+    m.send({ type: 'error', message: 'No talk model is set to check a spoken choice (Settings → Chat → planner model). Tap the button on a screen.' });
+    return { handled: true };
+  }
+  const signal = AbortSignal.timeout(20_000);
+  const ask: Ask = async (system, user) => {
+    let out = '';
+    for await (const c of deps.stream(m.caller.ownerId, model, { model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], think: false, maxTokens: 120 }, signal)) if (c.type === 'token') out += c.text;
+    return out;
+  };
+  try {
+    // The sentence right after a choice was said aloud: only a clear yes presses it (still one of the offered buttons).
+    if (waiting) {
+      if (offered.buttons.includes(waiting) && !securityButton(waiting) && (await confirmSpoken(ask, waiting, m.text)) === 'yes') return { text: waiting };
+      return undefined;
+    }
+    const pick = await mapSpoken(ask, offered.buttons, offered.question, m.text);
+    // A lock, an alarm or a garage door: never by voice, also when the words are exactly a button's.
+    const named = offered.buttons.find((b) => b === m.text.trim());
+    if (pick?.kind === 'security' || (pick && securityButton(pick.button)) || (named && securityButton(named))) {
+      await sayOnly(m, deps, model, {
+        ask: `The user said out loud: «${m.text.slice(0, 300)}». That would pick «${pick?.button ?? named}», which can only be done with a tap on a screen (locks, alarms and garage doors are never done by voice). Say that in one short sentence, in your own voice.`,
+        fallback: 'That needs a tap on a screen.',
+        buttons: offered.buttons,
+      });
+      return { handled: true };
+    }
+    // Words that are exactly a button's still go through these rules (the agent would take them as a tap); their kind
+    // is the model's for that button, else the stricter one.
+    const chosen = named ? { button: named, sure: true, kind: pick?.button === named ? pick.kind : ('acting' as const) } : pick;
+    if (!chosen || !chosen.sure) return undefined;
+    if (chosen.kind === 'answer') return { text: chosen.button };
+    // Acting or irreversible: the choice is said aloud first, and only a yes in the next sentence presses it.
+    const said = await sayOnly(m, deps, model, {
+      ask: `The user said out loud: «${m.text.slice(0, 300)}». You understood the choice «${chosen.button}». Say in one short sentence which choice you understood, and ask them to confirm it with a yes.`,
+      buttons: offered.buttons,
+    });
+    // Not said aloud: not pressed; an exact button's words are not sent on either (that would be a tap).
+    if (!said) return named ? { handled: true } : undefined;
+    setPending(chat.id, chosen.button);
+    return { handled: true };
+  } catch (e) {
+    // The talk model failed or was slow: nothing is pressed. A sentence that is exactly a button's is not sent on
+    // either (the agent would take it as a tap): the screen says why.
+    if (offered.buttons.includes(m.text.trim())) {
+      m.send({ type: 'error', message: `The spoken choice could not be checked (${(e as Error).message.slice(0, 120)}). Tap the button on a screen.` });
+      return { handled: true };
+    }
+    return undefined;
+  }
+}
+
+/**
+ * R187: one short answer of the talk model, stored and spoken in the chat (the user's sentence and the line), with the
+ * same buttons offered again for a tap. Without a line from the model: the fallback (a fact of code), else nothing.
+ */
+async function sayOnly(m: MessageInput, deps: ChatAgentDeps, model: string, o: { ask: string; fallback?: string; buttons: string[] }): Promise<boolean> {
+  const { chat, caller } = m;
+  const character = m.character || chat.character;
+  const speaker = new Speaker(character, m.send);
+  const line =
+    (await spokenLine({ deps, ownerId: caller.ownerId, chat, character, before: 0, signal: AbortSignal.timeout(20_000), send: () => {}, keep: () => {}, speaker }, model, o.ask).catch(() => '')) || o.fallback || '';
+  if (!line) return false;
+  const userRow = addUserMessage(caller.ownerId, chat.id, m.text, m.messageId);
+  const userStored = storedMessages(chat.id, 2).find((x) => x.id === userRow);
+  if (userStored) m.send({ type: 'user', message: asTurnMessage(userStored) });
+  const rowId = startAnswer(chat.id, character, m.messageId);
+  const events: ChatEvent[] = [{ type: 'model', model } as ChatEvent, { type: 'token', text: line }, { type: 'ask', question: line, buttons: o.buttons }];
+  for (const e of events) m.send(e);
+  speaker.say('ask', line);
+  finishAnswer(caller.ownerId, rowId, { text: line, events, meta: { mode: 'talk', model, buttons: o.buttons, spoken: line }, status: 'done', ...(character && { character }) });
+  const saved = storedMessages(chat.id, 2).find((x) => x.id === rowId);
+  if (saved) m.send({ type: 'done', message: asTurnMessage(saved) });
+  return true;
+}
+
+/** R187: at start, the messages that were waiting behind an answer when HiveMind stopped run now, in order. */
+export function resumeQueuedHiveBotMessages(): Promise<number> {
+  return resumeHiveBotQueue(async (row) => {
+    const got = getChat(row.ownerId, row.chatId, { last: 1 });
+    if (!got) return dropQueued(row.id);
+    const p = row.payload;
+    await hivebotMessage({
+      caller: { ownerId: row.ownerId, ...(p.robotId && { robotId: p.robotId }), locked: p.locked },
+      chat: got.chat,
+      isNew: false,
+      text: p.text,
+      ...(p.character && { character: p.character }),
+      mode: p.mode,
+      ...(p.messageId && { messageId: p.messageId }),
+      ...(p.along && { along: p.along }),
+      ...(p.spoken && { spoken: true }),
+      queueId: row.id,
+      send: () => {},
+    });
+  });
 }
 
 async function runTurn(m: MessageInput & { mode: 'talk' | 'agent'; lock: 'locked' | 'unlocked' }) {

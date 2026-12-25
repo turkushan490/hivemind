@@ -804,6 +804,18 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_canvas_backups ON canvas_backups(canvas_id, owner_id);
   `,
+  `
+  -- R187: messages waiting behind a running HiveBot answer (services/hivebotQueue.ts), so a restart doesn't lose them.
+  -- payload = JSON {text, character, mode, messageId, along, robotId, locked, isNew}. A row goes when its turn starts.
+  CREATE TABLE hivebot_chat_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL REFERENCES hivebot_chats(id) ON DELETE CASCADE,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_hivebot_chat_queue_chat ON hivebot_chat_queue(chat_id, id);
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

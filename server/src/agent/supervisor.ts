@@ -127,8 +127,8 @@ export async function supervise(
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<'timeout'>((res) => {
       timer = setTimeout(() => {
+        res('timeout'); // first: the aborted call rejects at once and would read as an error
         ctl.abort();
-        res('timeout');
       }, left);
     });
     try {

@@ -23,7 +23,7 @@ export interface SandboxServices {
 export interface BrowserServices {
   run(
     steps: { op: string; arg: string }[],
-    o: { allowRisky?: boolean; internet?: boolean; timeoutMs?: number; signal?: AbortSignal; onStep?: (note: string) => void },
+    o: { allowRisky?: boolean; internet?: boolean; timeoutMs?: number; signal?: AbortSignal; onStep?: (note: string) => void; engine?: 'chromium' | 'obscura' },
   ): Promise<{ text: string; screenshots: { name: string; data: Buffer }[] }>;
 }
 
@@ -113,7 +113,7 @@ export const AGENT_NODES: Record<'shell' | 'browser' | 'workflow', NodeDefinitio
         if (!steps.length) throw new Error('Browser: no steps (goto, click, type, wait, screenshot, text, eval, console, links — or switch on the test mode)');
         // A Pause right before this block that the owner approved allows pay / order buttons in this run.
         const allowRisky = ctx.inputs.some((i) => i.type === 'pause');
-        const r = await svc.run(steps, { allowRisky, internet: !!c.internet, timeoutMs: (c.timeoutSec ?? 120) * 1000, signal: ctx.signal, onStep: (n) => ctx.progress(n) });
+        const r = await svc.run(steps, { allowRisky, internet: !!c.internet, ...(c.browserEngine === 'obscura' && { engine: 'obscura' as const }), timeoutMs: (c.timeoutSec ?? 120) * 1000, signal: ctx.signal, onStep: (n) => ctx.progress(n) });
         const files: string[] = [];
         for (const sh of r.screenshots) {
           if (!ctx.services.saveFile) break;

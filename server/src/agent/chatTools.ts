@@ -5,7 +5,9 @@ import { randomUUID } from 'node:crypto';
 import type { Chat } from '@hivemind/shared';
 import { db } from '../db/index.js';
 import type { User } from '../api/auth.js';
-import { readOwnFile } from '../services/files.js';
+import { readOwnFile, writeUnique } from '../services/files.js';
+import { webBrowserSettings } from '../services/webBrowser.js';
+import { browserTools } from './browserTools.js';
 import { createProject, findProject, listProjects, projectTree, readProjectFile, readProjectText, recordChanges, siteUrl, writeProjectFile } from '../services/projects.js';
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
 import { moreTools } from './moreTools.js';
@@ -569,6 +571,9 @@ export function chatTools(o: {
         return { text: `Web results for "${query}":\n${text}` };
       },
     });
+    // R175: the browser the agent uses by itself (open_pages, use_page, page_screenshot), whenever the web tools are.
+    if (webBrowserSettings().enabled)
+      tools.push(...browserTools({ chatId: chat.id, userId: user.id, said: o.scope?.saidList ?? [], ...(o.scope?.now && { now: o.scope.now }), ...(o.lookAt && { lookAt: o.lookAt }), saveShot: (data, name) => writeUnique(`chats/${chat.id}/${name}`, data, user.id, { hidden: chat.lock === 'unlocked' }) }));
   }
 
   // R150/R168: the user's own words only: this message asks to find/download a LoRA, or an earlier standing wish. An

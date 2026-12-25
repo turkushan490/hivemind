@@ -111,6 +111,8 @@ export interface ProjectScope {
   asked?: boolean;
   /** R150: the user's own words in this chat (this message and their earlier ones): a standing "search online" wish. */
   said?: string;
+  /** R175: the same, per message (oldest first). */
+  saidList?: string[];
   /** R168: this message alone. */
   now?: string;
 }
@@ -458,7 +460,7 @@ export interface AgentTool {
   def: ToolDef;
   /** What the user sees while it runs ("Writing index.html"). */
   label(args: Record<string, unknown>): string;
-  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact; /** A card for the answer (R127: a drafted skill). */ event?: ChatEvent; /** R157: it did not work (the chip shows ✕), yet the text is what the model needs to go on (e.g. a script's error line). */ failed?: boolean }>;
+  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact; /** A card for the answer (R127: a drafted skill). */ event?: ChatEvent; /** R157: it did not work (the chip shows ✕), yet the text is what the model needs to go on (e.g. a script's error line). */ failed?: boolean; /** R175: screenshots (file paths) shown in the tool row. */ shots?: string[] }>;
 }
 
 // ---- Planning --------------------------------------------------------------------------------------
@@ -538,7 +540,7 @@ export function intentNote(intents: Intent[] | undefined): string {
 
 /** Tools that build, change or make things: not on a turn that only answers, lists or remembers. */
 const BUILD_TOOLS = new Set(['create_project', 'write_file', 'append_file', 'replace_in_file', 'write_code', 'test_site', 'copy_chat_picture', 'copy_chat_file', 'copy_files', 'make_workflow', 'install_lora', 'make_pictures', 'find_references']);
-const SEARCH_TOOLS = new Set(['search_web', 'fetch_page']);
+const SEARCH_TOOLS = new Set(['search_web', 'fetch_page', 'open_pages', 'use_page', 'page_screenshot']);
 /** The only tools a "find / download a LoRA" request needs. */
 export const LORA_DOWNLOAD_TOOLS = new Set(['search_web', 'fetch_page', 'find_lora', 'install_lora', 'lora_info', 'list_image_models']);
 /** "Find a Nidoking LoRA, give me the link and download it" — a LoRA to download or install, not pictures to make. */
@@ -3752,6 +3754,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       ids: input.attachments.filter((a) => a.kind === 'project').map((a) => (a as { id?: string }).id ?? '').filter(Boolean),
       ...(asksForProject(workText) && { asked: true }),
       said: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText].join('\n').slice(-8000),
+      saidList: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText],
       now: text,
     };
     // R38: copy_chat_picture copies only pictures that passed, and no more than the user asked for in total.
@@ -6852,7 +6855,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               result = o.r.text;
               progress.tools.push({ label: j.name, result: o.r.text.slice(0, 400), ...(o.r.link && { link: o.r.link }) });
               keep();
-              yield { type: 'tool', name: j.name, status: o.r.failed ? 'error' : 'done', detail: o.r.failed ? o.r.text.slice(0, 1800) : stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }), ...timeOf(j) };
+              yield { type: 'tool', name: j.name, status: o.r.failed ? 'error' : 'done', detail: o.r.failed ? o.r.text.slice(0, 1800) : stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }), ...(o.r.shots?.length && { shots: o.r.shots.slice(0, 8) }), ...timeOf(j) };
               const said = progressLine(j.c.name, j.args, 'done', { pictures: chatPictures.length });
               if (said) yield { type: 'say', text: said, of: 'tool' };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };

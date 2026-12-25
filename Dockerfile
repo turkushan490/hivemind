@@ -62,6 +62,26 @@ RUN curl -fsSL "https://github.com/wrong-nebula/sculta/releases/download/${SCULT
  && printf 'Sculta %s\nLicence: GPL-3.0 (the unchanged release binary, run as a separate program)\nSource: https://github.com/wrong-nebula/sculta/tree/%s\n' "${SCULTA_VERSION}" "${SCULTA_VERSION}" > /opt/sculta/ABOUT.txt \
  && /opt/sculta/sculta --help >/dev/null
 
+# ---- Obscura (Apache-2.0, github.com/h4ckf0r0day/obscura): the light browser the chat agent uses (open_pages) ----
+# The normal build (not the stealth one: no anti-bot tricks). The download is checked against its sha256: a different
+# file fails the build. Chromium (Playwright, below) stays for test_site, the Browser block and as the fallback.
+FROM debian:bookworm-slim AS obscura
+ARG OBSCURA_VERSION=v0.2.9
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN case "${TARGETARCH:-amd64}" in \
+      arm64) A=aarch64; SUM=ef709abd0ebe8f1c777c8bf6b143420a9469a4982e3426f3eb626adcf029a527 ;; \
+      *) A=x86_64; SUM=c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25 ;; \
+    esac \
+ && curl -fsSL "https://github.com/h4ckf0r0day/obscura/releases/download/${OBSCURA_VERSION}/obscura-${A}-linux.tar.gz" -o /tmp/obscura.tgz \
+ && echo "${SUM}  /tmp/obscura.tgz" | sha256sum -c - \
+ && mkdir -p /tmp/obscura /opt/obscura && tar -xzf /tmp/obscura.tgz -C /tmp/obscura \
+ && cp "$(find /tmp/obscura -type f -name obscura | head -n 1)" /opt/obscura/obscura \
+ && W="$(find /tmp/obscura -type f -name obscura-worker | head -n 1)" && if [ -n "$W" ]; then cp "$W" /opt/obscura/obscura-worker; fi \
+ && L="$(find /tmp/obscura -maxdepth 2 -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) | head -n 1)" && if [ -n "$L" ]; then cp "$L" /opt/obscura/LICENSE; fi \
+ && chmod 755 /opt/obscura/obscura* \
+ && printf 'Obscura %s by h4ckf0r0day\nLicence: Apache-2.0 (the unchanged release binary, run as a separate program)\nSource: https://github.com/h4ckf0r0day/obscura/tree/%s\n' "${OBSCURA_VERSION}" "${OBSCURA_VERSION}" > /opt/obscura/ABOUT.txt
+
 # ---- runtime: the training stack (PyTorch, CUDA, Unsloth, TRL, llama.cpp) with HiveMind on top ----
 # Without a GPU everything except training works as before; with --gpus=all the built-in trainer can fine-tune models.
 FROM unsloth/unsloth:core
@@ -129,6 +149,9 @@ COPY --from=router /ollama-gpu-router /opt/ollama-gpu-router
 RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/* && tini --version
 # Sculta: 3D models in the chat (only the binary and a note with its version, licence and source).
 COPY --from=sculta /opt/sculta /opt/sculta
+# Obscura: the chat agent's own browser (only the binaries and a note with its version, licence and source).
+COPY --from=obscura /opt/obscura /opt/obscura
+RUN /opt/obscura/obscura --version || echo 'obscura: does not start in this image (the chat browser uses Chromium)'
 # HiveMind's own code last: a code change only rebuilds these small layers, never the heavy installs above.
 COPY --from=build /app/server/dist ./server/dist
 # Scripts of the built-in trainer (copied into the Lab folder at start, run with the image's Python).

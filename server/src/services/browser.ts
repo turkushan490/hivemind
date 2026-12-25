@@ -74,11 +74,15 @@ export interface BrowserStepResult {
   screenshots: { name: string; data: Buffer }[];
 }
 
-/** Buttons that spend money or send something off: only after the owner approved a Pause in this run. */
-export const RISKY = /\b(pay|payment|order|buy|purchase|checkout|check out|place order|confirm|bestel|betaal|afrekenen|koop|submit order)\b/i;
+/**
+ * Buttons that spend money, send or post something, delete something or accept terms: only after the owner approved
+ * (a Pause in a workflow run; the question buttons in the chat, R175).
+ */
+export const RISKY =
+  /\b(pay|payment|order|buy|purchase|checkout|check out|place order|confirm|bestel|betaal|afrekenen|koop|submit (?:order|payment|application|form)|send|post|publish|tweet|reply|comment|delete|remove|erase|cancel (?:my )?(?:account|subscription|order)|unsubscribe|subscribe|donate|transfer|book(?: now)?|reserve|accept(?: all)?(?: the)? terms|i accept|i agree|agree|sign up|register|create account|verstuur|verzend|versturen|plaatsen|verwijder|verwijderen|akkoord|aanmelden|registreren|reserveer|boek)\b/i;
 
 /** The Chromium Playwright installed in the image (PLAYWRIGHT_BROWSERS_PATH), or a local Chrome/Edge. */
-function chromiumPath(): string | undefined {
+export function chromiumPath(): string | undefined {
   const candidates = [
     process.env.BROWSER_PATH,
     '/usr/bin/chromium',
@@ -122,21 +126,42 @@ export function parseSteps(text: string): Step[] {
  */
 export async function runBrowser(
   steps: Step[],
-  o: { base: string; allowRisky?: boolean; internet?: boolean; timeoutMs?: number; signal?: AbortSignal; onStep?: (note: string) => void },
+  o: { base: string; allowRisky?: boolean; internet?: boolean; timeoutMs?: number; signal?: AbortSignal; onStep?: (note: string) => void; /** R175: Chromium (default) or Obscura. */ engine?: 'chromium' | 'obscura' },
 ): Promise<BrowserStepResult> {
   const pw = await import('playwright-core').catch(() => {
     throw new Error('The browser is not installed in this HiveMind image');
   });
-  const exe = existsSync(pw.chromium.executablePath()) ? undefined : chromiumPath();
-  const browser = await pw.chromium.launch({ headless: true, ...(exe && { executablePath: exe }), args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   const out: string[] = [];
+  // R175: Obscura only for sites on the internet (it runs behind the chat browser's guard, which never opens this
+  // machine); HiveMind's own pages, a project and localhost stay on Chromium. Its browser is shared: only the context closes.
+  let shared: import('playwright-core').Browser | undefined;
+  let release = () => {};
+  if (o.engine === 'obscura') {
+    const gotos = steps.filter((s) => s.op === 'goto' || s.op === 'open');
+    const outside = o.internet && gotos.length > 0 && gotos.every((s) => /^https?:\/\//i.test(s.arg) && !s.arg.startsWith(o.base) && !/^https?:\/\/(localhost|127\.|\[::1\])/i.test(s.arg)) && !steps.some((s) => s.op === 'test' || s.op === 'links');
+    if (!outside) out.push('Engine: Chromium (Obscura only opens sites on the internet, and this block opens pages here or tests a site)');
+    else
+      try {
+        const { webBrowser } = await import('./webBrowser.js');
+        const got = await webBrowser().obscuraBrowser();
+        shared = got.browser;
+        release = got.release;
+        out.push('Engine: Obscura');
+      } catch (e) {
+        out.push(`Engine: Chromium (Obscura could not start: ${(e as Error).message.slice(0, 160)})`);
+      }
+  }
+  const exe = existsSync(pw.chromium.executablePath()) ? undefined : chromiumPath();
+  const browser = shared ?? (await pw.chromium.launch({ headless: true, ...(exe && { executablePath: exe }), args: ['--no-sandbox', '--disable-dev-shm-usage'] }));
   const screenshots: { name: string; data: Buffer }[] = [];
   const consoleLines: string[] = [];
   const deadline = Date.now() + (o.timeoutMs ?? 120_000);
-  const abort = () => void browser.close().catch(() => {});
+  let context: import('playwright-core').BrowserContext | undefined;
+  const closeAll = () => (shared ? context?.close() : browser.close())?.catch(() => {});
+  const abort = () => void closeAll();
   o.signal?.addEventListener('abort', abort, { once: true });
   try {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
+    context = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: !shared });
     const page = await context.newPage();
     page.setDefaultTimeout(15_000);
     page.on('console', (m) => {
@@ -222,7 +247,8 @@ export async function runBrowser(
     return { text: out.join('\n'), screenshots };
   } finally {
     o.signal?.removeEventListener('abort', abort);
-    await browser.close().catch(() => {});
+    await closeAll();
+    release();
   }
 }
 

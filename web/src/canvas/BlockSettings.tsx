@@ -890,6 +890,14 @@ function KindSettings(p: Props) {
             <input type="checkbox" checked={!!p.config.internet} onChange={(e) => p.onChange({ internet: e.target.checked || undefined })} />
             May open sites on the internet (else only HiveMind, the project preview and localhost)
           </label>
+          <label className="block space-y-1">
+            <Label>Engine</Label>
+            <select className="input text-xs" value={p.config.browserEngine ?? 'chromium'} onChange={(e) => p.onChange({ browserEngine: e.target.value === 'obscura' ? 'obscura' : undefined })}>
+              <option value="chromium">Chromium (renders like a real browser)</option>
+              <option value="obscura">Obscura (light and fast; sites on the internet only)</option>
+            </select>
+            <span className="text-xs text-slate-500">Pages on this machine, a project and the test mode always use Chromium.</span>
+          </label>
           <p className="rounded-md bg-lime-950/30 p-2 text-xs text-lime-200/90">
             Never clicks pay / order / buy / confirm unless a Pause right before this block was approved. Screenshots go to Files and can be read by a model that sees pictures.
           </p>

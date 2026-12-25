@@ -4,6 +4,7 @@
 import type { ChatEvent } from '@hivemind/shared';
 import { fmtDuration } from '@hivemind/shared';
 import { useMemo, useState } from 'react';
+import { fileUrl } from '../components/AnswerView';
 import { LiveNowBox, StepLive, type StepRef } from './LiveStream';
 import { nowLine, planOf, type PlanStep } from './live';
 import { StepTime, stepTimes, stepTimeText } from './Timing';
@@ -93,6 +94,15 @@ function Row({ c, open, onToggle, events, now }: { c: StepRef; open: boolean; on
         )}
         {canOpen && <span className="shrink-0 text-[10px] text-slate-500">{open ? '▾' : '▸'}</span>}
       </div>
+      {!!c.shots?.length && (
+        <div className="flex flex-wrap gap-1 pl-5" data-testid="step-shots" aria-label="Screenshots of this step">
+          {c.shots.map((p) => (
+            <a key={p} href={fileUrl(p)} target="_blank" rel="noreferrer" title="Open the screenshot">
+              <img src={fileUrl(p)} alt="Screenshot" loading="lazy" className="h-16 w-24 rounded border border-[#30363d] bg-black object-cover object-top hover:opacity-90" />
+            </a>
+          ))}
+        </div>
+      )}
       {open && <StepLive events={events} step={c} now={now} />}
     </li>
   );

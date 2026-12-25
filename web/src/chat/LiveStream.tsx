@@ -174,6 +174,8 @@ export interface StepRef {
   link?: string;
   start?: number;
   end?: number;
+  /** R175: screenshots the chat's browser took in this step (file paths). */
+  shots?: string[];
 }
 
 /**

@@ -152,6 +152,8 @@ export interface NodeConfig {
   /** Browser (H19): test every page of the project (test mode), and may open sites on the internet (default: only
    * HiveMind's own pages, the project preview and localhost). The steps go in `commands`. */
   browserTest?: boolean;
+  /** Browser (R175): the engine — Chromium (default, renders like a real browser) or Obscura (sites on the internet only). */
+  browserEngine?: 'chromium' | 'obscura';
   /** workflow (H20): what to do (list | create | update | run | delete), whose workspace (default {{vars.character}}),
    * and after how many unused days a workflow it makes is deleted (default 7). The id goes in `canvas`. */
   wfOp?: 'list' | 'models' | 'create' | 'update' | 'run' | 'delete';

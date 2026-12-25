@@ -7,6 +7,7 @@ import { RobotsPanel } from './Robots';
 import { Models } from './Models';
 import { ChatSettingsPanel } from './ChatSettings';
 import { Providers } from './Providers';
+import { WebBrowserPanel } from './WebBrowserPanel';
 import { BuilderSettings, HomeAssistantPanel, HuggingFacePanel, VoicePanel, MemorySettings, OpenAIApiSettings, SearchSettingsPanel, TrainingPanel, RunLimitsPanel, NightWorkPanel } from './SettingsExtra';
 import { Tokens } from './Tokens';
 import { UnlockPinPanel } from '../components/PinDialog';
@@ -26,7 +27,7 @@ const SECTIONS = {
   colibri: 'Colibri',
   robots: 'Robots & installers',
   builder: 'Builder AI',
-  search: 'Web search',
+  search: 'Web search and browser',
   memory: 'Memory',
   voice: 'Voice',
   homeassistant: 'Home Assistant',
@@ -95,7 +96,13 @@ export function Settings({ role, meId, active, onWizard }: { role: Role; meId: s
         {panel('colibri', <ColibriPanel active={active && section === 'colibri'} />)}
         {panel('robots', <RobotsPanel active={active && section === 'robots'} />)}
         {panel('builder', <BuilderSettings active={active && section === 'builder'} onWizard={onWizard} />)}
-        {panel('search', <SearchSettingsPanel isAdmin={isAdmin} />)}
+        {panel(
+          'search',
+          <div className="space-y-4">
+            <SearchSettingsPanel isAdmin={isAdmin} />
+            <WebBrowserPanel isAdmin={isAdmin} />
+          </div>,
+        )}
         {panel('memory', <MemorySettings active={active && section === 'memory'} />)}
         {panel('voice', <VoicePanel isAdmin={isAdmin} active={active && section === 'voice'} />)}
         {panel('homeassistant', <HomeAssistantPanel isAdmin={isAdmin} active={active && section === 'homeassistant'} />)}

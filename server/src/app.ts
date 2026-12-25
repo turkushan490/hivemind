@@ -22,6 +22,7 @@ import { hivebotChatRoutes } from './api/hivebotChats.js';
 import { exportRoutes } from './api/exports.js';
 import { fileRoutes } from './api/files.js';
 import { labRoutes } from './api/lab.js';
+import { webBrowserRoutes } from './api/webBrowser.js';
 import { hereticRoutes } from './api/heretic.js';
 import { buildRoutes } from './api/build.js';
 import { datasetRoutes } from './api/datasets.js';
@@ -159,6 +160,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   voiceRoutes(app);
   statsRoutes(app);
   labRoutes(app);
+  webBrowserRoutes(app);
   hereticRoutes(app);
   buildRoutes(app);
   datasetRoutes(app);

@@ -21,7 +21,7 @@ interface Shaped {
   status?: string;
   thinking: string;
   text: string;
-  chips: { key: string; kind: 'tool' | 'workflow' | 'job'; label: string; status: string; detail?: string; link?: string; start?: number; end?: number; /** R164: what it was asked (plain words). */ asked?: string }[];
+  chips: { key: string; kind: 'tool' | 'workflow' | 'job'; label: string; status: string; detail?: string; link?: string; start?: number; end?: number; /** R164: what it was asked (plain words). */ asked?: string; /** R175: browser screenshots (file paths). */ shots?: string[] }[];
   notices: { kind: 'loop' | 'verify' | 'redo' | 'watch' | 'supervisor'; text: string; ok?: boolean; ev?: ChatEvent }[];
   /** The newest verdict of each picture, by its path. */
   verdicts: Map<string, PictureVerdictEvent>;
@@ -103,8 +103,8 @@ export function shape(events: ChatEvent[]): Shaped {
         const c = ev.status === 'start' ? undefined : (same.find((x) => x.status === 'start') ?? same.at(-1));
         const start = ev.status === 'start' ? ev.at : (ev.startedAt ?? c?.start);
         const end = ev.status === 'start' ? undefined : (ev.endedAt ?? ev.at);
-        if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail), (c.link = ev.link ?? c.link), (c.start = start), (c.end = end), (c.asked = ev.asked ?? c.asked));
-        else s.chips.push({ key, kind: 'tool', label: ev.name, status: ev.status, detail: ev.detail, ...(ev.link && { link: ev.link }), ...(ev.asked && { asked: ev.asked }), start, end });
+        if (c) ((c.status = ev.status), (c.detail = ev.detail ?? c.detail), (c.link = ev.link ?? c.link), (c.start = start), (c.end = end), (c.asked = ev.asked ?? c.asked), (c.shots = ev.shots ?? c.shots));
+        else s.chips.push({ key, kind: 'tool', label: ev.name, status: ev.status, detail: ev.detail, ...(ev.link && { link: ev.link }), ...(ev.asked && { asked: ev.asked }), ...(ev.shots && { shots: ev.shots }), start, end });
         break;
       }
       case 'workflow': {

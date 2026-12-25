@@ -79,7 +79,8 @@ export function cardFacts(m: Model3dCard): CardFacts {
           ...(typeof f.bytes === 'number' && { bytes: f.bytes }),
         };
       }),
-      ...(m.script ? [{ label: 'Script', path: m.script, name: m.script.split('/').pop() ?? m.script, size: '', title: `Download ${m.script.split('/').pop() ?? m.script}`, view: false }] : []),
+      // R186: a model made from a picture has its recipe (picture, quality, seed, height) instead of a script.
+      ...(m.script ? [{ label: m.mesh ? 'Recipe' : 'Script', path: m.script, name: m.script.split('/').pop() ?? m.script, size: '', title: `Download ${m.script.split('/').pop() ?? m.script}`, view: false }] : []),
     ],
     asked: (() => {
       const line = model3dSizesLine(m.sizes);

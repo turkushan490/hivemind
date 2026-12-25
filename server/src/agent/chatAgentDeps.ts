@@ -2,6 +2,7 @@ import { logError } from '../errors.js';
 // Real wiring for the chat agent (chatAgent.ts stays pure and testable; this module holds the DB/provider imports).
 // Locked chats only ever see normal data; an unlocked chat of an unlocked owner may also use their locked skills,
 // hidden memory and hidden files — exactly like a hidden workflow's run.
+import { redactTools } from './vaultTools.js';
 import { readdirSync } from 'node:fs';
 import { addCaught, forgetFact, knownLines, memoryIndex, readableSpaces, readFact, saveFact } from '../services/chatMemory.js';
 import { readArchived, searchArchive } from '../services/chatArchive.js';
@@ -926,8 +927,9 @@ export function defaultChatDeps(): ChatAgentDeps {
     chatMemory,
     chatArchive: { search: (ownerId, lock, q) => searchArchive(ownerId, lock, q), read: (ownerId, lock, id) => readArchived(ownerId, lock, id) },
     recall: recallFor,
+    // R179: vault values in tool output are hidden before the model or the events get them.
     tools: (o) =>
-      chatTools({
+      redactTools(o.ownerId, chatTools({
         user: need(o.ownerId),
         chat: o.chat,
         model: o.model,
@@ -968,7 +970,7 @@ export function defaultChatDeps(): ChatAgentDeps {
           },
           fromLink: (link, signal) => candidateFromLink(link, { sfw: o.chat.lock !== 'unlocked', civitaiKey: civitaiKey(o.ownerId), hfToken: hfToken(), signal }),
         },
-      }),
+      })),
     progress: fileProgressStore(),
     pictureCheck: {
       ready: pictureCheckInstalled,

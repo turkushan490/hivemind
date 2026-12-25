@@ -163,6 +163,8 @@ RUN (ldconfig -p | grep -q 'libgomp.so.1' || (apt-get update && apt-get install 
 COPY --from=router /ollama-gpu-router /opt/ollama-gpu-router
 # tini as the first process: it clears away finished programs whose parent is gone (a model server stopped with its engine).
 RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/* && tini --version
+# R179: ssh_run (the vault's SSH keys) needs the OpenSSH client: ssh, ssh-keyscan, ssh-agent, ssh-add.
+RUN (command -v ssh >/dev/null && command -v ssh-keyscan >/dev/null && command -v ssh-agent >/dev/null) || (apt-get update && apt-get install -y --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/*) && ssh -V
 # Sculta: 3D models in the chat (only the binary and a note with its version, licence and source).
 COPY --from=sculta /opt/sculta /opt/sculta
 # Obscura: the chat agent's own browser (only the binaries and a note with its version, licence and source).

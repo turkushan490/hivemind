@@ -8,6 +8,7 @@ import type { User } from '../api/auth.js';
 import { readOwnFile, writeUnique } from '../services/files.js';
 import { webBrowserSettings } from '../services/webBrowser.js';
 import { browserTools } from './browserTools.js';
+import { vaultTools } from './vaultTools.js';
 import { createProject, findProject, listProjects, projectTree, readProjectFile, readProjectText, recordChanges, siteUrl, writeProjectFile } from '../services/projects.js';
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
 import { moreTools } from './moreTools.js';
@@ -680,6 +681,8 @@ export function chatTools(o: {
   // R89: real HiveMind skills (Skills tab), saved by the agent.
   tools.push(...skillTools({ user: o.user, chat }));
   tools.push(...moreTools({ user, chatPictures: o.chatPictures, project, ...(o.lookAt && { lookAt: o.lookAt }) }));
+  // R179: the vault (vault_list, ask_secret, ssh_run): each tool checks the owner started this turn on his screen.
+  tools.push(...vaultTools({ userId: user.id, chatId: chat.id }));
   return tools;
 }
 

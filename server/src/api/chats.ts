@@ -1,5 +1,7 @@
 // HiveMind Chat API (own chat, not HiveBot): the chat list, one chat with its messages, and the streaming turn
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
+import { openVaultTurn } from '../services/vault.js';
+import { vaultAfterTurn } from '../services/vaultChat.js';
 import { draftFromAnswer } from '../agent/skillTools.js';
 import { isWhy, ratedModel, rateModel } from '../agent/modelSheets.js';
 import type { Chat, ChatArtifact, ChatEvent, ChatFile, ChatTurnMessage } from '@hivemind/shared';
@@ -243,6 +245,10 @@ export async function streamTurn(
   opts: { user?: User; onCutOff?: (stop: () => void) => () => void; continueFrom?: ContinueFrom } = {},
 ) {
   const user = opts.user ?? req.user!;
+  // R179: the vault is open for this turn only when the owner himself started it on his screen (never a shared link's
+  // guest, an API token, an auto-continue).
+  const vaultCaller = { user: opts.onCutOff ? undefined : (req.user ?? opts.user), share: !!opts.onCutOff, background: !!userMsg.meta?.auto };
+  const closeVault = openVaultTurn(chat.id, vaultCaller);
   // R104: the Loaded models list says this chat loaded / used its models (a hidden chat without its title).
   useFromHere(chat.lock === 'unlocked' ? 'Hidden chat' : `Chat “${(chat.title || 'new chat').slice(0, 40)}”`);
   reply.hijack();
@@ -359,9 +365,19 @@ export async function streamTurn(
     live.finish();
     if (running.get(chat.id) === controller) running.delete(chat.id);
     release?.();
+    closeVault();
   }
 
   // The turn's timing at the end: total, per phase, the biggest wait.
+  // R179: vault cards of this turn (a login the browser needs) and, for a typed password, the cloud warning + "Move to the vault".
+  try {
+    for (const ev of vaultAfterTurn({ caller: vaultCaller, chatId: chat.id, userId: user.id, message: { id: userMsg.id, text: userMsg.text ?? '' }, model: doneMessage?.meta?.model })) {
+      events.push(ev);
+      send(ev);
+    }
+  } catch (e) {
+    logError({ source: 'server', message: `Chat vault cards: ${(e as Error).message}`, userId: user.id });
+  }
   const timing = turnTiming(events);
   if (timing) {
     const ev: ChatEvent = { type: 'timing', timing, at: Date.now() };

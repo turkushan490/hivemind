@@ -1,6 +1,7 @@
 // Shared chat links. Owner routes (logged in): make, list, turn on/off and delete links. Guest routes
 // (/api/share/:token/…, no login): read that one chat, open its pictures, and — for a "can prompt" link — send a
 // prompt. A guest can do nothing else: no settings, no other chats, no other API; every request checks the link again.
+import { takeKeysOut } from '../services/vault.js';
 import type { Chat } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createReadStream, statSync } from 'node:fs';
@@ -174,7 +175,8 @@ export function shareRoutes(app: FastifyInstance) {
     if (!share) return reply;
     if (share.kind !== 'prompt') return reply.code(403).send({ error: 'This link is read only' });
     const body = (req.body ?? {}) as { text?: unknown; images?: unknown };
-    const text = String(body.text ?? '').trim();
+    // R179: a guest's private key is taken out and dropped (never into the owner's vault, never to the model).
+    const text = takeKeysOut(String(body.text ?? '').trim(), { save: false }).text;
     // Guests send pictures as files only: never a link the server would fetch, never a path to one of the owner's files.
     const raw = Array.isArray(body.images) ? (body.images as unknown[]).filter((x): x is string => typeof x === 'string' && x.startsWith('data:image/')) : [];
     if (!text && !raw.length) return reply.code(400).send({ error: 'Send some text (or a picture)' });

@@ -180,6 +180,7 @@ There are more for training models, voices and tabletop games. What every block 
 | [Skills](docs/skills.md) | `SKILL.md` folders the models follow |
 | [Memory](docs/memory.md) | Memory blocks and Markdown memory files |
 | [Unlock mode](docs/unlock-mode.md) | A private, PIN-protected area |
+| [Vault](docs/vault.md) | Passwords and SSH keys the chat uses without the AI seeing them |
 | [Ollama & machines](docs/ollama.md) | Local models, several machines, the GPU queue |
 | [Colibri](docs/colibri.md) | The built-in engine for very large models |
 | [HiveBot](docs/hivebot.md) | The robot companion |

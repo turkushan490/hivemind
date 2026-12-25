@@ -1,4 +1,5 @@
 import { db } from './db/index.js';
+import { redactSecrets } from './services/vault.js';
 import { appendLog } from './logfile.js';
 
 /** Where a problem came from, shown in the Problems tab. */
@@ -15,7 +16,14 @@ export interface LoggedError {
 const KEEP = 1000;
 
 /** Stores a problem so it survives restarts and shows up in the UI. Never throws. */
-export function logError(e: LoggedError): number | undefined {
+export function logError(e0: LoggedError): number | undefined {
+  // R179: no vault value (and no private key) in the log file or the Problems list.
+  let e = e0;
+  try {
+    e = { ...e0, message: redactSecrets(e0.message, e0.userId), ...(e0.detail && { detail: redactSecrets(e0.detail, e0.userId) }) };
+  } catch {
+    /* the vault table may not exist yet at the very start */
+  }
   // Also to the log file (the exe has no `docker logs`); never let logging break anything.
   appendLog(e.source, e.message, e.detail);
   try {

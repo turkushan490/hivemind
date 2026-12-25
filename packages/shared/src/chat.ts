@@ -401,6 +401,8 @@ export type ChatEvent = (
   | { type: 'workflow'; id: string; name: string; status: 'made' | 'running' | 'done' | 'error'; runId?: string }
   | { type: 'artifact'; artifact: ChatArtifact }
   | { type: 'ask'; question: string; buttons: string[] }
+  /** R179: a vault card (a secret to type, a login to allow, a host key, a command to confirm, a password to move). */
+  | { type: 'vault'; card: VaultCard }
   | { type: 'loop'; note: string }
   | { type: 'verify'; ok: boolean; note: string }
   | { type: 'status'; text: string }
@@ -580,4 +582,26 @@ export type RatingWhy = 'refused' | 'wrong' | 'ignored' | 'short' | 'broken' | '
 export function ratingOf(events: ChatEvent[] | undefined): { vote: AnswerRating; why?: RatingWhy } | undefined {
   const r = (events ?? []).filter((e): e is Extract<ChatEvent, { type: 'rating' }> => e.type === 'rating').at(-1);
   return r && r.vote !== 'none' ? { vote: r.vote, ...(r.why && { why: r.why }) } : undefined;
+}
+
+/**
+ * R179: a vault question in the chat. It never holds a secret: what the owner types in it goes straight to
+ * POST /api/vault/cards/:id. kind: ask_secret (fields to fill), consent (Once / This chat / Always for this site),
+ * host_key (trust this fingerprint?), ssh_command (run this exact command on this host?), move_password.
+ */
+export interface VaultCard {
+  id: string;
+  kind: 'ask_secret' | 'consent' | 'host_key' | 'ssh_command' | 'move_password';
+  /** The question, in plain words. */
+  text: string;
+  secretKind?: 'login' | 'ssh' | 'note';
+  itemId?: string;
+  itemName?: string;
+  site?: string;
+  host?: string;
+  command?: string;
+  fingerprint?: string;
+  why?: string;
+  /** move_password: the user name and site guessed from the message (the password itself stays on the server). */
+  username?: string;
 }

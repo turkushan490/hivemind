@@ -18,6 +18,7 @@ import { MemoryPage } from './pages/MemoryPage';
 import { RunPage } from './pages/Run';
 import { Settings } from './pages/Settings';
 import { SharedLinks } from './pages/SharedLinks';
+import { VaultPage } from './pages/VaultPage';
 import { Stats } from './pages/Stats';
 import { SetupWizard } from './pages/SetupWizard';
 import { UsePage } from './pages/UsePage';
@@ -35,7 +36,7 @@ interface Me {
   role: 'admin' | 'user' | 'viewer';
 }
 
-const TABS = { use: 'Use', chat: 'Chat', canvas: 'Workflow', map: 'Map', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', machines: 'Machines', run: 'Quick council', stats: 'Stats', lab: 'Lab', modelbench: 'Model test', activity: 'Activity', settings: 'Settings', shares: 'Shared links', problems: 'Problems' } as const;
+const TABS = { use: 'Use', chat: 'Chat', canvas: 'Workflow', map: 'Map', active: 'Active workflows', hivebot: 'HiveBot', skills: 'Skills', projects: 'Projects', files: 'Files', memory: 'Memory', machines: 'Machines', run: 'Quick council', stats: 'Stats', lab: 'Lab', modelbench: 'Model test', activity: 'Activity', settings: 'Settings', shares: 'Shared links', vault: 'Vault', problems: 'Problems' } as const;
 type Tab = keyof typeof TABS;
 /** Viewers only use canvases and the typed chat. */
 const VIEWER_TABS: Tab[] = ['use', 'chat', 'map', 'activity', 'settings', 'problems'];
@@ -434,6 +435,11 @@ export function App() {
             <SharedLinks active={tab === 'shares'} />
           </div>
         )}
+        {opened.has('vault') && (
+          <div hidden={tab !== 'vault'}>
+            <VaultPage active={tab === 'vault'} />
+          </div>
+        )}
         {opened.has('problems') && (
           <div hidden={tab !== 'problems'}>
             <Problems active={tab === 'problems'} onSeen={() => setUnseen(0)} />
@@ -547,6 +553,7 @@ const PHONE_ICONS: Record<Tab, string> = {
   activity: '⏱',
   settings: '⚙',
   shares: '🔗',
+  vault: '🔐',
   problems: '⚠',
 };
 

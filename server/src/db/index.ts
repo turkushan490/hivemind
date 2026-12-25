@@ -739,6 +739,49 @@ export const MIGRATIONS: string[] = [
   INSERT INTO hivebot_chat_devices (owner_id, device, chat_id, opened, updated_at)
     SELECT owner_id, device, id, 0, updated_at FROM hivebot_chats WHERE id LIKE 'hbs-%';
   `,
+  `
+  -- R179: the vault (services/vault.ts). Names, sites/hosts (JSON array), user, public key and fingerprints are plain;
+  -- secret_enc = AES-256-GCM JSON bound to owner + id + kind. host_keys = JSON {host: "ssh-ed25519 AAAA…"} (pinned).
+  CREATE TABLE vault_items (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    sites TEXT NOT NULL DEFAULT '[]',
+    username TEXT,
+    port INTEGER,
+    public_key TEXT,
+    fingerprint TEXT,
+    host_keys TEXT,
+    flags TEXT,
+    origin TEXT,
+    secret_enc TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    last_used_at TEXT,
+    last_used_chat TEXT
+  );
+  CREATE INDEX idx_vault_items_owner ON vault_items(owner_id, kind);
+  -- "This chat" / "Always for this site" answers per item (Once lives in memory only).
+  CREATE TABLE vault_grants (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL REFERENCES vault_items(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL,
+    chat_id TEXT,
+    site TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX idx_vault_grants_item ON vault_grants(item_id);
+  -- Browser sessions kept with "stay logged in" (encrypted, bound to owner + origin).
+  CREATE TABLE vault_sessions (
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    origin TEXT NOT NULL,
+    data_enc TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (owner_id, origin)
+  );
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

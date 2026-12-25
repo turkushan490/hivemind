@@ -1,4 +1,5 @@
 import type { CanvasGraph, LoadedModel, RunEvent } from '@hivemind/shared';
+import { takeKeysOutDeep } from '../services/vault.js';
 import { rulesFor } from '../services/hivebotRules.js';
 import { pickCharacter, recordTurn, sessionFor, sessionHistory, type Pick, type Session } from '../services/hivebotSessions.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -120,6 +121,8 @@ export function v1Routes(app: FastifyInstance) {
     reply.raw.once('finish', endWork);
     reply.raw.once('close', endWork);
     const body = (req.body ?? {}) as { model?: string; messages?: unknown; stream?: boolean; hivemind_vars?: unknown };
+    // R179: a private key pasted into an API message never reaches a model: it goes into the token owner's vault.
+    if (Array.isArray(body.messages)) takeKeysOutDeep(body.messages, { ownerId: req.user?.id, save: !!req.user && !req.user.scope?.robot, from: 'taken out of an API message' });
     if (!body.model) return reply.code(400).send(apiError('"model" is required: the id or name of a saved canvas (see GET /v1/models)'));
     // V2: hivemind_speak {voice}: audio per sentence next to the streamed text (services/liveSpeech.ts).
     let speakReq: SpeakRequest | undefined;

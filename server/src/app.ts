@@ -23,6 +23,10 @@ import { exportRoutes } from './api/exports.js';
 import { fileRoutes } from './api/files.js';
 import { labRoutes } from './api/lab.js';
 import { webBrowserRoutes } from './api/webBrowser.js';
+import { vaultRoutes } from './api/vault.js';
+import { setSecretSource } from './services/secretSource.js';
+import { vaultSecretSource } from './services/vaultSecretSource.js';
+import { sweepSshTemp } from './services/vaultSsh.js';
 import { hereticRoutes } from './api/heretic.js';
 import { buildRoutes } from './api/build.js';
 import { datasetRoutes } from './api/datasets.js';
@@ -161,6 +165,10 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   statsRoutes(app);
   labRoutes(app);
   webBrowserRoutes(app);
+  // R179: the vault (page, chat cards), the browser's logins come from it, and old ssh key folders are swept.
+  vaultRoutes(app);
+  setSecretSource(vaultSecretSource);
+  sweepSshTemp();
   hereticRoutes(app);
   buildRoutes(app);
   datasetRoutes(app);

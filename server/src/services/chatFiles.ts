@@ -1,6 +1,8 @@
 // R59: files from the PC added to a chat message (dropped, pasted or picked with the + button). They are saved in the
 // chat's own files (chats/<id>/files/, hidden for an unlocked chat, like chat pictures) and the model gets the text of
 // a text-like file, cut at a sensible size and told so when it was cut.
+import { takeKeysOut } from './vault.js';
+import { hasKeyBlock } from './vaultKeys.js';
 import { CHAT_FILE_MAX, CHAT_FILE_TEXT_MAX, fileSizeLabel, type Chat, type ChatFile } from '@hivemind/shared';
 import { extname } from 'node:path';
 import { chatFileName, saveInChatFolder } from './chatFolder.js';
@@ -14,6 +16,11 @@ export const safeFileName = chatFileName;
 export function saveChatFile(ownerId: string, chat: Chat, name: string, data: Buffer): ChatFile {
   if (!data.length) throw fail('That file is empty');
   if (data.length > CHAT_FILE_MAX) throw fail(`"${safeFileName(name)}" is ${fileSizeLabel(data.length)}: a file must be at most ${fileSizeLabel(CHAT_FILE_MAX)}`);
+  // R179: a private key in an attached text file goes into the owner's vault; the file keeps only the marker.
+  if (data.length <= 1_000_000 && data.includes('PRIVATE KEY-----') && isTextLike(name, data)) {
+    const t = data.toString('utf8');
+    if (hasKeyBlock(t)) data = Buffer.from(takeKeysOut(t, { ownerId, save: true, from: `attached as ${safeFileName(name)}`.slice(0, 120) }).text, 'utf8');
+  }
   // R60: the one way into the chat's folder (chats/<id>/files/), shared with everything else the chat keeps.
   const path = saveInChatFolder(ownerId, chat, name, data);
   return { path, name: path.split('/').pop()!, size: data.length };

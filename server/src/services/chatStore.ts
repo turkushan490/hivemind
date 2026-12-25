@@ -1,5 +1,7 @@
 // HiveMind Chat storage (own chat, not HiveBot): chats + their messages, one owner at a time. The chat API
 // (api/chats.ts) and the chat agent turn speak the `@hivemind/shared` chat contract through this module.
+import { takeKeysOut } from './vault.js';
+import { hasKeyBlock } from './vaultKeys.js';
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock, ChatTurnMessage } from '@hivemind/shared';
 import { existsSync, unlinkSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
@@ -279,7 +281,23 @@ function msgRowToMessage(r: MessageRow): StoredMessage {
 export function listMessages(ownerId: string, chatId: string): StoredMessage[] {
   ownRow(ownerId, chatId);
   const rows = db.prepare('SELECT id, role, text, images, meta, events, created_at FROM chat_messages WHERE chat_id = ? ORDER BY seq').all(chatId) as unknown as MessageRow[];
+  sweepKeys(ownerId, chatId, rows);
   return rows.map(msgRowToMessage);
+}
+
+/**
+ * R179: a private key block in a stored message (one from before the vault, or put there some other way) is taken out
+ * the first time the chat is read: the owner's own message puts it in his vault, any other just hides it.
+ */
+function sweepKeys(ownerId: string, chatId: string, rows: MessageRow[]) {
+  for (const r of rows) {
+    if (![r.text, r.meta, r.events].some((s) => hasKeyBlock(s))) continue;
+    const o = { ownerId, save: r.role === 'user', from: 'taken out of an older chat message' };
+    r.text = takeKeysOut(r.text, o).text;
+    if (r.meta) r.meta = takeKeysOut(r.meta, o).text;
+    if (r.events) r.events = takeKeysOut(r.events, o).text;
+    db.prepare('UPDATE chat_messages SET text = ?, meta = ?, events = ? WHERE id = ? AND chat_id = ?').run(r.text, r.meta, r.events, r.id, chatId);
+  }
 }
 
 /**
@@ -323,8 +341,20 @@ export function appendLateEvents(ownerId: string, chatId: string, messageId: str
   return true;
 }
 
-export function appendMessage(ownerId: string, chatId: string, msg: AppendMessage): StoredMessage {
+export function appendMessage(ownerId: string, chatId: string, msg0: AppendMessage): StoredMessage {
   const row = ownRow(ownerId, chatId);
+  // R179: a private key in a message never gets stored: the owner's own message puts it in his vault.
+  let msg = msg0;
+  // The meta too: an edited message keeps its earlier versions there.
+  if (hasKeyBlock(msg.text) || (msg.meta && hasKeyBlock(JSON.stringify(msg.meta))) || (msg.events?.length && hasKeyBlock(JSON.stringify(msg.events)))) {
+    const o = { ownerId, save: msg.role === 'user' };
+    msg = {
+      ...msg,
+      text: takeKeysOut(msg.text, o).text,
+      ...(msg.meta && { meta: JSON.parse(takeKeysOut(JSON.stringify(msg.meta), o).text) as AppendMessage['meta'] }),
+      ...(msg.events?.length && { events: JSON.parse(takeKeysOut(JSON.stringify(msg.events), { ownerId, save: false }).text) as ChatEvent[] }),
+    };
+  }
   const id = msg.id ?? newId();
   const createdAt = new Date().toISOString();
   db.prepare('INSERT INTO chat_messages (id, chat_id, role, text, images, meta, events, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(

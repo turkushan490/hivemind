@@ -10,6 +10,7 @@ import { LinkText } from '../components/LinkText';
 import { GpuTurnCard, PlaceTag } from './GpuAlert';
 import { isLegacyGpuLine, turnGpu } from './gpuNotice';
 import { Model3dCard } from './Model3dCard';
+import { VaultCard } from './VaultCard';
 import { turnModels } from './model3d';
 import { writingStep } from './LiveStream';
 import { toolKey } from './live';
@@ -31,6 +32,8 @@ interface Shaped {
   /** What the agent told the user while working (plan, progress), in order. */
   says: string[];
   ask?: { question: string; buttons: string[] };
+  /** R179: vault cards (a secret to type, a login to allow, a host key, a command to confirm, a password to move). */
+  vault: Extract<ChatEvent, { type: 'vault' }>['card'][];
   stats?: ChatStats;
   /** R86: how the turn ended (typed, with the reason). */
   ending?: TurnEnding;
@@ -69,7 +72,7 @@ export function withoutClosing(text: string, closing: string | undefined): strin
 }
 
 export function shape(events: ChatEvent[]): Shaped {
-  const s: Shaped = { thinking: '', text: '', chips: [], notices: [], images: [], says: [], verdicts: new Map(), skills: [], files: [], done: false };
+  const s: Shaped = { thinking: '', text: '', chips: [], notices: [], images: [], says: [], verdicts: new Map(), skills: [], files: [], vault: [], done: false };
   const chipAt = (key: string) => s.chips.find((c) => c.key === key);
   for (const ev of events) {
     switch (ev.type) {
@@ -156,6 +159,9 @@ export function shape(events: ChatEvent[]): Shaped {
         break;
       case 'ask':
         s.ask = { question: ev.question, buttons: ev.buttons };
+        break;
+      case 'vault':
+        if (!s.vault.some((c) => c.id === ev.card.id)) s.vault.push(ev.card);
         break;
       case 'loop':
         s.notices.push({ kind: 'loop', text: ev.note });
@@ -463,6 +469,8 @@ export function TurnView({
           )}
         </div>
       )}
+      {/* R179: only on the owner's own chat page (never on a shared link). */}
+      {own && s.vault.map((c) => <VaultCard key={c.id} card={c} onSay={onAnswer} />)}
       {s.ask && (
         <div className="space-y-1.5">
           {/* The question is usually the answer text too: show it once. */}

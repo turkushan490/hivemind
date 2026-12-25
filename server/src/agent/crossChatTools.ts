@@ -150,51 +150,55 @@ const NOT_FOUND = 'No such chat (or it may not be read from here).';
 const searchLines = (list: { id: string; title: string; where: string; snippet: string }[], what: string) =>
   list.length ? `${DATA_NOTE}\n${list.map((c) => `- ${c.id} «${c.title}» (${c.where}): ${c.snippet}`).join('\n')}` : `No ${what} matches that.`;
 
-/** Per own chat: the turn in which the cloud question was asked (the yes must come in a later turn). */
-const cloudAsks = new Map<string, { now: string; at: number }>();
+/** The button that lets a cloud model read HiveBot chats: only this exact answer of the owner counts, for one hour in this chat. */
+export const CLOUD_YES = 'Yes, this cloud model may read my HiveBot chats';
+const cloudAsked = new Set<string>();
+const cloudYes = new Map<string, number>();
 
 /**
  * search_hivebot_chats / read_hivebot_chat for the owner's own chat. Offered only while the owner himself runs this
  * turn on his screen (the same check as the vault: never a shared link, a guest, an API token, a background job, a
- * scheduled run or the nightly test). With a cloud model the agent must ask first: the first call says so, and a call
- * with allow_cloud is taken only after that question was asked in an earlier turn of this chat.
+ * scheduled run or the nightly test). With a cloud model the owner is asked first with a button; code checks that he
+ * pressed it (the model's word for it is not enough).
  */
 export function ownChatReadTools(o: { userId: string; chatId: string; model: string; now?: string }): AgentTool[] {
   const open = () => vaultTurnOpen(o.chatId, o.userId);
   if (!open()) return [];
   const scope: HiveBotReadScope = { ownerId: o.userId };
   const NOT_HERE = { text: 'Reading HiveBot chats is only possible in a turn the owner started on his own screen.', failed: true };
-  const cloudGate = async (a: Record<string, unknown>): Promise<string | undefined> => {
-    if (await modelIsLocal(o.userId, o.model)) return undefined;
-    const asked = cloudAsks.get(o.chatId);
-    if (a.allow_cloud === true && asked && asked.now !== (o.now ?? '') && Date.now() - asked.at < 3_600_000) return undefined;
-    cloudAsks.set(o.chatId, { now: o.now ?? '', at: Date.now() });
-    return `Not read yet: this chat runs on a cloud model (${o.model}), so what is read from HiveBot chats would go to that provider. Ask the user first whether that is OK. Only when they say yes in their next message, call this tool again with allow_cloud: true.`;
+  const pass = `${o.chatId}\u0000${o.model}`;
+  if (o.now?.trim() === CLOUD_YES && cloudAsked.delete(pass)) cloudYes.set(pass, Date.now() + 3_600_000);
+  const cloudGate = async (): Promise<Awaited<ReturnType<AgentTool['run']>> | undefined> => {
+    if ((await modelIsLocal(o.userId, o.model)) || (cloudYes.get(pass) ?? 0) > Date.now()) return undefined;
+    cloudAsked.add(pass);
+    return {
+      text: 'Not read: this chat runs on a cloud model, so the owner is asked first. Stop now; when he presses the button, call this tool again.',
+      event: { type: 'ask', question: `This chat runs on a cloud model (${o.model}). What it reads from your HiveBot chats goes to that provider. Is that OK?`, buttons: [CLOUD_YES, 'No, keep them here'] },
+    };
   };
-  const allowCloud = { type: 'boolean', description: 'Only after the user said yes to reading HiveBot chats with a cloud model.' };
   return [
     {
       def: fn(
         'search_hivebot_chats',
         "Search the owner's HiveBot chats (talks with HiveBot on the robot, the app or the HiveBot page; kept apart from these chats). Read only. Gives chat ids, titles and a snippet. Leave query empty with days to list recent talks.",
-        { query: { type: 'string' }, days: { type: 'number', description: 'Only chats of the last n days' }, allow_cloud: allowCloud },
+        { query: { type: 'string' }, days: { type: 'number', description: 'Only chats of the last n days' } },
         ['query'],
       ),
       label: () => 'Searching HiveBot chats',
       run: async (a) => {
         if (!open()) return NOT_HERE;
-        const gate = await cloudGate(a);
-        if (gate) return { text: gate, failed: true };
+        const gate = await cloudGate();
+        if (gate) return gate;
         return { text: searchLines(searchHiveBotChats(scope, String(a.query ?? '').slice(0, 300), daysOf(a.days)), 'HiveBot chat') };
       },
     },
     {
-      def: fn('read_hivebot_chat', 'Read one HiveBot chat by its id (from search_hivebot_chats). Read only; name the chat when you use what it says.', { id: { type: 'string' }, allow_cloud: allowCloud }, ['id']),
+      def: fn('read_hivebot_chat', 'Read one HiveBot chat by its id (from search_hivebot_chats). Read only; name the chat when you use what it says.', { id: { type: 'string' } }, ['id']),
       label: () => 'Reading a HiveBot chat',
       run: async (a) => {
         if (!open()) return NOT_HERE;
-        const gate = await cloudGate(a);
-        if (gate) return { text: gate, failed: true };
+        const gate = await cloudGate();
+        if (gate) return gate;
         const t = readHiveBotChat(scope, String(a.id ?? '').slice(0, 100));
         return t ? { text: t } : { text: NOT_FOUND, failed: true };
       },

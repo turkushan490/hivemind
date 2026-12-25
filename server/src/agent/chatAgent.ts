@@ -331,12 +331,12 @@ export interface ChatAgentDeps {
   loraInfo?(ownerId: string, name: string, hidden?: boolean): Promise<string>;
   /** R74: a LoRA's Civitai card (trigger words, weight, examples), cached; undefined when it has no Civitai page. */
   loraCard?(ownerId: string, name: string, o: { sfw: boolean; versionId?: number; modelId?: number; signal?: AbortSignal }): Promise<import('./loraCard.js').LoraCard | undefined>;
-  designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign>;
+  designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal; current?: import('@hivemind/shared').CanvasGraph }): Promise<WorkflowDesign>;
   loopGuard?(): LoopChecker;
   /** The agent test: every tool call of the turn once it is over. ran: false = refused by code before it ran. */
   onTool?(c: { name: string; args: Record<string, unknown>; ran: boolean; ok: boolean; result: string }): void;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
-  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; scope?: ProjectScope; pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined }; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
+  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; hivebotUnlocked?: () => boolean; scope?: ProjectScope; pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined }; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
   /** R29: the project this chat works on and how many pictures it already holds. */
   projectPictures?(ownerId: string, scope: ProjectScope, lock?: 'locked' | 'unlocked'): { name: string; count: number } | undefined;
   /** Size in bytes of a model (to tell the user how big a load is), if known. */

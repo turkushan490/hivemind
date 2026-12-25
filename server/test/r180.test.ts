@@ -261,14 +261,13 @@ describe('reading each other’s chats', () => {
     expect(cross.ownChatReadTools({ userId: 'u1', chatId: 'c-normal', model: 'p/x' })).toEqual([]);
     const close = openVaultTurn('c-normal', { user: { id: 'u1' } });
     try {
-      const tools = cross.ownChatReadTools({ userId: 'u1', chatId: 'c-normal', model: 'nowhere/cloud-model', now: 'turn 1' });
-      expect(tools.map((x) => x.def.function.name)).toEqual(['search_hivebot_chats', 'read_hivebot_chat']);
-      const first = await tools[0].run({ query: 'stars' }, new AbortController().signal);
-      expect(first.text).toMatch(/Ask the user first/);
-      // allow_cloud in the same turn (no answer from the user yet) is not taken.
-      expect((await tools[0].run({ query: 'stars', allow_cloud: true }, new AbortController().signal)).text).toMatch(/Ask the user first/);
-      const next = cross.ownChatReadTools({ userId: 'u1', chatId: 'c-normal', model: 'nowhere/cloud-model', now: 'yes go ahead' });
-      expect((await next[0].run({ query: 'stars', allow_cloud: true }, new AbortController().signal)).text).not.toMatch(/Ask the user first/);
+      const at = (now: string) => cross.ownChatReadTools({ userId: 'u1', chatId: 'c-normal', model: 'nowhere/cloud-model', now });
+      const stars = (t: ReturnType<typeof at>) => t[0].run({ query: 'stars' }, new AbortController().signal);
+      const tools = at('turn 1');
+      // The button text means nothing before the question was asked, and another answer is no yes.
+      expect((await stars(at(cross.CLOUD_YES))).event).toMatchObject({ type: 'ask' });
+      expect((await stars(at('go ahead then'))).event).toMatchObject({ type: 'ask', buttons: [cross.CLOUD_YES, 'No, keep them here'] });
+      expect((await stars(at(cross.CLOUD_YES))).event).toBeUndefined();
     } finally {
       close();
     }

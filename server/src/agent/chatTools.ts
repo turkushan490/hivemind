@@ -10,6 +10,7 @@ import { webBrowserSettings } from '../services/webBrowser.js';
 import { browserTools } from './browserTools.js';
 import { vaultTools } from './vaultTools.js';
 import { ownChatReadTools } from './crossChatTools.js';
+import { workflowTools } from './workflowTools.js';
 import { createProject, findProject, listProjects, projectTree, readProjectFile, readProjectText, recordChanges, siteUrl, writeProjectFile } from '../services/projects.js';
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
 import { moreTools } from './moreTools.js';
@@ -38,7 +39,9 @@ export function chatTools(o: {
   chat: Chat;
   model: string;
   chatPictures: ChatPicture[];
-  designWorkflow?: (x: { ownerId: string; modelId: string; message: string; signal: AbortSignal }) => Promise<WorkflowDesign>;
+  /** R180: a HiveBot chat: whether HiveBot is unlocked right now (asked at every call). */
+  hivebotUnlocked?: () => boolean;
+  designWorkflow?: (x: { ownerId: string; modelId: string; message: string; signal: AbortSignal; current?: import('@hivemind/shared').CanvasGraph }) => Promise<WorkflowDesign>;
   /** A vision model looks at the test screenshots and lists what looks wrong (test_site). */
   reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>;
   /** A vision model answers a question about pictures (look_at). */
@@ -686,6 +689,8 @@ export function chatTools(o: {
   tools.push(...vaultTools({ userId: user.id, chatId: chat.id }));
   // R180: his own chat may look into HiveBot chats (read only; only a turn he started on his own screen).
   tools.push(...ownChatReadTools({ userId: user.id, chatId: chat.id, model: o.model, ...(o.scope?.now && { now: o.scope.now }) }));
+  // R181 (C3): find, run, follow, steer and change workflows; home (Home Assistant) only in an unlocked chat.
+  tools.push(...workflowTools({ user: o.user, chatId: chat.id, ...(o.hivebotUnlocked ? { kind: 'hivebot' as const, unlocked: o.hivebotUnlocked } : { kind: 'chat' as const, unlocked: () => chat.lock === 'unlocked' }), ...(o.scope?.now && { now: o.scope.now }), model: o.model, ...(o.designWorkflow && { designWorkflow: o.designWorkflow }) }));
   return tools;
 }
 

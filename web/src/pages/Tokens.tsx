@@ -10,7 +10,7 @@ interface Token {
   prefix: string;
   createdAt: string;
   lastUsedAt?: string;
-  scope?: { canvases: string[]; memory: string[]; training?: boolean; datasets?: string[]; skills?: boolean; models?: boolean };
+  scope?: { canvases: string[]; memory: string[]; training?: boolean; datasets?: string[]; skills?: boolean; models?: boolean; hivebotChats?: boolean };
   /** Settings → Access: a profile of its own (it gets only what both it and its user allow). */
   profileId?: string;
 }
@@ -144,6 +144,19 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
                 }}
               />
               models
+            </label>
+          )}
+          {t.scope && (
+            <label className="flex shrink-0 items-center gap-1 text-xs text-slate-400" title="It may use your HiveBot chats (the HiveBot app); never your own chats">
+              <input
+                type="checkbox"
+                checked={!!t.scope.hivebotChats}
+                onChange={async (e) => {
+                  await api(`/api/tokens/${t.id}`, { method: 'PATCH', body: { hivebotChats: e.target.checked } });
+                  load();
+                }}
+              />
+              HiveBot chats
             </label>
           )}
           {t.scope && (

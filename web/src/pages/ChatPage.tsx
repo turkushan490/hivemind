@@ -25,6 +25,11 @@ import { UserMessage, type EditedMessage } from '../chat/UserMessage';
 import { canEdit, lastEditable, shownMessages } from '../chat/editMessage';
 import { ExportMenu, MapButton, PanelToggle, PhoneMoreMenu, TrashButton } from '../chat/ChatHeaderActions';
 import { ShareButton } from '../chat/ShareButton';
+import { ChatJobsPanel } from '../chat/ChatJobsPanel';
+import { HiveBotChatView } from '../chat/HiveBotChatView';
+import { CHAT_PAGE_DEVICE, loadListMode, saveListMode, type ListMode } from '../chat/hivebotChatApi';
+import { api } from '../api';
+import { HIVEBOT_LOOK, HiveBotChatList } from './HiveBotChatList';
 import {
   createChat,
   deleteChat,
@@ -160,6 +165,10 @@ export function ChatPage({ active }: { active: boolean }) {
   const [confirmDelete, setConfirmDelete] = useState<Chat | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   const [showLeft, setShowLeft] = useState(!phone);
+  // R181: "My chats" | "HiveBot" at the bottom of the chat list (remembered per browser). The two lists never mix.
+  const [listMode, setListModeState] = useState<ListMode>(loadListMode);
+  const [hbChatId, setHbChatId] = useState<string | undefined>();
+  const [hbKey, setHbKey] = useState(0);
   // P7: on a phone the right panel starts closed (it opens as a sheet over the chat); the desktop keeps its choice.
   const [rightStored, setRightStored] = useStored('chatv2.right', true);
   const [rightPhone, setRightPhone] = useState(false);
@@ -929,6 +938,28 @@ export function ChatPage({ active }: { active: boolean }) {
   const lastUserId = [...messages].reverse().find((m) => m.role === 'user')?.id;
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id;
 
+  // R181: which list is shown. Switching closes the archive picker and the trash: they work only on "My chats".
+  const setListMode = (m: ListMode) => {
+    setListModeState(m);
+    saveListMode(m);
+    setArchivePick(null);
+    setShowTrash(false);
+  };
+  const listSwitch = (
+    <div className="flex shrink-0 gap-1 rounded-lg border border-[#30363d] p-0.5 text-xs" role="tablist" aria-label="Which chats">
+      {(
+        [
+          ['mine', 'My chats'],
+          ['hivebot', 'HiveBot'],
+        ] as const
+      ).map(([m, label]) => (
+        <button key={m} type="button" role="tab" aria-selected={listMode === m} className={`min-h-9 flex-1 rounded-md px-2 py-1.5 ${listMode === m ? 'bg-[#30363d] text-slate-100' : 'text-slate-400 hover:text-slate-200'}`} onClick={() => setListMode(m)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
   // ---- Left: chats + trash ----
   const left = (
     <aside className={`${phone ? 'fixed inset-0 z-40 bg-[#0d1117] p-3' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`}>
@@ -1043,6 +1074,7 @@ export function ChatPage({ active }: { active: boolean }) {
           Empty trash ({trash!.length})
         </button>
       )}
+      {listSwitch}
     </aside>
   );
 
@@ -1071,6 +1103,7 @@ export function ChatPage({ active }: { active: boolean }) {
         </div>
       )}
       {section('Agent', <AgentPanel events={live} skills={current.attachments.filter((a) => a.kind === 'skill').map((a) => a.name)} />)}
+      <ChatJobsPanel kind="chat" chatId={current.id} />{/* R181: the workflow jobs this chat started */}
       {section('Usage', <UsagePanel messages={messages} live={live} attachments={current.attachments} />)}
       {section(
         'Model',
@@ -1212,6 +1245,41 @@ export function ChatPage({ active }: { active: boolean }) {
       )}
     </aside>
   );
+
+  // R181: the HiveBot chats in the same page: their own list (search, character, lock mark, guests) and chat view.
+  if (listMode === 'hivebot') {
+    const hbLeft = (
+      <aside className={`${phone ? 'fixed inset-0 z-40 bg-[#0d1117] p-3' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`}>
+        <div className="min-h-0 flex-1">
+          <HiveBotChatList
+            device={CHAT_PAGE_DEVICE}
+            look={HIVEBOT_LOOK}
+            activeId={hbChatId}
+            refreshKey={hbKey}
+            onOpen={(c) => {
+              setHbChatId(c.id);
+              if (phone) setShowLeft(false);
+            }}
+            onNew={() => {
+              setHbChatId(undefined);
+              void api('/api/hivebot/chats/new', { body: { device: CHAT_PAGE_DEVICE }, quiet: true }).catch(() => undefined);
+              if (phone) setShowLeft(false);
+            }}
+            {...(phone && { onClose: () => setShowLeft(false) })}
+          />
+        </div>
+        {listSwitch}
+      </aside>
+    );
+    return (
+      <div ref={root} className="flex gap-3 overflow-hidden" style={{ height }}>
+        {(showLeft || !phone) && hbLeft}
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#30363d] bg-[#0d1117] p-3">
+          <HiveBotChatView chatId={hbChatId} onChatId={setHbChatId} onChanged={() => setHbKey((k) => k + 1)} phone={phone} onShowList={() => setShowLeft(true)} />
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div ref={root} className="flex gap-3 overflow-hidden" style={{ height }}>

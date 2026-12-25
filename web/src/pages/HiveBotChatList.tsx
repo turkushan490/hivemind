@@ -27,6 +27,16 @@ export interface HiveBotMessage {
   createdAt: number;
 }
 
+/** The characters' colours and names (the HiveBot page and the HiveBot list on the Chat page). */
+export const HIVEBOT_LOOK: Record<string, { color: string; title: string }> = {
+  jev: { color: '#a78bfa', title: 'Jev' },
+  jarvis: { color: '#fb923c', title: 'Jarvis' },
+  ultron: { color: '#ef4444', title: 'Ultron' },
+  vision: { color: '#facc15', title: 'Vision' },
+  ghost: { color: '#22d3ee', title: 'Ghost' },
+  friday: { color: '#f472b6', title: 'Friday' },
+};
+
 const KIND_MARK: Record<HiveBotChat['kind'], { icon: string; title: string } | undefined> = {
   robot: { icon: '🤖', title: 'A talk with the robot' },
   pc: { icon: '🖥', title: 'A talk with the Windows app' },

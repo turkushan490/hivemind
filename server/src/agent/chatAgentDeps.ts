@@ -666,12 +666,12 @@ async function allModels(user: User) {
   return lists.flatMap((l) => (l.status === 'fulfilled' ? l.value : []));
 }
 
-async function designWorkflow(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal }): Promise<WorkflowDesign> {
+async function designWorkflow(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal; current?: import('@hivemind/shared').CanvasGraph }): Promise<WorkflowDesign> {
   const user = need(o.ownerId);
   const models = await allModels(user);
   const messages: ChatMessage[] = [
     { role: 'system', content: builderSystemPrompt(models) },
-    { role: 'user', content: builderUserPrompt(o.message, undefined) },
+    { role: 'user', content: builderUserPrompt(o.message, o.current) },
   ];
   let text = '';
   for await (const c of streamModel(o.ownerId, o.modelId, { model: o.modelId, messages, json: true, temperature: 0.2, think: false, maxTokens: 8192 }, o.signal)) if (c.type === 'token') text += c.text;
@@ -935,6 +935,7 @@ export function defaultChatDeps(): ChatAgentDeps {
         model: o.model,
         chatPictures: o.chatPictures,
         ...(o.scope && { scope: o.scope }),
+        ...(o.hivebotUnlocked && { hivebotUnlocked: o.hivebotUnlocked }),
         ...(o.pictureInfo && { pictureInfo: o.pictureInfo }),
         designWorkflow,
         reviewShots: o.reviewShots,

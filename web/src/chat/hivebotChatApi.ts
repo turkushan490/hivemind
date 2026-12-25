@@ -1,0 +1,54 @@
+// R181: the HiveBot chats inside the Chat page ("My chats" | "HiveBot" at the bottom of the chat list). The two lists
+// are never mixed: this file talks only to /api/hivebot/chats/*. Sending, following live and stopping use r180's
+// routes (POST /api/hivebot/chats/message, GET .../:id/live, POST .../:id/stop); an older server answers 404 and the
+// view says it can only show the chat.
+import type { ChatEvent } from '@hivemind/shared';
+import { api } from '../api';
+import type { HiveBotChat, HiveBotMessage } from '../pages/HiveBotChatList';
+import { readTurn } from './chatApi';
+import type { TurnEnd } from './turnLife';
+
+export type ListMode = 'mine' | 'hivebot';
+const KEY = 'hm.chatList';
+
+/** Which list the chat page shows, remembered per browser (private windows and blocked storage: "My chats"). */
+export function loadListMode(): ListMode {
+  try {
+    return localStorage.getItem(KEY) === 'hivebot' ? 'hivebot' : 'mine';
+  } catch {
+    return 'mine';
+  }
+}
+export function saveListMode(m: ListMode) {
+  try {
+    localStorage.setItem(KEY, m);
+  } catch {
+    /* a convenience only */
+  }
+}
+
+/** The device name this page uses for its HiveBot turns. */
+export const CHAT_PAGE_DEVICE = 'chat-page';
+
+export const getHiveBotChat = (id: string) => api<{ chat: HiveBotChat; messages: HiveBotMessage[] }>(`/api/hivebot/chats/${encodeURIComponent(id)}?last=200`, { quiet: true });
+
+/** One message to a HiveBot chat; the answer comes as the normal chat events (plus `speak`, not read aloud here). */
+export function sendHiveBotMessage(chatId: string, text: string, onEvent: (ev: ChatEvent) => void): { done: Promise<TurnEnd>; abort: () => void } {
+  const body = { device: CHAT_PAGE_DEVICE, kind: 'browser', ...(chatId && { chatId }), text, mode: 'auto', messageId: `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` };
+  return readTurn('/api/hivebot/chats/message', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, (ev) => onEvent(ev as ChatEvent));
+}
+
+/** Join the answer this HiveBot chat is still working on (started on the robot, the app or another tab). */
+export const attachHiveBot = (chatId: string, onEvent: (ev: ChatEvent) => void) => readTurn(`/api/hivebot/chats/${encodeURIComponent(chatId)}/live`, { method: 'GET' }, (ev) => onEvent(ev as ChatEvent));
+
+export const stopHiveBot = (chatId: string) => api<{ stopped: boolean }>(`/api/hivebot/chats/${encodeURIComponent(chatId)}/stop`, { method: 'POST', quiet: true });
+
+/** The answer text of a turn so far, from its events (a redo throws the text away). */
+export function answerSoFar(events: ChatEvent[]): string {
+  let t = '';
+  for (const e of events) {
+    if (e.type === 'token') t += e.text;
+    else if (e.type === 'redo') t = '';
+  }
+  return t;
+}

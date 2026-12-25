@@ -4,7 +4,8 @@ import { FINISHED, jobLine, newNotices, type Job } from '../hivebotJobs';
 import { toast } from '../notify';
 import { useStored } from '../stored';
 import { transcribe } from '../voice';
-import { HiveBotChatList, type HiveBotChat, type HiveBotMessage } from './HiveBotChatList';
+import { HIVEBOT_LOOK, HiveBotChatList, type HiveBotChat, type HiveBotMessage } from './HiveBotChatList';
+import { HiveBotCloudSwitch, HiveBotLiveWork } from '../chat/HiveBotChatView';
 import {
   audioContext,
   contextRunning,
@@ -31,14 +32,7 @@ import {
  * "auto"), each tab is its own session, and the answer is spoken in that character's voice.
  */
 
-const LOOK: Record<string, { color: string; title: string }> = {
-  jev: { color: '#a78bfa', title: 'Jev' },
-  jarvis: { color: '#fb923c', title: 'Jarvis' },
-  ultron: { color: '#ef4444', title: 'Ultron' },
-  vision: { color: '#facc15', title: 'Vision' },
-  ghost: { color: '#22d3ee', title: 'Ghost' },
-  friday: { color: '#f472b6', title: 'Friday' },
-};
+const LOOK = HIVEBOT_LOOK;
 type Mode = 'idle' | 'listening' | 'hearing' | 'thinking' | 'speaking' | 'muted' | 'locked';
 const MODE_TEXT: Record<Mode, string> = {
   idle: 'READY',
@@ -847,6 +841,7 @@ export function HiveBotPage({ active }: { active: boolean }) {
         <label className="flex items-center gap-1.5" title="Locked: the guest workflow, no home control, no rule changes">
           <input type="checkbox" checked={guest} onChange={(e) => setGuest(e.target.checked)} /> Guest (locked)
         </label>
+        <HiveBotCloudSwitch />
       </div>
 
       <div className="w-full space-y-2">
@@ -861,6 +856,15 @@ export function HiveBotPage({ active }: { active: boolean }) {
           </div>
         ))}
       </div>
+      {/* R181 (C6): the open chat's lock, what it is doing now (also when started by voice on the robot), its workflow jobs. */}
+      {chatId && (
+        <>
+          <div className="w-full text-xs text-slate-400" title={guest ? 'Locked: a guest talk' : 'Unlocked: your own HiveBot talk'}>
+            {guest ? '🔒 Locked chat' : '🔓 Unlocked chat'}
+          </div>
+          <HiveBotLiveWork chatId={chatId} onDone={() => setListKey((k) => k + 1)} />
+        </>
+      )}
       <p className="text-center text-xs text-slate-500">
         Each tab is its own conversation, and every talk is kept as a HiveBot chat (apart from your own chats). Say a name (Jev, Jarvis, Ultron, Vision,
         Ghost) first; without a name whoever answered goes on for a minute. The names and how they are misheard are in Memory → hivebot/rules/names.md.

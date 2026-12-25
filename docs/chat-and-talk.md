@@ -42,6 +42,18 @@ An answer built on web pages names them: when the model's answer names none of t
 - **A tool that keeps failing.** When the same tool fails 3 times in one answer, even with other tools working in between, the chat stops and says what it tried, with buttons to try another way or stop.
 - **A plain question** is the planner and one answer: no extra check afterwards, so it's quicker.
 
+## Workflows from the chat
+
+Ask the chat to find, run or change your workflows: *"run the weather workflow for Paris"*, *"what is it doing?"*, *"pause it"*, *"go on"*, *"add a summary step to the cat page workflow"*.
+
+- **list_workflows** finds them by name or description, with the values each one reads (`{{vars.…}}`) and whether it acts outside HiveMind.
+- **run_workflow** runs one as a background job. A short one answers in the chat; a long one goes on by itself, and the chat's side panel shows its step, question, result or error, also hours later.
+- **workflow_status** and **control_workflow**: how a job is doing; pause, resume, stop, or answer its question.
+- **change_workflow** shows what changes (new, removed and changed blocks) and asks you first. The old version is kept: *"undo that change"* puts it back (also asked first). HiveBot's own workflows can be run but not changed, except its workspaces.
+- **Asked first:** running a workflow with blocks that send, post or act (Home Assistant, webhook, Discord, git, deploy, shell, browser, agent, workflow), changing one, and undoing a change. Only the button you press counts as a yes.
+- **Hidden workflows** only exist for an unlocked chat while unlock mode is on; never in a HiveBot chat.
+- **home** (Home Assistant): list devices and switch them, only in an unlocked chat and only for the admin. Locks, alarms and covers are asked first.
+
 ## Chat from other apps
 
 Every saved canvas is a chat model on the [OpenAI-compatible API](api.md). Send the whole conversation in `messages` and the canvas gets it as `{{history}}`. This works with Open WebUI, Home Assistant, phone apps and anything that speaks OpenAI.

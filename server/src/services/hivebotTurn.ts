@@ -297,7 +297,7 @@ function wrapDeps(base: ChatAgentDeps, o: { ownerId: string; chat: HiveBotChat; 
     // The agent's own planner / helpers may pick a cloud model by themselves: the stream refuses it (never silently).
     tools: base.tools
       ? (x) => [
-          ...base.tools!(x).filter((t: AgentTool) => !NEVER.has(t.def.function.name)),
+          ...base.tools!({ ...x, hivebotUnlocked: () => o.chat.lock === 'unlocked' && callerUnlocked(o.caller) }).filter((t: AgentTool) => !NEVER.has(t.def.function.name)),
           ...(o.chat.lock === 'unlocked' ? hivebotChatReadTools({ ownerId: o.ownerId, chatId: o.chat.id, unlocked: () => callerUnlocked(o.caller) }) : []),
         ]
       : undefined,

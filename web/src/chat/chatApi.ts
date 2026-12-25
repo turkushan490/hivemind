@@ -147,7 +147,7 @@ export function runTurn(
  */
 export const attachTurn = (chatId: string, onEvent: (ev: TurnEvent) => void) => readTurn(`/api/chats/${chatId}/live`, { method: 'GET' }, onEvent);
 
-function readTurn(url: string, init: RequestInit, onEvent: (ev: TurnEvent) => void): { done: Promise<TurnEnd>; abort: () => void } {
+export function readTurn(url: string, init: RequestInit, onEvent: (ev: TurnEvent) => void): { done: Promise<TurnEnd>; abort: () => void } {
   const ctl = new AbortController();
   const done = (async (): Promise<TurnEnd> => {
     const res = await fetch(url, { ...init, signal: ctl.signal });

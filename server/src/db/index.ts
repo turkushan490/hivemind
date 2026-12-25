@@ -782,6 +782,28 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (owner_id, origin)
   );
   `,
+  `
+  -- R181: the workflow jobs a chat started (kind 'chat' = Chat page, 'hivebot' = a HiveBot chat), so the chat follows
+  -- them; hidden = started by an unlocked chat or of a hidden workflow. And the backups change_workflow keeps (undo).
+  CREATE TABLE chat_jobs (
+    chat_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL DEFAULT 'chat',
+    hidden INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (chat_id, job_id)
+  );
+  CREATE INDEX idx_chat_jobs_owner ON chat_jobs(owner_id, chat_id);
+  CREATE TABLE canvas_backups (
+    id TEXT PRIMARY KEY,
+    canvas_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    graph TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX idx_canvas_backups ON canvas_backups(canvas_id, owner_id);
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

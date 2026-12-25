@@ -12,8 +12,11 @@ import {
   robotLocked,
   startNewChat,
   updateChat,
+  archivedFilterOf,
   type ChatKind,
 } from '../services/hivebotChats.js';
+import { hiveBotNightDeps, hiveBotNightRunning, hiveBotNightSettings, runHiveBotNight, setHiveBotNight } from '../services/hivebotNight.js';
+import { withGpuClass } from '../services/gpuPriority.js';
 import { MARKS_DEFAULT_TEXT, type HiveBotEvent } from '@hivemind/shared';
 import { addAnswerEvents, agentChatOf, chatForMessage, chatOfMessageId, closeInterruptedHiveBotTurns, storedMessages, type SentAlong } from '../services/hivebotChatStore.js';
 import { chatFolderSummary, deleteChatFolderFile, listChatFolder, removeChatFolder } from '../services/chatFolder.js';
@@ -201,13 +204,47 @@ export function hivebotChatRoutes(app: FastifyInstance) {
   });
 
   /** R180: Settings → HiveBot chats (the owner on his own screen; tokens are refused by scope.ts). */
-  app.get('/api/hivebot/chats/settings', { preHandler: requireUser }, async (req) => ({ cloud: cloudAllowed(req.user!.id) }));
+  // R191: nightMemory = HiveMind makes memory from the HiveBot chats at night (HiveBot's own night memory sort stops
+  // then). night = the owner's settings and the last runs; a token (the robot, the app) only gets cloud and nightMemory.
+  const settingsOf = (req: FastifyRequest) => {
+    const n = hiveBotNightSettings(req.user!.id);
+    const base = { cloud: cloudAllowed(req.user!.id), nightMemory: n.mode !== 'off' };
+    if (req.user!.scope) return base;
+    return { ...base, night: { mode: n.mode, archiveDays: n.archiveDays, running: hiveBotNightRunning() === req.user!.id, log: n.log.slice(0, 5) } };
+  };
+  app.get('/api/hivebot/chats/settings', { preHandler: requireUser }, async (req) => settingsOf(req));
+  /** {cloud?: boolean, night?: {mode?: archive | memory | off, archiveDays?: 1..3650}} */
   app.put('/api/hivebot/chats/settings', { preHandler: requireUser }, async (req, reply) => {
     if (req.user!.scope) return reply.code(403).send({ error: 'Only the owner can change this' });
     const b = bodyOf(req);
-    if (typeof b.cloud !== 'boolean') return reply.code(400).send({ error: 'Send { cloud: true | false }' });
-    setCloudAllowed(req.user!.id, b.cloud);
-    return { cloud: cloudAllowed(req.user!.id) };
+    const night = b.night && typeof b.night === 'object' ? (b.night as Body) : undefined;
+    if (typeof b.cloud !== 'boolean' && !night) return reply.code(400).send({ error: 'Send { cloud: true | false } and/or { night: { mode, archiveDays } }' });
+    try {
+      if (night) setHiveBotNight(req.user!.id, { mode: night.mode, archiveDays: night.archiveDays });
+    } catch (e) {
+      return fail(reply, e);
+    }
+    if (typeof b.cloud === 'boolean') setCloudAllowed(req.user!.id, b.cloud);
+    return settingsOf(req);
+  });
+  /**
+   * R191: run the night work for HiveBot chats now (owner only): memory from the chats up to last midnight, then the
+   * archive as set. It runs in the background (night GPU class); ?wait=1 waits for the result.
+   */
+  app.post('/api/hivebot/chats/night/run', { preHandler: requireUser }, async (req, reply) => {
+    if (req.user!.scope) return reply.code(403).send({ error: 'Only the owner can start this' });
+    if (hiveBotNightRunning()) return reply.code(409).send({ error: 'It is running already' });
+    const owner = req.user!.id;
+    const run = async () => withGpuClass('night', async () => runHiveBotNight(owner, await hiveBotNightDeps(owner), 'now'), 'the HiveBot chat memory run');
+    if (yes((req.query as Record<string, unknown> | undefined)?.wait)) {
+      try {
+        return { log: await run() };
+      } catch (e) {
+        return fail(reply, e);
+      }
+    }
+    void run().catch(() => {});
+    return reply.code(202).send({ started: true });
   });
   /** One question and its answer: {device, kind, character, question, answer, guest?, turnId?, chatId?} → {chatId, title, isNew}. */
   app.post('/api/hivebot/chats/turn', { preHandler: requireUser, bodyLimit: 256 * 1024 }, async (req, reply) => {
@@ -277,12 +314,23 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     return { ...opened, messages, ...(spoken && { spoken }) };
   });
 
-  /** ?q=&character=&guest=1|0&limit=&before= — newest first, pinned ones on top of the first page. */
+  /**
+   * ?q=&character=&guest=1|0&limit=&before=&archived=0|1|all — newest first, pinned ones on top of the first page.
+   * R191: archived=0 (default) the daily list, 1 the archive, all both. q searches titles, message texts and the names
+   * of what was made; each hit has `snippet` (a short piece around the match) and `found` (title | text | made).
+   */
   app.get('/api/hivebot/chats', { preHandler: requireUser }, async (req, reply) => {
     const q = (req.query ?? {}) as Record<string, string | undefined>;
     const guest = yes(q.guest) ? true : no(q.guest) ? false : undefined;
     if (lockedOf(req, q.locked) && guest !== true) return reply.code(403).send({ error: 'Locked: only guest chats can be listed (guest=1)' });
-    return listHiveBotChats(req.user!.id, { q: q.q, character: q.character, guest, limit: Number(q.limit) || undefined, before: Number(q.before) || undefined });
+    return listHiveBotChats(req.user!.id, {
+      q: q.q,
+      character: q.character,
+      guest,
+      limit: Number(q.limit) || undefined,
+      before: Number(q.before) || undefined,
+      archived: archivedFilterOf(q.archived),
+    });
   });
 
   /** One chat with its messages (?last= the last n). */
@@ -295,7 +343,7 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     return { chat: got.chat, messages: storedMessages(got.chat.id, Number(q.last) > 0 ? Number(q.last) : undefined) };
   });
 
-  /** {title?, pinned?} */
+  /** {title?, pinned?, archived?} (R191: archived true = into the archive, false = back in the list; never deletes) */
   app.patch('/api/hivebot/chats/:id', { preHandler: requireUser }, async (req, reply) => {
     try {
       const chat = updateChat(req.user!.id, (req.params as { id: string }).id, bodyOf(req));

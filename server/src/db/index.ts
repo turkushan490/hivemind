@@ -824,6 +824,13 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE chat_jobs ADD COLUMN asked TEXT;
   CREATE INDEX idx_chat_jobs_job ON chat_jobs(job_id);
   `,
+  `
+  -- R191: the night run of HiveBot chats (services/hivebotNight.ts). archived_at = when the chat went to the archive
+  -- (NULL = in the list; archived is never deleted). memory_upto = the last message id the night memory has read.
+  ALTER TABLE hivebot_chats ADD COLUMN archived_at INTEGER;
+  ALTER TABLE hivebot_chats ADD COLUMN memory_upto INTEGER NOT NULL DEFAULT 0;
+  CREATE INDEX idx_hivebot_chats_archived ON hivebot_chats(owner_id, archived_at);
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

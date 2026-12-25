@@ -10,6 +10,7 @@
 //   files, locked skills, hidden workflows and his unlocked chats never exist for it, also in unlock mode. No vault.
 //   Local models only, unless the owner allowed cloud models for HiveBot chats. Locking HiveBot halfway: the work goes
 //   on, but nothing more is sent (shown or spoken) until he unlocks; tools that read his chats check the lock each call.
+import { noteTalk, withGpuClass } from './gpuPriority.js';
 import type { ChatEvent, ChatTurnMessage, HiveBotEvent, HiveBotStoredMessage } from '@hivemind/shared';
 import { RESTART_STOP } from '@hivemind/shared';
 import { chatAgentTurn, historyTokens, smallAsk, summarizeHistory, type AgentTool, type ChatAgentDeps } from '../agent/chatAgent.js';
@@ -265,7 +266,7 @@ async function runTurn(m: MessageInput & { mode: 'talk' | 'agent'; lock: 'locked
   let status: 'done' | 'stopped' | 'error' = 'done';
   const deps = wrapDeps(depsFactory(), { ownerId, chat, character, caller });
   try {
-    if (m.mode === 'talk') ({ text, meta } = await talkTurn({ deps, ownerId, chat, character, text: m.text, before: userRow, signal: controller.signal, send, keep, speaker }));
+    if (m.mode === 'talk') ({ text, meta } = await withGpuClass('conversation', () => (noteTalk(chat.id, `your talk with ${nameOf(character)}`), talkTurn({ deps, ownerId, chat, character, text: m.text, before: userRow, signal: controller.signal, send, keep, speaker })), `your talk with ${nameOf(character)}`));
     else ({ text, meta } = await agentTurn({ deps, ownerId, chat, character, userMsg, before: userRow, signal: controller.signal, send, keep, speaker }));
     if (meta?.error) status = controller.signal.aborted ? 'stopped' : 'error';
   } catch (e) {

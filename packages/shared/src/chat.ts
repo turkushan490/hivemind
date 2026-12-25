@@ -561,6 +561,8 @@ export interface ChatModelSettings {
   gpuMove?: boolean;
   /** R167: Ollama models write their tool calls as text, so a file shows while it is typed (default on). */
   liveToolCalls?: boolean;
+  /** R188: who gets the graphics card: a conversation first, and models unused for idleMin minutes make room when others need it. */
+  gpuPriority?: { conversationFirst: boolean; idleMin: number };
 }
 
 /** R60: one file in a chat's own folder (files/chats/<id>/): a picture it made or a file added to it. */

@@ -119,7 +119,9 @@ export const talkActive = () => !!activeTalk();
 
 // ---- model use ----
 
-const mkey = (base: string, model: string) => `${base.replace(/\/+$/, '')}|${model}`;
+/** Same model whether it is asked for as "qwen3" or listed by /api/ps as "qwen3:latest". */
+const tagged = (model: string) => (/:[^/]+$/.test(model) ? model : `${model}:latest`).toLowerCase();
+const mkey = (base: string, model: string) => `${base.replace(/\/+$/, '')}|${tagged(model)}`;
 interface Use {
   lastAt: number;
   inflight: number;
@@ -192,7 +194,7 @@ export function pickUnloads(
   const idleMs = (o.idleMin ?? gpuPrioritySettings().idleMin) * 60_000;
   const talking = talkActive();
   const cands = loaded
-    .filter((m) => m.vramBytes > 0 && m.model !== need.model && !o.pinned?.(m.model))
+    .filter((m) => m.vramBytes > 0 && !(need.model && tagged(m.model) === tagged(need.model)) && !o.pinned?.(m.model))
     .map((m) => {
       const u = uses.get(mkey(base, m.model));
       // Never seen a call here (loaded before HiveMind started, or by someone else): counts as the oldest.
@@ -288,7 +290,7 @@ async function unloadPicks(t: CardTarget, picks: UnloadPick[], whom: string): Pr
 export async function makeRoom(t: CardTarget, need: { model: string; bytes?: number }, cls: GpuClass | undefined = currentGpuClass(), label = currentGpuLabel()): Promise<string[]> {
   if (!gpuPrioritySettings().conversationFirst || (cls !== 'conversation' && cls !== 'watched')) return [];
   const loaded = await t.loaded().catch(() => undefined);
-  if (!loaded || loaded.some((m) => m.model === need.model)) return [];
+  if (!loaded || loaded.some((m) => tagged(m.model) === tagged(need.model))) return [];
   const freeBytes = t.free ? await t.free().catch(() => undefined) : undefined;
   const bytes = need.bytes ? need.bytes * 1.15 + 1.5 * 1024 ** 3 : undefined;
   const picks = pickUnloads(t.base, loaded, { model: need.model, bytes, freeBytes, idleOnly: cls !== 'conversation' }, { pinned: t.pinned });
@@ -321,4 +323,11 @@ export function resetGpuPriority() {
   clock = () => Date.now();
   readSettings = () => DEFAULT_GPU_PRIORITY;
   logSink = () => {};
+}
+
+/** A local Ollama provider as a card (free memory not known here: then only idle models make room). */
+export function ollamaCard(p: { kind?: string; baseUrl?: string; adapter: { loaded?(): Promise<LoadedOnCard[]>; unload?(model: string): Promise<void> } }, pinned?: (model: string) => boolean): CardTarget | undefined {
+  const { loaded, unload } = p.adapter;
+  if (p.kind !== 'ollama' || !p.baseUrl || !loaded || !unload) return undefined;
+  return { base: p.baseUrl, loaded: () => loaded.call(p.adapter), unload: (m) => unload.call(p.adapter, m), pinned };
 }

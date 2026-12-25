@@ -10,6 +10,7 @@ import { chatRoutes } from './api/chat.js';
 import { chatFolderRoutes } from './api/chatFolder.js';
 import { mapRoutes } from './api/map.js';
 import { chatSettingsRoutes } from './api/chatSettings.js';
+import { gpuPriorityRoutes } from './api/gpuPriority.js';
 import { modelBenchRoutes } from './api/modelBench.js';
 import { modelTagRoutes } from './api/modelTags.js';
 import { pictureCheckRoutes } from './api/pictureCheck.js';
@@ -143,6 +144,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   memoryRoutes(app);
   machineRoutes(app);
   gpuHealthRoutes(app);
+  gpuPriorityRoutes(app); // R188: who gets the graphics card
   memoryFilesRoutes(app);
   chatMemoryRoutes(app);
   unlockRoutes(app);

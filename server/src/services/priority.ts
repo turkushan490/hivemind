@@ -1,5 +1,6 @@
 import { clampPriority, DEFAULT_PRIORITY } from '../engine/run.js';
 import type { User } from '../api/auth.js';
+import { gpuPriority } from './gpuPriority.js';
 
 export { clampPriority, DEFAULT_PRIORITY };
 
@@ -17,6 +18,7 @@ export const ROBOT_DEFAULT_PRIORITY = 50;
  */
 export function priorityFor(user: Pick<User, 'tokenName' | 'scope'>, sent: unknown): number {
   if (user.tokenName === T3_TOKEN_NAME) return DEFAULT_PRIORITY;
-  if (user.scope?.robot) return clampPriority(sent, ROBOT_DEFAULT_PRIORITY);
+  // R188: HiveBot talking is a conversation: first on the GPU (unless conversation-first is off).
+  if (user.scope?.robot) return clampPriority(sent, gpuPriority({ cls: 'conversation', fallback: ROBOT_DEFAULT_PRIORITY }));
   return clampPriority(sent, DEFAULT_PRIORITY);
 }

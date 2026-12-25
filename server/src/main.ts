@@ -133,6 +133,8 @@ const { nightTick } = await import('./services/nightWork.js');
 (await import('./services/comfyLeash.js')).startComfyLeash();
 // R92: a model loaded partly on the CPU (the GPU was full then) moves fully onto the GPU once VRAM is free, between requests.
 (await import('./services/gpuWatcher.js')).startGpuWatcher();
+// R188: conversation first on the GPU, idle models make room (settings, log line, "Paused …" notes).
+(await import('./api/gpuPriority.js')).startGpuPriority();
 // R154: each graphics card's state (ok / hot / gone) once a minute, so the chat notice says when it happened.
 {
   const { startGpuHealth } = await import('./services/gpuHealth.js');

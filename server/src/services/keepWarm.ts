@@ -3,7 +3,8 @@ import { db } from '../db/index.js';
 import { describe } from '../errors.js';
 import { sameModel } from '../events/runs.js';
 import { adapterFor, gpuHostOf, originOf, type ProviderRow } from '../api/providers.js';
-import { hostBusy } from '../engine/run.js';
+import { hostBusy, hostWaiter } from '../engine/run.js';
+import { warmMayWait } from './gpuPriority.js';
 import { runLimits } from './runLimits.js';
 import { useAs } from './modelUse.js';
 
@@ -95,6 +96,9 @@ export async function keepWarmTick(): Promise<string[]> {
       }
       for (const t of targets) {
         if (loaded.some((m) => sameModel(m.model, t.model))) continue;
+        // R188: unloaded a moment ago to make room for someone else (a conversation, a waiting job): a 24h / -1 keep-alive
+        // doesn't bring it straight back while others wait (and never within the no-ping-pong time).
+        if (!t.row.cpu_only && warmMayWait(t.row.base_url, t.model, !!hostWaiter(gpuHostOf(t.row)))) continue;
         const k = key(t.row.base_url, t.model);
         const s = state.get(k);
         const st: WarmState = s && s.day === today() ? s : { reloads: 0, day: today() };

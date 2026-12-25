@@ -63,6 +63,37 @@ A message goes to the same chat agent as the Chat page, in the HiveBot chat (nev
 - **Local models only**, unless you allow cloud models for HiveBot chats. If the model is not local, the chat says so; it never switches to the cloud by itself.
 - **Tokens:** a robot's own token, or a token with the **HiveBot chats** permission (`hivebotChats: true` when making it, or `PATCH /api/tokens/:id`), may use these routes. `/api/chats` stays closed to them.
 
+### One agent for all of HiveBot
+
+Every way HiveBot reaches an agent, and what it can use:
+
+| Way in | Where it runs | Tools |
+|---|---|---|
+| A message in a HiveBot chat (`POST /api/hivebot/chats/message`, the HiveBot page, the HiveBot list on the Chat page) | The chat agent, in that HiveBot chat | Everything the chat has, minus the vault and hidden data. A locked chat only talks. |
+| An **Agent block** in one of HiveBot's own workflows (`hivebot`, `hivebot-…`, for example "Agent: HiveBot · Ultron agent") | The chat agent, in the HiveBot chat of the device that asked | Everything the chat has, minus the vault and hidden data |
+| An Agent block set to **Everything the chat has** (block setting *Tool set*), in any workflow | The same | The same |
+| `/v1` calls from a robot token (`hivemind_vars.session` = the device) | The workflow it names. Its Agent blocks work as above, in **that device's current HiveBot chat**. | As above |
+| A locked or guest talk, a robot that is locked, a hidden workflow, a limited API token, or an Agent block set to *Only the tools below* | The Agent block's own small tool loop | Only the tools ticked on the block |
+| HiveBot sessions (`hivebotSessions.ts`) | They only pick who answers and keep the talk in the device's HiveBot chat. They run no tools themselves. | — |
+
+- Your saved workflows are not changed. The default only changes how their Agent blocks run.
+- **Work started by voice can be seen.** When the robot starts agent work, it lands in the HiveBot chat of that robot (the current one, else a new one), so you can follow it live on the HiveBot page or on the Chat page (HiveBot list). Work from a workflow run on your screen lands in a HiveBot chat on the device "workflow".
+- If that chat is already answering, the Agent block uses its own tools instead of waiting for itself.
+- Stopping the workflow run also stops the chat's answer.
+- Cloud rule, "ask first" buttons and the lock rules stay the same as in a HiveBot chat.
+
+### What a HiveBot chat shows
+
+The same as the own chats: steps, pictures, **3D cards with the 3D window** (paint marks go into the HiveBot chat with the next message), question buttons, **↻ Try again** (sends your last message again) and **▶ Continue** (on an answer that stopped). **Files** (next to the title) lists the chat's own pictures, 3D models and files: open, download or delete them. **+** adds pictures or files to a message. Pictures go along right away; other files can be added once the chat exists.
+
+| Call | What it does |
+|---|---|
+| `POST /api/hivebot/chats/message` | Also takes `images` (picture data URLs or your own file paths, at most 8; links are not fetched), `files` (from the upload below) and `marks` (3D paint marks). Only an unlocked chat takes them. With something attached, `auto` goes to the agent. |
+| `GET` / `DELETE /api/hivebot/chats/:id/files` | The chat's files (`?path=` deletes one). Owner only, on your own screen; tokens are refused. |
+| `POST /api/hivebot/chats/:id/files` | `{name, data: base64}`: one file for the next message. Unlocked chats only. |
+
+Deleting a HiveBot chat also deletes its files. Files copied into a project stay.
+
 ### Reading each other's chats (read only)
 
 - **Your own chat** can look into HiveBot chats with `search_hivebot_chats` and `read_hivebot_chat`. It only gets these in a turn you start on your own screen: never through a shared link, an API token, a background job, a scheduled run or the nightly test. If the chat runs on a cloud model, it asks you first with a button; only that button counts.

@@ -122,7 +122,8 @@ describe('git for projects', () => {
     expect(clash.statusCode).toBe(409);
     expect(clash.json().error).toContain('a.txt');
     expect((await api('GET', `/api/projects/${p.id}/file?path=a.txt`)).json()).toMatchObject({ text: 'mine again' });
-  });
+    // R187: many real git calls (clone, push, pull, rebase): over 5 s on a busy machine.
+  }, 30_000);
 
   it('an empty project connected to a repo with commits gets its files; a project with files is refused', async () => {
     const bare = bareRepo('me/existing');

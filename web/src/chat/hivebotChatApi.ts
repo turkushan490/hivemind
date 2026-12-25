@@ -2,7 +2,7 @@
 // are never mixed: this file talks only to /api/hivebot/chats/*. Sending, following live and stopping use r180's
 // routes (POST /api/hivebot/chats/message, GET .../:id/live, POST .../:id/stop); an older server answers 404 and the
 // view says it can only show the chat.
-import type { ChatEvent } from '@hivemind/shared';
+import type { ChatEvent, ChatFile, ChatFolderEntry, Model3dMarks } from '@hivemind/shared';
 import { api } from '../api';
 import type { HiveBotChat, HiveBotMessage } from '../pages/HiveBotChatList';
 import { readTurn } from './chatApi';
@@ -33,8 +33,24 @@ export const CHAT_PAGE_DEVICE = 'chat-page';
 export const getHiveBotChat = (id: string) => api<{ chat: HiveBotChat; messages: HiveBotMessage[] }>(`/api/hivebot/chats/${encodeURIComponent(id)}?last=200`, { quiet: true });
 
 /** One message to a HiveBot chat; the answer comes as the normal chat events (plus `speak`, not read aloud here). */
-export function sendHiveBotMessage(chatId: string, text: string, onEvent: (ev: ChatEvent) => void): { done: Promise<TurnEnd>; abort: () => void } {
-  const body = { device: CHAT_PAGE_DEVICE, kind: 'browser', ...(chatId && { chatId }), text, mode: 'auto', messageId: `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}` };
+export function sendHiveBotMessage(
+  chatId: string,
+  text: string,
+  onEvent: (ev: ChatEvent) => void,
+  /** R187: pictures (data URLs), files of this chat (from uploadHiveBotFile) and marks painted on a 3D model. */
+  along?: { images?: string[]; files?: ChatFile[]; marks?: Model3dMarks },
+): { done: Promise<TurnEnd>; abort: () => void } {
+  const body = {
+    device: CHAT_PAGE_DEVICE,
+    kind: 'browser',
+    ...(chatId && { chatId }),
+    text,
+    mode: 'auto',
+    messageId: `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    ...(along?.images?.length && { images: along.images }),
+    ...(along?.files?.length && { files: along.files }),
+    ...(along?.marks && { marks: along.marks }),
+  };
   return readTurn('/api/hivebot/chats/message', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, (ev) => onEvent(ev as ChatEvent));
 }
 
@@ -42,6 +58,21 @@ export function sendHiveBotMessage(chatId: string, text: string, onEvent: (ev: C
 export const attachHiveBot = (chatId: string, onEvent: (ev: ChatEvent) => void) => readTurn(`/api/hivebot/chats/${encodeURIComponent(chatId)}/live`, { method: 'GET' }, (ev) => onEvent(ev as ChatEvent));
 
 export const stopHiveBot = (chatId: string) => api<{ stopped: boolean }>(`/api/hivebot/chats/${encodeURIComponent(chatId)}/stop`, { method: 'POST', quiet: true });
+
+// R187: a HiveBot chat's own files (owner only).
+const filesUrl = (chatId: string) => `/api/hivebot/chats/${encodeURIComponent(chatId)}/files`;
+export const listHiveBotFiles = (chatId: string) => api<{ files: ChatFolderEntry[]; count: number; bytes: number }>(filesUrl(chatId), { quiet: true });
+export const deleteHiveBotFile = (chatId: string, path: string) => api<{ ok: boolean }>(`${filesUrl(chatId)}?path=${encodeURIComponent(path)}`, { method: 'DELETE' });
+/** One file from the PC for the next message; the reply goes along with it as `files`. */
+export async function uploadHiveBotFile(chatId: string, file: File): Promise<ChatFile> {
+  const data = await new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(new Error(`Could not read ${file.name}`));
+    r.readAsDataURL(file);
+  });
+  return api<ChatFile>(filesUrl(chatId), { method: 'POST', body: { name: file.name, data } });
+}
 
 /** The answer text of a turn so far, from its events (a redo throws the text away). */
 export function answerSoFar(events: ChatEvent[]): string {

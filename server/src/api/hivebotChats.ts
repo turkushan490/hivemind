@@ -14,7 +14,7 @@ import {
   updateChat,
   type ChatKind,
 } from '../services/hivebotChats.js';
-import type { HiveBotEvent } from '@hivemind/shared';
+import { MARKS_DEFAULT_TEXT, type HiveBotEvent } from '@hivemind/shared';
 import { agentChatOf, chatForMessage, chatOfMessageId, closeInterruptedHiveBotTurns, storedMessages, type SentAlong } from '../services/hivebotChatStore.js';
 import { chatFolderSummary, deleteChatFolderFile, listChatFolder, removeChatFolder } from '../services/chatFolder.js';
 import { saveChatFile } from '../services/chatFiles.js';
@@ -106,7 +106,7 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     if (!device) return reply.code(400).send({ error: 'Send { device } (which robot, app or tab this is)' });
     const sendsAlong = (Array.isArray(b.images) && b.images.length > 0) || (Array.isArray(b.files) && b.files.length > 0) || (b.marks !== undefined && b.marks !== null);
     // Marks alone: the same default sentence as the own chats (the user's own request, not an answer).
-    if (!text && b.marks) text = 'Change the model where I marked it.';
+    if (!text && b.marks) text = MARKS_DEFAULT_TEXT;
     if (!text && sendsAlong) text = 'Look at what I sent.';
     if (!text) return reply.code(400).send({ error: 'Send { text }' });
     const mode = MODES.includes(b.mode as (typeof MODES)[number]) ? (b.mode as (typeof MODES)[number]) : 'auto';

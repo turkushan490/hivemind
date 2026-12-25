@@ -3,6 +3,7 @@
 // (names.md, listening.md) and the session, exactly the same for the robot and the browser.
 import type { HiveBotRules } from './hivebotRules.js';
 import { db } from '../db/index.js';
+import { historyFor, recordChatTurn, robotLocked, scrubPin, startNewChat } from './hivebotChats.js';
 
 export interface Turn {
   role: 'user' | 'assistant';
@@ -23,6 +24,8 @@ export interface Session {
   locked: boolean;
   lastUsed: number;
   lastQuestion?: string;
+  /** The robot this session is (its token), not stored: a robot that says it is locked talks as a guest. */
+  robotId?: string;
 }
 
 const sessions = new Map<string, Session>();
@@ -65,7 +68,7 @@ function save(s: Session): void {
 }
 
 /** The session (from memory, else the database, else new); quiet ones (a week) are dropped on the way. */
-export function sessionFor(ownerId: string, id: string, o: { kind: 'robot' | 'browser'; who: string; locked?: boolean }): Session {
+export function sessionFor(ownerId: string, id: string, o: { kind: 'robot' | 'browser'; who: string; locked?: boolean; robotId?: string }): Session {
   const now = Date.now();
   for (const [k, s] of sessions) if (now - s.lastUsed > KEEP_MS) sessions.delete(k);
   let s = sessions.get(key(ownerId, id));
@@ -76,22 +79,40 @@ export function sessionFor(ownerId: string, id: string, o: { kind: 'robot' | 'br
     sessions.set(key(ownerId, id), s);
   }
   if (o.locked !== undefined) s.locked = o.locked;
+  if (o.robotId) s.robotId = o.robotId;
   s.lastUsed = now;
   save(s);
   return s;
 }
 
-/** Remembers a question and its answer (kept across character switches now, up to the last 60 turns). */
+/** A guest talk: the session is locked, or it is a robot whose last heartbeat said it is locked (R173). */
+export const sessionGuest = (s: Session) => s.locked || robotLocked(s.robotId);
+
+/**
+ * Remembers a question and its answer. R173: the conversation is written into the device's HiveBot chat
+ * (services/hivebotChats.ts, a PIN taken out), which also gives it back as history (sessionHistory); the session
+ * keeps only who answered and when.
+ */
 export function recordTurn(s: Session, character: string | undefined, question: string, answer: string) {
-  s.history = [...s.history, { role: 'user' as const, content: question }, { role: 'assistant' as const, content: answer }].slice(-MAX_TURNS);
   s.character = character ?? s.character;
   s.lastAnswerAt = Date.now();
-  s.lastQuestion = question;
+  s.lastQuestion = scrubPin(s.ownerId, question);
   save(s);
+  try {
+    if (question.trim() && answer.trim())
+      recordChatTurn(s.ownerId, { device: s.id, kind: s.kind, character, question, answer, guest: sessionGuest(s) });
+  } catch {
+    /* saving the chat never breaks an answer */
+  }
 }
+
+/** The conversation the session's next turn continues (its HiveBot chat; empty after "new chat" or a long pause). */
+export const sessionHistory = (s: Session): Turn[] => historyFor(s.ownerId, s.id, sessionGuest(s));
 
 /** Clears a session's conversation (keeps the row) — "new conversation" / "forget this". */
 export function clearSession(ownerId: string, id: string): boolean {
+  // R173: the next turn starts a new HiveBot chat (the old one is kept until deleted).
+  startNewChat(ownerId, id);
   const s = sessions.get(key(ownerId, id));
   if (s) {
     s.history = [];

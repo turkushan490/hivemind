@@ -669,6 +669,76 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_voice_checks_owner ON voice_checks(owner_id, at);
   `,
+  `
+  -- R173: every HiveBot talk (robot, Windows app, browser) is a chat the owner can read and continue, strictly apart
+  -- from the own chats (services/hivebotChats.ts). Kept until deleted. Times are ms. lock = 'locked' (a guest's, or from
+  -- a locked device) or 'unlocked' (the owner's): set when the chat is made, never changed. guest is only read from it.
+  CREATE TABLE hivebot_chats (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    title_set INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL DEFAULT 'browser',
+    device TEXT NOT NULL DEFAULT '',
+    character TEXT,
+    lock TEXT NOT NULL CHECK (lock IN ('locked', 'unlocked')),
+    guest INTEGER GENERATED ALWAYS AS (lock = 'locked') VIRTUAL,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    summary TEXT,
+    attachments TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TRIGGER hivebot_chats_lock_fixed BEFORE UPDATE OF lock ON hivebot_chats WHEN NEW.lock <> OLD.lock
+    BEGIN SELECT RAISE(ABORT, 'The lock of a HiveBot chat never changes'); END;
+  CREATE INDEX idx_hivebot_chats_owner ON hivebot_chats(owner_id, updated_at);
+  CREATE TABLE hivebot_chat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL REFERENCES hivebot_chats(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    character TEXT,
+    text TEXT NOT NULL,
+    turn_id TEXT,
+    message_id TEXT,
+    events TEXT,
+    meta TEXT,
+    status TEXT NOT NULL DEFAULT 'done',
+    created_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX idx_hivebot_chat_messages_msg ON hivebot_chat_messages(chat_id, message_id) WHERE message_id IS NOT NULL;
+  CREATE INDEX idx_hivebot_chat_messages_chat ON hivebot_chat_messages(chat_id, id);
+  CREATE INDEX idx_hivebot_chat_messages_turn ON hivebot_chat_messages(turn_id);
+  -- Which chat a device's next turn goes to; chat_id NULL = "new chat" was asked; opened = picked by hand (no time limit).
+  CREATE TABLE hivebot_chat_devices (
+    owner_id TEXT NOT NULL,
+    device TEXT NOT NULL,
+    chat_id TEXT,
+    opened INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_id, device)
+  );
+  -- A robot says in its heartbeat whether it is locked; pin_check = the salt and hash of its unlock PIN (never digits),
+  -- so a spoken PIN is taken out of a HiveBot chat before it is stored.
+  -- locked: 0 only when its last heartbeat said so (NULL = it did not say: counts as locked).
+  ALTER TABLE robots ADD COLUMN locked INTEGER;
+  ALTER TABLE robots ADD COLUMN pin_check TEXT;
+  -- The conversations kept so far (hivebot_sessions) move in once, nothing lost: one chat per session.
+  INSERT INTO hivebot_chats (id, owner_id, title, kind, device, character, lock, created_at, updated_at)
+    SELECT 'hbs-' || lower(hex(owner_id)) || '-' || lower(hex(id)), owner_id,
+      COALESCE(substr((SELECT json_extract(j.value, '$.content') FROM json_each(s.history) j WHERE json_extract(j.value, '$.role') = 'user' ORDER BY CAST(j.key AS INTEGER) LIMIT 1), 1, 60), ''),
+      CASE WHEN kind = 'robot' THEN 'robot' ELSE 'browser' END, id, character, CASE WHEN locked THEN 'locked' ELSE 'unlocked' END,
+      COALESCE(NULLIF(last_used, 0), CAST(strftime('%s', 'now') AS INTEGER) * 1000), COALESCE(NULLIF(last_used, 0), CAST(strftime('%s', 'now') AS INTEGER) * 1000)
+    FROM hivebot_sessions s WHERE json_valid(history) AND json_array_length(history) > 0;
+  INSERT INTO hivebot_chat_messages (chat_id, role, character, text, created_at)
+    SELECT c.id, json_extract(j.value, '$.role'),
+      CASE WHEN json_extract(j.value, '$.role') = 'assistant' THEN s.character END,
+      json_extract(j.value, '$.content'), c.updated_at
+    FROM hivebot_sessions s JOIN hivebot_chats c ON c.id = 'hbs-' || lower(hex(s.owner_id)) || '-' || lower(hex(s.id)), json_each(s.history) j
+    WHERE json_extract(j.value, '$.role') IN ('user', 'assistant') AND json_type(j.value, '$.content') = 'text'
+    ORDER BY c.id, CAST(j.key AS INTEGER);
+  INSERT INTO hivebot_chat_devices (owner_id, device, chat_id, opened, updated_at)
+    SELECT owner_id, device, id, 0, updated_at FROM hivebot_chats WHERE id LIKE 'hbs-%';
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

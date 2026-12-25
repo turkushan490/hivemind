@@ -13,6 +13,7 @@ HiveBot gets it at its next config check.
 - tv words: 60                       (a sentence this long without a name is the TV or a video: ignored)
 - follow-up words: 25                (in name mode a follow-up without a name is at most this long ...)
 - follow-up runs: 2                  (... and at most this many in a row)
+- new chat minutes: 30              (a talk after this long quiet starts a new HiveBot chat)
 
 ## Noise
 What speech-to-text makes of a sound or silence. A sentence that is only one of these is ignored. Anything in

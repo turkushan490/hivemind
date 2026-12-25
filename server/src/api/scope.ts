@@ -79,6 +79,13 @@ const ROBOT_ROUTES = new Set([
   'POST /api/robot/models/free-comfy',
   'GET /api/memory',
   'POST /api/memory/unload',
+  // R173: HiveBot chats: save a turn, start a new chat, open one, list and read (a locked robot: guest chats only).
+  // Renaming, pinning and deleting stay with the owner.
+  'POST /api/hivebot/chats/turn',
+  'POST /api/hivebot/chats/new',
+  'POST /api/hivebot/chats/open',
+  'GET /api/hivebot/chats',
+  'GET /api/hivebot/chats/:id',
 ]);
 
 /** Only for tokens with skills: true (their user's own skills; the routes check ownership themselves). */

@@ -18,6 +18,7 @@ import { processStartedAt, workRunning } from './services/workTracker.js';
 import { colibriRoutes } from './api/colibri.js';
 import { engineRoutes } from './api/engines.js';
 import { robotRoutes } from './api/robots.js';
+import { hivebotChatRoutes } from './api/hivebotChats.js';
 import { exportRoutes } from './api/exports.js';
 import { fileRoutes } from './api/files.js';
 import { labRoutes } from './api/lab.js';
@@ -169,6 +170,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   colibriRoutes(app);
   engineRoutes(app);
   robotRoutes(app);
+  hivebotChatRoutes(app);
   t3Routes(app);
   chatsRoutes(app);
   shareRoutes(app);

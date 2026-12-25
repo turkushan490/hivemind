@@ -28,6 +28,22 @@ All of these work only for the owner of the job.
 | `POST /api/robot/notices/:id/seen` | Marks one as said. |
 | `POST /api/robot/models/free-comfy` | ComfyUI gives its GPU memory back. |
 
+## HiveBot chats
+
+Every talk with the robot, the Windows app or the HiveBot page is kept as a **HiveBot chat** until you delete it, apart from your own chats: they never show up in each other's list, search, shares, memory or exports. The list is next to the talk on the **HiveBot** page (on a phone: **☰ Chats**). Open one and go on talking, by voice or text. After 30 quiet minutes the next talk starts a new chat (*new chat minutes* in `hivebot/rules/listening.md`).
+
+- **Guest talks** (🔒) have their own tab. Whether a chat is locked is fixed when it starts.
+- A robot counts as **locked** unless its last heartbeat (`{"locked": false}`, under 2 minutes ago) says otherwise. While locked it only reaches guest chats, and its talks are guest talks.
+- A PIN said out loud is replaced by `[PIN]` before it is stored.
+
+| Call | What it does |
+|---|---|
+| `POST /api/hivebot/chats/turn` | `{device, kind, character, question, answer, guest?, turnId?, chatId?}` → `{chatId, title, isNew}`. The same `turnId` is saved once. `/v1` calls with `hivemind_vars.session` save themselves. |
+| `POST /api/hivebot/chats/new` | `{device}`: the next turn starts a new chat. |
+| `POST /api/hivebot/chats/open` | `{device, chatId?, query?, last?, locked?}` → `{chat, messages}`, or `{candidates}` when several fit. |
+| `GET /api/hivebot/chats`, `GET /api/hivebot/chats/:id` | List (`q`, `character`, `guest`, `limit`, `before`) and read (`last`). |
+| `PATCH` / `DELETE /api/hivebot/chats/:id` | Rename, pin (`{title?, pinned?}`), delete. Not for robots. |
+
 ## Set it up
 
 1. **Settings → Voice:** pick speech-to-text and a voice (see [voice.md](voice.md)).

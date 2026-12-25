@@ -4,6 +4,7 @@ import { FINISHED, jobLine, newNotices, type Job } from '../hivebotJobs';
 import { toast } from '../notify';
 import { useStored } from '../stored';
 import { transcribe } from '../voice';
+import { HiveBotChatList, type HiveBotChat, type HiveBotMessage } from './HiveBotChatList';
 import {
   audioContext,
   contextRunning,
@@ -77,6 +78,10 @@ export function HiveBotPage({ active }: { active: boolean }) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [silenceMs, setSilenceMs] = useState(1800);
   const [maxSec, setMaxSec] = useState(60);
+  // R173: the HiveBot chats list: the chat opened here, the list on a phone, and a refresh after each answer.
+  const [chatId, setChatId] = useState<string | undefined>();
+  const [listOpen, setListOpen] = useState(false);
+  const [listKey, setListKey] = useState(0);
   const session = useRef(sessionId());
   const abort = useRef<AbortController | null>(null);
   const busy = useRef(false);
@@ -368,6 +373,7 @@ export function HiveBotPage({ active }: { active: boolean }) {
         if (g !== gen.current) return;
         if (text.trim()) {
           setLog((l) => [...l, { who: 'you', text: q }, { who, text: text.trim() }]);
+          setListKey((k) => k + 1);
           await say(text.trim(), who);
         }
       } catch (err) {
@@ -606,8 +612,42 @@ export function HiveBotPage({ active }: { active: boolean }) {
     .filter((j) => !FINISHED.has(j.status) || Date.now() - Date.parse(j.finishedAt ?? j.createdAt ?? '') < 10 * 60_000)
     .slice(0, 8);
   const shownMode: Mode = guest && mode === 'idle' ? 'locked' : mode;
+
+  /** R173: an opened chat: its talk is shown, and the next question goes on with it (the server gives its history). */
+  const openChat = (c: HiveBotChat, messages: HiveBotMessage[]) => {
+    stop();
+    setChatId(c.id);
+    setGuest(c.guest);
+    if (c.character) setCharacter(c.character);
+    setLog(messages.map((m) => ({ who: m.role === 'user' ? 'you' : (m.character ?? c.character ?? 'vision'), text: m.text })));
+    setListOpen(false);
+  };
+  /** R173: the next question starts a new chat. */
+  const newChat = () => {
+    stop();
+    void api('/api/hivebot/chats/new', { body: { device: session.current } })
+      .then(() => {
+        setChatId(undefined);
+        setLog([]);
+        setListOpen(false);
+      })
+      .catch(() => {});
+  };
+
   return (
-    <div className="mx-auto flex max-w-3xl flex-col items-center gap-4 py-4">
+    <div className="mx-auto flex w-full max-w-6xl gap-4">
+      <aside
+        className={`${listOpen ? 'fixed inset-0 z-40 flex flex-col bg-[#0d1117] p-3' : 'hidden'} md:sticky md:top-0 md:z-auto md:flex md:h-[calc(100vh-6rem)] md:w-72 md:shrink-0 md:bg-transparent md:p-0 md:py-4`}
+        aria-label="HiveBot chats"
+      >
+        <HiveBotChatList device={session.current} look={LOOK} activeId={chatId} refreshKey={listKey} onOpen={openChat} onNew={newChat} onClose={() => setListOpen(false)} />
+      </aside>
+    <div className="mx-auto flex min-w-0 max-w-3xl flex-1 flex-col items-center gap-4 py-4">
+      <div className="flex w-full md:hidden">
+        <button type="button" className="btn-ghost min-h-10 px-3 text-xs" onClick={() => setListOpen(true)}>
+          ☰ Chats
+        </button>
+      </div>
       <div
         className={`relative flex h-64 w-64 items-center justify-center ${mode === 'hearing' ? 'cursor-pointer' : ''}`}
         title={mode === 'hearing' ? 'Tap to send now' : undefined}
@@ -810,7 +850,7 @@ export function HiveBotPage({ active }: { active: boolean }) {
       </div>
 
       <div className="w-full space-y-2">
-        {log.slice(-12).map((l, i) => (
+        {log.slice(-60).map((l, i) => (
           <div key={i} className={`rounded-lg px-3 py-2 text-sm ${l.who === 'you' ? 'ml-auto max-w-[80%] bg-indigo-600/30 text-right' : l.who === 'skip' ? 'text-center text-xs text-slate-500' : 'max-w-[85%] bg-[#161b22]'}`}>
             {l.who !== 'you' && l.who !== 'skip' && (
               <div className="mb-0.5 text-xs font-semibold" style={{ color: LOOK[l.who]?.color }}>
@@ -822,9 +862,10 @@ export function HiveBotPage({ active }: { active: boolean }) {
         ))}
       </div>
       <p className="text-center text-xs text-slate-500">
-        Each tab is its own conversation. Say a name (Jev, Jarvis, Ultron, Vision, Ghost) first; without a name whoever answered goes on for a minute.
-        The names and how they are misheard are in Memory → hivebot/rules/names.md.
+        Each tab is its own conversation, and every talk is kept as a HiveBot chat (apart from your own chats). Say a name (Jev, Jarvis, Ultron, Vision,
+        Ghost) first; without a name whoever answered goes on for a minute. The names and how they are misheard are in Memory → hivebot/rules/names.md.
       </p>
+    </div>
     </div>
   );
 }

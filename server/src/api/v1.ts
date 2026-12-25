@@ -1,6 +1,6 @@
 import type { CanvasGraph, LoadedModel, RunEvent } from '@hivemind/shared';
 import { rulesFor } from '../services/hivebotRules.js';
-import { pickCharacter, recordTurn, sessionFor, type Pick, type Session } from '../services/hivebotSessions.js';
+import { pickCharacter, recordTurn, sessionFor, sessionHistory, type Pick, type Session } from '../services/hivebotSessions.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { validateGraph } from '../engine/graph.js';
 import { checkVars } from '../engine/vars.js';
@@ -158,7 +158,7 @@ export function v1Routes(app: FastifyInstance) {
     let picked: Pick | undefined;
     if (vars.session) {
       const robot = !!req.user!.scope?.robot;
-      session = sessionFor(req.user!.id, vars.session.slice(0, 80), { kind: robot ? 'robot' : 'browser', who: robot ? `robot ${req.user!.scope!.robot}` : req.user!.username, ...(vars.locked !== undefined && { locked: vars.locked === 'true' }) });
+      session = sessionFor(req.user!.id, vars.session.slice(0, 80), { kind: robot ? 'robot' : 'browser', who: robot ? `robot ${req.user!.scope!.robot}` : req.user!.username, ...(robot && { robotId: req.user!.scope!.robot }), ...(vars.locked !== undefined && { locked: vars.locked === 'true' }) });
       if (!vars.character || vars.character === 'auto') {
         picked = pickCharacter(session, question, rulesFor(req.user!.id), { robot });
         // Noise or the TV: nothing runs; the client stays quiet.
@@ -171,8 +171,9 @@ export function v1Routes(app: FastifyInstance) {
           return quick(reply, body, { content: picked.answer, hivemind: { character: picked.character, question } });
         }
       }
-      // The session's conversation when the client sends none (old robots send their own history: that one wins).
-      if (!chat.history.length && session.history.length && (!picked || !picked.named || picked.character === session.character)) chat = { ...chat, history: [...session.history] };
+      // The session's conversation (R173: its HiveBot chat) when the client sends none (old robots send their own history: that one wins).
+      const past = chat.history.length ? [] : sessionHistory(session);
+      if (past.length && (!picked || !picked.named || picked.character === session.character)) chat = { ...chat, history: past };
     }
     // Model "auto": the canvas router (Settings → Voice) picks the canvas, so one Home Assistant agent reaches all of them.
     const all = canvasesFor(req.user!);

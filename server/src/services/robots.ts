@@ -348,8 +348,17 @@ export function heartbeat(r: RobotRow, body: Record<string, unknown>, ip: string
   if (body.moved === true) robotEvent(r, { type: 'moved' });
   // What it uses now (H4), and a PIN change it has taken over (H2): then HiveMind forgets the hash.
   if (body.settings && typeof body.settings === 'object') db.prepare('UPDATE robots SET reported = ? WHERE id = ?').run(JSON.stringify(cleanSettings(body.settings)), r.id);
-  if (r.pin_change && typeof body.pinId === 'number' && (JSON.parse(r.pin_change) as { id: number }).id === body.pinId)
-    db.prepare('UPDATE robots SET pin_change = NULL WHERE id = ?').run(r.id);
+  // R173: the salt and hash stay as pin_check (never the digits), so a spoken PIN is kept out of the HiveBot chats.
+  if (r.pin_change && typeof body.pinId === 'number' && (JSON.parse(r.pin_change) as { id: number }).id === body.pinId) {
+    const { salt, hash } = JSON.parse(r.pin_change) as { salt: string; hash: string };
+    db.prepare('UPDATE robots SET pin_change = NULL, pin_check = ? WHERE id = ?').run(JSON.stringify({ salt, hash }), r.id);
+  }
+  // R173: a robot may also send the salt and hash of the PIN it has (set on the robot itself), and whether it is locked.
+  const pc = body.pinCheck as { salt?: unknown; hash?: unknown } | undefined;
+  if (pc && typeof pc.salt === 'string' && typeof pc.hash === 'string' && /^[0-9a-f]{8,128}$/i.test(pc.salt) && /^[0-9a-f]{64}$/i.test(pc.hash))
+    db.prepare('UPDATE robots SET pin_check = ? WHERE id = ?').run(JSON.stringify({ salt: pc.salt.toLowerCase(), hash: pc.hash.toLowerCase() }), r.id);
+  // Not said = not known, which counts as locked (hivebotChats.ts robotLocked).
+  db.prepare('UPDATE robots SET locked = ? WHERE id = ?').run(typeof body.locked === 'boolean' ? (body.locked ? 1 : 0) : null, r.id);
   // A firmware reinstall the robot has taken (H8): drop it and show the result on its card.
   if (r.reinstall && typeof body.reinstallId === 'number') {
     const pending = JSON.parse(r.reinstall) as { version: string; id: number };

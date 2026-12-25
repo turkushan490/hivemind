@@ -49,13 +49,20 @@ export function listSources(user: Who): SourceList {
     )
     .all(user.id) as { id: string; title: string; lock: string; updatedAt: string; turns: number }[];
   const memory = db.prepare('SELECT key, COUNT(*) AS entries FROM memory WHERE owner_id = ? GROUP BY key ORDER BY key').all(user.id) as { key: string; entries: number }[];
-  const botRows = db.prepare('SELECT character, history, locked FROM hivebot_sessions WHERE owner_id = ?').all(user.id) as { character: string | null; history: string; locked: number }[];
+  // R173: HiveBot talks come from the HiveBot chats, per character that answered; guest talks only while unlocked.
+  const botRows = db
+    .prepare(
+      `SELECT COALESCE(m.character, c.character, 'auto') AS character, c.guest AS locked, COUNT(*) AS turns
+       FROM hivebot_chat_messages m JOIN hivebot_chats c ON c.id = m.chat_id
+       WHERE c.owner_id = ? AND m.role = 'assistant' GROUP BY 1, 2`,
+    )
+    .all(user.id) as { character: string; locked: number; turns: number }[];
   const bots = new Map<string, { character: string; turns: number; hidden: boolean }>();
   for (const b of botRows) {
     if (b.locked && !unlocked) continue;
-    const k = `${b.character || 'auto'}${b.locked ? ' (locked)' : ''}`;
+    const k = `${b.character}${b.locked ? ' (locked)' : ''}`;
     const cur = bots.get(k) ?? { character: k, turns: 0, hidden: !!b.locked };
-    cur.turns += Math.floor(parseHistory(b.history).length / 2);
+    cur.turns += b.turns;
     bots.set(k, cur);
   }
   const apps = db
@@ -71,15 +78,6 @@ export function listSources(user: Who): SourceList {
       .filter((d) => d.kind === 'text')
       .map((d) => ({ id: d.id, name: d.name, kind: d.kind, items: d.items })),
   };
-}
-
-function parseHistory(h: string): { role: string; content: string }[] {
-  try {
-    const a = JSON.parse(h || '[]') as unknown;
-    return Array.isArray(a) ? (a as { role: string; content: string }[]).filter((t) => t && typeof t.content === 'string') : [];
-  } catch {
-    return [];
-  }
 }
 
 /** Question → answer pairs from a conversation: each assistant turn answers the user turn before it (up to 4 turns before as context). */
@@ -143,12 +141,22 @@ export function examplesFor(user: Who, pick: SourcePick, goals: Goal[]): { items
       continue;
     }
     const character = name.replace(/ \(locked\)$/, '');
-    const rows = db
-      .prepare(`SELECT id, history FROM hivebot_sessions WHERE owner_id = ? AND COALESCE(character, 'auto') = ? AND locked = ?`)
-      .all(user.id, character, lockedPick ? 1 : 0) as { id: string; history: string }[];
-    for (const r of rows) {
-      const pairs = pairsOf(parseHistory(r.history).map((t) => ({ role: t.role, text: t.content })));
-      pairs.forEach((p, i) => add({ ...p, system: `You are ${character}.${system ? ` ${system}` : ''}` }, `bot:${r.id}:${i}`));
+    // R173: every HiveBot chat (of that guest kind) where this character answered; only its own answers become examples.
+    const chats = db
+      .prepare(
+        `SELECT c.id, c.character FROM hivebot_chats c WHERE c.owner_id = ? AND c.guest = ? AND EXISTS (SELECT 1 FROM hivebot_chat_messages m
+           WHERE m.chat_id = c.id AND m.role = 'assistant' AND COALESCE(m.character, c.character, 'auto') = ?)`,
+      )
+      .all(user.id, lockedPick ? 1 : 0, character) as { id: string; character: string | null }[];
+    for (const c of chats) {
+      const turns = (db.prepare('SELECT role, character, text FROM hivebot_chat_messages WHERE chat_id = ? ORDER BY id').all(c.id) as { role: string; character: string | null; text: string }[]).map(
+        (t) => ({ role: t.role, text: t.text, who: t.character || c.character || 'auto' }),
+      );
+      turns.forEach((t, i) => {
+        if (t.role !== 'assistant' || t.who !== character) return;
+        const p = pairsOf(turns.slice(Math.max(0, i - 5), i + 1)).at(-1);
+        if (p && p.output === t.text.trim()) add({ ...p, system: `You are ${character}.${system ? ` ${system}` : ''}` }, `bot:${c.id}:${i}`);
+      });
     }
   }
 

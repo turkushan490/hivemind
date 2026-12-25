@@ -1,0 +1,132 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { requireUser } from './auth.js';
+import {
+  cleanDevice,
+  deleteChat,
+  findChat,
+  getChat,
+  KINDS,
+  listHiveBotChats,
+  openOnDevice,
+  recordChatTurn,
+  robotLocked,
+  startNewChat,
+  updateChat,
+  type ChatKind,
+} from '../services/hivebotChats.js';
+
+/**
+ * R173: HiveBot chats (services/hivebotChats.ts), strictly apart from the own chats (/api/chats). The robot and the
+ * Windows app send each question and answer to /turn (a /v1 call with hivemind_vars.session records itself). A robot
+ * token may use turn, new, open and the two GETs (scope.ts ROBOT_ROUTES); a locked call (locked: true, or a robot whose
+ * last heartbeat is not a fresh "unlocked") may only see guest chats.
+ */
+
+type Body = Record<string, unknown>;
+const bodyOf = (req: FastifyRequest) => (req.body && typeof req.body === 'object' ? (req.body as Body) : {});
+const yes = (v: unknown) => v === true || v === 'true' || v === '1';
+const no = (v: unknown) => v === false || v === 'false' || v === '0';
+/** Locked: the caller says so, or it is a robot that did not just say it is unlocked. The caller can only make it stricter. */
+const lockedOf = (req: FastifyRequest, flag: unknown) => yes(flag) || robotLocked(req.user!.scope?.robot);
+/** The device: what the caller sends, else (a robot) the robot itself. */
+const deviceOf = (req: FastifyRequest, v: unknown) => cleanDevice(v) || (req.user!.scope?.robot ? `robot-${req.user!.scope.robot}` : '');
+const LOCKED = 'Locked: only guest chats can be opened';
+
+function fail(reply: FastifyReply, e: unknown) {
+  const code = (e as { statusCode?: number }).statusCode;
+  if (!code) throw e;
+  return reply.code(code).send({ error: (e as Error).message });
+}
+
+export function hivebotChatRoutes(app: FastifyInstance) {
+  /** One question and its answer: {device, kind, character, question, answer, guest?, turnId?, chatId?} → {chatId, title, isNew}. */
+  app.post('/api/hivebot/chats/turn', { preHandler: requireUser, bodyLimit: 256 * 1024 }, async (req, reply) => {
+    const b = bodyOf(req);
+    const device = deviceOf(req, b.device);
+    const question = typeof b.question === 'string' ? b.question : '';
+    const answer = typeof b.answer === 'string' ? b.answer : '';
+    if (!device) return reply.code(400).send({ error: 'Send { device } (which robot, app or tab this is)' });
+    if (!question.trim() || !answer.trim()) return reply.code(400).send({ error: 'Send { question, answer } (a skipped sentence is not saved)' });
+    const kind: ChatKind = req.user!.scope?.robot ? 'robot' : KINDS.includes(b.kind as ChatKind) ? (b.kind as ChatKind) : 'pc';
+    try {
+      return recordChatTurn(req.user!.id, {
+        device,
+        kind,
+        character: typeof b.character === 'string' ? b.character : undefined,
+        question,
+        answer,
+        // A locked robot only ever talks as a guest.
+        guest: yes(b.guest) || yes(b.locked) || robotLocked(req.user!.scope?.robot),
+        turnId: typeof b.turnId === 'string' ? b.turnId : undefined,
+        chatId: typeof b.chatId === 'string' && b.chatId ? b.chatId : undefined,
+      });
+    } catch (e) {
+      return fail(reply, e);
+    }
+  });
+
+  /** {device}: the next turn of this device starts a new chat. */
+  app.post('/api/hivebot/chats/new', { preHandler: requireUser }, async (req, reply) => {
+    const device = deviceOf(req, bodyOf(req).device);
+    if (!device) return reply.code(400).send({ error: 'Send { device }' });
+    startNewChat(req.user!.id, device);
+    return { ok: true };
+  });
+
+  /**
+   * {device, chatId?, query?, last?, locked?} → {chat, messages}; it becomes the device's current chat. With query: one
+   * clear best is opened, several about equal → {candidates} (max 3), none → 404.
+   */
+  app.post('/api/hivebot/chats/open', { preHandler: requireUser }, async (req, reply) => {
+    const b = bodyOf(req);
+    const device = deviceOf(req, b.device);
+    if (!device) return reply.code(400).send({ error: 'Send { device }' });
+    const locked = lockedOf(req, b.locked);
+    const last = Number(b.last) > 0 ? Number(b.last) : undefined;
+    const owner = req.user!.id;
+    let chatId = typeof b.chatId === 'string' ? b.chatId : '';
+    if (!chatId) {
+      const query = typeof b.query === 'string' ? b.query.trim() : '';
+      if (!query) return reply.code(400).send({ error: 'Send { chatId } or { query }' });
+      const found = findChat(owner, query, { guestOnly: locked });
+      if (found.candidates) return { candidates: found.candidates.map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt })) };
+      if (!found.best) return reply.code(404).send({ error: 'No HiveBot chat matches that' });
+      chatId = found.best.id;
+    }
+    const chat = getChat(owner, chatId, { last: 1 });
+    if (!chat) return reply.code(404).send({ error: 'No such HiveBot chat' });
+    if (locked && !chat.chat.guest) return reply.code(403).send({ error: LOCKED });
+    return openOnDevice(owner, device, chatId, last);
+  });
+
+  /** ?q=&character=&guest=1|0&limit=&before= — newest first, pinned ones on top of the first page. */
+  app.get('/api/hivebot/chats', { preHandler: requireUser }, async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const guest = yes(q.guest) ? true : no(q.guest) ? false : undefined;
+    if (lockedOf(req, q.locked) && guest !== true) return reply.code(403).send({ error: 'Locked: only guest chats can be listed (guest=1)' });
+    return listHiveBotChats(req.user!.id, { q: q.q, character: q.character, guest, limit: Number(q.limit) || undefined, before: Number(q.before) || undefined });
+  });
+
+  /** One chat with its messages (?last= the last n). */
+  app.get('/api/hivebot/chats/:id', { preHandler: requireUser }, async (req, reply) => {
+    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const got = getChat(req.user!.id, (req.params as { id: string }).id, { last: Number(q.last) > 0 ? Number(q.last) : undefined });
+    if (!got) return reply.code(404).send({ error: 'No such HiveBot chat' });
+    if (!got.chat.guest && lockedOf(req, q.locked)) return reply.code(403).send({ error: LOCKED });
+    return got;
+  });
+
+  /** {title?, pinned?} */
+  app.patch('/api/hivebot/chats/:id', { preHandler: requireUser }, async (req, reply) => {
+    try {
+      const chat = updateChat(req.user!.id, (req.params as { id: string }).id, bodyOf(req));
+      return chat ? { chat } : reply.code(404).send({ error: 'No such HiveBot chat' });
+    } catch (e) {
+      return fail(reply, e);
+    }
+  });
+
+  app.delete('/api/hivebot/chats/:id', { preHandler: requireUser }, async (req, reply) =>
+    deleteChat(req.user!.id, (req.params as { id: string }).id) ? { ok: true } : reply.code(404).send({ error: 'No such HiveBot chat' }),
+  );
+}

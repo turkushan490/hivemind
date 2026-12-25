@@ -2,6 +2,7 @@
 // datasets), pick what it should get better at, preview the examples, and train it on this server's GPU.
 // No cloud and no "recommended" list: every model is shown, with an honest "fits / needs a bigger GPU".
 import type { FastifyInstance } from 'fastify';
+import { compareJob, ollamaAsk, saveCompareSet } from '../lab/compare.js';
 import { paramsOf, resolveSource, trainFitFor } from '../lab/hereticSources.js';
 import { token as hfToken } from '../lab/hf.js';
 import { retryTrain, startTrain, validName } from '../lab/train.js';
@@ -63,7 +64,19 @@ export function buildRoutes(app: FastifyInstance) {
   /** Makes the dataset from the pick and starts training it on the original of the chosen model. */
   app.post('/api/lab/build/start', { preHandler: requireUser }, async (req) => {
     const user = req.user!;
-    const b = (req.body ?? {}) as { model?: string; params?: number; name?: string; providerId?: string; pick?: unknown; goals?: unknown; nightly?: boolean; epochs?: number };
+    const b = (req.body ?? {}) as {
+      model?: string;
+      params?: number;
+      name?: string;
+      providerId?: string;
+      /** R185: the Ollama server of the picked model, for the before/after test. */
+      baseProviderId?: string;
+      pick?: unknown;
+      goals?: unknown;
+      nightly?: boolean;
+      epochs?: number;
+      testRun?: boolean;
+    };
     const name = String(b.name ?? '').trim().toLowerCase();
     if (!validName(name)) throw Object.assign(new Error('Name the new model like my-jarvis:v1 (lowercase letters, digits, . _ -)'), { statusCode: 400 });
     const model = String(b.model ?? '').trim();
@@ -71,13 +84,23 @@ export function buildRoutes(app: FastifyInstance) {
     if (!r.repo) throw Object.assign(new Error(r.why ?? `No trainable original found for ${model}`), { statusCode: 400 });
     const fit = trainFitFor(r.params, await hardware());
     if (!fit.ok) throw Object.assign(new Error(fit.why ?? 'This model does not fit the GPU'), { statusCode: 400 });
-    const { datasetId, examples } = buildDataset(user, parsePick(b.pick), parseGoals(b.goals), name);
+    const { datasetId, examples, test, heldOut, advice } = buildDataset(user, parsePick(b.pick), parseGoals(b.goals), name, { testRun: b.testRun === true });
+    const baseProviderId = String(b.baseProviderId ?? '');
+    if (test.length && baseProviderId && allowedFor(user).model(baseProviderId, model)) saveCompareSet(datasetId, { baseModel: model, baseProviderId, heldOut, examples: test });
     const job = await startTrain(
       user.id,
       { base: r.repo, name, providerId: String(b.providerId ?? ''), datasetId, epochs: b.epochs, allowSmall: true, nightly: b.nightly === true, load4bit: fit.load4bit, tokenId: user.tokenId },
       trainDepsFor(user),
     );
-    return { job, examples, base: r.repo, via: r.via };
+    return { job, examples, base: r.repo, via: r.via, advice, heldOut: heldOut ? test.length : 0 };
+  });
+
+  /** R185: the before/after test of a finished Build an AI job: the same 3 questions to the original and the new model. */
+  app.post('/api/lab/build/compare/:id', { preHandler: requireUser }, async (req) => {
+    const user = req.user!;
+    const deps = trainDepsFor(user);
+    const access = allowedFor(user);
+    return compareJob(user.id, (req.params as { id: string }).id, ollamaAsk((id) => deps.ollamaUrl(id)), (p, m) => access.model(p, m));
   });
 
   app.post('/api/lab/train/:id/retry', { preHandler: requireUser }, async (req, reply) =>

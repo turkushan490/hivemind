@@ -17,6 +17,7 @@ import {
 } from '../lab/datasets.js';
 import { importJob, previewImport, startImport, stopImport } from '../lab/hfImport.js';
 import { captionPictures, picturesFromFolder } from '../lab/imageLora.js';
+import { datasetsOverview } from '../lab/origins.js';
 import { requireUser } from './auth.js';
 import { mayUseFile } from '../services/files.js';
 import { allowedFor, notAllowed } from '../services/access.js';
@@ -27,6 +28,9 @@ import { datasetAllowed } from './scope.js';
 export function datasetRoutes(app: FastifyInstance) {
   // A limited token sees only the datasets its scope names.
   app.get('/api/datasets', { preHandler: requireUser }, async (req) => listDatasets(req.user!.id).filter((d) => datasetAllowed(req.user!, d.name)));
+
+  /** R185: every dataset with where its examples come from, what it is for and what is missing (same scope rule). */
+  app.get('/api/datasets/overview', { preHandler: requireUser }, async (req) => datasetsOverview(req.user!.id, (name) => datasetAllowed(req.user!, name)));
 
   app.post('/api/datasets', { preHandler: requireUser }, async (req) => {
     const b = (req.body ?? {}) as { name?: string; kind?: DatasetKind; description?: string; system?: string };

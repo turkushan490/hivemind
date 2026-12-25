@@ -8,8 +8,11 @@ import { appendLog } from '../logfile.js';
 import { audioToWav16k, isWav16k } from './whisper.js';
 import {
   decide,
+  learnFrom,
+  mayLearn,
   meanPrint,
   modelInput,
+  printOf,
   readWav,
   resampleTo16k,
   SAMPLE_RATE,
@@ -17,6 +20,7 @@ import {
   SAMPLES_NEEDED,
   SPEECH_NEEDED,
   writeWav16k,
+  type LearnedPrint,
   type Print,
   type SpeakerResult,
 } from './voiceIdDsp.js';
@@ -38,6 +42,8 @@ export interface VoiceIdSettings {
   enabled: boolean;
   /** Scores at or above it are a match (start 0.35, set it from the owner's own recordings). */
   threshold: number;
+  /** R182: a voice that was taught gets better by itself from sentences that are surely of that person. */
+  learn: boolean;
 }
 const KEY = 'voiceId';
 export const DEFAULT_THRESHOLD = 0.35;
@@ -45,17 +51,18 @@ export const DEFAULT_THRESHOLD = 0.35;
 export function voiceIdSettings(): VoiceIdSettings {
   try {
     const s = JSON.parse(getSetting(KEY) ?? '{}') as Partial<VoiceIdSettings>;
-    return { enabled: s.enabled === true, threshold: clampThreshold(s.threshold) };
+    return { enabled: s.enabled === true, threshold: clampThreshold(s.threshold), learn: s.learn !== false };
   } catch {
-    return { enabled: false, threshold: DEFAULT_THRESHOLD };
+    return { enabled: false, threshold: DEFAULT_THRESHOLD, learn: true };
   }
 }
 const clampThreshold = (t: unknown) => (typeof t === 'number' && Number.isFinite(t) ? Math.round(Math.min(0.95, Math.max(0.05, t)) * 1000) / 1000 : DEFAULT_THRESHOLD);
 
-export function saveVoiceIdSettings(p: { enabled?: unknown; threshold?: unknown }): VoiceIdSettings {
+export function saveVoiceIdSettings(p: { enabled?: unknown; threshold?: unknown; learn?: unknown }): VoiceIdSettings {
   const was = voiceIdSettings();
   const next: VoiceIdSettings = {
     enabled: typeof p.enabled === 'boolean' ? p.enabled : was.enabled,
+    learn: typeof p.learn === 'boolean' ? p.learn : was.learn,
     threshold: p.threshold !== undefined ? clampThreshold(Number(p.threshold)) : was.threshold,
   };
   setSetting(KEY, JSON.stringify(next));
@@ -239,10 +246,42 @@ const bindOf = (ownerId: string, name: string, device: string) => `${ownerId}|${
 /** Someone (the owner or a known person) is enrolled for this user: only then does a transcription get `speaker`. */
 export const hasEnrolled = (ownerId: string) => !!db.prepare('SELECT 1 FROM voice_prints WHERE owner_id = ? LIMIT 1').get(ownerId);
 
-function printsFor(ownerId: string): Print[] {
+/** A person's print with what it learned since: taught = `a` (older rows: the vector itself). */
+function openLearned(enc: string, bind: string): LearnedPrint | undefined {
+  try {
+    const v = JSON.parse(decrypt(enc)) as { b?: string; v?: number[] } & LearnedPrint;
+    if (v.b !== bind) return undefined;
+    return { a: v.a ?? v.v, l: v.l, n: v.n };
+  } catch {
+    return undefined;
+  }
+}
+const short = (v?: number[]) => v?.map((x) => Math.round(x * 1e6) / 1e6);
+const sealLearned = (p: LearnedPrint, bind: string) => encrypt(JSON.stringify({ b: bind, a: short(p.a), l: short(p.l), n: p.n }));
+
+/**
+ * R182: this recording was surely `name`: their voiceprint for this device gets a little better (only the voice
+ * numbers are kept, never the sound). A device that was not taught gets its own voiceprint after 5 such recordings.
+ */
+function learnMore(ownerId: string, name: string, device: string, emb: ArrayLike<number>, speechSeconds: number) {
+  const { threshold, learn } = voiceIdSettings();
+  if (!learn || !mayLearn(emb, printsFor(ownerId, true), name, threshold, speechSeconds)) return;
+  const bind = bindOf(ownerId, name, device);
+  const row = db.prepare('SELECT print_enc FROM voice_prints WHERE owner_id = ? AND name = ? AND device = ?').get(ownerId, name, device) as { print_enc: string } | undefined;
+  const was = row ? openLearned(row.print_enc, bind) : {};
+  if (!was) return;
+  const enc = sealLearned(learnFrom(was, emb), bind);
+  if (row) db.prepare('UPDATE voice_prints SET print_enc = ? WHERE owner_id = ? AND name = ? AND device = ?').run(enc, ownerId, name, device);
+  else db.prepare('INSERT INTO voice_prints (owner_id, name, device, role, print_enc, samples, speech_seconds, created_at) VALUES (?, ?, ?, ?, ?, 0, 0, ?)').run(ownerId, name, device, roleOf(name), enc, Date.now());
+}
+
+/** The voiceprints to compare with; `taught` = only what people taught, without what was learned by itself. */
+function printsFor(ownerId: string, taught = false): Print[] {
   const rows = db.prepare('SELECT * FROM voice_prints WHERE owner_id = ?').all(ownerId) as unknown as PrintRow[];
+  const learn = !taught && voiceIdSettings().learn;
   const own: Print[] = rows.flatMap((r) => {
-    const v = openPrint(r.print_enc, bindOf(r.owner_id, r.name, r.device));
+    const p = openLearned(r.print_enc, bindOf(r.owner_id, r.name, r.device));
+    const v = p && (learn ? printOf(p) : p.a);
     return v ? [{ name: r.name, role: r.role === 'owner' ? ('owner' as const) : ('known' as const), device: r.device, vector: v }] : [];
   });
   const self = db.prepare('SELECT voice, print_enc FROM voice_self_prints WHERE print_enc IS NOT NULL').all() as { voice: string; print_enc: string }[];
@@ -265,12 +304,12 @@ export function saveSelfPrint(voice: string, fingerprint: string, vector: number
 
 /** The people and devices of a user (never a vector). */
 export function listSpeakers(ownerId: string) {
-  const rows = db.prepare('SELECT name, device, role, samples, speech_seconds, created_at FROM voice_prints WHERE owner_id = ? ORDER BY name, device').all(ownerId) as Omit<PrintRow, 'owner_id' | 'print_enc'>[];
-  const byName = new Map<string, { name: string; role: 'owner' | 'known'; devices: { device: string; samples: number; speechSeconds: number; createdAt: string }[]; createdAt: string }>();
+  const rows = db.prepare('SELECT * FROM voice_prints WHERE owner_id = ? ORDER BY name, device').all(ownerId) as unknown as PrintRow[];
+  const byName = new Map<string, { name: string; role: 'owner' | 'known'; devices: { device: string; samples: number; learned: number; speechSeconds: number; createdAt: string }[]; createdAt: string }>();
   for (const r of rows) {
     const at = new Date(r.created_at).toISOString();
     const p = byName.get(r.name) ?? { name: r.name, role: roleOf(r.name), devices: [], createdAt: at };
-    p.devices.push({ device: r.device, samples: r.samples, speechSeconds: Math.round(r.speech_seconds * 10) / 10, createdAt: at });
+    p.devices.push({ device: r.device, samples: r.samples, learned: openLearned(r.print_enc, bindOf(ownerId, r.name, r.device))?.n ?? 0, speechSeconds: Math.round(r.speech_seconds * 10) / 10, createdAt: at });
     if (at > p.createdAt) p.createdAt = at;
     byName.set(r.name, p);
   }
@@ -427,7 +466,7 @@ const unknown = (reason: string, extra: Partial<SpeakerResult> = {}): SpeakerRes
 /**
  * Who is talking in these samples. Never throws: a missing model, a dead or slow worker give `unknown` with a reason.
  */
-export async function checkSamples(ownerId: string, samples: Float32Array, timeoutMs = 10_000): Promise<SpeakerResult> {
+export async function checkSamples(ownerId: string, samples: Float32Array, device?: string): Promise<SpeakerResult> {
   const { threshold } = voiceIdSettings();
   try {
     const input = modelInput(capped(samples));
@@ -437,8 +476,20 @@ export async function checkSamples(ownerId: string, samples: Float32Array, timeo
       const st = voiceIdModelStatus();
       return unknown(st.state === 'downloading' ? 'the voice ID model is still downloading' : st.state === 'error' ? 'the voice ID model is missing (see Settings → Voice → Who is talking)' : 'the voice ID model is not ready yet', { speechSeconds: input.speechSeconds });
     }
-    const emb = await embed(input.feats, input.frames, timeoutMs);
-    return decide(emb, printsFor(ownerId), threshold, input.speechSeconds);
+    const emb = await embed(input.feats, input.frames, 10_000);
+    const r = decide(emb, printsFor(ownerId), threshold, input.speechSeconds);
+    // Learned after the answer, so it never makes it later.
+    if (device && r.name && (r.decision === 'owner' || r.decision === 'known')) {
+      const { name } = r;
+      setImmediate(() => {
+        try {
+          learnMore(ownerId, name, device, emb, input.speechSeconds);
+        } catch (err) {
+          logError({ source: 'voice', message: `Voice ID could not learn from a sentence: ${(err as Error).message}` });
+        }
+      });
+    }
+    return r;
   } catch (err) {
     return unknown(`the check failed: ${(err as Error).message.slice(0, 200)}`);
   }
@@ -467,7 +518,7 @@ export async function checkRecording(ownerId: string, audio: Buffer, device: str
   const t0 = Date.now();
   let r: SpeakerResult;
   try {
-    r = await checkSamples(ownerId, (await decodeRecording(audio)).samples);
+    r = await checkSamples(ownerId, (await decodeRecording(audio)).samples, device);
   } catch (err) {
     r = unknown(`could not read the recording: ${(err as Error).message.slice(0, 160)}`);
   }
@@ -501,7 +552,7 @@ export async function withSpeaker(
     return { text, speaker: r };
   }
   let done: SpeakerResult | undefined;
-  const check = checkSamples(ownerId, decoded.samples).then((r) => (done = r));
+  const check = checkSamples(ownerId, decoded.samples, device).then((r) => (done = r));
   const text = await run(decoded.wav, 'audio/wav');
   let late: NodeJS.Timeout | undefined;
   const speaker =

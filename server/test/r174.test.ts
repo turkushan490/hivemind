@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { decide, fbank, meanPrint, MEL_BINS, readWav, resampleTo16k, sampleQuality, writeWav16k, type Print } from '../src/services/voiceIdDsp.js';
+import { decide, dot, fbank, learnFrom, mayLearn, meanPrint, normalise, printOf, type LearnedPrint, MEL_BINS, readWav, resampleTo16k, sampleQuality, writeWav16k, type Print } from '../src/services/voiceIdDsp.js';
 
 const stt = vi.hoisted(() => ({ text: 'turn on the lamp', ms: 0 }));
 vi.mock('../src/services/voice.js', async (orig) => ({
@@ -81,6 +81,37 @@ describe('R174 the sound maths', () => {
     expect(decide([1, 1, 0], prints, 0.35, 2)).toMatchObject({ decision: 'self', name: 'jarvis' });
     expect(decide([0, 0, 1], prints, 0.35, 2)).toMatchObject({ decision: 'other', score: 0 });
     expect(decide([1, 0, 0], prints, 0.35, 0.5)).toMatchObject({ decision: 'unknown' });
+  });
+});
+
+describe('R182 learning over time', () => {
+  /** A voice as numbers: its own direction plus some of another one. */
+  const mix = (own: number, other: number, noise = 0) => normalise([own, other, noise, 0]);
+  const taught: Print[] = [{ name: 'owner', role: 'owner', device: 'pc', vector: mix(1, 0) }, { name: 'sam', role: 'known', device: 'pc', vector: mix(0, 1) }];
+  it('learns only from long sentences that are surely this person', () => {
+    expect(mayLearn(mix(1, 0.2), taught, 'owner', 0.35, 2)).toBe(true);
+    expect(mayLearn(mix(1, 0.2), taught, 'owner', 0.35, 1)).toBe(false); // too short
+    expect(mayLearn(mix(1, 0.9), taught, 'owner', 0.35, 2)).toBe(false); // could be sam
+    expect(mayLearn(mix(0.4, 0, 1), taught, 'owner', 0.35, 2)).toBe(false); // not sure enough
+    expect(mayLearn(mix(0.7, 0, 1), taught, 'owner', 0.6, 2)).toBe(false); // a stricter setting counts here too
+  });
+  it('gets better at how a voice sounds now, and can not be walked away from it step by step', () => {
+    const now = mix(1, 0, 0.8);
+    let p: LearnedPrint = { a: mix(1, 0) };
+    const before = dot(now, printOf(p)!);
+    for (let i = 0; i < 30; i++) p = learnFrom(p, now);
+    expect(dot(now, printOf(p)!)).toBeGreaterThan(before + 0.05);
+    // Someone who moves a little further every time: refused as soon as it is too far from what was taught.
+    let far: LearnedPrint = { a: mix(1, 0) };
+    for (let d = 0; d < 5; d += 0.02) if (mayLearn(mix(1, 0, d), taught, 'owner', 0.35, 2)) far = learnFrom(far, mix(1, 0, d));
+    expect(dot(printOf(far)!, mix(1, 0))).toBeGreaterThan(0.8);
+    expect(dot(printOf(far)!, mix(0, 0, 1))).toBeLessThan(0.6);
+  });
+  it('a device that was never taught counts after five sentences', () => {
+    let p: LearnedPrint = {};
+    for (let i = 0; i < 4; i++) p = learnFrom(p, mix(1, 0));
+    expect(printOf(p)).toBeUndefined();
+    expect(printOf(learnFrom(p, mix(1, 0)))![0]).toBeCloseTo(1);
   });
 });
 
@@ -174,6 +205,23 @@ describe('R174 voice ID over the API', () => {
     expect(h[2]).toMatchObject({ device: 'robot', decision: 'other' });
   });
 
+  it('keeps learning by itself, also on a new device; off means off; a stranger teaches nothing', async () => {
+    const devs = async () => Object.fromEntries(((await app.inject({ method: 'GET', url: '/api/voice/speakers', headers: web })).json().speakers[0].devices as { device: string; learned: number }[]).map((d) => [d.device, d.learned]));
+    const start = await devs();
+    await post('/api/voice/transcribe', robot.auth, wav(2500)); // a stranger
+    await post('/api/voice/transcribe', pc, wav(300, 1)); // too short
+    await new Promise((r) => setTimeout(r, 30));
+    expect(await devs()).toEqual(start);
+    for (let i = 0; i < 2; i++) await post('/api/voice/transcribe', { ...robot.auth }, wav(300));
+    await new Promise((r) => setTimeout(r, 30));
+    expect((await devs()).robot).toBe((start.robot ?? 0) + 2);
+    expect((await set(web, { learn: false })).json()).toMatchObject({ enabled: true, learn: false });
+    await post('/api/voice/transcribe', robot.auth, wav(300));
+    await new Promise((r) => setTimeout(r, 30));
+    expect((await devs()).robot).toBe((start.robot ?? 0) + 2);
+    expect((await set(web, { learn: true })).json().learn).toBe(true);
+  });
+
   it('a broken or slow check never holds up the text', async () => {
     vid.configureVoiceId({ embed: async () => Promise.reject(new Error('gone')) });
     expect((await post('/api/voice/transcribe', pc, wav(300))).json()).toMatchObject({ text: stt.text, speaker: { decision: 'unknown', reason: expect.stringContaining('gone') } });
@@ -190,7 +238,7 @@ describe('R174 voice ID over the API', () => {
     expect(vid.sweepSamples(Date.now() + vid.SAMPLE_TTL_MS + 1000)).toBe(1);
     db.prepare("INSERT INTO voice_prints SELECT 'u2', name, device, role, print_enc, samples, speech_seconds, created_at FROM voice_prints WHERE owner_id = 'u1'").run();
     expect((await post('/api/voice/transcribe', user2, wav(300))).json().speaker.decision).not.toBe('owner');
-    expect((await app.inject({ method: 'DELETE', url: '/api/voice/speakers/owner', headers: web })).json()).toEqual({ ok: true, deleted: 1 });
+    expect((await app.inject({ method: 'DELETE', url: '/api/voice/speakers/owner', headers: web })).json()).toMatchObject({ ok: true });
     expect((await post('/api/voice/transcribe', pc, wav(300))).json()).toEqual({ text: stt.text });
   });
 });

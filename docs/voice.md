@@ -76,6 +76,8 @@ Settings → Voice → **Who is talking** lets HiveBot hear whether it is you, s
 2. **Learn my voice here** and read the sentences: at least 5 good ones with 10 s of speech. Do it on every device you talk to: **Learn on …** opens learning on a robot or the PC app for 10 minutes.
 3. Press **Test**. Set **How strict** between the scores of your own voice and those of others.
 
+It keeps learning (**Keep learning while people talk**): a sentence of at least 1.5 s that is surely someone's (score 0.5 or more against what was *taught*, and clearly nobody else) improves their voiceprint for that device; a device that was never taught gets its own after 5 such sentences. What was taught always counts for at least half, so a voice can't drift.
+
 Voices are stored encrypted per user, the recordings are deleted when learning ends (after 24 hours at the latest), and only an admin on the HiveMind page can switch it, open learning or forget a voice.
 
 | Call | |

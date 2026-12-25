@@ -369,6 +369,55 @@ export function meanPrint(embs: ArrayLike<number>[]): number[] {
   return normalise(sum);
 }
 
+// ---- learning over time (R182) ----
+
+/** A recording teaches only when it is this sure and long, and clearly nobody else (measured: same voice 0.83-0.91,
+ *  others up to 0.37; the same person on another microphone 0.36-0.54). */
+export const LEARN = { minScore: 0.5, overThreshold: 0.1, minSpeech: 1.5, margin: 0.2, newDevice: 5, full: 10, memory: 50 };
+
+/** What was taught (`a`, never changes by itself) and the running mean of what was heard since (`l`, `n` sentences). */
+export interface LearnedPrint {
+  a?: number[];
+  l?: number[];
+  n?: number;
+}
+
+/**
+ * May this recording teach the voiceprint of `name`? It is compared with the TAUGHT voiceprints only, never with what
+ * was learned by itself, so the voice can't drift step by step towards someone else.
+ */
+export function mayLearn(emb: ArrayLike<number>, taught: Print[], name: string, threshold: number, speechSeconds: number): boolean {
+  if (speechSeconds < LEARN.minSpeech) return false;
+  const u = normalise(emb);
+  let own = -1;
+  let rest = -1;
+  for (const p of taught) {
+    const s = dot(u, p.vector);
+    if (p.name === name && p.role !== 'self') own = Math.max(own, s);
+    else rest = Math.max(rest, s);
+  }
+  return own >= Math.max(LEARN.minScore, threshold + LEARN.overThreshold) && own - rest >= LEARN.margin;
+}
+
+/** Adds one recording: the mean of the last 50 or so, so it follows a voice that slowly changes. */
+export function learnFrom(p: LearnedPrint, emb: ArrayLike<number>): LearnedPrint {
+  const u = normalise(emb);
+  const n = p.n ?? 0;
+  const w = 1 / (Math.min(n, LEARN.memory - 1) + 1);
+  return { ...p, l: u.map((x, i) => (p.l?.[i] ?? 0) * (1 - w) + x * w), n: n + 1 };
+}
+
+/** The voiceprint to compare with: what was taught, for at most half what was learned. A device that was never taught
+ *  has one after 5 recordings. */
+export function printOf(p: LearnedPrint): number[] | undefined {
+  const n = p.n ?? 0;
+  if (!p.a) return p.l && n >= LEARN.newDevice ? normalise(p.l) : undefined;
+  if (!p.l || !n) return p.a;
+  const w = 0.5 * Math.min(1, n / LEARN.full);
+  const l = normalise(p.l);
+  return normalise(p.a.map((x, i) => x * (1 - w) + l[i] * w));
+}
+
 export interface Print {
   name: string;
   role: 'owner' | 'known' | 'self';

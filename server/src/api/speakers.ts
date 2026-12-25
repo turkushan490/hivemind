@@ -92,9 +92,9 @@ export function speakerRoutes(app: FastifyInstance, maxAudio: number) {
 
   app.get('/api/settings/voice-id', { preHandler: requireUser }, async (req) => ({ ...voiceIdStatus(req.user!.id), burst: burstWorkerStatus() }));
 
-  /** Body: {enabled?, threshold?}. Switching on downloads and checks the model, then loads it. */
+  /** Body: {enabled?, threshold?, learn?}. Switching on downloads and checks the model, then loads it. */
   app.put('/api/settings/voice-id', { preHandler: [requireUser, adminLoginOnly] }, async (req, reply) => {
-    const b = (req.body ?? {}) as { enabled?: unknown; threshold?: unknown };
+    const b = (req.body ?? {}) as { enabled?: unknown; threshold?: unknown; learn?: unknown };
     if (b.enabled === true && !voiceIdAvailable()) return reply.code(400).send({ error: 'This HiveMind can not run voice ID (it needs the Docker image, which has the model runtime)', code: 'not_available' });
     if (b.threshold !== undefined && !(typeof b.threshold === 'number' && Number.isFinite(b.threshold))) return reply.code(400).send({ error: 'threshold must be a number between 0.05 and 0.95' });
     const s = saveVoiceIdSettings(b);

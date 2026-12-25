@@ -17,6 +17,7 @@ export interface Speaker {
 export interface Status {
   enabled: boolean;
   threshold: number;
+  learn: boolean;
   available: boolean;
   model: { state: 'missing' | 'downloading' | 'checking' | 'ready' | 'error'; got?: number; total?: number; error?: string };
   worker: { running: boolean; starting: boolean; lastError?: string };
@@ -26,7 +27,7 @@ export interface Status {
 interface Person {
   name: string;
   role: 'owner' | 'known';
-  devices: { device: string; samples: number; speechSeconds: number; createdAt: string }[];
+  devices: { device: string; samples: number; learned: number; speechSeconds: number; createdAt: string }[];
 }
 interface Pending {
   name: string;
@@ -55,6 +56,12 @@ export function saidBy(s: Speaker): string {
   if (s.decision === 'self') return `HiveBot's own voice${s.name ? ` (${s.name})` : ''}`;
   if (s.decision === 'other') return 'Someone else';
   return 'Not sure';
+}
+
+/** One device of a person: when it was taught, and how much it learned by itself since. */
+export function deviceText(d: Person['devices'][number]): string {
+  if (!d.samples) return d.learned < 5 ? `${d.device} (getting to know it: ${d.learned} of 5)` : `${d.device} (learned by itself, ${d.learned} sentences)`;
+  return `${d.device} (taught ${new Date(d.createdAt).toLocaleDateString()}${d.learned ? `, ${d.learned} sentences learned since` : ''})`;
 }
 
 /** The state of voice ID in one line, and whether that is a problem. */
@@ -219,7 +226,7 @@ export function WhoIsTalking({ isAdmin }: { isAdmin: boolean }) {
   }, [s?.enabled, fast, load]);
 
   if (!s) return null;
-  const save = async (p: { enabled?: boolean; threshold?: number }) => {
+  const save = async (p: { enabled?: boolean; threshold?: number; learn?: boolean }) => {
     await api<Status>('/api/settings/voice-id', { method: 'PUT', body: p }).then(setS, () => {});
     setLevel(undefined);
   };
@@ -283,7 +290,7 @@ export function WhoIsTalking({ isAdmin }: { isAdmin: boolean }) {
             {people.map((p) => (
               <div key={p.name} className="flex flex-wrap items-center gap-2 rounded-md border border-[#30363d] px-3 py-2">
                 <b>{p.name === 'owner' ? 'You' : p.name}</b>
-                <span className="text-xs text-slate-400">{p.devices.map((d) => `${d.device} (${new Date(d.createdAt).toLocaleDateString()})`).join(', ')}</span>
+                <span className="text-xs text-slate-400">{p.devices.map(deviceText).join(', ')}</span>
                 {isAdmin && (
                   <button className="btn-ghost ml-auto py-0.5 text-xs" onClick={() => void forget(p.name)}>
                     Forget
@@ -325,7 +332,7 @@ export function WhoIsTalking({ isAdmin }: { isAdmin: boolean }) {
                   Learn on the PC app
                 </button>
               </div>
-              <p className="text-xs text-slate-400">Each microphone sounds different: teach it on every device you talk to.</p>
+              <p className="text-xs text-slate-400">Teach it once here. Each microphone sounds different, so teaching it on your other devices too makes it better sooner.</p>
               {s.windows.map((w) => (
                 <p key={w.robot ?? 'pc'} className="text-xs text-sky-300">
                   Learning is open on {w.robot ? (robots.find((r) => r.id === w.robot)?.name ?? 'the robot') : 'the PC app'} until {new Date(w.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: say “learn my voice” there.
@@ -346,6 +353,14 @@ export function WhoIsTalking({ isAdmin }: { isAdmin: boolean }) {
               </div>
             </div>
           )}
+
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-1" disabled={!isAdmin} checked={s.learn} onChange={(e) => void save({ learn: e.target.checked })} />
+            <span>
+              Keep learning while people talk
+              <span className="block text-xs text-slate-400">It gets better from sentences it is sure about. It keeps no recordings, and always compares with what you taught it, so it can not slowly turn into someone else.</span>
+            </span>
+          </label>
 
           <label className="block space-y-1">
             <span>

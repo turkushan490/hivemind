@@ -206,3 +206,5 @@ Layout: `packages/shared` (canvas and event types), `server` (Fastify + TypeScri
 [AGPL-3.0](LICENSE). For a commercial license without AGPL obligations, open an issue.
 
 The Docker image also ships [Sculta](https://github.com/wrong-nebula/sculta) v0.4.7 by wrong-nebula (GPL-3.0) for 3D models in the chat: the unchanged release binary, run as a separate program from `/opt/sculta`, with its version, licence and source link in `/opt/sculta/ABOUT.txt`.
+
+Voice ID (Settings → Voice → Who is talking) downloads the [WeSpeaker ResNet34-LM](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM) voice model by the WeSpeaker authors, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), unchanged. The way it is used follows the idea of [OpenUltron](https://github.com/codeWithNitish01/OpenUltron) (Apache-2.0).

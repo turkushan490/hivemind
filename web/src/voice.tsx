@@ -47,7 +47,7 @@ export function useVoice(): VoiceSettings | null {
  * what every speech server also accepts. Done in the browser so the server needs no ffmpeg. Returns null if the
  * browser can't decode this audio (then the original is sent as-is).
  */
-async function toWav16k(audio: Blob): Promise<Blob | null> {
+export async function toWav16k(audio: Blob): Promise<Blob | null> {
   try {
     if (typeof OfflineAudioContext === 'undefined') return null;
     const buf = await audio.arrayBuffer();

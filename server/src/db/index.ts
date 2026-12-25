@@ -620,6 +620,55 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_skill_drafts_chat ON skill_drafts(chat_id);
   `,
+  `
+  -- R174: voice ID (services/voiceId.ts). Voiceprints are biometric: print_enc / pcm_enc are encrypted (crypto.ts) and
+  -- never leave the server. One print per person (name: 'owner' or a known person) and device ('robot', 'pc', ...).
+  CREATE TABLE voice_prints (
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    device TEXT NOT NULL,
+    role TEXT NOT NULL,
+    print_enc TEXT NOT NULL,
+    samples INTEGER NOT NULL,
+    speech_seconds REAL NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (owner_id, name, device)
+  );
+  -- HiveBot's own voices ("self"), made by speaking a few sentences with each app voice; fingerprint = what it was made
+  -- from (made again when the voice changes).
+  CREATE TABLE voice_self_prints (
+    voice TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL,
+    print_enc TEXT,
+    error TEXT,
+    created_at INTEGER NOT NULL
+  );
+  -- Learning samples until finish / cancel, 24 hours at most.
+  CREATE TABLE voice_samples (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    device TEXT NOT NULL,
+    speech_seconds REAL NOT NULL,
+    pcm_enc TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_voice_samples_owner ON voice_samples(owner_id, name);
+  -- The last checks (time, device, decision, score), no audio and no text: for setting the threshold.
+  CREATE TABLE voice_checks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    device TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    name TEXT,
+    score REAL,
+    speech_seconds REAL,
+    ms INTEGER,
+    reason TEXT
+  );
+  CREATE INDEX idx_voice_checks_owner ON voice_checks(owner_id, at);
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

@@ -7,6 +7,8 @@ import { KOKORO_VOICES, kokoroAvailable } from '../services/kokoro.js';
 import { listClonedVoices, previousVoice, saveVoiceEngineSettings, voiceEngineAvailable, voiceEngineSettings } from '../services/voiceTraining.js';
 import { deleteWhisperModel, downloadWhisperModel, WHISPER_MODELS, whisperStatus } from '../services/whisper.js';
 import { deleteFastWhisperModel, downloadFastWhisperModel, FAST_WHISPER_MODELS, fastWhisperStatus } from '../services/fastWhisper.js';
+import { deviceOf, withSpeaker } from '../services/voiceId.js';
+import { speakerRoutes } from './speakers.js';
 
 const MAX_AUDIO = 25 * 1024 * 1024;
 const MAX_SPEAK = 4096;
@@ -82,11 +84,13 @@ export function voiceRoutes(app: FastifyInstance) {
   /** Body: the recording (audio/* or application/octet-stream). `?lang=nl` overrides the saved language. Answers { text }. */
   app.post('/api/voice/transcribe', { preHandler: requireUser, bodyLimit: MAX_AUDIO }, async (req, reply) => {
     if (!Buffer.isBuffer(req.body)) return reply.code(415).send({ error: 'Send the recording as audio/* (raw bytes)' });
-    const lang = (req.query as { lang?: string } | undefined)?.lang;
+    const q = (req.query ?? {}) as { lang?: string; device?: string };
+    const user = req.user!;
     try {
-      const text = await transcribe(req.body, String(req.headers['content-type'] ?? 'audio/webm'), req.user!.id, lang);
-      if (!text) return reply.code(422).send({ error: 'No speech heard in the recording', code: 'no_speech' });
-      return { text };
+      // Voice ID (R174): `speaker` beside the text when it is on and someone is enrolled; otherwise exactly as before.
+      const r = await withSpeaker(user.id, deviceOf(user, q.device), req.body, String(req.headers['content-type'] ?? 'audio/webm'), (audio, mime) => transcribe(audio, mime, user.id, q.lang));
+      if (!r.text) return reply.code(422).send({ error: 'No speech heard in the recording', code: 'no_speech' });
+      return r;
     } catch (err) {
       const message = `Speech to text failed: ${(err as Error).message}`;
       // The recording itself is the problem (empty, or a format nothing here can decode): 422 with a plain message, so
@@ -124,4 +128,7 @@ export function voiceRoutes(app: FastifyInstance) {
       return reply.code(502).send({ error: message, problemId });
     }
   });
+
+  // Voice ID: learning, forgetting, the check, its settings and the quick transcription for interrupting (R174).
+  speakerRoutes(app, MAX_AUDIO);
 }

@@ -102,6 +102,8 @@ export const VIEWER_WRITES = new Set([
   'DELETE /api/runs',
   'POST /api/voice/transcribe',
   'POST /api/voice/speak',
+  'POST /api/voice/burst',
+  'POST /api/voice/speakers/check',
   'POST /api/route-canvas',
   'POST /api/tokens',
   'DELETE /api/tokens/:id',

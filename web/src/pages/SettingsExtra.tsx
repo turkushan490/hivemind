@@ -9,6 +9,7 @@ import { ModelPicker } from '../components/ModelPicker';
 import { prefillModels } from '../canvas/CanvasPage';
 import { TEMPLATES } from '../canvas/templates';
 import type { Canvas } from '@hivemind/shared';
+import { WhoIsTalking } from './WhoIsTalking';
 
 const HA_VOICE = 'Home Assistant voice';
 
@@ -819,6 +820,8 @@ function VoiceSettingsPanel({ isAdmin, active }: { isAdmin: boolean; active: boo
       </section>
 
       <VoiceEngine isAdmin={isAdmin} />
+
+      <WhoIsTalking isAdmin={isAdmin} />
 
       <section className="space-y-2">
         <h3 className="text-sm font-semibold">Voices for apps</h3>

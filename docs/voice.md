@@ -67,3 +67,24 @@ Markdown, links and code blocks are stripped before the text is spoken. Answers 
 - `GET /api/voice/fast-whisper`, `POST /api/voice/fast-whisper/:id/download`, `DELETE /api/voice/fast-whisper/:id`: the fast engine's models (download and delete are for admins); `/api/voice/whisper/…` does the same for whisper.cpp.
 
 Both routes accept the session cookie or an API token. A phone app can use them too.
+
+## Who is talking (voice ID)
+
+Settings → Voice → **Who is talking** lets HiveBot hear whether it is you, someone you know, itself, or a stranger or the TV. It runs on the CPU beside speech to text (about 25 ms for a 3 s recording) and only reports; HiveBot decides what a sentence may do. **It is not a lock:** a recording or a cloned voice can fool it.
+
+1. Switch on **Recognise voices** (downloads a 26 MB model once).
+2. **Learn my voice here** and read the sentences: at least 5 good ones with 10 s of speech. Do it on every device you talk to: **Learn on …** opens learning on a robot or the PC app for 10 minutes.
+3. Press **Test**. Set **How strict** between the scores of your own voice and those of others.
+
+Voices are stored encrypted per user, the recordings are deleted when learning ends (after 24 hours at the latest), and only an admin on the HiveMind page can switch it, open learning or forget a voice.
+
+| Call | |
+|---|---|
+| `POST /api/voice/transcribe` | also answers `speaker: {decision, name?, score?, threshold?, speechSeconds?, reason?}` when it is on and someone is learned; `decision` is `owner`, `known`, `self`, `other` or `unknown` |
+| `POST /api/voice/burst` | a short clip → `{text, speaker?}` from the smallest speech model, for interrupting |
+| `GET /api/voice/speakers` | the learned people and devices |
+| `POST /api/voice/speakers/:name/samples?device=` | one recording → `{speechSeconds, usable, reason?, samples, totalSpeechSeconds, ready}` |
+| `POST /api/voice/speakers/:name/finish`, `…/cancel` | make the voiceprint, or stop; the recordings are deleted |
+| `POST /api/voice/speakers/check` | a recording → only the `speaker` object |
+
+An app or robot token gets 403 `enrol_closed` on samples, finish and cancel until learning is opened for it. To measure it in the container: `docker exec hivemind node /app/server/voiceid/bench.mjs`.

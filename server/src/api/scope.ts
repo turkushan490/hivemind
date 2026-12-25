@@ -65,6 +65,13 @@ const ROBOT_ROUTES = new Set([
   'POST /api/voice/transcribe',
   'POST /api/voice/speak',
   'GET /api/voice/voices',
+  // R174 voice ID: interrupting, the check, and learning (the routes check that learning is open for this robot).
+  'POST /api/voice/burst',
+  'POST /api/voice/speakers/check',
+  'GET /api/voice/speakers',
+  'POST /api/voice/speakers/:name/samples',
+  'POST /api/voice/speakers/:name/finish',
+  'POST /api/voice/speakers/:name/cancel',
   'GET /api/installers/:app/:version/:file',
   'GET /api/workspaces/:character',
   'GET /api/robot/rules',

@@ -107,10 +107,10 @@ describe('R151 window maths', () => {
     expect([w.open, w.nextOpen, w.closesAt]).toEqual([false, local(22, 22), local(23, 6)]);
   });
 
-  it('own times are checked; not set = the training window', async () => {
+  it('own times are checked; not set = 05:00–09:00 (R176)', async () => {
     await boot(undefined, null);
     const bw = await import('../src/agent/benchWindow.js');
-    expect(bw.benchWindowSettings()).toMatchObject({ own: false, from: expect.any(String), to: expect.any(String) });
+    expect(bw.benchWindowSettings()).toMatchObject({ own: false, from: '05:00', to: '09:00' });
     expect(() => bw.saveBenchWindow({ from: '04:00', to: '04:00' })).toThrow('must not be the same');
     expect(() => bw.saveBenchWindow({ from: '4am', to: '06:00' })).toThrow('24-hour');
     expect(bw.saveBenchWindow({ from: '22:00', to: '06:00' })).toEqual({ from: '22:00', to: '06:00', own: true });
@@ -317,7 +317,8 @@ describe('R151 nightly', () => {
     hooks.calls = [];
     cur = local(23, 3);
     hooks.hang = (model) => model === A;
-    expect(await m.benchWindowTick()).toBe('continued');
+    expect(await m.benchWindowTick()).toBe('nothing'); // R176: the nightly check starts tonight's list, not this one
+    expect(await m.nightlyBenchTick({ ...deps, night: () => 'n152' })).toEqual([A, B]);
     await vi.waitFor(() => expect(hooks.calls).toContain(A));
     hooks.hang = undefined;
     const st = await m.startBench(user, { benchmarks: ['instructions'], models: [B] });

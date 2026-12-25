@@ -13,7 +13,7 @@ import { ModelDetail } from './bench/ModelDetail';
 import { ModelList } from './bench/ModelList';
 import { PrivacyPanel } from './bench/PrivacyPanel';
 import { TestDialog } from './bench/TestDialog';
-import { LEVELS, type Difficulty, type RunBody, type State } from './bench/types';
+import { LEVELS, type Difficulty, type Night, type RunBody, type State } from './bench/types';
 import { ModelSheets } from './ModelSheets';
 
 /** Two tests, two tabs: "Models" scores each model, "Agent" lets the chat agent do 20 small jobs with it. */
@@ -38,6 +38,7 @@ export function ModelBenchPage({ active, isAdmin = false }: { active: boolean; i
 
 function ModelsTest({ active }: { active: boolean }) {
   const [st, setSt] = useState<State | null>(null);
+  const [night, setNight] = useState<Night | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState<{ only?: string[]; gpu?: string } | null>(null);
   const [panel, setPanel] = useState<Panel | null>(null);
@@ -57,6 +58,15 @@ function ModelsTest({ active }: { active: boolean }) {
   useEffect(() => {
     if (active) void load();
   }, [active, load]);
+  // Last night and tonight: read again when a test starts or stops, or its times change.
+  useEffect(() => {
+    if (!active) return;
+    let on = true;
+    void api<Night>('/api/models/bench/night').then((n) => on && setNight(n)).catch(() => {});
+    return () => {
+      on = false;
+    };
+  }, [active, st?.status, st?.done, st?.window?.from, st?.window?.to]);
   // While a test runs, ask every 3 s so the line on top and the list keep up.
   useEffect(() => {
     if (!active || (st?.status !== 'running' && !st?.pausing)) return;
@@ -145,6 +155,7 @@ function ModelsTest({ active }: { active: boolean }) {
       <BenchHeader
         st={st}
         rows={all}
+        night={night}
         busy={busy}
         onTest={() => setTesting({})}
         onPause={() => void post('pause')}

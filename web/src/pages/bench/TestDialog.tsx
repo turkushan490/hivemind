@@ -18,8 +18,8 @@ export function TestDialog(p: {
   onClose: () => void;
 }) {
   const [timed, setTimed] = useState(true);
-  const [from, setFrom] = useState(p.times?.from ?? '03:00');
-  const [to, setTo] = useState(p.times?.to ?? '08:00');
+  const [from, setFrom] = useState(p.times?.from ?? '05:00');
+  const [to, setTo] = useState(p.times?.to ?? '09:00');
   const [all, setAll] = useState(!p.only?.length);
   const [picked, setPicked] = useState<string[]>(p.only ?? []);
   const [q, setQ] = useState('');

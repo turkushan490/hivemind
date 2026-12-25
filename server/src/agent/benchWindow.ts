@@ -1,15 +1,18 @@
-// R151: the times the Model test may run ("Only between 03:00 and 07:00"). Its own setting `models.bench.window`
-// ({from, to}, server-local time, may cross midnight); not set = the training window (Settings → Training).
+// R151: the times the Model test may run ("Only between 05:00 and 09:00"). Its own setting `models.bench.window`
+// ({from, to}, server-local time, may cross midnight). R176: not set = 05:00–09:00 (it used to be the training window;
+// the training window is its own setting and the two never share the GPU, see services/nightGpu.ts). The nightly
+// agent test runs in the last part of these times (nightPlan.ts).
 import { hhmm, minutesOf, now, validTime } from '../clock.js';
 import { getSetting, setSetting } from '../db/index.js';
-import { windowSettings } from '../lab/window.js';
 
 const KEY = 'models.bench.window';
+/** R176: the test times of a new install. */
+export const DEFAULT_BENCH_WINDOW = { from: '05:00', to: '09:00' } as const;
 
 export interface BenchWindow {
   from: string;
   to: string;
-  /** true = the Model test's own times; false = the training window's. */
+  /** true = times the user set; false = the default (05:00–09:00). */
   own: boolean;
 }
 
@@ -18,10 +21,9 @@ export function benchWindowSettings(): BenchWindow {
     const s = JSON.parse(getSetting(KEY) ?? 'null') as { from?: unknown; to?: unknown } | null;
     if (s && validTime(s.from) && validTime(s.to) && s.from !== s.to) return { from: s.from, to: s.to, own: true };
   } catch {
-    /* fall back to the training window */
+    /* the default */
   }
-  const t = windowSettings();
-  return { from: t.start, to: t.end, own: false };
+  return { ...DEFAULT_BENCH_WINDOW, own: false };
 }
 
 /** Saves the Model test's own times. Throws a plain message (statusCode 400) for times that are not right. */

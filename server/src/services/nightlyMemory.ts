@@ -10,6 +10,7 @@ import { archivedParts, listArchived, plainSummary } from './chatArchive.js';
 import { addCaught } from './chatMemory.js';
 import { listChats, listMessages } from './chatStore.js';
 import { chatCandidates, type ExtractDeps } from './memoryExtract.js';
+import { nightGpuBusy, nightGpuUser } from './nightGpu.js';
 
 export interface NightlyLogEntry {
   /** When the run started (ISO). */
@@ -83,6 +84,8 @@ const ms = (t: string) => Date.parse(t.includes('T') ? t : `${t.replace(' ', 'T'
 let running: string | undefined;
 /** The user whose run is going (one run server-wide: one model at a time). */
 export const nightlyRunning = () => running;
+const MEMORY_RUN = 'the nightly memory run';
+nightGpuUser(MEMORY_RUN, () => running !== undefined);
 
 /**
  * One run for one user. The sources: archived normal chats archived after the last run, and normal chats changed after
@@ -193,7 +196,8 @@ export function startNightlyMemory() {
     const { runningTurns } = await import('../api/chats.js');
     const { memoryEmbedder } = await import('../agent/chatAgentDeps.js');
     const { indexMemory, memorySearchSettings } = await import('./memoryRecall.js');
-    return { ...d, busy: () => runningTurns() > 0, ...(memorySearchSettings(userId).model && { index: () => indexMemory(userId, memoryEmbedder(userId)) }) };
+    // R176: also not while the Model test, the agent test or a training job uses the GPU (nightGpu.ts).
+    return { ...d, busy: () => runningTurns() > 0 || !!nightGpuBusy(MEMORY_RUN), ...(memorySearchSettings(userId).model && { index: () => indexMemory(userId, memoryEmbedder(userId)) }) };
   };
   timer = setInterval(() => void nightlyTick(depsFor).catch(() => {}), 60_000);
   timer.unref();

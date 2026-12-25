@@ -16,6 +16,7 @@ import { checkComfyDir, comfyDir, IMAGE_SEC_PER_STEP, runComfyJob, validCheckpoi
 import { datasetSources } from './hfImport.js';
 import { estimateCloud, hfHardware, hfRun, hfSettings, modelCard, requireHfToken, spentToday } from './hf.js';
 import { trainingWindow } from './window.js';
+import { nightGpuUser } from '../services/nightGpu.js';
 
 /**
  * "Make a new model": a LoRA fine-tune of a base model on the Lab dataset, done by the trainer (Unsloth) on the
@@ -220,6 +221,9 @@ export interface TrainDeps {
 const running = new Map<string, AbortController>();
 /** Jobs asked to pause; the run loop sends the pause to the trainer. */
 const pausing = new Set<string>();
+/** R176: local jobs that want or hold this server's GPU: the Model and agent tests wait for them (nightGpu.ts). */
+const onGpu = new Set<string>();
+nightGpuUser('a training job', () => onGpu.size > 0);
 
 /** The dataset a job trains on: the one asked for, else (older clients) the "DungeonMind DM" dataset when there is one. */
 function datasetFor(ownerId: string, datasetId?: string) {
@@ -493,6 +497,7 @@ async function runLocal(row: TrainRow, deps: TrainDeps, mode: RunMode, signal: A
   const id = row.id;
   const target = await deps.resolve(row.provider_id);
   update(id, 'waiting', { note: 'Waiting for the GPU' });
+  onGpu.add(id);
   return withHostLock(target.hostKey, async (): Promise<'paused' | 'not-started' | void> => {
     if (signal.aborted) return update(id, 'cancelled', { note: 'Cancelled while waiting for the GPU' });
     if (nightly && !trainingWindow().open) return 'not-started';
@@ -560,7 +565,7 @@ async function runLocal(row: TrainRow, deps: TrainDeps, mode: RunMode, signal: A
       update(id, state, progress);
       await new Promise((r) => setTimeout(r, pollMs()));
     }
-  }, { label: `Training: ${row.name}` });
+  }, { label: `Training: ${row.name}` }).finally(() => onGpu.delete(id));
 }
 
 /** Pause: the trainer saves a checkpoint after the current step and the GPU is free until Resume. */

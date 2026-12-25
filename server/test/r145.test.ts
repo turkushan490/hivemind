@@ -49,11 +49,11 @@ describe('R145: the item bank', () => {
     }
   });
 
-  it('code runs in the sandbox with hidden edge cases, async too, and an endless loop is stopped', () => {
-    expect(runJs('function f(){ return 1 }', [['f()', 1], ['f(2)', 2]])).toMatchObject({ passed: 1, total: 2 });
-    expect(runJs('async function f(){ await null; return 3 }', [['f()', 3]]).passed).toBe(1);
-    expect(runJs('function f(){ for(;;){} }', [['f()', 1]]).passed).toBe(0);
-    expect(runJs('function f(){ return typeof process + typeof require }', [['f()', 'undefinedundefined']]).passed).toBe(1);
+  it('code runs in the sandbox with hidden edge cases, async too, and an endless loop is stopped', async () => {
+    expect(await runJs('function f(){ return 1 }', [['f()', 1], ['f(2)', 2]])).toMatchObject({ passed: 1, total: 2 });
+    expect((await runJs('async function f(){ await null; return 3 }', [['f()', 3]])).passed).toBe(1);
+    expect((await runJs('function f(){ for(;;){} }', [['f()', 1]])).passed).toBe(0);
+    expect((await runJs('function f(){ return typeof process + typeof require }', [['f()', 'undefinedundefined']])).passed).toBe(1);
   });
 
   it('a wrong tool (a trap) or a missing recovery costs points', async () => {
@@ -235,10 +235,11 @@ describe('R145: old results are shown but never trusted', () => {
     expect(swapCandidates([SMALL], betterHard, 'chat', BIG, sizes).map((c) => c.id)).toEqual([SMALL]);
   });
 
-  it('the nightly run retests old results in small portions, smallest first; new and changed models first', () => {
+  it('the nightly run retests old results smallest first (R176: all of them, the window decides how many); new and changed models first', () => {
     const stamps = { 'o/new': '9|x', 'o/a': `${30 * GB}|t`, 'o/b': `${5 * GB}|t`, 'o/c': `${2 * GB}|t`, 'o/d': `${9 * GB}|t`, 'o/e': `${12 * GB}|t` };
     const results = ['o/a', 'o/b', 'o/c', 'o/d', 'o/e'].map((m) => old(m, 80, stamps[m as keyof typeof stamps]));
     expect(untested(stamps, results)).toEqual(['o/new']);
-    expect(oldToRetest(stamps, results)).toEqual(['o/c', 'o/b', 'o/d']);
+    expect(oldToRetest(stamps, results)).toEqual(['o/c', 'o/b', 'o/d', 'o/e', 'o/a']);
+    expect(oldToRetest(stamps, results, 2)).toEqual(['o/c', 'o/b']);
   });
 });

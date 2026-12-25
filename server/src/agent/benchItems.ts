@@ -1,14 +1,14 @@
 // R145: the item bank of the Model test. Several items per benchmark at easy, normal and HARD, judged by code only
 // (never by another model). Ideas taken from public evaluations, items written here:
 //   - code: hidden edge-case tests next to the shown examples (HumanEval+/MBPP+), bug fixing in given code, a task that
-//     keeps an existing interface, a multi-function task, state + async. The code runs in the same node:vm sandbox the
-//     Model test always used (empty global, time limit).
+//     keeps an existing interface, a multi-function task, state + async. The code runs in a node:vm sandbox (empty
+//     global, time limit) inside a worker thread (codeSandbox.ts, R176).
 //   - tools: several turns, irrelevant tools as traps, a tool error to recover from, arguments that come from an earlier
 //     result, and a question that needs no tool at all (BFCL multi-turn / irrelevance, tau-bench).
 //   - agent: read the feedback of a failed check and change the right thing (a picture prompt that misses a tail).
 // Values come from a fixed seed, so every model gets the very same items and the results compare.
 // Every item has a reference answer (`ref`): the tests prove each judge passes a right answer.
-import { createContext, runInContext } from 'node:vm';
+import { runJs } from './codeSandbox.js';
 import type { ChatMessage, ToolDef } from '../providers/types.js';
 import type { BenchCase, Benchmark } from './modelBench.js';
 import type { Level } from './benchScore.js';
@@ -92,27 +92,8 @@ export function codeOf(text: string): string {
   const blocks = [...t.matchAll(/```(?:[a-z]*)\r?\n([\s\S]*?)```/gi)].map((m) => m[1]);
   return (blocks.length ? blocks.join('\n') : t).replace(/^\s*import\s.*$/gm, '').replace(/^\s*export\s+(default\s+)?/gm, '');
 }
-const PRELUDE = 'var console={log(){},info(){},warn(){},error(){},debug(){}};var module={exports:{}};var exports=module.exports;\n';
-/**
- * Runs `code` and then each test expression in its own empty context (no require, no process, no timers), 2 s each.
- * A test may be async: its promise chain runs inside the same time limit (microtaskMode afterEvaluate).
- */
-export function runJs(code: string, tests: [string, unknown][]): { passed: number; total: number; why?: string } {
-  let passed = 0;
-  let why: string | undefined;
-  for (const [expr, want] of tests) {
-    try {
-      const ctx = createContext(Object.create(null), { microtaskMode: 'afterEvaluate' }) as Record<string, unknown>;
-      runInContext(`${PRELUDE}${code}\n;(async()=>{try{__r=JSON.stringify(await (${expr}))}catch(e){__e=String(e&&e.message||e)}})();`, ctx, { timeout: 2000 });
-      const got = typeof ctx.__r === 'string' ? ctx.__r : undefined;
-      if (got !== undefined && got === JSON.stringify(want)) passed++;
-      else why ??= typeof ctx.__e === 'string' ? `${short(expr, 60)} threw: ${short(ctx.__e, 80)}` : got === undefined ? `${short(expr, 60)}: no result (never finished?)` : `${short(expr, 60)} → ${short(got, 50)}, expected ${short(JSON.stringify(want), 50)}`;
-    } catch (e) {
-      why ??= `${short(expr, 60)}: ${short((e as Error).message, 80)}`;
-    }
-  }
-  return { passed, total: tests.length, ...(why && { why }) };
-}
+// R176: the code runs in a worker thread (codeSandbox.ts): its errors, also async ones, only fail the item.
+export { runJs };
 
 const ONLY_CODE = 'Answer with only the code in one ```js block: no explanation, no example calls.';
 function codeItem(o: { id: string; level: Level; ask: string; asked: string; tests: [string, unknown][]; ref: string; quick?: boolean; maxTokens?: number }): BenchItem {
@@ -125,7 +106,7 @@ function codeItem(o: { id: string; level: Level; ask: string; asked: string; tes
     ...(o.quick && { quick: true }),
     async run(ask) {
       const r = await ask({ maxTokens: o.maxTokens ?? 1200, messages: [user(`${o.ask}\n${ONLY_CODE}`)] });
-      const t = runJs(codeOf(r.text), o.tests);
+      const t = await runJs(codeOf(r.text), o.tests);
       return { points: t.passed, max: t.total, why: t.passed === t.total ? `all ${t.total} tests passed` : `${t.passed}/${t.total} tests passed${t.why ? `; ${t.why}` : ''}${r.text.trim() ? '' : '; no answer'}`, got: short(r.text, 160) };
     },
     ref: async () => say(`\`\`\`js\n${o.ref}\n\`\`\``),
@@ -581,7 +562,7 @@ function agentItems(): BenchItem[] {
       expected: 'slugify that collapses spaces (hidden tests)',
       async run(ask) {
         const t = (await ask({ maxTokens: 900, messages: [user("Test report:\nFAIL slugify('Hello  World') expected 'hello-world', got 'hello--world'\nPASS slugify('Hi there')\nPASS slugify('C++ rocks!')\n\nThe code:\n```js\nfunction slugify(title) {\n  return title.toLowerCase().replace(/[^a-z0-9 ]/g, '').split(' ').join('-');\n}\n```\nFix the code so the failing test passes and the passing ones still pass. " + ONLY_CODE)] })).text;
-        const res = runJs(codeOf(t), [['slugify("Hello  World")', 'hello-world'], ['slugify("Hi there")', 'hi-there'], ['slugify("C++ rocks!")', 'c-rocks'], ['slugify(" trim me ")', 'trim-me'], ['slugify("a - b")', 'a-b']]);
+        const res = await runJs(codeOf(t), [['slugify("Hello  World")', 'hello-world'], ['slugify("Hi there")', 'hi-there'], ['slugify("C++ rocks!")', 'c-rocks'], ['slugify(" trim me ")', 'trim-me'], ['slugify("a - b")', 'a-b']]);
         return { points: res.passed, max: res.total, why: res.passed === res.total ? 'all tests passed' : `${res.passed}/${res.total}${res.why ? `; ${res.why}` : ''}`, got: short(t, 160) };
       },
       ref: async () => say('```js\nfunction slugify(title){return title.toLowerCase().replace(/[^a-z0-9 ]/g,"").trim().split(/ +/).filter(Boolean).join("-")}\n```'),

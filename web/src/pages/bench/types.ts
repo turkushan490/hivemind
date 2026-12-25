@@ -131,6 +131,16 @@ export interface State {
   /** The test times ("HH:MM", the server's local time), open now, next opening, closing. */
   window?: TestTimes;
 }
+/** R176: GET /api/models/bench/night: last night, what is left, tonight's times. */
+export interface Night {
+  known: boolean;
+  bench?: { tested: number };
+  agent?: { total: number; done: number; passed: number; finished: boolean; error?: string };
+  oldLeft: number;
+  freshLeft: number;
+  nightsLeft: number | null;
+  tonight: { from: string; to: string; open: boolean; testsEndText: string; agentMin: number; benchOn: boolean; agentOn: boolean };
+}
 export interface TestTimes {
   from: string;
   to: string;

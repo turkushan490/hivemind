@@ -6,6 +6,7 @@ import { logError } from '../errors.js';
 import { appendLog } from '../logfile.js';
 import * as memFiles from './memoryFiles.js';
 import { memoryFor } from './memory.js';
+import { nightGpuBusy } from './nightGpu.js';
 import type { User } from '../api/auth.js';
 
 export interface NightWorkSettings {
@@ -50,7 +51,7 @@ function owner(s: NightWorkSettings): User | undefined {
  * True while the GPU is likely busy (a run is going). Night work then waits for the next hour. A run that is paused, or
  * waits for its owner or the GPU, doesn't count (H37): else one open question keeps the night work away for days.
  */
-const gpuBusy = () => busyRunCount() > 0;
+const gpuBusy = () => busyRunCount() > 0 || !!nightGpuBusy(); // R176: also the Model/agent test, training, memory run
 
 /** Jarvis's fix list from the last 24 h: Problems, failed runs, and the robot's log digest → characters/jarvis/fix-next-update.md. */
 function writeFixList(ownerId: string): string {

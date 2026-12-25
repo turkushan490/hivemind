@@ -2,7 +2,8 @@
 // menu for everything that is needed less often (nightly test, compare, export, privacy, datasheets).
 import { useEffect, useRef, useState } from 'react';
 import { niceName, statusLine, type ModelRow } from './calc';
-import type { State } from './types';
+import type { Night, State } from './types';
+import { NightLine } from './NightLine';
 import { dateText } from './ui';
 
 export type Panel = 'compare' | 'export' | 'privacy' | 'sheets';
@@ -55,6 +56,7 @@ export function BenchHeader(p: {
   onNightly: (on: boolean) => void;
   /** Save new test times (takes effect at once for a test that waits for them). */
   onTimes?: (from: string, to: string) => void;
+  night?: Night | null;
 }) {
   const { st } = p;
   const [menu, setMenu] = useState(false);
@@ -121,13 +123,13 @@ export function BenchHeader(p: {
             </button>
             {menu && (
               <div role="menu" className="absolute right-0 z-30 mt-1 w-72 max-w-[calc(100vw-1.5rem)] rounded-md border border-[#30363d] bg-[#161b22] p-1 shadow-xl">
-                <label className="flex items-start gap-2 rounded px-3 py-2 text-sm hover:bg-[#21262d]" title="Starts by itself once a night in the training window (Settings → Timers), when no chat or picture job runs">
+                <label className="flex items-start gap-2 rounded px-3 py-2 text-sm hover:bg-[#21262d]" title="Starts by itself in the test times, when no chat or picture job runs">
                   <input type="checkbox" className="mt-1" checked={st?.nightlyOn !== false} onChange={(e) => p.onNightly(e.target.checked)} />
                   <span>
-                    🌙 Test new or changed models by itself every night
+                    🌙 Test new, changed and old-score models by itself every night
                     {st?.nightly && (
                       <span className="block text-xs text-slate-400">
-                        Last night ({dateText(st.nightly.at)}): {st.nightly.tested.length} model{st.nightly.tested.length === 1 ? '' : 's'} tested.
+                        Last run ({dateText(st.nightly.at)}): {st.nightly.tested.length} model{st.nightly.tested.length === 1 ? '' : 's'} tested.
                       </span>
                     )}
                   </span>
@@ -150,6 +152,7 @@ export function BenchHeader(p: {
         </span>
       </div>
       <p className="mt-1 text-sm text-slate-300">{statusLine(st, p.rows, Date.now(), dateText)}</p>
+      <NightLine n={p.night} />
       {editTimes && canChangeTimes && st?.window && (
         <TimesEditor
           from={st.window.from}

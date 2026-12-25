@@ -3,6 +3,7 @@
 import type { FastifyInstance } from 'fastify';
 import { requireAdmin, requireUser } from './auth.js';
 import { benchGpus, benchWindowInfo, continueBench, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
+import { nightReport } from '../agent/nightReport.js';
 import { agentEvalModels, getAgentEval, nextModel, pauseAgentEval, setAgentEval, startAgentEval, stopAgentEval } from '../agent/agentEval.js';
 import { comfyNodeReview, HOST_NET_CMD } from '../agent/modelPrivacy.js';
 import { usableRows } from './providers.js';
@@ -29,6 +30,8 @@ export function modelBenchRoutes(app: FastifyInstance) {
     return { ok: true, removed: forgetModel(req.user!.id, model) };
   });
   app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), gpus: await benchGpus(), window: benchWindowInfo() }));
+  // R176: last night, what is left to test, and tonight's times (counts only).
+  app.get('/api/models/bench/night', { preHandler: requireUser }, async () => nightReport());
   // R151: the times the Model test may run ({from, to} as "HH:MM", server-local); a waiting run follows them at once.
   app.put('/api/models/bench/window', { preHandler: requireUser }, async (req, reply) => {
     try {

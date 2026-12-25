@@ -1,8 +1,11 @@
-// R96: Settings → Timers — everything HiveMind does by itself at set times, in one list: the training window (training,
-// the nightly Model test), Night work, "Learn about me every night", scheduled workflows, Uncensor jobs with hours,
+// R96: Settings → Timers — everything HiveMind does by itself at set times, in one list: the training window,
+// the Model test's times, Night work, "Learn about me every night", scheduled workflows, Uncensor jobs with hours,
 // and the always-on background checks. Read-only; each row says where it is changed.
 import type { FastifyInstance } from 'fastify';
 import { db } from '../db/index.js';
+import { agentEvalNightly } from '../agent/agentEval.js';
+import { benchWindow } from '../agent/benchWindow.js';
+import { nightlyBenchOn } from '../agent/modelBench.js';
 import { listHereticJobs } from '../lab/heretic.js';
 import { trainingWindow } from '../lab/window.js';
 import { comfyIdleFreeMin } from '../services/comfyLeash.js';
@@ -36,12 +39,24 @@ export function timersFor(user: { id: string; role: string }, at = new Date()): 
   rows.push({
     id: 'training-window',
     name: 'Training window',
-    what: 'Training jobs and scheduled training wait for it and pause (with a checkpoint) when it closes. The nightly Model test of new or changed models runs in it too, when nothing else runs.',
+    what: 'Training jobs and scheduled training wait for it and pause (with a checkpoint) when it closes.',
     when: `${w.start}–${w.end} every night`,
     on: true,
     open: w.open,
     where: 'training',
     whereLabel: 'Settings → Training',
+    kind: 'window',
+  });
+  const tw = benchWindow(at);
+  rows.push({
+    id: 'model-test',
+    name: 'Model test and agent test',
+    what: 'Tests new, changed and old-score models, then the chat agent in the last part of these times. Waits for chats and training jobs.',
+    when: `${tw.from}–${tw.to} every night`,
+    on: nightlyBenchOn() || agentEvalNightly(),
+    open: tw.open,
+    where: 'tab:modelbench',
+    whereLabel: 'Models → Model test',
     kind: 'window',
   });
   if (admin) {

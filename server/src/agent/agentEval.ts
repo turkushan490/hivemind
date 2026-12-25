@@ -21,6 +21,8 @@ import { EVAL_CHAT, EVAL_USER } from './evalUser.js';
 import { lockedForAnyone, openSandbox, wipeSandbox } from './evalSandbox.js';
 import { forceCounts } from './forceCall.js';
 import { benchDoneTonight, byModel, getBench, listModels, nightOf, serverBusy } from './modelBench.js';
+import { agentReserve } from './nightPlan.js';
+import { nightGpuBusy, nightGpuUser } from '../services/nightGpu.js';
 import { forgetNoTools, NO_TOOLS } from './noTools.js';
 import { forLock, matchLoras } from './picturePlan.js';
 
@@ -324,6 +326,8 @@ const EMPTY: AgentEvalState = { status: 'idle', phase: '', runs: [] };
 let state: AgentEvalState | undefined;
 let running: AbortController | undefined;
 let runDone: Promise<void> = Promise.resolve();
+const AGENT_TEST = 'the agent test';
+nightGpuUser(AGENT_TEST, () => !!running);
 
 function load(): AgentEvalState {
   if (state) return state;
@@ -404,11 +408,15 @@ async function realEnv(): Promise<EvalEnv> {
   };
 }
 
-/** Waits while a chat answers: the test never takes the GPU from a person. */
+/** Waits while a chat answers: the test never takes the GPU from a person. R176: nor from a training job or the
+ *  nightly memory run (nightGpu.ts). */
 async function quiet(signal: AbortSignal): Promise<void> {
   const { runningTurns } = await import('../api/chats.js');
-  while (!signal.aborted && runningTurns() > 0) {
-    load().phase = 'waits: a chat is answering';
+  for (;;) {
+    if (signal.aborted) return;
+    const other = runningTurns() > 0 ? 'a chat is answering' : nightGpuBusy(AGENT_TEST) ? `${nightGpuBusy(AGENT_TEST)} uses the GPU` : '';
+    if (!other) return;
+    load().phase = `waits: ${other}`;
     await new Promise((r) => setTimeout(r, 5000));
   }
 }
@@ -430,7 +438,10 @@ export function startAgentEval(model: string, o: { timed?: boolean; env?: EvalEn
   Object.assign(st, { status: 'running', phase: 'starting', current: run, timed: !!o.timed, error: undefined });
   save();
   const open = o.open ?? (() => benchWindow().open);
+  // R176: the agent test also stops at the end time (looked at every 15 s; the task cut off is asked again next night).
   const tick = o.timed ? setInterval(() => !open() && ctl.abort('window'), o.tickMs ?? 15_000) : undefined;
+  tick?.unref?.();
+  const t0 = clockNow().getTime();
   runDone = (async () => {
     let error = '';
     try {
@@ -452,7 +463,15 @@ export function startAgentEval(model: string, o: { timed?: boolean; env?: EvalEn
     } catch (e) {
       error = (e as Error).message;
     }
-    const all = (o.env?.tasks ?? EVAL_TASKS).every((t) => run.tasks[t.id]?.length === TRIES);
+    const tasks = o.env?.tasks ?? EVAL_TASKS;
+    const all = tasks.every((t) => run.tasks[t.id]?.length === TRIES);
+    // R176: the time it really ran (the next night keeps this plus 20% free), and what this night did, for the page.
+    if (!error) run.activeMs = (run.activeMs ?? 0) + Math.max(0, clockNow().getTime() - t0);
+    if (o.timed) {
+      const tries = Object.values(run.tasks).flatMap((x) => x.filter(Boolean));
+      const session: AgentNight = { night: nightOf(new Date(t0)), model, at: new Date(t0).toISOString(), endedAt: clockNow().toISOString(), total: tasks.length * TRIES, done: tries.length, passed: tries.filter((x) => x.ok && !x.notRun).length, finished: all && !error, ...(error && { error }) };
+      setSetting(LAST_SESSION, JSON.stringify(session));
+    }
     if (error) Object.assign(st, { status: 'idle', phase: '', current: undefined, error });
     else if (all) {
       const before = st.runs.find((r) => r.model === model);
@@ -518,6 +537,47 @@ export async function agentEvalTick(d: EvalTickDeps): Promise<string | undefined
   return model;
 }
 
+/** R176: what the agent test did in its last night (for "Last night: … agent test 22 of 40"). */
+export interface AgentNight {
+  night: string;
+  model: string;
+  at: string;
+  endedAt: string;
+  /** Tries in all (tasks × 2), tries done so far in this run, tries passed. */
+  total: number;
+  done: number;
+  passed: number;
+  /** All tries done: the run is finished. */
+  finished: boolean;
+  error?: string;
+}
+const LAST_SESSION = 'agent.eval.lastSession';
+export function agentLastNight(): AgentNight | undefined {
+  try {
+    return (JSON.parse(getSetting(LAST_SESSION) ?? 'null') as AgentNight | null) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** R176: the time the Model test keeps free for tonight's agent test at the end of the window, in ms: what the last
+ *  finished run took plus 20%, 75 minutes when none was timed yet; 0 when there is no agent test tonight (switched off,
+ *  no model to test, or already done tonight). */
+export function agentReserveMs(t: Date = clockNow()): number {
+  const st = load();
+  const doneTonight = benchWindow(t).open && !running && st.status !== 'paused' && getSetting(LAST_NIGHT) === nightOf(t);
+  const last = st.runs
+    .filter((r) => r.finishedAt && r.activeMs)
+    .sort((a, b) => b.finishedAt!.localeCompare(a.finishedAt!))[0]?.activeMs;
+  let models: string[] = [];
+  try {
+    models = agentEvalModels();
+  } catch {
+    /* none */
+  }
+  return agentReserve({ on: agentEvalNightly() && (models.length > 0 || st.status === 'paused'), lastMs: last, windowMin: benchWindow(t).lengthMin, doneTonight });
+}
+
 let timer: NodeJS.Timeout | undefined;
 export function startAgentEvalNights(): void {
   timer ??= setInterval(() => {
@@ -525,7 +585,8 @@ export function startAgentEvalNights(): void {
       open: () => benchWindow().open,
       night: () => nightOf(clockNow()),
       busy: serverBusy,
-      benchDone: benchDoneTonight,
+      // R176: the Model test is done for tonight, or its part of the window is over (the agent test runs every night).
+      benchDone: () => benchDoneTonight(nightOf(clockNow()), agentReserveMs()),
       models: async () => {
         const admin = db.prepare("SELECT id, username, role FROM users WHERE role = 'admin' ORDER BY created_at LIMIT 1").get() as User | undefined;
         return admin ? (await listModels(admin)).models : [];

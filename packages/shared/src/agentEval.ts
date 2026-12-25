@@ -27,6 +27,8 @@ export interface AgentEvalRun {
   tasks: Record<number, AgentEvalTry[]>;
   /** Against the last finished run of this model: "task 4: pass -> fail". */
   changes?: string[];
+  /** R176: the time it really ran (all nights together), in ms: the next night keeps this plus 20% free for it. */
+  activeMs?: number;
 }
 export interface AgentEvalState {
   status: 'idle' | 'running' | 'paused';

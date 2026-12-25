@@ -41,14 +41,15 @@ interface Sources {
   chats: { id: string; title: string; hidden: boolean; turns: number; updatedAt: string }[];
   memory: { key: string; entries: number }[];
   bots: { character: string; turns: number; hidden: boolean }[];
-  apps: { source: string; runs: number }[];
-  datasets: { id: string; name: string; kind: string; items: number }[];
+  apps: { source: string; runs: number; label?: string; lastAt?: string }[];
+  datasets: { id: string; name: string; kind: string; items: number; description?: string }[];
 }
 interface Preview {
   examples: number;
   samples: { input: string; output: string }[];
   skipped: Record<string, number>;
   system?: string;
+  advice?: { level: 'refuse' | 'warn' | 'ok'; text: string };
 }
 type Pick = { chats: string[]; memoryKeys: string[]; bots: string[]; apps: string[]; datasets: string[] };
 const EMPTY: Pick = { chats: [], memoryKeys: [], bots: [], apps: [], datasets: [] };
@@ -99,7 +100,20 @@ function PickList<T>({ items, keyOf, label, picked, onToggle, empty }: { items: 
   );
 }
 
-export function BuildAI({ active, onStarted }: { active: boolean; onStarted: () => void }) {
+/** One source kind, always visible (no hidden tabs): its name, how many there are, and how many are ticked. */
+function SourceBox({ title, count, picked, children }: { title: string; count: string; picked: number; children: ReactNode }) {
+  return (
+    <details className="rounded-md border border-[#30363d] p-1.5" open={picked > 0}>
+      <summary className="cursor-pointer text-xs">
+        <span className="font-medium">{title}</span> <span className="text-slate-500">· {count}</span>
+        {picked > 0 && <span className="text-indigo-300"> · {picked} ticked</span>}
+      </summary>
+      <div className="mt-1 space-y-1">{children}</div>
+    </details>
+  );
+}
+
+export function BuildAI({ active, onStarted, focus }: { active: boolean; onStarted: () => void; focus?: { datasetId: string; n: number } }) {
   const unlock = useUnlock();
   const [models, setModels] = useState<Models | null>(null);
   const [model, setModel] = useStored('lab.build.model', '');
@@ -107,7 +121,7 @@ export function BuildAI({ active, onStarted }: { active: boolean; onStarted: () 
   const [resolving, setResolving] = useState(false);
   const [sources, setSources] = useState<Sources | null>(null);
   const [pick, setPick] = useState<Pick>(EMPTY);
-  const [tab, setTab] = useState<keyof Pick>('chats');
+  const [testRun, setTestRun] = useState(false);
   const [goals, setGoals] = useStored<string[]>('lab.build.goals', ['style']);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [name, setName] = useState('');
@@ -136,6 +150,11 @@ export function BuildAI({ active, onStarted }: { active: boolean; onStarted: () 
       .finally(() => setResolving(false));
   }, [chosen?.model]);
   useEffect(() => setPreview(null), [pick, goals]);
+  // R185: "Train with this" in Datasets ticks that dataset here.
+  useEffect(() => {
+    if (!focus || !sources?.datasets.some((d) => d.id === focus.datasetId)) return;
+    setPick((p) => (p.datasets.includes(focus.datasetId) ? p : { ...p, datasets: [...p.datasets, focus.datasetId] }));
+  }, [focus?.n, !!sources]);
 
   const total = useMemo(() => Object.values(pick).reduce((n, l) => n + l.length, 0), [pick]);
   const toggle = (k: keyof Pick) => (v: string) => setPick((p) => ({ ...p, [k]: p[k].includes(v) ? p[k].filter((x) => x !== v) : [...p[k], v] }));
@@ -156,9 +175,10 @@ export function BuildAI({ active, onStarted }: { active: boolean; onStarted: () 
     setBusy(true);
     try {
       const r = await api<{ examples: number; base: string }>('/api/lab/build/start', {
-        body: { model: chosen.model, params: chosen.params, name: shownName, providerId: targetId, pick, goals, nightly, epochs },
+        body: { model: chosen.model, params: chosen.params, name: shownName, providerId: targetId, baseProviderId: chosen.providerId, pick, goals, nightly, epochs, testRun },
       });
       toast(`Training ${shownName}: ${r.examples} examples on ${r.base}`, 'ok');
+      setTestRun(false);
       setPick(EMPTY);
       setName('');
       onStarted();
@@ -182,18 +202,20 @@ export function BuildAI({ active, onStarted }: { active: boolean; onStarted: () 
             ? 'Preview first'
             : preview.examples === 0
               ? 'Nothing to learn from in what you picked'
-              : !targetId
+              : preview.examples < 20 && !testRun
+                ? `Only ${preview.examples} examples: pick more, or tick "Test run"`
+                : !targetId
                 ? 'Add an Ollama server first (Settings → Providers)'
                 : undefined;
 
-  const count = (k: keyof Pick) => (pick[k].length ? ` (${pick[k].length})` : '');
-  const TABS: Record<keyof Pick, string> = {
-    chats: `Chats${count('chats')}`,
-    memoryKeys: `Memory${count('memoryKeys')}`,
-    bots: `Bots${count('bots')}`,
-    apps: `Apps / API${count('apps')}`,
-    datasets: `Files & datasets${count('datasets')}`,
-  };
+  const sum = <T,>(l: T[], n: (t: T) => number) => l.reduce((a, t) => a + n(t), 0);
+  // A rough count of what is ticked (the preview gives the exact number after duplicates and errors are left out).
+  const roughly =
+    sum(sources.chats.filter((c) => pick.chats.includes(c.id)), (c) => c.turns) +
+    sum(sources.memory.filter((m) => pick.memoryKeys.includes(m.key)), (m) => m.entries + 1) +
+    sum(sources.bots.filter((b) => pick.bots.includes(b.character)), (b) => b.turns) +
+    sum(sources.apps.filter((a) => pick.apps.includes(a.source)), (a) => a.runs) +
+    sum(sources.datasets.filter((d) => pick.datasets.includes(d.id)), (d) => d.items);
 
   return (
     <div className="card space-y-5">
@@ -235,23 +257,15 @@ export function BuildAI({ active, onStarted }: { active: boolean; onStarted: () 
       </Step>
 
       <Step n={2} title="What it learns from">
-        <nav className="flex flex-wrap gap-1">
-          {(Object.keys(TABS) as (keyof Pick)[]).map((t) => (
-            <button key={t} onClick={() => setTab(t)} className={`rounded-md px-2 py-0.5 text-xs ${tab === t ? 'bg-indigo-500/25 text-indigo-100' : 'text-slate-400 hover:text-white'}`}>
-              {TABS[t]}
-            </button>
-          ))}
-        </nav>
-        {tab === 'chats' && (
-          <>
-            <PickList items={sources.chats} keyOf={(c) => c.id} label={(c) => `${c.hidden ? '🔓 ' : ''}${c.title} · ${c.turns} answers`} picked={pick.chats} onToggle={toggle('chats')} empty="No chats yet." />
-            {!sources.unlocked && <p className="text-[11px] text-slate-500">Hidden chats show up here after you unlock with your PIN.</p>}
-          </>
-        )}
-        {tab === 'memoryKeys' && (
+        <p className="text-[11px] text-slate-500">Every place it can learn from is listed below with how much is in it. Open one and tick what it should learn from; you can mix them.</p>
+        <SourceBox title="Chats" count={`${sources.chats.length} chats, ${sum(sources.chats, (c) => c.turns)} answers`} picked={pick.chats.length}>
+          <PickList items={sources.chats} keyOf={(c) => c.id} label={(c) => `${c.hidden ? '🔓 ' : ''}${c.title} · ${c.turns} answers`} picked={pick.chats} onToggle={toggle('chats')} empty="No chats yet." />
+          {!sources.unlocked && <p className="text-[11px] text-slate-500">Hidden chats show up here after you unlock with your PIN.</p>}
+        </SourceBox>
+        <SourceBox title="Memory" count={`${sources.memory.length} topics, ${sum(sources.memory, (m) => m.entries)} facts`} picked={pick.memoryKeys.length}>
           <PickList items={sources.memory} keyOf={(m) => m.key} label={(m) => `${m.key} · ${m.entries} entries`} picked={pick.memoryKeys} onToggle={toggle('memoryKeys')} empty="No memory yet." />
-        )}
-        {tab === 'bots' && (
+        </SourceBox>
+        <SourceBox title="HiveBot talks" count={`${sources.bots.length} characters, ${sum(sources.bots, (b) => b.turns)} answers`} picked={pick.bots.length}>
           <PickList
             items={sources.bots}
             keyOf={(b) => b.character}
@@ -260,23 +274,31 @@ export function BuildAI({ active, onStarted }: { active: boolean; onStarted: () 
             onToggle={toggle('bots')}
             empty="No bot conversations yet (HiveBot)."
           />
-        )}
-        {tab === 'apps' && (
+        </SourceBox>
+        <SourceBox title="Apps over the API" count={`${sources.apps.length} apps, ${sum(sources.apps, (a) => a.runs)} answers`} picked={pick.apps.length}>
           <PickList
             items={sources.apps}
             keyOf={(a) => a.source}
-            label={(a) => `${a.source} · ${a.runs} answers`}
+            label={(a) => `${a.label ?? a.source} · ${a.runs} answers${a.lastAt ? ` · last ${a.lastAt.slice(0, 10)}` : ''}`}
             picked={pick.apps}
             onToggle={toggle('apps')}
             empty="No app has asked HiveMind anything over the API yet (e.g. DungeonMind with its token)."
           />
-        )}
-        {tab === 'datasets' && (
-          <>
-            <PickList items={sources.datasets} keyOf={(d) => d.id} label={(d) => `${d.name} · ${d.items} examples`} picked={pick.datasets} onToggle={toggle('datasets')} empty="No text datasets yet." />
-            <p className="text-[11px] text-slate-500">Upload files (txt, jsonl, csv), import from Hugging Face or collect 👍 answers in the Datasets tab; they show up here.</p>
-          </>
-        )}
+          <p className="text-[11px] text-slate-500">Each question an app (like DungeonMind) asked, with HiveMind&apos;s answer, becomes one example.</p>
+        </SourceBox>
+        <SourceBox title="Datasets" count={`${sources.datasets.length} text datasets, ${sum(sources.datasets, (d) => d.items)} examples`} picked={pick.datasets.length}>
+          <PickList items={sources.datasets} keyOf={(d) => d.id} label={(d) => `${d.name} · ${d.items} examples`} picked={pick.datasets} onToggle={toggle('datasets')} empty="No text datasets yet." />
+          <p className="text-[11px] text-slate-500">Upload files (txt, jsonl, csv), import from Hugging Face or collect 👍 answers in the Datasets tab; they show up here.</p>
+        </SourceBox>
+        <p className="text-xs text-slate-300">
+          {total ? (
+            <>
+              Ticked: <span className="font-semibold">{total}</span> source{total === 1 ? '' : 's'}, roughly {roughly} examples. Preview (step 4) shows the exact number and what is left out.
+            </>
+          ) : (
+            'Nothing ticked yet.'
+          )}
+        </p>
       </Step>
 
       <Step n={3} title="What it should get better at">
@@ -305,8 +327,16 @@ export function BuildAI({ active, onStarted }: { active: boolean; onStarted: () 
                     {` · ${n} left out (${k === 'empty_or_error' ? 'empty or error' : k === 'hidden_locked' ? 'hidden, locked' : 'duplicate'})`}
                   </span>
                 ))}
-              {preview.examples > 0 && preview.examples < 20 && <span className="text-amber-300"> · few: it learns little (a few hundred is better)</span>}
             </div>
+            {preview.advice && (
+              <p className={preview.advice.level === 'ok' ? 'text-emerald-300' : preview.advice.level === 'warn' ? 'text-amber-300' : 'text-red-300'}>{preview.advice.text}</p>
+            )}
+            {preview.examples >= 43 && <p className="text-slate-500">3 examples are kept out of the training, to test the new model against the original afterwards.</p>}
+            {preview.examples > 0 && preview.examples < 20 && (
+              <label className="flex items-center gap-2 text-slate-300">
+                <input type="checkbox" checked={testRun} onChange={(e) => setTestRun(e.target.checked)} /> Test run anyway (checks that training works; the model learns next to nothing)
+              </label>
+            )}
             {preview.samples.map((s, i) => (
               <details key={i}>
                 <summary className="cursor-pointer truncate text-slate-400">{s.input.slice(-120)}</summary>
@@ -342,6 +372,10 @@ export function BuildAI({ active, onStarted }: { active: boolean; onStarted: () 
         <button className="btn w-full" disabled={busy || !!blocked} onClick={start}>
           {busy && preview ? 'Starting…' : (blocked ?? `Build ${shownName}`)}
         </button>
+        <p className="text-[11px] text-slate-500">
+          What you get: a new model called <span className="font-mono">{shownName}</span> in your model list. Your current models don&apos;t change. When it is done, the job on the right can ask the
+          original and the new model the same 3 questions so you see the difference.
+        </p>
         <p className="text-[11px] text-slate-500">While it trains, chats and pictures on that GPU wait. ⏸ Pause any time: it saves a checkpoint and gives the GPU back.</p>
       </Step>
     </div>

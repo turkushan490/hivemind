@@ -1,5 +1,5 @@
 import { Select } from '../components/Select';
-import type { Dataset, DatasetItem, DatasetKind, DecisionSpec, ModelInfo, ProviderInfo } from '@hivemind/shared';
+import type { Dataset, DatasetItem, DatasetKind, DatasetOrigin, DecisionSpec, ModelInfo, ProviderInfo } from '@hivemind/shared';
 import { parseDecisionSpec } from '@hivemind/shared';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
@@ -11,7 +11,21 @@ import { HfImport } from './HfImport';
 const KIND_LABEL: Record<DatasetKind, string> = { text: 'Text / chat', image: 'Images', decision: 'Decisions', voice: 'Voice' };
 const SOURCE_LABEL: Record<string, string> = { lab: 'Lab', thumbs: '👍', upload: 'upload', generated: 'AI-made', block: 'workflow', manual: 'by hand', huggingface: 'Hugging Face' };
 
-export function DatasetsPanel() {
+const GROUPS: { key: DatasetOrigin['group']; label: string }[] = [
+  { key: 'text', label: 'Text' },
+  { key: 'pictures', label: 'Pictures' },
+  { key: 'voices', label: 'Voices' },
+  { key: 'decisions', label: 'Decisions' },
+];
+const GROUP_OF: Record<DatasetKind, DatasetOrigin['group']> = { text: 'text', image: 'pictures', voice: 'voices', decision: 'decisions' };
+const TRAIN_LABEL: Record<DatasetOrigin['trainIn'], string> = {
+  build: 'Train a text AI with this →',
+  pictures: 'Train a picture LoRA with this →',
+  voices: 'Open in Voices →',
+  model: 'Train a decision model with this →',
+};
+
+export function DatasetsPanel({ onTrain }: { onTrain?: (where: DatasetOrigin['trainIn'], datasetId: string) => void } = {}) {
   const [list, setList] = useState<Dataset[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   const [items, setItems] = useState<DatasetItem[]>([]);
@@ -22,7 +36,12 @@ export function DatasetsPanel() {
   const [hf, setHf] = useState(false);
   const file = useRef<HTMLInputElement>(null);
 
-  const load = () => api<Dataset[]>('/api/datasets', { quiet: true }).then(setList).catch(() => {});
+  // R185: with each dataset's origin; an older server (or a limited token) falls back to the plain list.
+  const load = () =>
+    api<Dataset[]>('/api/datasets/overview', { quiet: true })
+      .catch(() => api<Dataset[]>('/api/datasets', { quiet: true }))
+      .then(setList)
+      .catch(() => {});
   const loadItems = (id: string) => api<DatasetItem[]>(`/api/datasets/${id}/items?limit=200`, { quiet: true }).then(setItems).catch(() => {});
   useEffect(() => {
     load();
@@ -83,22 +102,45 @@ export function DatasetsPanel() {
     <div className="card space-y-3">
       <div className="flex flex-wrap items-baseline gap-2">
         <h3 className="font-semibold">Datasets</h3>
-        <span className="text-xs text-slate-400">Training examples for any model: from the Lab, 👍 on answers, uploads, Hugging Face, and workflow blocks.</span>
+        <span className="text-xs text-slate-400">
+          A dataset is a pile of examples a model learns from. They come from 👍 on answers, uploads, Hugging Face, workflows, Build an AI and apps like DungeonMind.
+        </span>
       </div>
-      <div className="flex flex-wrap gap-2">
-        {list.map((d) => (
-          <button
-            key={d.id}
-            onClick={() => setOpen(open === d.id ? null : d.id)}
-            className={`rounded-lg border px-3 py-1.5 text-left text-sm ${open === d.id ? 'border-indigo-500 bg-indigo-500/15' : 'border-[#30363d] bg-[#0d1117] hover:border-slate-500'}`}
-          >
-            <div className="font-medium">{d.name}</div>
-            <div className="text-[11px] text-slate-400">
-              {KIND_LABEL[d.kind]} · {d.items} examples{d.pending ? ` · ${d.pending} to review` : ''}
+      {list.length === 0 && (
+        <p className="rounded-md border border-[#30363d] p-2 text-xs text-slate-400">
+          No datasets yet. Press 👍 under a good answer in a chat (it goes into &quot;My good answers&quot;), or make one below and upload a file.
+        </p>
+      )}
+      {GROUPS.map((g) => {
+        const inGroup = list.filter((d) => (d.origin?.group ?? GROUP_OF[d.kind]) === g.key);
+        if (!inGroup.length) return null;
+        return (
+          <div key={g.key} className="space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{g.label}</div>
+            <div className="flex flex-wrap gap-2">
+              {inGroup.map((d) => (
+                <button
+                  key={d.id}
+                  onClick={() => setOpen(open === d.id ? null : d.id)}
+                  className={`max-w-full rounded-lg border px-3 py-1.5 text-left text-sm sm:max-w-xs ${open === d.id ? 'border-indigo-500 bg-indigo-500/15' : 'border-[#30363d] bg-[#0d1117] hover:border-slate-500'}`}
+                >
+                  <div className="flex items-center gap-1.5 font-medium">
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${d.origin ? (d.origin.ready ? 'bg-emerald-400' : 'bg-amber-400') : 'bg-slate-600'}`} />
+                    <span className="truncate">{d.name}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {d.items} ready{d.pending ? ` · ${d.pending} waiting for review` : ''}
+                    {d.origin?.lastAt ? ` · last added ${d.origin.lastAt.slice(0, 10)}` : ''}
+                  </div>
+                  {d.origin?.from[0] && <div className="truncate text-[11px] text-slate-500">{d.origin.from[0]}</div>}
+                </button>
+              ))}
             </div>
-          </button>
-        ))}
-        <div className="flex items-center gap-1 rounded-lg border border-dashed border-[#30363d] px-2 py-1">
+          </div>
+        );
+      })}
+      <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg border border-dashed border-[#30363d] px-2 py-1">
           <input className="input w-40 py-1 text-xs" placeholder="New dataset name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && create()} />
           <Select className="input w-auto py-1 text-xs" value={kind} onChange={(e) => setKind(e.target.value as DatasetKind)}>
             {(Object.keys(KIND_LABEL) as DatasetKind[]).map((k) => (
@@ -136,6 +178,7 @@ export function DatasetsPanel() {
               </button>
             </span>
           </div>
+          {current.origin && <OriginBox dataset={current} origin={current.origin} onTrain={onTrain} />}
           {current.kind === 'text' && hf && <HfImport key={current.id} dataset={current} onChanged={() => (load(), loadItems(current.id))} />}
           {current.kind === 'text' && (
             <div className="grid gap-2 md:grid-cols-[1fr_1fr_auto]">
@@ -196,6 +239,41 @@ export function DatasetsPanel() {
             ))}
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+/** R185: where the examples come from, what the dataset is for, what is missing, and the button to train with it. */
+function OriginBox({ dataset, origin, onTrain }: { dataset: Dataset; origin: DatasetOrigin; onTrain?: (where: DatasetOrigin['trainIn'], datasetId: string) => void }) {
+  return (
+    <div className="space-y-1 rounded-md border border-[#30363d] bg-[#161b22] p-2 text-xs">
+      <div className="text-slate-400">Where the examples come from</div>
+      {origin.from.length ? (
+        <ul className="list-disc space-y-0.5 pl-4 text-slate-200">
+          {origin.from.map((f) => (
+            <li key={f} className="break-words">
+              {f}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-slate-500">Nothing has been added yet.</p>
+      )}
+      <div className="text-slate-400">
+        {dataset.items} ready{dataset.pending ? `, ${dataset.pending} waiting for review` : ''}
+        {origin.lastAt ? ` · last added ${origin.lastAt.slice(0, 16)} UTC` : ''}
+      </div>
+      <div>
+        <span className="text-slate-400">Good for: </span>
+        {origin.uses}
+      </div>
+      {origin.note && <p className="rounded bg-indigo-950/40 p-1.5 text-indigo-100/90">{origin.note}</p>}
+      {origin.missing && <p className="text-amber-300">{origin.missing}</p>}
+      {onTrain && (
+        <button className={origin.ready ? 'btn px-3 py-1 text-xs' : 'btn-ghost px-3 py-1 text-xs'} onClick={() => onTrain(origin.trainIn, dataset.id)}>
+          {TRAIN_LABEL[origin.trainIn]}
+        </button>
       )}
     </div>
   );

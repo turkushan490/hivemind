@@ -5,6 +5,8 @@ import { api } from '../api';
 import { toast } from '../notify';
 import { useStored } from '../stored';
 import { BuildAI } from './BuildAI';
+import { CompareModels } from './CompareModels';
+import type { LabFocus } from './LabPage';
 
 /**
  * Lab → Build an AI (BuildAI.tsx) on top; below it the older one-dataset form (picture LoRAs, decision models),
@@ -63,8 +65,10 @@ function LossLine({ losses }: { losses: { step: number; loss: number }[] }) {
   );
 }
 
-export function NewModel({ active, providers, onDatasets }: { active: boolean; providers: ProviderInfo[]; onDatasets: () => void }) {
+export function NewModel({ active, providers, onDatasets, focus }: { active: boolean; providers: ProviderInfo[]; onDatasets: () => void; focus?: LabFocus }) {
   const [info, setInfo] = useState<TrainOverview | null>(null);
+  // R185: "Train with this" from Datasets: a text dataset is ticked in Build an AI; others open the one-dataset form.
+  const [advanced, setAdvanced] = useState(false);
   const [base, setBase] = useStored('lab.train.base', 'unsloth/Qwen3.5-2B');
   // The name follows the dataset (my-dataset:20261029) until you type your own.
   const [name, setName] = useState('');
@@ -111,6 +115,12 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
       .catch(() => {});
   };
   const running = info?.jobs.find((j) => ACTIVE.has(j.state));
+  const focusKind = focus && datasets.find((d) => d.id === focus.datasetId)?.kind;
+  useEffect(() => {
+    if (!focus || !focusKind || focusKind === 'text') return;
+    setDatasetId(focus.datasetId);
+    setAdvanced(true);
+  }, [focus?.n, focusKind]);
   useEffect(() => {
     if (!active) return;
     load();
@@ -288,8 +298,8 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
       <div className="space-y-4">
-      <BuildAI active={active} onStarted={load} />
-      <details className="card space-y-5">
+      <BuildAI active={active} onStarted={load} focus={focus} />
+      <details className="card space-y-5" open={advanced} onToggle={(e) => setAdvanced(e.currentTarget.open)}>
         <summary className="cursor-pointer text-sm text-slate-300">From one dataset: a picture LoRA, a decision model, or a dataset you made by hand</summary>
         <div>
           <h3 className="font-semibold">Make a new model</h3>
@@ -596,8 +606,9 @@ export function NewModel({ active, providers, onDatasets }: { active: boolean; p
                       ? `In ComfyUI as ${j.lora ?? j.name}: pick it as the LoRA in an Image block.`
                       : j.kind === 'decision'
                         ? `In Ollama as ${j.name}: pick it under "Ollama decision models" in a Decide block.`
-                        : `In Ollama as ${j.name}: pick it in chat or any block. Compare it with the original in Models → Model test.`}
+                        : `In Ollama as ${j.name}: a new model in your list (your other models did not change). Pick it in chat or any block.`}
                   </span>
+                  {j.kind !== 'image' && j.kind !== 'decision' && j.backend === 'local' && <CompareModels jobId={j.id} />}
                   {j.publishedUrl ? (
                     <a className="text-indigo-300 hover:text-indigo-200" href={j.publishedUrl} target="_blank" rel="noreferrer">
                       On Hugging Face ↗

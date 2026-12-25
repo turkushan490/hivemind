@@ -11,6 +11,7 @@ import { deviceOf, withSpeaker } from '../services/voiceId.js';
 import { speakerRoutes } from './speakers.js';
 import { listPiperVoices } from '../services/piper.js';
 import { piperVoiceRoutes } from './piperVoices.js';
+import { voiceLabRoutes } from './voiceLab.js';
 
 const MAX_AUDIO = 25 * 1024 * 1024;
 const MAX_SPEAK = 4096;
@@ -136,4 +137,6 @@ export function voiceRoutes(app: FastifyInstance) {
   speakerRoutes(app, MAX_AUDIO);
   // Piper voices on the CPU and their training (Lab → Voices).
   piperVoiceRoutes(app);
+  // Lab → Voices: make a cloned voice without a workflow (R183).
+  voiceLabRoutes(app, MAX_AUDIO);
 }

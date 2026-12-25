@@ -140,11 +140,12 @@ RUN ( /opt/unsloth-venv/bin/python -m venv /opt/piper-train-venv \
    && SP_NEW=$(/opt/piper-train-venv/bin/python -c 'import site; print(site.getsitepackages()[0])') \
    && echo "$SP_BASE" > "$SP_NEW/zz-training-stack.pth" \
    && git clone --depth 1 --branch "${PIPER_TRAIN_REF}" https://github.com/OHF-Voice/piper1-gpl.git /opt/piper-train-src \
-   && cd /opt/piper-train-src \
-   && /opt/piper-train-venv/bin/pip install --no-cache-dir --quiet -e '.[train]' \
-   && PATH=/opt/piper-train-venv/bin:$PATH ./build_monotonic_align.sh \
-   && /opt/piper-train-venv/bin/python setup.py build_ext --inplace \
-   && /opt/piper-train-venv/bin/python -c 'import torch, lightning, piper.train; print("piper training ok", lightning.__version__, "torch", torch.__version__)' ) \
+   && /opt/piper-train-venv/bin/pip install --no-cache-dir --quiet --ignore-installed 'setuptools<81' 'cython>=3,<4' \
+   && /opt/piper-train-venv/bin/pip install --no-cache-dir --quiet '/opt/piper-train-src[train]' \
+   && cd "$SP_NEW/piper_tts/train/vits/monotonic_align" && mkdir -p monotonic_align \
+   && cp "$(find /opt/piper-train-src/src -name core.pyx | head -1)" /tmp/core.pyx && cp /tmp/core.pyx core.pyx \
+   && /opt/piper-train-venv/bin/python -m Cython.Build.Cythonize -i core.pyx && mv core*.so monotonic_align/ && cd / \
+   && /opt/piper-train-venv/bin/python -c 'import torch, lightning, piper.train; from piper_tts.train.vits.monotonic_align import maximum_path; m = torch.ones(1, 4, 3); assert int(maximum_path(m, m).sum()) == 4; print("piper training ok", lightning.__version__, "torch", torch.__version__)' ) \
  || (rm -rf /opt/piper-train-venv /opt/piper-train-src && echo 'piper training: NOT installed in this image')
 # The Shell block's sandbox (HiveBot H18): build and run code, make Windows .exe files without Windows. Go and the .NET 8
 # SDK cross-build for Windows, Wine (64-bit) + Xvfb start an .exe headless, PowerShell 7 for pwsh scripts.

@@ -6,7 +6,7 @@ import { requireUser } from './auth.js';
 import { isFullAdmin } from '../events/runs.js';
 import { onQueueJump } from '../engine/run.js';
 import { gpuPriorityFromSettings } from '../agent/chatModelSettings.js';
-import { CLASS_PRIORITY, activeTalk, gpuDecisions, gpuPrioritySettings, noteDecision, pausedNote, setGpuDecisionSink, setGpuPrioritySource } from '../services/gpuPriority.js';
+import { CLASS_PRIORITY, activeTalk, setVoiceRelease, gpuDecisions, gpuPrioritySettings, noteDecision, pausedNote, setGpuDecisionSink, setGpuPrioritySource } from '../services/gpuPriority.js';
 
 let started = false;
 
@@ -15,6 +15,8 @@ export function startGpuPriority() {
   if (started) return;
   started = true;
   setGpuPrioritySource(gpuPriorityFromSettings);
+  // R188b: the voice engine (Whisper / speech) is conversation while talking and gives its memory back when idle.
+  setVoiceRelease(async (bytes) => (await import('../services/voiceTraining.js')).releaseVoiceGpu(bytes));
   setGpuDecisionSink((text) => void import('../errors.js').then(({ logError }) => logError({ source: 'provider', message: `GPU priority: ${text}` })).catch(() => {}));
   onQueueJump((went, held) => {
     // Only a conversation going ahead is worth a line; other priority order is the normal queue.

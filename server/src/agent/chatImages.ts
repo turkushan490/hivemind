@@ -2,6 +2,8 @@
 // diffusion model (unet + text encoder + VAE) — each with the workflow of its family. With a reference picture (the one
 // the user sent) FLUX.2 Klein keeps that character and changes only what the prompt asks (pose, place, …).
 // One job per prompt, each with its own seed, under the GPU host lock like every other local GPU job.
+import { makeRoomForComfy } from '../services/comfyRoom.js';
+import { talkActive } from '../services/gpuPriority.js';
 import { randomInt } from 'node:crypto';
 import type { ChatModelSettings } from '@hivemind/shared';
 import { db } from '../db/index.js';
@@ -12,6 +14,8 @@ import { writeUnique } from '../services/files.js';
 import { allowedFor } from '../services/access.js';
 import { txt2imgWorkflow } from '../providers/comfyui.js';
 import { familyOf, matchLoras, type LoraEntry } from './picturePlan.js';
+/** R188b: room a picture job asks for on ComfyUI's card (an SDXL / FLUX.2 Klein render). */
+const PICTURE_ROOM = 8 * 1024 ** 3;
 
 export type ImageSettings = ChatModelSettings['images'];
 
@@ -329,7 +333,10 @@ export async function makeImages(o: {
       clearInterval(lockTick);
       const lockMs = Date.now() - lockAsked;
       if (lockMs >= 1000) o.onStatus(`⏱ waited ${secs(lockMs)} for the GPU lock${holder ? ` (held by ${holder})` : ''}`);
-      if (!o.shareGpu) {
+      // R188b: room on ComfyUI's own card first (idle models, models that fit on the other card); while somebody talks,
+      // the chat models are not all unloaded for pictures (background work never pushes out a conversation).
+      for (const n of await makeRoomForComfy(o.user.id, PICTURE_ROOM, 'background', { comfyProviderId: o.settings.providerId, job: 'the pictures' }).catch(() => [])) o.onStatus(n);
+      if (!o.shareGpu && !talkActive()) {
         const f0 = Date.now();
         await gpuFreerFor(o.user)(provider.hostKey, o.settings.providerId).catch(() => {});
         if (Date.now() - f0 >= 500) o.onStatus(`⏱ freed the GPU for ComfyUI (unloaded the chat models) in ${secs(Date.now() - f0)}`);

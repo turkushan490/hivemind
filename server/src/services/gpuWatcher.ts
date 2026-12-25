@@ -9,7 +9,7 @@
 
 import type { LoadedModel } from '@hivemind/shared';
 import { useAs } from './modelUse.js';
-import { idleSweep, modelCallStarted } from './gpuPriority.js';
+import { clearFellToCpu, idleSweep, isFellToCpu, modelCallStarted } from './gpuPriority.js';
 
 const key = (base: string, model: string) => `${base}|${model}`;
 const inflight = new Map<string, number>();
@@ -115,8 +115,10 @@ const OFF_MAIN = 1024 ** 3;
  * A model partly on the CPU, or mostly on the other GPU, that would now fit fully on the main GPU (pure, for the
  * tests). A model fully on the CPU (embeddings, the CPU fallback) is left alone; one too big for the main GPU too.
  */
-export function movable(m: LoadedModel, g: MainGpu): { cpuPct: number; onOther: number } | undefined {
-  if (!(m.sizeBytes > 0) || !(m.vramBytes > 0)) return undefined;
+export function movable(m: LoadedModel, g: MainGpu, belongsOnCard = false): { cpuPct: number; onOther: number } | undefined {
+  // R188b: fully on the processor is left alone (embeddings, desk models, the owner's choice), unless it landed there
+  // only because every card was full (belongsOnCard): then it moves too.
+  if (!(m.sizeBytes > 0) || (!(m.vramBytes > 0) && !belongsOnCard)) return undefined;
   const p = placement(m, g);
   if (fullyOnMain(m, p)) return undefined;
   if (m.sizeBytes + MOVE_MARGIN > g.free + p.onMain) return undefined;
@@ -166,7 +168,7 @@ async function checkTarget(t: WatchTarget, deps: WatcherDeps): Promise<string | 
   const g = await t.gpu().catch(() => undefined);
   if (!g || typeof g.free !== 'number') return undefined;
   for (const m of loaded) {
-    const fit = movable(m, g);
+    const fit = movable(m, g, isFellToCpu(t.base, m.model));
     if (!fit) continue;
     const k = key(t.base, m.model);
     if ((failedAt.get(k) ?? 0) > Date.now() - RETRY_MS) continue;
@@ -215,6 +217,7 @@ async function move(t: WatchTarget, m: LoadedModel, k: string, fit: { cpuPct: nu
       const note = `🚀 GPU free again — moved ${name} fully onto the ${where} (was ${was})`;
       notes.set(k, note);
       failedAt.delete(k);
+      clearFellToCpu(t.base, m.model);
       deps.log(`GPU watcher: moved ${m.model} fully onto the ${where} (was ${was}, ${gb(m.sizeBytes)})`);
       return note;
     }

@@ -109,6 +109,18 @@ describe('R188b: a full card is never straight to the processor', () => {
   }, 15_000);
 });
 
+describe('R188b: the GPU watcher moves a model that is fully on the processor only because the cards were full', () => {
+  it('fully on the processor: left alone, unless it belongs on a card', async () => {
+    const { movable } = await import('../src/services/gpuWatcher.js');
+    const m = { model: 'talk:8b', sizeBytes: 6 * GB, vramBytes: 0 };
+    const g = { free: 15 * GB, total: 16 * GB };
+    expect(movable(m, g)).toBeUndefined();
+    expect(movable(m, g, true)).toEqual({ cpuPct: 100, onOther: 0 });
+    // Does not fit on the card now: stays.
+    expect(movable(m, { free: 2 * GB, total: 16 * GB }, true)).toBeUndefined();
+  });
+});
+
 describe('retryOnGpu (fakes)', () => {
   const ok = () => new Response('{}');
   const full = () => new Response(JSON.stringify({ error: OOM }), { status: 500 });

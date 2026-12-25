@@ -63,6 +63,29 @@ Ollama, ComfyUI and Colibri on the same machine take turns on the GPU. Every run
 - The API takes `"hivemind_vars": {"priority": 10}` or `"priority": 10` on `/api/runs`.
 - **Activity** shows what runs and what waits.
 
+### Who gets the graphics card
+
+HiveMind decides this for you, in this order:
+
+1. **A conversation**: HiveBot talk, spoken questions.
+2. **A chat** you are using.
+3. **Background chat work**: long agent jobs, pictures, 3D.
+4. **Workflows and schedules** (priority 100, or the number you set).
+5. **Training and tests** at night.
+
+A priority you set yourself on a workflow always wins.
+
+When you start talking and the card is busy:
+
+- **Background work is never stopped or lost.** An agent job finishes the model call it is on. Your talk goes next, then the job carries on. A ComfyUI picture that is rendering finishes first.
+- **Unused models make room.** HiveMind unloads models that have no call running. The order is: the talk model of a conversation that ended, then models unused for a few minutes (oldest first), then the rest. Desk models and CPU models stay loaded.
+- **Nothing moves while nobody needs the room.** An unused model stays loaded, so the next answer is fast. HiveMind only unloads it when another job waits for that card, or when a model there is running partly on the CPU.
+- **No back and forth.** A model is not moved again within 90 seconds. A desk model that a workflow keeps loaded for 24 hours does not come straight back while others wait.
+
+A conversation ends after about 75 seconds without a message. When it has ended, its model is the first to go if background work needs the room.
+
+Turn this on or off in **Settings → Chat → Who gets the graphics card**. You can also set how many minutes count as "unused" (default 3). The last 20 decisions are listed there and on **Activity**, for example "Unloaded qwen3.5:4b: unused for 3 min, needed for your talk with Jarvis".
+
 ## See what is loaded
 
 The header shows which Ollama models are in RAM/VRAM. Click to **unload** one or all of them and free the GPU.

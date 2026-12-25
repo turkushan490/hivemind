@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
 import { PausePanel } from '../components/PausePanel';
+import { GpuDecisions } from '../components/GpuPriority';
 
 /** sqlite's datetime('now') is UTC without a zone marker. */
 const parseDb = (s: string) => Date.parse(s.replace(' ', 'T') + 'Z');
@@ -174,6 +175,8 @@ export function ActivityPage({
           </div>
         ))}
       </section>
+
+      <GpuDecisions hideWhenEmpty boxed />
 
       <section className="space-y-2">
         <div className="flex flex-wrap items-center gap-3">

@@ -76,4 +76,15 @@ describe('more agent tools', () => {
     expect(asked).toEqual(['1:what colour is the cat?']);
     await expect(t('look_at').run({ project: 'p', path: 'game.js', question: 'x' }, sig)).rejects.toThrow(/pictures/);
   });
+
+  it("looks at a screenshot in the chat's own files by name; a wrong number names those files; another chat's stay closed", async () => {
+    const { saveInChatFolder } = await import('../src/services/chatFolder.js'); const { db } = await import('../src/db/index.js'); db.prepare("INSERT OR IGNORE INTO users (id, username, password_hash) VALUES ('u1', 'u1-more', 'x')").run();
+    const mine = saveInChatFolder(user.id, { id: 'chatshots1', lock: 'locked' }, 'browser-example.com.jpg', Buffer.from([1]));
+    const other = saveInChatFolder(user.id, { id: 'chatshots2', lock: 'locked' }, 'secret.jpg', Buffer.from([2]));
+    const t = tools({ chatId: 'chatshots1', lookAt: async (imgs) => `saw ${imgs[0][0]}` });
+    expect((await t('look_at').run({ path: 'browser-example.com.jpg', question: 'x' }, sig)).text).toBe('saw 1');
+    expect((await t('look_at').run({ path: mine, question: 'x' }, sig)).text).toBe('saw 1');
+    await expect(t('look_at').run({ picture: 2, question: 'x' }, sig)).rejects.toThrow(/browser-example\.com\.jpg/);
+    await expect(t('look_at').run({ path: other, question: 'x' }, sig)).rejects.toThrow();
+  });
 });

@@ -7,6 +7,7 @@ import type { User } from '../api/auth.js';
 import { readOwnFile } from '../services/files.js';
 import { isOutside, isTextPath, projectTree, readProjectFile, readProjectText } from '../services/projects.js';
 import type { AgentTool, ChatPicture } from './chatAgent.js';
+import { listChatFolder } from '../services/chatFolder.js';
 
 type ProjectRow = { id: string; name: string };
 
@@ -107,6 +108,8 @@ export function pageText(html: string): { title: string; text: string } {
 
 export function moreTools(o: {
   user: User;
+  /** The chat whose own files look_at may read. */
+  chatId?: string;
   chatPictures: ChatPicture[];
   project: (v: unknown) => ProjectRow;
   /** A vision model looks at pictures and answers a question about them (on the GPU, never the cloud). */
@@ -214,10 +217,12 @@ export function moreTools(o: {
   ];
   if (o.lookAt) {
     const lookAt = o.lookAt;
+    /** Image files in this chat's own folder (screenshots of pages, uploads). */
+    const chatImages = () => (o.chatId ? listChatFolder(o.chatId).map((f) => f.path).filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f)) : []);
     tools.push({
       def: fn(
         'look_at',
-        'Look at a picture yourself and get an answer about it: a picture made in this chat (picture = its number) or an image file in a project (project + path). Ask a concrete question ("is the cat orange?", "what is wrong with this sprite?").',
+        'Look at a picture yourself and get an answer about it: a picture made in this chat (picture = its number), a screenshot or picture in the own files of this chat (path = its name or chats/… path), or an image file in a project (project + path). Ask a concrete question ("is the cat orange?", "what is wrong with this sprite?").',
         { question: { type: 'string' }, picture: { type: 'number' }, project: PROJECT, path: { type: 'string' } },
         ['question'],
       ),
@@ -227,12 +232,16 @@ export function moreTools(o: {
         let img: Buffer;
         if (a.picture !== undefined && a.picture !== null && a.picture !== '') {
           const pic = o.chatPictures.find((x) => x.n === Number(a.picture));
-          if (!pic) throw new Error(`There is no picture ${String(a.picture)}: this chat has ${o.chatPictures.length}`);
+          if (!pic) {
+            const files = chatImages();
+            throw new Error(`There is no picture ${String(a.picture)}: this chat made ${o.chatPictures.length}.${files.length ? ` Pictures and screenshots in the chat's own files (use path): ${files.slice(0, 12).join(', ')}` : ''}`);
+          }
           img = readOwnFile(o.user, pic.path, { run: true });
         } else {
           const path = str(a.path, 'the picture number or the image path');
           if (!/\.(png|jpe?g|webp|gif)$/i.test(path)) throw new Error('Only png, jpg, webp or gif pictures');
-          img = readProjectFile(own(a.project), path);
+          const mine = chatImages().find((f) => f === path || f.split('/').pop() === path.split('/').pop());
+          img = mine && (!a.project || path.startsWith('chats/') || String(a.project).startsWith('chats/')) ? readOwnFile(o.user, mine, { run: true }) : readProjectFile(own(a.project), path);
         }
         return { text: await lookAt([img], q, signal) };
       },

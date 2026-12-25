@@ -277,7 +277,14 @@ def whisper_class():
     except ImportError:
         import types
 
+        # Only while faster_whisper is imported: a stand-in that stays makes transformers fail later (voice cloning:
+        # "av.__spec__ is None").
         sys.modules["av"] = types.ModuleType("av")
+        try:
+            from faster_whisper import WhisperModel
+        finally:
+            sys.modules.pop("av", None)
+        return WhisperModel
     from faster_whisper import WhisperModel
 
     return WhisperModel

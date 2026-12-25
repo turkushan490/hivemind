@@ -122,6 +122,8 @@ export interface NodeServices {
     ): Promise<{ character: string; dataset: string; added: number; skipped: number; failed: number; clips: number; minutes: number }>;
     clone(dataset: string, name: string, count: number): { id: string; refs: { text: string }[]; minutes: number };
     speak(text: string, voice: string): Promise<{ file: OutputFile; note?: string }>;
+    /** R178: starts a Piper voice training job (Lab → Voices); returns at once. */
+    train?(voice: string, files: string[]): Promise<{ id: string; voice: string; state: string }>;
   };
   /** Skills (Settings → Skills): your own and the shared ones, by name. */
   skills?: {

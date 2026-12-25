@@ -42,6 +42,24 @@ The response is server-sent events in OpenAI's chunk format, ending with `data: 
 - **Several blocks feed it** (a join, or Router branches): the full answer arrives as one chunk at the end, because it is only known then.
 - **Long waits:** while the canvas works (for example while models load), comment lines (`: working`) keep the connection open.
 
+### Speech while the answer streams (`hivemind_speak`)
+
+Add `"hivemind_speak": {"voice": "jarvis"}` to a streamed call (canvas or single model) and the stream also carries the answer as audio, one sentence at a time. The value may be `true` (the default voice), a voice name (`"piper:jarvis"`, `"clone:jarvis"`, `"bm_george"`, a name from Voices for apps), or `{"voice", "format": "wav"|"mp3", "speed": 0.25–4}`. It needs `"stream": true` (otherwise 400). Clients that don't send it see no change.
+
+The audio comes as extra `data:` lines between the text chunks (OpenAI clients skip them):
+
+```json
+{"type": "audio", "seq": 0, "text": "Hello there.", "format": "wav", "mime": "audio/wav", "ms": 210, "audio_base64": "UklGR…"}
+{"type": "audio_error", "seq": 1, "text": "…", "error": "…"}
+{"type": "audio_done", "count": 2, "failed": 1}
+```
+
+- `seq` counts up in order; play the clips in `seq` order. The text is never held back for the audio.
+- A sentence that fails gives `audio_error` and the rest still comes. When no voice is set up at all, the first sentence says so and the rest is skipped.
+- The first sentence is cut early (at a comma, after about 100 characters) so the first audio starts quickly. Code blocks are not spoken.
+- After the text is done, the last audio follows (with `: speaking` keep-alive lines), then `audio_done` and `[DONE]`. When the client leaves, speaking stops at once.
+- A canvas's Say now lines (`{"type": "say"}`) are spoken too, in their place.
+
 ### Errors
 
 Errors use OpenAI's shape, `{"error": {"message", "type", "code"}}`:

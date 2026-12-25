@@ -4,13 +4,14 @@ import { api } from '../api';
 import { useStored } from '../stored';
 import { DatasetsPanel } from './DatasetsPanel';
 import { NewModel } from './NewModel';
+import { VoicesPanel } from './VoicesPanel';
 
 /**
  * The Training Lab: datasets and new models made from them. Simulating, reviewing and scoring D&D games is done by
  * DungeonMind itself; it fills its datasets and starts training here over the API.
  */
 
-const TABS = { train: 'Build an AI', data: 'Datasets' } as const;
+const TABS = { train: 'Build an AI', data: 'Datasets', voices: 'Voices' } as const;
 type LabTab = keyof typeof TABS;
 
 export function LabPage({ active }: { active: boolean }) {
@@ -37,6 +38,7 @@ export function LabPage({ active }: { active: boolean }) {
         </nav>
       </div>
       <div hidden={tab !== 'data'}>{tab === 'data' && <DatasetsPanel />}</div>
+      <div hidden={tab !== 'voices'}>{tab === 'voices' && <VoicesPanel providers={providers} />}</div>
       <div hidden={tab !== 'train'}>{tab === 'train' && <NewModel active={active} providers={providers} onDatasets={() => setTab('data')} />}</div>
     </div>
   );

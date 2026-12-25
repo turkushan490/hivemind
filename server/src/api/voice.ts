@@ -9,6 +9,8 @@ import { deleteWhisperModel, downloadWhisperModel, WHISPER_MODELS, whisperStatus
 import { deleteFastWhisperModel, downloadFastWhisperModel, FAST_WHISPER_MODELS, fastWhisperStatus } from '../services/fastWhisper.js';
 import { deviceOf, withSpeaker } from '../services/voiceId.js';
 import { speakerRoutes } from './speakers.js';
+import { listPiperVoices } from '../services/piper.js';
+import { piperVoiceRoutes } from './piperVoices.js';
 
 const MAX_AUDIO = 25 * 1024 * 1024;
 const MAX_SPEAK = 4096;
@@ -19,10 +21,11 @@ export function voiceRoutes(app: FastifyInstance) {
 
   app.get('/api/settings/voice', { preHandler: requireUser }, async () => ({ ...voiceSettings(), voiceEngine: { available: voiceEngineAvailable(), ...voiceEngineSettings() } }));
 
-  /** Every voice there is: the built-in ones (Kokoro) and the cloned ones (Voice trainer). */
+  /** Every voice there is: the built-in ones (Kokoro), the cloned ones (Voice trainer) and the Piper ones (CPU). */
   app.get('/api/voice/voices', { preHandler: requireUser }, async () => ({
     builtin: kokoroAvailable() ? KOKORO_VOICES.map((id) => ({ id, engine: 'kokoro' })) : [],
     cloned: listClonedVoices(),
+    piper: listPiperVoices().map(({ id, name, created, minutes, quality }) => ({ id, name, created, minutes: minutes ?? null, quality: quality ?? null })),
   }));
 
   /** Settings → Voice → Voice engine (on/off, CPU or GPU when free, keep loaded). */
@@ -131,4 +134,6 @@ export function voiceRoutes(app: FastifyInstance) {
 
   // Voice ID: learning, forgetting, the check, its settings and the quick transcription for interrupting (R174).
   speakerRoutes(app, MAX_AUDIO);
+  // Piper voices on the CPU and their training (Lab → Voices).
+  piperVoiceRoutes(app);
 }

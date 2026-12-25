@@ -98,6 +98,7 @@ export const BLOCKS: Record<NodeType, string> = {
   audioPrep: 'VOICE: cuts the recordings attached to the question (mp3/mp4/wav/m4a) into clean 3-15 s clips. The character comes from {{vars.character}} or the question. Only for training a voice.',
   voiceDataset: 'VOICE: after Audio prep: writes down what is said in each clip and keeps them in the voice "dataset" (default hivebot-voice-{{vars.character}}).',
   voiceClone: 'VOICE: after Voice dataset: builds the voice "voice" (default clone:{{vars.character}}) from the best "count" (3) clips.',
+  voiceTrain: 'VOICE (not tested yet, admins, off unless switched on): starts training a Piper voice "voice" (default {{vars.character}}) from the attached recordings (+ "folder"); returns the job id at once.',
   speak: 'VOICE: says "prompt" (one sentence per line) or the text wired in, in "voice" (a built-in voice like bm_george, or clone:<name>), as audio files in the run.',
   checkPicture: `PICTURES: checks ALL pictures wired in (the Image block's hm-file links) in one batch inside HiveMind (CLIP + Danbooru tags + caption, uncensored): optional "prompt" = what they must show, "folder" = reference picture paths (one per line); answers a score and verdict per picture.`,
 };

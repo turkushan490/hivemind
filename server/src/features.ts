@@ -63,4 +63,9 @@ export const FEATURES: readonly string[] = [
   // The local Picture check (OpenCLIP + WD14 tags + JoyCaption, in one batch): the block Check picture, the chat's
   // find_references / batched check_picture, and POST /api/picture-check.
   'checkPicture',
+  // R178: hivemind_speak on streamed /v1 answers (audio per sentence), Piper voices ("piper:<name>") and the
+  // Voice training block (Piper; off until Lab → Voices → "Piper training (not tested yet)").
+  'hivemindSpeak',
+  'piperVoices',
+  'voiceTrain',
 ];

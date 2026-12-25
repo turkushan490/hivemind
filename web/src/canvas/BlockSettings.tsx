@@ -656,6 +656,22 @@ function KindSettings(p: Props) {
           </label>
         </div>
       );
+    case 'voiceTrain':
+      return (
+        <div className="space-y-2">
+          <p className="text-xs text-amber-300">Not tested yet: it works only when Lab → Voices → &quot;Piper training (not tested yet)&quot; is on. Only use recordings you have permission for.</p>
+          <label className="block space-y-1">
+            <Label>Voice name</Label>
+            <input className="input" placeholder="{{vars.character}}" value={p.config.voice ?? ''} onChange={(e) => p.onChange({ voice: e.target.value || undefined })} />
+            <span className="text-xs text-slate-500">Becomes piper:&lt;name&gt;. Lowercase letters, digits, - and _.</span>
+          </label>
+          <label className="block space-y-1">
+            <Label>Also every recording in this Files folder (optional)</Label>
+            <input className="input" placeholder="uploads/jarvis" value={p.config.folder ?? ''} onChange={(e) => p.onChange({ folder: e.target.value || undefined })} />
+          </label>
+          <span className="text-xs text-slate-500">The block starts the training and goes on; Lab → Voices shows how far it is.</span>
+        </div>
+      );
     case 'checkPicture':
       return (
         <div className="space-y-2">

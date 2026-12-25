@@ -23,6 +23,7 @@ import { recallBlock } from '../services/recallBlock.js';
 import { isUnlocked } from '../services/unlock.js';
 import { beginWork } from '../services/workTracker.js';
 import { useFromHere } from '../services/modelUse.js';
+import { liveSpeechFor, speakRequestOf, type LiveSpeech, type SpeakRequest } from '../services/liveSpeech.js';
 
 
 /** Bearer API token (or the web session), answered in OpenAI's error format. */
@@ -120,6 +121,15 @@ export function v1Routes(app: FastifyInstance) {
     reply.raw.once('close', endWork);
     const body = (req.body ?? {}) as { model?: string; messages?: unknown; stream?: boolean; hivemind_vars?: unknown };
     if (!body.model) return reply.code(400).send(apiError('"model" is required: the id or name of a saved canvas (see GET /v1/models)'));
+    // V2: hivemind_speak {voice}: audio per sentence next to the streamed text (services/liveSpeech.ts).
+    let speakReq: SpeakRequest | undefined;
+    try {
+      speakReq = speakRequestOf((req.body as { hivemind_speak?: unknown }).hivemind_speak);
+    } catch (err) {
+      return reply.code(400).send(apiError((err as Error).message));
+    }
+    if (speakReq && !body.stream) return reply.code(400).send(apiError('"hivemind_speak" needs "stream": true (the audio comes as events in the stream)'));
+    const speech = liveSpeechFor(reply.raw, speakReq, req.user!.id);
     // GPU priority: hivemind_vars.priority (1 = first … 200). T3 Code is pinned at 100; HiveBot (robot token) wins by
     // default; a background job defaults to the back of the queue (200) so a spoken question always goes ahead (H8).
     const hvMeta = body.hivemind_vars as { priority?: unknown; background?: unknown } | undefined;
@@ -133,7 +143,7 @@ export function v1Routes(app: FastifyInstance) {
       const row = usableRow(req.user!, single.providerId);
       if (!row?.enabled) return reply.code(404).send(apiError(`No model "${body.model}". GET /v1/models lists them.`, 'invalid_request_error', 'model_not_found'));
       const provider = await resolverFor(req.user!)(single.providerId);
-      return callApiModel(req, reply, { user: req.user!, id: body.model, ...single, provider, freeGpu: gpuFreerFor(req.user!), body: req.body as Record<string, unknown>, priority });
+      return callApiModel(req, reply, { user: req.user!, id: body.model, ...single, provider, freeGpu: gpuFreerFor(req.user!), body: req.body as Record<string, unknown>, priority, speech });
     }
     let question: string;
     let vars: Record<string, string>;
@@ -162,13 +172,13 @@ export function v1Routes(app: FastifyInstance) {
       if (!vars.character || vars.character === 'auto') {
         picked = pickCharacter(session, question, rulesFor(req.user!.id), { robot });
         // Noise or the TV: nothing runs; the client stays quiet.
-        if (picked.skip) return quick(reply, body, { content: '', hivemind: { skip: picked.skip, question: picked.question } });
+        if (picked.skip) return quick(reply, body, { content: '', hivemind: { skip: picked.skip, question: picked.question } }, speech);
         vars.character = picked.character!;
         if (picked.need && !vars.need) vars.need = picked.need;
         question = picked.question;
         if (picked.answer) {
           recordTurn(session, picked.character, question, picked.answer);
-          return quick(reply, body, { content: picked.answer, hivemind: { character: picked.character, question } });
+          return quick(reply, body, { content: picked.answer, hivemind: { character: picked.character, question } }, speech);
         }
       }
       // The session's conversation (R173: its HiveBot chat) when the client sends none (old robots send their own history: that one wins).
@@ -331,7 +341,10 @@ export function v1Routes(app: FastifyInstance) {
       replied = true;
       finished = true; // the run (and its tail) keeps going server-side — don't cancel it when the stream closes.
       const rest = liveText.finish(final);
-      if (rest) send(chunk(runId, model, { content: rest }));
+      if (rest) {
+        send(chunk(runId, model, { content: rest }));
+        speech?.push(rest);
+      }
       if (session) recordTurn(session, vars.character, question, final);
       const st = statsOf(events);
       const ans = liveId ? st.find((s) => s.node === labelOf(liveId)) : st.at(-1);
@@ -347,7 +360,10 @@ export function v1Routes(app: FastifyInstance) {
           events.push(ev);
           if (ev.type === 'error' && ev.error) errors.push(ev.error);
           // A sayNow block: a short line to speak right away (H12).
-          if (ev.type === 'say' && ev.text) send({ type: 'say', text: ev.text });
+          if (ev.type === 'say' && ev.text) {
+            send({ type: 'say', text: ev.text });
+            speech?.say(ev.text);
+          }
           // hivemind_vars.progress: which block works now, the route a router picked, and what each AI block measured.
           if (progress && ev.type === 'node_start' && ev.nodeType !== 'input' && ev.nodeType !== 'output') send({ type: 'progress', node: labelOf(ev.nodeId) });
           if (progress && ev.type === 'node_progress' && ev.decision?.route) send({ type: 'route', label: ev.decision.route });
@@ -358,7 +374,10 @@ export function v1Routes(app: FastifyInstance) {
           }
           if (ev.type === 'token' && ev.nodeId === live && ev.text) {
             const out = liveText.push(ev.text);
-            if (out) send(chunk(runId, model, { content: out }));
+            if (out) {
+              send(chunk(runId, model, { content: out }));
+              speech?.push(out);
+            }
           }
           // Early output: reply at the Output's answer when a background tail is wired after it.
           if (ev.type === 'answer' && hasTail && ev.final !== undefined) return finishOk(ev.final, resolve);
@@ -380,6 +399,8 @@ export function v1Routes(app: FastifyInstance) {
     // Which model answered (Auto model), in one extra chunk OpenAI clients skip.
     const info = routeInfo(events);
     if (info || picked) send({ ...chunk(runId, model, {}), choices: [], hivemind: { ...info, ...(picked && { character: vars.character, question }) } });
+    // The text is all sent; the last sentences' audio follows, then the stream ends.
+    await speech?.end();
     res.write('data: [DONE]\n\n');
     res.end();
   });
@@ -398,7 +419,7 @@ export function routeInfo(events: RunEvent[]): { route: string; decider_ms?: num
 }
 
 /** A reply without running a canvas (noise, the TV, "Friday only works on the robot"), streamed or not. */
-function quick(reply: FastifyReply, body: { model?: string; stream?: boolean }, o: { content: string; hivemind: Record<string, unknown> }) {
+async function quick(reply: FastifyReply, body: { model?: string; stream?: boolean }, o: { content: string; hivemind: Record<string, unknown> }, speech?: LiveSpeech) {
   const id = `chatcmpl-${Date.now().toString(36)}`;
   const model = body.model ?? 'hivebot';
   if (!body.stream) {
@@ -418,6 +439,10 @@ function quick(reply: FastifyReply, body: { model?: string; stream?: boolean }, 
   const base = { id, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model };
   res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: o.content }, finish_reason: null }] })}\n\n`);
   res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], hivemind: o.hivemind })}\n\n`);
+  if (speech) {
+    speech.push(o.content);
+    await speech.end();
+  }
   res.write('data: [DONE]\n\n');
   res.end();
   return reply;

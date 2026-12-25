@@ -14,6 +14,7 @@ import { runLimits } from './runLimits.js';
 import { newId } from '../crypto.js';
 import { logError } from '../errors.js';
 import type { User } from '../api/auth.js';
+import type { LiveSpeech } from './liveSpeech.js';
 
 /**
  * /v1 for coding agents (T3 Code / OpenCode, Continue, any OpenAI client): besides the canvases, the provider models
@@ -160,6 +161,8 @@ export async function callApiModel(
     body: Record<string, unknown>;
     /** GPU priority (1 = first … 200): T3 Code and other coding agents share the same queue as runs. */
     priority?: number;
+    /** V2: hivemind_speak: the streamed text is also spoken, sentence by sentence. */
+    speech?: LiveSpeech;
   },
 ) {
   const { user, id, providerId, model, provider: p, body } = o;
@@ -246,6 +249,7 @@ export async function callApiModel(
         now.write(c.text);
         now.set({ tokensPerSec: Math.round((now.set({}).tokens / Math.max(0.2, (Date.now() - firstAt) / 1000)) * 10) / 10 });
         content += c.text;
+        o.speech?.push(c.text);
         send?.({ ...base, choices: [{ index: 0, delta: { content: c.text }, finish_reason: null }] });
       } else if (c.type === 'thinking') {
         if (!firstAt) firstAt = Date.now();
@@ -315,6 +319,7 @@ export async function callApiModel(
     const why = stop.signal.aborted && !reply.raw.destroyed ? `${model} was stopped after ${seconds} seconds` : (err as Error).message;
     logError({ source: 'run', message: `/v1 ${id}: ${why}`, userId: user.id });
     if (send) {
+      o.speech?.stop();
       send(apiError(why, 'server_error', 'model_failed'));
       reply.raw.end();
       return;
@@ -347,6 +352,8 @@ export async function callApiModel(
   if (send) {
     send({ ...base, choices: [{ index: 0, delta: {}, finish_reason: finish }] });
     if ((body.stream_options as { include_usage?: boolean } | undefined)?.include_usage) send({ ...base, choices: [], usage: u });
+    // The text is all sent; the last sentences' audio follows, then the stream ends.
+    await o.speech?.end();
     reply.raw.write('data: [DONE]\n\n');
     reply.raw.end();
     return;

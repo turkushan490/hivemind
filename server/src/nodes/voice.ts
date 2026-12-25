@@ -29,7 +29,7 @@ interface PrepOut {
   clips: { path: string; seconds: number; db: number; source: string }[];
 }
 
-export const VOICE_NODES: Record<'audioPrep' | 'voiceDataset' | 'voiceClone' | 'speak', NodeDefinition> = {
+export const VOICE_NODES: Record<'audioPrep' | 'voiceDataset' | 'voiceClone' | 'voiceTrain' | 'speak', NodeDefinition> = {
   audioPrep: {
     usesModel: false,
     async execute(ctx) {
@@ -71,6 +71,23 @@ export const VOICE_NODES: Record<'audioPrep' | 'voiceDataset' | 'voiceClone' | '
       const def = v.clone(dataset, name, ctx.node.config.count ?? 1);
       ctx.progress(`Voice ${def.id} built from ${def.refs.length} clips (${def.minutes} min in the dataset)`);
       return JSON.stringify({ voice: def.id, character, refs: def.refs.map((r) => r.text), minutes: def.minutes });
+    },
+  },
+
+  // R178: a Piper voice of its own (piper:<name>), trained in the background at the lowest GPU priority. Starts the
+  // job and returns its id; Lab → Voices shows how far it is. Off until "Piper training (not tested yet)" is on.
+  voiceTrain: {
+    usesModel: false,
+    async execute(ctx) {
+      const v = voice(ctx);
+      if (!v.train) throw new Error('Voice training needs an admin (and not a limited API token)');
+      const character = v.character(ctx.vars, ctx.question);
+      const name = fill(ctx.node.config.voice || '{{vars.character}}', { ...ctx, vars: { ...ctx.vars, character } }).trim();
+      const folder = ctx.node.config.folder ? fill(ctx.node.config.folder, ctx) : undefined;
+      const files = v.files(ctx.question, folder);
+      const job = await v.train(name, files);
+      ctx.progress(`Voice training ${job.voice} started (${files.length} recording${files.length === 1 ? '' : 's'}): see Lab → Voices`);
+      return JSON.stringify({ job: job.id, voice: `piper:${job.voice}`, character, state: job.state });
     },
   },
 

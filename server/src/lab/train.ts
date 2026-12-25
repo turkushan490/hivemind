@@ -102,10 +102,11 @@ export function installTrainerScripts() {
   const src = [resolve(here, '../trainer'), resolve(here, '../../trainer')].find((d) => existsSync(join(d, 'server.py')));
   // The Windows .exe is the core app: local training (Python/CUDA) is container-only, so missing scripts there are expected, not a problem.
   if (!src) return void (isPackaged() || logError({ source: 'server', message: 'Lab: the trainer scripts are missing from this HiveMind build' }));
-  for (const f of ['server.py', 'train.py', 'hf.py']) copyFileSync(join(src, f), join(TRAINER_DIR, f));
+  for (const f of ['server.py', 'train.py', 'hf.py', 'piper_train.py', 'hm_piper_callback.py']) if (existsSync(join(src, f))) copyFileSync(join(src, f), join(TRAINER_DIR, f));
 }
 
-async function trainer(path: string, init: RequestInit = {}, timeoutMs = 15_000): Promise<any> {
+/** A request to the trainer (also used by the Piper voice training, services/piperTrain.ts). */
+export async function trainer(path: string, init: RequestInit = {}, timeoutMs = 15_000): Promise<any> {
   const url = trainerUrl();
   if (!url) throw new Error('The trainer is not set up: add its address in Lab → New model (or TRAINER_URL)');
   let res: Response;

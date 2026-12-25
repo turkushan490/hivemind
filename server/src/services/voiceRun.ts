@@ -18,5 +18,16 @@ export function voiceServicesFor(user: FileUser): NonNullable<NodeServices['voic
       const path = writeUnique(`outputs/voice-${name}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${ext}`, out.audio, user.id);
       return { file: { path, kind: kindOf(path) }, ...(out.note && { note: out.note }) };
     },
+    // R178: Piper training is for admins with a full login (the same as POST /api/voice/piper/train).
+    ...(user.role === 'admin' &&
+      !user.scope && {
+        async train(voice: string, files: string[]) {
+          const { piperTrainDepsFor, MEDIA } = await import('../api/piperVoices.js');
+          const { startPiperTrain } = await import('./piperTrain.js');
+          const media = files.filter((f) => MEDIA.test(f));
+          const job = startPiperTrain(user.id, { voice, files: media }, piperTrainDepsFor(user as unknown as Parameters<typeof piperTrainDepsFor>[0]));
+          return { id: job.id, voice: job.voice, state: job.state };
+        },
+      }),
   };
 }

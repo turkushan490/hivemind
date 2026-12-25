@@ -3,6 +3,7 @@ import { decrypt, encrypt } from '../crypto.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { ensureKokoro, KOKORO_VOICES, kokoroAvailable } from './kokoro.js';
 import { isCloneVoice, listClonedVoices, speakClone } from './voiceTraining.js';
+import { isPiperVoice, piperVoiceExists, speakPiper } from './piper.js';
 import { audioToWav16k, whisperAvailable, whisperTranscribe } from './whisper.js';
 import { downloadFastWhisperModel, FAST_WHISPER_MODELS, fastWhisperFailed, fastWhisperReady, fastWhisperTranscribe } from './fastWhisper.js';
 import { fastSttAvailable, voiceEngineSettings } from './voiceTraining.js';
@@ -252,7 +253,7 @@ export class UnreadableAudio extends Error {
 async function call(url: string, init: RequestInit, what: string): Promise<Response> {
   let res: Response;
   try {
-    res = await fetch(url, { ...init, signal: AbortSignal.timeout(120_000) });
+    res = await fetch(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000) });
   } catch (err) {
     const cause = (err as { cause?: { code?: string } }).cause;
     throw new Error(`Can't reach the ${what} server at ${url}: ${cause?.code ?? (err as Error).message}`);
@@ -348,6 +349,8 @@ export interface SpeakOptions {
   app?: boolean;
   /** Speak with the built-in voice (Kokoro) whatever the settings say: the fallback for a cloned voice. */
   builtin?: boolean;
+  /** Stops the call (live speech whose client left). */
+  signal?: AbortSignal;
 }
 
 /** The built-in voice of each HiveBot character, used when its cloned voice can't speak (H24). */
@@ -365,8 +368,24 @@ export async function speak(input: string, userId: string, opts: SpeakOptions = 
   const pinned = (wanted && s.appVoices?.[wanted.toLowerCase()]) || '';
   // A name with a cloned voice of its own ("jarvis" and clone:jarvis exists) speaks in it by itself, so a voice the
   // Voice trainer builds reaches the apps and robots without a setting; Voices for apps only picks another clone.
-  const own = wanted && !isCloneVoice(wanted) && !isCloneVoice(pinned) && listClonedVoices().some((v) => v.id.toLowerCase() === `clone:${wanted.toLowerCase()}`);
-  const mapped = own ? `clone:${wanted!.toLowerCase()}` : pinned || wanted || s.ttsVoice || '';
+  const explicit = (v: string) => isCloneVoice(v) || isPiperVoice(v);
+  // V1a/A3: a Piper voice of its own ("jarvis" and piper:jarvis exists) goes first: it runs on the CPU, so the clone
+  // engine (GPU) is not loaded for it.
+  const ownPiper = !!wanted && !wanted.includes(':') && !explicit(pinned) && piperVoiceExists(wanted);
+  const own = !ownPiper && wanted && !isCloneVoice(wanted) && !explicit(pinned) && listClonedVoices().some((v) => v.id.toLowerCase() === `clone:${wanted.toLowerCase()}`);
+  const mapped = ownPiper ? `piper:${wanted!.toLowerCase()}` : own ? `clone:${wanted!.toLowerCase()}` : pinned || wanted || s.ttsVoice || '';
+  if (isPiperVoice(mapped)) {
+    try {
+      return await speakPiper(input, mapped, { ...(opts.speed !== undefined && { speed: opts.speed }), format: opts.format === 'mp3' ? 'mp3' : 'wav', ...(opts.signal && { signal: opts.signal }) });
+    } catch (err) {
+      const why = (err as Error).message;
+      if (opts.signal?.aborted || !kokoroAvailable()) throw err;
+      logError({ source: 'server', message: `Voice: ${mapped} could not speak, the built-in voice said it`, detail: why.slice(0, 1000) });
+      const name = mapped.replace(/^piper:/i, '').toLowerCase();
+      const r = await speak(input, userId, { ...opts, voice: CHARACTER_VOICES[name] || CHARACTER_VOICES[(wanted ?? '').toLowerCase()] || 'af_heart', builtin: true });
+      return { ...r, note: `${mapped} could not speak (${why.slice(0, 160)}); the built-in voice said it` };
+    }
+  }
   if (isCloneVoice(mapped)) {
     try {
       // What it said is checked with speech to text (when set up): noises instead of words are made again.
@@ -376,10 +395,16 @@ export async function speak(input: string, userId: string, opts: SpeakOptions = 
     } catch (err) {
       const why = (err as Error).message;
       // H24: say why, so it can be fixed (busy GPU, engine off, timeout).
+      const name = mapped.replace(/^clone:/i, '').toLowerCase();
+      // The character's Piper voice, when it has one, says it in a voice close to its own.
+      if (piperVoiceExists(name))
+        try {
+          const r = await speakPiper(input, name, { ...(opts.speed !== undefined && { speed: opts.speed }), format: opts.format === 'mp3' ? 'mp3' : 'wav' });
+          return { ...r, note: `${mapped} could not speak (${why.slice(0, 160)}); piper:${name} said it` };
+        } catch {}
       logError({ source: 'server', message: `Voice: ${mapped} could not speak, the built-in voice said it`, detail: why.slice(0, 1000) });
       if (!kokoroAvailable()) throw err;
       // The character's own built-in voice (jarvis = bm_george…), never an online server without a key.
-      const name = mapped.replace(/^clone:/i, '').toLowerCase();
       const fallback = (pinned && !isCloneVoice(pinned) && pinned) || CHARACTER_VOICES[name] || CHARACTER_VOICES[(wanted ?? '').toLowerCase()] || 'af_heart';
       const r = await speak(input, userId, { ...opts, voice: fallback, builtin: true });
       return { ...r, note: `${mapped} could not speak (${why.slice(0, 160)}); the built-in voice said it` };
@@ -406,7 +431,7 @@ export async function speak(input: string, userId: string, opts: SpeakOptions = 
     const id = KOKORO_VOICES.includes(voice) || /^[a-z][fm]_[a-z]+$/.test(voice) ? voice : 'af_heart';
     const res = await call(
       `${base}/audio/speech`,
-      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'kokoro', voice: id, input, response_format: format, ...(speed !== undefined && { speed }) }) },
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'kokoro', voice: id, input, response_format: format, ...(speed !== undefined && { speed }) }), ...(opts.signal && { signal: opts.signal }) },
       'built-in text-to-speech',
     );
     const audio = Buffer.from(await res.arrayBuffer());
@@ -422,6 +447,7 @@ export async function speak(input: string, userId: string, opts: SpeakOptions = 
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(apiKey && { authorization: `Bearer ${apiKey}` }) },
       body: JSON.stringify({ model: opts.model?.trim() || s.ttsModel || 'tts-1', voice, input, response_format: format, ...(speed !== undefined && { speed }) }),
+      ...(opts.signal && { signal: opts.signal }),
     },
     'text-to-speech',
   );

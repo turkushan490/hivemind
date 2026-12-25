@@ -130,6 +130,22 @@ RUN ( /opt/unsloth-venv/bin/python -m venv /opt/heretic-venv \
    && /opt/heretic-venv/bin/python -c 'import torch, transformers, accelerate, optuna, lm_eval, questionary, heretic; print("heretic ok", transformers.__version__, "torch", torch.__version__)' \
    && du -sh /opt/heretic-venv ) \
  || (rm -rf /opt/heretic-venv && echo 'heretic: NOT installed in this image')
+# Piper voice training (Lab → Voices, NOT TESTED yet, off by default): Piper's trainer from OHF-Voice/piper1-gpl (GPL-3.0,
+# fits HiveMind's AGPL-3.0; run as a separate program) in its own venv on top of the training stack's PyTorch (same .pth
+# trick as Heretic). Speaking Piper voices does not need this (server/piper/serve.py runs the ONNX files with the
+# onnxruntime above). Optional: if it can't be installed, the image still builds and training says it is missing.
+ARG PIPER_TRAIN_REF=v1.3.0
+RUN ( /opt/unsloth-venv/bin/python -m venv /opt/piper-train-venv \
+   && SP_BASE=$(/opt/unsloth-venv/bin/python -c 'import site; print(site.getsitepackages()[0])') \
+   && SP_NEW=$(/opt/piper-train-venv/bin/python -c 'import site; print(site.getsitepackages()[0])') \
+   && echo "$SP_BASE" > "$SP_NEW/zz-training-stack.pth" \
+   && git clone --depth 1 --branch "${PIPER_TRAIN_REF}" https://github.com/OHF-Voice/piper1-gpl.git /opt/piper-train-src \
+   && cd /opt/piper-train-src \
+   && /opt/piper-train-venv/bin/pip install --no-cache-dir --quiet -e '.[train]' \
+   && PATH=/opt/piper-train-venv/bin:$PATH ./build_monotonic_align.sh \
+   && /opt/piper-train-venv/bin/python setup.py build_ext --inplace \
+   && /opt/piper-train-venv/bin/python -c 'import torch, lightning, piper.train; print("piper training ok", lightning.__version__, "torch", torch.__version__)' ) \
+ || (rm -rf /opt/piper-train-venv /opt/piper-train-src && echo 'piper training: NOT installed in this image')
 # The Shell block's sandbox (HiveBot H18): build and run code, make Windows .exe files without Windows. Go and the .NET 8
 # SDK cross-build for Windows, Wine (64-bit) + Xvfb start an .exe headless, PowerShell 7 for pwsh scripts.
 ARG PWSH_VERSION=7.4.6
@@ -158,6 +174,7 @@ COPY --from=build /app/server/dist ./server/dist
 COPY --from=build /app/server/trainer ./server/trainer
 COPY server/colibri/helper.py ./server/colibri/helper.py
 COPY server/kokoro/serve.py ./server/kokoro/serve.py
+COPY server/piper/serve.py ./server/piper/serve.py
 COPY server/voice/worker.py ./server/voice/worker.py
 COPY server/voiceid server/src/services/voiceIdDsp.ts ./server/voiceid/
 COPY server/piccheck/worker.py ./server/piccheck/worker.py

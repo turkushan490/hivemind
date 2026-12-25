@@ -463,6 +463,15 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
     hasInput: true,
     hasOutput: true,
   },
+  voiceTrain: {
+    title: 'Voice training',
+    color: '#f472b6',
+    group: 'Voice',
+    description: 'Not tested yet. Trains a Piper voice of its own (piper:<character>) from the recordings attached to the question, in the background at the lowest GPU priority. Off until Lab → Voices → "Piper training (not tested yet)" is on. Only use recordings you have permission for.',
+    usesModel: false,
+    hasInput: true,
+    hasOutput: true,
+  },
   speak: {
     title: 'Speak',
     color: '#f472b6',
@@ -482,7 +491,7 @@ export const PALETTE: { group: NodeGroup; types: NodeType[] }[] = [
   { group: 'Action', types: ['homeassistant', 'haDirect', 'webhook', 'discord'] },
   { group: 'Project', types: ['readProject', 'writeFiles', 'updateNotes', 'build', 'git', 'shell', 'browser'] },
   { group: 'Train', types: ['generate', 'dataset', 'train', 'evaluate', 'deploy'] },
-  { group: 'Voice', types: ['audioPrep', 'voiceDataset', 'voiceClone', 'speak'] },
+  { group: 'Voice', types: ['audioPrep', 'voiceDataset', 'voiceClone', 'voiceTrain', 'speak'] },
 ];
 
 /** Planned blocks, shown in the palette so the roadmap is visible. */

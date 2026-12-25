@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { totalmem } from 'node:os';
+import { setPriority, totalmem } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { config } from '../config.js';
 import { getSetting, setSetting } from '../db/index.js';
@@ -522,6 +522,10 @@ async function start(m: InstalledModel, ramBytes: number, opts: { keepAlive?: st
   writeFileSync(file, `--- ${new Date().toISOString()} ${m.model} (${gpu ? 'CUDA' : 'CPU'}, ${Math.floor(ramBytes / 1e9)} GB RAM, port ${port})\n`);
   const out = openSync(file, 'a');
   const child = spawn(launch.cmd, launch.args, { env: { ...process.env, ...launch.env }, stdio: ['ignore', out, out] });
+  // A2: a big background model gives way on the CPU to speech (whisper, Piper) and the talk models (nice 10).
+  try {
+    if (child.pid && process.platform === 'linux') setPriority(child.pid, 10);
+  } catch {}
   closeSync(out);
   const e: Engine = { model: m.model, port, proc: child, state: 'starting', since: Date.now(), gpu, kvSlots: s.kvSlots, ramBytes, active: 0, lastUsed: Date.now() };
   engines.set(m.model, e);

@@ -59,11 +59,34 @@ The server takes recordings up to 25 MB in any common format: webm/opus from Chr
 
 Markdown, links and code blocks are stripped before the text is spoken. Answers are cut at 4096 characters.
 
+### Piper voices (`piper:<name>`), on the CPU
+
+Piper voices run inside HiveMind on the CPU, so they speak even while the GPU is busy. One resident process (`server/piper/serve.py`) keeps the voices loaded (up to 6) and speaks with onnxruntime and espeak, the same libraries the built-in Kokoro voice uses. A 15-word sentence takes about 0.2–0.35 s on a desktop CPU; the first load of a voice takes a few seconds, so the voices that apps use are loaded shortly after the start.
+
+- **Where they live:** `/data/voices/piper/<name>.onnx` + `<name>.onnx.json` (Piper's own format). Names are lowercase letters, digits, `-` and `_` (at most 40).
+- **Add one:** Lab → Voices → *Add a Piper voice from Files* (upload the `.onnx` and `.onnx.json` to Files first), or train one (below). Admins only.
+- **Use it:** `piper:jarvis` wherever a voice goes (Speak block, Voices for apps, `/api/voice/speak`, `hivemind_speak`). A name with a Piper voice of its own (`jarvis`) speaks in it without a setting, before a cloned voice of the same name, so the GPU clone engine isn't loaded for it. When Piper fails, the built-in voice answers and says so.
+- **Per voice:** pace (length_scale, 0.5–2) and variation (noise_scale, 0–1.5) in Lab → Voices. `speed` on a request comes on top.
+- **Listed** by `GET /api/voice/voices` under `"piper": [{id, name, created, minutes, quality}]`.
+- **Licence:** HiveMind's runner is its own code (no Piper code is needed to speak). Training uses [piper1-gpl](https://github.com/OHF-Voice/piper1-gpl) (GPL-3.0, which fits HiveMind's AGPL-3.0), installed in its own Python environment and run as a separate program. The older MIT Piper is archived and needs PyTorch 1.x, which the image doesn't have.
+
+### Training a Piper voice (not tested yet)
+
+Lab → Voices → **Train a Piper voice** turns audio or video into a voice: Audio prep cuts it into clean clips, the Voice dataset step writes down what is said (speech to text from Settings → Voice), the minutes are checked (at least 2, 10+ sounds much better), then a ready-made voice (`en_US-lessac-medium`, `en_GB-alan-medium` or `en_US-ljspeech-medium`) is fine-tuned on the trainer and exported to ONNX. It then says three test sentences into Files → outputs.
+
+- It runs at the **lowest GPU priority**: when a chat, picture or other job waits for the GPU, it saves a checkpoint, gives the GPU away, and goes on from that checkpoint once the GPU has been free for a minute. Pause, go on and cancel are in the page; after a restart it goes on by itself.
+- CPU-only training is possible but takes days, and runs only in the training window.
+- **It is off** (the switch "Piper training (not tested yet)") until it has been tested on a real server. The **Voice training** block uses the same switch.
+- **Only use recordings you have permission for:** your own voice, or someone who agreed.
+
+What an admin must check once: the image build prints `piper training ok` (the optional `PIPER_TRAIN_REF` layer); the trainer is set up (Lab → Build an AI); a 20-minute recording trains end to end; the batch size fits the GPU.
+
 ## Server routes
 
 - `POST /api/voice/transcribe`: the body is the raw recording (`audio/*`); the answer is `{ "text": "…" }`. Add `?lang=nl` (an ISO code like `en`, `nl`, `pt-BR`) to transcribe in a known language for that one call, overriding the saved Settings → Voice language; a missing or malformed value falls back to the saved one. Useful for an app or robot that already knows which language is being spoken.
 - `POST /api/voice/speak`: the body is `{ "text": "…" }`; the answer is the audio (`audio/mpeg`).
 - `GET`/`PUT /api/settings/voice`: keys are never sent back, only whether one is saved.
+- Piper: `GET /api/voice/piper` (voices, training state, your jobs), `PUT`/`DELETE /api/voice/piper/:name` (settings, delete), `POST /api/voice/piper/import` `{onnx, json?, name?}`, `PUT /api/voice/piper-training` `{enabled}`, `POST /api/voice/piper/train` `{voice, files, base?, providerId?, device?}`, `GET /api/voice/piper/train/:id`, `POST /api/voice/piper/train/:id/pause|resume|cancel`. Changing things is for admins with a full login.
 - `GET /api/voice/fast-whisper`, `POST /api/voice/fast-whisper/:id/download`, `DELETE /api/voice/fast-whisper/:id`: the fast engine's models (download and delete are for admins); `/api/voice/whisper/…` does the same for whisper.cpp.
 
 Both routes accept the session cookie or an API token. A phone app can use them too.

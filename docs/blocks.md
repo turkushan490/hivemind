@@ -100,6 +100,7 @@ More about training: [lab.md](lab.md).
 | **Audio prep** (`audioPrep`) | Cuts the recordings attached to the question into clean 3–15 s clips and throws away the bad ones. |
 | **Voice dataset** (`voiceDataset`) | Writes down what is said in each clip and keeps the clips in a voice dataset. |
 | **Voice clone** (`voiceClone`) | Builds a voice (`clone:<character>`) from the best clips. The app and HiveBot can then speak with it. |
+| **Voice training** (`voiceTrain`) | *Not tested yet; admins only; off until Lab → Voices → "Piper training (not tested yet)" is on.* Starts training a Piper voice of its own (`piper:<character>`) from the attached recordings (and an optional Files folder), in the background at the lowest GPU priority, and returns the job id at once. Lab → Voices shows how far it is. Only use recordings you have permission for. |
 | **Speak** (`speak`) | Says text in a built-in or cloned voice, as audio files you can play in the run. |
 
 ## Blocks made by the Builder, HiveBot or apps

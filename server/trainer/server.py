@@ -122,15 +122,18 @@ class Handler(BaseHTTPRequestHandler):
             if not JOB_ID.match(job_id):
                 return self.send(400, {"error": "Bad job id"})
             d = job_dir(job_id)
-            if not (d / "dataset.jsonl").exists():
-                return self.send(400, {"error": f"No dataset at {d / 'dataset.jsonl'}"})
+            # A Piper voice (HiveMind's voice training) has its clips' text in dataset.csv and its own script.
+            piper = body.get("kind") == "piper"
+            data = d / ("dataset.csv" if piper else "dataset.jsonl")
+            if not data.exists():
+                return self.send(400, {"error": f"No dataset at {data}"})
             with lock:
                 if current and current["proc"].poll() is None:
                     return self.send(409, {"error": f"Job {current['id']} is still training"})
                 (d / "job.json").write_text(json.dumps(body))
                 log = open(d / "train.log", "ab")  # noqa: SIM115 - kept open by the child process
                 proc = subprocess.Popen(
-                    [sys.executable, str(HERE / "train.py"), str(d)],
+                    [sys.executable, str(HERE / ("piper_train.py" if piper else "train.py")), str(d)],
                     stdout=log, stderr=subprocess.STDOUT, cwd=str(d), start_new_session=True,
                 )
                 current = {"id": job_id, "proc": proc, "dir": d}

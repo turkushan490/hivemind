@@ -386,6 +386,8 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
       }
       let pictureNote = '';
       if (!source) {
+        // R207: found pictures are on the user's screen: never a self-made one instead.
+        if (!changeOf && o.references?.()) return { text: 'The user has reference pictures on their screen: build from one of those with "reference": number, not from a picture you make up. When it is unclear which one, ask.', failed: true };
         const what = prompt || (changeOf ? '' : String(a.name ?? '').trim());
         if (!what || !o.makePicture) return { text: o.makePicture ? 'Give "picture" (a picture number from this chat) or "prompt" (what the thing is).' : 'No picture tool here: give "picture", a picture number from this chat.', failed: true };
         // A clean picture first: one subject, whole, plain background. Checked; one more try when the check says no.

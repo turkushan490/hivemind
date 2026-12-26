@@ -35,6 +35,58 @@ export function referencesIn(history: readonly Turn[]): { set?: ReferenceSet; ch
 export const validNumbers = (list: unknown, set: ReferenceSet): number[] =>
   [...new Set((Array.isArray(list) ? list : [list]).map(Number))].filter((n) => Number.isInteger(n) && n >= 1 && n <= set.paths.length);
 
+const PICS = String.raw`(?:pictures?|images?|photos?|references?|plaatjes?|foto'?s?|afbeeldingen?|voorbeelden?|referenties?)`;
+const WITHOUT = new RegExp(String.raw`\b(?:without|no|skip|zonder|geen)\b(?:\s+(?:the|any|reference|online|de|die|enige))*\s+${PICS}`, 'i');
+/** R207: "Do it without pictures": the found pictures are left alone too. */
+export const withoutRefs = (text: string): boolean => WITHOUT.test(text);
+const SHOW_FIRST = [
+  new RegExp(String.raw`\b(?:show|search|find|look\s+(?:up|for)|toon|zoek|laat)\b[^.!?\n]{0,80}\b${PICS}`, 'i'),
+  /\b(?:wait|until|till|first|before|(?:i|me|let me)\s+(?:can\s+|will\s+)?(?:pick|choose|select)|picked|wacht|eerst|totdat|voordat|kies|uitkies)\b/i,
+];
+/** R207: the user wants to see found pictures and choose before anything is built. The newest message that says something about it wins. */
+export function wantsRefsFirst(asks: readonly string[]): boolean {
+  for (const t of [...asks].reverse()) {
+    if (WITHOUT.test(t)) return false;
+    if (SHOW_FIRST.every((re) => re.test(t))) return true;
+  }
+  return false;
+}
+/** R207: "in Blender" means built in Blender: no picture maker, unless a newer message names ComfyUI. */
+export function blenderOnly(asks: readonly string[]): boolean {
+  for (const t of [...asks].reverse()) {
+    if (/\bcomfy\s?ui\b/i.test(t)) return false;
+    if (/\bblender\b/i.test(t)) return true;
+  }
+  return false;
+}
+export type RefGate = 'find' | 'pick' | undefined;
+/** What still has to happen before a build: find and show pictures, or let the user pick (a card shown in an earlier turn was answered). */
+export const refGate = (o: { wanted: boolean; shownBefore: boolean; shownNow: boolean; tried: boolean }): RefGate =>
+  !o.wanted ? undefined : o.shownNow ? 'pick' : o.shownBefore || o.tried ? undefined : 'find';
+export const GATE_TEXT = {
+  find: 'NOT DONE: the user wants to see reference pictures and choose before anything is built, and no picture is on their screen yet (search_web and fetch_page show them nothing). Call find_references with the name of the subject now.',
+  pick: 'NOT BUILT: the pictures are on the user\'s screen and they have not chosen yet. Do not build and do not make pictures. End your answer now with one short question: which numbers are right?',
+} as const;
+export const PICK_BUTTONS = ['Pick the best ones for me', 'Find other pictures', 'Do it without pictures'];
+
+/**
+ * R207: the user answers a question of a 3D request that has not been built yet ("Use reference pictures 1, 3.", a
+ * button, "yes, go ahead", "2 and 4"): still a 3D turn, though the words do not say 3D.
+ */
+export function answers3dAsk(history: readonly Turn[], text: string, asks: (t: string) => boolean, asked: boolean): boolean {
+  const last = [...history].reverse().find((m) => m.role === 'assistant');
+  const card = (Array.isArray(last?.events) ? (last.events as ChatEvent[]) : []).some((e) => e.type === 'references');
+  if (!last || (!card && !asked)) return false;
+  if (!/^Use reference pictures? [\d, ]+\./.test(text) && text.trim().length > 200) return false;
+  // Back over the short answers to the request itself; one that is not about 3D ends it.
+  const users = history.filter((m) => m.role === 'user').map((m) => m.text ?? '').reverse().slice(0, 5);
+  for (const u of users) {
+    if (asks(u)) return true;
+    if (u.trim().length > 200) return false;
+  }
+  return false;
+}
+
 /** What the AI is told right after the pictures were found. */
 export const SHOWN_NOTE = (n: number, for3d: boolean) =>
   `\nTHE USER SEES these ${n} pictures now as a card, numbered 1-${n}, with ticks for the right ones.${

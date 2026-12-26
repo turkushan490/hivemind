@@ -74,7 +74,7 @@ import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/blender.js';
 import { chatMesh3dTool, pictureCheckFor } from './mesh3dWire.js';
 import { mesh3dNote, sidePictures } from './mesh3dTool.js';
-import { referencesIn, referencesNote, SHOWN_NOTE, validNumbers } from './referencePics.js';
+import { answers3dAsk, blenderOnly, GATE_TEXT, PICK_BUTTONS, refGate, wantsRefsFirst, withoutRefs, referencesIn, referencesNote, SHOWN_NOTE, validNumbers } from './referencePics.js';
 import { INTENT_NAMES } from './intentNames.js';
 import { PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA } from './schemas.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
@@ -3326,7 +3326,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // broad ("again", "add"), and a later unrelated question must not be lifted to the strong model.
     // R201: a 3D file the user put in the chat (GLB, STL…) makes it a turn about 3D, whatever the words are.
     const file3d = !input.job && turnHasFile3d({ text: workText, meta: input.message.meta }, input.history);
-    const turn3d = !!deps.tools && (wantsFiles || (file3d && !checkNums.length) || (!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
+    // R207: the pick of the pictures lost the 3D tool, because "Use reference pictures 1, 3." does not say 3D.
+    const answer3d = !input.job && !pictureOnly && model3dAvailable() && !input.message.images?.length && answers3dAsk(input.history.filter((m) => m.id !== input.message.id), text, asks3d, lastAsked);
+    if (answer3d && plan.action !== 'answer') plan = { ...plan, action: 'answer', count: 1, why: 'an answer about the 3D model you asked for' };
+    const turn3d = !!deps.tools && (answer3d || wantsFiles || (file3d && !checkNums.length) || (!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
     // "Create a 3D model of X" is no coding project: read as one it kept every tool, made a project and a to-do list for a
     // game page, and made its own pictures on the card its own model needed (48 minutes).
     const coding = codingAsk && !(turn3d && !namesProject(workText) && !buildsApp(workText));
@@ -4035,9 +4038,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const checkPicture = (pic: ChatPicture, subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void) =>
       checkPictures([pic], subject, refN, note).then((v) => v[0] ?? { problems: [] });
     // R199: the reference pictures the user sees (this turn's, or the newest card of the chat) and the ones they ticked.
-    const refsBefore = referencesIn(input.history);
+    const refsBefore = withoutRefs(input.message.text) ? { chosen: [] } as ReturnType<typeof referencesIn> : referencesIn(input.history);
     let shownRefs = refsBefore.set;
-    let tickedRefs = referencesIn([...input.history.filter((m) => m.id !== input.message.id), { role: 'user', text: input.message.text }]).chosen;
+    let tickedRefs = withoutRefs(input.message.text) ? [] : referencesIn([...input.history.filter((m) => m.id !== input.message.id), { role: 'user', text: input.message.text }]).chosen;
+    // R207: "show me pictures first, I pick" holds back every 3D build until they were shown and answered.
+    let refsWanted = false;
+    let refsShownNow = false;
+    let refsTried = false;
+    const gateNow = () => refGate({ wanted: refsWanted, shownBefore: !!refsBefore.set, shownNow: refsShownNow, tried: refsTried });
     const pickRefs = (numbers?: unknown, tickedOnly = false) => {
       if (!shownRefs || !deps.pictures) return undefined;
       const asked = numbers === undefined ? [] : validNumbers(numbers, shownRefs);
@@ -4963,6 +4971,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const findRefs = async (subject: string, count: number, watch: (t: string, warn?: boolean) => void): Promise<string> => {
       const pc = deps.pictureCheck!;
       const paths = await pc.references!(ownerId, chat, subject, count, signal);
+      refsTried = true;
       if (!paths.length) {
         watch(`No reference pictures found for ${subject} — new pictures are checked against the prompt text only, which is not a pass`, true);
         return `No reference pictures found for "${subject}" — write the prompt from what you know.`;
@@ -4971,6 +4980,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R199: the user sees them at once and can tick the right ones.
       shownRefs = { subject, paths };
       tickedRefs = [];
+      refsShownNow = true;
       bgEvents.push({ type: 'references', subject, paths });
       const names = paths.map((p) => p.split('/').pop()).join(', ');
       // The search worked even when reading them fails: keep the references (new pictures are still
@@ -5473,10 +5483,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       },
       label: () => 'Asking you a question',
       run: async (a) => {
-        if (goAhead) return { text: 'The user already said go ahead: do NOT ask. Pick the sensible choice yourself, say which, and carry on.' };
+        if (gateNow() === 'find') return { text: GATE_TEXT.find };
+        if (goAhead && !gateNow()) return { text: 'The user already said go ahead: do NOT ask. Pick the sensible choice yourself, say which, and carry on.' };
         const question = String(a.question ?? '').trim().slice(0, 600);
         if (!question) throw new Error('Give the question');
         askedUser = { question, buttons: (Array.isArray(a.options) ? a.options : []).map(buttonText).filter(Boolean).slice(0, 4) };
+        if (gateNow() === 'pick') askedUser.buttons = PICK_BUTTONS;
         return { text: 'Asked. Stop now — the user answers next.' };
       },
     };
@@ -5539,7 +5551,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R157: make_3d_model (and the Sculta reference in the system prompt) only in a turn about 3D: the words ask for a
     // 3D model / STL / 3D print…, or the chat has a model and this message changes it. Never when Sculta is not here.
-    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && (wantsFiles || file3d || (!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
+    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && (answer3d || wantsFiles || file3d || (!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
     const card3d = with3d ? recentCard(input.history) ?? (wantsFiles ? oldCard : undefined) : undefined;
     // R158: the sizes the user asked for (this message and the earlier ones about the same model), read by code.
     const earlier3d = with3d ? sameObject(input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).map((m) => m.text ?? ''), marks ? '' : workText) : [];
@@ -5567,10 +5579,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       // R186: picture → 3D next to make_3d_model, only when the owner's ComfyUI has every node and file for it.
-      if (deps.mesh3d && !marks && (await deps.mesh3d.available(ownerId).catch(() => false))) {
+      if (deps.mesh3d && !marks && !blenderOnly([...earlier3d, workText]) && (await deps.mesh3d.available(ownerId).catch(() => false))) {
         withMesh3d = true;
         tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_from_picture'), chatMesh3dTool({ dep: deps.mesh3d, ownerId, chat, chatPictures: () => chatPictures, references: pickRefs, ...(deps.makeImages && { makeImages: deps.makeImages }), ...(see3d && { lookAt: see3d }), checkPicture: pictureCheckFor(deps.pictureCheck, ownerId, chat, settings.pictureCheck ?? {}), onStatus: (text) => void bgEvents.push({ type: 'status', text }), onImage: (img) => void bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt }) })];
       }
+      // R207: builds wait for the user's choice, whatever the model tries.
+      refsWanted = !input.job && tools.some((t) => t.def.function.name === 'find_references') && wantsRefsFirst([...earlier3d, workText]);
+      if (refsWanted)
+        tools = tools.map((t) =>
+          /^(?:make_3d_model|make_3d_from_picture|make_pictures)$/.test(t.def.function.name)
+            ? { ...t, run: async (...args: Parameters<typeof t.run>) => { const g = gateNow(); return g ? { text: GATE_TEXT[g], failed: true } : t.run(...args); } }
+            : t,
+        );
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     }
     // R147: the user's wishes (this message + the standing ones earlier in the chat) as data: every tool call is
@@ -5694,7 +5714,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           (stuckPick && stuckLast
             ? `\n\nTHE USER CHOSE "${stuckPick.label}" after the last answer got stuck at step ${stuckLast.step} (${stuckLast.cause}; it had tried: ${stuckLast.tried.join('; ')}). Do exactly this now: ${stuckPick.do} Do NOT repeat the calls that got stuck.`
             : '') +
-          (goAhead ? GO_AHEAD_NOTE : '') +
+          (goAhead && !gateNow() ? GO_AHEAD_NOTE : '') +
+          (gateNow() === 'find' ? '\n\nFIRST THIS TURN: the user wants to see reference pictures and choose. Call find_references (search_web shows them nothing), then stop and ask which numbers are right. Build nothing yet.' : '') +
           memoryNote +
           strayNote(stray) +
           wishNote(wishGuard.wishes) +
@@ -5818,6 +5839,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let directorNext = false;
       // A final answer that only promises the next steps is sent back to do them (at most twice).
       let promiseNudges = 0;
+      let refNudges = 0;
       // Only a build/picture task is nudged for "said it made files" / "only promised": never a plain answer or a list.
       const toolWork = wantsToolWork(plan, workText);
       // R54: the user asked for pictures in this agent turn (not the images path, which makes them in code).
@@ -6551,7 +6573,19 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (answer) yield { type: 'token', text: answer };
             continue;
           }
-          const asked = !h && !goAhead && (toolsRan > 0 || saysCannot(stepText)) && asksUser(stepText);
+          // R207: it asked "which one?" with nothing on the screen: the pictures come first.
+          if (!h && gateNow() === 'find' && refNudges < 2 && roomForMore(step)) {
+            refNudges++;
+            forceTools = true;
+            yield { type: 'watch', level: 'info', note: 'No pictures are on your screen yet — told it to find and show them first' };
+            convo = [...convo, ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText }] : []), { role: 'user', content: GATE_TEXT.find }];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'finding the pictures to show you' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+          const picking = !h && gateNow() === 'pick';
+          const asked = picking || !h && !goAhead && (toolsRan > 0 || saysCannot(stepText)) && asksUser(stepText);
           if ((h && 'text' in h) || asked) {
             if (h && 'text' in h) {
               // The facts from the tools, not the model's words (it said "no such LoRA exists" for a locked one).
@@ -6574,7 +6608,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               askedUser = { question: h.question, buttons: h.buttons };
             } else {
               const w = writtenChoices(stepText);
-              askedUser = { question: w ? w.question : '', buttons: w?.options.length ? await nameVagueModels(w.options) : ['Yes, go ahead', 'No, stop here'] };
+              askedUser = { question: w ? w.question : '', buttons: picking ? PICK_BUTTONS : w?.options.length ? await nameVagueModels(w.options) : ['Yes, go ahead', 'No, stop here'] };
             }
             yield { type: 'supervisor', ok: true, note: h ? 'waiting for you — a wish cannot be met, so nothing else was made' : 'waiting for you — the agent asked you something', model: '', ms: 0 };
             yield { type: 'watch', level: 'info', note: h ? `✋ A wish cannot be met — stopped and asked you instead of making something else` : 'It asked you something — the turn waits for your answer (nobody pushes past it)' };

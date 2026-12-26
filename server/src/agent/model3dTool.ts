@@ -367,6 +367,8 @@ export interface Model3dToolOpts {
   photo?: { data: Buffer; ext: string };
   /** R196: pictures of the sides (front, back, left, right): measured against the model's outline. Without them the photo counts as the side the AI names. */
   refs?: readonly { side: OutlineSide; data: Buffer; ext: string }[];
+  /** R195: the checked side pictures this chat has for a model name (made by make_3d_from_picture). */
+  sidesOf?: (slug: string) => readonly { side: OutlineSide; data: Buffer; ext: string }[];
   /** R161: the user said it must be solid ("not a bucket"): code takes shell() out. */
   solid?: boolean;
   /** R161: the user asked for holes: a model without any is not right yet. */
@@ -632,7 +634,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       // R196: a figure (a script, not blocks) gets larger pictures per side and, with the user's pictures, its outline measured.
       const figure = blender && !blocks && !o.marks;
       const pictureSide = typeof a.picture_side === 'string' && ([...OUTLINE_SIDES, 'angle'] as string[]).includes(a.picture_side) ? a.picture_side : 'front';
-      const refs = !figure ? [] : o.refs?.length ? o.refs.slice(0, 4) : o.photo && pictureSide !== 'angle' ? [{ side: pictureSide as OutlineSide, ...o.photo }] : [];
+      const known = figure && !o.refs?.length ? (o.sidesOf?.(slug) ?? []) : (o.refs ?? []);
+      const refs = !figure ? [] : known.length ? known.slice(0, 4) : o.photo && pictureSide !== 'angle' ? [{ side: pictureSide as OutlineSide, ...o.photo }] : [];
       const views = figure && (o.lookAt || refs.length) ? [...new Set([...refs.map((x) => x.side as string), ...(refs.length ? [] : ['front']), 'angle'])] : undefined;
       const run = (x: string): Promise<BlenderResult> =>
         blender ? runBlender({ script: x, formats, signal, ...(fit && { fit }), ...(views && { views }), ...(refs.length && { refs }), ...(/\bearlier\s*\(/.test(x) && earlierOf(o.chat.id, slug)) }) : runSculta({ script: x, formats, signal });

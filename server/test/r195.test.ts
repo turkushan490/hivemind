@@ -181,6 +181,9 @@ describe('R195 make_3d_from_picture with sides', () => {
     expect(runs).toHaveLength(0);
     expect(prompts[0]).toMatch(/straight from the front, neutral standing pose/);
     expect(tool.sidesOf(chat.id, 'gnome')?.record.sides).toMatchObject({ front: expect.stringMatching(/3d\/gnome-sides\/front\.png$/), back: expect.any(String) });
+    // The Blender builder measures against these same pictures.
+    expect(tool.sidePictures(chat.id, 'gnome').map((x) => x.side)).toEqual(expect.arrayContaining(['front', 'back']));
+    expect(tool.sidePictures(chat.id, 'other')).toEqual([]);
     expect(tool.mesh3dNote(chat.id)).toMatch(/SIDES WAITING FOR THE USER'S YES.*gnome/);
     const built = await make().run({ name: 'gnome', use_sides: true }, sig());
     expect(runs[0].views).toEqual(['front', 'left', 'back', 'right']);

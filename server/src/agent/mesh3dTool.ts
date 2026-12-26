@@ -147,6 +147,18 @@ export function sidesOf(chatId: string, slug: string): { path: string; record: S
   }
 }
 
+/** The checked side pictures of a model name in this chat, for the Blender builder to measure against (only files in the chat's own 3D folders). */
+export function sidePictures(chatId: string, slug: string): { side: Side; data: Buffer; ext: string }[] {
+  const sides = sidesOf(chatId, slug)?.record.sides;
+  if (!sides) return [];
+  return SIDES.flatMap((side) => {
+    const path = sides[side];
+    if (typeof path !== 'string' || !path.startsWith(`chats/${chatId}/3d/`) || path.split('/').includes('..')) return [];
+    const pic = readFile(path);
+    return pic ? [{ side, ...pic }] : [];
+  });
+}
+
 /** The mesh models of a chat (newest version of each), for the system note. */
 export function chatMeshModels(chatId: string): { slug: string; version: number; recipe: MeshRecipe }[] {
   const latest = new Map<string, { slug: string; version: number; path: string }>();

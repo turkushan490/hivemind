@@ -73,7 +73,7 @@ import { about3d, asksFile3d, asksOnly, astray3d, honestNotChanged, namesProject
 import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/blender.js';
 import { chatMesh3dTool, pictureCheckFor } from './mesh3dWire.js';
-import { mesh3dNote } from './mesh3dTool.js';
+import { mesh3dNote, sidePictures } from './mesh3dTool.js';
 import { INTENT_NAMES } from './intentNames.js';
 import { PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA } from './schemas.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
@@ -5522,7 +5522,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               .replace(/<think>[\s\S]*?<\/think>/g, '')
               .trim()
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), sidesOf: (slug) => sidePictures(chat.id, slug), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       // R186: picture → 3D next to make_3d_model, only when the owner's ComfyUI has every node and file for it.

@@ -455,6 +455,69 @@ export function expandMirror(b: Blocks): Blocks {
 
 const ROUND_CROSS = new Set<Shape>(['cylinder', 'cone', 'tube', 'sphere']);
 
+const LID_FIRST = /^(?:lid|deksel)(?:_|$)/i;
+
+/**
+ * R193: does this cut go through this part? The cut that hollows the model leaves an object of its own alone when it
+ * only comes up into it from below (a lid drawn closed: its rim hangs in the hollow).
+ */
+function cutHits(c: BlockPart, p: BlockPart, parts: readonly BlockPart[]): boolean {
+  if (!AXES.every((a) => gapOn(p, c, a) < 0)) return false;
+  if (!p.separate || c.z[0] >= p.z[0] - 0.01) return true;
+  const joined = parts.filter((x) => !x.separate);
+  if (!joined.length) return true;
+  const model = boundsOf(joined);
+  const covers = (['x', 'y'] as const).every((a) => Math.min(p[a][1], c[a][1]) - Math.max(p[a][0], c[a][0]) > 0.6 * sizeOf(p, a));
+  return !(covers && AXES.every((a) => gapOn(model, c, a) < 0));
+}
+
+const boxy = (p: BlockPart) => (p.shape === 'box' || p.shape === 'rounded_box') && !p.slant;
+
+/**
+ * R193: where an object of its own (a lid) and the model fill the same space: it cannot be put on. Exact for straight
+ * boxes and cuts (the space is split at every edge); other shapes are left alone.
+ */
+function collision(b: Blocks): { p: BlockPart; q: BlockPart; at: Record<Axis, Range> } | undefined {
+  if (b.cuts.some((c) => !boxy(c))) return undefined;
+  const joined = b.parts.filter((x) => !x.separate && boxy(x));
+  for (const p of b.parts.filter((x) => x.separate && boxy(x)))
+    for (const q of joined) {
+      if (!AXES.every((a) => gapOn(p, q, a) < -0.25)) continue;
+      const cuts = b.cuts.filter((c) => cutHits(c, p, b.parts) || cutHits(c, q, b.parts));
+      const steps = AXES.map((a) => {
+        const lo = Math.max(p[a][0], q[a][0]);
+        const hi = Math.min(p[a][1], q[a][1]);
+        const e = [...new Set([lo, hi, ...cuts.flatMap((c) => c[a])])].filter((v) => v >= lo && v <= hi).sort((m, n) => m - n);
+        return e.slice(1).map((v, i): Range => [e[i], v]).filter((r) => r[1] - r[0] > 0.25);
+      });
+      for (const x of steps[0])
+        for (const y of steps[1])
+          for (const z of steps[2]) {
+            const cell = { x, y, z };
+            if (!cuts.some((c) => AXES.every((a) => mid(cell[a]) > c[a][0] && mid(cell[a]) < c[a][1]))) return { p, q, at: cell };
+          }
+    }
+  return undefined;
+}
+
+/** "lid" and "lid_rim": blocks of the same object. */
+const sameName = (a: string, b: string) => a.startsWith(`${b}_`) || b.startsWith(`${a}_`);
+
+/** R193: the objects of their own: separate blocks that overlap are one object (a lid with its rim). First the block that names it ("lid" of "lid" + "lid_rim"), else the biggest. */
+export function separateObjects(parts: readonly BlockPart[]): BlockPart[][] {
+  const groups: BlockPart[][] = [];
+  for (const p of parts.filter((x) => x.separate)) {
+    const hit = groups.filter((g) => g.some((q) => AXES.every((a) => gapOn(p, q, a) < 0)));
+    const one = [...hit.flat(), p];
+    for (const g of hit) groups.splice(groups.indexOf(g), 1);
+    groups.push(one);
+  }
+  return groups.map((g) => {
+    const head = g.find((p) => g.length > 1 && g.every((q) => q === p || q.name.startsWith(`${p.name}_`))) ?? g.reduce((x, y) => (vol(y) > vol(x) ? y : x));
+    return [head, ...g.filter((p) => p !== head)];
+  });
+}
+
 /**
  * Faces that only touch (or are a hair apart) get OVERLAP by code: the smaller part grows into the other (a round part
  * is moved instead when the face is on its round side, so it stays round). Returns how many joints were closed.
@@ -471,6 +534,8 @@ export function closeTouching(parts: BlockPart[]): number {
       const over = AXES.filter((_, n) => g[n] < -1e-9);
       if (touch.length !== 1 || over.length !== 2) continue;
       const a = touch[0];
+      // R193: two objects of their own that only touch stay two; "lid" and "lid_rim" are one, and so are "lid_top" on "lid_rim".
+      if (p.separate && !sameName(p.name, q.name) && !(a === 'z' && LID_FIRST.test(p.name) && LID_FIRST.test(q.name))) continue;
       const need = g[idx(a)] + OVERLAP;
       const [small, big] = vol(p) <= vol(q) ? [p, q] : [q, p];
       const below = small[a][0] < big[a][0];
@@ -561,6 +626,22 @@ export function blockProblems(b: Blocks, measures: readonly Measure[] = []): str
       out.push(`${p.name} floats: nearest part ${best.q.name} is ${far.map((x, n) => `${fmt(x.g)} mm${n === 0 ? ' away' : ''} in ${x.a}`).join(' and ')}. Make it touch or overlap (or give "separate": true if it is its own object).`);
     }
   }
+  // R193: a lid that is not its own object is fused to the box and never opens.
+  const fused = parts.filter((x) => !x.separate && /(?:^|_)(?:lid|deksel)(?:_|$)/i.test(x.name));
+  if (fused.length && fused.length < parts.length) out.push(`${fused.map((p) => p.name).join(' and ')} would be fused to the box, so it never opens. Give ${fused.length === 1 ? 'it' : 'each of them'} "separate": true, and draw the lid above the box (a rim under it that goes into the box keeps it in place). Only if it must be fixed on: call it "top"`);
+  const hit = collision(b);
+  if (hit) {
+    const r = (a: Axis) => `${a} ${fmt(hit.at[a][0])} to ${fmt(hit.at[a][1])}`;
+    out.push(`${hit.p.name} and ${hit.q.name} fill the same space (${AXES.map(r).join(', ')}), so ${hit.p.name} cannot be put on or taken off. What goes INTO the box must be 0.3 mm smaller than the opening on every side (opening x -48 to 48: rim x -47.7 to 47.7); what lies on top starts at the top edge of the box`);
+  }
+  // R193: a cut that goes right through a lid leaves an open ring. The AI gets the same cut, ending inside the lid.
+  for (const p of parts.filter((x) => x.separate && /(?:^|_)(?:lid|cap|cover|deksel)(?:_|$)/i.test(x.name)))
+    for (const c of b.cuts) {
+      const wide = (['x', 'y'] as const).every((a) => Math.min(p[a][1], c[a][1]) - Math.max(p[a][0], c[a][0]) > 0.6 * sizeOf(p, a));
+      if (!wide || !cutHits(c, p, parts) || c.z[0] > p.z[0] + 0.01 || c.z[1] < p.z[1] - 0.01) continue;
+      const top = Math.max(p.z[0] + sizeOf(p, 'z') / 2, p.z[1] - 2);
+      out.push(`${p.name} has no top left: the cut ${c.name} goes right through it (z ${fmt(p.z[0])} to ${fmt(p.z[1])}). Let that cut end inside the lid: "z":[${fmt(c.z[0])},${fmt(top)}], or draw the lid higher, above the box`);
+    }
   // 3. A part wholly inside another box does nothing.
   for (const p of parts)
     for (const q of parts) {
@@ -682,18 +763,18 @@ export function blocksScript(b: Blocks, name: string): string {
   const objects: { ident: string; parts: BlockPart[] }[] = [];
   const joined = parts.filter((p) => !p.separate);
   if (joined.length) objects.push({ ident: main, parts: joined });
-  for (const p of parts.filter((x) => x.separate)) objects.push({ ident: top(p.name), parts: [p] });
+  for (const g of separateObjects(parts)) objects.push({ ident: top(g[0].name), parts: g });
   const box = boundsOf(parts);
   const count = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const L: string[] = [
     'units("mm")',
     `# ${main}: made from blocks by HiveMind. ${[count(parts.length, 'part'), ...(b.holes.length ? [count(b.holes.length, 'hole')] : []), ...(b.cuts.length ? [count(b.cuts.length, 'cut')] : [])].join(', ')}. x = left-right, y = front(-)/back(+), z = up. About ${fmt(sizeOf(box, 'x'))} x ${fmt(sizeOf(box, 'y'))} x ${fmt(sizeOf(box, 'z'))} mm.`,
   ];
-  for (const p of joined) L.push(...partLines(p, `_${p.name}`));
+  for (const p of [...joined, ...objects.filter((o) => o.ident !== main && o.parts.length > 1).flatMap((o) => o.parts)]) L.push(...partLines(p, `_${p.name}`));
   const cutsOf = new Map<string, string[]>(objects.map((o) => [o.ident, []]));
   for (const c of b.cuts) {
     L.push(...partLines(c, `_${c.name}`, 'cut '));
-    for (const o of objects) if (o.parts.some((p) => AXES.every((a) => gapOn(p, c, a) < 0))) cutsOf.get(o.ident)!.push(`_${c.name}`);
+    for (const o of objects) if (o.parts.some((p) => cutHits(c, p, parts))) cutsOf.get(o.ident)!.push(`_${c.name}`);
   }
   for (const h of b.holes) {
     const hits = holeHits(h, parts);
@@ -702,11 +783,11 @@ export function blocksScript(b: Blocks, name: string): string {
   }
   const tail = (ident: string) => cutsOf.get(ident)!.map((c) => `\n  | cut(${c})`).join('');
   for (const o of objects) {
-    if (o.ident !== main) {
+    if (o.ident !== main && o.parts.length === 1) {
       // A separate object is written straight under its own name.
       const [comment, line] = partLines(o.parts[0], o.ident, 'separate object ');
       L.push(comment, line + tail(o.ident));
-    } else L.push(`${main} = _${o.parts[0].name}${o.parts.slice(1).map((p) => `\n  | add(_${p.name})`).join('')}${tail(main)}`);
+    } else L.push(`${o.ident} = _${o.parts[0].name}${o.parts.slice(1).map((p) => `\n  | add(_${p.name})`).join('')}${tail(o.ident)}`);
   }
   return L.join('\n') + '\n';
 }
@@ -742,16 +823,17 @@ export function blocksBlender(b: Blocks, name: string): string {
   const v = (n: string) => `p_${n}`;
   for (const p of b.parts) L.push(`${v(p.name)} = ${shape(p, JSON.stringify(p.name))}`);
   const joined = b.parts.filter((p) => !p.separate);
-  const objects = [...(joined.length ? [{ ident: 'model', parts: joined }] : []), ...b.parts.filter((p) => p.separate).map((p) => ({ ident: v(p.name), parts: [p] }))];
+  const objects = [...(joined.length ? [{ ident: 'model', parts: joined }] : []), ...separateObjects(b.parts).map((g) => ({ ident: v(g[0].name), parts: g }))];
   if (joined.length) L.push(`model = join(${JSON.stringify(main)}, ${joined.map((p) => v(p.name)).join(', ')})`);
-  for (const c of b.cuts) for (const o of objects) if (o.parts.some((p) => AXES.every((a) => gapOn(p, c, a) < 0))) L.push(`cut(${o.ident}, ${shape(c, JSON.stringify(`_${c.name}`))})`);
+  for (const o of objects) if (o.ident !== 'model' && o.parts.length > 1) L.push(`${o.ident} = join(${JSON.stringify(o.parts[0].name)}, ${o.parts.map((p) => v(p.name)).join(', ')})`);
+  for (const c of b.cuts) for (const o of objects) if (o.parts.some((p) => cutHits(c, p, b.parts))) L.push(`cut(${o.ident}, ${shape(c, JSON.stringify(`_${c.name}`))})`);
   for (const h of b.holes) {
     const hits = holeHits(h, b.parts);
     for (const o of objects)
       if (o.parts.some((p) => hits.includes(p)))
         L.push(`hole(${o.ident}, ${at(h)}, "${h.axis}", ${fmt(h.diameter)}${h.depth !== undefined ? `, depth=${fmt(h.depth)}` : ''}${h.countersink !== undefined ? `, countersink=${fmt(h.countersink)}` : ''})  # ${h.name}`);
   }
-  for (const p of b.parts.filter((x) => x.separate)) L.push(`# separate: ${p.name}`);
+  for (const g of separateObjects(b.parts)) L.push(`# separate: ${g[0].name}`);
   return L.join('\n') + '\n';
 }
 
@@ -838,13 +920,13 @@ export function prefixHelpers(script: string, names: readonly string[]): string 
 /** R160: the block way, first and recommended (the direction text and examples of the prototype). */
 export const BLOCKS_GUIDE = `3D MODELS (tool make_3d_model). BEST WAY: give "parts" (and "holes", "cuts") instead of a script; code writes the script. Numbers in mm (8 cm = 80).
 Directions: x = left (-) to right (+), 0 is the middle. y = front (-) to back (+): what sticks out towards the viewer has negative y. z = down to up, the lowest point is 0.
-parts: {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]}; the shape fills that space. Shapes: box, rounded_box (radius), cylinder, cone (tip_diameter), tube (wall), sphere; cylinder/cone/tube get "axis" = the direction of their length. Optional: "color", "slant":{"axis","deg"}, "separate":true (its own object, e.g. a lid). Parts that belong together must touch or overlap.
+parts: {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]}; the shape fills that space. Shapes: box, rounded_box (radius), cylinder, cone (tip_diameter), tube (a ROUND pipe, wall; a square box is a box with a cut), sphere; cylinder/cone/tube get "axis" = the direction of their length. Optional: "color", "slant":{"axis","deg"}, "separate":true (its own object, e.g. a lid). Parts that belong together must touch or overlap.
 holes: {"axis","x","y","z","diameter"}: a round hole right through along axis (y = front to back, z = top to bottom, x = left to right) at that middle point; "depth" makes it blind; "countersink" = its top diameter. cuts: like parts, removed. "mirror":"x" copies all to the other side.
 A picture from an angle makes front parts look shifted to the left or right: give x around 0 (like [-8, 8]) unless clearly off to one side. The user's sizes are for the whole object. Work out every part first, also small ones, then check each sits where the picture shows it.
 Example, an upright board 60 wide, 4 thick, 90 high with a shelf 40 deep in front and two screw holes:
 {"name":"bracket","parts":[{"name":"board","shape":"box","x":[-30,30],"y":[0,4],"z":[0,90]},{"name":"shelf","shape":"box","x":[-30,30],"y":[-40,1],"z":[20,24]}],"holes":[{"axis":"y","x":-20,"y":2,"z":75,"diameter":4},{"axis":"y","x":20,"y":2,"z":75,"diameter":4}]}
-Example, a box with a lid (two parts):
-{"name":"box","parts":[{"name":"tray","shape":"box","x":[-40,40],"y":[-30,30],"z":[0,40]},{"name":"lid","shape":"box","x":[-40,40],"y":[-30,30],"z":[50,54],"separate":true}],"cuts":[{"name":"inside","shape":"box","x":[-38,38],"y":[-28,28],"z":[2,41]}]}`;
+Example, a box with a lid that fits: the lid has a rim that goes into the box with 0.3 mm play on every side, and is drawn above the box (overlapping separate blocks are one object):
+{"name":"box","parts":[{"name":"tray","shape":"box","x":[-40,40],"y":[-30,30],"z":[0,40]},{"name":"lid","shape":"box","x":[-40,40],"y":[-30,30],"z":[54,58],"separate":true},{"name":"lid_rim","shape":"box","x":[-37.7,37.7],"y":[-27.7,27.7],"z":[50,55],"separate":true}],"cuts":[{"name":"inside","shape":"box","x":[-38,38],"y":[-28,28],"z":[2,41]}]}`;
 
 /** R160: the Sculta language, shorter, for the shapes blocks cannot do (gears, threads, lathe shapes, text). */
 export const SCULTA_SHORT = `SCULTA 3D, only for shapes blocks cannot do (gears, threads, lathe/revolved shapes, text): give a whole Sculta script in "script" instead of parts.

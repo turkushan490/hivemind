@@ -416,7 +416,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
                   y: RANGE,
                   z: RANGE,
                   axis: { type: 'string', enum: ['x', 'y', 'z'], description: 'cylinder/cone/tube: the direction of its length' },
-                  wall: { type: 'number', description: 'tube: wall thickness' },
+                  wall: { type: 'number', description: 'tube (round pipe only): wall thickness' },
                   radius: { type: 'number', description: 'rounded_box: edge radius' },
                   tip_diameter: { type: 'number', description: 'cone: diameter at its tip (end of the axis range)' },
                   color: { type: 'string' },

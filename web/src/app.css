@@ -237,3 +237,653 @@ html {
 }
 /* P8: the phone "⋯" chat menu: every action full width with its name. */
 .hm-phone-more > button, .hm-phone-more > div > button { width: 100%; justify-content: flex-start; font-size: 0.875rem; }
+
+/* =====================================================================================================================
+   R198: the New look (Settings → Look and motion). Everything below hangs under html[data-look='new'], so the Classic
+   look is exactly what was above. Motion: [data-motion='full'] all, 'calm' short fades only (nothing that keeps moving
+   for decoration), 'off' nothing moves. Only transform and opacity are animated (no layout work), nothing decorative
+   moves while idle, and a hidden tab (display: none) runs no animation at all.
+   ===================================================================================================================== */
+html[data-look='new'] {
+  /* Surfaces, from the page up: each a little lighter, so cards sit on the page and menus float over cards. */
+  --hm-s0: #0b0f16;
+  --hm-s1: #121822;
+  --hm-s2: #1a212d;
+  --hm-s3: #232c3a;
+  --hm-line: rgba(148, 163, 184, 0.16);
+  --hm-line-2: rgba(148, 163, 184, 0.28);
+  /* The canvas accent: indigo → violet → cyan. */
+  --hm-c1: #6366f1;
+  --hm-c2: #8b5cf6;
+  --hm-c3: #22d3ee;
+  --hm-grad: linear-gradient(120deg, var(--hm-c1) 0%, var(--hm-c2) 52%, var(--hm-c3) 100%);
+  --hm-focus: #a5b4fc;
+  --hm-r-sm: 8px;
+  --hm-r: 12px;
+  --hm-r-lg: 16px;
+  --hm-shadow-1: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 1px 2px rgba(0, 0, 0, 0.35);
+  --hm-shadow-2: inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 12px 32px -14px rgba(0, 0, 0, 0.75);
+  --hm-shadow-3: 0 0 0 1px var(--hm-line), 0 24px 60px -18px rgba(0, 0, 0, 0.85);
+  --hm-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --hm-t-fast: 140ms;
+  --hm-t: 240ms;
+  --hm-t-slow: 420ms;
+  --hm-rise: 10px;
+}
+html[data-look='new'][data-motion='calm'] {
+  --hm-t: 180ms;
+  --hm-t-slow: 240ms;
+  --hm-rise: 4px;
+}
+
+/* The page: a deep surface with three faint, still pools of light (one fixed layer, painted once). */
+html[data-look='new'] body {
+  background-color: var(--hm-s0);
+}
+html[data-look='new'] body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(900px 520px at 8% -8%, rgba(99, 102, 241, 0.11), transparent 62%),
+    radial-gradient(760px 480px at 105% 4%, rgba(34, 211, 238, 0.06), transparent 60%),
+    radial-gradient(700px 600px at 50% 120%, rgba(139, 92, 246, 0.06), transparent 60%);
+}
+html[data-look='new'] ::selection {
+  background: rgba(129, 140, 248, 0.38);
+}
+
+/* The hard-coded colours of the Classic look, mapped onto the surfaces (one place, so every page follows). */
+html[data-look='new'] .bg-\[\#0d1117\] { background-color: var(--hm-s0); }
+html[data-look='new'] .bg-\[\#161b22\] { background-color: var(--hm-s1); }
+html[data-look='new'] .bg-\[\#21262d\] { background-color: var(--hm-s2); }
+html[data-look='new'] .bg-\[\#30363d\] { background-color: var(--hm-s3); }
+html[data-look='new'] .border-\[\#30363d\] { border-color: var(--hm-line); }
+html[data-look='new'] .border-\[\#21262d\] { border-color: rgba(148, 163, 184, 0.1); }
+html[data-look='new'] .hover\:bg-\[\#21262d\]:hover { background-color: var(--hm-s2); }
+html[data-look='new'] .hover\:bg-\[\#161b22\]:hover { background-color: var(--hm-s1); }
+html[data-look='new'] .hover\:border-\[\#30363d\]:hover { border-color: var(--hm-line-2); }
+
+/* Keyboard focus is always visible (mouse clicks don't draw it). */
+html[data-look='new'] :where(a, button, summary, select, [role='button'], [role='tab'], [role='menuitem'], [role='radio'], [role='option'], [tabindex]):focus-visible {
+  outline: 2px solid var(--hm-focus);
+  outline-offset: 2px;
+}
+
+/* Shared parts. In the components layer, so a utility on an element (its own padding, a red button) still wins. */
+@layer components {
+  html[data-look='new'] .card {
+    border-color: var(--hm-line);
+    border-radius: var(--hm-r);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.022), transparent 120px), var(--hm-s1);
+    box-shadow: var(--hm-shadow-1);
+  }
+  html[data-look='new'] .input {
+    border-color: var(--hm-line);
+    background-color: var(--hm-s0);
+    border-radius: 10px;
+    transition: border-color var(--hm-t-fast) ease, box-shadow var(--hm-t-fast) ease;
+  }
+  html[data-look='new'] .input:hover:not(:focus) {
+    border-color: var(--hm-line-2);
+  }
+  html[data-look='new'] .input:focus {
+    border-color: #818cf8;
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22), 0 0 24px -6px rgba(139, 92, 246, 0.45);
+  }
+  html[data-look='new'] .btn {
+    position: relative;
+    border-radius: 10px;
+    transition: transform var(--hm-t-fast) var(--hm-ease), opacity var(--hm-t-fast) ease;
+  }
+  /* The main button wears the canvas gradient (a button with its own colour, like red Stop, keeps it). */
+  html[data-look='new'] .btn:not([class*='bg-']) {
+    background-image: var(--hm-grad);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 6px 18px -8px rgba(99, 102, 241, 0.7);
+    text-shadow: 0 1px 1px rgba(15, 23, 42, 0.45);
+  }
+  html[data-look='new'] .btn:not([class*='bg-']):disabled {
+    box-shadow: none;
+    filter: saturate(0.4);
+  }
+  html[data-look='new'] .btn::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: rgba(255, 255, 255, 0.14);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--hm-t-fast) ease;
+  }
+  html[data-look='new'] .btn:hover:not(:disabled)::after {
+    opacity: 1;
+  }
+  html[data-look='new'] .btn:active:not(:disabled),
+  html[data-look='new'] .btn-ghost:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  html[data-look='new'] .btn-ghost {
+    border-color: var(--hm-line);
+    border-radius: 10px;
+    transition: transform var(--hm-t-fast) var(--hm-ease), background-color var(--hm-t-fast) ease, border-color var(--hm-t-fast) ease;
+  }
+  html[data-look='new'] .btn-ghost:hover:not(:disabled) {
+    background-color: var(--hm-s2);
+    border-color: var(--hm-line-2);
+  }
+}
+
+/* Lists and tiles that lift a little under the pointer (only where a pointer can hover). */
+@media (hover: hover) {
+  html[data-look='new'] .hm-lift {
+    transition: transform var(--hm-t) var(--hm-ease), border-color var(--hm-t-fast) ease, background-color var(--hm-t-fast) ease;
+  }
+  html[data-look='new'] .hm-lift:hover {
+    transform: translateY(-1px);
+  }
+}
+
+/* ---- Header and tabs ---- */
+html[data-look='new'] .hm-logo {
+  filter: drop-shadow(0 0 10px rgba(139, 92, 246, 0.45));
+}
+html[data-look='new'] .hm-brand {
+  background: linear-gradient(120deg, #e0e7ff, #c4b5fd 55%, #a5f3fc);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+html[data-look='new'] .hm-tab {
+  transition: color var(--hm-t-fast) ease, background-color var(--hm-t-fast) ease;
+}
+html[data-look='new'] .hm-tab[aria-current='page'] {
+  background-color: rgba(99, 102, 241, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.22);
+}
+/* The marker under the active tab slides to the next one (a 1 px bar, moved and stretched with transform only). */
+.hm-tabmark {
+  display: none;
+}
+html[data-look='new'] .hm-tabmark {
+  display: block;
+  position: absolute;
+  left: 0;
+  bottom: -3px;
+  width: 1px;
+  height: 2px;
+  background: var(--hm-grad);
+  box-shadow: 0 0 10px rgba(139, 92, 246, 0.8);
+  transform-origin: 0 50%;
+  pointer-events: none;
+  opacity: 0;
+}
+html[data-look='new'] .hm-tabmark[data-ready] {
+  opacity: 1;
+}
+html[data-look='new']:not([data-motion='off']) .hm-tabmark[data-ready] {
+  transition: transform var(--hm-t-slow) var(--hm-ease), opacity var(--hm-t) ease;
+}
+/* Phone bottom bar: the active tab gets a small lit pill above its icon. */
+html[data-look='new'] .hm-phonebar {
+  background: rgba(11, 15, 22, 0.92);
+  border-top-color: var(--hm-line);
+}
+html[data-look='new'] .hm-phonebar > button {
+  position: relative;
+}
+html[data-look='new'] .hm-phonebar > button[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 30%;
+  right: 30%;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--hm-grad);
+  box-shadow: 0 0 10px rgba(139, 92, 246, 0.9);
+}
+html[data-look='new']:not([data-motion='off']) .hm-phonebar > button[aria-current='page']::before {
+  animation: hm-grow-x var(--hm-t) var(--hm-ease);
+}
+@keyframes hm-grow-x {
+  from { transform: scaleX(0); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+/* A tab that opens fades up into place. */
+html[data-look='new']:not([data-motion='off']) .hm-frame > .hm-pane:not([hidden]) {
+  animation: hm-pane-in var(--hm-t) var(--hm-ease);
+}
+@keyframes hm-pane-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+html[data-look='new'][data-motion='calm'] .hm-frame > .hm-pane:not([hidden]) {
+  animation-name: hm-fade;
+}
+@keyframes hm-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* ---- Menus, dialogs, toasts ---- */
+html[data-look='new'] :is([role='menu'], [role='listbox']) {
+  border-color: var(--hm-line);
+  border-radius: var(--hm-r);
+  background-color: var(--hm-s1);
+}
+html[data-look='new'] [role='menu'] {
+  box-shadow: var(--hm-shadow-3);
+}
+html[data-look='new']:not([data-motion='off']) [role='menu'] {
+  animation: hm-menu-in var(--hm-t) var(--hm-ease);
+  transform-origin: top right;
+}
+@keyframes hm-menu-in {
+  from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+html[data-look='new'] [role='dialog'][aria-modal='true'] {
+  border-radius: var(--hm-r-lg);
+  box-shadow: var(--hm-shadow-3), 0 0 80px -30px rgba(139, 92, 246, 0.45);
+}
+html[data-look='new']:not([data-motion='off']) [role='dialog'][aria-modal='true'].hm-pop {
+  animation: hm-dialog-in var(--hm-t-slow) var(--hm-ease);
+}
+@keyframes hm-dialog-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+html[data-look='new']:not([data-motion='off']) .fixed.inset-0:has(> [role='dialog'][aria-modal='true']) {
+  animation: hm-fade var(--hm-t) ease;
+}
+html[data-look='new'] .hm-toast {
+  background-image: linear-gradient(90deg, rgba(255, 255, 255, 0.03), transparent);
+  box-shadow: var(--hm-shadow-3);
+  border-radius: var(--hm-r);
+}
+html[data-look='new']:not([data-motion='off']) .hm-toast {
+  animation: hm-toast-in var(--hm-t-slow) var(--hm-ease);
+}
+@keyframes hm-toast-in {
+  from { opacity: 0; transform: translateX(18px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---- Loading and empty states ---- */
+.hm-skel-lines,
+.hm-new-only,
+.hm-orb {
+  display: none;
+}
+html[data-look='new'] .hm-new-only {
+  display: inline;
+}
+html[data-look='new'] .hm-loading-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+html[data-look='new'] .hm-skel-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0;
+}
+html[data-look='new'] .hm-skel {
+  position: relative;
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--hm-s2);
+  overflow: hidden;
+}
+html[data-look='new'] .hm-skel::after,
+html[data-look='new'] .hm-tile:not(:has(img[data-loaded]))::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(148, 163, 184, 0.12), transparent);
+  transform: translateX(-100%);
+  pointer-events: none;
+}
+html[data-look='new']:not([data-motion='off']) .hm-skel::after,
+html[data-look='new']:not([data-motion='off']) .hm-tile:not(:has(img[data-loaded]))::after {
+  animation: hm-shimmer 1.3s ease-in-out infinite;
+}
+@keyframes hm-shimmer {
+  to { transform: translateX(100%); }
+}
+html[data-look='new']:not([data-motion='off']) .hm-empty {
+  animation: hm-pane-in var(--hm-t-slow) var(--hm-ease);
+}
+
+/* Count-ups keep the room of the final number, so nothing beside them moves. */
+.hm-count {
+  display: inline-grid;
+}
+.hm-count > * {
+  grid-area: 1 / 1;
+}
+.hm-count-room {
+  visibility: hidden;
+}
+
+/* Progress bars as on the canvas: the accent gradient with light that runs forward. */
+html[data-look='new'] [role='progressbar'] {
+  background-color: var(--hm-s2);
+  border-radius: 999px;
+}
+html[data-look='new'] [role='progressbar'] > * {
+  position: relative;
+  overflow: hidden;
+  border-radius: inherit;
+  background-image: var(--hm-grad);
+  box-shadow: 0 0 12px -2px rgba(139, 92, 246, 0.7);
+}
+html[data-look='new'][data-motion='full'] [role='progressbar'] > *::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  transform: translateX(-100%);
+  animation: hm-shimmer 1.6s ease-in-out infinite;
+}
+
+/* ---- Chat ---- */
+/* A message arrives: it slides and fades in, once (web/src/components/enterOnce.ts decides when). */
+html[data-look='new']:not([data-motion='off']) .hm-enter {
+  animation: hm-msg-in var(--hm-t-slow) var(--hm-ease) both;
+}
+html[data-look='new']:not([data-motion='off']) [data-testid='user-message'].hm-enter {
+  animation-name: hm-msg-in-right;
+}
+@keyframes hm-msg-in {
+  from { opacity: 0; transform: translateY(var(--hm-rise)); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes hm-msg-in-right {
+  from { opacity: 0; transform: translate(6px, var(--hm-rise)); }
+  to { opacity: 1; transform: none; }
+}
+html[data-look='new'] .hm-bubble {
+  position: relative;
+  border-color: var(--hm-line);
+  border-top-left-radius: 6px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.022), transparent 140px), var(--hm-s1);
+  box-shadow: var(--hm-shadow-2);
+}
+/* The answer being written: a lit edge along its top that breathes (opacity only). */
+html[data-look='new'] .hm-bubble-live::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 14px;
+  right: 14px;
+  height: 1px;
+  background: var(--hm-grad);
+  box-shadow: 0 0 12px rgba(139, 92, 246, 0.8);
+  pointer-events: none;
+}
+html[data-look='new'][data-motion='full'] .hm-bubble-live::before {
+  animation: hm-breathe 2.4s ease-in-out infinite;
+}
+/* Your own words: a calm accent bubble. */
+html[data-look='new'] .hm-user-bubble {
+  border-top-right-radius: 6px;
+  background-color: #1c1f3a;
+  background-image: linear-gradient(135deg, rgba(99, 102, 241, 0.16), rgba(139, 92, 246, 0.1));
+  box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.3), 0 10px 28px -16px rgba(99, 102, 241, 0.6);
+}
+
+/* "Working on it": an orb with an aura that turns (a rotated layer: the compositor does it, no repaint). */
+.hm-working {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+html[data-look='new'] .hm-working .hm-old {
+  display: none;
+}
+html[data-look='new'] .hm-orb {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: radial-gradient(circle at 35% 35%, #f5f3ff, #a78bfa 45%, #6366f1 100%);
+  box-shadow: 0 0 12px rgba(167, 139, 250, 0.8);
+}
+html[data-look='new'] .hm-orb::before {
+  content: '';
+  position: absolute;
+  inset: -5px;
+  border-radius: 999px;
+  background: conic-gradient(from 0deg, transparent 0 15%, var(--hm-c3) 30%, var(--hm-c2) 45%, transparent 60% 70%, var(--hm-c1) 85%, transparent);
+  -webkit-mask: radial-gradient(circle, transparent 56%, #000 60%);
+  mask: radial-gradient(circle, transparent 56%, #000 60%);
+}
+html[data-look='new']:not([data-motion='off']) .hm-orb::before {
+  animation: hm-rotate 1.4s linear infinite;
+}
+html[data-look='new'][data-motion='calm'] .hm-orb::before {
+  animation-duration: 3s;
+}
+@keyframes hm-rotate {
+  to { transform: rotate(360deg); }
+}
+
+/* Streaming text ends in a soft, glowing caret. */
+html[data-look='new'] .hm-md-live > :is(p, h1, h2, h3, h4, h5, h6, blockquote):last-child::after,
+html[data-look='new'] .hm-md-live > :is(ul, ol):last-child > li:last-child::after {
+  content: '';
+  display: inline-block;
+  width: 0.5em;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #a5f3fc, #818cf8);
+  box-shadow: 0 0 10px rgba(129, 140, 248, 0.85);
+}
+html[data-look='new']:not([data-motion='off']) .hm-md-live > :is(p, h1, h2, h3, h4, h5, h6, blockquote):last-child::after,
+html[data-look='new']:not([data-motion='off']) .hm-md-live > :is(ul, ol):last-child > li:last-child::after {
+  animation: hm-caret-soft 1s ease-in-out infinite;
+}
+@keyframes hm-caret-soft {
+  50% { opacity: 0.25; }
+}
+
+/* The work card: steps that open smoothly, ticks that draw themselves, light on a running tool. */
+html[data-look='new'] [data-testid='work-card'] {
+  border-color: var(--hm-line);
+  border-radius: 10px;
+  background: rgba(11, 15, 22, 0.55);
+}
+html[data-look='new'] [data-testid='step-chip'] {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  transition: background-color var(--hm-t-fast) ease;
+}
+html[data-look='new'] [data-testid='step-chip']:has(.animate-pulse) {
+  background-color: rgba(99, 102, 241, 0.1);
+  box-shadow: inset 2px 0 0 #818cf8;
+}
+html[data-look='new'][data-motion='full'] [data-testid='step-chip']:has(.animate-pulse)::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(165, 180, 252, 0.16), transparent);
+  transform: translateX(-100%);
+  animation: hm-run-light 1.6s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes hm-run-light {
+  to { transform: translateX(260%); }
+}
+html[data-look='new']:not([data-motion='off']) [data-testid='step-chip'] .text-emerald-300 {
+  display: inline-block;
+  transform-origin: 0 60%;
+  animation: hm-tick var(--hm-t-slow) var(--hm-ease) both;
+}
+@keyframes hm-tick {
+  from { opacity: 0; transform: scale(0.2, 0.6); }
+  60% { opacity: 1; transform: scale(1.25); }
+  to { opacity: 1; transform: none; }
+}
+html[data-look='new']:not([data-motion='off']) [data-testid='step-chip'][aria-expanded='true'] + * {
+  animation: hm-open var(--hm-t) var(--hm-ease);
+  transform-origin: top;
+}
+@keyframes hm-open {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Picture tiles: a shimmer while the picture loads, then it pops in (main.tsx marks a loaded picture). */
+html[data-look='new'] .hm-tile {
+  position: relative;
+}
+html[data-look='new']:not([data-motion='off']) .hm-tile img[data-loaded] {
+  animation: hm-tile-in var(--hm-t-slow) var(--hm-ease);
+}
+@keyframes hm-tile-in {
+  from { opacity: 0; transform: scale(0.94); }
+  to { opacity: 1; transform: none; }
+}
+@media (hover: hover) {
+  html[data-look='new'] .hm-tile {
+    transition: transform var(--hm-t) var(--hm-ease), border-color var(--hm-t-fast) ease;
+  }
+  html[data-look='new'] .hm-tile:hover {
+    transform: translateY(-2px);
+    border-color: rgba(129, 140, 248, 0.5);
+  }
+}
+
+/* The composer: a soft glow around the message box while you type. */
+html[data-look='new'] textarea.input:focus {
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.2), 0 0 32px -6px rgba(139, 92, 246, 0.5), 0 0 60px -20px rgba(34, 211, 238, 0.35);
+}
+/* Send lights up when there is something to send; Stop shows a slow ring while an answer runs. */
+html[data-look='new'] .hm-send:not(:disabled) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 0 0 1px rgba(165, 180, 252, 0.35), 0 8px 24px -8px rgba(139, 92, 246, 0.85);
+}
+html[data-look='new'] .hm-stop {
+  box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.5);
+}
+html[data-look='new'] .hm-stop::before {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 12px;
+  border: 2px solid rgba(248, 113, 113, 0.55);
+  pointer-events: none;
+  opacity: 0;
+}
+html[data-look='new'][data-motion='full'] .hm-stop::before {
+  animation: hm-ring 1.8s ease-out infinite;
+}
+@keyframes hm-ring {
+  0% { opacity: 0.8; transform: scale(0.96); }
+  100% { opacity: 0; transform: scale(1.12); }
+}
+
+/* "↓ newest": floats over the end of the conversation when you have scrolled up (New look only). */
+.hm-scrolldown-dock {
+  display: none;
+}
+html[data-look='new'] .hm-scrolldown-dock {
+  display: block;
+  position: relative;
+  flex: none;
+  height: 0;
+  z-index: 5;
+}
+html[data-look='new'] .hm-scrolldown {
+  position: absolute;
+  bottom: 12px;
+  left: calc(50% - 20px);
+  width: 40px;
+  height: 40px;
+  min-height: 40px;
+  border-radius: 999px;
+  border: 1px solid var(--hm-line-2);
+  background: rgba(26, 33, 45, 0.94);
+  color: #e0e7ff;
+  font-size: 1.1rem;
+  box-shadow: var(--hm-shadow-3), 0 0 20px -6px rgba(139, 92, 246, 0.6);
+  opacity: 0;
+  transform: translateY(10px) scale(0.9);
+  pointer-events: none;
+  transition: opacity var(--hm-t) ease, transform var(--hm-t) var(--hm-ease);
+}
+html[data-look='new'] .hm-scrolldown.hm-on {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+html[data-look='new'] .hm-scrolldown:hover {
+  background: var(--hm-s3);
+}
+
+/* While an answer is written, one very faint pool of light drifts behind the conversation (Full motion only). */
+html[data-look='new'] .hm-convo {
+  isolation: isolate;
+}
+html[data-look='new'][data-motion='full'] .hm-convo:has(.hm-bubble-live)::before {
+  content: '';
+  position: sticky;
+  display: block;
+  top: 0;
+  width: 1px;
+  height: 0;
+  margin: 0 !important;
+  z-index: -1;
+  pointer-events: none;
+  box-shadow: 0 0 220px 120px rgba(99, 102, 241, 0.07);
+  animation: hm-drift 14s ease-in-out infinite alternate;
+}
+@keyframes hm-drift {
+  from { transform: translate(15vw, 120px); }
+  to { transform: translate(45vw, 300px); }
+}
+
+/* Side lists (chats, settings sections): the picked one carries the accent edge. */
+html[data-look='new'] .hm-side-item {
+  position: relative;
+  transition: background-color var(--hm-t-fast) ease, color var(--hm-t-fast) ease;
+}
+html[data-look='new'] .hm-side-item:is([aria-current='true'], [aria-current='page'])::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--hm-grad);
+  box-shadow: 0 0 8px rgba(139, 92, 246, 0.8);
+}
+
+/* Motion Off (also the start when the system asks for less motion): nothing moves anywhere; end states still show. */
+html[data-motion='off'] *,
+html[data-motion='off'] *::before,
+html[data-motion='off'] *::after {
+  animation-duration: 1ms !important;
+  animation-delay: 0ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0ms !important;
+  scroll-behavior: auto !important;
+}

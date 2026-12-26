@@ -9,6 +9,17 @@
     <meta name="theme-color" content="#0d1117" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>HiveMind</title>
+    <!-- R198: Look and motion (Settings) before the first paint, so a reload never flashes the other look. Same rules as src/look.ts. -->
+    <script>
+      (function () {
+        var d = document.documentElement, l, m;
+        try { l = JSON.parse(localStorage.getItem('hm.look')); m = JSON.parse(localStorage.getItem('hm.motion')); } catch (e) {}
+        var less = false;
+        try { less = matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
+        d.setAttribute('data-look', l === 'classic' ? 'classic' : 'new');
+        d.setAttribute('data-motion', m === 'full' || m === 'calm' || m === 'off' ? m : less ? 'off' : 'full');
+      })();
+    </script>
   </head>
   <body class="bg-[#0d1117] text-slate-200">
     <div id="root"></div>

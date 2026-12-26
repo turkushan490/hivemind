@@ -8,6 +8,7 @@ import { fileGlyph } from './attachFiles';
 import type { StoredMessage } from './chatApi';
 import { chatIdOfPath } from './model3d';
 import { open3d, view3dFormat } from './model3dView';
+import { useEnterOnce } from '../components/enterOnce';
 
 const isLink = (p: string) => p.startsWith('data:') || /^https?:/.test(p);
 
@@ -46,13 +47,16 @@ export function UserMessage({
   onOpenImage: (path: string) => void;
   readPicture: (f: File) => Promise<string>;
 }) {
+  // R198: slides in once when it is sent (New look).
+  const root = useRef<HTMLDivElement>(null);
+  useEnterOnce(root, 'user');
   if (editing) return <EditBox m={m} phone={phone} onCancel={onCancelEdit} onSave={onSave} readPicture={readPicture} />;
   return (
-    <div className="group ml-auto w-fit max-w-[80%] space-y-1.5" data-testid="user-message">
+    <div ref={root} className="group ml-auto w-fit max-w-[80%] space-y-1.5" data-testid="user-message">
       {m.images?.length ? (
         <div className="flex flex-wrap justify-end gap-1.5">
           {m.images.map((p) => (
-            <button key={p} onClick={() => onOpenImage(p)} className="overflow-hidden rounded-lg border border-[#30363d]">
+            <button key={p} onClick={() => onOpenImage(p)} className="hm-tile overflow-hidden rounded-lg border border-[#30363d]">
               <img src={isLink(p) ? p : fileUrl(p)} alt="" className="h-28 w-auto object-cover" />
             </button>
           ))}
@@ -97,7 +101,7 @@ export function UserMessage({
           </span>
         </div>
       )}
-      {m.text && <div className={`whitespace-pre-wrap rounded-2xl px-4 py-2 text-sm text-slate-100 ${old ? 'border border-dashed border-[#30363d] bg-indigo-600/10' : 'bg-indigo-600/25'}`}>{m.text}</div>}
+      {m.text && <div className={`whitespace-pre-wrap rounded-2xl px-4 py-2 text-sm text-slate-100 ${old ? 'border border-dashed border-[#30363d] bg-indigo-600/10' : 'hm-user-bubble bg-indigo-600/25'}`}>{m.text}</div>}
       {(editable || nav) && (
         // Desktop: shows on hover. Phone: always there (no hover), big enough to tap.
         <div className={`flex items-center justify-end gap-1 text-xs text-slate-500 ${phone || nav ? '' : 'opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100'}`}>

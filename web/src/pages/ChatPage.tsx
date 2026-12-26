@@ -26,6 +26,7 @@ import { AttachMenu, KINDS, kindForSlash, MODE_SEARCH, ModelChooser, type Attach
 import { TurnView } from '../chat/TurnView';
 import { GpuNotice } from '../chat/GpuAlert';
 import { UserMessage, type EditedMessage } from '../chat/UserMessage';
+import { ScrollDown } from '../components/Motion';
 import { canEdit, lastEditable, shownMessages } from '../chat/editMessage';
 import { ExportMenu, MapButton, PanelToggle, PhoneMoreMenu, TrashButton } from '../chat/ChatHeaderActions';
 import { ShareButton } from '../chat/ShareButton';
@@ -1039,7 +1040,7 @@ export function ChatPage({ active }: { active: boolean }) {
       <div className="min-h-0 flex-1 space-y-0.5 overflow-auto">
         {list.length === 0 && <div className="px-2 py-4 text-center text-xs text-slate-500">{showTrash ? 'The bin is empty.' : filter ? 'No chat matches.' : 'No chats yet.'}</div>}
         {list.map((c) => (
-          <div key={c.id} className={`group flex items-center gap-1 rounded-md px-2 py-1.5 text-sm ${current?.id === c.id && !showTrash ? 'bg-[#21262d]' : 'hover:bg-[#161b22]'}`}>
+          <div key={c.id} aria-current={current?.id === c.id && !showTrash ? 'true' : undefined} className={`hm-side-item group flex items-center gap-1 rounded-md px-2 py-1.5 text-sm ${current?.id === c.id && !showTrash ? 'bg-[#21262d]' : 'hover:bg-[#161b22]'}`}>
             {archivePick && !showTrash && (
               <input
                 type="checkbox"
@@ -1381,16 +1382,16 @@ export function ChatPage({ active }: { active: boolean }) {
         {/* R154: a graphics card that dropped out or runs too hot — above the conversation, so it is seen without scrolling. */}
         <GpuNotice />
         {/* Conversation: the only part that scrolls. */}
-        <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 space-y-4 overflow-auto px-4 py-4">
+        <div ref={scroller} onScroll={onScroll} className="hm-convo min-h-0 flex-1 space-y-4 overflow-auto px-4 py-4">
           {current && messages.length === 0 && !live && (
-            <div className="mx-auto max-w-md py-16 text-center text-sm text-slate-500">
+            <div className="hm-empty mx-auto max-w-md py-16 text-center text-sm text-slate-500">
               <div className="mb-2 text-3xl">{presetOf(current.preset).glyph}</div>
               {presetOf(current.preset).hint}
               <div className="mt-2 text-xs">Type “/” to attach a skill, project, memory note, file, workflow or model — it stays on this chat. Drop, paste or ＋ a picture or any file to add it.</div>
             </div>
           )}
           {!current && (
-            <div className="mx-auto max-w-md py-16 text-center text-sm text-slate-400">
+            <div className="hm-empty mx-auto max-w-md py-16 text-center text-sm text-slate-400">
               <p className="mb-3">Start a chat — or just type below.</p>
               <div className="flex flex-wrap justify-center gap-2">
                 {PRESETS.map((p) => (
@@ -1432,7 +1433,7 @@ export function ChatPage({ active }: { active: boolean }) {
                 />
               );
             return (
-              <div key={m.id} className={`max-w-[92%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-3 ${sm.old ? 'opacity-75' : ''}`}>
+              <div key={m.id} className={`hm-bubble max-w-[92%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-3 ${sm.old ? 'opacity-75' : ''}`}>
                 {sm.old ? (
                   <TurnView own events={[...(m.events ?? []), { type: 'done', message: m }]} onOpenImage={setLightbox} votes={votes} />
                 ) : (
@@ -1477,7 +1478,7 @@ export function ChatPage({ active }: { active: boolean }) {
             </div>
           )}
           {live && (
-            <div className="max-w-[92%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-3">
+            <div className="hm-bubble hm-bubble-live max-w-[92%] rounded-2xl border border-[#30363d] bg-[#161b22] px-4 py-3">
               <TurnView own events={live} live onOpenImage={setLightbox} votes={votes} onVote={current ? onVote : undefined} />
             </div>
           )}
@@ -1530,6 +1531,7 @@ export function ChatPage({ active }: { active: boolean }) {
             </div>
           ))}
         </div>
+        <ScrollDown scroller={scroller} />
 
         {/* Message box: always there, always usable. */}
         <form
@@ -1603,7 +1605,7 @@ export function ChatPage({ active }: { active: boolean }) {
               <div className="relative shrink-0">
                 <button
                   type="button"
-                  className={`btn h-11 shrink-0 bg-red-600 hover:bg-red-500 ${phone ? 'px-3' : 'px-4'}`}
+                  className={`btn hm-stop h-11 shrink-0 bg-red-600 hover:bg-red-500 ${phone ? 'px-3' : 'px-4'}`}
                   onClick={() => (input.trim() ? setStopAsk((v) => !v) : stop())}
                   title="Stop this answer"
                   aria-label="Stop"
@@ -1761,7 +1763,7 @@ export function ChatPage({ active }: { active: boolean }) {
                 })()}
               </div>
             )}
-            <button className={`btn h-11 shrink-0 ${phone ? 'ml-auto px-4' : 'px-5'}`} disabled={!input.trim() && !pending.length && !pendingFiles.length && !(marksDraft && !boxEdit)}>
+            <button className={`btn hm-send h-11 shrink-0 ${phone ? 'ml-auto px-4' : 'px-5'}`} disabled={!input.trim() && !pending.length && !pendingFiles.length && !(marksDraft && !boxEdit)}>
               {boxEdit ? 'Save' : busy ? 'Queue' : 'Send'}
             </button>
           </div>

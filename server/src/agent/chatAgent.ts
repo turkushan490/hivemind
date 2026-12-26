@@ -67,7 +67,7 @@ import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
-import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
+import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, SHAPE_FAULTS, shapeLeft, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
 import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint, promisesPictures, refusalProblem, secondWish, turnNotePictures, verdictClash, withoutClaims } from './talkPictures.js';
 import { about3d, asksFile3d, asksOnly, astray3d, buildsApp, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
 import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
@@ -5562,8 +5562,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     let t3d: Model3dAgentTool | undefined;
     let nudged3d = 0;
     let fixed3d = 0;
+    let shaped3d = 0;
     let codeMarks3d = false;
     let autoScript3d = 0;
+    let said3d = '';
     let withMesh3d = false;
     if (with3d) {
       // Only a model that can see looks at the preview (the picture checker/reader set in Settings, or a local vision
@@ -6711,6 +6713,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'redo', note: 'the 3D model is not right yet — fixing it' };
           continue;
         }
+        // R208: the check named faults and it called the model finished: back to work while rounds still help.
+        const shape3d = t3d?.faults();
+        if (!signal.aborted && !looped && !calls.size && !open3d && shape3d?.more && shaped3d < 3 && !asksOnly(workText) && !filesOnly3d && !marks && roomForMore(step)) {
+          shaped3d++;
+          said3d = stepText.trim() || said3d;
+          forceTools = true;
+          yield { type: 'watch', level: 'info', note: `🧊 The check still sees ${shape3d.list.length} fault${shape3d.list.length > 1 ? 's' : ''} on version ${shape3d.version} — told it to fix them (${shaped3d} of 3)` };
+          convo = [...convo, { role: 'assistant', content: stepText || '(no answer)' }, { role: 'user', content: SHAPE_FAULTS(shape3d.name, shape3d.version, shape3d.list) }];
+          answer = '';
+          yield { type: 'redo', note: 'fixing what the check found on the 3D model' };
+          continue;
+        }
         // R161: a message about the chat's 3D model that ends with no new version (it read or copied the old file and called it
         // solid): told once to really make it. A question, or only "give me the file", needs no new version.
         if (!signal.aborted && !looped && !calls.size && t3d && card3d && nudged3d < 2 && !t3d.made().length && !t3d.failedAfter() && !t3d.tried() && (!!marks || (!asksOnly(workText) && !filesOnly3d)) && roomForMore(step)) {
@@ -7311,6 +7325,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
       stats = stat(model, t0, firstAt, outTokens, inTokens, genMs || undefined);
       if (signal.aborted) throw new Error('Stopped');
+      // R208: sent back for shape faults it could not fix: its own words about the model stand, with what is still off.
+      if (!answer.trim() && said3d && t3d?.made().length) {
+        answer = said3d;
+        yield { type: 'token', text: answer };
+      }
       if (!answer.trim()) {
         // An empty answer is a model failure. Escalate to the stronger tier once (B) instead of dead-ending on a weak
         // model the user would just keep re-continuing (the Snorlax loop). Only error out when there is nothing stronger.
@@ -7702,6 +7721,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     {
       const open3d = t3d?.open();
       const last3d = t3d?.made().at(-1);
+      const left3d = t3d?.faults();
+      if (left3d && !open3d && !signal.aborted) finalText = `${finalText.trim()}\n\n${shapeLeft(left3d.name, left3d.version, left3d.list, languageOf(text) === 'Dutch')}`.trim();
       if (open3d && last3d && !signal.aborted) finalText = honestWrong(last3d.name, last3d.version, open3d.user, languageOf(text) === 'Dutch');
     }
     if (t3d && card3d && !t3d.made().length && !signal.aborted) {

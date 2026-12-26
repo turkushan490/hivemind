@@ -230,6 +230,11 @@ export function sameObject(earlier: readonly string[], now: string): string[] {
 /** R161: code measured something wrong and the model stopped ("exactly 80 mm" under a card that says 8 mm). */
 export const NOT_RIGHT = (name: string, version: number, fix: string) =>
   `Not right yet. Code measured ${name} version ${version}: ${fix}. Do not write an answer now. Call make_3d_model with change_of "${name}" and the WHOLE corrected model (a real tool call). Height is z, width is x, depth is y.`;
+/** R208: the viewer named faults and the model stopped with "no further changes are needed". */
+export const SHAPE_FAULTS = (name: string, version: number, list: readonly string[]) =>
+  `Not done yet. A vision model looked at ${name} version ${version} and named these faults:\n${list.map((f) => `- ${f}`).join('\n')}\nDo not write an answer now. Call make_3d_model with change_of "${name}" and fix the biggest ones together in one go: change the options of creature() (proportions, colours, ears, horn, teeth, angry, spikes, pose) and add the missing parts with on(body.…). Leave out a fault that goes against the user's own words. A version that is worse is thrown back.`;
+export const shapeLeft = (name: string, version: number, list: readonly string[], dutch: boolean) =>
+  `${dutch ? `**Nog niet goed aan ${name} versie ${version}** (volgens de controle)` : `**Still off on ${name} version ${version}** (found by the check)`}:\n${list.slice(0, 5).map((f) => `- ${f}`).join('\n')}`;
 export const honestWrong = (name: string, version: number, wrong: readonly string[], dutch: boolean) =>
   dutch
     ? `**${name} versie ${version} klopt nog niet helemaal.** Gemeten door code: ${wrong.join('; ')}. Zeg wat er anders moet, of druk op Opnieuw.`

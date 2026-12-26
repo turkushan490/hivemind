@@ -446,7 +446,7 @@ export const MAX_MARK_FIXES = 2;
 export const MAX_FLOAT_FIXES = 2;
 
 /** R158: what make_3d_model made this turn (the answer must never say it could not be made). */
-export type Model3dAgentTool = AgentTool & { made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
+export type Model3dAgentTool = AgentTool & { /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
 
 /** Phrases about how a preview is drawn, not about the shape ("the top view", "scale indicators"). */
 const VIEW_PHRASES = /\b(?:(?:front|side|top|back|bottom|3d|iso(?:metric)?)\s+views?|scale\s+(?:indicators?|references?|bars?|lines?|markers?)|reference\s+objects?|rulers?)\b/gi;
@@ -517,6 +517,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   let gains = 0;
   let best: { version: number; score: number; kind: 'iou' | 'faults' } | undefined;
   let keptScript = '';
+  /** R208: the faults the viewer named on the version that stands. */
+  let shapeFaults: { name: string; version: number; list: string[] } | undefined;
   const blender = blenderAvailable();
   const exampleNames = blender ? blenderExamples().map((e) => e.name) : [];
   /** R199: what the references show, listed once per turn. */
@@ -558,6 +560,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
     tried: () => ran,
     same: () => same,
     open: () => open,
+    faults: () => shapeFaults && { ...shapeFaults, more: !spent && !stopped && fails < failLimit() && noGain < NO_GAIN_STOP && looks < MAX_FIGURE_LOOKS && !(started && Date.now() - started > FIGURE_MS) },
     spent: () => spent,
     def: {
       type: 'function',
@@ -951,6 +954,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       made.push({ name: slug, version });
       keptScript = blender ? script : '';
       if (figure && kind && better) best = { version, score, kind };
+      if (figure && faults && (better || !shapeFaults)) shapeFaults = faults.length ? { name: slug, version, list: faults.slice(0, 8) } : undefined;
       // R158: the asked overall sizes against the real bounding box, in code (tolerance max(0.5 mm, 1%)).
       const perUnit = SCRIPT_UNIT_MM[r.unit] ?? 1000;
       const sizeMm: [number, number, number] = [r.size[0] * perUnit, r.size[1] * perUnit, r.size[2] * perUnit];

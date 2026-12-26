@@ -84,7 +84,7 @@ export function blenderHint(error: string, script = ''): string {
   }
   const fn = /(\w+)\(\) (?:got|missing|takes)/i.exec(error)?.[1];
   if (fn && BLENDER_HELPERS[fn] !== undefined) return `It is ${fn}(${BLENDER_HELPERS[fn]}).`;
-  if (/does not touch/.test(e)) return 'Look at the places in the message and move the cutter into the part; a cutter sticks out on both sides.';
+  if (/does not touch/.test(e)) return 'Look at the places in the message and move the cutter into the part; a cutter sticks out on both sides. Places count from the middle, so use half a diameter: something on a 60 mm circle sits at x = 30.';
   if (/empty scene/.test(e)) return 'Names that start with _ are helpers and are left out: give the finished part a name without _.';
   if (/removed|structrna/.test(e)) return 'That part is used up: after cut, join or blend only the result exists. Use copy(part) first when you need it twice.';
   if (/not allowed|not needed/.test(e)) return 'Only build the shape: no files, no rendering, no other modules. HiveMind saves the files and makes the pictures.';
@@ -241,7 +241,7 @@ export const BLENDER_GUIDE = `BLENDER SCRIPT ("script" of make_3d_model): for fi
 1 = 1 mm. x = left (-) to right (+), 0 is the middle. y = front (-) to back (+): the face looks to -y. z = up, the ground is 0.
 Make parts (each returns a part; color is a name or "#rrggbb"):
 ball(name, at, size, color, turn=) size = full (width, depth, height). limb(name, points, radii, color) = a bent round shape through the points, thick or thin per point: arms, legs, tails, necks, ears, horns, claws, branches (a last radius of 0.5 is a point). box(name, x=(a,b), y=(a,b), z=(a,b), color, radius=) cylinder(name, start, end, r, r2, color) cone(name, start, end, r, r2, color) tube(name, start, end, r, wall, color) ring(name, at, r, thick, color, turn=) lathe(name, profile=[(radius,z),...], at, color) plate(name, outline=[(x,y),...], z=(a,b), color, turn=) text3d(name, text, at, size, depth, color, turn=) gear(name, teeth, module, height, bore) thread(name, diameter, pitch, length)
-Change parts: mirror(part) = a copy on the other side (x to -x). copy(part) move(part,(dx,dy,dz)) turn(part,(rx,ry,rz)) scale(part, f) fit(part, height=100) = exactly that size. hole(part, at, axis, d, depth=) cut(part, cutter) hollow(part, wall) round_edges(part, r) ring_of(part, n) = n copies in a circle. paint(part, color, at, r) colours a spot of a finished skin. color(part, c, roughness, metallic)
+Change parts: mirror(part) = a copy on the other side (x to -x). copy(part) move(part,(dx,dy,dz)) turn(part,(rx,ry,rz)) scale(part, f) fit(part, height=100) = exactly that size. hole(part, at, axis, d, depth=) cut(part, cutter) hollow(part, wall) round_edges(part, r) ring_of(part, n) = n copies in a circle; put the first one at HALF the circle's diameter (6 bolt holes on a 60 mm circle: the first at x = 30). paint(part, color, at, r) colours a spot of a finished skin. color(part, c, roughness, metallic)
 Make it one: blend(name, part, part, ..., soft=2) = ONE smooth skin over organic parts, colours stay. join(name, part, part, ...) = one solid with sharp seams (technical). After cut, join or blend the old parts are used up; give the result a name.
 Loops, lists and math work too.
 HOW TO MAKE A GOOD FIGURE: 1) Pick the total height and work out each part's place and size from it. 2) Big shapes first (body, belly, head), then every limb as a limb() with 3 or 4 points and changing radii, then the small things that make it recognisable: snout, ears, horns, spikes, claws, tail, fingers, clothes. Use 15 to 40 parts. 3) Every part starts INSIDE its neighbour. Make one side and mirror() it. 4) Flat colour areas like a belly are a ball that sticks out 1 or 2 mm. 5) blend() everything that belongs to the body. Small parts (eyes, teeth, claws, spikes) stay sharp in a blend; give them a place ON the surface of the part they sit on: work that point out from its middle and size (a head with middle y -6 and depth 34 has its front at y -23). 6) Feet flat on z = 0.
@@ -266,5 +266,12 @@ board = box("board", (-20,20), (0,5), (0,80), "grey", radius=1)
 arm = limb("arm", [(0,2,20),(0,-25,18),(0,-34,34)], [6,5,4], "grey")
 hook = join("hook", board, arm)
 for z in (12, 68): hole(hook, (0,0,z), "y", 4, countersink=8)
+Example (a round disc, 50 mm across, 10 high, with 4 screw holes of 5 mm on a 36 mm circle, 16 grooves in the outer edge and a 12 mm hole from below, 6 deep; take away with cut or hole, never with join):
+disc = cylinder("disc", (0,0,0), (0,0,10), 25, color="blue")
+screw = cylinder("_screw", (18,0,-1), (18,0,11), 2.5)  # holes: at half of 36, inside the disc
+cut(disc, ring_of(screw, 4))
+groove = cylinder("_groove", (25,0,-1), (25,0,11), 1)  # grooves: on the outer edge
+cut(disc, ring_of(groove, 16))
+hole(disc, (0,0,0), "z", 12, depth=6)
 Example (a mug): mug = lathe("mug", [(0,0),(35,0),(40,6),(40,90),(36,90),(36,8),(0,6)], color="orange"); handle = limb("handle", [(38,0,70),(60,0,65),(62,0,35),(38,0,25)], 5, "orange"); join("mug", mug, handle)
 Objects that belong apart (a lid): add a line "# separate: lid". Send the WHOLE script in every call.`;

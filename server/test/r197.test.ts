@@ -89,6 +89,15 @@ describe('the AI decides by itself', () => {
 });
 
 describe('make + run in one go', () => {
+  it('the live card is sent when the run starts, not when it is over', async () => {
+    next = [plain()];
+    const seen: { type: string; status?: string; runId?: string }[] = [];
+    let atStart = 0;
+    await run(tools({ onEvent: (e) => { seen.push(e as never); atStart = started.length; } }), 'make_workflow', { task: 'Write a poem about rain', name: 'Rain poem', new: true });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ type: 'workflow', status: 'running', runId: expect.any(String) });
+    expect(atStart).toBe(1);
+  });
   it('builds, saves in "From chat" with the chat it came from, runs it and gives the card', async () => {
     next = [plain()];
     const r = await run(tools(), 'make_workflow', { task: 'Write a short poem about the sea', name: 'Sea poem', new: true });

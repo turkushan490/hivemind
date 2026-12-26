@@ -190,6 +190,8 @@ export function workflowTools(
     now?: string;
     model?: string;
     designWorkflow?: (x: { ownerId: string; modelId: string; message: string; current?: CanvasGraph; signal: AbortSignal }) => Promise<WorkflowDesign>;
+    /** The live card, sent while the run is still going. */
+    onEvent?: (e: ChatEvent) => void;
     /** R197: the chat's title, kept with a workflow made in it. */
     chatTitle?: string;
   },
@@ -275,6 +277,8 @@ export function workflowTools(
     const until = Date.now() + (deps.waitMs ?? 45_000);
     // R189/R197: the live workflow card in this message (stored with it: opened tomorrow it shows the finished run).
     const card = (status: 'running' | 'done' | 'error'): ChatEvent => ({ type: 'workflow', id: jobId, name: r.name, status, runId: jobs.getJob(user.id, jobId)?.run_id, canvasId: r.id });
+    // The live card comes at once, not when the run is over.
+    o.onEvent?.(card('running'));
     for (;;) {
       const j = jobs.getJob(user.id, jobId);
       const v = j && jobs.jobView(j);

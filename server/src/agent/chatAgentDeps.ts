@@ -943,6 +943,7 @@ export function defaultChatDeps(): ChatAgentDeps {
         ...(o.scope && { scope: o.scope }),
         ...(o.hivebotUnlocked && { hivebotUnlocked: o.hivebotUnlocked }),
         ...(o.pictureInfo && { pictureInfo: o.pictureInfo }),
+        ...(o.onEvent && { onEvent: o.onEvent }),
         designWorkflow,
         reviewShots: o.reviewShots,
         lookAt: o.lookAt,

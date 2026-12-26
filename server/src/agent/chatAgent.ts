@@ -349,7 +349,7 @@ export interface ChatAgentDeps {
    */
   allowTool?(name: string): boolean;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
-  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; hivebotUnlocked?: () => boolean; scope?: ProjectScope; pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined }; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> } }): AgentTool[];
+  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; hivebotUnlocked?: () => boolean; scope?: ProjectScope; pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined }; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> }; /** R197: a card shown while the tool still runs (the live workflow). */ onEvent?: (e: ChatEvent) => void }): AgentTool[];
   /** R29: the project this chat works on and how many pictures it already holds. */
   projectPictures?(ownerId: string, scope: ProjectScope, lock?: 'locked' | 'unlocked'): { name: string; count: number } | undefined;
   /** Size in bytes of a model (to tell the user how big a load is), if known. */
@@ -3838,7 +3838,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     };
     // R190: what the model is offered: only the tools this character may use (deps.allowTool), whatever was added later.
     const mayOffer = (list: AgentTool[]) => (deps.allowTool ? list.filter((t) => deps.allowTool!(t.def.function.name)) : list);
-    const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo }) : [];
+    const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo, onEvent: (e: ChatEvent) => void bgEvents.push(e) }) : [];
     // A job running next to others may not write their files. ('let': an escalation (B) rebuilds the tools for the stronger model.)
     let tools = input.job?.theirs?.length ? guardJobWrites(allTools, input.job.theirs) : allTools;
     // A model that could not call tools earlier: work that needs tools goes straight to one that can.
@@ -3943,6 +3943,21 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const untold = () => bgJobs.filter((j) => j.status !== 'running' && !j.told);
     const drain = function* (): Generator<ChatEvent> {
       while (bgEvents.length) yield bgEvents.shift()!;
+    };
+    /** R199: waits for a tool and passes on what it reports meanwhile (the live workflow, found pictures, "side 3 of 4"). */
+    const during = async function* <T>(work: Promise<T>): AsyncGenerator<ChatEvent, T> {
+      let over = false;
+      const end = work.then(
+        () => void (over = true),
+        () => void (over = true),
+      );
+      while (!over) {
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([end, new Promise<void>((r) => (timer = setTimeout(r, 250)))]);
+        clearTimeout(timer);
+        yield* drain();
+      }
+      return work;
     };
     const makeImages = deps.makeImages;
     // Every picture the agent makes is looked at by a model that can see (the picture reader), so a wrong picture
@@ -6925,7 +6940,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             const say = progressLine(j.c.name, j.args, 'start', { pictures: chatPictures.length });
             if (say) yield { type: 'say', text: say, of: 'tool' };
           }
-          const all = await Promise.all(runnable.map(runOne));
+          const all = yield* during(Promise.all(runnable.map(runOne)));
           runnable.forEach((j, i) => outcomes.set(j, all[i]));
         }
         let mistakeHit = false;
@@ -6944,7 +6959,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               const say = progressLine(j.c.name, j.args, 'start', { pictures: chatPictures.length });
               if (say) yield { type: 'say', text: say, of: 'tool' };
             }
-            const o = outcomes.get(j) ?? (await runOne(j));
+            const o = outcomes.get(j) ?? (yield* during(runOne(j)));
             if (o.ok) {
               outcomeOk = !o.r.failed;
               toolsRan++;
@@ -7335,7 +7350,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         coder = undefined;
         // Rebuild the tools for the new model and drop the team's write_code handoff (one strong model does it all now).
         if (tools.length && deps.tools) {
-          let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo });
+          let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo, onEvent: (e: ChatEvent) => void bgEvents.push(e) });
           if (input.job?.theirs?.length) rebuilt = guardJobWrites(rebuilt, input.job.theirs);
           for (let i = rebuilt.length - 1; i >= 0; i--) if (rebuilt[i].def.function.name === 'write_code') rebuilt.splice(i, 1);
           // R80: the stronger model gets the SAME tools as the one it replaces (rebuilt for the new model): the rebuild used

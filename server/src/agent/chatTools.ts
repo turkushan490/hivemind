@@ -2,7 +2,7 @@
 // workflows, and hand the user links. Everything goes through the same project/file services the Projects page uses,
 // so the agent can never reach outside the owner's own projects.
 import { randomUUID } from 'node:crypto';
-import type { Chat } from '@hivemind/shared';
+import type { ChatEvent, Chat } from '@hivemind/shared';
 import { db } from '../db/index.js';
 import type { User } from '../api/auth.js';
 import { readOwnFile, writeUnique } from '../services/files.js';
@@ -66,6 +66,8 @@ export function chatTools(o: {
    * R38: what the picture check said about a chat picture (true passed, false failed, undefined not checked) and how
    * many pictures the user asked for in total: copy_chat_picture copies only good ones, never more than that.
    */
+  /** R197: a card shown while the tool still runs (the live workflow). */
+  onEvent?: (e: ChatEvent) => void;
   pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined };
 }): AgentTool[] {
   const { chat } = o;
@@ -667,7 +669,7 @@ export function chatTools(o: {
   // R180: his own chat may look into HiveBot chats (read only; only a turn he started on his own screen).
   tools.push(...ownChatReadTools({ userId: user.id, chatId: chat.id, model: o.model, ...(o.scope?.now && { now: o.scope.now }) }));
   // R181 (C3): find, run, follow, steer and change workflows; home (Home Assistant) only in an unlocked chat.
-  tools.push(...workflowTools({ user: o.user, chatId: chat.id, ...(o.hivebotUnlocked ? { kind: 'hivebot' as const, unlocked: o.hivebotUnlocked } : { kind: 'chat' as const, unlocked: () => chat.lock === 'unlocked' }), ...(o.scope?.now && { now: o.scope.now }), model: o.model, chatTitle: chat.title, ...(o.designWorkflow && { designWorkflow: o.designWorkflow }) }));
+  tools.push(...workflowTools({ user: o.user, chatId: chat.id, ...(o.onEvent && { onEvent: o.onEvent }), ...(o.hivebotUnlocked ? { kind: 'hivebot' as const, unlocked: o.hivebotUnlocked } : { kind: 'chat' as const, unlocked: () => chat.lock === 'unlocked' }), ...(o.scope?.now && { now: o.scope.now }), model: o.model, chatTitle: chat.title, ...(o.designWorkflow && { designWorkflow: o.designWorkflow }) }));
   // R184: "read that to me": the page reads the last answer (this chat's own messages) or a given text aloud.
   tools.push(...readAloudTools({ lastAnswer: () => listMessages(o.user.id, chat.id).filter((m) => m.role === 'assistant').pop()?.text }));
   return tools;

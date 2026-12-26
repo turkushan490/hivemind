@@ -856,6 +856,7 @@ html[data-look='new'] .hm-scrolldown:hover {
 /* While an answer is written, one very faint pool of light drifts behind the conversation (Full motion only). */
 html[data-look='new'] .hm-convo {
   isolation: isolate;
+  overflow-x: hidden; /* the light may drift past the edge of a narrow column */
 }
 html[data-look='new'][data-motion='full'] .hm-convo:has(.hm-bubble-live)::before {
   content: '';

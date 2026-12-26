@@ -193,6 +193,9 @@ def soften(o, angle=35):
 
 
 def obj(o, what='part'):
+    # on=body means the whole figure: its torso (an eye or hair: its head); on=body.horns: the first one.
+    if isinstance(o, (list, tuple)) and not isinstance(o, P) and ('on' in what.split(':')[0].split() or ': on' in what):
+        o = (o.head if what.startswith(('hair', 'eye')) else o.torso) if isinstance(o, Body) else next(iter(flat_list(o)), o)
     if isinstance(o, str):
         o = bpy.data.objects.get(o.replace(' ', '_'))
     if not isinstance(o, bpy.types.Object):
@@ -1496,7 +1499,7 @@ def on(part, direction=(0, -1, 0), at=None, out=0):
     if isinstance(part, P):
         return part  # a point already (body.tail_tip)
     if isinstance(part, (list, tuple)) and flat_list(part):
-        part = flat_list(part)[0]  # a group (both horns): its first one
+        part = part.torso if isinstance(part, Body) else flat_list(part)[0]  # a group (both horns): its first one
     o = bake(obj(part, 'on: part'))
     d = vec(direction, 'direction')
     if d.length < 1e-9:
@@ -1796,7 +1799,7 @@ def eye(name, at, r, color='white', pupil='black', look=(0, -1, 0), lid=None, bo
     p, rr = vec(at, 'at'), num(r, 'r')
     lk = vec(look, 'look').normalized()
     if on is not None:
-        head = bake(obj(on, 'on'))
+        head = bake(obj(on, 'eye: on'))
         lo, hi = bounds(head)
         d = p - (lo + hi) / 2
         hit, nrm = skin_point(head, p, d.normalized() if d.length > 1e-6 else lk)

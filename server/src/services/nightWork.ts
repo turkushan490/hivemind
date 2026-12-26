@@ -1,8 +1,8 @@
 // H13 — Night work on Tower: when the GPU is quiet (00:00–06:00), sort the memory, write Jarvis's fix list, and train,
 // each as a background priority-100 job, then leave a morning report. "Run the night work now" starts it at once.
-import { personHere } from './personFirst.js';
+import { personHere, personStops } from './personFirst.js';
 import { db, getSetting, setSetting } from '../db/index.js';
-import { activeRuns, busyRunCount, runEnded, startRun } from '../events/runs.js';
+import { activeRuns, busyRunCount, cancelRun, runEnded, startRun } from '../events/runs.js';
 import { logError } from '../errors.js';
 import { appendLog } from '../logfile.js';
 import * as memFiles from './memoryFiles.js';
@@ -79,8 +79,15 @@ function writeFixList(ownerId: string): string {
   return `Fix list: ${problems.length} problems, ${failed.length} failed runs`;
 }
 
-/** Starts a configured canvas (id or name) as a priority-100 background job and waits for it (up to 55 min). */
-async function runCanvasJob(user: User, canvas: string, question: string): Promise<string> {
+/** How often a night canvas looks whether the person is gone (tests make it short). */
+export const nightTiming = { lookMs: 5000 };
+
+/**
+ * Starts a configured canvas (id or name) as a priority-100 background job and waits for it (up to 55 min). R194: at
+ * night (`yields`) a chat or HiveBot message cancels it at once; it starts again after five quiet minutes, while it is
+ * still night (it reads the memory as it is then, so starting over is safe).
+ */
+async function runCanvasJob(user: User, canvas: string, question: string, yields = false): Promise<string> {
   const runs = await import('../api/runs.js');
   const providers = await import('../api/providers.js');
   const row = runs.canvasFor(user, canvas) ?? runs.canvasesFor(user).find((r) => r.name === canvas);
@@ -88,21 +95,34 @@ async function runCanvasJob(user: User, canvas: string, question: string): Promi
   // H14.8: never a second run of the same canvas on top of one that is still going.
   const busy = activeRuns(user).find((r) => r.canvasId === row.id);
   if (busy) return `skipped: "${row.name}" is still running (run ${busy.runId})`;
-  const runId = startRun({
-    ownerId: user.id,
-    user,
-    canvasId: row.id,
-    graph: JSON.parse(row.graph),
-    question,
-    resolve: providers.resolverFor(user),
-    freeGpu: providers.gpuFreerFor(user),
-    training: providers.trainingFor(user),
-    source: 'Night',
-    priority: 100,
-    timeLimitMin: 55,
-  });
-  const done = await runEnded(runId, 55 * 60_000);
-  return done ? `ran "${row.name}" (run ${runId})` : `"${row.name}" still running (run ${runId})`;
+  for (;;) {
+    while (yields && personHere()) {
+      if (!inNightWindow()) return `stopped for you: "${row.name}" goes on next night`;
+      await new Promise((r) => setTimeout(r, nightTiming.lookMs));
+    }
+    const runId = startRun({
+      ownerId: user.id,
+      user,
+      canvasId: row.id,
+      graph: JSON.parse(row.graph),
+      question,
+      resolve: providers.resolverFor(user),
+      freeGpu: providers.gpuFreerFor(user),
+      training: providers.trainingFor(user),
+      source: 'Night',
+      priority: 100,
+      timeLimitMin: 55,
+    });
+    let cut = false;
+    const y = yields ? personStops(new AbortController().signal) : undefined;
+    const stop = () => (cut = cancelRun(runId, user, 'You used the chat or HiveBot: it starts again after five quiet minutes'));
+    if (y?.signal.aborted) stop();
+    else y?.signal.addEventListener('abort', stop, { once: true });
+    const done = await runEnded(runId, 55 * 60_000);
+    y?.done();
+    if (cut) continue;
+    return done ? `ran "${row.name}" (run ${runId})` : `"${row.name}" still running (run ${runId})`;
+  }
 }
 
 let running = false;
@@ -114,6 +134,7 @@ export async function runNightWork(reason: string): Promise<{ ran: string[]; ski
   if (!user) return { ran: [], skipped: ['no admin user to run as'] };
   if (running) return { ran: [], skipped: ['already running'] };
   running = true;
+  const yields = reason === 'scheduled'; // asked for by hand: it is the person's own work
   // H14.8: a run asked for by hand counts as tonight's, so the scheduled one doesn't run on top of it.
   lastRunDay = nightOf(new Date());
   const ran: string[] = [];
@@ -125,9 +146,9 @@ export async function runNightWork(reason: string): Promise<{ ran: string[]; ski
     } catch (err) {
       skipped.push(`fix list: ${(err as Error).message}`);
     }
-    if (s.memorySortCanvas) ran.push(`memory sort — ${await runCanvasJob(user, s.memorySortCanvas, 'Sort and merge the memory: merge duplicate topics, move files into logical folders, rewrite index.md. Never delete facts.').catch((e) => `failed: ${(e as Error).message}`)}`);
+    if (s.memorySortCanvas) ran.push(`memory sort — ${await runCanvasJob(user, s.memorySortCanvas, 'Sort and merge the memory: merge duplicate topics, move files into logical folders, rewrite index.md. Never delete facts.', yields).catch((e) => `failed: ${(e as Error).message}`)}`);
     else skipped.push('memory sort: no canvas set');
-    if (s.trainingCanvas) ran.push(`training — ${await runCanvasJob(user, s.trainingCanvas, 'Nightly training: each character reflects on the day and fine-tunes when there are new examples.').catch((e) => `failed: ${(e as Error).message}`)}`);
+    if (s.trainingCanvas) ran.push(`training — ${await runCanvasJob(user, s.trainingCanvas, 'Nightly training: each character reflects on the day and fine-tunes when there are new examples.', yields).catch((e) => `failed: ${(e as Error).message}`)}`);
     else skipped.push('training: no canvas set');
   } finally {
     running = false;

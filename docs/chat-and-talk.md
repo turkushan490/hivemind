@@ -70,7 +70,7 @@ Ask the chat to find, run or change your workflows: *"run the weather workflow f
 
 ## You go before the night work
 
-The Model test, the agent test, the night memory runs, nightly training and uncensoring stop the moment a message comes in through a chat, HiveBot or the API: the question they were asking is cut off and their model leaves the graphics card. After five minutes without any message they go on where they were. A test you start by hand is not cut off.
+The Model test, the agent test, Night work, the night memory runs, nightly training and uncensoring stop the moment a message comes in through a chat, HiveBot or the API: the question they were asking is cut off and their model leaves the graphics card. After five minutes without any message they go on where they were (a Night work canvas starts over). A test you start by hand is not cut off.
 
 ## 3D models
 

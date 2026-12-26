@@ -236,11 +236,11 @@ export function App() {
           {build &&
             // A clean release (e.g. 1.0.0) shows just its version; a rolling build (1.0.0-dev.N) is marked "Beta".
             (build.release.includes('-') || build.release === 'dev' ? (
-              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-300" title={`Commit ${build.version.slice(0, 7)}`}>
+              <span className={`${phone ? 'min-w-0 truncate' : 'shrink-0'} rounded bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-300`} title={`Commit ${build.version.slice(0, 7)}`}>
                 Beta · v{build.release}
               </span>
             ) : (
-              <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-xs font-medium text-emerald-300" title={`Commit ${build.version.slice(0, 7)}`}>
+              <span className={`${phone ? 'min-w-0 truncate' : 'shrink-0'} rounded bg-emerald-500/15 px-1.5 py-0.5 text-xs font-medium text-emerald-300`} title={`Commit ${build.version.slice(0, 7)}`}>
                 v{build.release}
               </span>
             ))}
@@ -312,10 +312,10 @@ export function App() {
               )}
             </nav>
           )}
-          {!phone && unlock.allowed && (
-            // A small lock: one fixed width, so the menu never moves when it unlocks.
+          {unlock.allowed && (
+            // A small lock: one fixed width, so the menu never moves when it unlocks. On a phone too, large enough for a thumb.
             <button
-              className={`w-8 shrink-0 rounded-md py-1.5 text-center text-sm ${unlock.unlocked ? 'bg-rose-500/20' : 'opacity-40 hover:opacity-100'}`}
+              className={`shrink-0 rounded-md text-center ${phone ? 'order-1 h-11 w-11 border border-[#30363d] text-lg' : 'w-8 py-1.5 text-sm'} ${unlock.unlocked ? 'bg-rose-500/20' : phone ? '' : 'opacity-40 hover:opacity-100'}`}
               title={unlock.unlocked ? 'Unlocked: hidden memory (Memory → Hidden) and hidden workflows show. Click to lock.' : 'Unlock (PIN): show hidden memory and hidden workflows'}
               aria-label={unlock.unlocked ? 'Lock' : 'Unlock'}
               onClick={() => (unlock.unlocked ? void setUnlock(false).catch(() => {}) : setPinAsk(true))}
@@ -326,7 +326,7 @@ export function App() {
           {pinAsk && <PinDialog hasPin={!!unlock.hasPin} onClose={() => setPinAsk(false)} />}
           <span className="ml-auto" />
           {me.role !== 'viewer' && (
-            <div className="shrink-0">
+            <div className={`shrink-0 ${phone ? 'order-2' : ''}`}>
               <MemoryButton />
             </div>
           )}

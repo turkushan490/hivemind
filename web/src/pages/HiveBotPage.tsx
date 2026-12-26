@@ -652,13 +652,13 @@ export function HiveBotPage({ active, openRequest }: { active: boolean; openRequ
         <HiveBotChatList device={session.current} look={LOOK} activeId={chatId} refreshKey={listKey} onOpen={openChat} onNew={newChat} onClose={() => setListOpen(false)} />
       </aside>
     <div className="mx-auto flex min-w-0 max-w-3xl flex-1 flex-col items-center gap-4 py-4">
-      <div className="flex w-full md:hidden">
+      <div className="flex w-full max-md:-mb-10 md:hidden">
         <button type="button" className="btn-ghost min-h-10 px-3 text-xs" onClick={() => setListOpen(true)}>
           ☰ Chats
         </button>
       </div>
       <div
-        className={`relative flex h-64 w-64 items-center justify-center ${mode === 'hearing' ? 'cursor-pointer' : ''}`}
+        className={`relative flex h-64 w-64 items-center justify-center max-md:h-44 max-md:w-44 ${mode === 'hearing' ? 'cursor-pointer' : ''}`}
         title={mode === 'hearing' ? 'Tap to send now' : undefined}
         onClick={() => {
           unlockAudio();
@@ -670,7 +670,7 @@ export function HiveBotPage({ active, openRequest }: { active: boolean; openRequ
           style={{ background: `radial-gradient(circle, ${look.color}55 0%, ${look.color}11 60%, transparent 70%)`, transform: `scale(${1 + Math.min(0.35, level * 0.5)})` }}
         />
         <div
-          className={`relative flex h-44 w-44 items-center justify-center rounded-full border-4 ${busyFace ? 'animate-pulse' : ''}`}
+          className={`relative flex h-44 w-44 items-center justify-center rounded-full border-4 max-md:h-32 max-md:w-32 ${busyFace ? 'animate-pulse' : ''}`}
           style={{ borderColor: look.color, boxShadow: `0 0 ${20 + level * 60}px ${look.color}` }}
         >
           <div className="flex gap-6">

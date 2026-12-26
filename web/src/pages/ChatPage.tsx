@@ -1598,7 +1598,7 @@ export function ChatPage({ active }: { active: boolean }) {
           )}
           {/* On a phone the message box gets its own full-width row; +, mic, Auto and Send go in the row below it. */}
           {/* The same in a narrow chat column on a desktop (side lists open): it was squeezed to nothing. */}
-          <div className={`flex items-end gap-2 ${phone ? 'flex-wrap' : '@max-2xl:flex-wrap'}`}>
+          <div className={`flex items-end ${phone ? 'flex-wrap gap-1.5' : 'gap-2'} ${phone ? '' : '@max-2xl:flex-wrap'}`}>
             {busy && (
               // R79: Stop sits at the START of the row, never where Send/Queue is (a "send" click hit Stop and ended the
               // answer); Send/Queue keeps its place. With a message typed, Stop asks first and the text stays in the box.
@@ -1736,9 +1736,11 @@ export function ChatPage({ active }: { active: boolean }) {
                         type="button"
                         className={`btn-ghost h-11 whitespace-nowrap px-3 ${b !== 'auto' ? 'text-indigo-300' : ''}`}
                         title={`Behaviour: ${bItem.label} — ${bItem.hint}. Click to change (this only sets how it behaves, not which model).`}
+                        aria-label={`Behaviour: ${bItem.label}`}
                         onClick={() => setBehaviorOpen((o) => !o)}
                       >
-                        {bIcon(b)} {b === 'auto' ? 'Auto' : bItem.label.split(' ')[0]} ▾
+                        {/* On a phone only the sign: with the word, Send fell onto a row of its own. */}
+                        {bIcon(b)} {phone ? '' : b === 'auto' ? 'Auto' : bItem.label.split(' ')[0]} ▾
                       </button>
                       {behaviorOpen && (
                         <div className="absolute bottom-12 right-0 z-50 w-60 rounded-md border border-[#30363d] bg-[#0d1117] p-1 shadow-xl">

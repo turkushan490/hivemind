@@ -1,0 +1,15 @@
+# four-legged animal (a fox), standing, 90 mm long; the body lies along y, the head looks to -y
+body = loft("body", [(-30,22,24,0,44),(-12,26,28,0,46),(10,24,26,0,45),(26,18,20,0,44)], "orange", axis="y")
+chest = ball("chest", (0,-24,42), (20,14,20), "white")
+neck = limb("neck", [(0,-26,50),(0,-34,60)], [10,8], "orange")
+head = ball("head", (0,-38,64), (22,20,18), "orange")
+snout = loft("snout", [(-58,4,4,0,59),(-50,9,8,0,60),(-42,15,13,0,62)], "white", axis="y")
+nose = ball("nose", (0,-58,60), 4, "black")
+ear = limb("ear", [(6,-36,70),(9,-36,80),(10,-35,86)], [5,3.5,0.5], "orange", flat=0.45, both=True)
+eyes = eye("eye", (6,-46,66), 2.2, color="black", pupil="black", on=head)
+front = limb("front_leg", [(8,-20,40),(9,-22,22),(9,-23,6)], [6,4.5,4], "orange", both=True)
+back = limb("back_leg", [(8,18,42),(10,24,26),(9,18,14),(9,20,6)], [8,6,4.5,4], "orange", both=True)
+paws = [ball("paw", (9,y,3), (8,10,6), "black") for y in (-25,18)]
+tail = limb("tail", [(0,26,46),(0,40,44),(0,52,36),(0,58,26)], [6,8,7,2], "orange")
+tip = ball("tail_tip", (0,57,28), (11,11,12), "white")
+fox = blend("fox", body, chest, neck, head, snout, nose, ear, eyes, front, back, paws, [mirror(p) for p in paws], tail, tip, soft=1.5)

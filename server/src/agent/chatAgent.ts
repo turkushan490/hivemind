@@ -65,7 +65,7 @@ import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryC
 import { recallBlock } from '../services/recallBlock.js';
 import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
-import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
+import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
 import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
 import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint, promisesPictures, refusalProblem, secondWish, turnNotePictures, verdictClash, withoutClaims } from './talkPictures.js';
@@ -3324,8 +3324,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // turn is only pictures or a picture check, and never over a pinned model or a mode the user chose (Auto only).
     // A change ("make the handle bigger") counts only right after an answer that made a model: R157's change words are
     // broad ("again", "add"), and a later unrelated question must not be lifted to the strong model.
-    const turn3d = !!deps.tools && (wantsFiles || (!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
-    if (turn3d && plan.action === 'images' && (wantsFiles || (recentCard(input.history) && about3d(workText)))) plan = { ...plan, action: 'answer', count: 1, why: 'about the 3D model in this chat' };
+    // R201: a 3D file the user put in the chat (GLB, STL…) makes it a turn about 3D, whatever the words are.
+    const file3d = !input.job && turnHasFile3d({ text: workText, meta: input.message.meta }, input.history);
+    const turn3d = !!deps.tools && (wantsFiles || (file3d && !checkNums.length) || (!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
+    if (turn3d && plan.action === 'images' && (wantsFiles || file3d || (recentCard(input.history) && about3d(workText)))) plan = { ...plan, action: 'answer', count: 1, why: 'about the 3D model in this chat' };
 
     // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
     // normal level, deep/ultra = hard level). The model does not jump between messages, so the chat stays consistent.
@@ -5534,7 +5536,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R157: make_3d_model (and the Sculta reference in the system prompt) only in a turn about 3D: the words ask for a
     // 3D model / STL / 3D print…, or the chat has a model and this message changes it. Never when Sculta is not here.
-    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && (wantsFiles || (!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
+    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && (wantsFiles || file3d || (!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
     const card3d = with3d ? recentCard(input.history) ?? (wantsFiles ? oldCard : undefined) : undefined;
     // R158: the sizes the user asked for (this message and the earlier ones about the same model), read by code.
     const earlier3d = with3d ? sameObject(input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).map((m) => m.text ?? ''), marks ? '' : workText) : [];

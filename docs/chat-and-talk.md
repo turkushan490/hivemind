@@ -133,6 +133,9 @@ Every saved canvas is a chat model on the [OpenAI-compatible API](api.md). Send 
 2. Open **Use**, pick it, press 🎤 and say *"What's a quick dinner with potatoes?"*.
 3. The answer appears and is read aloud.
 
+### Starting from a 3D file you already have
+Drop a GLB, STL, OBJ or FBX file (at most 25 MB) into the message box and say what you want: "use this and make the horn longer", "take only the head", "make it printable, 12 cm high". The AI opens it in Blender, shows it in a card and works on it: cut parts out, add parts, scale, repaint. A texture becomes a few plain colours, so cutting and printing keep them. An STL has no colours of its own. For sites such as Sketchfab: log in there yourself and choose the GLB download (a zip is not opened).
+
 ### Reference pictures
 
 When the AI looks for reference pictures you see them as a numbered card. Tap the right ones and press **Use these**, or **None are right** to look for others. For a 3D model the AI first asks which ones are right, lists the details they show, and after every build compares the model with them and names what is missing.

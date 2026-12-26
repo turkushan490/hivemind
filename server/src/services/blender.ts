@@ -81,6 +81,9 @@ export const BLENDER_HELPERS: Record<string, string> = {
   cloth: 'name, z=(bottom, top), r=(bottom, top), at=(x, y), wall=1.5, folds=0, around=360, toward=(0, 1), color',
   hair: 'name, on=head, n=12, length, r, around=(0, 0.3, 1), spread=70, fall=0.6, curl=0, color',
   smooth: 'part, levels=1',
+  open_file: '"file name", height=mm',
+  pieces: 'part',
+  take: 'part, x=(start, end), y=(start, end), z=(start, end), name',
 };
 
 /** R196: proven example scripts (server/blender/examples), each really run and looked at: the AI asks for one by name. */
@@ -165,12 +168,17 @@ interface BlenderJson {
   profile?: BlenderProfileSlice[];
 }
 
+/** R201: the 3D files open_file() can open. */
+export const FILE3D = /\.(?:glb|stl|obj|fbx)$/i;
+
 /** Runs one script. The answer has the same shape as Sculta's, always in mm. The temporary folder is always removed. */
 export async function runBlender(o: {
   script: string;
   formats: readonly Model3dFormat[];
   /** The version this one changes: earlier() in the script opens it. heightMm: that model's real height. */
   earlier?: { data: Buffer; ext: 'glb' | 'stl'; heightMm?: number };
+  /** R201: 3D files the user put in the chat, for open_file("name") in the script. */
+  files?: readonly { name: string; data: Buffer; ext: string }[];
   /** The one overall size the user asked for: the whole model is scaled to it, exactly. */
   fit?: Partial<Record<'width' | 'depth' | 'height', number>>;
   preview?: boolean;
@@ -203,6 +211,17 @@ export async function runBlender(o: {
     if (user) lockDataDir();
     mkdirSync(join(dir, 'home'), { recursive: true });
     if (o.earlier) writeFileSync(join(dir, `earlier.${o.earlier.ext}`), o.earlier.data);
+    // Names on disk are chosen here; the script asks by the name the user knows.
+    const given = Object.fromEntries(
+      (o.files ?? [])
+        .filter((f) => FILE3D.test(`.${f.ext}`) && f.data.length)
+        .slice(0, 4)
+        .map((f, i) => {
+          const file = `file-${i + 1}.${f.ext.toLowerCase()}`;
+          writeFileSync(join(dir, file), f.data);
+          return [f.name.toLowerCase(), file];
+        }),
+    );
     // The program goes along, so the build user needs no rights on HiveMind's own folder.
     writeFileSync(join(dir, 'hm_blender.py'), readFileSync(program));
     const views = [...new Set((o.views ?? []).filter((v) => SIDE_NAMES.includes(v)))];
@@ -215,7 +234,7 @@ export async function runBlender(o: {
         writeFileSync(join(dir, file), r.data);
         return { side: r.side, file };
       });
-    writeFileSync(join(dir, 'job.json'), JSON.stringify({ script, formats, preview: o.preview !== false, ...(views.length && { views }), ...(refs.length && { refs }), ...(o.fit && { fit: o.fit }), ...(o.earlier && { earlier: `earlier.${o.earlier.ext}`, ...(o.earlier.heightMm && { earlierHeight: o.earlier.heightMm }) }) }));
+    writeFileSync(join(dir, 'job.json'), JSON.stringify({ script, formats, preview: o.preview !== false, ...(views.length && { views }), ...(refs.length && { refs }), ...(o.fit && { fit: o.fit }), ...(Object.keys(given).length && { files: given }), ...(o.earlier && { earlier: `earlier.${o.earlier.ext}`, ...(o.earlier.heightMm && { earlierHeight: o.earlier.heightMm }) }) }));
     if (user) chownTree(dir, user.uid, user.gid);
     const threads = Math.max(2, Math.min(12, Math.floor(availableParallelism() / 2)));
     const [file, argv] = command(bin, ['--background', '--factory-startup', '--threads', String(threads), '--python', join(dir, 'hm_blender.py'), '--', join(dir, 'job.json')]);

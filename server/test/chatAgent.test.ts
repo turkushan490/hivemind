@@ -257,6 +257,23 @@ describe('chat agent — planning and models', () => {
     expect(done(only).message.text).toContain('Job 1 — make the game work');
     expect(done(only).message.text).not.toContain('Fun Facts');
   });
+  it('R201: a dropped GLB gives the 3D tool, whatever the words are', async () => {
+    const old = process.env.BLENDER_BIN;
+    process.env.BLENDER_BIN = process.execPath;
+    try {
+      const offered = async (name: string) => {
+        const m = fakeModels({ plan: '{"level":"normal","action":"answer"}', answers: ['ok'] });
+        const message = { ...msg('user', 'can you use this one'), meta: { files: [{ name, path: `chats/c1/files/${name}`, size: 3 }] } };
+        await collect({ ownerId: 'u1', chat: chat(), history: [], message, attachments: NORMAL, signal: new AbortController().signal } as never, deps({ stream: m.stream, tools: () => [] }));
+        return m.reqs.some((r) => JSON.stringify(r.req.tools ?? []).includes('make_3d_model'));
+      };
+      expect(await offered('nido.glb')).toBe(true);
+      expect(await offered('notes.txt')).toBe(false);
+    } finally {
+      if (old === undefined) delete process.env.BLENDER_BIN;
+      else process.env.BLENDER_BIN = old;
+    }
+  });
   it('R200: a confirmed 3D model stays one piece of work: no separate jobs that never see each other\'s pictures', async () => {
     const ask3d = 'Create a very fast dragon 3D model in Blender. Also show me some reference images.';
     const old = process.env.BLENDER_BIN;

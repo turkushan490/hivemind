@@ -15,9 +15,9 @@ import { MODEL3D_FORMATS, model3dPrintState, model3dSize, stlTriangles } from '@
 import { readFileSync } from 'node:fs';
 import { checkMarks } from './model3dMarks.js';
 import { chatMeshModels, lastVersion, versionsOf } from './mesh3dTool.js';
-import { listChatFolder, saveInChatFolder } from '../services/chatFolder.js';
+import { findChatFile, listChatFolder, saveInChatFolder } from '../services/chatFolder.js';
 import { safePath } from '../services/files.js';
-import { BLENDER_FORMATS, blenderAvailable, blenderExample, blenderExamples, blenderGuide, blenderHint, model3dAvailable, runBlender, type BlenderResult } from '../services/blender.js';
+import { BLENDER_FORMATS, blenderAvailable, blenderExample, blenderExamples, blenderGuide, blenderHint, FILE3D, model3dAvailable, runBlender, type BlenderResult } from '../services/blender.js';
 import { compareOutline, cutOut, maskFromHex, OUTLINE_SIDES, outlineReport, profileLine, type OutlineResult, type OutlineSide } from '../services/outline3d.js';
 import { runSculta, scriptHint, scultaBin, type ScultaPart } from '../services/model3d.js';
 import { SCRIPT_UNIT_MM, stlBounds, stlToMm } from '../services/stlUnits.js';
@@ -65,6 +65,42 @@ export function offer3d(text: string, chatHasModel: boolean, available = model3d
   if (!available) return false;
   // R161: right after a 3D card every message is about it, unless it clearly is not (no list of change words is complete).
   return asks3d(text) || sizedObject(text) || (chatHasModel && changes3d(text)) || (fresh && about3d(text));
+}
+
+/** R201: the 3D files the user put in this chat (dropped or attached), newest first. Models made here are not in it. */
+export function droppedModels(chatId: string): { name: string; path: string; size: number }[] {
+  try {
+    return listChatFolder(chatId).filter((f) => f.path.includes('/files/') && FILE3D.test(f.name)).slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+
+/** R201: is this turn about a 3D file the user put in the chat? One came with this message, or with a recent one and the words fit. */
+export function turnHasFile3d(message: { text?: string; meta?: { files?: { name: string }[] } }, history: readonly { role: string; meta?: { files?: { name: string }[] } }[], available = blenderAvailable()): boolean {
+  if (!available) return false;
+  const has = (m: { meta?: { files?: { name: string }[] } }) => !!m.meta?.files?.some((f) => FILE3D.test(f.name));
+  return has(message) || (history.filter((m) => m.role === 'user').slice(-4).some(has) && about3d(message.text ?? ''));
+}
+
+/** R201: the files open_file("…") in a script asks for, read from the chat; or what is wrong with a name. */
+function filesOfScript(chatId: string, script: string): { files: { name: string; data: Buffer; ext: string }[] } | { error: string } {
+  const names = [...new Set([...script.matchAll(/\bopen_file\s*\(\s*(?:name\s*=\s*)?(["'])([^"'\n]+)\1/g)].map((m) => m[2].split(/[\\/]/).pop()!.trim()))];
+  const have = droppedModels(chatId).map((f) => f.name);
+  const list = have.length ? `The 3D files in this chat: ${have.join(', ')}.` : 'There is no 3D file in this chat: ask the user to drop a GLB, STL, OBJ or FBX file into the message box.';
+  if (/\bopen_file\s*\(/.test(script) && !names.length) return { error: `open_file needs the file name written out, like open_file("model.glb"). ${list}` };
+  if (names.length > 4) return { error: 'open_file: at most 4 files in one script.' };
+  const files: { name: string; data: Buffer; ext: string }[] = [];
+  for (const name of names) {
+    try {
+      const f = findChatFile(chatId, name);
+      if (!FILE3D.test(f.name)) return { error: `"${name}" is not a 3D file open_file can open (GLB, STL, OBJ or FBX). ${list}` };
+      files.push({ name, data: readFileSync(safePath(f.path)), ext: f.name.split('.').pop()!.toLowerCase() });
+    } catch {
+      return { error: `open_file: there is no file "${name}" in this chat. ${list}` };
+    }
+  }
+  return { files };
 }
 
 /** Did an earlier answer in this chat make a 3D model? */
@@ -216,8 +252,18 @@ function model3dNoteBase(chatId: string): string {
     : '';
   const mesh = blender ? chatMeshModels(chatId).slice(-3) : [];
   const meshes = mesh.length ? `\n3D MODELS MADE FROM A PICTURE IN THIS CHAT (for an exact change such as a hole, a cut, a stand or a size: make_3d_model with change_of = its name and a script that starts with base = earlier(), which is that model in mm):\n${mesh.map((m) => `- ${m.slug} (version ${m.version}, ${m.recipe.heightMm} mm high)`).join('\n')}` : '';
+  const own = blender ? droppedModels(chatId) : [];
+  const dropped = own.length
+    ? `\n3D FILES THE USER PUT IN THIS CHAT (start from them instead of building from nothing):\n${own.map((f) => `- ${f.name}`).join('\n')}
+model = open_file("${own[0].name}", height=120) in a script opens one as a part in mm, on z = 0, with its colours (leave height out to keep its own size). Then:
+- First look: a script with only that line shows the user the file as it is and gives you its size, loose pieces and measures. Do this first unless the user already said exactly what to change.
+- pieces(model) gives its loose pieces, largest first: ps = pieces(model); horn = ps[2]. Those you do not use: name them in no join; delete with bpy.data.objects.remove(ps[3]).
+- horn = take(model, z=(100, 130)) cuts out what is inside a box, closed at the cut. To use only that, end with bpy.data.objects.remove(model).
+- cut, move, scale, turn, paint, spikes(on=model), eye(on=model), join and blend work on it as on any part. blend("body", model) makes one closed skin of it for 3D printing; join keeps every detail.
+Look at the pictures after each build: a file can stand the wrong way round or lie on its back (turn it). Keep what the user did not ask to change.`
+    : '';
   const guide = blender ? `${BLOCKS_GUIDE.replace('BEST WAY: give', 'It builds in Blender. TWO WAYS. For technical things of straight blocks (boxes, brackets, holders, lids) give')}\n${blenderGuide()}` : `${BLOCKS_GUIDE}\n${SCULTA_SHORT}`;
-  return `\n\n${guide}\nCall make_3d_model; never paste a script and say a model was made. The user gets a card with the preview, a 3D view and the downloads: do not repeat links or the script unless asked.${earlier}${meshes}`;
+  return `\n\n${guide}\nCall make_3d_model; never paste a script and say a model was made. The user gets a card with the preview, a 3D view and the downloads: do not repeat links or the script unless asked.${earlier}${meshes}${dropped}`;
 }
 
 /** R192: the newest version of a model as a file earlier() can open in Blender (its STL is in mm; a picture model's GLB keeps the colours). */
@@ -630,6 +676,9 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       }
       script = script.replace(/\r\n/g, '\n');
       const asked3d = formatsOf(a.formats);
+      // R201: the user's own 3D files the script opens.
+      const opened = blender ? filesOfScript(o.chat.id, script) : { files: [] };
+      if ('error' in opened) return { text: opened.error, failed: true };
       const formats = blender ? [...new Set([...asked3d.filter((f) => BLENDER_FORMATS.includes(f)), 'blend' as const])] : asked3d.filter((f) => f !== 'blend');
       const filled = o.solid ? (blender ? (isHollow(script) ? script.replace(/\bhollow(?=\s*\()/g, 'keep_solid') : undefined) : withoutShell(script)) : undefined;
       if (filled) script = filled;
@@ -644,10 +693,10 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const refs = !figure ? [] : known.length ? known.slice(0, 4) : o.photo && pictureSide !== 'angle' ? [{ side: pictureSide as OutlineSide, ...o.photo }] : [];
       const views = figure && (o.lookAt || refs.length) ? [...new Set([...refs.map((x) => x.side as string), ...(refs.length ? [] : ['front']), 'angle'])] : undefined;
       const run = (x: string): Promise<BlenderResult> =>
-        blender ? runBlender({ script: x, formats, signal, ...(fit && { fit }), ...(views && { views }), ...(refs.length && { refs }), ...(/\bearlier\s*\(/.test(x) && earlierOf(o.chat.id, slug)) }) : runSculta({ script: x, formats, signal });
+        blender ? runBlender({ script: x, formats, signal, ...(fit && { fit }), ...(views && { views }), ...(refs.length && { refs }), ...(opened.files.length && { files: opened.files }), ...(/\bearlier\s*\(/.test(x) && earlierOf(o.chat.id, slug)) }) : runSculta({ script: x, formats, signal });
       // R199: the found references (or a photo from an angle) are what a figure is compared with; their details are listed
       // once, before the first build, so nothing is built from the name alone.
-      const found = figure && !refs.length ? (o.photo ? { subject: '', pics: [{ n: 1, ...o.photo }] } : o.references?.(a.references)) : undefined;
+      const found = figure && !refs.length && !(opened.files.length && !keptScript && !before.length) ? (o.photo ? { subject: '', pics: [{ n: 1, ...o.photo }] } : o.references?.(a.references)) : undefined;
       if (found?.pics.length && !o.photo && !details && o.lookAt) {
         const said = await o.lookAt(found.pics.slice(0, 3), DETAILS_QUESTION(found.subject), signal).catch((e: unknown) => {
           if (signal.aborted) throw e;

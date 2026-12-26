@@ -1153,6 +1153,264 @@ def earlier():
     return o
 
 
+# ---- R201: a 3D file the user put in the chat ----------------------------------------------------------------------
+
+def face_colours(o):
+    """One plain (linear) colour per face: from its texture, its painted colours or its material. True when it had a texture."""
+    me = o.data
+    n = len(me.polygons)
+    out = np.tile(np.array(DEFAULT_COLOUR, 'f'), (n, 1))
+    slot = np.empty(n, 'i')
+    me.polygons.foreach_get('material_index', slot)
+    start, total = np.empty(n, 'i'), np.empty(n, 'i')
+    me.polygons.foreach_get('loop_start', start)
+    me.polygons.foreach_get('loop_total', total)
+    mean = lambda v: np.add.reduceat(v, start, axis=0) / total[:, None] if n else v
+    textured = False
+    painted = None
+    ca = me.color_attributes.active_color if len(me.color_attributes) else None
+    if ca is not None:
+        v = np.empty(len(ca.data) * 4, 'f')
+        ca.data.foreach_get('color', v)
+        v = v.reshape(-1, 4)[:, :3]
+        if ca.domain == 'POINT':
+            ix = np.empty(len(me.loops), 'i')
+            me.loops.foreach_get('vertex_index', ix)
+            v = v[ix]
+        painted = mean(v)
+    uv = None
+    if me.uv_layers.active:
+        uv = np.empty(len(me.loops) * 2, 'f')
+        me.uv_layers.active.uv.foreach_get('vector', uv)
+        uv = mean(uv.reshape(-1, 2))
+    for i in range(max(1, len(me.materials))):
+        m = me.materials[i] if i < len(me.materials) else None
+        here = slot == i
+        if not here.any():
+            continue
+        img, base = None, None
+        if m and m.use_nodes and m.node_tree:
+            b = next((x for x in m.node_tree.nodes if x.type == 'BSDF_PRINCIPLED'), None)
+            sock = b.inputs['Base Color'] if b else None
+            seen, queue = set(), [l.from_node for l in sock.links] if sock else [x for x in m.node_tree.nodes if x.type == 'TEX_IMAGE']
+            while queue and img is None:
+                x = queue.pop(0)
+                if x in seen:
+                    continue
+                seen.add(x)
+                if x.type == 'TEX_IMAGE' and x.image and x.image.size[0]:
+                    img = x.image
+                queue += [l.from_node for s in x.inputs for l in s.links]
+            if sock and not sock.links:
+                base = tuple(sock.default_value)[:3]
+        elif m:
+            base = tuple(m.diffuse_color)[:3]
+        if img is not None and uv is not None:
+            w, h = img.size
+            px = np.empty(w * h * img.channels, 'f')
+            img.pixels.foreach_get(px)
+            px = px.reshape(h, w, img.channels)
+            q = uv[here] % 1.0
+            c = px[np.minimum((q[:, 1] * h).astype('i'), h - 1), np.minimum((q[:, 0] * w).astype('i'), w - 1)]
+            c = c[:, :3] if img.channels >= 3 else np.repeat(c[:, :1], 3, 1)
+            out[here] = np.clip(c, 0, 1) ** 2.2
+            textured = True
+        elif painted is not None:
+            out[here] = painted[here]
+        elif base is not None:
+            out[here] = base
+    return out, textured
+
+
+def plain_colours(o, col, most=14):
+    """The faces get at most so many plain colours, so cutting, blending and printing keep them."""
+    area = np.empty(len(o.data.polygons), 'f')
+    o.data.polygons.foreach_get('area', area)
+    c = np.clip(col, 0, 1) ** (1 / 2.2)
+    kinds = np.unique((c * 63).astype('i'), axis=0)
+    if len(kinds) <= most:
+        mid = kinds / 63
+    else:
+        # Farthest colours first, so a small red eye keeps its own colour next to a large body.
+        rs = np.random.RandomState(1)
+        s = c[rs.choice(len(c), min(6000, len(c)), replace=False)]
+        mid = s[:1]
+        for _ in range(most - 1):
+            d = ((s[:, None] - mid[None]) ** 2).sum(2).min(1)
+            mid = np.vstack([mid, s[d.argmax()]])
+        for _ in range(12):
+            k = ((s[:, None] - mid[None]) ** 2).sum(2).argmin(1)
+            mid = np.array([s[k == i].mean(0) if (k == i).any() else mid[i] for i in range(len(mid))])
+    near = np.concatenate([((c[i:i + 20000, None] - mid[None]) ** 2).sum(2).argmin(1) for i in range(0, len(c), 20000)])
+    share = np.bincount(near, area, len(mid)) / max(1e-9, area.sum())
+    order = [i for i in np.argsort(-share) if share[i] > 0]
+    o.data.materials.clear()
+    at = {}
+    for i in order:
+        o.data.materials.append(material(tuple(float(x) for x in mid[i] ** 2.2)))
+        at[i] = len(o.data.materials) - 1
+    o.data.polygons.foreach_set('material_index', np.array([at.get(i, 0) for i in range(len(mid))], 'i')[near])
+    return ', '.join('#%02x%02x%02x %d%%' % (*[int(round(x * 255)) for x in mid[i]], round(share[i] * 100)) for i in order[:8])
+
+
+def loose_groups(o):
+    """The number of the loose piece every vertex is in, and how many pieces there are."""
+    n = len(o.data.vertices)
+    e = np.empty(len(o.data.edges) * 2, 'i')
+    o.data.edges.foreach_get('vertices', e)
+    e = e.reshape(-1, 2)
+    g = np.arange(n)
+    while len(e):
+        low = np.minimum(g[e[:, 0]], g[e[:, 1]])
+        new = g.copy()
+        np.minimum.at(new, e[:, 0], low)
+        np.minimum.at(new, e[:, 1], low)
+        new = new[new]
+        if (new == g).all():
+            break
+        g = new
+    _, g = np.unique(g, return_inverse=True)
+    return g, int(g.max()) + 1 if n else 0
+
+
+def open_file(name, height=None):
+    """A 3D file the user put in this chat (GLB, STL, OBJ, FBX) as one part in mm: standing on z = 0, in the middle. height = how high it gets."""
+    want = str(name).strip().replace('\\', '/').split('/')[-1].lower()
+    p = (OPTS.get('files') or {}).get(want)
+    if not p:
+        raise ModelError(f'open_file: there is no 3D file {name!r} in this chat')
+    old = set(bpy.data.objects)
+    ext = p.rsplit('.', 1)[-1]
+    try:
+        if ext == 'glb':
+            bpy.ops.import_scene.gltf(filepath=p)
+        elif ext == 'stl':
+            bpy.ops.wm.stl_import(filepath=p)
+        elif ext == 'obj':
+            bpy.ops.wm.obj_import(filepath=p)
+        else:
+            bpy.ops.import_scene.fbx(filepath=p)
+    except RuntimeError as e:
+        raise ModelError(f'open_file: {name!r} cannot be opened: {str(e).strip().splitlines()[-1][:160]}')
+    new = [o for o in bpy.data.objects if o not in old]
+    shown = [o for o in new if o.type == 'MESH' and len(o.data.polygons) and not o.hide_render]
+    # Rigs come with little helper shapes for their bones: those are not the model.
+    helpers = {b.custom_shape for o in new if o.type == 'ARMATURE' for b in o.pose.bones if b.custom_shape}
+    ms = [bake(o) for o in shown if o not in helpers]
+    if not ms:
+        raise ModelError(f'open_file: {name!r} has no shape in it')
+    if sum(len(o.data.polygons) for o in ms) > 1_500_000:
+        raise ModelError(f'open_file: {name!r} has more than 1.5 million faces: too heavy to work with')
+    me = bpy.data.meshes.new('file')
+    bm = bmesh.new()
+    cols, textured = [], False
+    for o in ms:
+        # A low-poly model with a texture: finer faces first, or eyes and stripes in the picture are lost.
+        while len(o.data.polygons) < 24000 and any(m and m.use_nodes and any(x.type == 'TEX_IMAGE' for x in m.node_tree.nodes) for m in o.data.materials):
+            b2 = bmesh.new()
+            b2.from_mesh(o.data)
+            bmesh.ops.subdivide_edges(b2, edges=b2.edges, cuts=1, use_grid_fill=True)
+            b2.to_mesh(o.data)
+            b2.free()
+        c, t = face_colours(o)
+        cols.append(c)
+        textured = textured or t
+        bm.from_mesh(o.data)
+    bm.to_mesh(me)
+    bm.free()
+    for o in new:
+        bpy.data.objects.remove(o)
+    o = link(me, want.rsplit('.', 1)[0].replace('-', '_') or 'model')
+    colours = plain_colours(o, np.concatenate(cols))
+    while me.uv_layers:
+        me.uv_layers.remove(me.uv_layers[0])
+    lo, hi = bounds(o)
+    size = hi - lo
+    if max(size) < 1e-9:
+        raise ModelError(f'open_file: {name!r} has no size')
+    k, why = 1000.0 if ext in ('glb', 'fbx') else 1.0, 'its own size'
+    if height is not None:
+        k, why = num(height, 'height') / max(1e-9, size.z), 'the height asked for'
+    elif not 10 <= max(size) * k <= 500:
+        k, why = 100 / max(size), 'its own size is not usable, so 100 mm at its longest (an assumption)'
+    me.transform(Matrix.Scale(k, 4) @ Matrix.Translation((-(lo.x + hi.x) / 2, -(lo.y + hi.y) / 2, -lo.z)))
+    weld(o, max(size) * k * 1e-5)
+    lo, hi = bounds(o)
+    n = loose_groups(o)[1]
+    say(f'open_file {want}: {hi.x - lo.x:.0f} x {hi.y - lo.y:.0f} x {hi.z - lo.z:.0f} mm ({why}), {len(me.polygons)} faces, {n} loose piece{"" if n == 1 else "s"}, {"closed" if not open_edges(me) else "with open edges (blend it for printing)"}. '
+        f'Colours{" (from its texture)" if textured else ""}: {colours}')
+    say(f'{o.name} measured, width x depth per slice of its height from the ground up: {profile_words(profile_of([o]), hi.z - lo.z)}')
+    return o
+
+
+def pieces(part, most=40):
+    """The loose pieces of a part (eyes, horns, armour that are their own shape), the largest first; the part itself goes."""
+    o = bake(obj(part))
+    g, n = loose_groups(o)
+    if n < 2:
+        return [o]
+    f = np.array([g[p.vertices[0]] for p in o.data.polygons])
+    area = np.empty(len(f), 'f')
+    o.data.polygons.foreach_get('area', area)
+    order = [int(i) for i in np.argsort(-np.bincount(f, area, n))][:int(num(most, 'most'))]
+    out = []
+    for i, k in enumerate(order):
+        x = copy(o, f'{o.name}_{i + 1}')
+        bm = bmesh.new()
+        bm.from_mesh(x.data)
+        bm.verts.ensure_lookup_table()
+        bmesh.ops.delete(bm, geom=[v for v in bm.verts if g[v.index] != k], context='VERTS')
+        bm.to_mesh(x.data)
+        bm.free()
+        lo, hi = bounds(x)
+        c = (lo + hi) / 2
+        say(f'piece [{i}] {x.name}: {hi.x - lo.x:.0f} x {hi.y - lo.y:.0f} x {hi.z - lo.z:.0f} mm, middle ({c.x:.0f}, {c.y:.0f}, {c.z:.0f})'.replace('piece [', 'number ['))
+        out.append(x)
+    if n > len(order):
+        say(f'{n - len(order)} smaller loose pieces of {o.name} were left out')
+    drop(o)
+    return out
+
+
+def take(part, x=None, y=None, z=None, name=None):
+    """What of a part is inside a box, closed where it is cut: a horn, a tail, a head. x, y, z = (start, end) in mm; the part itself stays."""
+    o = copy(bake(obj(part)), name)
+    if x is None and y is None and z is None:
+        raise ModelError('take: give x, y and/or z as (start, end) in mm')
+    for i, r in enumerate((x, y, z)):
+        if r is None:
+            continue
+        r = tuple(r)
+        if len(r) != 2:
+            raise ModelError(f'take: {"xyz"[i]} is (start, end) in mm')
+        a, b = sorted(num(v, 'take') for v in r)
+        for at, side in ((a, -1), (b, 1)):
+            no = Vector([side if k == i else 0 for k in range(3)])
+            bm = bmesh.new()
+            bm.from_mesh(o.data)
+            whole = all(len(e.link_faces) == 2 for e in bm.edges)
+            co = Vector([at if k == i else 0 for k in range(3)])
+            r_ = bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=co, plane_no=no, dist=1e-5, clear_outer=True)
+            rim = [e for e in r_['geom_cut'] if isinstance(e, bmesh.types.BMEdge) and e.is_valid and len(e.link_faces) == 1]
+            if rim:
+                colour = rim[0].link_faces[0].material_index
+                made = bmesh.ops.triangle_fill(bm, edges=rim, use_beauty=True, normal=no)
+                for f in made['geom']:
+                    if isinstance(f, bmesh.types.BMFace):
+                        f.material_index = colour
+                if whole:
+                    left = [e for e in bm.edges if len(e.link_faces) == 1]
+                    if left:
+                        bmesh.ops.holes_fill(bm, edges=left, sides=0)
+                bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+            bm.to_mesh(o.data)
+            bm.free()
+    if not len(o.data.polygons):
+        lo, hi = bounds(obj(part))
+        raise ModelError(f'take: nothing of {obj(part).name} is in that box; it goes from ({lo.x:.0f}, {lo.y:.0f}, {lo.z:.0f}) to ({hi.x:.0f}, {hi.y:.0f}, {hi.z:.0f})')
+    return o
+
+
 # ---- R196: helpers for figures, animals and vehicles ---------------------------------------------------------------
 
 class P(tuple):
@@ -1615,7 +1873,7 @@ def profile_words(prof, height):
     return '; '.join(f"{int(p['from'] * 100)}-{int(p['to'] * 100)}%: {p['x'][1] - p['x'][0]:.0f} wide x {p['y'][1] - p['y'][0]:.0f} deep" for p in prof) + f' (height {height:.0f} mm)'
 
 
-HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, plates, spikes, claws, eye, mouth, cloth, hair, smooth)}
+HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take)}
 
 
 # ---- After the script ----------------------------------------------------------------------------------------------
@@ -1923,6 +2181,7 @@ def main():
             bpy.data.objects.remove(o)
         OPTS['earlier'] = os.path.join(here, job['earlier']) if job.get('earlier') else None
         OPTS['earlierHeight'] = job.get('earlierHeight')
+        OPTS['files'] = {str(k): os.path.join(here, str(v)) for k, v in (job.get('files') or {}).items()}
         src = job['script']
         try:
             tree = ast.parse(src, SCRIPT)

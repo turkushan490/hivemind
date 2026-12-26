@@ -88,6 +88,7 @@ export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: bo
       )}
       {f.unchecked && <div className="px-0.5 text-[11px] text-slate-400">{f.unchecked}</div>}
       {f.assumed && <div className="px-0.5 text-[11px] text-slate-400">No size was given: this size is an assumption. Give one size (e.g. the height) to scale it.</div>}
+      {!!model.bones && <div className="px-0.5 text-[11px] text-slate-400">🦴 The Blender file has a skeleton ({model.bones} bones): pose or animate it there, or ask here for another pose</div>}
       {model.looked && <div className="px-0.5 text-[11px] text-slate-400">👁 A vision model looked: {model.looked}</div>}
       {model.warnings?.length ? <div className="px-0.5 text-[11px] text-amber-300/90">⚠ {model.warnings.join(' · ')}</div> : null}
       {own && (

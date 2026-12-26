@@ -1082,6 +1082,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         files,
         script: scriptPath,
         ...(r.warnings.length && { warnings: r.warnings }),
+        ...(r.rig?.length && { bones: r.rig.length }),
         ...(looked && { looked }),
         ...(sized.checks.length && { sizes: sized.checks.map((c) => ({ what: c.measure.kind, asked: c.measure.mm, made: c.made, ok: c.ok })) }),
         ...(sized.unchecked.length && { unchecked: sized.unchecked.map(measureLabel) }),
@@ -1124,6 +1125,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...outlineReport(outline),
         ...(notMeasured.length ? [`The picture of the ${notMeasured.join(', ')} has no plain background, so its outline was not measured.`] : []),
         ...(figure && refs.length === 0 && o.photo && pictureSide === 'angle' ? ["The user's picture is from an angle, so the outline was not measured."] : []),
+        ...(r.rig?.length ? [`The Blender file has a skeleton of ${r.rig.length} bones (${r.rig.join(', ')}): the user can pose and animate it there (click the skeleton, Ctrl+Tab for Pose Mode, R to turn a bone), or ask you for another pose (bend lines).`] : []),
         ...(figure && r.profile ? [profileLine(r.profile)] : []),
         lookNote,
       ].join('\n');

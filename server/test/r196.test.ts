@@ -122,7 +122,7 @@ describe('helpers, examples and edits', () => {
   it('every new helper is named the same in TypeScript and in hm_blender.py, and the guide names only real helpers', () => {
     const py = readFileSync(resolve(__dirname, '../blender/hm_blender.py'), 'utf8');
     const has = /HELPERS = \{f\.__name__: f for f in \(([^)]*)\)/.exec(py)![1].split(',').map((x) => x.trim());
-    for (const h of ['loft', 'profile', 'on', 'plates', 'spikes', 'claws', 'eye', 'mouth', 'cloth', 'hair', 'smooth']) {
+    for (const h of ['loft', 'profile', 'on', 'plates', 'spikes', 'claws', 'eye', 'mouth', 'cloth', 'hair', 'smooth', 'bend']) {
       expect(has).toContain(h);
       expect(blender.BLENDER_HELPERS[h]).toBeTruthy();
       expect(py).toMatch(new RegExp(`^def ${h}\\(`, 'm'));

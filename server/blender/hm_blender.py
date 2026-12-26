@@ -1951,6 +1951,129 @@ CREATURE_POSES = ('ready', 'down', 'forward', 'up', 'out')
 
 
 BODIES = {}  # the parts of each creature() by name
+JOINTS = {}  # its bones: (name, parent, from, to, how thick)
+BENDS = []  # what bend() asked
+BEND_WORDS = {'upper_arm': 'arm', 'elbow': 'forearm', 'lower_arm': 'forearm', 'wrist': 'hand', 'thigh': 'leg', 'upper_leg': 'leg', 'knee': 'shin', 'lower_leg': 'shin', 'ankle': 'foot', 'shoulder': 'arm', 'hip': 'leg'}
+
+
+def bend(body, part, front=0, out=0, turn=0):
+    """Pose a creature() by its skeleton, in degrees. front: the arm, leg or head goes to the front (a tail: up). out: sideways, away from the middle. turn: the head or chest looks to its own left."""
+    if not JOINTS:
+        raise ModelError('bend: only a creature() has a skeleton; make the figure with creature() first')
+    names = [b[0] for b in list(JOINTS.values())[-1]]
+    k = str(part).lower().strip().replace(' ', '_').replace('.l', '_left').replace('.r', '_right')
+    side = 'left' if re.search(r'(^|_)(left|l)(_|$)', k) else 'right' if re.search(r'(^|_)(right|r)(_|$)', k) else None
+    core = re.sub(r'(^|_)(left|right|l|r)(?=_|$)', '', k).strip('_')
+    core = BEND_WORDS.get(core, core)
+    core = BEND_WORDS.get(core[:-1], core[:-1]) if core not in names and core.endswith('s') and core != 'hips' else core
+    core = {'feet': 'foot', 'body': 'chest', 'torso': 'chest', 'spine': 'chest'}.get(core, core)
+    hit = [n for n in names if n == core or n == f'{side}_{core}' or (side is None and n in (f'left_{core}', f'right_{core}'))]
+    if not hit:
+        raise ModelError(f'bend: no bone "{part}"; there are: {", ".join(names)}')
+    cap = lambda v: max(-170.0, min(170.0, num(v, 'degrees')))
+    for n in hit:
+        BENDS.append((n, cap(front), cap(out), cap(turn)))
+    return body
+
+
+def skin_weights(co, edges, bones):
+    """How much each bone moves each point: near a bone (measured in its own thickness) counts, evened out over the skin."""
+    w = np.empty((len(co), len(bones)), 'f')
+    for i, (_, _, a, b, rad) in enumerate(bones):
+        a, d = np.array(a, 'f'), np.array(b - a, 'f')
+        u = np.clip((co - a) @ d / max(1e-9, float(d @ d)), 0, 1)
+        w[:, i] = 1 / np.maximum(np.linalg.norm(co - a - u[:, None] * d, axis=1) / max(rad, 1e-6), 0.25) ** 8
+    w /= w.sum(1, keepdims=True)
+    n = np.bincount(edges.ravel(), minlength=len(co)).astype('f')[:, None]
+    for _ in range(12):
+        near = np.zeros_like(w)
+        for i in range(w.shape[1]):
+            near[:, i] = np.bincount(edges[:, 0], w[edges[:, 1], i], len(co)) + np.bincount(edges[:, 1], w[edges[:, 0], i], len(co))
+        w = np.where(n > 0, 0.5 * w + 0.5 * near / np.maximum(n, 1), w)
+    w[w < 0.02] = 0
+    return w / w.sum(1, keepdims=True)
+
+
+def rig(objs, src):
+    """A real skeleton in every creature(): bones you grab and turn in Blender's Pose Mode. Returns the bone names."""
+    apart = {w for m in re.findall(r'#\s*separate\s*:\s*([^\n]+)', src) for w in re.findall(r'\w+', m)}
+    skins = [o for o in objs if o.name.split('.')[0] not in apart]
+    if not JOINTS or not skins:
+        return []
+    k = OPTS.get('scaled', 1)
+    rigs = []
+    for name, bones in JOINTS.items():
+        bones = [(n, up, a * k, b * k, rad * k) for n, up, a, b, rad in bones]
+        arm = bpy.data.objects.new(f'{name}_skeleton', bpy.data.armatures.new(f'{name}_skeleton'))
+        bpy.context.scene.collection.objects.link(arm)
+        bpy.context.view_layer.objects.active = arm
+        bpy.ops.object.mode_set(mode='EDIT')
+        for n, up, a, b, _ in bones:
+            e = arm.data.edit_bones.new(n)
+            e.head, e.tail = a, b
+            e.align_roll(Vector((0, -1, 0.01)))
+            if up:
+                e.parent = arm.data.edit_bones[up]
+                e.use_connect = (e.head - e.parent.tail).length < 1e-4
+        bpy.ops.object.mode_set(mode='OBJECT')
+        arm.show_in_front = True
+        for b in arm.pose.bones:
+            b.rotation_mode = 'XYZ'
+        rigs.append((arm, bones, sum((b[2] for b in bones), Vector()) / len(bones)))
+    for o in skins:
+        lo, hi = bounds(o)
+        arm, bones, _ = min(rigs, key=lambda x: (x[2] - (lo + hi) / 2).length)
+        co = triangles(o.data)[0]
+        ed = np.empty(len(o.data.edges) * 2, 'i')
+        o.data.edges.foreach_get('vertices', ed)
+        w = np.round(skin_weights(co, ed.reshape(-1, 2), bones) * 50).astype('i')
+        for i, b in enumerate(bones):
+            g = o.vertex_groups.new(name=b[0])
+            for step in np.unique(w[:, i]):
+                if step:
+                    g.add(np.nonzero(w[:, i] == step)[0].tolist(), step / 50, 'REPLACE')
+        o.parent = arm
+        o.modifiers.new('skeleton', 'ARMATURE').object = arm
+    bpy.context.view_layer.update()
+    arm, bones, _ = rigs[-1]
+    for n, front, out, turn in BENDS:
+        b = arm.pose.bones[n]
+        s = 1 if n.startswith('left') else -1
+        limb_ = n.startswith(('left', 'right'))
+        tail_ = n.startswith('tail')
+        rx = math.radians(-front if limb_ else front)
+        ry = 0 if tail_ else math.radians(-out * s if limb_ else out)
+        rz = math.radians(-out if tail_ else 0) + math.radians(turn * (s if limb_ else 1))
+        at = Matrix.Translation(b.head)
+        b.matrix = at @ Matrix.Rotation(rz, 4, 'Z') @ Matrix.Rotation(ry, 4, 'Y') @ Matrix.Rotation(rx, 4, 'X') @ at.inverted() @ b.matrix
+        bpy.context.view_layer.update()
+    return [b[0] for b in bones]
+
+
+def posed(objs, fit=None):
+    """The figure as it stands now, as plain closed shapes for printing; feet or tail that went under the ground lift it up."""
+    dg = bpy.context.evaluated_depsgraph_get()
+    out = []
+    for o in objs:
+        n = bpy.data.objects.new(f'{o.name}_posed', bpy.data.meshes.new_from_object(o.evaluated_get(dg), depsgraph=dg))
+        bpy.context.scene.collection.objects.link(n)
+        out.append(n)
+    low = min(bounds(o)[0].z for o in out)
+    for o in out:
+        o.data.transform(Matrix.Translation((0, 0, -low)))
+    # An arm up or a leg out changes the size: the asked one stays exact, for the skeleton too.
+    for side, mm in (fit or {}).items():
+        i = {'width': 0, 'depth': 1, 'height': 2}.get(side)
+        k = mm / max(1e-6, max(bounds(o)[1][i] for o in out) - min(bounds(o)[0][i] for o in out))
+        for o in out:
+            o.data.transform(Matrix.Scale(k, 4))
+        for a in {o.parent for o in objs if o.parent}:
+            a.scale = (k, k, k)
+        break
+    for o, n in zip(objs, out):
+        o.hide_render = True
+        o.hide_set(True)
+    return out
 
 
 def whole_body(src):
@@ -2151,6 +2274,18 @@ def creature_body(name='body', height=100, color='grey', belly_color=None, head=
     lx = max(be * 0.30, lr * 1.02)
     fx = lx * wide
     put('legs', limb(f'{name}_leg', [(lx * 0.86, lt * 0.05, hip + lg * 0.16), (lx * 1.12 + (fx - lx) * 0.75, -lt * (0.18 + 0.35 * max(0, wide - 1)), lg * 0.55), (fx * 1.10, lt * 0.02, max(ft * 0.16, lg * 0.16, lr * 0.80))], [lr * 1.16, lr * 1.02, lr * 0.74], skin, both=True))
+    # Where the bones go (left = the figure's own left, +x), with how thick the body is there.
+    knee = Vector((lx * 1.12 + (fx - lx) * 0.75, -lt * (0.18 + 0.35 * max(0, wide - 1)), lg * 0.55))
+    ankle = Vector((fx * 1.10, lt * 0.02, max(ft * 0.16, lg * 0.16)))
+    waist, breast = Vector((0, y(0.45), hip + span * 0.45)), Vector((0, y(0.9), hip + span * 0.92))
+    J = JOINTS[str(name)] = [
+        ('hips', None, Vector((0, 0, hip)), waist, be * 0.5), ('chest', 'hips', waist, breast, (be + sh) * 0.24),
+        ('neck', 'chest', breast, Vector((0, hc.y, hc.z - hd * 0.32)), hw * 0.30), ('head', 'neck', Vector((0, hc.y, hc.z - hd * 0.32)), Vector((0, hc.y, H)), hw * 0.5)]
+    for sd, sx in (('left', 1), ('right', -1)):
+        f = lambda v: Vector((v.x * sx, v.y, v.z))
+        J += [(f'{sd}_arm', 'chest', f(s), f(e), at_ * 0.62), (f'{sd}_forearm', f'{sd}_arm', f(e), f(h), at_ * 0.5), (f'{sd}_hand', f'{sd}_forearm', f(h), f(h + way * at_ * 1.1), at_ * 0.6),
+              (f'{sd}_leg', 'hips', f(Vector((lx * 0.86, lt * 0.05, hip + lg * 0.10))), f(knee), lt * 0.55), (f'{sd}_shin', f'{sd}_leg', f(knee), f(ankle), lt * 0.5),
+              (f'{sd}_foot', f'{sd}_shin', f(ankle), f(Vector((fx * 1.12, -ft * 0.65, ft * 0.12))), ft * 0.36)]
     fw = max(ft * 0.72, lt * 0.8)
     foot = loft(f'{name}_foot', [(0, fw * 0.96, ft, fx * 1.12, -ft * 0.20), (ft * 0.12, fw, ft * 1.03, fx * 1.12, -ft * 0.20), (ft * 0.28, fw * 0.86, ft * 0.8, fx * 1.12, -ft * 0.13), (ft * 0.42, fw * 0.56, ft * 0.46, fx * 1.11, -ft * 0.02)], skin)
     put('feet', [foot, mirror(foot)])
@@ -2171,6 +2306,9 @@ def creature_body(name='body', height=100, color='grey', belly_color=None, head=
         yb = be * dp * 0.30
         low = max(tr * 1.0, z0 - lg * 0.55)
         put('tail', limb(f'{name}_tail', [(0, yb, z0), (0, yb + tl * 0.34, low), (tl * 0.05, yb + tl * 0.68, max(tr * 0.62, low * 0.8 + tl * up * 0.16)), (tl * 0.10, yb + tl, max(tr * 0.2, low * 0.7 + tl * up * 0.5))], [tr * 1.25, tr * 0.92, tr * 0.55, 0.05], skin))
+        mids = [Vector((0, yb, z0)), Vector((0, yb + tl * 0.34, low)), Vector((tl * 0.05, yb + tl * 0.68, max(tr * 0.62, low * 0.8 + tl * up * 0.16))), Vector((tl * 0.10, yb + tl, max(tr * 0.2, low * 0.7 + tl * up * 0.5)))]
+        for i, nm in enumerate(('tail', 'tail_mid', 'tail_tip')):
+            JOINTS[str(name)].append((nm, ('hips', 'tail', 'tail_mid')[i], mids[i], mids[i + 1], tr * (1.0, 0.8, 0.6)[i]))
         # Where a flame, a ball or a brush goes.
         out.tail_tip = P(Vector((tl * 0.09, yb + tl * 0.95, max(tr * 0.2, low * 0.7 + tl * up * 0.5))))
     if light != skin or num(belly_plates, 'belly_plates') > 0:
@@ -2230,7 +2368,7 @@ def profile_words(prof, height):
     return '; '.join(f"{int(p['from'] * 100)}-{int(p['to'] * 100)}%: {p['x'][1] - p['x'][0]:.0f} wide x {p['y'][1] - p['y'][0]:.0f} deep" for p in prof) + f' (height {height:.0f} mm)'
 
 
-HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take)}
+HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend)}
 
 
 # ---- After the script ----------------------------------------------------------------------------------------------
@@ -2275,6 +2413,7 @@ def finish(fit_to=None):
         if abs(k - 1) > 0.002:
             for o in out:
                 o.data.transform(Matrix.Scale(k, 4))
+            OPTS['scaled'] = k
             if abs(k - 1) > 0.01:
                 say(f'the script made it {hi - lo:.0f} mm in {side}; code scaled the whole model to the asked {mm:g} mm')
         break
@@ -2555,7 +2694,12 @@ def main():
         exec(compile(tree, SCRIPT, 'exec'), ns)
         whole_body(src)
         objs = finish(job.get('fit'))
-        result['parts'] = [facts(o) for o in objs]
+        real = objs
+        names = [o.name for o in objs]
+        result['rig'] = rig(objs, src) if JOINTS and (BENDS or 'blend' in (job.get('formats') or [])) else []
+        if BENDS and result['rig']:
+            objs = posed(objs, job.get('fit'))
+        result['parts'] = [{**facts(o), 'name': n} for o, n in zip(objs, names)]
         span = [max(p['bbox_max'][i] for p in result['parts']) - min(p['bbox_min'][i] for p in result['parts']) for i in range(3)]
         if max(span) > 20000:
             raise ModelError(f'the model is {max(span) / 1000:.0f} metres big: 1 unit is 1 mm')
@@ -2574,10 +2718,28 @@ def main():
             result['sides'] = render_sides(here, objs, [str(s) for s in job['views']][:5])
         if job.get('refs'):
             result['refs'] = load_refs(here, job['refs'])
+        copies = [o for o in objs if o not in real]
         if 'blend' in want:
+            for o in copies:
+                bpy.context.scene.collection.objects.unlink(o)
+            for o in real:
+                o.hide_render = False
+                o.hide_set(False)
             bpy.context.scene.unit_settings.scale_length = 0.001
             bpy.context.scene.unit_settings.length_unit = 'MILLIMETERS'
             bpy.ops.wm.save_as_mainfile(filepath=out('blend'), compress=True, copy=True)
+        # The other files hold the figure as it stands, without the skeleton.
+        if result['rig']:
+            for o in list(bpy.data.objects):
+                if o.type == 'ARMATURE' or (copies and o in real):
+                    bpy.data.objects.remove(o)
+            for o in objs:
+                o.modifiers.clear()
+                o.parent = None
+            for o, n in zip(copies, names):
+                if o.name not in bpy.context.scene.collection.objects:
+                    bpy.context.scene.collection.objects.link(o)
+                o.name = n
         if 'obj' in want:
             bpy.ops.wm.obj_export(filepath=out('obj'), export_materials=False, forward_axis='Y', up_axis='Z')
         if 'glb' in want:

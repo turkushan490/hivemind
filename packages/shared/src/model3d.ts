@@ -31,6 +31,8 @@ export interface Model3dCard {
   /** The script it was made from (.py for Blender, .sculta for older models). */
   script: string;
   warnings?: string[];
+  /** R209: the Blender file has a skeleton with this many bones (absent: none). */
+  bones?: number;
   /** What a vision model said about the preview (absent: nobody looked). */
   looked?: string;
   /** R158: the overall sizes the user asked for against the real bounding box, in mm (absent: no size was asked). */

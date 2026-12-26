@@ -269,10 +269,15 @@ export function compareOutline(model: Mask, picture: Mask, side: OutlineSide, ba
       if (Math.abs(r) >= limit) found.push({ mm: Math.abs(r), text: `${where} the model is ${say(r, R)}` });
     }
   }
-  const lines = found.sort((x, y) => y.mm - x.mm).slice(0, 5).map((f) => f.text);
-  // The whole shape: as wide as the picture for its height?
+  // The whole shape: as wide as the picture for its height? Then bands that only say the same again are left out.
   const ratio = a.w / Math.max(1, b.w);
-  if (Math.abs(ratio - 1) > 0.12) lines.unshift(`seen from the ${side}, the whole model is ${Math.round(Math.abs(ratio - 1) * 100)}% too ${ratio > 1 ? 'wide' : 'narrow'} for its height (model ${Math.round(a.w * mm)} mm wide, the picture ${Math.round(b.w * mm)} mm at the same height)`);
+  const whole = Math.abs(ratio - 1) > 0.12 ? Math.abs(a.w - b.w) * mm : 0;
+  const lines = found
+    .filter((f) => !whole || Math.abs(f.mm - whole) > whole * 0.3)
+    .sort((x, y) => y.mm - x.mm)
+    .slice(0, 5)
+    .map((f) => f.text);
+  if (whole) lines.unshift(`seen from the ${side}, the whole model is ${Math.round(Math.abs(ratio - 1) * 100)}% too ${ratio > 1 ? 'wide' : 'narrow'} for its height (model ${Math.round(a.w * mm)} mm wide, the picture ${Math.round(b.w * mm)} mm at the same height)`);
   return { side, iou: Math.round(iou * 1000) / 1000, lines: lines.slice(0, 5) };
 }
 

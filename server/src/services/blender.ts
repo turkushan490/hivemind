@@ -70,7 +70,65 @@ export const BLENDER_HELPERS: Record<string, string> = {
   ring_of: 'part, n, around=(0, 0, 0), axis="z"',
   row_of: 'part, n, step=(dx, dy, dz)',
   earlier: '',
+  loft: 'name, sections=[(place, width, depth, dx, dy), …], color, axis="z", round=2',
+  profile: 'name, front=[(z, width), …], side=[(z, y_front, y_back), …], color, round=2',
+  on: 'part, direction=(dx, dy, dz), at=None, out=0',
+  plates: 'name, start, end, n, width, thick, color, on=part, facing=(0, -1, 0)',
+  spikes: 'name, points=[(x, y, z), …], n, length, r, color, on=part, toward=(0, 0, 1)',
+  claws: 'name, at, toward=(dx, dy, dz), n=3, length, r, spread=25, color, curl=25, both=True, blunt=False',
+  eye: 'name, at, r, color="white", pupil="black", look=(0, -1, 0), lid=None, both=True, on=head',
+  mouth: 'part, at, width, height, depth, smile=0.25',
+  cloth: 'name, z=(bottom, top), r=(bottom, top), at=(x, y), wall=1.5, folds=0, around=360, toward=(0, 1), color',
+  hair: 'name, on=head, n=12, length, r, around=(0, 0.3, 1), spread=70, fall=0.6, curl=0, color',
+  smooth: 'part, levels=1',
 };
+
+/** R196: proven example scripts (server/blender/examples), each really run and looked at: the AI asks for one by name. */
+const examplesDir = () => {
+  const p = blenderProgram();
+  return p ? join(dirname(p), 'examples') : undefined;
+};
+
+/** The example names with their first comment line ("creature: standing biped creature with …"). */
+export function blenderExamples(): { name: string; about: string }[] {
+  const dir = examplesDir();
+  if (!dir || !existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => /^[a-z0-9_]+\.py$/.test(f))
+    .sort()
+    .map((f) => ({ name: f.replace(/\.py$/, ''), about: (/^#\s*(.+)$/m.exec(readFileSync(join(dir, f), 'utf8'))?.[1] ?? '').trim().slice(0, 160) }));
+}
+
+/** One example script by name (only a name from the list: never a path). */
+export function blenderExample(name: unknown): string | undefined {
+  const n = String(name ?? '').toLowerCase().trim();
+  const dir = examplesDir();
+  if (!dir || !blenderExamples().some((e) => e.name === n)) return undefined;
+  return readFileSync(join(dir, `${n}.py`), 'utf8');
+}
+
+/** R196: a side picture the model was drawn from, with its outline in mm (hm_blender.py render_sides). */
+export interface BlenderSide {
+  side: string;
+  png?: Buffer;
+  mask?: { w: number; h: number; mm: number; rows: string[] };
+}
+/** R196: the user's picture of one side, small, as RGBA (code cuts the subject out). */
+export interface BlenderRefPixels {
+  side: string;
+  w: number;
+  h: number;
+  rgba: Uint8Array;
+}
+export interface BlenderProfileSlice {
+  from: number;
+  to: number;
+  x: number[];
+  y: number[];
+}
+export type BlenderResult = ScultaResult & { sides?: BlenderSide[]; refPixels?: BlenderRefPixels[]; profile?: BlenderProfileSlice[] };
+const SIDE_NAMES = ['front', 'back', 'left', 'right', 'angle'];
+const REF_EXT = /^(png|jpe?g|webp|bmp)$/;
 
 /** One short hint, with the fix, for a model that has to repair its script. */
 export function blenderHint(error: string, script = ''): string {
@@ -102,6 +160,9 @@ interface BlenderJson {
   system?: boolean;
   parts?: Record<string, unknown>[];
   notes?: string[];
+  sides?: { side?: unknown; mask?: { w?: unknown; h?: unknown; mm?: unknown; rows?: unknown[] } }[];
+  refs?: { side?: unknown; w?: unknown; h?: unknown; rgba?: unknown }[];
+  profile?: BlenderProfileSlice[];
 }
 
 /** Runs one script. The answer has the same shape as Sculta's, always in mm. The temporary folder is always removed. */
@@ -113,9 +174,13 @@ export async function runBlender(o: {
   /** The one overall size the user asked for: the whole model is scaled to it, exactly. */
   fit?: Partial<Record<'width' | 'depth' | 'height', number>>;
   preview?: boolean;
+  /** R196: larger pictures of these sides (front, back, left, right, angle), with the outline of the four straight ones. */
+  views?: readonly string[];
+  /** R196: the user's pictures of sides, read back small so code can cut the subject out and compare outlines. */
+  refs?: readonly { side: string; data: Buffer; ext: string }[];
   signal?: AbortSignal;
   timeoutMs?: number;
-}): Promise<ScultaResult> {
+}): Promise<BlenderResult> {
   const bin = blenderBin();
   const program = blenderProgram();
   if (!bin || !program) return { ok: false, kind: 'failed', error: 'Blender is not installed here' };
@@ -140,7 +205,17 @@ export async function runBlender(o: {
     if (o.earlier) writeFileSync(join(dir, `earlier.${o.earlier.ext}`), o.earlier.data);
     // The program goes along, so the build user needs no rights on HiveMind's own folder.
     writeFileSync(join(dir, 'hm_blender.py'), readFileSync(program));
-    writeFileSync(join(dir, 'job.json'), JSON.stringify({ script, formats, preview: o.preview !== false, ...(o.fit && { fit: o.fit }), ...(o.earlier && { earlier: `earlier.${o.earlier.ext}`, ...(o.earlier.heightMm && { earlierHeight: o.earlier.heightMm }) }) }));
+    const views = [...new Set((o.views ?? []).filter((v) => SIDE_NAMES.includes(v)))];
+    // File names are chosen here (side and extension from short lists), never taken from the caller.
+    const refs = (o.refs ?? [])
+      .filter((r) => SIDE_NAMES.includes(r.side) && REF_EXT.test(r.ext.toLowerCase()) && r.data.length && r.data.length <= OUTPUT_MAX)
+      .slice(0, 4)
+      .map((r) => {
+        const file = `ref-${r.side}.${r.ext.toLowerCase()}`;
+        writeFileSync(join(dir, file), r.data);
+        return { side: r.side, file };
+      });
+    writeFileSync(join(dir, 'job.json'), JSON.stringify({ script, formats, preview: o.preview !== false, ...(views.length && { views }), ...(refs.length && { refs }), ...(o.fit && { fit: o.fit }), ...(o.earlier && { earlier: `earlier.${o.earlier.ext}`, ...(o.earlier.heightMm && { earlierHeight: o.earlier.heightMm }) }) }));
     if (user) chownTree(dir, user.uid, user.gid);
     const threads = Math.max(2, Math.min(12, Math.floor(availableParallelism() / 2)));
     const [file, argv] = command(bin, ['--background', '--factory-startup', '--threads', String(threads), '--python', join(dir, 'hm_blender.py'), '--', join(dir, 'job.json')]);
@@ -220,7 +295,22 @@ export async function runBlender(o: {
     // Two parts can not share a name in Blender, so a name is a key.
     const { parts, size } = partsOf({ parts: Object.fromEntries((j.parts ?? []).map((p) => [String(p.name), p])) });
     const notes = (j.notes ?? []).map((n) => String(n).replace(/^HM-NOTE /, '')).slice(0, 12);
-    return { ok: true, parts, warnings, unit: 'mm', size, files, ...(preview && { preview }), ms: Date.now() - t0, ...(notes.length && { notes }) };
+    const sides: BlenderSide[] = (j.sides ?? []).flatMap((s) => {
+      if (!SIDE_NAMES.includes(String(s.side))) return [];
+      const p = join(dir, `side-${String(s.side)}.png`);
+      const png = existsSync(p) && statSync(p).size <= OUTPUT_MAX ? readFileSync(p) : undefined;
+      const m = s.mask;
+      const mask = m && Array.isArray(m.rows) && Number.isFinite(m.w) && Number.isFinite(m.h) && Number.isFinite(m.mm) && m.rows.length <= 400 ? { w: Number(m.w), h: Number(m.h), mm: Number(m.mm), rows: m.rows.map(String) } : undefined;
+      return [{ side: String(s.side), ...(png && { png }), ...(mask && { mask }) }];
+    });
+    const refPixels: BlenderRefPixels[] = (j.refs ?? []).flatMap((x) => {
+      const rgba = Buffer.from(String(x.rgba ?? ''), 'base64');
+      const w = Number(x.w);
+      const h = Number(x.h);
+      return SIDE_NAMES.includes(String(x.side)) && w > 0 && h > 0 && w * h <= 400 * 400 && rgba.length === w * h * 4 ? [{ side: String(x.side), w, h, rgba: new Uint8Array(rgba) }] : [];
+    });
+    const profile = Array.isArray(j.profile) ? j.profile.slice(0, 20) : undefined;
+    return { ok: true, parts, warnings, unit: 'mm', size, files, ...(preview && { preview }), ms: Date.now() - t0, ...(notes.length && { notes }), ...(sides.length && { sides }), ...(refPixels.length && { refPixels }), ...(profile?.length && { profile }) };
   } finally {
     free();
     rmSync(dir, { recursive: true, force: true });
@@ -241,10 +331,12 @@ export const BLENDER_GUIDE = `BLENDER SCRIPT ("script" of make_3d_model): for fi
 1 = 1 mm. x = left (-) to right (+), 0 is the middle. y = front (-) to back (+): the face looks to -y. z = up, the ground is 0.
 Make parts (each returns a part; color is a name or "#rrggbb"):
 ball(name, at, size, color, turn=) size = full (width, depth, height). limb(name, points, radii, color) = a bent round shape through the points, thick or thin per point: arms, legs, tails, necks, ears, horns, claws, branches (a last radius of 0.5 is a point). box(name, x=(a,b), y=(a,b), z=(a,b), color, radius=) cylinder(name, start, end, r, r2, color) cone(name, start, end, r, r2, color) tube(name, start, end, r, wall, color) ring(name, at, r, thick, color, turn=) lathe(name, profile=[(radius,z),...], at, color) plate(name, outline=[(x,y),...], z=(a,b), color, turn=) text3d(name, text, at, size, depth, color, turn=) gear(name, teeth, module, height, bore) thread(name, diameter, pitch, length)
+FOR FIGURES, ANIMALS, VEHICLES: loft(name, [(z, width, depth, dx, dy), ...], color) = a body through cross-sections (a torso, a neck, a snout; axis="y" for a body lying front to back: (y, width, height, dx, dz); round=5 makes it boxy, for car bodies; width 0 at an end = a point). profile(name, front=[(z, width), ...], side=[(z, y_front, y_back), ...], color) = a standing body from its outline seen from the front and from the side. limb(..., flat=0.3) = flattened (ears, leaves, tails, wings); both=True also makes the mirrored one. on(part, (dx, dy, dz)) = the point ON the skin of a part in that direction from its middle: put things there so nothing floats (horn = limb("horn", [on(head, (0,0,1)), on(head, (0,0,1)) + (0,-4,12)], [4,0.5], "white")). eye(name, at, r, on=head, lid="green") = eyeball, pupil and lid, both sides. claws(name, at, toward, n, length, r) = claws or (blunt=True) fingers, both sides. plates(name, start, end, n, width, thick, color, on=body) = belly plates or armour lying on a part. spikes(name, [points], n, length, color=, on=body, toward=(0,1,0)) = spikes standing on the skin along a line. hair(name, head, n, length, r, around=(0,0.6,0.4), fall=0.9) = hair locks lying on the head and falling down. cloth(name, (z_bottom, z_top), (r_bottom, r_top), folds=8) = a skirt; around=200, toward=(0,1) = a cape. mouth(part, at, width, smile=0.5) cuts a mouth into the finished skin. smooth(part) rounds a boxy part off. blend(..., detail=2) = a finer skin (slower).
 Change parts: mirror(part) = a copy on the other side (x to -x). copy(part) move(part,(dx,dy,dz)) turn(part,(rx,ry,rz)) scale(part, f) fit(part, height=100) = exactly that size. hole(part, at, axis, d, depth=) cut(part, cutter) hollow(part, wall) round_edges(part, r) ring_of(part, n) = n copies in a circle; put the first one at HALF the circle's diameter (6 bolt holes on a 60 mm circle: the first at x = 30). paint(part, color, at, r) colours a spot of a finished skin. color(part, c, roughness, metallic)
 Make it one: blend(name, part, part, ..., soft=2) = ONE smooth skin over organic parts, colours stay. join(name, part, part, ...) = one solid with sharp seams (technical). After cut, join or blend the old parts are used up; give the result a name.
 Loops, lists and math work too.
-HOW TO MAKE A GOOD FIGURE: 1) Pick the total height and work out each part's place and size from it. 2) Big shapes first (body, belly, head), then every limb as a limb() with 3 or 4 points and changing radii, then the small things that make it recognisable: snout, ears, horns, spikes, claws, tail, fingers, clothes. Use 15 to 40 parts. 3) Every part starts INSIDE its neighbour. Make one side and mirror() it. 4) Flat colour areas like a belly are a ball that sticks out 1 or 2 mm. 5) blend() everything that belongs to the body. Small parts (eyes, teeth, claws, spikes) stay sharp in a blend; give them a place ON the surface of the part they sit on: work that point out from its middle and size (a head with middle y -6 and depth 34 has its front at y -23). 6) Feet flat on z = 0.
+HOW TO MAKE A GOOD FIGURE, IN STAGES (simple technical things skip this): 1) PLAN: the total height, then every part with its place and size as a fraction of the height (from the user's pictures when there are any: where the head starts, how wide the body is at the hips, ...); write the plan as comments at the top. 2) BLOCKOUT: only the big masses (body, head, upper and lower limbs, tail) as loft/ball/limb, each starting INSIDE its neighbour, one side made and mirrored; send it with stage="blockout". 3) LOOK AND MEASURE: the result gives the outline overlap with the user's pictures and where it is too wide or too narrow, and a viewer names faults per side. 4) REFINE the worst part only: send "edit" with just the changed part lines (stage="refine"); a version that measures worse is thrown back automatically and the better one stays. 5) DETAILS: eyes, claws, plates, spikes, hair, mouth (stage="details"). 6) FINAL: stage="final". Use 15 to 40 parts. Flat colour areas (a belly) stick out 1 or 2 mm. blend() everything that belongs to the body; small parts (eyes, teeth, claws, spikes) stay sharp in a blend and go ON the skin: use on(). Feet flat on z = 0.
+PROVEN EXAMPLES: call make_3d_model with example="<name>" (nothing is built, it costs no try) to read the nearest one or two before you write a figure, then work out your own numbers: ${'{EXAMPLES}'}.
 Example (a small sitting dragon, 112 mm; its numbers belong to this dragon, work out your own for another thing or pose):
 body = ball("body", (0,0,38), (44,38,56), "purple")
 belly = ball("belly", (0,-12,36), (32,20,46), "cream")
@@ -274,4 +366,7 @@ groove = cylinder("_groove", (25,0,-1), (25,0,11), 1)  # grooves: on the outer e
 cut(disc, ring_of(groove, 16))
 hole(disc, (0,0,0), "z", 12, depth=6)
 Example (a mug): mug = lathe("mug", [(0,0),(35,0),(40,6),(40,90),(36,90),(36,8),(0,6)], color="orange"); handle = limb("handle", [(38,0,70),(60,0,65),(62,0,35),(38,0,25)], 5, "orange"); join("mug", mug, handle)
-Objects that belong apart (a lid): add a line "# separate: lid". Send the WHOLE script in every call.`;
+Objects that belong apart (a lid): add a line "# separate: lid". Send the WHOLE script, or (a change of a model made before) only "edit": [{"part": "arm", "code": "arm = limb(...)"}]: every line that starts with "arm =" is replaced by that code and the rest stays.`;
+
+/** The guide with the list of proven examples filled in. */
+export const blenderGuide = () => BLENDER_GUIDE.replace('{EXAMPLES}', blenderExamples().map((e) => `${e.name} (${e.about.replace(/\s*\(.*$/, '').slice(0, 70)})`).join('; ') || 'none here');

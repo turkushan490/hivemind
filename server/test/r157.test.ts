@@ -139,7 +139,7 @@ describe('R157: the Sculta service', () => {
 
   it('without the binary there is no Sculta and no tool', async () => {
     process.env.SCULTA_BIN = join(fakeDir, 'missing');
-    expect(svc.model3dAvailable()).toBe(false);
+    expect((await import('../src/services/blender.js')).model3dAvailable()).toBe(false);
     expect(tool.offer3d('make a 3D model of a mug', false)).toBe(false);
     expect(await svc.runSculta({ script: MUG, formats: ['glb'], signal: sig() })).toMatchObject({ ok: false, kind: 'failed' });
   });
@@ -301,7 +301,7 @@ describe('R157: the make_3d_model tool', () => {
     expect(card.parts.length).toBe(2);
     expect(r.text).toContain('Not every part is closed');
     expect(card.size).toEqual([105, 80, 95]);
-    expect(tool.formatsOf('STL, .step ,stp ,blend')).toEqual(['glb', 'stl', 'step']);
+    expect(tool.formatsOf('STL, .step ,stp ,blend')).toEqual(['glb', 'stl', 'step', 'blend']);
   });
 
   it('the files are served by the chat file route with the right type and download name, and copy into a project', async () => {

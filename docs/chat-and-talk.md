@@ -68,9 +68,29 @@ Ask the chat to find, run or change your workflows: *"run the weather workflow f
 - **Hidden workflows** only exist for an unlocked chat while unlock mode is on; never in a HiveBot chat.
 - **home** (Home Assistant): list devices and switch them, only in an unlocked chat and only for the admin. Locks, alarms and covers are asked first.
 
-## 3D models from a picture
+## 3D models
 
-Ask for a 3D model of a figure, animal, character or anything with a natural shape (*"make a 3D model of a small dragon"*, *"turn picture 2 into an STL"*). The chat uses your ComfyUI to turn a picture into a real textured mesh with TRELLIS.2 (several pictures of the same thing from other sides: Pixal3D). Technical parts with exact sizes (a bracket, a box, a mount) are still built from blocks; the AI picks the right way.
+There are two ways, and the AI picks one:
+
+| | Blender | ComfyUI |
+|---|---|---|
+| For | precise models, and everything when in doubt | a model made from a picture, or a simple one that need not be precise |
+| Example | *"a box of 100 × 60 × 40 mm with a lid"*, *"a phone stand"*, *"a dragon, 120 mm high"* | *"make a model from this image"* |
+| How | the AI builds it itself, step by step | TRELLIS.2 turns the picture into a mesh |
+
+You can also just say it: *"make it in Blender"*.
+
+### In Blender
+
+Blender is part of the Docker image, there is nothing to set up. The AI writes a short script and Blender builds the model on the processor in a few seconds, so it doesn't wait for the graphics card. Code checks the sizes and that the model is closed, and the AI looks at a picture from four sides and may improve it.
+
+- **Downloads:** GLB, STL (in millimetres), the Blender file and the script; 3MF and OBJ when you ask. STEP only for models of plain blocks.
+- **Changes:** *"make the handle 5 mm longer"* makes a new version. A model that came from a picture can be changed here too: *"put a 4 mm hole in it"*, *"put it on a round stand"*.
+- **Safe:** a script can only build shapes: no files, no network and no system commands, with a time limit.
+
+### From a picture
+
+The chat uses your ComfyUI to turn a picture into a real textured mesh with TRELLIS.2 (several pictures of the same thing from other sides: Pixal3D).
 
 - **What is needed:** ComfyUI set in Settings → Chat → Pictures, with the TRELLIS.2 nodes and files: the TRELLIS.2 model, the DINOv3 vision model, the shape and texture VAEs and the birefnet background remover. HiveMind reads them from ComfyUI by file name. When something is missing, the chat just doesn't offer this, and nothing is downloaded.
 - **No picture?** The chat first makes one with its picture tool: one subject, whole, plain background, seen from the front at an angle. It's checked before the 3D step.

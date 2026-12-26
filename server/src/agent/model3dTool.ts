@@ -1,3 +1,5 @@
+// R192: make_3d_model builds in Blender (services/blender.ts): blocks or a Python script the AI writes. Sculta stays for
+// STEP files of blocks, and as the whole engine only where Blender is not installed (the Windows .exe, a dev machine).
 // R157: the chat agent's make_3d_model tool (Sculta, see services/model3d.ts), and when it is offered. The tool list is
 // long already, so the tool — and the Sculta language reference in the system prompt — come only in turns about 3D:
 // the words ask for a 3D model / STL / 3D print / GLB / CAD / STEP / "Blender model", or the chat already has a 3D
@@ -11,11 +13,12 @@ import type { Chat, ChatEvent, Model3dCard, Model3dFormat, Model3dMarks } from '
 import { MODEL3D_FORMATS, model3dPrintState, model3dSize, stlTriangles } from '@hivemind/shared';
 import { readFileSync } from 'node:fs';
 import { checkMarks } from './model3dMarks.js';
-import { lastVersion } from './mesh3dTool.js';
+import { chatMeshModels, lastVersion, versionsOf } from './mesh3dTool.js';
 import { listChatFolder, saveInChatFolder } from '../services/chatFolder.js';
 import { safePath } from '../services/files.js';
-import { model3dAvailable, runSculta, scriptHint, type ScultaPart } from '../services/model3d.js';
-import { SCRIPT_UNIT_MM, stlToMm } from '../services/stlUnits.js';
+import { BLENDER_FORMATS, BLENDER_GUIDE, blenderAvailable, blenderHint, model3dAvailable, runBlender } from '../services/blender.js';
+import { runSculta, scriptHint, scultaBin, type ScultaPart } from '../services/model3d.js';
+import { SCRIPT_UNIT_MM, stlBounds, stlToMm } from '../services/stlUnits.js';
 import { BLOCKS_GUIDE, BLOCKS_OFFER, blocksJson, blocksPathOf, blocksToScript, consumedHelpers, hasBlocks, prefixHelpers, SCULTA_SHORT, type Blocks } from './blocks3d.js';
 import type { AgentTool } from './chatAgent.js';
 import { floatLines, modelPieces, separateIn } from './pieces3d.js';
@@ -99,7 +102,7 @@ export const PHOTO_QUESTION = (userWords: string) =>
   `Someone will build a simple 3D model of the main object in this picture. The user said: "${userWords.replace(/\s+/g, ' ').trim().slice(0, 400)}". Describe what a modeller needs, in short lines with these labels:
 OBJECT: what it is.
 PROPORTIONS: height 1; width and depth as fractions of the height, e.g. "height 1, width 0.4, depth 0.5".
-PARTS: one line per part: name, shape (box, rounded box, cylinder, cone, sphere, tube), which side it sits on (back, front, left, right, middle, top), and where it starts and ends as a fraction of the height, e.g. "arm: cylinder, front, from 0.12 to 0.2 of the height, sticks out 0.45, ends in an upright tip up to 0.42". Also the small parts.
+PARTS: one line per part: name, shape (box, rounded box, cylinder, cone, sphere, tube, bent limb), which side it sits on (back, front, left, right, middle, top), and where it starts and ends as a fraction of the height, e.g. "arm: cylinder, front, from 0.12 to 0.2 of the height, sticks out 0.45, ends in an upright tip up to 0.42". Also the small parts.
 FEATURES: holes and openings you can clearly see: on which part, which way they go (front to back, top to bottom), where, how many.
 SYMMETRY: mirror or round symmetry.
 COLOURS: main colours.
@@ -113,14 +116,14 @@ export function photoNote(facts: string, sees: boolean): string {
 <picture-facts>
 ${facts.replace(/<\/?picture-facts>/gi, '').trim().slice(0, 2500)}
 </picture-facts>
-Use the proportions: one known size (from the MEASUREMENTS) and the ratios give the other sizes; each PARTS line becomes one block (fraction × height = mm).`;
+Use the proportions: one known size (from the MEASUREMENTS) and the ratios give the other sizes; each PARTS line becomes one part (fraction × height = mm).`;
 }
 
 /** The versions of a model in the chat's folder (chats/<id>/3d/<slug>-v<n>/<slug>.sculta), oldest first. */
 export function modelVersions(chatId: string, slug: string): { version: number; script: string }[] {
   return listChatFolder(chatId)
     .flatMap((f) => {
-      const m = /\/3d\/([a-z0-9-]+)-v(\d+)\/[^/]+\.sculta$/.exec(f.path);
+      const m = /\/3d\/([a-z0-9-]+)-v(\d+)\/[^/]+\.(?:sculta|py)$/.exec(f.path);
       return m && m[1] === slug ? [{ version: Number(m[2]), script: f.path }] : [];
     })
     .sort((a, b) => a.version - b.version);
@@ -130,7 +133,7 @@ export function modelVersions(chatId: string, slug: string): { version: number; 
 export function chatModels(chatId: string): { slug: string; version: number; script: string }[] {
   const latest = new Map<string, { slug: string; version: number; script: string }>();
   for (const f of listChatFolder(chatId)) {
-    const m = /\/3d\/([a-z0-9-]+)-v(\d+)\/[^/]+\.sculta$/.exec(f.path);
+    const m = /\/3d\/([a-z0-9-]+)-v(\d+)\/[^/]+\.(?:sculta|py)$/.exec(f.path);
     if (!m) continue;
     const v = Number(m[2]);
     if ((latest.get(m[1])?.version ?? 0) < v) latest.set(m[1], { slug: m[1], version: v, script: f.path });
@@ -165,6 +168,8 @@ export function turnMeasures(earlierUserTexts: readonly string[], current: strin
 /** R158: the honest limit, said in every 3D turn. */
 const LIMIT_NOTE =
   'Sculta is good for objects of clear shapes. For an organic figure (an animal, a character) make a simplified version of basic shapes and say so up front in one sentence. Build it from the body outwards: every next part (neck, head, arm, hand, horn, tail) starts INSIDE the part it is attached to, never beside it.';
+/** R192: Blender is the main way; the picture way (ComfyUI) is offered next to it only when it is there. */
+const CHOOSE_NOTE = `WHICH TOOL: make_3d_model (Blender, you build it yourself) is the standard, and always the one for a PRECISE model: sizes, parts that fit, boxes, holders, mounts, mechanical things, clean shapes, a change with exact numbers, and whenever you are not sure. make_3d_from_picture (ComfyUI) is only for a model made FROM A PICTURE, or for a simple request that does not have to be precise ("just a quick dragon"). A picture together with sizes or the wish for a precise model: make_3d_model, with the picture as the example. The user naming Blender or ComfyUI decides.`;
 /** R158: no size at all: never block on it. */
 const ASSUME_NOTE =
   'The user gave no size: do not ask, choose a sensible real-world size, make it, and then say plainly that this size is an assumption and which ONE number (e.g. the height in mm) they can give to scale it.';
@@ -173,7 +178,7 @@ const ASSUME_NOTE =
  * What the agent reads in a 3D turn: the reference, the honest limit, the MEASUREMENTS read by code (or that the size is
  * an assumption), and the newest script of each model this chat already has.
  */
-export function model3dNote(chatId: string, o: { measures?: readonly Measure[] } = {}): string {
+export function model3dNote(chatId: string, o: { measures?: readonly Measure[]; /** make_3d_from_picture is offered too. */ pictureWay?: boolean } = {}): string {
   const ms = o.measures ?? [];
   const block = measurementsBlock(ms);
   let has = false;
@@ -183,13 +188,14 @@ export function model3dNote(chatId: string, o: { measures?: readonly Measure[] }
     /* no folder */
   }
   // A change of a model this chat already has keeps its size: no "assume a size" then.
-  return `${model3dNoteBase(chatId)}\n${LIMIT_NOTE}${block ? `\n${block}` : ''}${givesScale(ms) || has ? '' : `\n${ASSUME_NOTE}`}`;
+  return `${model3dNoteBase(chatId)}${blenderAvailable() ? (o.pictureWay ? `\n${CHOOSE_NOTE}` : '') : `\n${LIMIT_NOTE}`}${block ? `\n${block}` : ''}${givesScale(ms) || has ? '' : `\n${ASSUME_NOTE}`}`;
 }
 
 /** Does any size fix how big the whole object is? (A wall or a hole does not.) */
 export const givesScale = (ms: readonly Measure[]) => ms.some((m) => m.overall || (!m.part && !m.relative && (m.kind === 'diameter' || m.kind === 'radius' || m.kind === 'other')));
 
 function model3dNoteBase(chatId: string): string {
+  const blender = blenderAvailable();
   let models: ReturnType<typeof chatModels> = [];
   try {
     models = chatModels(chatId).slice(-3);
@@ -201,11 +207,32 @@ function model3dNoteBase(chatId: string): string {
         .map((m) => {
           // R160: a model made from blocks shows its blocks: "make the arm longer" changes one number.
           const blocks = readText(blocksPathOf(m.script)).trim();
+          if (blender && !blocks && m.script.endsWith('.sculta')) return `- ${m.slug} (version ${m.version}), an older script in another language (Sculta): write it again as a Blender script with the same sizes, or start from its shape with base = earlier():\n${readText(m.script).slice(0, 3000)}`;
           return blocks ? `- ${m.slug} (version ${m.version}), made from blocks:\n${blocks.slice(0, 4000)}` : `- ${m.slug} (version ${m.version}):\n${readText(m.script).slice(0, 4000)}`;
         })
         .join('\n')}`
     : '';
-  return `\n\n${BLOCKS_GUIDE}\n${SCULTA_SHORT}\nCall make_3d_model; never paste a script and say a model was made. The user gets a card with the preview, a 3D view and the downloads: do not repeat links or the script unless asked.${earlier}`;
+  const mesh = blender ? chatMeshModels(chatId).slice(-3) : [];
+  const meshes = mesh.length ? `\n3D MODELS MADE FROM A PICTURE IN THIS CHAT (for an exact change such as a hole, a cut, a stand or a size: make_3d_model with change_of = its name and a script that starts with base = earlier(), which is that model in mm):\n${mesh.map((m) => `- ${m.slug} (version ${m.version}, ${m.recipe.heightMm} mm high)`).join('\n')}` : '';
+  const guide = blender ? `${BLOCKS_GUIDE.replace('BEST WAY: give', 'It builds in Blender. TWO WAYS. For technical things of straight blocks (boxes, brackets, holders, lids) give')}\n${BLENDER_GUIDE}` : `${BLOCKS_GUIDE}\n${SCULTA_SHORT}`;
+  return `\n\n${guide}\nCall make_3d_model; never paste a script and say a model was made. The user gets a card with the preview, a 3D view and the downloads: do not repeat links or the script unless asked.${earlier}${meshes}`;
+}
+
+/** R192: the newest version of a model as a file earlier() can open in Blender (its STL is in mm; a picture model's GLB keeps the colours). */
+function earlierOf(chatId: string, slug: string): { earlier?: { data: Buffer; ext: 'glb' | 'stl'; heightMm?: number } } {
+  try {
+    const last = versionsOf(chatId, slug).at(-1);
+    if (!last) return {};
+    const files = listChatFolder(chatId).filter((f) => f.path.includes(`/3d/${slug}-v${last.version}/`));
+    const find = (ext: string) => files.find((f) => f.path.endsWith(ext));
+    const stl = find('.stl');
+    const glb = find('.glb');
+    const height = stl ? stlBounds(readFileSync(safePath(stl.path))) : undefined;
+    if (glb) return { earlier: { data: readFileSync(safePath(glb.path)), ext: 'glb', ...(height && { heightMm: height.max[2] - height.min[2] }) } };
+    return stl ? { earlier: { data: readFileSync(safePath(stl.path)), ext: 'stl' } } : {};
+  } catch {
+    return {};
+  }
 }
 
 export const MAX_3D_FAILS = 5;
@@ -329,6 +356,9 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   let rightSize = 0;
   let open: { fix: string; user: string[] } | undefined;
   let spent = false;
+  const blender = blenderAvailable();
+  /** Looks at the preview: a Blender figure gets one more round. */
+  const maxLooks = blender ? 3 : 2;
   /** The line that keeps a made version standing when a later call fails. */
   const stands = () => {
     const last = made[made.length - 1];
@@ -367,8 +397,9 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       type: 'function',
       function: {
         name: 'make_3d_model',
-        description:
-          'Make a real 3D model (GLB, STL, 3MF, STEP, OBJ) and show it to the user with a preview and downloads. Best: give "parts" (blocks with x, y, z as [start, end] in mm) plus "holes"/"cuts"; code writes the script. Only for gears, threads, lathe shapes or text give a Sculta "script" instead (never both). For 3D models, 3D prints, STL/GLB/CAD/STEP files — not for pictures. To change a model made earlier in this chat give change_of (its name) and the whole changed blocks or script; the old version stays.',
+        description: blender
+          ? 'Make a real, precise 3D model in Blender and show it to the user with a picture, a 3D view and downloads (GLB, STL, Blender file; also 3MF, OBJ, STEP). The main tool for 3D models. Give "parts" (blocks with x, y, z as [start, end] in mm) plus "holes"/"cuts" for technical things of straight blocks, or "script" (Python with the Blender helpers from the guide) for everything else: figures, round and curved shapes, gears, threads, text. Never both. To change a model made earlier in this chat give change_of (its name) and the whole changed blocks or script; the old version stays.'
+          : 'Make a real 3D model (GLB, STL, 3MF, STEP, OBJ) and show it to the user with a preview and downloads. Best: give "parts" (blocks with x, y, z as [start, end] in mm) plus "holes"/"cuts"; code writes the script. Only for gears, threads, lathe shapes or text give a Sculta "script" instead (never both). For 3D models, 3D prints, STL/GLB/CAD/STEP files — not for pictures. To change a model made earlier in this chat give change_of (its name) and the whole changed blocks or script; the old version stays.',
         parameters: {
           type: 'object',
           properties: {
@@ -414,8 +445,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
             },
             cuts: { type: 'array', items: { type: 'object' }, description: 'Like parts, removed from the model' },
             mirror: { type: 'string', description: 'Optional: "x" copies every part to the other side of x = 0' },
-            script: { type: 'string', description: 'Only instead of parts: the whole Sculta script (start with units("mm"))' },
-            formats: { type: 'array', items: { type: 'string', enum: [...MODEL3D_FORMATS] }, description: 'File formats (default glb and stl; also 3mf, step, obj)' },
+            script: { type: 'string', description: blender ? 'Instead of parts: the whole Python script for Blender (1 = 1 mm, helpers like ball, limb, box, blend)' : 'Only instead of parts: the whole Sculta script (start with units("mm"))' },
+            formats: { type: 'array', items: { type: 'string', enum: [...MODEL3D_FORMATS] }, description: `File formats (default glb${blender ? ', stl and blend' : ' and stl'}; also 3mf, step, obj)` },
             change_of: { type: 'string', description: 'Optional: the name of an earlier model in this chat that this one changes' },
           },
           required: ['name'],
@@ -433,7 +464,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const changeOf = o.marks?.model ? o.marks.model : typeof a.change_of === 'string' && a.change_of.trim() ? modelSlug(a.change_of) : '';
       const slug = changeOf || modelSlug(a.name);
       const before = modelVersions(o.chat.id, slug);
-      if (changeOf && !before.length) {
+      if (changeOf && !before.length && !(blender && lastVersion(o.chat.id, slug))) {
         const have = chatModels(o.chat.id).map((m) => m.slug);
         return { text: `There is no 3D model "${changeOf}" in this chat${have.length ? ` (it has: ${have.join(', ')})` : ''}. Give change_of one of those names, or leave it out for a new model.`, failed: true };
       }
@@ -444,11 +475,17 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       let partNames: string[] = [];
       let boxes: { name: string; min: number[]; max: number[] }[] = [];
       let separate: string[] = [];
+      /** R192: the same blocks for Sculta, only for a STEP file. */
+      let stepScript = '';
       if (hasBlocks(a)) {
-        if (script.trim()) return blockFail('- Give EITHER "script" OR "parts" / "holes" / "cuts", not both. Blocks for most objects; a script only for gears, threads, lathe shapes or text.');
+        if (script.trim()) return blockFail('- Give EITHER "script" OR "parts" / "holes" / "cuts", not both.');
         const b = blocksToScript(a, { name: slug, measures: o.measures });
         if (!b.ok) return blockFail(b.text);
         ({ script, blocks, notes: blockNotes, partNames, boxes, separate } = b);
+        if (blender) {
+          stepScript = script;
+          script = b.blender;
+        }
       }
       if (!script.trim()) {
         // A change without a script: the old script is the starting point, sent back to edit.
@@ -457,19 +494,24 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         const lastBlocks = last ? readText(blocksPathOf(last.script)).trim() : '';
         if (lastBlocks) return { text: `Here are the blocks of ${slug} version ${last!.version}. Change what the user asked and call make_3d_model again with change_of "${slug}" and the WHOLE changed parts / holes / cuts:\n${lastBlocks}`, failed: true };
         if (last) return { text: `Here is the script of ${slug} version ${last.version}. Change what the user asked and call make_3d_model again with change_of "${slug}" and the WHOLE changed script:\n${readText(last.script)}`, failed: true };
-        return { text: 'Give "parts" (blocks with x, y, z as [start, end] in mm; best) or a whole Sculta "script".', failed: true };
+        return { text: 'Give "parts" (blocks with x, y, z as [start, end] in mm) or a whole "script".', failed: true };
       }
       script = script.replace(/\r\n/g, '\n');
-      const formats = formatsOf(a.formats);
-      const filled = o.solid ? withoutShell(script) : undefined;
+      const asked3d = formatsOf(a.formats);
+      const formats = blender ? [...new Set([...asked3d.filter((f) => BLENDER_FORMATS.includes(f)), 'blend' as const])] : asked3d.filter((f) => f !== 'blend');
+      const filled = o.solid ? (blender ? (isHollow(script) ? script.replace(/\bhollow(?=\s*\()/g, 'keep_solid') : undefined) : withoutShell(script)) : undefined;
       if (filled) script = filled;
       ran = true;
-      let r = await runSculta({ script, formats, signal });
-      if (!r.ok && /empty scene/i.test(r.error)) {
+      // R192: the user gave one overall size and nothing else ("120 mm high"): Blender scales a script's model to it exactly.
+      const only = (o.measures ?? []).length === 1 ? o.measures![0] : undefined;
+      const fit = only?.overall && !only.relative && !blocks && !o.marks && (only.kind === 'height' || only.kind === 'width' || only.kind === 'depth') ? { [only.kind]: only.mm } : undefined;
+      const run = (x: string) => (blender ? runBlender({ script: x, formats, signal, ...(fit && { fit }), ...(/\bearlier\s*\(/.test(x) && earlierOf(o.chat.id, slug)) }) : runSculta({ script: x, formats, signal }));
+      let r = await run(script);
+      if (!r.ok && !blender && /empty scene/i.test(r.error)) {
         const shown = unhideLast(script);
         if (shown) {
           script = shown;
-          r = await runSculta({ script, formats, signal });
+          r = await run(script);
         }
       }
       if (!r.ok) {
@@ -496,10 +538,10 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
             `✕ The script failed (try ${fails} of ${MAX_3D_FAILS}).`,
             ...(at !== undefined ? [`Line ${r.line}: ${at.trim().slice(0, 300)}`] : []),
             `Error: ${r.error}`,
-            `Hint: ${r.kind === 'timeout' ? 'make it simpler: fewer segments (segs=32), fewer parts or copies.' : scriptHint(r.error, script)}`,
+            `Hint: ${r.kind === 'timeout' ? 'make it simpler: fewer segments (segs=32), fewer parts or copies.' : blender ? blenderHint(r.error, script) : scriptHint(r.error, script)}`,
             'Fix it and call make_3d_model again with the WHOLE script.',
             // R160: code wrote this script from blocks, or scripts keep failing: the blocks are the way out.
-            ...(blocks ? ['Code wrote this script from your blocks: change the blocks (do not write a script).'] : fails >= 2 ? [BLOCKS_OFFER] : []),
+            ...(blocks ? ['Code wrote this script from your blocks: change the blocks (do not write a script).'] : fails >= 2 && !blender ? [BLOCKS_OFFER] : []),
             ...(made.length ? [`${stands()} If the fix does not work, present that version.`] : []),
           ].join('\n'),
           failed: true,
@@ -508,20 +550,20 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       // R160: parts used inside another but named without "_" are exported too (the STL doubles, the size check is
       // spoiled): Sculta names them in a NOTE; code makes them helpers and runs once more.
       let renamed: string[] = [];
-      const helpers = consumedHelpers([...(r.notes ?? []), ...r.warnings].join('\n'));
+      const helpers = blender ? [] : consumedHelpers([...(r.notes ?? []), ...r.warnings].join('\n'));
       const fixed = helpers.length ? prefixHelpers(script, helpers) : undefined;
       if (fixed) {
-        const again = await runSculta({ script: fixed, formats, signal });
+        const again = await run(fixed);
         if (again.ok) {
           script = fixed;
           r = again;
           renamed = helpers;
         }
       }
-      if (r.parts.length > 1) {
+      if (r.parts.length > 1 && !blender) {
         // R161: a helper shape is no part (the block was in the STL twice). Only kept when the script still works.
         const clean = hideHelpers(script, r.parts);
-        const again = clean ? await runSculta({ script: clean, formats, signal }) : undefined;
+        const again = clean ? await run(clean) : undefined;
         if (clean && again?.ok && again.parts.length) {
           script = clean;
           r = again;
@@ -558,8 +600,16 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         }
         if (data) files.push({ format: f, path: save(`${slug}.${f}`, data), bytes: data.length });
       }
+      let stepNote = '';
+      if (blender && asked3d.includes('step')) {
+        // STEP is a CAD format Blender does not have: blocks are plain shapes, so Sculta writes that one file.
+        const step = stepScript && scultaBin() ? await runSculta({ script: stepScript, formats: ['step'], preview: false, signal }) : undefined;
+        const data = step?.ok ? step.files.step : undefined;
+        if (data) files.push({ format: 'step', path: save(`${slug}.step`, data), bytes: data.length });
+        else stepNote = `There is no STEP file: ${blocks ? 'it could not be made' : 'only a model made from parts (blocks) can have one'}. Say so.`;
+      }
       const preview = r.preview ? save(`${slug}-preview.png`, r.preview) : undefined;
-      const scriptPath = save(`${slug}.sculta`, script);
+      const scriptPath = save(`${slug}.${blender ? 'py' : 'sculta'}`, script);
       // R160: the blocks next to the script, so a later change edits one number.
       if (blocks) save(`${slug}.blocks.json`, blocksJson(blocks));
       made.push({ name: slug, version });
@@ -581,7 +631,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       // A vision model looks (the first model, and once more after one improvement); never claimed when nobody looked.
       let looked: string | undefined;
       let lookNote = 'Nobody looked at the preview (no vision model here): do not say it was checked.';
-      if (o.lookAt && r.preview && looks < 2) {
+      if (o.lookAt && r.preview && looks < maxLooks) {
         looks++;
         const want = (o.request?.() ?? '').replace(/\s+/g, ' ').trim().slice(0, 400) || slug;
         try {
@@ -597,9 +647,9 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           lookNote = `A vision model looked at the preview: "${looked}"${
             no && !real
               ? ' That is not about a wrong or missing shape (size is checked by code, not by the viewer): do NOT change the model for it, and do not add scale bars, labels or anything else.'
-              : real && looks === 1
+              : real && looks < maxLooks
                 ? blocks
-                  ? ` You may improve it ONCE (the shape, not the size): change the part it names (keep the rest) and call make_3d_model with change_of "${slug}" and the WHOLE changed blocks. After that, stop and show it. Your blocks:\n${blocksJson(blocks)}`
+                  ? ` You may improve it ONCE more (the shape, not the size): change the part it names (keep the rest) and call make_3d_model with change_of "${slug}" and the WHOLE changed blocks. After that, stop and show it. Your blocks:\n${blocksJson(blocks)}`
                   : ` You may improve it ONCE (the shape, not the size): call make_3d_model with change_of "${slug}" and the whole improved script. After that, stop and show it.`
                 : real
                   ? ' Do not improve it again by yourself: show it, and say honestly what the viewer still noticed.'
@@ -700,7 +750,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         `✓ Made ${slug} version ${version}${changeOf ? ` (a change of version ${version - 1}, which stays)` : ''}: ${model3dSize(card.size, card.unit)} (W × D × H, X × Y × Z), ${card.parts.length} part${card.parts.length === 1 ? '' : 's'}.`,
         `Parts (W × D × H, bounding box min → max, volume): ${r.parts.map((p) => SHAPE_OF(p, r.unit)).join('; ')}.`,
         ...sizeReport(sized),
-        ...(filled ? ['The user wants it SOLID: code took shell() out of your script, so it is solid now.'] : isHollow(script) ? ['It is HOLLOW (shell in the script). Say so. If the user did not ask for something hollow (a mug, box, tray…), make it once more without shell().'] : ['No shell() in it: solid, apart from what the script cuts out.']),
+        ...(filled ? [`The user wants it SOLID: code took ${blender ? 'hollow()' : 'shell()'} out of your script, so it is solid now.`] : isHollow(script) ? [`It is HOLLOW (${blender ? 'hollow' : 'shell'} in the script). Say so. If the user did not ask for something hollow (a mug, box, tray…), make it once more without that.`] : ['Solid, apart from what the script cuts out.']),
         ...(sizeNote ? [sizeNote] : []),
         ...(!!o.holes && noHoles(script) ? [`The user asked for holes, but there is NO hole in this model: make it again with change_of "${slug}" and the holes.`] : []),
         ...marksNote,
@@ -711,6 +761,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...(blocks ? [`Made from blocks (code wrote the script)${blockNotes.length ? `; code: ${blockNotes.join('; ')}` : ''}. To change it, send the changed blocks with change_of "${slug}".`] : []),
         ...(renamed.length ? [`Code made ${renamed.join(', ')} helpers (_${renamed.join(', _')}): they were used inside another part and would have been exported twice.`] : []),
         `Saved${card.stlMm ? ' (the STL in mm)' : ''}. The app shows the user the card with the picture, a 3D view and a download per format: they have the files already, nothing has to be copied, moved or linked.`,
+        ...(stepNote ? [stepNote] : []),
+        ...(blender && r.notes?.length ? [`Notes from the script: ${r.notes.join(' | ')}`] : []),
         lookNote,
       ].join('\n');
       return { text, event: { type: 'model3d', model: card } };

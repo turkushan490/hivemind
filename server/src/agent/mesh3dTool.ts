@@ -87,7 +87,7 @@ export function versionsOf(chatId: string, slug: string): { version: number; rec
     const v = Number(m[2]);
     const e = by.get(v) ?? { version: v };
     if (m[3].endsWith('.mesh.json')) e.recipe = f.path;
-    if (m[3].endsWith('.sculta')) e.script = f.path;
+    if (/\.(?:sculta|py)$/.test(m[3])) e.script = f.path;
     by.set(v, e);
   }
   return [...by.values()].sort((a, b) => a.version - b.version);
@@ -137,7 +137,7 @@ export function chatMeshModels(chatId: string): { slug: string; version: number;
 /** What the agent reads in a turn where make_3d_from_picture is offered. */
 export function mesh3dNote(chatId: string): string {
   const models = chatMeshModels(chatId).slice(-3);
-  return `\nPICTURE TO 3D (make_3d_from_picture): for figures, animals, characters and other organic or detailed things it makes a real textured mesh from a picture (a few minutes on the GPU). make_3d_model (blocks/Sculta) is for technical parts with exact sizes. A figure that was built from blocks earlier: offer or use make_3d_from_picture for it.${
+  return `\nPICTURE TO 3D (make_3d_from_picture): it turns a picture into a textured mesh with ComfyUI (a few minutes on the GPU). Use it when the user sends or points at a picture to make a model from, or asks for something simple that does not have to be precise. Everything precise is make_3d_model (Blender).${
     models.length
       ? `\nMESH MODELS IN THIS CHAT (to improve one: make_3d_from_picture with change_of = its name, and "change" when the user names what to change; code compares old and new and keeps the better):\n${models.map((m) => `- ${m.slug} (version ${m.version}, ${m.recipe.quality}, height ${m.recipe.heightMm} mm${m.recipe.prompt ? `, of: ${m.recipe.prompt.slice(0, 120)}` : ''})`).join('\n')}`
       : ''
@@ -165,7 +165,7 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
       function: {
         name: 'make_3d_from_picture',
         description:
-          'Make a realistic, textured 3D model (GLB + STL) from a picture: for figures, animals, characters, statues, toys, plants, food and other organic or detailed things that boxes and cylinders cannot show. Give "picture" (a picture number from this chat) or "prompt" (what the thing is: then a clean picture of it is made first and checked). Takes a few minutes on the GPU. Use make_3d_model instead for technical parts with exact sizes (brackets, boxes, mounts, gears). To improve a model made with this tool give change_of (its name) and, when the user names what to change, "change"; code compares the new version with the old one and keeps the better one.',
+          'Make a textured 3D model (GLB + STL) from a picture with ComfyUI: when the user sends or points at a picture to make a model from, or asks for a simple model that does not have to be precise. Give "picture" (a picture number from this chat) or "prompt" (what the thing is: then a clean picture of it is made first and checked). Takes a few minutes on the GPU. Use make_3d_model (Blender) instead for every precise model: sizes, parts that fit, technical things, clean shapes, and when you are not sure. To improve a model made with this tool give change_of (its name) and, when the user names what to change, "change"; code compares the new version with the old one and keeps the better one.',
         parameters: {
           type: 'object',
           properties: {

@@ -29,8 +29,6 @@ export function scultaBin(): string | undefined {
   }
 }
 
-/** Is Sculta here? (The Windows .exe and a dev machine have none: then the tool is simply not offered.) */
-export const model3dAvailable = () => !!scultaBin();
 
 export interface ScultaPart extends Model3dPart {
   volume?: number;
@@ -232,7 +230,7 @@ export function scriptHint(error: string, script = ''): string {
 let running = 0;
 const waiting: (() => void)[] = [];
 /** At most PARALLEL Sculta runs at a time; the rest wait (and stop waiting when the turn is stopped). */
-async function slot(signal?: AbortSignal): Promise<() => void> {
+export async function slot(signal?: AbortSignal): Promise<() => void> {
   if (running >= PARALLEL)
     await new Promise<void>((res, rej) => {
       const go = () => {
@@ -336,7 +334,7 @@ export async function runSculta(o: {
   const inputs = (o.inputs ?? []).filter((f) => /^\w[\w .-]{0,80}\.(glb|obj|stl)$/i.test(f.name));
   const why = refusedLoad(script, inputs.map((f) => f.name));
   if (why) return { ok: false, kind: 'refused', error: why };
-  const formats = [...new Set(o.formats.filter((f) => (MODEL3D_FORMATS as readonly string[]).includes(f)))];
+  const formats = [...new Set(o.formats.filter((f) => f !== 'blend' && (MODEL3D_FORMATS as readonly string[]).includes(f)))];
   if (!formats.length) formats.push('glb');
   if (o.signal?.aborted) return { ok: false, kind: 'stopped', error: 'Stopped' };
 

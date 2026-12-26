@@ -1,8 +1,8 @@
-// R157: 3D models made in the chat with Sculta (make_3d_model). The card in the answer is a 'model3d' event: the
+// R157: 3D models made in the chat (make_3d_model: Blender since R192, Sculta before). The card in the answer is a 'model3d' event: the
 // preview picture, the size, the parts and a download per format. Every file lives in the chat's own folder.
 
-/** The formats a model can be saved in (no .blend: that needs Blender; no usdz/fbx: Sculta 0.4.7 has none). */
-export const MODEL3D_FORMATS = ['glb', 'stl', '3mf', 'step', 'obj'] as const;
+/** The formats a model can be saved in (R192: blend = the Blender file; step only for models made from blocks). */
+export const MODEL3D_FORMATS = ['glb', 'stl', '3mf', 'step', 'obj', 'blend'] as const;
 export type Model3dFormat = (typeof MODEL3D_FORMATS)[number];
 
 export interface Model3dPart {
@@ -28,7 +28,7 @@ export interface Model3dCard {
   /** The four-view picture (data path in the chat's folder). */
   preview?: string;
   files: { format: Model3dFormat; path: string; bytes: number }[];
-  /** The script it was made from (.sculta). */
+  /** The script it was made from (.py for Blender, .sculta for older models). */
   script: string;
   warnings?: string[];
   /** What a vision model said about the preview (absent: nobody looked). */
@@ -116,7 +116,7 @@ export function model3dPrintState(m: Partial<Pick<Model3dCard, 'parts' | 'pieces
 }
 
 /** The label of a download button. */
-export const MODEL3D_LABEL: Record<Model3dFormat, string> = { glb: 'GLB', stl: 'STL', '3mf': '3MF', step: 'STEP', obj: 'OBJ' };
+export const MODEL3D_LABEL: Record<Model3dFormat, string> = { glb: 'GLB', stl: 'STL', '3mf': '3MF', step: 'STEP', obj: 'OBJ', blend: 'Blender' };
 
 /** The format of a file path, or undefined for other files. */
 export function model3dFormatOf(path: string): Model3dFormat | undefined {

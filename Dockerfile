@@ -62,6 +62,15 @@ RUN curl -fsSL "https://github.com/wrong-nebula/sculta/releases/download/${SCULT
  && printf 'Sculta %s\nLicence: GPL-3.0 (the unchanged release binary, run as a separate program)\nSource: https://github.com/wrong-nebula/sculta/tree/%s\n' "${SCULTA_VERSION}" "${SCULTA_VERSION}" > /opt/sculta/ABOUT.txt \
  && /opt/sculta/sculta --help >/dev/null
 
+# ---- Blender (GPL, blender.org): 3D models in the chat (make_3d_model). The official LTS release, checked by sha256 ----
+# It runs without a screen and without a graphics card (Cycles on the processor draws the pictures).
+FROM debian:bookworm-slim AS blender
+ARG BLENDER_VERSION=4.5.18
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL "https://download.blender.org/release/Blender${BLENDER_VERSION%.*}/blender-${BLENDER_VERSION}-linux-x64.tar.xz" -o /tmp/blender.txz \
+ && echo "1109ac2261edee8d1074283ddefc6f150a7590e1d6c73ac00144ce64cc81ffad  /tmp/blender.txz" | sha256sum -c - \
+ && mkdir -p /opt/blender && tar -xJf /tmp/blender.txz -C /opt/blender --strip-components=1 && rm /tmp/blender.txz
+
 # ---- Obscura (Apache-2.0, github.com/h4ckf0r0day/obscura): the light browser the chat agent uses (open_pages) ----
 # The normal build (not the stealth one: no anti-bot tricks). The download is checked against its sha256: a different
 # file fails the build. Chromium (Playwright, below) stays for test_site, the Browser block and as the fallback.
@@ -167,16 +176,20 @@ COPY --from=router /ollama-gpu-router /opt/ollama-gpu-router
 RUN apt-get update && apt-get install -y --no-install-recommends tini && rm -rf /var/lib/apt/lists/* && tini --version
 # R179: ssh_run (the vault's SSH keys) needs the OpenSSH client: ssh, ssh-keyscan, ssh-agent, ssh-add.
 RUN (command -v ssh >/dev/null && command -v ssh-keyscan >/dev/null && command -v ssh-agent >/dev/null) || (apt-get update && apt-get install -y --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/*) && ssh -V
-# Sculta: 3D models in the chat (only the binary and a note with its version, licence and source).
+# Sculta: STEP files of 3D models (only the binary and a note with its version, licence and source).
 COPY --from=sculta /opt/sculta /opt/sculta
 # Obscura: the chat agent's own browser (only the binaries and a note with its version, licence and source).
 COPY --from=obscura /opt/obscura /opt/obscura
 RUN /opt/obscura/obscura --version || echo 'obscura: does not start in this image (the chat browser uses Chromium)'
+# Blender: 3D models in the chat. The check starts it once, so a missing system library fails the build, not a chat.
+COPY --from=blender /opt/blender /opt/blender
+RUN /opt/blender/blender --background --version | head -n 1
 # HiveMind's own code last: a code change only rebuilds these small layers, never the heavy installs above.
 COPY --from=build /app/server/dist ./server/dist
 # Scripts of the built-in trainer (copied into the Lab folder at start, run with the image's Python).
 COPY --from=build /app/server/trainer ./server/trainer
 COPY server/colibri/helper.py ./server/colibri/helper.py
+COPY server/blender/hm_blender.py ./server/blender/hm_blender.py
 COPY server/kokoro/serve.py ./server/kokoro/serve.py
 COPY server/piper/serve.py ./server/piper/serve.py
 COPY server/voice/worker.py ./server/voice/worker.py

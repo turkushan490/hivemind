@@ -130,7 +130,7 @@ export function partLine(r: MarkRegion, amount?: number): string {
 function readScript(m: Model3dMarks): string {
   try {
     const chatId = m.path.split('/')[1];
-    const f = listChatFolder(chatId).find((x) => x.path.startsWith(`${chatDir(chatId)}/3d/${m.model}-v${m.version}/`) && x.path.endsWith('.sculta'));
+    const f = listChatFolder(chatId).find((x) => x.path.startsWith(`${chatDir(chatId)}/3d/${m.model}-v${m.version}/`) && /\.(?:sculta|py)$/.test(x.path));
     return f ? readFileSync(safePath(f.path), 'utf8').slice(0, 6000) : '';
   } catch {
     return '';
@@ -151,7 +151,7 @@ export function marksBlock(m: Model3dMarks, words = ''): string {
     'RULES: red = remove or correct the shape there; green = add, fill or raise there. The user\'s words win over the marks. Change ONLY what is marked or asked and keep every other size. "Higher" on a green top = extend that face along its normal (+Z). When the words give no amount, choose a modest one (about 10% of that size, at least 2 mm) and say which.',
     m.model
       ? `Call make_3d_model with change_of "${m.model}" and the WHOLE changed script.${script ? ` The script of ${m.model} version ${m.version}:\n${script}` : ''}`
-      : 'This file has no Sculta script: build it again as a new Sculta model with the marks applied (say it is a rebuild), or explain what to change.',
+      : 'This file has no script: build it again as a new model with the marks applied (say it is a rebuild), or explain what to change.',
   ].join('\n');
 }
 
@@ -161,9 +161,11 @@ export function marksBlock(m: Model3dMarks, words = ''): string {
  */
 export function applyMarks(m: Model3dMarks, words: string, source = readScript(m)): string | undefined {
   const mm = saidMm(words);
-  if (!mm || !source || !/^\s*units\(\s*["']mm["']\s*\)/m.test(source)) return undefined;
+  const blender = !!source && !/^\s*units\(/m.test(source) && /\b(?:box|ball|limb|cylinder|lathe|plate|join|blend)\s*\(/.test(source);
+  if (!mm || !source || (!blender && !/^\s*units\(\s*["']mm["']\s*\)/m.test(source))) return undefined;
   if (/\b(?:lower|smaller|thinner|shorter|remove|cut|hole|round|slope|lager|kleiner|dunner|korter|weg|gat|rond|schuin)\b/i.test(words)) return undefined;
-  const names = [...source.matchAll(/^([A-Za-z]\w*)\s*=(?!=)/gm)].map((x) => x[1]);
+  // Blender: the finished objects by their name in the file (join and blend name them, else the part's own name).
+  const names = blender ? [...source.matchAll(/\b(?:join|blend|box|ball|limb|cylinder|cone|tube|lathe|plate)\(\s*["'](\w+)["']/g)].map((x) => x[1]) : [...source.matchAll(/^([A-Za-z]\w*)\s*=(?!=)/gm)].map((x) => x[1]);
   let out = source.trimEnd();
   for (const r of m.regions) {
     if (r.color !== 'green') return undefined;
@@ -177,6 +179,10 @@ export function applyMarks(m: Model3dMarks, words: string, source = readScript(m
     const hi = [0, 1, 2].map((i) => (i === s.k ? Math.max(from, to) : r.max[i]));
     if ([0, 1, 2].some((i) => !(hi[i] - lo[i] > 0.05))) return undefined;
     const n = (x: number) => String(Math.round(x * 1000) / 1000);
+    if (blender) {
+      out += `\n# mark ${r.n}: ${markWhere(r)}, ${n(mm)} mm added there by code\njoin("${name}", "${name}", box("mark_${r.n}", ${lo.map((x, i) => `(${n(x)}, ${n(hi[i])})`).join(', ')}))`;
+      continue;
+    }
     out += `\n# mark ${r.n}: ${markWhere(r)}, ${n(mm)} mm added there by code\n${name} = ${name} | add(box(${lo.map((x, i) => n(hi[i] - x)).join(', ')}) | move(${lo.map((x, i) => n((x + hi[i]) / 2)).join(', ')}))`;
   }
   return `${out}\n`;

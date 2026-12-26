@@ -99,6 +99,7 @@ try {
 lockDataDir();
 // R157: temporary Sculta folders a crash left behind.
 (await import('./services/model3d.js')).cleanScultaLeftovers();
+(await import('./services/blender.js')).cleanBlenderLeftovers();
 
 const app = await buildApp();
 

@@ -12,7 +12,7 @@ const MIME: Record<string, string> = {
   // Recordings and spoken answers (Speak block, Voice trainer) play in the browser.
   '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac', '.mp4': 'video/mp4', '.webm': 'video/webm',
   // R157: 3D models made in the chat (Sculta) and their script.
-  '.glb': 'model/gltf-binary', '.stl': 'model/stl', '.3mf': 'model/3mf', '.step': 'model/step', '.obj': 'model/obj', '.sculta': 'text/plain; charset=utf-8',
+  '.glb': 'model/gltf-binary', '.stl': 'model/stl', '.3mf': 'model/3mf', '.step': 'model/step', '.obj': 'model/obj', '.sculta': 'text/plain; charset=utf-8', '.blend': 'application/x-blender', '.py': 'text/plain; charset=utf-8',
 };
 
 export function fileRoutes(app: FastifyInstance) {

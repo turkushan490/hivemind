@@ -702,6 +702,50 @@ export function blocksScript(b: Blocks, name: string): string {
   return L.join('\n') + '\n';
 }
 
+/** R192: the same (checked) blocks as a Blender script (the helpers of server/blender/hm_blender.py). */
+export function blocksBlender(b: Blocks, name: string): string {
+  const main = identOf(name, 'model');
+  const r = (x: Range) => `(${fmt(x[0])}, ${fmt(x[1])})`;
+  const at = (v: Record<Axis, number>) => `(${AXES.map((a) => fmt(v[a])).join(', ')})`;
+  const shape = (p: BlockPart, q: string): string => {
+    const colour = p.color ? `, color=(${p.color.map(fmt).join(', ')})` : '';
+    const size = AXES.map((a) => fmt(sizeOf(p, a))).join(', ');
+    let e: string;
+    if (p.shape === 'box') e = `box(${q}, ${r(p.x)}, ${r(p.y)}, ${r(p.z)}${colour})`;
+    else if (p.shape === 'rounded_box') e = `box(${q}, ${r(p.x)}, ${r(p.y)}, ${r(p.z)}${colour}, radius=${fmt(p.radius ?? 2)})`;
+    else if (p.shape === 'sphere') e = `ball(${q}, ${at({ x: mid(p.x), y: mid(p.y), z: mid(p.z) })}, (${size})${colour})`;
+    else {
+      const axis = p.axis ?? 'z';
+      const [u, v] = AXES.filter((a) => a !== axis);
+      const d = sizeOf(p, u);
+      const end = (n: 0 | 1) => at({ x: mid(p.x), y: mid(p.y), z: mid(p.z), [axis]: p[axis][n] } as Record<Axis, number>);
+      const [from, to] = p.shape === 'cone' && p.tip === 'start' ? [end(1), end(0)] : [end(0), end(1)];
+      if (p.shape === 'cylinder') e = `cylinder(${q}, ${from}, ${to}, ${fmt(d / 2)}${colour})`;
+      else if (p.shape === 'tube') e = `tube(${q}, ${from}, ${to}, ${fmt(d / 2)}, ${fmt(Math.max(0.2, Math.min(p.wall ?? Math.max(1, d * 0.1), d / 2 - 0.2)))}${colour})`;
+      else e = `cone(${q}, ${from}, ${to}, ${fmt(d / 2)}, ${fmt(Math.min(d / 2, Math.max(0, (p.tip_diameter ?? 0) / 2)))}${colour})`;
+      if (!near(d, sizeOf(p, v))) e = `scale(${e}, (${AXES.map((a) => (a === v ? fmt(sizeOf(p, v) / d) : '1')).join(', ')}))`;
+    }
+    return p.slant ? `turn(${e}, (${AXES.map((a) => (a === p.slant!.axis ? fmt(p.slant!.deg) : '0')).join(', ')}))` : e;
+  };
+  const box = boundsOf(b.parts);
+  const L = [`# ${main}: made from blocks by HiveMind. 1 = 1 mm, x = left-right, y = front(-)/back(+), z = up. About ${fmt(sizeOf(box, 'x'))} x ${fmt(sizeOf(box, 'y'))} x ${fmt(sizeOf(box, 'z'))} mm.`];
+  // Every block is a variable p_<name>; a cutter is made once per object it goes through (a cut uses it up).
+  const v = (n: string) => `p_${n}`;
+  for (const p of b.parts) L.push(`${v(p.name)} = ${shape(p, JSON.stringify(p.name))}`);
+  const joined = b.parts.filter((p) => !p.separate);
+  const objects = [...(joined.length ? [{ ident: 'model', parts: joined }] : []), ...b.parts.filter((p) => p.separate).map((p) => ({ ident: v(p.name), parts: [p] }))];
+  if (joined.length) L.push(`model = join(${JSON.stringify(main)}, ${joined.map((p) => v(p.name)).join(', ')})`);
+  for (const c of b.cuts) for (const o of objects) if (o.parts.some((p) => AXES.every((a) => gapOn(p, c, a) < 0))) L.push(`cut(${o.ident}, ${shape(c, JSON.stringify(`_${c.name}`))})`);
+  for (const h of b.holes) {
+    const hits = holeHits(h, b.parts);
+    for (const o of objects)
+      if (o.parts.some((p) => hits.includes(p)))
+        L.push(`hole(${o.ident}, ${at(h)}, "${h.axis}", ${fmt(h.diameter)}${h.depth !== undefined ? `, depth=${fmt(h.depth)}` : ''}${h.countersink !== undefined ? `, countersink=${fmt(h.countersink)}` : ''})  # ${h.name}`);
+  }
+  for (const p of b.parts.filter((x) => x.separate)) L.push(`# separate: ${p.name}`);
+  return L.join('\n') + '\n';
+}
+
 /** The blocks as compact JSON (saved next to the script, and shown back to the model to change one number). */
 export function blocksJson(b: Blocks): string {
   const part = (p: BlockPart) => ({
@@ -727,7 +771,7 @@ export function blocksJson(b: Blocks): string {
   });
 }
 
-export type BlocksScript = { ok: true; script: string; blocks: Blocks; notes: string[]; partNames: string[]; /** R172: every block with its box in mm, and the ones that are their own object. */ boxes: { name: string; min: number[]; max: number[] }[]; separate: string[] } | { ok: false; text: string };
+export type BlocksScript = { ok: true; script: string; blocks: Blocks; notes: string[]; partNames: string[]; /** R172: every block with its box in mm, and the ones that are their own object. */ boxes: { name: string; min: number[]; max: number[] }[]; separate: string[]; /** R192: the same model as a Blender script. */ blender: string } | { ok: false; text: string };
 
 /** Read → expand the mirror → close touching faces → check → write. Never throws. */
 export function blocksToScript(a: Record<string, unknown>, o: { name: string; measures?: readonly Measure[] }): BlocksScript {
@@ -742,7 +786,7 @@ export function blocksToScript(a: Record<string, unknown>, o: { name: string; me
     if (problems.length) return { ok: false, text: [...problems.map((p) => `- ${p}`), ...read.notes.map((n) => `(note: ${n})`)].join('\n') };
     const copies = full.parts.length - read.blocks.parts.length;
     const notes = [...read.notes, ...(closed ? [`${closed} joint${closed === 1 ? '' : 's'} that only touched got ${OVERLAP} mm overlap`] : []), ...(copies ? [`mirror ${read.blocks.mirror}: ${copies} cop${copies === 1 ? 'y' : 'ies'}`] : [])];
-    return { ok: true, script: blocksScript(work, o.name), blocks: read.blocks, notes, partNames: work.parts.map((p) => p.name), boxes: work.parts.map((p) => ({ name: p.name, min: AXES.map((a) => p[a][0]), max: AXES.map((a) => p[a][1]) })), separate: work.parts.filter((p) => p.separate).map((p) => p.name) };
+    return { ok: true, script: blocksScript(work, o.name), blender: blocksBlender(work, o.name), blocks: read.blocks, notes, partNames: work.parts.map((p) => p.name), boxes: work.parts.map((p) => ({ name: p.name, min: AXES.map((a) => p[a][0]), max: AXES.map((a) => p[a][1]) })), separate: work.parts.filter((p) => p.separate).map((p) => p.name) };
   } catch (e) {
     return { ok: false, text: `The blocks could not be read (${e instanceof Error ? e.message : String(e)}). Send parts as a list of {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]} in mm.` };
   }
@@ -810,4 +854,4 @@ export const BLOCKS_OFFER =
   'Scripts keep failing: build it from blocks instead (no script): "parts" with x, y, z as [start, end] in mm, "holes" with axis, x, y, z, diameter. Code writes the script.';
 
 /** Where a model's blocks are saved: next to its script. */
-export const blocksPathOf = (scriptPath: string) => scriptPath.replace(/\.sculta$/, '.blocks.json');
+export const blocksPathOf = (scriptPath: string) => scriptPath.replace(/\.(?:sculta|py)$/, '.blocks.json');

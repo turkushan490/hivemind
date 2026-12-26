@@ -1,0 +1,270 @@
+// R192: 3D models with Blender (4.5 LTS, GPL, in the image at /opt/blender, run as a separate program). The AI writes a
+// short Python script with the modelling helpers of server/blender/hm_blender.py; Blender builds the model, saves the
+// files and draws four views, on the processor: no graphics card and no ComfyUI. It runs like every other program an AI
+// writes for: an argument list (never a shell), an empty environment, its own temporary folder under the sandbox (as the
+// unprivileged build user when HiveMind is root), output names chosen here, a time limit, a size limit, two at a time,
+// and the turn's stop. hm_blender.py itself refuses scripts that import or reach for anything but modelling.
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Model3dFormat } from '@hivemind/shared';
+import { lockDataDir } from './build.js';
+import { errorLine, nearestName, OUTPUT_MAX, partsOf, SCRIPT_MAX, scultaBin, slot, type ScultaResult } from './model3d.js';
+import { chownTree, sandboxDir, sandboxUser } from './sandbox.js';
+
+export const BLENDER_MS = 180_000;
+/** What Blender can save here (no STEP: that is a CAD format Blender does not have). */
+export const BLENDER_FORMATS: readonly Model3dFormat[] = ['glb', 'stl', '3mf', 'obj', 'blend'];
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+/** hm_blender.py: next to the bundle (image) or in the source tree. */
+export const blenderProgram = () => [resolve(here, '../blender/hm_blender.py'), resolve(here, '../../blender/hm_blender.py')].find((p) => existsSync(p));
+
+/** Where Blender is: BLENDER_BIN (tests, another install) or the image's /opt/blender/blender. Undefined: not here. */
+export function blenderBin(): string | undefined {
+  const p = process.env.BLENDER_BIN?.trim() || '/opt/blender/blender';
+  try {
+    return statSync(p).isFile() ? p : undefined;
+  } catch {
+    return undefined;
+  }
+}
+export const blenderAvailable = () => !!blenderBin() && !!blenderProgram();
+/** Can make_3d_model work here? Blender, or (an install without it) Sculta. */
+export const model3dAvailable = () => blenderAvailable() || !!scultaBin();
+
+/** The helpers and their arguments, for hints (and a test keeps them equal to hm_blender.py). */
+export const BLENDER_HELPERS: Record<string, string> = {
+  box: 'name, x=(start, end), y=(start, end), z=(start, end), color, radius=0',
+  ball: 'name, at=(x, y, z), size=(width, depth, height), color, turn=(rx, ry, rz)',
+  limb: 'name, points=[(x, y, z), …], radii=[r, …], color',
+  cylinder: 'name, start=(x, y, z), end=(x, y, z), r, r2, color',
+  cone: 'name, start=(x, y, z), end=(x, y, z), r, r2=0, color',
+  tube: 'name, start, end, r, wall, color',
+  ring: 'name, at, r, thick, color, turn',
+  lathe: 'name, profile=[(radius, z), …], at, color',
+  plate: 'name, outline=[(x, y), …], z=(start, end), color, turn',
+  text3d: 'name, text, at, size, depth, color, turn',
+  mesh: 'name, verts, faces, color',
+  gear: 'name, teeth, module, height, bore, at, color',
+  thread: 'name, diameter, pitch, length, at, color',
+  move: 'part, (dx, dy, dz)',
+  turn: 'part, (rx, ry, rz), about',
+  scale: 'part, factor, about',
+  fit: 'part, width, depth, height',
+  copy: 'part, name',
+  mirror: 'part, name, axis="x"',
+  cut: 'part, cutter, …',
+  hole: 'part, at=(x, y, z), axis, d, depth, countersink',
+  join: 'name, part, part, …',
+  blend: 'name, part, part, …, soft',
+  color: 'part, colour, roughness, metallic',
+  paint: 'part, colour, at=(x, y, z), r',
+  hollow: 'part, wall, open_top=True',
+  keep_solid: 'part, wall',
+  round_edges: 'part, r',
+  ring_of: 'part, n, around=(0, 0, 0), axis="z"',
+  row_of: 'part, n, step=(dx, dy, dz)',
+  earlier: '',
+};
+
+/** One short hint, with the fix, for a model that has to repair its script. */
+export function blenderHint(error: string, script = ''): string {
+  const e = error.toLowerCase();
+  if (/name 'units'|name 'cyl'|unsupported operand type\(s\) for \|/.test(e) || /^\s*units\(/m.test(script)) return 'That is the old Sculta language. Write plain Python with the Blender helpers: body = box("body", (-50, 50), (-30, 30), (0, 40), "blue").';
+  if (/\bbpy\b|bmesh/.test(script) && !/name '/.test(e)) return 'Do not write raw bpy code. Write the model again with only the helpers: box, ball, limb, cylinder, cone, tube, lathe, plate, cut, hole, join, blend, mirror (see the guide), without any import.';
+  const missing = /name '(\w+)' is not defined/i.exec(error)?.[1];
+  if (missing) {
+    const near = nearestName(missing, Object.keys(BLENDER_HELPERS));
+    return `"${missing}" does not exist${near ? `: use ${near}(${BLENDER_HELPERS[near]})` : '. Give every part to a variable before you use it, and use only the helpers in the guide or bpy'}.`;
+  }
+  const fn = /(\w+)\(\) (?:got|missing|takes)/i.exec(error)?.[1];
+  if (fn && BLENDER_HELPERS[fn] !== undefined) return `It is ${fn}(${BLENDER_HELPERS[fn]}).`;
+  if (/does not touch/.test(e)) return 'Look at the places in the message and move the cutter into the part; a cutter sticks out on both sides.';
+  if (/empty scene/.test(e)) return 'Names that start with _ are helpers and are left out: give the finished part a name without _.';
+  if (/removed|structrna/.test(e)) return 'That part is used up: after cut, join or blend only the result exists. Use copy(part) first when you need it twice.';
+  if (/not allowed|not needed/.test(e)) return 'Only build the shape: no files, no rendering, no other modules. HiveMind saves the files and makes the pictures.';
+  if (/syntax|expected|indent|never closed|unterminated/.test(e)) return 'The Python on that line is wrong: count the brackets and quotes.';
+  return 'Fix that line and send the whole script again.';
+}
+
+function command(bin: string, args: string[]): [string, string[]] {
+  return /\.[cm]?js$/i.test(bin) ? [process.execPath, [bin, ...args]] : [bin, args];
+}
+
+interface BlenderJson {
+  ok?: boolean;
+  error?: string;
+  system?: boolean;
+  parts?: Record<string, unknown>[];
+  notes?: string[];
+}
+
+/** Runs one script. The answer has the same shape as Sculta's, always in mm. The temporary folder is always removed. */
+export async function runBlender(o: {
+  script: string;
+  formats: readonly Model3dFormat[];
+  /** The version this one changes: earlier() in the script opens it. heightMm: that model's real height. */
+  earlier?: { data: Buffer; ext: 'glb' | 'stl'; heightMm?: number };
+  /** The one overall size the user asked for: the whole model is scaled to it, exactly. */
+  fit?: Partial<Record<'width' | 'depth' | 'height', number>>;
+  preview?: boolean;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}): Promise<ScultaResult> {
+  const bin = blenderBin();
+  const program = blenderProgram();
+  if (!bin || !program) return { ok: false, kind: 'failed', error: 'Blender is not installed here' };
+  const script = String(o.script ?? '');
+  if (!script.trim()) return { ok: false, kind: 'refused', error: 'The script is empty' };
+  if (Buffer.byteLength(script) > SCRIPT_MAX) return { ok: false, kind: 'refused', error: `The script is too long (at most ${SCRIPT_MAX / 1024} KB)` };
+  const formats = [...new Set(o.formats.filter((f) => BLENDER_FORMATS.includes(f)))];
+  if (!formats.length) formats.push('glb');
+  if (o.signal?.aborted) return { ok: false, kind: 'stopped', error: 'Stopped' };
+  let free: () => void;
+  try {
+    free = await slot(o.signal);
+  } catch {
+    return { ok: false, kind: 'stopped', error: 'Stopped' };
+  }
+  const t0 = Date.now();
+  const user = sandboxUser();
+  const dir = join(sandboxDir, `blender-${randomUUID()}`);
+  try {
+    if (user) lockDataDir();
+    mkdirSync(join(dir, 'home'), { recursive: true });
+    if (o.earlier) writeFileSync(join(dir, `earlier.${o.earlier.ext}`), o.earlier.data);
+    // The program goes along, so the build user needs no rights on HiveMind's own folder.
+    writeFileSync(join(dir, 'hm_blender.py'), readFileSync(program));
+    writeFileSync(join(dir, 'job.json'), JSON.stringify({ script, formats, preview: o.preview !== false, ...(o.fit && { fit: o.fit }), ...(o.earlier && { earlier: `earlier.${o.earlier.ext}`, ...(o.earlier.heightMm && { earlierHeight: o.earlier.heightMm }) }) }));
+    if (user) chownTree(dir, user.uid, user.gid);
+    const threads = Math.max(2, Math.min(12, Math.floor(availableParallelism() / 2)));
+    const [file, argv] = command(bin, ['--background', '--factory-startup', '--threads', String(threads), '--python', join(dir, 'hm_blender.py'), '--', join(dir, 'job.json')]);
+    // An empty environment: no HiveMind secrets reach the program.
+    const env: Record<string, string> = { HOME: join(dir, 'home'), TMPDIR: dir };
+    if (process.platform === 'win32' && process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+    const timeoutMs = Math.max(500, o.timeoutMs ?? BLENDER_MS);
+    const r = await new Promise<{ code: number | null; err: string; ended?: 'timeout' | 'stopped'; spawnError?: string }>((res) => {
+      const win = process.platform === 'win32';
+      let err = '';
+      let ended: 'timeout' | 'stopped' | undefined;
+      let done = false;
+      const child = spawn(file, argv, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: !win, ...(user && { uid: user.uid, gid: user.gid }) });
+      const kill = () => {
+        try {
+          if (!win && child.pid) process.kill(-child.pid, 'SIGKILL');
+          else child.kill('SIGKILL');
+        } catch {
+          child.kill('SIGKILL');
+        }
+      };
+      const finish = (code: number | null, spawnError?: string) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        o.signal?.removeEventListener('abort', onAbort);
+        res({ code, err, ...(ended && { ended }), ...(spawnError && { spawnError }) });
+      };
+      const timer = setTimeout(() => {
+        ended = 'timeout';
+        kill();
+      }, timeoutMs);
+      const onAbort = () => {
+        ended = 'stopped';
+        kill();
+      };
+      o.signal?.addEventListener('abort', onAbort, { once: true });
+      child.stdout.resume();
+      child.stderr.on('data', (d: Buffer) => {
+        err = (err + d.toString()).slice(-16 * 1024);
+      });
+      child.on('error', (e) => finish(null, e.message));
+      child.on('close', (c) => finish(c));
+    });
+    if (r.ended === 'timeout') return { ok: false, kind: 'timeout', error: `Blender did not finish within ${Math.round(timeoutMs / 1000)} seconds: make the model simpler (fewer parts or copies)` };
+    if (r.ended === 'stopped' || o.signal?.aborted) return { ok: false, kind: 'stopped', error: 'Stopped' };
+    if (r.spawnError) return { ok: false, kind: 'failed', error: `Blender could not start: ${r.spawnError}` };
+    let j: BlenderJson | undefined;
+    try {
+      j = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8')) as BlenderJson;
+    } catch {
+      j = undefined;
+    }
+    if (!j) return { ok: false, kind: r.code === 0 ? 'failed' : 'script', error: `Blender stopped without a model (exit code ${String(r.code)})${r.err.trim() ? `: ${r.err.trim().split('\n').pop()!.slice(0, 300)}` : ': this shape is too heavy or not possible'}` };
+    if (!j.ok) {
+      const error = String(j.error ?? 'The model could not be made').slice(0, 600);
+      const line = errorLine(error);
+      return { ok: false, kind: j.system ? 'failed' : 'script', error, ...(line && { line }) };
+    }
+    const files: Partial<Record<Model3dFormat, Buffer>> = {};
+    const warnings: string[] = [];
+    for (const f of formats) {
+      const path = join(dir, `model.${f}`);
+      if (!existsSync(path)) continue;
+      const size = statSync(path).size;
+      if (size > OUTPUT_MAX) {
+        // The 3D view and the printer need these two; another format that is too big is only left out.
+        if (f === 'glb' || f === 'stl') return { ok: false, kind: 'refused', error: `The model is too big (${Math.round(size / 1024 / 1024)} MB as .${f}; at most ${OUTPUT_MAX / 1024 / 1024} MB a file): use fewer parts or copies` };
+        warnings.push(`The .${f} file was left out: it is too big (${Math.round(size / 1024 / 1024)} MB)`);
+        continue;
+      }
+      files[f] = readFileSync(path);
+    }
+    if (!Object.keys(files).length) return { ok: false, kind: 'failed', error: 'Blender wrote no model file' };
+    const previewPath = join(dir, 'preview.png');
+    const preview = existsSync(previewPath) && statSync(previewPath).size <= OUTPUT_MAX ? readFileSync(previewPath) : undefined;
+    // Two parts can not share a name in Blender, so a name is a key.
+    const { parts, size } = partsOf({ parts: Object.fromEntries((j.parts ?? []).map((p) => [String(p.name), p])) });
+    const notes = (j.notes ?? []).map((n) => String(n).replace(/^HM-NOTE /, '')).slice(0, 12);
+    return { ok: true, parts, warnings, unit: 'mm', size, files, ...(preview && { preview }), ms: Date.now() - t0, ...(notes.length && { notes }) };
+  } finally {
+    free();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Temporary Blender folders a crash left behind. */
+export function cleanBlenderLeftovers() {
+  try {
+    for (const name of readdirSync(sandboxDir)) if (name.startsWith('blender-')) rmSync(join(sandboxDir, name), { recursive: true, force: true });
+  } catch {
+    /* no sandbox folder yet */
+  }
+}
+
+/** What the AI reads in a 3D turn: how to build in Blender. Blocks for technical things, a script for everything else. */
+export const BLENDER_GUIDE = `BLENDER SCRIPT ("script" of make_3d_model): for figures, animals, characters, toys, plants, food, furniture, curved, round or detailed things, gears, threads, lathe shapes and text. Short Python that ONLY calls the ready-made helpers below: they are already there and do the Blender work. No import, no bpy, no own helper functions, no materials, camera or saving: raw bpy code goes wrong here.
+1 = 1 mm. x = left (-) to right (+), 0 is the middle. y = front (-) to back (+): the face looks to -y. z = up, the ground is 0.
+Make parts (each returns a part; color is a name or "#rrggbb"):
+ball(name, at, size, color, turn=) size = full (width, depth, height). limb(name, points, radii, color) = a bent round shape through the points, thick or thin per point: arms, legs, tails, necks, ears, horns, claws, branches (a last radius of 0.5 is a point). box(name, x=(a,b), y=(a,b), z=(a,b), color, radius=) cylinder(name, start, end, r, r2, color) cone(name, start, end, r, r2, color) tube(name, start, end, r, wall, color) ring(name, at, r, thick, color, turn=) lathe(name, profile=[(radius,z),...], at, color) plate(name, outline=[(x,y),...], z=(a,b), color, turn=) text3d(name, text, at, size, depth, color, turn=) gear(name, teeth, module, height, bore) thread(name, diameter, pitch, length)
+Change parts: mirror(part) = a copy on the other side (x to -x). copy(part) move(part,(dx,dy,dz)) turn(part,(rx,ry,rz)) scale(part, f) fit(part, height=100) = exactly that size. hole(part, at, axis, d, depth=) cut(part, cutter) hollow(part, wall) round_edges(part, r) ring_of(part, n) = n copies in a circle. paint(part, color, at, r) colours a spot of a finished skin. color(part, c, roughness, metallic)
+Make it one: blend(name, part, part, ..., soft=2) = ONE smooth skin over organic parts, colours stay. join(name, part, part, ...) = one solid with sharp seams (technical). After cut, join or blend the old parts are used up; give the result a name.
+Loops, lists and math work too.
+HOW TO MAKE A GOOD FIGURE: 1) Pick the total height and work out each part's place and size from it. 2) Big shapes first (body, belly, head), then every limb as a limb() with 3 or 4 points and changing radii, then the small things that make it recognisable: snout, ears, horns, spikes, claws, tail, fingers, clothes. Use 15 to 40 parts. 3) Every part starts INSIDE its neighbour. Make one side and mirror() it. 4) Flat colour areas like a belly are a ball that sticks out 1 or 2 mm. 5) blend() everything that belongs to the body. Small parts (eyes, teeth, claws, spikes) stay sharp in a blend; give them a place ON the surface of the part they sit on: work that point out from its middle and size (a head with middle y -6 and depth 34 has its front at y -23). 6) Feet flat on z = 0.
+Example (a small sitting dragon, 112 mm; its numbers belong to this dragon, work out your own for another thing or pose):
+body = ball("body", (0,0,38), (44,38,56), "purple")
+belly = ball("belly", (0,-12,36), (32,20,46), "cream")
+neck = limb("neck", [(0,2,58),(0,-2,70)], [13,11], "purple")
+head = ball("head", (0,-6,82), (30,34,26), "purple")
+snout = ball("snout", (0,-22,78), (18,18,13), "purple")
+ear = limb("ear", [(10,2,90),(18,6,104),(20,8,112)], [6,4,0.5], "purple")
+eye = ball("eye", (8,-20,87), 5, "black")
+horn = cone("horn", (0,-20,83), (0,-28,98), 3.5, 0, "white")
+arm = limb("arm", [(18,-4,54),(28,-10,42),(24,-20,34)], [7,6,5], "purple")
+leg = limb("leg", [(14,-2,22),(20,-14,14),(18,-18,7)], [13,10,7], "purple")
+foot = ball("foot", (18,-24,5), (16,24,10), "purple")
+claws = [cone("claw", (18+dx,-34,4), (18+dx,-40,2), 2, 0, "white") for dx in (-5,0,5)]
+tail = limb("tail", [(0,14,20),(4,34,10),(14,50,10),(26,56,18)], [11,8,5,1], "purple")
+spikes = [cone("spike", (0,14+i*2,60-i*13), (0,28+i*3,66-i*13), 5, 0, "white") for i in range(3)]
+dragon = blend("dragon", body, belly, neck, head, snout, ear, mirror(ear), eye, mirror(eye), horn, arm, mirror(arm), leg, mirror(leg), foot, mirror(foot), claws, [mirror(c) for c in claws], tail, spikes, soft=2)
+Example (a wall hook, exact sizes):
+board = box("board", (-20,20), (0,5), (0,80), "grey", radius=1)
+arm = limb("arm", [(0,2,20),(0,-25,18),(0,-34,34)], [6,5,4], "grey")
+hook = join("hook", board, arm)
+for z in (12, 68): hole(hook, (0,0,z), "y", 4, countersink=8)
+Example (a mug): mug = lathe("mug", [(0,0),(35,0),(40,6),(40,90),(36,90),(36,8),(0,6)], color="orange"); handle = limb("handle", [(38,0,70),(60,0,65),(62,0,35),(38,0,25)], 5, "orange"); join("mug", mug, handle)
+Objects that belong apart (a lid): add a line "# separate: lid". Send the WHOLE script in every call.`;

@@ -72,7 +72,7 @@ export function about3d(text: string): boolean {
 export const namesProject = (text: string) => /\b(?:projects?|projecten|websites?|sites?|folders?|map(?:pen)?|repo|github)\b/i.test(String(text ?? ''));
 /** R166: only what a 3D model can need stays in a 3D turn: with the block made, "show me the GUI" from an earlier message sent
  * the model to test_site and twice to list_models (AI models), 9 minutes, "Stuck at step 5". */
-const FITS_3D = /^(?:make_3d_model|ask_user|web_search|search_web|fetch_page|look_at|memory_\w+)$/;
+const FITS_3D = /^(?:make_3d_model|make_3d_from_picture|ask_user|web_search|search_web|fetch_page|look_at|memory_\w+)$/;
 export const astray3d = (name: string) => !FITS_3D.test(name);
 
 const FILE_NOUN = String.raw`(?:files?|fiels?|fil|stl|glb|3mf|step|bestand(?:en)?|bestandje|downloads?|download ?link)`;
@@ -122,7 +122,7 @@ export function withoutShell(script: string): string | undefined {
   }
   return hit ? s : undefined;
 }
-export const isHollow = (script: string) => /\bshell\s*\(/.test(script.replace(/#[^\n]*/g, ''));
+export const isHollow = (script: string) => /\b(?:shell|hollow)\s*\(/.test(script.replace(/#[^\n]*/g, ''));
 
 export const NOT_CHANGED = (card: Model3dCard) =>
   `Nothing was made: you made no real make_3d_model call, so the user has nothing new. The newest model is still ${card.name} version ${card.version}. Reading or copying an old file, or writing about it, changes nothing. Call make_3d_model NOW (a real tool call) and make what the user asked in the last message: another object than ${card.name}: leave change_of out and give it its own name; a change of ${card.name}: change_of "${card.name}" with everything it needs. Then answer in one or two sentences.`;
@@ -173,14 +173,15 @@ export function hideHelpers(script: string, parts: readonly Box[]): string | und
 }
 
 /**
- * R161: the last whole Sculta script an answer wrote as text ("Call make_3d_model with the script above"), and a name for
+ * R161, R192: the last whole model script (Blender helpers, or Sculta) an answer wrote as text ("Call make_3d_model with the script above"), and a name for
  * the model. Undefined when there is none.
  */
 export function scriptInText(text: string): { script: string; name: string } | undefined {
   const blocks = [...String(text ?? '').matchAll(/```([\w-]*)[^\n]*\n([\s\S]*?)```/g)]
-    .filter((m) => /^(?:sculta)?$/i.test(m[1]) || /^\s*units\(/m.test(m[2]))
+    // Plain Python counts only when it names a part the way the Blender helpers do: box("body", …).
+    .filter((m) => /^\s*units\(/m.test(m[2]) || /^(?:sculta)?$/i.test(m[1]) || (/^(?:python|py)$/i.test(m[1]) && /\b(?:box|ball|limb|cylinder|cone|tube|ring|lathe|plate|text3d|gear|thread|join|blend)\s*\(\s*f?["']/.test(m[2])))
     .map((m) => m[2].trim())
-    .filter((s) => /^\s*[A-Za-z_]\w*\s*=/m.test(s) && /\b(?:box|cyl|sphere|cone|torus|tube|extrude|revolve|loft|sweep)\s*\(/.test(s));
+    .filter((s) => /^\s*[A-Za-z_]\w*\s*=/m.test(s) && /\b(?:box|cyl|sphere|cone|torus|tube|extrude|revolve|loft|sweep|ball|limb|cylinder|lathe|plate|join|blend|primitive_\w+_add)\s*\(/.test(s));
   const script = blocks[blocks.length - 1];
   if (!script) return undefined;
   const names = [...script.matchAll(/^([A-Za-z]\w*)\s*=(?!=)/gm)].map((m) => m[1]);
@@ -247,13 +248,13 @@ export function wantsHoles(messages: readonly string[]): boolean {
   return false;
 }
 /** A script that takes nothing away can have no hole (a hook lost its two screw holes; the answer still named them). */
-export const noHoles = (script: string) => !/\b(?:cut|pipe|shell|diff|difference|subtract|holes)\s*[(=]|[\w)]\s+-\s+[A-Za-z_]/.test(script.replace(/#[^\n]*/g, ''));
+export const noHoles = (script: string) => !/\b(?:cut|hole|tube|hollow|pipe|shell|diff|difference|subtract|holes)\s*[(=]|[\w)]\s+-\s+[A-Za-z_]/.test(script.replace(/#[^\n]*/g, ''));
 
-const FILE_LINE = /\/api\/(?:projects|files)\/|\b[\w.-]+\.(?:stl|glb|3mf|step|sculta)\b|-preview\.png\b|\.blocks\.json\b|\bcopy_chat_file\b|\bchats\/[\w-]+\/3d\b/i;
+const FILE_LINE = /\/api\/(?:projects|files)\/|\b[\w.-]+\.(?:stl|glb|3mf|step|sculta|blend)\b|-preview\.png\b|\.blocks\.json\b|\bcopy_chat_file\b|\bchats\/[\w-]+\/3d\b/i;
 /** Does the answer hand out the model's files as text (names, dead links)? Then the card belongs under it. */
 export const namesFiles3d = (answer: string, card: Pick<Model3dCard, 'name'>) => {
   const t = String(answer ?? '').toLowerCase();
-  return new RegExp(`${card.name.toLowerCase().replace(/[^a-z0-9]+/g, '.?')}(?:-preview)?\\.(?:stl|glb|3mf|step|sculta|png)`).test(t);
+  return new RegExp(`${card.name.toLowerCase().replace(/[^a-z0-9]+/g, '.?')}(?:-preview)?\\.(?:stl|glb|3mf|step|sculta|blend|py|png)`).test(t);
 };
 /** The card is under the answer: file lists, tables and links in the text (they opened a "site") are left out. */
 export function withoutFileLines(answer: string): string {

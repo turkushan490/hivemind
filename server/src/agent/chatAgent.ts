@@ -71,7 +71,7 @@ import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, wit
 import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint, promisesPictures, refusalProblem, secondWish, turnNotePictures, verdictClash, withoutClaims } from './talkPictures.js';
 import { about3d, asksFile3d, asksOnly, astray3d, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
 import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
-import { model3dAvailable } from '../services/model3d.js';
+import { model3dAvailable } from '../services/blender.js';
 import { chatMesh3dTool, pictureCheckFor } from './mesh3dWire.js';
 import { mesh3dNote } from './mesh3dTool.js';
 import { INTENT_NAMES } from './intentNames.js';
@@ -5648,7 +5648,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           strayNote(stray) +
           wishNote(wishGuard.wishes) +
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
-          (with3d ? model3dNote(chat.id, { measures: measures3d }) : '') +
+          (with3d ? model3dNote(chat.id, { measures: measures3d, pictureWay: withMesh3d }) : '') +
           (withMesh3d ? mesh3dNote(chat.id) : '') +
           (marks ? (with3d ? marksBlock(marks, workText) : '\n\nThe user painted marks on a 3D model, but the 3D tool is not available here: say so plainly and describe the change in words.') : '') +
           (tools.length && !readOnly ? '\n\nWORK LIKE THIS: for work of three or more steps, first call todo with your steps; a single step needs no list. Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),

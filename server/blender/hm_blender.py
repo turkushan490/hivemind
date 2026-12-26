@@ -883,13 +883,15 @@ def set_on(o, details):
             if out[0] is not None:
                 hit, d = out[0], out[3]
                 x.data.transform(Matrix.Translation(hit + to * max((v.co - c).dot(to) for v in x.data.vertices) * 0.3 - c))
-                say(f'{x.name} was hidden inside the model: moved {d:.0f} mm out, the way it points')
+                if not x.get('hm_quiet'):
+                    say(f'{x.name} was hidden inside the model: moved {d:.0f} mm out, the way it points')
                 continue
             w = way_in_plane(c, tree) if middle else None
             if w:
                 hit, n, d = c + w[0], w[1], w[2]
             x.data.transform(Matrix.Translation(hit + n * half * 0.35 - c))
-            say(f'{x.name} was hidden inside the model: moved {d:.0f} mm to the surface')
+            if not x.get('hm_quiet'):
+                say(f'{x.name} was hidden inside the model: moved {d:.0f} mm to the surface')
         elif not any(inside):
             v = min((v.co for v in x.data.vertices), key=lambda p: tree.find_nearest(p)[3])
             hit, n, _, d = tree.find_nearest(v)
@@ -898,7 +900,7 @@ def set_on(o, details):
                 v = Vector((0, v.y, v.z))
                 hit, n, d = v + w[0], w[1], w[2]
             x.data.transform(Matrix.Translation(hit - v - n * half * 0.7))
-            if d > 0.3:
+            if d > 0.3 and not x.get('hm_quiet'):
                 say(f'{x.name} did not touch the model: moved {d:.0f} mm onto it. Give a better place if that is wrong')
     pour(o, details)
 
@@ -921,6 +923,9 @@ def blend(name, *parts, soft=None, detail=1.0):
     xs = [bake(p) for p in wanted(parts)]
     if not xs:
         raise ModelError('blend(name, part, part, …) needs parts')
+    # A mouth line is cut into the finished skin: melted in, it was gone.
+    grooves = [x for x in xs if x.get('hm_groove')]
+    xs = [x for x in xs if x not in grooves] or xs
     ends = [bounds(x) for x in xs]
     whole = Vector([max(b[1][i] for b in ends) - min(b[0][i] for b in ends) for i in range(3)]).length
     small = [x for x, b in zip(xs, ends) if max(b[1] - b[0]) < whole * 0.1]
@@ -986,6 +991,11 @@ def blend(name, *parts, soft=None, detail=1.0):
         me.materials.append(m)
     me.polygons.foreach_set('material_index', idx)
     even_borders(o)
+    if grooves:
+        boolean(o, grooves, 'DIFFERENCE')
+        for x in grooves:
+            drop(x)
+        me = o.data
     if small:
         set_on(o, small)
     me.shade_smooth()
@@ -1890,6 +1900,186 @@ def hair(name, on, n=12, length=20, r=2.5, around=(0, 0.3, 1), spread=70, fall=0
     return out
 
 
+class Body(list):
+    """The parts of a creature(): a list for blend(), and each part by name (body.head, body.torso, body.snout, body.tail)."""
+
+
+CREATURE_POSES = ('ready', 'down', 'forward', 'up', 'out')
+
+
+def creature(name='body', height=100, color='grey', belly_color=None, head=0.28, head_width=1.0, neck=0.03, shoulders=0.40, belly=0.46,
+             depth=0.85, legs=0.24, leg_thick=0.20, feet=0.22, arms=0.34, arm_thick=0.12, pose='ready', tail=0.0, tail_thick=0.17, tail_up=0.25,
+             snout=0.0, snout_width=0.62, mouth=True, ears=0.0, ear_width=0.5, ear_out=0.6, ear_color=None, horn=0.0, horns=0.0, horn_color='cream',
+             spikes=0, spike_size=0.08, spike_color=None, belly_plates=0, claws=3, toes=3, claw_size=0.05, claw_color='white',
+             eyes=0.045, eye_color='white', pupil='black', angry=True, lean=0.0):
+    """A whole standing figure (monster, animal on two legs, character) with every part joined. Sizes are shares of height."""
+    H = num(height, 'height')
+    if H <= 0:
+        raise ModelError('creature: height must be above 0')
+    lim = lambda v, a, b, what: max(a, min(b, num(v, what)))
+    pose = str(pose).lower()
+    if pose not in CREATURE_POSES:
+        raise ModelError(f'creature: pose is one of {", ".join(CREATURE_POSES)}')
+    hd = lim(head, 0.12, 0.6, 'head') * H
+    hw = hd * lim(head_width, 0.6, 1.8, 'head_width')
+    nk = lim(neck, 0, 0.35, 'neck') * H
+    sh, be = lim(shoulders, 0.12, 0.9, 'shoulders') * H, lim(belly, 0.12, 0.95, 'belly') * H
+    dp = lim(depth, 0.5, 1.3, 'depth')
+    lg = lim(legs, 0.08, 0.55, 'legs') * H
+    lt = lim(leg_thick, 0.05, 0.4, 'leg_thick') * H
+    ft = lim(feet, 0.08, 0.45, 'feet') * H
+    al, at_ = lim(arms, 0.1, 0.7, 'arms') * H, lim(arm_thick, 0.04, 0.3, 'arm_thick') * H
+    ln = lim(lean, -0.2, 0.3, 'lean') * H
+    skin, light = color, belly_color or color
+    out = Body()
+
+    def put(key, part):
+        setattr(out, key, part)
+        for x in flat_list([part]):
+            x['hm_quiet'] = 1
+            out.append(x)
+        return part
+
+    top = max(lg + 0.15 * H, H - hd * 0.88 - nk)
+    hip = lg * 0.78
+    span = top - hip
+    y = lambda t: -ln * t
+    torso = put('torso', loft(f'{name}_torso', [
+        (hip - be * 0.06, be * 0.62, be * 0.62 * dp, 0, 0), (hip + span * 0.18, be * 0.94, be * 0.92 * dp, 0, y(0.18)), (hip + span * 0.38, be, be * dp, 0, y(0.38)),
+        (hip + span * 0.64, (be + sh) / 2, (be * 0.52 + sh * 0.40) * dp, 0, y(0.64)), (hip + span * 0.86, sh * 0.92, sh * 0.78 * dp, 0, y(0.86)),
+        (top + hd * 0.05, max(sh * 0.55, hw * 0.45), max(sh * 0.5, hd * 0.42) * dp, 0, y(1))], skin))
+    hc = Vector((0, -ln - hd * 0.06, H - hd / 2))
+    put('neck', limb(f'{name}_neck', [(0, -ln, top - sh * 0.12), hc], [max(sh * 0.27, hw * 0.24), hw * 0.30], skin))
+    skull = put('head', ball(f'{name}_head', hc, (hw, hd * 1.02, hd), skin))
+    face = skull
+    if num(snout, 'snout') > 0:
+        sl, sw = lim(snout, 0.02, 0.5, 'snout') * H, hw * lim(snout_width, 0.25, 1.1, 'snout_width')
+        f = hc.y - hd * 0.36
+        z = hc.z - hd * 0.16
+        # A muzzle: broad at the cheeks, rounded at the nose, its underside level with the chin.
+        face = put('snout', loft(f'{name}_snout', [
+            (f - sl, sw * 0.52, hd * 0.26, 0, z), (f - sl * 0.82, sw * 0.80, hd * 0.41, 0, z), (f - sl * 0.35, sw * 0.97, hd * 0.53, 0, z + hd * 0.01),
+            (f + hd * 0.12, sw * 1.05, hd * 0.62, 0, z + hd * 0.03)], skin, axis='y', round=2.3))
+        for sx in (1, -1):
+            nose = on(face, (0, -1, 0), at=(sx * sw * 0.17, f - sl * 0.8, z + hd * 0.10))
+            out.append(ball(f'{name}_nostril', nose, hd * 0.05, 'black'))
+    r = lim(eyes, 0, 0.15, 'eyes') * H
+    if r > 0:
+        ex = max(hw * 0.25, r * 1.05)
+        put('eyes', eye(f'{name}_eye', (ex, hc.y - hd * 0.42, hc.z + hd * 0.17), r, eye_color, pupil, look=(0.22, -1, 0), on=skull, lid=None if not angry else skin))
+        if not angry:
+            for x in out.eyes:
+                move(x, (0, r * 0.45, 0))
+        if angry:
+            # A heavy brow, low at the nose: the look of a fighter.
+            a, b = on(skull, (0.10, -1, 0.30)), on(skull, (0.62, -0.75, 0.62))
+            put('brow', limb(f"{name}_brow", [a, (a + b) * 0.5 + Vector((0, -r * 0.35, r * 0.1)), b], [r * 0.42, r * 0.55, r * 0.35], skin, both=True))
+    if mouth:
+        w = hw * 0.62 if face is skull else hw * lim(snout_width, 0.25, 1.1, 'snout_width') * 0.98
+        lo, hi = bounds(face)
+        zz = hc.z - hd * (0.24 if face is skull else 0.25)
+        pts = []
+        for k in (-1, -0.8, -0.5, 0, 0.5, 0.8, 1):
+            a = k * math.radians(48 if face is skull else 100)
+            mid = Vector((0, hc.y if face is skull else lo.y + (hi.y - lo.y) * 0.55, zz + hd * 0.07 * abs(k) ** 1.5))
+            hit, _ = skin_point(face, mid, Vector((math.sin(a), -math.cos(a), 0)))
+            pts.append(hit)
+        line = limb(f'{name}_mouth', pts, [hd * 0.018, hd * 0.03, hd * 0.034, hd * 0.034, hd * 0.034, hd * 0.03, hd * 0.018], '#2a1a24')
+        line['hm_groove'] = 1
+        put('mouth', line)
+    if num(ears, 'ears') > 0:
+        el = lim(ears, 0.02, 0.6, 'ears') * H
+        ew = el * lim(ear_width, 0.15, 1.2, 'ear_width')
+        way = Vector((lim(ear_out, 0, 2, 'ear_out'), 0.18, 1)).normalized()
+        root = on(skull, (0.62, 0.12, 0.78)) - way * el * 0.12
+        u = Vector((0, 1, 0)).cross(way).normalized()
+        # Flat to the front: an ear is a leaf, not a stick; the inner side has its own colour.
+        def leaf(nm, wide, thick, start, end, fwd, c):
+            rows = [(0.0, 0.55), (0.2, 0.86), (0.42, 1.0), (0.65, 0.84), (0.85, 0.45), (1.0, 0.0)]
+            rings = []
+            for t, w_ in rows:
+                p = root + way * el * (start + (end - start) * t) + Vector((0, fwd + el * 0.10 * t * t, 0))
+                rings.append(sec_ring(p, (u, Vector((0, 1, 0))), wide * w_, thick * max(w_, 0.35) if w_ else 0, 2, 28))
+            return grid_solid(rings, nm, c)
+        ear = [leaf(f'{name}_ear', ew, max(el * 0.16, H * 0.018), 0, 1, 0, skin)]
+        put('ears', ear + [mirror(e) for e in ear])
+        if ear_color:
+            inner = leaf(f'{name}_ear_in', ew * 0.68, max(el * 0.12, H * 0.014), 0.16, 0.90, -max(el * 0.075, H * 0.011), ear_color)
+            put('ears_in', [inner, mirror(inner)])
+    if num(horn, 'horn') > 0:
+        L = lim(horn, 0.02, 0.6, 'horn') * H
+        d = Vector((0, -0.62, 1)).normalized()
+        p = on(skull, (0, -0.55, 0.84))
+        put('horn', limb(f'{name}_horn', [p - d * L * 0.12, p + d * L * 0.5 + Vector((0, -L * 0.03, 0)), p + d * L], [L * 0.20, L * 0.125, 0.02], horn_color))
+    if num(horns, 'horns') > 0:
+        L = lim(horns, 0.02, 0.6, 'horns') * H
+        d = Vector((0.75, 0.15, 0.8)).normalized()
+        p = on(skull, (0.55, -0.05, 0.85))
+        put('horns', limb(f'{name}_horns', [p - d * L * 0.12, p + d * L * 0.5 + Vector((L * 0.08, 0, 0)), p + d * L + Vector((-L * 0.02, 0, L * 0.16))], [L * 0.16, L * 0.11, 0.02], horn_color, both=True))
+    # Arms: from inside the shoulder, elbow out, hand where the pose wants it.
+    s = Vector((sh * 0.40, y(0.86), hip + span * 0.84))
+    elbow, hand = {
+        'ready': ((0.42, -0.10, -0.42), (0.40, -0.55, -0.38)),
+        'down': ((0.26, 0.02, -0.52), (0.30, -0.10, -1.0)),
+        'forward': ((0.24, -0.30, -0.40), (0.12, -0.92, -0.30)),
+        'up': ((0.55, -0.05, -0.08), (0.62, -0.18, 0.46)),
+        'out': ((0.52, -0.02, -0.14), (1.0, -0.10, -0.20)),
+    }[pose]
+    e, h = s + Vector(elbow) * al, s + Vector(hand) * al
+    ar = at_ / 2
+    put('shoulder', ball(f'{name}_shoulder', s + Vector((-ar * 0.15, 0, -ar * 0.1)), (at_ * 1.4, at_ * 1.35, at_ * 1.45), skin))
+    out.append(mirror(out.shoulder))
+    put('arms', limb(f'{name}_arm', [s, e, h], [ar * 1.15, ar * 0.98, ar * 0.86], skin, both=True))
+    way = (h - e).normalized()
+    fist = oriented_ball(f'{name}_hand', h + way * ar * 0.55, (at_ * 1.12, at_ * 0.95, at_ * 1.2), frame_of(way.orthogonal(), way), skin)
+    put('hands', [fist, mirror(fist)])
+    cs = lim(claw_size, 0.005, 0.2, 'claw_size') * H
+    if num(claws, 'claws') > 0:
+        put('claws', globals()['claws'](f'{name}_claw', h + way * at_ * 0.70, way, claws, cs + at_ * 0.2, max(cs * 0.27, at_ * 0.13), 30, claw_color, curl=30))
+    # Legs: a big thigh that starts in the hips, the foot flat on the ground.
+    lr = lt / 2
+    lx = max(be * 0.30, lr * 1.02)
+    put('legs', limb(f'{name}_leg', [(lx * 0.86, lt * 0.05, hip + lg * 0.16), (lx * 1.12, -lt * 0.18, lg * 0.55), (lx * 1.10, lt * 0.02, max(ft * 0.16, lg * 0.16, lr * 0.80))], [lr * 1.16, lr * 1.02, lr * 0.74], skin, both=True))
+    fw = max(ft * 0.72, lt * 0.8)
+    foot = loft(f'{name}_foot', [(0, fw * 0.96, ft, lx * 1.12, -ft * 0.20), (ft * 0.12, fw, ft * 1.03, lx * 1.12, -ft * 0.20), (ft * 0.28, fw * 0.86, ft * 0.8, lx * 1.12, -ft * 0.13), (ft * 0.42, fw * 0.56, ft * 0.46, lx * 1.11, -ft * 0.02)], skin)
+    put('feet', [foot, mirror(foot)])
+    if num(toes, 'toes') > 0:
+        n = int(lim(toes, 1, 5, 'toes'))
+        ts = []
+        for i in range(n):
+            k = (i - (n - 1) / 2) / max(1, (n - 1) / 2) if n > 1 else 0
+            p = Vector((lx * 1.12 + k * fw * 0.31, -ft * (0.66 - 0.09 * abs(k)), cs * 0.42))
+            ts.append(limb(f'{name}_toe', [p, p + Vector((k * cs * 0.15, -cs * 0.55, cs * 0.06)), p + Vector((k * cs * 0.25, -cs * 1.0, -cs * 0.16))], [cs * 0.36, cs * 0.29, 0.02], claw_color))
+        put('toes', ts + [mirror(t) for t in ts])
+    tl = lim(tail, 0, 1.2, 'tail') * H
+    if tl > 0:
+        tr = lim(tail_thick, 0.02, 0.4, 'tail_thick') * H / 2
+        up = lim(tail_up, -0.2, 1, 'tail_up')
+        z0 = hip + span * 0.10
+        yb = be * dp * 0.30
+        low = max(tr * 1.0, z0 - lg * 0.55)
+        put('tail', limb(f'{name}_tail', [(0, yb, z0), (0, yb + tl * 0.34, low), (tl * 0.05, yb + tl * 0.68, max(tr * 0.62, low * 0.8 + tl * up * 0.16)), (tl * 0.10, yb + tl, max(tr * 0.2, low * 0.7 + tl * up * 0.5))], [tr * 1.25, tr * 0.92, tr * 0.55, 0.05], skin))
+    if light != skin or num(belly_plates, 'belly_plates') > 0:
+        n = int(lim(belly_plates, 0, 9, 'belly_plates'))
+        a, b = Vector((0, 0, hip + span * 0.10)), Vector((0, 0, hip + span * 0.80))
+        if n:
+            put('belly', plates(f'{name}_belly', a, b, n, (be * 0.60, sh * 0.52), H * 0.045, light, on=torso, overlap=1.35))
+        else:
+            c, nrm = skin_point(torso, (a + b) / 2, Vector((0, -1, 0)))
+            put('belly', oriented_ball(f"{name}_belly", c + Vector((0, be * dp * 0.20, 0)), (be * 0.72, be * dp * 0.52, span * 0.86), frame_of(Vector((0, -1, 0.05))), light))
+    n = int(lim(spikes, 0, 14, 'spikes'))
+    if n:
+        L = lim(spike_size, 0.02, 0.3, 'spike_size') * H
+        row = []
+        nt = 0 if not tl else max(1, round(n * 0.35))
+        maker = globals()['spikes']
+        row += maker(f'{name}_spike', [(0, 0, top - span * 0.04), (0, 0, hip + span * 0.30)], max(1, n - nt), (L, L * 0.85), L * 0.36, spike_color or horn_color, on=torso, toward=(0, 1, 0.15), lean=(0, 0, 0.45))
+        if nt:
+            row += maker(f'{name}_tailspike', [(0, yb + tl * 0.25, 0), (tl * 0.05, yb + tl * 0.66, 0)], nt, (L * 0.75, L * 0.45), L * 0.27, spike_color or horn_color, on=out.tail, toward=(0, 0, 1), lean=(0, 0.35, 0))
+        put('spikes', row)
+    return out
+
+
 def smooth(part, levels=1):
     """Rounds a part off (subdivision): good for a boxy loft or a low blockout; levels 1 to 3."""
     o = bake(obj(part))
@@ -1926,7 +2116,7 @@ def profile_words(prof, height):
     return '; '.join(f"{int(p['from'] * 100)}-{int(p['to'] * 100)}%: {p['x'][1] - p['x'][0]:.0f} wide x {p['y'][1] - p['y'][0]:.0f} deep" for p in prof) + f' (height {height:.0f} mm)'
 
 
-HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take)}
+HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take)}
 
 
 # ---- After the script ----------------------------------------------------------------------------------------------

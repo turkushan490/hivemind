@@ -136,7 +136,7 @@ describe('helpers, examples and edits', () => {
     expect(blender.blenderExamples().find((e) => e.name === 'car')!.about).toMatch(/car/);
     expect(blender.blenderExample('creature')).toMatch(/blend\("creature"/);
     expect(blender.blenderExample('../hm_blender')).toBeUndefined();
-    expect(blender.blenderGuide()).toMatch(/creature \(standing biped/);
+    expect(blender.blenderGuide()).toMatch(/creature \(standing horned monster/);
     // Every example only uses helpers (and plain Python): no import, no bpy.
     for (const n of names) expect(blender.blenderExample(n)).not.toMatch(/\bimport\b|\bbpy\b/);
   });

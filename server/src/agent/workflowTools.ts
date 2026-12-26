@@ -429,9 +429,9 @@ export function workflowTools(
         // First the saved ones that may fit (made in this chat, or a name word in the task): facts, the AI decides.
         if (a.new !== true) {
           const words = new Set(`${task} ${String(a.name ?? '')}`.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3));
-          const near = rows()
-            .filter((r) => (r.description ?? '').includes(`(chat ${o.chatId})`) || r.name.toLowerCase().split(/[^a-z0-9]+/).some((w) => w.length > 3 && words.has(w)))
-            .slice(0, 6);
+          const named = (r: WorkflowRow) => r.name.toLowerCase().split(/[^a-z0-9]+/).some((w) => w.length > 3 && words.has(w));
+          const all = rows();
+          const near = [...all.filter(named), ...all.filter((r) => !named(r) && (r.description ?? '').includes(`(chat ${o.chatId})`))].slice(0, 6);
           if (near.length)
             return {
               text: `Saved workflows that may fit:\n${near.map((r) => `- ${r.name} (id ${r.id})${r.description ? `: ${r.description.slice(0, 160)}` : ''}\n  values: ${varsOf(JSON.parse(r.graph) as CanvasGraph).join(', ') || 'none'}`).join('\n')}\nIf one does this job, run it with run_workflow (the items one per line as its question). Else call make_workflow again with new: true.`,

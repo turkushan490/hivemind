@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import { RunCard } from '../pages/ActiveWorkflows';
+import { WorkflowLive } from './WorkflowLive';
 
 /**
  * R181 (C3/C6): the workflow jobs a chat started (run_workflow), with their step, question, result or error — also hours
@@ -21,23 +21,18 @@ interface JobView {
 
 const MARK: Record<JobView['status'], string> = { queued: '⏳', running: '⚙️', paused: '⏸', done: '✓', failed: '✕', cancelled: '■' };
 
-/** The job's workflow on its small live canvas (a finished one replays its end state): open while it runs, one click later. */
+/**
+ * R197: the job's workflow as the light live picture (no React Flow): open while it runs, Replay afterwards. Stop is
+ * there while it runs.
+ */
 function JobCanvas({ job }: { job: JobView }) {
   const going = job.status === 'queued' || job.status === 'running' || job.status === 'paused';
-  const [open, setOpen] = useState(going);
-  const [at] = useState(() => Date.now());
   if (!job.runId) return null;
+  const status = going ? 'running' : job.status === 'done' ? 'done' : 'error';
   return (
-    <>
-      <button type="button" className="mt-1 text-[11px] text-indigo-300 hover:underline" onClick={() => setOpen((o) => !o)}>
-        {open ? 'Hide the workflow' : 'Show the workflow'}
-      </button>
-      {open && (
-        <div className="mt-1">
-          <RunCard compact card={{ runId: job.runId, canvasName: job.title, source: 'chat', owner: '', mine: true, startedAt: at, question: '', ...(!going && { finishedAt: at }) }} />
-        </div>
-      )}
-    </>
+    <div className="mt-1">
+      <WorkflowLive own ev={{ type: 'workflow', id: job.jobId, name: 'The workflow', status, runId: job.runId }} />
+    </div>
   );
 }
 

@@ -9,6 +9,7 @@ import { LiveNowBox, StepLive, type StepRef } from './LiveStream';
 import { nowLine, planOf, type PlanStep } from './live';
 import { StepTime, stepTimes, stepTimeText } from './Timing';
 import { elapsedSince } from './turnLife';
+import { WorkflowLive, workflowRuns } from './WorkflowLive';
 
 const ROW_TONE: Record<string, string> = {
   start: 'text-indigo-200',
@@ -151,8 +152,10 @@ export function WorkCard({ events, rows, notices, live, own, now }: { events: Ch
   const [openRow, setOpenRow] = useState<string | null>(null);
   const [all, setAll] = useState(false);
   const steps = useMemo(() => planOf(events), [events]);
+  // R197: every workflow run of this answer as a small live picture (folded to one line once it ended).
+  const runs = useMemo(() => workflowRuns(events).filter((w) => w.runId || w.canvasId), [events]);
   const doing = live ? nowLine(events) : undefined;
-  if (!live && !steps.length && !rows.length && !notices.length) return null;
+  if (!live && !steps.length && !rows.length && !notices.length && !runs.length) return null;
   const hidden = all ? 0 : Math.max(0, rows.length - ROWS_SHOWN);
   // A row that is open, or still runs, never hides behind "earlier".
   const shown = rows.filter((c, i) => i >= hidden || c.key === openRow || isRunning(c.status));
@@ -180,6 +183,13 @@ export function WorkCard({ events, rows, notices, live, own, now }: { events: Ch
               <Row key={c.key} c={c} open={openRow === c.key} onToggle={() => setOpenRow(openRow === c.key ? null : c.key)} events={events} now={now} />
             ))}
           </ul>
+        </div>
+      )}
+      {runs.length > 0 && (
+        <div className="space-y-1" data-testid="work-workflows">
+          {runs.map((w) => (
+            <WorkflowLive key={w.id} ev={w} own={own} />
+          ))}
         </div>
       )}
       {live && own && <LiveNowBox events={events} now={now} status={doing?.status} />}

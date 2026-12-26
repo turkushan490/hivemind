@@ -9,6 +9,7 @@ import { useStored } from '../stored';
 import { filePattern, folderName } from './ColibriLibrary';
 import { ModelTagsPanel } from './ModelTags';
 import { Uncensoring } from './Uncensoring';
+import { Loading } from '../components/Motion';
 
 /** Ollama architecture families colibri's engines read from a GGUF (qwen36 engine: Qwen3/3.5/3.6/3.8, Flint, LFM3). */
 const COLIBRI_FAMILIES = /^(qwen3|qwen3moe|qwen35|qwen35moe|qwen3next|qwen4exp|lfm2|lfm2moe|lfm3|flint|olmoe|deepseek2|glm4moe)$/i;
@@ -425,7 +426,7 @@ function OllamaLibrary({ active, ...ctx }: Ctx & { active: boolean }) {
           </button>
         ))}
       </div>
-      {!results && <p className="text-xs text-slate-400">Loading…</p>}
+      {!results && <Loading className="text-xs text-slate-400" />}
       {results && shown.length === 0 && <p className="text-xs text-slate-400">No models found{filter !== 'all' ? ' in this size' : ''}.</p>}
       <div className="max-h-[32rem] space-y-1 overflow-y-auto pr-1">
         {shown.map((m) => (

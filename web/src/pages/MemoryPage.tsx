@@ -4,6 +4,7 @@ import { toast } from '../notify';
 import { useUnlock } from '../unlock';
 import { ChatMemoryPanel } from '../components/ChatMemoryPanel';
 import { ExtractToMemory } from '../components/ExtractToMemory';
+import { Loading } from '../components/Motion';
 
 interface MemFile {
   path: string;
@@ -285,7 +286,7 @@ function ArchivedChats({ hidden, onOpen, onRestored }: { hidden: boolean; onOpen
       </div>
       {extract && <ExtractToMemory space={hidden ? 'unlocked' : 'locked'} ids={extract.ids} run={extract.run} onClose={() => setExtract(null)} />}
       {list === null ? (
-        <p className="text-sm text-slate-500">Loading…</p>
+        <Loading className="text-sm text-slate-500" />
       ) : list.length === 0 ? (
         <p className="text-sm text-slate-500">No archived chats yet.</p>
       ) : (

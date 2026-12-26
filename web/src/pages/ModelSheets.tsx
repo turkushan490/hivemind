@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
+import { Loading } from '../components/Motion';
 
 interface Sheet {
   model: string;
@@ -38,7 +39,7 @@ export function ModelSheets({ active, startOpen }: { active: boolean; startOpen?
       </button>
       {open && (
         <div className="space-y-2 border-t border-[#30363d] p-3">
-          {!list && <p className="text-sm text-slate-400">Loading…</p>}
+          {!list && <Loading className="text-sm text-slate-400" />}
           {list?.length === 0 && <p className="text-sm text-slate-400">Nothing yet. Rate an answer in a chat (👍 / 👎) or run the Model test.</p>}
           <div className="grid gap-2 md:grid-cols-2">
             {list?.map((s) => (

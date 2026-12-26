@@ -4,6 +4,7 @@ import { api } from '../../api';
 import { toast } from '../../notify';
 import { micErrorProblem, micSupport, pickRecordType, recordingType, VOICE_MESSAGE } from '../../voiceCore';
 import { cleanVoiceName, jobHeadline, levelHint, levelOf, MEDIA, READ_SENTENCES, stepLine, whyNotStart, type MakeJob } from './makeFlow';
+import { Loading } from '../../components/Motion';
 
 export interface ClonedVoice {
   id: string;
@@ -60,7 +61,7 @@ export function SpeakingVoices({ piper }: { piper?: { enabled: boolean; onStarte
     return () => audio.current?.pause();
   }, []);
 
-  if (!info) return <p className="text-sm text-slate-400">Loading…</p>;
+  if (!info) return <Loading className="text-sm text-slate-400" />;
 
   const play = async (voice: string) => {
     setPlaying(voice);
@@ -506,7 +507,7 @@ function MakeFlow({ initial, names, busy, onClose, onStarted }: { initial: { nam
         {how === 'files' && (
           <div className="max-h-48 space-y-0.5 overflow-y-auto rounded border border-[#30363d] p-1">
             {!library ? (
-              <p className="text-xs text-slate-400">Loading…</p>
+              <Loading className="text-xs text-slate-400" />
             ) : library.length === 0 ? (
               <p className="text-xs text-slate-400">No audio or video in Files yet.</p>
             ) : (

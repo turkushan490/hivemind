@@ -564,6 +564,23 @@ html[data-look='new']:not([data-motion='off']) .hm-empty {
   animation: hm-pane-in var(--hm-t-slow) var(--hm-ease);
 }
 
+/* Stats bars grow from the left when they show; the phone "More" sheet rises from the bottom bar. */
+html[data-look='new']:not([data-motion='off']) .hm-bar-in {
+  transform-origin: 0 50%;
+  animation: hm-grow-x var(--hm-t-slow) var(--hm-ease) both;
+}
+html[data-look='new'] .hm-sheet {
+  border-color: var(--hm-line);
+  box-shadow: var(--hm-shadow-3);
+}
+html[data-look='new']:not([data-motion='off']) .hm-sheet {
+  animation: hm-sheet-in var(--hm-t) var(--hm-ease);
+}
+@keyframes hm-sheet-in {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: none; }
+}
+
 /* Count-ups keep the room of the final number, so nothing beside them moves. */
 .hm-count {
   display: inline-grid;

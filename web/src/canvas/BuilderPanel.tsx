@@ -5,6 +5,7 @@ import { toast } from '../notify';
 import { useStored } from '../stored';
 import { BuilderModelChooser } from './BuilderModelChooser';
 import { useNow } from './NodeBars';
+import { Loading } from '../components/Motion';
 
 interface Msg {
   role: 'user' | 'assistant';
@@ -82,7 +83,7 @@ export function BuilderPanel(props: {
     }
   };
 
-  if (model === undefined) return <p className="p-4 text-sm text-slate-400">Loading…</p>;
+  if (model === undefined) return <Loading className="p-4 text-sm text-slate-400" />;
 
   if (model === null || choosing)
     return (

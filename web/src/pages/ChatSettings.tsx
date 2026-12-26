@@ -8,6 +8,7 @@ import { GpuPrioritySettings } from '../components/GpuPriority';
 import { toast } from '../notify';
 import { useUnlock } from '../unlock';
 import { MemoriesLine } from '../chat/TurnView';
+import { Loading } from '../components/Motion';
 
 const LEVELS: { id: ChatLevel; label: string; hint: string }[] = [
   { id: 'easy', label: 'Easy', hint: 'small talk, short questions: a small fast model' },
@@ -29,7 +30,7 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
     api<ProviderInfo[]>('/api/providers', { quiet: true }).then(setProviders, () => {});
   }, [active]);
 
-  if (!settings) return <div className="card text-sm text-slate-400">Loading…</div>;
+  if (!settings) return <Loading className="card text-sm text-slate-400" />;
 
   const save = async (patch: Partial<ChatModelSettings>) => {
     try {

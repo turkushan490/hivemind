@@ -6,6 +6,7 @@ import { toast } from '../notify';
 import { ChangeRow } from '../components/PausePanel';
 import { projectNames } from '../canvas/meta';
 import { useStored } from '../stored';
+import { Loading } from '../components/Motion';
 
 const SUBS = { files: 'Files', preview: 'Preview', history: 'History', github: 'GitHub', build: 'Build' } as const;
 type Sub = keyof typeof SUBS;
@@ -965,7 +966,7 @@ function FilesTab({ project, files, folders, previewUrl, reload }: { project: Pr
             {mode === 'code' &&
               canCode &&
               (text === undefined ? (
-                <p className="text-sm text-slate-400">Loading…</p>
+                <Loading className="text-sm text-slate-400" />
               ) : (
                 <textarea
                   className="input min-h-[60vh] font-mono text-xs leading-5"
@@ -1036,7 +1037,7 @@ function HistoryTab({ project }: { project: Project }) {
   useEffect(() => {
     api(`/api/projects/${project.id}/history`, { quiet: true }).then(setH).catch(() => {});
   }, [project.id, project.updatedAt]);
-  if (!h) return <p className="text-sm text-slate-400">Loading…</p>;
+  if (!h) return <Loading className="text-sm text-slate-400" />;
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
       <div className="space-y-2">
@@ -1095,7 +1096,7 @@ function GithubTab({ project, onChanged }: { project: Project; onChanged: () => 
     }
   };
 
-  if (!status) return <p className="text-sm text-slate-400">Loading…</p>;
+  if (!status) return <Loading className="text-sm text-slate-400" />;
   if (!status.connected)
     return (
       <div className="max-w-xl space-y-3">

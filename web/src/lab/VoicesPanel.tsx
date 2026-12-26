@@ -6,6 +6,7 @@ import { toast } from '../notify';
 import { WhoIsTalking } from '../pages/WhoIsTalking';
 import { useStored } from '../stored';
 import { SpeakingVoices } from './voices/SpeakingVoices';
+import { Loading } from '../components/Motion';
 
 /**
  * Lab → Voices (R178): Piper voices that speak on the CPU (piper:<name>), and their training. Training is behind the
@@ -106,7 +107,7 @@ export function VoicesPanel({ providers }: { providers: ProviderInfo[] }) {
     }
   };
 
-  if (!info) return <p className="text-sm text-slate-400">Loading…</p>;
+  if (!info) return <Loading className="text-sm text-slate-400" />;
   const speakingParts = <PiperParts info={info} providers={providers} testText={testText} setTestText={setTestText} playing={playing} play={(v) => void play(v)} load={load} />;
   return (
     <div className="space-y-4">

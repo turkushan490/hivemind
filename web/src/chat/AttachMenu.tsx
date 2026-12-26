@@ -3,6 +3,7 @@ import { CHAT_MODES } from '@hivemind/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { ModelList, useModelEntries, type ModelPickerItem } from '../components/ModelPicker';
+import { Loading } from '../components/Motion';
 
 /** One option the user can attach. */
 type Option = { id: string; name: string; hint?: string };
@@ -231,7 +232,7 @@ export function AttachMenu({
               )}
               <div className="max-h-72 space-y-0.5 overflow-auto">
                 {options === null ? (
-                  <div className="px-2 py-1 text-xs text-slate-500">Loading…</div>
+                  <Loading className="px-2 py-1 text-xs text-slate-500" />
                 ) : shown.length === 0 ? (
                   <div className="px-2 py-1 text-xs text-slate-500">{options.length ? 'Nothing matches.' : `No ${kind.label.toLowerCase()}s yet.`}</div>
                 ) : (

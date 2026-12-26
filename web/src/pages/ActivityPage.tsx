@@ -7,6 +7,7 @@ import { api } from '../api';
 import { toast } from '../notify';
 import { PausePanel } from '../components/PausePanel';
 import { GpuDecisions } from '../components/GpuPriority';
+import { Loading } from '../components/Motion';
 
 /** sqlite's datetime('now') is UTC without a zone marker. */
 const parseDb = (s: string) => Date.parse(s.replace(' ', 'T') + 'Z');
@@ -205,7 +206,7 @@ export function ActivityPage({
             </button>
           )}
         </div>
-        {!now && <p className="text-sm text-slate-400">Loading…</p>}
+        {!now && <Loading className="text-sm text-slate-400" />}
         {now && items.length === 0 && now.training.length === 0 && !now.apiCalls?.length && (
           <p className="text-sm text-slate-400">Nothing is running. Leave this page open: work shows up here the moment it starts — from a chat, HiveBot, the API, a schedule or the robot.</p>
         )}

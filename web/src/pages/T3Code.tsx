@@ -2,6 +2,7 @@ import { Select } from '../components/Select';
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
+import { Loading } from '../components/Motion';
 
 type Role = 'fast' | 'planner' | 'coder' | 'slow' | 'check';
 const ROLES: { id: Role; label: string }[] = [
@@ -145,7 +146,7 @@ export function T3CodePanel({ active }: { active: boolean }) {
     await load();
   };
 
-  if (!data) return <div className="card max-w-3xl text-sm text-slate-400">Loading…</div>;
+  if (!data) return <Loading className="card max-w-3xl text-sm text-slate-400" />;
   const f = data.folder;
   const count = Object.keys(chosen).length;
   const inFile = new Set(f.inFile);

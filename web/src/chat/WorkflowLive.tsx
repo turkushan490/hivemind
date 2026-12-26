@@ -146,6 +146,8 @@ export function WorkflowPicture({ model, picked, onPick, live, question }: { mod
                 style={{ borderColor: b.state === 'idle' ? '#30363d' : STATE_COLOR[b.state] }}
               >
                 {live && working && <Aura state={b.state} />}
+                {/* The light stays around the block: the words inside keep a dark ground. */}
+                {live && working && <span className="absolute inset-px rounded-[7px] bg-[#0d1117]" aria-hidden />}
                 {live && <Burst state={b.state} />}
                 <span className="relative flex min-w-0 items-center gap-1">
                   <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: color }} aria-hidden />
@@ -157,7 +159,7 @@ export function WorkflowPicture({ model, picked, onPick, live, question }: { mod
                   )}
                 </span>
                 {(b.ms !== undefined || (b.type === 'foreach' && model.loop)) && (
-                  <span className="relative block truncate tabular-nums text-[10px] text-slate-500">
+                  <span className="relative block truncate tabular-nums text-[10px] text-slate-400">
                     {b.type === 'foreach' && model.loop ? `${model.loop.i} of ${model.loop.n}${b.ms !== undefined ? ' · ' : ''}` : ''}
                     {b.ms !== undefined ? fmtDuration(b.ms) : ''}
                   </span>

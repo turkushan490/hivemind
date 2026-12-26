@@ -13,7 +13,7 @@ export function ReferencesCard({ set, onSay, onOpen }: { set: { subject: string;
         Reference pictures of {set.subject}
         {onSay && <span className="text-slate-400"> · tap the ones that are right</span>}
       </div>
-      <div className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-2">
         {set.paths.map((path, i) => {
           const n = i + 1;
           const on = picked.includes(n);

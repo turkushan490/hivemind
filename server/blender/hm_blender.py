@@ -3,6 +3,7 @@
 # It reads the AI's script (plain Python, 1 unit = 1 mm, Z up, front = -Y), checks it, runs it with the modelling helpers
 # below, and writes the files (glb, stl, 3mf, obj, blend), a four-view picture and result.json next to the job.
 # The script runs as the unprivileged build user in its own folder; the import list is a second fence, not the only one.
+import re
 import ast
 import json
 import math
@@ -47,6 +48,16 @@ def dotted(node):
 def check(tree):
     for n in ast.walk(tree):
         line = getattr(n, 'lineno', 0)
+        if isinstance(n, ast.Call):
+            # The same option twice in one call: the last one counts (Python itself refuses the whole script).
+            last = {k.arg: k for k in n.keywords if k.arg}
+            n.keywords = [k for k in n.keywords if not k.arg or last[k.arg] is k]
+        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Mult, ast.Div)):
+            # (0, 0, 1) * 0.2 means a point.
+            for side in ('left', 'right'):
+                v = getattr(n, side)
+                if isinstance(v, ast.Tuple) and len(v.elts) == 3:
+                    setattr(n, side, ast.copy_location(ast.Call(ast.copy_location(ast.Name('_point', ast.Load()), v), [v], []), v))
         if isinstance(n, ast.Import):
             for a in n.names:
                 if a.name.split('.')[0] not in ALLOWED_IMPORTS:
@@ -1448,6 +1459,9 @@ class P(tuple):
 
     __rmul__ = __mul__
 
+    def __truediv__(self, k):
+        return self * (1 / num(k, 'divisor'))
+
     def __neg__(self):
         return P([-a for a in self])
 
@@ -1479,6 +1493,8 @@ def skin_point(o, start, d):
 
 def on(part, direction=(0, -1, 0), at=None, out=0):
     """The point ON the skin of a part: from its middle (or from at) towards direction, where the skin is. out = mm above it."""
+    if isinstance(part, P):
+        return part  # a point already (body.tail_tip)
     o = bake(obj(part, 'on: part'))
     d = vec(direction, 'direction')
     if d.length < 1e-9:
@@ -1903,15 +1919,92 @@ def hair(name, on, n=12, length=20, r=2.5, around=(0, 0.3, 1), spread=70, fall=0
 class Body(list):
     """The parts of a creature(): a list for blend(), and each part by name (body.head, body.torso, body.snout, body.tail)."""
 
+    def __getattr__(self, key):
+        near = {'hand': 'hands', 'arm': 'arms', 'leg': 'legs', 'foot': 'feet', 'ear': 'ears', 'body': 'torso', 'chest': 'torso', 'shoulders': 'shoulder', 'muzzle': 'snout', 'mane': 'neck'}.get(key)
+        if near and near in self.__dict__:
+            return self.__dict__[near]
+        if key.startswith('_'):
+            raise AttributeError(key)
+        raise ModelError(f'this creature has no part "{key}"; it has: {", ".join(k for k in self.__dict__)}')
+
+    def __getitem__(self, key):
+        return (self if key in ('body', 'parts', 'all') else getattr(self, key)) if isinstance(key, str) else list.__getitem__(self, key)
+
+
+# Names the AI makes up for options that exist under another name.
+CREATURE_WORDS = {
+    'body_color': 'color', 'colour': 'color', 'skin_color': 'color', 'belly_plate_color': 'belly_color', 'plate_color': 'belly_color', 'belly_plates_color': 'belly_color', 'stomach_color': 'belly_color',
+    'head_size': 'head', 'neck_length': 'neck', 'shoulder_width': 'shoulders', 'belly_width': 'belly', 'leg_length': 'legs', 'foot_size': 'feet', 'arm_length': 'arms', 'leg_thickness': 'leg_thick', 'arm_thickness': 'arm_thick',
+    'tail_length': 'tail', 'tail_thickness': 'tail_thick', 'tail_curl': 'tail_up', 'muzzle': 'snout', 'snout_length': 'snout', 'muzzle_width': 'snout_width', 'ear_length': 'ears', 'ear_size': 'ears', 'ear_inner_color': 'ear_color', 'inner_ear_color': 'ear_color',
+    'horn_length': 'horn', 'horn_size': 'horn', 'horns_length': 'horns', 'horns_color': 'horn_color', 'back_spikes': 'spikes', 'spikes_color': 'spike_color', 'spike_length': 'spike_size', 'plates': 'belly_plates',
+    'hand_claws': 'claws', 'fingers': 'claws', 'toe_claws': 'toes', 'foot_claws': 'toes', 'hand_claw_color': 'claw_color', 'claws_color': 'claw_color', 'toe_color': 'claw_color', 'toe_claw_color': 'claw_color', 'toe_claw_size': 'toe_size',
+    'eye_size': 'eyes', 'eyes_color': 'eye_color', 'pupil_color': 'pupil', 'fangs': 'teeth', 'arm_pose': 'pose', 'leg_spread': 'stance', 'leg_stance': 'stance', 'wide': 'stance',
+}
+
 
 CREATURE_POSES = ('ready', 'down', 'forward', 'up', 'out')
 
 
-def creature(name='body', height=100, color='grey', belly_color=None, head=0.28, head_width=1.0, neck=0.03, shoulders=0.40, belly=0.46,
+BODIES = {}  # the parts of each creature() by name
+
+
+def whole_body(src):
+    """After the script: a creature never blended is blended, and a part that touches it but was left out of the blend goes on it."""
+    if not BODIES:
+        return
+    apart = {w for m in re.findall(r'#\s*separate\s*:\s*([^\n]+)', src) for w in re.findall(r'\w+', m)}
+    seen = lambda: [o for o in bpy.context.scene.objects if o.type == 'MESH' and len(o.data.polygons) and not o.name.startswith('_') and not o.hide_render and o.name.split('.')[0] not in apart]
+    left = [o for o in seen() if any(o.name in names for names in BODIES.values())]
+    if left:
+        blend(next(iter(BODIES)), *left)
+    xs = sorted(seen(), key=lambda o: -(bounds(o)[1] - bounds(o)[0]).length)
+    if len(xs) < 2:
+        return
+    main = bake(xs[0])
+    tree = tree_of(main)
+    loose = [bake(o) for o in xs[1:]]
+    loose = [o for o in loose if tree.overlap(tree_of(o)) or is_inside(o.data.vertices[0].co, tree)]
+    if loose:
+        names = ', '.join(o.name for o in loose[:5])
+        set_on(main, loose)
+        for o in loose:
+            drop(o)
+        say(f'{names} was not in the blend: put on {main.name}')
+
+
+def creature(name='body', *args, **given):
+    """A whole standing figure. A made-up option name is understood or left out with a note, never the end of the build."""
+    known = creature_body.__code__.co_varnames[:creature_body.__code__.co_argcount]
+    use, left = {k: v for k, v in given.items() if k in known}, []
+    for k, v in given.items():
+        if k in known:
+            continue
+        to = CREATURE_WORDS.get(k)
+        # The words for the plates win over the belly colour; any other option given under its own name stays.
+        if to and (to not in given or to == 'belly_color'):
+            use[to] = v
+        elif not to:
+            left.append(k)
+    if left:
+        say(f'creature() has no option {", ".join(left)}: left out. Make it with a part of its own, placed with on(), if it matters')
+    if isinstance(name, (int, float)):
+        name, args = 'body', (name, *args)
+    # The same figure written twice in one script (a second thought): only the last one counts.
+    old = BODIES.pop(str(name), [])
+    for n in old:
+        if bpy.data.objects.get(n):
+            drop(bpy.data.objects[n])
+    before = set(bpy.data.objects.keys())
+    body = creature_body(name, *args, **{k: v for k, v in use.items() if v is not None})
+    BODIES[str(name)] = [n for n in bpy.data.objects.keys() if n not in before]
+    return body
+
+
+def creature_body(name='body', height=100, color='grey', belly_color=None, head=0.28, head_width=1.0, neck=0.03, shoulders=0.40, belly=0.46,
              depth=0.85, legs=0.24, leg_thick=0.20, feet=0.22, arms=0.34, arm_thick=0.12, pose='ready', tail=0.0, tail_thick=0.17, tail_up=0.25,
-             snout=0.0, snout_width=0.62, mouth=True, ears=0.0, ear_width=0.5, ear_out=0.6, ear_color=None, horn=0.0, horns=0.0, horn_color='cream',
-             spikes=0, spike_size=0.08, spike_color=None, belly_plates=0, claws=3, toes=3, claw_size=0.05, claw_color='white', toe_size=0.0, stance=1.0, teeth=0,
-             eyes=0.045, eye_color='white', pupil='black', angry=True, lean=0.0):
+             snout=0.0, snout_width=0.62, mouth=True, smile=0.25, ears=0.0, ear_width=0.5, ear_out=0.6, ear_color=None, horn=0.0, horns=0.0, horn_color='cream',
+             spikes=0, spike_size=0.08, spike_color=None, belly_plates=0, claws=0, toes=0, claw_size=0.05, claw_color='white', toe_size=0.0, stance=1.0, teeth=0,
+             eyes=0.045, eye_color='white', pupil='black', angry=False, lean=0.0):
     """A whole standing figure (monster, animal on two legs, character) with every part joined. Sizes are shares of height."""
     H = num(height, 'height')
     if H <= 0:
@@ -1981,7 +2074,7 @@ def creature(name='body', height=100, color='grey', belly_color=None, head=0.28,
         pts = []
         for k in (-1, -0.8, -0.5, 0, 0.5, 0.8, 1):
             a = k * math.radians(48 if face is skull else 100)
-            mid = Vector((0, hc.y if face is skull else lo.y + (hi.y - lo.y) * 0.55, zz + hd * 0.07 * abs(k) ** 1.5))
+            mid = Vector((0, hc.y if face is skull else lo.y + (hi.y - lo.y) * 0.55, zz + hd * 0.28 * lim(smile, -0.6, 1, 'smile') * (k * k)))
             hit, _ = skin_point(face, mid, Vector((math.sin(a), -math.cos(a), 0)))
             pts.append(hit)
         line = limb(f'{name}_mouth', pts, [hd * 0.018, hd * 0.03, hd * 0.034, hd * 0.034, hd * 0.034, hd * 0.03, hd * 0.018], '#2a1a24')
@@ -2000,8 +2093,9 @@ def creature(name='body', height=100, color='grey', belly_color=None, head=0.28,
     if num(ears, 'ears') > 0:
         el = lim(ears, 0.02, 0.6, 'ears') * H
         ew = el * lim(ear_width, 0.15, 1.2, 'ear_width')
-        way = Vector((lim(ear_out, 0, 2, 'ear_out'), 0.18, 1)).normalized()
-        root = on(skull, (0.62, 0.12, 0.78)) - way * el * 0.12
+        eo = lim(ear_out, 0, 2, 'ear_out')
+        way = Vector((eo, 0.18, 1 - 1.7 * max(0, eo - 1))).normalized()
+        root = on(skull, (0.62 + 0.3 * max(0, eo - 1), 0.12, 0.78)) - way * el * 0.12
         u = Vector((0, 1, 0)).cross(way).normalized()
         # Flat to the front: an ear is a leaf, not a stick; the inner side has its own colour.
         def leaf(nm, wide, thick, start, end, fwd, c):
@@ -2072,6 +2166,8 @@ def creature(name='body', height=100, color='grey', belly_color=None, head=0.28,
         yb = be * dp * 0.30
         low = max(tr * 1.0, z0 - lg * 0.55)
         put('tail', limb(f'{name}_tail', [(0, yb, z0), (0, yb + tl * 0.34, low), (tl * 0.05, yb + tl * 0.68, max(tr * 0.62, low * 0.8 + tl * up * 0.16)), (tl * 0.10, yb + tl, max(tr * 0.2, low * 0.7 + tl * up * 0.5))], [tr * 1.25, tr * 0.92, tr * 0.55, 0.05], skin))
+        # Where a flame, a ball or a brush goes.
+        out.tail_tip = P(Vector((tl * 0.09, yb + tl * 0.95, max(tr * 0.2, low * 0.7 + tl * up * 0.5))))
     if light != skin or num(belly_plates, 'belly_plates') > 0:
         n = int(lim(belly_plates, 0, 9, 'belly_plates'))
         a, b = Vector((0, 0, hip + span * 0.10)), Vector((0, 0, hip + span * 0.80))
@@ -2450,8 +2546,9 @@ def main():
         safe = {k: v for k, v in vars(builtins).items() if k not in NO_NAMES or k == '__import__'}
         safe['print'] = said
         globals()['print'] = said
-        ns = {'__builtins__': safe, '__name__': '__main__', 'bpy': bpy, 'bmesh': bmesh, 'math': math, 'random': random, 'Vector': Vector, 'Matrix': Matrix, 'pi': math.pi, 'sin': math.sin, 'cos': math.cos, 'radians': math.radians, 'sqrt': math.sqrt, **{k.upper(): k for k in COLOURS}, **HELPERS}
+        ns = {'__builtins__': safe, '__name__': '__main__', 'bpy': bpy, 'bmesh': bmesh, 'math': math, 'random': random, 'Vector': Vector, 'Matrix': Matrix, 'pi': math.pi, 'sin': math.sin, 'cos': math.cos, 'radians': math.radians, 'sqrt': math.sqrt, **{k.upper(): k for k in COLOURS}, **HELPERS, '_point': P}
         exec(compile(tree, SCRIPT, 'exec'), ns)
+        whole_body(src)
         objs = finish(job.get('fit'))
         result['parts'] = [facts(o) for o in objs]
         span = [max(p['bbox_max'][i] for p in result['parts']) - min(p['bbox_min'][i] for p in result['parts']) for i in range(3)]

@@ -28,3 +28,14 @@ test('the AI is told about creature(), with an example and a hint', () => {
   expect(blenderExample('creature')).toContain('creature("monster"');
   expect(blenderHint("creature() got an unexpected keyword argument 'wings'")).toContain('horn=0');
 });
+
+test('R206: the option names in the hint are the ones creature() really has', async () => {
+  const { readFileSync } = await import('node:fs');
+  const py = readFileSync(new URL('../blender/hm_blender.py', import.meta.url), 'utf8');
+  const sig = /def creature_body\(([\s\S]*?)\):/.exec(py)![1];
+  const real = [...sig.matchAll(/(\w+)=/g)].map((m) => m[1]).sort();
+  const told = BLENDER_HELPERS.creature.split(',').map((x) => x.trim().split('=')[0]).filter(Boolean).sort();
+  expect(told).toEqual(real);
+  const words = /CREATURE_WORDS = \{([\s\S]*?)\n\}/.exec(py)![1];
+  for (const m of words.matchAll(/'\w+': '(\w+)'/g)) expect(real).toContain(m[1]);
+});

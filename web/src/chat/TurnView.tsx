@@ -1,5 +1,6 @@
 import type { ChatEvent, ChatLevel, ChatMode, ChatStats, PictureGallery, PictureVerdictEvent, RecalledMemory, TurnEnding, TurnTiming } from '@hivemind/shared';
 import { CHAT_MODES, fmtDuration, pictureGallery, ratingOf, tidyMarkdown } from '@hivemind/shared';
+import { ReferencesCard } from './ReferencesCard';
 import { GalleryCard, type OnVote, type Votes } from './GalleryCard';
 import { SkillCard } from './SkillCard';
 import { RateAnswer, type OnRate } from './RateAnswer';
@@ -37,6 +38,8 @@ interface Shaped {
   ask?: { question: string; buttons: string[] };
   /** R179: vault cards (a secret to type, a login to allow, a host key, a command to confirm, a password to move). */
   vault: Extract<ChatEvent, { type: 'vault' }>['card'][];
+  /** R199: found reference pictures, to tick the right ones. */
+  references?: { subject: string; paths: string[] }[];
   stats?: ChatStats;
   /** R86: how the turn ended (typed, with the reason). */
   ending?: TurnEnding;
@@ -149,6 +152,9 @@ export function shape(events: ChatEvent[]): Shaped {
         break;
       case 'gallery':
         s.gallery = ev.gallery;
+        break;
+      case 'references':
+        s.references = [...(s.references ?? []).filter((r) => r.subject !== ev.subject), { subject: ev.subject, paths: ev.paths }];
         break;
       case 'skill':
         // A newer draft of the same skill in this answer takes the place of the first.
@@ -480,6 +486,7 @@ export function TurnView({
         </div>
       )}
       {/* R179: only on the owner's own chat page (never on a shared link). */}
+      {s.references?.map((r) => <ReferencesCard key={r.subject} set={r} onSay={own ? onAnswer : undefined} onOpen={onOpenImage} />)}
       {own && s.vault.map((c) => <VaultCard key={c.id} card={c} onSay={onAnswer} />)}
       {s.ask && (
         <div className="space-y-1.5">

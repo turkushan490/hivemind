@@ -412,6 +412,8 @@ export type ChatEvent = (
   | { type: 'redo'; note: string }
   /** remakeOf: the wrong picture this one was made again for (R50: folded under it in the gallery). */
   | { type: 'image'; path: string; name: string; prompt?: string; recipe?: PictureRecipe; remakeOf?: number }
+  /** R199: found reference pictures (numbered 1.. in this order), shown so the user can tick the right ones. */
+  | { type: 'references'; subject: string; paths: string[] }
   /** R50: a picture gallery card from stored picture events ("list the pictures you made"), not model-written text. */
   | { type: 'gallery'; gallery: import('./gallery.js').PictureGallery }
   /** R73: the user's 👍/👎 on a picture (newest wins; 'none' takes it back); why = what was wrong (👎 only). */

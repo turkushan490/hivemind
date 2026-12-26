@@ -88,6 +88,8 @@ export function chatMesh3dTool(o: {
   ownerId: string;
   chat: Chat;
   chatPictures: () => readonly { n: number; path: string; prompt?: string }[];
+  /** R199: found reference pictures: the given number(s), else what the user ticked; tickedOnly: nothing when they ticked none. */
+  references?: (numbers?: unknown, tickedOnly?: boolean) => { subject: string; pics: { n: number; data: Buffer; ext: string }[] } | undefined;
   makeImages?: (o: { ownerId: string; chat: Chat; prompts: string[]; reference?: Pic; signal: AbortSignal; onStatus: (t: string) => void; onImage: (img: { path: string; name: string; prompt: string }) => void }) => Promise<unknown>;
   checkPicture?: (path: string, subject: string, signal: AbortSignal) => Promise<{ ok: boolean; why: string } | undefined>;
   lookAt?: (images: Pic[], question: string, signal: AbortSignal) => Promise<string>;

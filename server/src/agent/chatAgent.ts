@@ -74,6 +74,7 @@ import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/blender.js';
 import { chatMesh3dTool, pictureCheckFor } from './mesh3dWire.js';
 import { mesh3dNote, sidePictures } from './mesh3dTool.js';
+import { referencesIn, referencesNote, SHOWN_NOTE, validNumbers } from './referencePics.js';
 import { INTENT_NAMES } from './intentNames.js';
 import { PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA } from './schemas.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
@@ -4009,6 +4010,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     };
     const checkPicture = (pic: ChatPicture, subject: string, refN: number | undefined, note: (t: string, warn?: boolean) => void) =>
       checkPictures([pic], subject, refN, note).then((v) => v[0] ?? { problems: [] });
+    // R199: the reference pictures the user sees (this turn's, or the newest card of the chat) and the ones they ticked.
+    const refsBefore = referencesIn(input.history);
+    let shownRefs = refsBefore.set;
+    let tickedRefs = referencesIn([...input.history.filter((m) => m.id !== input.message.id), { role: 'user', text: input.message.text }]).chosen;
+    const pickRefs = (numbers?: unknown, tickedOnly = false) => {
+      if (!shownRefs || !deps.pictures) return undefined;
+      const asked = numbers === undefined ? [] : validNumbers(numbers, shownRefs);
+      const nums = asked.length ? asked : tickedRefs.length ? tickedRefs : tickedOnly || numbers !== undefined ? [] : shownRefs.paths.slice(0, 3).map((_, i) => i + 1);
+      const pics = nums.flatMap((n) => deps.pictures!(ownerId, [shownRefs!.paths[n - 1]]).slice(0, 1).map((p) => ({ n, data: p.data, ext: p.ext })));
+      return pics.length ? { subject: shownRefs.subject, pics } : undefined;
+    };
     // References found with find_references this turn: their chat paths and the tags most of them share.
     let refSet: { subject: string; paths: string[]; common: CommonTag[]; prompt: string } | undefined;
     // R79: the references of the OTHER characters of the picture (Sophocles next to Snorlax), each read on its own.
@@ -4932,6 +4944,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         return `No reference pictures found for "${subject}" — write the prompt from what you know.`;
       }
       watch(`${paths.length} reference pictures of ${subject} saved in the chat — reading them in one batch (tags + caption)…`);
+      // R199: the user sees them at once and can tick the right ones.
+      shownRefs = { subject, paths };
+      tickedRefs = [];
+      bgEvents.push({ type: 'references', subject, paths });
       const names = paths.map((p) => p.split('/').pop()).join(', ');
       // The search worked even when reading them fails: keep the references (new pictures are still
       // compared with them by CLIP) and say plainly which step failed and why.
@@ -5249,7 +5265,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                     throw new Error(`"${subject}" is a scene, not a character — search references of ONE character by name${who.length ? ` (${who.join(', ')}: one call each)` : ''}; the scene goes in the make_pictures prompt.`);
                   }
                   const watch = (t: string, warn?: boolean) => bgEvents.push({ type: 'watch', level: warn ? 'warn' : 'info', note: t });
-                  return { text: await findRefs(subject, Math.max(3, Math.min(12, Number(a.count) || 10)), watch) };
+                  const said = await findRefs(subject, Math.max(3, Math.min(12, Number(a.count) || 10)), watch);
+                  return { text: shownRefs?.subject === subject ? `${said}${SHOWN_NOTE(shownRefs.paths.length, asks3d(text))}` : said };
                 },
               },
             ]
@@ -5518,17 +5535,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const eyes3d = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || viewerPick || visionTagged;
       const see3d = eyes3d
         ? async (images: (Buffer | Picture)[], question: string, sig: AbortSignal) =>
-            (await collect(deps, ownerId, eyes3d, { model: eyes3d, think: false, temperature: 0.1, maxTokens: 1500, messages: [{ role: 'system', content: 'You look at a rendered 3D model for an assistant. Be concrete, short and honest; say when you cannot tell.' }, { role: 'user', content: question.slice(0, 1400), images: images.map((x) => (Buffer.isBuffer(x) ? { data: x, ext: 'png' } : x)) }] }, sig))
+            (await collect(deps, ownerId, eyes3d, { model: eyes3d, think: false, temperature: 0.1, maxTokens: 1500, messages: [{ role: 'system', content: 'You look at a rendered 3D model for an assistant. Be concrete, short and honest; say when you cannot tell.' }, { role: 'user', content: question.slice(0, 4000), images: images.map((x) => (Buffer.isBuffer(x) ? { data: x, ext: 'png' } : x)) }] }, sig))
               .replace(/<think>[\s\S]*?<\/think>/g, '')
               .trim()
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), sidesOf: (slug) => sidePictures(chat.id, slug), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       // R186: picture → 3D next to make_3d_model, only when the owner's ComfyUI has every node and file for it.
       if (deps.mesh3d && !marks && (await deps.mesh3d.available(ownerId).catch(() => false))) {
         withMesh3d = true;
-        tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_from_picture'), chatMesh3dTool({ dep: deps.mesh3d, ownerId, chat, chatPictures: () => chatPictures, ...(deps.makeImages && { makeImages: deps.makeImages }), ...(see3d && { lookAt: see3d }), checkPicture: pictureCheckFor(deps.pictureCheck, ownerId, chat, settings.pictureCheck ?? {}), onStatus: (text) => void bgEvents.push({ type: 'status', text }), onImage: (img) => void bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt }) })];
+        tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_from_picture'), chatMesh3dTool({ dep: deps.mesh3d, ownerId, chat, chatPictures: () => chatPictures, references: pickRefs, ...(deps.makeImages && { makeImages: deps.makeImages }), ...(see3d && { lookAt: see3d }), checkPicture: pictureCheckFor(deps.pictureCheck, ownerId, chat, settings.pictureCheck ?? {}), onStatus: (text) => void bgEvents.push({ type: 'status', text }), onImage: (img) => void bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt }) })];
       }
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     }
@@ -5660,6 +5677,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
           (with3d ? model3dNote(chat.id, { measures: measures3d, pictureWay: withMesh3d }) : '') +
           (withMesh3d ? mesh3dNote(chat.id) : '') +
+          (with3d ? referencesNote(shownRefs, tickedRefs, withMesh3d) : '') +
           (marks ? (with3d ? marksBlock(marks, workText) : '\n\nThe user painted marks on a 3D model, but the 3D tool is not available here: say so plainly and describe the change in words.') : '') +
           (tools.length && !readOnly ? '\n\nWORK LIKE THIS: for work of three or more steps, first call todo with your steps; a single step needs no list. Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },

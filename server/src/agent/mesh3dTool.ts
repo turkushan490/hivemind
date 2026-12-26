@@ -56,6 +56,8 @@ export interface Mesh3dToolOpts {
   chat: Pick<Chat, 'id' | 'lock'>;
   /** The chat's pictures by number ("picture 3"). */
   chatPictures: () => readonly { n: number; path: string; prompt?: string }[];
+  /** R199: found reference pictures: the given number(s), else what the user ticked; tickedOnly: nothing when they ticked none. */
+  references?: (numbers?: unknown, tickedOnly?: boolean) => { subject: string; pics: { n: number; data: Buffer; ext: string }[] } | undefined;
   /** Reads a chat file the owner may see (default: from the data folder). */
   readPicture?: (path: string) => Pic | undefined;
   /** Makes the mesh on ComfyUI (under the GPU lock and queue of pictures). */
@@ -231,6 +233,7 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
           properties: {
             name: { type: 'string', description: 'Short name of the model, e.g. "dragon"' },
             picture: { type: 'number', description: 'The number of a picture in this chat to make the model from' },
+            ...(o.references && { reference: { type: 'number', description: 'Instead of picture: the number of a found reference picture (on the card in this chat) the model must look like' } }),
             views: {
               type: 'object',
               description: 'Optional: pictures of the SAME thing from its sides (picture numbers); front is needed. Each is checked: a picture that is not that side is left out',
@@ -241,7 +244,7 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
             show_sides_first: { type: 'boolean', description: 'With figure: only make and check the sides, show them, and stop so the user can say yes' },
             use_sides: { type: 'boolean', description: 'Build from the sides made earlier for this name (after the user approved them)' },
             height_mm: { type: 'number', description: 'Height of the printed model in mm (default 100)' },
-            quality: { type: 'string', enum: ['draft', 'good'], description: 'draft: quicker; good: more detail, slower (default: draft for a new model, good for an improvement)' },
+            quality: { type: 'string', enum: ['draft', 'good'], description: 'draft: quicker; good: more detail, slower (default: good for a figure or an improvement, draft for another new model)' },
             change_of: { type: 'string', description: 'Optional: the name of an earlier model in this chat that this one improves' },
             change: { type: 'string', description: 'With change_of: what to change, e.g. "give it longer ears"' },
           },
@@ -342,6 +345,16 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
         source = read(p.path);
         sourceFrom = `picture ${p.n}`;
       }
+      // R199: a found reference picture: the named one, or the first the user ticked (never one nobody chose).
+      if (!source && !changeOf) {
+        const found = o.references?.(a.reference, typeof a.reference !== 'number');
+        const pic = found?.pics[0];
+        if (typeof a.reference === 'number' && !pic) return { text: `There is no reference picture ${a.reference} in this chat.`, failed: true };
+        if (pic) {
+          source = { data: pic.data, ext: pic.ext };
+          sourceFrom = `reference picture ${pic.n} of ${found.subject}`;
+        }
+      }
       const oldSource = prev ? readOwn(prev.picture) : undefined;
       if (!source && changeOf && oldSource) {
         source = oldSource;
@@ -441,7 +454,7 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
         }
       }
       if (!sideNote && Object.keys(leftOut).length) sideNote = `Left out as sides: ${Object.entries(leftOut).map(([s, why]) => `${s} (${why})`).join('; ')}.`;
-      const quality: Mesh3dQuality = a.quality === 'good' || a.quality === 'draft' ? a.quality : changeOf ? 'good' : 'draft';
+      const quality: Mesh3dQuality = a.quality === 'good' || a.quality === 'draft' ? a.quality : changeOf || figure ? 'good' : 'draft';
       const asked = clampHeight(a.height_mm);
       const heightMm = asked ?? prev?.heightMm ?? DEFAULT_HEIGHT_MM;
       const heightAssumed = !asked && (prev ? !!prev.heightAssumed : true);

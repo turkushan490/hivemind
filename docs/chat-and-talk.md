@@ -132,3 +132,7 @@ Every saved canvas is a chat model on the [OpenAI-compatible API](api.md). Send 
 1. On the **Workflow** page, click **New ▾ → Voice → Voice assistant** and save it.
 2. Open **Use**, pick it, press 🎤 and say *"What's a quick dinner with potatoes?"*.
 3. The answer appears and is read aloud.
+
+### Reference pictures
+
+When the AI looks for reference pictures you see them as a numbered card. Tap the right ones and press **Use these**, or **None are right** to look for others. For a 3D model the AI first asks which ones are right, lists the details they show, and after every build compares the model with them and names what is missing.

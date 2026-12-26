@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { Loading } from '../components/Motion';
 
 /** One timer (GET /api/timers). */
 interface TimerRow {
@@ -54,7 +55,7 @@ export function TimersPanel({ active, onOpen }: { active: boolean; onOpen: (sect
         <h3 className="font-semibold">⏰ Timers</h3>
         <p className="text-xs text-slate-400">Everything HiveMind does by itself at set times, in one place (server time). Click a timer to go to where it is set.</p>
         {err && <p className="text-sm text-red-300">{err}</p>}
-        {!rows && !err && <p className="text-sm text-slate-400">Loading…</p>}
+        {!rows && !err && <Loading className="text-sm text-slate-400" />}
       </div>
       {rows &&
         GROUPS.map(([kind, title]) => {

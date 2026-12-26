@@ -1,5 +1,6 @@
 import type { StatsReport } from '@hivemind/shared';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { CountUp } from '../components/Motion';
 import { api } from '../api';
 import { useStored } from '../stored';
 
@@ -62,10 +63,17 @@ function Report({ r }: { r: StatsReport }) {
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Tile label="Cost" value={usd(t.cost)} note={t.unpricedCalls ? `${t.unpricedCalls} call${t.unpricedCalls > 1 ? 's' : ''} with unknown price` : 'free models count as $0'} />
-        <Tile label="Tokens in / out" value={`${num(t.inputTokens)} / ${num(t.outputTokens)}`} />
-        <Tile label="Runs" value={num(t.runs)} />
-        <Tile label="Model calls" value={num(t.calls)} />
+        <Tile label="Cost" value={<CountUp value={t.cost} format={usd} />} note={t.unpricedCalls ? `${t.unpricedCalls} call${t.unpricedCalls > 1 ? 's' : ''} with unknown price` : 'free models count as $0'} />
+        <Tile
+          label="Tokens in / out"
+          value={
+            <>
+              <CountUp value={t.inputTokens} format={(v) => num(Math.round(v))} /> / <CountUp value={t.outputTokens} format={(v) => num(Math.round(v))} />
+            </>
+          }
+        />
+        <Tile label="Runs" value={<CountUp value={t.runs} format={(v) => num(Math.round(v))} />} />
+        <Tile label="Model calls" value={<CountUp value={t.calls} format={(v) => num(Math.round(v))} />} />
       </div>
 
       <section className="card space-y-2">
@@ -174,7 +182,7 @@ function Report({ r }: { r: StatsReport }) {
   );
 }
 
-const Tile = ({ label, value, note }: { label: string; value: string; note?: string }) => (
+const Tile = ({ label, value, note }: { label: string; value: ReactNode; note?: string }) => (
   <div className="card space-y-1">
     <div className="text-xs font-semibold tracking-wider text-slate-500 uppercase">{label}</div>
     <div className="text-2xl font-semibold tabular-nums">{value}</div>
@@ -202,7 +210,7 @@ function BarTable({ rows, heads, empty }: { rows: { key: string; label: string; 
           <tr key={r.key} className="border-t border-[#30363d]">
             <td className="py-1.5" title={r.title ?? r.label}>
               <div className="truncate">{r.label}</div>
-              <div className="mt-1 h-1.5 rounded-full" style={{ width: `${Math.max(2, (r.value / max) * 100)}%`, background: BAR }} />
+              <div className="hm-bar-in mt-1 h-1.5 rounded-full" style={{ width: `${Math.max(2, (r.value / max) * 100)}%`, background: BAR }} />
             </td>
             {r.cells.map((c, i) => (
               <td key={i} className="py-1.5 pl-3 text-right align-top tabular-nums">

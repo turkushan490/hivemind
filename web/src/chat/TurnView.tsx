@@ -3,7 +3,9 @@ import { CHAT_MODES, fmtDuration, pictureGallery, ratingOf, tidyMarkdown } from 
 import { GalleryCard, type OnVote, type Votes } from './GalleryCard';
 import { SkillCard } from './SkillCard';
 import { RateAnswer, type OnRate } from './RateAnswer';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { bubbleOf, useEnterOnce } from '../components/enterOnce';
+import { Working } from '../components/Motion';
 import { AnswerView, fileUrl, rawFile } from '../components/AnswerView';
 import { TimingSummary, useNow } from './Timing';
 import { LinkText } from '../components/LinkText';
@@ -219,6 +221,7 @@ function Thinking({ text, live }: { text: string; live?: boolean }) {
     <div className="rounded-md border border-[#30363d] bg-[#0d1117]/60 text-xs">
       <button className="w-full px-2 py-1 text-left text-slate-400 hover:text-slate-200" onClick={() => setOpen((o) => !o)}>
         {open ? '▾' : '▸'} Thinking{live ? '…' : ''} <span className="text-slate-600">({text.length} chars)</span>
+        {live && <span className="hm-orb ml-1.5 align-middle" aria-hidden />}
       </button>
       {open && <pre className="max-h-64 overflow-auto whitespace-pre-wrap px-2 pb-2 text-slate-400">{text}</pre>}
     </div>
@@ -358,6 +361,9 @@ export function TurnView({
   const [showPrompts, setShowPrompts] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const [fullModel, setFullModel] = useState(false);
+  // R198: a turn slides in once when it arrives (its chat bubble, when it has one); never again on a re-render.
+  const root = useRef<HTMLDivElement>(null);
+  useEnterOnce(root, 'turn', bubbleOf);
   const copy = () => {
     void navigator.clipboard?.writeText([s.text, s.closing].filter(Boolean).join('\n\n')).then(() => {
       setCopied(true);
@@ -365,7 +371,7 @@ export function TurnView({
     });
   };
   return (
-    <div className="space-y-2">
+    <div ref={root} className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         {s.model && (
           <span
@@ -402,7 +408,7 @@ export function TurnView({
           ))}
         </div>
       )}
-      {s.text ? <AnswerView text={s.text} compact live={!!live && !s.done} /> : live && !s.error && <span className="text-sm text-slate-500">…</span>}
+      {s.text ? <AnswerView text={s.text} compact live={!!live && !s.done} /> : live && !s.error && <Working />}
       {own && s.files.length > 0 && (
         <div className="flex flex-wrap gap-2" data-testid="made-files">
           {s.files.map((f) => (

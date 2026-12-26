@@ -186,7 +186,7 @@ export function AnswerView({ text, files = [], compact, live }: { text?: string;
           <pre className="max-h-[60vh] overflow-auto rounded-md bg-[#0d1117] p-3 text-xs text-slate-300">{html}</pre>
         </div>
       )}
-      {(!html || tab === 'answer') && text && <div className="hm-md" onClick={copyCode} dangerouslySetInnerHTML={{ __html: rendered }} />}
+      {(!html || tab === 'answer') && text && <div className={live ? 'hm-md hm-md-live' : 'hm-md'} onClick={copyCode} dangerouslySetInnerHTML={{ __html: rendered }} />}
       <FileChips files={files} onPreviewHtml={(h) => setFileHtml(h)} />
     </div>
   );

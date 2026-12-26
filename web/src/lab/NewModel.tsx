@@ -7,6 +7,7 @@ import { useStored } from '../stored';
 import { BuildAI } from './BuildAI';
 import { CompareModels } from './CompareModels';
 import type { LabFocus } from './LabPage';
+import { Loading } from '../components/Motion';
 
 /**
  * Lab → Build an AI (BuildAI.tsx) on top; below it the older one-dataset form (picture LoRAs, decision models),
@@ -250,7 +251,7 @@ export function NewModel({ active, providers, onDatasets, focus }: { active: boo
     } catch {}
   };
 
-  if (!info) return <div className="card text-sm text-slate-400">Loading…</div>;
+  if (!info) return <Loading className="card text-sm text-slate-400" />;
   const chosen: TrainBase | undefined = info.bases.find((b) => b.id === base);
   const dataset = datasets.find((d) => d.id === datasetId) ?? datasets.find((d) => d.items > 0) ?? datasets[0];
   const shownName = named ? name : `${(dataset?.name ?? 'my-model').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'my-model'}:${today()}`;

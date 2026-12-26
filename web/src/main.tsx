@@ -4,6 +4,19 @@ import { App } from './App';
 import { SharePage } from './pages/SharePage';
 import { reportProblem, toast } from './notify';
 import './app.css';
+import { applyLook } from './look';
+
+// R198: Look and motion (index.html already did this before the first paint; this covers pages served without it).
+applyLook();
+// R198: a picture that has loaded (or failed) is marked, so its tile stops the shimmer and pops in (New look CSS).
+for (const kind of ['load', 'error'])
+  document.addEventListener(
+    kind,
+    (e) => {
+      if (e.target instanceof HTMLImageElement) e.target.dataset.loaded = '1';
+    },
+    true,
+  );
 
 // Harmless browser notices that are not errors (the canvas resizing itself).
 const NOISE = /ResizeObserver loop/;

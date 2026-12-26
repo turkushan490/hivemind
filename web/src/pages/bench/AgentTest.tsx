@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../api';
 import { niceName } from './calc';
 import { dateText } from './ui';
+import { Loading } from '../../components/Motion';
 
 export interface AgentTestState extends AgentEvalState {
   nightly: boolean;
@@ -118,7 +119,7 @@ export function AgentTest({ active, isAdmin }: { active: boolean; isAdmin: boole
       /* toast shown */
     }
   };
-  if (!st) return <div className="mx-auto max-w-6xl text-sm text-slate-500">Loading…</div>;
+  if (!st) return <Loading className="mx-auto max-w-6xl text-sm text-slate-500" />;
   const chosen = model || st.models[0] || '';
   const doneTries = Object.values(st.current?.tasks ?? {}).reduce((n, l) => n + l.length, 0);
   const forced = Object.entries(st.forced ?? {}).filter(([, c]) => c.talked > 0);

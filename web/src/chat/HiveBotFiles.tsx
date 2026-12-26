@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { fileUrl } from '../components/AnswerView';
 import { deleteHiveBotFile, listHiveBotFiles } from './hivebotChatApi';
 import { open3d, useChatCards, view3dFormat } from './model3dView';
+import { Loading } from '../components/Motion';
 
 const size = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
@@ -19,7 +20,7 @@ export function HiveBotFiles({ chatId, refresh = 0, onPicture }: { chatId: strin
   useEffect(() => {
     load();
   }, [load, refresh]);
-  if (!files) return <p className="text-xs text-slate-500">Loading…</p>;
+  if (!files) return <Loading className="text-xs text-slate-500" />;
   if (!files.length) return <p className="text-xs text-slate-500">Pictures, 3D models and files of this talk are kept here until the chat is deleted.</p>;
   const remove = async (f: ChatFolderEntry) => {
     if (!confirm(`Delete "${f.name}" from this HiveBot chat? Copies in projects stay.`)) return;

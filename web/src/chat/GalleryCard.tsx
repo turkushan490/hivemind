@@ -157,7 +157,7 @@ export function GalleryCard({ gallery, onOpenImage, votes, onVote }: { gallery: 
       )}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
         {gallery.rows.map((r) => (
-          <div key={r.n} className="overflow-hidden rounded-md border border-[#30363d] bg-black" data-testid="gallery-row">
+          <div key={r.n} className="hm-tile overflow-hidden rounded-md border border-[#30363d] bg-black" data-testid="gallery-row">
             <button className="group relative block w-full" onClick={() => onOpenImage?.(r.path)} title={r.name}>
               {/* R143: the whole picture (object-contain): a wide 1216×832 picture lost its sides in a 3:4 crop, so a face looked cut off. */}
               <img src={fileUrl(r.path)} alt={`#${r.n}`} loading="lazy" className="aspect-square w-full object-contain transition group-hover:opacity-90" />

@@ -4,6 +4,7 @@ import { fileUrl, setFileRoute } from '../components/AnswerView';
 import type { StoredMessage } from '../chat/chatApi';
 import { openSharedChat, sendSharedPrompt, ShareGone, sharedFileUrl, type SharedChat } from '../chat/shareApi';
 import { TurnView } from '../chat/TurnView';
+import { Loading } from '../components/Motion';
 
 const MAX_PICTURES = 4;
 
@@ -110,7 +111,7 @@ export function SharePage({ token }: { token: string }) {
         <p className="mt-1 text-sm text-slate-500">Ask the person who shared it for a new link.</p>
       </div>
     );
-  if (!chat) return <div className="mt-24 text-center text-sm text-slate-500">Loading…</div>;
+  if (!chat) return <Loading className="mt-24 text-center text-sm text-slate-500" />;
 
   const canPrompt = chat.kind === 'prompt';
   const busy = !!live || chat.busy;

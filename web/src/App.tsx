@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { api } from './api';
 import { MemoryButton } from './components/MemoryButton';
 import { Toasts } from './components/Toasts';
@@ -229,10 +229,10 @@ export function App() {
       {banner}
       {/* Every tab has the same full-width frame, so nothing jumps when you switch. */}
       {/* Phone: room for the bottom bar (its height + the safe area) under every page, so nothing sits under it. */}
-      <div className={`mx-auto max-w-none p-2 sm:p-4 ${phone ? 'hm-phone-page' : ''}`}>
-        <header className="mb-3 flex flex-nowrap items-center gap-2 sm:mb-4 sm:gap-3">
-          <img src="/icon.svg" className="h-7 w-7 shrink-0 sm:h-8 sm:w-8" alt="" />
-          <h1 className="shrink-0 text-lg font-semibold sm:text-xl">HiveMind</h1>
+      <div className={`hm-frame mx-auto max-w-none p-2 sm:p-4 ${phone ? 'hm-phone-page' : ''}`}>
+        <header className="hm-header mb-3 flex flex-nowrap items-center gap-2 sm:mb-4 sm:gap-3">
+          <img src="/icon.svg" className="hm-logo h-7 w-7 shrink-0 sm:h-8 sm:w-8" alt="" />
+          <h1 className="hm-brand shrink-0 text-lg font-semibold sm:text-xl">HiveMind</h1>
           {build &&
             // A clean release (e.g. 1.0.0) shows just its version; a rolling build (1.0.0-dev.N) is marked "Beta".
             (build.release.includes('-') || build.release === 'dev' ? (
@@ -261,16 +261,25 @@ export function App() {
                 </div>
               </div>
               {(shownTabs ?? navTabs).filter(allowed).map((t) => (
-                <a key={t} href={`?tab=${t}`} onClick={(e) => switchTo(e, t)} className={`${TAB_CLASS} ${tab === t ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`}>
+                <a
+                  key={t}
+                  href={`?tab=${t}`}
+                  onClick={(e) => switchTo(e, t)}
+                  aria-current={tab === t ? 'page' : undefined}
+                  data-tab={t}
+                  className={`hm-tab ${TAB_CLASS} ${tab === t ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`}
+                >
                   {TABS[t]}
                   <Badge t={t} unseen={unseen} waiting={waiting} />
                 </a>
               ))}
+              {/* R198: the marker under the active tab (New look); it slides when the tab changes. */}
+              <TabMarker nav={navRef} tab={tab} deps={`${(shownTabs ?? navTabs).join()}|${unseen}|${waiting}`} />
               {shownTabs && shownTabs.length < navTabs.length && (
                 <div ref={moreRef} className="relative shrink-0">
                   <button
                     type="button"
-                    className={`${TAB_CLASS} ${navMore ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`}
+                    className={`hm-tab ${TAB_CLASS} ${navMore ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`}
                     aria-haspopup="menu"
                     aria-expanded={navMore}
                     onClick={() => setNavMore((o) => !o)}
@@ -335,77 +344,77 @@ export function App() {
         </header>
         {tab === 'map' && (
           // R63: on a phone the map ends above the bottom bar (its controls were half under it).
-          <div className={phone ? 'h-[calc(100dvh-3.5rem-var(--hm-bar))]' : 'h-[calc(100vh-3.5rem)]'}>
+          <div className={`hm-pane ${phone ? 'h-[calc(100dvh-3.5rem-var(--hm-bar))]' : 'h-[calc(100vh-3.5rem)]'}`}>
             <MapView />
           </div>
         )}
         {opened.has('use') && (
-          <div hidden={tab !== 'use'}>
+          <div className="hm-pane" hidden={tab !== 'use'}>
             <UsePage active={tab === 'use'} viewer={me.role === 'viewer'} onProblem={() => setUnseen((n) => n + 1)} onBuild={() => setTab('canvas')} />
           </div>
         )}
         {opened.has('chat') && (
-          <div hidden={tab !== 'chat'}>
+          <div className="hm-pane" hidden={tab !== 'chat'}>
             <ChatPage active={tab === 'chat'} />
           </div>
         )}
         {opened.has('canvas') && (
-          <div hidden={tab !== 'canvas'}>
+          <div className="hm-pane" hidden={tab !== 'canvas'}>
             <CanvasPage active={tab === 'canvas'} onProblem={() => setUnseen((n) => n + 1)} followRequest={followRequest} />
           </div>
         )}
         {opened.has('projects') && (
-          <div hidden={tab !== 'projects'}>
+          <div className="hm-pane" hidden={tab !== 'projects'}>
             <ProjectsPage active={tab === 'projects'} />
           </div>
         )}
         {opened.has('skills') && (
-          <div hidden={tab !== 'skills'}>
+          <div className="hm-pane" hidden={tab !== 'skills'}>
             <SkillsPanel isAdmin={me.role === 'admin'} active={tab === 'skills'} />
           </div>
         )}
         {opened.has('files') && (
-          <div hidden={tab !== 'files'}>
+          <div className="hm-pane" hidden={tab !== 'files'}>
             <FilesPage isAdmin={me.role === 'admin'} active={tab === 'files'} />
           </div>
         )}
         {opened.has('memory') && (
-          <div hidden={tab !== 'memory'}>
+          <div className="hm-pane" hidden={tab !== 'memory'}>
             <MemoryPage active={tab === 'memory'} />
           </div>
         )}
         {opened.has('machines') && (
-          <div hidden={tab !== 'machines'}>
+          <div className="hm-pane" hidden={tab !== 'machines'}>
             <MachinesPage active={tab === 'machines'} />
           </div>
         )}
         {opened.has('run') && (
-          <div hidden={tab !== 'run'}>
+          <div className="hm-pane" hidden={tab !== 'run'}>
             <RunPage active={tab === 'run'} onProblem={() => setUnseen((n) => n + 1)} />
           </div>
         )}
         {opened.has('stats') && (
-          <div hidden={tab !== 'stats'}>
+          <div className="hm-pane" hidden={tab !== 'stats'}>
             <Stats active={tab === 'stats'} isAdmin={me.role === 'admin'} />
           </div>
         )}
         {opened.has('lab') && (
-          <div hidden={tab !== 'lab'}>
+          <div className="hm-pane" hidden={tab !== 'lab'}>
             <LabPage active={tab === 'lab'} />
           </div>
         )}
         {opened.has('hivebot') && (
-          <div hidden={tab !== 'hivebot'}>
+          <div className="hm-pane" hidden={tab !== 'hivebot'}>
             <HiveBotPage active={tab === 'hivebot'} openRequest={hivebotOpen} />
           </div>
         )}
         {opened.has('modelbench') && (
-          <div hidden={tab !== 'modelbench'}>
+          <div className="hm-pane" hidden={tab !== 'modelbench'}>
             <ModelBenchPage active={tab === 'modelbench'} isAdmin={me.role === 'admin'} />
           </div>
         )}
         {opened.has('activity') && (
-          <div hidden={tab !== 'activity'}>
+          <div className="hm-pane" hidden={tab !== 'activity'}>
             <ActivityPage
               active={tab === 'activity'}
               isAdmin={me.role === 'admin'}
@@ -439,22 +448,22 @@ export function App() {
           </div>
         )}
         {opened.has('settings') && (
-          <div hidden={tab !== 'settings'}>
+          <div className="hm-pane" hidden={tab !== 'settings'}>
             <Settings role={me.role} meId={me.id} active={tab === 'settings'} onWizard={() => setWizard(true)} />
           </div>
         )}
         {opened.has('shares') && (
-          <div hidden={tab !== 'shares'}>
+          <div className="hm-pane" hidden={tab !== 'shares'}>
             <SharedLinks active={tab === 'shares'} />
           </div>
         )}
         {opened.has('vault') && (
-          <div hidden={tab !== 'vault'}>
+          <div className="hm-pane" hidden={tab !== 'vault'}>
             <VaultPage active={tab === 'vault'} />
           </div>
         )}
         {opened.has('problems') && (
-          <div hidden={tab !== 'problems'}>
+          <div className="hm-pane" hidden={tab !== 'problems'}>
             <Problems active={tab === 'problems'} onSeen={() => setUnseen(0)} />
           </div>
         )}
@@ -463,7 +472,7 @@ export function App() {
         <>
           {more && <div className="fixed inset-0 z-40 bg-black/50" onClick={() => setMore(false)} />}
           {more && (
-            <div className="fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-50 mx-2 grid max-h-[75vh] grid-cols-2 gap-2 overflow-y-auto rounded-xl border border-[#30363d] bg-[#161b22] p-3 shadow-2xl">
+            <div className="hm-sheet fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-50 mx-2 grid max-h-[75vh] grid-cols-2 gap-2 overflow-y-auto rounded-xl border border-[#30363d] bg-[#161b22] p-3 shadow-2xl">
               {(Object.keys(TABS) as Tab[])
                 .filter((t) => allowed(t) && !PHONE_TABS.includes(t))
                 .map((t) => (
@@ -490,10 +499,11 @@ export function App() {
               </div>
             </div>
           )}
-          <nav className="fixed inset-x-0 bottom-0 z-50 flex border-t border-[#30363d] bg-[#0d1117]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur">
+          <nav className="hm-phonebar fixed inset-x-0 bottom-0 z-50 flex border-t border-[#30363d] bg-[#0d1117]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur">
             {PHONE_TABS.filter(allowed).map((t) => (
               <button
                 key={t}
+                aria-current={tab === t ? 'page' : undefined}
                 onClick={() => {
                   setTab(t);
                   setMore(false);
@@ -528,6 +538,36 @@ export function App() {
       <Toasts />
     </>
   );
+}
+
+/**
+ * R198: the lit bar under the active top tab (shown in the New look only). A 1 px wide bar, moved and stretched with
+ * transform, so changing tabs slides it without any layout work. Re-measured when the row changes size.
+ */
+function TabMarker({ nav, tab, deps }: { nav: RefObject<HTMLElement | null>; tab: string; deps: string }) {
+  const bar = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const row = nav.current;
+    const el = bar.current;
+    if (!row || !el) return;
+    const place = () => {
+      const a = row.querySelector<HTMLElement>(`[data-tab="${tab}"]`);
+      if (!a) {
+        el.removeAttribute('data-ready');
+        return;
+      }
+      const inset = 8;
+      const w = Math.max(4, a.offsetWidth - inset * 2);
+      el.style.transform = `translateX(${a.offsetLeft + inset}px) scaleX(${w})`;
+      // The first placement jumps; later ones slide (the CSS transition is only on with data-ready).
+      if (!el.hasAttribute('data-ready')) requestAnimationFrame(() => el.setAttribute('data-ready', ''));
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(row);
+    return () => ro.disconnect();
+  }, [nav, tab, deps]);
+  return <span ref={bar} className="hm-tabmark" aria-hidden />;
 }
 
 const TAB_CLASS = 'flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm whitespace-nowrap 2xl:px-3';

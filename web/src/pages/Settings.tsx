@@ -17,6 +17,7 @@ import { Access } from './Access';
 import { GithubPanel } from './GithubSkills';
 import { LogFilePanel } from './LogFile';
 import { TimersPanel } from './Timers';
+import { LookPanel } from '../components/LookPanel';
 
 type Role = 'admin' | 'user' | 'viewer';
 
@@ -24,6 +25,7 @@ const SECTIONS = {
   providers: 'AI providers',
   models: 'Models',
   chat: 'Chat',
+  look: 'Look and motion',
   colibri: 'Colibri',
   robots: 'Robots & installers',
   builder: 'Builder AI',
@@ -49,7 +51,7 @@ const SECTIONS = {
 type Section = keyof typeof SECTIONS;
 
 /** Viewers only get their API tokens; users everything but Users and Access. */
-const shown = (role: Role, s: Section) => (role === 'viewer' ? s === 'tokens' || s === 'api' : (s !== 'users' && s !== 'access' && s !== 'colibri' && s !== 'robots' && s !== 'nightwork' && s !== 'logs') || role === 'admin');
+const shown = (role: Role, s: Section) => (role === 'viewer' ? s === 'tokens' || s === 'api' || s === 'look' : (s !== 'users' && s !== 'access' && s !== 'colibri' && s !== 'robots' && s !== 'nightwork' && s !== 'logs') || role === 'admin');
 
 export function Settings({ role, meId, active, onWizard }: { role: Role; meId: string; active: boolean; onWizard: () => void }) {
   const [stored, setSection] = useStored<Section>('settings.section', 'providers');
@@ -81,7 +83,8 @@ export function Settings({ role, meId, active, onWizard }: { role: Role; meId: s
                 setSection(s);
                 setList(false);
               }}
-              className={`shrink-0 rounded-md px-3 text-left text-sm ${phone ? 'min-h-11 border border-[#30363d]' : 'py-2'} ${section === s ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`}
+              aria-current={section === s && !(phone && list) ? 'page' : undefined}
+              className={`hm-side-item shrink-0 rounded-md px-3 text-left text-sm ${phone ? 'min-h-11 border border-[#30363d]' : 'py-2'} ${section === s ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`}
             >
               {SECTIONS[s]}
             </button>
@@ -93,6 +96,7 @@ export function Settings({ role, meId, active, onWizard }: { role: Role; meId: s
         {panel('unlock', <UnlockPinPanel />)}
         {panel('models', <Models active={active && section === 'models'} isAdmin={isAdmin} />)}
         {panel('chat', <ChatSettingsPanel active={active && section === 'chat'} />)}
+        {panel('look', <LookPanel />)}
         {panel('colibri', <ColibriPanel active={active && section === 'colibri'} />)}
         {panel('robots', <RobotsPanel active={active && section === 'robots'} />)}
         {panel('builder', <BuilderSettings active={active && section === 'builder'} onWizard={onWizard} />)}

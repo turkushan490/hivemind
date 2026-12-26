@@ -62,6 +62,13 @@ The data folder: `/data` (Docker), `/mnt/user/appdata/hivemind` (Unraid default)
 **I lost `SECRET_KEY` / `secret.key`.**
 The stored provider keys can't be decrypted. Paste them again in **Settings → AI providers**.
 
+## Look
+
+**The app moves too much / I want the old look back.**
+**Settings → Look and motion** (saved per browser). Look: **New** (depth, soft light, small animations) or **Classic** (the flat look from before, unchanged). Motion: **Full**, **Calm** (short fades only, nothing that keeps moving in the background) or **Off**. When your system asks for less motion, Motion starts at Off.
+
+What moves in the New look: a chat message slides in once when it arrives (not when you open a chat or scroll back), a turning aura while it works, a soft caret at the end of streaming text, a light on a running tool, ticks that pop in, pictures that come in from a shimmer, a glowing message box, a "↓" button when you have scrolled up, a marker that slides under the active tab, count-ups on Stats, and shimmer lines instead of "Loading…". Nothing decorative moves while the page is idle.
+
 ## Still stuck?
 
 Open an [issue](https://github.com/turkushan490/hivemind/issues) with what you did, what you expected and the error from **Problems**.

@@ -9,6 +9,7 @@ import { toast } from '../notify';
 import { isSkillFile, saveFileAsSkill, SKILLS_LINK } from './skillSave';
 import { open3d, useChatCards, view3dFormat } from './model3dView';
 import { chatFilesToProject,deleteChatFolderFile, loadChatFolder, sizeLabel, toProjectToast, type ChatFolder } from './chatFolder';
+import { Loading } from '../components/Motion';
 
 export function ChatFilesPanel({ chatId, refresh = 0, onPicture, initial, unlocked = false }: { chatId: string; refresh?: number; onPicture?: (path: string) => void; initial?: ChatFolder; unlocked?: boolean }) {
   // R89: skill-like files saved into HiveMind's skills (path → the new skill's name).
@@ -61,7 +62,7 @@ export function ChatFilesPanel({ chatId, refresh = 0, onPicture, initial, unlock
       .catch(() => setProjects([]));
   }, [picked.size, projects, project]);
 
-  if (!folder) return <p className="text-xs text-slate-500">Loading…</p>;
+  if (!folder) return <Loading className="text-xs text-slate-500" />;
   if (!folder.files.length) return <p className="text-xs text-slate-500">Files added to this chat and pictures it makes are kept here until the chat is deleted for good.</p>;
 
   const toggle = (path: string) =>

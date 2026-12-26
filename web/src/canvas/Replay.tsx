@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
 import type { useReplay } from '../run/replay';
+import { Loading } from '../components/Motion';
 
 /** sqlite's datetime('now') is UTC without a zone marker. */
 const parseDb = (s?: string) => (s ? Date.parse(s.replace(' ', 'T') + 'Z') : NaN);
@@ -73,7 +74,7 @@ export function History({ onPick, onClose }: { onPick: (id: string) => void; onC
         )}
       </div>
       <div className="max-h-[60vh] overflow-y-auto p-1">
-        {runs === null && <p className="p-3 text-sm text-slate-400">Loading…</p>}
+        {runs === null && <Loading className="p-3 text-sm text-slate-400" />}
         {runs?.length === 0 && <p className="p-3 text-sm text-slate-400">No runs yet. Press Run on a workflow first.</p>}
         {runs?.map((r) => {
           const started = parseDb(r.startedAt);

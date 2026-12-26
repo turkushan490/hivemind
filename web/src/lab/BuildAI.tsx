@@ -4,6 +4,7 @@ import { Select } from '../components/Select';
 import { toast } from '../notify';
 import { useStored } from '../stored';
 import { useUnlock } from '../unlock';
+import { Loading } from '../components/Motion';
 
 /**
  * R100: Lab → Build an AI. 1) any model on this server, with an honest "fits / needs a bigger GPU"; 2) the data:
@@ -188,7 +189,7 @@ export function BuildAI({ active, onStarted, focus }: { active: boolean; onStart
     }
   };
 
-  if (!models || !sources) return <div className="card text-sm text-slate-400">Loading…</div>;
+  if (!models || !sources) return <Loading className="card text-sm text-slate-400" />;
   const steps = preview ? Math.ceil(preview.examples / 4) * epochs : 0;
   const blocked = !chosen
     ? 'Pick a model (step 1)'

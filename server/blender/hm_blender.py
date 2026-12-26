@@ -1910,7 +1910,7 @@ CREATURE_POSES = ('ready', 'down', 'forward', 'up', 'out')
 def creature(name='body', height=100, color='grey', belly_color=None, head=0.28, head_width=1.0, neck=0.03, shoulders=0.40, belly=0.46,
              depth=0.85, legs=0.24, leg_thick=0.20, feet=0.22, arms=0.34, arm_thick=0.12, pose='ready', tail=0.0, tail_thick=0.17, tail_up=0.25,
              snout=0.0, snout_width=0.62, mouth=True, ears=0.0, ear_width=0.5, ear_out=0.6, ear_color=None, horn=0.0, horns=0.0, horn_color='cream',
-             spikes=0, spike_size=0.08, spike_color=None, belly_plates=0, claws=3, toes=3, claw_size=0.05, claw_color='white',
+             spikes=0, spike_size=0.08, spike_color=None, belly_plates=0, claws=3, toes=3, claw_size=0.05, claw_color='white', toe_size=0.0, stance=1.0, teeth=0,
              eyes=0.045, eye_color='white', pupil='black', angry=True, lean=0.0):
     """A whole standing figure (monster, animal on two legs, character) with every part joined. Sizes are shares of height."""
     H = num(height, 'height')
@@ -1987,6 +1987,16 @@ def creature(name='body', height=100, color='grey', belly_color=None, head=0.28,
         line = limb(f'{name}_mouth', pts, [hd * 0.018, hd * 0.03, hd * 0.034, hd * 0.034, hd * 0.034, hd * 0.03, hd * 0.018], '#2a1a24')
         line['hm_groove'] = 1
         put('mouth', line)
+        # Fangs along the lower lip, pointing up out of the mouth line.
+        nt_ = int(lim(teeth, 0, 12, 'teeth'))
+        if nt_:
+            row = []
+            size = hd * 0.13
+            for q in resample(pts[1:-1], nt_):
+                back = Vector((q.x - 0, q.y - (hc.y if face is skull else (lo.y + hi.y) / 2), 0)).normalized()
+                base_ = q - back * size * 0.10 - Vector((0, 0, size * 0.50))
+                row.append(cone(f'{name}_tooth', base_, base_ + Vector((0, 0, size)) + back * size * 0.12, size * 0.26, 0, 'white'))
+            put('teeth', row)
     if num(ears, 'ears') > 0:
         el = lim(ears, 0.02, 0.6, 'ears') * H
         ew = el * lim(ear_width, 0.15, 1.2, 'ear_width')
@@ -2038,17 +2048,20 @@ def creature(name='body', height=100, color='grey', belly_color=None, head=0.28,
         put('claws', globals()['claws'](f'{name}_claw', h + way * at_ * 0.70, way, claws, cs + at_ * 0.2, max(cs * 0.27, at_ * 0.13), 30, claw_color, curl=30))
     # Legs: a big thigh that starts in the hips, the foot flat on the ground.
     lr = lt / 2
+    wide = lim(stance, 0.8, 1.8, 'stance')
     lx = max(be * 0.30, lr * 1.02)
-    put('legs', limb(f'{name}_leg', [(lx * 0.86, lt * 0.05, hip + lg * 0.16), (lx * 1.12, -lt * 0.18, lg * 0.55), (lx * 1.10, lt * 0.02, max(ft * 0.16, lg * 0.16, lr * 0.80))], [lr * 1.16, lr * 1.02, lr * 0.74], skin, both=True))
+    fx = lx * wide
+    put('legs', limb(f'{name}_leg', [(lx * 0.86, lt * 0.05, hip + lg * 0.16), (lx * 1.12 + (fx - lx) * 0.75, -lt * (0.18 + 0.35 * max(0, wide - 1)), lg * 0.55), (fx * 1.10, lt * 0.02, max(ft * 0.16, lg * 0.16, lr * 0.80))], [lr * 1.16, lr * 1.02, lr * 0.74], skin, both=True))
     fw = max(ft * 0.72, lt * 0.8)
-    foot = loft(f'{name}_foot', [(0, fw * 0.96, ft, lx * 1.12, -ft * 0.20), (ft * 0.12, fw, ft * 1.03, lx * 1.12, -ft * 0.20), (ft * 0.28, fw * 0.86, ft * 0.8, lx * 1.12, -ft * 0.13), (ft * 0.42, fw * 0.56, ft * 0.46, lx * 1.11, -ft * 0.02)], skin)
+    foot = loft(f'{name}_foot', [(0, fw * 0.96, ft, fx * 1.12, -ft * 0.20), (ft * 0.12, fw, ft * 1.03, fx * 1.12, -ft * 0.20), (ft * 0.28, fw * 0.86, ft * 0.8, fx * 1.12, -ft * 0.13), (ft * 0.42, fw * 0.56, ft * 0.46, fx * 1.11, -ft * 0.02)], skin)
     put('feet', [foot, mirror(foot)])
     if num(toes, 'toes') > 0:
         n = int(lim(toes, 1, 5, 'toes'))
         ts = []
+        cs = lim(toe_size, 0.005, 0.25, 'toe_size') * H if num(toe_size, 'toe_size') > 0 else cs
         for i in range(n):
             k = (i - (n - 1) / 2) / max(1, (n - 1) / 2) if n > 1 else 0
-            p = Vector((lx * 1.12 + k * fw * 0.31, -ft * (0.66 - 0.09 * abs(k)), cs * 0.42))
+            p = Vector((fx * 1.12 + k * fw * 0.31, -ft * (0.66 - 0.09 * abs(k)), cs * 0.42))
             ts.append(limb(f'{name}_toe', [p, p + Vector((k * cs * 0.15, -cs * 0.55, cs * 0.06)), p + Vector((k * cs * 0.25, -cs * 1.0, -cs * 0.16))], [cs * 0.36, cs * 0.29, 0.02], claw_color))
         put('toes', ts + [mirror(t) for t in ts])
     tl = lim(tail, 0, 1.2, 'tail') * H

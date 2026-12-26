@@ -384,11 +384,16 @@ export function applyEdits(script: string, edits: unknown): { ok: true; script: 
 
 /** The part names of a script (the names on the left of =, helpers with _ left out), for the viewer. */
 /** A body put together by hand: a head and at least two of torso, arms, legs, each its own ball, limb or loft. */
+export const blockBody = (parts: unknown): boolean =>
+  Array.isArray(parts) && bodyWords(parts.map((p) => String((p as { name?: unknown } | null)?.name ?? '').toLowerCase().replace(/[^a-z]+/g, '_')));
+const bodyWords = (made: readonly string[]) => {
+  const has = (re: RegExp) => made.some((n) => re.test(n));
+  return has(/head(?!er|band|phone)|skull/) && [/torso|body|chest|hips/, /(?:^|_)(?:left_|right_|l_|r_)?arms?(?:_|\d|$)/, /(?:^|_)(?:left_|right_|l_|r_)?(?:legs?|feet|foot|thighs?)(?:_|\d|$)/, /ears?(?:_|\d|$)|snout|muzzle|(?:^|_)tail/].filter(has).length >= 2;
+};
 export function looseBody(script: string): boolean {
   if (/\b(?:creature|open_file|earlier)\s*\(/.test(script)) return false;
   const made = [...script.matchAll(/^([A-Za-z]\w*)\s*=\s*(?:ball|limb|loft|profile|cylinder|box)\s*\(/gm)].map((m) => m[1].toLowerCase());
-  const has = (re: RegExp) => made.some((n) => re.test(n));
-  return has(/head|skull/) && [/torso|body|chest|hips/, /arm(?!our|or)/, /leg|thigh/].filter(has).length >= 2;
+  return bodyWords(made);
 }
 export const scriptParts = (script: string) => [...new Set([...script.matchAll(/^([A-Za-z]\w*)\s*=(?!=)/gm)].map((m) => m[1]))].slice(0, 40);
 
@@ -670,6 +675,14 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       /** R192: the same blocks for Sculta, only for a STEP file. */
       let stepScript = '';
       if (hasBlocks(a)) {
+        // "nidoking-blockout" was made of blocks: a stack of boxes, past the check on scripts.
+        if (blender && !toldBody && !changeOf && !o.marks && blockBody(a.parts)) {
+          toldBody = true;
+          return {
+            text: `NOT BUILT (this costs no try). Blocks are for technical things; a figure made of them is a stack of boxes. Leave "parts" out and send a "script" that starts with body = creature("${slug.replace(/-/g, '_')}", height=…, …): one line makes the whole joined body, you choose the proportions, colours, horn, ears, spikes, teeth, tail, stance and pose. Add only what is special with on(body.head, …) and end with blend("${slug.replace(/-/g, '_')}", body, …). Only when the user asked for a blocky or robot look: send your blocks again as they are.`,
+            failed: true,
+          };
+        }
         if (script.trim()) return blockFail('- Give EITHER "script" OR "parts" / "holes" / "cuts", not both.');
         const b = blocksToScript(a, { name: slug, measures: o.measures });
         if (!b.ok) return blockFail(b.text);

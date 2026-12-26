@@ -422,7 +422,8 @@ export function chatPresetTools(preset: string, text: string, skillWork = false)
     if (name === 'make_pictures' || name === 'find_references') return pictures;
     // R150: a LoRA asked for by name, or a "Download …" button, may install one in a Chat chat too.
     if (name === 'install_lora') return pictures || /\bloras?\b|^\s*download\b/i.test(text);
-    if (name === 'make_workflow') return workflow;
+    // R197: a workflow is building work like a project or pictures: offered with them, no need to say "workflow".
+    if (name === 'make_workflow') return workflow || project || pictures;
     // R89: a skill only when the message is about skills.
     if (name === 'create_skill' || name === 'update_skill' || name === 'try_skill' || name === 'read_skill' || name === 'save_skill') return skillWork || /\bskills?\b/i.test(text);
     return true;

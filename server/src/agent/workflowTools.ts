@@ -134,6 +134,41 @@ export function chatJobIds(ownerId: string, chatId: string, kind: 'chat' | 'hive
   ).map((r) => r.job_id);
 }
 
+// ---- R197: workflows the chat makes for itself ----------------------------------------------------------------------
+/** Limits on a workflow a chat makes, so it can't run away. */
+export const CHAT_WF_LIMITS = { maxBlocks: 25, maxItems: 30, makesPerTurn: 3, repairRounds: 1 };
+/** Blocks a chat-made workflow may not have: they start other workflows (or itself) or change models. */
+const NOT_IN_CHAT_WORKFLOWS = new Set(['runWorkflow', 'callWorkflow', 'workflow', 'train', 'deploy']);
+
+/** What is wrong with a workflow a chat made (empty = fine): size, blocks that start workflows, the engine's own check. */
+export async function chatGraphProblems(graph: CanvasGraph, limits = CHAT_WF_LIMITS): Promise<string[]> {
+  const out: string[] = [];
+  if (graph.nodes.length > limits.maxBlocks) out.push(`it has ${graph.nodes.length} blocks; at most ${limits.maxBlocks}`);
+  const banned = graph.nodes.filter((n) => NOT_IN_CHAT_WORKFLOWS.has(n.type));
+  if (banned.length) out.push(`leave out ${banned.map((n) => `${n.label || n.id} (${n.type})`).join(', ')}: a workflow made in a chat may not start other workflows, train or deploy models`);
+  // A For each runs over at most maxItems items.
+  for (const n of graph.nodes) {
+    if (n.type !== 'foreach') continue;
+    const c = (n.config ?? (n.config = {})) as { maxItems?: number };
+    c.maxItems = Math.min(Number(c.maxItems) || limits.maxItems, limits.maxItems);
+  }
+  try {
+    const { validateGraph } = await import('../engine/graph.js');
+    validateGraph(graph);
+  } catch (e) {
+    out.push(e instanceof Error ? e.message : String(e));
+  }
+  return out;
+}
+
+/** The input for a run over a list: one item per line (a For each block splits it). */
+export const itemsInput = (items: string[]) =>
+  items
+    .map((s) => String(s).replace(/\s*\n\s*/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, CHAT_WF_LIMITS.maxItems)
+    .join('\n');
+
 export interface WorkflowToolDeps {
   /** Starts a saved workflow as a background job (the real one starts a run and a robot job). */
   startJob?(o: { user: User; row: WorkflowRow; question: string; vars: Record<string, string> }): Promise<{ jobId: string; runId: string }>;
@@ -155,10 +190,13 @@ export function workflowTools(
     now?: string;
     model?: string;
     designWorkflow?: (x: { ownerId: string; modelId: string; message: string; current?: CanvasGraph; signal: AbortSignal }) => Promise<WorkflowDesign>;
+    /** R197: the chat's title, kept with a workflow made in it. */
+    chatTitle?: string;
   },
   deps: WorkflowToolDeps = {},
 ): AgentTool[] {
   const { user } = o;
+  let makes = 0;
   // Hidden workflows: never in a HiveBot chat; in a normal chat only while the chat is unlocked and unlock mode is on.
   const sees = (r: Pick<WorkflowRow, 'id' | 'owner_id' | 'hidden'>) => canvasAllowed(user, r.id) && (!r.hidden || (o.kind === 'chat' && o.unlocked() && seesCanvas(user, r)));
   const rows = () =>
@@ -202,6 +240,59 @@ export function workflowTools(
   };
   const noJob = (v: unknown) => `No job "${String(v ?? '').slice(0, 60)}". workflow_status without a job lists the ones this chat started.`;
 
+  /**
+   * Runs a saved workflow as a background job of this chat: acting workflows are asked first, a short job answers here,
+   * a long one goes on by itself. Stop in the chat (the turn's signal) while it still runs here stops the job too.
+   */
+  const runRow = async (r: WorkflowRow, q: string, values: Record<string, string>, signal: AbortSignal, then = ''): Promise<Awaited<ReturnType<AgentTool['run']>>> => {
+    let question = q.trim() ? q.trim().slice(0, 20_000) : 'Go';
+    let vars = values;
+    const graph = JSON.parse(r.graph) as CanvasGraph;
+    const acts = actingBlocks(graph, inner, new Set([r.id]));
+    const key = `run:${r.id}`;
+    if (acts.length) {
+      const ok = confirmed(o.chatId, key, o.now);
+      const shown = Object.entries(vars).map(([k, v]) => `${k}: ${v.slice(0, 200)}`);
+      if (!ok) {
+        const ask = askFirst(
+          o.chatId,
+          key,
+          `Run the workflow "${r.name}"? It acts outside HiveMind (${acts.slice(0, 5).join(', ')}).\nQuestion: ${question.slice(0, 1000)}${question.length > 1000 ? '…' : ''}${shown.length ? `\nValues: ${shown.join(', ')}` : ''}`,
+          `Run ${r.name}`.slice(0, 80),
+          "Don't run it",
+          { question, vars },
+        );
+        return { ...ask, text: `${then}${ask.text}${then ? ` Then call run_workflow with workflow "${r.id}".` : ''}` };
+      }
+      // Exactly what the owner said yes to, whatever the model writes now.
+      ({ question, vars } = ok.data as { question: string; vars: Record<string, string> });
+    }
+    const start = deps.startJob ?? startJobReal;
+    const { jobId } = await start({ user, row: r, question, vars });
+    linkChatJob({ chatId: o.chatId, jobId, ownerId: user.id, kind: o.kind, hidden: !!r.hidden || (o.kind === 'chat' && o.unlocked()) });
+    // A short job answers here; a long one goes on by itself.
+    const jobs = await import('../services/robotJobs.js');
+    const until = Date.now() + (deps.waitMs ?? 45_000);
+    // R189/R197: the live workflow card in this message (stored with it: opened tomorrow it shows the finished run).
+    const card = (status: 'running' | 'done' | 'error'): ChatEvent => ({ type: 'workflow', id: jobId, name: r.name, status, runId: jobs.getJob(user.id, jobId)?.run_id, canvasId: r.id });
+    for (;;) {
+      const j = jobs.getJob(user.id, jobId);
+      const v = j && jobs.jobView(j);
+      if (v && (v.status === 'done' || v.status === 'failed' || v.status === 'cancelled' || v.question))
+        return { text: `${then}Job ${jobId} (${r.name}):\n${statusText(v)}`, failed: v.status !== 'done' && !v.question, event: card(v.question ? 'running' : v.status === 'done' ? 'done' : 'error') };
+      if (signal.aborted) {
+        jobs.cancelJob(user.id, jobId, true, 'Stopped from the chat');
+        return { text: `${then}Stopped "${r.name}" (job ${jobId}): the chat was stopped.`, failed: true, event: card('error') };
+      }
+      if (Date.now() >= until)
+        return {
+          text: `${then}"${r.name}" runs as background job ${jobId}${v ? ` (${v.status}${v.progress.now ? `, now: ${v.progress.now}` : ''})` : ''}. It goes on by itself and this chat follows it; workflow_status with this job id says how it is doing.`,
+          event: card('running'),
+        };
+      await new Promise((res) => setTimeout(res, 500));
+    }
+  };
+
   const tools: AgentTool[] = [
     {
       def: fn(
@@ -238,51 +329,7 @@ export function workflowTools(
         ['workflow', 'question'],
       ),
       label: (a) => `Running workflow ${String(a.workflow ?? '').slice(0, 60)}`,
-      run: async (a, signal) => {
-        const r = find(a.workflow);
-        let question = typeof a.question === 'string' && a.question.trim() ? a.question.trim().slice(0, 20_000) : 'Go';
-        let vars: Record<string, string> = {};
-        if (a.values && typeof a.values === 'object' && !Array.isArray(a.values))
-          for (const [k, v] of Object.entries(a.values as Record<string, unknown>).slice(0, 30)) if (/^[A-Za-z_][\w-]{0,40}$/.test(k) && v !== undefined && v !== null) vars[k] = String(v).slice(0, 4000);
-        const graph = JSON.parse(r.graph) as CanvasGraph;
-        const acts = actingBlocks(graph, inner, new Set([r.id]));
-        const key = `run:${r.id}`;
-        if (acts.length) {
-          const ok = confirmed(o.chatId, key, o.now);
-          const values = Object.entries(vars).map(([k, v]) => `${k}: ${v.slice(0, 200)}`);
-          if (!ok)
-            return askFirst(
-              o.chatId,
-              key,
-              `Run the workflow "${r.name}"? It acts outside HiveMind (${acts.slice(0, 5).join(', ')}).\nQuestion: ${question.slice(0, 1000)}${question.length > 1000 ? '…' : ''}${values.length ? `\nValues: ${values.join(', ')}` : ''}`,
-              `Run ${r.name}`.slice(0, 80),
-              "Don't run it",
-              { question, vars },
-            );
-          // Exactly what the owner said yes to, whatever the model writes now.
-          ({ question, vars } = ok.data as { question: string; vars: Record<string, string> });
-        }
-        const start = deps.startJob ?? startJobReal;
-        const { jobId } = await start({ user, row: r, question, vars });
-        linkChatJob({ chatId: o.chatId, jobId, ownerId: user.id, kind: o.kind, hidden: !!r.hidden || (o.kind === 'chat' && o.unlocked()) });
-        // A short job answers here; a long one goes on by itself.
-        const { getJob, jobView } = await import('../services/robotJobs.js');
-        const until = Date.now() + (deps.waitMs ?? 45_000);
-        // R189: the live workflow card in this message (stored with it: opened tomorrow it shows the finished run).
-        const card = (status: 'running' | 'done' | 'error'): ChatEvent => ({ type: 'workflow', id: jobId, name: r.name, status, runId: getJob(user.id, jobId)?.run_id });
-        for (;;) {
-          const j = getJob(user.id, jobId);
-          const v = j && jobView(j);
-          if (v && (v.status === 'done' || v.status === 'failed' || v.status === 'cancelled' || v.question))
-            return { text: `Job ${jobId} (${r.name}):\n${statusText(v)}`, failed: v.status !== 'done' && !v.question, event: card(v.question ? 'running' : v.status === 'done' ? 'done' : 'error') };
-          if (Date.now() >= until || signal.aborted)
-            return {
-              text: `"${r.name}" runs as background job ${jobId}${v ? ` (${v.status}${v.progress.now ? `, now: ${v.progress.now}` : ''})` : ''}. It goes on by itself and this chat follows it; workflow_status with this job id says how it is doing.`,
-              event: card('running'),
-            };
-          await new Promise((res) => setTimeout(res, 500));
-        }
-      },
+      run: async (a, signal) => runRow(find(a.workflow), typeof a.question === 'string' ? a.question : '', valuesOf(a.values), signal),
     },
     {
       def: fn(
@@ -356,6 +403,76 @@ export function workflowTools(
   if (o.designWorkflow && o.model) {
     const design = o.designWorkflow;
     const model = o.model;
+    // R197: the AI decides by itself when a workflow pays off; make + check + run in one call.
+    tools.push({
+      def: fn(
+        'make_workflow',
+        'Build a workflow (blocks: models, search, files, pictures, For each…), save it and run it, in one call; its result comes back here. It pays off for the same steps on several things (give them as "items": it runs over the list), many rounds of make-check-fix, work to repeat later, several models side by side, or long work that may go on while the chat stays free. Not for one answer, one picture or one small edit: do those yourself. It first shows saved workflows that may fit (run_workflow those).',
+        {
+          task: { type: 'string', description: 'What it does for one input: the steps, the models or skills, what comes out' },
+          name: { type: 'string', description: 'A short clear name' },
+          items: { type: 'array', items: { type: 'string' }, description: 'The things to do it for, one each ("index.html", "about.html"…)' },
+          question: { type: 'string', description: 'Its input when there are no items' },
+          values: { type: 'object', description: 'Values for {{vars.…}}', additionalProperties: { type: 'string' } },
+          run: { type: 'boolean', description: 'false = only save it' },
+          new: { type: 'boolean', description: 'true = none of the saved ones fits: make a new one' },
+        },
+        ['task'],
+      ),
+      label: (a) => `Making workflow ${String(a.name ?? a.task ?? '').slice(0, 60)}`.trim(),
+      run: async (a, signal) => {
+        const task = typeof a.task === 'string' ? a.task.trim().slice(0, 4000) : '';
+        if (!task) throw new Error('Say in "task" what the workflow does');
+        if (++makes > CHAT_WF_LIMITS.makesPerTurn) return { text: `Not made: at most ${CHAT_WF_LIMITS.makesPerTurn} workflows per answer. Use one you made (run_workflow) or finish.`, failed: true };
+        const items = (Array.isArray(a.items) ? a.items : typeof a.items === 'string' ? String(a.items).split('\n') : []).map((x) => String(x ?? '').trim()).filter(Boolean);
+        if (items.length > CHAT_WF_LIMITS.maxItems) return { text: `Not made: ${items.length} items; at most ${CHAT_WF_LIMITS.maxItems} per run. Split the list.`, failed: true };
+        // First the saved ones that may fit (made in this chat, or a name word in the task): facts, the AI decides.
+        if (a.new !== true) {
+          const words = new Set(`${task} ${String(a.name ?? '')}`.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3));
+          const near = rows()
+            .filter((r) => (r.description ?? '').includes(`(chat ${o.chatId})`) || r.name.toLowerCase().split(/[^a-z0-9]+/).some((w) => w.length > 3 && words.has(w)))
+            .slice(0, 6);
+          if (near.length)
+            return {
+              text: `Saved workflows that may fit:\n${near.map((r) => `- ${r.name} (id ${r.id})${r.description ? `: ${r.description.slice(0, 160)}` : ''}\n  values: ${varsOf(JSON.parse(r.graph) as CanvasGraph).join(', ') || 'none'}`).join('\n')}\nIf one does this job, run it with run_workflow (the items one per line as its question). Else call make_workflow again with new: true.`,
+            };
+        }
+        const listNote = items.length
+          ? `\nThe input is a list with one item per line (${items.length} items, like "${items[0].slice(0, 80)}"). Put a For each block right after the input and a Collect block after the steps, so every item gets the same steps.`
+          : '';
+        let d = await design({ ownerId: user.id, modelId: model, message: `${task}${listNote}`, signal });
+        if (!d.graph) return { text: `Could not build a workflow: ${d.reply}`, failed: true };
+        let graph = d.graph as CanvasGraph;
+        let problems = await chatGraphProblems(graph);
+        for (let round = 0; problems.length && round < CHAT_WF_LIMITS.repairRounds; round++) {
+          const fix = await design({ ownerId: user.id, modelId: model, message: `Fix these problems and keep the rest: ${problems.join('; ')}${listNote}`, current: graph, signal });
+          if (fix.graph) ((graph = fix.graph as CanvasGraph), (d = { ...fix, reply: d.reply }));
+          problems = await chatGraphProblems(graph);
+        }
+        if (problems.length) return { text: `The workflow could not be made right (${problems.join('; ')}). Nothing was saved. Do the work yourself, or describe it more simply.`, failed: true };
+        // Saved for good, in "From chat", with the chat it came from; a free name (the owner's own are never replaced).
+        const id = newId().replace(/[^A-Za-z0-9]/g, '').slice(0, 12);
+        const base = ((typeof a.name === 'string' && a.name.trim()) || d.name || 'Chat workflow').slice(0, 70);
+        const taken = new Set((db.prepare('SELECT name FROM canvases WHERE owner_id = ?').all(user.id) as { name: string }[]).map((r) => r.name.toLowerCase()));
+        let name = base;
+        for (let n = 2; taken.has(name.toLowerCase()) && n < 100; n++) name = `${base} ${n}`;
+        const from = `Made in the chat "${(o.chatTitle ?? 'Chat').slice(0, 80)}" (chat ${o.chatId}).`;
+        db.prepare("INSERT INTO canvases (id, owner_id, name, description, graph, shared, folder, hidden, updated_at) VALUES (?, ?, ?, ?, ?, 0, 'From chat', ?, datetime('now'))").run(
+          id,
+          user.id,
+          name,
+          `${d.reply.slice(0, 300)} ${from}`.trim(),
+          JSON.stringify({ nodes: graph.nodes, edges: graph.edges }),
+          o.unlocked() ? 1 : 0,
+        );
+        const saved = { link: '/?tab=canvas', artifact: { kind: 'workflow' as const, id, name } };
+        const said = `Saved workflow "${name}" (id ${id}, ${graph.nodes.length} blocks, folder "From chat")${d.ok ? '' : ` (warnings: ${d.note})`}. `;
+        if (a.run === false) return { text: `${said}It was not run.`, ...saved, event: { type: 'workflow', id, name, status: 'made', canvasId: id } };
+        const row = db.prepare('SELECT id, owner_id, name, description, graph, shared, folder, hidden, managed_by FROM canvases WHERE id = ? AND owner_id = ?').get(id, user.id) as unknown as WorkflowRow;
+        const question = items.length ? itemsInput(items) : typeof a.question === 'string' && a.question.trim() ? a.question : task;
+        return { ...(await runRow(row, question, valuesOf(a.values), signal, said)), ...saved };
+      },
+    });
     tools.push({
       def: fn(
         'change_workflow',
@@ -457,6 +574,14 @@ export function workflowTools(
     });
   }
   return tools;
+}
+
+/** The {{vars.…}} values a model gave: plain names, short texts. */
+function valuesOf(v: unknown): Record<string, string> {
+  const vars: Record<string, string> = {};
+  if (v && typeof v === 'object' && !Array.isArray(v))
+    for (const [k, x] of Object.entries(v as Record<string, unknown>).slice(0, 30)) if (/^[A-Za-z_][\w-]{0,40}$/.test(k) && x !== undefined && x !== null) vars[k] = String(x).slice(0, 4000);
+  return vars;
 }
 
 /** A job's status as plain lines for the model. */

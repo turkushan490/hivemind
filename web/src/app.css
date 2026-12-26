@@ -453,16 +453,14 @@ html[data-look='new']:not([data-motion='off']) .hm-phonebar > button[aria-curren
   to { transform: none; opacity: 1; }
 }
 
-/* A tab that opens fades up into place. */
+/* A tab that opens fades in. Opacity only: pages measure where they sit when they open (the chat fills the window
+   below its top), and a moving page would also carry its fixed pop-ups along. */
 html[data-look='new']:not([data-motion='off']) .hm-frame > .hm-pane:not([hidden]) {
-  animation: hm-pane-in var(--hm-t) var(--hm-ease);
+  animation: hm-fade var(--hm-t) ease-out;
 }
 @keyframes hm-pane-in {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
-}
-html[data-look='new'][data-motion='calm'] .hm-frame > .hm-pane:not([hidden]) {
-  animation-name: hm-fade;
 }
 @keyframes hm-fade {
   from { opacity: 0; }

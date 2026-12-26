@@ -530,32 +530,7 @@ export function chatTools(o: {
     },
   ];
 
-  if (o.designWorkflow) {
-    const design = o.designWorkflow;
-    tools.push({
-      def: fn(
-        'make_workflow',
-        'Make a HiveMind workflow (a canvas of blocks: models, skills, search, files, pictures…) from a description of what it should do, and save it so the user can open it on the Workflow tab.',
-        { description: { type: 'string', description: 'What the workflow does, its inputs and outputs, which skill or model it uses' }, name: { type: 'string' } },
-        ['description'],
-      ),
-      label: (a) => `Making workflow ${String(a.name ?? '')}`.trim(),
-      run: async (a, signal) => {
-        const d = await design({ ownerId: user.id, modelId: o.model, message: str(a.description, 'what the workflow should do'), signal });
-        if (!d.graph) return { text: `Could not build a workflow: ${d.reply}` };
-        const id = randomUUID().replace(/-/g, '').slice(0, 12);
-        const name = (typeof a.name === 'string' && a.name.trim()) || d.name || 'Chat workflow';
-        db.prepare(
-          "INSERT INTO canvases (id, owner_id, name, description, graph, shared, folder, hidden, updated_at) VALUES (?, ?, ?, ?, ?, 0, 'From chat', ?, datetime('now'))",
-        ).run(id, user.id, name.slice(0, 80), d.reply.slice(0, 500), JSON.stringify(d.graph), chat.lock === 'unlocked' ? 1 : 0);
-        return {
-          text: `Saved workflow "${name}" (id ${id}) in the folder "From chat"${d.ok ? '' : ` (warnings: ${d.note})`}. ${d.reply}`,
-          link: '/?tab=canvas',
-          artifact: { kind: 'workflow', id, name },
-        };
-      },
-    });
-  }
+  // R197: make_workflow (make + check + run in one call) lives with the other workflow tools (workflowTools.ts).
 
   if (o.searchWeb) {
     const searchWeb = o.searchWeb;
@@ -692,7 +667,7 @@ export function chatTools(o: {
   // R180: his own chat may look into HiveBot chats (read only; only a turn he started on his own screen).
   tools.push(...ownChatReadTools({ userId: user.id, chatId: chat.id, model: o.model, ...(o.scope?.now && { now: o.scope.now }) }));
   // R181 (C3): find, run, follow, steer and change workflows; home (Home Assistant) only in an unlocked chat.
-  tools.push(...workflowTools({ user: o.user, chatId: chat.id, ...(o.hivebotUnlocked ? { kind: 'hivebot' as const, unlocked: o.hivebotUnlocked } : { kind: 'chat' as const, unlocked: () => chat.lock === 'unlocked' }), ...(o.scope?.now && { now: o.scope.now }), model: o.model, ...(o.designWorkflow && { designWorkflow: o.designWorkflow }) }));
+  tools.push(...workflowTools({ user: o.user, chatId: chat.id, ...(o.hivebotUnlocked ? { kind: 'hivebot' as const, unlocked: o.hivebotUnlocked } : { kind: 'chat' as const, unlocked: () => chat.lock === 'unlocked' }), ...(o.scope?.now && { now: o.scope.now }), model: o.model, chatTitle: chat.title, ...(o.designWorkflow && { designWorkflow: o.designWorkflow }) }));
   // R184: "read that to me": the page reads the last answer (this chat's own messages) or a given text aloud.
   tools.push(...readAloudTools({ lastAnswer: () => listMessages(o.user.id, chat.id).filter((m) => m.role === 'assistant').pop()?.text }));
   return tools;

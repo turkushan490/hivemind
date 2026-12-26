@@ -69,7 +69,7 @@ import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnH
 import { model3dSize } from '@hivemind/shared';
 import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
 import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint, promisesPictures, refusalProblem, secondWish, turnNotePictures, verdictClash, withoutClaims } from './talkPictures.js';
-import { about3d, asksFile3d, asksOnly, astray3d, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
+import { about3d, asksFile3d, asksOnly, astray3d, buildsApp, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
 import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/blender.js';
 import { chatMesh3dTool, pictureCheckFor } from './mesh3dWire.js';
@@ -3312,7 +3312,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const checkAsk = !input.job && !cont && chatPictures.length ? pictureCheckAsk(workText, Math.max(...chatPictures.map((p) => p.n))) : undefined;
     const checkNums = checkAsk ? checkAsk.nums.filter((n) => chatPictures.some((p) => p.n === n)) : [];
     if (checkNums.length) plan = { ...plan, action: 'answer', level: plan.level === 'hard' ? 'normal' : plan.level, why: `checking picture${checkNums.length > 1 ? 's' : ''} ${checkNums.join(', ')} — a picture check, not code` };
-    const coding =
+    const codingAsk =
       !pictureOnly &&
       !checkNums.length &&
       (isCodingTask(workText) ||
@@ -3327,6 +3327,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R201: a 3D file the user put in the chat (GLB, STL…) makes it a turn about 3D, whatever the words are.
     const file3d = !input.job && turnHasFile3d({ text: workText, meta: input.message.meta }, input.history);
     const turn3d = !!deps.tools && (wantsFiles || (file3d && !checkNums.length) || (!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
+    // "Create a 3D model of X" is no coding project: read as one it kept every tool, made a project and a to-do list for a
+    // game page, and made its own pictures on the card its own model needed (48 minutes).
+    const coding = codingAsk && !(turn3d && !namesProject(workText) && !buildsApp(workText));
     if (turn3d && plan.action === 'images' && (wantsFiles || file3d || (recentCard(input.history) && about3d(workText)))) plan = { ...plan, action: 'answer', count: 1, why: 'about the 3D model in this chat' };
 
     // One main model per chat: a model attached with "/" wins; else the mode's model (fast = easy level, normal =
@@ -5824,7 +5827,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // question about the pictures ("what prompt did you use?").
       const afterPictures = !![...input.history].reverse().find((m) => m.role === 'assistant')?.images?.length && !ASKS_QUESTION.test(workText.trim()) && !saysNoPictures(workText);
       let autoPictures = 0;
-      const picturesAsked = plan.action !== 'images' && !noNewPictures && !saysNoPictures(workText) && (!!plan.intents?.some((i) => i === 'picture' || i === 'pictures') || PICTURE_ASK.test(workText) || /\b(?:more|again|another|other)\b[^.?!\n]{0,30}\b(?:lora|model|style)\b/i.test(workText) || planSaysPictures(plan));
+      const picturesAsked = plan.action !== 'images' && !(turn3d && !toolByName.has('make_pictures')) && !noNewPictures && !saysNoPictures(workText) && (!!plan.intents?.some((i) => i === 'picture' || i === 'pictures') || PICTURE_ASK.test(workText) || /\b(?:more|again|another|other)\b[^.?!\n]{0,30}\b(?:lora|model|style)\b/i.test(workText) || planSaysPictures(plan));
       // Steps can run a little past maxSteps while it waits for its own jobs or is told to do what it promised.
       let limit = maxSteps;
       // Steps in a row that changed nothing (only failures or repeats, no to-do step done): at 3 it stops and asks.

@@ -73,6 +73,8 @@ export const namesProject = (text: string) => /\b(?:projects?|projecten|websites
 /** R166: only what a 3D model can need stays in a 3D turn: with the block made, "show me the GUI" from an earlier message sent
  * the model to test_site and twice to list_models (AI models), 9 minutes, "Stuck at step 5". */
 const FITS_3D = /^(?:make_3d_model|make_3d_from_picture|find_references|ask_user|web_search|search_web|fetch_page|look_at|memory_\w+)$/;
+/** A program, game or site around the model: then a 3D turn keeps the coding tools. */
+export const buildsApp = (text: string) => /\b(?:web\s?apps?|apps?|games?|spel(?:letje)?|html|javascript|code|programs?|programma)\b/i.test(String(text ?? ''));
 export const astray3d = (name: string) => !FITS_3D.test(name);
 
 const FILE_NOUN = String.raw`(?:files?|fiels?|fil|stl|glb|3mf|step|bestand(?:en)?|bestandje|downloads?|download ?link)`;

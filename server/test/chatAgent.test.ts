@@ -274,6 +274,27 @@ describe('chat agent — planning and models', () => {
       else process.env.BLENDER_BIN = old;
     }
   });
+  it('R203: "create a 3D model, show me reference images" makes no pictures and no project of its own', async () => {
+    const ask3d = 'Hey, I want you to create like a very fast dragon like 3D model in pretty much Blender. Fix that. Also show me some images of reference images that you think are correct that you find online.';
+    const old = process.env.BLENDER_BIN;
+    process.env.BLENDER_BIN = process.execPath;
+    try {
+      const tool = (name: string) => ({ def: { type: 'function' as const, function: { name, description: name, parameters: { type: 'object', properties: {} } } }, label: () => name, run: async () => ({ text: 'ok' }) });
+      const offered = async (text: string) => {
+        const m = fakeModels({ plan: '{"level":"hard","action":"answer","intents":["pictures"]}', answers: ['Here it is.', 'Here it is.', 'Here it is.'] });
+        await turn(text, deps({ stream: m.stream, tools: () => ['make_pictures', 'create_project', 'write_file', 'find_references', 'web_search'].map(tool) as never }));
+        return new Set(m.reqs.flatMap((r) => (r.req.tools ?? []).map((t: { function: { name: string } }) => t.function.name)));
+      };
+      const names = await offered(ask3d);
+      expect(names.has('make_3d_model')).toBe(true);
+      expect(names.has('find_references')).toBe(true);
+      for (const n of ['make_pictures', 'create_project', 'write_file']) expect(names.has(n)).toBe(false);
+    } finally {
+      if (old === undefined) delete process.env.BLENDER_BIN;
+      else process.env.BLENDER_BIN = old;
+    }
+  });
+
   it('R200: a confirmed 3D model stays one piece of work: no separate jobs that never see each other\'s pictures', async () => {
     const ask3d = 'Create a very fast dragon 3D model in Blender. Also show me some reference images.';
     const old = process.env.BLENDER_BIN;

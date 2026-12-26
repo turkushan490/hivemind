@@ -152,6 +152,12 @@ describe('helpers, examples and edits', () => {
     expect(tool.applyEdits(s, 'arm')).toMatchObject({ ok: false });
   });
 
+  it('R203: a hex colour is no comment: an edit never eats the parts after it', () => {
+    const s = ['hips = ball("hips", (0,0,400), (180,160,140), "#6B4C8A") # Deep Purple', 'torso = loft("torso", [', '    (400, 300, 280, 0, 0),   # Base (at hips', '    (750, 160, 140, 0, 0),', '], color="#7B5C9A") # don\'t cut here', 'head = ball("head", (0,-30,1000), 120, "#6B4C8A")', 'tail = limb("tail", [(0,1,2),(0,9,2)], [5,1], \'#6B4C8A\')', 'king = blend("king", hips, torso, head, tail)'].join('\n');
+    const e = tool.applyEdits(s, [{ part: 'hips', code: 'hips = ball("hips", (0,0,400), 200, "#5A3C7A")' }, { part: 'torso', code: 'torso = ball("torso", (0,0,600), 300, "#7B5C9A")' }]);
+    expect(e.ok && e.script.split('\n')).toEqual(['hips = ball("hips", (0,0,400), 200, "#5A3C7A")', 'torso = ball("torso", (0,0,600), 300, "#7B5C9A")', ...s.split('\n').slice(5)]);
+  });
+
   it("a viewer's answer becomes at most 3 faults, and a yes none", () => {
     expect(tool.faultsOf('yes, it matches')).toEqual([]);
     expect(tool.faultsOf('No.\n- arm: too short\n- tail: missing\n2) head: too round\n- legs: too thin')).toEqual(['arm: too short', 'tail: missing', 'head: too round']);

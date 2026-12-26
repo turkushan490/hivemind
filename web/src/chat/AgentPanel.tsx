@@ -1,6 +1,8 @@
 import type { AgentPhase, ChatEvent } from '@hivemind/shared';
 import { CHAT_MODES } from '@hivemind/shared';
 import { useEffect, useRef, useState } from 'react';
+import { nowLine } from './live';
+import { elapsedSince } from './turnLife';
 
 const PHASE: Record<AgentPhase, { label: string; tone: string }> = {
   planning: { label: 'Reading your message', tone: 'text-sky-300' },
@@ -59,6 +61,10 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
   const jobs = new Set(events.flatMap((e) => (e.type === 'job' ? [e.id] : []))).size;
   const inUse = where?.skills?.length ? where.skills : skills;
   const quiet = now - lastChange.current.at;
+  // Since the message, not since this page was opened (a 48-minute answer showed "20s" after a refresh).
+  const firstAt = events.find((e) => e.at !== undefined)?.at;
+  const total = firstAt !== undefined ? elapsedSince(firstAt, now) : now - started.current;
+  const doing = nowLine(events);
   const ctx = where?.ctxUsed && where.ctxSize ? Math.min(100, Math.round((where.ctxUsed / where.ctxSize) * 100)) : undefined;
   const modeLabel = model?.mode ? CHAT_MODES.find((m) => m.id === model.mode)?.label : undefined;
 
@@ -71,12 +77,19 @@ export function AgentPanel({ events, skills }: { events: ChatEvent[] | null; ski
             <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400" />
           </span>
           <span className="font-semibold text-emerald-200">Agent active</span>
-          <span className="ml-auto tabular-nums text-slate-400">{clock(now - started.current)}</span>
+          <span className="ml-auto tabular-nums text-slate-400">{clock(total)} in total</span>
         </div>
         <div className={`mt-1 font-medium ${phase.tone}`}>
           {phase.label}
           {where?.step ? ` · step ${where.step}${where.maxSteps ? ` of ${where.maxSteps}` : ''}` : ''}
         </div>
+        {doing && (
+          <div className="mt-0.5 break-words text-slate-200" data-testid="agent-now">
+            {doing.what}
+            {doing.since !== undefined && <span className="tabular-nums text-slate-400"> · {clock(elapsedSince(doing.since, now))}</span>}
+            {doing.why && <div className="text-slate-400">because {doing.why}</div>}
+          </div>
+        )}
         {model && (
           <div className="mt-0.5 truncate text-slate-400" title={model.reason}>
             ◆ {shortModel(model.model)} {modeLabel ? `· ${modeLabel}` : ''} ({model.level})

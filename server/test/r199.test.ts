@@ -42,6 +42,11 @@ describe('reference pictures', () => {
     expect(run).not.toHaveBeenCalled();
     expect(t.tried()).toBe(false);
     run.mockResolvedValue({ ok: false, error: 'boom' });
+    // R203: then the nearest proven example has to be read, said once.
+    const ex = await t.run({ name: 'dragon', script: 'body = ball("body", 20)' }, new AbortController().signal);
+    expect(ex.text).toMatch(/First read the proven example[\s\S]*- creature: /);
+    expect(run).not.toHaveBeenCalled();
+    expect((await t.run({ name: 'dragon', example: 'creature' }, new AbortController().signal)).text).toMatch(/blend\(/);
     await t.run({ name: 'dragon', script: 'body = ball("body", 20)' }, new AbortController().signal);
     expect(run).toHaveBeenCalled();
     expect(lookAt).toHaveBeenCalledTimes(1);

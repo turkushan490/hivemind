@@ -930,6 +930,9 @@ def blend(name, *parts, soft=None, detail=1.0):
         small = []
     if len(xs) > 1:
         attach(xs)
+    ground = min(b[0].z for b in ends)
+    for x in xs:
+        round_ends(x, ground, whole)
     box_ = [bounds(x) for x in xs]
     lo = Vector([min(b[0][i] for b in box_) for i in range(3)])
     hi = Vector([max(b[1][i] for b in box_) for i in range(3)])
@@ -1543,7 +1546,57 @@ def loft(name, sections, color=None, axis='z', round=2, segments=40, both=False)
         if len(rings[i]) == 1:
             rings[i] = sec_ring(rings[i][0], axes, 0.1, 0.1, 2, n)
     o = grid_solid(rings, name, color)
+    # blend() rounds the flat ends (a torso was a bell); the ring is remembered on the mesh, so it moves with the part.
+    for tag, ring in (('hm_end0', rings[0]), ('hm_end1', rings[-1])):
+        at = o.data.attributes.new(tag, 'INT', 'POINT')
+        total = sum(len(r) for r in rings)
+        first = 0 if tag == 'hm_end0' else total - len(ring)
+        if len(ring) > 2 and len(o.data.vertices) == total:
+            for i in range(first, first + len(ring)):
+                at.data[i].value = 1
     return [o, mirror(o)] if both and abs((bounds(o)[0].x + bounds(o)[1].x) / 2) > 0.5 else o
+
+
+def round_ends(x, floor, whole):
+    """Half-round caps for the flat ends of a loft that go into a blend; an end that stands on the ground stays flat."""
+    me = x.data
+    caps = []
+    for tag in ('hm_end0', 'hm_end1'):
+        at = me.attributes.get(tag)
+        ring = [me.vertices[i].co.copy() for i, d in enumerate(at.data) if d.value] if at else []
+        if len(ring) < 6:
+            continue
+        c = sum(ring, Vector()) / len(ring)
+        if min(p.z for p in ring) < floor + whole * 0.02:
+            continue
+        u = max((p - c for p in ring), key=lambda v: v.length)
+        n = max((u.cross(p - c) for p in ring), key=lambda v: v.length)
+        if n.length < 1e-6:
+            continue
+        n.normalize()
+        w = n.cross(u.normalized())
+        v = w * max(abs((p - c).dot(w)) for p in ring)
+        middle = sum((p.co for p in me.vertices), Vector()) / len(me.vertices)
+        if n.dot(c - middle) < 0:
+            n = -n
+        caps.append((c, u, v, n * min(u.length, v.length) * 0.6))
+    if not caps:
+        return
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    mat = me.polygons[0].material_index if len(me.polygons) else 0
+    for c, u, v, h in caps:
+        ball_ = bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=1)
+        for p in ball_['verts']:
+            p.co = c + u * p.co.x + v * p.co.y + h * p.co.z
+        fs = {f for p in ball_['verts'] for f in p.link_faces}
+        for f in fs:
+            f.material_index = mat
+        if u.cross(v).dot(h) < 0:
+            bmesh.ops.reverse_faces(bm, faces=list(fs))
+    bm.to_mesh(me)
+    bm.free()
+    me.update()
 
 
 def lerp_table(tab, z):

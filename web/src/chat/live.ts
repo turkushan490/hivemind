@@ -265,6 +265,14 @@ function waitOf(text: string): { what: string; why?: string } | undefined {
  * again); when there is none, only what it does is said.
  */
 export function nowLine(events: ChatEvent[]): NowLine | undefined {
+  // Pictures being made right now use the same graphics card: that is why the model is not there yet.
+  const jobs = new Map(events.flatMap((e) => (e.type === 'job' ? [[e.id, e] as const] : [])));
+  const pics = [...jobs.values()].some((j) => j.status === 'running' && /picture|image|comfy/i.test(`${j.name} ${j.detail ?? ''}`));
+  const line = nowFrom(events);
+  return pics && line && /^loading\b/.test(line.what) ? { ...line, why: 'it is also making pictures on the same graphics card, so they take turns' } : line;
+}
+
+function nowFrom(events: ChatEvent[]): NowLine | undefined {
   const running = new Map<string, { n: number; at?: number }>();
   let status: { text: string; at?: number; i: number } | undefined;
   let phase: { ev: Extract<ChatEvent, { type: 'agent' }>; i: number } | undefined;

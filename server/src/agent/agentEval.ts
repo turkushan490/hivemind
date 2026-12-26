@@ -1,6 +1,8 @@
 // The agent test: does the AGENT do its work well? The Model test scores a model with fixed questions; this runs the
 // real chat turn (chatAgentTurn, real tools) on 20 small jobs in a sandbox user of its own and lets code judge what
 // happened. Every task runs twice. Nights: after the Model test, inside its times, one model a night.
+import { freeGpu } from './chatAgentDeps.js';
+import { personStops, personWhy } from '../services/personFirst.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentEvalRun, AgentEvalState, AgentEvalTry, Chat, ChatEvent, ChatTurnMessage } from '@hivemind/shared';
 import { agentEvalMark, turnEnding } from '@hivemind/shared';
@@ -410,11 +412,11 @@ async function realEnv(): Promise<EvalEnv> {
 
 /** Waits while a chat answers: the test never takes the GPU from a person. R176: nor from a training job or the
  *  nightly memory run (nightGpu.ts). */
-async function quiet(signal: AbortSignal): Promise<void> {
+async function quiet(signal: AbortSignal, night = false): Promise<void> {
   const { runningTurns } = await import('../api/chats.js');
   for (;;) {
     if (signal.aborted) return;
-    const other = runningTurns() > 0 ? 'a chat is answering' : nightGpuBusy(AGENT_TEST) ? `${nightGpuBusy(AGENT_TEST)} uses the GPU` : '';
+    const other = (night && personWhy()) || (runningTurns() > 0 ? 'a chat is answering' : nightGpuBusy(AGENT_TEST) ? `${nightGpuBusy(AGENT_TEST)} uses the GPU` : '');
     if (!other) return;
     load().phase = `waits: ${other}`;
     await new Promise((r) => setTimeout(r, 5000));
@@ -442,6 +444,7 @@ export function startAgentEval(model: string, o: { timed?: boolean; env?: EvalEn
   const tick = o.timed ? setInterval(() => !open() && ctl.abort('window'), o.tickMs ?? 15_000) : undefined;
   tick?.unref?.();
   const t0 = clockNow().getTime();
+  let waited = 0;
   runDone = (async () => {
     let error = '';
     try {
@@ -453,9 +456,23 @@ export function startAgentEval(model: string, o: { timed?: boolean; env?: EvalEn
         for (const group of evalGroups(env.tasks)) {
           if (ctl.signal.aborted) break;
           if (group.every((t) => (run.tasks[t.id]?.length ?? 0) >= n)) continue;
-          await quiet(ctl.signal);
-          if (ctl.signal.aborted || (o.timed && !open())) break;
-          const got = await runGroup(env, model, group, n, ctl.signal, (p) => ((st.phase = p), save()));
+          let got: Record<number, AgentEvalTry> | undefined;
+          for (;;) {
+            const w = Date.now();
+            await quiet(ctl.signal, o.timed);
+            waited += Date.now() - w;
+            if (ctl.signal.aborted || (o.timed && !open())) break;
+            const say = (p: string) => ((st.phase = p), save());
+            if (!o.timed) {
+              got = await runGroup(env, model, group, n, ctl.signal, say);
+              break;
+            }
+            // R194: a person comes in: these tasks stop at once, the model leaves the GPU, and they are done again later.
+            const y = personStops(ctl.signal);
+            got = await runGroup(env, model, group, n, y.signal, say).finally(y.done);
+            if (got || !y.yielded()) break;
+            await freeGpu(EVAL_USER, model).catch(() => false);
+          }
           if (!got) break;
           for (const [id, r] of Object.entries(got)) (run.tasks[Number(id)] ??= [])[n - 1] = r;
           save();
@@ -466,7 +483,7 @@ export function startAgentEval(model: string, o: { timed?: boolean; env?: EvalEn
     const tasks = o.env?.tasks ?? EVAL_TASKS;
     const all = tasks.every((t) => run.tasks[t.id]?.length === TRIES);
     // R176: the time it really ran (the next night keeps this plus 20% free), and what this night did, for the page.
-    if (!error) run.activeMs = (run.activeMs ?? 0) + Math.max(0, clockNow().getTime() - t0);
+    if (!error) run.activeMs = (run.activeMs ?? 0) + Math.max(0, clockNow().getTime() - t0 - waited);
     if (o.timed) {
       const tries = Object.values(run.tasks).flatMap((x) => x.filter(Boolean));
       const session: AgentNight = { night: nightOf(new Date(t0)), model, at: new Date(t0).toISOString(), endedAt: clockNow().toISOString(), total: tasks.length * TRIES, done: tries.length, passed: tries.filter((x) => x.ok && !x.notRun).length, finished: all && !error, ...(error && { error }) };

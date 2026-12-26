@@ -1,5 +1,6 @@
 // Models → "Uncensoring models": pick a model on this server, start, follow and cancel Heretic jobs (lab/heretic.ts).
 // Admins only: a run takes the whole GPU for a long time.
+import { PERSON_QUIET_MS, personWorking } from '../services/personFirst.js';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
@@ -22,7 +23,9 @@ function hereticDeps(user: User, providerId: string): HereticDeps {
   const url = t.ollamaUrl(providerId);
   if (!url) throw Object.assign(new Error('Pick the Ollama server the new model goes to'), { statusCode: 400 });
   return {
-    chatsBusy: runningTurns,
+    // R194: HiveBot and the API count too, and it goes on after five quiet minutes.
+    chatsBusy: () => runningTurns() + (personWorking() ? 1 : 0),
+    quietMs: PERSON_QUIET_MS,
     // R96: what else wants the GPU while Heretic has it: a workflow run, ComfyUI (pictures, video), a job in the GPU queue.
     busyWhy: async () => {
       if (liveRunCount() > 0) return 'a workflow is running';

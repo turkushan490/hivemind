@@ -1,5 +1,6 @@
 // H13 — Night work on Tower: when the GPU is quiet (00:00–06:00), sort the memory, write Jarvis's fix list, and train,
 // each as a background priority-100 job, then leave a morning report. "Run the night work now" starts it at once.
+import { personHere } from './personFirst.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { activeRuns, busyRunCount, runEnded, startRun } from '../events/runs.js';
 import { logError } from '../errors.js';
@@ -173,7 +174,7 @@ export async function nightTick(): Promise<void> {
   const inWindow = s.fromHour <= s.toHour ? hour >= s.fromHour && hour < s.toHour : hour >= s.fromHour || hour < s.toHour;
   if (!inWindow) return;
   if (lastRunDay === nightOf(now)) return; // already done tonight (also when it was asked for by hand)
-  if (gpuBusy()) return; // try again next tick
+  if (gpuBusy() || personHere()) return; // try again next tick (R194: five quiet minutes first)
   try {
     await runNightWork('scheduled');
   } catch (err) {

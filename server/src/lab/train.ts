@@ -1,4 +1,5 @@
 import type { TrainBase, TrainJob, TrainOverview, TrainState } from '@hivemind/shared';
+import { personHere, personWhy } from '../services/personFirst.js';
 import { createHash } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -471,12 +472,14 @@ async function waitForWindow(id: string, signal: AbortSignal): Promise<boolean> 
   for (let first = true; ; first = false) {
     if (signal.aborted) return false;
     const w = trainingWindow();
-    if (w.open) {
+    // R194: a nightly job waits for five quiet minutes too.
+    const person = w.open ? personWhy() : undefined;
+    if (w.open && !person) {
       if (!first) update(id, 'waiting', { note: `The training window opened (${w.start}–${w.end})` });
       return true;
     }
     const cur = db.prepare('SELECT state, progress FROM lab_trains WHERE id = ?').get(id) as { state: TrainState; progress: string | null };
-    if (first) update(id, 'queued', { ...(cur.progress ? JSON.parse(cur.progress) : {}), note: `Waits for the training window (${w.start}–${w.end})`, etaS: undefined });
+    if (first) update(id, 'queued', { ...(cur.progress ? JSON.parse(cur.progress) : {}), note: person ? `Waits: ${person}` : `Waits for the training window (${w.start}–${w.end})`, etaS: undefined });
     // Cancel wakes it right away.
     await new Promise<void>((r) => {
       const t = setTimeout(done, pollMs() * 6);
@@ -501,7 +504,7 @@ async function runLocal(row: TrainRow, deps: TrainDeps, mode: RunMode, signal: A
   onGpu.add(id);
   return withHostLock(target.hostKey, async (): Promise<'paused' | 'not-started' | void> => {
     if (signal.aborted) return update(id, 'cancelled', { note: 'Cancelled while waiting for the GPU' });
-    if (nightly && !trainingWindow().open) return 'not-started';
+    if (nightly && (!trainingWindow().open || personHere())) return 'not-started';
     update(id, 'starting', { note: 'Freeing the GPU (Ollama, ComfyUI)' });
     await deps.freeGpu(target.hostKey).catch(() => {});
     if (mode !== 'follow') {
@@ -519,6 +522,7 @@ async function runLocal(row: TrainRow, deps: TrainDeps, mode: RunMode, signal: A
     }
     let pauseSent = false;
     let byWindow = false;
+    let byPerson = false;
     let state = row.state;
     // Poll until the trainer is done; the lock stays held, so local AI on this GPU waits.
     for (;;) {
@@ -528,13 +532,15 @@ async function runLocal(row: TrainRow, deps: TrainDeps, mode: RunMode, signal: A
         return;
       }
       // The training window closed: same as Pause (a checkpoint, the GPU is free), and it continues in the next window.
-      if (nightly && !pauseSent && !trainingWindow().open) {
+      // R194: the same when a person uses a chat or HiveBot (not while it only writes the finished model).
+      if (nightly && !pauseSent && (!trainingWindow().open || (personHere() && ['starting', 'loading', 'training'].includes(state)))) {
         byWindow = true;
+        byPerson = trainingWindow().open;
         pausing.add(id);
       }
       if (pausing.has(id) && !pauseSent) {
         pauseSent = true;
-        update(id, state, { note: byWindow ? 'The training window closed: pausing after the current step (saving a checkpoint)…' : 'Pausing after the current step (saving a checkpoint)…' });
+        update(id, state, { note: byPerson ? 'You use the chat or HiveBot: pausing after the current step (saving a checkpoint)…' : byWindow ? 'The training window closed: pausing after the current step (saving a checkpoint)…' : 'Pausing after the current step (saving a checkpoint)…' });
         await trainer(`/jobs/${id}/pause`, { method: 'POST' }).catch(() => {});
       }
       let s: Record<string, any>;
@@ -554,7 +560,7 @@ async function runLocal(row: TrainRow, deps: TrainDeps, mode: RunMode, signal: A
         pausing.delete(id);
         if (!byWindow) return update(id, 'paused', progress);
         saveSettings(id, { windowPaused: true });
-        update(id, 'queued', { ...progress, etaS: undefined, note: 'Paused at the end of the training window; it continues when the window opens again' });
+        update(id, 'queued', { ...progress, etaS: undefined, note: byPerson ? 'Paused for your chat; it goes on after five quiet minutes' : 'Paused at the end of the training window; it continues when the window opens again' });
         return 'paused';
       }
       if (s.state === 'done') {

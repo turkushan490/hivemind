@@ -4,6 +4,7 @@
 // while no chat is busy, stops as soon as one starts, and asks one model at a time (one run server-wide, one chat at a
 // time). Only normal (locked) chats and the normal memory: hidden (unlocked) chats, their archive under the hidden
 // memory and the unlocked chat memory are never read or written. A short run log is kept for the settings page.
+import { personHere } from './personFirst.js';
 import type { Chat } from '@hivemind/shared';
 import { getSetting, setSetting, db } from '../db/index.js';
 import { archivedParts, listArchived, plainSummary } from './chatArchive.js';
@@ -163,8 +164,8 @@ export async function runNightly(userId: string, deps: NightlyDeps, by: 'night' 
 const enabledUsers = () =>
   (db.prepare('SELECT key FROM settings WHERE key LIKE ?').all(`${KEY}%`) as { key: string }[]).map((r) => r.key.slice(KEY.length)).filter((u) => nightlySettings(u).enabled);
 
-/** After a run that a chat stopped, wait this long before trying again that night. */
-const RETRY_MS = 10 * 60_000;
+/** After a run that a chat stopped, wait this long before trying again that night (R194: five quiet minutes, see personFirst). */
+const RETRY_MS = 5 * 60_000;
 const stoppedAt = new Map<string, number>();
 
 /** One check (every minute): a user whose time has come today and who has not run today goes, if no chat is busy. */
@@ -174,7 +175,9 @@ export async function nightlyTick(depsFor: (userId: string) => Promise<NightlyDe
     const s = nightlySettings(userId);
     if (s.lastDay === localDay(now) || localTime(now) < s.time || running) continue;
     if (now.getTime() - (stoppedAt.get(userId) ?? 0) < RETRY_MS) continue;
-    const deps = await depsFor(userId);
+    const real = await depsFor(userId);
+    // R194: at night it also stops for HiveBot and the API, and goes on after five quiet minutes.
+    const deps: NightlyDeps = { ...real, busy: () => real.busy() || personHere() };
     if (deps.busy()) continue;
     try {
       const e = await runNightly(userId, deps, 'night');

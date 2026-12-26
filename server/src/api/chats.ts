@@ -50,6 +50,7 @@ import { addToQueue, clearQueue, editQueued, listQueue, removeFromQueue, shiftQu
 import { forgetCaughtLines } from '../services/chatMemory.js';
 import { planEdit } from '../services/messageEdit.js';
 import { saveChatFile } from '../services/chatFiles.js';
+import { personBegins } from '../services/personFirst.js';
 import { lastWorkEndedAt, workEnded, workRunningTotal } from '../services/workTracker.js';
 import { useFromHere } from '../services/modelUse.js';
 
@@ -284,6 +285,7 @@ export async function streamTurn(
 
   const controller = new AbortController();
   running.set(chat.id, controller);
+  const personDone = personBegins(); // R194: night work stops now
   startedAt.set(controller, Date.now());
   let markSaved = () => {};
   const savedTurn = new Promise<void>((r) => (markSaved = r));
@@ -427,6 +429,7 @@ export async function streamTurn(
     saving.delete(savedTurn);
     lastChatWorkEnd = Date.now();
     workEnded(lastChatWorkEnd);
+    personDone();
     if (savedOf.get(chat.id) === savedTurn) savedOf.delete(chat.id);
   }
   userStops.delete(controller);

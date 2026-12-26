@@ -371,6 +371,34 @@ describe('runs and nights', () => {
     expect(st.status).toBe('idle');
     expect(Object.keys(st.runs[0].tasks)).toEqual(['1', '2']);
   }, 20_000);
+  it('R194: a person comes in: the task stops at once and is done again after the quiet spell', async () => {
+    const person = await import('../src/services/personFirst.js');
+    person.resetPerson(100);
+    const e = env(["You're welcome!"], [1, 2]);
+    const deps = e.env.deps;
+    let cut = 0;
+    e.env.deps = () => {
+      const d = deps();
+      return { ...d, stream: async function* (...a: Parameters<typeof d.stream>) {
+        if (/thanks!/.test(JSON.stringify(a[2].messages)) && !cut) {
+          setTimeout(() => person.personBegins()(), 5);
+          await new Promise((r) => a[3].addEventListener('abort', r, { once: true }));
+          cut = Date.now();
+          return;
+        }
+        yield* d.stream(...a);
+      } };
+    };
+    ev.startAgentEval(MODEL, { env: e.env, timed: true, open: () => true, tickMs: 10 });
+    await ev.agentEvalDone();
+    person.resetPerson();
+    expect(cut).toBeGreaterThan(0);
+    expect(Date.now() - cut).toBeGreaterThanOrEqual(90);
+    const st = ev.getAgentEval();
+    expect(st.status).toBe('idle');
+    expect(Object.keys(st.runs[0].tasks)).toEqual(['1', '2']);
+    expect(st.runs[0].tasks[2]).toHaveLength(2);
+  }, 30_000);
   it('nights: only inside the times, after the Model test, when nothing runs, one model a night', async () => {
     ev.setAgentEval({ models: ['p/a', 'p/b'] });
     const started: string[] = [];

@@ -12,6 +12,7 @@
 //   (the agent of every HiveBot chat sees the chat memory).
 // - Only message texts are read (never workflow logs, tool output or errors), plus the names of what was made.
 // - Resumes after a restart: memory_upto per chat says what was read; the run is done once its last chat is.
+import { personHere } from './personFirst.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { knownLines, readFact, saveFact } from './chatMemory.js';
 import { looksSecret } from './memoryCatch.js';
@@ -311,7 +312,9 @@ export async function hiveBotNightTick(depsFor: (ownerId: string) => Promise<Hiv
   for (const ownerId of owners) {
     const s = hiveBotNightSettings(ownerId);
     if (s.mode === 'off' || s.lastDay === localDay(now)) continue;
-    const deps = await depsFor(ownerId);
+    const real = await depsFor(ownerId);
+    // R194: stops for any chat, and goes on after five quiet minutes.
+    const deps: HiveBotNightDeps = { ...real, busy: () => real.busy() || personHere() };
     if (deps.busy()) continue;
     try {
       out.push(await withGpuClass('night', () => runHiveBotNight(ownerId, deps, 'night', now), NIGHT_JOB));

@@ -3,6 +3,8 @@
  * counts for /api/health's busy/idle numbers (hm-build waits for a quiet spell before it restarts HiveMind). Before,
  * only chat turns moved the idle timer, so a long /v1 or workflow run looked "idle for 12 hours".
  */
+import { personBegins } from './personFirst.js';
+
 export type WorkKind = 'chat' | 'hivebot' | 'v1' | 'workflow';
 
 const running: Record<WorkKind, number> = { chat: 0, hivebot: 0, v1: 0, workflow: 0 };
@@ -13,12 +15,15 @@ export const processStartedAt = Date.now();
 /** Work begins; call the returned function (once) when it ends. */
 export function beginWork(kind: WorkKind): () => void {
   running[kind]++;
+  // R194: a chat, HiveBot or API call is a person: night work stops for it. A workflow may be night work itself.
+  const personDone = kind === 'workflow' ? undefined : personBegins();
   let done = false;
   return () => {
     if (done) return;
     done = true;
     running[kind] = Math.max(0, running[kind] - 1);
     lastEnded = Date.now();
+    personDone?.();
   };
 }
 

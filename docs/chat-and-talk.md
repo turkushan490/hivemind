@@ -68,6 +68,10 @@ Ask the chat to find, run or change your workflows: *"run the weather workflow f
 - **Hidden workflows** only exist for an unlocked chat while unlock mode is on; never in a HiveBot chat.
 - **home** (Home Assistant): list devices and switch them, only in an unlocked chat and only for the admin. Locks, alarms and covers are asked first.
 
+## You go before the night work
+
+The Model test, the agent test, the night memory runs, nightly training and uncensoring stop the moment a message comes in through a chat, HiveBot or the API: the question they were asking is cut off and their model leaves the graphics card. After five minutes without any message they go on where they were. A test you start by hand is not cut off.
+
 ## 3D models
 
 There are two ways, and the AI picks one:

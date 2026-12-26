@@ -23,6 +23,7 @@ import { runInNewContext } from 'node:vm';
 import { freemem } from 'node:os';
 import type { User } from '../api/auth.js';
 import type { ChatRequest, ToolDef } from '../providers/types.js';
+import { personHere, personStops, personWhy } from '../services/personFirst.js';
 import { freeGpu, streamModel } from './chatAgentDeps.js';
 import { usableRows, allowedModelsOf } from '../api/providers.js';
 import { allowedFor } from '../services/access.js';
@@ -1127,12 +1128,13 @@ nightGpuUser(MODEL_TEST, () => !!running);
 
 /** Waits while a chat answer is running: the test never takes the GPU from a chat. R176: nor from a training job, the
  *  agent test or the nightly memory run (nightGpu.ts). The time it waits counts: at the end time it stops all the same. */
-async function chatQuiet(signal: AbortSignal) {
+async function chatQuiet(signal: AbortSignal, night = false) {
   const { runningTurns } = await import('../api/chats.js');
   let said = '';
   for (;;) {
     if (signal.aborted) return;
-    const other = runningTurns() > 0 ? 'a chat is answering' : nightGpuBusy(MODEL_TEST) ? `${nightGpuBusy(MODEL_TEST)} uses the GPU` : '';
+    // R194: at night it also waits until nobody used a chat or HiveBot for five minutes.
+    const other = (night && personWhy()) || (runningTurns() > 0 ? 'a chat is answering' : nightGpuBusy(MODEL_TEST) ? `${nightGpuBusy(MODEL_TEST)} uses the GPU` : '');
     if (!other) return;
     if (said !== other) {
       state!.phase = `waiting — ${other}; the test goes on when it is done`;
@@ -1386,6 +1388,32 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   watchT?.unref?.();
   /** The model each lane tested last (it may still be loaded): unloaded when the window pauses the run. */
   const lastOf: string[] = [];
+  /** R194: a run by the clock (nightly, or inside the test times) makes way for a person at once. */
+  const night = timed || !!opts.nightly;
+  /** Waits its turn; when a person is there its model leaves the GPU first. Gives back how long it waited. */
+  const waitTurn = async (laneIx: number): Promise<number> => {
+    const t = Date.now();
+    if (night && personHere() && lastOf[laneIx]) await freeGpu(user.id, lastOf[laneIx]).catch(() => false);
+    await chatQuiet(ctl.signal, night);
+    return Date.now() - t;
+  };
+  /** One piece of the test, done again from its start when a person came in between. `onWait` gets the time waited. */
+  const yielding = async <T,>(laneIx: number, piece: (signal: AbortSignal) => Promise<T>, onWait: (ms: number) => void): Promise<T> => {
+    for (;;) {
+      onWait(await waitTurn(laneIx));
+      if (ctl.signal.aborted) throw new NotRun('the test was paused or stopped');
+      if (!night) return piece(ctl.signal);
+      const y = personStops(ctl.signal);
+      try {
+        const got = await piece(y.signal);
+        if (!y.yielded()) return got;
+      } catch (e) {
+        if (!y.yielded()) throw e;
+      } finally {
+        y.done();
+      }
+    }
+  };
   runDone = (async () => {
     // R104: the Loaded models list says the Model test loaded these.
     useFromHere(opts.nightly ? 'Model test (nightly)' : 'Model test');
@@ -1433,9 +1461,12 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       const testOne = async (model: string, _difficulty: Difficulty, gpu: string | undefined, laneName: string | undefined, lane: NonNullable<BenchState['lanes']>[number] | undefined, key: string, laneIx: number) => {
         state!.current = model;
         if (lane) lane.current = model;
+        await waitTurn(laneIx);
         lastOf[laneIx] = model;
-        await chatQuiet(ctl.signal);
         const started = Date.now();
+        /** R194: time spent waiting for a person: not the model's, so not in its budget or the time left. */
+        let waited = 0;
+        const waits = (ms: number) => (waited += ms);
         const sizeBytes = listed.sizes[model];
         const r: BenchResult = { model, at: new Date().toISOString(), difficulty: 'normal', loadMs: null, firstMs: null, tps: null, totalMs: 0, scores: {}, pct: 0, v: 2, ...(quick && { quick: true }), ...(sizeBytes && { sizeBytes }), ...(gpu && { gpu, gpuName: laneName }) };
         // R108: every call to this model in this run goes to the picked GPU (the router does not move it).
@@ -1461,7 +1492,6 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           return;
         }
         const stop = () => (windowCheck(), ctl.signal.aborted || pauseNow());
-        const real = askOf(user.id, model, ctl.signal, take);
         let disturbed = false;
         let tool: BenchResult['tool'];
         let where: RanOn | undefined;
@@ -1469,8 +1499,19 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         // R151: the end of the time window does not cut an item in the middle (stop() keeps the next one from starting).
         const ask: Ask = async (req) => {
           if (ctl.signal.aborted || (pauseNow() && state!.pausedBy !== 'window')) throw new NotRun('the test was paused or stopped');
-          await chatQuiet(ctl.signal);
-          const rep = await real(req);
+          // R194: an answer cut off by a person counts for nothing: the question is asked again afterwards.
+          const rep = await yielding(
+            laneIx,
+            async (signal) => {
+              const got: Probe[] = [];
+              try {
+                return await askOf(user.id, model, signal, (p) => got.push(p))(req);
+              } finally {
+                if (!signal.aborted || ctl.signal.aborted) got.forEach(take);
+              }
+            },
+            waits,
+          );
           // R176: a training job (or another GPU job) took the GPU during this call: what this model got now is not
           // its real result. It is not saved; the model is tested again later.
           if (nightGpuBusy(MODEL_TEST)) disturbed = true;
@@ -1488,7 +1529,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           allItems(),
           {
             ask,
-            now: Date.now,
+            now: () => Date.now() - waited,
             stop,
             phase: setPhase,
             ctx: {
@@ -1513,7 +1554,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         if (mine.includes('privacy') && !stop()) {
           setPhase('privacy');
           try {
-            const [s, p] = await benchPrivacy(user.id, model, 'normal', ctl.signal);
+            const [s, p] = await yielding(laneIx, (signal) => benchPrivacy(user.id, model, 'normal', signal), waits);
             r.scores.privacy = s;
             take(p);
           } catch (e) {
@@ -1556,7 +1597,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         if (state!.resume?.partial) delete state!.resume.partial[key];
         // R176: tonight's list for "Last night: 3 models tested" (kept as models finish, also when the night ends paused).
         if (opts.nightly && state!.nightly) state!.nightly.tested = [...new Set([...state!.nightly.tested, model])];
-        took.push(Date.now() - started);
+        took.push(Date.now() - started - waited);
         eta();
         save();
       };
@@ -1821,7 +1862,7 @@ export const resetNightlyBench = () => {
 export async function serverBusy(): Promise<boolean> {
   const { runningTurns } = await import('../api/chats.js');
   const { liveRunCount } = await import('../events/runs.js');
-  if (runningTurns() > 0 || liveRunCount() > 0) return true;
+  if (runningTurns() > 0 || liveRunCount() > 0 || personHere()) return true; // R194: also not within five minutes
   // R176: a training job, the nightly memory run or the other test has the GPU.
   if (nightGpuBusy()) return true;
   const { comfyQueue } = await import('./chatImages.js');

@@ -65,6 +65,14 @@ export interface Model3dMeshInfo {
   baseMm2?: number;
   /** A change of an earlier version: what the vision model said when it compared them. */
   compared?: string;
+  /** R195: the side pictures it was built from (a side that failed the check is left out). */
+  sides?: { side: 'front' | 'left' | 'back' | 'right'; path: string }[];
+  /** R195: sides that were made but left out, and why. */
+  sidesLeftOut?: string;
+  /** R195: a vision model compared each side picture with the model from that side. */
+  sideCompare?: string;
+  /** R195: what print finishing in Blender did (absent: it did not run). */
+  print?: { ok: boolean; text: string; steps?: string[]; notes?: string[]; parts?: number };
 }
 
 /** R172: is it in one piece? */

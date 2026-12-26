@@ -15,20 +15,35 @@ import { cardViewFile, open3d, useChatCards, versionsOf } from './model3dView';
 function MeshStrip({ model, title, onOpenImage }: { model: Card; title: string; onOpenImage?: (path: string) => void }) {
   const mesh = model.mesh!;
   const others = (mesh.views ?? []).filter((p) => p !== model.preview).slice(0, 3);
-  const thumbs = [{ path: mesh.picture, label: 'The picture it was made from' }, ...others.map((p, i) => ({ path: p, label: `Another side (${i + 1})` }))];
+  // R195: built from checked sides: those four pictures, each named; else the picture and other renders.
+  const sideName: Record<string, string> = { front: 'Front', left: 'Left', back: 'Back', right: 'Right' };
+  const thumbs = mesh.sides?.length
+    ? mesh.sides.slice(0, 4).map((s) => ({ path: s.path, label: `${sideName[s.side] ?? s.side} side picture`, tag: sideName[s.side] ?? s.side }))
+    : [{ path: mesh.picture, label: 'The picture it was made from', tag: '' }, ...others.map((p, i) => ({ path: p, label: `Another side (${i + 1})`, tag: '' }))];
+  const print = mesh.print;
   return (
     <div className="space-y-1" data-testid="model3d-mesh">
       <div className="grid grid-cols-4 gap-1">
         {thumbs.map((t) => (
-          <button key={t.path} className="overflow-hidden rounded border border-[#30363d] bg-black" onClick={() => onOpenImage?.(t.path)} title={t.label} aria-label={`${title}: ${t.label}`}>
+          <button key={t.path} className="relative overflow-hidden rounded border border-[#30363d] bg-black" onClick={() => onOpenImage?.(t.path)} title={t.label} aria-label={`${title}: ${t.label}`}>
             <img src={fileUrl(t.path)} alt={t.label} loading="lazy" className="aspect-square w-full object-contain" />
+            {t.tag && <span className="absolute bottom-0 left-0 right-0 bg-black/60 text-center text-[10px] text-slate-200">{t.tag}</span>}
           </button>
         ))}
       </div>
       <div className="px-0.5 text-[11px] text-slate-400">
-        🖼 Made from a picture{mesh.multi ? ' (several sides)' : ''} on ComfyUI, {mesh.quality === 'good' ? 'good quality' : 'draft quality'}. Ask to improve it: a new version is only kept when it looks better.
+        🖼 Made from {mesh.sides?.length ? `${mesh.sides.length} sides` : `a picture${mesh.multi ? ' (several sides)' : ''}`} on ComfyUI, {mesh.quality === 'good' ? 'good quality' : 'draft quality'}. Ask to improve it: a new version is only kept when it looks better.
       </div>
+      {mesh.sidesLeftOut && <div className="break-words px-0.5 text-[11px] text-amber-300/90">Left out as a side: {mesh.sidesLeftOut}</div>}
+      {mesh.sideCompare && <div className="break-words px-0.5 text-[11px] text-slate-400" data-testid="model3d-sides">👁 Each side against its picture: {mesh.sideCompare}</div>}
       {mesh.compared && <div className="px-0.5 text-[11px] text-slate-400">⚖ Compared with the version before: {mesh.compared}</div>}
+      {print && (
+        <div className={`break-words px-0.5 text-[11px] ${print.ok ? 'text-emerald-300' : 'text-amber-300'}`} data-testid="model3d-printready" title={print.steps?.join('\n')}>
+          🖨 {print.text.charAt(0).toUpperCase() + print.text.slice(1)}
+          {print.ok && print.steps?.length ? <span className="text-slate-400"> · {print.steps.join(' · ')}</span> : null}
+          {print.notes?.length ? <span className="text-amber-300/90"> · {print.notes.join(' · ')}</span> : null}
+        </div>
+      )}
     </div>
   );
 }

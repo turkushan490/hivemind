@@ -201,8 +201,28 @@ export interface MeshFacts {
 /** Everything at once: GLB → STL in mm at the asked height, plus the measurements. */
 export function meshFacts(glb: Buffer, heightMm: number, name = 'model'): MeshFacts {
   const tris = glbTriangles(glb);
-  const { pos, size } = toPrintMm(tris, heightMm);
+  const { pos } = toPrintMm(tris, heightMm);
+  return measure(pos, name);
+}
+
+/** R195: the corners of a binary STL (already mm, Z-up), e.g. a part made print ready in Blender. */
+export function stlTriangles(stl: Buffer): Float32Array {
+  if (stl.length < 84) throw new Error('Not an STL file');
+  const n = stl.readUInt32LE(80);
+  if (!n || 84 + n * 50 > stl.length) throw new Error('The STL is cut off or empty');
+  const pos = new Float32Array(n * 9);
+  for (let t = 0; t < n; t++) for (let k = 0; k < 9; k++) pos[t * 9 + k] = stl.readFloatLE(84 + t * 50 + 12 + k * 4);
+  return pos;
+}
+
+/** R195: the same measurements for a finished STL (the file itself is kept as it is). */
+export function stlFacts(stl: Buffer, name = 'model'): MeshFacts {
+  return { ...measure(stlTriangles(stl), name), stl };
+}
+
+function measure(pos: Float32Array, name: string): MeshFacts {
   const box = bounds(pos);
+  const size: V3 = [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
   const open = openEdges(pos);
   let pieces: Pieces | undefined;
   try {

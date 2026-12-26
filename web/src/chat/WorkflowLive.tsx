@@ -73,7 +73,8 @@ export function liveModel(graph: CanvasGraph, views: Record<string, NodeView>, n
       from: graph.edges.filter((e) => e.target === id).map((e) => e.source),
     };
   });
-  const current = blocks.find((b) => WORKING.has(b.state)) ?? blocks.find((b) => b.state === 'queued' && b.note);
+  // The block that really works: a For each "works" the whole time its inner blocks do, so those come first.
+  const current = blocks.find((b) => WORKING.has(b.state) && b.type !== 'foreach') ?? blocks.find((b) => WORKING.has(b.state)) ?? blocks.find((b) => b.state === 'queued' && b.note);
   let loop: LiveModel['loop'];
   for (const b of blocks) {
     const m = b.type === 'foreach' && b.note ? /Item (\d+) of (\d+)(?::\s*(.+))?/.exec(b.note) : null;

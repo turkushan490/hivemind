@@ -68,6 +68,17 @@ Ask the chat to find, run or change your workflows: *"run the weather workflow f
 - **Hidden workflows** only exist for an unlocked chat while unlock mode is on; never in a HiveBot chat.
 - **home** (Home Assistant): list devices and switch them, only in an unlocked chat and only for the admin. Locks, alarms and covers are asked first.
 
+### The chat makes a workflow by itself
+
+You don't have to say "workflow". When it pays off, the AI builds one and runs it: the same steps for several things (*"write these 5 pages"*), many rounds of make-check-fix, work you'll want to repeat, several models side by side, or long work that can go on while you keep chatting. For one answer, one picture or one small edit it just does the work itself.
+
+- **make_workflow** does it in one go: it first shows saved workflows that may fit (then it runs one of those), else it plans the blocks, the builder checks them (one repair round), saves the workflow and runs it. Its result comes back into the answer.
+- **A list** (*"these 5 pages"*) runs over the list: one item per line into a For each block.
+- **Saved for good** in the folder *From chat*, with a clear name and the chat it came from in its description. Open it on the Workflow tab like any other. Your own workflows are never changed without asking (that is **change_workflow**). Made in an unlocked chat: it is hidden.
+- **Limits:** at most 25 blocks, 30 items per run, 3 new workflows per answer. A workflow made in a chat can't start other workflows (or itself), train or deploy models. Blocks that act outside HiveMind are still asked first before it runs.
+- **Stop** in the chat while it still runs stops the run too. A chat message still goes before night work.
+- **Live in the answer:** a small picture of the workflow, with its blocks in order and lines between them. The block that works glows, light runs along the line to the next one, finished blocks get a tick and their time, errors are red, and a For each shows *"Item 3 of 5"*. Under it you see the current step in words and the last lines being written. Tap a block to see what went in and what came out. **Open on canvas** and **Stop** are on the card. After the run it folds to one line; **Replay** plays it again, also after a reload and in HiveBot chats. It follows your motion setting (and the system's reduced motion).
+
 ## You go before the night work
 
 The Model test, the agent test, Night work, the night memory runs, nightly training and uncensoring stop the moment a message comes in through a chat, HiveBot or the API: the question they were asking is cut off and their model leaves the graphics card. After five minutes without any message they go on where they were (a Night work canvas starts over). A test you start by hand is not cut off.

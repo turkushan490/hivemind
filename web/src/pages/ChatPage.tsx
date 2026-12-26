@@ -1539,7 +1539,7 @@ export function ChatPage({ active }: { active: boolean }) {
             e.preventDefault();
             send(input);
           }}
-          className="shrink-0 border-t border-[#30363d] p-2"
+          className="@container shrink-0 border-t border-[#30363d] p-2"
         >
           {boxEdit && (
             <div className="mb-2 flex items-center gap-2 rounded-md border border-indigo-500/40 bg-indigo-600/10 px-2 py-1 text-xs text-slate-300" data-testid="box-edit">
@@ -1597,7 +1597,8 @@ export function ChatPage({ active }: { active: boolean }) {
             </div>
           )}
           {/* On a phone the message box gets its own full-width row; +, mic, Auto and Send go in the row below it. */}
-          <div className={`flex items-end gap-2 ${phone ? 'flex-wrap' : ''}`}>
+          {/* The same in a narrow chat column on a desktop (side lists open): it was squeezed to nothing. */}
+          <div className={`flex items-end gap-2 ${phone ? 'flex-wrap' : '@max-2xl:flex-wrap'}`}>
             {busy && (
               // R79: Stop sits at the START of the row, never where Send/Queue is (a "send" click hit Stop and ended the
               // answer); Send/Queue keeps its place. With a message typed, Stop asks first and the text stays in the box.
@@ -1667,7 +1668,7 @@ export function ChatPage({ active }: { active: boolean }) {
             </div>
             <textarea
               ref={box}
-              className={`input max-h-48 min-h-11 flex-1 resize-none py-2.5 ${phone ? 'order-first w-full basis-full' : ''}`}
+              className={`input max-h-48 min-h-11 flex-1 resize-none py-2.5 ${phone ? 'order-first w-full basis-full' : '@max-2xl:order-first @max-2xl:basis-full'}`}
               rows={1}
               placeholder={busy ? (phone ? 'Next message…' : 'Type your next message — it goes out when this answer is done…') : phone ? 'Message…' : 'Message… (“/” to attach, drop or paste files)'}
               value={input}

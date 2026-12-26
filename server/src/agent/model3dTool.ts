@@ -314,6 +314,13 @@ const SHAPE_WORDS =
 
 /** R161: with the asked sizes measured and right, "a rectangle, not a square" is no fault (it made a 5 cm block 10 cm high). */
 const PROPORTION_WORDS = /\b(?:squares?|cubes?|cubic|rectang\w*|flat|box(?:es|y)?|block|shapes?|shaped|sides?|top|bottom|base|proportions?|taller|wider)\b/gi;
+/** R193: the size without the objects of their own (a lid drawn above its box): that is what "100 x 60 x 40" is about. */
+export function mainSize(r: { size: readonly number[]; parts: readonly { name: string; bboxMin?: readonly number[]; bboxMax?: readonly number[] }[] }, own: readonly string[]): number[] {
+  const main = r.parts.filter((p) => p.bboxMin && p.bboxMax && !own.includes(p.name));
+  if (!main.length || main.length === r.parts.length) return [...r.size];
+  return [0, 1, 2].map((k) => Math.max(...main.map((p) => p.bboxMax![k])) - Math.min(...main.map((p) => p.bboxMin![k])));
+}
+
 /** A script without its comments and spaces: two of the same make the same model (R172: "# separate: lid" counts). */
 const scriptKey = (s: string) => s.replace(/#(?!\s*separate\s*:)[^\n]*/gi, '').replace(/\s+/g, '');
 
@@ -416,7 +423,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
                   y: RANGE,
                   z: RANGE,
                   axis: { type: 'string', enum: ['x', 'y', 'z'], description: 'cylinder/cone/tube: the direction of its length' },
-                  wall: { type: 'number', description: 'tube (round pipe only): wall thickness' },
+                  wall: { type: 'number', description: 'box: wall thickness, makes it hollow and open at the top; tube (round pipe): wall thickness' },
+                  lid: { type: 'number', description: 'box with a wall: adds a loose lid that fits, this thick' },
                   radius: { type: 'number', description: 'rounded_box: edge radius' },
                   tip_diameter: { type: 'number', description: 'cone: diameter at its tip (end of the axis range)' },
                   color: { type: 'string' },
@@ -576,7 +584,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         return { text: `Nothing changed: this script is the same as ${slug} version ${lastV.version}, so no new version was saved (the user still gets its card). If version ${lastV.version} already is what the user asked, stop and say so in one sentence. If not, change the script.`, failed: true };
       }
       const toMm = SCRIPT_UNIT_MM[r.unit] ?? 1000;
-      const off = checkSizes(o.measures ?? [], [r.size[0] * toMm, r.size[1] * toMm, r.size[2] * toMm]).checks.filter((c) => !c.ok);
+      const off = checkSizes(o.measures ?? [], mainSize(r, [...separate, ...separateIn(script)]).map((x) => x * toMm) as [number, number, number]).checks.filter((c) => !c.ok);
       if (off.length && rightSize && !o.marks) {
         failedAfter = true;
         return { text: `Not kept: this one has a wrong size (${off.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`).join('; ')}). ${slug} version ${rightSize} has the right sizes and stands: show that one and stop.`, failed: true };
@@ -617,7 +625,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const perUnit = SCRIPT_UNIT_MM[r.unit] ?? 1000;
       const sizeMm: [number, number, number] = [r.size[0] * perUnit, r.size[1] * perUnit, r.size[2] * perUnit];
       const measures = o.measures ?? [];
-      const sized = checkSizes(measures, sizeMm);
+      const sized = checkSizes(measures, mainSize(r, [...separate, ...separateIn(script)]).map((x) => x * perUnit) as [number, number, number]);
       const misses = sized.checks.filter((c) => !c.ok);
       const allRight = sized.checks.length >= 2 && !misses.length;
       if (sized.checks.length && !misses.length) rightSize = version;

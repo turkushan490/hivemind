@@ -23,8 +23,10 @@ export interface BlockPart {
   z: Range;
   /** cylinder / cone / tube: the direction of its length. */
   axis?: Axis;
-  /** tube: the wall thickness. */
+  /** tube: the wall thickness. box / rounded_box (R193): hollow, open at the top, with walls and a bottom this thick. */
   wall?: number;
+  /** A box with a wall: code adds a loose lid this thick that fits (a rim inside with LID_PLAY). */
+  lid?: number;
   /** rounded_box: the edge radius. */
   radius?: number;
   /** cone: the diameter at its tip (0 = a point), and which end of its axis range the tip is at (default end). */
@@ -283,18 +285,23 @@ function readPart(raw: unknown, i: number, kind: 'part' | 'cut', notes: string[]
     const w = toMm(o.wall ?? o.thickness ?? o.wall_thickness);
     if (w !== undefined && w > 0) part.wall = w;
   }
-  // R192: "wall": 2 on a box was dropped and the box came out solid. The AI decides: the cut is worked out for it.
-  if (kind === 'part' && (part.shape === 'box' || part.shape === 'rounded_box')) {
-    const w = toMm(o.wall ?? o.wall_thickness);
-    const [x, y, z] = AXES.map((a) => part[a]);
-    if (w !== undefined && w > 0 && x[1] - x[0] > 2 * w && y[1] - y[0] > 2 * w && z[1] - z[0] > w) {
-      const cut = { name: `${name}_inside`, shape: 'box', x: [r3(x[0] + w), r3(x[1] - w)], y: [r3(y[0] + w), r3(y[1] - w)], z: [r3(z[0] + w), r3(z[1] + 1)] };
-      return { error: `${who}: a box has no "wall", it is solid. Leave "wall" out. To make it hollow and open at the top, add this to "cuts": ${JSON.stringify(cut)}. A flat lid or plate needs no cut` };
-    }
-  }
   if (part.shape === 'rounded_box') {
     const rr = toMm(o.radius ?? o.r ?? o.round ?? o.fillet);
     if (rr !== undefined && rr > 0) part.radius = rr;
+  }
+  // R193: a box with a "wall" is hollow and open at the top; "lid" adds one that fits. The AI asks, code does the sums.
+  if (kind === 'part' && (part.shape === 'box' || part.shape === 'rounded_box')) {
+    const w = toMm(o.wall ?? o.wall_thickness);
+    const lid = o.lid === true || o.lid === 'true' ? (w ?? 2) : toMm(o.lid);
+    if (w !== undefined && w > 0) {
+      if (LID_NAME.test(name)) return { error: `${who}: leave this part out and give the box itself "wall" and "lid" (the thickness of the lid): code makes a lid that fits` };
+      const min = Math.min(...(['x', 'y'] as const).map((a) => part[a][1] - part[a][0]));
+      if (min <= 2 * w + 1 || part.z[1] - part.z[0] <= w) return { error: `${who}: walls of ${fmt(w)} mm leave no room inside. Give a thinner "wall", or leave "wall" out for a solid block` };
+      if ((part.radius ?? 0) > 3 * w) return { error: `${who}: radius ${fmt(part.radius!)} is too round for walls of ${fmt(w)} mm; use at most ${fmt(3 * w)}` };
+      if (part.slant || o.slant || o.tilt) return { error: `${who}: a box with "wall" cannot have a slant` };
+      part.wall = w;
+      if (lid !== undefined && lid > 0) part.lid = lid;
+    } else if (lid !== undefined && lid > 0) return { error: `${who}: "lid" needs "wall" (the wall thickness) on the same box` };
   }
   if (part.shape === 'cone') {
     const t = toMm(o.tip_diameter ?? o.top_diameter ?? o.end_diameter);
@@ -435,6 +442,61 @@ const vol = (p: BlockPart) => sizeOf(p, 'x') * sizeOf(p, 'y') * sizeOf(p, 'z');
 const gapOn = (p: Pick<BlockPart, Axis>, q: Pick<BlockPart, Axis>, a: Axis) => Math.max(p[a][0], q[a][0]) - Math.min(p[a][1], q[a][1]);
 const mirrorRange = (r: Range): Range => [-r[1], -r[0]];
 
+/** The play of a rim in its box, on every side. */
+const LID_PLAY = 0.3;
+
+/** How far the rim of a lid goes into its box. */
+const rimOf = (p: BlockPart) => r3(Math.min(4, (p.z[1] - p.z[0] - (p.wall ?? 0)) / 2));
+
+/** R193: what stands in the box (a divider) and is in the way of the rim of its lid. */
+function lidBlocked(b: Blocks): string[] {
+  return b.parts.flatMap((p) => {
+    if (p.lid === undefined || p.wall === undefined) return [];
+    const room = r3(p.z[1] - rimOf(p) - LID_PLAY);
+    const w = p.wall;
+    return b.parts
+      .filter((q) => q !== p && !q.separate && q.z[1] > room + 0.01 && q.z[0] < p.z[1] && (['x', 'y'] as const).every((a) => q[a][0] < p[a][1] - w - LID_PLAY && q[a][1] > p[a][0] + w + LID_PLAY))
+      .map((q) => `${q.name} goes up to z ${fmt(q.z[1])}, but the rim of the lid of ${p.name} comes down to ${fmt(p.z[1] - rimOf(p))}: the lid would not close. Let ${q.name} end at z ${fmt(room)}`);
+  });
+}
+
+/** R193: a box with a wall → its bottom and four walls; with a lid → a loose lid with a rim, above it. */
+export function expandHollow(b: Blocks): Blocks {
+  if (!b.parts.some((p) => p.wall !== undefined && p.shape !== 'tube')) return b;
+  const cuts = [...b.cuts];
+  const parts = b.parts.flatMap((p): BlockPart[] => {
+    if (p.wall === undefined || p.shape === 'tube') return [p];
+    const { wall: w, lid, ...solid } = p;
+    const inner = (a: Axis, more: number): Range => [r3(p[a][0] + w + more), r3(p[a][1] - w - more)];
+    // Real walls, so dividers inside stay; a rounded box is hollowed by a cut (its corners are one piece).
+    const up: Range = [r3(p.z[0] + w), p.z[1]];
+    const ix = inner('x', 0);
+    const iy = inner('y', 0);
+    const plain: BlockPart = { ...solid, shape: 'box' };
+    const shell: BlockPart[] =
+      p.shape === 'box'
+        ? [
+            { ...plain, name: `${p.name}_bottom`, z: [p.z[0], up[0]] },
+            { ...plain, name: `${p.name}_front`, y: [p.y[0], iy[0]], z: up },
+            { ...plain, name: `${p.name}_back`, y: [iy[1], p.y[1]], z: up },
+            { ...plain, name: `${p.name}_left`, x: [p.x[0], ix[0]], y: iy, z: up },
+            { ...plain, name: `${p.name}_right`, x: [ix[1], p.x[1]], y: iy, z: up },
+          ]
+        : [solid];
+    if (p.shape !== 'box') cuts.push({ name: `${p.name}_inside`, shape: 'box', x: ix, y: iy, z: [up[0], r3(up[1] + 1)] });
+    if (lid === undefined) return shell;
+    const under = p.z[1] + LID_LIFT;
+    const rim = rimOf(p);
+    const colour = p.color && { color: p.color };
+    return [
+      ...shell,
+      { name: `${p.name}_lid`, shape: p.shape, x: p.x, y: p.y, z: [r3(under + rim), r3(under + rim + lid)], ...(p.radius !== undefined && { radius: Math.min(p.radius, r3(lid / 2 - 0.1)) }), ...colour, separate: true },
+      { name: `${p.name}_lid_rim`, shape: 'box', x: inner('x', LID_PLAY), y: inner('y', LID_PLAY), z: [r3(under), r3(under + rim + Math.min(1, lid / 2))], ...colour, separate: true },
+    ];
+  });
+  return { ...b, parts, cuts };
+}
+
 /** The mirror copies made by code (a part that is already the same on both sides gets none). */
 export function expandMirror(b: Blocks): Blocks {
   const ax = b.mirror;
@@ -455,6 +517,7 @@ export function expandMirror(b: Blocks): Blocks {
 
 const ROUND_CROSS = new Set<Shape>(['cylinder', 'cone', 'tube', 'sphere']);
 
+const LID_NAME = /(?:^|_)(?:lid|cap|cover|deksel)(?:_|$)/i;
 const LID_FIRST = /^(?:lid|deksel)(?:_|$)/i;
 
 /**
@@ -467,6 +530,8 @@ function cutHits(c: BlockPart, p: BlockPart, parts: readonly BlockPart[]): boole
   const joined = parts.filter((x) => !x.separate);
   if (!joined.length) return true;
   const model = boundsOf(joined);
+  // Wider than the model: the hollow of a cap that goes around it.
+  if ((['x', 'y'] as const).some((a) => c[a][0] < model[a][0] - 0.01 || c[a][1] > model[a][1] + 0.01)) return true;
   const covers = (['x', 'y'] as const).every((a) => Math.min(p[a][1], c[a][1]) - Math.max(p[a][0], c[a][0]) > 0.6 * sizeOf(p, a));
   return !(covers && AXES.every((a) => gapOn(model, c, a) < 0));
 }
@@ -567,7 +632,9 @@ export function blockProblems(b: Blocks, measures: readonly Measure[] = []): str
   const parts = b.parts;
   if (parts.length > MAX_PARTS) return [`${parts.length} parts: at most ${MAX_PARTS}. Merge small parts into bigger blocks.`];
   // 1. The size against the asked size: a unit slip (all 10× off), or one side off by a clear factor.
-  const box = boundsOf(parts);
+  // R193: the asked size is the box; a lid of its own drawn above it does not count.
+  const whole = parts.filter((p) => !p.separate);
+  const box = boundsOf(whole.length ? whole : parts);
   // Blocks have fixed directions: width = x, depth = y, height = z, length = the longer of x and y.
   const span = { x: sizeOf(box, 'x'), y: sizeOf(box, 'y'), z: sizeOf(box, 'z') };
   const sized = {
@@ -593,8 +660,8 @@ export function blockProblems(b: Blocks, measures: readonly Measure[] = []): str
       if (misses.length === 1 && (q >= 1.5 || q <= 1 / 1.5)) {
         const a = c.axis.toLowerCase() as Axis;
         // The part(s) that set that side: the one reaching highest, and (not for the height) the one reaching lowest.
-        const top = [...parts].sort((p, r) => r[a][1] - p[a][1])[0];
-        const low = [...parts].sort((p, r) => p[a][0] - r[a][0])[0];
+        const top = [...(whole.length ? whole : parts)].sort((p, r) => r[a][1] - p[a][1])[0];
+        const low = [...(whole.length ? whole : parts)].sort((p, r) => p[a][0] - r[a][0])[0];
         const setters = a === 'z' || top === low ? `${top.name} (${a} up to ${fmt(top[a][1])})` : `${low.name} (${a} from ${fmt(low[a][0])}) and ${top.name} (${a} up to ${fmt(top[a][1])})`;
         out.push(`The ${SIDE_WORD[a]} is ${fmt(c.made)} mm but ${fmt(c.measure.mm)} mm was asked (${q > 1 ? `${fmt(q)}× too big` : `${fmt(1 / q)}× too small`}): that side is set by ${setters}.`);
       }
@@ -635,7 +702,7 @@ export function blockProblems(b: Blocks, measures: readonly Measure[] = []): str
     out.push(`${hit.p.name} and ${hit.q.name} fill the same space (${AXES.map(r).join(', ')}), so ${hit.p.name} cannot be put on or taken off. What goes INTO the box must be 0.3 mm smaller than the opening on every side (opening x -48 to 48: rim x -47.7 to 47.7); what lies on top starts at the top edge of the box`);
   }
   // R193: a cut that goes right through a lid leaves an open ring. The AI gets the same cut, ending inside the lid.
-  for (const p of parts.filter((x) => x.separate && /(?:^|_)(?:lid|cap|cover|deksel)(?:_|$)/i.test(x.name)))
+  for (const p of parts.filter((x) => x.separate && LID_NAME.test(x.name)))
     for (const c of b.cuts) {
       const wide = (['x', 'y'] as const).every((a) => Math.min(p[a][1], c[a][1]) - Math.max(p[a][0], c[a][0]) > 0.6 * sizeOf(p, a));
       if (!wide || !cutHits(c, p, parts) || c.z[0] > p.z[0] + 0.01 || c.z[1] < p.z[1] - 0.01) continue;
@@ -847,6 +914,7 @@ export function blocksJson(b: Blocks): string {
     z: p.z.map(r3),
     ...(p.axis && { axis: p.axis }),
     ...(p.wall !== undefined && { wall: r3(p.wall) }),
+    ...(p.lid !== undefined && { lid: r3(p.lid) }),
     ...(p.radius !== undefined && { radius: r3(p.radius) }),
     ...(p.tip_diameter !== undefined && { tip_diameter: r3(p.tip_diameter) }),
     ...(p.tip === 'start' && { tip: 'start' }),
@@ -862,6 +930,36 @@ export function blocksJson(b: Blocks): string {
   });
 }
 
+/**
+ * R193: a lid drawn closed makes the whole thing look like a solid block. It is its own object, so code draws it
+ * LID_LIFT mm above the box, with its own cuts. Returns how many lids went up. (After the checks: they need it closed.)
+ */
+const LID_LIFT = 10;
+export function liftLids(b: Blocks): number {
+  const joined = b.parts.filter((p) => !p.separate);
+  if (!joined.length) return 0;
+  const model = boundsOf(joined);
+  let lifted = 0;
+  for (const g of separateObjects(b.parts)) {
+    if (!g.some((p) => LID_NAME.test(p.name))) continue;
+    const box = boundsOf(g);
+    const over = (['x', 'y'] as const).every((a) => gapOn(box, model, a) < 0);
+    if (!over || box.z[1] <= model.z[1] || box.z[0] >= model.z[1] + LID_LIFT - 0.01) continue;
+    // A hole straight down goes through the lid wherever it is; any other hole would have to move along: leave it closed.
+    if (b.holes.some((h) => (h.axis !== 'z' || h.depth !== undefined || h.countersink !== undefined) && holeHits(h, b.parts).some((p) => g.includes(p)))) continue;
+    const d = r3(model.z[1] + LID_LIFT - box.z[0]);
+    const up = (r: Range): Range => [r3(r[0] + d), r3(r[1] + d)];
+    b.cuts = b.cuts.flatMap((c) => {
+      if (!g.some((p) => cutHits(c, p, b.parts))) return [c];
+      const own = { ...c, name: `${c.name}_lid`, z: up(c.z) };
+      return b.parts.some((p) => !g.includes(p) && cutHits(c, p, b.parts)) ? [c, own] : [own];
+    });
+    for (const p of g) p.z = up(p.z);
+    lifted++;
+  }
+  return lifted;
+}
+
 export type BlocksScript = { ok: true; script: string; blocks: Blocks; notes: string[]; partNames: string[]; /** R172: every block with its box in mm, and the ones that are their own object. */ boxes: { name: string; min: number[]; max: number[] }[]; separate: string[]; /** R192: the same model as a Blender script. */ blender: string } | { ok: false; text: string };
 
 /** Read → expand the mirror → close touching faces → check → write. Never throws. */
@@ -869,14 +967,15 @@ export function blocksToScript(a: Record<string, unknown>, o: { name: string; me
   try {
     const read = readBlocks(a);
     if (!read.ok) return read;
-    const full = expandMirror(read.blocks);
+    const full = expandMirror(expandHollow(read.blocks));
     // Copies: the closing must not change the saved blocks.
     const work: Blocks = { parts: full.parts.map((p) => ({ ...p })), cuts: full.cuts, holes: full.holes };
     const closed = closeTouching(work.parts);
-    const problems = blockProblems(work, o.measures ?? []);
+    const problems = [...lidBlocked(read.blocks), ...blockProblems(work, o.measures ?? [])];
     if (problems.length) return { ok: false, text: [...problems.map((p) => `- ${p}`), ...read.notes.map((n) => `(note: ${n})`)].join('\n') };
+    const lids = liftLids(work);
     const copies = full.parts.length - read.blocks.parts.length;
-    const notes = [...read.notes, ...(closed ? [`${closed} joint${closed === 1 ? '' : 's'} that only touched got ${OVERLAP} mm overlap`] : []), ...(copies ? [`mirror ${read.blocks.mirror}: ${copies} cop${copies === 1 ? 'y' : 'ies'}`] : [])];
+    const notes = [...read.notes, ...(closed ? [`${closed} joint${closed === 1 ? '' : 's'} that only touched got ${OVERLAP} mm overlap`] : []), ...(lids ? [`the lid is drawn ${LID_LIFT} mm above the box so the inside shows (it fits when you put it on)`] : []), ...(copies ? [`mirror ${read.blocks.mirror}: ${copies} cop${copies === 1 ? 'y' : 'ies'}`] : [])];
     return { ok: true, script: blocksScript(work, o.name), blender: blocksBlender(work, o.name), blocks: read.blocks, notes, partNames: work.parts.map((p) => p.name), boxes: work.parts.map((p) => ({ name: p.name, min: AXES.map((a) => p[a][0]), max: AXES.map((a) => p[a][1]) })), separate: work.parts.filter((p) => p.separate).map((p) => p.name) };
   } catch (e) {
     return { ok: false, text: `The blocks could not be read (${e instanceof Error ? e.message : String(e)}). Send parts as a list of {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]} in mm.` };
@@ -920,13 +1019,14 @@ export function prefixHelpers(script: string, names: readonly string[]): string 
 /** R160: the block way, first and recommended (the direction text and examples of the prototype). */
 export const BLOCKS_GUIDE = `3D MODELS (tool make_3d_model). BEST WAY: give "parts" (and "holes", "cuts") instead of a script; code writes the script. Numbers in mm (8 cm = 80).
 Directions: x = left (-) to right (+), 0 is the middle. y = front (-) to back (+): what sticks out towards the viewer has negative y. z = down to up, the lowest point is 0.
-parts: {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]}; the shape fills that space. Shapes: box, rounded_box (radius), cylinder, cone (tip_diameter), tube (a ROUND pipe, wall; a square box is a box with a cut), sphere; cylinder/cone/tube get "axis" = the direction of their length. Optional: "color", "slant":{"axis","deg"}, "separate":true (its own object, e.g. a lid). Parts that belong together must touch or overlap.
+parts: {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]}; the shape fills that space. Shapes: box, rounded_box (radius), cylinder, cone (tip_diameter), tube (a ROUND pipe, wall), sphere; a box or rounded_box with "wall" is hollow and open at the top, and "lid" (its thickness) adds a loose lid that fits; cylinder/cone/tube get "axis" = the direction of their length. Optional: "color", "slant":{"axis","deg"}, "separate":true (its own object, e.g. a lid). Parts that belong together must touch or overlap.
 holes: {"axis","x","y","z","diameter"}: a round hole right through along axis (y = front to back, z = top to bottom, x = left to right) at that middle point; "depth" makes it blind; "countersink" = its top diameter. cuts: like parts, removed. "mirror":"x" copies all to the other side.
 A picture from an angle makes front parts look shifted to the left or right: give x around 0 (like [-8, 8]) unless clearly off to one side. The user's sizes are for the whole object. Work out every part first, also small ones, then check each sits where the picture shows it.
 Example, an upright board 60 wide, 4 thick, 90 high with a shelf 40 deep in front and two screw holes:
 {"name":"bracket","parts":[{"name":"board","shape":"box","x":[-30,30],"y":[0,4],"z":[0,90]},{"name":"shelf","shape":"box","x":[-30,30],"y":[-40,1],"z":[20,24]}],"holes":[{"axis":"y","x":-20,"y":2,"z":75,"diameter":4},{"axis":"y","x":20,"y":2,"z":75,"diameter":4}]}
-Example, a box with a lid that fits: the lid has a rim that goes into the box with 0.3 mm play on every side, and is drawn above the box (overlapping separate blocks are one object):
-{"name":"box","parts":[{"name":"tray","shape":"box","x":[-40,40],"y":[-30,30],"z":[0,40]},{"name":"lid","shape":"box","x":[-40,40],"y":[-30,30],"z":[54,58],"separate":true},{"name":"lid_rim","shape":"box","x":[-37.7,37.7],"y":[-27.7,27.7],"z":[50,55],"separate":true}],"cuts":[{"name":"inside","shape":"box","x":[-38,38],"y":[-28,28],"z":[2,41]}]}`;
+Example, a hollow box of 93 x 57 x 34 with 2.2 mm walls, a lid that fits and one divider in the middle (walls and lid come from "wall" and "lid", never draw them yourself; everything else, like a divider or a handle, is a part of its own):
+{"name":"box","parts":[{"name":"tray","shape":"box","x":[-46.5,46.5],"y":[-28.5,28.5],"z":[0,34],"wall":2.2,"lid":3},{"name":"divider","shape":"box","x":[-1.1,1.1],"y":[-27,27],"z":[1,29]}]}
+The numbers are of the example only: work out your own from the sizes the user gave.`;
 
 /** R160: the Sculta language, shorter, for the shapes blocks cannot do (gears, threads, lathe shapes, text). */
 export const SCULTA_SHORT = `SCULTA 3D, only for shapes blocks cannot do (gears, threads, lathe/revolved shapes, text): give a whole Sculta script in "script" instead of parts.

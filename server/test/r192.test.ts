@@ -117,10 +117,9 @@ describe('make_3d_model builds in Blender', () => {
     expect(r.text).toMatch(/There is no STEP file/);
   });
 
-  it('"wall" on a box is not silently solid: the AI gets the exact cut to add', () => {
+  it('"wall" on a box is not silently solid: it gets a bottom and four walls (R193)', () => {
     const r = blocks.blocksToScript({ parts: [{ name: 'tray', shape: 'box', wall: 2, x: [-50, 50], y: [-30, 30], z: [0, 40] }] }, { name: 'box' });
-    expect(r.ok).toBe(false);
-    expect((r as { text: string }).text).toContain('{"name":"tray_inside","shape":"box","x":[-48,48],"y":[-28,28],"z":[2,41]}');
+    expect(r.ok && r.partNames).toEqual(['tray_bottom', 'tray_front', 'tray_back', 'tray_left', 'tray_right']);
   });
 
   it('"solid" takes hollow() out; a change can start from the earlier version', async () => {

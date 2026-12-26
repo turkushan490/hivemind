@@ -89,6 +89,7 @@ You can also just say it: *"make it in Blender"*.
 Blender is part of the Docker image, there is nothing to set up. The AI writes a short script and Blender builds the model on the processor in a few seconds, so it doesn't wait for the graphics card. Code checks the sizes and that the model is closed, and the AI looks at a picture from four sides and may improve it.
 
 - **Which model writes it:** in Auto, the one under Settings → Chat → **3D models** (default `qwen3.6:35b-a3b-coding`, when it is installed). Leave it empty and the chat's own model does it. With a picture in the message, or a mode or model you picked yourself, the chat's own choice stays.
+- **Boxes with a lid:** walls, bottom and lid are worked out by code from the size and wall thickness you give. The lid has a rim that goes into the box with 0.3 mm play on every side, and is drawn above the box so you see the inside; the size you ask is the box without its lid. A lid that would hit the box, or a divider that is too high for it, is sent back to the AI.
 - **Downloads:** GLB, STL (in millimetres), the Blender file and the script; 3MF and OBJ when you ask. STEP only for models of plain blocks.
 - **Changes:** *"make the handle 5 mm longer"* makes a new version. A model that came from a picture can be changed here too: *"put a 4 mm hole in it"*, *"put it on a round stand"*.
 - **Safe:** a script can only build shapes: no files, no network and no system commands, with a time limit.

@@ -105,6 +105,8 @@ export const VIEWS = [
   { key: 'three_quarter', deg: 45 },
   { key: 'side', deg: 90 },
   { key: 'back', deg: 180 },
+  // R195: the fourth side, so every side picture has a render of the model to be compared with.
+  { key: 'other_side', deg: 270 },
 ] as const;
 export type ViewKey = (typeof VIEWS)[number]['key'];
 

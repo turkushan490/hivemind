@@ -13,11 +13,12 @@ import { getChatModelSettings } from './chatModelSettings.js';
 import { mesh3dTool, type Mesh3dAgentTool } from './mesh3dTool.js';
 import type { ChatAgentDeps } from './chatAgent.js';
 import { judgeLocal } from './pictureVerdict.js';
+import { printReadyAvailable, runPrintReady } from '../services/printReady.js';
 
 export interface Mesh3dDep {
   /** Is picture → 3D there for this owner (their ComfyUI has the nodes and files)? */
   available(ownerId: string): Promise<boolean>;
-  run(ownerId: string, o: { picture?: Pic; views?: { front: Pic; left?: Pic; back?: Pic; right?: Pic }; quality: Mesh3dQuality; signal: AbortSignal; onStatus: (t: string) => void }): Promise<Mesh3dRun>;
+  run(ownerId: string, o: { picture?: Pic; views?: { front: Pic; left?: Pic; back?: Pic; right?: Pic }; quality: Mesh3dQuality; seed?: number; signal: AbortSignal; onStatus: (t: string) => void }): Promise<Mesh3dRun>;
 }
 
 /** Graphics memory a mesh needs (measured on an RTX 3080: 55 s with 9.4 GB free, out of memory with 2 GB). */
@@ -49,6 +50,7 @@ export function mesh3dDep(need: (id: string) => User): Mesh3dDep {
         ...(o.picture && { picture: o.picture }),
         ...(o.views && { views: o.views }),
         quality: o.quality,
+        ...(o.seed && { seed: o.seed }),
         signal: o.signal,
         onStatus: o.onStatus,
         withGpu: (fn) =>
@@ -118,6 +120,8 @@ export function chatMesh3dTool(o: {
     }),
     ...(o.checkPicture && { checkPicture: o.checkPicture }),
     ...(o.lookAt && { lookAt: o.lookAt }),
+    // R195: every picture model is made print ready in Blender when Blender is in the image.
+    ...(printReadyAvailable() && { printReady: (p) => runPrintReady({ model: p.model, heightMm: p.heightMm, signal: p.signal }) }),
     ...(o.onStatus && { onStatus: o.onStatus }),
   });
 }

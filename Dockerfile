@@ -190,6 +190,7 @@ COPY --from=build /app/server/dist ./server/dist
 COPY --from=build /app/server/trainer ./server/trainer
 COPY server/colibri/helper.py ./server/colibri/helper.py
 COPY server/blender/hm_blender.py ./server/blender/hm_blender.py
+COPY server/blender/print_ready.py ./server/blender/print_ready.py
 COPY server/kokoro/serve.py ./server/kokoro/serve.py
 COPY server/piper/serve.py ./server/piper/serve.py
 COPY server/voice/worker.py ./server/voice/worker.py

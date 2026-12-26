@@ -283,6 +283,15 @@ function readPart(raw: unknown, i: number, kind: 'part' | 'cut', notes: string[]
     const w = toMm(o.wall ?? o.thickness ?? o.wall_thickness);
     if (w !== undefined && w > 0) part.wall = w;
   }
+  // R192: "wall": 2 on a box was dropped and the box came out solid. The AI decides: the cut is worked out for it.
+  if (kind === 'part' && (part.shape === 'box' || part.shape === 'rounded_box')) {
+    const w = toMm(o.wall ?? o.wall_thickness);
+    const [x, y, z] = AXES.map((a) => part[a]);
+    if (w !== undefined && w > 0 && x[1] - x[0] > 2 * w && y[1] - y[0] > 2 * w && z[1] - z[0] > w) {
+      const cut = { name: `${name}_inside`, shape: 'box', x: [r3(x[0] + w), r3(x[1] - w)], y: [r3(y[0] + w), r3(y[1] - w)], z: [r3(z[0] + w), r3(z[1] + 1)] };
+      return { error: `${who}: a box has no "wall", it is solid. Leave "wall" out. To make it hollow and open at the top, add this to "cuts": ${JSON.stringify(cut)}. A flat lid or plate needs no cut` };
+    }
+  }
   if (part.shape === 'rounded_box') {
     const rr = toMm(o.radius ?? o.r ?? o.round ?? o.fillet);
     if (rr !== undefined && rr > 0) part.radius = rr;

@@ -80,7 +80,7 @@ export function blenderHint(error: string, script = ''): string {
   const missing = /name '(\w+)' is not defined/i.exec(error)?.[1];
   if (missing) {
     const near = nearestName(missing, Object.keys(BLENDER_HELPERS));
-    return `"${missing}" does not exist${near ? `: use ${near}(${BLENDER_HELPERS[near]})` : '. Give every part to a variable before you use it, and use only the helpers in the guide or bpy'}.`;
+    return `"${missing}" does not exist${near ? `: use ${near}(${BLENDER_HELPERS[near]})` : '. Give every part to a variable before you use it, and use only the helpers in the guide'}.`;
   }
   const fn = /(\w+)\(\) (?:got|missing|takes)/i.exec(error)?.[1];
   if (fn && BLENDER_HELPERS[fn] !== undefined) return `It is ${fn}(${BLENDER_HELPERS[fn]}).`;

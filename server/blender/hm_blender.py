@@ -660,7 +660,7 @@ def hole(part, at, axis='z', d=4, depth=None, countersink=None):
 
 def join(name, *parts):
     """One solid with the exact shapes and hard seams (technical parts)."""
-    xs = [bake(p) for p in dict.fromkeys(flat_list(parts))]
+    xs = [bake(p) for p in wanted(parts)]
     if not xs:
         raise ModelError('join(name, part, part, …) needs parts')
     # Teeth, eyes and claws on a blended skin (thousands of faces): set on it, as in a blend.
@@ -833,9 +833,22 @@ def set_on(o, details):
     pour(o, details)
 
 
+def wanted(parts):
+    """The parts of a blend or join, once each. eye = left; eye = right; blend(eye, eye): the left one is meant too."""
+    xs = flat_list(parts)
+    out = list(dict.fromkeys(xs))
+    base = lambda o: o.name.split('.')[0]
+    twice = {base(x) for x in xs if isinstance(x, bpy.types.Object) and xs.count(x) > 1}
+    for n in list(PARTS):
+        o = bpy.data.objects.get(n)
+        if o and o not in out and base(o) in twice:
+            out.append(o)
+    return out
+
+
 def blend(name, *parts, soft=None, detail=1.0):
     """One smooth skin over all parts (animals, figures, organic things): soft = how round the seams get, in mm."""
-    xs = [bake(p) for p in dict.fromkeys(flat_list(parts))]
+    xs = [bake(p) for p in wanted(parts)]
     if not xs:
         raise ModelError('blend(name, part, part, …) needs parts')
     ends = [bounds(x) for x in xs]

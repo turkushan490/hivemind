@@ -1495,6 +1495,8 @@ def on(part, direction=(0, -1, 0), at=None, out=0):
     """The point ON the skin of a part: from its middle (or from at) towards direction, where the skin is. out = mm above it."""
     if isinstance(part, P):
         return part  # a point already (body.tail_tip)
+    if isinstance(part, (list, tuple)) and flat_list(part):
+        part = flat_list(part)[0]  # a group (both horns): its first one
     o = bake(obj(part, 'on: part'))
     d = vec(direction, 'direction')
     if d.length < 1e-9:

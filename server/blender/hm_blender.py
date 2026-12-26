@@ -743,8 +743,41 @@ def say(text):
     print('HM-NOTE ' + text)
 
 
+def on_middle(box, width):
+    """Does this part stand on the middle line (x = 0) of the figure? A horn, a nose, a back spike."""
+    return abs(box[0].x + box[1].x) / 2 < max(0.05, width * 0.01)
+
+
+def way_in_plane(p, tree):
+    """The shortest way from p to the skin without leaving the middle line: (step, normal, distance) or None."""
+    best = None
+    for k in range(48):
+        a = k * math.pi / 24
+        d = Vector((0, math.cos(a), math.sin(a)))
+        hit, n, _, far = tree.ray_cast(p, d)
+        if hit is not None and (best is None or far < best[2]):
+            best = (hit - p, n, far)
+    return best
+
+
+def points_to(o):
+    """Where a pointed detail points (cone, spike, claw): from the thick end to the tip. None for a ball or a block."""
+    faces = [(p.center.copy(), p.area) for p in o.data.polygons]
+    area = sum(a for _, a in faces) or 1
+    mid = sum((c * a for c, a in faces), Vector()) / area
+    tip = max((v.co for v in o.data.vertices), key=lambda p: (p - mid).length)
+    way = (tip - mid).normalized()
+    along = [(v.co - mid).dot(way) for v in o.data.vertices]
+    half = (min(along) + max(along)) / 2
+    # A point has far less skin than its thick end.
+    if sum(a for c, a in faces if (c - mid).dot(way) > half) > area * 0.36:
+        return None
+    return way
+
+
 def attach(xs):
-    """Parts that hang loose before a blend: each loose group goes to the nearest part and sinks into it."""
+    """Parts that hang loose before a blend: each loose group goes to the nearest part and sinks into it.
+    A part on the middle line stays there: a horn above the forehead goes down onto the head, never sideways onto an ear."""
     trees = [tree_of(x) for x in xs]
     group = list(range(len(xs)))
 
@@ -768,7 +801,21 @@ def attach(xs):
         main = max(sets.values(), key=weight)
         rest = [s for s in sets.values() if s is not main]
         best = None
+        lo = Vector([min(boxes[i][0][k] for i in main) for k in range(3)])
+        hi = Vector([max(boxes[i][1][k] for i in main) for k in range(3)])
         for s in rest:
+            if on_middle((Vector([min(boxes[i][0][k] for i in s) for k in range(3)]), Vector([max(boxes[i][1][k] for i in s) for k in range(3)])), hi.x - lo.x):
+                for i in s:
+                    vs = [v.co for v in xs[i].data.vertices]
+                    ends = [min(vs, key=lambda p: p.z), max(vs, key=lambda p: p.z), min(vs, key=lambda p: p.y), max(vs, key=lambda p: p.y), (boxes[i][0] + boxes[i][1]) / 2]
+                    for e in ends:
+                        p = Vector((0, e.y, e.z))
+                        for j in main:
+                            w = way_in_plane(p, trees[j])
+                            if w and (best is None or w[2] < best[0]):
+                                best = (w[2], w[0], s, i, j)
+                if best and best[2] is s:
+                    continue
             for i in s:
                 vs = list(xs[i].data.vertices)
                 for v in vs[::max(1, len(vs) // 150)]:
@@ -819,18 +866,37 @@ def pile(xs):
 def set_on(o, details):
     """Small hard things (eyes, teeth, claws, spikes) go on the finished skin as they are: never melted away, never hidden, never loose."""
     tree = tree_of(o)
+    whole = bounds(o)
     for x in details:
         lo, hi = bounds(x)
         c = (lo + hi) / 2
+        middle = on_middle((lo, hi), whole[1].x - whole[0].x)
         inside = [is_inside(v.co, tree) for v in x.data.vertices]
         hit, n, _, d = tree.find_nearest(c)
         half = max(0.2, min(hi - lo) / 2)
         if all(inside):
+            # A spike built inside the body comes out where it points (a back spike on the back, not on the chest).
+            to = points_to(x)
+            if to is not None and middle:
+                to = Vector((0, to.y, to.z)).normalized()
+            out = tree.ray_cast(c, to) if to is not None and to.length > 0.5 else (None,)
+            if out[0] is not None:
+                hit, d = out[0], out[3]
+                x.data.transform(Matrix.Translation(hit + to * max((v.co - c).dot(to) for v in x.data.vertices) * 0.3 - c))
+                say(f'{x.name} was hidden inside the model: moved {d:.0f} mm out, the way it points')
+                continue
+            w = way_in_plane(c, tree) if middle else None
+            if w:
+                hit, n, d = c + w[0], w[1], w[2]
             x.data.transform(Matrix.Translation(hit + n * half * 0.35 - c))
             say(f'{x.name} was hidden inside the model: moved {d:.0f} mm to the surface')
         elif not any(inside):
             v = min((v.co for v in x.data.vertices), key=lambda p: tree.find_nearest(p)[3])
             hit, n, _, d = tree.find_nearest(v)
+            w = way_in_plane(Vector((0, v.y, v.z)), tree) if middle else None
+            if w:
+                v = Vector((0, v.y, v.z))
+                hit, n, d = v + w[0], w[1], w[2]
             x.data.transform(Matrix.Translation(hit - v - n * half * 0.7))
             if d > 0.3:
                 say(f'{x.name} did not touch the model: moved {d:.0f} mm onto it. Give a better place if that is wrong')
@@ -1869,7 +1935,7 @@ def main():
         safe = {k: v for k, v in vars(builtins).items() if k not in NO_NAMES or k == '__import__'}
         safe['print'] = said
         globals()['print'] = said
-        ns = {'__builtins__': safe, '__name__': '__main__', 'bpy': bpy, 'bmesh': bmesh, 'math': math, 'random': random, 'Vector': Vector, 'Matrix': Matrix, 'pi': math.pi, 'sin': math.sin, 'cos': math.cos, 'radians': math.radians, 'sqrt': math.sqrt, **HELPERS}
+        ns = {'__builtins__': safe, '__name__': '__main__', 'bpy': bpy, 'bmesh': bmesh, 'math': math, 'random': random, 'Vector': Vector, 'Matrix': Matrix, 'pi': math.pi, 'sin': math.sin, 'cos': math.cos, 'radians': math.radians, 'sqrt': math.sqrt, **{k.upper(): k for k in COLOURS}, **HELPERS}
         exec(compile(tree, SCRIPT, 'exec'), ns)
         objs = finish(job.get('fit'))
         result['parts'] = [facts(o) for o in objs]

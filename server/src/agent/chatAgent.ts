@@ -3556,7 +3556,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     let jobTasks = turn3d && !namesProject(workText) ? [] : plan.tasks ?? [];
     let jobFiles = jobTasks.map((t, i) => taskFiles(t, plan.files?.[i]));
     const confirmed = asked?.askedTasks?.length ? confirmedTasks(asked.askedTasks, text) : undefined;
-    if (asked?.askedTasks && confirmed) {
+    // R200: one 3D model stays one piece of work after "yes, do all of it" too. As three jobs, the one that built never saw the
+    // reference pictures another one found, and helpers without tools wrote pages of advice (26 minutes, one poor model).
+    const one3d = !!confirmed && turn3d && !namesProject(workText);
+    if (one3d && confirmed.length < asked!.askedTasks!.length) workText += `\n\n(Do only: ${confirmed.map((i) => asked!.askedTasks![i]).join('; ')}.)`;
+    if (asked?.askedTasks && confirmed && !one3d) {
       jobTasks = confirmed.map((i) => asked.askedTasks![i]);
       jobFiles = confirmed.map((i) => asked.askedFiles?.[i] ?? taskFiles(asked.askedTasks![i]));
     }
@@ -3571,7 +3575,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
     }
     const jobLevel: ChatLevel = confirmed && level === 'easy' ? 'normal' : level;
-    if (!input.job && (plan.action === 'answer' || confirmed) && (jobTasks.length >= 2 || (confirmed && jobTasks.length)) && jobLevel !== 'easy' && deps.tools) {
+    if (!input.job && (plan.action === 'answer' || (confirmed && !one3d)) && (jobTasks.length >= 2 || (confirmed && jobTasks.length)) && jobLevel !== 'easy' && deps.tools) {
       // Tasks that change the same file run one after another (else they overwrite each other); the rest at the same time.
       const groups = jobGroups(jobFiles);
       const theirsOf = (i: number) => groups.filter((g) => !g.includes(i)).flatMap((g) => g.flatMap((k) => jobFiles[k].map((file) => ({ job: k + 1, file }))));
@@ -3618,7 +3622,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         else if (ev.type === 'status') yield { ...ev, text: `${tag}: ${ev.text}` };
         else if (ev.type === 'watch') yield { ...ev, note: `${tag}: ${ev.note}` };
         else if (ev.type === 'error') yield { type: 'watch', level: 'warn', note: `${tag} failed: ${ev.message}` };
-        else if (ev.type === 'image' || ev.type === 'artifact' || ev.type === 'verify' || ev.type === 'skill' || ev.type === 'model3d') yield ev;
+        else if (ev.type === 'image' || ev.type === 'artifact' || ev.type === 'verify' || ev.type === 'skill' || ev.type === 'model3d' || ev.type === 'references' || ev.type === 'gallery' || ev.type === 'workflow') yield ev;
       }
       yield* jobLive.flush();
       answer = jobTasks.map((t, i) => `**Job ${i + 1} — ${t}**\n${stripToolNote(results[i]).trim() || '(no summary)'}`).join('\n\n');
@@ -5894,7 +5898,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           ...(picturesAsked && toolByName.has('make_pictures') && {
             pictures: { want: countIn(workText), made: madeImages.length, unchecked: uncheckedPics.size, unsure: [...lastVerdicts.values()].filter((v) => v.unsure && v.ok === undefined).length, running: bgJobs.filter((j) => j.status === 'running').length },
           }),
-          ...(coding && !siteWork && (!siteProjects.size || wrote > 0) && toolByName.has('write_file') && { files: { written: wrote } }),
+          // R200: a 3D model is the result of a 3D turn; its files are not counted as project files ("0 files written" after a made model).
+          ...(coding && !siteWork && !t3d?.made().length && (!siteProjects.size || wrote > 0) && toolByName.has('write_file') && { files: { written: wrote } }),
           ...(siteProjects.size > 0 && siteWork && { site: { built: wrote > 0 || siteProjects.size > 0, tested: (ranOk.get('test_site') ?? 0) > 0, problems: siteProblems } }),
           ...(ranOk.has('ask_user') && { question: { asked: true } }),
           answer,

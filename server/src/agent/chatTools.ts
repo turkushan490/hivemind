@@ -365,6 +365,8 @@ export function chatTools(o: {
         // R73: a picture the user gave 👎 is never copied in as a good result (the user decides, not the check).
         const disliked = nums.filter((n) => !failed.includes(n) && o.chatPictures.find((x) => x.n === n)?.vote === 'down');
         nums = nums.filter((n) => !failed.includes(n) && !disliked.includes(n));
+        if (!nums.length && !failed.length && !disliked.length)
+          throw new Error('This chat has no made pictures. Reference pictures and screenshots are chat files: copy those with copy_chat_file.');
         if (!nums.length)
           throw new Error(
             disliked.length

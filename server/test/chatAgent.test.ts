@@ -257,6 +257,21 @@ describe('chat agent — planning and models', () => {
     expect(done(only).message.text).toContain('Job 1 — make the game work');
     expect(done(only).message.text).not.toContain('Fun Facts');
   });
+  it('R200: a confirmed 3D model stays one piece of work: no separate jobs that never see each other\'s pictures', async () => {
+    const ask3d = 'Create a very fast dragon 3D model in Blender. Also show me some reference images.';
+    const old = process.env.BLENDER_BIN;
+    process.env.BLENDER_BIN = process.execPath;
+    try {
+      const m = fakeModels({ plan: '{"level":"hard","action":"answer"}', answers: ['which pictures are right?'] });
+      const question = { ...msg('assistant', 'Is that right?'), meta: { buttons: ['Yes, do all of it'], askedFor: ask3d, askedTasks: ['find reference images', 'make the 3D model'], askedFiles: [[], []] } };
+      const all = await turn('Yes, do all of it', deps({ stream: m.stream, tools: () => [] }), { history: [msg('user', ask3d), question] });
+      expect(all.some((e) => e.type === 'job' && /^job\d/.test(e.id))).toBe(false);
+      expect(m.reqs.some((r) => r.req.messages.some((x) => String(x.content).includes('Your job (1 of')))).toBe(false);
+    } finally {
+      if (old === undefined) delete process.env.BLENDER_BIN;
+      else process.env.BLENDER_BIN = old;
+    }
+  });
   it('picks the confirmed tasks from the answer', () => {
     const t = ['a', 'b', 'c'];
     expect(confirmedTasks(t, 'Yes, do all of it')).toEqual([0, 1, 2]);

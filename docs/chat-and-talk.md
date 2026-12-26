@@ -90,7 +90,11 @@ Blender is part of the Docker image, there is nothing to set up. The AI writes a
 
 - **Which model writes it:** in Auto, the one under Settings → Chat → **3D models** (default `qwen3.6:35b-a3b-coding`, when it is installed). Leave it empty and the chat's own model does it. With a picture in the message, or a mode or model you picked yourself, the chat's own choice stays.
 - **Boxes with a lid:** walls, bottom and lid are worked out by code from the size and wall thickness you give. The lid has a rim that goes into the box with 0.3 mm play on every side, and is drawn above the box so you see the inside; the size you ask is the box without its lid. A lid that would hit the box, or a divider that is too high for it, is sent back to the AI.
+- **Figures, animals and vehicles** are built in steps within one answer: a plan with the proportions, the big shapes first, then a look, then the worst part fixed, then the details. A new try that turns out worse is thrown away and the better version stays. The AI stops after six looks, after two rounds without improvement, or after 15 minutes.
+- **Measured against your picture:** with a picture in the chat, Blender draws the model from the same side. Code cuts your object out of the picture (this works best on a plain background) and compares the two outlines: how much they overlap, and where they differ, for example *"at 60-75% of the height 12 mm too narrow on the left"*. A picture taken from an angle is not measured. The viewer sees each side large, next to your picture, and names at most three faults per side.
+- **Ready examples:** proven scripts for a creature, a four-legged animal, a chibi person, a car, a vase, a house, a mechanical part and a plant. The AI reads the one closest to your request before it starts.
 - **Downloads:** GLB, STL (in millimetres), the Blender file and the script; 3MF and OBJ when you ask. STEP only for models of plain blocks.
+- **Part changes:** the AI can send only the part that changes (for example just the arm), so the rest of the model stays exactly as it was.
 - **Changes:** *"make the handle 5 mm longer"* makes a new version. A model that came from a picture can be changed here too: *"put a 4 mm hole in it"*, *"put it on a round stand"*.
 - **Safe:** a script can only build shapes: no files, no network and no system commands, with a time limit.
 

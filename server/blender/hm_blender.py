@@ -321,7 +321,7 @@ def curve_points(pts, radii, steps):
     return out + [pts[-1]], rs + [radii[-1]]
 
 
-def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=28):
+def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=28, flat=1.0, both=False):
     # Points written without the outer brackets, limb("leg", (x,y,z), (x,y,z), [6, 4]), mean the same.
     rest = list(rest)
     if len(points) == 3 and all(isinstance(p, (int, float)) for p in points):
@@ -347,9 +347,12 @@ def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=
     for a, b in zip(pts, pts[1:]):
         if (a - b).length < 1e-4:
             raise ModelError('limb: two points after each other are the same')
+    fl = num(flat, 'flat')
+    if not 0.1 <= fl <= 10:
+        raise ModelError('limb: flat is between 0.1 (very flat) and 1 (round)')
     pts, rs = curve_points(pts, rs, 10)
     fr = frames(pts)
-    ring = lambda c, u, v, r: [c + (u * math.cos(a) + v * math.sin(a)) * r for a in (2 * math.pi * k / segments for k in range(segments))]
+    ring = lambda c, u, v, r: [c + (u * math.cos(a) + v * math.sin(a) * fl) * r for a in (2 * math.pi * k / segments for k in range(segments))]
     rows = []
     cap = [math.radians(a) for a in (0, 18, 36, 54, 72)]
     t, u, v = fr[0]
@@ -367,7 +370,8 @@ def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=
     elif round_ends:
         rows += [ring(pts[-1] + t * rs[-1] * math.cos(a), u, v, rs[-1] * math.sin(a)) for a in reversed(cap[1:])]
         rows.append([pts[-1] + t * rs[-1]])
-    return grid_solid(rows, name, color)
+    o = grid_solid(rows, name, color)
+    return [o, mirror(o)] if both and abs((bounds(o)[0].x + bounds(o)[1].x) / 2) > 0.5 else o
 
 
 def cylinder(name, start, end, r, r2=None, color=None):
@@ -865,7 +869,7 @@ def blend(name, *parts, soft=None, detail=1.0):
     hi = Vector([max(b[1][i] for b in box_) for i in range(3)])
     size = (hi - lo).length
     thin = min(min(b[1][i] - b[0][i] for i in range(3)) for b in box_)
-    voxel = max(size / 420, min(size / 170, max(thin / 5, size / 420))) / max(0.4, min(1.6, float(detail)))
+    voxel = max(size / 420, min(size / 170, max(thin / 5, size / 420))) / max(0.4, min(2.5, num(detail, 'detail')))
     soft = size * 0.012 if soft is None else max(0, num(soft, 'soft'))
     # Which part (and which of its colours) is nearest, for the colours of the new skin.
     trees = []
@@ -1078,10 +1082,474 @@ def earlier():
         me.transform(Matrix.Scale(k, 4))
     weld(o, 1e-3)
     PARTS.append(o.name)
+    lo, hi = bounds(o)
+    say(f'earlier() measured, width x depth per slice of its height from the ground up: {profile_words(profile_of([o]), hi.z - lo.z)}')
     return o
 
 
-HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier)}
+# ---- R196: helpers for figures, animals and vehicles ---------------------------------------------------------------
+
+class P(tuple):
+    """A point (x, y, z) that adds, takes away and multiplies like a vector: on(head, (0, -1, 0)) + (0, 0, 5)."""
+
+    def __new__(cls, v):
+        return tuple.__new__(cls, (float(v[0]), float(v[1]), float(v[2])))
+
+    def __add__(self, o):
+        return P([a + num(b, 'point') for a, b in zip(self, vec(o, 'point'))])
+
+    __radd__ = __add__
+
+    def __sub__(self, o):
+        return P([a - num(b, 'point') for a, b in zip(self, vec(o, 'point'))])
+
+    def __rsub__(self, o):
+        return P([num(b, 'point') - a for a, b in zip(self, vec(o, 'point'))])
+
+    def __mul__(self, k):
+        return P([a * num(k, 'factor') for a in self])
+
+    __rmul__ = __mul__
+
+    def __neg__(self):
+        return P([-a for a in self])
+
+
+TREES = {}
+
+
+def tree_cached(o):
+    me = o.data
+    n = len(me.vertices)
+    key = (o.name, me.as_pointer(), n, tuple(me.vertices[0].co) if n else (), tuple(me.vertices[n - 1].co) if n else ())
+    if TREES.get(o.name, (None,))[0] != key:
+        TREES[o.name] = (key, tree_of(o))
+    return TREES[o.name][1]
+
+
+def skin_point(o, start, d):
+    """Where a line from far out along d, back towards start, first meets the skin; with the normal there."""
+    lo, hi = bounds(o)
+    tree = tree_cached(o)
+    far = start + d * ((hi - lo).length * 2 + 10)
+    hit, n, _, _ = tree.ray_cast(far, -d)
+    if hit is None:
+        hit, n, _, _ = tree.find_nearest(start)
+    if hit is None:
+        raise ModelError(f'{o.name} has no skin to put something on')
+    return hit, n.normalized()
+
+
+def on(part, direction=(0, -1, 0), at=None, out=0):
+    """The point ON the skin of a part: from its middle (or from at) towards direction, where the skin is. out = mm above it."""
+    o = bake(obj(part, 'on: part'))
+    d = vec(direction, 'direction')
+    if d.length < 1e-9:
+        raise ModelError('on: direction must not be (0, 0, 0): (0, -1, 0) is the front, (0, 0, 1) the top')
+    d.normalize()
+    lo, hi = bounds(o)
+    start = vec(at, 'at') if at is not None else (lo + hi) / 2
+    hit, n = skin_point(o, start, d)
+    return P(hit + n * num(out, 'out'))
+
+
+def sec_ring(c, ax, w, d, rnd, n):
+    """A superellipse around c: round = 2 is an ellipse, 4 a rounded box, 8 almost a box."""
+    if w < 0.05 or d < 0.05:
+        return [c]
+    e = 2 / max(0.5, rnd)
+    out = []
+    for k in range(n):
+        a = 2 * math.pi * k / n
+        ca, sa = math.cos(a), math.sin(a)
+        out.append(c + ax[0] * (w / 2 * math.copysign(abs(ca) ** e, ca)) + ax[1] * (d / 2 * math.copysign(abs(sa) ** e, sa)))
+    return out
+
+
+def smooth_rows(rows, steps=5):
+    """Catmull-Rom between table rows (every column a number), so few sections still make a smooth body."""
+    if len(rows) < 3:
+        return rows
+    out = []
+    for i in range(len(rows) - 1):
+        p0, p1, p2, p3 = rows[max(i - 1, 0)], rows[i], rows[i + 1], rows[min(i + 2, len(rows) - 1)]
+        for k in range(steps):
+            t = k / steps
+            out.append([0.5 * ((2 * b) + (c - a) * t + (2 * a - 5 * b + 4 * c - dd) * t * t + (3 * b - a - 3 * c + dd) * t ** 3) for a, b, c, dd in zip(p0, p1, p2, p3)])
+    out.append(rows[-1])
+    # The along-axis place must keep growing, and no width below 0.
+    for i in range(1, len(out)):
+        out[i][0] = max(out[i][0], out[i - 1][0] + 1e-3)
+    for r in out:
+        r[1], r[2] = max(0, r[1]), max(0, r[2])
+    return out
+
+
+LOFT_AXES = {
+    'z': (lambda p, a, b: Vector((a, b, p)), (Vector((1, 0, 0)), Vector((0, 1, 0)))),
+    'y': (lambda p, a, b: Vector((a, p, b)), (Vector((1, 0, 0)), Vector((0, 0, 1)))),
+    'x': (lambda p, a, b: Vector((p, a, b)), (Vector((0, 1, 0)), Vector((0, 0, 1)))),
+}
+
+
+def loft(name, sections, color=None, axis='z', round=2, segments=40, both=False):
+    """A body from cross-sections: [(place, width, depth, dx, dy), …] along axis. Width 0 at an end = a point."""
+    ax = LOFT_AXES.get(str(axis).lower())
+    if not ax:
+        raise ModelError('loft: axis is "z" (standing: sections are (z, width, depth, dx, dy)), "y" (lying, front to back: (y, width, height, dx, dz)) or "x"')
+    rows = []
+    for s in sections:
+        s = list(s) if not isinstance(s, (int, float)) else []
+        if not 3 <= len(s) <= 5:
+            raise ModelError('loft: each section is (place, width, depth) or (place, width, depth, dx, dy), e.g. (40, 30, 20)')
+        rows.append([num(x, 'loft section') for x in s] + [0] * (5 - len(s)))
+    if len(rows) < 2:
+        raise ModelError('loft needs at least two sections')
+    rows.sort(key=lambda r: r[0])
+    if min(min(r[1], r[2]) for r in rows) < 0:
+        raise ModelError('loft: a width or depth is never below 0')
+    if rows[-1][0] - rows[0][0] < 1e-3:
+        raise ModelError('loft: the sections are all at the same place')
+    make, axes = ax
+    n = int(max(8, min(96, num(segments, 'segments'))))
+    rnd = num(round, 'round')
+    rings = [sec_ring(make(p, dx, dy), axes, w, d, rnd, n) for p, w, d, dx, dy in smooth_rows(rows)]
+    # A point at an end is fine; a point in the middle splits the body: it gets a tiny ring instead.
+    for i in range(1, len(rings) - 1):
+        if len(rings[i]) == 1:
+            rings[i] = sec_ring(rings[i][0], axes, 0.1, 0.1, 2, n)
+    o = grid_solid(rings, name, color)
+    return [o, mirror(o)] if both and abs((bounds(o)[0].x + bounds(o)[1].x) / 2) > 0.5 else o
+
+
+def lerp_table(tab, z):
+    if z <= tab[0][0]:
+        return tab[0][1:]
+    for a, b in zip(tab, tab[1:]):
+        if a[0] <= z <= b[0]:
+            t = (z - a[0]) / max(1e-9, b[0] - a[0])
+            return [x + (y - x) * t for x, y in zip(a[1:], b[1:])]
+    return tab[-1][1:]
+
+
+def profile(name, front, side, color=None, round=2, segments=40):
+    """A standing body from two outlines: front [(z, width), …] or [(z, x_left, x_right), …] and side [(z, y_front, y_back), …]."""
+    f, s = [], []
+    for p in front:
+        p = [num(x, 'front outline') for x in p]
+        if len(p) == 2:
+            f.append([p[0], -p[1] / 2, p[1] / 2])
+        elif len(p) == 3:
+            f.append(p)
+        else:
+            raise ModelError('profile: front is [(z, width), …] or [(z, x_left, x_right), …]')
+    for p in side:
+        p = [num(x, 'side outline') for x in p]
+        if len(p) != 3:
+            raise ModelError('profile: side is [(z, y_front, y_back), …]; the front is the lower y (the face looks to -y)')
+        s.append(p)
+    f.sort()
+    s.sort()
+    if len(f) < 2 or len(s) < 2:
+        raise ModelError('profile needs at least two points in each outline')
+    z0, z1 = max(f[0][0], s[0][0]), min(f[-1][0], s[-1][0])
+    if z1 - z0 < 1e-3:
+        raise ModelError('profile: the front and the side outline must cover the same heights')
+    zs = sorted({z for z in [r[0] for r in f] + [r[0] for r in s] if z0 <= z <= z1} | {z0, z1})
+    secs = []
+    for z in zs:
+        xl, xr = lerp_table(f, z)
+        yf, yb = lerp_table(s, z)
+        secs.append((z, abs(xr - xl), abs(yb - yf), (xl + xr) / 2, (yf + yb) / 2))
+    return loft(name, secs, color, 'z', round, segments)
+
+
+def frame_of(n, t=None):
+    """Three axes: u (side), n (out of the skin), t (along)."""
+    n = n.normalized()
+    t = (t or Vector((0, 0, 1))) - n * n.dot(t or Vector((0, 0, 1)))
+    if t.length < 1e-6:
+        t = n.orthogonal()
+    t.normalize()
+    return n.cross(t).normalized(), n, t
+
+
+def oriented_ball(name, c, size, axes, color=None):
+    """A ball with its width along axes[0], depth along axes[1], height along axes[2]."""
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=32, v_segments=16, radius=0.5)
+    rot = Matrix((axes[0], axes[1], axes[2])).transposed().to_4x4()
+    bmesh.ops.transform(bm, matrix=Matrix.Translation(c) @ rot @ Matrix.Diagonal((*size, 1)), verts=bm.verts)
+    return from_bm(bm, name, color)
+
+
+def pair(x0, x1, t):
+    if isinstance(x0, (list, tuple)):
+        a, b = num(x0[0]), num(x0[-1])
+        return a + (b - a) * t
+    return num(x0) if x1 is None else num(x0) + (num(x1) - num(x0)) * t
+
+
+def plates(name, start, end, n, width, thick=2, color=None, on=None, facing=(0, -1, 0), overlap=1.25):
+    """n flat plates in a row from start to end (belly plates, armour, scales). on = the part they lie on."""
+    a, b = vec(start, 'start'), vec(end, 'end')
+    n = int(num(n, 'n'))
+    if not 1 <= n <= 60:
+        raise ModelError('plates: n is 1 to 60')
+    line = b - a
+    if line.length < 1e-3:
+        raise ModelError('plates: start and end are the same point')
+    t = line.normalized()
+    th = num(thick, 'thick')
+    base = obj(on, 'on') if on is not None else None
+    out = []
+    for i in range(n):
+        f = (i + 0.5) / n
+        c = a + line * f
+        w = pair(width, None, f)
+        if base is not None:
+            hit, nrm = skin_point(bake(base), c, vec(facing, 'facing').normalized())
+            c = hit + nrm * th * 0.15
+        else:
+            nrm = vec(facing, 'facing')
+        u, nn, tt = frame_of(nrm, t)
+        out.append(oriented_ball(f'{name}_{i + 1}' if i else str(name), c, (w, th, line.length / n * num(overlap, 'overlap')), (u, nn, tt), color))
+    return out
+
+
+def resample(pts, n):
+    """n points evenly along a line through pts."""
+    pts, _ = curve_points(pts, [1] * len(pts), 12)
+    lens = [0]
+    for p, q in zip(pts, pts[1:]):
+        lens.append(lens[-1] + (q - p).length)
+    out = []
+    for i in range(n):
+        want = lens[-1] * (i / max(1, n - 1) if n > 1 else 0.5)
+        k = max(1, next((j for j, L in enumerate(lens) if L >= want), len(lens) - 1))
+        t = (want - lens[k - 1]) / max(1e-9, lens[k] - lens[k - 1])
+        out.append(pts[k - 1] + (pts[k] - pts[k - 1]) * t)
+    return out
+
+
+def spikes(name, points, n, length, r=None, color=None, on=None, toward=(0, 0, 1), lean=(0, 0, 0)):
+    """n spikes along a line through points (back plates, a crest, thorns). on = the part: each stands ON its skin, pointing out."""
+    pts = [vec(p, 'points') for p in points]
+    if len(pts) < 2:
+        raise ModelError('spikes: points is a line of at least two (x, y, z)')
+    n = int(num(n, 'n'))
+    if not 1 <= n <= 80:
+        raise ModelError('spikes: n is 1 to 80')
+    base = bake(obj(on, 'on')) if on is not None else None
+    ln = vec(lean, 'lean')
+    out = []
+    for i, p in enumerate(resample(pts, n)):
+        f = i / max(1, n - 1)
+        L = pair(length, None, f)
+        rad = pair(r, None, f) if r is not None else L * 0.3
+        if base is not None:
+            lo, hi = bounds(base)
+            mid = (lo + hi) / 2
+            d = vec(toward, 'toward').normalized()
+            hit, nrm = skin_point(base, p, d)
+            way = (nrm + ln).normalized()
+            p = hit - way * rad * 0.6
+        else:
+            way = (vec(toward, 'toward') + ln).normalized()
+        out.append(cone(f'{name}_{i + 1}' if i else str(name), p, p + way * (L + rad * 0.6), rad, 0, color))
+    return out
+
+
+def claws(name, at, toward=(0, -1, 0), n=3, length=8, r=2, spread=25, color='white', curl=25, both=True, blunt=False):
+    """A set of claws or fingers fanned out from one point (blunt=True: fingers). both: the other side too."""
+    p, d = vec(at, 'at'), vec(toward, 'toward')
+    if d.length < 1e-9:
+        raise ModelError('claws: toward is a direction like (0, -1, 0) (forward)')
+    d.normalize()
+    up = Vector((0, 0, 1)) if abs(d.z) < 0.9 else Vector((0, 1, 0))
+    side = d.cross(up).normalized()
+    upv = side.cross(d).normalized()
+    n = int(num(n, 'n'))
+    if not 1 <= n <= 10:
+        raise ModelError('claws: n is 1 to 10')
+    L, rr = num(length, 'length'), num(r, 'r')
+    out = []
+    for i in range(n):
+        a = math.radians(num(spread, 'spread') * (i - (n - 1) / 2))
+        dd = (d * math.cos(a) + side * math.sin(a)).normalized()
+        c = math.radians(num(curl, 'curl'))
+        mid = p + dd * L * 0.55
+        tip = mid + (dd * math.cos(c) - upv * math.sin(c)).normalized() * L * 0.45
+        out.append(limb(f'{name}_{i + 1}' if i else str(name), [p, mid, tip], [rr, rr * 0.8, rr * 0.6 if blunt else 0.3], color, round_ends=True))
+    if both and abs(p.x) > 0.5:
+        out += [mirror(o) for o in out]
+    return out
+
+
+def eye(name, at, r, color='white', pupil='black', look=(0, -1, 0), lid=None, both=True, on=None):
+    """An eye: eyeball, pupil and (lid = a colour) an upper lid. on = the head: it sinks a third into its skin."""
+    p, rr = vec(at, 'at'), num(r, 'r')
+    lk = vec(look, 'look').normalized()
+    if on is not None:
+        head = bake(obj(on, 'on'))
+        lo, hi = bounds(head)
+        d = p - (lo + hi) / 2
+        hit, nrm = skin_point(head, p, d.normalized() if d.length > 1e-6 else lk)
+        p = hit - nrm * rr * 0.35
+    e = ball(str(name), p, rr * 2, color)
+    u, nn, tt = frame_of(lk)
+    extra = [oriented_ball('_pupil', p + lk * rr * 0.86, (rr * 0.95, rr * 0.4, rr * 0.95), (u, nn, tt), pupil)]
+    if lid:
+        cap = ball('_lid', p + Vector((0, 0, rr * 0.08)), rr * 2.25, lid)
+        cut(cap, box('_lidcut', (p.x - rr * 2, p.x + rr * 2), (p.y - rr * 2, p.y + rr * 2), (p.z - rr * 2, p.z + rr * 0.25)))
+        extra.append(cap)
+    # One piece with its colours: a blend sets it on the skin as a whole (a loose pupil was moved away from its eye).
+    pour(e, extra)
+    for x in extra:
+        drop(x)
+    return [e, mirror(e)] if both and abs(p.x) > 0.5 else e
+
+
+def mouth(part, at, width, height=None, depth=None, smile=0.25):
+    """Cuts a mouth into a part: a curved slot across its skin at at (smile > 0 lifts the corners)."""
+    o = bake(obj(part, 'mouth: part'))
+    p, w = vec(at, 'at'), num(width, 'width')
+    h = num(height, 'height') if height is not None else w * 0.16
+    dp = num(depth, 'depth') if depth is not None else w * 0.22
+    lo, hi = bounds(o)
+    hit, nrm = skin_point(o, p, (p - (lo + hi) / 2).normalized() if (p - (lo + hi) / 2).length > 1e-6 else Vector((0, -1, 0)))
+    side = nrm.cross(Vector((0, 0, 1)))
+    side = side.normalized() if side.length > 1e-6 else Vector((1, 0, 0))
+    lift = Vector((0, 0, num(smile, 'smile') * w * 0.25))
+    pts = []
+    for k in (-1, -0.5, 0, 0.5, 1):
+        q = hit + side * (w / 2 * k) + lift * (k * k)
+        s, _ = skin_point(o, q, nrm)
+        pts.append(s)
+    cutter = limb('_mouth', pts, [dp * 0.45, dp * 0.85, dp, dp * 0.85, dp * 0.45], flat=max(0.1, min(1, h / 2 / max(dp, 1e-3))))
+    return cut(o, cutter)
+
+
+def cloth(name, z, r, at=(0, 0), wall=1.5, folds=0, around=360, toward=(0, 1), depth=1.0, color=None):
+    """A thin cloth shell: a skirt (around=360) or a cape (around=200, toward=(0, 1) = the back). z = (bottom, top), r = (bottom, top)."""
+    (z0, z1) = rng(z, 'z')
+    if isinstance(r, (int, float)):
+        r = (r, r)
+    rb, rt = num(r[0], 'r'), num(r[-1], 'r')
+    wl = num(wall, 'wall')
+    if wl <= 0 or wl >= min(rb, rt):
+        raise ModelError('cloth: the wall must be above 0 and thinner than the radius')
+    cx, cy = (num(at[0], 'at'), num(at[1], 'at')) if len(at) >= 2 else (0, 0)
+    arc = max(20, min(360, num(around, 'around')))
+    closed = arc >= 359.9
+    mid = math.atan2(num(toward[1], 'toward'), num(toward[0], 'toward'))
+    na = 72 if closed else max(8, int(72 * arc / 360))
+    angles = [mid - math.radians(arc) / 2 + math.radians(arc) * k / (na if closed else na - 1) for k in range(na)]
+    levels = 14
+    nf, dp = int(num(folds, 'folds')), num(depth, 'depth')
+    bm = bmesh.new()
+    rows = []
+    for li in range(levels + 1):
+        f = li / levels  # 0 = bottom
+        zz = z0 + (z1 - z0) * f
+        rr = rb + (rt - rb) * f
+        wave = (1 - f) ** 1.5 * rb * 0.09
+        ring_o, ring_i = [], []
+        for a in angles:
+            ro = rr + (wave * math.sin(a * nf) if nf else 0)
+            for rad, ring_ in ((ro, ring_o), (ro - wl, ring_i)):
+                ring_.append(bm.verts.new((cx + rad * math.cos(a), cy + rad * math.sin(a) * dp, zz)))
+        rows.append((ring_o, ring_i))
+    m = len(angles)
+    seg = range(m) if closed else range(m - 1)
+    for (oa, ia), (ob, ib) in zip(rows, rows[1:]):
+        for k in seg:
+            j = (k + 1) % m
+            bm.faces.new([oa[k], oa[j], ob[j], ob[k]])
+            bm.faces.new([ia[k], ib[k], ib[j], ia[j]])
+        if not closed:
+            bm.faces.new([oa[0], ob[0], ib[0], ia[0]])
+            bm.faces.new([oa[-1], ia[-1], ib[-1], ob[-1]])
+    for (o_, i_), up in ((rows[0], False), (rows[-1], True)):
+        for k in seg:
+            j = (k + 1) % m
+            bm.faces.new([o_[k], i_[k], i_[j], o_[j]] if up else [o_[k], o_[j], i_[j], i_[k]])
+    return from_bm(bm, name, color)
+
+
+def hair(name, on, n=12, length=20, r=2.5, around=(0, 0.3, 1), spread=70, fall=0.6, curl=0, color='brown'):
+    """n hair locks growing out of the skin of a head (on), around a direction, falling down by fall (0 to 1)."""
+    head = bake(obj(on, 'hair: on'))
+    n = int(num(n, 'n'))
+    if not 1 <= n <= 60:
+        raise ModelError('hair: n is 1 to 60')
+    axis = vec(around, 'around').normalized()
+    u = axis.orthogonal().normalized()
+    v = axis.cross(u)
+    lo, hi = bounds(head)
+    mid = (lo + hi) / 2
+    L, rr, fl = num(length, 'length'), num(r, 'r'), max(0, min(1, num(fall, 'fall')))
+    gold = math.pi * (3 - math.sqrt(5))
+    out = []
+    for i in range(n):
+        k = math.sqrt((i + 0.5) / n) * math.radians(num(spread, 'spread'))
+        a = i * gold
+        d = (axis * math.cos(k) + (u * math.cos(a) + v * math.sin(a)) * math.sin(k)).normalized()
+        hit, nrm = skin_point(head, mid, d)
+        root = hit - nrm * rr * 0.5
+        down = Vector((0, 0, -1))
+        side = nrm.cross(down)
+        side = side.normalized() if side.length > 1e-6 else Vector((1, 0, 0))
+        way = (nrm * (1 - fl) + down * fl + nrm * 0.15).normalized()
+        pts = [root]
+        for k in range(4):
+            q = pts[-1] + way * L * 0.25 + side * num(curl, 'curl') * 0.06 * (1 if k % 2 else -1)
+            # Over the skull the lock lies on the skin; below it, it hangs free.
+            s, sn = skin_point(head, q, (q - mid).normalized() if (q - mid).length > 1e-6 else nrm)
+            if (q - mid).length < (s - mid).length + rr * 0.6:
+                q = s + sn * rr * 0.6
+            pts.append(q)
+        out.append(limb(f'{name}_{i + 1}' if i else str(name), pts, [rr, rr, rr * 0.8, rr * 0.5, 0.4], color))
+    return out
+
+
+def smooth(part, levels=1):
+    """Rounds a part off (subdivision): good for a boxy loft or a low blockout; levels 1 to 3."""
+    o = bake(obj(part))
+    lv = int(max(1, min(3, num(levels, 'levels'))))
+    if len(o.data.polygons) * 4 ** lv > 1_500_000:
+        raise ModelError(f'smooth: {o.name} is too fine for {lv} levels: use levels=1 or smooth before blend')
+    m = o.modifiers.new('sub', 'SUBSURF')
+    m.levels = m.render_levels = lv
+    bake(o)
+    soften(o, 60)
+    return o
+
+
+def profile_of(objs, bands=10):
+    """Width and depth per slice of the height (from the points of the skin), for the tool result and earlier()."""
+    co = np.concatenate([triangles(o.data)[0] for o in objs]) if objs else np.zeros((0, 3))
+    if not len(co):
+        return []
+    z0, z1 = float(co[:, 2].min()), float(co[:, 2].max())
+    out = []
+    last = None
+    for i in range(bands):
+        a, b = z0 + (z1 - z0) * i / bands, z0 + (z1 - z0) * (i + 1) / bands
+        s = co[(co[:, 2] >= a) & (co[:, 2] <= b)]
+        if len(s):
+            last = {'from': round(i / bands, 3), 'to': round((i + 1) / bands, 3), 'x': [round(float(s[:, 0].min()), 1), round(float(s[:, 0].max()), 1)], 'y': [round(float(s[:, 1].min()), 1), round(float(s[:, 1].max()), 1)]}
+            out.append(last)
+        elif last:
+            out.append({**last, 'from': round(i / bands, 3), 'to': round((i + 1) / bands, 3)})
+    return out
+
+
+def profile_words(prof, height):
+    return '; '.join(f"{int(p['from'] * 100)}-{int(p['to'] * 100)}%: {p['x'][1] - p['x'][0]:.0f} wide x {p['y'][1] - p['y'][0]:.0f} deep" for p in prof) + f' (height {height:.0f} mm)'
+
+
+HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, plates, spikes, claws, eye, mouth, cloth, hair, smooth)}
 
 
 # ---- After the script ----------------------------------------------------------------------------------------------
@@ -1257,6 +1725,126 @@ def render(path, objs, size=512):
     bpy.data.objects.remove(lamp)
 
 
+# R196: one larger picture per side (next to the user's picture of that side), and the outline seen from there in mm.
+# The camera is on that side of the model: front = at -y, back = at +y, left = at -x, right = at +x; angle = three-quarter.
+SIDES = {'front': (0, -1, 0), 'back': (0, 1, 0), 'left': (-1, 0, 0), 'right': (1, 0, 0), 'angle': (0.62, -0.95, 0.5)}
+MASK_ROWS = 160
+
+
+def render_sides(here, objs, sides, size=512):
+    sc = bpy.context.scene
+    sc.render.engine = 'CYCLES'
+    sc.cycles.device = 'CPU'
+    sc.cycles.samples = 16
+    sc.cycles.use_denoising = True
+    sc.cycles.max_bounces = 4
+    sc.render.resolution_x = sc.render.resolution_y = size
+    sc.render.resolution_percentage = 100
+    sc.render.image_settings.file_format = 'PNG'
+    sc.render.image_settings.color_mode = 'RGBA'
+    sc.render.film_transparent = True
+    sc.view_settings.view_transform = 'Standard'
+    w = sc.world or bpy.data.worlds.new('w')
+    sc.world = w
+    w.use_nodes = True
+    w.node_tree.nodes['Background'].inputs[0].default_value = (0.8, 0.84, 0.9, 1)
+    w.node_tree.nodes['Background'].inputs[1].default_value = 0.55
+    lo = Vector([min(bounds(o)[0][i] for o in objs) for i in range(3)])
+    hi = Vector([max(bounds(o)[1][i] for o in objs) for i in range(3)])
+    c = (lo + hi) / 2
+    r = max((hi - lo).length / 2, 0.01)
+    cam = bpy.data.objects.new('hm_cam2', bpy.data.cameras.new('hm_cam2'))
+    sc.collection.objects.link(cam)
+    sc.camera = cam
+    lamp = bpy.data.objects.new('hm_sun2', bpy.data.lights.new('hm_sun2', 'SUN'))
+    lamp.data.energy = 2.6
+    lamp.data.angle = 0.25
+    sc.collection.objects.link(lamp)
+    out = []
+    for name in sides:
+        if name not in SIDES:
+            continue
+        d = Vector(SIDES[name]).normalized()
+        cam.location = c + d * r * 6
+        cam.rotation_euler = (-d).to_track_quat('-Z', 'Y').to_euler()
+        cam.data.clip_start = r * 0.01
+        cam.data.clip_end = r * 20
+        s = hi - lo
+        if name != 'angle':
+            cam.data.type = 'ORTHO'
+            cam.data.ortho_scale = 1.1 * max(s.x if name in ('front', 'back') else s.y, s.z, 1e-3)
+        else:
+            cam.data.type = 'PERSP'
+            cam.data.angle = 2 * math.asin(min(0.9, 1.02 / 6))
+        side = d.cross(Vector((0, 0, 1)))
+        side = side.normalized() if side.length > 0.01 else Vector((1, 0, 0))
+        lamp.rotation_euler = (-(d + side * -0.55 + Vector((0, 0, 0.75))).normalized()).to_track_quat('-Z', 'Y').to_euler()
+        path = os.path.join(here, f'side-{name}.png')
+        sc.render.filepath = path + '.raw.png'
+        bpy.ops.render.render(write_still=True)
+        im = bpy.data.images.load(path + '.raw.png')
+        px = np.empty(size * size * 4, 'f')
+        im.pixels.foreach_get(px)
+        px = px.reshape(size, size, 4)
+        bpy.data.images.remove(im)
+        os.remove(path + '.raw.png')
+        alpha = px[..., 3].copy()
+        px[..., :3] = px[..., :3] * px[..., 3:] + np.array((0.42, 0.52, 0.66), 'f') * (1 - px[..., 3:])
+        px[..., 3] = 1
+        im = bpy.data.images.new('hm_side', size, size)
+        im.pixels.foreach_set(px.ravel())
+        im.filepath_raw = path
+        im.file_format = 'PNG'
+        im.save()
+        bpy.data.images.remove(im)
+        one = {'side': name, 'file': f'side-{name}.png'}
+        if name != 'angle':
+            one['mask'] = mask_of(alpha[::-1] > 0.5, cam.data.ortho_scale / size)
+        out.append(one)
+    bpy.data.objects.remove(cam)
+    bpy.data.objects.remove(lamp)
+    return out
+
+
+def mask_of(m, mm):
+    """The outline as rows (top first) of bits in hex, cut to the model, at most MASK_ROWS rows; mm = mm per cell."""
+    rows, cols = np.where(m.any(1))[0], np.where(m.any(0))[0]
+    if not len(rows):
+        return None
+    m = m[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+    k = max(1, math.ceil(m.shape[0] / MASK_ROWS))
+    if k > 1:
+        h, w = m.shape[0] // k * k, m.shape[1] // k * k
+        m = m[:h, :w].reshape(h // k, k, w // k, k).mean((1, 3)) > 0.5
+    return {'w': int(m.shape[1]), 'h': int(m.shape[0]), 'mm': float(mm * k), 'rows': [np.packbits(row).tobytes().hex() for row in m]}
+
+
+def load_refs(here, refs, most=200):
+    """The user's pictures, small, as RGBA bytes (top row first): code cuts the subject out and compares the outlines."""
+    import base64
+    out = []
+    for ref in refs or []:
+        path = os.path.join(here, os.path.basename(str(ref.get('file', ''))))
+        if not os.path.isfile(path):
+            continue
+        try:
+            im = bpy.data.images.load(path)
+        except RuntimeError:
+            continue
+        w, h = im.size
+        if not w or not h:
+            bpy.data.images.remove(im)
+            continue
+        px = np.empty(w * h * 4, 'f')
+        im.pixels.foreach_get(px)
+        bpy.data.images.remove(im)
+        px = px.reshape(h, w, 4)[::-1]
+        k = max(1, math.ceil(max(w, h) / most))
+        px = px[::k, ::k]
+        out.append({'side': ref.get('side'), 'w': int(px.shape[1]), 'h': int(px.shape[0]), 'rgba': base64.b64encode((np.clip(px, 0, 1) * 255).astype('u1').tobytes()).decode()})
+    return out
+
+
 def main():
     job_path = sys.argv[sys.argv.index('--') + 1]
     with open(job_path, encoding='utf-8') as f:
@@ -1296,8 +1884,13 @@ def main():
             write_stl(out('stl'), objs)
         if '3mf' in want:
             write_3mf(out('3mf'), objs)
+        result['profile'] = profile_of(objs)
         if job.get('preview', True):
             render(os.path.join(here, 'preview.png'), objs)
+        if job.get('views'):
+            result['sides'] = render_sides(here, objs, [str(s) for s in job['views']][:5])
+        if job.get('refs'):
+            result['refs'] = load_refs(here, job['refs'])
         if 'blend' in want:
             bpy.context.scene.unit_settings.scale_length = 0.001
             bpy.context.scene.unit_settings.length_unit = 'MILLIMETERS'

@@ -316,11 +316,14 @@ describe('R158: in a real chat turn', () => {
       unlocked: { easy: 'p/easy', normal: 'p/normal', hard: 'p/hard' },
       planner: { locked: 'p/plan', unlocked: 'p/plan' },
       pictureReader: { locked: 'p/eyes', unlocked: 'p/eyes' },
+      model3d: { locked: '', unlocked: '' },
     } as ChatModelSettings;
   };
   type Calls = { script: string; name: string; change_of?: string }[];
-  const turn = async (o: { text: string; images?: string[]; calls: Calls; final: string; viewer?: string; mode?: ChatAttachment[]; sees?: boolean; history?: unknown[] }) => {
+  const turn = async (o: { text: string; images?: string[]; calls: Calls; final: string; viewer?: string; mode?: ChatAttachment[]; sees?: boolean; history?: unknown[]; model3d?: string; installed?: boolean }) => {
     const settings = await SETTINGS();
+    if (o.model3d) settings.model3d = { locked: o.model3d, unlocked: o.model3d };
+    const thinks: { model: string; think?: unknown }[] = [];
     const reads: ChatRequest[] = [];
     const looks: ChatRequest[] = [];
     const systems: string[] = [];
@@ -340,6 +343,7 @@ describe('R158: in a real chat turn', () => {
         yield { type: 'token', text: o.viewer ?? 'Yes, it looks right.' };
       } else {
         systems.push(`${model}\n${system}`);
+        thinks.push({ model, think: req.think });
         users.push(req.messages[req.messages.length - 1]);
         for (const x of req.messages) if (x.role === 'tool') toolTexts.push(String(x.content));
         if (req.tools?.some((t) => t.function.name === 'make_3d_model') && n < o.calls.length) {
@@ -349,11 +353,11 @@ describe('R158: in a real chat turn', () => {
       }
       yield { type: 'done', inputTokens: 5, outputTokens: 5, genMs: 10 };
     };
-    const deps = { settings: () => settings, stream, tools: () => [], pictures: () => [PIC], canSee: async () => o.sees ?? true } as unknown as import('../src/agent/chatAgent.js').ChatAgentDeps;
+    const deps = { settings: () => settings, stream, tools: () => [], pictures: () => [PIC], canSee: async () => o.sees ?? true, ...(o.installed !== undefined && { available: async (_u: string, id: string) => id !== o.model3d || o.installed }) } as unknown as import('../src/agent/chatAgent.js').ChatAgentDeps;
     const msg: ChatTurnMessage = { id: `m-${Math.random()}`, role: 'user', text: o.text, createdAt: now, ...(o.images && { images: o.images }) };
     const out: ChatEvent[] = [];
     for await (const ev of agent.chatAgentTurn({ ownerId: 'n1', chat: chatOf(), history: (o.history ?? []) as never, message: msg, attachments: o.mode ?? [], signal: new AbortController().signal }, deps)) out.push(ev);
-    return { out, reads, looks, systems, users, toolTexts, done: out.find((e) => e.type === 'done') as Extract<ChatEvent, { type: 'done' }> };
+    return { out, thinks, reads, looks, systems, users, toolTexts, done: out.find((e) => e.type === 'done') as Extract<ChatEvent, { type: 'done' }> };
   };
 
   it('the exact mug failure: v1 right, a size-only "no", three swapped pipes, "could not be made" → v1 stands and the answer says so', async () => {
@@ -423,6 +427,19 @@ describe('R158: in a real chat turn', () => {
     expect(normal.out.find((e) => e.type === 'model')).toMatchObject({ model: 'p/normal', level: 'normal' });
     const pinned = await turn({ text: 'make a 3D model of a mug', calls: [{ script: MUG, name: 'mug' }], final: 'ok', mode: [{ kind: 'model', id: 'p/mine', name: 'mine' }] });
     expect(pinned.out.find((e) => e.type === 'model')).toMatchObject({ model: 'p/mine' });
+  });
+
+  it('R193: Auto writes a 3D model with the model set for 3D, without thinking first; other turns, pictures, a chosen mode and a missing model keep the chat\u2019s own', async () => {
+    const mug = [{ script: MUG, name: 'mug' }];
+    const own = (r: Awaited<ReturnType<typeof turn>>) => (r.out.find((e) => e.type === 'model') as Extract<ChatEvent, { type: 'model' }>).model;
+    const on = await turn({ text: 'make a 3D model of a mug, 9 cm high', calls: mug, final: 'ok', model3d: 'p/three', installed: true });
+    expect(own(on)).toBe('p/three');
+    expect(on.thinks[0]).toEqual({ model: 'p/three', think: false });
+    expect(on.out.some((e) => e.type === 'model3d')).toBe(true);
+    expect(own(await turn({ text: 'make a 3D model of a mug, 9 cm high', calls: mug, final: 'ok', model3d: 'p/three', installed: false }))).toBe('p/normal');
+    expect(own(await turn({ text: 'make this 3D, 9 cm high', images: ['chats/x/pic.png'], calls: mug, final: 'ok', model3d: 'p/three', installed: true }))).toBe('p/normal');
+    expect(own(await turn({ text: 'make a 3D model of a mug', calls: mug, final: 'ok', model3d: 'p/three', installed: true, mode: [{ kind: 'mode', id: 'normal', name: 'Normal' }] }))).toBe('p/normal');
+    expect(own(await turn({ text: 'what is PLA?', calls: [], final: 'A plastic.', model3d: 'p/three', installed: true }))).not.toBe('p/three');
   });
 
   it('Auto: a change right after a model is 3D work; a later unrelated "again" is not lifted to the strong model', async () => {

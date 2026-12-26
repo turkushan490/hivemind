@@ -3391,8 +3391,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         : priorLevel
           ? `${MODE_LABEL[mode]} mode, kept on the ${level} model to continue the previous answer`
           : `${MODE_LABEL[mode]} mode: ${plan.why}`;
+    // R193: in Auto a 3D model is written by the model from Settings → Chat → 3D models, when it is installed. Not with a
+    // picture attached (that is ComfyUI's work, and this model may not see), and not in a mode the user chose or a pinned model.
+    const for3d = mode === 'auto' && !pinned && turn3d && !input.message.images?.length ? settings.model3d?.[lock] : undefined;
+    const use3d = !!for3d && (!deps.available || (await deps.available(ownerId, for3d).catch(() => false)));
+    if (use3d) {
+      model = for3d!;
+      reason = `Auto picked your model for 3D models (Settings → Chat): ${model.split('/').slice(1).join('/') || model}`;
+    }
     // R120: Auto takes the Model test's best model for this kind of work when it clearly beats the Settings one.
-    if (mode === 'auto' && !pinned && deps.benchPick) {
+    if (mode === 'auto' && !pinned && !use3d && deps.benchPick) {
       const bp = await deps.benchPick(ownerId, coding || turn3d ? 'code' : 'chat', model, input.message.id).catch(() => undefined);
       if (bp) {
         reason += ` · ${bp.why}`;
@@ -5589,7 +5597,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
       return;
     }
-    const think = like === 'fast' ? false : like === 'deep' || like === 'ultra' ? true : undefined;
+    // R193: the 3D model writes its script straight away, the way it was measured (thinking first only made it slow).
+    const think = like === 'fast' || use3d ? false : like === 'deep' || like === 'ultra' ? true : undefined;
     // Tools that already ran for this message before a stop/crash/restart: shown again, and the model goes on from there.
     const doneBefore = progress.tools.slice();
     for (const t of doneBefore) yield { type: 'tool', name: t.label, status: 'done', detail: 'done before the retry', ...(t.link && { link: t.link }) };

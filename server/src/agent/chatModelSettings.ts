@@ -14,6 +14,8 @@ export const DEFAULT_PICTURE_MODEL = 'waiIllustriousSDXL_v170';
 /** The easy level ANSWERS on the GPU fast model: the CPU desk model plans only (2026-12-11: an easy answer on the desk
  *  ran at 9.7 tok/s, 1 min 24 s, and re-read the conversation 25–30 s per step). */
 export const FAST_ANSWER_MODEL = 'ollama/huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M';
+/** R193: writes the Blender scripts in Auto; not installed = the chat's own model does it. */
+export const MODEL_3D = 'ollama/qwen3.6:35b-a3b-coding';
 /** R125: a model without content limits, by its name (the makers say so there): the only kind Auto may take in an unlocked chat. */
 export const isOpenModel = (id: string) => /uncensored|abliterat|heretic|unrestricted|unfiltered|decensored|desk-unlocked/i.test(id);
 /** A CPU desk / planner model: never the model that answers at a level. */
@@ -50,6 +52,8 @@ export const DEFAULT_CHAT_MODEL_SETTINGS: ChatModelSettings = {
   // was a thinking model: slow to first token and it refused NSFW in unlocked chats). Abliterated, so unlocked work is
   // never blocked; it only runs mechanical steps (look, copy, test), not the final content.
   fastStep: { locked: 'ollama/huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M', unlocked: 'ollama/huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M' },
+  // R193: the owner's choice (2026-12-26) for 3D models only: nicer shapes than the unrestricted models that fit here.
+  model3d: { locked: MODEL_3D, unlocked: MODEL_3D },
   images: {
     providerId: 'comfyui',
     preferred: DEFAULT_PICTURE_MODEL,
@@ -94,6 +98,10 @@ export function normalizeChatModelSettings(raw: unknown, base: ChatModelSettings
     pictureChecker: pair(o.pictureChecker, base.pictureChecker ?? DEFAULT_CHAT_MODEL_SETTINGS.pictureChecker),
     planner: pair(o.planner, base.planner ?? DEFAULT_CHAT_MODEL_SETTINGS.planner),
     fastStep: { locked: typeof o.fastStep?.locked === 'string' ? o.fastStep.locked.trim() : (base.fastStep ?? DEFAULT_CHAT_MODEL_SETTINGS.fastStep!).locked, unlocked: typeof o.fastStep?.unlocked === 'string' ? o.fastStep.unlocked.trim() : (base.fastStep ?? DEFAULT_CHAT_MODEL_SETTINGS.fastStep!).unlocked },
+    model3d: {
+      locked: typeof o.model3d?.locked === 'string' ? str(o.model3d.locked) : (base.model3d ?? DEFAULT_CHAT_MODEL_SETTINGS.model3d!).locked,
+      unlocked: typeof o.model3d?.unlocked === 'string' ? str(o.model3d.unlocked) : (base.model3d ?? DEFAULT_CHAT_MODEL_SETTINGS.model3d!).unlocked,
+    },
     images: {
       providerId: str(im.providerId) || bi.providerId,
       // An old row (fixed FLUX.2 Klein setup, no `preferred`) migrates to WAI Illustrious + the agent choosing.

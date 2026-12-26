@@ -546,6 +546,8 @@ export interface ChatModelSettings {
   pictureChecker: { locked: string; unlocked: string };
   /** The fast model that runs the small agent steps (look around, copy, test) and hands code files to the coder. Empty = one model does everything. */
   fastStep?: { locked: string; unlocked: string };
+  /** R193: the model that writes 3D models in an Auto chat (Blender scripts). Empty = the chat's own model. */
+  model3d?: { locked: string; unlocked: string };
   /** The fast desk model that plans each turn (which level, what to do) and checks the answer. */
   planner: { locked: string; unlocked: string };
   /**

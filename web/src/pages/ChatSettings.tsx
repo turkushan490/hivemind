@@ -119,6 +119,23 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
           </div>
           <div className="space-y-1">
             <div className="text-sm">
+              <span className="font-medium">3D models</span>{' '}
+              <span className="text-xs text-slate-500">builds 3D models in Blender when the chat is on Auto — empty: the chat&apos;s own model does it. Must be able to call tools.</span>
+            </div>
+            <ModelPicker
+              key={`${lock}-3d`}
+              models={models}
+              providers={providers}
+              value={settings.model3d?.[lock] || undefined}
+              defaultOpen={false}
+              optional
+              storeKey="chatsettings.picker"
+              placeholder="Off (the chat's own model)"
+              onChangeId={(id) => void save({ model3d: { locked: settings.model3d?.locked ?? '', unlocked: settings.model3d?.unlocked ?? '', [lock]: id ?? '' } })}
+            />
+          </div>
+          <div className="space-y-1">
+            <div className="text-sm">
               <span className="font-medium">Planner</span> <span className="text-xs text-slate-500">reads each message and picks the level and whether to make pictures (keep it a small, always-loaded CPU model)</span>
             </div>
             <ModelPicker

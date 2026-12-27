@@ -696,33 +696,15 @@ async function designWorkflow(o: { ownerId: string; modelId: string; message: st
   return { id, name: (parsed.reply || 'Chat workflow').slice(0, 60), reply: parsed.reply || 'Here is your workflow.', graph, ok: !warnings.length, note: warnings.join('; ') || 'validated' };
 }
 
-/** A keyless web search over DuckDuckGo's HTML endpoint. Parses the result list into title/url/snippet. */
+/** The chat's web search: DuckDuckGo without a key (calmly, see services/search.ts); Wikipedia when it keeps refusing. */
 async function searchWeb(query: string, signal: AbortSignal): Promise<{ title: string; url: string; snippet: string }[]> {
-  const res = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
-    headers: { accept: 'text/html', 'user-agent': 'Mozilla/5.0 (compatible; HiveMind/1.0)' },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-  });
-  if (!res.ok) throw new Error(`Web search: HTTP ${res.status}`);
-  const html = await res.text();
-  const strip = (s: string) => s.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').trim();
-  const unwrap = (href: string) => {
-    const m = /[?&]uddg=([^&]+)/.exec(href);
-    try {
-      return m ? decodeURIComponent(m[1]) : href.startsWith('//') ? `https:${href}` : href;
-    } catch {
-      return href;
-    }
-  };
-  const out: { title: string; url: string; snippet: string }[] = [];
-  const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>([\s\S]*?)(?=<a[^>]+class="result__a"|<\/div>\s*<\/div>\s*<\/div>|$)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html)) && out.length < 12) {
-    const url = unwrap(m[1]);
-    const title = strip(m[2]);
-    const sn = /class="result__snippet"[^>]*>([\s\S]*?)<\/a>/.exec(m[3]);
-    if (url && title) out.push({ title, url, snippet: sn ? strip(sn[1]).slice(0, 300) : '' });
+  const { duckduckgo, SearchRefused, webSearch } = await import('../services/search.js');
+  try {
+    return (await duckduckgo(query, 12, signal)).map((r) => ({ title: r.title, url: r.url, snippet: r.text.slice(0, 300) }));
+  } catch (e) {
+    if (!(e instanceof SearchRefused)) throw e;
+    return (await webSearch(query, { source: 'wikipedia', count: 6 })).map((r) => ({ title: `${r.title} (Wikipedia; the web search was busy)`, url: r.url, snippet: r.text.slice(0, 300) }));
   }
-  return out;
 }
 
 /**

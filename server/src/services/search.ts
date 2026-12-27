@@ -91,7 +91,44 @@ const BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l
  * Free and keyless: DuckDuckGo's HTML results (titles, links and snippets of the whole web). More than one page
  * (about 10 results each) is fetched through the page's own "Next" form, at most 4 pages.
  */
-async function duckduckgo(q: string, count: number): Promise<SearchResult[]> {
+export async function duckduckgo(q: string, count: number, signal?: AbortSignal): Promise<SearchResult[]> {
+  const key = `${count}|${q.trim().toLowerCase()}`;
+  const had = recent.get(key);
+  if (had && Date.now() - had.at < 15 * 60_000) return had.found;
+  // R237: one search after another with a pause: 15 at once were refused, and the refused ones looked like "nothing found".
+  const mine = line.then(async () => {
+    for (const wait of [0, 4000, 10_000]) {
+      const pause = Math.max(wait, lastAsked + SPACING_MS - Date.now());
+      if (pause > 0) await new Promise((r) => setTimeout(r, pause));
+      signal?.throwIfAborted();
+      lastAsked = Date.now();
+      try {
+        const found = await duckduckgoNow(q, count);
+        recent.set(key, { at: Date.now(), found });
+        if (recent.size > 300) recent.delete(recent.keys().next().value!);
+        return found;
+      } catch (e) {
+        if (!(e instanceof SearchRefused)) throw e;
+      }
+    }
+    throw new SearchRefused();
+  });
+  line = mine.catch(() => undefined);
+  return mine;
+}
+
+/** The search site wants us to slow down (not the same as "nothing found"). */
+export class SearchRefused extends Error {
+  constructor() {
+    super('The search site refused because of too many searches; wait a moment and try again');
+  }
+}
+const SPACING_MS = process.env.VITEST ? 0 : 1300;
+const recent = new Map<string, { at: number; found: SearchResult[] }>();
+let line: Promise<unknown> = Promise.resolve();
+let lastAsked = 0;
+
+async function duckduckgoNow(q: string, count: number): Promise<SearchResult[]> {
   const out: SearchResult[] = [];
   let form: URLSearchParams | undefined = new URLSearchParams({ q, kl: 'wt-wt' });
   for (let page = 0; form && page < 4 && out.length < count; page++) {
@@ -106,6 +143,7 @@ async function duckduckgo(q: string, count: number): Promise<SearchResult[]> {
       throw new Error(`DuckDuckGo answered HTTP ${res.status}`);
     }
     const html = await res.text();
+    if (!out.length && (res.status === 202 || /anomaly-modal|anomaly\.js/i.test(html))) throw new SearchRefused();
     for (const r of parseDuckDuckGo(html)) if (!out.some((o) => o.url === r.url)) out.push(r);
     form = nextPageForm(html);
   }

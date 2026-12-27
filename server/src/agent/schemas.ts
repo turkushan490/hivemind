@@ -14,6 +14,10 @@ const object = (properties: Record<string, Schema>, required = Object.keys(prope
 export const PLAN_SCHEMA = object(
   {
     why: text,
+    // R235: what a right answer needs, before the level is chosen.
+    web: yes,
+    exact: yes,
+    items: list,
     unclear: text,
     intents: { type: 'array', items: oneOf(...INTENT_NAMES) },
     level: oneOf('easy', 'normal', 'hard'),
@@ -26,7 +30,7 @@ export const PLAN_SCHEMA = object(
     question: text,
     buttons: list,
   },
-  ['why', 'unclear', 'intents', 'level', 'action', 'count', 'skills'],
+  ['why', 'web', 'exact', 'items', 'unclear', 'intents', 'level', 'action', 'count', 'skills'],
 );
 
 /** The supervisor. */

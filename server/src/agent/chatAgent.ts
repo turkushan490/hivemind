@@ -1055,7 +1055,7 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
-{"why":"short reason","unclear":"","intents":["answer"],"level":"easy|normal|hard","action":"answer|images|show|ask","count":1,"skills":true,"write":false,"past":false,"web":false,"exact":false,"items":[],"tasks":[],"files":[],"steps":[],"question":"","buttons":[]}
+{"why":"short reason","web":false,"exact":false,"items":[],"unclear":"","intents":["answer"],"level":"easy|normal|hard","action":"answer|images|show|ask","count":1,"skills":true,"write":false,"past":false,"tasks":[],"files":[],"steps":[],"question":"","buttons":[]}
 - why: first, in at most 12 words: what the user wants and why that needs this plan. Every other field follows from it.
 - intents: what the user REALLY wants, read like a person would; several can apply. "answer" (explain, tell, chat), "picture" (one picture), "pictures" (a series, sprites, assets), "project" (a project, website, app or game to build), "search" (look something up, fresh facts), "code" (change existing code or files), "question" (the user wants to be asked / offered a choice), "list" (a list of what exists: projects, models, LoRAs, pictures made), "memory" (remember / "from now on we call X Y"). Never "project" unless they ask to build or keep something; a question about a game is "answer", not "project"; "list the models and what we made" is "list", never "project" or "pictures".
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
@@ -3297,7 +3297,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           json: PLAN_SCHEMA,
           think: false,
           temperature: 0,
-          maxTokens: 400,
+          maxTokens: 700,
           messages: [
             { role: 'system', content: PLANNER_SYSTEM },
             {

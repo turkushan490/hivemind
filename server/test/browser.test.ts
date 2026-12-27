@@ -126,6 +126,11 @@ describe('test_site inspection', () => {
       document.getElementById('f').addEventListener('submit',e=>{e.preventDefault();const n=document.getElementById('n'),p=document.getElementById('p');if(!n.value)return;items.push({name:n.value,price:p.value});n.value='';save();render()});render();</script></body></html>`;
     PAGES['/good/index.html'] = app('list', 0);
     PAGES['/bad/index.html'] = app('lost', 1);
+    PAGES['/glue/index.html'] = app('list', 0).replace('render()});render();', "render();document.getElementById('t').textContent='Total: '+Number(items.reduce((s,i)=>s+i.price,0)).toFixed(2)});render();").replace('<ul', '<p id="t"></p><ul');
+    PAGES['/empty/index.html'] = app('list', 0).replace('if(!n.value)return;', "n.value='';");
+    const [glue, empty] = await Promise.all([inspectSite(`${base}glue/index.html`), inspectSite(`${base}empty/index.html`)]);
+    expect(glue.problems.join('\n')).toMatch(/"Total: 55\.00": the amounts are glued/);
+    expect(empty.problems.join('\n')).toMatch(/does not show up in the entry/);
     const [good, bad] = await Promise.all([inspectSite(`${base}good/index.html`), inspectSite(`${base}bad/index.html`)]);
     expect(good.problems).toEqual([]);
     expect(good.notes.join('\n')).toMatch(/still there after a reload; its delete button took away the right entry/);

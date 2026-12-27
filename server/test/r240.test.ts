@@ -113,3 +113,12 @@ it('prices on a shop page, lowest first, with the whole name', async () => {
   expect(pricesOn(t).split('\n')).toEqual(['1. £23.21 — The Road to Little Dribbling', '2. £26.08 — D book', '3. £30.54 — B book', '4. £44 — E book', '5. £1,299.00 — C book']);
   expect(pricesOn('one\n€ 5')).toBe('');
 });
+
+it('a call without its last bracket, or with loose quotes in the file, is mended; a half one is not', async () => {
+  const { mendCall } = await import('../src/agent/rawTools.js');
+  const args = (r: string) => JSON.parse(mendCall(r)?.arguments ?? '{}') as Record<string, string>;
+  expect(args('{"name":"write_file","arguments":{"project":"a","path":"b.html","content":"<p>x</p>"}')).toEqual({ project: 'a', path: 'b.html', content: '<p>x</p>' });
+  expect(args('{"name":"write_file","arguments":{"path":"b.html","content":"<p class="k">x\\n</p>"}}').content).toBe('<p class="k">x\n</p>');
+  expect(args('{"name":"write_file","arguments":{"content":"<p id="k">x</p>","path":"b.html"}}')).toEqual({ content: '<p id="k">x</p>', path: 'b.html' });
+  expect(mendCall('{"name":"write_file","arguments":{"path":"b.html","content":"<p>half')).toBeUndefined();
+});

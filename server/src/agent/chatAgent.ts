@@ -6384,6 +6384,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let lookNudges = 0;
       let sumNudges = 0;
       let offerNudges = 0;
+      let emptySteps = 0;
       let linkNudges = 0;
       // R239: on a look-up or a sum, what it writes between two searches is a draft: the answer held the same lists 3 times.
       let draft = '';
@@ -6645,6 +6646,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 yield where('writing', step);
               }
               const verdict = guard.push(chunk.text);
+              // R254: the same short sentence before every change ("The padding still causes overflow") ended the turn with the
+              // last change untested: only its talking stops here, the site check below sends it on.
+              if (verdict.loop && (siteDirty || siteProblems) && siteNudges < 3 && !calls.size) {
+                guard = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
+                break;
+              }
               if (verdict.loop) {
                 yield { type: 'loop', note: verdict.note ?? 'the answer started repeating itself — stopped it there' };
                 looped = true;
@@ -6808,6 +6815,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText.slice(-1500) }] : []),
             { role: 'user', content: 'That tool call never finished: it ran on too long, grew too big or repeated itself. Go on with the task in SMALL steps: at most about 150 lines per write_file / append_file call, one tool call at a time.' },
           ];
+          continue;
+        }
+        // R254: nothing at all came back (no words, no call): asked once more before the turn fails on it.
+        if (!signal.aborted && !looped && !calls.size && !stepText.trim() && !answer.trim() && !brokenCall && !stalled && toolWork && !pictureCalls && !madeImages.length && !ranOk.has('check_picture') && !bgJobs.length && emptySteps < 2 && roomForMore(step)) {
+          emptySteps++;
+          convo = [...convo, { role: 'user', content: 'Your last reply came out empty. Do the next step now: call the tool you need, one call at a time, with a file of at most about 150 lines per call.' }];
+          yield { type: 'watch', level: 'info', note: 'It gave an empty reply — asked again' };
           continue;
         }
         if (stalled) {

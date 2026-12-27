@@ -163,10 +163,20 @@ export function chatTools(o: {
       ),
       label: (a) => `Creating project ${String(a.name ?? '')}`,
       run: async (a) => {
-        const name = str(a.name, 'a project name');
+        let name = str(a.name, 'a project name');
         // Same name again: reuse it instead of making a second one.
         try {
           const existing = findProject(user, name);
+          // R255: but never the work of another chat: a shopping list was written over the savings app of another chat.
+          if (!inScope(existing)) {
+            const taken = new Set(listProjects(user).map((p) => p.name.toLowerCase()));
+            for (let n = 2; ; n++)
+              if (!taken.has(`${name} ${n}`.toLowerCase())) {
+                name = `${name} ${n}`;
+                break;
+              }
+            throw new Error('new');
+          }
           made.add(existing.id);
           return { text: `Project "${existing.name}" already exists (id ${existing.id}); use it.`, link: '/?tab=projects' };
         } catch {

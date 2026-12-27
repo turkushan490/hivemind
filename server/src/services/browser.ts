@@ -494,7 +494,14 @@ export async function inspectSite(start: string, o: { signal?: AbortSignal; onSt
       await page.goto(u, { waitUntil: 'load' }).catch(() => {});
       await page.waitForTimeout(300);
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth).catch(() => 0);
-      if (wide > 8) problems.push(`${pageName}: on a phone the page is ${wide}px too wide (it scrolls sideways)`);
+      if (wide > 8) {
+        // Which parts stick out: without that a coder guesses at paddings.
+        const parts = await page.evaluate(() => {
+          const out = (Array.from(document.querySelectorAll('body *')) as any[]).filter((e) => e.getBoundingClientRect().right > innerWidth + 8);
+          return out.filter((e) => !out.some((x) => x !== e && e.contains(x))).slice(0, 4).map((e) => `<${e.tagName.toLowerCase()}${e.id ? ` id="${e.id}"` : ''}${typeof e.className === 'string' && e.className ? ` class="${e.className}"` : ''}> is ${Math.round(e.getBoundingClientRect().width)}px wide`);
+        }).catch(() => [] as string[]);
+        problems.push(`${pageName}: on a phone (390px) the page is ${wide}px too wide (it scrolls sideways)${parts.length ? `. What sticks out: ${parts.join(', ')}. Usual fix: "* { box-sizing: border-box }", min-width: 0 on inputs in a flex row, and flex-wrap: wrap on that row` : ''}`);
+      }
       shots.push({ name: `${pageName} (phone)`, data: await page.screenshot() });
     }
     notes.unshift(`Tested ${seen.size} page${seen.size === 1 ? '' : 's'} (${[...seen].map(short).join(', ')}) at desktop and phone width`);
@@ -567,18 +574,30 @@ const ADD = /\b(?:add|save|create|new|insert|toevoegen|voeg|opslaan|maak|nieuw)\
  *  right one? Undefined when the page has no such list. */
 async function tryList(page: Page, url: string): Promise<{ note?: string; problem?: string } | undefined> {
   const has = (t: string) => page.evaluate((x) => ((document.body as any).innerText || '').toLowerCase().includes(x), t.toLowerCase());
+  let lost = false;
   const add = async (word: string) => {
     if (!(await fillBoxes(page, word, true))) return false;
     for (const b of (await page.getByRole('button').all()).slice(0, 12)) {
       if (!ADD.test(((await b.innerText().catch(() => '')) || '').trim()) || !(await b.isVisible().catch(() => false))) continue;
+      const [rows, before] = [() => page.evaluate(() => document.querySelectorAll('li, tr, [class*="item"], [class*="entry"], [class*="card"]').length), await snapshot(page)];
+      const had = await rows();
       await b.click({ timeout: 2000 }).catch(() => {});
       await page.waitForTimeout(250);
       if (await has(word)) return true;
+      if ((await rows()) > had && (await snapshot(page)) !== before) lost = true;
     }
     return false;
   };
   await page.goto(url, { waitUntil: 'load' });
-  if (!(await add('Entry Alpha')) || !(await add('Entry Beta')) || !(await has('Entry Alpha'))) return undefined;
+  // What the button round before this left behind goes first.
+  await page.evaluate(() => (globalThis as any).localStorage.clear()).catch(() => {});
+  await page.goto(url, { waitUntil: 'load' });
+  if (!(await add('Entry Alpha'))) return lost ? { problem: 'the text typed in the name box does not show up in the entry that is added (is the box emptied before it is read?)' } : undefined;
+  if (!(await add('Entry Beta')) || !(await has('Entry Alpha'))) return undefined;
+  // Two entries of 5: a total that glues text gives 55 or 055; NaN and undefined are never right.
+  const total = await page.evaluate(() => (((document.body as any).innerText || '') as string).split('\n').map((l) => l.trim()).filter((l) => /total|totaal|saldo|balance|\bsum\b/i.test(l) && l.length < 120));
+  const wrong = total.find((l) => /NaN|undefined|(?<![\d.,])0?55+(?![\d])/.test(l));
+  if (wrong) return { problem: `after two entries of 5 each the page shows "${wrong}": the amounts are glued together as text instead of added up as numbers (use Number() on what comes out of an input)` };
   await page.goto(url, { waitUntil: 'load' });
   await page.waitForTimeout(300);
   const kept = (await has('Entry Alpha')) && (await has('Entry Beta'));

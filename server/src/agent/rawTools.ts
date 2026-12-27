@@ -131,6 +131,32 @@ export interface RawCall {
 }
 
 /**
+ * R254: a call the model ended by itself, but without its last brackets, or with loose quotes in the file it wrote (an
+ * 11 KB page was thrown away for one missing "}"). Undefined when it is not sure what was meant.
+ */
+export function mendCall(raw: string): RawCall | undefined {
+  const text = raw.replace(/<\/tool_call>[\s\S]*$/, '').trimEnd();
+  const read = (t: string): RawCall | undefined => {
+    try {
+      const o = JSON.parse(t) as { name?: unknown; arguments?: unknown; parameters?: unknown };
+      const a = o.arguments ?? o.parameters;
+      return typeof o.name === 'string' && a && typeof a === 'object' ? { name: o.name, arguments: JSON.stringify(a) } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  for (const end of ['', '}', '}}']) {
+    const c = read(text + end);
+    if (c) return c;
+  }
+  // A file with loose quotes: everything between "content": " and the last quote is the file.
+  const m = /^(\s*\{\s*"name"\s*:\s*"(?:write_file|append_file)"\s*,\s*"(?:arguments|parameters)"\s*:\s*\{[\s\S]*?"content"\s*:\s*")([\s\S]*?)("(?:\s*,\s*"(?:project|path|file|name)"\s*:\s*"[^"\n]*")*\s*\}{0,2})$/.exec(text);
+  if (!m) return undefined;
+  const body = m[2].replace(/\\[\s\S]|["\n\r\t]/g, (c) => (c === '"' ? '\\"' : c === '\n' ? '\\n' : c === '\r' ? '\\r' : c === '\t' ? '\\t' : c));
+  return read(`${m[1]}${body}${m[3].replace(/\s*\}*$/, '')}}}`);
+}
+
+/**
  * Splits a model's text stream into the visible answer (`token`), the arguments being typed (`tool_typing`) and, once
  * the stream is over, the complete `calls`. Chunks may be cut anywhere.
  */
@@ -169,7 +195,9 @@ export class RawToolParser {
   end(): Token[] {
     if (this.broken || this.finished) return [];
     if (this.state === 'call') {
-      this.broken = 'the call was not finished';
+      const whole = mendCall(this.json.raw);
+      if (whole && this.names.has(whole.name)) this.calls.push(whole);
+      else this.broken = 'the call was not finished';
       return [];
     }
     const rest = this.state === 'text' && !(this.afterCall && !this.buf.trim()) ? this.buf : '';

@@ -91,7 +91,7 @@ nightGpuUser(MEMORY_RUN, () => running !== undefined);
 /**
  * One run for one user. The sources: archived normal chats archived after the last run, and normal chats changed after
  * it (all of them the first time). Each chat: busy? stop. Else its candidates (code + model, see chatCandidates), saved
- * through addCaught (dedup against the memory and each other). While the model reads, a chat that starts aborts it.
+ * (R223: only what the user stated as lasting) through addCaught (dedup against the memory and each other). While the model reads, a chat that starts aborts it.
  */
 export async function runNightly(userId: string, deps: NightlyDeps, by: 'night' | 'now' = 'now'): Promise<NightlyLogEntry> {
   if (running) throw err(409, 'A memory run is going already');
@@ -129,7 +129,7 @@ export async function runNightly(userId: string, deps: NightlyDeps, by: 'night' 
       const watch = setInterval(() => deps.busy() && ctl.abort(), 1000);
       let found: Awaited<ReturnType<typeof chatCandidates>>;
       try {
-        found = await chatCandidates(parts, deps.ask, AbortSignal.any([ctl.signal, AbortSignal.timeout(180_000)]));
+        found = await chatCandidates(parts, deps.ask, AbortSignal.any([ctl.signal, AbortSignal.timeout(180_000)]), true);
       } finally {
         clearInterval(watch);
       }

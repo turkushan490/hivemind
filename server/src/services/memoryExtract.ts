@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import type { ChatEvent } from '@hivemind/shared';
 import { archivedParts, listArchived } from './chatArchive.js';
 import { addCaught, knownLines, type ChatMemorySpace } from './chatMemory.js';
-import { catchFromEvents, catchFromUser, dedupCaught, looksSecret, type CatchKind, type Caught } from './memoryCatch.js';
+import { aboutOneResult, catchFromEvents, catchFromUser, dedupCaught, looksSecret, ONE_OFF_RULE, saidToLast, sentences, staysTrue, type CatchKind, type Caught } from './memoryCatch.js';
 
 export interface Candidate extends Caught {
   id: string;
@@ -49,6 +49,15 @@ WORKED: …
 FACT: …
 Short lines. Only what is really in the chat. Never passwords, keys or tokens. If there is nothing, write NONE.`;
 
+/** R223: the night run saves by itself, so it is asked only for what lasts. */
+export const NIGHTLY_PROMPT = `Below is a chat between a user and an assistant. List only what stays true about the USER in every later chat:
+what they say they always like, dislike or want, facts about themselves, their projects, decisions they made.
+${ONE_OFF_RULE}
+One per line, in the user's own words, in this form, nothing else:
+PREFERENCE: …
+FACT: …
+Short lines. Only what the user really wrote. Never passwords, keys or tokens. Most chats have nothing: then write NONE.`;
+
 const content = (t: string) =>
   t
     .toLowerCase()
@@ -64,6 +73,10 @@ export function grounded(line: string, source: string): boolean {
   return ws.filter((w) => src.has(w)).length / ws.length >= 0.6;
 }
 
+/** R223: code checks what a model wants to keep: one sentence of the user says it, as something lasting or about themselves. */
+export const statedByUser = (line: string, userTexts: string[]): boolean =>
+  userTexts.some((t) => sentences(t).some((s) => !/\?\s*$/.test(s) && grounded(line, s) && (staysTrue(s) || (saidToLast(s) && !aboutOneResult(line)))));
+
 /** "PREFERENCE: likes watercolor" lines → caught facts (anything else the model wrote is dropped). */
 export function parseModelLines(text: string, source: string): Caught[] {
   const out: Caught[] = [];
@@ -78,9 +91,12 @@ export function parseModelLines(text: string, source: string): Caught[] {
   return out.slice(0, 12);
 }
 
-/** The candidates of one archived chat: code first, then (when allowed) the model's grounded lines. */
-export async function chatCandidates(parts: { summary: string; userTexts: string[]; events: ChatEvent[] }, ask: ExtractDeps['ask'] | undefined, signal: AbortSignal): Promise<(Caught & { by: 'code' | 'model' })[]> {
-  const code = [...parts.userTexts.flatMap((t) => catchFromUser(t)), ...catchFromEvents(parts.events)].map((c) => ({ ...c, by: 'code' as const }));
+/**
+ * The candidates of one archived chat: code first, then (when allowed) the model's grounded lines. R223: lastingOnly =
+ * they are saved without the user seeing them first (the night run): only what the user stated as lasting.
+ */
+export async function chatCandidates(parts: { summary: string; userTexts: string[]; events: ChatEvent[] }, ask: ExtractDeps['ask'] | undefined, signal: AbortSignal, lastingOnly = false): Promise<(Caught & { by: 'code' | 'model' })[]> {
+  const code = [...parts.userTexts.flatMap((t) => catchFromUser(t, lastingOnly)), ...catchFromEvents(parts.events, lastingOnly)].map((c) => ({ ...c, by: 'code' as const }));
   if (!ask) return code;
   // The summary first; when it is only the plain extract (no model summary), what the user wrote is the better source.
   const plain = /summary by a plain extract/.test(parts.summary);
@@ -88,8 +104,9 @@ export async function chatCandidates(parts: { summary: string; userTexts: string
   const source = `${parts.summary}\n\n${parts.userTexts.join('\n')}`;
   const body = plain ? `USER MESSAGES:\n${userPart}` : `SUMMARY:\n${parts.summary.slice(0, 8000)}${userPart ? `\n\nUSER MESSAGES:\n${userPart.slice(0, 4000)}` : ''}`;
   try {
-    const out = await ask(`${EXTRACT_PROMPT}\n\n${body}`, signal);
-    return [...code, ...parseModelLines(out, source).map((c) => ({ ...c, by: 'model' as const }))];
+    const out = await ask(`${lastingOnly ? NIGHTLY_PROMPT : EXTRACT_PROMPT}\n\n${body}`, signal);
+    const lines = parseModelLines(out, source).filter((c) => !lastingOnly || statedByUser(c.line, parts.userTexts));
+    return [...code, ...lines.map((c) => ({ ...c, by: 'model' as const }))];
   } catch {
     return code;
   }

@@ -61,7 +61,7 @@ import {
 import { collapseRepeats, FreshLines, LoopGuard, oneCopy, type LoopVerdict } from '../providers/loopGuard.js';
 import { ARG_ERROR, CallLoops, checkArgs, MISTAKE_LIMIT, Mistakes, Reflections, repairedArgs, repairPrompt, STILL_MAKING, trimToolOutput } from './agentLoop.js';
 import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from './writtenChoices.js';
-import { catchFromEvents, catchFromUser, type Caught } from '../services/memoryCatch.js';
+import { catchFromEvents, catchFromUser, ONE_OFF_RULE, type Caught } from '../services/memoryCatch.js';
 import { recallBlock } from '../services/recallBlock.js';
 import { hasPromptMarks, isPromptSkill, pointsBack, promptBlocksOf, promptFaults, tidyPrompt, withoutMarks, writerSystem } from './promptWork.js';
 import { keptBlock, keptFacts } from './keptFacts.js';
@@ -2713,7 +2713,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
       if (catcher)
         try {
           const modelSaved = seen.some((e) => e.type === 'tool' && e.status === 'done' && /^Remembering:/.test(e.name));
-          const caught = [...catchFromUser(input.message.text), ...catchFromEvents(seen)].filter((c) => !(modelSaved && c.kind === 'note'));
+          // R223: only what the user states as lasting; a wish for this one result is not kept.
+          const caught = [...catchFromUser(input.message.text, true), ...catchFromEvents(seen, true)].filter((c) => !(modelSaved && c.kind === 'note'));
           if (caught.length) {
             const lock = input.chat.lock === 'unlocked' ? 'unlocked' : 'locked';
             for (const c of catcher(input.ownerId, lock, caught).slice(0, 6))
@@ -5572,7 +5573,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     let memoryNote = '';
     try {
       const idx = deps.chatMemory?.index(ownerId, lock) ?? '';
-      memoryNote = `\n\nCHAT MEMORY — facts about the user you saved in earlier chats (read one with memory_read when it matters):\n${idx || '(nothing saved yet)'}\nSave a NEW lasting fact with memory_save only when the user tells you something worth keeping (their name, what they mean by a phrase, a preference, a correction, a decision). One fact per memory; when one already covers it, update that one. Never save tool output, search results, your own ideas or passing details of this task. Use a memory only when it changes the answer, without announcing it.${deps.chatArchive ? ' Older chats the user archived are not in this list: when they refer to an earlier chat or decision you do not see here, look it up with archive_search.' : ''}`;
+      memoryNote = `\n\nCHAT MEMORY — facts about the user you saved in earlier chats (read one with memory_read when it matters):\n${idx || '(nothing saved yet)'}\nSave a NEW lasting fact with memory_save only when the user tells you something worth keeping (their name, what they mean by a phrase, a lasting preference, a decision). ${ONE_OFF_RULE} One fact per memory; when one already covers it, update that one. Never save tool output, search results, your own ideas or passing details of this task. Use a memory only when this message is about that same thing and it changes the answer, without announcing it.${deps.chatArchive ? ' Older chats the user archived are not in this list: when they refer to an earlier chat or decision you do not see here, look it up with archive_search.' : ''}`;
       if (!deps.chatMemory || making) memoryNote = '';
     } catch {
       memoryNote = '';
@@ -5940,7 +5941,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       try {
         const known = [...store3d.all(ownerId, lock)].slice(0, 80);
         const said = await collect(deps, ownerId, model, { model, think: false, temperature: 0.1, maxTokens: 900, messages: [{ role: 'user', content: learnPrompt({ request: workText, userAskedChange: change3d, rounds: tries3d, known }) }] }, AbortSignal.any([signal, AbortSignal.timeout(90_000)]));
-        const learned = readLearned(ThinkSplitter.strip(said), tries3d, known, change3d);
+        const learned = readLearned(ThinkSplitter.strip(said), tries3d, known, change3d, workText);
         // Read again: another chat may have learned something in the meantime.
         const now = mergeLessons(store3d.own(ownerId, lock), learned);
         if (learned.fresh.length || learned.held.length || learned.wrong.length) store3d.save(ownerId, lock, now.list);
@@ -8087,7 +8088,7 @@ export function memoryTools(mem: NonNullable<ChatAgentDeps['chatMemory']>, owner
   const def = (name: string, description: string, properties: Record<string, unknown>, required: string[]): ToolDef => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } });
   return [
     {
-      def: def('memory_save', 'Save ONE lasting fact about the user in the chat memory (it is shown to you in every later chat). Same name = update it.', { name: { type: 'string', description: 'Short title, e.g. "User name"' }, description: { type: 'string', description: 'One line: what this fact is for' }, fact: { type: 'string' } }, ['name', 'fact']),
+      def: def('memory_save', 'Save ONE lasting fact about the user in the chat memory (it is shown to you in every later chat). Same name = update it. ' + ONE_OFF_RULE, { name: { type: 'string', description: 'Short title, e.g. "User name"' }, description: { type: 'string', description: 'One line: what this fact is for' }, fact: { type: 'string' } }, ['name', 'fact']),
       label: (a) => `Remembering: ${String(a.name ?? '')}`,
       run: async (a) => {
         const file = mem.save(ownerId, lock, { name: String(a.name ?? ''), description: String(a.description ?? ''), body: String(a.fact ?? '') });

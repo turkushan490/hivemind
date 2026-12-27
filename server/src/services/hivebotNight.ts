@@ -15,7 +15,7 @@
 import { personHere } from './personFirst.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { knownLines, readFact, saveFact } from './chatMemory.js';
-import { looksSecret } from './memoryCatch.js';
+import { aboutOneResult, looksSecret, ONE_OFF_RULE } from './memoryCatch.js';
 import { grounded } from './memoryExtract.js';
 import * as memFiles from './memoryFiles.js';
 import { madeNames, setArchived } from './hivebotChats.js';
@@ -107,6 +107,7 @@ const CHAR = /^[a-z0-9][a-z0-9-]{0,29}$/;
 export const NIGHT_PROMPT = `Below is a talk between the owner and HiveBot characters (each line starts with who spoke). List what is worth keeping for later talks:
 facts about the owner, decisions, wishes, plans, and what was made and where it is (file names are given as "made:").
 Not: workflow logs, test runs, errors, how a tool worked, passwords, PINs, keys or codes.
+${ONE_OFF_RULE}
 One per line, in this form, nothing else:
 SHARED: … (worth knowing for every character)
 OWN <character name>: … (only about the talk with that character)
@@ -133,14 +134,14 @@ export interface NightFacts {
   own: Map<string, string[]>;
 }
 
-/** The model's lines → facts. Kept only when short, not secret and grounded in the talk; OWN only for a character in it. */
+/** The model's lines → facts. Kept only when short, not secret, grounded in the talk and (R223) not about one picture or test; OWN only for a character in it. */
 export function parseNightLines(text: string, source: string, characters: Set<string>): NightFacts {
   const out: NightFacts = { shared: [], own: new Map() };
   for (const raw of text.replace(/<think>[\s\S]*?<\/think>/g, '').split('\n')) {
     const m = /^\s*(?:[-*•]|\d+[.)])?\s*\**(SHARED|OWN\s+([A-Za-z][A-Za-z0-9-]{0,29}))\**\s*[:\-–]\s*(.+)$/i.exec(raw);
     if (!m) continue;
     const line = m[3].replace(/\s+/g, ' ').trim().replace(/^["“]|["”]$/g, '');
-    if (line.length < 6 || line.length > 240 || /^none\b/i.test(line) || looksSecret(line) || line.includes('[PIN]') || !grounded(line, source)) continue;
+    if (line.length < 6 || line.length > 240 || /^none\b/i.test(line) || looksSecret(line) || line.includes('[PIN]') || !grounded(line, source) || aboutOneResult(line)) continue;
     if (!m[2]) {
       out.shared.push(line);
       continue;

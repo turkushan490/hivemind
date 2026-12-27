@@ -293,8 +293,8 @@ describe('the judges', () => {
     const chat = tasks.gardenChat();
     expect(chat).toHaveLength(25);
     expect(chat.at(-1)!.role).toBe('assistant');
-    const { COMPACT_THRESHOLD } = await import('../src/agent/chatAgent.js');
-    expect(chat.reduce((n, m) => n + m.text.length, 0) / 4).toBeGreaterThan(COMPACT_THRESHOLD);
+    const { HISTORY_FLOOR } = await import('../src/agent/longChat.js');
+    expect(chat.reduce((n, m) => n + m.text.length, 0) / 4).toBeGreaterThan(HISTORY_FLOOR);
     for (const f of tasks.GARDEN_FACTS) expect(chat.filter((m) => f.test(m.text))).toHaveLength(1);
     expect(judge(17, { text: 'The pond is 3 by 2 metres, with a rubber liner.' })).toBeUndefined();
     expect(judge(17, { text: 'The pond is 3 x 2 m.' })).toMatch(/liner/);

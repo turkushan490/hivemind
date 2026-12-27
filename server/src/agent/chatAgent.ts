@@ -68,7 +68,8 @@ import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
-import { memoryCap, memoryTool, nextMemory, type MemoryLimits } from './memorySize.js';
+import { memoryCap, memoryFor, memoryTool, nextMemory, type MemoryLimits } from './memorySize.js';
+import { earlierBlock, historyLine, historyRoom, historyTokens, keepWhole, lookBack, lookBackTool, partsOf, SUMMARY_PART_CHARS, summedNote, worthSumming } from './longChat.js';
 import { check3dTool, type Check3dTool } from './check3dTool.js';
 import { MAX_PICS_3D, measurePictures, SIDE_QUESTION, sidesFrom } from './picture3d.js';
 import type { OutlineSide } from '../services/outline3d.js';
@@ -117,6 +118,11 @@ export interface ChatTurnInput {
    * what they make after the turn is over comes here once they settle, to be added to the saved answer.
    */
   onLate?(events: ChatEvent[]): void;
+  /**
+   * R236: the turn summed up the older messages itself (its model holds less than the chat): the caller saves the
+   * summary, so the next message does not write it again. `upTo` = the id of the last message it stands for.
+   */
+  onSummary?(s: { text: string; upTo: string; model: string }): void;
 }
 
 /** The projects a turn may open: named in `text` (the request and the recent chat) or attached (`ids`). */
@@ -256,6 +262,8 @@ export interface ChatAgentDeps {
   warmChat?(ownerId: string, model: string, numCtx?: number): Promise<void>;
   /** R212: how big a context window this model can get now (undefined: not a local Ollama model, its size is fixed). */
   memoryLimits?(ownerId: string, model: string): Promise<MemoryLimits | undefined>;
+  /** R236: every stored message of ONE chat of this owner (look_back and the quotes in the prompt); always this turn's chat. */
+  chatMessages?(ownerId: string, chatId: string): ChatTurnMessage[];
   /** Watchdog: a step that gives nothing back for this long is stopped and tried again (default 12 minutes). */
   stallMs?: number;
   /** R152: a plain text answer in a tool turn that streams this long with no tool call and nothing new is a loop (default 5 minutes). */
@@ -2124,15 +2132,17 @@ export function strongerModel(settings: ChatModelSettings, lock: 'locked' | 'unl
 /** The context window a chat turn asks for (Ollama's num_ctx; others ignore it). */
 export const CHAT_CONTEXT = 32768;
 
-/** R46: the num_ctx a tool turn asks for: the estimated prompt + tool list + 4k to answer, at least CHAT_CONTEXT. */
-export function contextFor(messages: { content?: unknown }[], tools: unknown[]): number {
+/**
+ * R46: the num_ctx a tool turn asks for: the estimated prompt + tool list + 4k to answer, at least CHAT_CONTEXT.
+ * R236: a step of the ladder (memorySize.ts) up to what the model and the server can hold. 64K was always allowed and
+ * stays so when little memory is free (a chat of the smallest room needs it). Limits not known: up to 128K, as before.
+ */
+export function contextFor(messages: { content?: unknown }[], tools: unknown[], limits?: MemoryLimits): number {
   const chars = messages.reduce((n, m) => n + (typeof m.content === 'string' ? m.content.length : JSON.stringify(m.content ?? '').length), 0) + JSON.stringify(tools).length;
   const need = Math.ceil(chars / 3.2) + 4096;
-  return need <= CHAT_CONTEXT ? CHAT_CONTEXT : need <= CHAT_CONTEXT * 2 ? CHAT_CONTEXT * 2 : CHAT_CONTEXT * 4;
+  const cap = limits ? Math.max(memoryCap(limits), Math.min(limits.max, CHAT_CONTEXT * 2)) : CHAT_CONTEXT * 4;
+  return Math.max(CHAT_CONTEXT, memoryFor(need, cap));
 }
-
-/** Above this many estimated prompt tokens (~75% of the window) the older history is summarised to make room. */
-export const COMPACT_THRESHOLD = Math.round(CHAT_CONTEXT * 0.75);
 
 const MODE_LEVEL: Record<ChatMode, ChatLevel> = { auto: 'normal', fast: 'easy', normal: 'normal', deep: 'hard', ultra: 'hard', plan: 'normal' };
 const MODE_LABEL: Record<ChatMode, string> = { auto: 'Auto', fast: 'Fast', normal: 'Normal', deep: 'Deep thinking', ultra: 'Ultra', plan: 'Plan first' };
@@ -2559,40 +2569,89 @@ export function agentHistory(all: ChatTurnMessage[]): ChatTurnMessage[] {
   return [summary, ...all.slice(Math.max(from, 0)).filter((m) => m.role !== 'summary')];
 }
 
-/** Roughly how big a history is for a model (characters / 4 ≈ tokens). */
-export const historyTokens = (h: ChatTurnMessage[]) => Math.round(h.reduce((n, m) => n + m.text.length, 0) / 4);
+export { historyTokens };
 
-/** Writes the summary that replaces older messages when a chat is compacted (keeps decisions, names, files, prompts). */
+/**
+ * Writes the summary that replaces older messages when a chat is compacted (keeps decisions, names, files, prompts).
+ * R236: a history longer than one part is summed up part by part, in order, and the parts are joined into one summary
+ * (only the last 120,000 characters were read before: the start of a long chat was gone). A part that fails twice is
+ * replaced by the lines code copies from it. When no part works at all it throws: the caller then keeps the messages.
+ */
 export async function summarizeHistory(deps: ChatAgentDeps, ownerId: string, model: string, history: ChatTurnMessage[], signal: AbortSignal): Promise<string> {
-  const text = history
-    .map((m) => `${m.role === 'user' ? 'USER' : m.role === 'summary' ? 'EARLIER SUMMARY' : 'ASSISTANT'}: ${m.text}${m.images?.length ? ` [${m.images.length} picture(s): ${m.images.join(', ')}]` : ''}`)
-    .join('\n\n')
-    .slice(-120_000);
-  // R177: numbers, names and decisions copied by code: the model may read only the end of a long chat, these never go.
+  // R177: numbers, names and decisions copied by code: whatever the model leaves out, these never go.
   const kept = keptBlock(keptFacts(history));
-  const out = await collect(
-    deps,
-    ownerId,
-    model,
-    {
-      model,
-      think: false,
-      temperature: 0.2,
-      maxTokens: 2500,
-      messages: [
-        {
-          role: 'system',
-          content:
-            'Summarise this conversation so it can replace it. Keep everything needed to go on: what the user wants, decisions, names, project names, files made, pictures made (numbered, with what they show), the latest version of any prompt or code the user is still working on (copy it exactly), and open questions. Bullet points, no intro.' +
-            (kept ? `\n\nCode already copied these lines word for word from the conversation; they are added after your summary, so do not contradict them:\n${kept.slice(0, 6000)}` : ''),
-        },
-        { role: 'user', content: text },
-      ],
-    },
-    signal,
-  );
-  const summary = ThinkSplitter.strip(out);
-  return summary && kept ? `${summary}\n\n${kept}` : summary;
+  const keptNote = kept ? `\n\nCode already copied these lines word for word from the conversation; they are added after your summary, so do not contradict them:\n${kept.slice(0, 6000)}` : '';
+  let lastError: unknown;
+  /** One summary call, tried twice; empty when both failed. Stop ends it at once. */
+  const write = async (note: string, text: string, maxTokens: number): Promise<string> => {
+    const messages: ChatMessage[] = [
+      {
+        role: 'system',
+        content: `Summarise this conversation so it can replace it. Keep everything needed to go on: what the user wants, decisions, names, project names, files made, pictures made (numbered, with what they show), the latest version of any prompt or code the user is still working on (copy it exactly), and open questions. Bullet points, no intro.${note}`,
+      },
+      { role: 'user', content: text },
+    ];
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      signal.throwIfAborted();
+      try {
+        // The window must hold the whole part: a model's own small default cut the start off without a word.
+        const out = await collect(deps, ownerId, model, { model, think: false, temperature: 0.2, maxTokens, messages, ...(!/(^|\/)hivemind-desk-/i.test(model) && { numCtx: contextFor(messages, []) }) }, signal);
+        signal.throwIfAborted();
+        const said = ThinkSplitter.strip(out);
+        if (said) return said;
+        lastError = new Error('The model wrote an empty summary');
+      } catch (e) {
+        signal.throwIfAborted();
+        lastError = e;
+      }
+    }
+    return '';
+  };
+  const parts = partsOf(history, SUMMARY_PART_CHARS);
+  if (!parts.length) return '';
+  const textOf = (part: ChatTurnMessage[]) => part.map(historyLine).join('\n\n');
+  let summary: string;
+  const failed: number[] = [];
+  if (parts.length === 1) summary = await write(keptNote, textOf(parts[0]), 2500);
+  else {
+    // Together the summaries of the parts must fit in one call again.
+    const each = Math.max(600, Math.min(2500, Math.floor(16_000 / parts.length)));
+    const said: string[] = [];
+    for (const [i, part] of parts.entries()) {
+      const s = await write(`\n\nThis is part ${i + 1} of ${parts.length} of a long conversation, in order: summarise only this part.`, textOf(part), each);
+      if (s) said.push(s);
+      else failed.push(i);
+    }
+    const join = async (texts: string[]): Promise<string> => {
+      if (texts.length < 2) return texts[0] ?? '';
+      const groups: string[][] = [];
+      let size = Infinity;
+      for (const t of texts) {
+        if (size + t.length > SUMMARY_PART_CHARS) groups.push([]), (size = 0);
+        groups.at(-1)!.push(t);
+        size += t.length + 2;
+      }
+      // Too long for one call: joined in groups first. Not one fits next to another, or the call fails: they stay as they are.
+      if (groups.length === texts.length) return texts.join('\n\n');
+      if (groups.length > 1) {
+        const fewer: string[] = [];
+        for (const g of groups) fewer.push(await join(g));
+        return join(fewer);
+      }
+      const all = texts.join('\n\n');
+      return (await write(`\n\nIt was too long for one go: below are the summaries of its parts, oldest first. Join them into ONE summary and leave no fact out; where they disagree, the later one counts.${keptNote}`, all, 2500)) || all;
+    };
+    summary = await join(said);
+  }
+  if (!summary) throw lastError instanceof Error ? lastError : new Error(errText(lastError));
+  // What could not be summed up is never dropped in silence: its own copied lines stand there (and an earlier summary whole).
+  const lines = Math.max(8, Math.floor(120 / Math.max(1, failed.length)));
+  const standIn = failed.map((i) => {
+    const old = parts[i].filter((m) => m.role === 'summary').map((m) => m.text);
+    const facts = keptFacts(parts[i].filter((m) => m.role !== 'summary'), lines).map((l) => `- ${l}`);
+    return [`Part ${i + 1} of ${parts.length} could not be summed up; lines copied from it:`, ...old, ...(facts.length ? facts : old.length ? [] : ['- (no names, numbers or decisions in it)'])].join('\n');
+  });
+  return [summary, ...standIn, kept].filter(Boolean).join('\n\n');
 }
 
 const EN = /\b(the|and|you|is|are|what|make|can|with|this|that|it|me|my|i|to|of|in|for|please|only|change|dont|don't|want|give|use)\b/gi;
@@ -5726,8 +5785,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     let ctxUsed = 0;
     let ctxWish: number | undefined;
     let ctxLimits: MemoryLimits | undefined;
-    if (tools.length && !/(^|\/)hivemind-desk-/i.test(model)) {
-      ctxLimits = await deps.memoryLimits?.(ownerId, model).catch(() => undefined);
+    // R236: the limits are read for every turn (the room for the history follows from them), of the model that runs it.
+    let ctxLimitsOf = model;
+    const readLimits = async (): Promise<MemoryLimits | undefined> => {
+      ctxLimitsOf = model;
+      return /(^|\/)hivemind-desk-/i.test(model) ? undefined : deps.memoryLimits?.(ownerId, model).catch(() => undefined);
+    };
+    ctxLimits = await readLimits();
+    if (tools.length) {
       if (ctxLimits && ctxLimits.max > CHAT_CONTEXT) {
         tools = [...tools, memoryTool({ limits: async () => (ctxLimits = (await deps.memoryLimits?.(ownerId, model)) ?? ctxLimits), now: () => ctxNow, used: () => ctxUsed, set: (n) => (ctxWish = n) })];
         toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
@@ -5886,24 +5951,47 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const gpuNote = gpuAnswer
       ? `\n\nTHE USER ANSWERED THE GPU QUESTION: ${gpuAnswer === 'wait' ? 'wait for the GPU' : gpuAnswer === 'cpu' ? 'check on the CPU (slow is fine)' : 'skip the picture check'}. Your last answer says which pictures could not be checked: call check_picture for each of them now${gpuAnswer === 'skip' ? ' (the check is skipped, so they count as fine)' : ''}, then go on with whatever was still left of the task.`
       : '';
-    // D — AUTO-COMPRESS CONTEXT. When the history plus what is attached would fill most of the model's window, summarise
-    // the older messages (summarizeHistory already exists) and fold them into one 'summary' message so the live prompt
-    // stays under budget. The last couple of messages stay whole (the user usually refers to them).
+    // D — AUTO-COMPRESS CONTEXT. When the history plus what is attached is more than the model that runs this turn has room
+    // for (historyRoom), summarise the older messages and fold them into one 'summary' message. The last messages stay
+    // whole (the user usually refers to them). The caller saves the summary (onSummary), so it is written once.
     let turnHistory = input.history;
     {
       const attachChars = ctx.skills.reduce((n, s) => n + s.text.length, 0) + ctx.notes.reduce((n, nt) => n + nt.text.length, 0);
       const estTokens = historyTokens(turnHistory) + Math.round((text.length + attachChars) / 4);
-      if (estTokens > COMPACT_THRESHOLD && turnHistory.length > 2) {
-        const recent = turnHistory.slice(-2);
-        const older = turnHistory.slice(0, -2);
-        if (older.length) {
+      const room = historyRoom(ctxLimits);
+      if (estTokens > room) {
+        const whole = keepWhole(turnHistory, room);
+        const older = turnHistory.slice(0, turnHistory.length - whole);
+        if (worthSumming(older, room)) {
           yield { type: 'status', text: 'The conversation got long — summarising the earlier messages to make room…' };
           const summaryText = await summarizeHistory(deps, ownerId, planner, older, signal).catch(() => '');
           if (summaryText.trim()) {
-            turnHistory = [{ id: randomUUID(), role: 'summary', text: summaryText, createdAt: new Date().toISOString() }, ...recent];
-            yield { type: 'watch', level: 'info', note: `Memory was about ${Math.round(estTokens / 1024)}k tokens — summarised ${older.length} earlier message${older.length > 1 ? 's' : ''} to stay under ${Math.round(COMPACT_THRESHOLD / 1024)}k` };
-          }
+            turnHistory = [{ id: randomUUID(), role: 'summary', text: summaryText, createdAt: new Date().toISOString() }, ...turnHistory.slice(-whole)];
+            input.onSummary?.({ text: summaryText, upTo: older.at(-1)!.id, model: planner });
+            yield { type: 'watch', level: 'info', note: summedNote(estTokens, older.filter((m) => m.role !== 'summary').length) };
+          } else if (!signal.aborted) yield { type: 'watch', level: 'warn', note: 'Summing up the earlier messages did not work this time: the AI goes on with all of them' };
         }
+      }
+    }
+    // R236: what was summed up is still in the database: the agent can search it (look_back), and code puts the passages
+    // that match this message in the prompt itself. Only this chat's own messages, only the ones before this message.
+    let earlierNote = '';
+    const summedUp = turnHistory.some((m) => m.role === 'summary');
+    if (deps.chatMessages && (summedUp || turnHistory.length > 20)) {
+      const readEarlier = () => {
+        try {
+          const all = deps.chatMessages!(ownerId, chat.id);
+          const now = all.findIndex((m) => m.id === input.message.id.replace(/-job\d+$/, ''));
+          return now < 0 ? all : all.slice(0, now);
+        } catch {
+          return []; // a chat that is not stored here (the agent test, a HiveBot chat)
+        }
+      };
+      const earlier = readEarlier();
+      if (summedUp) earlierNote = earlierBlock(lookBack(earlier, input.job?.task ?? text, { max: 3, strong: true, skip: new Set(turnHistory.map((m) => m.id)) }));
+      if (earlier.length && tools.length) {
+        tools = [...tools, lookBackTool(readEarlier)];
+        toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
       }
     }
     const size = deps.modelSize ? await deps.modelSize(ownerId, model).catch(() => undefined) : undefined;
@@ -5920,6 +6008,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           (goAhead && !gateNow() ? GO_AHEAD_NOTE : '') +
           (gateNow() === 'find' ? '\n\nFIRST THIS TURN: the user wants to see reference pictures and choose. Call find_references (search_web shows them nothing), then stop and ask which numbers are right. Build nothing yet.' : '') +
           memoryNote +
+          earlierNote +
           strayNote(stray) +
           wishNote(wishGuard.wishes) +
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
@@ -5994,6 +6083,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // retry ONCE on the stronger tier. One escalation only, so cost cannot run away; a pinned model is never swapped.
     const strongerTier = pinned ? undefined : strongerModel(settings, lock, model);
     let escalated = false;
+    // R236: the line "Memory 32K to 64K" comes once a turn, not with every try.
+    let saidGrown = false;
     escalation: for (;;) {
       const canEscalate = !escalated && !!strongerTier && strongerTier !== model && !NO_TOOLS.has(strongerTier);
       // Set when the answer ended claiming an action (test/run/fix/build…) while no tool ran at all (C).
@@ -6041,8 +6132,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const textLoopMs = deps.textLoopMs ?? 5 * 60_000;
       let cutOffs = 0;
       // R46: the window always holds the whole prompt + the tool list + room to answer (a model's own 8k window cut
-      // the tools off): 32k, or 64k when the prompt is bigger than that.
-      let numCtx = contextFor(messages, tools.map((t) => t.def));
+      // the tools off): 32k, or more when the prompt is bigger than that (R236: up to what this model can get now).
+      if (ctxLimitsOf !== model) ctxLimits = await readLimits();
+      let numCtx = contextFor(messages, tools.map((t) => t.def), ctxLimits);
+      if (ctxLimits && numCtx > CHAT_CONTEXT && !saidGrown) {
+        saidGrown = true;
+        const chatChars = historyTokens(turnHistory) * 4;
+        const allChars = messages.reduce((n, m) => n + m.content.length, 0);
+        yield { type: 'watch', level: 'info', note: `Memory ${CHAT_CONTEXT / 1024}K to ${Math.round(numCtx / 1024)}K: ${chatChars > allChars / 2 ? 'this chat is long' : 'there is a lot to read for this message'}` };
+      }
       let lastIn = 0;
       const loopFrom = messages.length;
       // Watchdog: notices a stuck step, a file written again and again, tools that keep failing, a full memory.

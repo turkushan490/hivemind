@@ -12,6 +12,7 @@ import { CHAT_FILE_MAX, CHAT_FILES_PER_MESSAGE, createStamper, isStopMessage, LI
 import { bodyMarks } from '../agent/model3dMarks.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { agentHistory, backgroundJobsEndedAt, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, stopChatWork, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
+import { HISTORY_FLOOR, historyRoom, keepWhole, summaryMs, summedNote, worthSumming } from '../agent/longChat.js';
 import { RESTART_STOP, asksUser, turnUnfinished } from '@hivemind/shared';
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { logError } from '../errors.js';
@@ -249,7 +250,7 @@ export async function streamTurn(
   chat: Chat,
   userMsg: ChatTurnMessage,
   history: ChatTurnMessage[],
-  opts: { user?: User; onCutOff?: (stop: () => void) => () => void; continueFrom?: ContinueFrom } = {},
+  opts: { user?: User; onCutOff?: (stop: () => void) => () => void; continueFrom?: ContinueFrom; /** R236: what happened just before the turn (the chat was summed up), shown as its first lines. */ notes?: string[] } = {},
 ) {
   const user = opts.user ?? req.user!;
   // R179: the vault is open for this turn only when the owner himself started it on his screen (never a shared link's
@@ -339,9 +340,18 @@ export async function streamTurn(
     },
   };
   turnVotes.set(chat.id, votesOfTurn);
+  // R236: the summary a turn wrote itself. Saved right before its answer: the user message must not be followed by a
+  // summary alone (a restart looks for a question without an answer). Of several jobs the first one counts.
+  let summed: Parameters<NonNullable<Parameters<typeof chatAgentTurn>[0]['onSummary']>>[0] | undefined;
   try {
+    for (const note of opts.notes ?? []) {
+      const ev: ChatEvent = { type: 'watch', level: 'info', note };
+      stamp(ev);
+      events.push(ev);
+      send(ev);
+    }
     for await (const ev of chatAgentTurn(
-      { ownerId: user.id, chat, history, message: userMsg, ...(userMsg.meta?.saidAloud && { spoken: true }), attachments: chat.attachments, signal: controller.signal, ...(opts.continueFrom && { continueFrom: opts.continueFrom }), onLate: (late) => lateSink(late) },
+      { ownerId: user.id, chat, history, message: userMsg, ...(userMsg.meta?.saidAloud && { spoken: true }), attachments: chat.attachments, signal: controller.signal, ...(opts.continueFrom && { continueFrom: opts.continueFrom }), onLate: (late) => lateSink(late), onSummary: (s) => void (summed ??= s) },
       defaultChatDeps(),
     )) {
       // Every step gets its time (and a silent wait after a result its own "idle" line), stored with the events.
@@ -408,6 +418,7 @@ export async function streamTurn(
   // The answer (also a broken-off one) with its events, so it survives a reload and can be retried or continued.
   try {
     if (doneMessage) {
+      if (summed) appendMessage(user.id, chat.id, { role: 'summary', text: summed.text, meta: { model: summed.model, compactedUpTo: summed.upTo } });
       // R86: every turn ends typed (done / needs_user / stuck / budget / stopped / error) with its reason.
       const endMeta = { ...doneMessage.meta, ...(userStops.has(controller) && { userStopped: true }), ...(stopBy.has(controller) && { stoppedBy: stopBy.get(controller) }) };
       const saved = appendMessage(user.id, chat.id, {
@@ -545,6 +556,13 @@ export async function drainQueue(user: User, chatId: string): Promise<void> {
   }
 }
 
+/** The model that sums up this chat, and whose memory says how long it may get: the chat's normal one. */
+async function normalModel(ownerId: string, chat: Chat): Promise<string> {
+  const settings = await defaultChatDeps().settings(ownerId);
+  const lock = chat.lock === 'unlocked' ? 'unlocked' : 'locked';
+  return settings[lock].normal || settings.planner?.[lock] || settings[lock].easy;
+}
+
 /** Summarise everything but the last `keep` messages into a stored 'summary' message. Undefined: too little to do. */
 async function compact(ownerId: string, chat: Chat, keep: number, signal: AbortSignal): Promise<ChatTurnMessage | undefined> {
   const history = agentHistory(listMessages(ownerId, chat.id));
@@ -552,9 +570,7 @@ async function compact(ownerId: string, chat: Chat, keep: number, signal: AbortS
   const last = older.at(-1);
   if (older.length < 2 || !last) return;
   const deps = defaultChatDeps();
-  const settings = await deps.settings(ownerId);
-  const lock = chat.lock === 'unlocked' ? 'unlocked' : 'locked';
-  const model = settings[lock].normal || settings.planner?.[lock] || settings[lock].easy;
+  const model = await normalModel(ownerId, chat);
   const text = await summarizeHistory(deps, ownerId, model, older, signal);
   if (!text.trim()) throw new Error('The model wrote an empty summary');
   return appendMessage(ownerId, chat.id, { role: 'summary', text, meta: { model, compactedUpTo: last.id } });
@@ -562,7 +578,7 @@ async function compact(ownerId: string, chat: Chat, keep: number, signal: AbortS
 
 /**
  * After archiving: the desk model (planner) writes a real summary for each chat, one at a time. Busy, missing or slow
- * (2 min): the plain extract stays. Never throws.
+ * (2 min a call): the plain extract stays. Never throws.
  */
 async function betterSummaries(ownerId: string, done: ArchiveResult[]): Promise<void> {
   try {
@@ -574,7 +590,7 @@ async function betterSummaries(ownerId: string, done: ArchiveResult[]): Promise<
       const history = agentHistory(r.messages);
       if (!model || history.length < 2) continue;
       try {
-        const text = await summarizeHistory(deps, ownerId, model, history, AbortSignal.timeout(120_000));
+        const text = await summarizeHistory(deps, ownerId, model, history, AbortSignal.timeout(summaryMs(history, 120_000)));
         if (text.trim()) replaceSummary(ownerId, r.space, r.path, text, model);
       } catch {
         /* no model free: the plain extract stays */
@@ -585,8 +601,20 @@ async function betterSummaries(ownerId: string, done: ArchiveResult[]): Promise<
   }
 }
 
-/** Above this the chat compacts itself before answering (most local models have 32k-128k tokens of room). */
-const AUTO_COMPACT_TOKENS = 24_000;
+/**
+ * A chat that no longer fits in what its normal model can hold sums itself up before answering (R236: this was a fixed
+ * 24k tokens). Gives the line that says so, or undefined when nothing was done.
+ */
+async function compactIfLong(ownerId: string, chat: Chat, history: ChatTurnMessage[]): Promise<string | undefined> {
+  const tokens = historyTokens(history);
+  if (tokens <= HISTORY_FLOOR) return undefined; // always fits: no need to ask the model's limits
+  const room = historyRoom(await defaultChatDeps().memoryLimits?.(ownerId, await normalModel(ownerId, chat)).catch(() => undefined));
+  if (tokens <= room) return undefined;
+  const keep = keepWhole(history, room);
+  const older = history.slice(0, history.length - keep);
+  if (!worthSumming(older, room) || !(await compact(ownerId, chat, keep, AbortSignal.timeout(summaryMs(older))))) return undefined;
+  return summedNote(tokens, older.filter((m) => m.role !== 'summary').length);
+}
 
 /**
  * R65: an unlocked chat (its messages, files, pictures, live turn, export) is seen only by its owner while unlock mode
@@ -732,7 +760,7 @@ export function chatRoutes(app: FastifyInstance) {
       const chat = seeChat(user, (req.params as { id: string }).id);
       if (running.has(chat.id)) return reply.code(409).send({ error: 'Wait until the answer is done' });
       const keep = Math.max(0, Math.min(20, Number(((req.body ?? {}) as { keep?: unknown }).keep ?? 4) || 0));
-      const summary = await compact(user.id, chat, keep, AbortSignal.timeout(10 * 60_000));
+      const summary = await compact(user.id, chat, keep, AbortSignal.timeout(summaryMs(agentHistory(listMessages(user.id, chat.id)))));
       if (!summary) return reply.code(400).send({ error: 'Nothing to compact yet' });
       return { message: summary };
     } catch (e) {
@@ -1055,17 +1083,20 @@ export function chatRoutes(app: FastifyInstance) {
     if (stopWord) stopChatWork(chat.id, stopReason('user'));
     let history = agentHistory(listMessages(user.id, chat.id));
     // Long chat: compact it first so the model keeps room to think (the old messages stay visible).
-    if (historyTokens(history) > AUTO_COMPACT_TOKENS) {
-      try {
-        if (await compact(user.id, chat, 4, AbortSignal.timeout(10 * 60_000))) history = agentHistory(listMessages(user.id, chat.id));
-      } catch (e) {
-        logError({ source: 'server', message: `Chat compact: ${(e as Error).message}`, userId: user.id });
+    const notes: string[] = [];
+    try {
+      const note = await compactIfLong(user.id, chat, history);
+      if (note) {
+        notes.push(note);
+        history = agentHistory(listMessages(user.id, chat.id));
       }
+    } catch (e) {
+      logError({ source: 'server', message: `Chat compact: ${(e as Error).message}`, userId: user.id });
     }
     // R184: said in conversation mode: stored on the message (the model answers for the ear; r188 gives it the GPU first).
     const meta = { ...(files.length && { files }), ...(marks && { marks }), ...(isSpoken(body.spoken) && { saidAloud: true }) };
     const userMsg = appendMessage(user.id, chat.id, { role: 'user', text, ...(images.length && { images }), ...(Object.keys(meta).length && { meta }) });
-    return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history);
+    return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history, { notes });
   });
 
   /**

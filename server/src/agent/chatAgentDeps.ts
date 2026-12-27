@@ -8,6 +8,7 @@ import { readdirSync } from 'node:fs';
 import { LESSONS_ABOUT, LESSONS_FILE, LESSONS_NAME, lessonsBody, parseLessons } from './lessons3d.js';
 import { addCaught, forgetFact, knownLines, memoryIndex, readableSpaces, readFact, saveFact } from '../services/chatMemory.js';
 import { readArchived, searchArchive } from '../services/chatArchive.js';
+import { listMessages } from '../services/chatStore.js';
 import { indexMemory, memorySearchSettings, recallMemories, type Embedder } from '../services/memoryRecall.js';
 import { randomUUID } from 'node:crypto';
 import { chatFolderNote } from '../services/chatFolder.js';
@@ -945,6 +946,8 @@ export function defaultChatDeps(): ChatAgentDeps {
       const free = freeMemory();
       return l && { ...l, ...(free !== undefined && { free }) };
     },
+    // R236: this owner's chat only (listMessages refuses a chat of someone else).
+    chatMessages: (ownerId, chatId) => listMessages(ownerId, chatId),
     settings: (ownerId) => getChatModelSettings(ownerId),
     stream: streamModel,
     context,

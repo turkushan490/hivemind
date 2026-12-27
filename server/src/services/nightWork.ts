@@ -56,7 +56,7 @@ const gpuBusy = () => busyRunCount() > 0 || !!nightGpuBusy(); // R176: also the 
 
 /** Jarvis's fix list from the last 24 h: Problems, failed runs, and the robot's log digest → characters/jarvis/fix-next-update.md. */
 function writeFixList(ownerId: string): string {
-  const problems = db.prepare("SELECT at, source, message FROM error_log WHERE at > datetime('now','-1 day') ORDER BY id DESC LIMIT 100").all() as { at: string; source: string; message: string }[];
+  const problems = db.prepare("SELECT at, source, message FROM error_log WHERE level = 'problem' AND at > datetime('now','-1 day') ORDER BY id DESC LIMIT 100").all() as { at: string; source: string; message: string }[];
   const failed = db.prepare("SELECT started_at, question, final FROM runs WHERE status = 'error' AND started_at > datetime('now','-1 day') ORDER BY started_at DESC LIMIT 50").all() as { started_at: string; question: string }[];
   // The robot's daily log digest (it writes it to the memory key "hivebot-log-digest").
   let digest = '';

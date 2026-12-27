@@ -118,6 +118,20 @@ function turnOf(m: HiveBotMessage): ChatEvent[] {
  * doing now (also when it was started by voice on the robot), and go on typing. Who answered stays on each answer.
  * The spoken lines (`speak`) are not read aloud here: the full answer is in the chat.
  */
+const readSession = (key: string) => {
+  try {
+    return sessionStorage.getItem(key) ?? '';
+  } catch {
+    return '';
+  }
+};
+const writeSession = (key: string, v: string) => {
+  try {
+    if (v) sessionStorage.setItem(key, v);
+    else sessionStorage.removeItem(key);
+  } catch {}
+};
+
 export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList }: {
   /** undefined: a new HiveBot chat (made by the first message). */
   chatId?: string;
@@ -133,7 +147,13 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
   const [live, setLive] = useState<ChatEvent[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [mine, setMine] = useState<string | null>(null);
-  const [input, setInput] = useState('');
+  // R219: the typed text survives a reload of the page (it reloads itself once after a HiveMind update).
+  const draftKey = `hm.hbDraft.${chatId ?? 'new'}`;
+  const [input, setInputRaw] = useState(() => readSession(draftKey));
+  const setInput = (v: string) => {
+    setInputRaw(v);
+    writeSession(draftKey, v);
+  };
   const [now, setNow] = useState(Date.now());
   const [cantSend, setCantSend] = useState(false);
   const [picture, setPicture] = useState<string | null>(null);
@@ -207,6 +227,13 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
     setUpFiles([]);
     setMyVotes(new Map());
   }, [chatId]);
+  // Another chat with a kept draft shows that draft; otherwise the box keeps what it had (as before).
+  const firstKey = useRef(draftKey);
+  useEffect(() => {
+    const saved = firstKey.current !== draftKey ? readSession(draftKey) : '';
+    if (saved) setInputRaw(saved);
+    firstKey.current = draftKey;
+  }, [draftKey]);
 
   /** Pictures go along as pictures; other files are put in the chat's files first (a new chat: after its first message). */
   const addFiles = async (list: FileList | null) => {

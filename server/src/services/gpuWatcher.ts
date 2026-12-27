@@ -81,7 +81,8 @@ export interface WatcherDeps {
   pinned?(model: string): boolean;
   /** Takes the GPU lock; rejects when it isn't free within waitMs. */
   hold(hostKey: string, waitMs: number): Promise<() => void>;
-  log(message: string, detail?: string): void;
+  /** R219: level 'notice' for normal work (a model moved back onto the GPU); default a problem. */
+  log(message: string, detail?: string, level?: 'notice'): void;
   /** Waits between looks at /api/ps (tests pass 0). */
   stepMs?: number;
 }
@@ -218,7 +219,7 @@ async function move(t: WatchTarget, m: LoadedModel, k: string, fit: { cpuPct: nu
       notes.set(k, note);
       failedAt.delete(k);
       clearFellToCpu(t.base, m.model);
-      deps.log(`GPU watcher: moved ${m.model} fully onto the ${where} (was ${was}, ${gb(m.sizeBytes)})`);
+      deps.log(`GPU watcher: moved ${m.model} fully onto the ${where} (was ${was}, ${gb(m.sizeBytes)})`, undefined, 'notice');
       return note;
     }
     failedAt.set(k, Date.now());
@@ -289,7 +290,7 @@ export function startGpuWatcher(everyMs = 15_000) {
       if (!runMod) return Promise.reject(new Error('not ready'));
       return runMod.holdHost(k, { signal: AbortSignal.timeout(waitMs), label: 'GPU watcher (moving a model onto the GPU)' });
     },
-    log: (message, detail) => void import('../errors.js').then(({ logError }) => logError({ source: 'provider', message, ...(detail && { detail }) })),
+    log: (message, detail, level) => void import('../errors.js').then(({ logError }) => logError({ source: 'provider', message, ...(detail && { detail }), ...(level && { level }) })),
   };
   let runMod: typeof import('../engine/run.js') | undefined;
   let isDesk: (m: string) => boolean = () => true;

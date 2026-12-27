@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
 import { useStored } from '../stored';
+import { groupRows, isNotice, rowIds, type LevelFilter, type ProblemRow } from './problemGroups';
 
 const SOURCE: Record<Problem['source'], { label: string; cls: string }> = {
   crash: { label: 'server crash', cls: 'bg-red-600 text-white' },
@@ -16,15 +17,29 @@ const SOURCE: Record<Problem['source'], { label: string; cls: string }> = {
 /** A "stopped unexpectedly last time" line: a restart (usually a deploy), not a real crash. */
 export const isRestart = (p: Problem) => p.source === 'crash' && /stopped unexpectedly/i.test(p.message);
 
+const when = (at: string) => new Date(at.replace(' ', 'T') + 'Z').toLocaleString();
+const LEVELS: { v: LevelFilter; label: string }[] = [
+  { v: 'all', label: 'All' },
+  { v: 'problem', label: 'Problems' },
+  { v: 'notice', label: 'Notices' },
+];
+/** R219: red for a problem, a calmer orange for a notice; the word too, not only the colour. */
+const LevelChip = ({ p }: { p: Problem }) =>
+  isNotice(p) ? <span className="rounded border border-amber-700/60 px-1.5 text-xs text-amber-300">Notice</span> : <span className="rounded border border-red-700/70 px-1.5 text-xs text-red-300">Problem</span>;
+const cardCls = (p: Problem, quiet: boolean) => (isNotice(p) ? 'border-amber-900/40 bg-amber-950/10' : p.seen || quiet ? 'border-red-900/50' : 'border-red-800 bg-red-950/20');
+
 export function Problems({ onSeen, active }: { onSeen: () => void; active: boolean }) {
   const [list, setList] = useState<Problem[]>([]);
   const [archived, setArchived] = useState(false);
   const [hideRestarts, setHideRestarts] = useStored<boolean>('problems.hideRestarts', false);
+  // R219: All / Problems / Notices, remembered in this browser.
+  const [level, setLevel] = useStored<LevelFilter>('problems.level', 'all');
   // R57: the same pick pattern as the chat list's 🗄 Archive: tick, then act on the ticked ones (or all).
   const [pick, setPick] = useState<Set<number> | null>(null);
 
-  const load = async (view = archived) => {
-    setList(await api<Problem[]>(`/api/problems${view ? '?archived=1' : ''}`));
+  const load = async (view = archived, lv = level) => {
+    const q = [view && 'archived=1', lv !== 'all' && `level=${lv}`].filter(Boolean).join('&');
+    setList(await api<Problem[]>(`/api/problems${q ? `?${q}` : ''}`));
     if (!view) {
       await api('/api/problems/seen', { method: 'POST' });
       onSeen();
@@ -36,13 +51,15 @@ export function Problems({ onSeen, active }: { onSeen: () => void; active: boole
   }, [active]);
 
   const shown = hideRestarts ? list.filter((p) => !isRestart(p)) : list;
+  const rows = groupRows(shown);
+  const words = (n: number) => (level === 'notice' ? `${n} notice${n === 1 ? '' : 's'}` : level === 'problem' ? `${n} problem${n === 1 ? '' : 's'}` : `${n} ${n === 1 ? 'entry' : 'entries'}`);
   const bulk = async (action: 'archive' | 'restore' | 'delete', all: boolean) => {
     const ids = all ? shown.map((p) => p.id) : [...(pick ?? [])];
     if (!ids.length) return;
-    if (action === 'delete' && !confirm(`Delete ${ids.length} problem${ids.length === 1 ? '' : 's'}? This cannot be undone.`)) return;
+    if (action === 'delete' && !confirm(`Delete ${words(ids.length)}? This cannot be undone.`)) return;
     try {
       const r = await api<{ changed: number }>('/api/problems/bulk', { body: { ids, action } });
-      toast(`${r.changed} problem${r.changed === 1 ? '' : 's'} ${action === 'archive' ? 'archived' : action === 'restore' ? 'restored' : 'deleted'}`, 'ok');
+      toast(`${words(r.changed)} ${action === 'archive' ? 'archived' : action === 'restore' ? 'restored' : 'deleted'}`, 'ok');
       setPick(null);
       await load();
     } catch {}
@@ -52,25 +69,105 @@ export function Problems({ onSeen, active }: { onSeen: () => void; active: boole
     setPick(null);
     void load(v);
   };
-  const tick = (id: number, on: boolean) =>
+  const switchLevel = (lv: LevelFilter) => {
+    setLevel(lv);
+    setPick(null);
+    void load(archived, lv);
+  };
+  const tick = (ids: number[], on: boolean) =>
     setPick((p) => {
       const n = new Set(p ?? []);
-      if (on) n.add(id);
-      else n.delete(id);
+      for (const id of ids) {
+        if (on) n.add(id);
+        else n.delete(id);
+      }
       return n;
     });
+  // R219: Clear says what it clears (it follows the filter; archived ones go too).
+  const clearText =
+    level === 'notice'
+      ? 'Delete every notice in the log, archived ones too? Problems stay. This cannot be undone.'
+      : level === 'problem'
+        ? 'Delete every problem in the log, archived ones too? Notices stay. This cannot be undone.'
+        : 'Delete every problem and notice in the log, archived ones too? This cannot be undone.';
+
+  const one = (p: Problem) => (
+    <details className={`min-w-0 flex-1 rounded-md border p-2 text-sm ${cardCls(p, archived)}`}>
+      <summary className="flex cursor-pointer flex-wrap items-center gap-2">
+        <LevelChip p={p} />
+        <span className={`rounded px-1.5 text-xs ${isNotice(p) ? 'bg-slate-800 text-slate-300' : (SOURCE[p.source]?.cls ?? '')}`}>{isRestart(p) ? 'restart' : (SOURCE[p.source]?.label ?? p.source)}</span>
+        <span className="text-xs text-slate-500">
+          #{p.id} · {when(p.at)}
+        </span>
+        <span className={`w-full break-words ${isNotice(p) ? 'text-slate-300' : 'text-slate-200'}`}>{p.message}</span>
+      </summary>
+      {p.runId && <p className="mt-1 text-xs text-slate-500">Run {p.runId}</p>}
+      {p.detail && <pre className="mt-2 max-h-72 overflow-auto text-xs whitespace-pre-wrap text-slate-400">{p.detail}</pre>}
+    </details>
+  );
+  const row = (r: ProblemRow) => {
+    const ids = rowIds(r);
+    const box = pick && (
+      <input
+        type="checkbox"
+        className="mt-2.5 shrink-0"
+        aria-label={r.kind === 'one' ? `Select problem ${r.p.id}` : `Select these ${ids.length} notices`}
+        checked={ids.every((id) => pick.has(id))}
+        onChange={(e) => tick(ids, e.target.checked)}
+      />
+    );
+    if (r.kind === 'one')
+      return (
+        <div key={r.p.id} className="flex items-start gap-2">
+          {box}
+          {one(r.p)}
+        </div>
+      );
+    // R219: the same notice in a row = one card with "8×" and the first and last time; it opens to the single ones.
+    const p = r.items[0];
+    return (
+      <div key={r.key} className="flex items-start gap-2" data-testid="problem-group">
+        {box}
+        <details className={`min-w-0 flex-1 rounded-md border p-2 text-sm ${cardCls(p, archived)}`}>
+          <summary className="flex cursor-pointer flex-wrap items-center gap-2">
+            <LevelChip p={p} />
+            <span className="rounded bg-amber-900/40 px-1.5 text-xs font-semibold text-amber-200">{r.items.length}×</span>
+            <span className="rounded bg-slate-800 px-1.5 text-xs text-slate-300">{SOURCE[p.source]?.label ?? p.source}</span>
+            <span className="text-xs text-slate-500">
+              first {when(r.first)} · last {when(r.last)}
+            </span>
+            <span className="w-full break-words text-slate-300">{p.message}</span>
+          </summary>
+          <div className="mt-2 space-y-1">
+            {r.items.map((x) => (
+              <div key={x.id} className="flex">
+                {one(x)}
+              </div>
+            ))}
+          </div>
+        </details>
+      </div>
+    );
+  };
 
   return (
     <div className="card space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="font-semibold">Problems</h2>
-        <span className="text-sm text-slate-400">Crashes, failed models and errors, newest first. Kept after restarts.</span>
+        <span className="text-sm text-slate-400">Red: something failed (counts for the badge). Orange: a notice about normal work. Newest first, kept after restarts.</span>
       </div>
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <div className="flex overflow-hidden rounded-md border border-[#30363d] text-xs" role="group" aria-label="Which problems">
           {([false, true] as const).map((v) => (
             <button key={String(v)} className={`px-2 py-1 ${archived === v ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`} aria-pressed={archived === v} onClick={() => switchView(v)}>
               {v ? '🗄 Archived' : 'Problems'}
+            </button>
+          ))}
+        </div>
+        <div className="flex overflow-hidden rounded-md border border-[#30363d] text-xs" role="group" aria-label="Problems or notices">
+          {LEVELS.map((l) => (
+            <button key={l.v} className={`px-2 py-1 ${level === l.v ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`} aria-pressed={level === l.v} onClick={() => switchLevel(l.v)}>
+              {l.label}
             </button>
           ))}
         </div>
@@ -89,19 +186,21 @@ export function Problems({ onSeen, active }: { onSeen: () => void; active: boole
           <button
             className="btn-ghost px-2 py-1 text-xs text-red-400"
             disabled={list.length === 0}
+            title={clearText}
             onClick={async () => {
-              if (!confirm('Clear the problem log?')) return;
-              await api('/api/problems', { method: 'DELETE' });
+              if (!confirm(clearText)) return;
+              const r = await api<{ changed?: number }>(`/api/problems${level === 'all' ? '' : `?level=${level}`}`, { method: 'DELETE' }).catch(() => undefined);
+              if (r) toast(`${words(r.changed ?? 0)} cleared`, 'ok');
               void load();
             }}
           >
-            Clear
+            {level === 'notice' ? 'Clear notices' : level === 'problem' ? 'Clear problems' : 'Clear all'}
           </button>
         )}
       </div>
       {pick && (
         <div className="space-y-1 rounded-md border border-[#30363d] p-2 text-xs" data-testid="problems-pick">
-          <p className="text-slate-400">Tick problems, then act on the ticked ones or on every one shown{hideRestarts ? ' (restarts hidden)' : ''}.</p>
+          <p className="text-slate-400">Tick entries (a grouped card ticks all of its notices), then act on the ticked ones or on every one shown{hideRestarts ? ' (restarts hidden)' : ''}.</p>
           <div className="flex flex-wrap gap-1">
             <button className="btn-ghost px-2 py-1 text-xs" onClick={() => setPick(pick.size === shown.length ? new Set() : new Set(shown.map((p) => p.id)))}>
               {pick.size === shown.length && shown.length ? 'Select none' : 'Select all'}
@@ -129,21 +228,15 @@ export function Problems({ onSeen, active }: { onSeen: () => void; active: boole
           </div>
         </div>
       )}
-      {shown.length === 0 && (archived ? <p className="text-sm text-slate-500">Nothing archived.</p> : <p className="text-sm text-emerald-400">No problems. Everything ran fine.</p>)}
-      {shown.map((p) => (
-        <div key={p.id} className="flex items-start gap-2">
-          {pick && <input type="checkbox" className="mt-2.5 shrink-0" aria-label={`Select problem ${p.id}`} checked={pick.has(p.id)} onChange={(e) => tick(p.id, e.target.checked)} />}
-          <details className={`min-w-0 flex-1 rounded-md border p-2 text-sm ${p.seen || archived ? 'border-[#30363d]' : 'border-red-800 bg-red-950/20'}`}>
-            <summary className="flex cursor-pointer flex-wrap items-center gap-2">
-              <span className={`rounded px-1.5 text-xs ${SOURCE[p.source]?.cls ?? ''}`}>{isRestart(p) ? 'restart' : (SOURCE[p.source]?.label ?? p.source)}</span>
-              <span className="text-xs text-slate-500">#{p.id} · {new Date(p.at.replace(' ', 'T') + 'Z').toLocaleString()}</span>
-              <span className="w-full break-words text-slate-200">{p.message}</span>
-            </summary>
-            {p.runId && <p className="mt-1 text-xs text-slate-500">Run {p.runId}</p>}
-            {p.detail && <pre className="mt-2 max-h-72 overflow-auto text-xs whitespace-pre-wrap text-slate-400">{p.detail}</pre>}
-          </details>
-        </div>
-      ))}
+      {shown.length === 0 &&
+        (archived ? (
+          <p className="text-sm text-slate-500">Nothing archived.</p>
+        ) : level === 'notice' ? (
+          <p className="text-sm text-slate-500">No notices.</p>
+        ) : (
+          <p className="text-sm text-emerald-400">No problems. Everything ran fine.</p>
+        ))}
+      {rows.map(row)}
     </div>
   );
 }

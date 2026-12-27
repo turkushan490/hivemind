@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { SharePage } from './pages/SharePage';
 import { reportProblem, toast } from './notify';
+import { StaleChunkCard } from './components/ChunkBoundary';
+import { handleStaleChunk, isStaleChunk, watchBusy, type ChunkVerdict } from './staleChunk';
 import './app.css';
 import { applyLook } from './look';
 
@@ -18,6 +20,9 @@ for (const kind of ['load', 'error'])
     true,
   );
 
+// R219: knows when a recording or an upload runs, so a reload after an update never cuts one off.
+watchBusy();
+
 // Harmless browser notices that are not errors (the canvas resizing itself).
 const NOISE = /ResizeObserver loop/;
 
@@ -30,21 +35,34 @@ window.addEventListener('error', (e) => {
 window.addEventListener('unhandledrejection', (e) => {
   const err = e.reason as Error | undefined;
   if ((err as { status?: number })?.status !== undefined) return; // API errors already showed a toast
+  // R219: an old page file gone after an update: reload once (or say why not) instead of a red "Page error".
+  const v = handleStaleChunk(err);
+  if (v) {
+    if (v !== 'reload') toast(v === 'busy' ? 'HiveMind was updated: reload the page when you are done.' : 'A part of the page could not be loaded after an update. Reload the page.');
+    return;
+  }
   reportProblem(`Page error: ${err?.message ?? String(e.reason)}`, err?.stack);
   toast(`Page error: ${err?.message ?? String(e.reason)}`);
 });
 
 /** Shows a readable crash screen instead of a blank page when a component crashes. */
-class CrashScreen extends Component<{ children: ReactNode }, { error?: Error }> {
-  state: { error?: Error } = {};
+class CrashScreen extends Component<{ children: ReactNode }, { error?: Error; verdict?: ChunkVerdict }> {
+  state: { error?: Error; verdict?: ChunkVerdict } = {};
   static getDerivedStateFromError(error: Error) {
-    return { error };
+    return { error, verdict: handleStaleChunk(error) };
   }
   componentDidCatch(error: Error, info: { componentStack?: string | null }) {
-    reportProblem(`Page crashed: ${error.message}`, `${error.stack}\n${info.componentStack ?? ''}`);
+    // R219: a stale page part is logged by handleStaleChunk (a notice when it reloads, a problem when that did not help).
+    if (!isStaleChunk(error)) reportProblem(`Page crashed: ${error.message}`, `${error.stack}\n${info.componentStack ?? ''}`);
   }
   render() {
     if (!this.state.error) return this.props.children;
+    if (this.state.verdict)
+      return (
+        <div className="mx-auto mt-20 max-w-xl">
+          <StaleChunkCard verdict={this.state.verdict} error={this.state.error} />
+        </div>
+      );
     return (
       <div className="mx-auto mt-20 max-w-xl rounded-lg border border-red-800 bg-red-950/40 p-6">
         <h1 className="mb-2 text-lg font-semibold text-red-300">Something crashed in the page</h1>

@@ -847,6 +847,17 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_chat_bin_log_owner ON chat_bin_log(owner_id, id);
   `,
+  `
+  -- R219: problem (red, counts for the badge) or notice (HiveMind's own normal work: orange, never in the badge).
+  -- Old rows: only the exact message starts our own code writes for normal work become notices; anything that says
+  -- it failed stays a problem.
+  ALTER TABLE error_log ADD COLUMN level TEXT NOT NULL DEFAULT 'problem';
+  UPDATE error_log SET level = 'notice' WHERE
+    (message LIKE 'GPU priority: %' AND message NOT LIKE '%fail%' AND message NOT LIKE '%could not%' AND message NOT LIKE '%error%')
+    OR (message LIKE 'Nightly model test: %' AND message LIKE '% tested — %')
+    OR (message LIKE 'GPU watcher: moved %' AND message NOT LIKE '%fail%')
+    OR message LIKE 'Speech to text was slow: %';
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

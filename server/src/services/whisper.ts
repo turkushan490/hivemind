@@ -171,7 +171,7 @@ export async function whisperTranscribe(wav: Buffer, modelId: string, language?:
     const audioSec = ready ? wavSeconds(wav) : wavSeconds(readFileSync(wavPath));
     const line = `STT ${modelId}: ${audioSec.toFixed(1)}s audio, ${text.length} letters, convert ${convertMs}ms, engine ${engineMs}ms, total ${totalMs}ms (cpu, ${threads} threads)`;
     appendLog('voice', line);
-    if (totalMs > 10_000) logError({ source: 'voice', message: `Speech to text was slow: ${(totalMs / 1000).toFixed(1)} s`, detail: `${line}. A busy CPU (Unmanic/HandBrake/T3 Code/training) or a big model slows it down; a smaller model (small.en) is faster.` });
+    if (totalMs > 10_000) logError({ source: 'voice', level: 'notice', message: `Speech to text was slow: ${(totalMs / 1000).toFixed(1)} s`, detail: `${line}. A busy CPU (Unmanic/HandBrake/T3 Code/training) or a big model slows it down; a smaller model (small.en) is faster.` });
     return text;
   } finally {
     for (const f of [wavPath, jsonPath, `${base}.in`]) {

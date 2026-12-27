@@ -148,7 +148,7 @@ export function lookupGraph(task: string, model: ModelRef): CanvasGraph {
     { id: 'list', type: 'input', label: 'The list', config: {} },
     { id: 'each', type: 'foreach', label: 'For each', config: { maxItems: 30 } },
     { id: 'words', type: 'llm', label: 'Search words', config: { model, think: false, temperature: 0, maxTokens: 60, system: 'You write ONE web search query. Reply with only the query: 3 to 10 words, no quotes.', prompt: `The thing: {{inputs}}\nWhat must be found: ${what}\nToday: {{now}}` } },
-    { id: 'search', type: 'deepSearch', label: 'Search and read', config: { model, pageBatch: 4, maxPages: 4, maxRounds: 1 } },
+    { id: 'search', type: 'deepSearch', label: 'Search and read', config: { model, source: 'duckduckgo', pageBatch: 4, maxPages: 4, maxRounds: 1 } },
     {
       id: 'facts',
       type: 'llm',

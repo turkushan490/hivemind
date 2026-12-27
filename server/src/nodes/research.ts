@@ -97,7 +97,15 @@ const DEEP_SEARCH: NodeDefinition = {
         const take = Math.min(want, budget, maxPages - sites.length);
         ctx.progress(`Round ${round}: searching "${query.slice(0, 60)}"`);
         // Enough results to skip the sites already read (DuckDuckGo goes several pages deep).
-        const found = await search(query, { source: c.source, count: Math.min(40, seen.size + take + 5) }).catch(() => []);
+        const count = Math.min(40, seen.size + take + 5);
+        let found = await search(query, { source: c.source, count }).catch(() => []);
+        // R237: the free web search refuses a burst now and then: once more after a moment, then Wikipedia.
+        if (!found.length && c.source === 'duckduckgo') {
+          ctx.progress('The web search gave nothing, trying again');
+          await new Promise((r) => setTimeout(r, 3000));
+          found = await search(query, { source: c.source, count }).catch(() => []);
+          if (!found.length) found = await search(query, { source: 'wikipedia', count }).catch(() => []);
+        }
         const fresh = found.filter((r) => !seen.has(r.url)).slice(0, take);
         for (const r of fresh) seen.add(r.url);
         const read = await Promise.all(

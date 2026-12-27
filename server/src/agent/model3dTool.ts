@@ -841,7 +841,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           failed: true,
         };
       }
-      const lost = figure && !toldParts && !changeOf && !opened.files.length ? forgotten(script, o.request?.() ?? '') : [];
+      const lost = figure && !toldParts && !opened.files.length ? forgotten(script, o.request?.() ?? '') : [];
       if (lost.length) {
         toldParts = true;
         ran = false;

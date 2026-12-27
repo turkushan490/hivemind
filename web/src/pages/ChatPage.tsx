@@ -389,16 +389,21 @@ export function ChatPage({ active }: { active: boolean }) {
    * R218: "New chat" is one click: every chat is an agent (the ways of working are "/" words). The lock follows the
    * open chat, as before. An open chat that is still new and empty is just focused instead of making another one.
    */
+  const making = useRef(false);
+  const [opening, setOpening] = useState(false);
   const newChat = async () => {
     if (current && !messages.length && !live && !busy && !queue.length && !current.attachments.length && !pending.length && !pendingFiles.length) {
       if (phone) setShowLeft(false);
       box.current?.focus();
       return;
     }
+    if (making.current) return;
     const lock: ChatLock = current?.lock ?? 'locked';
+    // R232: until the new chat is there nothing can be sent: a message typed right after the click went to the old chat.
+    making.current = true;
+    setOpening(true);
     try {
       const chat = await createChat(lock);
-      await loadChats();
       leaveChat(chat.id);
       setCurrent(chat);
       setMessages([]);
@@ -407,8 +412,13 @@ export function ChatPage({ active }: { active: boolean }) {
       setCurrentId(chat.id);
       if (phone) setShowLeft(false);
       box.current?.focus();
+      // The list follows on its own: waiting for it kept the old chat open for seconds.
+      void loadChats();
     } catch {
       /* toast shown */
+    } finally {
+      making.current = false;
+      setOpening(false);
     }
   };
 
@@ -591,6 +601,7 @@ export function ChatPage({ active }: { active: boolean }) {
 
   // Typing never stops: a message sent while an answer is running waits in line and goes out right after.
   const send = (typed: string) => {
+    if (making.current) return; // the text stays in the box for the new chat
     // R218: "/plan make a website" turns Plan on and sends "make a website" (also "/deep /prompt …"). Only known words
     // at the very start count; a path or an unknown "/word" stays in the text.
     const { ways, rest: text } = leadingWays(typed, skillWays);
@@ -1815,7 +1826,7 @@ export function ChatPage({ active }: { active: boolean }) {
                 })()}
               </div>
             )}
-            <button className={`btn hm-send h-11 shrink-0 ${phone ? 'ml-auto px-4' : 'px-5'}`} disabled={!input.trim() && !pending.length && !pendingFiles.length && !(marksDraft && !boxEdit)}>
+            <button className={`btn hm-send h-11 shrink-0 ${phone ? 'ml-auto px-4' : 'px-5'}`} disabled={opening || (!input.trim() && !pending.length && !pendingFiles.length && !(marksDraft && !boxEdit))}>
               {boxEdit ? 'Save' : busy ? 'Queue' : 'Send'}
             </button>
           </div>

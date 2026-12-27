@@ -138,14 +138,14 @@ export const calculateTool = (): AgentTool => ({
 
 // ---- R240: does a page really say it? -------------------------------------------------------------------------------
 
-export const FACT_CHECK_SYSTEM = `You check an answer against the PAGES it was written from. Take the facts in the ANSWER that matter (who, what, when, a version, a price, a number): at most 8, each as one short sentence with its names and numbers. Leave out sums, counts, advice and opinions. A sentence that says something was NOT found or did NOT happen is not a fact.
+export const FACT_CHECK_SYSTEM = `You check an answer against the PAGES it was written from. Take the facts in the ANSWER that matter (who, what, when, a version, a price, a number): at most 8, each as one short sentence with its names and numbers. Leave out everything that is worked out or counted (sums, letters in a word), advice and opinions. A sentence that says something was NOT found or did NOT happen is not a fact.
 For each fact: "quote" = the exact words copied from the PAGES that say it ("" when no page says it), "says" = true only when those words really say the whole fact about the same person or thing. A page about someone else with a similar name does not count.
 Reply with only JSON: {"facts":[{"fact":"","quote":"","says":false}]}`;
 
 const flat = (t: string) => t.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 /** The facts no page backs: the model must copy the words that say it, and code looks whether they are really there. */
-export function unbackedFacts(raw: string, pages: string): string[] {
+export function unbackedFacts(raw: string, pages: string, opts: { sums?: boolean } = {}): string[] {
   let facts: { fact?: unknown; quote?: unknown; says?: unknown }[] = [];
   try {
     const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as { facts?: typeof facts };
@@ -158,6 +158,8 @@ export function unbackedFacts(raw: string, pages: string): string[] {
   for (const f of facts.slice(0, 10)) {
     const fact = String(f.fact ?? '').trim();
     if (!fact) continue;
+    // A sum or a count needs no page: with sums in the question only facts about a name are held against the pages.
+    if (opts.sums && !/[^\s.:!?("']\s+["'(]?\p{Lu}[\p{L}]/u.test(fact)) continue;
     const quote = flat(String(f.quote ?? ''));
     // The longest run of words of the quote that stands in the pages (models drop or join a few words).
     const words = quote.split(' ').filter(Boolean);
@@ -184,7 +186,7 @@ export function lookupGraph(task: string, model: ModelRef, search?: string): Can
     { id: 'each', type: 'foreach', label: 'For each', config: { maxItems: 30 } },
     // The search words are the same for every item when the chat model gave them: no model call per item for that.
     search?.trim() ? { id: 'words', type: 'template', label: 'Search words', config: { raw: true, prompt: `{{inputs}} ${search.replace(/\{\{|\}\}|\{?\bitem\b\}?/gi, '').replace(/\s+/g, ' ').trim().slice(0, 120)}` } } : { id: 'words', type: 'llm', label: 'Search words', config: { model, think: false, temperature: 0, maxTokens: 60, system: 'You write ONE web search query. Reply with only the query: 3 to 10 words, no quotes.', prompt: `The thing: {{inputs}}\nWhat must be found: ${what}\nToday: {{now}}` } },
-    { id: 'search', type: 'deepSearch', label: 'Search and read', config: { model, source: 'duckduckgo', pageBatch: 3, maxPages: 3, maxRounds: 1 } },
+    { id: 'search', type: 'deepSearch', label: 'Search and read', config: { model, source: 'duckduckgo', pageBatch: 2, maxPages: 2, maxRounds: 1 } },
     {
       id: 'facts',
       type: 'llm',

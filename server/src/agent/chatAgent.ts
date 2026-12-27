@@ -7355,7 +7355,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           let bad: string[] = [];
           try {
             const pages = toolSaid.length > 14_000 ? (partsWith(toolSaid, `${workText.slice(0, 300)} ${stepText.slice(0, 1500)}`, 12) ?? toolSaid.slice(-14_000)) : toolSaid;
-            bad = unbackedFacts(await collect(deps, ownerId, model, { model, json: FACTS_SCHEMA, think: false, temperature: 0, maxTokens: 900, numCtx, messages: [{ role: 'system', content: FACT_CHECK_SYSTEM }, { role: 'user', content: `QUESTION: ${workText.slice(0, 1200)}\n\nANSWER:\n${stepText.slice(0, 4000)}\n\nPAGES:\n${pages}` }] }, AbortSignal.any([signal, AbortSignal.timeout(60_000)])), toolSaid);
+            bad = unbackedFacts(await collect(deps, ownerId, model, { model, json: FACTS_SCHEMA, think: false, temperature: 0, maxTokens: 900, numCtx, messages: [{ role: 'system', content: FACT_CHECK_SYSTEM }, { role: 'user', content: `QUESTION: ${workText.slice(0, 1200)}\n\nANSWER:\n${stepText.slice(0, 4000)}\n\nPAGES:\n${pages}` }] }, AbortSignal.any([signal, AbortSignal.timeout(60_000)])), toolSaid, { sums: !!plan.exact });
           } catch {
             if (signal.aborted) throw new Error('stopped');
           }
@@ -7364,9 +7364,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             convo = [
               ...convo,
               { role: 'assistant', content: stepText },
-              { role: 'user', content: `Fact check: none of the pages you read says this:\n${bad.map((b) => `- ${b}`).join('\n')}\nWrite the whole answer again without these. For what was asked but no page says: say plainly that you found nothing that confirms it (a question can be about something that never happened). One more search is fine when it can really settle it; never fill a gap from memory.` },
+              { role: 'user', content: `Fact check: none of the pages you read says this:\n${bad.map((b) => `- ${b}`).join('\n')}\nWrite the whole answer again without these. For what was asked but no page says: say plainly that you found nothing that confirms it (a question can be about something that never happened). No more searching and nothing about this check: only the answer itself. Never fill a gap from memory.` },
             ];
             answer = answer.slice(0, answer.length - stepText.length);
+            answerNow = true;
             yield { type: 'redo', note: 'a fact had no source — correcting it' };
             if (answer) yield { type: 'token', text: answer };
             continue;

@@ -112,4 +112,6 @@ it('a fact needs words that really stand on a page, about the same thing', async
   expect(unbackedFacts(j('Piet Klaas Smit won', 'the Tour de France was won by Bjarne Riis'), pages)).toHaveLength(1);
   expect(unbackedFacts(j('Blender 5.3 is out', '', false), pages)).toHaveLength(1);
   expect(unbackedFacts('no json', pages)).toEqual([]);
+  for (const sum of ['Total screws: 42', "Letter 'r' count in 'refrigerator': 4", '3 boxes × 14 screws = 42 screws total.']) expect(unbackedFacts(j(sum, '', false), pages, { sums: true })).toEqual([]);
+  expect(unbackedFacts(j('In 1977 Jan de Vries won', '', false), pages, { sums: true })).toHaveLength(1);
 });

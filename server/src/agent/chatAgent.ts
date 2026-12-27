@@ -19,7 +19,7 @@ import { isOpenModel } from './chatModelSettings.js';
 import { NEEDS, TASKS, catalogTable, modelDetails, pickForTask, pickNote, planChoices, rankModels, type Need, type Task } from './modelCatalog.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
-import { chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished, votesOf } from '@hivemind/shared';
+import { AGENT_PRESET, CHAT_WORKS, chatBehaviorOf, chatModeOf, chatPictureEvents, chatPreset, chatWorkOf, galleryText, isStopMessage, pictureGallery, RESTART_STOP, tidyMarkdown, turnUnfinished, votesOf } from '@hivemind/shared';
 import { asksNewWork, closingFacts, closingPrompt, dropFalseRefusal, endsWithWrapUp, factsText, finishClosing, otherWords, showKind, shownPictures, showPicturesAsk, type ShowKind } from './pictureClosing.js';
 import { strayNote, strayTags, withoutStray } from './strayTags.js';
 import { reasonOf } from './chatTools.js';
@@ -417,31 +417,6 @@ export interface ChatPicture {
   vote?: PictureVote;
   voteWhy?: string;
 }
-
-/**
- * A "Chat" chat (not Agent) never starts a project, pictures or other background work on its own: only when the
- * message explicitly asks for it (2026-12-11: the badge said Chat, yet it made a project and 4 background pictures).
- * Undefined = no limit (every other preset).
- */
-export function chatPresetTools(preset: string, text: string, skillWork = false): ((name: string) => boolean) | undefined {
-  if (preset !== 'chat') return undefined;
-  const project = PROJECT_ASK.test(text);
-  const pictures = PICTURE_ASK.test(text) && !saysNoPictures(text) && !LIST_ASK.test(text);
-  const workflow = /\bworkflows?\b/i.test(text) && /\b(make|build|create|maak|bouw)\b/i.test(text);
-  return (name) => {
-    if (name === 'create_project') return project;
-    if (name === 'make_pictures' || name === 'find_references') return pictures;
-    // R150: a LoRA asked for by name, or a "Download …" button, may install one in a Chat chat too.
-    if (name === 'install_lora') return pictures || /\bloras?\b|^\s*download\b/i.test(text);
-    // R197: a workflow is building work like a project or pictures: offered with them, no need to say "workflow".
-    if (name === 'make_workflow') return workflow || project || pictures;
-    // R89: a skill only when the message is about skills.
-    if (name === 'create_skill' || name === 'update_skill' || name === 'try_skill' || name === 'read_skill' || name === 'save_skill') return skillWork || /\bskills?\b/i.test(text);
-    return true;
-  };
-}
-/** In a "Chat" chat: pictures only when the message itself asks for them. */
-export const chatPresetAllowsPictures = (preset: string, text: string) => preset !== 'chat' || (PICTURE_ASK.test(text) && !saysNoPictures(text) && !LIST_ASK.test(text));
 
 /** Model calls a plan step may take (read, write, test, fix) and the margin on top of the open steps. */
 const CALLS_PER_STEP = 6;
@@ -1251,8 +1226,11 @@ ${chatPictures
   if (helperNotes) parts.push(`Your helpers already worked out these parts. Use them, check them, fix what is wrong, and write the final answer:
 
 ${helperNotes}`);
-  const preset = chatPreset(chat.preset);
+  const preset = chatPreset(AGENT_PRESET); // R218: every chat runs as the agent, whatever its stored preset
   if (preset) parts.push(`Mode: ${preset.label}. ${preset.hint}`);
+  // R218: a way of working picked with "/" ("/prompt", "/builder"…) on top of the agent.
+  const work = CHAT_WORKS.find((w) => w.id === chatWorkOf(chat.attachments));
+  if (work) parts.push(`Way of working: ${work.label}. ${work.note}`);
   const wants = intentNote(plan.intents);
   if (wants) parts.push(wants);
   // The lock is the user's own switch: a locked chat says so as their preference; an unlocked one adds nothing.
@@ -3445,7 +3423,6 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
     if (plan.action === 'ask' && (keepGoing || lastAsked || asked)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
     // A "Chat" chat makes pictures only when the message asks for them, never because the planner guessed so.
-    if (plan.action === 'images' && !retry && !chatPresetAllowsPictures(chat.preset, workText)) plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (Chat mode: no pictures unless asked)` };
     // R190: a character that may not make pictures answers with its own tools instead (it can hand the request over).
     if (plan.action === 'images' && deps.allowTool && !deps.allowTool('make_pictures')) plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (this character may not make pictures)` };
     // R55/R56: a look change on this chat's pictures ("make it pixel art", "go back to watercolor") is ONE picture set in
@@ -5547,14 +5524,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // A plain answer, a list or a memory note: only read-only tools (2026-12-11: "explain LoRAs" ran 4 web searches,
     // "list the models" made a project and 4 pictures). No to-do list either: it is one answer, not a job.
-    const presetOk = chatPresetTools(chat.preset, workText, !input.job && skillFollowUp(ownerId, chat, workText));
     // R127: the user saves a skill with the card's button; the agent only when the message itself asks to save.
     if (toolByName.has('save_skill') && !asksToSave(workText)) {
       tools = tools.filter((t) => t.def.function.name !== 'save_skill');
-      toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
-    }
-    if (presetOk && tools.length) {
-      tools = tools.filter((t) => presetOk(t.def.function.name));
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     }
     // R122: a written prompt was asked for: the picture tools are not even offered.

@@ -8,27 +8,9 @@ import { api } from '../api';
 /** A stored message carries the turn's event stream too, so chips render after a reload. */
 export type StoredMessage = ChatTurnMessage & { events?: ChatEvent[] };
 
-/** The presets a new chat can start from (a parallel lane will replace this with the real registry). */
-export interface Preset {
-  id: string;
-  label: string;
-  hint: string;
-  /** A one-character glyph for the preset button. */
-  glyph: string;
-  lock?: ChatLock;
-}
-export const PRESETS: Preset[] = [
-  { id: 'chat', label: 'Chat', hint: 'An open conversation.', glyph: '💬' },
-  { id: 'agent', label: 'Agent', hint: 'Plans, uses tools and workflows, checks its work.', glyph: '🤖' },
-  { id: 'prompt', label: 'Prompt', hint: 'Turns an idea into a polished prompt.', glyph: '✍️' },
-  { id: 'picturePrompt', label: 'Picture prompt', hint: 'Turns a description into an image-generation prompt.', glyph: '🖼️' },
-  { id: 'skillMaker', label: 'Skill maker', hint: 'Builds a reusable skill with you.', glyph: '🧩' },
-  { id: 'builder', label: 'Builder', hint: 'Talks, then builds a project.', glyph: '🏗️' },
-];
-export const presetOf = (id: string): Preset => PRESETS.find((p) => p.id === id) ?? { id, label: id, hint: '', glyph: '💬' };
-
 export const listChats = (trash = false) => api<{ chats: Chat[] }>(`/api/chats${trash ? '?trash=1' : ''}`).then((r) => r.chats);
-export const createChat = (preset: string, lock: ChatLock) => api<Chat>('/api/chats', { body: { preset, lock } });
+/** R218: every new chat is an agent; the ways of working (Plan, Prompt, Builder…) are "/" words in the message box. */
+export const createChat = (lock: ChatLock) => api<Chat>('/api/chats', { body: { lock } });
 export const getChat = (id: string) => api<{ chat: Chat; messages: StoredMessage[] }>(`/api/chats/${id}`);
 export const patchChat = (id: string, body: Partial<{ title: string; pinned: boolean; lock: ChatLock; attachments: ChatAttachment[]; unloadWhenDone: boolean }>) =>
   api<Chat>(`/api/chats/${id}`, { method: 'PATCH', body });

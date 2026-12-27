@@ -69,14 +69,7 @@ beforeEach(() => {
 });
 
 describe('the AI decides by itself', () => {
-  it('a Chat turn that builds is offered make_workflow without saying "workflow"; a plain answer is not', async () => {
-    const { chatPresetTools } = await import('../src/agent/chatAgent.js');
-    expect(chatPresetTools('chat', 'Build the five pages of my website: home, about, contact, blog, shop')!('make_workflow')).toBe(true);
-    expect(chatPresetTools('chat', 'Make 4 pictures of a red fox')!('make_workflow')).toBe(true);
-    expect(chatPresetTools('chat', 'What is the capital of France?')!('make_workflow')).toBe(false);
-    // Agent and other presets: every tool, the AI picks.
-    expect(chatPresetTools('agent', 'anything')).toBeUndefined();
-  });
+  // R218: the 'Chat' preset tool limit is gone (every chat is an agent; the AI picks its tools).
   it('the description says when it pays off and when not, and the workflow tools stay small', () => {
     const t = tools();
     const make = t.find((x) => x.def.function.name === 'make_workflow')!;

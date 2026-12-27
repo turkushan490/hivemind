@@ -92,7 +92,7 @@ export function summaryMarkdown(chat: Chat, messages: StoredMessage[], body: str
     `# ${chat.title}`,
     '',
     `- Chat id: ${chat.id}`,
-    `- ${chat.lock === 'unlocked' ? 'Unlocked' : 'Locked'} chat · ${messages.length} messages · preset ${chat.preset}`,
+    `- ${chat.lock === 'unlocked' ? 'Unlocked' : 'Locked'} chat · ${messages.length} messages`,
     `- Started: ${chat.createdAt.replace('T', ' ').slice(0, 16)} · last message: ${String(last).replace('T', ' ').slice(0, 16)}`,
     `- Archived: ${new Date().toISOString().replace('T', ' ').slice(0, 16)} · summary by ${by}`,
     '',

@@ -9,7 +9,7 @@ export type ChatLevel = 'easy' | 'normal' | 'hard';
 
 /** Something attached to a chat with "/". It stays on the chat (every later turn gets it) until removed. */
 export interface ChatAttachment {
-  kind: 'skill' | 'project' | 'memory' | 'model' | 'workflow' | 'file' | 'mode' | 'behavior';
+  kind: 'skill' | 'project' | 'memory' | 'model' | 'workflow' | 'file' | 'mode' | 'behavior' | 'work';
   id: string;
   name: string;
 }
@@ -537,6 +537,27 @@ export const CHAT_PRESETS: ChatPreset[] = [
 
 /** The preset with this id, if any. */
 export const chatPreset = (id: string): ChatPreset | undefined => CHAT_PRESETS.find((p) => p.id === id);
+
+/**
+ * R218: every chat is an agent. A stored preset (old chats may say 'chat', 'prompt'…) is read as 'agent'; the
+ * old specialties are "ways of working" picked with "/" instead (below).
+ */
+export const AGENT_PRESET: ChatPresetId = 'agent';
+
+/** R218: a way of working on top of the agent, picked with "/prompt", "/picture-prompt"… (a 'work' attachment, at most one). */
+export type ChatWorkId = 'prompt' | 'picturePrompt' | 'skillMaker' | 'builder';
+export const CHAT_WORKS: { id: ChatWorkId; label: string; slash: string; hint: string; note: string }[] = (
+  [
+    ['prompt', 'Prompt', 'prompt', 'turns a rough idea into a clear prompt'],
+    ['picturePrompt', 'Picture prompt', 'picture-prompt', 'writes an image prompt from a photo or description'],
+    ['skillMaker', 'Skill maker', 'skill-maker', 'drafts and tests a skill, saves after your OK'],
+    ['builder', 'Builder', 'builder', 'builds and edits workflows (canvases)'],
+  ] as const
+).map(([id, label, slash, hint]) => ({ id, label, slash, hint, note: chatPreset(id)!.hint }));
+export const chatWorkOf = (attachments: ChatAttachment[]): ChatWorkId | undefined => {
+  const id = [...attachments].reverse().find((a) => a.kind === 'work')?.id;
+  return CHAT_WORKS.find((w) => w.id === id)?.id;
+};
 
 /** Settings → Chat: which model per level, for locked and unlocked chats ("providerId/model"). */
 export interface ChatModelSettings {

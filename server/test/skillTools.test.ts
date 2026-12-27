@@ -9,7 +9,6 @@ import { bearer, testApp } from './helpers.js';
 let app: FastifyInstance;
 let db: Awaited<ReturnType<typeof testApp>>['db'];
 let mod: typeof import('../src/agent/skillTools.js');
-let preset: typeof import('../src/agent/chatAgent.js')['chatPresetTools'];
 const user = { id: 'u1', username: 'u1', role: 'admin' } as never;
 const signal = new AbortController().signal;
 const chats: Record<string, { id: string; lock: string; attachments: unknown[] }> = {};
@@ -26,7 +25,6 @@ beforeAll(async () => {
   const store = await import('../src/services/chatStore.js');
   for (const lock of ['locked', 'unlocked'] as const) chats[lock] = store.createChat('u1', { title: lock, lock } as never) as never;
   mod = await import('../src/agent/skillTools.js');
-  preset = (await import('../src/agent/chatAgent.js')).chatPresetTools;
 });
 afterAll(() => app.close());
 
@@ -129,10 +127,5 @@ describe('skill tools', () => {
     expect(mod.skillFollowUp('u1', fresh, 'write one about autumn')).toBe(false);
     expect(['make a skill and save it', 'sla hem maar op', 'save it'].every(mod.asksToSave)).toBe(true);
     expect(['update the skill', "don't save it yet"].some(mod.asksToSave)).toBe(false);
-  });
-
-  it('a "Chat" chat offers the skill tools only when the message is about skills', () => {
-    expect(preset('chat', 'make me a random skill')!('create_skill')).toBe(true);
-    expect(preset('chat', 'hello there')!('create_skill')).toBe(false);
   });
 });

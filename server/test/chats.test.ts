@@ -38,7 +38,7 @@ describe('chat store + API', () => {
     expect(c1).toMatchObject({ preset: 'agent', lock: 'locked', title: 'New chat', attachments: [], artifacts: [] });
     const c2 = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
     expect(c2.lock).toBe('locked'); // default
-    expect(c2.preset).toBe('chat');
+    expect(c2.preset).toBe('agent'); // R218: every chat is an agent
 
     // Rename + pin + lock via PATCH.
     expect((await api('a', 'PATCH', `/api/chats/${c2.id}`, { lock: 'unlocked' })).statusCode).toBe(403);
@@ -47,9 +47,9 @@ describe('chat store + API', () => {
     expect(list.map((c) => c.id)).toEqual([c2.id, c1.id]); // pinned first
     expect(list[0]).toMatchObject({ title: 'Second', pinned: true, lock: 'locked' });
 
-    // Unknown preset falls back to 'chat'.
+    // R218: an unknown preset makes an agent chat too.
     const c3 = (await api('a', 'POST', '/api/chats', { preset: 'bogus' })).json() as Chat;
-    expect(c3.preset).toBe('chat');
+    expect(c3.preset).toBe('agent');
 
     // Trash moves it out of the live list and into the trash.
     await api('a', 'POST', `/api/chats/${c1.id}/trash`);

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import { ModelList, useModelEntries, type ModelPickerItem } from '../components/ModelPicker';
 import { Loading } from '../components/Motion';
+import { slashItems, type SlashItem, type SlashWay } from './slashWords';
 
 /** One option the user can attach. */
 type Option = { id: string; name: string; hint?: string };
@@ -70,18 +71,7 @@ export const KINDS: KindDef[] = [
   },
 ];
 
-/** "/think" → search "deep" in the mode menu, "/export" → "zip"… */
-export const MODE_SEARCH: Record<string, string> = { think: 'deep', build: 'normal', export: 'zip', save: 'markdown', md: 'markdown', compact: 'compact' };
-
-/** Words after "/" that open the mode menu straight away ("/ultra", "/think", "/compact"…). */
-const MODE_WORDS = ['auto', 'ultra', 'deep', 'think', 'fast', 'plan', 'build', 'normal', 'compact', 'md', 'zip', 'export', 'save'];
-
-/** The kind a typed "/word" points at ("/sk" → skill), if any. */
-export const kindForSlash = (word: string): KindDef | undefined =>
-  word
-    ? KINDS.find((k) => k.slash.startsWith(word.toLowerCase()) || (word.toLowerCase() === 'models' && k.kind === 'model')) ??
-      (MODE_WORDS.some((w) => w.startsWith(word.toLowerCase()) || word.toLowerCase().startsWith(w)) ? KINDS.find((k) => k.kind === 'mode') : undefined)
-    : undefined;
+const GLYPHS: Record<string, string> = Object.fromEntries(KINDS.map((k) => [k.kind, k.glyph]));
 
 /** Every /v1 model entry, loaded once per page. */
 let v1Cache: Promise<ModelPickerItem[]> | undefined;
@@ -121,9 +111,15 @@ export function AttachMenu({
   initialSearch = '',
   attached,
   keys,
+  onWay,
+  onSlashKind,
 }: {
   lock: ChatLock;
   onPick: (a: ChatAttachment) => void;
+  /** R218: a way of working picked in the main "/" menu (Plan, Deep thinking… Prompt, Builder). */
+  onWay: (w: SlashWay) => void;
+  /** Opened by typing "/": a list picked in the main menu is opened by writing its word in the box ("/skill "). */
+  onSlashKind?: (word: string) => void;
   onClose: () => void;
   initialKind?: AttachKind;
   initialSearch?: string;
@@ -164,13 +160,28 @@ export function AttachMenu({
   const isOn = (o: Option) => attached.some((a) => a.kind === kind?.kind && a.id === o.id);
   const shown = (options ?? []).filter((o) => words.every((w) => `${o.name} ${o.id} ${o.hint ?? ''}`.toLowerCase().includes(w))).slice(0, 200);
   const pick = (o: Option) => kind && onPick({ kind: kind.kind, id: o.id, name: o.name.replace(/^📂 /, '').replace(/ 🔓$/, '') });
+  // R218: the main "/" menu: ways of working first, then what can be attached, then the commands.
+  const items = kind ? [] : slashItems(search.trim());
+  const pickItem = (i: SlashItem) => {
+    if (i.type === 'way') onWay(i.way);
+    else if (i.type === 'cmd') onPick({ kind: 'mode', id: i.cmd.id, name: i.cmd.label });
+    else if (onSlashKind) onSlashKind(i.kind.word);
+    else setKind(KINDS.find((k) => k.kind === i.kind.kind) ?? null);
+  };
+  useEffect(() => setActive(0), [search]);
   const move = (key: string): boolean => {
-    if (!kind || kind.kind === 'model') return false;
-    if (key === 'ArrowDown') setActive((a) => Math.min(shown.length - 1, a + 1));
+    const count = kind ? shown.length : items.length;
+    if (kind?.kind === 'model') return false;
+    if (key === 'ArrowDown') setActive((a) => Math.min(count - 1, a + 1));
     else if (key === 'ArrowUp') setActive((a) => Math.max(0, a - 1));
     else if (key === 'Enter' || key === 'Tab') {
-      if (!shown[active]) return false;
-      pick(shown[active]);
+      if (!kind) {
+        if (!items[active]) return false;
+        pickItem(items[active]);
+      } else {
+        if (!shown[active]) return false;
+        pick(shown[active]);
+      }
     } else return false;
     return true;
   };
@@ -182,13 +193,40 @@ export function AttachMenu({
   return (
     <div ref={box} className="absolute bottom-full left-0 z-40 mb-2 w-[26rem] max-w-[90vw] rounded-lg border border-[#30363d] bg-[#161b22] p-2 shadow-xl" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
       {!kind ? (
-        <div className="grid grid-cols-2 gap-1">
-          {KINDS.map((k) => (
-            <button key={k.kind} onClick={() => setKind(k)} className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-slate-200 hover:bg-[#21262d]">
-              <span>{k.glyph}</span> {k.label}
-              <span className="ml-auto text-xs text-slate-500">/{k.slash}</span>
-            </button>
-          ))}
+        <div className="max-h-[60vh] space-y-0.5 overflow-auto" data-testid="slash-menu">
+          {items.length === 0 && <div className="px-2 py-1 text-xs text-slate-500">Nothing matches.</div>}
+          {items.map((it, i) => {
+            const head = i === 0 || items[i - 1].type !== it.type ? (it.type === 'way' ? 'Ways of working' : it.type === 'kind' ? 'Attach' : 'Commands') : null;
+            const [glyph, label, hint, word] =
+              it.type === 'way'
+                ? [it.way.glyph, it.way.label, it.way.hint, it.way.word]
+                : it.type === 'kind'
+                  ? [GLYPHS[it.kind.kind] ?? '•', it.kind.label, it.kind.hint, it.kind.word]
+                  : ['⌘', it.cmd.label, it.cmd.hint, it.cmd.word];
+            const on = it.type === 'way' && attached.some((a) => a.kind === it.way.attachment.kind && a.id === it.way.attachment.id);
+            return (
+              <div key={`${it.type}:${word}`}>
+                {head && <div className="px-2 pb-0.5 pt-1.5 text-[10px] uppercase tracking-wide text-slate-500">{head}</div>}
+                <button
+                  type="button"
+                  onMouseEnter={() => setActive(i)}
+                  onClick={() => pickItem(it)}
+                  className={`flex min-h-9 w-full items-center gap-2 rounded px-2 py-1 text-left text-sm ${i === active ? 'bg-[#21262d]' : ''} ${on ? 'text-emerald-300' : 'text-slate-200'}`}
+                >
+                  <span className="shrink-0">{glyph}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">
+                      {on && '✓ '}
+                      {label}
+                    </span>
+                    <span className="block truncate text-xs text-slate-500">{hint}</span>
+                  </span>
+                  <span className="shrink-0 text-xs text-slate-500">/{word}</span>
+                </button>
+              </div>
+            );
+          })}
+          {keys && <div className="px-2 pt-1 text-[11px] text-slate-500">↑↓ to choose, Enter to pick · “/plan make a website” + Enter sends it with Plan on</div>}
         </div>
       ) : (
         <div className="space-y-2">

@@ -6833,7 +6833,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           convo = [
             ...convo,
             ...(stepText.trim() ? [{ role: 'assistant' as const, content: stepText.slice(-1500) }] : []),
-            { role: 'user', content: 'That tool call never finished: it ran on too long, grew too big or repeated itself. Go on with the task in SMALL steps: at most about 150 lines per write_file / append_file call, one tool call at a time.' },
+            {
+              role: 'user',
+              content: /in circles/.test(runaway)
+                ? 'That tool call was stopped: you were reasoning in comments and went round in circles. When the sizes do not add up, a size or the layout is wrong: look at the search results again, or search once more for the exact layout. Then write the call again WITHOUT comments: only the final numbers and the code.'
+                : 'That tool call never finished: it ran on too long, grew too big or repeated itself. Go on with the task in SMALL steps: at most about 150 lines per write_file / append_file call, one tool call at a time.',
+            },
           ];
           continue;
         }

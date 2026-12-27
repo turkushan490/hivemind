@@ -27,6 +27,23 @@ export function repeatsAtEnd(s: string, reps = 6, span = 300): string | undefine
 }
 
 /**
+ * R261: a script whose comments turn in circles ("9 * 145 = 1305. This is wrong." for 300 lines, in blocks too long and
+ * too uneven for the check above). Only comment lines with real words count; code lines never do.
+ */
+export function commentCircles(args: string): string | undefined {
+  const said = args
+    .split(/\\n|\n/)
+    .map((l) => l.trim())
+    .filter((l) => /^(?:#|\/\/)/.test(l) && (l.match(/\p{L}{2,}/gu) ?? []).length >= 3)
+    .slice(-60);
+  if (said.length < 45) return undefined;
+  const times = new Map<string, number>();
+  for (const l of said) times.set(l, (times.get(l) ?? 0) + 1);
+  if (times.size > said.length * 0.4) return undefined;
+  return [...times].sort((a, b) => b[1] - a[1])[0][0].replace(/^[#/\s]+/, '');
+}
+
+/**
  * Why a streaming tool call must be stopped now, or undefined. `args` is what has streamed so far (the tail is checked
  * for repetition only when `checkRepeat` is set, since that is the costly part).
  */
@@ -43,6 +60,8 @@ export function toolCallRunaway(
   if (checkRepeat) {
     const unit = repeatsAtEnd(args.slice(-4000));
     if (unit) return `keeps repeating "${unit.trim().slice(0, 40)}…"`;
+    const circles = commentCircles(args.slice(-9000));
+    if (circles) return `keeps thinking in circles in its comments ("${circles.slice(0, 60)}…")`;
   }
   return undefined;
 }

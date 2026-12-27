@@ -67,6 +67,15 @@ async function json(url: string, init?: RequestInit) {
 
 /** Free and keyless: Wikipedia's own API, with the intro of each article. */
 async function wikipedia(q: string, count: number, lang: string): Promise<SearchResult[]> {
+  const found = await wikipediaNow(q, count, lang);
+  // R262: Wikipedia wants every word on the page, so a full question often finds nothing: then any of the words, best first.
+  const ws = topicWords(q);
+  if (found.length >= count || ws.length < 2) return found;
+  const loose = await wikipediaNow(ws.slice(0, 12).join(' OR '), count, lang).catch(() => []);
+  return [...found, ...loose.filter((x) => !found.some((f) => f.url === x.url))].slice(0, count);
+}
+
+async function wikipediaNow(q: string, count: number, lang: string): Promise<SearchResult[]> {
   const url = new URL(`https://${encodeURIComponent(lang)}.wikipedia.org/w/api.php`);
   for (const [k, v] of Object.entries({
     action: 'query',
@@ -112,7 +121,7 @@ export async function duckduckgo(q: string, count: number, signal?: AbortSignal)
       }
     }
     if (!found) {
-      found = await bing(q, count, signal);
+      found = await bingBest(q, count, signal);
       if (!found.length) throw new SearchRefused();
     }
     recent.set(key, { at: Date.now(), found });
@@ -121,6 +130,35 @@ export async function duckduckgo(q: string, count: number, signal?: AbortSignal)
   });
   line = mine.catch(() => undefined);
   return mine;
+}
+
+const SMALL = new Set('the of in to an on and for with what who which when where how many much does did was were are has have that this from about give source sources find look tell now right current exact exactly standard newest latest official specification specifications dimensions een het van voor wat wie welke hoeveel is zijn met door aan bij nu precies nieuwste'.split(' '));
+/** The words of a query that say what it is about. */
+export const topicWords = (q: string) => [...new Set((q.replace(/\b(?:site|OR|AND):?\S*/g, ' ').match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => w.length > 1 && !SMALL.has(w.toLowerCase())))];
+/** How many of those words a result names (0..1). */
+export function covers(r: SearchResult, ws: string[]): number {
+  const t = `${r.title} ${decodeURIComponent(r.url.replace(/%(?![0-9a-f]{2})/gi, ''))} ${r.text}`.toLowerCase();
+  return ws.length ? ws.filter((w) => t.includes(w.toLowerCase())).length / ws.length : 1;
+}
+
+/**
+ * R262: this feed mostly looks at the first word ("Euro pallet dimensions" gave the currency). When the results name less
+ * than half of the words, it is asked again with other words first, and the results that name the most of them win.
+ */
+async function bingBest(q: string, count: number, signal?: AbortSignal): Promise<SearchResult[]> {
+  const first = await bing(q, count, signal);
+  const ws = topicWords(q);
+  const good = (rs: SearchResult[]) => rs.slice(0, 5).filter((r) => covers(r, ws) >= 0.5).length;
+  if (ws.length < 2 || good(first) >= 2) return first;
+  const turned = [...new Set([[...ws.slice(1), ws[0]].slice(0, 6).join(' '), ws.slice(0, 3).join(' '), [...ws].sort((a, b) => b.length - a.length).slice(0, 3).join(' ')])].filter((x) => x !== q);
+  const more = await Promise.all(turned.map((x) => bing(x, count, signal)));
+  const all: SearchResult[] = [];
+  for (const r of [first, ...more].flat()) if (!all.some((o) => o.url === r.url)) all.push(r);
+  return all
+    .map((r, i) => ({ r, i, c: covers(r, ws) }))
+    .sort((a, b) => b.c - a.c || a.i - b.i)
+    .map((x) => x.r)
+    .slice(0, count);
 }
 
 /** Bing's own search feed (RSS): no key, made for programs. */

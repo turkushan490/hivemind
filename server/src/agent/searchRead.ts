@@ -23,13 +23,15 @@ export function passagesFor(text: string, query: string, max = 900, parts = 2): 
   const windows: { from: number; score: number }[] = [];
   const count = Math.max(1, Math.ceil((flat.length - size) / step) + 1);
   const ws = words(query);
+  const measured = /\b(?:sizes?|dimensions?|measure\w*|thick\w*|width|height|length|weight?|weigh\w*|specs?|specifications?|mm|cm|kg|price|cost|afmeting\w*|maten|dikte|breedte|hoogte|gewicht|prijs)\b/i.test(query);
   const inWindow = Array.from({ length: Math.min(count, 1500) }, (_, i) => low.slice(i * step, i * step + size));
   const weight = new Map(ws.map((w) => [w, Math.log(1 + inWindow.length / (1 + inWindow.filter((t) => t.includes(w)).length))]));
   inWindow.forEach((t, i) => {
     let score = 0;
     for (const w of ws) if (t.includes(w)) score += weight.get(w)!;
-    // An answer is mostly a name with a number.
+    // An answer is mostly a name with a number; a question about sizes, weights or prices wants numbers with a unit.
     score *= 1 + Math.min(0.3, (t.match(/\d+/g) ?? []).length / 40);
+    if (measured) score *= 1 + Math.min(1, new Set(t.match(/\d\s*(?:mm|cm|m|kg|g|in|kw|hp|gb|tb|mah)\b|[€$£]\s*\d/g) ?? []).size / 12);
     windows.push({ from: i * step, score });
   });
   const best: { from: number }[] = [];
@@ -37,7 +39,7 @@ export function passagesFor(text: string, query: string, max = 900, parts = 2): 
     if (best.length >= parts || w.score <= 0) break;
     if (!best.some((b) => Math.abs(b.from - w.from) < size)) best.push(w);
   }
-  return best.sort((a, b) => a.from - b.from).map((b) => flat.slice(b.from, b.from + size).replace(/^\S*\s/, '').replace(/\s\S*$/, '')).join('\n…\n');
+  return best.sort((a, b) => a.from - b.from).map((b) => flat.slice(b.from, b.from + Math.round(size * 1.35)).replace(/^\S*\s/, '').replace(/\s\S*$/, '')).join('\n…\n');
 }
 
 const READ_MS = 6000;

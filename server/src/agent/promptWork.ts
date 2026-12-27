@@ -56,7 +56,7 @@ export function tidyPrompt(answer: string, rules: string, message = ''): string 
   // A model that first copies the skill (or the message) into its answer: those lines go, and so do headings.
   if (/\$\{\s*[\w-]+\s*=/.test(rules)) {
     const copied = new Set([...rules.split('\n'), ...message.split('\n').filter((l) => !hasPromptMarks(l))].map((l) => l.trim()).filter((l) => l && !/^-{3,}$/.test(l)));
-    t = t.split('\n').filter((l) => !/^#{1,6}\s/.test(l) && !copied.has(l.trim())).join('\n').trim();
+    t = t.split('\n').filter((l) => !/^#{1,6}\s/.test(l) && !copied.has(l.trim())).join('\n').replace(/^(?:\s*-{3,}[ \t]*(?:\n|$))+/, '').replace(/(?:\n\s*-{3,}[ \t]*)+\s*$/, '').trim();
   }
   const first = t.search(/\$\{/);
   // An opening line of its own before a format that starts with a definition.

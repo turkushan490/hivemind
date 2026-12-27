@@ -184,14 +184,14 @@ export function lookupGraph(task: string, model: ModelRef, search?: string): Can
     { id: 'each', type: 'foreach', label: 'For each', config: { maxItems: 30 } },
     // The search words are the same for every item when the chat model gave them: no model call per item for that.
     search?.trim() ? { id: 'words', type: 'template', label: 'Search words', config: { raw: true, prompt: `{{inputs}} ${search.replace(/\{\{|\}\}|\{?\bitem\b\}?/gi, '').replace(/\s+/g, ' ').trim().slice(0, 120)}` } } : { id: 'words', type: 'llm', label: 'Search words', config: { model, think: false, temperature: 0, maxTokens: 60, system: 'You write ONE web search query. Reply with only the query: 3 to 10 words, no quotes.', prompt: `The thing: {{inputs}}\nWhat must be found: ${what}\nToday: {{now}}` } },
-    { id: 'search', type: 'deepSearch', label: 'Search and read', config: { model, source: 'duckduckgo', pageBatch: 4, maxPages: 4, maxRounds: 1 } },
+    { id: 'search', type: 'deepSearch', label: 'Search and read', config: { model, source: 'duckduckgo', pageBatch: 3, maxPages: 3, maxRounds: 1 } },
     {
       id: 'facts',
       type: 'llm',
       label: 'Write down the facts',
       config: {
         model, think: false, temperature: 0, maxTokens: 700,
-        system: 'You copy facts from web pages. Use ONLY what the pages below say, never your own memory. Every fact gets the link of the page it stands on, copied exactly. What the pages do not say: write "not found". When pages differ, take the most official and newest one and say so. Short: a few lines.',
+        system: 'You copy facts from web pages. Use ONLY what the pages below say, never your own memory. Every fact gets the link of the page it stands on, copied exactly. What the pages do not say: write "not found". A number must be about the thing itself as a whole: not a city, a part, an older year or a smaller group of it. When pages differ, take the most official and newest one and say so. Short: a few lines.',
         prompt: `What must be found: ${what}\nToday: {{now}}\n\nThe pages (JSON):\n{{inputs}}`,
       },
     },

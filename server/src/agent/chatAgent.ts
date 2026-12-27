@@ -7326,7 +7326,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           leftOver = 'nothing was looked up, so the facts above may be wrong';
         }
         // R235 — LINKS NOBODY SAW: an address in the answer that no tool and no message showed is made up.
-        if (!signal.aborted && !looped && !calls.size && !leftOver && !coding && !writes && stepText.trim()) {
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !coding && !plan.write && stepText.trim()) {
           const madeUp = unseenLinks(stepText, seenText());
           if (madeUp.length && linkNudges < 1 && canLookUp() && roomForMore(step)) {
             linkNudges++;
@@ -7349,7 +7349,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
         }
         // R240 — DOES A PAGE SAY IT? "Jan de Vries won the 1996 Tour" came out of five searches that showed no such thing.
-        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && draftsOut && !writes && didLookUp() && toolSaid && (plan.items?.length ?? 0) < LOOKUP_MIN && stepText.trim().length > 20 && factChecks < 2) {
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && draftsOut && !plan.write && didLookUp() && toolSaid && (plan.items?.length ?? 0) < LOOKUP_MIN && stepText.trim().length > 20 && factChecks < 2) {
           factChecks++;
           yield { type: 'status', text: 'Checking the facts against the pages…' };
           let bad: string[] = [];

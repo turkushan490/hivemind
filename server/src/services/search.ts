@@ -228,8 +228,8 @@ export async function readPage(url: string, maxChars = 6000, find?: string): Pro
     .filter(Boolean)
     .join('\n');
   // A long page: its start and the parts with the words looked for, not only the first screen.
-  const parts = find && text.length > maxChars ? partsWith(text, find, Math.max(1, Math.floor((maxChars * 0.75) / 1050))) : undefined;
-  return (parts ? `${text.slice(0, Math.floor(maxChars * 0.25))}\n${parts}` : text).slice(0, maxChars);
+  const parts = find && text.length > maxChars ? partsWith(text, find, Math.max(1, Math.floor((maxChars * 0.6) / 1050))) : undefined;
+  return (parts ? `${text.slice(0, Math.floor(maxChars * 0.4))}\n${parts}` : text).slice(0, maxChars);
 }
 
 async function brave(q: string, count: number, key: string): Promise<SearchResult[]> {

@@ -1,0 +1,60 @@
+// R240: an answer from the web is held against the pages it read; a list is looked up by one workflow.
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Chat, ChatEvent } from '@hivemind/shared';
+import { beforeAll, expect, it } from 'vitest';
+import type { AgentTool, ChatAgentDeps } from '../src/agent/chatAgent.js';
+import type { ChatRequest } from '../src/providers/types.js';
+
+let agent: typeof import('../src/agent/chatAgent.js');
+beforeAll(async () => {
+  process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'r240-'));
+  agent = await import('../src/agent/chatAgent.js');
+});
+const text = (c: unknown) => (typeof c === 'string' ? c : JSON.stringify(c ?? ''));
+const tool = (name: string, run: AgentTool['run']): AgentTool => ({ def: { type: 'function', function: { name, description: name, parameters: { type: 'object', properties: {} } } }, label: () => name, run });
+
+async function go(question: string, plan: object, step: (n: number, req: ChatRequest) => { say?: string; call?: string }, tools: AgentTool[], facts?: string) {
+  const reqs: ChatRequest[] = [];
+  let n = 0;
+  const stream: ChatAgentDeps['stream'] = async function* (_o, _id, req) {
+    const s = text(req.messages[0].content);
+    if (s.startsWith('You plan ONE turn')) yield { type: 'token', text: JSON.stringify({ level: 'normal', action: 'answer', intents: ['answer'], why: 'x', ...plan }) };
+    else if (s.startsWith('You check an answer against the PAGES')) yield { type: 'token', text: facts ?? '{"facts":[]}' };
+    else if (s.startsWith("You check an assistant's")) yield { type: 'token', text: '{"ok":true}' };
+    else {
+      reqs.push(req);
+      const r = step(++n, req);
+      if (r.call) yield { type: 'tool_call', index: 0, id: `c${n}`, name: r.call, arguments: '{}' };
+      else yield { type: 'token', text: r.say ?? 'ok' };
+    }
+    yield { type: 'done', inputTokens: 10 };
+  };
+  const chat: Chat = { id: 'c1', title: 'T', lock: 'locked', preset: 'agent', attachments: [], artifacts: [], createdAt: '', updatedAt: '' };
+  const evs: ChatEvent[] = [];
+  const settings = { locked: { easy: 'p/easy', normal: 'p/normal', hard: 'p/hard' }, unlocked: { easy: 'p/easy', normal: 'p/normal', hard: 'p/hard' }, planner: { locked: 'p/plan', unlocked: 'p/plan' } };
+  for await (const e of agent.chatAgentTurn({ ownerId: 'a', chat, history: [], message: { id: 'u1', role: 'user', text: question, createdAt: '' }, attachments: [], signal: new AbortController().signal } as never, { settings: () => settings, stream, tools: () => tools } as never)) evs.push(e);
+  return { evs, reqs, answer: evs.find((e): e is Extract<ChatEvent, { type: 'done' }> => e.type === 'done')!.message.text };
+}
+
+it('a fact no page says is sent back and does not stay', async () => {
+  const search = tool('search_web', async () => ({ text: 'In 1996 the Tour de France was won by Bjarne Riis of Denmark. https://a.example/tour' }));
+  const r = await go('Which year did Jan de Vries win the Tour?', { web: true }, (n) => (n === 1 ? { call: 'search_web' } : n === 2 ? { say: 'Jan de Vries won the Tour de France in 1996.' } : { say: 'I found nothing that says Jan de Vries ever won it.' }), [search], '{"facts":[{"fact":"Jan de Vries won the Tour de France in 1996","quote":"Jan de Vries won","says":true}]}');
+  expect(r.evs.some((e) => e.type === 'status' && /Checking the facts/.test(e.text))).toBe(true);
+  expect(r.answer).toMatch(/found nothing/);
+  expect(r.answer.split('Not confirmed')[0]).not.toMatch(/won the Tour de France in 1996/);
+});
+
+it('a list is not looked up one by one', async () => {
+  const ran: string[] = [];
+  const tools = ['search_web', 'make_workflow'].map((t) => tool(t, async (a) => (ran.push(`${t} ${JSON.stringify(a)}`), { text: `${t} done` })));
+  await go('Look up the price of A1, B2, C3 and D4 online', { web: true, items: ['A1', 'B2', 'C3', 'D4'] }, (n) => (n === 1 ? { call: 'search_web' } : n === 2 ? { call: 'make_workflow' } : { say: 'Here is the table.' }), tools);
+  expect(ran).toEqual(['make_workflow {"look_up":true,"items":["A1","B2","C3","D4"]}']);
+});
+
+it('a link no search showed is taken out', async () => {
+  const search = tool('search_web', async () => ({ text: 'Kettle guide https://a.example/kettle' }));
+  const r = await go('What is the newest kettle?', { web: true }, (n) => (n === 1 ? { call: 'search_web' } : { say: 'The newest is the K9, see https://made-up.example/k9/news and https://a.example/kettle' }), [search]);
+  expect(r.answer).not.toContain('made-up.example');
+});

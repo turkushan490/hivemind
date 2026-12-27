@@ -36,7 +36,8 @@ describe('R222: the marks', () => {
     expect(tidyPrompt('${main=[a tall man]}\n${main} [action] sits [next to a tree] <d>[spoken words]<d>', SINGLE.text)).toBe('${main=a tall man}\n${main} sits next to a tree <d><d>');
     expect(promptsWanted(SINGLE.text)).toBeUndefined();
     expect(promptsWanted(TRIPLE.text)).toBe(3);
-    const three = [GOOD, GOOD, GOOD].join('\n---\n');
+    const three = [GOOD, GOOD.replace('nice day', 'cold today'), GOOD.replace('nice day', 'is this seat free')].join('\n---\n');
+    expect(promptFaults([GOOD, GOOD, GOOD].join('\n---\n'), { rules: TRIPLE.text, asked: '1 2' }).join()).toMatch(/must differ/);
     expect(promptFaults(three, { rules: TRIPLE.text, asked: '1 2' })).toEqual([]);
     expect(promptFaults(GOOD, { rules: TRIPLE.text, asked: '1 2' }).join()).toMatch(/exactly 3/);
     expect(promptFaults(`${GOOD} <d><d>`, { rules: SINGLE.text, asked: '1 2' }).join()).toMatch(/nothing is said/);

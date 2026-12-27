@@ -30,6 +30,10 @@ export function writerSystem(o: { skills: { name: string; text: string }[]; way?
 - Read past typing and dictation mistakes.
 - Hard line: never sexual content involving minors.
 - Answer with the finished prompt only: no introduction, no explanation, no question, no code fence. Write it in the language of the prompt they are working on, or else of their message; spoken words stay in the language they gave.`,
+    ...(() => {
+      const n = Math.max(0, ...o.skills.map((s) => promptsWanted(s.text) ?? 0));
+      return n > 1 ? [`This job is ${n} prompts. Every change the user asks for goes into ALL ${n}, the first one too: no replaced person, place or action comes back in any of them. The ${n} have the same characters but each shows something else happening: other actions and other spoken words, in the place the user gave.`] : [];
+    })(),
     ...(o.locked ? [o.locked] : []),
     ...(o.way ? [`Way of working: ${o.way}`] : []),
     ...o.skills.map((s) => `THE FORMAT, from the user's skill "${s.name}". Follow every rule in it exactly:\n\n${s.text.replace(/^---\n[\s\S]*?\n---\n/, '').trim()}`),
@@ -72,6 +76,7 @@ export function promptFaults(answer: string, o: { rules: string; asked: string; 
   const want = promptsWanted(o.rules);
   const all = want ? splitPrompts(answer) : [answer];
   if (want && all.length !== want) out.push(`write exactly ${want} prompts with a line containing only --- between them (there are ${all.length})`);
+  if (want && all.length > 1 && new Set(all.map((p) => p.replace(/\s+/g, ' ').toLowerCase())).size < all.length) out.push(`the ${want} prompts must differ: let something else happen and be said in each, with the same characters`);
   if (/\$\{\s*[\w-]+\s*=/.test(like))
     all.forEach((p, i) => {
       const at = all.length > 1 ? ` in prompt ${i + 1}` : '';

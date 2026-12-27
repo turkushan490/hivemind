@@ -314,6 +314,7 @@ async function testSite(page: Page, base: string, start: string, consoleLines: s
     for (const b of buttons.slice(0, 20)) {
       const name = ((await b.innerText().catch(() => '')) || '').trim().slice(0, 40);
       if (!name || RISKY.test(name) || !(await b.isVisible().catch(() => false))) continue;
+      await fillBoxes(page, 'Test one');
       const html = await page.content();
       const errs = consoleLines.length;
       await b.click({ timeout: 3000 }).catch(() => {});
@@ -373,7 +374,15 @@ export async function inspectSite(start: string, o: { signal?: AbortSignal; onSt
     page.setDefaultTimeout(8000);
     let pageName = '';
     page.on('console', (m) => {
-      if (m.type() === 'error') problems.push(`${pageName}: console error: ${m.text().slice(0, 200)}`);
+      const from = m.location()?.url ?? '';
+      if (/\/favicon\.ico$/.test(from)) return; // the browser asks for it by itself: no mistake of the page
+      if (m.type() === 'error') problems.push(`${pageName}: console error: ${m.text().slice(0, 200)}${/Failed to load resource/.test(m.text()) && from ? ` — ${from.replace(prefix, '')}` : ''}`);
+    });
+    // Its own page in its own throw-away browser: a question ("Delete this?") is answered with yes.
+    let dialogs = 0;
+    page.on('dialog', (d) => {
+      dialogs++;
+      void d.accept(d.type() === 'prompt' ? 'Test one' : undefined).catch(() => {});
     });
     page.on('pageerror', (e) => problems.push(`${pageName}: JavaScript error: ${e.message.slice(0, 200)}`));
     page.on('response', (r) => {
@@ -452,7 +461,11 @@ export async function inspectSite(start: string, o: { signal?: AbortSignal; onSt
       for (const b of (await page.getByRole('button').all().catch(() => [])).slice(0, 12)) {
         const name = ((await b.innerText().catch(() => '')) || (await b.getAttribute('aria-label').catch(() => '')) || '').trim().slice(0, 30);
         if (!name || RISKY.test(name) || !(await b.isVisible().catch(() => false))) continue;
+        // R252: empty boxes are filled in first. "Add" with nothing typed rightly does nothing, and that was reported as a
+        // dead button, so the coder kept repairing code that worked.
+        await fillBoxes(page, 'Test one');
         const before = await snapshot(page);
+        dialogs = 0;
         await b.click({ timeout: 2000 }).catch(() => {});
         await page.waitForTimeout(500);
         const now = page.url().split('#')[0];
@@ -460,8 +473,11 @@ export async function inspectSite(start: string, o: { signal?: AbortSignal; onSt
           // The button opened another page of the site (a "Play" button to game.html): test that page too.
           if (now.startsWith(prefix) && !seen.has(now) && !queue.includes(now)) queue.push(now);
           await page.goto(u, { waitUntil: 'load' }).catch(() => {});
-        } else if ((await snapshot(page)) === before) dead.push(name);
+        } else if ((await snapshot(page)) === before && !dialogs) dead.push(name);
       }
+      const list = await tryList(page, u).catch(() => undefined);
+      if (list?.note) notes.push(`${pageName}: ${list.note}`);
+      if (list?.problem) problems.push(`${pageName}: ${list.problem}`);
       if (dead.length) problems.push(`${pageName}: these buttons seem to do nothing: ${dead.join(', ')}`);
       // A canvas game: does it move, and does it react to the player?
       if (await page.$('canvas')) {
@@ -533,6 +549,54 @@ async function looks(page: Page): Promise<{ text: number; media: number; canvase
 }
 
 /** The visible state of a page: its HTML plus a small fingerprint of every canvas (a game draws, the HTML stays). */
+/** Fills the empty boxes a visitor would fill: words with `word`, numbers with 5, dates with a date. */
+async function fillBoxes(page: Page, word: string, again = false): Promise<number> {
+  let n = 0;
+  for (const f of (await page.locator('input:visible, textarea:visible').all().catch(() => [])).slice(0, 12)) {
+    const type = ((await f.getAttribute('type').catch(() => '')) || 'text').toLowerCase();
+    if (!/^(?:text|search|number|email|url|tel|date|password|text ?area)$/.test(type) || (!again && (await f.inputValue().catch(() => 'x')))) continue;
+    const v = type === 'number' ? '5' : type === 'email' ? 'test@example.com' : type === 'url' ? 'https://example.com' : type === 'tel' ? '0123456789' : type === 'date' ? '2030-01-15' : word;
+    if (await f.fill(v, { timeout: 1000 }).then(() => true, () => false)) n++;
+  }
+  return n;
+}
+
+const ADD = /\b(?:add|save|create|new|insert|toevoegen|voeg|opslaan|maak|nieuw)\b|^\+$/i;
+
+/** R252: a list the visitor fills himself: is an entry still there after a reload, and does its delete button take away the
+ *  right one? Undefined when the page has no such list. */
+async function tryList(page: Page, url: string): Promise<{ note?: string; problem?: string } | undefined> {
+  const has = (t: string) => page.evaluate((x) => ((document.body as any).innerText || '').toLowerCase().includes(x), t.toLowerCase());
+  const add = async (word: string) => {
+    if (!(await fillBoxes(page, word, true))) return false;
+    for (const b of (await page.getByRole('button').all()).slice(0, 12)) {
+      if (!ADD.test(((await b.innerText().catch(() => '')) || '').trim()) || !(await b.isVisible().catch(() => false))) continue;
+      await b.click({ timeout: 2000 }).catch(() => {});
+      await page.waitForTimeout(250);
+      if (await has(word)) return true;
+    }
+    return false;
+  };
+  await page.goto(url, { waitUntil: 'load' });
+  if (!(await add('Entry Alpha')) || !(await add('Entry Beta')) || !(await has('Entry Alpha'))) return undefined;
+  await page.goto(url, { waitUntil: 'load' });
+  await page.waitForTimeout(300);
+  const kept = (await has('Entry Alpha')) && (await has('Entry Beta'));
+  if (!kept && (!(await add('Entry Alpha')) || !(await add('Entry Beta')))) return { note: 'entries typed in are gone after a reload' };
+  const saved = kept ? 'two entries typed in were still there after a reload' : 'entries typed in are GONE after a reload (a mistake when the list must be kept)';
+  const pressed = await page.evaluate(() => {
+    const row = (Array.from(document.querySelectorAll('body *')) as any[]).filter((e) => (e.textContent || '').includes('Entry Alpha') && !/^(?:SCRIPT|STYLE)$/.test(e.tagName) && !(e.textContent || '').includes('Entry Beta') && e.querySelector('button')).pop();
+    const b = row && (Array.from(row.querySelectorAll('button')) as any[]).filter((x) => /\bdel|remove|verwijder|\bwis\b|trash|🗑|❌/iu.test(`${x.textContent} ${x.className} ${x.getAttribute('aria-label') || ''}`) || /^\s*[x×✕✖]\s*$/i.test(x.textContent || '')).pop();
+    if (b) b.click();
+    return Boolean(b);
+  });
+  if (!pressed) return { note: saved };
+  await page.waitForTimeout(400);
+  const [a, b] = [await has('Entry Alpha'), await has('Entry Beta')];
+  if (!a && b) return { note: `${saved}; its delete button took away the right entry` };
+  return { note: saved, problem: a && !b ? 'the delete button of one entry takes away ANOTHER entry' : a ? 'the delete button of an entry does not take it away' : 'the delete button of one entry takes away more than that entry' };
+}
+
 async function snapshot(page: Page): Promise<string> {
   return page
     .evaluate(() => {

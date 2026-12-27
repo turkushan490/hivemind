@@ -7586,7 +7586,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const checked = tool ? checkArgs(tool.def, args) : undefined;
           if (checked) args = checked.args;
           // R217: the same look at a NEW version of the 3D model is no repeat.
-          const callKey = c.name === 'check_3d_model' ? { ...args, version: t3d?.made().at(-1)?.version } : args;
+          // R251: and a test or a look at a file after a change is no repeat (the third test_site was refused with the fixes
+          // untested, and the coder went round in circles).
+          const edits = ['write_file', 'replace_in_file', 'write_code', 'copy_chat_file', 'copy_chat_picture', 'delete_file'].reduce((n, t) => n + (ranOk.get(t) ?? 0), 0);
+          const callKey = c.name === 'check_3d_model' ? { ...args, version: t3d?.made().at(-1)?.version } : ['test_site', 'read_file', 'list_files'].includes(c.name) ? { ...args, edits } : args;
           const v = guard.tool(c.name, callKey);
           // R86 item 2: the same call 3× in this turn (not only in a row) — that path is stopped, with the reason.
           const again = v.loop ? undefined : callLoops.hit(c.name, callKey);

@@ -115,6 +115,23 @@ describe('test_site inspection', () => {
     expect(all).toMatch(/game\.html: .*(JavaScript error|console error)/);
     expect(all).toMatch(/game\.html: the page shows nothing — a blank \(white\) screen/);
   }, 90_000);
+
+  it('fills the boxes before it calls a button dead, and tries a list: kept after a reload, the right entry deleted', async () => {
+    if (!ok) return;
+    const { inspectSite } = await import('../src/services/browser.js');
+    const app = (key: string, off: number) => `<html><body><form id="f"><input id="n"><input id="p" type="number"><button>Add</button></form><ul id="l"></ul><script>
+      let items=JSON.parse(localStorage.getItem('${key}')||'[]');const l=document.getElementById('l');
+      function save(){localStorage.setItem('list',JSON.stringify(items))}
+      function render(){l.innerHTML='';items.forEach((it,i)=>{const li=document.createElement('li');li.textContent=it.name+' '+it.price+' ';const b=document.createElement('button');b.textContent='Remove';b.onclick=()=>{items.splice(i+${off},1);save();render()};li.append(b);l.append(li)})}
+      document.getElementById('f').addEventListener('submit',e=>{e.preventDefault();const n=document.getElementById('n'),p=document.getElementById('p');if(!n.value)return;items.push({name:n.value,price:p.value});n.value='';save();render()});render();</script></body></html>`;
+    PAGES['/good/index.html'] = app('list', 0);
+    PAGES['/bad/index.html'] = app('lost', 1);
+    const [good, bad] = await Promise.all([inspectSite(`${base}good/index.html`), inspectSite(`${base}bad/index.html`)]);
+    expect(good.problems).toEqual([]);
+    expect(good.notes.join('\n')).toMatch(/still there after a reload; its delete button took away the right entry/);
+    expect(bad.notes.join('\n')).toMatch(/GONE after a reload/);
+    expect(bad.problems.join('\n')).toMatch(/takes away ANOTHER entry/);
+  }, 90_000);
 });
 
 describe('scriptPages', () => {

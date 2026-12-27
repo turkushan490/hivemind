@@ -122,3 +122,14 @@ it('a call without its last bracket, or with loose quotes in the file, is mended
   expect(args('{"name":"write_file","arguments":{"content":"<p id="k">x</p>","path":"b.html"}}')).toEqual({ content: '<p id="k">x</p>', path: 'b.html' });
   expect(mendCall('{"name":"write_file","arguments":{"path":"b.html","content":"<p>half')).toBeUndefined();
 });
+
+it('the parts of a long page that hold the question are found', async () => {
+  const { passagesFor, readBest } = await import('../src/agent/searchRead.js');
+  const filler = 'The race was held in the rain and the crowd went home late that evening. '.repeat(200);
+  const page = `${filler}\nWorld Drivers Championship standings\n1 Kimi Antonelli 442 points\n2 Max Verstappen 341 points\n${filler}`;
+  const q = 'who won the drivers championship 2026 final standings points';
+  expect(passagesFor(page, q)).toContain('Antonelli 442');
+  expect(passagesFor(page, q).length).toBeLessThan(2000);
+  const r = await readBest(q, [{ title: 'a', url: 'https://a.x/1' }, { title: 'b', url: 'https://b.x/2' }], new AbortController().signal, 3, async (u) => (u.includes('a.x') ? undefined : { url: u, title: 'B', text: page }));
+  expect(r).toMatch(/^## B\nhttps:\/\/b\.x\/2\n[\s\S]*Antonelli 442/);
+});

@@ -182,6 +182,8 @@ export function unbackedFacts(raw: string, pages: string, opts: { sums?: boolean
   for (const f of facts.slice(0, 10)) {
     const fact = String(f.fact ?? '').trim();
     if (!fact) continue;
+    // R259: "the points were not found" is honest, not a claim to prove.
+    if (/\b(?:not|n't|niet|geen|no page|nothing)\b[^.]{0,40}\b(?:found|shown?|stated?|listed?|confirm\w*|given|gevonden|vermeld|bevestigd)\b/i.test(fact)) continue;
     // A sum or a count needs no page: with sums in the question only facts about a name are held against the pages.
     if (opts.sums && !/[^\s.:!?("']\s+["'(]?\p{Lu}[\p{L}]/u.test(fact)) continue;
     const quote = flat(String(f.quote ?? ''));

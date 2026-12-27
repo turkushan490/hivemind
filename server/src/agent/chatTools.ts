@@ -14,6 +14,7 @@ import { workflowTools } from './workflowTools.js';
 import { createProject, findProject, listProjects, projectTree, readProjectFile, readProjectText, recordChanges, siteUrl, writeProjectFile } from '../services/projects.js';
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
 import { moreTools } from './moreTools.js';
+import { readBest, rememberHits } from './searchRead.js';
 import { candidateKey } from './loraDownload.js';
 import { candidateText, downloadAsked, offerButtons, offerQuestion, parseLoraLink, pickCandidate, rememberCandidates } from './loraFind.js';
 import { skillTools } from './skillTools.js';
@@ -556,7 +557,7 @@ export function chatTools(o: {
     tools.push({
       def: fn(
         'search_web',
-        'Search the open web and get back a list of results (title, link, short snippet). Use it to look things up, check facts, and find reference pages or images online before you write or make pictures. Say what you searched for.',
+        'Search the open web: a list of results (title, link, short snippet) and what the best pages say about it. Use it to look things up, check facts, and find reference pages or images online before you write or make pictures. Say what you searched for.',
         { query: { type: 'string', description: 'What to search for' } },
         ['query'],
       ),
@@ -569,7 +570,9 @@ export function chatTools(o: {
           .slice(0, 8)
           .map((h, i) => `${i + 1}. ${h.title}\n   ${h.url}${h.snippet ? `\n   ${h.snippet}` : ''}`)
           .join('\n');
-        return { text: `Web results for "${query}":\n${text}` };
+        rememberHits(chat.id, hits.map((h) => h.url));
+        const read = process.env.VITEST || /\b(?:lora|checkpoint|civitai|safetensors)\b/i.test(query) ? '' : await readBest(query, hits, signal).catch(() => '');
+        return { text: `Web results for "${query}":\n${text}${read ? `\n\nWHAT THE BEST PAGES SAY (read just now; more of a page: fetch_page with its address and "find"):\n${read}` : ''}` };
       },
     });
     // R175: the browser the agent uses by itself (open_pages, use_page, page_screenshot), whenever the web tools are.

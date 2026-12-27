@@ -7486,7 +7486,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           let bad: string[] = [];
           try {
             const pages = toolSaid.length > 14_000 ? (partsWith(toolSaid, `${workText.slice(0, 300)} ${stepText.slice(0, 1500)}`, 12) ?? toolSaid.slice(-14_000)) : toolSaid;
-            bad = unbackedFacts(await collect(deps, ownerId, model, { model, json: FACTS_SCHEMA, think: false, temperature: 0, maxTokens: 900, numCtx, messages: [{ role: 'system', content: FACT_CHECK_SYSTEM }, { role: 'user', content: `QUESTION: ${workText.slice(0, 1200)}\n\nANSWER:\n${stepText.slice(0, 4000)}\n\nPAGES:\n${pages}` }] }, AbortSignal.any([signal, AbortSignal.timeout(60_000)])), toolSaid, { sums: !!plan.exact, chat: [...turnHistory.filter((m) => m.role !== 'assistant').map((m) => m.text), earlierNote].flatMap((t) => t.split(/\n+/)) });
+            bad = unbackedFacts(await collect(deps, ownerId, model, { model, json: FACTS_SCHEMA, think: false, temperature: 0, maxTokens: 900, numCtx, messages: [{ role: 'system', content: FACT_CHECK_SYSTEM }, { role: 'user', content: `QUESTION: ${workText.slice(0, 1200)}\n\nANSWER:\n${stepText.slice(0, 4000)}\n\nPAGES:\n${pages}` }] }, AbortSignal.any([signal, AbortSignal.timeout(60_000)])), toolSaid, { sums: !!plan.exact || /\b(?:how many|hoeveel|count|tel)\b/i.test(workText), chat: [...turnHistory.filter((m) => m.role !== 'assistant').map((m) => m.text), earlierNote].flatMap((t) => t.split(/\n+/)) });
           } catch {
             if (signal.aborted) throw new Error('stopped');
           }

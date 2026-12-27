@@ -8,6 +8,7 @@ import type { User } from '../api/auth.js';
 import { readOwnFile } from '../services/files.js';
 import { isOutside, isTextPath, projectTree, readProjectFile, readProjectText } from '../services/projects.js';
 import type { AgentTool, ChatPicture } from './chatAgent.js';
+import { foundPages } from './searchRead.js';
 import { listChatFolder } from '../services/chatFolder.js';
 
 type ProjectRow = { id: string; name: string };
@@ -192,7 +193,7 @@ export function moreTools(o: {
         }
         // R239: "403" told the AI nothing; it tried the same site again and again.
         if (r.status === 401 || r.status === 403 || r.status === 429) throw new Error(`${url.host} does not let programs read it (HTTP ${r.status}). Do not try this site again: read another site from the search results, or use what the search results themselves say.`);
-        if (r.status === 404 || r.status === 410) throw new Error(`This page does not exist (HTTP ${r.status}). Never guess an address: use one from the search results.`);
+        if (r.status === 404 || r.status === 410) throw new Error(`This page does not exist (HTTP ${r.status}). Never guess an address: use one from the search results.${foundPages(o.chatId)}`);
         if (r.status >= 400) throw new Error(`The page answered HTTP ${r.status}`);
         if (!/text|html|json|xml/i.test(r.type) && r.type) throw new Error(`Not a text page (${r.type})`);
         const { title, text } = /html/i.test(r.type) || /<html|<body/i.test(r.body) ? pageText(r.body) : { title: '', text: r.body };

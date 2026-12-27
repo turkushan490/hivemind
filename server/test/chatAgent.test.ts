@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat, ChatAttachment, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivemind/shared';
 import type { ChatRequest, StreamChunk } from '../src/providers/types.js';
-import { intentsOf, intentNote, creativeAsk, gpuChoice, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, contextFor, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, onlyComplexity, needsHardWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, isCodingTask, maxLevel, strongerModel, claimsUntakenAction, COMPACT_THRESHOLD, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { intentsOf, intentNote, creativeAsk, gpuChoice, planLine, progressLine, stuckChoices, agentHistory, promisesMoreWork, buttonText, confirmedTasks, guardJobWrites, jobGroups, looksDictated, taskFiles, falseFileClaims, guardCreature, verdictText, imageModelList, NO_TOOLS, contextFor, parseVerdict, pictureStyle, stripToolNote, chatAgentTurn, compactSteps, foldSystem, countIn, heuristicPlan, picturesForWork, onlyComplexity, needsHardWork, continueFrom, picturesMadeIn, saysNoPictures, ticking, type AgentTool, promptBlocks, resolvePromptVars, ThinkSplitter, isCodingTask, maxLevel, strongerModel, claimsUntakenAction, type ChatAgentDeps, type LoopChecker, type ProgressStore, type TurnContext, type TurnProgress } from '../src/agent/chatAgent.js';
+import { HISTORY_FLOOR } from '../src/agent/longChat.js';
 import { NO_TOOLS_INFO } from '../src/agent/noTools.js';
 import { TodoList } from '../src/agent/todo.js';
 import { RESTART_STOP, turnUnfinished } from '@hivemind/shared';
@@ -2111,7 +2112,7 @@ describe('chat agent — the four coupled fixes (right model, escalate, real com
     // The assembled answer prompt is well under the threshold (not the ~36k tokens the raw history would be).
     const answerReq = reqs.find((r) => isAnswer(r, 'p/normal'))!.req;
     const estTokens = answerReq.messages.reduce((n, mm) => n + String(mm.content).length, 0) / 4;
-    expect(estTokens).toBeLessThan(COMPACT_THRESHOLD);
+    expect(estTokens).toBeLessThan(HISTORY_FLOOR);
   });
 });
 

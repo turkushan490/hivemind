@@ -44,7 +44,7 @@ export interface NodeInput {
 export interface NodeServices {
   search?(query: string, opts: { source?: SearchSource; count?: number }): Promise<{ title: string; url: string; text: string }[]>;
   /** The readable text of a public web page (Web search → read the pages found). */
-  readPage?(url: string, maxChars?: number): Promise<string>;
+  readPage?(url: string, maxChars?: number, find?: string): Promise<string>;
   memory?: {
     recall(key: string, limit: number): { text: string; at: string }[];
     save(key: string, text: string): void;

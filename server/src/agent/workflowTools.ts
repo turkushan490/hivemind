@@ -426,6 +426,7 @@ export function workflowTools(
           run: { type: 'boolean', description: 'false = only save it' },
           new: { type: 'boolean', description: 'true = none of the saved ones fits: make a new one' },
           look_up: { type: 'boolean', description: 'true = look up the same facts on the web for every item (a ready, tested workflow; "task" = what to find for one item)' },
+          search: { type: 'string', description: 'With look_up: the search words that go behind each item, 2 to 7 words ("newest stable version release date")' },
         },
         ['task'],
       ),
@@ -453,7 +454,7 @@ export function workflowTools(
           : '';
         // R237: a look-up over a list is always the same workflow: made by code, so it can not come out wrong.
         let d: WorkflowDesign = lookUp
-          ? { id: 'lookup', name: 'Look up', reply: `Looks up on the web for every item: ${task.slice(0, 200)}`, graph: lookupGraph(task, lookUp), ok: true, note: 'validated' }
+          ? { id: 'lookup', name: 'Look up', reply: `Looks up on the web for every item: ${task.slice(0, 200)}`, graph: lookupGraph(task, lookUp, typeof a.search === 'string' ? a.search : undefined), ok: true, note: 'validated' }
           : await design({ ownerId: user.id, modelId: model, message: `${task}${listNote}`, signal });
         if (!d.graph) return { text: `Could not build a workflow: ${d.reply}`, failed: true };
         let graph = d.graph as CanvasGraph;

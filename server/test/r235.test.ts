@@ -95,3 +95,10 @@ it('reads the page itself, finds the part asked for, and knows the search feed',
   expect(partsWith(`${'x '.repeat(3000)} the release date is 10 November 2026 ${'y '.repeat(3000)}`, 'release date')).toContain('10 November 2026');
   expect(parseFeed('<rss><title>q</title><item><title>A &amp; B</title><link>https://a.example/x</link><description>hi</description></item></rss>')).toEqual([{ title: 'A & B', url: 'https://a.example/x', text: 'hi' }]);
 });
+
+it('the look-up needs no model for its search words when they were given', () => {
+  const m = { providerId: 'p', model: 'm' } as never;
+  const words = (g: { nodes: unknown[] }) => (g.nodes as { id: string; type: string; config: { prompt?: string; raw?: boolean } }[]).find((n) => n.id === 'words')!;
+  expect(words(lookupGraph('price', m)).type).toBe('llm');
+  expect(words(lookupGraph('price', m, 'price {item} euro'))).toMatchObject({ type: 'template', config: { raw: true, prompt: '{{inputs}} price euro' } });
+});

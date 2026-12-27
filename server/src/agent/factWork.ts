@@ -142,12 +142,13 @@ export const calculateTool = (): AgentTool => ({
 export const LOOKUP_MIN = 4;
 
 /** The workflow: every item is searched on the web, its pages are read, and only what they say is written down. */
-export function lookupGraph(task: string, model: ModelRef): CanvasGraph {
+export function lookupGraph(task: string, model: ModelRef, search?: string): CanvasGraph {
   const what = task.replace(/\{\{|\}\}/g, '').trim();
   const nodes = [
     { id: 'list', type: 'input', label: 'The list', config: {} },
     { id: 'each', type: 'foreach', label: 'For each', config: { maxItems: 30 } },
-    { id: 'words', type: 'llm', label: 'Search words', config: { model, think: false, temperature: 0, maxTokens: 60, system: 'You write ONE web search query. Reply with only the query: 3 to 10 words, no quotes.', prompt: `The thing: {{inputs}}\nWhat must be found: ${what}\nToday: {{now}}` } },
+    // The search words are the same for every item when the chat model gave them: no model call per item for that.
+    search?.trim() ? { id: 'words', type: 'template', label: 'Search words', config: { raw: true, prompt: `{{inputs}} ${search.replace(/\{\{|\}\}|\{?\bitem\b\}?/gi, '').replace(/\s+/g, ' ').trim().slice(0, 120)}` } } : { id: 'words', type: 'llm', label: 'Search words', config: { model, think: false, temperature: 0, maxTokens: 60, system: 'You write ONE web search query. Reply with only the query: 3 to 10 words, no quotes.', prompt: `The thing: {{inputs}}\nWhat must be found: ${what}\nToday: {{now}}` } },
     { id: 'search', type: 'deepSearch', label: 'Search and read', config: { model, source: 'duckduckgo', pageBatch: 4, maxPages: 4, maxRounds: 1 } },
     {
       id: 'facts',

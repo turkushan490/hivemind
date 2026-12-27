@@ -110,9 +110,9 @@ const DEEP_SEARCH: NodeDefinition = {
         for (const r of fresh) seen.add(r.url);
         const read = await Promise.all(
           fresh.map(async (r) => {
-            const text = await readPage(r.url, SITE_CHARS).catch(() => '');
+            const text = await readPage(r.url, SITE_CHARS, query).catch(() => '');
             // A page that can't be read still counts with its search snippet.
-            return { url: r.url, title: r.title, query, text: text || r.text } satisfies Site;
+            return { url: r.url, title: r.title, query, text: text && r.text && !text.includes(r.text.slice(0, 60)) ? `${r.text}\n${text}` : text || r.text } satisfies Site;
           }),
         );
         sites.push(...read.filter((s) => s.text.trim()));

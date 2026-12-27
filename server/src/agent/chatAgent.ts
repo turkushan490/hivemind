@@ -575,7 +575,7 @@ export function workNote(plan: Pick<Plan, 'exact' | 'items' | 'intents'>): strin
   if (plan.intents?.includes('search'))
     lines.push('Your memory is old: names, numbers, dates, versions and links come only from what your tools show this turn. When the question itself is wrong (something that never happened), say so. What you can not find: say "not found", never guess. Copy links exactly from the results.');
   if ((plan.items?.length ?? 0) >= LOOKUP_MIN && plan.intents?.includes('search'))
-    lines.push(`The same look-up is wanted for ${plan.items!.length} things: call make_workflow ONCE with look_up: true, "task" = what to find for one of them, and "items" = ${JSON.stringify(plan.items)}. It searches every one, the user sees it run in the chat, and you get all results back. Then write the answer from those results.`);
+    lines.push(`The same look-up is wanted for ${plan.items!.length} things: call make_workflow ONCE with look_up: true, "task" = what to find for one of them, "search" = the search words behind each one (2 to 7 words), and "items" = ${JSON.stringify(plan.items)}. It searches every one, the user sees it run in the chat, and you get all results back. Then write the answer from those results.`);
   return lines.join(' ');
 }
 
@@ -6321,6 +6321,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let linkNudges = 0;
       // R239: on a look-up or a sum, what it writes between two searches is a draft: the answer held the same lists 3 times.
       let draft = '';
+      let looks = 0;
+      const LOOKS_ENOUGH = plan.level === 'easy' ? 4 : 8;
       const draftsOut = !input.job && !!(plan.exact || plan.intents?.includes('search')) && !BUILDS_NEW.test(workText);
       let toolSaid = '';
       const didLookUp = () => LOOKED_UP.some((n) => ranOk.get(n));
@@ -7620,6 +7622,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             }
           }
           deps.onTool?.({ name: j.c.name, args: j.args, ran: j.fixed === undefined, ok: j.fixed === undefined && !!outcomeOk, result });
+          // R239: a plain question went on searching for a race that never happened, 9 searches long.
+          if (draftsOut && SEARCH_TOOLS.has(j.c.name) && ++looks >= LOOKS_ENOUGH && (plan.items?.length ?? 0) < 2)
+            result = `${result.slice(0, 7600)}\n\n(That was look-up ${looks}. Write the answer now from what you found. What did not show up in any of them: say plainly that you found nothing about it, or that it did not happen.)`;
           convo.push({ role: 'tool', content: result.slice(0, 8000), toolCallId: j.c.id, toolName: j.c.name });
         }
         yield* drain();

@@ -1,3 +1,4 @@
+import { pageText, partsWith } from './pageText.js';
 import type { SearchSettings, SearchSource } from '@hivemind/shared';
 import { decrypt, encrypt } from '../crypto.js';
 import { getSetting, setSetting } from '../db/index.js';
@@ -204,13 +205,13 @@ export function parseDuckDuckGo(html: string): SearchResult[] {
  * The readable text of a web page (scripts, styles and tags taken out), at most maxChars. Only public addresses:
  * a search result can't make HiveMind read something in the local network.
  */
-export async function readPage(url: string, maxChars = 6000): Promise<string> {
+export async function readPage(url: string, maxChars = 6000, find?: string): Promise<string> {
   // Redirects are followed by hand, so each hop is checked too (a public page can't redirect into the LAN).
   let next = url;
   let res: Response | undefined;
   for (let hop = 0; hop < 5; hop++) {
     const u = await checkUrl(next, 'That page', { noPrivate: true });
-    res = await fetch(u, { headers: { 'user-agent': BROWSER_UA, accept: 'text/html,text/plain;q=0.9' }, redirect: 'manual', signal: AbortSignal.timeout(15_000) });
+    res = await fetch(u, { headers: { 'user-agent': BROWSER_UA, accept: 'text/html,text/plain;q=0.9' }, redirect: 'manual', signal: AbortSignal.timeout(10_000) });
     const to = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
     if (!to) break;
     next = new URL(to, u).toString();
@@ -221,18 +222,14 @@ export async function readPage(url: string, maxChars = 6000): Promise<string> {
   const type = res.headers.get('content-type') ?? '';
   if (!/text\/|json|xml/.test(type)) throw new Error(`not a text page (${type.split(';')[0]})`);
   const body = (await readCapped(res, 3_000_000, 'That page')).toString('utf8');
-  const text = /html/.test(type)
-    ? entities(body
-        .replace(/<(script|style|noscript|svg|nav|footer|header)[\s\S]*?<\/\1>/gi, ' ')
-        .replace(/<(br|p|div|li|h[1-6]|pre|tr)[^>]*>/gi, '\n')
-        .replace(/<[^>]+>/g, ''))
-    : body;
-  return text
+  const text = (/html/.test(type) ? entities(pageText(body).text) : body)
     .split('\n')
     .map((l) => l.replace(/\s+/g, ' ').trim())
     .filter(Boolean)
-    .join('\n')
-    .slice(0, maxChars);
+    .join('\n');
+  // A long page: its start and the parts with the words looked for, not only the first screen.
+  const parts = find && text.length > maxChars ? partsWith(text, find, Math.max(1, Math.floor((maxChars * 0.75) / 1050))) : undefined;
+  return (parts ? `${text.slice(0, Math.floor(maxChars * 0.25))}\n${parts}` : text).slice(0, maxChars);
 }
 
 async function brave(q: string, count: number, key: string): Promise<SearchResult[]> {

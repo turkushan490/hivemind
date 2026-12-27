@@ -304,6 +304,8 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
   const missed = mainsSaid(asked).filter((m) => !defs.has(m.name) && ![...defs.values()].some((d) => new RegExp(String.raw`(?<![\p{L}])${m.noun}(?![\p{L}])`, 'iu').test(d)));
   for (const m of missed) defs.set(m.name, `\${${m.name}=${m.what}}`);
   // "a squirrel that is walking on the ice" is who and what at once: the walking belongs in the scene, when it stands there.
+  const ofUser = mainsSaid(asked).filter((m) => new RegExp(String.raw`(?<![\p{L}])${m.noun}(?![\p{L}])`, 'iu').test(defs.get(m.name) ?? ''));
+  const onWater = walksOnWater(asked);
   const told = parts.map((p) => p.split('\n').filter((l) => !isDef(l)).join(' ')).join(' ');
   const short = (d: string) =>
     d.replace(/\s+(?:that|who|which|die|dat)\s+(?:is|are)\s+(\p{L}{3,5})\p{L}*ing\b[^{}]*(?=\}$)/iu, (all: string, root: string) => (new RegExp(String.raw`(?<![\p{L}])${root}`, 'iu').test(told) ? '' : all));
@@ -314,7 +316,18 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
   const given = picturesGiven(asked, rules);
   const fixed = parts.map((raw) => {
     let part = raw.replace(DEF, (d: string) => short(d));
-    for (const m of missed) part = part.split('\n').map((l) => (isDef(l) ? l : l.replace(new RegExp(String.raw`(?<![\p{L}\d])(?:an?|the|een|de|het)\s+${m.noun}(?![\p{L}\d'’-])`, 'giu'), () => `\${${m.name}}`))).join('\n');
+    // Who the message calls main or main 2 always stands as ${main}: "a squirrel", "the squirrel", "and squirrel".
+    const marked = (l: string) => {
+      if (isDef(l)) return l;
+      let x = l;
+      for (const m of ofUser) x = x.replace(new RegExp(String.raw`(?<![\p{L}\d=]|=\s)(?:(?:an?|the|een|de|het)\s+|(?<=\b(?:and|with|to|towards?|meets?|sees?|en|met|naar)\s+))${m.noun}(?![\p{L}\d'’-])`, 'giu'), () => `\${${m.name}}`);
+      // "In <Picture 1> ${main} walks": the picture stands after the name (it comes back there below).
+      if (ofUser.length) x = x.replace(/^(\s*)in\s+<Picture \d+>,?\s+(?=\$\{)/i, '$1');
+      // "${main2} in <Picture 2> ${main} and ${main2} walk": a name in front with nothing it does.
+      if (ofUser.length) x = x.replace(/^(\s*)\$\{([^{}=]+)\}(?:\s+in\s+<Picture \d+>)?\s+(?=\$\{[^{}=]+\}(?:\s+in\s+<Picture \d+>)?\s+and\s+\$\{\2\})/i, '$1');
+      return onWater ? walks(x) : x;
+    };
+    part = part.split('\n').map(marked).join('\n');
     if (parts.length === 1) for (const m of [...missed].reverse()) if (part.includes(`\${${m.name}}`)) part = `${defs.get(m.name)}\n${part}`;
     // Defined on top and once more inside the scene: there it is only the name.
     const onTop = new Set(part.split('\n').filter(isDef).flatMap((l) => [...l.matchAll(DEF)].map((m) => bareName(m[1]))));
@@ -371,6 +384,15 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
   });
   return fixed.join(parts.length > 1 ? '\n\n---\n\n' : '');
 }
+
+/** R229: they walk on the water, and nobody swims. */
+const walksOnWater = (asked: string) => /\bwalk\w*\s+(?:on|over|across)\s+(?:the\s+)?water\b/i.test(asked) && !/\bsw[iau]m|\bdiv(?:e|ing)/i.test(asked);
+/** Small models have a water animal swim whatever was asked, also after a second look: the verb is put right by code. */
+const walks = (t: string) =>
+  t.replace(/\s+underwater\b/gi, '').replace(/\bsw(im(?:s|ming)?|am|um)\b/gi, (w) => {
+    const to = { swim: 'walk', swims: 'walks', swimming: 'walking', swam: 'walked', swum: 'walked' }[w.toLowerCase()] ?? w;
+    return /^S/.test(w) ? to[0].toUpperCase() + to.slice(1) : to;
+  });
 
 /** R229: who the message calls main, main 2, …: "main is a squirrel that …", "main 2 is an old bear". */
 function mainsSaid(asked: string): { name: string; what: string; noun: string }[] {
@@ -448,7 +470,7 @@ export function promptFaults(answer: string, o: { rules: string; asked: string; 
     if (wrong.length) out.push(`the user gave no picture ${wrong.join(', ')}: leave ${wrong.map((n) => `<Picture ${n}>`).join(', ')} out`);
   }
   // R229: what the user gave stays what it is.
-  if (/\bwalk\w*\s+(?:on|over|across)\s+(?:the\s+)?water\b/i.test(o.asked) && !/\bsw[iau]m|\bdiv(?:e|ing)/i.test(o.asked) && /\bsw[iau]m\w*|\bunderwater\b/i.test(answer)) out.push('who walks on the water never swims: write that they walk on the water, or stand on it');
+  if (walksOnWater(o.asked) && /\bsw[iau]m\w*|\bunderwater\b/i.test(answer)) out.push('who walks on the water never swims: write that they walk on the water, or stand on it');
   if (/\bstory\b|\bverhaal/i.test(o.asked) && !/\bshort\b|\bkort\b/i.test(o.asked) && all.length > 1)
     all.forEach((p, i) => {
       const scene = p.replace(/\$\{[^}]*=[^}]*\}/g, '').replace(/<[^>]*>/g, ' ');

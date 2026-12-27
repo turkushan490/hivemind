@@ -49,6 +49,16 @@ describe('R229: a small story of two who meet', () => {
     expect(f([p(long), p(long.replace('waves', 'smiles')), p(long.replace('waves', 'nods'))])).toBe('');
     expect(f([p(long), p('stops next to'), p(long.replace('walks on', 'swims in'))])).toMatch(/never swims.*prompt 2 is too thin|prompt 2 is too thin.*never swims/);
   });
+  it('code puts right what a small model repeats: swimming, a name without its mark, the picture in front', () => {
+    const d = '${main=a squirrel}\n${main2=a bear}\n\n';
+    const t = tidyPrompt(d + 'In <Picture 1> a squirrel walks on the water to the shore where a bear stands waiting. The squirrel waves.\n\n---\n\n' + d + 'In <Picture 2> ${main} in <Picture 1> reaches ${main2}.\n\n---\n\n' + d + '${main2} in <Picture 2> ${main} in <Picture 1> and bear swim side by side. They hold hands underwater as they laugh.', RULES, SEA, 3);
+    const scenes = t.split('---').map((x) => x.trim().split('\n').at(-1));
+    expect(scenes).toEqual([
+      '${main} in <Picture 1> walks on the water to the shore where ${main2} in <Picture 2> stands waiting. ${main} waves.',
+      '${main} in <Picture 1> reaches ${main2} in <Picture 2>.',
+      '${main} in <Picture 1> and ${main2} in <Picture 2> walk side by side. They hold hands as they laugh.',
+    ]);
+  });
   it('"use the image prompt skill" is a new prompt, "use that prompt" is not', () => {
     const o = { chat: true, rough: false, follows: false, intents: [], newPrompt: false };
     expect(sureOfPrompt('use the image prompt skill. main is a squirrel on the water, main 2 is a bear', o)).toBe(true);

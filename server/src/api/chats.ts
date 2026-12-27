@@ -794,7 +794,7 @@ export function chatRoutes(app: FastifyInstance) {
     }
   });
 
-  /** Start a chat from a preset. Body: {preset?, lock?, title?}. */
+  /** Start a chat (R218: always an agent; an old `preset` in the body is ignored). Body: {lock?, title?}. */
   app.post('/api/chats', { preHandler: requireUser }, async (req, reply) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;

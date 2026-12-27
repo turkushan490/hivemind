@@ -3,6 +3,7 @@
 import { takeKeysOut } from './vault.js';
 import { hasKeyBlock } from './vaultKeys.js';
 import type { Chat, ChatArtifact, ChatAttachment, ChatEvent, ChatLock, ChatTurnMessage } from '@hivemind/shared';
+import { AGENT_PRESET, CHAT_BEHAVIORS, CHAT_WORKS } from '@hivemind/shared';
 import { existsSync, unlinkSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { newId } from '../crypto.js';
@@ -13,9 +14,8 @@ import { removeChatFolder } from './chatFolder.js';
 const err = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
 export const chatNotFound = () => err(404, 'Chat not found');
 
-/** The presets a chat can start from until the preset registry (a parallel lane) lands. Unknown ones fall back to 'chat'. */
-export const CHAT_PRESETS = ['agent', 'prompt', 'picturePrompt', 'chat', 'skillMaker', 'builder'] as const;
-const ATTACHMENT_KINDS = new Set<ChatAttachment['kind']>(['skill', 'project', 'memory', 'model', 'workflow', 'file', 'mode']);
+const ATTACHMENT_KINDS = new Set<ChatAttachment['kind']>(['skill', 'project', 'memory', 'model', 'workflow', 'file', 'mode', 'behavior', 'work']);
+const BEHAVIORS = new Set(CHAT_BEHAVIORS.map((b) => b.id as string));
 const ARTIFACT_KINDS = new Set<ChatArtifact['kind']>(['workflow', 'file', 'image', 'skill']);
 
 /** A stored message is the shared contract message plus the event stream of the turn (so the page re-renders chips on reload). */
@@ -69,7 +69,8 @@ function rowToChat(r: ChatRow): Chat {
     id: r.id,
     title: r.title,
     lock: (r.lock === 'unlocked' ? 'unlocked' : 'locked') as ChatLock,
-    preset: r.preset,
+    // R218: every chat runs as the agent, whatever preset its row still says (the rows are not rewritten).
+    preset: AGENT_PRESET,
     attachments: parseList<ChatAttachment>(r.attachments),
     artifacts: parseList<ChatArtifact>(r.artifacts),
     ...(r.pinned ? { pinned: true } : {}),
@@ -111,14 +112,19 @@ function cleanLock(lock: unknown): ChatLock {
 
 function cleanAttachments(list: unknown): ChatAttachment[] {
   if (!Array.isArray(list)) throw err(400, 'attachments must be a list');
-  return list.slice(0, 50).map((a) => {
+  const out = list.slice(0, 50).map((a) => {
     const x = (a ?? {}) as Record<string, unknown>;
     if (!ATTACHMENT_KINDS.has(x.kind as ChatAttachment['kind'])) throw err(400, `Not an attachment kind: ${String(x.kind)}`);
     const id = String(x.id ?? '').trim();
     const name = String(x.name ?? '').trim();
     if (!id) throw err(400, 'An attachment needs an id');
+    // R218: a way of working ("/prompt", "/builder"…) and the behaviour must be ones the agent knows.
+    if (x.kind === 'work' && !CHAT_WORKS.some((w) => w.id === id)) throw err(400, `Not a way of working: ${id}. Use one of: ${CHAT_WORKS.map((w) => w.id).join(', ')}`);
+    if (x.kind === 'behavior' && !BEHAVIORS.has(id)) throw err(400, `Not a behaviour: ${id}`);
     return { kind: x.kind as ChatAttachment['kind'], id: id.slice(0, 200), name: (name || id).slice(0, 200) };
   });
+  // One way of working and one behaviour at a time: the last one wins.
+  return out.filter((a, i) => (a.kind !== 'work' && a.kind !== 'behavior') || !out.slice(i + 1).some((b) => b.kind === a.kind));
 }
 
 function cleanArtifact(a: unknown): ChatArtifact {
@@ -138,8 +144,8 @@ function cleanArtifact(a: unknown): ChatArtifact {
 
 export function createChat(ownerId: string, opts: { preset?: unknown; lock?: unknown; title?: unknown } = {}): Chat {
   const id = newId();
-  const presetIn = String(opts.preset ?? 'chat').trim();
-  const preset = (CHAT_PRESETS as readonly string[]).includes(presetIn) ? presetIn : 'chat';
+  // R218: every new chat is an agent; an old or missing preset in the request changes nothing.
+  const preset = AGENT_PRESET;
   const lock = cleanLock(opts.lock);
   const titleIn = opts.title === undefined || opts.title === null ? '' : String(opts.title).trim();
   const title = titleIn ? titleIn.slice(0, 120) : 'New chat';

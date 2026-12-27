@@ -65,7 +65,7 @@ export function buildChatExport(user: FileUser & { id: string }, chatId: string)
   };
 
   const out: string[] = [`# ${chat.title}`, ''];
-  out.push(`- Started: ${chat.createdAt} UTC`, `- Preset: ${chat.preset}`, `- Exported: ${new Date().toISOString()}`, '');
+  out.push(`- Started: ${chat.createdAt} UTC`, `- Exported: ${new Date().toISOString()}`, '');
 
   for (const m of messages) out.push(...messageMarkdown(m, place), '');
 

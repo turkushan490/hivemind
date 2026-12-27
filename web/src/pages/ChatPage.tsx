@@ -22,7 +22,8 @@ import { TalkView } from '../chat/talk/TalkView';
 import { useAutoRead, useReadAlong } from '../chat/talk/readAlong';
 import { answerSoFar } from '../chat/hivebotChatApi';
 import { fileUrl } from '../components/AnswerView';
-import { AttachMenu, KINDS, kindForSlash, MODE_SEARCH, ModelChooser, type AttachKind } from '../chat/AttachMenu';
+import { AttachMenu, KINDS, ModelChooser, type AttachKind } from '../chat/AttachMenu';
+import { leadingWays, slashAt, waysOn, withWay, type SlashWay } from '../chat/slashWords';
 import { TurnView } from '../chat/TurnView';
 import { GpuNotice } from '../chat/GpuAlert';
 import { UserMessage, type EditedMessage } from '../chat/UserMessage';
@@ -43,8 +44,6 @@ import {
   compactChat,
   listChats,
   patchChat,
-  presetOf,
-  PRESETS,
   restoreChat,
   retryTurn,
   continueTurn,
@@ -103,19 +102,7 @@ export async function picturesFrom(dt: DataTransfer): Promise<string[]> {
   return [];
 }
 
-/** "/skill sf" at the end of the message: which kind and what to search. */
-function slashAt(text: string): { start: number; kind?: AttachKind; search: string } | undefined {
-  const m = text.match(/(^|\s)\/([a-zA-Z]*)(?:\s([^/\n]*))?$/);
-  if (!m) return;
-  const word = m[2];
-  const k = kindForSlash(word);
-  if (word && !k) return;
-  // "/ultra", "/think": straight to that mode in the mode menu.
-  const modeWord = k?.kind === 'mode' && !'mode'.startsWith(word.toLowerCase()) ? (MODE_SEARCH[word.toLowerCase()] ?? word.toLowerCase()) : '';
-  return { start: (m.index ?? 0) + m[1].length, ...(k && { kind: k.kind }), search: modeWord || (m[3] ?? '').trimStart() };
-}
-
-const GLYPH: Record<string, string> = Object.fromEntries(KINDS.map((k) => [k.kind, k.glyph]));
+const GLYPH: Record<string, string> = { ...Object.fromEntries(KINDS.map((k) => [k.kind, k.glyph])), work: '🧭' };
 const isLink = (p: string) => p.startsWith('data:') || /^https?:/.test(p);
 
 /**
@@ -166,7 +153,6 @@ export function ChatPage({ active }: { active: boolean }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [fileChoice, setFileChoice] = useState(false);
   const [menu, setMenu] = useState<{ kind?: AttachKind; search: string; slashStart?: number } | null>(null);
-  const [newOpen, setNewOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<Chat | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   const [showLeft, setShowLeft] = useState(!phone);
@@ -212,7 +198,6 @@ export function ChatPage({ active }: { active: boolean }) {
   const stick = useRef(true);
   const box = useRef<HTMLTextAreaElement>(null);
   const menuKeys = useRef<((key: string) => boolean) | null>(null);
-  const newMenu = useRef<HTMLDivElement>(null);
   // R159: marks painted in the 3D view wait above the message box; the 3D view knows this chat's model versions.
   const marksDraft = useMarksDraft(current?.id);
   useEffect(() => {
@@ -221,14 +206,6 @@ export function ChatPage({ active }: { active: boolean }) {
   useEffect(() => {
     if (marksDraft) box.current?.focus();
   }, [marksDraft]);
-
-  // The "New chat" menu closes when you click anywhere else.
-  useEffect(() => {
-    if (!newOpen) return;
-    const off = (e: MouseEvent) => newMenu.current && !newMenu.current.contains(e.target as Node) && setNewOpen(false);
-    document.addEventListener('mousedown', off);
-    return () => document.removeEventListener('mousedown', off);
-  }, [newOpen]);
 
   // The page fills the window below the top bar; only the conversation scrolls.
   useLayoutEffect(() => {
@@ -408,10 +385,19 @@ export function ChatPage({ active }: { active: boolean }) {
     void openChat(id);
   };
 
-  const startChat = async (preset: string, lock: ChatLock) => {
-    setNewOpen(false);
+  /**
+   * R218: "New chat" is one click: every chat is an agent (the ways of working are "/" words). The lock follows the
+   * open chat, as before. An open chat that is still new and empty is just focused instead of making another one.
+   */
+  const newChat = async () => {
+    if (current && !messages.length && !live && !busy && !queue.length && !current.attachments.length && !pending.length && !pendingFiles.length) {
+      if (phone) setShowLeft(false);
+      box.current?.focus();
+      return;
+    }
+    const lock: ChatLock = current?.lock ?? 'locked';
     try {
-      const chat = await createChat(preset, lock);
+      const chat = await createChat(lock);
       await loadChats();
       leaveChat(chat.id);
       setCurrent(chat);
@@ -542,15 +528,33 @@ export function ChatPage({ active }: { active: boolean }) {
     };
   }, [current, stream]);
 
-  const sendNow = async (text: string, images: string[], files: File[] = [], marks?: Model3dMarks, spoken = false) => {
+  /** R218: turns on ways of working ("/plan", "/prompt"…) on a chat (a new agent chat when none is open yet). */
+  const applyWays = async (ways: SlashWay[]): Promise<Chat | undefined> => {
+    try {
+      let chat = current ?? (await createChat('locked'));
+      chat = await patchChat(chat.id, { attachments: ways.reduce(withWay, chat.attachments) });
+      setCurrent(chat);
+      setCurrentId(chat.id);
+      void loadChats();
+      return chat;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const sendNow = async (text: string, images: string[], files: File[] = [], marks?: Model3dMarks, spoken = false, ways: SlashWay[] = []) => {
     // A new message is fresh intent: clear any auto-continue block and budget.
     autoChain.current = 0;
     userStopped.current = false;
     cancelAuto();
     let chat = current;
+    if (ways.length) {
+      chat = (await applyWays(ways)) ?? null;
+      if (!chat) return;
+    }
     if (!chat) {
       try {
-        chat = await createChat('agent', 'locked');
+        chat = await createChat('locked');
         await loadChats();
         setCurrent(chat);
         setCurrentId(chat.id);
@@ -578,13 +582,24 @@ export function ChatPage({ active }: { active: boolean }) {
   };
 
   // Typing never stops: a message sent while an answer is running waits in line and goes out right after.
-  const send = (text: string) => {
+  const send = (typed: string) => {
+    // R218: "/plan make a website" turns Plan on and sends "make a website" (also "/deep /prompt …"). Only known words
+    // at the very start count; a path or an unknown "/word" stays in the text.
+    const { ways, rest: text } = leadingWays(typed);
     // R159: marks painted on a 3D model go with this message: their snapshot as its first picture, the default
     // sentence when nothing is typed. An edit of an older message (boxEdit) keeps the draft for the next message.
     const draft = boxEdit ? null : marksDraft;
     const q = text.trim() || (draft ? MARKS_DEFAULT_TEXT : '');
     const images = [...(draft ? [draft.snapshot] : []), ...pending.map((p) => p.src)];
     const files = pendingFiles.map((p) => p.file);
+    if (ways.length && !q && !images.length && !files.length) {
+      // Only "/plan": turn it on, nothing to send.
+      setInput('');
+      saveDraft(current?.id ?? '', '');
+      setMenu(null);
+      void applyWays(ways).then(() => box.current?.focus());
+      return;
+    }
     if (!q && !images.length && !files.length) return;
     if (draft) {
       setMarksDraft(null);
@@ -600,7 +615,7 @@ export function ChatPage({ active }: { active: boolean }) {
     const editing = boxEdit ? messages.find((m) => m.id === boxEdit) : undefined;
     setBoxEdit(null);
     if (editing) {
-      void saveEdit(editing, { text: q, images: [...(editing.images ?? []), ...images], files: (editing.meta?.files ?? []).filter((f) => f.path), newFiles: files });
+      void (ways.length ? applyWays(ways) : Promise.resolve()).then(() => saveEdit(editing, { text: q, images: [...(editing.images ?? []), ...images], files: (editing.meta?.files ?? []).filter((f) => f.path), newFiles: files }));
       return;
     }
     // R41: "stop" / "cancel" / "wait" while an answer runs is the Stop button, at once, not a message that waits in line
@@ -612,8 +627,8 @@ export function ChatPage({ active }: { active: boolean }) {
       return;
     }
     const marks = draft?.marks;
-    if (busy && current) void enqueue(current.id, q, images, files, marks);
-    else void sendNow(q, images, files, marks);
+    if (busy && current) void (ways.length ? applyWays(ways) : Promise.resolve()).then(() => enqueue(current.id, q, images, files, marks));
+    else void sendNow(q, images, files, marks, false, ways);
   };
   /** R68: a message while the answer runs waits in this chat's line on the server; it goes out when the answer ends. */
   const enqueue = async (chatId: string, text: string, images: string[], files: File[], marks?: Model3dMarks) => {
@@ -821,9 +836,28 @@ export function ChatPage({ active }: { active: boolean }) {
     if (!current) return;
     if (a.kind === 'mode' && a.id.startsWith('cmd:')) return void runCommand(a.id.slice(4));
     if (current.attachments.some((x) => x.kind === a.kind && x.id === a.id)) return;
-    // One model, one mode and one behaviour at a time: a new one replaces the old one.
-    const rest = a.kind === 'model' || a.kind === 'mode' || a.kind === 'behavior' ? current.attachments.filter((x) => x.kind !== a.kind) : current.attachments;
+    // One model, one mode, one behaviour and one way of working at a time: a new one replaces the old one.
+    const rest = a.kind === 'model' || a.kind === 'mode' || a.kind === 'behavior' || a.kind === 'work' ? current.attachments.filter((x) => x.kind !== a.kind) : current.attachments;
     void patchCurrent({ attachments: [...rest, a] });
+  };
+  /** R218: a way of working picked in the "/" menu: on for this chat; the text typed after "/plan " stays in the box. */
+  const pickWay = (way: SlashWay) => {
+    if (menu?.slashStart !== undefined) {
+      const before = input.slice(0, menu.slashStart).trimEnd();
+      const tail = input.slice(menu.slashStart).replace(/^\/[a-zA-Z-]*\s*/, '');
+      const next = [before, tail].filter(Boolean).join(' ');
+      setInput(next ? `${next}${tail ? '' : ' '}` : '');
+      saveDraft(current?.id ?? '', next);
+    }
+    setMenu(null);
+    box.current?.focus();
+    if (current) void patchCurrent({ attachments: withWay(current.attachments, way) });
+  };
+  /** A list picked in the main "/" menu while typing: its word goes into the box ("/skill "), which opens that list. */
+  const openSlashKind = (word: string) => {
+    if (menu?.slashStart === undefined) return;
+    onType(`${input.slice(0, menu.slashStart)}/${word} `);
+    box.current?.focus();
   };
   const removeAttachment = (a: ChatAttachment) => {
     if (current) void patchCurrent({ attachments: current.attachments.filter((x) => !(x.kind === a.kind && x.id === a.id)) });
@@ -979,21 +1013,10 @@ export function ChatPage({ active }: { active: boolean }) {
   const left = (
     <aside className={`${phone ? 'fixed inset-0 z-40 bg-[#0d1117] p-3 pb-[calc(4.5rem+env(safe-area-inset-bottom))]' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`}>
       <div className="flex items-center gap-2">
-        <div className="relative flex-1" ref={newMenu}>
-          <button className="btn w-full text-sm" onClick={() => setNewOpen((o) => !o)}>
+        <div className="flex-1">
+          <button className="btn min-h-10 w-full text-sm" onClick={() => void newChat()} data-testid="new-chat">
             ＋ New chat
           </button>
-          {newOpen && (
-            <div className="absolute left-0 top-full z-40 mt-1 w-64 rounded-lg border border-[#30363d] bg-[#161b22] p-1 shadow-xl">
-              {PRESETS.map((p) => (
-                <button key={p.id} onClick={() => startChat(p.id, current?.lock ?? 'locked')} className="block w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-[#21262d]">
-                  <span className="mr-1">{p.glyph}</span>
-                  <span className="text-slate-200">{p.label}</span>
-                  <span className="block text-xs text-slate-500">{p.hint}</span>
-                </button>
-              ))}
-            </div>
-          )}
         </div>
         {phone && (
           <button className="btn-ghost px-2 text-sm" onClick={() => setShowLeft(false)}>
@@ -1057,7 +1080,6 @@ export function ChatPage({ active }: { active: boolean }) {
               />
             )}
             <button className="min-w-0 flex-1 truncate text-left text-slate-200" onClick={() => !showTrash && openChat(c.id)} title={c.title}>
-              <span className="mr-1 text-xs">{presetOf(c.preset).glyph}</span>
               {c.pinned && !showTrash && <span className="mr-1">📌</span>}
               {c.lock === 'unlocked' && <span className="mr-1">🔓</span>}
               {c.title}
@@ -1331,9 +1353,8 @@ export function ChatPage({ active }: { active: boolean }) {
           {current ? (
             <>
               <button className={`min-w-0 truncate text-sm font-medium text-slate-100 hover:underline ${phone ? 'flex-1 text-left' : ''}`} onClick={rename} title="Rename">
-                {presetOf(current.preset).glyph} {current.title}
+                {current.title}
               </button>
-              <span className="shrink-0 rounded-full border border-[#30363d] px-2 py-0.5 text-xs text-slate-400">{presetOf(current.preset).label}</span>
               <div className={phone ? 'hm-phone-actions flex w-full items-center justify-end gap-2' : 'ml-auto flex shrink-0 items-center gap-2'}>
                 <button
                   // R65: the lock goes one way — an unlocked chat stays unlocked (what it holds is private), and unlocking
@@ -1385,20 +1406,18 @@ export function ChatPage({ active }: { active: boolean }) {
         <div ref={scroller} onScroll={onScroll} className="hm-convo min-h-0 flex-1 space-y-4 overflow-auto px-4 py-4">
           {current && messages.length === 0 && !live && (
             <div className="hm-empty mx-auto max-w-md py-16 text-center text-sm text-slate-500">
-              <div className="mb-2 text-3xl">{presetOf(current.preset).glyph}</div>
-              {presetOf(current.preset).hint}
-              <div className="mt-2 text-xs">Type “/” to attach a skill, project, memory note, file, workflow or model — it stays on this chat. Drop, paste or ＋ a picture or any file to add it.</div>
+              <div className="mb-2 text-3xl">🤖</div>
+              Ask for anything: the agent plans, uses tools and workflows, and checks its work.
+              <div className="mt-2 text-xs">Type “/” to pick a way of working (Plan, Deep thinking, Fast, Ultra, Prompt, Picture prompt, Skill maker, Builder) or to attach a skill, project, memory note, file, workflow or model — it stays on this chat. Drop, paste or ＋ a picture or any file to add it.</div>
             </div>
           )}
           {!current && (
             <div className="hm-empty mx-auto max-w-md py-16 text-center text-sm text-slate-400">
               <p className="mb-3">Start a chat — or just type below.</p>
               <div className="flex flex-wrap justify-center gap-2">
-                {PRESETS.map((p) => (
-                  <button key={p.id} onClick={() => startChat(p.id, 'locked')} className="rounded-full border border-[#30363d] px-3 py-1 text-sm hover:bg-[#161b22]" title={p.hint}>
-                    {p.glyph} {p.label}
-                  </button>
-                ))}
+                <button onClick={() => void newChat()} className="min-h-10 rounded-full border border-[#30363d] px-4 py-1 text-sm hover:bg-[#161b22]">
+                  ＋ New chat
+                </button>
               </div>
             </div>
           )}
@@ -1568,6 +1587,20 @@ export function ChatPage({ active }: { active: boolean }) {
               </span>
             </div>
           )}
+          {current && waysOn(current.attachments).length > 0 && (
+            // R218: the ways of working that are on ("/plan", "/deep", "/prompt"…): a chip each, ✕ takes it off.
+            <div className="mb-2 flex flex-wrap gap-1.5" data-testid="ways-on">
+              {waysOn(current.attachments).map(({ way, attachment }) => (
+                <span key={`${attachment.kind}:${attachment.id}`} className="flex max-w-full items-center gap-1.5 rounded-md border border-indigo-500/50 bg-indigo-600/10 py-1 pl-2 pr-1 text-xs text-slate-200" title={way.hint}>
+                  <span>{way.glyph}</span>
+                  <span className="min-w-0 truncate">{way.label}</span>
+                  <button type="button" className="h-6 w-6 shrink-0 rounded-full text-slate-400 hover:bg-red-700 hover:text-white" aria-label={`Turn off ${way.label}`} onClick={() => removeAttachment(attachment)}>
+                    ✕
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           {pending.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-2">
               {pending.map((p) => (
@@ -1661,6 +1694,8 @@ export function ChatPage({ active }: { active: boolean }) {
                   initialKind={menu.kind}
                   initialSearch={menu.search}
                   onPick={addAttachment}
+                  onWay={pickWay}
+                  {...(menu.slashStart !== undefined && { onSlashKind: openSlashKind })}
                   onClose={() => setMenu(null)}
                   {...(menu.slashStart !== undefined && { keys: menuKeys })}
                 />
@@ -1687,7 +1722,11 @@ export function ChatPage({ active }: { active: boolean }) {
               }}
               onKeyDown={(e) => {
                 const slash = menu?.slashStart !== undefined;
-                if (slash && ['ArrowUp', 'ArrowDown', 'Enter', 'Tab'].includes(e.key) && menuKeys.current?.(e.key)) {
+                // R218: "/plan make a website" + Enter: Plan on and the text sent, also with the "/" menu open.
+                if (slash && e.key === 'Enter' && !e.shiftKey && leadingWays(input).ways.length && leadingWays(input).rest.trim()) {
+                  e.preventDefault();
+                  send(input);
+                } else if (slash && ['ArrowUp', 'ArrowDown', 'Enter', 'Tab'].includes(e.key) && menuKeys.current?.(e.key)) {
                   e.preventDefault();
                 } else if (e.key === 'Enter' && !e.shiftKey && !slash) {
                   e.preventDefault();

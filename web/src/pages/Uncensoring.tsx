@@ -80,7 +80,7 @@ const billions = (n?: number) => (n ? `${(n / 1e9).toFixed(n < 10e9 ? 1 : 0)}B` 
 
 /** Open the Chat tab on a new chat with this model pinned. */
 async function openInChat(providerId: string, name: string) {
-  const chat = await createChat('chat', 'locked');
+  const chat = await createChat('locked');
   await patchChat(chat.id, { title: `Chat with ${name}`, attachments: [{ kind: 'model', id: `${providerId}/${name}`, name }] });
   try {
     localStorage.setItem('hm.chatv2.current', JSON.stringify(chat.id));

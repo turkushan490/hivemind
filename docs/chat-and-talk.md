@@ -10,6 +10,20 @@ The easiest way to use HiveMind is to **ask a saved workflow**, by typing or by 
 
 Viewers (a role for people who only use shared canvases) see only this screen.
 
+## New chat and the "/" menu
+
+Every chat is an agent: it plans, uses tools and workflows, and checks its work. **＋ New chat** makes one with one click (or tap). It is locked or unlocked like the chat you had open. If the open chat is still new and empty, it just jumps to that chat. Chats made earlier as "Chat", "Prompt writer", "Builder" and so on now run as the agent too, with all tools.
+
+Type **/** in the message box to see what you can pick:
+
+- **Ways of working:** **/plan** (writes a plan and waits for your OK), **/deep** (or /think), **/fast**, **/ultra**, **/prompt** (turns a rough idea into a clear prompt), **/picture-prompt** (or /picture: an image prompt from a photo or description), **/skill-maker** (drafts and tests a skill, saves after your OK) and **/builder** (builds and edits workflows). Each one shows as a chip above the message box; ✕ turns it off. Only one of Prompt, Picture prompt, Skill maker and Builder is on at a time, and it works together with Plan and a mode.
+- **Attach:** /skill, /project, /memory, /file, /workflow, /model. `/skill sfw` searches your skills.
+- **Commands:** /compact, /md, /zip.
+
+`/plan make a website` + Enter turns Plan on and sends *make a website*. This also works with the other words, and with two at once (`/deep /prompt a poem about rain`). A "/" inside a path or web address (`/usr/bin`, `https://…/plan`) or an unknown word is left as it is.
+
+API: `POST /api/chats` always makes an agent chat (a `preset` in the body is ignored). A way of working is a chat attachment `{kind: "work", id: "prompt" | "picturePrompt" | "skillMaker" | "builder"}`. Any other id gets a 400.
+
 ## Talk with your voice
 
 - **🎤** next to *Ask* (and on the canvas Question block): click, speak, click again. HiveMind writes down what you said and runs the canvas.

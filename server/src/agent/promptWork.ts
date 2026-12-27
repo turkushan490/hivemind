@@ -25,6 +25,7 @@ export function writerSystem(o: { skills: { name: string; text: string }[]; way?
     `You write prompts for a picture or video model. The user's newest message is the whole job.
 - What is in the prompt comes ONLY from the user: this message, and the prompt they are working on. Never add a person, name, look, colour, object, place or effect they did not give.
 - When the message holds a prompt, or changes one you wrote before, that prompt is the base: change exactly what they ask and keep every other word, name, number and mark as it is. A person, place or action they replace is gone everywhere in the prompt, with the words that belonged only to it.
+- A \${name} is always a person, an animal or a thing that takes part, never an action, a place or a time. The format shows two as an example: define exactly the ones the user gives, one or five. "from picture 1" is not part of a description: it becomes <Picture 1> after the name in the scene, if the format has that mark.
 - Follow what happens in the order they say it: who does it, from where to where, next to whom, who says what to whom.
 - Read past typing and dictation mistakes.
 - Hard line: never sexual content involving minors.
@@ -54,6 +55,12 @@ export function tidyPrompt(answer: string, rules: string): string {
   // <d>spoken<d>: a model that knows HTML closes it with </d>.
   if (/<d>/.test(rules) && !/<\/d>/.test(rules)) t = t.replace(/<\s*\/\s*d\s*>/gi, '<d>');
   if (/<Picture /.test(rules)) t = t.replace(/<\s*picture\s*#?\s*(\d+)\s*\/?>/gi, '<Picture $1>');
+  // Small models keep the skill's [ ]: a place still holding the skill's own words is empty and goes, around real content
+  // only the brackets go.
+  if (/\bbrackets\b/i.test(rules)) {
+    const holders = new Set([...rules.matchAll(/\[([^\]\n]+)\]/g)].map((m) => m[1].trim().toLowerCase()));
+    t = t.replace(/ ?\[([^\[\]\n]*)\]/g, (all: string, x: string) => (!x.trim() || holders.has(x.trim().toLowerCase()) ? '' : (all.startsWith(' ') ? ' ' : '') + x.trim()));
+  }
   return t.replace(/\n{3,}/g, '\n\n').trim();
 }
 
@@ -85,6 +92,7 @@ export function promptFaults(answer: string, o: { rules: string; asked: string; 
     if (wrong.length) out.push(`the user gave no picture ${wrong.join(', ')}: leave ${wrong.map((n) => `<Picture ${n}>`).join(', ')} out`);
   }
   if (/<d>/.test(like)) all.forEach((p) => (p.match(/<d>/g)?.length ?? 0) % 2 && out.push('every spoken line needs <d> directly before and directly after it'));
+  if (/<d>/.test(like) && all.some((p) => p.split('<d>').some((x, i, l) => i % 2 === 1 && i < l.length - 1 && !x.trim()))) out.push('nothing is said between two <d>: leave that spoken line out');
   return [...new Set(out)];
 }
 

@@ -32,11 +32,14 @@ describe('R222: the marks', () => {
   });
   it('wrapping goes, </d> becomes <d>, three prompts are three blocks', () => {
     expect(tidyPrompt(`Here is your prompt:\n\`\`\`\n${GOOD.replace(/<d>$/, '</d>')}\n\`\`\``, SINGLE.text)).toBe(GOOD);
+    // Brackets around real content come off, an empty place of the skill goes.
+    expect(tidyPrompt('${main=[a tall man]}\n${main} [action] sits [next to a tree] <d>[spoken words]<d>', SINGLE.text)).toBe('${main=a tall man}\n${main} sits next to a tree <d><d>');
     expect(promptsWanted(SINGLE.text)).toBeUndefined();
     expect(promptsWanted(TRIPLE.text)).toBe(3);
     const three = [GOOD, GOOD, GOOD].join('\n---\n');
     expect(promptFaults(three, { rules: TRIPLE.text, asked: '1 2' })).toEqual([]);
     expect(promptFaults(GOOD, { rules: TRIPLE.text, asked: '1 2' }).join()).toMatch(/exactly 3/);
+    expect(promptFaults(`${GOOD} <d><d>`, { rules: SINGLE.text, asked: '1 2' }).join()).toMatch(/nothing is said/);
     expect(promptBlocksOf(three, TRIPLE.text).match(/```prompt/g)).toHaveLength(3);
   });
 });

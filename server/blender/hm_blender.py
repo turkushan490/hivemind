@@ -96,6 +96,7 @@ COLOURS = {
 DEFAULT_COLOUR = (0.5, 0.56, 0.64)
 PARTS = []  # the names the script made, in order
 SAID_COLOUR = set()
+EATEN = {}  # parts that went into a join: (the part, its name, from, to, how light): a script often names them once more
 LIFTED = {}  # a mascot(): how far its thing went up onto the legs, where it stood, and the parts that were made before it
 OPTS = {'earlier': None}
 
@@ -768,6 +769,7 @@ def join(name, *parts):
     if not xs:
         raise ModelError('join(name, part, part, …) needs parts')
     lift_along(xs)
+    kept = {id(x): (x.name.split('.')[0], *bounds(x), lightness(x)) for x in xs}
     # Teeth, eyes and claws on a blended skin (thousands of faces): set on it, as in a blend.
     small = []
     if len(xs[0].data.polygons) > 8000:
@@ -783,6 +785,8 @@ def join(name, *parts):
     if small:
         set_on(xs[0], small)
     for x in xs[1:]:
+        if id(x) not in EATEN:
+            EATEN[id(x)] = (x, *kept[id(x)])
         drop(x)
     xs[0].name = str(name).replace(' ', '_')[:50]
     PARTS.append(xs[0].name)
@@ -2496,8 +2500,14 @@ corner_high = lambda vs: Vector([max(v[i] for v in vs) for i in range(3)])
 
 def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pose='down', arms=0.5, legs=0.32, thick=0.055, feet=0.3, hands=0.2, eyes=0.11, eye_color=None, pupil=None, line=None, smile=0.5, face=True):
     """A thing that came alive: thing (a part, or a list of parts, built standing on z = 0) gets a face, two arms with gloves and two legs with shoes, all joined."""
-    xs = [bake(x) for x in flat_list([thing])]
-    if face_on is not None:
+    given = thing if isinstance(thing, (list, tuple)) else [thing]
+    gone = [x for x in given if id(x) in EATEN]
+    if gone:
+        say(f'{", ".join(EATEN[id(x)][1] for x in gone)}: already joined into the thing, so not added twice')
+    xs = [bake(x) for x in flat_list([[x for x in given if id(x) not in EATEN]])]
+    # The face goes on the screen: also when that was joined into the thing before, or when face_on is the whole thing.
+    screen = EATEN[id(face_on)] if id(face_on) in EATEN else None
+    if face_on is not None and screen is None:
         front = bake(obj(face_on, 'mascot: face_on'))
         if front not in xs:
             xs.append(front)
@@ -2507,8 +2517,19 @@ def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pos
     main = max(xs, key=lambda o: math.prod(max(0.01, v) for v in bounds(o)[1] - bounds(o)[0]))
     if len(xs) > 1:
         attach(xs)
-    if face_on is None:
+    if face_on is None or screen:
         front = main
+    if front is main and not screen:
+        is_screen = lambda n: re.search(r'(^|_)(screen|display|crt|scherm|dial|face)(_|\d|$)', n.split('.')[0].lower())
+        own = [x for x in xs if x is not main and is_screen(x.name)]
+        a, b = bounds(main)
+        inside = [e for e in EATEN.values() if is_screen(e[1]) and all(e[2][i] >= a[i] - 5 and e[3][i] <= b[i] + 5 for i in (0, 2))]
+        if len(own) == 1:
+            front = own[0]
+            say(f'the face is on {front.name}')
+        elif not own and len(inside) == 1:
+            screen = inside[0]
+            say(f'the face is on {screen[1]}')
     share = lambda v, what, a, b: max(a, min(b, num(v, what)))
     lo, hi = bounds(main)
     size = hi - lo
@@ -2560,9 +2581,10 @@ def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pos
         bones += [(f'{side}_arm', 'chest', p + (e - p) * 0.08, e, r), (f'{side}_forearm', f'{side}_arm', e, h - d * g * 0.5, r), (f'{side}_hand', f'{side}_forearm', h - d * g * 0.5, h + d * g * 0.9, g * 0.9)]
     # The face: raised, on the front of face_on. White on a dark front, dark on a light one.
     if face:
-        a, b = bounds(front)
+        up = Vector((0, 0, leg - low))
+        a, b = (screen[2] + up, screen[3] + up) if screen else bounds(front)
         fw, fh, c = b.x - a.x, b.z - a.z, (a + b) / 2
-        dark = lightness(front) < 0.35
+        dark = (screen[4] if screen else lightness(front)) < 0.35
         TREES.clear()
         at = lambda x, z: skin_point(front, Vector((x, c.y, z)), Vector((0, -1, 0)))[0]
         k = share(eyes, 'eyes', 0.03, 0.3) * min(fw, fh)

@@ -74,9 +74,21 @@ const own = () => ` data-hm="${cur.mark}"`;
 /** A fenced block is closed when its raw text ends with a fence line (an indented block is always whole). */
 const isClosed = (t: Tokens.Code) => t.codeBlockStyle === 'indented' || /(?:^|\n)[ \t]*(?:`{3,}|~{3,})[ \t]*$/.test(t.raw.replace(/\s+$/, ''));
 
+/**
+ * R222: "<d>" and other words between < > that are no HTML ("<lora:x>", "<speaker>") are text the user wants to read and
+ * copy: the sanitiser threw them away without a word, so a prompt lost its marks on the screen.
+ */
+const REAL_TAG = new Set(
+  ('a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption center cite code col colgroup data datalist dd del details dfn dialog div dl dt em embed fieldset figcaption figure font footer form frame frameset g circle ellipse line path polygon polyline rect svg defs lineargradient radialgradient stop text tspan use symbol mask clippath filter marker pattern title desc h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe img input ins kbd label legend li link main map mark math menu meta meter nav noscript object ol optgroup option output p param picture pre progress q rp rt ruby s samp script search section select slot small source span strike strong style sub summary sup table tbody td template textarea tfoot th thead time tr track tt u ul var video wbr').split(' '),
+);
+export const keepOddTags = (html: string) => html.replace(/<\/?([a-z][\w:-]*)\b[^<>]*>/gi, (t, name: string) => (REAL_TAG.has(name.toLowerCase()) ? t : esc(t)));
+
 const md = new Marked({ gfm: true, breaks: true });
 md.use({
   renderer: {
+    html(token) {
+      return keepOddTags(token.text);
+    },
     code(token) {
       const lang = cleanLang(token.lang);
       const closed = isClosed(token);

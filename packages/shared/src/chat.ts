@@ -103,6 +103,8 @@ export interface ChatTurnMessage {
     askedFiles?: string[][];
     workflows?: { id: string; name: string }[];
     verified?: boolean;
+    /** R222: the answer is a prompt written for the user (nothing in it is a fact about them to remember). */
+    wrotePrompt?: boolean;
     /** How the answer went: tokens out, seconds, tokens per second. */
     stats?: ChatStats;
     /** The turn broke off: what went wrong (the partial answer is kept in text). */

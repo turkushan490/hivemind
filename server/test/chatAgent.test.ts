@@ -367,14 +367,14 @@ describe('chat agent — conversation, skills and checking', () => {
   });
   it('puts attached skills in the system prompt as rules', async () => {
     const m = fakeModels({ answers: ['${main=man} waves'] });
-    await turn('make a prompt', deps({ stream: m.stream, context: async () => SKILL }));
+    await turn('write a greeting', deps({ stream: m.stream, context: async () => SKILL }));
     const sys = String(m.reqs.find((r) => isAnswer(r, 'p/normal'))!.req.messages[0].content);
     expect(sys).toContain('They are RULES');
     expect(sys).toContain('<skill name="sfw">');
   });
   it('a broken skill rule: says why, writes it again with the feedback, then passes', async () => {
     const m = fakeModels({ answers: ['a man waves', '${main=man} waves, ${main} smiles'], verify: ['{"ok":false,"problems":["Does not start with ${main=...}"]}', '{"ok":true,"problems":[]}'] });
-    const evs = await turn('make a prompt', deps({ stream: m.stream, context: async () => SKILL }));
+    const evs = await turn('write a greeting', deps({ stream: m.stream, context: async () => SKILL }));
     expect(evs.filter((e) => e.type === 'redo')).toHaveLength(1);
     const retry = m.reqs.filter((r) => isAnswer(r, 'p/normal'))[1].req;
     expect(String(retry.messages.at(-1)!.content)).toContain('Does not start with ${main=...}');
@@ -383,7 +383,7 @@ describe('chat agent — conversation, skills and checking', () => {
   });
   it('stops after 3 tries and says what is still wrong', async () => {
     const m = fakeModels({ answers: ['bad'], verify: ['{"ok":false,"problems":["still wrong"]}'] });
-    const evs = await turn('make a prompt', deps({ stream: m.stream, context: async () => SKILL }));
+    const evs = await turn('write a greeting', deps({ stream: m.stream, context: async () => SKILL }));
     expect(m.reqs.filter((r) => isAnswer(r, 'p/normal'))).toHaveLength(3);
     expect(evs.filter((e) => e.type === 'verify').at(-1)).toMatchObject({ ok: false });
     expect(done(evs).message.meta?.verified).toBe(false);
@@ -2043,7 +2043,7 @@ describe('chat agent — the four coupled fixes (right model, escalate, real com
     expect(strongerModel(SETTINGS, 'locked', 'p/normal')).toBe('p/hard');
     expect(strongerModel(SETTINGS, 'locked', 'p/hard')).toBeUndefined();
     const m = fakeModels({ answers: ['bad'], verify: ['{"ok":false,"problems":["still wrong"]}'] });
-    const evs = await turn('make a prompt', deps({ stream: m.stream, context: async () => SKILL }));
+    const evs = await turn('write a greeting', deps({ stream: m.stream, context: async () => SKILL }));
     expect(models(evs)).toEqual(['p/normal', 'p/hard']); // escalated exactly once
     expect(notes(evs).some((n) => /retrying on the stronger model hard/.test(n))).toBe(true);
     expect(done(evs).message.meta?.model).toBe('p/hard');

@@ -259,6 +259,8 @@ export interface ChatAgentDeps {
   tagged?(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]>;
   /** R120/R126: another model for this work than the one from Settings: a better Model test, or the user's own ratings (Auto only). */
   benchPick?(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string): Promise<{ model: string; why: string } | undefined>;
+  /** R258: the Model test's code score of a model (undefined: not tested well enough). */
+  codeScore?(modelId: string): number | undefined;
   /** Opens a HiveMind path ("/api/projects/site/<id>/") on HiveMind itself and gives the HTTP status (link check). */
   checkUrl?(path: string): Promise<number>;
   /** R40: load the chat model again (GPU free again after the picture checks) so the next step does not wait for it. */
@@ -3574,6 +3576,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       autoLevel = 'easy';
       plan = { ...plan, why: `${plan.intents?.includes('memory') ? 'a memory note' : plan.intents?.includes('list') ? 'a list' : 'a plain answer'} — the easy level is enough (planner: ${plan.why})` };
     }
+    // R257: "two changes: amounts in euro, the bar green" after a site was made: the 4B got it, broke the edit and said it
+    // was done. Whatever follows files this chat just wrote is for the model that can write them.
+    if (mode === 'auto' && !input.job && autoLevel === 'easy' && !writes && ((lastAssistant as { events?: ChatEvent[] } | undefined)?.events ?? []).some((e) => e.type === 'tool' && /^(?:Writing|Changing|Adding to) \S+\.(?:html?|css|m?[jt]sx?|py|json|php|sh|ps1|bat)\b/i.test(e.name))) {
+      autoLevel = 'normal';
+      plan = { ...plan, why: `it follows files made in this chat — not for the smallest model (planner: ${plan.why})` };
+    }
     // R61: in Auto a picture-only ask is a picture turn: easy/normal, never Deep thinking (not even after earlier site work).
     if (mode === 'auto' && (pictureOnly || checkNums.length > 0) && !input.job && autoLevel === 'hard') {
       autoLevel = 'normal';
@@ -3599,6 +3607,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         : priorLevel
           ? `${MODE_LABEL[mode]} mode, kept on the ${level} model to continue the previous answer`
           : `${MODE_LABEL[mode]} mode: ${plan.why}`;
+    // R258: code goes to the better coder of the user's own two models. The "hard" one (55 % for code, slow thinker) had no
+    // working app after 9 minutes; the "normal" one (80 %) had it tested in 2.
+    const coder2 = settings[lock].normal;
+    if (mode === 'auto' && !pinned && coding && level === 'hard' && coder2 && coder2 !== model) {
+      const [a, b] = [deps.codeScore?.(model), deps.codeScore?.(coder2)];
+      if (b !== undefined && b >= (a ?? 0) + 15) {
+        model = coder2;
+        reason += ` · ${coder2.split('/').slice(1).join('/')} writes better code in the Model test (${b}% against ${a ?? 0}%)`;
+      }
+    }
     // R193: in Auto a 3D model is written by the model from Settings → Chat → 3D models, when it is installed. Not with a
     // picture attached (that is ComfyUI's work, and this model may not see), and not in a mode the user chose or a pinned model.
     const for3d = mode === 'auto' && !pinned && turn3d && !input.message.images?.length ? settings.model3d?.[lock] : undefined;

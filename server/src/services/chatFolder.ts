@@ -163,7 +163,7 @@ export function chatFolderNote(chatId: string, max = 60): string | undefined {
     ...(others.length > max ? [`…and ${others.length - max} more files`] : []),
     ...shownPics.map(line),
     ...(pics.length > shownPics.length ? [`…and ${pics.length - shownPics.length} more pictures (list_pictures lists them)`] : []),
-    'To change or fix code files from here: create_project, copy_chat_file each of them into it (they stay the same), then change and test them there. To read an Excel, Word or PDF file again: read_chat_file.',
+    'To change or fix code files from here: create_project, copy_chat_file each of them into it (they stay the same), then change and test them there. Fix what the user named and what a test shows is broken, check every point of the user one by one, and add nothing they did not ask for. To read an Excel, Word or PDF file again: read_chat_file.',
     "To keep or use one in a project, call copy_chat_file (move: true to move it). When the user asks to make a project from this chat's work, copy or move the files it needs into that project and say which.",
   ].join('\n');
 }

@@ -956,6 +956,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     whyUnavailable,
     tagged,
     benchPick,
+    codeScore: (id) => trustedScore(byModel(getBench().results).get(id), 'code'),
     modelCatalog: async (ownerId) => (await import('./modelCatalog.js')).buildCatalog(need(ownerId)),
     designWorkflow,
     chatMemory,

@@ -65,10 +65,12 @@ export function Settings({ role, meId, active, onWizard }: { role: Role; meId: s
       setList(false);
     };
     const open = () => go('models');
-    const openAt = (e: Event) => {
-      const s = (e as CustomEvent<string>).detail;
-      if (s in SECTIONS) go(s as Section);
+    const openAt = () => {
+      const s = sessionStorage.getItem('hm.settings.open');
+      sessionStorage.removeItem('hm.settings.open');
+      if (s && s in SECTIONS) go(s as Section);
     };
+    openAt();
     window.addEventListener('hm:open-uncensor', open);
     window.addEventListener('hm:open-settings', openAt);
     return () => {

@@ -496,9 +496,11 @@ export function App() {
                 <button
                   className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-left text-sm text-slate-300"
                   onClick={() => {
+                    // Settings may not be there yet (it opens on its first visit): it reads this when it starts.
+                    sessionStorage.setItem('hm.settings.open', 'logs');
                     setTab('settings');
                     setMore(false);
-                    setTimeout(() => window.dispatchEvent(new CustomEvent('hm:open-settings', { detail: 'logs' })), 0);
+                    window.dispatchEvent(new Event('hm:open-settings'));
                   }}
                 >
                   <span className="w-5 text-center text-base leading-none" aria-hidden>

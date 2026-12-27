@@ -42,7 +42,7 @@ export async function pickAddress(host: string, port: number, o: GuardOptions = 
   if (!portOk(port)) return { why: `port ${port} is not a web port` };
   if (o.only && (h !== o.only.host || !o.only.ports.includes(port))) return { why: `a page of ${o.only.host} on your own network may only open itself` };
   const allowedTest = (ip: string) => !!o.testAllow?.(ip, port);
-  if (/(^|\.)localhost\.?$/.test(h) && !allowedTest('127.0.0.1')) return { why: `${h} is this machine` };
+  if (/(^|\.)localhost\.?$/.test(h) && !allowedTest('127.0.0.1')) return { why: `${h} is this machine; to look at your own project's site use test_site with its project name` };
   let ips: string[];
   if (isIP(h)) ips = [h];
   else {

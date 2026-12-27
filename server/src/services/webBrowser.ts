@@ -88,7 +88,21 @@ const STATE_JS = `(() => {
     if (kind === 'choice') t.options = Array.from(el.options || []).slice(0, 20).map((o) => (o.text || '').trim());
     out.push(t);
   }
-  return { title: document.title || '', url: location.href, text: (document.body && document.body.innerText) || '', targets: out };
+  // R247: what a visitor sees as a picture is no text: stars ("star-rating Two"), an icon's or picture's own label. Written
+  // next to it while the text is read, then taken away again.
+  const put = [];
+  for (const el of Array.from(document.querySelectorAll('[class*="rating" i], [class*="stars" i], [role=img][aria-label], svg[aria-label], img[alt]'))) {
+    if (put.length >= 300) break;
+    if (!vis(el) || put.some((x) => x.el.contains(el)) || (el.innerText || '').trim()) continue;
+    const isImg = el.tagName === 'IMG';
+    const say = (el.getAttribute('aria-label') || el.getAttribute('alt') || el.getAttribute('title') || (isImg ? '' : String(el.className && el.className.baseVal !== undefined ? '' : el.className))).replace(/\\s+/g, ' ').trim().slice(0, 100);
+    if (!say || !el.parentElement) continue;
+    const s = document.createElement('span'); s.textContent = ' [' + say + '] ';
+    el.insertAdjacentElement('afterend', s); put.push({ el, s });
+  }
+  const text = (document.body && document.body.innerText) || '';
+  for (const x of put) x.s.remove();
+  return { title: document.title || '', url: location.href, text, targets: out };
 })()`;
 
 /**

@@ -7275,7 +7275,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // R54: a picture ask that ends with NO picture made and no tool run is a promise too, whatever the words (OmniCoder
         // planned "1) Generate new pictures…", wrote the prompts as text and the turn ended after 46 s with nothing).
         const picturesPromised = picturesAsked && !madeImages.length && (!toolsRan || (pictureOnly && !pictureCalls)) && tools.some((t) => t.def.function.name === 'make_pictures');
-        if (!signal.aborted && !looped && !calls.size && tools.length && toolWork && (picturesPromised || promisesMoreWork(stepText, tools.map((t) => t.def.function.name)))) {
+        // R247: also after browsing ("The stars don't show. Let me try a different" was a whole answer), and an answer that breaks off.
+        const brokeOff = toolsRan > 0 && stepText.trim().length > 0 && stepText.trim().length < 220 && /[\p{L},]$/u.test(stepText.trim()) && /\b(?:let me|i'?ll|i will|i'?m going to|laat me|ik ga)\b/i.test(stepText);
+        if (!signal.aborted && !looped && !calls.size && tools.length && (toolWork || brokeOff || didLookUp()) && (picturesPromised || brokeOff || promisesMoreWork(stepText, tools.map((t) => t.def.function.name)))) {
           if (promiseNudges < 2 && roomForMore(step)) {
             promiseNudges++;
             forceTools = true;

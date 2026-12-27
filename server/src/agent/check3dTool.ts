@@ -4,6 +4,8 @@ import { runBlender } from '../services/blender.js';
 import { compareOutline, cutOut, maskFromHex, OUTLINE_SIDES, outlineReport, type OutlineResult, type OutlineSide } from '../services/outline3d.js';
 import type { AgentTool } from './chatAgent.js';
 import { earlierOf, faultsOf, modelSlug } from './model3dTool.js';
+import { stlTriangles } from '@hivemind/shared';
+import { modelPieces } from './pieces3d.js';
 import { CONFIRM_QUESTION, confirmed } from './picture3d.js';
 
 type Pic = { data: Buffer; ext: string };
@@ -18,6 +20,14 @@ export const BLIND_QUESTION =
   'These pictures show one 3D model from different sides. Nobody told you what it is. In one line: what does it look like? Then list what looks broken or odd as a shape, each line starting with "- ": parts that float or are stuck in the wrong place, limbs that are missing, doubled or bent the wrong way, holes, dents, spikes that should not be there. No such line when nothing is odd. Do not judge colours, background or render style.';
 export const MATCH_QUESTION = (want: string, modelPics: number, withPicture: boolean) =>
   `The first ${modelPics} pictures show one 3D model from different sides.${withPicture ? ' The last picture is what it must look like (the pose may differ).' : ''} It should be: "${want.replace(/\s+/g, ' ').trim().slice(0, 400)}". Go through head, body, arms, legs and every other part one by one: is it there, in the right place, the right shape and size next to the rest? Start with "yes" when it is right. Otherwise at most 5 lines, the most important first, each starting with "- ": the part and what to change. Only what you can really see. Do not judge the background or the render style.`;
+
+/** "The body is correctly shaped" is no fault: only lines that name something wrong stay. */
+const WRONG = /\b(?:too|missing|lacks?|lacking|absent|wrong|odd|broken|float\w*|detached|disconnected|separate\w*|gaps?|holes?|dents?|doubled?|extra|should|needs?|add|remove|replace|not|no|without|cut|stuck|unnatural\w*|misplaced|incorrect\w*|uneven|instead|flat\w*|shorter|longer|bigger|smaller|thinner|thicker)\b/i;
+const FINE = /\b(?:correctly|is correct|are correct|as (?:expected|requested|intended)|present and|appropriate\w*|well[- ]shaped|positioned naturally|no (?:issues?|faults?|problems?))\b/i;
+const TURN = /\b(?:however|but|although|though|except)\b/i;
+export const realFaults = (list: readonly string[]) => list.filter((f) => (FINE.test(f) && !TURN.test(f) ? false : WRONG.test(f)));
+/** Loose or not is measured on the shape itself: with one closed piece "the tail floats" can not be true. */
+const LOOSE = /\b(?:float\w*|detached|disconnected|not (?:connected|attached)|in mid-?air|separated)\b/i;
 
 export function check3dTool(o: {
   chatId: string;
@@ -87,7 +97,8 @@ export function check3dTool(o: {
       const said = await ask(images, MATCH_QUESTION(o.request() || slug, pics.length, !!o.photo));
       if (!blind && !said) return { text: 'The vision model gave no answer: do not say it was checked.', failed: true };
       const odd = blind.split('\n').flatMap((l) => /^\s*[-*•]\s+(.{3,})$/.exec(l)?.[1]?.trim().slice(0, 200) ?? []).slice(0, 4);
-      let faults = [...(said ? faultsOf(said, 5) : []), ...odd];
+      const pieces = r.files.stl ? modelPieces(stlTriangles(r.files.stl)) : undefined;
+      let faults = realFaults([...(said ? faultsOf(said, 5) : []), ...odd]).filter((f) => !(pieces?.count === 1 && LOOSE.test(f)));
       // Asked twice: a fault that is not really there would send it back to break a good part.
       if (faults.length) {
         const again = o.photo
@@ -112,6 +123,7 @@ export function check3dTool(o: {
           seenFrom,
           ...(first ? [`Somebody who was not told what it is says: "${first}". If that is not what the user asked for, the main shape is wrong: fix that first.`] : []),
           faults.length ? `Really wrong (looked at twice):\n${faults.map((f) => `- ${f}`).join('\n')}\nFix the biggest ones together with make_3d_model and change_of "${slug}".` : 'No faults that hold up on a second look.',
+          ...(pieces ? [`Measured: ${pieces.count === 1 ? 'one closed piece, nothing is loose' : `${pieces.count} loose pieces`}.`] : []),
           ...outlineReport(outline),
         ].join('\n'),
       };

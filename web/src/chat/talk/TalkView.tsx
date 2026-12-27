@@ -149,7 +149,7 @@ export function TalkView({ onSend, answering, answer, onClose }: { onSend: (text
   const muted = state === 'muted';
   const short = answer.length > 400 ? `…${answer.slice(-400)}` : answer;
   return (
-    <div className="fixed inset-0 z-50 flex flex-col items-center justify-between gap-4 bg-[#0d1117]/95 px-4 py-6 text-slate-100" role="dialog" aria-label="Conversation mode">
+    <div className="fixed inset-0 z-50 flex flex-col items-center justify-between gap-4 bg-[#0d1117]/95 px-4 py-6 max-md:pb-[calc(var(--hm-bar)+1rem)] text-slate-100" role="dialog" aria-label="Conversation mode">
       <div className="w-full max-w-xl text-center text-xs text-slate-400">Conversation — speak, pause, and it answers out loud. Everything stays in this chat.</div>
       <div className="flex flex-col items-center gap-4">
         <div

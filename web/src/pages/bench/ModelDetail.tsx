@@ -31,7 +31,7 @@ export function ModelDetail(p: { row: ModelRow; rows: ModelRow[]; busy: boolean;
   return (
     <>
       <div className="fixed inset-0 z-40 hidden bg-black/40 md:block" onClick={p.onClose} aria-hidden="true" />
-      <aside role="dialog" aria-modal="true" aria-label={`About ${row.name}`} className="fixed inset-0 z-50 overflow-y-auto overflow-x-hidden border-[#30363d] bg-[#0d1117] md:left-auto md:w-[40rem] md:border-l">
+      <aside role="dialog" aria-modal="true" aria-label={`About ${row.name}`} className="fixed inset-0 z-50 max-md:pb-[calc(var(--hm-bar)+1rem)] overflow-y-auto overflow-x-hidden border-[#30363d] bg-[#0d1117] md:left-auto md:w-[40rem] md:border-l">
         <div className="sticky top-0 z-10 flex items-start gap-2 border-b border-[#30363d] bg-[#0d1117] px-4 py-3">
           <div className="min-w-0 flex-1">
             <h3 className="break-words text-base font-semibold text-slate-100">{row.name}</h3>

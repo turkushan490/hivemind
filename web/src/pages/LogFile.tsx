@@ -62,7 +62,7 @@ export function LogFilePanel({ active }: { active: boolean }) {
       </div>
       <p className="text-sm text-slate-300">{MODES.find((m) => m.id === s.mode)!.help}</p>
       <p className="text-xs text-slate-500">
-        <code>{s.path}</code> · {mb(s.size)}
+        <code className="break-all">{s.path}</code> · {mb(s.size)}
         {s.old > 0 && <> (+ {mb(s.old)} older)</>}
       </p>
       <div className="flex flex-wrap gap-2">

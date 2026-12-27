@@ -5608,11 +5608,22 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // Only a model that can see looks at the preview (the picture checker/reader set in Settings, or a local vision
       // model); none: the tool says nobody looked.
       const eyes3d = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || viewerPick || visionTagged;
-      const see3d = eyes3d
-        ? async (images: (Buffer | Picture)[], question: string, sig: AbortSignal) =>
-            (await collect(deps, ownerId, eyes3d, { model: eyes3d, think: false, temperature: 0.1, maxTokens: 1500, messages: [{ role: 'system', content: 'You look at a rendered 3D model for an assistant. Be concrete, short and honest; say when you cannot tell.' }, { role: 'user', content: question.slice(0, 4000), images: images.map((x) => (Buffer.isBuffer(x) ? { data: x, ext: 'png' } : x)) }] }, sig))
+      // R213: a viewer that only thinks and gives an empty answer: the next local vision model looks, for the rest of the turn.
+      let eye3d = eyes3d;
+      const spare3d = eyes3d ? (await localBest('vision')).filter((m) => m !== eyes3d).slice(0, 2) : [];
+      const look3d = async (images: (Buffer | Picture)[], question: string, sig: AbortSignal) =>
+            (await collect(deps, ownerId, eye3d!, { model: eye3d!, think: false, temperature: 0.1, maxTokens: 1500, messages: [{ role: 'system', content: 'You look at a rendered 3D model for an assistant. Be concrete, short and honest; say when you cannot tell.' }, { role: 'user', content: question.slice(0, 4000), images: images.map((x) => (Buffer.isBuffer(x) ? { data: x, ext: 'png' } : x)) }] }, sig))
               .replace(/<think>[\s\S]*?<\/think>/g, '')
-              .trim()
+              .trim();
+      const see3d = eyes3d
+        ? async (images: (Buffer | Picture)[], question: string, sig: AbortSignal) => {
+            let said = await look3d(images, question, sig);
+            while (!said && spare3d.length && !sig.aborted) {
+              eye3d = spare3d.shift();
+              said = await look3d(images, question, sig);
+            }
+            return said;
+          }
         : undefined;
       t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
       if (!tools.length) tools = [...extraTools()];

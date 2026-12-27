@@ -56,16 +56,29 @@ const shown = (role: Role, s: Section) => (role === 'viewer' ? s === 'tokens' ||
 export function Settings({ role, meId, active, onWizard }: { role: Role; meId: string; active: boolean; onWizard: () => void }) {
   const [stored, setSection] = useStored<Section>('settings.section', 'providers');
   const isAdmin = role === 'admin';
+  const [list, setList] = useState(true);
   const section: Section = stored in SECTIONS && shown(role, stored) ? stored : role === 'viewer' ? 'tokens' : 'providers';
   useEffect(() => {
-    const open = () => setSection('models');
+    // On a phone the list closes too, or the section opens unseen behind it.
+    const go = (s: Section) => {
+      setSection(s);
+      setList(false);
+    };
+    const open = () => go('models');
+    const openAt = (e: Event) => {
+      const s = (e as CustomEvent<string>).detail;
+      if (s in SECTIONS) go(s as Section);
+    };
     window.addEventListener('hm:open-uncensor', open);
-    return () => window.removeEventListener('hm:open-uncensor', open);
+    window.addEventListener('hm:open-settings', openAt);
+    return () => {
+      window.removeEventListener('hm:open-uncensor', open);
+      window.removeEventListener('hm:open-settings', openAt);
+    };
   }, [setSection]);
   const panel = (s: Section, node: ReactNode) => shown(role, s) && <div hidden={section !== s}>{node}</div>;
   // Phone: the sections as a list; a tap opens one full screen, Back returns to the list.
   const phone = useIsPhone();
-  const [list, setList] = useState(true);
   return (
     <div className="flex flex-col gap-4 md:flex-row">
       {phone && !list && (

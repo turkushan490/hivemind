@@ -44,6 +44,10 @@ it('looks from every side, blind first, and keeps only the faults that hold up',
   expect(t3d.faults()).toMatchObject({ version: 1, list: ['tail: too short', 'one arm floats'], more: true });
   expect(c.checked(t3d.made()[0])).toBe(true);
 });
+it('a line that says a part is right is no fault', async () => {
+  const { realFaults } = await import('../src/agent/check3dTool.js');
+  expect(realFaults(['**Body**: large and rounded. It is correctly shaped', '**Arms**: both arms are present and end in claws', 'tail: too short', 'a red ball floats next to the head', 'Head: correctly placed. However, the horn is too small'])).toEqual(['tail: too short', 'a red ball floats next to the head', 'Head: correctly placed. However, the horn is too small']);
+});
 it('zooms in, and a blind viewer is never called a check', async () => {
   const { readFileSync } = await import('node:fs');
   const { check3dTool } = await import('../src/agent/check3dTool.js');

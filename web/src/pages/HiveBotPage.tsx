@@ -646,7 +646,7 @@ export function HiveBotPage({ active, openRequest }: { active: boolean; openRequ
   return (
     <div className="mx-auto flex w-full max-w-6xl gap-4">
       <aside
-        className={`${listOpen ? 'fixed inset-0 z-40 flex flex-col bg-[#0d1117] p-3' : 'hidden'} md:sticky md:top-0 md:z-auto md:flex md:h-[calc(100vh-6rem)] md:w-72 md:shrink-0 md:bg-transparent md:p-0 md:py-4`}
+        className={`${listOpen ? 'fixed inset-0 z-40 flex flex-col bg-[#0d1117] p-3 max-md:pb-[calc(var(--hm-bar)+1rem)]' : 'hidden'} md:sticky md:top-0 md:z-auto md:flex md:h-[calc(100vh-6rem)] md:w-72 md:shrink-0 md:bg-transparent md:p-0 md:py-4`}
         aria-label="HiveBot chats"
       >
         <HiveBotChatList device={session.current} look={LOOK} activeId={chatId} refreshKey={listKey} onOpen={openChat} onNew={newChat} onClose={() => setListOpen(false)} />

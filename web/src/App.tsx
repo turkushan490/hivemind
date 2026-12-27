@@ -491,6 +491,22 @@ export function App() {
                     <Badge t={t} unseen={unseen} waiting={waiting} />
                   </button>
                 ))}
+              {/* R213: on a phone the log was the last of 25 lines in Settings. */}
+              {me.role !== 'viewer' && (
+                <button
+                  className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-left text-sm text-slate-300"
+                  onClick={() => {
+                    setTab('settings');
+                    setMore(false);
+                    setTimeout(() => window.dispatchEvent(new CustomEvent('hm:open-settings', { detail: 'logs' })), 0);
+                  }}
+                >
+                  <span className="w-5 text-center text-base leading-none" aria-hidden>
+                    📜
+                  </span>
+                  Logs
+                </button>
+              )}
               <div className="col-span-2 flex items-center pt-1 text-xs text-slate-500">
                 Signed in as {me.username}
                 <button className="btn-ghost ml-auto min-h-11 text-sm" onClick={logout}>

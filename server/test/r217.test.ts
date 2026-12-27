@@ -130,12 +130,13 @@ describe('R217: the turn', () => {
   it('goes on with a model of an earlier message: looks first, then builds, whatever the AI writes', async () => {
     const one = await play('c217e', MAKE, ['b', 'Ready.'], 0);
     const at = new Date().toISOString();
+    const last = (one.evs.filter((e) => e.type === 'model3d').at(-1) as Extract<ChatEvent, { type: 'model3d' }>).model.version;
     const before = [{ id: 'u0', role: 'user', text: MAKE, createdAt: at }, { id: 'a0', role: 'assistant', text: 'Here it is.\n\n**Still off on grumbor version 1** (found by the check):\n- horn: too small', createdAt: at, events: one.evs }] as unknown as ChatTurnMessage[];
-    const r = await play('c217e', 'keep going till is perfet not there et', ['I fixed the horn in version 5.', 'b', 'Ready.'], 2, {}, before);
+    const r = await play('c217e', 'keep going till is perfet not there et', ['I fixed the horn in version 55.', 'b', 'Ready.'], 2, {}, before);
     expect(r.models).toBeGreaterThanOrEqual(2);
-    expect(r.evs.find((e) => e.type === 'watch' && e.note.includes('🔍'))).toMatchObject({ note: expect.stringContaining('grumbor version 1') });
+    expect(r.evs.find((e) => e.type === 'watch' && e.note.includes('🔍'))).toMatchObject({ note: expect.stringContaining(`grumbor version ${last}`) });
     expect(r.text).toContain('All done now.');
-    expect(r.text).not.toContain('version 5');
+    expect(r.text).not.toContain('version 55');
   });
 
   it('ends when the time is up, and says what is left', async () => {

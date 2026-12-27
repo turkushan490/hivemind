@@ -136,6 +136,41 @@ export const calculateTool = (): AgentTool => ({
   },
 });
 
+// ---- R240: does a page really say it? -------------------------------------------------------------------------------
+
+export const FACT_CHECK_SYSTEM = `You check an answer against the PAGES it was written from. Take the facts in the ANSWER that matter (who, what, when, a version, a price, a number): at most 8, each as one short sentence with its names and numbers. Leave out sums, counts, advice and opinions. A sentence that says something was NOT found or did NOT happen is not a fact.
+For each fact: "quote" = the exact words copied from the PAGES that say it ("" when no page says it), "says" = true only when those words really say the whole fact about the same person or thing. A page about someone else with a similar name does not count.
+Reply with only JSON: {"facts":[{"fact":"","quote":"","says":false}]}`;
+
+const flat = (t: string) => t.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/** The facts no page backs: the model must copy the words that say it, and code looks whether they are really there. */
+export function unbackedFacts(raw: string, pages: string): string[] {
+  let facts: { fact?: unknown; quote?: unknown; says?: unknown }[] = [];
+  try {
+    const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as { facts?: typeof facts };
+    facts = Array.isArray(j.facts) ? j.facts : [];
+  } catch {
+    return []; // no reading is no verdict
+  }
+  const text = flat(pages);
+  const out: string[] = [];
+  for (const f of facts.slice(0, 10)) {
+    const fact = String(f.fact ?? '').trim();
+    if (!fact) continue;
+    const quote = flat(String(f.quote ?? ''));
+    // The longest run of words of the quote that stands in the pages (models drop or join a few words).
+    const words = quote.split(' ').filter(Boolean);
+    const at = quote.length >= 6 ? [quote, words.slice(0, 6).join(' '), words.slice(-6).join(' ')].map((q) => (q.length >= 6 ? text.indexOf(q) : -1)).find((i) => i >= 0) : undefined;
+    const near = at === undefined ? '' : ` ${text.slice(Math.max(0, at - 300), at + quote.length + 300)} `;
+    // Its names and numbers must stand around those words.
+    const keys = [...new Set((fact.match(/\p{Lu}[\p{L}\p{N}]+|\d[\d.,]*/gu) ?? []).slice(0).map(flat).filter((k) => k.length > 1))];
+    const hit = keys.filter((k) => near.includes(` ${k} `) || near.includes(` ${k}`)).length;
+    if (f.says !== true || at === undefined || (keys.length && hit / keys.length < 0.6)) out.push(fact);
+  }
+  return out;
+}
+
 // ---- the same look-up for many things --------------------------------------------------------------------------------
 
 /** From this many things on, one workflow does the look-ups instead of the chat model one by one. */

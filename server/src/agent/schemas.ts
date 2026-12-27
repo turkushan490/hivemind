@@ -33,6 +33,9 @@ export const PLAN_SCHEMA = object(
   ['why', 'web', 'exact', 'items', 'unclear', 'intents', 'level', 'action', 'count', 'skills'],
 );
 
+/** R240: the facts of an answer, each with the words of a page that say it. */
+export const FACTS_SCHEMA = object({ facts: { type: 'array', items: object({ fact: text, quote: text, says: yes }) } });
+
 /** The supervisor. */
 export const SUPERVISOR_SCHEMA = object({ why: text, missing: list, done: yes, next: text, askUser: text });
 

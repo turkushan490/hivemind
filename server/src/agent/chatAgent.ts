@@ -66,7 +66,7 @@ import { recallBlock } from '../services/recallBlock.js';
 import { hasPromptMarks, isPromptSkill, pointsBack, promptBlocksOf, promptFaults, promptsAsked, promptsWanted, saysMore, skillBody, sureOfPrompt, tidyPrompt, wantsPicture, wantsSaved, withoutMarks, writerSystem } from './promptWork.js';
 import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
-import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
+import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks, FACT_CHECK_SYSTEM, unbackedFacts } from './factWork.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
 import { memoryCap, memoryFor, memoryTool, nextMemory, type MemoryLimits } from './memorySize.js';
@@ -86,7 +86,8 @@ import { chatMesh3dTool, pictureCheckFor } from './mesh3dWire.js';
 import { mesh3dNote, sidePictures } from './mesh3dTool.js';
 import { answers3dAsk, blenderOnly, GATE_TEXT, PICK_BUTTONS, refGate, wantsRefsFirst, withoutRefs, referencesIn, referencesNote, SHOWN_NOTE, validNumbers } from './referencePics.js';
 import { INTENT_NAMES } from './intentNames.js';
-import { PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA } from './schemas.js';
+import { partsWith } from '../services/pageText.js';
+import { FACTS_SCHEMA, PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA } from './schemas.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -6325,6 +6326,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const LOOKS_ENOUGH = plan.level === 'easy' ? 4 : 8;
       const draftsOut = !input.job && !!(plan.exact || plan.intents?.includes('search')) && !BUILDS_NEW.test(workText);
       let toolSaid = '';
+      let factChecks = 0;
+      // R237: a list to look up starts with the workflow: one by one took 6 minutes and ended without a table.
+      const listFirst = (list: AgentTool[]) =>
+        draftsOut && (plan.items?.length ?? 0) >= LOOKUP_MIN && toolByName.has('make_workflow') && !ranOk.get('make_workflow') && !ranOk.get('run_workflow') && (toolFails.get('make_workflow') ?? 0) < 2
+          ? list.filter((t) => ['make_workflow', 'run_workflow', 'list_workflows'].includes(t.def.function.name))
+          : list;
       const didLookUp = () => LOOKED_UP.some((n) => ranOk.get(n));
       const seenText = () => `${base.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n')}\n${toolSaid}`;
       const canLookUp = () => ['search_web', 'make_workflow'].some((n) => toolByName.has(n));
@@ -6455,7 +6462,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // Desk models already run with a far bigger window: asking for 32k would reload them smaller.
           ...(!/(^|\/)hivemind-desk-/i.test(stepModel) && { numCtx }),
           ...(think !== undefined && { think }),
-          ...(mayOffer(tools).length && { tools: mayOffer(tools).map((t) => t.def), rawTools, ...(forceTools && { toolChoice: 'required' }) }),
+          ...(mayOffer(tools).length && { tools: listFirst(mayOffer(tools)).map((t) => t.def), rawTools, ...(forceTools && { toolChoice: 'required' }) }),
         };
         forceTools = false;
         // R164: how much it got to read (about 4 characters a token), for the waiting lines.
@@ -7339,6 +7346,35 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             yield { type: 'token', text: answer };
           }
         }
+        // R240 — DOES A PAGE SAY IT? "Jan de Vries won the 1996 Tour" came out of five searches that showed no such thing.
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && draftsOut && !writes && didLookUp() && toolSaid && (plan.items?.length ?? 0) < LOOKUP_MIN && stepText.trim().length > 20 && factChecks < 2) {
+          factChecks++;
+          yield { type: 'status', text: 'Checking the facts against the pages…' };
+          let bad: string[] = [];
+          try {
+            const pages = toolSaid.length > 14_000 ? (partsWith(toolSaid, `${workText.slice(0, 300)} ${stepText.slice(0, 1500)}`, 12) ?? toolSaid.slice(-14_000)) : toolSaid;
+            bad = unbackedFacts(await collect(deps, ownerId, model, { model, json: FACTS_SCHEMA, think: false, temperature: 0, maxTokens: 900, numCtx, messages: [{ role: 'system', content: FACT_CHECK_SYSTEM }, { role: 'user', content: `QUESTION: ${workText.slice(0, 1200)}\n\nANSWER:\n${stepText.slice(0, 4000)}\n\nPAGES:\n${pages}` }] }, AbortSignal.any([signal, AbortSignal.timeout(60_000)])), toolSaid);
+          } catch {
+            if (signal.aborted) throw new Error('stopped');
+          }
+          if (bad.length && factChecks < 2 && roomForMore(step)) {
+            yield { type: 'watch', level: 'warn', note: `No page says this: ${bad.join(' · ').slice(0, 300)} — sending it back` };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              { role: 'user', content: `Fact check: none of the pages you read says this:\n${bad.map((b) => `- ${b}`).join('\n')}\nWrite the whole answer again without these. For what was asked but no page says: say plainly that you found nothing that confirms it (a question can be about something that never happened). One more search is fine when it can really settle it; never fill a gap from memory.` },
+            ];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'a fact had no source — correcting it' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+          if (bad.length) {
+            const add = `\n\n**Not confirmed by a page I read:** ${bad.join(' · ')}`;
+            answer += add;
+            yield { type: 'token', text: add };
+          }
+        }
         // R127 — A SKILL CHANGE CLAIMED, NO CARD: "Added step 2.5, press Save on the card" after only reading the skill.
         if (!signal.aborted && !looped && !calls.size && !leftOver && toolByName.has('update_skill') && !['create_skill', 'update_skill', 'save_skill'].some((n) => ranOk.get(n)) && claimsSkillWork(workText, stepText, skillFollowUp(ownerId, chat, workText))) {
           if (skillNudges < 1 && roomForMore(step)) {
@@ -7681,7 +7717,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           stuckQuestion = mistakes.question();
           leftOver = `${mistakes.reason()} — latest error: ${mistakes.latest()}`;
           yield { type: 'watch', level: 'warn', note: `${mistakes.reason()} — it stops and asks you how to go on (latest error: ${mistakes.latest().slice(0, 160)})` };
-        } else if (stale >= 3 && !pictureCalls && !madeImages.length && pictureNudges < 3 && toolByName.has('make_pictures') && !wishGuard.refused.length) {
+        } else if (stale >= 3 && picturesAsked && !pictureCalls && !madeImages.length && pictureNudges < 3 && toolByName.has('make_pictures') && !wishGuard.refused.length) {
           // R61: a picture ask going round in circles (searching, reading the project, checking a picture that does not
           // exist) is sent to the one step that matters, instead of ending "Stuck at step 17" with nothing made.
           stale = 0;

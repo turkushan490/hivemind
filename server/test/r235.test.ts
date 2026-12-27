@@ -102,3 +102,14 @@ it('the look-up needs no model for its search words when they were given', () =>
   expect(words(lookupGraph('price', m)).type).toBe('llm');
   expect(words(lookupGraph('price', m, 'price {item} euro'))).toMatchObject({ type: 'template', config: { raw: true, prompt: '{{inputs}} price euro' } });
 });
+
+it('a fact needs words that really stand on a page, about the same thing', async () => {
+  const { unbackedFacts } = await import('../src/agent/factWork.js');
+  const pages = 'Blender 5.3 was released on November 10, 2026. In 1996 the Tour de France was won by Bjarne Riis of Denmark.';
+  const j = (fact: string, quote: string, says = true) => JSON.stringify({ facts: [{ fact, quote, says }] });
+  expect(unbackedFacts(j('Blender 5.3 came out on 10 November 2026', 'Blender 5.3 was released on November 10, 2026'), pages)).toEqual([]);
+  expect(unbackedFacts(j('Jan de Vries won the Tour in 1996', 'Jan de Vries won the 1996 Tour'), pages)).toHaveLength(1);
+  expect(unbackedFacts(j('Piet Klaas Smit won', 'the Tour de France was won by Bjarne Riis'), pages)).toHaveLength(1);
+  expect(unbackedFacts(j('Blender 5.3 is out', '', false), pages)).toHaveLength(1);
+  expect(unbackedFacts('no json', pages)).toEqual([]);
+});

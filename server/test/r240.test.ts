@@ -99,3 +99,10 @@ it('days between dates', async () => {
   expect(dateMath('2026-12-27', '30')).toContain('2027-01-26 (Tuesday)');
   expect(() => dateMath('2026-02-30', '2027-01-01')).toThrow(/not a date/);
 });
+
+it('an offered look-up is seen, a normal closing is not', async () => {
+  const { offersLookUp } = await import('../src/agent/chatAgent.js');
+  expect(offersLookUp('I can fetch those. Would you like me to get the current 2026 standings for you?')).toBe(true);
+  expect(offersLookUp('Zal ik de prijzen nog even opzoeken?')).toBe(true);
+  expect(offersLookUp('Kimi Antonelli won with 442 points. Let me know if you need more.')).toBe(false);
+});

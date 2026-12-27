@@ -2613,6 +2613,10 @@ async function splitIntoParts(deps: ChatAgentDeps, ownerId: string, model: strin
  * The history the agent gets: after a compaction, the latest summary stands for everything up to the message it
  * names, followed by the messages after it. Without one: every message.
  */
+/** R248: the answer ends by offering the look-up that was asked for. */
+export const offersLookUp = (t: string): boolean =>
+  /\b(?:would you like me to|do you want me to|shall i|should i|want me to|if you(?:'d)? (?:like|want),? i can|i can (?:also )?(?:fetch|look up|search)|zal ik|wil je dat ik|moet ik)\b[^?.!\n]{0,140}\b(?:look|search|find|fetch|get|check|open|zoek\w*|opzoek\w*|kijk\w*|haal|check\w*)\b/i.test(t.trim().slice(-400));
+
 /** R243: fetch_page / open_pages / page_screenshot on the site of an own project: the call that was meant, or undefined. */
 export function ownSiteCall(name: string, args: Record<string, unknown>): { name: string; args: Record<string, unknown> } | undefined {
   if (!['fetch_page', 'open_pages', 'page_screenshot'].includes(name)) return undefined;
@@ -6378,6 +6382,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R235: did it look things up, and does every link in the answer come from what it saw?
       let lookNudges = 0;
       let sumNudges = 0;
+      let offerNudges = 0;
       let linkNudges = 0;
       // R239: on a look-up or a sum, what it writes between two searches is a draft: the answer held the same lists 3 times.
       let draft = '';
@@ -7082,6 +7087,22 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             answer += '\n\n';
             yield { type: 'token', text: '\n\n' };
           }
+          continue;
+        }
+        // R248 — A LOOK-UP OFFERED INSTEAD OF DONE: "Would you like me to get the current standings?" after one search, for
+        // exactly what was asked. Once: yes, go on.
+        if (!signal.aborted && !looped && !calls.size && draftsOut && canLookUp() && !answerNow && offerNudges < 1 && offersLookUp(stepText) && roomForMore(step)) {
+          offerNudges++;
+          forceTools = true;
+          yield { type: 'watch', level: 'info', note: 'It offered to look further — told it to do that now' };
+          convo = [
+            ...convo,
+            { role: 'assistant', content: stepText },
+            { role: 'user', content: `Yes, that is what I asked for: do it now. Search again with other words (the year, "final", "results") and open a page from the search results, never an address you made up. Something from an earlier month of this year may be finished by now: ${todayNote()} Then answer the question itself, without offering anything.` },
+          ];
+          answer = answer.slice(0, answer.length - stepText.length);
+          yield { type: 'redo', note: 'looking further' };
+          if (answer) yield { type: 'token', text: answer };
           continue;
         }
         // R147 — A WISH THAT CANNOT BE MET, OR AN HONEST QUESTION. The turn wants to end: when a wish of the user cannot be

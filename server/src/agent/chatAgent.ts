@@ -6319,6 +6319,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R235: did it look things up, and does every link in the answer come from what it saw?
       let lookNudges = 0;
       let linkNudges = 0;
+      // R239: on a look-up or a sum, what it writes between two searches is a draft: the answer held the same lists 3 times.
+      let draft = '';
+      const draftsOut = !input.job && !!(plan.exact || plan.intents?.includes('search')) && !BUILDS_NEW.test(workText);
       let toolSaid = '';
       const didLookUp = () => LOOKED_UP.some((n) => ranOk.get(n));
       const seenText = () => `${base.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n')}\n${toolSaid}`;
@@ -7408,7 +7411,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // The model asked for tools: run them, hand back the results, and let it go on.
         const list = [...calls.values()].filter((c) => c.name);
         convo = [...convo, { role: 'assistant', content: stepText, toolCalls: list }];
-        if (stepText.trim() && !answer.endsWith('\n\n')) {
+        if (draftsOut && stepText.trim() && answer.endsWith(stepText)) {
+          draft = stepText;
+          answer = answer.slice(0, answer.length - stepText.length);
+          yield { type: 'redo', note: '' };
+          if (answer) yield { type: 'token', text: answer };
+        } else if (stepText.trim() && !answer.endsWith('\n\n')) {
           answer += '\n\n';
           yield { type: 'token', text: '\n\n' };
         }
@@ -7733,6 +7741,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
           if (stuckStop) break;
         }
+      }
+      if (!answer.trim() && draft && !signal.aborted) {
+        answer = draft;
+        yield { type: 'token', text: draft };
       }
       // R147: the closing text is checked against what the tools really did ("I will proceed by calling make_pictures",
       // "here are the new pictures" with none made): one plain line each under the answer. A wish the user gave up

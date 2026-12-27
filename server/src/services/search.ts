@@ -105,8 +105,8 @@ export async function duckduckgo(q: string, count: number, signal?: AbortSignal)
       lastAsked = Date.now();
       try {
         found = await duckduckgoNow(q, count);
-      } catch (e) {
-        if (!(e instanceof SearchRefused)) throw e;
+      } catch {
+        signal?.throwIfAborted(); // refused or not reachable: go on with the other search
         refusedUntil = Date.now() + 10 * 60_000; // it wants us to slow down: leave it alone for a while
       }
     }
@@ -163,7 +163,7 @@ async function duckduckgoNow(q: string, count: number): Promise<SearchResult[]> 
     });
     if (!res.ok) {
       if (out.length) break;
-      throw new Error(`DuckDuckGo answered HTTP ${res.status}`);
+      throw new SearchRefused(); // 403/429/5xx: the other search takes over
     }
     const html = await res.text();
     if (!out.length && (res.status === 202 || /anomaly-modal|anomaly\.js/i.test(html))) throw new SearchRefused();

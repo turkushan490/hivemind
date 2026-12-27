@@ -573,7 +573,7 @@ export const todayNote = (now = new Date()) =>
   `Today is ${now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}. You learned your facts long before that: "newest", "now", "this year" mean today, and there are newer versions, prices and people than you know. In a search never fill in a version number or a year from memory.`;
 export function workNote(plan: Pick<Plan, 'exact' | 'items' | 'intents'>): string {
   const lines: string[] = [];
-  if (plan.exact) lines.push('Something must be worked out or counted: use the calculate tool for every sum and every count, then answer with its results.');
+  if (plan.exact) lines.push('Something must be worked out or counted: use the calculate tool for every sum, every count and every number of days between dates, then answer with its results.');
   if (plan.intents?.includes('search'))
     lines.push('Your memory is old: names, numbers, dates, versions and links come only from what your tools show this turn. When the question itself is wrong (something that never happened), say so. What you can not find: say "not found", never guess. Copy links exactly from the results.');
   if ((plan.items?.length ?? 0) >= LOOKUP_MIN && plan.intents?.includes('search'))
@@ -6377,6 +6377,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let skillNudges = 0;
       // R235: did it look things up, and does every link in the answer come from what it saw?
       let lookNudges = 0;
+      let sumNudges = 0;
       let linkNudges = 0;
       // R239: on a look-up or a sum, what it writes between two searches is a draft: the answer held the same lists 3 times.
       let draft = '';
@@ -7364,6 +7365,21 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             continue;
           }
           leftOver = 'the project is empty: it never called write_file';
+        }
+        // R246 — A SUM IN ITS HEAD: "27 December to 14 March is 78 days" (77) with no tool used. Once: work it out for real.
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.exact && !plan.write && /\d/.test(stepText) && toolByName.has('calculate') && !ranOk.get('calculate') && !ranOk.get('table_math') && !input.message.meta?.files?.length && sumNudges < 1 && roomForMore(step)) {
+          sumNudges++;
+          forceTools = true;
+          yield { type: 'watch', level: 'info', note: 'It did the sum in its head — telling it to use the calculator' };
+          convo = [
+            ...convo,
+            { role: 'assistant', content: stepText },
+            { role: 'user', content: 'You worked something out in your head: that is often wrong. Call calculate now for every sum, count and number of days in your answer (all of them in one go), then write the whole answer again with its results. Keep what was already right. Nothing about this check in the answer.' },
+          ];
+          answer = answer.slice(0, answer.length - stepText.length);
+          yield { type: 'redo', note: 'working the numbers out for real' };
+          if (answer) yield { type: 'token', text: answer };
+          continue;
         }
         // R235 — FACTS FROM MEMORY: a look-up was asked for (or needed) and no search ran. Once: look it up for real.
         // R242: not when the answer stands earlier in this chat (its quotes are in the prompt, or it used look_back).

@@ -109,14 +109,30 @@ export function countOf(text: string, find: string): number {
   return f ? text.toLowerCase().split(f).length - 1 : 0;
 }
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** R246: the days, weeks and weekday between two dates (YYYY-MM-DD), or the date some days after one. */
+export function dateMath(from: string, to: string): string {
+  const at = (d: string) => {
+    const n = DAY.test(d) ? Date.parse(`${d}T00:00:00Z`) : NaN;
+    if (Number.isNaN(n) || new Date(n).toISOString().slice(0, 10) !== d) throw new Error(`"${d}" is not a date like 2027-03-14`);
+    return n;
+  };
+  const day = (n: number) => `${new Date(n).toISOString().slice(0, 10)} (${new Date(n).toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' })})`;
+  const a = at(from.trim());
+  if (/^[+-]?\d{1,6}$/.test(to.trim())) return `${to.trim()} days after ${day(a)} is ${day(a + Number(to) * 86_400_000)}`;
+  const b = at(to.trim());
+  const n = Math.round((b - a) / 86_400_000);
+  return `From ${day(a)} to ${day(b)}: ${n} days (${Math.trunc(n / 7)} weeks and ${n % 7} days)`;
+}
+
 export const calculateTool = (): AgentTool => ({
   def: {
     type: 'function',
     function: {
       name: 'calculate',
       description:
-        'Works out sums exactly, and counts letters or words exactly. Use it for EVERY sum, percentage, size, price or count in your answer: never do them in your head. "sums": e.g. ["3*14-17", "(3*14-17)%5"] (% is the remainder; sqrt, round, floor, ceil, min, max work too). To count: "text" = the word or text, "find" = the letter or word to count in it.',
-      parameters: { type: 'object', properties: { sums: { type: 'array', items: { type: 'string' } }, text: { type: 'string' }, find: { type: 'string' } } },
+        'Works out sums exactly, and counts letters or words exactly. Use it for EVERY sum, percentage, size, price or count in your answer: never do them in your head. "sums": e.g. ["3*14-17", "(3*14-17)%5"] (% is the remainder; sqrt, round, floor, ceil, min, max work too). To count: "text" = the word or text, "find" = the letter or word to count in it. Dates: "from" and "to" as YYYY-MM-DD give the days between them; "to" as a number gives the date that many days later.',
+      parameters: { type: 'object', properties: { sums: { type: 'array', items: { type: 'string' } }, text: { type: 'string' }, find: { type: 'string' }, from: { type: 'string', description: 'A date, YYYY-MM-DD' }, to: { type: 'string', description: 'A date, or a number of days' } } },
     },
   },
   label: (a) => (a.find ? `Counting "${String(a.find).slice(0, 20)}"` : 'Working it out'),
@@ -131,7 +147,14 @@ export const calculateTool = (): AgentTool => ({
         out.push(`${s}: ${(e as Error).message}`);
       }
     if (typeof a.text === 'string' && a.text && typeof a.find === 'string' && a.find) out.push(`"${a.find}" is in "${a.text.slice(0, 200)}" ${countOf(a.text, a.find)} time(s)`);
-    if (!out.length) return { text: 'Give "sums" (a list), or "text" and "find".', failed: true };
+    if (a.from && a.to !== undefined && a.to !== '')
+      try {
+        out.push(dateMath(String(a.from), String(a.to)));
+      } catch (e) {
+        failed = true;
+        out.push((e as Error).message);
+      }
+    if (!out.length) return { text: 'Give "sums" (a list), "text" and "find", or "from" and "to".', failed: true };
     return { text: out.join('\n'), ...(failed && { failed }) };
   },
 });

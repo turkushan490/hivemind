@@ -92,3 +92,10 @@ it('its own site is tested or read, never opened as a public web page', async ()
   expect(ownSiteCall('fetch_page', { url: 'localhost:8080/api/projects/site/abc12/js/app.js' })).toEqual({ name: 'read_file', args: { project: 'abc12', path: 'js/app.js' } });
   expect(ownSiteCall('fetch_page', { url: 'https://example.com/projects/site/abc12/' })).toBeUndefined();
 });
+
+it('days between dates', async () => {
+  const { dateMath } = await import('../src/agent/factWork.js');
+  expect(dateMath('2026-12-27', '2027-03-14')).toContain(': 77 days (11 weeks and 0 days)');
+  expect(dateMath('2026-12-27', '30')).toContain('2027-01-26 (Tuesday)');
+  expect(() => dateMath('2026-02-30', '2027-01-01')).toThrow(/not a date/);
+});

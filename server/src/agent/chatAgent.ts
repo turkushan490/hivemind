@@ -6323,13 +6323,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R239: on a look-up or a sum, what it writes between two searches is a draft: the answer held the same lists 3 times.
       let draft = '';
       let looks = 0;
+      let answerNow = false;
       const LOOKS_ENOUGH = plan.level === 'easy' ? 4 : 8;
       const draftsOut = !input.job && !!(plan.exact || plan.intents?.includes('search')) && !BUILDS_NEW.test(workText);
       let toolSaid = '';
       let factChecks = 0;
       // R237: a list to look up starts with the workflow: one by one took 6 minutes and ended without a table.
+      const listTurn = () => draftsOut && (plan.items?.length ?? 0) >= LOOKUP_MIN && toolByName.has('make_workflow') && !ranOk.get('make_workflow') && !ranOk.get('run_workflow') && (toolFails.get('make_workflow') ?? 0) < 2;
       const listFirst = (list: AgentTool[]) =>
-        draftsOut && (plan.items?.length ?? 0) >= LOOKUP_MIN && toolByName.has('make_workflow') && !ranOk.get('make_workflow') && !ranOk.get('run_workflow') && (toolFails.get('make_workflow') ?? 0) < 2
+        listTurn()
           ? list.filter((t) => ['make_workflow', 'run_workflow', 'list_workflows'].includes(t.def.function.name))
           : list;
       const didLookUp = () => LOOKED_UP.some((n) => ranOk.get(n));
@@ -6462,7 +6464,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // Desk models already run with a far bigger window: asking for 32k would reload them smaller.
           ...(!/(^|\/)hivemind-desk-/i.test(stepModel) && { numCtx }),
           ...(think !== undefined && { think }),
-          ...(mayOffer(tools).length && { tools: listFirst(mayOffer(tools)).map((t) => t.def), rawTools, ...(forceTools && { toolChoice: 'required' }) }),
+          ...(!answerNow && mayOffer(tools).length && { tools: listFirst(mayOffer(tools)).map((t) => t.def), rawTools, ...(forceTools && { toolChoice: 'required' }) }),
         };
         forceTools = false;
         // R164: how much it got to read (about 4 characters a token), for the waiting lines.
@@ -7489,7 +7491,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               ? `Not run: ${again}. That path is closed — do not call it again. Use the results you already have, try something else, or finish.`
               : !tool
                 ? `There is no tool "${c.name}". The tools are: ${mayOffer([...toolByName.values()]).map((t) => t.def.function.name).join(', ')}.`
-                : wishErr;
+                : answerNow
+                  ? 'Not run: no more tools this turn. Write the answer now from what you found.'
+                : SEARCH_TOOLS.has(c.name) && listTurn()
+                  ? `Not run: one by one is slow and fills your memory. Call make_workflow ONCE now with look_up: true, "task" = what to find for one, "search" = the search words behind each one, "items" = ${JSON.stringify(plan.items)}. It looks up every one and gives you all results.`
+                  : wishErr;
           return { c, args, tool, fixed, again, wishErr, argError: checked?.error, repaired: false, name: tool && fixed === undefined ? tool.label(args) : '' };
         });
         for (const j of jobs) if (j.again) yield { type: 'watch', level: 'warn', note: `Loop: ${j.again} — stopped that path` };
@@ -7709,7 +7715,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield* round3d('Your last calls did nothing new or went wrong: do something else.');
           continue;
         }
-        if (mistakeHit) {
+        // R240: a look-up that goes round in circles (or looked enough) writes its answer from what it found; no question.
+        if (draftsOut && !answerNow && (looks >= LOOKS_ENOUGH || (looks && (stale >= 2 || mistakeHit))) && (plan.items?.length ?? 0) < LOOKUP_MIN && step < limit) {
+          answerNow = true;
+          stale = 0;
+          mistakeHit = false;
+          convo.push({ role: 'user', content: 'You searched enough: no more tools now. Write the whole answer from what the tools showed, every part of the question. What none of them showed: say plainly that you found nothing that confirms it (it may never have happened). Never guess.' });
+        } else if (mistakeHit) {
           // R86 item 3: 3 mistakes in a row: it writes what it did, then asks (buttons: another approach / stop), with
           // the reason and the latest error.
           stuckStop = true;
@@ -7786,6 +7798,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
           if (stuckStop) break;
         }
+      }
+      // A tool call written as text is never part of the answer.
+      if (draftsOut && /<tool_call>|<function=/.test(answer)) {
+        answer = answer.replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)|<function=[\s\S]*?(?:<\/function>|$)/g, '').trim();
+        yield { type: 'redo', note: '' };
+        if (answer) yield { type: 'token', text: answer };
       }
       if (!answer.trim() && draft && !signal.aborted) {
         answer = draft;

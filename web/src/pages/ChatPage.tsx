@@ -1631,7 +1631,8 @@ export function ChatPage({ active }: { active: boolean }) {
           )}
           {/* On a phone the message box gets its own full-width row; +, mic, Auto and Send go in the row below it. */}
           {/* The same in a narrow chat column on a desktop (side lists open): it was squeezed to nothing. */}
-          <div className={`flex items-end ${phone ? 'flex-wrap gap-1.5' : 'gap-2'} ${phone ? '' : '@max-2xl:flex-wrap'}`}>
+          {/* The "/" menu opens above this whole row (not above the + button): on a phone it covered the words being typed. */}
+          <div className={`relative flex items-end ${phone ? 'flex-wrap gap-1.5' : 'gap-2'} ${phone ? '' : '@max-2xl:flex-wrap'}`}>
             {busy && (
               // R79: Stop sits at the START of the row, never where Send/Queue is (a "send" click hit Stop and ended the
               // answer); Send/Queue keeps its place. With a message typed, Stop asks first and the text stays in the box.
@@ -1669,7 +1670,7 @@ export function ChatPage({ active }: { active: boolean }) {
                 )}
               </div>
             )}
-            <div className="relative">
+            <div>
               {/* R59: + opens the device's own file picker (any file; on a phone also camera / gallery). "/" attaches a
                   skill, project, memory note, HiveMind file, workflow or model. */}
               <button type="button" className="btn-ghost h-11 px-3" title="Add files or pictures from this device (type “/” to attach a skill, project, memory note, workflow or model)" aria-label="Add files" onClick={pickFiles}>

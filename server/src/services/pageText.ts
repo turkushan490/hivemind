@@ -37,3 +37,37 @@ export function partsWith(text: string, find: string, most = 8): string | undefi
   const best = chunks.sort((a, b) => b.score - a.score || a.at - b.at).slice(0, most).sort((a, b) => a.at - b.at);
   return best.length ? best.map((c) => `[…] ${c.text.trim()}`).join('\n') : undefined;
 }
+
+const PRICE = /(?:[€£$¥]|EUR|USD|GBP)\s?\d[\d.,]*(?:,-|,–)?|\d[\d.,]*\s?(?:€|EUR|USD|GBP)/;
+const amount = (t: string): number | undefined => {
+  let x = /\d[\d.,]*/.exec(t)?.[0].replace(/[.,]$/, '') ?? '';
+  const last = Math.max(x.lastIndexOf('.'), x.lastIndexOf(','));
+  // 1.299 / 1,299 is a thousand; 12,50 / 12.5 has cents.
+  x = last >= 0 && x.length - last - 1 !== 3 ? `${x.slice(0, last).replace(/[.,]/g, '')}.${x.slice(last + 1)}` : x.replace(/[.,]/g, '');
+  const n = Number(x);
+  return x && Number.isFinite(n) ? n : undefined;
+};
+/** R250: the priced things of a shop page, lowest first, sorted by code (a small model overlooked the third cheapest). Empty under 5. */
+export function pricesOn(text: string, most = 40): string {
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const found: { n: number; price: string; name: string }[] = [];
+  let label = '';
+  let name = '';
+  for (const l of lines) {
+    const p = PRICE.exec(l)?.[0];
+    if (!p) {
+      const b = /^\[(.+)\]$/.exec(l)?.[1];
+      if (b && !/star|rating/i.test(b)) label = b;
+      else if (!b && /\p{L}{2}/u.test(l) && l.length < 200) name = l;
+      continue;
+    }
+    const rest = l.replace(p, '').replace(/^[\s:–-]+|[\s:–-]+$/g, '');
+    // A cut-off name ("The Road to Little ...") is given whole when the picture's label has it.
+    const cut = name.replace(/\s*(?:\.{3}|…)$/, '');
+    const own = rest.length > 3 && /\p{L}{3}/u.test(rest) ? rest : cut !== name && label.startsWith(cut) ? label : name;
+    const n = amount(p);
+    if (n !== undefined && own && !found.some((f) => f.name === own && f.n === n)) found.push({ n, price: p.trim(), name: own.slice(0, 120) });
+  }
+  if (found.length < 5) return '';
+  return found.sort((a, b) => a.n - b.n).slice(0, most).map((f, i) => `${i + 1}. ${f.price} — ${f.name}`).join('\n');
+}

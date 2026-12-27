@@ -106,3 +106,10 @@ it('an offered look-up is seen, a normal closing is not', async () => {
   expect(offersLookUp('Zal ik de prijzen nog even opzoeken?')).toBe(true);
   expect(offersLookUp('Kimi Antonelli won with 442 points. Let me know if you need more.')).toBe(false);
 });
+
+it('prices on a shop page, lowest first, with the whole name', async () => {
+  const { pricesOn } = await import('../src/services/pageText.js');
+  const t = [['The Road to Little Dribbling', 'The Road to Little ...', '£23.21'], ['B book', 'B book', '£30.54'], ['C', 'C book', '£1,299.00'], ['D', 'D book', '£26.08'], ['E', 'E book', '£44']].map(([a, b, p]) => `[${a}]\n\n[star-rating One]\n${b}\n\n${p}\n\nIn stock`).join('\n');
+  expect(pricesOn(t).split('\n')).toEqual(['1. £23.21 — The Road to Little Dribbling', '2. £26.08 — D book', '3. £30.54 — B book', '4. £44 — E book', '5. £1,299.00 — C book']);
+  expect(pricesOn('one\n€ 5')).toBe('');
+});

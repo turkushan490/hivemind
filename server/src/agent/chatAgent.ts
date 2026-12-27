@@ -2918,7 +2918,8 @@ async function turnClosing(input: ChatTurnInput, deps: ChatAgentDeps, seen: Chat
   const pictures = g.rows.length > 0;
   if (seen.some((e) => e.type === 'gallery')) return undefined; // "list the pictures you made": the card is the answer
   if (!pictures) {
-    if (steps.length < 3 && !files.length) return undefined;
+    // R249: only after files were made. After look-ups the small model closed with made-up "final steps".
+    if (!files.length) return undefined;
     if (endsWithWrapUp(message.text)) return undefined;
   }
   const ask = seen.filter((e): e is Extract<ChatEvent, { type: 'ask' }> => e.type === 'ask').pop()?.question ?? pictureAsk;

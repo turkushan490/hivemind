@@ -3,6 +3,7 @@
 // fenced as untrusted data; buttons that pay, order, send, post, delete or accept terms ask the owner first with the
 // question buttons; card numbers are never typed. Logging in: the model only
 // asks for it, the code finds the login (secretSource.ts), checks the site and fills it in; the model never sees it. A small screenshot per step shows in the tool row.
+import { pricesOn } from '../services/pageText.js';
 import { RISKY } from '../services/browser.js';
 import { ownerNamed, secretSource, typedLogin, type Login } from '../services/secretSource.js';
 import { ACTIONS, ENGINE_LABEL, fairCut, hostName, sensitiveText, untrusted, webBrowser, webBrowserSettings, type EngineChoice, type PageResult, type Target, type WebBrowser } from '../services/webBrowser.js';
@@ -70,8 +71,10 @@ export function pageBlock(r: PageResult, textChars: number, o: { maxTargets?: nu
   const part = r.text.slice(from, from + textChars);
   const rest = r.text.length - from - part.length;
   const targets = r.targets.slice(0, o.maxTargets ?? 60);
+  const prices = from === 0 ? pricesOn(r.text) : '';
   const body = [
     part || '(no readable text)',
+    ...(prices ? ['', `Prices on this page, lowest first (sorted by code; the name is the line before the price):\n${prices}`] : []),
     ...(rest > 0 ? [`… ${rest} more characters: use_page with page ${r.n}, action "read" and target = the next part number to read on`] : []),
     '',
     targets.length ? `Things to click or fill in (use_page with page ${r.n} and target = the number):\n${targets.map(targetLine).join('\n')}${r.targets.length > targets.length ? `\n… ${r.targets.length - targets.length} more` : ''}` : 'Nothing to click or fill in.',

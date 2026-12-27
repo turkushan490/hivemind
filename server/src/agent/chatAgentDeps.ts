@@ -709,8 +709,15 @@ async function searchWeb(query: string, signal: AbortSignal): Promise<{ title: s
     } catch {
       /* then the search without a key */
     }
+  // R249: two Wikipedia pages with every search: the backup search gave calendars for "2026 Formula One standings".
+  const wiki = webSearch(query, { source: 'wikipedia', count: 2 }).then(
+    (r) => r.map((x) => ({ title: `${x.title} (Wikipedia)`, url: x.url, snippet: x.text.slice(0, 300) })),
+    () => [],
+  );
   try {
-    return (await duckduckgo(query, 12, signal)).map((r) => ({ title: r.title, url: r.url, snippet: r.text.slice(0, 300) }));
+    const found = (await duckduckgo(query, 12, signal)).map((r) => ({ title: r.title, url: r.url, snippet: r.text.slice(0, 300) }));
+    const extra = (await Promise.race([wiki, new Promise<never[]>((r) => setTimeout(() => r([]), 4000))])).filter((w) => !found.some((f) => f.url === w.url));
+    return [...found.slice(0, 2), ...extra, ...found.slice(2)];
   } catch (e) {
     if (!(e instanceof SearchRefused)) throw e;
     return (await webSearch(query, { source: 'wikipedia', count: 6 })).map((r) => ({ title: `${r.title} (Wikipedia; the web search was busy)`, url: r.url, snippet: r.text.slice(0, 300) }));

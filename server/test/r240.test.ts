@@ -58,3 +58,11 @@ it('a link no search showed is taken out', async () => {
   const r = await go('What is the newest kettle?', { web: true }, (n) => (n === 1 ? { call: 'search_web' } : { say: 'The newest is the K9, see https://made-up.example/k9/news and https://a.example/kettle' }), [search]);
   expect(r.answer).not.toContain('made-up.example');
 });
+
+it('what an app must be able to delete is not a wish against it', async () => {
+  const { readWishes } = await import('../src/agent/wishes.js');
+  const nots = (t: string) => readWishes(t).filter((w) => w.kind === 'not').map((w) => w.value);
+  expect(nots('Build a savings app. I can add an amount with a name, see the total, and delete an entry.')).toEqual([]);
+  expect(nots('can you add a scarf and remove the hat')).toEqual(['hat']);
+  expect(nots('remove the hat')).toEqual(['hat']);
+});

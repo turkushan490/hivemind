@@ -2629,7 +2629,7 @@ export { historyTokens };
  * (only the last 120,000 characters were read before: the start of a long chat was gone). A part that fails twice is
  * replaced by the lines code copies from it. When no part works at all it throws: the caller then keeps the messages.
  */
-export async function summarizeHistory(deps: ChatAgentDeps, ownerId: string, model: string, history: ChatTurnMessage[], signal: AbortSignal): Promise<string> {
+export async function summarizeHistory(deps: ChatAgentDeps, ownerId: string, model: string, history: ChatTurnMessage[], signal: AbortSignal, onPart?: (done: number, of: number) => void): Promise<string> {
   // R177: numbers, names and decisions copied by code: whatever the model leaves out, these never go.
   const kept = keptBlock(keptFacts(history));
   const keptNote = kept ? `\n\nCode already copied these lines word for word from the conversation; they are added after your summary, so do not contradict them:\n${kept.slice(0, 6000)}` : '';
@@ -2667,13 +2667,22 @@ export async function summarizeHistory(deps: ChatAgentDeps, ownerId: string, mod
   if (parts.length === 1) summary = await write(keptNote, textOf(parts[0]), 2500);
   else {
     // Together the summaries of the parts must fit in one call again.
-    const each = Math.max(600, Math.min(2500, Math.floor(16_000 / parts.length)));
-    const said: string[] = [];
-    for (const [i, part] of parts.entries()) {
-      const s = await write(`\n\nThis is part ${i + 1} of ${parts.length} of a long conversation, in order: summarise only this part.`, textOf(part), each);
-      if (s) said.push(s);
-      else failed.push(i);
-    }
+    // R242: 900 tokens each (2,500 made a 100K chat wait 200 s), two at a time: with two cards each does one.
+    const each = Math.max(500, Math.min(900, Math.floor(16_000 / parts.length)));
+    const got: string[] = parts.map(() => '');
+    let next = 0;
+    let ready = 0;
+    onPart?.(0, parts.length);
+    const lane = async () => {
+      while (next < parts.length) {
+        const i = next++;
+        got[i] = await write(`\n\nThis is part ${i + 1} of ${parts.length} of a long conversation, in order: summarise only this part, short.`, textOf(parts[i]), each);
+        onPart?.(++ready, parts.length);
+      }
+    };
+    await Promise.all([lane(), lane()]);
+    const said = got.filter(Boolean);
+    got.forEach((s, i) => !s && failed.push(i));
     const join = async (texts: string[]): Promise<string> => {
       if (texts.length < 2) return texts[0] ?? '';
       const groups: string[][] = [];
@@ -6030,10 +6039,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const older = turnHistory.slice(0, turnHistory.length - whole);
         if (worthSumming(older, room)) {
           yield { type: 'status', text: 'The conversation got long — summarising the earlier messages to make room…' };
-          const summaryText = await summarizeHistory(deps, ownerId, planner, older, signal).catch(() => '');
+          // R242: on the model of this turn (the planner runs on the CPU), and the user sees how far it is.
+          let part = '';
+          const work = summarizeHistory(deps, ownerId, model, older, signal, (d, of) => (part = ` (part ${Math.min(d + 1, of)} of ${of})`)).catch(() => '');
+          const t0 = Date.now();
+          let summaryText: string | undefined;
+          while (summaryText === undefined) {
+            summaryText = await Promise.race([work, new Promise<undefined>((r) => setTimeout(() => r(undefined), 5000))]);
+            if (summaryText === undefined) yield { type: 'status', text: `This chat is long: summing up the older messages${part}, once… ${took(Date.now() - t0)}` };
+          }
           if (summaryText.trim()) {
             turnHistory = [{ id: randomUUID(), role: 'summary', text: summaryText, createdAt: new Date().toISOString() }, ...turnHistory.slice(-whole)];
-            input.onSummary?.({ text: summaryText, upTo: older.at(-1)!.id, model: planner });
+            input.onSummary?.({ text: summaryText, upTo: older.at(-1)!.id, model });
             yield { type: 'watch', level: 'info', note: summedNote(estTokens, older.filter((m) => m.role !== 'summary').length) };
           } else if (!signal.aborted) yield { type: 'watch', level: 'warn', note: 'Summing up the earlier messages did not work this time: the AI goes on with all of them' };
         }
@@ -7308,7 +7325,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           leftOver = 'the project is empty: it never called write_file';
         }
         // R235 — FACTS FROM MEMORY: a look-up was asked for (or needed) and no search ran. Once: look it up for real.
-        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.intents?.includes('search') && canLookUp() && !didLookUp()) {
+        // R242: not when the answer stands earlier in this chat (its quotes are in the prompt, or it used look_back).
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.intents?.includes('search') && canLookUp() && !didLookUp() && !earlierNote && !ranOk.get('look_back')) {
           if (lookNudges < 1 && roomForMore(step)) {
             lookNudges++;
             forceTools = true;

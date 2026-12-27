@@ -452,6 +452,7 @@ export async function streamTurn(
   }
   // R68: the next message waiting for this chat goes out now (not for a shared link's guest).
   if (!opts.onCutOff) void drainQueue(user, chat.id).then(() => autoContinueSoon(user, chat.id, !!userMsg.meta?.auto));
+  setTimeout(() => !running.has(chat.id) && void tidyAfter(user.id, chat.id), 1500).unref();
   // R116: "unload the model when done": a few seconds after the answer (no queued message, no auto-continue, no new
   // turn) the chat's model leaves the GPU.
   const usedModel = doneMessage?.meta?.model;
@@ -564,7 +565,7 @@ async function normalModel(ownerId: string, chat: Chat): Promise<string> {
 }
 
 /** Summarise everything but the last `keep` messages into a stored 'summary' message. Undefined: too little to do. */
-async function compact(ownerId: string, chat: Chat, keep: number, signal: AbortSignal): Promise<ChatTurnMessage | undefined> {
+async function compact(ownerId: string, chat: Chat, keep: number, signal: AbortSignal, dropIf?: () => boolean): Promise<ChatTurnMessage | undefined> {
   const history = agentHistory(listMessages(ownerId, chat.id));
   const older = history.slice(0, Math.max(0, history.length - keep));
   const last = older.at(-1);
@@ -573,6 +574,7 @@ async function compact(ownerId: string, chat: Chat, keep: number, signal: AbortS
   const model = await normalModel(ownerId, chat);
   const text = await summarizeHistory(deps, ownerId, model, older, signal);
   if (!text.trim()) throw new Error('The model wrote an empty summary');
+  if (signal.aborted || dropIf?.()) return;
   return appendMessage(ownerId, chat.id, { role: 'summary', text, meta: { model, compactedUpTo: last.id } });
 }
 
@@ -601,19 +603,33 @@ async function betterSummaries(ownerId: string, done: ArchiveResult[]): Promise<
   }
 }
 
+/** Chats being summed up ahead of time; a new message stops it (the turn then does what is still needed). */
+const tidying = new Map<string, AbortController>();
+
 /**
- * A chat that no longer fits in what its normal model can hold sums itself up before answering (R236: this was a fixed
- * 24k tokens). Gives the line that says so, or undefined when nothing was done.
+ * R242: a chat that gets near what its model can hold is summed up right AFTER an answer, while the user reads. Before,
+ * the next message waited minutes for it with nothing on the screen. Never throws.
  */
-async function compactIfLong(ownerId: string, chat: Chat, history: ChatTurnMessage[]): Promise<string | undefined> {
-  const tokens = historyTokens(history);
-  if (tokens <= HISTORY_FLOOR) return undefined; // always fits: no need to ask the model's limits
-  const room = historyRoom(await defaultChatDeps().memoryLimits?.(ownerId, await normalModel(ownerId, chat)).catch(() => undefined));
-  if (tokens <= room) return undefined;
-  const keep = keepWhole(history, room);
-  const older = history.slice(0, history.length - keep);
-  if (!worthSumming(older, room) || !(await compact(ownerId, chat, keep, AbortSignal.timeout(summaryMs(older))))) return undefined;
-  return summedNote(tokens, older.filter((m) => m.role !== 'summary').length);
+async function tidyAfter(ownerId: string, chatId: string): Promise<void> {
+  if (tidying.has(chatId)) return;
+  const stop = new AbortController();
+  tidying.set(chatId, stop);
+  try {
+    const chat = getChat(ownerId, chatId);
+    const history = agentHistory(listMessages(ownerId, chatId));
+    const tokens = historyTokens(history);
+    if (tokens <= HISTORY_FLOOR * 0.75) return;
+    const room = historyRoom(await defaultChatDeps().memoryLimits?.(ownerId, await normalModel(ownerId, chat)).catch(() => undefined));
+    if (tokens <= room * 0.75) return;
+    const keep = keepWhole(history, room);
+    const older = history.slice(0, history.length - keep);
+    if (running.size || !worthSumming(older, room)) return; // another chat works: the cards are for that one
+    await compact(ownerId, chat, keep, AbortSignal.any([stop.signal, AbortSignal.timeout(summaryMs(older))]), () => running.has(chatId));
+  } catch {
+    /* stopped by a new message, or no model free: the next turn does it */
+  } finally {
+    if (tidying.get(chatId) === stop) tidying.delete(chatId);
+  }
 }
 
 /**
@@ -1081,22 +1097,13 @@ export function chatRoutes(app: FastifyInstance) {
     }
     await stopRunningTurn(chat.id, 15_000, stopWord ? 'user' : 'new-message');
     if (stopWord) stopChatWork(chat.id, stopReason('user'));
-    let history = agentHistory(listMessages(user.id, chat.id));
-    // Long chat: compact it first so the model keeps room to think (the old messages stay visible).
-    const notes: string[] = [];
-    try {
-      const note = await compactIfLong(user.id, chat, history);
-      if (note) {
-        notes.push(note);
-        history = agentHistory(listMessages(user.id, chat.id));
-      }
-    } catch (e) {
-      logError({ source: 'server', message: `Chat compact: ${(e as Error).message}`, userId: user.id });
-    }
+    // R242: a long chat is summed up inside the turn (with its progress on the screen), or was already after the last answer.
+    tidying.get(chat.id)?.abort();
+    const history = agentHistory(listMessages(user.id, chat.id));
     // R184: said in conversation mode: stored on the message (the model answers for the ear; r188 gives it the GPU first).
     const meta = { ...(files.length && { files }), ...(marks && { marks }), ...(isSpoken(body.spoken) && { saidAloud: true }) };
     const userMsg = appendMessage(user.id, chat.id, { role: 'user', text, ...(images.length && { images }), ...(Object.keys(meta).length && { meta }) });
-    return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history, { notes });
+    return streamTurn(req, reply, getChat(user.id, chat.id), userMsg, history);
   });
 
   /**

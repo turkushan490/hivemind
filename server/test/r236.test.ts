@@ -210,7 +210,7 @@ describe('summarizeHistory', () => {
       return partNo(r) ? `Summary ${partNo(r)}` : 'Joined.';
     });
     expect(await agent.summarizeHistory(once.deps, 'a', 'p/x', h, live())).not.toMatch(/could not be summed up/);
-    expect(once.calls.slice(0, 2).map(partNo)).toEqual([1, 1]);
+    expect(once.calls.filter((c) => partNo(c) === 1)).toHaveLength(2);
 
     const never = summariser((r) => {
       if (partNo(r) === 1) throw new Error('busy');

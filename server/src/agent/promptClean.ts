@@ -129,12 +129,16 @@ export interface Refusal {
   pronoun?: boolean;
 }
 
+/** R241: "I can add an amount … and delete an entry" is what an app must do, not a wish to take entries away. */
+const CAN_DELETE = /(\b(?:i|users?|people|we|they|ik|je|men)\s+(?:can|could|(?:want|need|must|should)(?: to)? be able to|kan|kunnen|wil kunnen)\b[^.?!\n]*?)(?:,|\band\b|\bor\b|\/|\ben\b)\s*(?:to\s+)?(?:delete|remove|clear|verwijder\w*|wissen)\b[^,.?!\n]*/gi;
+
 /**
  * The things one message refuses ("why does it still have ice ccream remove that" → ice cream, "stop with the
  * icecream" → ice cream). A complaint that something must be there ("why is there no tail") is no refusal. `last` is
  * what "remove that" means when the message names nothing itself (the last thing complained about).
  */
 export function readRefusals(text: string, last?: string): Refusal[] {
+  text = text.replace(CAN_DELETE, '$1');
   const t = normalize(text);
   const out: Refusal[] = [];
   const pronouns: string[] = [];

@@ -6403,6 +6403,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let sumNudges = 0;
       let offerNudges = 0;
       let emptySteps = 0;
+      /** The last whole answer a check sent back: better than nothing when the model then goes silent. */
+      let lastDraft = '';
       let linkNudges = 0;
       // R239: on a look-up or a sum, what it writes between two searches is a draft: the answer held the same lists 3 times.
       let draft = '';
@@ -6836,9 +6838,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           continue;
         }
         // R254: nothing at all came back (no words, no call): asked once more before the turn fails on it.
-        if (!signal.aborted && !looped && !calls.size && !stepText.trim() && !answer.trim() && !brokenCall && !stalled && toolWork && !pictureCalls && !madeImages.length && !ranOk.has('check_picture') && !bgJobs.length && emptySteps < 2 && roomForMore(step)) {
+        if (!signal.aborted && !looped && !calls.size && !stepText.trim() && !answer.trim() && !brokenCall && !stalled && (toolWork || draftsOut) && !pictureCalls && !madeImages.length && !ranOk.has('check_picture') && !bgJobs.length && emptySteps < 2 && roomForMore(step)) {
           emptySteps++;
-          convo = [...convo, { role: 'user', content: 'Your last reply came out empty. Do the next step now: call the tool you need, one call at a time, with a file of at most about 150 lines per call.' }];
+          convo = [...convo, { role: 'user', content: answerNow ? 'Your last reply came out empty. Write the answer to the question now, in plain words.' : 'Your last reply came out empty. Do the next step now: call the tool you need, one call at a time, with a file of at most about 150 lines per call. When everything is there: write the answer.' }];
           yield { type: 'watch', level: 'info', note: 'It gave an empty reply — asked again' };
           continue;
         }
@@ -7423,8 +7425,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           leftOver = 'the project is empty: it never called write_file';
         }
         // R246 — A SUM IN ITS HEAD: "27 December to 14 March is 78 days" (77) with no tool used. Once: work it out for real.
-        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.exact && !plan.write && /\d/.test(stepText) && toolByName.has('calculate') && !ranOk.get('calculate') && !ranOk.get('table_math') && !input.message.meta?.files?.length && sumNudges < 1 && roomForMore(step)) {
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.exact && !plan.write && (!plan.intents?.includes('search') || /\d[^\d]+\d|%|percent|procent|\b(?:days?|dagen|weeks?|weken|difference|verschil|total|totaal|average|gemiddeld)/i.test(workText)) && /\d/.test(stepText) && toolByName.has('calculate') && !ranOk.get('calculate') && !ranOk.get('table_math') && !input.message.meta?.files?.length && sumNudges < 1 && roomForMore(step)) {
           sumNudges++;
+          lastDraft = stepText;
           forceTools = true;
           yield { type: 'watch', level: 'info', note: 'It did the sum in its head — telling it to use the calculator' };
           convo = [
@@ -7480,7 +7483,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
         }
         // R240 — DOES A PAGE SAY IT? "Jan de Vries won the 1996 Tour" came out of five searches that showed no such thing.
-        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && draftsOut && !plan.write && didLookUp() && toolSaid && (plan.items?.length ?? 0) < LOOKUP_MIN && stepText.trim().length > 20 && factChecks < 2) {
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && draftsOut && !plan.write && didLookUp() && toolSaid && (plan.items?.length ?? 0) < LOOKUP_MIN && stepText.trim().length > 20 && factChecks < 3) {
           factChecks++;
           yield { type: 'status', text: 'Checking the facts against the pages…' };
           let bad: string[] = [];
@@ -7490,12 +7493,27 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           } catch {
             if (signal.aborted) throw new Error('stopped');
           }
-          if (bad.length && factChecks < 2 && roomForMore(step)) {
+          if (bad.length) lastDraft = stepText;
+          // R260: the first time it looks up exactly what had no source (the mayor was right, only never searched for).
+          if (bad.length && factChecks < 2 && !answerNow && canLookUp() && roomForMore(step)) {
+            yield { type: 'watch', level: 'warn', note: `No page says this: ${bad.join(' · ').slice(0, 300)} — looking that up` };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              { role: 'user', content: `No page you read says this yet:\n${bad.map((b) => `- ${b}`).join('\n')}\nLook it up now: call search_web for exactly that, at most two searches, each about ONE thing. Then write the whole answer again with what the pages say.` },
+            ];
+            answer = answer.slice(0, answer.length - stepText.length);
+            forceTools = true;
+            yield { type: 'redo', note: 'a fact had no source — looking it up' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+          if (bad.length && factChecks < 3 && roomForMore(step)) {
             yield { type: 'watch', level: 'warn', note: `No page says this: ${bad.join(' · ').slice(0, 300)} — sending it back` };
             convo = [
               ...convo,
               { role: 'assistant', content: stepText },
-              { role: 'user', content: `Fact check: none of the pages you read says this:\n${bad.map((b) => `- ${b}`).join('\n')}\nWrite the whole answer again without these. For what was asked but no page says: say plainly that you found nothing that confirms it (a question can be about something that never happened). No more searching and nothing about this check: only the answer itself. Never fill a gap from memory.` },
+              { role: 'user', content: `Fact check: none of the pages you read says this:\n${bad.map((b) => `- ${b}`).join('\n')}\nWrite the whole answer again without these. For what was asked but no page says: say in one short sentence that you could not find it (a question can be about something that never happened). Start with the answer to the question, in the language of the question, short and plain. No headings like "what the pages say", nothing about pages, tools or this check. What the pages do show clearly (a list of models with the newest on top) you may say. No more searching. Never fill a gap from memory.` },
             ];
             answer = answer.slice(0, answer.length - stepText.length);
             answerNow = true;
@@ -8067,6 +8085,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // model the user would just keep re-continuing (the Snorlax loop). Only error out when there is nothing stronger.
         if (canEscalate && !escalated) {
           verified = false;
+          break;
+        }
+        if (lastDraft) {
+          answer = `${lastDraft}\n\n(Not every fact in this answer could be checked.)`;
+          yield { type: 'token', text: answer };
           break;
         }
         throw new Error(`${model} gave an empty answer${looped ? ' (it was looping)' : ''}`);

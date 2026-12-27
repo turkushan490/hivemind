@@ -239,6 +239,25 @@ const SPEAKS = /<d>|["“”]|\b(?:say|says|said|saying|talk\w*|speak\w*|spoken|
 const SCENES = /\bmain\s*\d|\bscenes?\b|\bsc[eè]nes?\b/i;
 const SAYS = String.raw`(?:says?|said|asks?|whispers?|shouts?|calls out|speaks|replies|adds|zegt|vraagt|roept|fluistert)`;
 
+/** Several scenes without the --- between them: cut where the definitions start again, or one line per scene. */
+function scenesApart(parts: string[], want: number | undefined, isDef: (l: string) => boolean, rules: string): string[] {
+  if (!want || want < 2 || parts.length !== 1) return parts;
+  const label = /^[\s*#_]*(?:scene|sc[eè]ne|prompt|video)\s*\d+[\s*_]*(?:[:.)–-][\s*_]*)?/i;
+  const lines = parts[0].split('\n').map((l) => (/\b(?:scene|prompt|video)\s*\d/i.test(rules) ? l : l.replace(label, '')));
+  const groups: string[][] = [[]];
+  let told = false;
+  for (const l of lines) {
+    if (isDef(l) && told) {
+      groups.push([]);
+      told = false;
+    } else if (l.trim() && !isDef(l)) told = true;
+    groups.at(-1)!.push(l);
+  }
+  if (groups.length === want) return groups.map((g) => g.join('\n').trim());
+  const scenes = lines.filter((l) => l.trim() && !isDef(l));
+  return groups.length === 1 && scenes.length === want ? scenes.map((x, i) => (i ? x : [...lines.filter(isDef), '', x].join('\n')).trim()) : parts;
+}
+
 /**
  * R225: what code can put right for certain, instead of a rewrite by the AI. With several prompts a character belongs in
  * the ones it plays in: a definition nobody uses goes, one that is missing is copied from another prompt. <Picture N>
@@ -247,10 +266,10 @@ const SAYS = String.raw`(?:says?|said|asks?|whispers?|shouts?|calls out|speaks|r
 function repairMarks(answer: string, rules: string, asked: string, count?: number): string {
   if (!DEFINES.test(rules)) return answer;
   const want = count ?? promptsWanted(rules);
-  const parts = partsOf(answer, want);
   const DEF = /\$\{\s*([^{}=\n]+?)\s*=[^{}\n]*\}/g;
   // A line with nothing but definitions (one or more).
   const isDef = (l: string) => /\$\{[^{}=\n]+=/.test(l) && !/[\p{L}\p{N}<$]/u.test(l.replace(DEF, ''));
+  const parts = scenesApart(partsOf(answer, want), want, isDef, rules);
   const defs = new Map<string, string>();
   for (const p of parts) for (const m of p.matchAll(DEF)) if (!defs.has(bareName(m[1]))) defs.set(bareName(m[1]), m[0].trim());
   // Which picture belongs to whom in the format: "${main2} in <Picture 2>".
@@ -300,7 +319,14 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
     // What stood before the words that went, or a scene of several, ends as a sentence (a prompt that was stopped does not).
     if ((spoken || parts.length > 1) && /[\p{L}\d}]$/u.test(p) && !isDef(p.split('\n').at(-1)!)) p += '.';
     if (parts.length > 1) {
-      const scene = p.split('\n').filter((l) => !isDef(l)).join('\n').trim();
+      // Each prompt stands on its own: the definitions on top, only names in the scene.
+      let scene = p.split('\n').filter((l) => !isDef(l)).join('\n').trim().replace(DEF, (_all: string, n: string) => `\${${n}}`);
+      // A picture shown in one scene is shown in every scene that character is in.
+      for (const [n, who] of owner) {
+        if (scene.includes(`<Picture ${n}>`) || !answer.includes(`<Picture ${n}>`)) continue;
+        const at = scene.indexOf(`\${${who}}`) + who.length + 3;
+        if (at > who.length + 2 && !/^[^.$]{0,30}\b(?:outside|buiten)\b/i.test(scene.slice(at))) scene = `${scene.slice(0, at)} in <Picture ${n}>${scene.slice(at)}`;
+      }
       const used = usedNames(scene);
       // The order of the definitions stays main, main2, main3.
       const own = [...defs].filter(([n]) => used.has(n)).map(([, d]) => d);

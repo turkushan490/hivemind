@@ -46,6 +46,21 @@ describe('R225', () => {
     ]);
     expect(promptFaults(t, { rules: TRIPLE, asked: live })).toEqual([]);
   });
+  it('scenes without --- between them, and definitions only inside the sentences', () => {
+    const want = [
+      '${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} pets ${main2}.',
+      '${main=a man}\n${main3=a dog}\n\n${main} in <Picture 1> walks to ${main3} who is outside of the picture.',
+      '${main=a man}\n${main3=a dog}\n\n${main} in <Picture 1> walks to the beach with ${main3}.',
+    ];
+    const once = '${main=a man}\n${main2=a cat}\n${main3=a dog}\n\n**Scene 1:** ${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} pets ${main2}.\n\nScene 2: ${main} walks to ${main3} who is outside of the picture.\n\nScene 3: ${main} walks to the beach with ${main3}.';
+    const again = '${main=a man}\n${main2=a cat}\n${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} pets ${main2}.\n\n${main=a man}\n${main3=a dog}\n${main} walks to ${main3} who is outside of the picture.\n\n${main=a man}\n${main3=a dog}\n${main} walks to the beach with ${main3}.';
+    const inside = '${main=a man} in <Picture 1> walks to ${main2=a cat} in <Picture 2>. ${main=a man} pets ${main2=a cat}.\n---\n${main=a man} walks to ${main3=a dog} who is outside of the picture.\n---\n${main=a man} walks to the beach with ${main3=a dog}.';
+    for (const raw of [once, again, inside]) {
+      const t = tidyPrompt(raw, TRIPLE, ASK);
+      expect(t.split('\n\n---\n\n')).toEqual(want);
+      expect(promptFaults(t, { rules: TRIPLE, asked: ASK })).toEqual([]);
+    }
+  });
   it('the joining word of an empty place goes too', () => {
     expect(tidyPrompt('${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} [next action] and pets ${main2}.', SINGLE, ASK)).toMatch(/\$\{main\} pets \$\{main2\}\.$/);
   });

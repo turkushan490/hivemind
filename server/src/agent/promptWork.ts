@@ -51,8 +51,13 @@ export function promptsWanted(rules: string): number | undefined {
 export const splitPrompts = (t: string) => t.split(/^\s*---\s*$/m).map((x) => x.trim()).filter(Boolean);
 
 /** Takes the wrapping off (a fence, "Here is your prompt:") and writes the marks as the skill does. */
-export function tidyPrompt(answer: string, rules: string): string {
+export function tidyPrompt(answer: string, rules: string, message = ''): string {
   let t = answer.replace(/^```[^\n]*$/gm, '').trim();
+  // A model that first copies the skill (or the message) into its answer: those lines go, and so do headings.
+  if (/\$\{\s*[\w-]+\s*=/.test(rules)) {
+    const copied = new Set([...rules.split('\n'), ...message.split('\n').filter((l) => !hasPromptMarks(l))].map((l) => l.trim()).filter((l) => l && !/^-{3,}$/.test(l)));
+    t = t.split('\n').filter((l) => !/^#{1,6}\s/.test(l) && !copied.has(l.trim())).join('\n').trim();
+  }
   const first = t.search(/\$\{/);
   // An opening line of its own before a format that starts with a definition.
   if (first > 0 && first < 200 && /\$\{\s*[\w-]+\s*=/.test(rules) && /:\s*$/.test(t.slice(0, first).trim())) t = t.slice(first);

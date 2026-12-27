@@ -3807,7 +3807,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           } else if (c.type === 'note') yield { type: 'watch', level: 'info', note: c.text };
         }
         if (signal.aborted) throw new Error('Stopped');
-        const now = tidyPrompt(ThinkSplitter.strip(raw), rules);
+        const now = tidyPrompt(ThinkSplitter.strip(raw), rules, text);
         const faults = promptFaults(now, { rules, asked, pictures: pictures.length });
         if (now && (!best || faults.length < best.faults.length)) best = { text: now, faults };
         if (now && !faults.length) break;

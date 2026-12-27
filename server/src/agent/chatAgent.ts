@@ -63,7 +63,7 @@ import { ARG_ERROR, CallLoops, checkArgs, MISTAKE_LIMIT, Mistakes, Reflections, 
 import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from './writtenChoices.js';
 import { catchFromEvents, catchFromUser, ONE_OFF_RULE, type Caught } from '../services/memoryCatch.js';
 import { recallBlock } from '../services/recallBlock.js';
-import { hasPromptMarks, isPromptSkill, pointsBack, promptBlocksOf, promptFaults, tidyPrompt, withoutMarks, writerSystem } from './promptWork.js';
+import { hasPromptMarks, isPromptSkill, pointsBack, promptBlocksOf, promptFaults, promptsAsked, promptsWanted, saysMore, skillBody, sureOfPrompt, tidyPrompt, wantsPicture, wantsSaved, withoutMarks, writerSystem } from './promptWork.js';
 import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
@@ -2075,8 +2075,6 @@ export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'> & Partial<P
 }
 
 /** A message that asks something: ends with "?" or starts like a question / an ask to explain. */
-/** R222: a short question about a prompt ("what does main2 do?"), not a change of it ("can you make him walk outside?"). */
-const isShortQuestion = (t: string) => t.trim().length <= 200 && ASKS_QUESTION.test(t.trim()) && !/^(?:can|could|kun|kan)\s+(?:you|u|je|jij)\b/i.test(t.trim());
 const ASKS_QUESTION = /\?\s*$|^(?:what|why|how|who|when|where|which|explain|tell me|describe|is|are|can|could|does|do|did|wat|waarom|hoe|wie|wanneer|waar|welke|leg uit)\b/i;
 
 /** An answer that really claims files, a project or pictures were made (the "made it without a tool" nudge). */
@@ -2866,6 +2864,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
   // Projects whose site files this turn wrote or copied: their checked link goes under the answer (R26).
   const siteProjects = new Set<string>();
   let verified: boolean | undefined;
+  // R224: this turn writes a prompt (also said on a stopped or failed answer, so the next message knows).
+  let writing = false;
   // A turn that could not finish asks what to do (buttons) instead of just ending.
   let stuckButtons: string[] | undefined;
   let stuckPlan: StuckPlan | undefined;
@@ -3202,19 +3202,34 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R222: "<Picture 1>" and "${main=…}" in a prompt are marks, no wish for a picture or a project.
     const promptOn = ctx.skills.some(isPromptSkill) || ['prompt', 'picturePrompt'].includes(chatWorkOf(chat.attachments) ?? '');
-    const planText = promptOn || hasPromptMarks(workText) ? withoutMarks(workText) : workText;
-    const fallback = heuristicPlan(planText, ctx.skills.length > 0);
+    // R224: the prompt this chat works on: the newest whole one (a stopped one only when there is no other).
+    const isPrompt = (m: ChatTurnMessage) => m.role === 'assistant' && !!m.text.trim() && (!!m.meta?.wrotePrompt || (!m.images?.length && /```/.test(m.text) && hasPromptMarks(m.text)));
+    const written = [...input.history].reverse().filter(isPrompt);
+    const lastPrompt = written.find((m) => !m.meta?.error) ?? written[0];
+    const follows = !!lastAssistant && (isPrompt(lastAssistant) || !!lastAssistant.meta?.wrotePrompt);
+    // In a chat that made pictures "picture 2" is one of those, until a prompt is on the table again.
+    const aboutPrompt = follows || hasPromptMarks(workText) || (promptOn && !chatPictures.length);
+    const planText = aboutPrompt || promptOn ? withoutMarks(workText) : workText;
+    let fallback = heuristicPlan(planText, ctx.skills.length > 0);
+    // R224: "make him hold a photo" is a change of the prompt: the plan may not turn it into a picture to make.
+    const pictureWish = wantsPicture(planText) && !saysNoPictures(planText);
+    if (aboutPrompt && fallback.action === 'images' && !pictureWish)
+      fallback = { ...fallback, action: 'answer', count: 1, intents: ['answer', ...(fallback.intents ?? []).filter((i) => i !== 'answer' && i !== 'picture' && i !== 'pictures')], why: 'a change of the prompt' };
     let plan = fallback;
     // R177: the saved memories for this message are looked up BEFORE the plan. The planner never saw them, so "what do I
     // call my test server?" was asked back ("which server?") and the agent that holds the memory never ran (2026-12-24).
     // R222: a prompt to write. Sure without the planner (it runs on the processor, 10-20 s): the message holds a prompt,
     // asks for one, or a prompt skill / "/prompt" is on and it is no question. The AI writes it either way.
     const way = chatWorkOf(chat.attachments);
-    const lastPrompt = [...input.history].reverse().find((m) => m.role === 'assistant' && (hasPromptMarks(m.text) || /```prompt/.test(m.text)));
-    const mayWrite = !input.job && !cont && !retry && !marks && !keepGoing && way !== 'skillMaker' && way !== 'builder' && !asksToSave(text) && !asks3d(workText);
+    // R224: a stopped or failed prompt that is picked up again (▶ Continue, "go on") is written anew from its own message.
+    const contOf = cont && (input.history.find((m) => m.id === cont.turnId) ?? lastAssistant);
+    const goesOn = !input.job && (cont ? !!contOf?.meta?.wrotePrompt : keepGoing && !!lastAssistant?.meta?.wrotePrompt && !!lastAssistant.meta.error);
+    const askedAt = goesOn ? input.history.map((m) => m.role === 'user' && m.id !== input.message.id && !m.meta?.continueFrom && (cont ? comfyName(m.text) === text : !isKeepGoing(m.text))).lastIndexOf(true) : -1;
+    const again = goesOn && (!!cont || askedAt >= 0);
+    const writeText = !again || cont ? text : `${comfyName(input.history[askedAt].text)}${saysMore(text.replace(KEEP_GOING, ' ')) ? `\n\n${text}` : ''}`;
+    const mayWrite = !input.job && !retry && !marks && way !== 'skillMaker' && way !== 'builder' && (again || (!cont && (!keepGoing || follows) && !wantsSaved(text, asksToSave) && !asks3d(planText)));
     const surePrompt =
-      mayWrite && fallback.action === 'answer' && !pointsBack(text) && !USES_PROMPT.test(planText) && !THEN_MAKE.test(planText) &&
-      (promptOnlyAsk(planText) || (hasPromptMarks(text) && !isShortQuestion(text)) || (promptOn && text.trim().length > 40 && !isShortQuestion(text) && !(fallback.intents ?? []).some((i) => i === 'search' || i === 'list' || i === 'memory' || i === 'project')));
+      mayWrite && (again || (fallback.action === 'answer' && sureOfPrompt(text, { chat: promptOn && aboutPrompt, rough: way === 'prompt', follows, intents: fallback.intents ?? [], newPrompt: promptOnlyAsk(planText) })));
     const recallPictures = (p: Plan) => p.action === 'images' || !!p.intents?.includes('pictures');
     let recalled: RecalledMemory[] = [];
     let recalledFor: boolean | undefined;
@@ -3288,7 +3303,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       plan = { ...rest, action: plan.action === 'ask' ? 'answer' : plan.action, why: `${plan.why} (the saved memory may answer it)` };
     }
     // R222: the planner says it is a text to write, and this chat is about prompts.
-    const writes = surePrompt || (mayWrite && plan.write === true && plan.action !== 'images' && plan.skills !== false && (promptOn || !!lastPrompt || hasPromptMarks(text)));
+    const writes = surePrompt || (mayWrite && plan.write === true && !pictureWish && plan.action !== 'images' && plan.skills !== false && (promptOn || !!lastPrompt || hasPromptMarks(text)));
     if (writes) plan = { level: 'normal', action: 'answer', count: 1, intents: ['answer'], write: true, ...(plan.past && { past: true }), why: 'a prompt to write' };
     // R140: said in other words, but the planner read it as "show what is there": shown, unless new work is asked too.
     if (plan.show && !cont && !input.job && !asked && chatPictures.length && !asksNewWork(text) && otherWords(text).length <= 2) {
@@ -3747,82 +3762,107 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // 2a. R222: a prompt is one plain call: the skill, the prompt it works on, the message. No memories of other chats
     // (they ended up in the prompt), no tools, no long thinking; code checks the marks, and faults get one more try.
     if (writes) {
-      const way2 = !ctx.skills.length && way === 'picturePrompt' ? CHAT_WORKS.find((w) => w.id === way) : undefined;
-      const rules = ctx.skills.map((s) => s.text).join('\n\n');
+      writing = true;
+      const way2 = !ctx.skills.length && (way === 'picturePrompt' || way === 'prompt') ? CHAT_WORKS.find((w) => w.id === way) : undefined;
+      const rules = ctx.skills.map((s) => skillBody(s.text)).join('\n\n');
+      const count = promptsAsked(writeText);
       // A pasted prompt is the base: only the last exchange comes along. Else the last few, and the prompt they change.
-      const before = input.history.filter((m) => m.id !== input.message.id && (m.role === 'user' || (m.role === 'assistant' && m.text.trim())));
-      const near = before.slice(hasPromptMarks(text) ? -2 : -6);
-      const context = lastPrompt && !near.includes(lastPrompt) && !hasPromptMarks(text) ? [lastPrompt, ...near] : near;
+      // R224: half an answer (stopped, failed) is no example, and a prompt picked up again starts where its message stood.
+      const pasted = /\$\{[^}=\n]+=/.test(writeText);
+      const before = (askedAt >= 0 ? input.history.slice(0, askedAt) : input.history).filter((m) => m.id !== input.message.id && !m.meta?.continueFrom && (m.role === 'user' || (m.role === 'assistant' && m.text.trim() && (!m.meta?.error || m === lastPrompt))));
+      const near = before.slice(pasted ? -2 : -6);
+      const context = lastPrompt && before.includes(lastPrompt) && !near.includes(lastPrompt) && !pasted ? [lastPrompt, ...near] : near;
       const base: ChatMessage[] = [
-        { role: 'system', content: writerSystem({ skills: ctx.skills, ...(way2 && { way: way2.note }), ...(lock === 'locked' && { locked: LOCKED_NOTE }), picture: pictureNote, ...(plan.past && recalled.length && { memory: recallBlock(recalled) }) }) + (ctx.notes.length ? `\n\nAttached by the user:\n\n${ctx.notes.map((n) => `<${n.kind} name="${n.name}">\n${n.text}\n</${n.kind}>`).join('\n\n')}` : '') },
+        { role: 'system', content: writerSystem({ ...(count && { count }), general: way2?.id === 'prompt', skills: ctx.skills, ...(way2 && { way: way2.note }), ...(lock === 'locked' && { locked: LOCKED_NOTE }), picture: pictureNote, ...(plan.past && recalled.length && { memory: recallBlock(recalled) }) }) + (ctx.notes.length ? `\n\nAttached by the user:\n\n${ctx.notes.map((n) => `<${n.kind} name="${n.name}">\n${n.text}\n</${n.kind}>`).join('\n\n')}` : '') },
         ...context.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.role === 'assistant' ? stripToolNote(m.text) : m.text })),
-        { role: 'user', content: text, ...(sendPictures.length && { images: sendPictures }) },
+        { role: 'user', content: writeText, ...(sendPictures.length && { images: sendPictures }) },
       ];
-      const asked = [text, ...context.map((m) => m.text)].join('\n');
+      const asked = [writeText, ...context.map((m) => m.text)].join('\n');
       let best: { text: string; faults: string[] } | undefined;
+      let faults: string[] = [];
+      let raw = '';
       let convo = base;
       const t0 = Date.now();
       let out = 0;
       let inTok: number | undefined;
       let firstAt: number | undefined;
       let genMs = 0;
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        yield { type: 'status', text: attempt > 1 ? `Fixing the prompt's syntax (try ${attempt} of 3)…` : 'Writing the prompt…' };
-        if (attempt === 3) {
-          // Twice wrong: the last try goes to the stronger model (only when the app picks the model).
-          const stronger = !pinned ? strongerModel(settings, lock, model) : undefined;
-          if (stronger && (!deps.available || (await deps.available(ownerId, stronger).catch(() => false)))) {
-            model = stronger;
-            yield { type: 'model', model, level, reason: 'the syntax was wrong twice — last try on the stronger model', mode: effMode, kind: 'chat' };
-          }
-        }
-        if (attempt > 1) yield { type: 'redo', note: best!.faults.join('; ') };
-        yield { type: 'token', text: '```prompt\n' };
-        answer = '```prompt\n';
-        let raw = '';
-        const split = new ThinkSplitter();
-        for await (const c of ticking(
-          deps.stream(ownerId, model, { model, messages: foldSystem(convo), ...(!/(^|\/)hivemind-desk-/i.test(model) && { numCtx: contextFor(convo, []) }), think: false, temperature: 0.3, maxTokens: 4000 }, signal),
-          5000,
-        )) {
-          if (c.type === 'tick') {
-            if (!firstAt) yield { type: 'status', text: `Writing the prompt… (${model.split('/').pop()} is loading or reading, ${took(Date.now() - t0)})` };
-          } else if (c.type === 'token') {
-            firstAt ??= Date.now();
-            raw += c.text;
-            for (const x of split.push(c.text)) {
-              if (x.kind === 'reclass') {
-                // It was thinking without saying so: what stood there is taken back.
-                answer = '```prompt\n';
-                yield { type: 'redo', note: '' };
-                yield { type: 'token', text: answer };
-              } else if (x.kind === 'text') {
-                answer += x.text;
-                yield { type: 'token', text: x.text };
-              }
+      // R224: room for the whole answer: a long prompt, three times over, is more than 4000 tokens.
+      const longest = Math.max(writeText.length, lastPrompt?.text.length ?? 0);
+      const maxTokens = Math.min(16_000, Math.max(4000, Math.ceil(longest / 2.5) * (count ?? promptsWanted(rules) ?? 1)));
+      const room = { content: ' '.repeat((maxTokens - 4000) * 3) };
+      try {
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          yield { type: 'status', text: attempt > 1 ? `Fixing the prompt's syntax (try ${attempt} of 3)…` : 'Writing the prompt…' };
+          if (attempt === 3) {
+            // Twice wrong: the last try goes to the stronger model (only when the app picks the model).
+            const stronger = !pinned ? strongerModel(settings, lock, model) : undefined;
+            if (stronger && (!deps.available || (await deps.available(ownerId, stronger).catch(() => false)))) {
+              model = stronger;
+              yield { type: 'model', model, level, reason: 'the syntax was wrong twice — last try on the stronger model', mode: effMode, kind: 'chat' };
             }
-          } else if (c.type === 'done') {
-            out += c.outputTokens ?? 0;
-            inTok = c.inputTokens ?? inTok;
-            genMs += c.genMs ?? 0;
-          } else if (c.type === 'note') yield { type: 'watch', level: 'info', note: c.text };
+          }
+          if (attempt > 1) yield { type: 'redo', note: faults.join('; ') };
+          yield { type: 'token', text: '```prompt\n' };
+          answer = '```prompt\n';
+          raw = '';
+          let cutOff = false;
+          const split = new ThinkSplitter();
+          for await (const c of ticking(
+            deps.stream(ownerId, model, { model, messages: foldSystem(convo), ...(!/(^|\/)hivemind-desk-/i.test(model) && { numCtx: contextFor([...convo, room], []) }), think: false, temperature: 0.3, maxTokens }, signal),
+            5000,
+          )) {
+            if (c.type === 'tick') {
+              if (!firstAt) yield { type: 'status', text: `Writing the prompt… (${model.split('/').pop()} is loading or reading, ${took(Date.now() - t0)})` };
+            } else if (c.type === 'token') {
+              firstAt ??= Date.now();
+              raw += c.text;
+              for (const x of split.push(c.text)) {
+                if (x.kind === 'reclass') {
+                  // It was thinking without saying so: what stood there is taken back.
+                  answer = '```prompt\n';
+                  yield { type: 'redo', note: '' };
+                  yield { type: 'token', text: answer };
+                } else if (x.kind === 'text') {
+                  answer += x.text;
+                  yield { type: 'token', text: x.text };
+                }
+              }
+            } else if (c.type === 'done') {
+              if (c.stopped === 'length') cutOff = true;
+              out += c.outputTokens ?? 0;
+              inTok = c.inputTokens ?? inTok;
+              genMs += c.genMs ?? 0;
+            } else if (c.type === 'note') yield { type: 'watch', level: 'info', note: c.text };
+          }
+          if (signal.aborted) throw new Error('Stopped');
+          const now = tidyPrompt(ThinkSplitter.strip(raw), rules, asked);
+          faults = promptFaults(now, { rules, asked, pictures: pictures.length, ...(count && { count }) });
+          if (now && cutOff) faults.push('the end is missing: it was cut off');
+          // R224: any text beats an empty answer (with one fault each the empty one stayed "the best").
+          if (now && (!best || faults.length < best.faults.length)) best = { text: now, faults };
+          if (now && !faults.length) break;
+          convo = [...base, { role: 'assistant', content: now || '(empty)' }, { role: 'user', content: `Not right yet:\n- ${faults.join('\n- ')}\nWrite the whole answer again with only that fixed. The rest stays word for word the same.` }];
         }
-        if (signal.aborted) throw new Error('Stopped');
-        const now = tidyPrompt(ThinkSplitter.strip(raw), rules, text);
-        const faults = promptFaults(now, { rules, asked, pictures: pictures.length });
-        if (now && (!best || faults.length < best.faults.length)) best = { text: now, faults };
-        if (now && !faults.length) break;
-        best ??= { text: now, faults };
-        convo = [...base, { role: 'assistant', content: now || '(empty)' }, { role: 'user', content: `Not right yet:\n- ${faults.join('\n- ')}\nWrite the whole answer again with only that fixed. The rest stays word for word the same.` }];
+      } catch (e) {
+        // R224: stopped or failed on the way: the best prompt so far is kept, in a closed block.
+        const kept = best?.text || tidyPrompt(ThinkSplitter.strip(raw), rules, asked);
+        answer = kept ? promptBlocksOf(kept, rules, count) : '';
+        if (signal.aborted || !best) throw e;
+        yield { type: 'watch', level: 'warn', note: `The next try failed (${(e as Error).message}): the prompt of the try before is kept` };
+        answer = ''; // the kept one is shown below
       }
-      if (!best?.text) throw new Error(`${model} gave an empty answer`);
-      const final = promptBlocksOf(best.text, rules);
+      if (!best) {
+        answer = '';
+        throw new Error(`${model} gave an empty answer`);
+      }
+      const final = promptBlocksOf(best.text, rules, count);
       if (final !== answer) {
         answer = final;
         yield { type: 'redo', note: '' };
         yield { type: 'token', text: answer };
       }
-      if (best.faults.length) yield { type: 'verify', ok: false, note: `The syntax is still not right after 3 tries: ${best.faults.join('; ')}` };
+      if (best.faults.length) yield { type: 'verify', ok: false, note: `The syntax is still not right: ${best.faults.join('; ')}` };
       else if (ctx.skills.length) yield { type: 'verify', ok: true, note: `Syntax checked against ${ctx.skills.map((s) => s.name).join(', ')}` };
       stats = stat(model, t0, firstAt, out, inTok, genMs || undefined);
       yield { type: 'stats', stats };
@@ -8056,7 +8096,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         text: stripToolNote(answer),
         ...(madeImages.length && { images: madeImages.map((i) => i.path) }),
         createdAt: new Date().toISOString(),
-        meta: { ...(model && { model }), level, error: message, ...(stats && { stats }) },
+        meta: { ...(model && { model }), level, ...(writing && { wrotePrompt: true }), error: message, ...(stats && { stats }) },
       },
     };
   }

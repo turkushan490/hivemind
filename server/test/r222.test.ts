@@ -34,6 +34,9 @@ describe('R222: the marks', () => {
     expect(tidyPrompt(`Here is your prompt:\n\`\`\`\n${GOOD.replace(/<d>$/, '</d>')}\n\`\`\``, SINGLE.text)).toBe(GOOD);
     // A model that copies the skill and the message first.
     expect(tidyPrompt(`${SINGLE.text}\n\na man sits on a bench\n\n## Prompt 1\n${GOOD}`, SINGLE.text, 'a man sits on a bench')).toBe(GOOD);
+    // A line of the user's own prompt without marks stays.
+    const long = `${GOOD}\nThe camera slowly moves closer.`;
+    expect(tidyPrompt(long, SINGLE.text, `${long}\nmake his coat green`)).toBe(long);
     // Brackets around real content come off, an empty place of the skill goes.
     expect(tidyPrompt('${main=[a tall man]}\n${main} [action] sits [next to a tree] <d>[spoken words]<d>', SINGLE.text)).toBe('${main=a tall man}\n${main} sits next to a tree <d><d>');
     expect(promptsWanted(SINGLE.text)).toBeUndefined();

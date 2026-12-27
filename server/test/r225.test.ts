@@ -23,6 +23,29 @@ describe('R225', () => {
     ]);
     expect(promptFaults(t, { rules: TRIPLE, asked: ASK })).toEqual([]);
   });
+  it('"main 3" is no picture 3, and a mark stands after its own character', () => {
+    const p = '${main=a man}\n${main3=a dog}\n\n${main} walks onto the street with ${main3} in <Picture 3> in <Picture 1>.';
+    const f = promptFaults(p, { rules: SINGLE, asked: ASK }).join();
+    expect(f).toMatch(/no picture 3/);
+    expect(f).toMatch(/directly after the character/);
+    expect(promptFaults(p.replace(' in <Picture 1>', ''), { rules: SINGLE, asked: 'the dog is in picture 3' }).join()).not.toMatch(/no picture/);
+  });
+  it('what the models did wrong is put right by code, without a second try', () => {
+    // Definitions on one line, once more inside the scene, a picture for main 3, two pictures in a row.
+    const raw = [
+      '${main=man} ${main2=cat} ${main3=dog}\n${main=man} walks towards ${main2=cat} in <Picture 2> in <Picture 1>. ${main} pets the cat.',
+      '${main=man}\n${main2=cat}\n${main3=dog}\n${main=man}\n\n${main} in <Picture 1> walks toward ${main3} in <Picture 3> that is outside of the picture. ${main} picks up ${main3}.',
+      '${main=man}\n${main3=dog}\n\n${main} in <Picture 1> walks onto the street toward the beach with ${main3}.',
+    ].join('\n---\n');
+    const live = 'make one with 3, where the main is a man walking to the cat, main pets it. the second scene is main goes to main 3 that is a dog that is outside of the picture and picks it up. and the third one he walks onto the street towards the beach';
+    const t = tidyPrompt(raw, TRIPLE, live);
+    expect(t.split('\n\n---\n\n')).toEqual([
+      '${main=man}\n${main2=cat}\n\n${main} in <Picture 1> walks towards ${main2} in <Picture 2>. ${main} pets ${main2}.',
+      '${main=man}\n${main3=dog}\n\n${main} in <Picture 1> walks toward ${main3} that is outside of the picture. ${main} picks up ${main3}.',
+      '${main=man}\n${main3=dog}\n\n${main} in <Picture 1> walks onto the street toward the beach with ${main3}.',
+    ]);
+    expect(promptFaults(t, { rules: TRIPLE, asked: live })).toEqual([]);
+  });
   it('the joining word of an empty place goes too', () => {
     expect(tidyPrompt('${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} [next action] and pets ${main2}.', SINGLE, ASK)).toMatch(/\$\{main\} pets \$\{main2\}\.$/);
   });

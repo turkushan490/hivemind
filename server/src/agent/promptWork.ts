@@ -132,7 +132,7 @@ export function writerSystem(o: { /** The number of prompts the message asks for
 - A \${name} is always a person, an animal or a thing that takes part, never an action, a place or a time. The format shows two as an example: define exactly the ones the user gives, one or five. "from picture 1" is not part of a description: it becomes <Picture 1> after the name in the scene, if the format has that mark.
 - Follow what happens in the order they say it: who does it, from where to where, next to whom, who says what to whom.
 - More than one prompt (when the format or the user asks for it): each one whole, with a line containing only --- between them.
-- Give each scene the user names its own prompt when there are several, with only the characters that take part in it. Write whole, correct sentences.
+- Give each scene the user names its own prompt when there are several, with only the characters that take part in it. Write whole, correct sentences. What somebody holds at the end of a scene is still with them in the next one.
 - Nobody speaks unless the user has them speak or talk: a scene without words has no spoken line. Somebody who is outside the picture has no <Picture N>.
 - "main 1" is \${main}, "main 2" is \${main2}, "main 3" is \${main3}.
 - Read past typing and dictation mistakes.
@@ -235,6 +235,8 @@ export function tidyPrompt(answer: string, rules: string, asked = '', count?: nu
 const EMPTY = '\u0000';
 /** The message (or the prompt it works on) has somebody say something. */
 const SPEAKS = /<d>|["“”]|\b(?:say|says|said|saying|talk\w*|speak\w*|spoken|ask|asks|tell|tells|answer\w*|repl(?:y|ies)|shout\w*|whisper\w*|greet\w*|call(?:s|ing)? out|chat|chats|chatting|dialog(?:ue)?|conversation|discuss\w*|argu\w*|jok(?:e|es|ing)|sing(?:s|ing)?|scream\w*|yell\w*|voice|words?|zeg\w*|zegt|praat\w*|praten|spreek\w*|vra(?:ag|agt|gen)|vertel\w*|antwoord\w*|roep\w*|fluister\w*|gesprek)\b/i;
+/** The message counts scenes or characters, so its numbers are no pictures. */
+const SCENES = /\bmain\s*\d|\bscenes?\b|\bsc[eè]nes?\b/i;
 const SAYS = String.raw`(?:says?|said|asks?|whispers?|shouts?|calls out|speaks|replies|adds|zegt|vraagt|roept|fluistert)`;
 
 /**
@@ -246,10 +248,23 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
   if (!DEFINES.test(rules)) return answer;
   const want = count ?? promptsWanted(rules);
   const parts = partsOf(answer, want);
+  const DEF = /\$\{\s*([^{}=\n]+?)\s*=[^{}\n]*\}/g;
+  // A line with nothing but definitions (one or more).
+  const isDef = (l: string) => /\$\{[^{}=\n]+=/.test(l) && !/[\p{L}\p{N}<$]/u.test(l.replace(DEF, ''));
   const defs = new Map<string, string>();
-  for (const p of parts) for (const m of p.matchAll(/^[ \t]*\$\{\s*([^}=\n]+?)\s*=[^\n]*\}[ \t]*$/gm)) if (!defs.has(bareName(m[1]))) defs.set(bareName(m[1]), m[0].trim());
+  for (const p of parts) for (const m of p.matchAll(DEF)) if (!defs.has(bareName(m[1]))) defs.set(bareName(m[1]), m[0].trim());
+  // Which picture belongs to whom in the format: "${main2} in <Picture 2>".
+  const owner = new Map([...rules.matchAll(/\$\{\s*([^{}=\n]+?)\s*\}\s+in\s+<Picture (\d+)>/g)].map((m) => [m[2], m[1]]));
+  const ours = asked.trim() && SCENES.test(asked) ? picturesGiven(asked, rules) : null;
   const fixed = parts.map((part) => {
-    let p = part;
+    // Defined on top and once more inside the scene: there it is only the name.
+    const onTop = new Set(part.split('\n').filter(isDef).flatMap((l) => [...l.matchAll(DEF)].map((m) => bareName(m[1]))));
+    const done = new Set<string>();
+    let p = part
+      .split('\n')
+      .map((l) => (isDef(l) ? l.replace(DEF, (all: string, n: string) => (done.has(bareName(n)) ? '' : (done.add(bareName(n)), all))) : l.replace(DEF, (all: string, n: string) => (onTop.has(bareName(n)) ? `\${${n}}` : all))))
+      .filter((l, i, a) => l.trim() || a.length < 2 || part.split('\n')[i].trim() === '')
+      .join('\n');
     if (asked.trim() && !SPEAKS.test(asked)) {
       p = p
         .replace(new RegExp(String.raw`(?:^|(?<=[.!?]\s))\$\{[^}=\n]+\}\s+(?:then\s+|dan\s+)?${SAYS}\b[^<.\n]{0,40}<d>[^<\n]*<\/?d>[ \t]*[.!?]?[ \t]*`, 'gim'), '')
@@ -257,6 +272,15 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
     }
     // <d>"Hello"<d>: the marks are the quotes.
     p = p.replace(/<d>\s*["“”]([^<"“”\n]*)["“”]\s*(<\/?d>)/g, '<d>$1$2');
+    // "with ${main2} in <Picture 2> in <Picture 1>": the second one goes to the character it belongs to.
+    p = p.replace(/(<Picture \d+>)\s+in\s+<Picture (\d+)>/g, (all: string, first: string, n: string) => (owner.has(n) ? `${first}\u0001${n}\u0001` : all));
+    for (const m of [...p.matchAll(/\u0001(\d+)\u0001/g)]) {
+      p = p.replace(m[0], '');
+      const mark = `\${${owner.get(m[1])}}`;
+      if (!p.includes(`<Picture ${m[1]}>`)) p = p.replace(`${mark} `, () => `${mark} in <Picture ${m[1]}> `);
+    }
+    // A picture nobody gave ("main 3" is no picture 3).
+    if (ours) p = p.replace(/\s+in\s+<Picture (\d+)>/gi, (all: string, n: string) => (ours.has(Number(n)) || owner.has(n) ? all : ''));
     const seen = new Set<string>();
     p = p.replace(/(\b(?:of|from|off|outside|beyond|near|into|leaves|leaving|enters|van|uit|buiten)\s+)?(\s?\bin\s+)?<Picture (\d+)>/gi, (all: string, out: string | undefined, _in: string | undefined, n: string) => {
       if (out) return `${out}the picture`;
@@ -264,7 +288,6 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
       seen.add(n);
       return all;
     });
-    const isDef = (l: string) => /^[ \t]*\$\{\s*[^}=\n]+=[^\n]*\}[ \t]*$/.test(l);
     const spoken = (p.match(/<d>/g)?.length ?? 0) < (part.match(/<d>/g)?.length ?? 0);
     const named: [RegExp, string][] = [];
     // "picks up the dog" with ${main3=a dog}: that is ${main3} (only a plain name of one word, never inside spoken words).
@@ -296,6 +319,17 @@ function numbersIn(t: string): Set<number> {
   const out = new Set([...t.matchAll(/\d+/g)].map((m) => Number(m[0])));
   if (new RegExp(String.raw`\b${PIC}\b`, 'i').test(t)) for (const w of t.toLowerCase().match(/\p{L}+/gu) ?? []) if (NUMBER_WORDS[w]) out.add(NUMBER_WORDS[w]);
   return out;
+}
+
+/** The pictures the message gives. R225: "main 3", "one with 3" and "the third scene" are no picture 3; for the ones the format itself has (1 and 2) any number will do. */
+function picturesGiven(asked: string, rules: string): Set<number> {
+  const inFormat = new Set([...rules.matchAll(/<Picture (\d+)>/gi)].map((m) => Number(m[1])));
+  const rest = !SCENES.test(asked)
+    ? asked
+    : asked
+        .replace(/\b(?:main|scenes?|sc[eè]nes?|prompts?|with|met)\s*#?\d+\b|\b\d+\s+(?:scenes?|sc[eè]nes?|prompts?)\b/gi, ' ')
+        .replace(/\b(?:first|second|third|fourth|last|eerste|tweede|derde|vierde|laatste)\s+(?:one|scene|prompt|video|sc[eè]ne|keer)\b|\b(?:de|het)\s+(?:eerste|tweede|derde|vierde)\b(?!\s+(?:foto|plaatje|afbeelding))/gi, ' ');
+  return new Set([...numbersIn(rest), ...[...numbersIn(asked)].filter((n) => inFormat.has(n))]);
 }
 
 /** What is wrong with the marks, for one more try. Only marks the rules (or the prompt it works on) use are judged. */
@@ -333,11 +367,12 @@ export function promptFaults(answer: string, o: { rules: string; asked: string; 
     if (left) out.push(`no [ ] may be left: ${left.slice(0, 60)}`);
   }
   if (/<Picture /i.test(like)) {
-    const given = numbersIn(o.asked);
+    const given = picturesGiven(o.asked, rules);
     for (let i = 1; i <= (o.pictures ?? 0); i++) given.add(i);
     // They named no picture at all: the ones the format itself has are right, unless the skill says to leave out what is not given.
     if (!/\bleave\b[^.\n]{0,30}\bout\b/i.test(rules) && !o.pictures && !/<\s*picture\s+\d/i.test(o.asked) && !new RegExp(NUMBERED, 'iu').test(o.asked)) for (const m of rules.matchAll(/<Picture (\d+)>/gi)) given.add(Number(m[1]));
     const wrong = [...new Set([...answer.matchAll(/<Picture (\d+)>/g)].map((m) => Number(m[1])))].filter((n) => !given.has(n));
+    if (/<Picture \d+>\s+in\s+<Picture/.test(answer)) out.push('each <Picture N> stands directly after the character it shows: ${main} in <Picture 1> … ${main2} in <Picture 2>');
     if (wrong.length) out.push(`the user gave no picture ${wrong.join(', ')}: leave ${wrong.map((n) => `<Picture ${n}>`).join(', ')} out`);
   }
   const close = closesWith(rules) ?? closesWith(o.asked);

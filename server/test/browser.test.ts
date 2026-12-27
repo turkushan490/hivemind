@@ -126,6 +126,8 @@ describe('test_site inspection', () => {
       document.getElementById('f').addEventListener('submit',e=>{e.preventDefault();const n=document.getElementById('n'),p=document.getElementById('p');if(!n.value)return;items.push({name:n.value,price:p.value});n.value='';save();render()});render();</script></body></html>`;
     PAGES['/good/index.html'] = app('list', 0);
     PAGES['/bad/index.html'] = app('lost', 1);
+    PAGES['/err/index.html'] = `<html><body><p>Hello there</p><script>\nconst a = 1;\ndocument.getElementById('bar').style.width = '5px';</script></body></html>`;
+    expect((await inspectSite(`${base}err/index.html`)).problems.join('\n')).toMatch(/at index\.html line 3: `document\.getElementById\('bar'\)\.style.*element "bar"/);
     PAGES['/glue/index.html'] = app('list', 0).replace('render()});render();', "render();document.getElementById('t').textContent='Total: '+Number(items.reduce((s,i)=>s+i.price,0)).toFixed(2)});render();").replace('<ul', '<p id="t"></p><ul');
     PAGES['/empty/index.html'] = app('list', 0).replace('if(!n.value)return;', "n.value='';");
     const [glue, empty] = await Promise.all([inspectSite(`${base}glue/index.html`), inspectSite(`${base}empty/index.html`)]);

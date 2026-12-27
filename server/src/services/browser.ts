@@ -384,8 +384,17 @@ export async function inspectSite(start: string, o: { signal?: AbortSignal; onSt
       dialogs++;
       void d.accept(d.type() === 'prompt' ? 'Test one' : undefined).catch(() => {});
     });
-    page.on('pageerror', (e) => problems.push(`${pageName}: JavaScript error: ${e.message.slice(0, 200)}`));
+    // R256: where it went wrong (file, line and the code there): without that a coder guessed at timers for ten rounds.
+    const places = new Map<string, { url: string; line: number } | undefined>();
+    page.on('pageerror', (e) => {
+      const said = `${pageName}: JavaScript error: ${e.message.slice(0, 200)}`;
+      const at = (e.stack ?? '').split('\n').map((l) => /(https?:\/\/[^\s()]+?):(\d+):\d+/.exec(l)).find((m) => m?.[1].startsWith(prefix));
+      if (!places.has(said)) places.set(said, at ? { url: at[1], line: Number(at[2]) } : undefined);
+      problems.push(said);
+    });
+    const scripts = new Set<string>();
     page.on('response', (r) => {
+      if (r.status() < 400 && r.url().startsWith(prefix) && /\.m?js(?:\?|$)/.test(r.url())) scripts.add(r.url());
       if (r.status() >= 400 && r.url().startsWith(prefix)) problems.push(`${pageName}: ${short(r.url())} does not load (HTTP ${r.status()})`);
     });
     const queue = [start];
@@ -505,11 +514,38 @@ export async function inspectSite(start: string, o: { signal?: AbortSignal; onSt
       shots.push({ name: `${pageName} (phone)`, data: await page.screenshot() });
     }
     notes.unshift(`Tested ${seen.size} page${seen.size === 1 ? '' : 's'} (${[...seen].map(short).join(', ')}) at desktop and phone width`);
-    return { problems: [...new Set(problems)].slice(0, 25), notes, shots: shots.slice(0, 8) };
+    const told: string[] = [];
+    for (const p of [...new Set(problems)].slice(0, 25)) {
+      const where = places.has(p) ? await errorPlace(places.get(p), [...scripts]).catch(() => '') : '';
+      told.push(`${p}${where ? ` — ${where.replaceAll(prefix, '')}` : ''}`);
+    }
+    return { problems: told, notes, shots: shots.slice(0, 8) };
   } finally {
     o.signal?.removeEventListener('abort', abort);
     await browser.close().catch(() => {});
   }
+}
+
+/** The line of code an error came from; for a script that does not even start, the line it cannot be read at. */
+async function errorPlace(at: { url: string; line: number } | undefined, scripts: string[]): Promise<string> {
+  const lines = async (u: string) => (await (await fetch(u, { signal: AbortSignal.timeout(3000) })).text()).split('\n');
+  const show = (u: string, all: string[], n: number) => {
+    const code = (all[n - 1] ?? '').trim().slice(0, 160);
+    const el = /getElementById\(\s*['"`]([^'"`]+)|querySelector\(\s*['"`]([^'"`]+)/.exec(code);
+    return `at ${u} line ${n}: \`${code}\`${el ? ` (is there an element "${el[1] ?? el[2]}" on the page at that moment? Setting textContent or innerHTML on a parent removes what is inside it)` : ''}`;
+  };
+  if (at) return show(at.url, await lines(at.url), at.line);
+  const { Script } = await import('node:vm');
+  for (const u of scripts) {
+    const all = await lines(u);
+    try {
+      new Script(all.join('\n'), { filename: 'x.js' });
+    } catch (e) {
+      const n = Number(/^x\.js:(\d+)/.exec((e as Error).stack ?? '')?.[1]);
+      if (n) return show(u, all, n);
+    }
+  }
+  return '';
 }
 
 /** Page names a script or an onclick opens ("game.html" in location.href = 'game.html'). */

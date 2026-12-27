@@ -73,6 +73,7 @@ export function chatTools(o: {
   const { chat } = o;
   // R65: the tools act through this chat: an unlocked chat sees and makes hidden projects, a locked one never sees them.
   const user = { ...o.user, space: chat.lock === 'unlocked' ? ('unlocked' as const) : ('locked' as const) };
+  let siteLooks = 0;
   // Projects made in this turn are in scope too.
   const made = new Set<string>();
   const inScope = (p: { id: string; name: string }) => !o.scope || made.has(p.id) || projectInScope(p, o.scope);
@@ -330,7 +331,11 @@ export function chatTools(o: {
           const start = `${served.url}${page}`;
           const r = await step(`open and test ${page} (browser)`, () => inspectSite(start, { signal }));
           const what = typeof a.what === 'string' ? a.what : '';
-          const seen = o.reviewShots && r.shots.length ? await o.reviewShots(r.shots, what, signal).catch(() => '') : '';
+          // R253: the look at the pictures swaps another model onto the card (55 s a time). First what was measured is put
+          // right; then it looks, twice at most in one turn.
+          const look = !r.problems.length && siteLooks < 2;
+          const seen = look && o.reviewShots && r.shots.length ? await o.reviewShots(r.shots, what, signal).catch(() => '') : '';
+          if (seen) siteLooks++;
           const lines = [
             ...r.notes,
             r.problems.length ? `PROBLEMS (${r.problems.length}) — fix every one, then run test_site again:\n${r.problems.map((x) => `- ${x}`).join('\n')}` : 'Browser checks: no problems found.',

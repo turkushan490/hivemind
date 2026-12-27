@@ -455,6 +455,10 @@ export function countFaults(answer: string, want: string): { text: string; none:
     const name = m[1].trim().replace(/_/g, ' ');
     const n = Number(m[2]);
     const must = asked.get(single(name.split(' ').at(-1)!));
+    // R234: only what the user asked (or a face and limbs): the tip of an antenna the script made is no missing part.
+    const word = single(name.split(' ').at(-1)!);
+    const named = new Set((want.toLowerCase().match(/[\p{L}]+/gu) ?? []).map(single));
+    if (n === 0 && !named.has(word) && !(FACE_PART.test(word) && named.has('face')) && !/^(?:arm|leg|head|body|shoe|glove|hand|foot)$/.test(word)) continue;
     if (n === 0) out.push({ text: `${name}: not seen from the front`, none: true });
     else if (must && n < must) out.push({ text: `${name}: only ${n} seen, ${must} asked`, none: false });
   }

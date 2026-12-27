@@ -48,6 +48,8 @@ describe('R229: a thing with a face, arms and legs', () => {
     expect(f('SEEN: body (1), screen (1), eye (2), antenna (1), arm (2), leg (0), shoe (0).\n\nyes')).toEqual(['antenna: only 1 seen, 2 asked', 'leg: not seen from the front', 'shoe: not seen from the front']);
     expect(f('SEEN: body 1, screen 0, antenna 2, arm 2, leg 2\n- screen missing')).toEqual(['screen: not seen from the front']);
     expect(f('**SEEN:**\n- Body: 1\n- Screen: 1\n- Antenna: 2\n- Arm: 2\n- Leg: 2\n\n**yes**\n\n- The body is 0 problem')).toEqual([]);
+    expect(f('SEEN: body 1, antenna 2, tip 0, knob 0, leg 2\nyes')).toEqual([]);
+    expect(tool.countFaults('SEEN: smile 0, eye 2', 'a tv with a happy face').map((x) => x.text)).toEqual(['smile: not seen from the front']);
     expect(f('yes')).toEqual([]);
     expect(f('No.\n- arm: 0 fingers')).toEqual([]);
   });

@@ -119,14 +119,14 @@ export function MemoryButton() {
               )}
               {p.error && <p className="text-xs text-red-400">{p.error}</p>}
               {!p.error && p.models.length === 0 && <p className="text-xs text-slate-500">Nothing loaded — RAM and VRAM are free.</p>}
-              {p.models.map((m) => (
-                <div key={m.model}>
+              {p.models.map((m, i) => (
+                <div key={`${m.model} ${i}`}>
                   <div className="flex items-center gap-2">
                     <span className="line-clamp-2 min-w-0 flex-1 break-all" title={m.model}>
                       {m.model}
                     </span>
                     {m.vramBytes > 0 && m.vramBytes < m.sizeBytes * 0.98 && (
-                      <span className="text-amber-400" title="Split between the GPU and RAM: slow, and it can fail when the GPU fills up">
+                      <span className="text-amber-400" title="Partly on the processor: slow. It loaded while something else held the card, and goes fully onto the card by itself once there is room">
                         ⚠
                       </span>
                     )}

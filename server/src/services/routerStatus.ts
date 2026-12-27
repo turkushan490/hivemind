@@ -15,6 +15,19 @@ export const gpuOfModels = (st: RouterStatus | null): Map<string, string> =>
   new Map((st?.routes ?? []).flatMap((r) => r.models.map((m) => [bareModel(m.model), gpuLabel(r.name, r.cpu)] as [string, string])));
 export const modelKey = bareModel;
 
+/**
+ * R220: what is really empty on a card. The router's free memory counts the models it can unload there as free ("9.2 GB
+ * free" with 5.6 GB of a model on it): right for choosing a card, wrong for a person who looks if the card is used.
+ */
+export const reallyFree = (r: { freeBytes?: number; models: { vramBytes: number }[] }): number | undefined =>
+  r.freeBytes === undefined ? undefined : Math.max(0, r.freeBytes - r.models.reduce((a, m) => a + m.vramBytes, 0));
+/** R220: the GPU of one loaded copy: the same model can be on two cards at once, told apart by what it holds there. */
+export const gpuOfCopy = (st: RouterStatus | null, m: { model: string; sizeBytes: number; vramBytes: number }): string | undefined => {
+  const on = (st?.routes ?? []).filter((r) => r.models.some((x) => bareModel(x.model) === bareModel(m.model)));
+  const r = on.find((r) => r.models.some((x) => bareModel(x.model) === bareModel(m.model) && x.vramBytes === m.vramBytes && x.sizeBytes === m.sizeBytes)) ?? on[0];
+  return r && gpuLabel(r.name, r.cpu);
+};
+
 export async function routerStatus(base: string, maxAgeMs = 5000): Promise<RouterStatus | null> {
   const b = base.replace(/\/+$/, '');
   const c = cache.get(b);

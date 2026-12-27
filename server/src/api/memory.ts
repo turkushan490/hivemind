@@ -8,7 +8,7 @@ import { requireUser, type User } from './auth.js';
 import { adapterFor, canEdit, originOf, rowFor, usableRows, visibleRows, type ProviderRow } from './providers.js';
 import { allowedFor } from '../services/access.js';
 import { warmInfo } from '../services/keepWarm.js';
-import { gpuLabel, gpuOfModels, modelKey, routerStatus } from '../services/routerStatus.js';
+import { gpuLabel, gpuOfCopy, reallyFree, routerStatus } from '../services/routerStatus.js';
 
 /** H36.3: providers that point at the same server, together (three Ollama providers are one Ollama). */
 function byServer(rows: ProviderRow[], user: Parameters<typeof canEdit>[0]): ProviderRow[][] {
@@ -51,15 +51,14 @@ export async function loadedFor(user: User): Promise<ProviderMemory[]> {
         const using = group.flatMap((g) => liveRunsUsing(g.id)).filter((x) => x.ownerId === user.id || isFullAdmin(user));
         // R110: which GPU each model is on (only an ollama-gpu-router server knows; a plain Ollama shows none).
         const rs = await routerStatus(r.base_url).catch(() => null);
-        const onGpu = gpuOfModels(rs);
-        const gpus = rs?.routes.filter((x) => !x.cpu && x.uuid).map((x) => ({ name: gpuLabel(x.name), ...(x.freeBytes !== undefined && { freeBytes: x.freeBytes }), busy: x.busy }));
+        const gpus = rs?.routes.filter((x) => !x.cpu && x.uuid).map((x) => ({ name: gpuLabel(x.name), ...(x.freeBytes !== undefined && { freeBytes: reallyFree(x) }), busy: x.busy }));
         const models = ((await adapterFor(r).loaded?.()) ?? []).filter((m) => group.some((g) => access.model(g.id, m.model))).map((m) => {
           const runs = using.filter((x) => x.models.some((n) => sameModel(n, m.model))).map((x) => ({ runId: x.runId, canvasName: x.canvasName, state: x.state }));
           const keptWarm = warmInfo(r.base_url, m.model);
           const u = modelUse(r.base_url, m.model);
           const loadedBy = u?.loadedBy ? { by: u.loadedBy, at: u.loadedAt ?? 0 } : undefined;
           const lastUsedBy = u?.lastBy && (u.lastBy !== u.loadedBy || (u.lastAt ?? 0) - (u.loadedAt ?? 0) > 60_000) ? { by: u.lastBy, at: u.lastAt ?? 0 } : undefined;
-          const gpu = onGpu.get(modelKey(m.model));
+          const gpu = gpuOfCopy(rs, m);
           return { ...m, ...(gpu && { gpu }), ...(runs.length && { runs }), ...(keptWarm && { keptWarm }), ...(loadedBy && { loadedBy }), ...(lastUsedBy && { lastUsedBy }), ...(isDeskModel(m.model) && { desk: true }) };
         });
         return { ...base, models, ...(gpus?.length && { gpus }) };

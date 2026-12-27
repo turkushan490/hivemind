@@ -178,7 +178,9 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
           // "loading" on every step ("loaded and read the conversation in 28 s" many times a turn, 2026-12-11).
           const hit = loaded.find((m) => m.name === model) ?? (sharesDeskRunner(model, cfg.cpuOnly) ? loaded.find((m) => isDeskModel(m.name)) : undefined);
           // Loaded with another context size: Ollama loads it again for this call.
-          const reload = !!hit && !!req.numCtx && !!hit.context_length && hit.context_length !== req.numCtx;
+          // R220: the router keeps a copy with a bigger context for a smaller question: no load then.
+          const ctxOf = hit?.context_length;
+          const reload = !!hit && !!req.numCtx && !!ctxOf && (ctxOf < req.numCtx || (ctxOf > req.numCtx && !(await routerStatus(base, 60_000))));
           // R104: remember what loaded it (and what used it last) for the Loaded models list.
           noteUse(base, hit && isDeskModel(hit.name) && hit.name !== model ? hit.name : model, !hit || reload);
           yield hit && !reload ? { type: 'warm' } : { type: 'loading' };

@@ -398,6 +398,10 @@ export function looseBody(script: string): boolean {
   return bodyWords(made);
 }
 export const scriptParts = (script: string) => [...new Set([...script.matchAll(/^([A-Za-z]\w*)\s*=(?!=)/gm)].map((m) => m[1]))].slice(0, 40);
+/** R217: only what a viewer can see: a place (tail_pt = on(…)), a number or a sum is no part ("tail_pt: missing" threw good versions away). */
+const NO_PART = /^(?:on|at|point|spot|vec|Vector|bounds|size|centre|center|middle|top|bottom|float|int|round|abs|min|max|len|sum|range|list|dict|tuple|sorted|sin|cos|tan|sqrt|radians|math)$/;
+export const seenParts = (script: string) =>
+  [...new Set([...script.matchAll(/^([A-Za-z]\w*)\s*=\s*(?:\[\s*)?([A-Za-z]\w*)\s*\(/gm)].filter((m) => !NO_PART.test(m[2])).map((m) => m[1]))].slice(0, 40);
 
 const FAULT_RULE = (parts: readonly string[]) =>
   `Do not judge size, scale, colours, the background or the render style. Start with "yes" if the shape matches well. Otherwise write at most 3 faults, the most important first, one per line starting with "- ", each naming the part${parts.length ? ` (use one of these names: ${parts.join(', ')}, or say which part is missing)` : ''} and what is wrong with it (too long, too short, too thick, too thin, missing, wrong place, wrong angle). Only real faults: fewer is fine.`;
@@ -897,7 +901,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       if (figure && o.lookAt && (o.keep || (looks < MAX_FIGURE_LOOKS && noGain < NO_GAIN_STOP)) && !timeUp) {
         looks++;
         const want = (o.request?.() ?? '').replace(/\s+/g, ' ').trim().slice(0, 400) || slug;
-        const parts = scriptParts(script);
+        const parts = seenParts(script);
         const png = (s: string) => r.sides?.find((x) => x.side === s)?.png;
         const calls: { side: string; images: (Buffer | { data: Buffer; ext: string })[]; q: string }[] = refs.length
           ? refs.flatMap((ref) => {
@@ -917,7 +921,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
             // R210: "add teeth" on a model with teeth: with the user's own picture next to it, every fault gets a second look.
             if (f.length && o.photo && (refs.length || c.side === 'next to the reference')) f = confirmed(f, await o.lookAt(c.images, CONFIRM_QUESTION(f, c.images.length - 1), signal).catch(() => ''));
             // R217: from the front nobody sees a tail or back spikes: "missing" is looked at again from all sides.
-            if (refs.length && r.preview && f.some((x) => MISSING.test(x))) {
+            if (r.preview && f.some((x) => MISSING.test(x))) {
               const gone = f.filter((x) => MISSING.test(x));
               const left = confirmed(gone, await o.lookAt([r.preview], MISSING_QUESTION(gone), signal).catch(() => ''));
               f = f.filter((x) => !gone.includes(x) || left.includes(x));

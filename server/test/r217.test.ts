@@ -70,6 +70,18 @@ describe('R217: a part that is only on another side', () => {
   });
 });
 
+describe('R217: what a viewer may name, and a part that is used up', () => {
+  it('places and numbers are no parts', () => {
+    expect(tool.seenParts('body = creature("g", height=100)\ntail_pt = on(body.tail, (0, 0, 0))\nseg = tail_pt + (0, 1, 2)\nr = 5\nx = max(1, 2)\nplate1 = plate("p", [(0, 1)], z=(0, 1))\nplate1 = move(plate1, tail_pt)\nhorns = [limb("a", [], [])]')).toEqual(['body', 'plate1', 'horns']);
+  });
+  it('the hint says where the part went', async () => {
+    const { blenderHint } = await import('../src/services/blender.js');
+    const h = blenderHint('line 3: ReferenceError: StructRNA of type Object has been removed', 'body = creature("g")\nbody2 = blend("b", body, plate1)\ng = blend("g", body, horn)');
+    expect(h).toContain('body went into body2 on line 2');
+    expect(h).toContain('copy(part)');
+  });
+});
+
 describe('R217: the turn', () => {
   /** What the AI does per step: 'b' builds, 'x' sends a broken script, 's' the same script again, anything else is text. */
   async function play(id: string, ask: string, steps: string[], faultRounds: number, more: Record<string, unknown> = {}, history: ChatTurnMessage[] = []) {

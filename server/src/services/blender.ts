@@ -149,7 +149,18 @@ export function blenderHint(error: string, script = ''): string {
   if (fn && BLENDER_HELPERS[fn] !== undefined) return `It is ${fn}(${BLENDER_HELPERS[fn]}).`;
   if (/does not touch/.test(e)) return 'Look at the places in the message and move the cutter into the part; a cutter sticks out on both sides. Places count from the middle, so use half a diameter: something on a 60 mm circle sits at x = 30.';
   if (/empty scene/.test(e)) return 'Names that start with _ are helpers and are left out: give the finished part a name without _.';
-  if (/removed|structrna/.test(e)) return 'That part is used up: after cut, join or blend only the result exists. Use copy(part) first when you need it twice.';
+  if (/removed|structrna/.test(e)) {
+    // Which part, and where it went: without that the same script came back three times.
+    const lines = script.split('\n');
+    const at = Number(/line (\d+)/.exec(e)?.[1]);
+    const words = new Set((lines[at - 1] ?? '').match(/[A-Za-z_]\w*/g) ?? []);
+    const eaten = lines.slice(0, Math.max(0, at - 1)).flatMap((l, i) => {
+      const m = /^\s*(\w+)\s*=\s*(blend|join|cut|hole)\((.*)/.exec(l);
+      const used = m ? [...new Set(m[3].replace(/"[^"]*"|'[^']*'|copy\([^)]*\)/g, ' ').match(/[A-Za-z_]\w*/g) ?? [])].filter((x) => x !== m[1] && words.has(x) && !BLENDER_HELPERS[x]) : [];
+      return used.length ? [`${used.join(', ')} went into ${m![1]} on line ${i + 1}`] : [];
+    });
+    return `That part is used up: after cut, join or blend only the result exists.${eaten.length ? ` ${eaten.slice(0, 3).join('; ')}: use that result on line ${at}, and leave the used parts out.` : ''} Use copy(part) first when you need it twice.`;
+  }
   if (/not allowed|not needed/.test(e)) return 'Only build the shape: no files, no rendering, no other modules. HiveMind saves the files and makes the pictures.';
   if (/syntax|expected|indent|never closed|unterminated/.test(e)) return 'The Python on that line is wrong: count the brackets and quotes.';
   return 'Fix that line and send the whole script again.';

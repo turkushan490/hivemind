@@ -74,6 +74,7 @@ import type { OutlineSide } from '../services/outline3d.js';
 import { blenderAvailable } from '../services/blender.js';
 import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, SHAPE_FAULTS, shapeLeft, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
 import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint, promisesPictures, refusalProblem, secondWish, turnNotePictures, verdictClash, withoutClaims } from './talkPictures.js';
+import { KEEP_IDLE, KEEP_MS, KEEP_STEPS, keeps3d, LEARN_EVERY, nextRound3d, withoutLeft } from './keep3d.js';
 import { type Lesson3d, learnPrompt, LESSONS_FILE, lessonsNote, mergeLessons, pickLessons, readLearned, worthLearning } from './lessons3d.js';
 import { about3d, asksFile3d, asksOnly, astray3d, buildsApp, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
 import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
@@ -263,6 +264,8 @@ export interface ChatAgentDeps {
   /** R82: the supervisor's time limit (default 20 s) and the no-progress time after which it looks mid-turn (default 2 min). */
   supervisorTimeoutMs?: number;
   supervisorIdleMs?: number;
+  /** R217: how long "keep going until it is right" may build on one 3D model (default 3 hours). */
+  keep3dMs?: number;
   /** A streamed tool call that has not finished after this long is stopped and the step tried in smaller pieces (default 2 minutes). */
   toolCallMaxMs?: number;
   /** A streamed tool call whose arguments grow past this many characters is stopped (default 60 000). */
@@ -1911,7 +1914,7 @@ function historyMessages(history: ChatTurnMessage[]): ChatMessage[] {
       const used = events.filter((e): e is Extract<ChatEvent, { type: 'tool' }> => e.type === 'tool' && e.status !== 'start').map((e) => `${e.name} ${e.status === 'error' ? '✕' : '✓'}`);
       // Kept inside the answer (Qwen/colibri refuse a later system message); it is stripped if a model repeats it.
       // R152: a looped answer (also one stored before R152) goes back once with "(repeated)": never an example to copy.
-      const text = collapseRepeats(stripToolNote(m.text));
+      const text = collapseRepeats(withoutLeft(stripToolNote(m.text)));
       // R50: the pictures are a card in the chat, not lines in the answer: the model still reads them (number, score, ✓/✕).
       const listed = events.find((e): e is Extract<ChatEvent, { type: 'gallery' }> => e.type === 'gallery')?.gallery;
       const gallery = listed ?? (events.some((e) => e.type === 'image') ? pictureGallery(events) : undefined);
@@ -5600,6 +5603,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
     }
     let checks3d = 0;
+    // R217: "keep going until it is perfect": rounds go on until a check from every side finds nothing wrong.
+    const wantsKeep3d = with3d && !input.job && !marks && !filesOnly3d && !asksOnly(workText) && keeps3d(text, !!cont || keepGoing || !!stuckPick, [...input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).map((m) => m.text ?? ''), ...(cont ? [cont.request] : [])]);
+    const keepUntil3d = Date.now() + (deps.keep3dMs ?? KEEP_MS);
+    let rounds3d = 0;
+    let idle3d = 0;
+    let lastMade3d = 0;
+    let roundStep3d = 0;
+    const checkedBy3d = new Map<string, number>();
+    const old3d = card3d && !newObject3d(workText) ? card3d : undefined;
+    let learned3d = 0;
     const known3d = with3d ? (deps.chatMemory?.lessons?.all(ownerId, lock) ?? []) : [];
     let nudged3d = 0;
     let fixed3d = 0;
@@ -5629,12 +5642,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             return said;
           }
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, ...(wantsKeep3d && { keep: true }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       // R211: it can look at its own model from every side and close up; code makes it do so before it says done.
       if (see3d && blenderAvailable()) {
-        c3d = check3dTool({ chatId: chat.id, lookAt: see3d, request: () => workText, ...(photo3d && { photo: photo3d }), refs: refs3d, made: () => t3d!.made(), found: (l) => t3d!.found(l) });
+        c3d = check3dTool({ chatId: chat.id, lookAt: see3d, request: () => workText, ...(photo3d && { photo: photo3d }), refs: refs3d, made: () => t3d!.made(), found: (l, whole, of) => t3d!.found(l, whole, of), ...(card3d && !newObject3d(workText) && { current: { name: modelSlug(card3d.name), version: card3d.version } }), ...(wantsKeep3d && { keep: true }) });
         tools = [...tools, c3d];
       }
       // R186: picture → 3D next to make_3d_model, only when the owner's ComfyUI has every node and file for it.
@@ -5729,7 +5742,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // "keep going": continue the previous answer from its last words, never write it again from the start.
     const tail = (lastAssistant?.text ?? '').trimEnd().slice(-400);
     const continueNote =
-      keepGoing && tail
+      keepGoing && tail && !(with3d && card3d)
         ? `\n\nTHE USER SAYS "KEEP GOING": your previous answer (the last assistant message) stopped before it was finished. Continue it from exactly where it stopped. Do NOT start over, do NOT repeat what it already says or redo work it already did — begin with the next words, section or step. It ended with:\n«${tail}»`
         : '';
     // "▶ Continue": what the stopped turn already did, and only the rest to do.
@@ -5826,6 +5839,26 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         : `Making the ${reusePrompts.length} missing picture${reusePrompts.length > 1 ? 's' : ''} (${cont!.madeImages} ${cont!.madeImages === 1 ? 'was' : 'were'} already made) with the prompts written before.`;
       yield { type: 'token', text: answer };
     }
+    // R216: what these tries showed becomes a lesson for the next model (the same AI, straight away, while it is loaded).
+    const store3d = deps.chatMemory?.lessons;
+    const change3d = !!card3d && !newObject3d(workText);
+    const learn3d = async function* (): AsyncGenerator<ChatEvent> {
+      const tries3d = (t3d?.rounds() ?? []).slice(learned3d);
+      if (!store3d || signal.aborted || !worthLearning(tries3d, change3d)) return;
+      learned3d += tries3d.length;
+      yield { type: 'status', text: 'Writing down what I learned from this 3D model' };
+      try {
+        const known = [...store3d.all(ownerId, lock)].slice(0, 80);
+        const said = await collect(deps, ownerId, model, { model, think: false, temperature: 0.1, maxTokens: 900, messages: [{ role: 'user', content: learnPrompt({ request: workText, userAskedChange: change3d, rounds: tries3d, known }) }] }, AbortSignal.any([signal, AbortSignal.timeout(90_000)]));
+        const learned = readLearned(ThinkSplitter.strip(said), tries3d, known, change3d);
+        // Read again: another chat may have learned something in the meantime.
+        const now = mergeLessons(store3d.own(ownerId, lock), learned);
+        if (learned.fresh.length || learned.held.length || learned.wrong.length) store3d.save(ownerId, lock, now.list);
+        for (const l of now.added) yield { type: 'tool', name: `Saved to memory: 3D lesson — ${l.text.length > 110 ? `${l.text.slice(0, 109)}…` : l.text}`, status: 'done', detail: LESSONS_FILE, link: `/?tab=memory&chatmem=${lock}&fact=${LESSONS_FILE}` };
+      } catch {
+        /* no lesson this time: the model itself is made */
+      }
+    };
     // B — ESCALATE ON A BAD RESULT. Run the answer; if it fails the skill check or claims work it never ran (see C),
     // retry ONCE on the stronger tier. One escalation only, so cost cannot run away; a pinned model is never swapped.
     const strongerTier = pinned ? undefined : strongerModel(settings, lock, model);
@@ -5921,8 +5954,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // What each step really did (for the reason when it gets stuck).
       const tried: string[] = [];
       // R86: the same call 3× in the turn stops that path; 3 mistakes in a row ask the user; one cap for verify loops.
-      const callLoops = new CallLoops();
-      const mistakes = new Mistakes();
+      let callLoops = new CallLoops();
+      let mistakes = new Mistakes();
       // R177: failures per tool in this turn. A success of ANOTHER tool resets the mistakes in a row, so a tool that
       // always fails, called with other words and a search between, ran on past the agent test's 5 minutes (2026-12-24).
       const toolFails = new Map<string, number>();
@@ -5936,6 +5969,32 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         answer += `${sep}${q}`;
         yield { type: 'token', text: `${sep}${q}` };
         yield { type: 'ask', question: q, buttons: stuckButtons };
+      };
+      // R217: goes on until the 3D model is right; false once the check is happy, the time is up or the tool is broken.
+      const keep3d = () => wantsKeep3d && !!t3d && !!c3d && !t3d.broken() && !signal.aborted && !askedUser && !gateNow() && idle3d < KEEP_IDLE && Date.now() < keepUntil3d;
+      /** The next round starts clean: the chat so far, then the script that stands, its faults and the last tries. */
+      const round3d = async function* (why?: string): AsyncGenerator<ChatEvent> {
+        const stand = t3d!.stand() ?? (old3d && { name: modelSlug(old3d.name), version: old3d.version, script: readText(old3d.script) });
+        if (!stand) return;
+        const made = t3d!.rounds().filter((r) => r.verdict !== 'error').length;
+        idle3d = made > lastMade3d ? 0 : idle3d + 1;
+        lastMade3d = made;
+        rounds3d++;
+        if (t3d!.rounds().length - learned3d >= LEARN_EVERY) yield* learn3d();
+        const faults = t3d!.faults()?.list ?? [];
+        yield { type: 'watch', level: 'info', note: `🔁 Round ${rounds3d}: ${stand.name} version ${stand.version} is not right yet${faults.length ? ` (${faults.length} thing${faults.length > 1 ? 's' : ''} left)` : ''} — going on, as you asked (Stop ends it)` };
+        convo = [...messages, { role: 'user', content: nextRound3d({ ...stand, round: rounds3d, faults, tries: t3d!.rounds(), ...(why && { why }) }) }];
+        guard = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
+        callLoops = new CallLoops();
+        mistakes = new Mistakes();
+        toolFails.clear();
+        seenCalls.clear();
+        stale = 0;
+        lastIn = 0;
+        roundStep3d = 0;
+        forceTools = true;
+        answer = '';
+        yield { type: 'redo', note: 'not right yet — going on with the 3D model' };
       };
       const roomForMore = (step: number) => {
         if (step >= limit && limit < maxSteps + 4) limit = step + 1;
@@ -6009,6 +6068,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           todoSig = sig;
           limit = Math.min(maxSteps, stepBudget(step, todo.open().length, maxSteps) + (stuckPick ? RECOVERY_EXTRA : 0));
         }
+        if (keep3d()) limit = KEEP_STEPS;
+        else if (wantsKeep3d && limit === KEEP_STEPS) limit = step + CALLS_PER_STEP;
         yield* drain();
         yield where('waiting', step);
         if (ctxWish) {
@@ -6446,6 +6507,28 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             yield { type: 'watch', level: 'warn', note: `🧊 ${short} wrote the 3D model as text and did not make it — making it now` };
           }
         }
+        // R217: it wants to end, or only wrote about building, while the user said to go on until it is right.
+        if (!calls.size && keep3d()) {
+          const stands = t3d!.made().at(-1);
+          const now = stands ?? (old3d && { name: modelSlug(old3d.name), version: old3d.version });
+          const seenBy = now ? (checkedBy3d.get(`${now.name}#${now.version}`) ?? 0) : 0;
+          const err = t3d!.lastError();
+          if (now && !err && !c3d!.checked(now) && seenBy < 2) {
+            checkedBy3d.set(`${now.name}#${now.version}`, seenBy + 1);
+            looped = false;
+            calls.set(0, { id: `r217_${Date.now()}`, name: 'check_3d_model', arguments: JSON.stringify({ name: now.name }) });
+            answer = '';
+            stepText = '';
+            yield { type: 'redo', note: '' };
+            yield { type: 'watch', level: 'info', note: `🔍 Checking ${now.name} version ${now.version} from every side` };
+          } else if (now && (err || !stands || t3d!.open() || t3d!.faults())) {
+            looped = false;
+            yield* round3d(err ? `Your last script failed and nothing was made: ${err.slice(0, 400)}` : t3d!.open()?.fix);
+            continue;
+          }
+        } else if (!calls.size && wantsKeep3d && t3d?.faults() && !signal.aborted && !leftOver) {
+          leftOver = idle3d >= KEEP_IDLE ? `${KEEP_IDLE} rounds in a row built nothing new` : t3d.broken() ? 'Blender does not work right now' : `the 3D model still has faults after ${Math.round((deps.keep3dMs ?? KEEP_MS) / 360_000) / 10} hours of building`;
+        }
         // R152: stopped as a loop while it only wrote ABOUT calling a tool ("Step 2 (Doing): Calling make_pictures…" 165×).
         // Prompts it (or the user) did write are made by code; else it is asked once more, cleanly — its looped text is
         // not in the conversation — with tool use forced where the provider can; a second model failing too ends the turn.
@@ -6804,11 +6887,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         // R161: a message about the chat's 3D model that ends with no new version (it read or copied the old file and called it
         // solid): told once to really make it. A question, or only "give me the file", needs no new version.
-        if (!signal.aborted && !looped && !calls.size && t3d && card3d && nudged3d < 2 && !t3d.made().length && !t3d.failedAfter() && !t3d.tried() && (!!marks || (!asksOnly(workText) && !filesOnly3d)) && roomForMore(step)) {
+        if (!signal.aborted && !looped && !calls.size && t3d && card3d && nudged3d < 2 && !t3d.made().length && !t3d.failedAfter() && (!t3d.tried() || !!t3d.lastError()) && (!!marks || (!asksOnly(workText) && !filesOnly3d)) && roomForMore(step)) {
           nudged3d++;
           forceTools = true;
           yield { type: 'watch', level: 'warn', note: '🧊 It answered without changing the 3D model — told it to really make the new version' };
-          convo = [...convo, { role: 'assistant', content: stepText || '(no answer)' }, { role: 'user', content: NOT_CHANGED(card3d) }];
+          convo = [...convo, { role: 'assistant', content: stepText || '(no answer)' }, { role: 'user', content: `${NOT_CHANGED(card3d)}${t3d.lastError() ? `\nYour last script failed: ${t3d.lastError()!.slice(0, 500)}` : ''}` }];
           answer = '';
           yield { type: 'redo', note: 'the 3D model was not changed yet — making it now' };
           continue;
@@ -7001,9 +7084,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // R86 item 4: the arguments are checked against the tool's schema (plain fixes made, the rest is an error).
           const checked = tool ? checkArgs(tool.def, args) : undefined;
           if (checked) args = checked.args;
-          const v = guard.tool(c.name, args);
+          // R217: the same look at a NEW version of the 3D model is no repeat.
+          const callKey = c.name === 'check_3d_model' ? { ...args, version: t3d?.made().at(-1)?.version } : args;
+          const v = guard.tool(c.name, callKey);
           // R86 item 2: the same call 3× in this turn (not only in a row) — that path is stopped, with the reason.
-          const again = v.loop ? undefined : callLoops.hit(c.name, args);
+          const again = v.loop ? undefined : callLoops.hit(c.name, callKey);
           // R147: a call that breaks one of the user's wishes does not run; the model hears which wish and what is possible.
           const wishErr = v.loop || again || !tool ? undefined : wishGuard.check(c.name, args);
           const fixed = v.loop
@@ -7217,6 +7302,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             convo.push({ role: 'user', content: supervisorPush(v, 0, wishLines(wishGuard.wishes)) });
             yield { type: 'supervisor', ok: false, note: `no progress for ${Math.round((deps.supervisorIdleMs ?? SUPERVISOR_IDLE_MS) / 60_000)} min — ${supervisorLine(r, { pushed: true })}`, model: r.model, ms: r.ms };
           } else yield { type: 'watch', level: 'info', note: `No progress for a while — the supervisor ${v ? 'sees nothing missing' : 'could not say (' + supervisorLine(r) + ')'}` };
+        }
+        roundStep3d++;
+        // A full memory costs a reload of the model: a clean round has everything it needs.
+        if (keep3d() && (t3d!.stand() || old3d) && roundStep3d >= 3 && lastIn > numCtx * 0.6) {
+          yield* round3d();
+          continue;
+        }
+        if ((mistakeHit || stale >= 3) && keep3d() && (t3d!.stand() || old3d)) {
+          yield* round3d('Your last calls did nothing new or went wrong: do something else.');
+          continue;
         }
         if (mistakeHit) {
           // R86 item 3: 3 mistakes in a row: it writes what it did, then asks (buttons: another approach / stop), with
@@ -7782,7 +7877,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // Links: only ones that really open. A made-up host or a dead HiveMind link is replaced by the checked site link or
     // removed, and the site built this turn gets its link only after it loaded with HTTP 200 (R26).
     // R39: progress lines written while jobs ran are stale once they are done ("is now being checked").
-    let finalText = stripToolNote(answer);
+    let finalText = with3d ? withoutLeft(stripToolNote(answer)) : stripToolNote(answer);
     if (!bgJobs.some((j) => j.status === 'running')) finalText = dropStaleProgress(finalText);
     // R50: the lists and tables the model wrote, tidy (in order, numbered once, a repeated long name said once).
     finalText = tidyMarkdown(finalText);
@@ -7803,7 +7898,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (open3d && last3d && !signal.aborted) finalText = honestWrong(last3d.name, last3d.version, open3d.user, languageOf(text) === 'Dutch');
     }
     if (t3d && card3d && !t3d.made().length && !signal.aborted) {
-      if (nudged3d && !t3d.tried()) finalText = honestNotChanged(card3d, languageOf(text) === 'Dutch');
+      if ((nudged3d && !t3d.tried()) || t3d.lastError()) finalText = honestNotChanged(card3d, languageOf(text) === 'Dutch');
     }
     // R163: he wants the same card every time (picture, 3D view, downloads). No version made this turn, but the answer is
     // about the chat's model or hands out its files as text: the card goes under it, always, and dead links go out.
@@ -7837,24 +7932,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         yield { type: 'ask', question: '', buttons: askedUser.buttons };
       }
     }
-    // R216: what these tries showed becomes a lesson for the next model (the same AI, straight away, while it is loaded).
-    const tries3d = t3d?.rounds() ?? [];
-    const store3d = deps.chatMemory?.lessons;
-    const change3d = !!card3d && !newObject3d(workText);
-    if (store3d && !signal.aborted && worthLearning(tries3d, change3d)) {
-      yield { type: 'status', text: 'Writing down what I learned from this 3D model' };
-      try {
-        const known = known3d.slice(0, 80);
-        const said = await collect(deps, ownerId, model, { model, think: false, temperature: 0.1, maxTokens: 900, messages: [{ role: 'user', content: learnPrompt({ request: workText, userAskedChange: change3d, rounds: tries3d, known }) }] }, AbortSignal.any([signal, AbortSignal.timeout(90_000)]));
-        const learned = readLearned(ThinkSplitter.strip(said), tries3d, known, change3d);
-        // Read again: another chat may have learned something in the meantime.
-        const now = mergeLessons(store3d.own(ownerId, lock), learned);
-        if (learned.fresh.length || learned.held.length || learned.wrong.length) store3d.save(ownerId, lock, now.list);
-        for (const l of now.added) yield { type: 'tool', name: `Saved to memory: 3D lesson — ${l.text.length > 110 ? `${l.text.slice(0, 109)}…` : l.text}`, status: 'done', detail: LESSONS_FILE, link: `/?tab=memory&chatmem=${lock}&fact=${LESSONS_FILE}` };
-      } catch {
-        /* no lesson this time: the model itself is made */
-      }
-    }
+    yield* learn3d();
     yield {
       type: 'done',
       message: {

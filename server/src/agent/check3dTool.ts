@@ -36,7 +36,11 @@ export function check3dTool(o: {
   photo?: Pic;
   refs?: readonly { side: OutlineSide; data: Buffer; ext: string }[];
   made: () => { name: string; version: number }[];
-  found: (faults: readonly string[]) => void;
+  /** The model of this chat the message is about, while this turn made nothing yet. */
+  current?: { name: string; version: number };
+  found: (faults: readonly string[], whole?: boolean, of?: { name: string; version: number }) => void;
+  /** R217: the user said to go on until it is right: as many checks as it takes. */
+  keep?: boolean;
 }): Check3dTool {
   const seen = new Set<string>();
   let n = 0;
@@ -63,9 +67,9 @@ export function check3dTool(o: {
     },
     label: (a) => `Looking at the 3D model${typeof a.part === 'string' ? ` (${a.part}, close up)` : ' from every side'}`,
     async run(a: Record<string, unknown>, signal: AbortSignal) {
-      const last = o.made().at(-1);
+      const last = o.made().at(-1) ?? o.current;
       const slug = modelSlug(typeof a.name === 'string' && a.name.trim() ? a.name : (last?.name ?? 'model'));
-      if (n >= MAX_CHECKS_3D) return { text: `${MAX_CHECKS_3D} checks used in this turn: do not check again. Present the version that stands and say honestly what is still off.`, failed: true };
+      if (!o.keep && n >= MAX_CHECKS_3D) return { text: `${MAX_CHECKS_3D} checks used in this turn: do not check again. Present the version that stands and say honestly what is still off.`, failed: true };
       const old = earlierOf(o.chatId, slug);
       if (!old.earlier) return { text: `There is no 3D model called "${slug}" in this chat to look at.`, failed: true };
       n++;
@@ -115,7 +119,7 @@ export function check3dTool(o: {
       }
       if (last && modelSlug(last.name) === slug) {
         if (whole) seen.add(key(last));
-        o.found(faults);
+        o.found(faults, whole, last);
       }
       const first = blind.split('\n').find((l) => l.trim() && !/^\s*[-*•]/.test(l))?.trim().slice(0, 250);
       return {

@@ -9,6 +9,7 @@
 // the user's photo next to the preview and never judges size; a version that was made is never reported as failed.
 // R159: a change made from painted marks is checked by code: every mark's surface against the new version ("mark 2
 // (green, top of the handle): nothing changed there: fix it"), and a big change far from the marks is said too.
+import { CONFIRM_QUESTION, confirmed } from './picture3d.js';
 import { detailLines, detailQuestion, DETAILS_QUESTION } from './referencePics.js';
 import type { Chat, ChatEvent, Model3dCard, Model3dFormat, Model3dMarks } from '@hivemind/shared';
 import { MODEL3D_FORMATS, model3dPrintState, model3dSize, stlTriangles } from '@hivemind/shared';
@@ -880,7 +881,10 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
               : [];
         for (const c of calls) {
           try {
-            const f = faultsOf(await o.lookAt(c.images, c.q, signal), c.side === 'next to the reference' ? 8 : 3);
+            let f = faultsOf(await o.lookAt(c.images, c.q, signal), c.side === 'next to the reference' ? 8 : 3);
+            // R210: "add teeth" on a model with teeth: with the user's own picture next to it, every fault gets a second look.
+            if (f.length && o.photo && (refs.length || c.side === 'next to the reference')) f = confirmed(f, await o.lookAt(c.images, CONFIRM_QUESTION(f, c.images.length - 1), signal).catch(() => ''));
+            if (signal.aborted) throw new Error('Stopped');
             faults = [...(faults ?? []), ...f];
             lookLines.push(`${c.side}: ${f.length ? f.join('; ') : 'matches'}`);
           } catch (e) {

@@ -304,6 +304,7 @@ export function withUnit(now: string, earlier: readonly string[]): string {
 export function turnNote3d(o: { cards: readonly Model3dCard[]; files: boolean; only: boolean; hollow?: string; fresh: boolean }): string {
   const out: string[] = ['Answer like a person: one to three plain sentences about what you made or changed (or the answer to the question). No file names, tool names, scripts or steps, and no headings.'];
   out.push('Do only what THIS newest message asks; requests in earlier messages are finished. Once the model is made and the check is right, write your answer and stop.');
+  out.push('A model needs no plan, step or notes files: build it with make_3d_model. End with what is made and what is still off, never with an offer about lighting, rendering or art style.');
   if (o.files) out.push(`The user asks for files. The app itself puts the card (picture, 3D view, downloads) of ${o.cards.map((c) => `${c.name} v${c.version}`).join(', ')} under your answer: say in one or two sentences which models those are. Never write links, paths or a file table.`);
   if (o.only) out.push('Nothing has to be made for this message: do not call make_3d_model.');
   else if (o.files) out.push('Read the WHOLE message: when it also asks to make or change something, do that too with make_3d_model.');

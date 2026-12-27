@@ -145,7 +145,7 @@ Reply with only JSON: {"facts":[{"fact":"","quote":"","says":false}]}`;
 const flat = (t: string) => t.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 /** The facts no page backs: the model must copy the words that say it, and code looks whether they are really there. */
-export function unbackedFacts(raw: string, pages: string, opts: { sums?: boolean } = {}): string[] {
+export function unbackedFacts(raw: string, pages: string, opts: { sums?: boolean; chat?: string[] } = {}): string[] {
   let facts: { fact?: unknown; quote?: unknown; says?: unknown }[] = [];
   try {
     const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as { facts?: typeof facts };
@@ -154,6 +154,7 @@ export function unbackedFacts(raw: string, pages: string, opts: { sums?: boolean
     return []; // no reading is no verdict
   }
   const text = flat(pages);
+  const chat = (opts.chat ?? []).map((t) => ` ${flat(t)} `);
   const out: string[] = [];
   for (const f of facts.slice(0, 10)) {
     const fact = String(f.fact ?? '').trim();
@@ -167,6 +168,8 @@ export function unbackedFacts(raw: string, pages: string, opts: { sums?: boolean
     const near = at === undefined ? '' : ` ${text.slice(Math.max(0, at - 300), at + quote.length + 300)} `;
     // Its names and numbers must stand around those words.
     const keys = [...new Set((fact.match(/\p{Lu}[\p{L}\p{N}]+|\d[\d.,]*/gu) ?? []).slice(0).map(flat).filter((k) => k.length > 1))];
+    // R242: what the user said earlier in this chat is a source too: one message (or line) holds all its names and numbers.
+    if (keys.length && chat.some((c) => keys.every((k) => c.includes(` ${k} `)))) continue;
     const hit = keys.filter((k) => near.includes(` ${k} `) || near.includes(` ${k}`)).length;
     if (f.says !== true || at === undefined || (keys.length && hit / keys.length < 0.6)) out.push(fact);
   }

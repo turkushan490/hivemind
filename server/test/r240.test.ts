@@ -66,3 +66,19 @@ it('what an app must be able to delete is not a wish against it', async () => {
   expect(nots('can you add a scarf and remove the hat')).toEqual(['hat']);
   expect(nots('remove the hat')).toEqual(['hat']);
 });
+
+it('several questions in one message each find their own earlier passage', async () => {
+  const { lookBackParts } = await import('../src/agent/longChat.js');
+  const facts = ['Decision: the Kestrel service listens on port 7431, because 8080 is taken by the printer.', 'Never use blue buttons anywhere in this project, my colleague Ravi is colour-blind for blue.', 'Change of plan: the export is now XLSX instead of CSV, the bakery asked for it.', 'The customer is called Moonbeam Bakery and the budget is 4,850 euro.'];
+  const all = Array.from({ length: 300 }, (_, i) => ({ id: `m${i}`, role: i % 2 ? 'assistant' : 'user', text: facts[i / 40 - 1] ?? `Status ${i}: I tested the export of Kestrel; it took ${i} ms, one warning is left on the report screen.` })) as never;
+  const got = lookBackParts(all, 'Four quick questions about our project: 1) which port does Kestrel use and why that one? 2) which button colour is forbidden and because of whom? 3) in which format do we export the reports? 4) who is the customer and what is the budget?', { max: 3, strong: true }).map((p) => p.text).join('\n');
+  expect(got).toContain('7431');
+  expect(got).toContain('Ravi');
+  expect(got).toContain('Moonbeam');
+});
+
+it('what the user said earlier in the chat backs a fact, the question itself does not', async () => {
+  const { unbackedFacts } = await import('../src/agent/factWork.js');
+  const raw = JSON.stringify({ facts: [{ fact: 'Kestrel uses port 7431 because port 8080 is taken.', quote: '', says: false }, { fact: 'Jan de Vries won in 1996.', quote: '', says: false }] });
+  expect(unbackedFacts(raw, 'some page', { chat: ['Decision: the Kestrel service listens on port 7431, because 8080 is taken by the printer.'] })).toEqual(['Jan de Vries won in 1996.']);
+});

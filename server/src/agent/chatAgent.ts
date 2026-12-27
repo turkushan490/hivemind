@@ -70,7 +70,7 @@ import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
 import { memoryCap, memoryFor, memoryTool, nextMemory, type MemoryLimits } from './memorySize.js';
-import { earlierBlock, historyLine, historyRoom, historyTokens, keepWhole, lookBack, lookBackTool, partsOf, SUMMARY_PART_CHARS, summedNote, worthSumming } from './longChat.js';
+import { earlierBlock, historyLine, historyRoom, historyTokens, keepWhole, lookBackParts, lookBackTool, partsOf, SUMMARY_PART_CHARS, summedNote, worthSumming } from './longChat.js';
 import { check3dTool, type Check3dTool } from './check3dTool.js';
 import { MAX_PICS_3D, measurePictures, SIDE_QUESTION, sidesFrom } from './picture3d.js';
 import type { OutlineSide } from '../services/outline3d.js';
@@ -6071,7 +6071,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
       };
       const earlier = readEarlier();
-      if (summedUp) earlierNote = earlierBlock(lookBack(earlier, input.job?.task ?? text, { max: 3, strong: true, skip: new Set(turnHistory.map((m) => m.id)) }));
+      if (summedUp) earlierNote = earlierBlock(lookBackParts(earlier, input.job?.task ?? text, { max: 3, strong: true, skip: new Set(turnHistory.map((m) => m.id)) }));
       if (earlier.length && tools.length) {
         tools = [...tools, lookBackTool(readEarlier)];
         toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
@@ -7334,7 +7334,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             convo = [
               ...convo,
               { role: 'assistant', content: stepText },
-              { role: 'user', content: 'You looked nothing up: that answer came from your memory, which is old and can be wrong, also its links. Call search_web now (then fetch_page on the best result), or make_workflow with look_up: true when it is about many things. Then write the answer again from what the tools show.' },
+              { role: 'user', content: summedUp && toolByName.has('look_back') ? 'You looked nothing up. Is this about something said earlier in this chat (this project, a decision, a person or customer named here)? Then call look_back and never search the web for it. Is it about the outside world? Then call search_web. Then write the answer again from what the tools show.' : 'You looked nothing up: that answer came from your memory, which is old and can be wrong, also its links. Call search_web now (then fetch_page on the best result), or make_workflow with look_up: true when it is about many things. Then write the answer again from what the tools show.' },
             ];
             answer = answer.slice(0, answer.length - stepText.length);
             yield { type: 'redo', note: 'it did not look it up — searching for real now' };
@@ -7373,7 +7373,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           let bad: string[] = [];
           try {
             const pages = toolSaid.length > 14_000 ? (partsWith(toolSaid, `${workText.slice(0, 300)} ${stepText.slice(0, 1500)}`, 12) ?? toolSaid.slice(-14_000)) : toolSaid;
-            bad = unbackedFacts(await collect(deps, ownerId, model, { model, json: FACTS_SCHEMA, think: false, temperature: 0, maxTokens: 900, numCtx, messages: [{ role: 'system', content: FACT_CHECK_SYSTEM }, { role: 'user', content: `QUESTION: ${workText.slice(0, 1200)}\n\nANSWER:\n${stepText.slice(0, 4000)}\n\nPAGES:\n${pages}` }] }, AbortSignal.any([signal, AbortSignal.timeout(60_000)])), toolSaid, { sums: !!plan.exact });
+            bad = unbackedFacts(await collect(deps, ownerId, model, { model, json: FACTS_SCHEMA, think: false, temperature: 0, maxTokens: 900, numCtx, messages: [{ role: 'system', content: FACT_CHECK_SYSTEM }, { role: 'user', content: `QUESTION: ${workText.slice(0, 1200)}\n\nANSWER:\n${stepText.slice(0, 4000)}\n\nPAGES:\n${pages}` }] }, AbortSignal.any([signal, AbortSignal.timeout(60_000)])), toolSaid, { sums: !!plan.exact, chat: [...turnHistory.filter((m) => m.role !== 'assistant').map((m) => m.text), earlierNote].flatMap((t) => t.split(/\n+/)) });
           } catch {
             if (signal.aborted) throw new Error('stopped');
           }

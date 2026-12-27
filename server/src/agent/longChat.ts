@@ -286,6 +286,18 @@ export function earlierBlock(passages: Passage[], maxChars = 2500): string {
   return any ? out : '';
 }
 
+/**
+ * R242: the passages for a message that asks several things ("1) which port … 2) which colour …"): as one query the words
+ * of the other questions drowned each answer, and nothing was strong enough. Each question gets its own best two.
+ */
+export function lookBackParts(messages: Said[], text: string, opts: LookBackOptions = {}): Passage[] {
+  const parts = text.split(/\n+|(?<=[?.!])\s+|(?:^|\s)\(?\d{1,2}[).]\s+/).map((p) => p.trim()).filter((p) => p.length > 8).slice(0, 8);
+  if (parts.length < 2) return lookBack(messages, text, opts);
+  const out: Passage[] = [];
+  for (const part of parts) for (const p of lookBack(messages, part, { ...opts, max: 2 })) if (!out.some((o) => o.n === p.n && o.text === p.text)) out.push(p);
+  return out.length ? out : lookBack(messages, text, opts);
+}
+
 /** look_back: the agent searches the earlier messages of its own chat. `read` gives this chat's messages only. */
 export function lookBackTool(read: () => Said[]): AgentTool {
   return {

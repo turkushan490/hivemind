@@ -1,3 +1,4 @@
+import { freeMemory, limitsFromInfo } from './memorySize.js';
 import { logError } from '../errors.js';
 // Real wiring for the chat agent (chatAgent.ts stays pure and testable; this module holds the DB/provider imports).
 // Locked chats only ever see normal data; an unlocked chat of an unlocked owner may also use their locked skills,
@@ -917,6 +918,16 @@ export function defaultChatDeps(): ChatAgentDeps {
       const p = await resolverFor(need(ownerId))(split.providerId).catch(() => undefined);
       if (!p?.local || !p.adapter.warm || (p.exclusive !== false && hostBusy(p.hostKey))) return;
       await p.adapter.warm(split.model, '10m', numCtx);
+    },
+    // R212: what the model was made for and what is free on the server right now.
+    memoryLimits: async (ownerId, modelId) => {
+      const split = splitModelId(modelId);
+      if (!split || isDesk(split.model)) return undefined;
+      const p = await resolverFor(need(ownerId))(split.providerId).catch(() => undefined);
+      const info = p?.local ? await p.adapter.modelInfo?.(split.model).catch(() => undefined) : undefined;
+      const l = limitsFromInfo(info);
+      const free = freeMemory();
+      return l && { ...l, ...(free !== undefined && { free }) };
     },
     settings: (ownerId) => getChatModelSettings(ownerId),
     stream: streamModel,

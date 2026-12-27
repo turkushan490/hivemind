@@ -2551,7 +2551,9 @@ SIDES = {'front': (0, -1, 0), 'back': (0, 1, 0), 'left': (-1, 0, 0), 'right': (1
 MASK_ROWS = 160
 
 
-def render_sides(here, objs, sides, size=512):
+def render_sides(here, objs, sides, size=512, zoom=None):
+    """zoom=(from, to): only that part of the height, as shares of it."""
+    views = {**SIDES, 'top': (0, -0.02, 1), 'below': (0.35, -0.6, -0.75), 'angle_back': (-0.62, 0.95, 0.5)}
     sc = bpy.context.scene
     sc.render.engine = 'CYCLES'
     sc.cycles.device = 'CPU'
@@ -2581,16 +2583,21 @@ def render_sides(here, objs, sides, size=512):
     lamp.data.angle = 0.25
     sc.collection.objects.link(lamp)
     out = []
+    s = hi - lo
+    if zoom:
+        c = Vector((c.x, c.y, lo.z + s.z * (zoom[0] + zoom[1]) / 2))
     for name in sides:
-        if name not in SIDES:
+        if name not in views:
             continue
-        d = Vector(SIDES[name]).normalized()
+        d = Vector(views[name]).normalized()
         cam.location = c + d * r * 6
         cam.rotation_euler = (-d).to_track_quat('-Z', 'Y').to_euler()
         cam.data.clip_start = r * 0.01
         cam.data.clip_end = r * 20
-        s = hi - lo
-        if name != 'angle':
+        if zoom:
+            cam.data.type = 'ORTHO'
+            cam.data.ortho_scale = max(1.25 * s.z * (zoom[1] - zoom[0]), 1e-3)
+        elif name in ('front', 'back', 'left', 'right'):
             cam.data.type = 'ORTHO'
             cam.data.ortho_scale = 1.1 * max(s.x if name in ('front', 'back') else s.y, s.z, 1e-3)
         else:
@@ -2618,7 +2625,7 @@ def render_sides(here, objs, sides, size=512):
         im.save()
         bpy.data.images.remove(im)
         one = {'side': name, 'file': f'side-{name}.png'}
-        if name != 'angle':
+        if not zoom and name in ('front', 'back', 'left', 'right'):
             one['mask'] = mask_of(alpha[::-1] > 0.5, cam.data.ortho_scale / size)
         out.append(one)
     bpy.data.objects.remove(cam)
@@ -2715,7 +2722,7 @@ def main():
         if job.get('preview', True):
             render(os.path.join(here, 'preview.png'), objs)
         if job.get('views'):
-            result['sides'] = render_sides(here, objs, [str(s) for s in job['views']][:5])
+            result['sides'] = render_sides(here, objs, [str(s) for s in job['views']][:5], zoom=job.get('zoom'))
         if job.get('refs'):
             result['refs'] = load_refs(here, job['refs'])
         copies = [o for o in objs if o not in real]

@@ -111,6 +111,11 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
       return data.embeddings;
     },
 
+    async modelInfo(model: string) {
+      const r = await fetch(`${base}/api/show`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: localName(model) }), signal: AbortSignal.timeout(5000) });
+      return r.ok ? ((await r.json()) as { model_info?: Record<string, unknown> }).model_info : undefined;
+    },
+
     async warm(model: string, keep: string, numCtx?: number) {
       if (isDeskModel(localName(model))) (keep = DESK_KEEP_ALIVE), (numCtx = DESK_NUM_CTX);
       else if (sharesDeskRunner(localName(model), cfg.cpuOnly)) numCtx = DESK_NUM_CTX;

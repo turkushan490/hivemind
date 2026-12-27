@@ -175,6 +175,8 @@ export interface ProviderAdapter {
   /** Local only: load a model without answering, and keep it loaded keepAlive long (Ollama). */
   /** numCtx: the context size later calls will ask for (Ollama loads the model again when it changes). */
   warm?(model: string, keepAlive: string, numCtx?: number): Promise<void>;
+  /** R212: the facts of a model file (Ollama's model_info: maximum context, layers, heads). */
+  modelInfo?(model: string): Promise<Record<string, unknown> | undefined>;
   /** Local only: how much GPU memory is free right now (bytes), when the server can tell (ComfyUI). */
   vramFree?(): Promise<number | undefined>;
   /** Local only: is it working on something right now (ComfyUI: a picture in its queue)? */

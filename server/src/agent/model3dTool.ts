@@ -268,7 +268,7 @@ Look at the pictures after each build: a file can stand the wrong way round or l
 }
 
 /** R192: the newest version of a model as a file earlier() can open in Blender (its STL is in mm; a picture model's GLB keeps the colours). */
-function earlierOf(chatId: string, slug: string): { earlier?: { data: Buffer; ext: 'glb' | 'stl'; heightMm?: number } } {
+export function earlierOf(chatId: string, slug: string): { earlier?: { data: Buffer; ext: 'glb' | 'stl'; heightMm?: number } } {
   try {
     const last = versionsOf(chatId, slug).at(-1);
     if (!last) return {};
@@ -447,7 +447,7 @@ export const MAX_MARK_FIXES = 2;
 export const MAX_FLOAT_FIXES = 2;
 
 /** R158: what make_3d_model made this turn (the answer must never say it could not be made). */
-export type Model3dAgentTool = AgentTool & { /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
+export type Model3dAgentTool = AgentTool & { /** R211: the faults the closing check found on the version that stands. */ found(list: readonly string[]): void; /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
 
 /** Phrases about how a preview is drawn, not about the shape ("the top view", "scale indicators"). */
 const VIEW_PHRASES = /\b(?:(?:front|side|top|back|bottom|3d|iso(?:metric)?)\s+views?|scale\s+(?:indicators?|references?|bars?|lines?|markers?)|reference\s+objects?|rulers?)\b/gi;
@@ -563,6 +563,10 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
     open: () => open,
     faults: () => shapeFaults && { ...shapeFaults, more: !spent && !stopped && fails < failLimit() && noGain < NO_GAIN_STOP && looks < MAX_FIGURE_LOOKS && !(started && Date.now() - started > FIGURE_MS) },
     spent: () => spent,
+    found: (list) => {
+      const last = made[made.length - 1];
+      if (last && list.length) shapeFaults = { ...last, list: list.slice(0, 8) };
+    },
     def: {
       type: 'function',
       function: {

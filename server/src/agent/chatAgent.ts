@@ -67,6 +67,8 @@ import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
+import { memoryCap, memoryTool, nextMemory, type MemoryLimits } from './memorySize.js';
+import { check3dTool, type Check3dTool } from './check3dTool.js';
 import { MAX_PICS_3D, measurePictures, SIDE_QUESTION, sidesFrom } from './picture3d.js';
 import type { OutlineSide } from '../services/outline3d.js';
 import { blenderAvailable } from '../services/blender.js';
@@ -249,6 +251,8 @@ export interface ChatAgentDeps {
   checkUrl?(path: string): Promise<number>;
   /** R40: load the chat model again (GPU free again after the picture checks) so the next step does not wait for it. */
   warmChat?(ownerId: string, model: string, numCtx?: number): Promise<void>;
+  /** R212: how big a context window this model can get now (undefined: not a local Ollama model, its size is fixed). */
+  memoryLimits?(ownerId: string, model: string): Promise<MemoryLimits | undefined>;
   /** Watchdog: a step that gives nothing back for this long is stopped and tried again (default 12 minutes). */
   stallMs?: number;
   /** R152: a plain text answer in a tool turn that streams this long with no tool call and nothing new is a loop (default 5 minutes). */
@@ -5579,6 +5583,20 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const stillHollow = !!card3d && !marks && !newObject3d(workText) && wantsSolid([...earlier3d, workText]) && isHollow(readText(card3d.script));
     const filesOnly3d = wantsFiles && !!card3d && !stillHollow && onlyFile3d(workText, card3d);
     let t3d: Model3dAgentTool | undefined;
+    let c3d: Check3dTool | undefined;
+    // R212: the window this turn works with; the agent may choose another one with set_memory.
+    let ctxNow = CHAT_CONTEXT;
+    let ctxUsed = 0;
+    let ctxWish: number | undefined;
+    let ctxLimits: MemoryLimits | undefined;
+    if (tools.length && !/(^|\/)hivemind-desk-/i.test(model)) {
+      ctxLimits = await deps.memoryLimits?.(ownerId, model).catch(() => undefined);
+      if (ctxLimits && ctxLimits.max > CHAT_CONTEXT) {
+        tools = [...tools, memoryTool({ limits: async () => (ctxLimits = (await deps.memoryLimits?.(ownerId, model)) ?? ctxLimits), now: () => ctxNow, used: () => ctxUsed, set: (n) => (ctxWish = n) })];
+        toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+      }
+    }
+    let checks3d = 0;
     let nudged3d = 0;
     let fixed3d = 0;
     let shaped3d = 0;
@@ -5599,6 +5617,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
+      // R211: it can look at its own model from every side and close up; code makes it do so before it says done.
+      if (see3d && blenderAvailable()) {
+        c3d = check3dTool({ chatId: chat.id, lookAt: see3d, request: () => workText, ...(photo3d && { photo: photo3d }), refs: refs3d, made: () => t3d!.made(), found: (l) => t3d!.found(l) });
+        tools = [...tools, c3d];
+      }
       // R186: picture → 3D next to make_3d_model, only when the owner's ComfyUI has every node and file for it.
       if (deps.mesh3d && !marks && !blenderOnly([...earlier3d, workText]) && (await deps.mesh3d.available(ownerId).catch(() => false))) {
         withMesh3d = true;
@@ -5972,12 +5995,21 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         yield* drain();
         yield where('waiting', step);
-        // The window is filling up: shorten what earlier steps wrote, and give it more room once.
+        if (ctxWish) {
+          yield { type: 'watch', level: 'info', note: `🧠 Memory ${numCtx / 1024}K → ${Math.round(ctxWish / 1024)}K, chosen by the agent for this job` };
+          numCtx = ctxWish;
+          ctxWish = undefined;
+        }
+        ctxNow = numCtx;
+        ctxUsed = lastIn;
+        // The window is filling up: shorten what earlier steps wrote, and give it more room when that is not enough.
         if (lastIn > numCtx * 0.6) {
           convo = compactSteps(convo, loopFrom);
-          if (numCtx === CHAT_CONTEXT && lastIn > numCtx * 0.8) numCtx = CHAT_CONTEXT * 2;
+          const ctxUsedOf = numCtx;
+          if (lastIn > numCtx * 0.8) numCtx = nextMemory(numCtx, memoryCap(ctxLimits));
+          ctxNow = numCtx;
           yield { type: 'status', text: `Step ${step}: making room — earlier files are shortened in its memory (they stay in the project)…` };
-          yield { type: 'watch', level: 'info', note: `Memory ${Math.round((lastIn / CHAT_CONTEXT) * 100)}% full — shortened the files it already wrote${numCtx > CHAT_CONTEXT ? ` and gave it a ${numCtx / 1024}k window` : ''}` };
+          yield { type: 'watch', level: 'info', note: `Memory ${Math.round((lastIn / ctxUsedOf) * 100)}% full — shortened the files it already wrote${numCtx > CHAT_CONTEXT ? ` and gave it a ${numCtx / 1024}k window` : ''}` };
         }
         let split = new ThinkSplitter();
         let stepText = '';
@@ -6499,7 +6531,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (!signal.aborted && !looped && !answerCut && !calls.size && cutOff && stepText.trim() && cutOffs < 3) {
           cutOffs++;
           // The window was (nearly) full: give the rest more room.
-          if (numCtx === CHAT_CONTEXT && stepIn + stepOut >= CHAT_CONTEXT * 0.85) numCtx = CHAT_CONTEXT * 2;
+          if (stepIn + stepOut >= numCtx * 0.85) numCtx = nextMemory(numCtx, memoryCap(ctxLimits));
           yield { type: 'status', text: `The answer ran out of room — continuing where it stopped (${cutOffs} of 3)…` };
           convo = [
             ...convo,
@@ -6731,6 +6763,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           answer = '';
           yield { type: 'redo', note: 'the 3D model is not right yet — fixing it' };
           continue;
+        }
+        // R211: a figure it calls finished without a look at the version that stands: code asks for that look first.
+        if (!signal.aborted && !looped && !calls.size && c3d && made3d && !open3d && !t3d!.faults() && checks3d < 2 && !c3d.checked(made3d) && !asksOnly(workText) && !filesOnly3d && !marks && roomForMore(step)) {
+          checks3d++;
+          said3d = stepText.trim() || said3d;
+          calls.set(0, { id: `r211_${Date.now()}`, name: 'check_3d_model', arguments: JSON.stringify({ name: made3d.name }) });
+          answer = answer.slice(0, answer.length - stepText.length);
+          yield { type: 'redo', note: '' };
+          if (answer) yield { type: 'token', text: answer };
+          yield { type: 'watch', level: 'info', note: `🔍 Checking ${made3d.name} version ${made3d.version} from every side before calling it done` };
         }
         // R208: the check named faults and it called the model finished: back to work while rounds still help.
         const shape3d = t3d?.faults();

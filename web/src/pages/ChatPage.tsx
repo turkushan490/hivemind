@@ -1011,7 +1011,7 @@ export function ChatPage({ active }: { active: boolean }) {
 
   // ---- Left: chats + trash ----
   const left = (
-    <aside className={`${phone ? 'fixed inset-0 z-40 bg-[#0d1117] p-3 pb-[calc(4.5rem+env(safe-area-inset-bottom))]' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`}>
+    <aside className={`${phone ? 'fixed inset-x-0 top-[3.75rem] bottom-0 z-40 bg-[#0d1117] p-3 pb-[calc(4.5rem+env(safe-area-inset-bottom))]' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`}>
       <div className="flex items-center gap-2">
         <div className="flex-1">
           <button className="btn min-h-10 w-full text-sm" onClick={() => void newChat()} data-testid="new-chat">
@@ -1128,7 +1128,7 @@ export function ChatPage({ active }: { active: boolean }) {
   const right = current && (
     // P6/P7: on a phone a sheet over the chat that ends above the bottom bar, so every picture can be scrolled into view.
     <aside
-      className={`${phone ? 'fixed inset-x-0 top-12 bottom-[var(--hm-bar)] z-40 rounded-b-none rounded-t-xl pb-8 shadow-2xl' : 'w-72 shrink-0'} min-h-0 space-y-4 overflow-auto rounded-lg border border-[#30363d] bg-[#0d1117] p-3`}
+      className={`${phone ? 'fixed inset-x-0 top-[3.75rem] bottom-[var(--hm-bar)] z-40 rounded-b-none rounded-t-xl pb-8 shadow-2xl' : 'w-72 shrink-0'} min-h-0 space-y-4 overflow-auto rounded-lg border border-[#30363d] bg-[#0d1117] p-3`}
       data-testid="chat-right-panel"
     >
       {phone && (
@@ -1286,7 +1286,7 @@ export function ChatPage({ active }: { active: boolean }) {
   // R181: the HiveBot chats in the same page: their own list (search, character, lock mark, guests) and chat view.
   if (listMode === 'hivebot') {
     const hbLeft = (
-      <aside className={`${phone ? 'fixed inset-0 z-40 bg-[#0d1117] p-3 pb-[calc(4.5rem+env(safe-area-inset-bottom))]' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`}>
+      <aside className={`${phone ? 'fixed inset-x-0 top-[3.75rem] bottom-0 z-40 bg-[#0d1117] p-3 pb-[calc(4.5rem+env(safe-area-inset-bottom))]' : 'w-64 shrink-0'} flex min-h-0 flex-col gap-2`}>
         <div className="min-h-0 flex-1">
           <HiveBotChatList
             device={CHAT_PAGE_DEVICE}

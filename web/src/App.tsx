@@ -233,7 +233,8 @@ export function App() {
       {/* Every tab has the same full-width frame, so nothing jumps when you switch. */}
       {/* Phone: room for the bottom bar (its height + the safe area) under every page, so nothing sits under it. */}
       <div className={`hm-frame mx-auto max-w-none p-2 sm:p-4 ${phone ? 'hm-phone-page' : ''}`}>
-        <header className="hm-header sticky top-0 z-30 mb-3 bg-[#0d1117] py-1 flex flex-nowrap items-center gap-2 sm:mb-4 sm:gap-3">
+        {/* R228: above the lists of a phone (z-40), so the lock stays on screen; windows (z-50) go over it. */}
+        <header className="hm-header sticky top-0 z-[45] mb-3 bg-[#0d1117] py-1 flex flex-nowrap items-center gap-2 sm:mb-4 sm:gap-3">
           <img src="/icon.svg" className="hm-logo h-7 w-7 shrink-0 sm:h-8 sm:w-8" alt="" />
           <h1 className="hm-brand shrink-0 text-lg font-semibold sm:text-xl">HiveMind</h1>
           {build &&

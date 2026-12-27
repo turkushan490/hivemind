@@ -11,4 +11,8 @@ describe('the unlock button in the top bar', () => {
     expect(src).not.toMatch(/opacity-40 hover:opacity-100'\}`\}\s*title=\{unlock/);
     expect(src).not.toMatch(/!phone && unlock\.allowed/);
   });
+  it('no list on a phone covers it', () => {
+    expect(src).toMatch(/hm-header sticky top-0 z-\[45\]/);
+    for (const f of ['./pages/ChatPage.tsx', './pages/HiveBotPage.tsx']) expect(readFileSync(new URL(f, import.meta.url), 'utf8')).not.toMatch(/fixed inset-0 z-40/);
+  });
 });

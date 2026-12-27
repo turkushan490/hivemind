@@ -109,7 +109,7 @@ export function learnPrompt(o: { request: string; userAskedChange: boolean; roun
 }
 
 /** Reads the answer: only lessons that name a try which really shows something are kept, and never with the model's name. */
-export function readLearned(said: string, rounds: readonly Round3d[], known: readonly Lesson3d[], userAskedChange: boolean): { fresh: Lesson3d[]; held: Lesson3d[]; wrong: Lesson3d[] } {
+export function readLearned(said: string, rounds: readonly Round3d[], known: readonly Lesson3d[], userAskedChange: boolean, request = ''): { fresh: Lesson3d[]; held: Lesson3d[]; wrong: Lesson3d[] } {
   const none = { fresh: [], held: [], wrong: [] };
   let j: { new?: unknown; held?: unknown; wrong?: unknown };
   try {
@@ -124,6 +124,13 @@ export function readLearned(said: string, rounds: readonly Round3d[], known: rea
     return !!v && ((v !== 'first' && v !== 'same') || (userAskedChange && v !== 'same'));
   };
   const names = [...new Set(tries.flatMap((r) => [r.name, r.name.replace(/[-_]+/g, ' ')]))].filter((n) => n.length > 3);
+  // R223: a character of this chat is no part of a lesson: "Grumbor" in the request goes too, also when the model is
+  // called "grumbor-v2". A capital at the start of a sentence counts only when the model is named after that word.
+  const parts = new Set(names.flatMap((n) => n.toLowerCase().split(/[^\p{L}\p{N}]+/u)));
+  for (const m of request.matchAll(/(?<![\p{L}\p{N}])\p{Lu}\p{Ll}{3,}(?![\p{L}\p{N}])/gu)) {
+    const inside = /[\p{L}\p{N},]\s$/u.test(request.slice(0, m.index));
+    if ((inside || parts.has(m[0].toLowerCase())) && !/^(?:Blender|Python|Eevee|Cycles)$/.test(m[0]) && !GENERAL.has(m[0].toLowerCase())) names.push(m[0]);
+  }
   // An old lesson counts up or down only with a try that shows it, and that is about the same thing: the model also
   // "confirmed" a lesson about legs with a try that never touched the legs.
   const about = (n: number, list: unknown[]) => {

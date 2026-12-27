@@ -16,6 +16,7 @@ import { listFacts, readableSpaces, type ChatMemorySpace } from './chatMemory.js
 import { listArchived } from './chatArchive.js';
 import { memoryRoot, type Space } from './memoryFiles.js';
 import { prefsForMessage } from '../agent/picturePrefs.js';
+import { MEMORY_WORDS } from '../agent/promptWords.js';
 
 type Lock = 'locked' | 'unlocked';
 
@@ -136,6 +137,18 @@ export function wordMatch(q: string, w: string): number {
   return 0;
 }
 
+/** The best match of one query word among a text's words. */
+function best(qt: string, ws: Set<string>): number {
+  if (ws.has(qt)) return 1;
+  let b = 0;
+  for (const w of ws) {
+    const m = wordMatch(qt, w);
+    if (m > b) b = m;
+    if (b >= 0.8) break;
+  }
+  return b;
+}
+
 /**
  * Word score of each text for a query, 0…1: per query word its best match in the text, weighted by how rare the word
  * is in all pieces (idf), divided by the weight of the query words that occur anywhere at all (a long message is
@@ -144,16 +157,6 @@ export function wordMatch(q: string, w: string): number {
 export function wordScores(docs: { text: string; title?: string }[], query: string): number[] {
   const q = [...new Set(terms(query))].slice(0, 40);
   if (!q.length) return docs.map(() => 0);
-  const best = (qt: string, ws: Set<string>) => {
-    if (ws.has(qt)) return 1;
-    let b = 0;
-    for (const w of ws) {
-      const m = wordMatch(qt, w);
-      if (m > b) b = m;
-      if (b >= 0.8) break;
-    }
-    return b;
-  };
   const hits = docs.map((d) => {
     const ws = new Set(terms(`${d.title ?? ''} ${d.text}`));
     return q.map((qt) => best(qt, ws));
@@ -166,6 +169,48 @@ export function wordScores(docs: { text: string; title?: string }[], query: stri
   const seen = q.map((_, j) => hits.some((h) => h[j] > 0));
   const total = idf.reduce((s, x, j) => s + (seen[j] ? x : 0), 0) || 1;
   return hits.map((h) => h.reduce((s, x, j) => s + x * idf[j], 0) / total);
+}
+
+/** R223: words that say nothing about the subject (and who spoke: those words stand in every chat). */
+const NO_SUBJECT = new Set(
+  (
+    'user assistant say said use show give get go need way thing something anything best good better nice many much doing done help find look see try work time last first really very also still only one two three ' +
+    'zeg gezegd gebruik laat geef krijg nodig manier ding iets beste goed beter leuk help vind zoek kijk zie probeer werkt tijd keer laatste eerste echt heel alleen twee drie'
+  )
+    .split(' ')
+    .map(stem),
+);
+
+/**
+ * R223: which pieces of earlier chats are about the subject of this message. One word in common is not enough ("bench"
+ * in a question about a garden bench brought up a monster on a bench): two of its words must be in the piece, three for
+ * a long message. One is enough when it is all the message is about, when the user points back ("last time", "remember"),
+ * or when it is a name the piece itself is about. A word that stands in many of the chats does not count.
+ */
+export function aboutSubject(docs: { text: string; title?: string; group?: string }[], message: string): boolean[] {
+  const back = MEMORY_WORDS.test(message);
+  const text = back ? message.replace(new RegExp(MEMORY_WORDS.source, 'gi'), ' ') : message;
+  const q = [...new Set(terms(text))].filter((t) => !NO_SUBJECT.has(t)).slice(0, 40);
+  if (!q.length) return docs.map(() => false);
+  // A capital inside a sentence: a name.
+  const names = new Set([...text.matchAll(/(?<=[\p{L}\p{N},]\s)\p{Lu}[\p{L}\p{N}]{2,}/gu)].flatMap((m) => terms(m[0])));
+  const words = docs.map((d) => terms(d.text));
+  const titles = docs.map((d) => new Set(terms(d.title ?? '')));
+  const hits = words.map((w) => {
+    const ws = new Set(w);
+    return q.map((t) => best(t, ws) > 0);
+  });
+  const chatOf = docs.map((d, i) => d.group ?? String(i));
+  const chats = new Set(chatOf).size;
+  const common = q.map((_, j) => q.length > 1 && chats >= 10 && new Set(chatOf.filter((_c, i) => hits[i][j])).size > chats * 0.3);
+  const need = back || q.length === 1 ? 1 : q.length >= 8 ? 3 : 2;
+  return docs.map((_, i) => {
+    const mine = q.filter((_t, j) => hits[i][j] && !common[j]);
+    if (!mine.length) return false;
+    // The title of the earlier chat counts along, but never alone.
+    const more = q.filter((t, j) => !hits[i][j] && !common[j] && best(t, titles[i]) > 0).length;
+    return mine.length + more >= need || mine.some((t) => names.has(t) && (titles[i].has(t) || words[i].filter((w) => w === t).length >= 2));
+  });
 }
 
 // ---- What a chat may see ---------------------------------------------------------------------------------------------
@@ -474,6 +519,7 @@ export async function recallMemories(userId: string, lock: Lock, message: string
           .join('\n'),
         message,
       );
+      if (!text) continue;
       add({ ...list[0], key: `${f}#prefs`, text, date: list.at(-1)!.date }, 'pictures', 1);
       for (const d of list) used.add(d.key);
     }
@@ -483,7 +529,11 @@ export async function recallMemories(userId: string, lock: Lock, message: string
   // The message counts most; the chat's topic (its title) helps, at a discount, without diluting the message.
   const byMessage = wordScores(visible, message.slice(0, 4000));
   const byTopic = o.topic && terms(o.topic).length ? wordScores(visible, o.topic) : undefined;
-  const words = byMessage.map((w, i) => Math.max(w, 0.7 * (byTopic?.[i] ?? 0)));
+  // R223: a piece of an earlier chat must match the message itself; the title of this chat does not bring it up.
+  const old = visible.map((d) => d.source !== 'fact');
+  const words = byMessage.map((w, i) => (old[i] ? w : Math.max(w, 0.7 * (byTopic?.[i] ?? 0))));
+  const oldDocs = visible.filter((_, i) => old[i]);
+  const subject = new Map(aboutSubject(oldDocs, message.slice(0, 4000)).map((ok, i) => [oldDocs[i].key, ok]));
   // Meaning: only when a model is set and answers in time.
   let meaning: number[] | undefined;
   const model = o.model ?? (o.docs ? '' : memorySearchSettings(userId).model);
@@ -491,16 +541,19 @@ export async function recallMemories(userId: string, lock: Lock, message: string
     try {
       const ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(), o.embedMs ?? 8000);
-      const [qv] = await o.embed(model, [query], ctl.signal).finally(() => clearTimeout(timer));
+      // R223: earlier chats are compared with the message alone (no subject words in it: not at all).
+      const own = terms(message).length ? message.slice(0, 4000) : '';
+      const [qv, mv] = await o.embed(model, own ? [query, own] : [query], ctl.signal).finally(() => clearTimeout(timer));
       if (qv?.length) {
         let vecs: Map<string, ArrayLike<number>>;
         if (o.docs) {
           const all = await o.embed(model, visible.map((d) => `${d.title}\n${d.text}`));
           vecs = new Map(visible.map((d, i) => [d.key, all[i]]));
         } else vecs = storedVectors(userId, model, visible);
-        meaning = visible.map((d) => {
+        meaning = visible.map((d, i) => {
           const v = vecs.get(d.key);
-          return v ? cosine(qv, v) : 0;
+          const by = old[i] ? mv : qv;
+          return v && by?.length ? cosine(by, v) : 0;
         });
       }
     } catch {
@@ -509,13 +562,14 @@ export async function recallMemories(userId: string, lock: Lock, message: string
   }
   const ranked = visible
     .map((d, i) => {
-      const w = words[i];
+      const w = old[i] && !subject.get(d.key) ? 0 : words[i];
       const m = meaning?.[i] ?? 0;
       // Meaning counts when it is clearly above what unrelated text scores (embedding models give 0.3-0.5 to anything).
       const ms = meaning ? Math.max(0, (m - 0.5) / 0.4) : 0;
       return { d, w, m, score: meaning ? Math.max(w, 0.5 * w + 0.6 * ms) : w, why: (w >= 0.35 ? 'words' : 'meaning') as RecalledMemory['why'] };
     })
-    .filter((r) => r.w >= 0.35 || (meaning && r.m >= 0.62))
+    // R223: an earlier chat needs a closer meaning than a saved fact.
+    .filter((r) => r.w >= 0.35 || (meaning && r.m >= (r.d.source === 'fact' ? 0.62 : 0.7)))
     .sort((a, b) => b.score - a.score || b.d.date.localeCompare(a.d.date));
   const perGroup = new Map<string, number>();
   for (const r of ranked) {

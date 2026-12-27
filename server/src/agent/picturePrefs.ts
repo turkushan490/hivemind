@@ -2,6 +2,8 @@
 // The answer to "which look / which model?" and a "this one I like" are saved in the chat memory (in the chat's own
 // locked/unlocked space) as one line each; the next picture request starts with the liked one and asks no more.
 
+import { oneOffLine } from '../services/memoryCatch.js';
+
 /** The chat memory file the picture preferences live in. */
 export const PREF_FILE = 'picture-preferences.md';
 export const PREF_NAME = 'Picture preferences';
@@ -118,7 +120,12 @@ export function bestPref(prefs: PicturePref[], o: { subject?: string; installed:
 export function likesPicture(text: string): boolean {
   const t = text.trim();
   if (t.length > 160 || /\b(not|don'?t|doesn'?t|never|no)\b/i.test(t)) return false;
-  return /\b(i (really |do )?(like|love)|(this|that) one i like|love (this|that|it|these|them)|perfect|great|awesome|beautiful|amazing|keep (this|that) (look|style|model)|this is (the )?(one|it))\b/i.test(t);
+  // R223: "make a beautiful kettle" is a new request, not a word about the last picture.
+  const said = t
+    .split(/[.!?,;\n]+|\b(?:and|but|en|maar)\b/i)
+    .filter((c) => !/^\s*(?:(?:now|please|then|can you|could you|nu|dan)\s+)*(?:make|draw|create|generate|render|write|give|show|maak|teken|schrijf|geef)\b/i.test(c))
+    .join('. ');
+  return /\b(i (really |do )?(like|love)|(this|that) one i like|love (this|that|it|these|them)|perfect|great|awesome|beautiful|amazing|keep (this|that) (look|style|model)|this is (the )?(one|it))\b/i.test(said);
 }
 
 export interface LookChoice {
@@ -182,6 +189,8 @@ export function askedLook(userWords: string): 'realistic' | 'anime' | undefined 
  * remembered SUBJECT never enters a new picture unless this message names it. A preference made for another subject
  * keeps its model and settings, and loses its subject, its prompt and the LoRAs named after that subject (Snorlax from
  * an earlier chat showed up in a new picture request).
+ * R223: the same for a prompt saved without a subject, for "what worked" lines of another subject, and for old lines
+ * that were only a wish for one result: they stay stored, but no longer come along by themselves.
  */
 export function prefsForMessage(text: string, message: string): string {
   const said = message.toLowerCase();
@@ -191,10 +200,16 @@ export function prefsForMessage(text: string, message: string): string {
     .split('\n')
     .map((line) => {
       const p = parsePrefs(line)[0];
-      if (!p || named(p.for)) return line;
+      if (!p) {
+        const worked = /^(?:-\s*)?(?:\d{4}-\d{2}-\d{2}:\s*)?(.+?): model .+ — the pictures passed the check$/.exec(line.trim());
+        return oneOffLine(line) || (worked && !named(worked[1])) ? '' : line;
+      }
+      if (!p.for || /^pictures?$/i.test(p.for)) return p.prompt ? prefLine({ ...p, prompt: undefined }) : line;
+      if (named(p.for)) return line;
       const words = names(p.for);
       const loras = p.loras.filter((l) => !words.some((w) => short(l).toLowerCase().includes(w)));
       return prefLine({ ...p, for: 'another subject', loras, prompt: undefined });
     })
+    .filter((line) => line.trim())
     .join('\n');
 }

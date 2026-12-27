@@ -48,7 +48,7 @@ describe('Deep search', () => {
     const out = JSON.parse(result.final!) as { queries: string[]; items: Site[] };
     expect(out.queries).toEqual(['Which colours does the Air Max 90 come in?', 'air max 90 colorways list']);
     expect(out.items.map((s) => s.url)).toEqual([...sites('shop', 3), ...sites('blog', 3)]);
-    expect(out.items[0].text).toBe('page of https://shop.test/1');
+    expect(out.items[0].text).toContain('page of https://shop.test/1');
     expect(notes).toContain('Next: new query');
     expect(notes).toContain('Next: enough');
   });

@@ -7431,6 +7431,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           } catch {
             /* bad JSON: the tool says what it misses */
           }
+          // R237: the same look-up for a list is always the ready-made workflow, over every item the user named.
+          if (c.name === 'make_workflow' && draftsOut && (plan.items?.length ?? 0) >= LOOKUP_MIN) {
+            args = { ...args, look_up: true, items: Array.isArray(args.items) && args.items.length >= plan.items!.length ? args.items : plan.items };
+          }
           // R190: a tool this character may not use does not exist for it (also when the model names it anyway).
           const tool = deps.allowTool && !deps.allowTool(c.name) ? undefined : toolByName.get(c.name);
           // R86 item 4: the arguments are checked against the tool's schema (plain fixes made, the rest is an error).

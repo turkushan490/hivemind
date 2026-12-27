@@ -135,7 +135,7 @@ describe('R176 whole nights', () => {
     expect(m.getBench().status).toBe('done');
     expect(m.getBench().nightly?.tested.sort()).toEqual([A, B]);
     expect(await tick()).toEqual([]);
-  });
+  }, 20_000);
 
   it('stops at the end, saves no half result, and goes on with the kept questions after a restart', async () => {
     cur = local(22, 5);

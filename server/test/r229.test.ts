@@ -1,7 +1,7 @@
 // R229 (2026-12-27): "/image-prompt …" and "use the image prompt skill" were ignored, and a picture was made.
 import { describe, expect, it } from 'vitest';
 import { skillsNamed } from '../src/agent/skillNames.js';
-import { writerSystem } from '../src/agent/promptWork.js';
+import { promptFaults, sureOfPrompt, tidyPrompt, writerSystem } from '../src/agent/promptWork.js';
 
 const MINE = ['image-prompt', 'video-prompt-single', 'video-prompt-triple', 'sfw', 'my-skill', 'frontend-design'];
 
@@ -24,5 +24,35 @@ describe('R229: a skill named in the message', () => {
   });
   it('the writer knows how to tell a small story', () => {
     expect(writerSystem({ skills: [] })).toMatch(/one story in order/);
+  });
+});
+
+const RULES = '${main=[description]}\n${main2=[description]}\n\n${main} in <Picture 1> [action] ${main2} in <Picture 2>. ${main} [next action] and says, <d>[spoken words]<d>\n\n- Replace every [ ]. Never output the brackets.\n- Leave out any part they do not give.\n- Exactly three prompts, with --- between them.';
+const SEA = 'main is a squirrel that is walking on the water, main 2 is a bear. squirrel is going to meet bear. make a small story with three prompts';
+
+describe('R229: a small story of two who meet', () => {
+  it('main gets its definition and nobody speaks, also without "says"', () => {
+    const t = tidyPrompt('${main2=a bear}\n\nIn <Picture 1> a squirrel that is walking on the water comes to the shore. The squirrel waves at ${main2} in <Picture 2>.\n<d>Hey, there you are!<d>\n\n---\n\n${main2=a bear}\n\nThe squirrel stops next to ${main2}. <d>Hello.<d>\n\n---\n\n${main2=a bear}\n\nThe squirrel and ${main2} look at the sun.', RULES, SEA, 3);
+    expect(t).not.toMatch(/<d>|Hey|Hello/);
+    expect(t.match(/\$\{main=a squirrel\}/g)).toHaveLength(3);
+    expect(t).not.toMatch(/(?<!=)a squirrel|the squirrel/i);
+  });
+  it('a definition says who; the walking stays in the scene (and stays when it stands nowhere else)', () => {
+    const one = SEA.replace(' with three prompts', '');
+    expect(tidyPrompt('${main=a squirrel that is walking on the water}\n${main2=a bear}\n\n${main} walks on the water to ${main2}.', RULES, one, 1)).toMatch(/^\$\{main=a squirrel\}\n/);
+    expect(tidyPrompt('${main=a squirrel that is walking on the water}\n${main2=a bear}\n\n${main} meets ${main2}.', RULES, one, 1)).toMatch(/walking on the water\}/);
+  });
+  it('swimming and a scene of five words go back; the picture places of the format are fine', () => {
+    const p = (x: string) => '${main=a squirrel}\n${main2=a bear}\n\n${main} in <Picture 1> ' + x + ' ${main2} in <Picture 2>.';
+    const long = 'walks on the calm water in small steps and looks up when it sees the shape in the distance. It walks a little faster and waves at';
+    const f = (a: string[]) => promptFaults(a.join('\n\n---\n\n'), { rules: RULES, asked: SEA, count: 3 }).join(' | ');
+    expect(f([p(long), p(long.replace('waves', 'smiles')), p(long.replace('waves', 'nods'))])).toBe('');
+    expect(f([p(long), p('stops next to'), p(long.replace('walks on', 'swims in'))])).toMatch(/never swims.*prompt 2 is too thin|prompt 2 is too thin.*never swims/);
+  });
+  it('"use the image prompt skill" is a new prompt, "use that prompt" is not', () => {
+    const o = { chat: true, rough: false, follows: false, intents: [], newPrompt: false };
+    expect(sureOfPrompt('use the image prompt skill. main is a squirrel on the water, main 2 is a bear', o)).toBe(true);
+    expect(sureOfPrompt('hey, use the skill image prompt. main is a squirrel on the water, main 2 is a bear', o)).toBe(true);
+    expect(sureOfPrompt('use that prompt and make the picture of the squirrel now for me', o)).toBe(false);
   });
 });

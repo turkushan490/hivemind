@@ -78,7 +78,7 @@ const END = String.raw`(?:\s+(?:now|please|for me|then|nu|maar|dan|alsjeblieft|a
 const THING = String.raw`(?:it|them|that|this|het|hem|ze|die|dat|dit|(?:the|this|that|my|de|het|dit|deze|die|mijn)\s+(?:video|clip|film\w*))`;
 /** "now generate it", "and make it.", "maak het": the thing itself is wanted ("make it night" is a change). */
 const MAKES_IT = new RegExp(String.raw`\b(?:make|create|run|maak|draai)\s+${THING}${END}|\b(?:generate|render|draw|genereer|teken)\s+${THING}\b`, 'im');
-const USES_PROMPT = /\b(?:use|using|with|from|run|take|gebruik|met)\s+(?:this|that|the|these|those|my|your|deze|dit|die|de|mijn)\s+(?:\w+\s+){0,2}prompts?\b/i;
+const USES_PROMPT = /\b(?:use|using|with|from|run|take|gebruik|met)\s+(?:this|that|the|these|those|my|your|deze|dit|die|de|mijn)\s+(?:(?!skill)\w+\s+){0,2}prompts?\b(?!\s+skill)/i;
 const CHANGES = /\b(?:change|replace|fix|but|instead|without|add|remove|maar|verander\w*|vervang|pas\b.{0,30}\baan|zonder|voeg|haal|in plaats)\b/i;
 /** A prompt that is there is put to work: that may need more than words. */
 const usesPrompt = (words: string) => MAKES_IT.test(words) || (USES_PROMPT.test(words) && !CHANGES.test(words));
@@ -289,6 +289,8 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
     p = p
       .replace(new RegExp(String.raw`(?:^|(?<=[.!?]\s))\$\{[^}=\n]+\}\s+(?:then\s+|dan\s+)?${SAYS}\b[^<.\n]{0,40}<d>[^<\n]*<\/?d>[ \t]*[.!?]?[ \t]*`, 'gim'), '')
       .replace(new RegExp(String.raw`,?\s+(?:(?:and|then|while|en|dan|terwijl)\s+)*${SAYS}\b[^<.\n]{0,40}<d>[^<\n]*<\/?d>`, 'gi'), '');
+    // R229: a spoken line that nobody says ("…waves its tail. <d>Hey!<d>").
+    p = p.replace(/(^|[.!?])[ \t]*<d>[^<\n]*<\/?d>[ \t]*[.!?]?/gm, '$1');
     return p
       .replace(new RegExp(String.raw`,?\s+(?:(?:and|then|while|en|dan|terwijl)\s+)*${SAYS}\b[^<.\n"“]{0,40}["“][^"”\n]*["”]`, 'gi'), '')
       .replace(/(?<=[.!?])[ \t]*["“][^"”\n]*["”][.!?]?/g, '');
@@ -298,11 +300,22 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
   const parts = scenesApart(partsOf(answer, want).map(silent), want, isDef, rules, SCENES.test(asked));
   const defs = new Map<string, string>();
   for (const p of parts) for (const m of p.matchAll(DEF)) if (!defs.has(bareName(m[1]))) defs.set(bareName(m[1]), m[0].trim());
+  // R229: "main is a squirrel", and the answer says "a squirrel" without ever defining it.
+  const missed = mainsSaid(asked).filter((m) => !defs.has(m.name) && ![...defs.values()].some((d) => new RegExp(String.raw`(?<![\p{L}])${m.noun}(?![\p{L}])`, 'iu').test(d)));
+  for (const m of missed) defs.set(m.name, `\${${m.name}=${m.what}}`);
+  // "a squirrel that is walking on the ice" is who and what at once: the walking belongs in the scene, when it stands there.
+  const told = parts.map((p) => p.split('\n').filter((l) => !isDef(l)).join(' ')).join(' ');
+  const short = (d: string) =>
+    d.replace(/\s+(?:that|who|which|die|dat)\s+(?:is|are)\s+(\p{L}{3,5})\p{L}*ing\b[^{}]*(?=\}$)/iu, (all: string, root: string) => (new RegExp(String.raw`(?<![\p{L}])${root}`, 'iu').test(told) ? '' : all));
+  for (const [n, d] of defs) defs.set(n, short(d));
   // Which picture belongs to whom in the format: "${main2} in <Picture 2>".
   const owner = new Map([...rules.matchAll(/\$\{\s*([^{}=\n]+?)\s*\}\s+in\s+<Picture (\d+)>/g)].map((m) => [m[2], m[1]]));
   const ours = asked.trim() && SCENES.test(asked) ? picturesGiven(asked, rules) : null;
   const given = picturesGiven(asked, rules);
-  const fixed = parts.map((part) => {
+  const fixed = parts.map((raw) => {
+    let part = raw.replace(DEF, (d: string) => short(d));
+    for (const m of missed) part = part.split('\n').map((l) => (isDef(l) ? l : l.replace(new RegExp(String.raw`(?<![\p{L}\d])(?:an?|the|een|de|het)\s+${m.noun}(?![\p{L}\d'’-])`, 'giu'), () => `\${${m.name}}`))).join('\n');
+    if (parts.length === 1) for (const m of [...missed].reverse()) if (part.includes(`\${${m.name}}`)) part = `${defs.get(m.name)}\n${part}`;
     // Defined on top and once more inside the scene: there it is only the name.
     const onTop = new Set(part.split('\n').filter(isDef).flatMap((l) => [...l.matchAll(DEF)].map((m) => bareName(m[1]))));
     const done = new Set<string>();
@@ -357,6 +370,15 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
     return p.replace(/[ \t]+([.,!?])/g, '$1').replace(/([^\n ])[ \t]{2,}/g, '$1 ').trim();
   });
   return fixed.join(parts.length > 1 ? '\n\n---\n\n' : '');
+}
+
+/** R229: who the message calls main, main 2, …: "main is a squirrel that …", "main 2 is an old bear". */
+function mainsSaid(asked: string): { name: string; what: string; noun: string }[] {
+  return [...asked.matchAll(/\bmain\s*(\d+)?\s+(?:is|=)\s+((?:an?|the|een|de|het)\s+)([\p{L}-]+)(?=\s*(?:$|[.,;!?\n]|(?:that|who|which|and|die|dat|en)\b))/giu)].map((m) => ({
+    name: !m[1] || m[1] === '1' ? 'main' : `main${m[1]}`,
+    what: `${/^(?:the|de|het)/i.test(m[2]) ? (/^the/i.test(m[2]) ? 'a ' : 'een ') : m[2].toLowerCase()}${m[3]}`,
+    noun: m[3],
+  }));
 }
 
 /** The name inside ${…} without what hangs on it: ${Main} and ${main's} are main. */
@@ -418,11 +440,20 @@ export function promptFaults(answer: string, o: { rules: string; asked: string; 
     const given = picturesGiven(o.asked, rules);
     for (let i = 1; i <= (o.pictures ?? 0); i++) given.add(i);
     // They named no picture at all: the ones the format itself has are right, unless the skill says to leave out what is not given.
-    if (!/\bleave\b[^.\n]{0,30}\bout\b/i.test(rules) && !o.pictures && !/<\s*picture\s+\d/i.test(o.asked) && !new RegExp(NUMBERED, 'iu').test(o.asked)) for (const m of rules.matchAll(/<Picture (\d+)>/gi)) given.add(Number(m[1]));
+    // R229: who counts the characters ("main 2 is a bear") uses the format's own places: picture 2 is where main 2 stands.
+    const counted = /\bmain\s*\d/i.test(o.asked);
+    if ((counted || !/\bleave\b[^.\n]{0,30}\bout\b/i.test(rules)) && !o.pictures && !/<\s*picture\s+\d/i.test(o.asked) && !new RegExp(NUMBERED, 'iu').test(o.asked)) for (const m of rules.matchAll(/<Picture (\d+)>/gi)) given.add(Number(m[1]));
     const wrong = [...new Set([...answer.matchAll(/<Picture (\d+)>/g)].map((m) => Number(m[1])))].filter((n) => !given.has(n));
     if (/<Picture \d+>\s+in\s+<Picture/.test(answer)) out.push('each <Picture N> stands directly after the character it shows: ${main} in <Picture 1> … ${main2} in <Picture 2>');
     if (wrong.length) out.push(`the user gave no picture ${wrong.join(', ')}: leave ${wrong.map((n) => `<Picture ${n}>`).join(', ')} out`);
   }
+  // R229: what the user gave stays what it is.
+  if (/\bwalk\w*\s+(?:on|over|across)\s+(?:the\s+)?water\b/i.test(o.asked) && !/\bsw[iau]m|\bdiv(?:e|ing)/i.test(o.asked) && /\bsw[iau]m\w*|\bunderwater\b/i.test(answer)) out.push('who walks on the water never swims: write that they walk on the water, or stand on it');
+  if (/\bstory\b|\bverhaal/i.test(o.asked) && !/\bshort\b|\bkort\b/i.test(o.asked) && all.length > 1)
+    all.forEach((p, i) => {
+      const scene = p.replace(/\$\{[^}]*=[^}]*\}/g, '').replace(/<[^>]*>/g, ' ');
+      if ((scene.match(/[\p{L}$]+/gu) ?? []).length < 20) out.push(`prompt ${i + 1} is too thin for a story: tell this scene in two or three full sentences`);
+    });
   const close = closesWith(rules) ?? closesWith(o.asked);
   if (close)
     for (const p of all) {

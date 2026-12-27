@@ -12,6 +12,8 @@ import type { User } from '../api/auth.js';
 import { canvasAllowed } from '../api/scope.js';
 import { seesCanvas } from '../services/unlock.js';
 import type { AgentTool, WorkflowDesign } from './chatAgent.js';
+import { splitModelId } from '../services/v1Models.js';
+import { lookupGraph } from './factWork.js';
 
 const fn = (name: string, description: string, properties: Record<string, unknown>, required: string[]): AgentTool['def'] => ({
   type: 'function',
@@ -169,6 +171,9 @@ export const itemsInput = (items: string[]) =>
     .slice(0, CHAT_WF_LIMITS.maxItems)
     .join('\n');
 
+/** R237: how long the chat waits for a look-up over a list. */
+const LOOKUP_WAIT_MS = 30 * 60_000;
+
 export interface WorkflowToolDeps {
   /** Starts a saved workflow as a background job (the real one starts a run and a robot job). */
   startJob?(o: { user: User; row: WorkflowRow; question: string; vars: Record<string, string> }): Promise<{ jobId: string; runId: string }>;
@@ -246,7 +251,7 @@ export function workflowTools(
    * Runs a saved workflow as a background job of this chat: acting workflows are asked first, a short job answers here,
    * a long one goes on by itself. Stop in the chat (the turn's signal) while it still runs here stops the job too.
    */
-  const runRow = async (r: WorkflowRow, q: string, values: Record<string, string>, signal: AbortSignal, then = ''): Promise<Awaited<ReturnType<AgentTool['run']>>> => {
+  const runRow = async (r: WorkflowRow, q: string, values: Record<string, string>, signal: AbortSignal, then = '', waitMs?: number): Promise<Awaited<ReturnType<AgentTool['run']>>> => {
     let question = q.trim() ? q.trim().slice(0, 20_000) : 'Go';
     let vars = values;
     const graph = JSON.parse(r.graph) as CanvasGraph;
@@ -274,7 +279,7 @@ export function workflowTools(
     linkChatJob({ chatId: o.chatId, jobId, ownerId: user.id, kind: o.kind, hidden: !!r.hidden || (o.kind === 'chat' && o.unlocked()) });
     // A short job answers here; a long one goes on by itself.
     const jobs = await import('../services/robotJobs.js');
-    const until = Date.now() + (deps.waitMs ?? 45_000);
+    const until = Date.now() + (deps.waitMs ?? waitMs ?? 45_000);
     // R189/R197: the live workflow card in this message (stored with it: opened tomorrow it shows the finished run).
     const card = (status: 'running' | 'done' | 'error'): ChatEvent => ({ type: 'workflow', id: jobId, name: r.name, status, runId: jobs.getJob(user.id, jobId)?.run_id, canvasId: r.id });
     // The live card comes at once, not when the run is over.
@@ -420,6 +425,7 @@ export function workflowTools(
           values: { type: 'object', description: 'Values for {{vars.…}}', additionalProperties: { type: 'string' } },
           run: { type: 'boolean', description: 'false = only save it' },
           new: { type: 'boolean', description: 'true = none of the saved ones fits: make a new one' },
+          look_up: { type: 'boolean', description: 'true = look up the same facts on the web for every item (a ready, tested workflow; "task" = what to find for one item)' },
         },
         ['task'],
       ),
@@ -430,8 +436,9 @@ export function workflowTools(
         if (++makes > CHAT_WF_LIMITS.makesPerTurn) return { text: `Not made: at most ${CHAT_WF_LIMITS.makesPerTurn} workflows per answer. Use one you made (run_workflow) or finish.`, failed: true };
         const items = (Array.isArray(a.items) ? a.items : typeof a.items === 'string' ? String(a.items).split('\n') : []).map((x) => String(x ?? '').trim()).filter(Boolean);
         if (items.length > CHAT_WF_LIMITS.maxItems) return { text: `Not made: ${items.length} items; at most ${CHAT_WF_LIMITS.maxItems} per run. Split the list.`, failed: true };
+        const lookUp = a.look_up === true && items.length > 1 ? splitModelId(model) : undefined;
         // First the saved ones that may fit (made in this chat, or a name word in the task): facts, the AI decides.
-        if (a.new !== true) {
+        if (a.new !== true && !lookUp) {
           const words = new Set(`${task} ${String(a.name ?? '')}`.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 3));
           const named = (r: WorkflowRow) => r.name.toLowerCase().split(/[^a-z0-9]+/).some((w) => w.length > 3 && words.has(w));
           const all = rows();
@@ -444,7 +451,10 @@ export function workflowTools(
         const listNote = items.length
           ? `\nThe input is a list with one item per line (${items.length} items, like "${items[0].slice(0, 80)}"). Put a For each block right after the input and a Collect block after the steps, so every item gets the same steps.`
           : '';
-        let d = await design({ ownerId: user.id, modelId: model, message: `${task}${listNote}`, signal });
+        // R237: a look-up over a list is always the same workflow: made by code, so it can not come out wrong.
+        let d: WorkflowDesign = lookUp
+          ? { id: 'lookup', name: 'Look up', reply: `Looks up on the web for every item: ${task.slice(0, 200)}`, graph: lookupGraph(task, lookUp), ok: true, note: 'validated' }
+          : await design({ ownerId: user.id, modelId: model, message: `${task}${listNote}`, signal });
         if (!d.graph) return { text: `Could not build a workflow: ${d.reply}`, failed: true };
         let graph = d.graph as CanvasGraph;
         let problems = await chatGraphProblems(graph);
@@ -474,7 +484,8 @@ export function workflowTools(
         if (a.run === false) return { text: `${said}It was not run.`, ...saved, event: { type: 'workflow', id, name, status: 'made', canvasId: id } };
         const row = db.prepare('SELECT id, owner_id, name, description, graph, shared, folder, hidden, managed_by FROM canvases WHERE id = ? AND owner_id = ?').get(id, user.id) as unknown as WorkflowRow;
         const question = items.length ? itemsInput(items) : typeof a.question === 'string' && a.question.trim() ? a.question : task;
-        return { ...(await runRow(row, question, valuesOf(a.values), signal, said)), ...saved };
+        // The answer needs the results, so the chat waits for a look-up (its card shows every step; Stop stops it).
+        return { ...(await runRow(row, question, valuesOf(a.values), signal, said, lookUp && LOOKUP_WAIT_MS)), ...saved };
       },
     });
     tools.push({
@@ -594,7 +605,7 @@ function statusText(v: View): string {
   const lines = [`status: ${v.status}`, `steps: ${v.progress.done} of ${v.progress.total} done${v.progress.now ? `, now: ${v.progress.now}` : ''}`];
   if (v.progress.waiting) lines.push(`waiting for: ${v.progress.waiting}`);
   if (v.question) lines.push(`it asks: ${v.question.text}`);
-  if (v.status === 'done' && 'answer' in v && v.answer !== undefined) lines.push(`result:\n${String(v.answer).slice(0, 6000)}`);
+  if (v.status === 'done' && 'answer' in v && v.answer !== undefined) lines.push(`result:\n${String(v.answer).slice(0, 24_000)}`);
   if (v.status === 'failed' && 'error' in v && v.error) lines.push(`error${'failedLabel' in v && v.failedLabel ? ` in ${v.failedLabel}` : ''}: ${v.error}`);
   if (v.files.length) lines.push(`files: ${v.files.slice(0, 10).map((f) => f.url).join(', ')}`);
   return lines.join('\n');

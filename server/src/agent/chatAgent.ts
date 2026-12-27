@@ -66,6 +66,7 @@ import { recallBlock } from '../services/recallBlock.js';
 import { hasPromptMarks, isPromptSkill, pointsBack, promptBlocksOf, promptFaults, promptsAsked, promptsWanted, saysMore, skillBody, sureOfPrompt, tidyPrompt, wantsPicture, wantsSaved, withoutMarks, writerSystem } from './promptWork.js';
 import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
+import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
 import { memoryCap, memoryTool, nextMemory, type MemoryLimits } from './memorySize.js';
@@ -501,6 +502,10 @@ export interface Plan {
   write?: boolean;
   /** R222: the message points at a saved memory or an earlier chat. */
   past?: boolean;
+  /** R235: the answer needs a sum, a count or logic: never the smallest model, and the calculate tool. */
+  exact?: boolean;
+  /** R237: the same thing is wanted for each of these. */
+  items?: string[];
   why: string;
 }
 
@@ -531,7 +536,7 @@ export function intentsOf(text: string): Intent[] {
   if (PICTURE_ASK.test(t) && !saysNoPictures(t) && !listing && !asks3d(t)) out.push((countIn(t) ?? 1) > 1 || SERIES_ASK.test(t) ? 'pictures' : 'picture');
   if (PROJECT_ASK.test(t)) out.push('project');
   if (CODE_ASK.test(t)) out.push('code');
-  if (SEARCH_ASK.test(t)) out.push('search');
+  if (SEARCH_ASK.test(t) || asksFresh(t)) out.push('search');
   if (!out.length || /\?\s*$/.test(t) || /^(what|why|how|who|when|where|explain|tell me|wat|waarom|hoe|wie|wanneer|waar|leg uit)\b/i.test(t)) out.unshift('answer');
   return [...new Set(out)];
 }
@@ -549,6 +554,17 @@ export function intentNote(intents: Intent[] | undefined): string {
   if (intents.includes('memory')) lines.push('Save it with memory_save, then confirm in ONE short line. Nothing else.');
   if (!intents.some((i) => TOOL_WORK.includes(i)) && !intents.includes('search'))
     lines.push('Answer straight away from what you know: no to-do list, no web search (only when the user asks for one or it is about recent facts).');
+  return lines.join(' ');
+}
+
+/** R235/R237: sums go through calculate, and the same look-up for many things through one workflow. */
+export function workNote(plan: Pick<Plan, 'exact' | 'items' | 'intents'>): string {
+  const lines: string[] = [];
+  if (plan.exact) lines.push('Something must be worked out or counted: use the calculate tool for every sum and every count, then answer with its results.');
+  if (plan.intents?.includes('search'))
+    lines.push('Your memory is old: names, numbers, dates, versions and links come only from what your tools show this turn. When the question itself is wrong (something that never happened), say so. What you can not find: say "not found", never guess. Copy links exactly from the results.');
+  if ((plan.items?.length ?? 0) >= LOOKUP_MIN && plan.intents?.includes('search'))
+    lines.push(`The same look-up is wanted for ${plan.items!.length} things: call make_workflow ONCE with look_up: true, "task" = what to find for one of them, and "items" = ${JSON.stringify(plan.items)}. It searches every one, the user sees it run in the chat, and you get all results back. Then write the answer from those results.`);
   return lines.join(' ');
 }
 
@@ -650,7 +666,8 @@ export function answerOnlyTools(plan: Pick<Plan, 'action' | 'intents'> & Partial
   if (plan.action !== 'answer' || !plan.intents?.length || wantsToolWork(plan, text)) return undefined;
   const search = plan.intents.includes('search');
   const list = plan.intents.includes('list');
-  return (name) => !BUILD_TOOLS.has(name) && (search || !SEARCH_TOOLS.has(name)) && !(list && name === 'lora_info');
+  // R237: the same look-up for many things is a workflow's work, so a search turn may make one.
+  return (name) => (!BUILD_TOOLS.has(name) || (search && name === 'make_workflow')) && (search || !SEARCH_TOOLS.has(name)) && !(list && name === 'lora_info');
 }
 
 /** What a skill is for, in one line: its front-matter description, else its first words. */
@@ -1038,12 +1055,15 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
 }
 
 const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
-{"why":"short reason","unclear":"","intents":["answer"],"level":"easy|normal|hard","action":"answer|images|show|ask","count":1,"skills":true,"write":false,"past":false,"tasks":[],"files":[],"steps":[],"question":"","buttons":[]}
+{"why":"short reason","unclear":"","intents":["answer"],"level":"easy|normal|hard","action":"answer|images|show|ask","count":1,"skills":true,"write":false,"past":false,"web":false,"exact":false,"items":[],"tasks":[],"files":[],"steps":[],"question":"","buttons":[]}
 - why: first, in at most 12 words: what the user wants and why that needs this plan. Every other field follows from it.
 - intents: what the user REALLY wants, read like a person would; several can apply. "answer" (explain, tell, chat), "picture" (one picture), "pictures" (a series, sprites, assets), "project" (a project, website, app or game to build), "search" (look something up, fresh facts), "code" (change existing code or files), "question" (the user wants to be asked / offered a choice), "list" (a list of what exists: projects, models, LoRAs, pictures made), "memory" (remember / "from now on we call X Y"). Never "project" unless they ask to build or keep something; a question about a game is "answer", not "project"; "list the models and what we made" is "list", never "project" or "pictures".
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - write: true when all the user wants is a prompt written or changed (the text for a picture or video), also when they paste a prompt and say what to change. false for a question, for making the picture or video itself, and for anything that needs files, a search or another tool.
 - past: true only when the message itself points at something from before this chat (a saved memory, an earlier chat, "like last time", "my usual style"). false when it does not.
+- web: true when a right answer needs facts you could have wrong: anything that changes or is recent (versions, releases, prices, news, records, who holds a post), numbers and dates about real places, people, products or companies, who won or made something, or when the user asks for sources or links. false for general knowledge that never changes (how a loop works, what a LoRA is), chat, writing, code, and questions about this chat or their own files.
+- exact: true when the answer needs a sum, a count (also letters in a word), a percentage, a date difference or a logic puzzle.
+- items: when the SAME thing must be looked up or done for several named things ("for each of these 15 countries"): those things, one string each, all of them. Else [].
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-20, exactly the number the user asked for; "5 different positions" = 5).
 - action "show": the user wants to SEE pictures that were ALREADY made in this chat ("give me the images u made that are good till now", "which one is the best", "send me the good ones"): nothing new is made. Only when pictures were made earlier in this chat.
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND neither the conversation nor the saved memory (when shown) already says it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
@@ -1054,8 +1074,9 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 - level "easy": greetings, small talk, thanks, quick questions, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts, and clear jobs of several tool steps (look something up, download a model or LoRA, make a picture in ComfyUI, check it). "hard": ONLY heavy reasoning, code, websites/projects/apps, long analysis. The number of steps never makes a task hard. "keep going"/"continue" = the same level as the task it continues.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.
 - unclear: ONLY when something is genuinely unclear or missing: it is not clear WHAT is wrong or WHAT to do (e.g. a misheard name like "form facts" you cannot place), two asks contradict each other, or a needed choice is not given (e.g. size or style of pictures when the message does not say them). Say the concrete open point in one short line; otherwise "". NEVER unclear because the request is complex, long, has several steps or actions, or is dictated (no punctuation, run-on sentences) — read it, fix misheard words ("ConfuY" = ComfyUI, "wai" = the WAI model) and do it. When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question lists the tasks in your OWN short words (never paste the message) and asks about the open point, buttons with useful options plus "Pick for me" and "Yes, go ahead". Not when the assistant's last message was already a question.
-- tasks: for work with tools (fixing or building a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task in the user's meaning ("make the game work", not "make the game run at the same time"). Parts that depend on each other are ONE task, never separate: checking, verifying, styling or testing what another part makes ("make a site with 6 Gengar pictures", "check the pictures are Gengar", "make it Gengar styled" = one task). One problem, or anything else: [].
+- tasks: ONLY for repairing or changing something that already exists (a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task in the user's meaning ("make the game work", not "make the game run at the same time"). Parts that depend on each other are ONE task, never separate: checking, verifying, styling or testing what another part makes ("make a site with 6 Gengar pictures", "check the pictures are Gengar", "make it Gengar styled" = one task). One problem, or anything else: [].
 - files: one line per task (same order): the files that task will change, e.g. ["index.html, style.css","game.html, game.js"]. Unknown: [].
+- NEVER split into tasks: making something new (one site, app or game is ONE job: []), looking things up, making a table or a workflow, answering questions.
 - steps: for "answer" work with tools (build or change a game, site, app, files, pictures for it): 2-6 short steps in order, in plain words the user understands, e.g. ["Make the berry and Snorlax sprites","Write the game logic","Test it in the browser"]. Anything else: [].`;
 
 /** A small model sometimes writes buttons as objects ({"label":"Portfolio"}) instead of strings. */
@@ -1157,6 +1178,10 @@ export function parsePlan(raw: string, fallback: Plan): Plan {
     const said = Array.isArray(j.intents) ? (j.intents as unknown[]).map((x) => String(x).toLowerCase().trim()).filter((x): x is Intent => (INTENTS as readonly string[]).includes(x) && !((promptOnly || model3d) && (x === 'picture' || x === 'pictures'))) : [];
     // The planner's reading, plus what the words clearly say (a small planner misses "search" or a picture series).
     const intents = [...new Set([...(said.length ? said : []), ...(fallback.intents ?? []).filter((x) => x !== 'answer' || !said.length)])];
+    // R235: facts that change or that a model gets wrong are looked up, never written from memory.
+    const more = j as { web?: unknown; exact?: unknown; items?: unknown };
+    if (more.web === true && action === 'answer' && !promptOnly && !model3d && j.write !== true && !intents.some((i) => i === 'search' || i === 'memory' || i === 'project' || i === 'code')) intents.push('search');
+    const items = Array.isArray(more.items) ? [...new Set(more.items.map(buttonText).map((x) => x.trim().slice(0, 200)).filter(Boolean))].slice(0, 30) : [];
     // R177: "first check what picture models we have, then make a castle" is more than pictures: the picture-only turn
     // offers no tools at all, so the look-up never ran (2026-12-24). The agent does both, with make_pictures.
     const picturesToo = action === 'images' && intents.some((i) => NOT_ONLY_PICTURES.includes(i));
@@ -1185,6 +1210,8 @@ export function parsePlan(raw: string, fallback: Plan): Plan {
       ...(j.skills === false && action !== 'images' && { skills: false }),
       ...(typeof (j as { write?: unknown }).write === 'boolean' && { write: j.write }),
       ...((j as { past?: unknown }).past === true && { past: true }),
+      ...(more.exact === true && { exact: true }),
+      ...(items.length > 1 && { items }),
       why: typeof j.why === 'string' && j.why.trim() ? j.why.trim().slice(0, 200) : 'planned by the desk model',
     };
   } catch {
@@ -1243,7 +1270,7 @@ ${helperNotes}`);
   // R218: a way of working picked with "/" ("/prompt", "/builder"…) on top of the agent.
   const work = CHAT_WORKS.find((w) => w.id === chatWorkOf(chat.attachments));
   if (work) parts.push(`Way of working: ${work.label}. ${work.note}`);
-  const wants = intentNote(plan.intents);
+  const wants = [intentNote(plan.intents), workNote(plan)].filter(Boolean).join(' ');
   if (wants) parts.push(wants);
   // The lock is the user's own switch: a locked chat says so as their preference; an unlocked one adds nothing.
   if (chat.lock !== 'unlocked') parts.push(LOCKED_NOTE);
@@ -2490,13 +2517,18 @@ export function mergeDependentTasks(tasks: string[]): string[] {
   return out;
 }
 
+/** R236: work on a site, app or code (a job about anything else does not get the site routine). */
+const SITE_JOB = /\b(?:site|website|web ?page|page|app|game|menu|button|layout|css|html|script|code|fix|bug|broken|project)\b/i;
+/** R236: something new is made ("build me a small web app"): one job, by one agent that keeps the whole of it in mind. */
+export const BUILDS_NEW = /\b(?:build|make|create|write|code|develop|maak|bouw|schrijf)\b(?:\s+(?:me|us|for|voor|mij|ons|eens|please))*\s+(?:a|an|one|een|my|our|the first)\s+(?:new |small |simple |little |nice |tiny |quick |complete |full |whole |working |nieuwe |kleine |simpele )*[^.?!\n]{0,60}?\b(?:app|site|website|page|game|tool|project|program|script|dashboard|tracker|workflow|spel|pagina|programma)\b/i;
+
 /** The task one parallel job gets: its own problem, what the others do, its files, and how to work (test, read, fix, test). */
 export function jobPrompt(text: string, tasks: string[], i: number, files?: { mine: string[]; theirs: { job: number; file: string }[] }): string {
   const others = tasks.filter((_, k) => k !== i);
   const mine = files?.mine.length ? `\nYour files (the ones you may change): ${files.mine.join(', ')}.` : '';
   const theirs = files?.theirs.length ? `\nFiles of the other jobs — you may NOT write them (a write is refused): ${files.theirs.map((o) => `${o.file} (job ${o.job})`).join(', ')}.` : '';
   const alongside = others.length ? `\n\nOther jobs work on: ${others.join('; ')} — leave those to them.` : '';
-  return `Your job (${i + 1} of ${tasks.length}): ${tasks[i]}${alongside}${mine}${theirs}\nThe user's whole message was: "${text.slice(0, 1500)}"\n\nWork like this: test the site with test_site to see the problem, read the file that causes it, fix the exact lines (replace_in_file for a few lines — never rewrite a whole file with write_file), then test again until it passes. Finish with 2-3 sentences: what was wrong, what you changed, what the test showed.`;
+  return `Your job (${i + 1} of ${tasks.length}): ${tasks[i]}${alongside}${mine}${theirs}\nThe user's whole message was: "${text.slice(0, 1500)}"\n\nWork like this: ${mine || SITE_JOB.test(`${tasks[i]} ${text}`) ? 'test the site with test_site to see the problem, read the file that causes it, fix the exact lines (replace_in_file for a few lines — never rewrite a whole file with write_file), then test again until it passes. Finish with 2-3 sentences: what was wrong, what you changed, what the test showed.' : 'do it with your tools and check the result. Say only what the tools showed. Finish with the result itself, short.'}`;
 }
 
 /** Runs agent turns one after another as one stream (tasks that share a file), tagging each event with its run's number. */
@@ -3407,8 +3439,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // Auto: a plain answer, a list or a memory note ("from now on we call ComfyUI Comfy") is easy — never Deep thinking.
     // Not when a skill is in play (prompt writing), and never for heavy reasoning or code.
     const lightTurn =
-      mode === 'auto' && !input.job && !coding && !turn3d && !priorLevel && !keepGoing && autoLevel !== 'easy' && !needsHardWork(workText) &&
+      mode === 'auto' && !input.job && !coding && !turn3d && !priorLevel && !keepGoing && autoLevel !== 'easy' && !needsHardWork(workText) && !plan.exact && !plan.intents?.includes('search') &&
       !(ctx.skills.length && plan.skills !== false) && (plan.intents?.includes('memory') || !!answerOnlyTools(plan, workText));
+    // R235: facts to look up, sums and logic: never the smallest model (it made up a winner, a version and three links).
+    if (mode === 'auto' && !input.job && autoLevel === 'easy' && !writes && (plan.exact || plan.intents?.includes('search'))) {
+      autoLevel = 'normal';
+      plan = { ...plan, why: `${plan.exact ? 'something to work out' : 'facts to look up'} — not for the smallest model (planner: ${plan.why})` };
+    }
     if (lightTurn) {
       autoLevel = 'easy';
       plan = { ...plan, why: `${plan.intents?.includes('memory') ? 'a memory note' : plan.intents?.includes('list') ? 'a list' : 'a plain answer'} — the easy level is enough (planner: ${plan.why})` };
@@ -3424,7 +3461,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     if (priorLevel && !writes && !(mode === 'auto' && (pictureOnly || checkNums.length > 0))) level = cont ? priorLevel : maxLevel(level, priorLevel);
     // Auto also decides whether to go "ultra" (the deep model PLUS helpers that each work out a part). Only for a
     // genuinely big coding job, since ultra is slow — a normal question must never be dragged through the helper flow.
-    const autoBig = coding && level === 'hard' && /\b(rebuild|re-?build|from scratch|whole|entire|complete|the (whole|entire|full) (site|app|project|game|thing)|everything|all (of it|three|the))\b/i.test(workText);
+    // R236: never inside a job (each job got its own helpers), and only to change what exists: helpers have no tools, so for a
+    // new app they wrote "let me read the file" and made-up test results (2026-12-27).
+    const autoBig = !input.job && !BUILDS_NEW.test(workText) && coding && level === 'hard' && /\b(rebuild|re-?build|from scratch|whole|entire|complete|the (whole|entire|full) (site|app|project|game|thing)|everything|all (of it|three|the))\b/i.test(workText);
     // The effective MODEL-mode: for a pinned mode it is that; for Auto it is what Auto chose this message (so the UI
     // shows "fast/normal/deep/ultra", never a vague "auto", and the ultra/steps/thinking logic below reads one value).
     const effMode: ChatMode = mode === 'auto' ? (autoBig ? 'ultra' : level === 'easy' ? 'fast' : level === 'hard' ? 'deep' : 'normal') : mode;
@@ -3595,7 +3634,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // 2a. Separate problems at the same time: each gets its own agent run (own steps, own browser test), side by side.
     // The user confirmed the tasks listed in the question: those (all, or the ones picked) become the jobs.
     // R163: one 3D model is one piece of work: "show it and fill it" became 2 website jobs with 8 helpers (8 minutes, nothing made).
-    let jobTasks = turn3d && !namesProject(workText) ? [] : plan.tasks ?? [];
+    // R236: only repairs on something that exists are split. A search, a table or one new app cut in three jobs gave three jobs
+    // that each did the site routine and made things up.
+    const splits = coding && !plan.intents?.includes('search') && !BUILDS_NEW.test(workText);
+    let jobTasks = (turn3d && !namesProject(workText)) || !splits ? [] : plan.tasks ?? [];
     let jobFiles = jobTasks.map((t, i) => taskFiles(t, plan.files?.[i]));
     const confirmed = asked?.askedTasks?.length ? confirmedTasks(asked.askedTasks, text) : undefined;
     // R200: one 3D model stays one piece of work after "yes, do all of it" too. As three jobs, the one that built never saw the
@@ -3872,7 +3914,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
 
     // 2b. Ultra: helpers each work out one part first (same main model), the main model then checks and finishes.
     let helperNotes = '';
-    if (effMode === 'ultra' && plan.action === 'answer' && !(turn3d && !namesProject(workText))) {
+    if (effMode === 'ultra' && !input.job && !plan.intents?.includes('search') && plan.action === 'answer' && !(turn3d && !namesProject(workText))) {
       // A retry of the same message keeps the parts and the helpers that already finished.
       const saved = progress.helpers?.parts.length ? progress.helpers : undefined;
       if (!saved) yield { type: 'status', text: 'Ultra: splitting the job for the helpers…' };
@@ -3904,7 +3946,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             think: false,
             maxTokens: 3000,
             messages: foldSystem([
-              { role: 'system', content: `${chatRules(false)}\n\nYou are one helper of several. Write out ONLY your part, straight away, concretely (code, text, facts, steps) — no hidden reasoning, no intro, no tools. Just the worked-out part.` },
+              { role: 'system', content: `${chatRules(false)}\n\nYou are one helper of several. Write out ONLY your part, straight away, concretely (code, text, steps) — no hidden reasoning, no intro. You have NO tools: you can not search, open, read, run or test anything, so never write that you did, and never make up a result, a source or a file's content; say what must be looked up or tested instead. Just the worked-out part.` },
               ...historyMessages(input.history).slice(-8),
               { role: 'user', content: `The user's request: ${text}\n\nYOUR PART: ${parts[i]}` },
             ]),
@@ -5679,7 +5721,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           },
         })
       : [];
-    const extraTools = () => [todoTool(todo), ...(input.job ? [] : [askTool]), ...memTools, ...catTools];
+    const extraTools = () => [calculateTool(), todoTool(todo), ...(input.job ? [] : [askTool]), ...memTools, ...catTools];
     if (tools.length && !toolByName.has('todo')) {
       tools = [...tools, ...extraTools()];
       toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
@@ -6153,6 +6195,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let fileNudges = 0;
       let projectNudges = 0;
       let skillNudges = 0;
+      // R235: did it look things up, and does every link in the answer come from what it saw?
+      let lookNudges = 0;
+      let linkNudges = 0;
+      let toolSaid = '';
+      const didLookUp = () => LOOKED_UP.some((n) => ranOk.get(n));
+      const seenText = () => `${base.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n')}\n${toolSaid}`;
+      const canLookUp = () => ['search_web', 'make_workflow'].some((n) => toolByName.has(n));
       const nudges: string[] = [];
       // R82: what the tools really did (name + result), for the supervisor; its pushes and mid-turn looks.
       const did: string[] = [];
@@ -7123,6 +7172,47 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
           leftOver = 'the project is empty: it never called write_file';
         }
+        // R235 — FACTS FROM MEMORY: a look-up was asked for (or needed) and no search ran. Once: look it up for real.
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.intents?.includes('search') && canLookUp() && !didLookUp()) {
+          if (lookNudges < 1 && roomForMore(step)) {
+            lookNudges++;
+            forceTools = true;
+            yield { type: 'watch', level: 'warn', note: 'It answered from memory — telling it to look it up first' };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              { role: 'user', content: 'You looked nothing up: that answer came from your memory, which is old and can be wrong, also its links. Call search_web now (then fetch_page on the best result), or make_workflow with look_up: true when it is about many things. Then write the answer again from what the tools show.' },
+            ];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'it did not look it up — searching for real now' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+          leftOver = 'nothing was looked up, so the facts above may be wrong';
+        }
+        // R235 — LINKS NOBODY SAW: an address in the answer that no tool and no message showed is made up.
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !coding && !writes && stepText.trim()) {
+          const madeUp = unseenLinks(stepText, seenText());
+          if (madeUp.length && linkNudges < 1 && canLookUp() && roomForMore(step)) {
+            linkNudges++;
+            yield { type: 'watch', level: 'warn', note: `${madeUp.length} link${madeUp.length > 1 ? 's' : ''} in the answer did not come from any search — sending it back` };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              { role: 'user', content: `These links did not come from your tools, so they may not exist: ${madeUp.slice(0, 10).join(' , ')}. Open them with fetch_page or find the right page with search_web, or leave them out. Then write the whole answer again, only with links the tools showed.` },
+            ];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'some links were not checked — checking them now' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+          if (madeUp.length) {
+            answer = dropLinks(answer, madeUp);
+            yield { type: 'watch', level: 'warn', note: `Took out ${madeUp.length} link${madeUp.length > 1 ? 's' : ''} that no search showed` };
+            yield { type: 'redo', note: '' };
+            yield { type: 'token', text: answer };
+          }
+        }
         // R127 — A SKILL CHANGE CLAIMED, NO CARD: "Added step 2.5, press Save on the card" after only reading the skill.
         if (!signal.aborted && !looped && !calls.size && !leftOver && toolByName.has('update_skill') && !['create_skill', 'update_skill', 'save_skill'].some((n) => ranOk.get(n)) && claimsSkillWork(workText, stepText, skillFollowUp(ownerId, chat, workText))) {
           if (skillNudges < 1 && roomForMore(step)) {
@@ -7329,6 +7419,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                   /* remembered for this run only */
                 }
               result = o.r.text;
+              toolSaid += `\n${o.r.text}${o.r.link ? `\n${o.r.link}` : ''}`;
               progress.tools.push({ label: j.name, result: o.r.text.slice(0, 400), ...(o.r.link && { link: o.r.link }) });
               keep();
               yield { type: 'tool', name: j.name, status: o.r.failed ? 'error' : 'done', detail: o.r.failed ? o.r.text.slice(0, 1800) : stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }), ...(o.r.shots?.length && { shots: o.r.shots.slice(0, 8) }), ...timeOf(j) };

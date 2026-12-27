@@ -1,0 +1,169 @@
+// R235-R237: facts are looked up, sums are worked out by code, and the same look-up for many things is a workflow.
+// Test of 2026-12-27: "newest Blender?" was answered from memory with three made-up links, 15 countries were filled in
+// from memory with one made-up source, and "how many r's in refrigerator" was counted wrong. The AI still writes every
+// answer; code only gives it the tools and sees whether it used them.
+import type { CanvasGraph, ModelRef } from '@hivemind/shared';
+import type { AgentTool } from './chatAgent.js';
+
+/** Words that ask for something that changes, or for a source: the newest version, a price, "right now", links used. */
+const FRESH_ASK =
+  /\b(?:newest|latest|most recent|right now|as of (?:now|today)|up[- ]to[- ]date|release date|came? out|search online|look(?:ed)? (?:\w+ ){0,3}(?:up|online)|on the (?:web|internet)|(?:with|give|and) (?:me )?(?:the |your |a )?(?:source|link)s?\b|source links?|links? you used|nieuwste|laatste versie|meest recente|op dit moment|online op|met (?:de )?(?:bron|link)(?:nen|s)?)\b/i;
+export const asksFresh = (text: string) => FRESH_ASK.test(text);
+
+/** Tools that count as "it looked it up". */
+export const LOOKED_UP = ['search_web', 'fetch_page', 'open_pages', 'use_page', 'make_workflow', 'run_workflow'] as const;
+
+const LINK = /https?:\/\/[^\s<>"'`)\]|]+/gi;
+/** A link without what does not matter for "is it the same page". */
+const bare = (u: string) => u.replace(/^https?:\/\/(?:www\.)?/i, '').replace(/[#?].*$/, '').replace(/[.,;:!*_/]+$/, '').toLowerCase();
+
+/** Links in an answer to a page (not only a site's front page) that no tool result and no message showed: made up. */
+export function unseenLinks(answer: string, seen: string): string[] {
+  const known = new Set((seen.match(LINK) ?? []).map(bare));
+  const out: string[] = [];
+  for (const u of answer.replace(/```[\s\S]*?(?:```|$)/g, ' ').match(LINK) ?? []) {
+    const b = bare(u);
+    if (!b.includes('/') || known.has(b) || /^(?:localhost|127\.|10\.|192\.168\.)/.test(b)) continue;
+    const clean = u.replace(/[.,;:!*_]+$/, '');
+    if (!out.includes(clean)) out.push(clean);
+  }
+  return out;
+}
+
+/** The links taken out of an answer (the words of a [text](link) stay). */
+export function dropLinks(answer: string, links: string[]): string {
+  let out = answer;
+  for (const l of links) {
+    const e = l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`\\[([^\\]]*)\\]\\(${e}[^)]*\\)`, 'g'), '$1').replace(new RegExp(`<?${e}>?`, 'g'), '(no source found)');
+  }
+  return out;
+}
+
+// ---- calculate -------------------------------------------------------------------------------------------------------
+
+const FUNCS: Record<string, (...a: number[]) => number> = {
+  sqrt: Math.sqrt, abs: Math.abs, round: (x, d = 0) => Math.round(x * 10 ** d) / 10 ** d, floor: Math.floor, ceil: Math.ceil,
+  min: Math.min, max: Math.max, sin: Math.sin, cos: Math.cos, tan: Math.tan, log: Math.log10, ln: Math.log, exp: Math.exp, pow: Math.pow,
+};
+const CONSTS: Record<string, number> = { pi: Math.PI, e: Math.E };
+
+/** Works out a sum: + - * / % ^, brackets, functions. "%" is the remainder. A small parser: no code is ever run. */
+export function calculate(expression: string): number {
+  const s = expression.replace(/×/g, '*').replace(/[÷:]/g, '/').replace(/\*\*/g, '^').replace(/−/g, '-').replace(/(\d)[_ ](?=\d{3}\b)/g, '$1');
+  if (s.length > 500) throw new Error('The sum is too long');
+  const t = s.match(/\d+(?:\.\d+)?(?:e[+-]?\d+)?|\.\d+|[a-z]+|[-+*/%^(),]|\S/gi) ?? [];
+  let i = 0;
+  const need = (c: string) => {
+    if (t[i++] !== c) throw new Error(`Expected "${c}" in "${expression}"`);
+  };
+  const atom = (): number => {
+    const x = t[i++];
+    if (x === undefined) throw new Error(`"${expression}" is not complete`);
+    if (x === '(') {
+      const v = sum();
+      need(')');
+      return v;
+    }
+    if (/^[\d.]/.test(x)) return Number(x);
+    const name = x.toLowerCase();
+    if (t[i] === '(' && Object.hasOwn(FUNCS, name)) {
+      i++;
+      const args = [sum()];
+      while (t[i] === ',') (i++, args.push(sum()));
+      need(')');
+      return FUNCS[name](...args);
+    }
+    if (Object.hasOwn(CONSTS, name)) return CONSTS[name];
+    throw new Error(`"${x}" is not a number or a known function (${Object.keys(FUNCS).join(', ')})`);
+  };
+  const power = (): number => {
+    const v = atom();
+    return t[i] === '^' ? (i++, v ** unary()) : v;
+  };
+  const unary = (): number => (t[i] === '-' ? (i++, -unary()) : t[i] === '+' ? (i++, unary()) : power());
+  const product = (): number => {
+    let v = unary();
+    while (t[i] === '*' || t[i] === '/' || t[i] === '%') {
+      const op = t[i++];
+      const r = unary();
+      if (op !== '*' && r === 0) throw new Error('Dividing by zero');
+      v = op === '*' ? v * r : op === '/' ? v / r : v % r;
+    }
+    return v;
+  };
+  const sum = (): number => {
+    let v = product();
+    while (t[i] === '+' || t[i] === '-') v = t[i++] === '+' ? v + product() : v - product();
+    return v;
+  };
+  const v = sum();
+  if (i < t.length) throw new Error(`"${t[i]}" does not belong in "${expression}"`);
+  if (!Number.isFinite(v)) throw new Error('The result is not a number');
+  return Number(v.toPrecision(14));
+}
+
+/** How often a piece of text stands in another (letters in a word: capitals do not matter). */
+export function countOf(text: string, find: string): number {
+  const f = find.toLowerCase();
+  return f ? text.toLowerCase().split(f).length - 1 : 0;
+}
+
+export const calculateTool = (): AgentTool => ({
+  def: {
+    type: 'function',
+    function: {
+      name: 'calculate',
+      description:
+        'Works out sums exactly, and counts letters or words exactly. Use it for EVERY sum, percentage, size, price or count in your answer: never do them in your head. "sums": e.g. ["3*14-17", "(3*14-17)%5"] (% is the remainder; sqrt, round, floor, ceil, min, max work too). To count: "text" = the word or text, "find" = the letter or word to count in it.',
+      parameters: { type: 'object', properties: { sums: { type: 'array', items: { type: 'string' } }, text: { type: 'string' }, find: { type: 'string' } } },
+    },
+  },
+  label: (a) => (a.find ? `Counting "${String(a.find).slice(0, 20)}"` : 'Working it out'),
+  run: async (a) => {
+    const out: string[] = [];
+    let failed = false;
+    for (const s of (Array.isArray(a.sums) ? a.sums : a.sums ? [a.sums] : []).map(String).slice(0, 30))
+      try {
+        out.push(`${s} = ${calculate(s)}`);
+      } catch (e) {
+        failed = true;
+        out.push(`${s}: ${(e as Error).message}`);
+      }
+    if (typeof a.text === 'string' && a.text && typeof a.find === 'string' && a.find) out.push(`"${a.find}" is in "${a.text.slice(0, 200)}" ${countOf(a.text, a.find)} time(s)`);
+    if (!out.length) return { text: 'Give "sums" (a list), or "text" and "find".', failed: true };
+    return { text: out.join('\n'), ...(failed && { failed }) };
+  },
+});
+
+// ---- the same look-up for many things --------------------------------------------------------------------------------
+
+/** From this many things on, one workflow does the look-ups instead of the chat model one by one. */
+export const LOOKUP_MIN = 4;
+
+/** The workflow: every item is searched on the web, its pages are read, and only what they say is written down. */
+export function lookupGraph(task: string, model: ModelRef): CanvasGraph {
+  const what = task.replace(/\{\{|\}\}/g, '').trim();
+  const nodes = [
+    { id: 'list', type: 'input', label: 'The list', config: {} },
+    { id: 'each', type: 'foreach', label: 'For each', config: { maxItems: 30 } },
+    { id: 'words', type: 'llm', label: 'Search words', config: { model, think: false, temperature: 0, maxTokens: 60, system: 'You write ONE web search query. Reply with only the query: 3 to 10 words, no quotes.', prompt: `The thing: {{inputs}}\nWhat must be found: ${what}\nToday: {{now}}` } },
+    { id: 'search', type: 'deepSearch', label: 'Search and read', config: { model, pageBatch: 4, maxPages: 4, maxRounds: 1 } },
+    {
+      id: 'facts',
+      type: 'llm',
+      label: 'Write down the facts',
+      config: {
+        model, think: false, temperature: 0, maxTokens: 700,
+        system: 'You copy facts from web pages. Use ONLY what the pages below say, never your own memory. Every fact gets the link of the page it stands on, copied exactly. What the pages do not say: write "not found". When pages differ, take the most official and newest one and say so. Short: a few lines.',
+        prompt: `What must be found: ${what}\nToday: {{now}}\n\nThe pages (JSON):\n{{inputs}}`,
+      },
+    },
+    { id: 'all', type: 'collect', label: 'All results', config: {} },
+    { id: 'out', type: 'output', label: 'Result', config: {} },
+  ];
+  return {
+    nodes: nodes.map((n, i) => ({ ...n, position: { x: i * 260, y: 120 } })),
+    edges: nodes.slice(1).map((n, i) => ({ id: `e${i}`, source: nodes[i].id, target: n.id })),
+  } as unknown as CanvasGraph;
+}

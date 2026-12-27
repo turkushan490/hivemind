@@ -903,7 +903,7 @@ describe('chat agent — tools', () => {
     expect(used[0]).toBe('p/fast+tools');
     expect(used).toContain('p/normal');
     expect(wrote).toContain('<h1>Snorlax</h1>');
-    expect(m.reqs.find((r) => r.tools?.length)!.tools!.map((t) => t.function.name)).toEqual(['write_code', 'todo', 'ask_user']);
+    expect(m.reqs.find((r) => r.tools?.length)!.tools!.map((t) => t.function.name)).toEqual(['write_code', 'calculate', 'todo', 'ask_user']);
     expect(evs.some((e) => e.type === 'watch' && /Team for this task — fast \(fast\).*normal \(coding model\) writes every code file.*Why:/.test(e.note))).toBe(true);
   });
   it('a cut-off tool call (Ollama 500 "invalid tool call arguments") is retried, not the end of the answer', async () => {

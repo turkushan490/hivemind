@@ -239,7 +239,7 @@ export interface ChatAgentDeps {
   /** Stream a model ("providerId/model"). */
   stream(ownerId: string, modelId: string, req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamChunk>;
   /** The text of what is attached (skills, projects, memory, files, workflows), honouring locked/unlocked. */
-  context?(ownerId: string, chat: Chat, attachments: ChatAttachment[]): Promise<TurnContext>;
+  context?(ownerId: string, chat: Chat, attachments: ChatAttachment[], said?: string): Promise<TurnContext>;
   /** The pictures behind stored message paths. */
   pictures?(ownerId: string, paths: string[]): Picture[];
   /** Whether a model can read pictures itself. */
@@ -2912,7 +2912,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const planner = settings.planner?.[lock] || settings[lock].easy;
 
     // What is attached: skills (rules) and reference material.
-    const ctx: TurnContext = deps.context ? await deps.context(ownerId, chat, turnAttachments(input.attachments, input.message)) : { skills: [], notes: [] };
+    const ctx: TurnContext = deps.context ? await deps.context(ownerId, chat, turnAttachments(input.attachments, input.message), input.message.text ?? '') : { skills: [], notes: [] };
 
     // Pictures: this message's, else the last one the user sent in this chat (the character they are talking about).
     let picturePaths = input.message.images ?? [];

@@ -135,6 +135,8 @@ export function writerSystem(o: { /** The number of prompts the message asks for
 - Give each scene the user names its own prompt when there are several, with only the characters that take part in it: the first prompt tells only the first scene, the second only the second, never the whole story in one. Write whole, correct sentences. What somebody holds at the end of a scene is still with them in the next one.
 - Nobody speaks unless the user has them speak or talk: a scene without words has no spoken line. Somebody who is outside the picture has no <Picture N>.
 - "main 1" is \${main}, "main 2" is \${main2}, "main 3" is \${main3}.
+- A definition says who or what somebody is, never what they do: "a squirrel that is walking on the ice" is \${main=a squirrel}, and it walks on the ice in the scene. The action, the place and the way of moving they give stay the same everywhere: who walks on the water never swims.
+- "Make it a small story": the scenes tell one story in order, from what the user gives. First on the way there, then the moment they come together, last what they do together, as an ending. Each scene is two or three full sentences that follow on from the one before. In one single picture: the one moment that tells the story best, with everybody in it.
 - Read past typing and dictation mistakes.
 - Hard line: never sexual content involving minors.
 - Answer with the finished prompt only: no introduction, no explanation, no question, no code fence. Write it in the language of the prompt they are working on, or else of their message; spoken words stay in the language they gave.`,

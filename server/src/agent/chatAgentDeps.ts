@@ -34,6 +34,7 @@ import type { ModelPlace } from '@hivemind/shared';
 import { pinGpu } from '../services/modelUse.js';
 import type { ResolvedProvider } from '../engine/run.js';
 import { skillsForRun } from '../services/skills.js';
+import { skillsNamed } from './skillNames.js';
 import { read as readMemory, tree as memoryTree } from '../services/memoryFiles.js';
 import { getProject, listProjects, projectTree, readProjectText } from '../services/projects.js';
 import { isPictureFile } from './pictureRecipe.js';
@@ -567,12 +568,17 @@ const CAP = 24_000;
 const cut = (s: string, n = CAP) => (s.length > n ? `${s.slice(0, n)}\n…(cut off)` : s);
 
 /** Skills as rules; projects, memory, files and workflows as reference text. */
-async function context(ownerId: string, chat: Chat, attachments: ChatAttachment[]): Promise<TurnContext> {
+async function context(ownerId: string, chat: Chat, attachments: ChatAttachment[], said = ''): Promise<TurnContext> {
   const user = need(ownerId);
   const hidden = hiddenOk(user, chat);
   const skills = skillsForRun(user, { hidden });
   const out: TurnContext = { skills: [], notes: [] };
-  for (const a of attachments) {
+  // R229: a skill named in the message itself counts for this turn, attached or not; it goes before the attached prompt skills.
+  const named = said ? skillsNamed(said, skills.list().map((s) => s.name)) : [];
+  const all: ChatAttachment[] = named.length
+    ? [...named.map((name) => ({ kind: 'skill' as const, id: name, name })), ...attachments.filter((a) => a.kind !== 'skill' || (!named.includes(a.name) && !(/prompt/i.test(a.name) && named.some((n) => /prompt/i.test(n)))))]
+    : attachments;
+  for (const a of all) {
     try {
       if (a.kind === 'skill') {
         const text = skills.load(a.name);

@@ -23,7 +23,7 @@ import { useAutoRead, useReadAlong } from '../chat/talk/readAlong';
 import { answerSoFar } from '../chat/hivebotChatApi';
 import { fileUrl } from '../components/AnswerView';
 import { AttachMenu, KINDS, ModelChooser, type AttachKind } from '../chat/AttachMenu';
-import { leadingWays, slashAt, waysOn, withWay, type SlashWay } from '../chat/slashWords';
+import { leadingWays, skillWay, slashAt, waysOn, withWay, type SlashWay } from '../chat/slashWords';
 import { TurnView } from '../chat/TurnView';
 import { GpuNotice } from '../chat/GpuAlert';
 import { UserMessage, type EditedMessage } from '../chat/UserMessage';
@@ -529,6 +529,14 @@ export function ChatPage({ active }: { active: boolean }) {
   }, [current, stream]);
 
   /** R218: turns on ways of working ("/plan", "/prompt"…) on a chat (a new agent chat when none is open yet). */
+  // R229: your skills by name after "/" ("/image-prompt a red fox"); fresh each time the page comes back in view.
+  const [skillWays, setSkillWays] = useState<SlashWay[]>([]);
+  useEffect(() => {
+    const load = () => void api<{ id: string; name: string; description?: string }[]>('/api/skills', { quiet: true }).then((l) => setSkillWays(l.map(skillWay))).catch(() => {});
+    load();
+    window.addEventListener('focus', load);
+    return () => window.removeEventListener('focus', load);
+  }, [unlockState.unlocked]);
   const applyWays = async (ways: SlashWay[]): Promise<Chat | undefined> => {
     try {
       let chat = current ?? (await createChat('locked'));
@@ -585,7 +593,7 @@ export function ChatPage({ active }: { active: boolean }) {
   const send = (typed: string) => {
     // R218: "/plan make a website" turns Plan on and sends "make a website" (also "/deep /prompt …"). Only known words
     // at the very start count; a path or an unknown "/word" stays in the text.
-    const { ways, rest: text } = leadingWays(typed);
+    const { ways, rest: text } = leadingWays(typed, skillWays);
     // R159: marks painted on a 3D model go with this message: their snapshot as its first picture, the default
     // sentence when nothing is typed. An edit of an older message (boxEdit) keeps the draft for the next message.
     const draft = boxEdit ? null : marksDraft;
@@ -844,7 +852,7 @@ export function ChatPage({ active }: { active: boolean }) {
   const pickWay = (way: SlashWay) => {
     if (menu?.slashStart !== undefined) {
       const before = input.slice(0, menu.slashStart).trimEnd();
-      const tail = input.slice(menu.slashStart).replace(/^\/[a-zA-Z-]*\s*/, '');
+      const tail = input.slice(menu.slashStart).replace(/^\/[\w-]*\s*/, '');
       const next = [before, tail].filter(Boolean).join(' ');
       setInput(next ? `${next}${tail ? '' : ' '}` : '');
       saveDraft(current?.id ?? '', next);
@@ -944,7 +952,7 @@ export function ChatPage({ active }: { active: boolean }) {
     setInput(v);
     if (!v.trim()) setBoxEdit(null);
     saveDraft(current?.id ?? '', v);
-    const s = slashAt(v);
+    const s = slashAt(v, skillWays);
     if (s) setMenu({ kind: s.kind, search: s.search, slashStart: s.start });
     else if (menu?.slashStart !== undefined) setMenu(null);
   };
@@ -1691,6 +1699,7 @@ export function ChatPage({ active }: { active: boolean }) {
               {menu && current && (
                 <AttachMenu
                   lock={current.lock}
+                  skills={skillWays}
                   attached={current.attachments}
                   initialKind={menu.kind}
                   initialSearch={menu.search}
@@ -1724,7 +1733,7 @@ export function ChatPage({ active }: { active: boolean }) {
               onKeyDown={(e) => {
                 const slash = menu?.slashStart !== undefined;
                 // R218: "/plan make a website" + Enter: Plan on and the text sent, also with the "/" menu open.
-                if (slash && e.key === 'Enter' && !e.shiftKey && leadingWays(input).ways.length && leadingWays(input).rest.trim()) {
+                if (slash && e.key === 'Enter' && !e.shiftKey && leadingWays(input, skillWays).ways.length && leadingWays(input, skillWays).rest.trim()) {
                   e.preventDefault();
                   send(input);
                 } else if (slash && ['ArrowUp', 'ArrowDown', 'Enter', 'Tab'].includes(e.key) && menuKeys.current?.(e.key)) {

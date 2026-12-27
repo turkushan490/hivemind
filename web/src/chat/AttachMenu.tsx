@@ -71,6 +71,7 @@ export const KINDS: KindDef[] = [
   },
 ];
 
+const groupOf = (i: SlashItem) => (i.type === 'way' && i.way.attachment.kind === 'skill' ? 'skill' : i.type);
 const GLYPHS: Record<string, string> = Object.fromEntries(KINDS.map((k) => [k.kind, k.glyph]));
 
 /** Every /v1 model entry, loaded once per page. */
@@ -113,8 +114,11 @@ export function AttachMenu({
   keys,
   onWay,
   onSlashKind,
+  skills,
 }: {
   lock: ChatLock;
+  /** R229: the user's skills, found by their own name in the main "/" menu. */
+  skills?: SlashWay[];
   onPick: (a: ChatAttachment) => void;
   /** R218: a way of working picked in the main "/" menu (Plan, Deep thinking… Prompt, Builder). */
   onWay: (w: SlashWay) => void;
@@ -161,7 +165,7 @@ export function AttachMenu({
   const shown = (options ?? []).filter((o) => words.every((w) => `${o.name} ${o.id} ${o.hint ?? ''}`.toLowerCase().includes(w))).slice(0, 200);
   const pick = (o: Option) => kind && onPick({ kind: kind.kind, id: o.id, name: o.name.replace(/^📂 /, '').replace(/ 🔓$/, '') });
   // R218: the main "/" menu: ways of working first, then what can be attached, then the commands.
-  const items = kind ? [] : slashItems(search.trim());
+  const items = kind ? [] : slashItems(search.trim(), skills);
   const pickItem = (i: SlashItem) => {
     if (i.type === 'way') onWay(i.way);
     else if (i.type === 'cmd') onPick({ kind: 'mode', id: i.cmd.id, name: i.cmd.label });
@@ -196,7 +200,7 @@ export function AttachMenu({
         <div className="max-h-[60vh] space-y-0.5 overflow-auto" data-testid="slash-menu">
           {items.length === 0 && <div className="px-2 py-1 text-xs text-slate-500">Nothing matches.</div>}
           {items.map((it, i) => {
-            const head = i === 0 || items[i - 1].type !== it.type ? (it.type === 'way' ? 'Ways of working' : it.type === 'kind' ? 'Attach' : 'Commands') : null;
+            const head = i === 0 || groupOf(items[i - 1]) !== groupOf(it) ? (it.type === 'way' ? (it.way.attachment.kind === 'skill' ? 'Your skills' : 'Ways of working') : it.type === 'kind' ? 'Attach' : 'Commands') : null;
             const [glyph, label, hint, word] =
               it.type === 'way'
                 ? [it.way.glyph, it.way.label, it.way.hint, it.way.word]
@@ -226,7 +230,7 @@ export function AttachMenu({
               </div>
             );
           })}
-          {keys && <div className="px-2 pt-1 text-[11px] text-slate-500">↑↓ to choose, Enter to pick · “/plan make a website” + Enter sends it with Plan on</div>}
+          {keys && <div className="px-2 pt-1 text-[11px] text-slate-500">↑↓ to choose, Enter to pick · “/plan make a website” + Enter sends it with Plan on, “/name-of-a-skill …” with that skill</div>}
         </div>
       ) : (
         <div className="space-y-2">

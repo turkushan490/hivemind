@@ -393,7 +393,7 @@ const bodyWords = (made: readonly string[]) => {
   return has(/head(?!er|band|phone)|skull/) && [/torso|body|chest|hips/, /(?:^|_)(?:left_|right_|l_|r_)?arms?(?:_|\d|$)/, /(?:^|_)(?:left_|right_|l_|r_)?(?:legs?|feet|foot|thighs?)(?:_|\d|$)/, /ears?(?:_|\d|$)|snout|muzzle|(?:^|_)tail/].filter(has).length >= 2;
 };
 export function looseBody(script: string): boolean {
-  if (/\b(?:creature|open_file|earlier)\s*\(/.test(script)) return false;
+  if (/\b(?:creature|mascot|open_file|earlier)\s*\(/.test(script)) return false;
   const made = [...script.matchAll(/^([A-Za-z]\w*)\s*=\s*(?:ball|limb|loft|profile|cylinder|box)\s*\(/gm)].map((m) => m[1].toLowerCase());
   return bodyWords(made);
 }
@@ -403,8 +403,8 @@ const NO_PART = /^(?:on|at|point|spot|vec|Vector|bounds|size|centre|center|middl
 export const seenParts = (script: string) =>
   [...new Set([...script.matchAll(/^([A-Za-z]\w*)\s*=\s*(?:\[\s*)?([A-Za-z]\w*)\s*\(/gm)].filter((m) => !NO_PART.test(m[2])).map((m) => m[1]))].slice(0, 40);
 
-const FAULT_RULE = (parts: readonly string[]) =>
-  `Do not judge size, scale, colours, the background or the render style. Start with "yes" if the shape matches well. Otherwise write at most 3 faults, the most important first, one per line starting with "- ", each naming the part${parts.length ? ` (use one of these names: ${parts.join(', ')}, or say which part is missing)` : ''} and what is wrong with it (too long, too short, too thick, too thin, missing, wrong place, wrong angle). Only real faults: fewer is fine.`;
+const FAULT_RULE = (parts: readonly string[], max = 3) =>
+  `Do not judge size, scale, colours, the background or the render style. Start with "yes" if the shape matches well. Otherwise write at most ${max} faults, the most important first, one per line starting with "- ", each naming the part${parts.length ? ` (use one of these names: ${parts.join(', ')}, or say which part is missing)` : ''} and what is wrong with it (too long, too short, too thick, too thin, missing, wrong place, wrong angle). Only real faults: fewer is fine.`;
 /** R196: one side of the model next to the user's picture of that side. */
 export const sideQuestion = (want: string, side: string, parts: readonly string[]) =>
   `Picture 1 is a 3D model seen from the ${side}. Picture 2 is the user's picture of the same thing from the ${side}. The model should be: "${want}". Compare the shape of the model with the picture. Parts on another side (seen from the front: a tail, spikes on the back) cannot be seen here: say nothing about those. ${FAULT_RULE(parts)}`;
@@ -414,9 +414,11 @@ export const MISSING_QUESTION = (faults: readonly string[]) =>
   `This picture shows ONE 3D model from several sides (four views). Somebody who saw only one side says:\n${faults.map((f, i) => `${i + 1}. ${f}`).join('\n')}\nLook at all views. Write one line per number: "true" when that part really is nowhere on the model, "false" when you see it in any view. Example: "1: false". Nothing else.`;
 /** R196: no picture of the user: the model from the front and from a three-quarter angle, each large. */
 export const figureQuestion = (want: string, parts: readonly string[]) =>
-  `Picture 1 is a 3D model seen from the front, picture 2 the same model from a three-quarter angle. The model should be: "${want}". Is it clearly recognisable as that, with the right parts in the right places and proportions? ${FAULT_RULE(parts)}`;
+  `Picture 1 is a 3D model seen from the front, picture 2 the same model from a three-quarter angle. The model should be: "${want}". Is it clearly recognisable as that, with the right parts in the right places and proportions? First write ONE line that starts with "SEEN:" with every part or feature the request names and how many of it you really see in the pictures (0 when you do not see it; count, never assume: one antenna is not two, feet without legs are no legs). A part with a wrong number, or one that is asked and not seen, is a fault. Then, on the next lines: ${FAULT_RULE(parts, 6)}`;
 /** The faults in a viewer's answer (0 for a "yes"), at most 3. */
-export function faultsOf(said: string, max = 3): string[] {
+export function faultsOf(answer: string, max = 3): string[] {
+  // R229: the count of what it sees comes first; only what is said after it is a judgement.
+  const said = answer.replace(/^[\s*#-]*SEEN\b[^\n]*(?:\n|$)/gim, '').trim();
   if (/^\W*yes\b/i.test(said)) return [];
   const list = said
     .split('\n')
@@ -476,7 +478,7 @@ export function mainSize(r: { size: readonly number[]; parts: readonly { name: s
 
 /** A script without its comments and spaces: two of the same make the same model (R172: "# separate: lid" counts). */
 /** R216: built with the helpers for living things. */
-const FIGURE_SCRIPT = /\b(?:creature|animal|chibi|skin|eyes|teeth|claws)\s*\(/;
+const FIGURE_SCRIPT = /\b(?:creature|mascot|animal|chibi|skin|eyes|teeth|claws)\s*\(/;
 const scriptKey = (s: string) => s.replace(/#(?!\s*separate\s*:)[^\n]*/gi, '').replace(/\s+/g, '');
 
 /**
@@ -900,7 +902,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const lookLines: string[] = [];
       if (figure && o.lookAt && (o.keep || (looks < MAX_FIGURE_LOOKS && noGain < NO_GAIN_STOP)) && !timeUp) {
         looks++;
-        const want = (o.request?.() ?? '').replace(/\s+/g, ' ').trim().slice(0, 400) || slug;
+        const want = (o.request?.() ?? '').replace(/\s+/g, ' ').trim().slice(0, 1200) || slug;
         const parts = seenParts(script);
         const png = (s: string) => r.sides?.find((x) => x.side === s)?.png;
         const calls: { side: string; images: (Buffer | { data: Buffer; ext: string })[]; q: string }[] = refs.length
@@ -917,7 +919,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
               : [];
         for (const c of calls) {
           try {
-            let f = faultsOf(await o.lookAt(c.images, c.q, signal), c.side === 'next to the reference' ? 8 : 3);
+            let f = faultsOf(await o.lookAt(c.images, c.q, signal), c.side === 'next to the reference' ? 8 : c.side === 'front and angle' || c.side === 'four views' ? 6 : 3);
             // R210: "add teeth" on a model with teeth: with the user's own picture next to it, every fault gets a second look.
             if (f.length && o.photo && (refs.length || c.side === 'next to the reference')) f = confirmed(f, await o.lookAt(c.images, CONFIRM_QUESTION(f, c.images.length - 1), signal).catch(() => ''));
             // R217: from the front nobody sees a tail or back spikes: "missing" is looked at again from all sides.
@@ -1051,7 +1053,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
             : ` Score of this version: ${scoreText(kind, score)}${best && best.version !== version ? `; the best is version ${best.version}` : ''}. Next: fix the WORST part named above with "edit" (only that part, change_of "${slug}", stage "${a.stage === 'blockout' ? 'refine' : a.stage === 'details' || a.stage === 'final' ? 'final' : 'refine'}"): a version that measures worse is thrown back. ${o.keep ? 'When nothing big is left, add the details, then call check_3d_model.' : 'When nothing big is left, add the details, then stop.'}`;
       } else if (o.lookAt && r.preview && looks < maxLooks) {
         looks++;
-        const want = (o.request?.() ?? '').replace(/\s+/g, ' ').trim().slice(0, 400) || slug;
+        const want = (o.request?.() ?? '').replace(/\s+/g, ' ').trim().slice(0, 1200) || slug;
         try {
           const said = await o.lookAt(o.photo ? [r.preview, o.photo] : [r.preview], lookQuestion(want, !!o.photo, partNames), signal);
           looked = said.replace(/\s+/g, ' ').trim().slice(0, 400) || undefined;

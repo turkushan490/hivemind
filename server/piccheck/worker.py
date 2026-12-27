@@ -211,6 +211,9 @@ def run_caption(job, pics, clock, results, device):
                 try:
                     return proc, LlavaForConditionalGeneration.from_pretrained(nf4, torch_dtype=torch.float16, device_map=dev).eval()
                 except Exception as e:  # a broken cache: quantize again below
+                    # R229: no room on the card says nothing about the cache: HiveMind frees it and tries again.
+                    if "out of memory" in str(e).lower() or type(e).__name__ == "OutOfMemoryError":
+                        raise
                     log(f"4-bit cache unusable ({type(e).__name__}), quantizing again")
             q = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.float16, llm_int8_skip_modules=["vision_tower", "multi_modal_projector"])
             m = LlavaForConditionalGeneration.from_pretrained(folder, quantization_config=q, torch_dtype=torch.float16, device_map=dev)

@@ -401,6 +401,23 @@ def cylinder(name, start, end, r, r2=None, color=None):
     return grid_solid([ring(a, r), ring(b, r2)], name, color)
 
 
+def disc(name, at, r, thick=2, color=None, toward=(0, -1, 0), dome=0):
+    """A round flat plate lying against a surface: at = the middle of its BACK, toward = where its face looks. dome = how far the middle bulges."""
+    c, r, h, bulge = vec(at, 'at'), num(r, 'r'), num(thick, 'thick'), num(dome, 'dome')
+    t = vec(toward, 'toward')
+    if t.length < 1e-9 or r <= 0 or h <= 0:
+        raise ModelError('disc: r and thick are above 0 and toward is a direction: (0, -1, 0) looks to the front')
+    t.normalize()
+    u = t.orthogonal().normalized()
+    v = t.cross(u)
+    e = min(h, r) * 0.35
+    ring_ = lambda up, rr: [c + t * up + (u * math.cos(k) + v * math.sin(k)) * rr for k in (2 * math.pi * i / 72 for i in range(72))]
+    rows = [ring_(0, r), ring_(h - e, r), ring_(h - e * 0.3, r - e * 0.3), ring_(h, r - e)]
+    if bulge > 0:
+        rows += [ring_(h + bulge * math.sin(math.radians(a)), (r - e) * math.cos(math.radians(a))) for a in (15, 30, 45, 60, 75)] + [[c + t * (h + bulge)]]
+    return grid_solid(rows, name, color)
+
+
 def cone(name, start, end, r, r2=0, color=None):
     return cylinder(name, start, end, r, r2, color)
 
@@ -676,6 +693,39 @@ def hole(part, at, axis='z', d=4, depth=None, countersink=None):
     return cut(o, out)
 
 
+def twins(xs):
+    """leg_l and leg_r with the same numbers lie in each other: on the picture there is one leg."""
+    other = {'l': 'r', 'left': 'right'}
+    named = {o.name.split('.')[0].lower(): o for o in xs}
+    for n, o in named.items():
+        words = n.split('_')
+        for i, w in enumerate(words):
+            q = named.get('_'.join(words[:i] + [other[w]] + words[i + 1:])) if w in other else None
+            if q is None:
+                continue
+            (a, b), (c, d) = bounds(o), bounds(q)
+            if max(max(abs(a[k] - c[k]), abs(b[k] - d[k])) for k in range(3)) < max(0.3, max(b - a) * 0.03):
+                x = (a.x + b.x) / 2
+                raise ModelError(f'{o.name} and {q.name} are at exactly the same place ({spot(a, b)}): only one of them can be seen. Give one its own side (its middle is now at x = {x:.0f}; think of x = {max(5, max(b.x - a.x, 1) * 0.7):.0f}) and make the other with mirror()')
+
+
+def hidden(xs):
+    """Which parts lie completely inside another one: nobody sees those."""
+    if not 1 < len(xs) <= 60:
+        return
+    ends = [bounds(x) for x in xs]
+    for i, x in enumerate(xs):
+        if x.name.startswith('_') or x.get('hm_quiet'):
+            continue
+        for j, y in enumerate(xs):
+            if i == j or any(ends[i][0][k] < ends[j][0][k] or ends[i][1][k] > ends[j][1][k] for k in range(3)):
+                continue
+            tree, vs = tree_of(y), x.data.vertices
+            if all(is_inside(v.co, tree) for v in list(vs)[::max(1, len(vs) // 200)]):
+                say(f'{x.name} lies completely inside {y.name}: nobody can see it. {x.name} is at {spot(*ends[i])}, {y.name} at {spot(*ends[j])}: move it out')
+                break
+
+
 def join(name, *parts):
     """One solid with the exact shapes and hard seams (technical parts)."""
     xs = [bake(p) for p in wanted(parts)]
@@ -686,6 +736,11 @@ def join(name, *parts):
     if len(xs[0].data.polygons) > 8000:
         size = max(bounds(xs[0])[1] - bounds(xs[0])[0])
         small = [x for x in xs[1:] if max(bounds(x)[1] - bounds(x)[0]) < size * 0.1]
+    big = [x for x in xs if x not in small]
+    if 1 < len(big) <= 60:
+        # One solid: a small gap (an antenna 0.5 mm above its foot) closes, a large one is said.
+        attach(big, max(1.0, max((bounds(x)[1] - bounds(x)[0]).length for x in big) * 0.03))
+        hidden(big)
     if len(xs) > 1 + len(small):
         boolean(xs[0], [x for x in xs[1:] if x not in small], 'UNION')
     if small:
@@ -789,7 +844,7 @@ def points_to(o):
     return way
 
 
-def attach(xs):
+def attach(xs, near=None):
     """Parts that hang loose before a blend: each loose group goes to the nearest part and sinks into it.
     A part on the middle line stays there: a horn above the forehead goes down onto the head, never sideways onto an ear."""
     trees = [tree_of(x) for x in xs]
@@ -838,12 +893,18 @@ def attach(xs):
                         if c is not None and (best is None or d < best[0]):
                             best = (d, c - v.co, s, i, j)
         d, step, s, i, j = best
+        if near is not None and d <= 0.05:
+            group[root(s[0])] = root(main[0])  # face to face: exact sizes stay
+            continue
+        if near is not None and d > near:
+            say(f'{", ".join(xs[k].name for k in s[:4])} hangs loose, {d:.1f} mm from {xs[j].name}: let it start inside that part')
+            return
         thin = min(boxes[i][1] - boxes[i][0])
         step = step + (step.normalized() if step.length > 1e-6 else Vector((0, 0, -1))) * max(0.4, min(thin * 0.45, 4))
         for k in s:
             xs[k].data.transform(Matrix.Translation(step))
             trees[k], boxes[k] = tree_of(xs[k]), bounds(xs[k])
-        if d > 0.3:
+        if d > 0.3 or near is not None:
             say(f'{", ".join(xs[k].name for k in s[:4])} did not touch the model: moved {d:.0f} mm onto {xs[j].name}. Give a better place if that is wrong')
         group[root(s[0])] = root(main[0])
 
@@ -929,6 +990,7 @@ def wanted(parts):
         o = bpy.data.objects.get(n)
         if o and o not in out and base(o) in twice:
             out.append(o)
+    twins(out)
     return out
 
 
@@ -1953,13 +2015,14 @@ CREATURE_POSES = ('ready', 'down', 'forward', 'up', 'out')
 BODIES = {}  # the parts of each creature() by name
 JOINTS = {}  # its bones: (name, parent, from, to, how thick)
 BENDS = []  # what bend() asked
+STIFF = {}  # the skins of a mascot()'s thing: they never bend along with an arm
 BEND_WORDS = {'upper_arm': 'arm', 'elbow': 'forearm', 'lower_arm': 'forearm', 'wrist': 'hand', 'thigh': 'leg', 'upper_leg': 'leg', 'knee': 'shin', 'lower_leg': 'shin', 'ankle': 'foot', 'shoulder': 'arm', 'hip': 'leg'}
 
 
 def bend(body, part, front=0, out=0, turn=0):
     """Pose a creature() by its skeleton, in degrees. front: the arm, leg or head goes to the front (a tail: up). out: sideways, away from the middle. turn: the head or chest looks to its own left."""
     if not JOINTS:
-        raise ModelError('bend: only a creature() has a skeleton; make the figure with creature() first')
+        raise ModelError('bend: only a creature() or mascot() has a skeleton; make the figure with that first')
     names = [b[0] for b in list(JOINTS.values())[-1]]
     k = str(part).lower().strip().replace(' ', '_').replace('.l', '_left').replace('.r', '_right')
     side = 'left' if re.search(r'(^|_)(left|l)(_|$)', k) else 'right' if re.search(r'(^|_)(right|r)(_|$)', k) else None
@@ -2026,7 +2089,16 @@ def rig(objs, src):
         co = triangles(o.data)[0]
         ed = np.empty(len(o.data.edges) * 2, 'i')
         o.data.edges.foreach_get('vertices', ed)
-        w = np.round(skin_weights(co, ed.reshape(-1, 2), bones) * 50).astype('i')
+        w = skin_weights(co, ed.reshape(-1, 2), bones)
+        stiff = STIFF.get(arm.name.removesuffix('_skeleton'))
+        if stiff:
+            chest = [b[0] for b in bones].index('chest')
+            for i, p in enumerate(co):
+                q = Vector((p / k).tolist())
+                if any(t.find_nearest(q, 0.05)[0] is not None for t in stiff):
+                    w[i] = 0
+                    w[i, chest] = 1
+        w = np.round(w * 50).astype('i')
         for i, b in enumerate(bones):
             g = o.vertex_groups.new(name=b[0])
             for step in np.unique(w[:, i]):
@@ -2368,7 +2440,103 @@ def profile_words(prof, height):
     return '; '.join(f"{int(p['from'] * 100)}-{int(p['to'] * 100)}%: {p['x'][1] - p['x'][0]:.0f} wide x {p['y'][1] - p['y'][0]:.0f} deep" for p in prof) + f' (height {height:.0f} mm)'
 
 
-HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend)}
+def lightness(o):
+    c = o.data.materials[0].diffuse_color if o.data.materials and o.data.materials[0] else (*DEFAULT_COLOUR, 1)
+    return 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+
+
+MASCOT_POSES = {  # elbow and hand from the shoulder: sideways, front to back, up; as shares of the arm
+    'down': ((0.36, 0, -0.38), (0.44, -0.12, -0.86)), 'out': ((0.5, 0, -0.12), (1.0, -0.05, 0.02)), 'up': ((0.5, 0, 0.02), (0.72, -0.05, 0.62)), 'hips': ((0.62, 0.05, -0.3), (0.22, -0.2, -0.66)),
+}
+
+
+def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pose='down', arms=0.5, legs=0.32, thick=0.055, feet=0.3, hands=0.2, eyes=0.11, eye_color=None, pupil=None, line=None, smile=0.5, face=True):
+    """A thing that came alive: thing (a part, or a list of parts, built standing on z = 0) gets a face, two arms with gloves and two legs with shoes, all joined."""
+    xs = [bake(x) for x in flat_list([thing])]
+    if face_on is not None:
+        front = bake(obj(face_on, 'mascot: face_on'))
+        if front not in xs:
+            xs.append(front)
+    if not xs:
+        raise ModelError('mascot(name, thing): thing is the part (or the list of parts) that gets a face, arms and legs')
+    twins(xs)
+    main = max(xs, key=lambda o: math.prod(max(0.01, v) for v in bounds(o)[1] - bounds(o)[0]))
+    if len(xs) > 1:
+        attach(xs)
+    if face_on is None:
+        front = main
+    share = lambda v, what, a, b: max(a, min(b, num(v, what)))
+    lo, hi = bounds(main)
+    size = hi - lo
+    H, S = size.z, (size.x + size.z) / 2
+    f, r = share(feet, 'feet', 0.1, 1) * S, max(1.2, S * share(thick, 'thick', 0.02, 0.25))
+    leg = H * share(legs, 'legs', 0.12, 1.5) + f * 0.45  # the leg you see, above the shoe
+    low = min(bounds(x)[0].z for x in xs)
+    for x in xs:
+        x.data.transform(Matrix.Translation((0, 0, leg - low)))
+        TREES.clear()
+    lo, hi = bounds(main)
+    mid = (lo + hi) / 2
+    limbs = color if color is not None else 'black'
+    out, bones = [], [('hips', None, Vector((mid.x, mid.y, lo.z)), Vector((mid.x, mid.y, lo.z + H * 0.25)), size.x * 0.3), ('chest', 'hips', Vector((mid.x, mid.y, lo.z + H * 0.25)), Vector((mid.x, mid.y, hi.z)), size.x * 0.3)]
+    # Legs and shoes: flat under the sole, so it stands.
+    sw, sd, sh = f * 0.72, f * 1.25, f * 0.62
+    apart = max(size.x * 0.22, sw * 0.56)
+    for side, s in (('left', 1), ('right', -1)):
+        x = mid.x + s * apart
+        top, _ = skin_point(main, Vector((x, mid.y, mid.z)), Vector((0, 0, -1)))
+        out.append(limb(f'{side}_leg', [(x, mid.y, top.z + r), (x, mid.y, sh * 0.45)], [r, r], limbs))
+        boot = ball(f'{side}_shoe', (x, mid.y - sd * 0.16, sh * 0.42), (sw, sd, sh * 1.16), shoe)
+        out.append(cut(boot, box('_floor', (x - sw, x + sw), (mid.y - sd * 2, mid.y + sd * 2), (-sh, 0))))
+        knee = Vector((x, mid.y, (top.z + sh) / 2))
+        bones += [(f'{side}_leg', 'hips', Vector((x, mid.y, top.z)), knee, r), (f'{side}_shin', f'{side}_leg', knee, Vector((x, mid.y, sh * 0.5)), r), (f'{side}_foot', f'{side}_shin', Vector((x, mid.y, sh * 0.5)), Vector((x, mid.y - sd * 0.5, sh * 0.3)), sw / 2)]
+    # Arms with gloves. "wave": its left arm up, the other one down.
+    A, g = H * share(arms, 'arms', 0.15, 2), max(3.0, S * share(hands, 'hands', 0.08, 0.6))
+    want = str(pose).lower()
+    if want not in MASCOT_POSES and want != 'wave':
+        say(f'mascot has no pose "{pose}": there is {", ".join(MASCOT_POSES)} and wave; "down" is used')
+        want = 'down'
+    for side, s in (('left', 1), ('right', -1)):
+        elbow, hand = MASCOT_POSES[('up' if s > 0 else 'down') if want == 'wave' else want]
+        p, _ = skin_point(main, Vector((mid.x, mid.y, lo.z + H * 0.5)), Vector((s, 0, 0)))
+        way = lambda q: p + Vector((s * q[0], q[1], q[2])) * A
+        e, h = way(elbow), way(hand)
+        h.x = mid.x + s * max(abs(h.x - mid.x), abs(p.x - mid.x) + g * 0.62)
+        out.append(limb(f'{side}_arm', [p - Vector((s * r, 0, 0)), e, h], [r, r * 0.95, r * 0.9], limbs))
+        d = (h - e).normalized()
+        out.append(cylinder(f'{side}_cuff', h - d * g * 0.62, h - d * g * 0.36, max(r * 1.5, g * 0.36), color=glove))
+        out.append(ball(f'{side}_glove', h, g, glove))
+        flat = d.cross(Vector((0, 1, 0)))
+        flat = flat.normalized() if flat.length > 1e-6 else Vector((1, 0, 0))
+        inward = flat if flat.x * -s > 0 or (abs(flat.x) < 0.3 and flat.z > 0) else -flat
+        for i, (deg, long, wide) in enumerate(((-26, 0.88, 0.17), (0, 0.98, 0.18), (26, 0.88, 0.17), (82, 0.78, 0.17))):
+            a = math.radians(deg)
+            out.append(limb(f'{side}_{"thumb" if i == 3 else f"finger_{i + 1}"}', [h, h + (d * math.cos(a) + inward * math.sin(a)) * g * long], [g * wide, g * wide], glove))
+        bones += [(f'{side}_arm', 'chest', p + (e - p) * 0.08, e, r), (f'{side}_forearm', f'{side}_arm', e, h - d * g * 0.5, r), (f'{side}_hand', f'{side}_forearm', h - d * g * 0.5, h + d * g * 0.9, g * 0.9)]
+    # The face: raised, on the front of face_on. White on a dark front, dark on a light one.
+    if face:
+        a, b = bounds(front)
+        fw, fh, c = b.x - a.x, b.z - a.z, (a + b) / 2
+        dark = lightness(front) < 0.35
+        TREES.clear()
+        at = lambda x, z: skin_point(front, Vector((x, c.y, z)), Vector((0, -1, 0)))[0]
+        k = share(eyes, 'eyes', 0.03, 0.3) * min(fw, fh)
+        for side, s in (('left', 1), ('right', -1)):
+            q = at(c.x + s * fw * 0.19, c.z + fh * 0.14)
+            out.append(ball(f'{side}_eye', q, (k * 2, k * 0.9, k * 2.6), eye_color or ('white' if dark else 'black')))
+            out.append(ball(f'{side}_pupil', q + Vector((0 if dark or eye_color else -k * 0.3, -k * 0.34, 0 if dark or eye_color else k * 0.5)), (k * 1.05, k * 0.5, k * 1.4) if dark or eye_color else (k * 0.7, k * 0.45, k * 0.8), pupil or ('black' if dark or eye_color else 'white')))
+        w, up = fw * 0.42, max(-1.0, min(1.5, num(smile, 'smile'))) * fw * 0.42 * 0.32
+        pts = [at(c.x + w / 2 * i, c.z - fh * 0.24 + up * i * i) for i in (-1, -0.66, -0.33, 0, 0.33, 0.66, 1)]
+        out.append(limb('smile', pts, [max(0.8, k * 0.24)] * 7, line or ('white' if dark else 'black')))
+    JOINTS[str(name)] = bones
+    BODIES[str(name)] = []
+    STIFF[str(name)] = [tree_of(x) for x in xs]
+    whole = join(name, main, *[x for x in xs if x is not main], *out)
+    say(f'{name}: standing thing with a face, 2 arms with gloves, 2 legs with shoes; the thing itself was lifted {leg - low:.0f} mm onto its legs')
+    return whole
+
+
+HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, disc, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, mascot, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend)}
 
 
 # ---- After the script ----------------------------------------------------------------------------------------------

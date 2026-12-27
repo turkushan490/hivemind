@@ -1,6 +1,6 @@
 // R235-R237: facts are looked up, sums are exact, links are real, one new app is one job, a list of look-ups is a workflow.
 import { describe, expect, it } from 'vitest';
-import { answerOnlyTools, BUILDS_NEW, heuristicPlan, intentsOf, jobPrompt, parsePlan, workNote } from '../src/agent/chatAgent.js';
+import { answerOnlyTools, BUILDS_NEW, heuristicPlan, intentsOf, jobPrompt, parsePlan, ThinkSplitter, workNote } from '../src/agent/chatAgent.js';
 import { asksFresh, calculate, calculateTool, countOf, dropLinks, lookupGraph, unseenLinks } from '../src/agent/factWork.js';
 import { chatGraphProblems } from '../src/agent/workflowTools.js';
 
@@ -74,4 +74,24 @@ it('the look-up workflow is valid', async () => {
   const g = lookupGraph('the capital {{vars.x}} and the population', { providerId: 'p', model: 'm' });
   expect(await chatGraphProblems(g)).toEqual([]);
   expect(JSON.stringify(g)).not.toContain('vars.x}}');
+});
+
+it('a closing think tag at the very end is never the answer', () => {
+  const t = new ThinkSplitter();
+  const parts = [...t.push('</thi'), ...t.push('nk>'), ...t.flush()];
+  expect(parts.filter((p) => p.kind === 'text').map((p) => p.text).join('')).toBe('');
+  const u = new ThinkSplitter();
+  const more = [...u.push('hm </think>'), ...u.push('more </think>42'), ...u.flush()];
+  expect(more.filter((p) => p.kind === 'text').map((p) => p.text).join('')).toBe('more 42');
+});
+
+it('reads the page itself, finds the part asked for, and knows the search feed', async () => {
+  const { pageText, partsWith } = await import('../src/agent/moreTools.js');
+  const { parseFeed } = await import('../src/services/search.js');
+  const html = `<body><nav>Main menu Donate</nav><main><nav>Contents</nav><h1>Kettle</h1><p data-x='{"a":"<b>junk</b>"}'>${'A kettle boils water. '.repeat(30)}</p></main><footer>Log in</footer></body>`;
+  const t = pageText(html).text;
+  expect(t).toContain('A kettle boils water');
+  expect(t).not.toMatch(/Main menu|Contents|Log in|junk/);
+  expect(partsWith(`${'x '.repeat(3000)} the release date is 10 November 2026 ${'y '.repeat(3000)}`, 'release date')).toContain('10 November 2026');
+  expect(parseFeed('<rss><title>q</title><item><title>A &amp; B</title><link>https://a.example/x</link><description>hi</description></item></rss>')).toEqual([{ title: 'A & B', url: 'https://a.example/x', text: 'hi' }]);
 });

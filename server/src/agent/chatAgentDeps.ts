@@ -698,7 +698,16 @@ async function designWorkflow(o: { ownerId: string; modelId: string; message: st
 
 /** The chat's web search: DuckDuckGo without a key (calmly, see services/search.ts); Wikipedia when it keeps refusing. */
 async function searchWeb(query: string, signal: AbortSignal): Promise<{ title: string; url: string; snippet: string }[]> {
-  const { duckduckgo, SearchRefused, webSearch } = await import('../services/search.js');
+  const { duckduckgo, SearchRefused, webSearch, searchSettings } = await import('../services/search.js');
+  // The search service picked in Settings (with its key) goes first.
+  const own = searchSettings().source;
+  if (own === 'brave' || own === 'tavily' || own === 'searxng')
+    try {
+      const r = await webSearch(query, { source: own, count: 10 });
+      if (r.length) return r.map((x) => ({ title: x.title, url: x.url, snippet: x.text.slice(0, 300) }));
+    } catch {
+      /* then the search without a key */
+    }
   try {
     return (await duckduckgo(query, 12, signal)).map((r) => ({ title: r.title, url: r.url, snippet: r.text.slice(0, 300) }));
   } catch (e) {

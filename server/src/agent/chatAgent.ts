@@ -558,6 +558,9 @@ export function intentNote(intents: Intent[] | undefined): string {
 }
 
 /** R235/R237: sums go through calculate, and the same look-up for many things through one workflow. */
+/** Today's date in words. */
+export const todayNote = (now = new Date()) =>
+  `Today is ${now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}. You learned your facts long before that: "newest", "now", "this year" mean today, and there are newer versions, prices and people than you know. In a search never fill in a version number or a year from memory.`;
 export function workNote(plan: Pick<Plan, 'exact' | 'items' | 'intents'>): string {
   const lines: string[] = [];
   if (plan.exact) lines.push('Something must be worked out or counted: use the calculate tool for every sum and every count, then answer with its results.');
@@ -676,6 +679,8 @@ function skillAbout(text: string): string {
   return (d ?? text.replace(/^---[\s\S]*?---/, '').trim()).replace(/\s+/g, ' ').slice(0, 160);
 }
 
+/** R238: any word that can mean a picture. */
+const PICTURE_WORD = /\b(?:pictures?|pics?|images?|photos?|draw\w*|paint\w*|render\w*|sprites?|art(?:work)?|illustrat\w*|icons?|logos?|posters?|wallpapers?|lora|portraits?|assets?|plaatjes?|foto'?s?|afbeelding\w*|teken\w*|visual\w*)\b/i;
 const PICTURE_ASK = /\b(make|generate|create|draw|render|paint|produce|give)\b[^.?!\n]{0,80}\b(images?|pictures?|pics?|photos?|renders?|drawings?|art(work)?)\b|\b(images?|pictures?)\s+(of|from)\s+(it|this|that|them)\b/i;
 const WORD_NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, een: 1, twee: 2, drie: 3, vier: 4, vijf: 5, zes: 6, zeven: 7, acht: 8, negen: 9, tien: 10, twaalf: 12 };
 /** R52: the most pictures one message makes ("make 10 more" made 8: the old cap). The number asked for wins up to this. */
@@ -721,6 +726,12 @@ export class ThinkSplitter {
         this.buf = this.buf.slice(close + 8).replace(/^\s+/, '');
         continue;
       }
+      // R238: a second closing tag (it thought again without opening one): the tag itself is never shown.
+      if (close >= 0 && (open < 0 || close < open)) {
+        if (close) this.emitText(out, this.buf.slice(0, close));
+        this.buf = this.buf.slice(close + 8).replace(/^\s+/, '');
+        continue;
+      }
       if (open >= 0) {
         if (open) this.emitText(out, this.buf.slice(0, open));
         this.buf = this.buf.slice(open + 7);
@@ -739,8 +750,14 @@ export class ThinkSplitter {
     return out;
   }
   flush(): { kind: 'text' | 'think'; text: string }[] {
-    const rest = this.buf;
+    let rest = this.buf;
     this.buf = '';
+    // R238: the stream ended right on a closing tag: the tag is never part of an answer ("</think>" was the whole answer).
+    const close = rest.lastIndexOf('</think>');
+    if (close >= 0) {
+      this.inThink = false;
+      rest = rest.slice(close + 8).trimStart();
+    }
     if (!rest) return [];
     return [{ kind: this.inThink ? 'think' : 'text', text: rest }];
   }
@@ -1054,7 +1071,7 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
   return { level: hard ? 'hard' : easy ? 'easy' : 'normal', action: images ? 'images' : 'answer', count: images ? count : 1, intents, why: promptOnlyAsk(t) ? PROMPT_ONLY : model3d ? THREE_D : saysNoPictures(t) ? 'no pictures' : forWork ? 'pictures for the work' : 'keywords' };
 }
 
-const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
+export const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
 {"why":"short reason","web":false,"exact":false,"items":[],"unclear":"","intents":["answer"],"level":"easy|normal|hard","action":"answer|images|show|ask","count":1,"skills":true,"write":false,"past":false,"tasks":[],"files":[],"steps":[],"question":"","buttons":[]}
 - why: first, in at most 12 words: what the user wants and why that needs this plan. Every other field follows from it.
 - intents: what the user REALLY wants, read like a person would; several can apply. "answer" (explain, tell, chat), "picture" (one picture), "pictures" (a series, sprites, assets), "project" (a project, website, app or game to build), "search" (look something up, fresh facts), "code" (change existing code or files), "question" (the user wants to be asked / offered a choice), "list" (a list of what exists: projects, models, LoRAs, pictures made), "memory" (remember / "from now on we call X Y"). Never "project" unless they ask to build or keep something; a question about a game is "answer", not "project"; "list the models and what we made" is "list", never "project" or "pictures".
@@ -1063,7 +1080,7 @@ const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON o
 - past: true only when the message itself points at something from before this chat (a saved memory, an earlier chat, "like last time", "my usual style"). false when it does not.
 - web: true when a right answer needs facts you could have wrong: anything that changes or is recent (versions, releases, prices, news, records, who holds a post), numbers and dates about real places, people, products or companies, who won or made something, or when the user asks for sources or links. false for general knowledge that never changes (how a loop works, what a LoRA is), chat, writing, code, and questions about this chat or their own files.
 - exact: true when the answer needs a sum, a count (also letters in a word), a percentage, a date difference or a logic puzzle.
-- items: when the SAME thing must be looked up or done for several named things ("for each of these 15 countries"): those things, one string each, all of them. Else [].
+- items: when the SAME thing must be looked up or done for several named things ("for each of these 15 countries"): those things, one string each, all of them. "The price of a kettle, a toaster, a blender and a mixer" → ["kettle","toaster","blender","mixer"]. Else [].
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-20, exactly the number the user asked for; "5 different positions" = 5).
 - action "show": the user wants to SEE pictures that were ALREADY made in this chat ("give me the images u made that are good till now", "which one is the best", "send me the good ones"): nothing new is made. Only when pictures were made earlier in this chat.
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND neither the conversation nor the saved memory (when shown) already says it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
@@ -1270,6 +1287,8 @@ ${helperNotes}`);
   // R218: a way of working picked with "/" ("/prompt", "/builder"…) on top of the agent.
   const work = CHAT_WORKS.find((w) => w.id === chatWorkOf(chat.attachments));
   if (work) parts.push(`Way of working: ${work.label}. ${work.note}`);
+  // R239: without it the model thinks it is the year it was trained in, and searches for that year.
+  parts.push(todayNote());
   const wants = [intentNote(plan.intents), workNote(plan)].filter(Boolean).join(' ');
   if (wants) parts.push(wants);
   // The lock is the user's own switch: a locked chat says so as their preference; an unlocked one adds nothing.
@@ -3317,7 +3336,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (!got && !signal.aborted) yield { type: 'status', text: `Reading your message… (${planner.split('/').pop()} is ${Date.now() - planT0 > 12_000 ? 'still loading' : 'thinking'}, ${took(Date.now() - planT0)})` };
       }
       signal.removeEventListener('abort', stopPlan);
-      if (got && 'raw' in got) plan = parsePlan(got.raw, fallback);
+      if (got && 'raw' in got) {
+        plan = parsePlan(got.raw, fallback);
+        // R238: a small planner reads "the population figure" as a picture; then the watchdog ordered pictures for a table.
+        if (plan.action !== 'images' && !chatPictures.length && !pictures.length && !PICTURE_WORD.test(`${workText} ${recent}`)) plan = { ...plan, intents: plan.intents?.filter((i) => i !== 'picture' && i !== 'pictures') };
+      }
       else {
         planCtl.abort();
         if (signal.aborted) throw new Error('stopped');

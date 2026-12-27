@@ -97,36 +97,59 @@ export async function duckduckgo(q: string, count: number, signal?: AbortSignal)
   if (had && Date.now() - had.at < 15 * 60_000) return had.found;
   // R237: one search after another with a pause: 15 at once were refused, and the refused ones looked like "nothing found".
   const mine = line.then(async () => {
-    for (const wait of [0, 4000, 10_000]) {
-      const pause = Math.max(wait, lastAsked + SPACING_MS - Date.now());
+    signal?.throwIfAborted();
+    let found: SearchResult[] | undefined;
+    if (Date.now() > refusedUntil) {
+      const pause = lastAsked + SPACING_MS - Date.now();
       if (pause > 0) await new Promise((r) => setTimeout(r, pause));
-      signal?.throwIfAborted();
       lastAsked = Date.now();
       try {
-        const found = await duckduckgoNow(q, count);
-        recent.set(key, { at: Date.now(), found });
-        if (recent.size > 300) recent.delete(recent.keys().next().value!);
-        return found;
+        found = await duckduckgoNow(q, count);
       } catch (e) {
         if (!(e instanceof SearchRefused)) throw e;
+        refusedUntil = Date.now() + 10 * 60_000; // it wants us to slow down: leave it alone for a while
       }
     }
-    throw new SearchRefused();
+    if (!found) {
+      found = await bing(q, count, signal);
+      if (!found.length) throw new SearchRefused();
+    }
+    recent.set(key, { at: Date.now(), found });
+    if (recent.size > 300) recent.delete(recent.keys().next().value!);
+    return found;
   });
   line = mine.catch(() => undefined);
   return mine;
 }
 
+/** Bing's own search feed (RSS): no key, made for programs. */
+async function bing(q: string, count: number, signal?: AbortSignal): Promise<SearchResult[]> {
+  try {
+    const stop = AbortSignal.timeout(12_000);
+    const res = await fetch(`https://www.bing.com/search?q=${encodeURIComponent(q)}&format=rss&count=${Math.min(count, 30)}`, { headers: { 'user-agent': 'Mozilla/5.0 (HiveMind)' }, signal: signal ? AbortSignal.any([signal, stop]) : stop });
+    return res.ok ? parseFeed(await res.text()).slice(0, count) : [];
+  } catch {
+    signal?.throwIfAborted();
+    return [];
+  }
+}
+
+export function parseFeed(xml: string): SearchResult[] {
+  const part = (x: string, t: string) => strip((new RegExp(`<${t}>([\\s\\S]*?)</${t}>`).exec(x)?.[1] ?? '').replace(/<!\[CDATA\[|\]\]>/g, ''));
+  return (xml.match(/<item>[\s\S]*?<\/item>/g) ?? []).map((x) => ({ title: part(x, 'title'), url: part(x, 'link'), text: part(x, 'description') })).filter((r) => /^https?:/.test(r.url));
+}
+
 /** The search site wants us to slow down (not the same as "nothing found"). */
 export class SearchRefused extends Error {
   constructor() {
-    super('The search site refused because of too many searches; wait a moment and try again');
+    super('The search sites refused because of too many searches; wait a moment and try again');
   }
 }
 const SPACING_MS = process.env.VITEST ? 0 : 1300;
 const recent = new Map<string, { at: number; found: SearchResult[] }>();
 let line: Promise<unknown> = Promise.resolve();
 let lastAsked = 0;
+let refusedUntil = 0;
 
 async function duckduckgoNow(q: string, count: number): Promise<SearchResult[]> {
   const out: SearchResult[] = [];

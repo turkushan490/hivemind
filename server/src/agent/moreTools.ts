@@ -90,11 +90,16 @@ export async function publicUrl(raw: string, resolve: (h: string) => Promise<str
 /** Readable text of an HTML page: no scripts/styles, block tags as line breaks, entities decoded. */
 export function pageText(html: string): { title: string; text: string } {
   const title = (/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').replace(/\s+/g, ' ').trim();
-  const text = html
-    .replace(/<(script|style|noscript|svg|head)[\s\S]*?<\/\1>/gi, ' ')
+  // R239: the page itself, not its menus: 100 lines of "Main menu, Donate, Log in" came before the first word of a page.
+  const plain = html.replace(/<(script|style|noscript|svg|head|template)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<!--[\s\S]*?-->/g, ' ');
+  const main = /<main\b[^>]*>([\s\S]*)<\/main>/i.exec(plain)?.[1] ?? /<article\b[^>]*>([\s\S]*)<\/article>/i.exec(plain)?.[1];
+  const body = (main && main.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').length > 400 ? main : plain).replace(/<(nav|footer|aside|button|select)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<sup\b[^>]*class="[^"]*reference[\s\S]*?<\/sup>|<span\b[^>]*mw-editsection[\s\S]*?<\/span><\/span>|<li\b[^>]*interlanguage-link[\s\S]*?<\/li>/gi, '');
+  const text = body
     .replace(/<\/(p|div|li|h[1-6]|tr|section|article|header|footer|br)\s*>|<br\s*\/?>/gi, '\n')
+    // A ">" inside quotes does not end a tag (Wikipedia keeps half its page in such attributes).
+    .replace(/<\/?[a-z](?:[^>"']|"[^"]{0,60000}"|'[^']{0,60000}')*>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
+    .replace(/&nbsp;|&#160;/g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
@@ -104,6 +109,22 @@ export function pageText(html: string): { title: string; text: string } {
     .replace(/\n\s*\n+/g, '\n')
     .trim();
   return { title, text };
+}
+
+/** R239: the parts of a long page that hold the words looked for, the best ones first in page order (at most ~8,000 characters). */
+export function partsWith(text: string, find: string): string | undefined {
+  const words = [...new Set(find.toLowerCase().match(/[\p{L}\p{N}.]{2,}/gu) ?? [])];
+  if (!words.length) return undefined;
+  const size = 900;
+  const chunks: { at: number; text: string; score: number }[] = [];
+  for (let at = 0; at < text.length; at += size) {
+    const t = text.slice(at, at + size + 150);
+    const low = t.toLowerCase();
+    const score = words.filter((w) => low.includes(w)).length + (low.includes(find.toLowerCase()) ? words.length : 0);
+    if (score) chunks.push({ at, text: t, score });
+  }
+  const best = chunks.sort((a, b) => b.score - a.score || a.at - b.at).slice(0, 8).sort((a, b) => a.at - b.at);
+  return best.length ? best.map((c) => `[…] ${c.text.trim()}`).join('\n') : undefined;
 }
 
 export function moreTools(o: {
@@ -184,8 +205,8 @@ export function moreTools(o: {
     {
       def: fn(
         'fetch_page',
-        'Read a public web page (http/https): its title and text. Use it after search_web to read the best results. offset skips characters for long pages.',
-        { url: { type: 'string' }, offset: { type: 'number' } },
+        'Read a public web page (http/https): its title and text. Use it after search_web to read the best results. Long page: "find" = the words you look for ("release date", "price") gives only the parts around them; offset skips characters.',
+        { url: { type: 'string' }, find: { type: 'string' }, offset: { type: 'number' } },
         ['url'],
       ),
       label: (a) => `Reading ${String(a.url ?? '').replace(/^https?:\/\//, '').slice(0, 60)}`,
@@ -205,9 +226,17 @@ export function moreTools(o: {
           url = await publicUrl(r.url, o.resolve);
           r = await get(url, signal);
         }
+        // R239: "403" told the AI nothing; it tried the same site again and again.
+        if (r.status === 401 || r.status === 403 || r.status === 429) throw new Error(`${url.host} does not let programs read it (HTTP ${r.status}). Do not try this site again: read another site from the search results, or use what the search results themselves say.`);
+        if (r.status === 404 || r.status === 410) throw new Error(`This page does not exist (HTTP ${r.status}). Never guess an address: use one from the search results.`);
         if (r.status >= 400) throw new Error(`The page answered HTTP ${r.status}`);
         if (!/text|html|json|xml/i.test(r.type) && r.type) throw new Error(`Not a text page (${r.type})`);
         const { title, text } = /html/i.test(r.type) || /<html|<body/i.test(r.body) ? pageText(r.body) : { title: '', text: r.body };
+        const find = String(a.find ?? '').trim();
+        if (find && text.length > 6000) {
+          const parts = partsWith(text, find);
+          if (parts) return { text: `${title ? `# ${title}\n` : ''}${url.toString()}\n\nThe start:\n${text.slice(0, 1500)}\n\nThe parts about "${find}":\n${parts}`, link: url.toString() };
+        }
         const from = Math.max(0, Number(a.offset) || 0);
         const part = text.slice(from, from + 12_000);
         const more = text.length > from + 12_000 ? `\n… ${text.length - from - 12_000} more characters (offset ${from + 12_000})` : '';

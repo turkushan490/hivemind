@@ -13,13 +13,13 @@ describe('R225', () => {
     const raw = [
       '${main=a man}\n${main2=a cat}\n${main3=a dog}\n\n${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} pets ${main2} and says, <d>"hello little one"<d>',
       '${main} in <Picture 1> walks to ${main3} outside of <Picture 1> and picks it up. ${main} says, <d>come here<d>',
-      '${main=a man}\n${main2=a cat}\n${main3=a dog}\n${main} in <Picture 1> walks onto the street towards the beach with ${main3}.',
+      '${main=a man}\n${main2=a cat}\n${main3=a dog}\n${main} in <Picture 1> walks onto the street towards the beach holding the dog, near the edge of <Picture 1>',
     ].join('\n---\n');
     const t = tidyPrompt(raw, TRIPLE, ASK);
     expect(t.split('\n\n---\n\n')).toEqual([
-      '${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} pets ${main2}',
+      '${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} pets ${main2}.',
       '${main=a man}\n${main3=a dog}\n\n${main} in <Picture 1> walks to ${main3} outside of the picture and picks it up.',
-      '${main=a man}\n${main3=a dog}\n\n${main} in <Picture 1> walks onto the street towards the beach with ${main3}.',
+      '${main=a man}\n${main3=a dog}\n\n${main} in <Picture 1> walks onto the street towards the beach holding ${main3}, near the edge of the picture.',
     ]);
     expect(promptFaults(t, { rules: TRIPLE, asked: ASK })).toEqual([]);
   });
@@ -27,7 +27,7 @@ describe('R225', () => {
     expect(tidyPrompt('${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} [next action] and pets ${main2}.', SINGLE, ASK)).toMatch(/\$\{main\} pets \$\{main2\}\.$/);
   });
   it('words the user asks for stay, also without the exact words', () => {
-    const p = '${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> pets ${main2} in <Picture 2> and says, <d>Good cat<d>';
+    const p = '${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> pets ${main2} in <Picture 2> and says, <d>Where is the cat<d>';
     expect(tidyPrompt(p, SINGLE, 'a man pets a cat and talks to it')).toBe(p);
     expect(tidyPrompt(p, SINGLE, 'een man aait een kat en zegt iets liefs')).toBe(p);
   });

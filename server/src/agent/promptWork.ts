@@ -258,14 +258,26 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
     // <d>"Hello"<d>: the marks are the quotes.
     p = p.replace(/<d>\s*["“”]([^<"“”\n]*)["“”]\s*(<\/?d>)/g, '<d>$1$2');
     const seen = new Set<string>();
-    p = p.replace(/(\b(?:outside(?: of)?|out of|off|buiten)\s+)?(\s?\bin\s+)?<Picture (\d+)>/gi, (all: string, out: string | undefined, _in: string | undefined, n: string) => {
+    p = p.replace(/(\b(?:of|from|off|outside|beyond|near|into|leaves|leaving|enters|van|uit|buiten)\s+)?(\s?\bin\s+)?<Picture (\d+)>/gi, (all: string, out: string | undefined, _in: string | undefined, n: string) => {
       if (out) return `${out}the picture`;
       if (seen.has(n)) return '';
       seen.add(n);
       return all;
     });
+    const isDef = (l: string) => /^[ \t]*\$\{\s*[^}=\n]+=[^\n]*\}[ \t]*$/.test(l);
+    const spoken = (p.match(/<d>/g)?.length ?? 0) < (part.match(/<d>/g)?.length ?? 0);
+    const named: [RegExp, string][] = [];
+    // "picks up the dog" with ${main3=a dog}: that is ${main3} (only a plain name of one word, never inside spoken words).
+    for (const [, d] of defs) {
+      const m = /^\$\{\s*([^}=\n]+?)\s*=\s*(?:(?:an?|the|een|de|het)\s+)?([\p{L}]+)\s*\}$/iu.exec(d);
+      if (m) named.push([new RegExp(String.raw`(?<![\p{L}\d])(?:the|de|het)\s+${m[2]}(?![\p{L}\d'’-])`, 'giu'), `\${${m[1]}}`]);
+    }
+    const byName = (l: string) => l.split(/(<d>[^<]*<\/?d>)/).map((x, i) => (i % 2 ? x : named.reduce((t, [re, to]) => t.replace(re, () => to), x))).join('');
+    p = p.split('\n').map((l) => (isDef(l) ? l : byName(l))).join('\n').trim();
+    // What stood before the words that went, or a scene of several, ends as a sentence (a prompt that was stopped does not).
+    if ((spoken || parts.length > 1) && /[\p{L}\d}]$/u.test(p) && !isDef(p.split('\n').at(-1)!)) p += '.';
     if (parts.length > 1) {
-      const scene = p.split('\n').filter((l) => !/^[ \t]*\$\{\s*[^}=\n]+=[^\n]*\}[ \t]*$/.test(l)).join('\n').trim();
+      const scene = p.split('\n').filter((l) => !isDef(l)).join('\n').trim();
       const used = usedNames(scene);
       // The order of the definitions stays main, main2, main3.
       const own = [...defs].filter(([n]) => used.has(n)).map(([, d]) => d);

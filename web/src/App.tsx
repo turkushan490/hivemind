@@ -71,10 +71,13 @@ export function App() {
   }, []);
   const unlock = useUnlock();
   // Load once, then keep the lock state fresh (focus / tab-visible / every minute) so the browser and phone never show a stale lock.
+  // R225: again after every login: asked before it, the answer was "no", and the button stayed away for up to a minute.
   useEffect(() => {
+    if (!me) return;
     void loadUnlock();
     return startUnlockSync();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [me?.username]);
   const [pinAsk, setPinAsk] = useState(false);
   const allowed = (t: Tab) => t in TABS && (me?.role !== 'viewer' || VIEWER_TABS.includes(t));
   const tab: Tab = allowed(storedTab) ? storedTab : me?.role === 'admin' ? 'canvas' : 'use';
@@ -230,7 +233,7 @@ export function App() {
       {/* Every tab has the same full-width frame, so nothing jumps when you switch. */}
       {/* Phone: room for the bottom bar (its height + the safe area) under every page, so nothing sits under it. */}
       <div className={`hm-frame mx-auto max-w-none p-2 sm:p-4 ${phone ? 'hm-phone-page' : ''}`}>
-        <header className="hm-header mb-3 flex flex-nowrap items-center gap-2 sm:mb-4 sm:gap-3">
+        <header className="hm-header sticky top-0 z-30 mb-3 bg-[#0d1117] py-1 flex flex-nowrap items-center gap-2 sm:mb-4 sm:gap-3">
           <img src="/icon.svg" className="hm-logo h-7 w-7 shrink-0 sm:h-8 sm:w-8" alt="" />
           <h1 className="hm-brand shrink-0 text-lg font-semibold sm:text-xl">HiveMind</h1>
           {build &&
@@ -312,10 +315,11 @@ export function App() {
               )}
             </nav>
           )}
-          {unlock.allowed && (
+          {(unlock.allowed || me.role !== 'viewer') && (
+            // R225: always there and clearly visible, also while the state is still loading.
             // A small lock: one fixed width, so the menu never moves when it unlocks. On a phone too, large enough for a thumb.
             <button
-              className={`shrink-0 rounded-md text-center ${phone ? 'order-1 h-11 w-11 border border-[#30363d] text-lg' : 'w-8 py-1.5 text-sm'} ${unlock.unlocked ? 'bg-rose-500/20' : phone ? '' : 'opacity-40 hover:opacity-100'}`}
+              className={`shrink-0 rounded-md text-center ${phone ? 'order-1 h-11 w-11 border border-[#30363d] text-lg' : 'h-9 w-9 border text-base'} ${unlock.unlocked ? 'border-rose-500/50 bg-rose-500/20' : 'border-[#484f58] bg-[#21262d] hover:border-slate-400'}`}
               title={unlock.unlocked ? 'Unlocked: hidden memory (Memory → Hidden) and hidden workflows show. Click to lock.' : 'Unlock (PIN): show hidden memory and hidden workflows'}
               aria-label={unlock.unlocked ? 'Lock' : 'Unlock'}
               onClick={() => (unlock.unlocked ? void setUnlock(false).catch(() => {}) : setPinAsk(true))}

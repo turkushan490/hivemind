@@ -1,0 +1,34 @@
+// R225 (2026-12-27): a man, a cat and a dog in three scenes: characters defined where they do not play, words nobody asked
+// for, "${main} and pets", <Picture 1> twice.
+import { describe, expect, it } from 'vitest';
+import { promptFaults, tidyPrompt } from '../src/agent/promptWork.js';
+
+const SINGLE =
+  '## Format\n\n${main=[description]}\n${main2=[description]}\n\n${main} in <Picture 1> [action] ${main2} in <Picture 2>. ${main} [next action] and says, <d>[spoken words]<d>\n\n## Rules\n\n- Replace every [ ] with content from the user\'s request. Never output the brackets.\n- Use only what the user gives. Leave out any part they do not give.';
+const TRIPLE = `${SINGLE}\n- Write exactly three video prompts with a line containing only \`---\` between them.`;
+const ASK = 'main is a man walking to the cat, main pets it. the second scene is main goes to main 3 that is a dog that is outside of the picture and picks it up. the third one he walks onto the street towards the beach. main 2 is the cat';
+
+describe('R225', () => {
+  it('three scenes: each defines who plays in it, no words, one picture mark', () => {
+    const raw = [
+      '${main=a man}\n${main2=a cat}\n${main3=a dog}\n\n${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} pets ${main2} and says, <d>"hello little one"<d>',
+      '${main} in <Picture 1> walks to ${main3} outside of <Picture 1> and picks it up. ${main} says, <d>come here<d>',
+      '${main=a man}\n${main2=a cat}\n${main3=a dog}\n${main} in <Picture 1> walks onto the street towards the beach with ${main3}.',
+    ].join('\n---\n');
+    const t = tidyPrompt(raw, TRIPLE, ASK);
+    expect(t.split('\n\n---\n\n')).toEqual([
+      '${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} pets ${main2}',
+      '${main=a man}\n${main3=a dog}\n\n${main} in <Picture 1> walks to ${main3} outside of the picture and picks it up.',
+      '${main=a man}\n${main3=a dog}\n\n${main} in <Picture 1> walks onto the street towards the beach with ${main3}.',
+    ]);
+    expect(promptFaults(t, { rules: TRIPLE, asked: ASK })).toEqual([]);
+  });
+  it('the joining word of an empty place goes too', () => {
+    expect(tidyPrompt('${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} [next action] and pets ${main2}.', SINGLE, ASK)).toMatch(/\$\{main\} pets \$\{main2\}\.$/);
+  });
+  it('words the user asks for stay, also without the exact words', () => {
+    const p = '${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> pets ${main2} in <Picture 2> and says, <d>Good cat<d>';
+    expect(tidyPrompt(p, SINGLE, 'a man pets a cat and talks to it')).toBe(p);
+    expect(tidyPrompt(p, SINGLE, 'een man aait een kat en zegt iets liefs')).toBe(p);
+  });
+});

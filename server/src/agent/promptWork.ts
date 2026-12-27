@@ -132,6 +132,9 @@ export function writerSystem(o: { /** The number of prompts the message asks for
 - A \${name} is always a person, an animal or a thing that takes part, never an action, a place or a time. The format shows two as an example: define exactly the ones the user gives, one or five. "from picture 1" is not part of a description: it becomes <Picture 1> after the name in the scene, if the format has that mark.
 - Follow what happens in the order they say it: who does it, from where to where, next to whom, who says what to whom.
 - More than one prompt (when the format or the user asks for it): each one whole, with a line containing only --- between them.
+- Give each scene the user names its own prompt when there are several, with only the characters that take part in it. Write whole, correct sentences.
+- Nobody speaks unless the user has them speak or talk: a scene without words has no spoken line. Somebody who is outside the picture has no <Picture N>.
+- "main 1" is \${main}, "main 2" is \${main2}, "main 3" is \${main3}.
 - Read past typing and dictation mistakes.
 - Hard line: never sexual content involving minors.
 - Answer with the finished prompt only: no introduction, no explanation, no question, no code fence. Write it in the language of the prompt they are working on, or else of their message; spoken words stay in the language they gave.`,
@@ -187,7 +190,7 @@ const fillsBrackets = (rules: string) => /\b(?:no|never|without|replace|remove|f
 const FENCED = /^[ \t]*```[^\n]*\n([\s\S]*?)^[ \t]*```[ \t]*$/gm;
 
 /** Takes the wrapping off (a fence, "Here is your prompt:", thinking out loud, a closing remark) and writes the marks as the skill does. */
-export function tidyPrompt(answer: string, rules: string, asked = ''): string {
+export function tidyPrompt(answer: string, rules: string, asked = '', count?: number): string {
   // Cut off while it was still thinking: nothing of that is the prompt.
   let t = answer.replace(/\r\n?/g, '\n').replace(/<think>[\s\S]*$/i, '').trim();
   const blocks = [...t.matchAll(FENCED)].map((m) => m[1].trim()).filter(Boolean);
@@ -219,11 +222,58 @@ export function tidyPrompt(answer: string, rules: string, asked = ''): string {
   if (fillsBrackets(rules)) {
     const holders = new Set([...rules.matchAll(/\[([^\]\n]+)\]/g)].map((m) => m[1].trim().toLowerCase()));
     t = t.replace(/ ?\[([^\[\]\n]*)\]/g, (all: string, x: string) => {
-      if (!x.trim() || holders.has(x.trim().toLowerCase())) return '';
+      if (!x.trim() || holders.has(x.trim().toLowerCase())) return EMPTY;
       return asked.includes(all.trim()) ? all : (all.startsWith(' ') ? ' ' : '') + x.trim();
     });
   }
-  return t.replace(/\n{3,}/g, '\n\n').trim();
+  // "${main} [next action] and pets it": the joining word goes with the empty place.
+  t = t.replace(new RegExp(`${EMPTY}(?:\\s*,)?\\s+(?:and|en)\\b`, 'gi'), '').replaceAll(EMPTY, '');
+  return repairMarks(t.replace(/\n{3,}/g, '\n\n').trim(), rules, asked, count);
+}
+
+/** An empty place of the format, until the words that joined it to the next ("[next action] and pets it") are gone too. */
+const EMPTY = '\u0000';
+/** The message (or the prompt it works on) has somebody say something. */
+const SPEAKS = /<d>|["“”]|\b(?:say|says|said|saying|talk\w*|speak\w*|spoken|ask|asks|tell|tells|answer\w*|repl(?:y|ies)|shout\w*|whisper\w*|greet\w*|call(?:s|ing)? out|chat|chats|chatting|dialog(?:ue)?|conversation|discuss\w*|argu\w*|jok(?:e|es|ing)|sing(?:s|ing)?|scream\w*|yell\w*|voice|words?|zeg\w*|zegt|praat\w*|praten|spreek\w*|vra(?:ag|agt|gen)|vertel\w*|antwoord\w*|roep\w*|fluister\w*|gesprek)\b/i;
+const SAYS = String.raw`(?:says?|said|asks?|whispers?|shouts?|calls out|speaks|replies|adds|zegt|vraagt|roept|fluistert)`;
+
+/**
+ * R225: what code can put right for certain, instead of a rewrite by the AI. With several prompts a character belongs in
+ * the ones it plays in: a definition nobody uses goes, one that is missing is copied from another prompt. <Picture N>
+ * stands once. Words nobody asked for ("says, hello") go when the user has nobody speak and wants no made-up scenes.
+ */
+function repairMarks(answer: string, rules: string, asked: string, count?: number): string {
+  if (!DEFINES.test(rules)) return answer;
+  const want = count ?? promptsWanted(rules);
+  const parts = partsOf(answer, want);
+  const defs = new Map<string, string>();
+  for (const p of parts) for (const m of p.matchAll(/^[ \t]*\$\{\s*([^}=\n]+?)\s*=[^\n]*\}[ \t]*$/gm)) if (!defs.has(bareName(m[1]))) defs.set(bareName(m[1]), m[0].trim());
+  const fixed = parts.map((part) => {
+    let p = part;
+    if (asked.trim() && !SPEAKS.test(asked)) {
+      p = p
+        .replace(new RegExp(String.raw`(?:^|(?<=[.!?]\s))\$\{[^}=\n]+\}\s+(?:then\s+|dan\s+)?${SAYS}\b[^<.\n]{0,40}<d>[^<\n]*<\/?d>[ \t]*[.!?]?[ \t]*`, 'gim'), '')
+        .replace(new RegExp(String.raw`,?\s+(?:(?:and|then|while|en|dan|terwijl)\s+)*${SAYS}\b[^<.\n]{0,40}<d>[^<\n]*<\/?d>`, 'gi'), '');
+    }
+    // <d>"Hello"<d>: the marks are the quotes.
+    p = p.replace(/<d>\s*["“”]([^<"“”\n]*)["“”]\s*(<\/?d>)/g, '<d>$1$2');
+    const seen = new Set<string>();
+    p = p.replace(/(\b(?:outside(?: of)?|out of|off|buiten)\s+)?(\s?\bin\s+)?<Picture (\d+)>/gi, (all: string, out: string | undefined, _in: string | undefined, n: string) => {
+      if (out) return `${out}the picture`;
+      if (seen.has(n)) return '';
+      seen.add(n);
+      return all;
+    });
+    if (parts.length > 1) {
+      const scene = p.split('\n').filter((l) => !/^[ \t]*\$\{\s*[^}=\n]+=[^\n]*\}[ \t]*$/.test(l)).join('\n').trim();
+      const used = usedNames(scene);
+      // The order of the definitions stays main, main2, main3.
+      const own = [...defs].filter(([n]) => used.has(n)).map(([, d]) => d);
+      if (scene && own.length) p = `${own.join('\n')}\n\n${scene}`;
+    }
+    return p.replace(/[ \t]+([.,!?])/g, '$1').replace(/([^\n ])[ \t]{2,}/g, '$1 ').trim();
+  });
+  return fixed.join(parts.length > 1 ? '\n\n---\n\n' : '');
 }
 
 /** The name inside ${…} without what hangs on it: ${Main} and ${main's} are main. */

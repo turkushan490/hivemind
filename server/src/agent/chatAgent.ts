@@ -3836,7 +3836,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             } else if (c.type === 'note') yield { type: 'watch', level: 'info', note: c.text };
           }
           if (signal.aborted) throw new Error('Stopped');
-          const now = tidyPrompt(ThinkSplitter.strip(raw), rules, asked);
+          const now = tidyPrompt(ThinkSplitter.strip(raw), rules, asked, count);
           faults = promptFaults(now, { rules, asked, pictures: pictures.length, ...(count && { count }) });
           if (now && cutOff) faults.push('the end is missing: it was cut off');
           // R224: any text beats an empty answer (with one fault each the empty one stayed "the best").
@@ -3846,7 +3846,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
       } catch (e) {
         // R224: stopped or failed on the way: the best prompt so far is kept, in a closed block.
-        const kept = best?.text || tidyPrompt(ThinkSplitter.strip(raw), rules, asked);
+        const kept = best?.text || tidyPrompt(ThinkSplitter.strip(raw), rules, asked, count);
         answer = kept ? promptBlocksOf(kept, rules, count) : '';
         if (signal.aborted || !best) throw e;
         yield { type: 'watch', level: 'warn', note: `The next try failed (${(e as Error).message}): the prompt of the try before is kept` };

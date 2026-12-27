@@ -132,7 +132,7 @@ export function writerSystem(o: { /** The number of prompts the message asks for
 - A \${name} is always a person, an animal or a thing that takes part, never an action, a place or a time. The format shows two as an example: define exactly the ones the user gives, one or five. "from picture 1" is not part of a description: it becomes <Picture 1> after the name in the scene, if the format has that mark.
 - Follow what happens in the order they say it: who does it, from where to where, next to whom, who says what to whom.
 - More than one prompt (when the format or the user asks for it): each one whole, with a line containing only --- between them.
-- Give each scene the user names its own prompt when there are several, with only the characters that take part in it. Write whole, correct sentences. What somebody holds at the end of a scene is still with them in the next one.
+- Give each scene the user names its own prompt when there are several, with only the characters that take part in it: the first prompt tells only the first scene, the second only the second, never the whole story in one. Write whole, correct sentences. What somebody holds at the end of a scene is still with them in the next one.
 - Nobody speaks unless the user has them speak or talk: a scene without words has no spoken line. Somebody who is outside the picture has no <Picture N>.
 - "main 1" is \${main}, "main 2" is \${main2}, "main 3" is \${main3}.
 - Read past typing and dictation mistakes.
@@ -240,8 +240,18 @@ const SCENES = /\bmain\s*\d|\bscenes?\b|\bsc[eè]nes?\b/i;
 const SAYS = String.raw`(?:says?|said|asks?|whispers?|shouts?|calls out|speaks|replies|adds|zegt|vraagt|roept|fluistert)`;
 
 /** Several scenes without the --- between them: cut where the definitions start again, or one line per scene. */
-function scenesApart(parts: string[], want: number | undefined, isDef: (l: string) => boolean, rules: string): string[] {
-  if (!want || want < 2 || parts.length !== 1) return parts;
+function scenesApart(parts: string[], want: number | undefined, isDef: (l: string) => boolean, rules: string, byScene: boolean): string[] {
+  if (!want || want < 2) return parts;
+  const tell = (p: string) => p.split('\n').filter((l) => l.trim() && !isDef(l));
+  if (parts.length > want) {
+    // One too many that says the same as another.
+    const seen = new Set<string>();
+    const own = parts.filter((p) => !seen.has(tell(p).join(' ')) && seen.add(tell(p).join(' ')));
+    return own.length === want ? own : parts;
+  }
+  // The whole story in every prompt while the user tells it scene by scene: the first one, cut.
+  if (byScene && parts.length === want && parts.every((p) => tell(p).length === want)) return tell(parts[0]).map((x, i) => (i ? x : `${parts.flatMap((p) => p.split('\n').filter(isDef)).join('\n')}\n\n${x}`));
+  if (parts.length !== 1) return parts;
   const label = /^[\s*#_]*(?:scene|sc[eè]ne|prompt|video)\s*\d+[\s*_]*(?:[:.)–-][\s*_]*)?/i;
   const lines = parts[0].split('\n').map((l) => (/\b(?:scene|prompt|video)\s*\d/i.test(rules) ? l : l.replace(label, '')));
   const groups: string[][] = [[]];
@@ -255,7 +265,9 @@ function scenesApart(parts: string[], want: number | undefined, isDef: (l: strin
   }
   if (groups.length === want) return groups.map((g) => g.join('\n').trim());
   const scenes = lines.filter((l) => l.trim() && !isDef(l));
-  return groups.length === 1 && scenes.length === want ? scenes.map((x, i) => (i ? x : [...lines.filter(isDef), '', x].join('\n')).trim()) : parts;
+  const blocks = lines.join('\n').split(/\n\s*\n/).map((b) => b.split('\n').filter((l) => l.trim() && !isDef(l)).join('\n')).filter(Boolean);
+  const cut = scenes.length === want ? scenes : blocks;
+  return cut.length === want ? cut.map((x, i) => (i ? x : [...lines.filter(isDef), '', x].join('\n')).trim()) : parts;
 }
 
 /**
@@ -267,14 +279,27 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
   if (!DEFINES.test(rules)) return answer;
   const want = count ?? promptsWanted(rules);
   const DEF = /\$\{\s*([^{}=\n]+?)\s*=[^{}\n]*\}/g;
+  // Words nobody asked for go, also between plain quotes.
+  const mute = !!asked.trim() && !SPEAKS.test(asked);
+  const silent = (part: string) => {
+    if (!mute) return part;
+    let p = part;
+    p = p
+      .replace(new RegExp(String.raw`(?:^|(?<=[.!?]\s))\$\{[^}=\n]+\}\s+(?:then\s+|dan\s+)?${SAYS}\b[^<.\n]{0,40}<d>[^<\n]*<\/?d>[ \t]*[.!?]?[ \t]*`, 'gim'), '')
+      .replace(new RegExp(String.raw`,?\s+(?:(?:and|then|while|en|dan|terwijl)\s+)*${SAYS}\b[^<.\n]{0,40}<d>[^<\n]*<\/?d>`, 'gi'), '');
+    return p
+      .replace(new RegExp(String.raw`,?\s+(?:(?:and|then|while|en|dan|terwijl)\s+)*${SAYS}\b[^<.\n"“]{0,40}["“][^"”\n]*["”]`, 'gi'), '')
+      .replace(/(?<=[.!?])[ \t]*["“][^"”\n]*["”][.!?]?/g, '');
+  };
   // A line with nothing but definitions (one or more).
   const isDef = (l: string) => /\$\{[^{}=\n]+=/.test(l) && !/[\p{L}\p{N}<$]/u.test(l.replace(DEF, ''));
-  const parts = scenesApart(partsOf(answer, want), want, isDef, rules);
+  const parts = scenesApart(partsOf(answer, want).map(silent), want, isDef, rules, SCENES.test(asked));
   const defs = new Map<string, string>();
   for (const p of parts) for (const m of p.matchAll(DEF)) if (!defs.has(bareName(m[1]))) defs.set(bareName(m[1]), m[0].trim());
   // Which picture belongs to whom in the format: "${main2} in <Picture 2>".
   const owner = new Map([...rules.matchAll(/\$\{\s*([^{}=\n]+?)\s*\}\s+in\s+<Picture (\d+)>/g)].map((m) => [m[2], m[1]]));
   const ours = asked.trim() && SCENES.test(asked) ? picturesGiven(asked, rules) : null;
+  const given = picturesGiven(asked, rules);
   const fixed = parts.map((part) => {
     // Defined on top and once more inside the scene: there it is only the name.
     const onTop = new Set(part.split('\n').filter(isDef).flatMap((l) => [...l.matchAll(DEF)].map((m) => bareName(m[1]))));
@@ -284,11 +309,6 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
       .map((l) => (isDef(l) ? l.replace(DEF, (all: string, n: string) => (done.has(bareName(n)) ? '' : (done.add(bareName(n)), all))) : l.replace(DEF, (all: string, n: string) => (onTop.has(bareName(n)) ? `\${${n}}` : all))))
       .filter((l, i, a) => l.trim() || a.length < 2 || part.split('\n')[i].trim() === '')
       .join('\n');
-    if (asked.trim() && !SPEAKS.test(asked)) {
-      p = p
-        .replace(new RegExp(String.raw`(?:^|(?<=[.!?]\s))\$\{[^}=\n]+\}\s+(?:then\s+|dan\s+)?${SAYS}\b[^<.\n]{0,40}<d>[^<\n]*<\/?d>[ \t]*[.!?]?[ \t]*`, 'gim'), '')
-        .replace(new RegExp(String.raw`,?\s+(?:(?:and|then|while|en|dan|terwijl)\s+)*${SAYS}\b[^<.\n]{0,40}<d>[^<\n]*<\/?d>`, 'gi'), '');
-    }
     // <d>"Hello"<d>: the marks are the quotes.
     p = p.replace(/<d>\s*["“”]([^<"“”\n]*)["“”]\s*(<\/?d>)/g, '<d>$1$2');
     // "with ${main2} in <Picture 2> in <Picture 1>": the second one goes to the character it belongs to.
@@ -307,7 +327,7 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
       seen.add(n);
       return all;
     });
-    const spoken = (p.match(/<d>/g)?.length ?? 0) < (part.match(/<d>/g)?.length ?? 0);
+    const spoken = mute && /<d>/.test(answer);
     const named: [RegExp, string][] = [];
     // "picks up the dog" with ${main3=a dog}: that is ${main3} (only a plain name of one word, never inside spoken words).
     for (const [, d] of defs) {
@@ -323,7 +343,7 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
       let scene = p.split('\n').filter((l) => !isDef(l)).join('\n').trim().replace(DEF, (_all: string, n: string) => `\${${n}}`);
       // A picture shown in one scene is shown in every scene that character is in.
       for (const [n, who] of owner) {
-        if (scene.includes(`<Picture ${n}>`) || !answer.includes(`<Picture ${n}>`)) continue;
+        if (scene.includes(`<Picture ${n}>`) || !/<Picture \d/.test(answer) || !(answer.includes(`<Picture ${n}>`) || given.has(Number(n)))) continue;
         const at = scene.indexOf(`\${${who}}`) + who.length + 3;
         if (at > who.length + 2 && !/^[^.$]{0,30}\b(?:outside|buiten)\b/i.test(scene.slice(at))) scene = `${scene.slice(0, at)} in <Picture ${n}>${scene.slice(at)}`;
       }

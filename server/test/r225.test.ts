@@ -61,6 +61,18 @@ describe('R225', () => {
       expect(promptFaults(t, { rules: TRIPLE, asked: ASK })).toEqual([]);
     }
   });
+  it('the whole story in every prompt is cut into its scenes; plain quotes and a fourth prompt go', () => {
+    const defs = '${main=a man}\n${main2=a cat}\n${main3=a dog}\n\n';
+    const story = (v: string) => `${defs}\${main} in <Picture 1> ${v} to \${main2} and pets it. \${main} waits\n\n\${main} goes to \${main3} that is outside of the picture.\n\n\${main} walks to the beach with \${main3}.`;
+    const want = [
+      '${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> walks to ${main2} in <Picture 2> and pets it. ${main} waits.',
+      '${main=a man}\n${main3=a dog}\n\n${main} in <Picture 1> goes to ${main3} that is outside of the picture.',
+      '${main=a man}\n${main3=a dog}\n\n${main} in <Picture 1> walks to the beach with ${main3}.',
+    ];
+    expect(tidyPrompt(['walks', 'moves', 'goes'].map(story).join('\n---\n'), TRIPLE, ASK).split('\n\n---\n\n')).toEqual(want);
+    const four = [`${want[0]} "You are so soft."`, `${want[1]} "Come here."`, `${want[2]} "Let us go."`, `${want[2]} "Nice sand."`].join('\n---\n');
+    expect(tidyPrompt(four, TRIPLE, ASK).split('\n\n---\n\n')).toEqual(want);
+  });
   it('the joining word of an empty place goes too', () => {
     expect(tidyPrompt('${main=a man}\n${main2=a cat}\n\n${main} in <Picture 1> walks to ${main2} in <Picture 2>. ${main} [next action] and pets ${main2}.', SINGLE, ASK)).toMatch(/\$\{main\} pets \$\{main2\}\.$/);
   });

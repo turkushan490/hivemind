@@ -2,6 +2,7 @@
 // into this chat (same turn, so tools and history work), reads the answer while it is written and listens again.
 // Talk through the voice to stop it. The text stays in the chat underneath.
 import { useEffect, useRef, useState } from 'react';
+import { reportProblem } from '../../notify';
 import { speech, transcribe, useVoice } from '../../voice';
 import { audioContext, contextRunning, micErrorProblem, micSupport, MIN_RECORDING_BYTES, pickRecordType, recordingType, rmsOf, unlockAudio, VOICE_MESSAGE } from '../../voiceCore';
 import { TalkLoop, type TalkState } from './talkLoop';
@@ -36,6 +37,7 @@ export function TalkView({ onSend, answering, answer, onClose }: { onSend: (text
   sendRef.current = onSend;
   const loopRef = useRef<TalkLoop | null>(null);
   const startedRef = useRef(false);
+  const [noSound, setNoSound] = useState(false);
 
   const start = async () => {
     if (startedRef.current) return;
@@ -107,8 +109,24 @@ export function TalkView({ onSend, answering, answer, onClose }: { onSend: (text
     });
     loopRef.current = loop;
     let n = 0;
+    // R215: allowed, but not one sample of sound comes in (another app holds it, or the phone blocks the browser).
+    // Only until the first sound: a phone's noise filter also gives pure silence between two sentences.
+    let silentSince = Date.now();
+    let told = false;
+    let heardSound = false;
     const timer = setInterval(() => {
       loop.tick();
+      const now = Date.now();
+      if (rmsOf(buf) > 0.0002) heardSound = true;
+      if (loop.state === 'muted' || heardSound) {
+        silentSince = now;
+        if (told) setNoSound(false);
+        told = false;
+      } else if (!told && now - silentSince > 6000) {
+        told = true;
+        setNoSound(true);
+        reportProblem(`Microphone allowed but silent for 6 s (sound: ${ctx.state}, track: ${stream.getAudioTracks().map((t) => `${t.readyState}${t.muted ? ', muted' : ''}`).join() || 'none'}, ${navigator.userAgent})`);
+      }
       if (++n % 3 === 0) setLevel(Math.min(1, rmsOf(buf) * 8));
     }, 50);
     cleanup.current = () => {
@@ -152,16 +170,24 @@ export function TalkView({ onSend, answering, answer, onClose }: { onSend: (text
     <div className="fixed inset-0 z-50 flex flex-col items-center justify-between gap-4 bg-[#0d1117]/95 px-4 py-6 max-md:pb-[calc(var(--hm-bar)+1rem)] text-slate-100" role="dialog" aria-label="Conversation mode">
       <div className="w-full max-w-xl text-center text-xs text-slate-400">Conversation — speak, pause, and it answers out loud. Everything stays in this chat.</div>
       <div className="flex flex-col items-center gap-4">
-        <div
-          className={`flex h-36 w-36 items-center justify-center rounded-full border-4 transition-all ${state === 'speaking' ? 'border-indigo-400 bg-indigo-500/20' : state === 'hearing' ? 'border-emerald-400 bg-emerald-500/20' : state === 'thinking' || state === 'transcribing' ? 'hm-breathe border-amber-400 bg-amber-500/10' : muted ? 'border-slate-600 bg-slate-800' : 'border-slate-500 bg-[#161b22]'}`}
+        <button
+          type="button"
+          aria-label={state === 'hearing' ? 'Send what I said' : 'Talk'}
+          disabled={!!problem || needTap}
+          onClick={() => {
+            unlockAudio();
+            loopRef.current?.tap();
+          }}
+          className={`flex touch-manipulation h-36 w-36 items-center justify-center rounded-full border-4 transition-all ${state === 'speaking' ? 'border-indigo-400 bg-indigo-500/20' : state === 'hearing' ? 'border-emerald-400 bg-emerald-500/20' : state === 'thinking' || state === 'transcribing' ? 'hm-breathe border-amber-400 bg-amber-500/10' : muted ? 'border-slate-600 bg-slate-800' : 'border-slate-500 bg-[#161b22]'}`}
           style={{ boxShadow: state === 'hearing' || state === 'listening' ? `0 0 0 ${Math.round(level * 24)}px rgba(52,211,153,0.25)` : undefined }}
-          aria-hidden
         >
-          <span className="text-4xl">{state === 'speaking' ? '🔊' : state === 'thinking' || state === 'transcribing' ? '…' : muted ? '🔇' : '🎙'}</span>
-        </div>
+          <span className="text-4xl" aria-hidden>{state === 'speaking' ? '🔊' : state === 'thinking' || state === 'transcribing' ? '…' : muted ? '🔇' : '🎙'}</span>
+        </button>
         <div className="text-lg font-medium" aria-live="polite">
           {problem ? 'Can’t listen' : needTap ? 'Tap to start' : LABEL[state]}
         </div>
+        {!problem && !needTap && (state === 'listening' || state === 'hearing') && <div className="text-center text-sm text-slate-400">{state === 'hearing' ? 'Pause, or tap the circle to send.' : 'Just talk, or tap the circle first.'}</div>}
+        {noSound && !problem && <div className="max-w-md text-center text-sm text-amber-300">No sound has come in from this microphone yet. If you are talking: close other apps that use it (a call, a recorder), check that your phone lets this browser use the microphone, then end and open this again.</div>}
         {problem && <div className="max-w-md text-center text-sm text-amber-300">{problem}</div>}
         {needTap && (
           <button

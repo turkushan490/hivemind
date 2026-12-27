@@ -40,6 +40,8 @@ export class TalkLoop {
   private bargeSince: number | null = null;
   private sentAt = 0;
   private wasAnswering = false;
+  /** R215: started with a tap: only the next tap (or the longest time) ends it, not a pause. */
+  private tappedAt: number | null = null;
 
   constructor(private d: TalkDeps) {}
 
@@ -63,7 +65,9 @@ export class TalkLoop {
         return;
       }
       case 'hearing': {
-        if (this.detect(level, now, 'hearing') === 'finish') void this.finish();
+        if (this.tappedAt !== null) {
+          if (now - this.tappedAt > MAX_SPEECH_MS) void this.finish();
+        } else if (this.detect(level, now, 'hearing') === 'finish') void this.finish();
         return;
       }
       case 'thinking': {
@@ -96,7 +100,18 @@ export class TalkLoop {
     }
   }
 
+  /** R215: talk by hand, for a microphone too quiet to notice: tap to start, tap again to send. */
+  tap() {
+    if (this.state === 'hearing') return void this.finish();
+    if (this.state !== 'listening' && this.state !== 'speaking') return;
+    if (this.state === 'speaking') this.d.stopSpeaking();
+    this.tappedAt = this.d.now();
+    this.d.startRecording();
+    this.set('hearing');
+  }
+
   private async finish() {
+    this.tappedAt = null;
     this.set('transcribing');
     let text = '';
     try {
@@ -117,6 +132,7 @@ export class TalkLoop {
   /** Mute: the microphone is not listened to (the voice goes on); unmute listens again. */
   mute(on: boolean) {
     if (this.state === 'ended') return;
+    this.tappedAt = null;
     if (on) {
       if (this.state === 'hearing') void this.d.stopRecording().catch(() => null);
       this.set('muted');

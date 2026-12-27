@@ -161,6 +161,20 @@ describe('read along: the read_aloud event and joining', () => {
 });
 
 describe('conversation loop with a fake mic and player', () => {
+  it('R215: tapping starts and sends, also when the microphone is too quiet to notice', async () => {
+    const { s, loop } = rig();
+    loop.tap();
+    expect(loop.state).toBe('hearing');
+    for (let i = 0; i < 60; i++) {
+      s.now += 50;
+      loop.tick();
+    }
+    expect(loop.state).toBe('hearing');
+    loop.tap();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(s.sent).toEqual(['what is the weather']);
+  });
+
   function rig() {
     const s = { level: 0, now: 0, speaking: false, answering: false, recording: false, sent: [] as string[], states: [] as TalkState[], stops: 0, text: 'what is the weather' };
     const loop = new TalkLoop({

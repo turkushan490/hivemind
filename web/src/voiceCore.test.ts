@@ -118,6 +118,24 @@ describe('listening for a pause', () => {
     expect(await contextRunning(null)).toBe(false);
   });
 
+  it('R215: a quiet microphone starts too, steady room noise does not, and a pause in noise still ends it', () => {
+    const run = (noise: number, voice: number) => {
+      const step = talkDetector({ silenceMs: 1000, maxMs: 45_000 });
+      let mode = 'listening';
+      const got: string[] = [];
+      for (let t = 0; t < 14_000; t += 50) {
+        const act = step(t >= 8000 && t < 10_000 ? voice : noise, t, mode);
+        if (act === 'start') mode = 'hearing';
+        if (act === 'finish') mode = 'listening';
+        if (act) got.push(`${act}@${Math.round(t / 1000)}`);
+      }
+      return got;
+    };
+    expect(run(0.001, 0.012)).toEqual(['start@8', 'finish@11']);
+    expect(run(0.015, 0.12)).toEqual(['start@8', 'finish@11']);
+    expect(run(0.003, 0.003)).toEqual([]);
+  });
+
   it('talk starts a question, a pause ends it, the longest question ends it too', () => {
     const step = talkDetector({ silenceMs: 1000, maxMs: 5000 });
     expect(step(0.2, 0, 'listening')).toBeNull();

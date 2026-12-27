@@ -149,13 +149,29 @@ export function talkPress(state: { recording: boolean; latched: boolean }, kind:
  */
 export function talkDetector(o: { silenceMs: number; maxMs: number; startMs?: number; loud?: number; barge?: number }) {
   const startMs = o.startMs ?? 180;
-  const loudAt = o.loud ?? 0.025;
+  // R215: one fixed loudness did not fit every phone (a quiet microphone never started a question). The room's own level
+  // is followed, and speech is what stands out above it.
+  let floor = 0.008;
+  let last: number | null = null;
+  const loudAt = (rms: number, now: number, mode: string) => {
+    if (o.loud !== undefined) return o.loud;
+    const at = Math.min(0.06, Math.max(0.006, floor * 2.5));
+    const dt = last === null ? 0 : Math.min(1, Math.max(0, now - last) / 1000);
+    last = now;
+    // Pure zeros are a microphone that is not running, not a quiet room. The voice itself is no room noise either.
+    if (rms > 0 && mode !== 'speaking') {
+      if (rms < floor) floor += (rms - floor) * Math.min(1, dt * 4);
+      else if (rms <= at) floor += (rms - floor) * Math.min(1, dt / 3);
+      else floor *= 1 + 0.12 * dt;
+    }
+    return at;
+  };
   const bargeAt = o.barge ?? 0.08;
   let loudSince: number | null = null;
   let quietSince: number | null = null;
   let startedAt: number | null = null;
   return (rms: number, now: number, mode: string): 'start' | 'finish' | 'barge' | null => {
-    const loud = rms > loudAt;
+    const loud = rms > loudAt(rms, now, mode);
     if (mode === 'speaking') return rms > bargeAt ? 'barge' : null;
     if (mode === 'listening') {
       if (!loud) {

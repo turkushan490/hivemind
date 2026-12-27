@@ -24,6 +24,7 @@ import { runSculta, scriptHint, scultaBin, type ScultaPart } from '../services/m
 import { SCRIPT_UNIT_MM, stlBounds, stlToMm } from '../services/stlUnits.js';
 import { BLOCKS_GUIDE, BLOCKS_OFFER, blocksJson, blocksPathOf, blocksToScript, consumedHelpers, hasBlocks, prefixHelpers, SCULTA_SHORT, type Blocks } from './blocks3d.js';
 import type { AgentTool } from './chatAgent.js';
+import { type Round3d, scriptChange, type Verdict3d } from './lessons3d.js';
 import { floatLines, modelPieces, separateIn } from './pieces3d.js';
 import { about3d, hideHelpers, isHollow, noHoles, sizedObject, withoutShell } from './talk3d.js';
 import { checkSizes, measureLabel, measurementsBlock, measurementsOf, sizeReport, type Measure } from './measurements.js';
@@ -447,7 +448,7 @@ export const MAX_MARK_FIXES = 2;
 export const MAX_FLOAT_FIXES = 2;
 
 /** R158: what make_3d_model made this turn (the answer must never say it could not be made). */
-export type Model3dAgentTool = AgentTool & { /** R211: the faults the closing check found on the version that stands. */ found(list: readonly string[]): void; /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
+export type Model3dAgentTool = AgentTool & { /** R211: the faults the closing check found on the version that stands. */ found(list: readonly string[]): void; /** R216: every try of this turn, with what it changed and what came of it. */ rounds(): Round3d[]; /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
 
 /** Phrases about how a preview is drawn, not about the shape ("the top view", "scale indicators"). */
 const VIEW_PHRASES = /\b(?:(?:front|side|top|back|bottom|3d|iso(?:metric)?)\s+views?|scale\s+(?:indicators?|references?|bars?|lines?|markers?)|reference\s+objects?|rulers?)\b/gi;
@@ -464,6 +465,8 @@ export function mainSize(r: { size: readonly number[]; parts: readonly { name: s
 }
 
 /** A script without its comments and spaces: two of the same make the same model (R172: "# separate: lid" counts). */
+/** R216: built with the helpers for living things. */
+const FIGURE_SCRIPT = /\b(?:creature|animal|chibi|skin|eyes|teeth|claws)\s*\(/;
 const scriptKey = (s: string) => s.replace(/#(?!\s*separate\s*:)[^\n]*/gi, '').replace(/\s+/g, '');
 
 /**
@@ -520,6 +523,13 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   let keptScript = '';
   /** R208: the faults the viewer named on the version that stands. */
   let shapeFaults: { name: string; version: number; list: string[] } | undefined;
+  /** R216: every try, for the lessons. `base` = the script a try is compared with (the last one that was kept). */
+  const rounds: Round3d[] = [];
+  let base = '';
+  let lastMisses = 0;
+  const round = (name: string, script: string, verdict: Verdict3d, result: string) => {
+    rounds.push({ name, figure: FIGURE_SCRIPT.test(script), changed: scriptChange(base, script), verdict, result: result.replace(/\s+/g, ' ').slice(0, 700) });
+  };
   const blender = blenderAvailable();
   const exampleNames = blender ? blenderExamples().map((e) => e.name) : [];
   /** R199: what the references show, listed once per turn. */
@@ -537,6 +547,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   const blockFail = (problems: string) => {
     fails++;
     if (made.length) failedAfter = true;
+    rounds.push({ name: 'model', changed: 'blocks (parts, holes, cuts)', verdict: 'error', result: problems.replace(/\s+/g, ' ').slice(0, 500) });
     errors.push(`blocks: ${problems.split('\n')[0].replace(/^- /, '').slice(0, 200)}`);
     if (fails >= MAX_3D_FAILS) {
       stopped = made.length
@@ -557,6 +568,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   const RANGE = { type: 'array', items: { type: 'number' }, description: '[start, end] in mm' };
   return {
     made: () => made.slice(),
+    rounds: () => rounds.slice(),
     failedAfter: () => failedAfter,
     tried: () => ran,
     same: () => same,
@@ -565,6 +577,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
     spent: () => spent,
     found: (list) => {
       const last = made[made.length - 1];
+      const r = rounds.at(-1);
+      if (r) r.result = `${r.result}; looked at from every side: ${list.length ? list.join('; ') : 'nothing wrong'}`.slice(0, 1200);
       if (last && list.length) shapeFaults = { ...last, list: list.slice(0, 8) };
     },
     def: {
@@ -794,6 +808,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         }
         fails++;
         const at = r.line ? script.split('\n')[r.line - 1] : undefined;
+        round(slug, script, 'error', `error${at !== undefined ? ` at "${at.trim().slice(0, 200)}"` : ''}: ${r.error}`);
         errors.push(`${r.line ? `line ${r.line}: ` : ''}${r.error.replace(/^line \d+:\s*/i, '')}`);
         const limit = failLimit();
         if (fails >= limit) {
@@ -842,6 +857,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       }
       // R161: the same script again is no new version, and a version with a wrong size never replaces one with the right size.
       const lastV = before[before.length - 1];
+      if (lastV && !base) base = readText(lastV.script);
       if (lastV && !o.marks && scriptKey(readText(lastV.script)) === scriptKey(script)) {
         same = true;
         return { text: `Nothing changed: this script is the same as ${slug} version ${lastV.version}, so no new version was saved (the user still gets its card). If version ${lastV.version} already is what the user asked, stop and say so in one sentence. If not, change the script.`, failed: true };
@@ -902,8 +918,10 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const worse = comparable && (kind === 'iou' ? score < best!.score - 0.005 : score < best!.score);
       const better = !best || !comparable || (kind === 'iou' ? score > best.score + 0.005 : score > best.score);
       const scoreText = (k: 'iou' | 'faults', v: number) => (k === 'iou' ? `outline overlap ${v.toFixed(3)}` : `${-v} fault${v === -1 ? '' : 's'} named`);
+      const measured = kind ? `${scoreText(kind, score)}${best && best.kind === kind ? `, the best before was ${scoreText(kind, best.score)}` : ''}${lookLines.length ? `; seen: ${lookLines.join(' | ')}` : ''}` : '';
       if (figure && worse && !o.marks) {
         noGain++;
+        round(slug, script, 'worse', `thrown back: ${measured}`);
         return {
           text: [
             `Not kept: this one measures worse than ${slug} version ${best!.version}, which stays (${scoreText(kind!, score)} against ${scoreText(kind!, best!.score)}). Nothing was saved.`,
@@ -926,6 +944,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const off = checkSizes(o.measures ?? [], mainSize(r, [...separate, ...separateIn(script)]).map((x) => x * toMm) as [number, number, number]).checks.filter((c) => !c.ok);
       if (off.length && rightSize && !o.marks) {
         failedAfter = true;
+        round(slug, script, 'worse', `thrown back, wrong size: ${off.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`).join('; ')}`);
         return { text: `Not kept: this one has a wrong size (${off.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`).join('; ')}). ${slug} version ${rightSize} has the right sizes and stands: show that one and stop.`, failed: true };
       }
       // Saved like every chat file (locked/unlocked, sharing, trash, size): one folder per version, the old one stays.
@@ -959,6 +978,9 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const scriptPath = save(`${slug}.${blender ? 'py' : 'sculta'}`, script);
       // R160: the blocks next to the script, so a later change edits one number.
       if (blocks) save(`${slug}.blocks.json`, blocksJson(blocks));
+      const verdict: Verdict3d = rounds.at(-1)?.verdict === 'error' ? 'fixed' : figure && kind && best ? (better ? 'better' : 'same') : made.length || lastV ? 'same' : 'first';
+      round(slug, script, verdict, measured || 'made');
+      base = script;
       made.push({ name: slug, version });
       keptScript = blender ? script : '';
       if (figure && kind && better) best = { version, score, kind };
@@ -969,6 +991,13 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const measures = o.measures ?? [];
       const sized = checkSizes(measures, mainSize(r, [...separate, ...separateIn(script)]).map((x) => x * perUnit) as [number, number, number]);
       const misses = sized.checks.filter((c) => !c.ok);
+      const now3d = rounds.at(-1)!;
+      if (misses.length) now3d.result += `; wrong size: ${misses.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`).join('; ')}`;
+      else if (lastMisses && now3d.verdict === 'same') {
+        now3d.verdict = 'better';
+        now3d.result += '; the asked sizes are right now';
+      }
+      lastMisses = misses.length;
       const allRight = sized.checks.length >= 2 && !misses.length;
       if (sized.checks.length && !misses.length) rightSize = version;
       let sizeNote = '';
@@ -1002,6 +1031,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         try {
           const said = await o.lookAt(o.photo ? [r.preview, o.photo] : [r.preview], lookQuestion(want, !!o.photo, partNames), signal);
           looked = said.replace(/\s+/g, ' ').trim().slice(0, 400) || undefined;
+          if (looked) now3d.result += `; seen: ${looked}`;
         } catch (e) {
           if (signal.aborted) throw e;
         }

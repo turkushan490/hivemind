@@ -3,6 +3,7 @@
 // Two spaces: "locked" (safe for work) and "unlocked". The unlocked space lives in its own folder, outside every other
 // memory root, so nothing else (bots, workflows, the normal memory API) can reach it. A locked chat sees only the
 // locked memories; an unlocked chat sees both.
+import { LESSONS_FILE } from '../agent/lessons3d.js';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../config.js';
@@ -82,7 +83,8 @@ function rebuildIndex(userId: string, space: ChatMemorySpace) {
 /** Save a fact (same name = update it). */
 export function saveFact(userId: string, space: ChatMemorySpace, f: { name: string; description?: string; body: string; file?: string }): ChatMemoryFact {
   const name = f.name.replace(/\s+/g, ' ').trim().slice(0, 100);
-  const body = f.body.trim().slice(0, 4000);
+  // The 3D lessons are a list of up to 60 lines, not one fact: cut at 4000 it would forget the newest.
+  const body = f.body.trim().slice(0, f.file === LESSONS_FILE ? 40_000 : 4000);
   if (!name || !body) throw err(400, 'A memory needs a name and the fact itself');
   const file = f.file ? checkFile(f.file) : `${slugOf(name)}.md`;
   writeFileSync(join(root(userId, space), file), render({ name, description: (f.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 200), body }));

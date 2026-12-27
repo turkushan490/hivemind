@@ -5,6 +5,7 @@ import { logError } from '../errors.js';
 // hidden memory and hidden files — exactly like a hidden workflow's run.
 import { redactTools } from './vaultTools.js';
 import { readdirSync } from 'node:fs';
+import { LESSONS_ABOUT, LESSONS_FILE, LESSONS_NAME, lessonsBody, parseLessons } from './lessons3d.js';
 import { addCaught, forgetFact, knownLines, memoryIndex, readableSpaces, readFact, saveFact } from '../services/chatMemory.js';
 import { readArchived, searchArchive } from '../services/chatArchive.js';
 import { indexMemory, memorySearchSettings, recallMemories, type Embedder } from '../services/memoryRecall.js';
@@ -899,6 +900,15 @@ const chatMemory: NonNullable<ChatAgentDeps['chatMemory']> = {
   forget: (ownerId, lock, file) => readableSpaces(lock).some((s) => forgetFact(ownerId, s, file)),
   // R48: facts code caught this turn, saved in the chat's own space (deduplicated against all it can see).
   catch: (ownerId, lock, caught) => addCaught(ownerId, lock, caught, knownLines(ownerId, lock)),
+  // R216: what it learned from its own 3D models. A locked chat never sees what an unlocked one learned.
+  lessons: {
+    own: (ownerId, lock) => parseLessons(readFact(ownerId, lock, LESSONS_FILE)?.body ?? ''),
+    all: (ownerId, lock) => readableSpaces(lock).flatMap((s) => parseLessons(readFact(ownerId, s, LESSONS_FILE)?.body ?? '')),
+    save: (ownerId, lock, list) => {
+      if (list.length) saveFact(ownerId, lock, { name: LESSONS_NAME, description: LESSONS_ABOUT, body: lessonsBody(list), file: LESSONS_FILE });
+      else forgetFact(ownerId, lock, LESSONS_FILE);
+    },
+  },
 };
 
 export function defaultChatDeps(): ChatAgentDeps {

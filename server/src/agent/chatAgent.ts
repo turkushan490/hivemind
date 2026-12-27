@@ -74,6 +74,7 @@ import type { OutlineSide } from '../services/outline3d.js';
 import { blenderAvailable } from '../services/blender.js';
 import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, SHAPE_FAULTS, shapeLeft, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
 import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint, promisesPictures, refusalProblem, secondWish, turnNotePictures, verdictClash, withoutClaims } from './talkPictures.js';
+import { type Lesson3d, learnPrompt, LESSONS_FILE, lessonsNote, mergeLessons, pickLessons, readLearned, worthLearning } from './lessons3d.js';
 import { about3d, asksFile3d, asksOnly, astray3d, buildsApp, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
 import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/blender.js';
@@ -371,6 +372,8 @@ export interface ChatAgentDeps {
     forget(ownerId: string, lock: 'locked' | 'unlocked', file: string): boolean;
     /** R48: add the facts code caught this turn (deduplicated, dated); returns what was really added. */
     catch?(ownerId: string, lock: 'locked' | 'unlocked', caught: Caught[]): (Caught & { file: string })[];
+    /** R216: the 3D lessons: this space's own list, all it may read, and saving the own list. */
+    lessons?: { own(ownerId: string, lock: 'locked' | 'unlocked'): Lesson3d[]; all(ownerId: string, lock: 'locked' | 'unlocked'): Lesson3d[]; save(ownerId: string, lock: 'locked' | 'unlocked', list: Lesson3d[]): void };
   };
   /** Archived chats (Archive chats): search the summaries then the full text, and read one whole. */
   chatArchive?: {
@@ -5597,6 +5600,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
     }
     let checks3d = 0;
+    const known3d = with3d ? (deps.chatMemory?.lessons?.all(ownerId, lock) ?? []) : [];
     let nudged3d = 0;
     let fixed3d = 0;
     let shaped3d = 0;
@@ -5776,6 +5780,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           wishNote(wishGuard.wishes) +
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
           (with3d ? model3dNote(chat.id, { measures: measures3d, pictureWay: withMesh3d }) : '') +
+          (with3d ? lessonsNote(pickLessons(known3d, workText)) : '') +
           (withMesh3d ? mesh3dNote(chat.id) : '') +
           (with3d ? referencesNote(shownRefs, tickedRefs, withMesh3d) : '') +
           (marks ? (with3d ? marksBlock(marks, workText) : '\n\nThe user painted marks on a 3D model, but the 3D tool is not available here: say so plainly and describe the change in words.') : '') +
@@ -7830,6 +7835,24 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (wrote) {
         askedUser = { question: wrote.question, buttons: await nameVagueModels(wrote.options) };
         yield { type: 'ask', question: '', buttons: askedUser.buttons };
+      }
+    }
+    // R216: what these tries showed becomes a lesson for the next model (the same AI, straight away, while it is loaded).
+    const tries3d = t3d?.rounds() ?? [];
+    const store3d = deps.chatMemory?.lessons;
+    const change3d = !!card3d && !newObject3d(workText);
+    if (store3d && !signal.aborted && worthLearning(tries3d, change3d)) {
+      yield { type: 'status', text: 'Writing down what I learned from this 3D model' };
+      try {
+        const known = known3d.slice(0, 80);
+        const said = await collect(deps, ownerId, model, { model, think: false, temperature: 0.1, maxTokens: 900, messages: [{ role: 'user', content: learnPrompt({ request: workText, userAskedChange: change3d, rounds: tries3d, known }) }] }, AbortSignal.any([signal, AbortSignal.timeout(90_000)]));
+        const learned = readLearned(ThinkSplitter.strip(said), tries3d, known, change3d);
+        // Read again: another chat may have learned something in the meantime.
+        const now = mergeLessons(store3d.own(ownerId, lock), learned);
+        if (learned.fresh.length || learned.held.length || learned.wrong.length) store3d.save(ownerId, lock, now.list);
+        for (const l of now.added) yield { type: 'tool', name: `Saved to memory: 3D lesson — ${l.text.length > 110 ? `${l.text.slice(0, 109)}…` : l.text}`, status: 'done', detail: LESSONS_FILE, link: `/?tab=memory&chatmem=${lock}&fact=${LESSONS_FILE}` };
+      } catch {
+        /* no lesson this time: the model itself is made */
       }
     }
     yield {

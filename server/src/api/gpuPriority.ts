@@ -17,7 +17,8 @@ export function startGpuPriority() {
   setGpuPrioritySource(gpuPriorityFromSettings);
   // R188b: the voice engine (Whisper / speech) is conversation while talking and gives its memory back when idle.
   setVoiceRelease(async (bytes) => (await import('../services/voiceTraining.js')).releaseVoiceGpu(bytes));
-  setGpuDecisionSink((text) => void import('../errors.js').then(({ logError }) => logError({ source: 'provider', message: `GPU priority: ${text}` })).catch(() => {}));
+  // R219: a move, unload or pause is normal work (a notice); a text that says something failed stays a problem.
+  setGpuDecisionSink((text) => void import('../errors.js').then(({ logError }) => logError({ source: 'provider', level: /fail|could not|error/i.test(text) ? 'problem' : 'notice', message: `GPU priority: ${text}` })).catch(() => {}));
   onQueueJump((went, held) => {
     // Only a conversation going ahead is worth a line; other priority order is the normal queue.
     if (went.priority > CLASS_PRIORITY.conversation) return;

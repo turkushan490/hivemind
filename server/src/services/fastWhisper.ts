@@ -146,7 +146,7 @@ export async function fastWhisperTranscribe(audio: Buffer, modelId: string, lang
     appendLog('voice', line);
     // The GPU was meant to be used but failed: a Problem, so a missing CUDA library doesn't stay a silent slowdown.
     if (r.note) logError({ source: 'voice', message: `Fast speech to text: ${r.note}`, detail: line });
-    else if (warm && totalMs > 10_000) logError({ source: 'voice', message: `Speech to text was slow: ${(totalMs / 1000).toFixed(1)} s`, detail: `${line}. A busy CPU or GPU, or a big model on the CPU, slows it down; a smaller model is faster.` });
+    else if (warm && totalMs > 10_000) logError({ source: 'voice', level: 'notice', message: `Speech to text was slow: ${(totalMs / 1000).toFixed(1)} s`, detail: `${line}. A busy CPU or GPU, or a big model on the CPU, slows it down; a smaller model is faster.` });
     return r.text.replace(/\s+/g, ' ').trim();
   } finally {
     rmSync(file, { force: true });

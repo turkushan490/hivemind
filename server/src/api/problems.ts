@@ -5,16 +5,22 @@ import { authenticate, requireUser } from './auth.js';
 
 /** Admins see every problem; users see their own plus server-wide ones. */
 const scope = (admin: boolean) => (admin ? '1 = 1' : '(user_id = ? OR user_id IS NULL)');
+/** R219: ?level=problem | notice narrows a list or a clear; anything else = both. */
+const levelOf = (q: unknown) => {
+  const l = String((q as { level?: string } | undefined)?.level ?? '');
+  return l === 'problem' || l === 'notice' ? l : undefined;
+};
 
 export function problemRoutes(app: FastifyInstance) {
-  /** ?archived=1: the Archived view (R57); otherwise the problems not archived. */
+  /** ?archived=1: the Archived view (R57); otherwise the problems not archived. R219: ?level=problem|notice. */
   app.get('/api/problems', { preHandler: requireUser }, async (req) => {
     const admin = req.user!.role === 'admin';
     const args = admin ? [] : [req.user!.id];
     const archived = ['1', 'true'].includes(String((req.query as { archived?: string }).archived ?? '')) ? 1 : 0;
+    const level = levelOf(req.query);
     return db
       .prepare(
-        `SELECT id, at, source, message, detail, run_id AS runId, seen, archived FROM error_log WHERE archived = ${archived} AND ${scope(admin)} ORDER BY id DESC LIMIT 200`,
+        `SELECT id, at, source, level, message, detail, run_id AS runId, seen, archived FROM error_log WHERE archived = ${archived} AND ${scope(admin)}${level ? ` AND level = '${level}'` : ''} ORDER BY id DESC LIMIT 200`,
       )
       .all(...args)
       .map((r: any) => ({ ...r, seen: !!r.seen, archived: !!r.archived }));
@@ -49,10 +55,11 @@ export function problemRoutes(app: FastifyInstance) {
     return { changed: Number(db.prepare(sql).run(...args).changes) };
   });
 
+  /** R219: only real problems raise the badge; a notice never does. */
   app.get('/api/problems/unseen', { preHandler: requireUser }, async (req) => {
     const admin = req.user!.role === 'admin';
     const row = db
-      .prepare(`SELECT COUNT(*) AS n FROM error_log WHERE seen = 0 AND archived = 0 AND ${scope(admin)}`)
+      .prepare(`SELECT COUNT(*) AS n FROM error_log WHERE seen = 0 AND archived = 0 AND level = 'problem' AND ${scope(admin)}`)
       .get(...(admin ? [] : [req.user!.id])) as { n: number };
     return { unseen: row.n };
   });
@@ -63,10 +70,12 @@ export function problemRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
+  /** Clears the log (archived ones too). R219: ?level=problem|notice clears only those; returns how many went. */
   app.delete('/api/problems', { preHandler: requireUser }, async (req) => {
     const admin = req.user!.role === 'admin';
-    db.prepare(`DELETE FROM error_log WHERE ${admin ? '1 = 1' : 'user_id = ?'}`).run(...(admin ? [] : [req.user!.id]));
-    return { ok: true };
+    const level = levelOf(req.query);
+    const r = db.prepare(`DELETE FROM error_log WHERE ${admin ? '1 = 1' : 'user_id = ?'}${level ? ` AND level = '${level}'` : ''}`).run(...(admin ? [] : [req.user!.id]));
+    return { ok: true, changed: Number(r.changes) };
   });
 
   // The web page reports its own crashes here (also before login, so the login page can't fail silently).
@@ -81,9 +90,10 @@ export function problemRoutes(app: FastifyInstance) {
     if (mine.length >= 30) return reply.code(429).send({ error: 'Too many reports' });
     mine.push(now);
     recent.set(who, mine);
-    const body = (req.body ?? {}) as { message?: string; detail?: string };
+    const body = (req.body ?? {}) as { message?: string; detail?: string; level?: string };
     if (!body.message) return reply.code(400).send({ error: 'message required' });
-    const id = logError({ source: 'web', message: String(body.message).slice(0, 2000), detail: body.detail ? String(body.detail).slice(0, 20_000) : undefined, userId: user?.id });
+    // R219: the page says 'notice' only for its own normal events (it reloaded itself after an update).
+    const id = logError({ source: 'web', ...(body.level === 'notice' && { level: 'notice' as const }), message: String(body.message).slice(0, 2000), detail: body.detail ? String(body.detail).slice(0, 20_000) : undefined, userId: user?.id });
     return { id };
   });
 }

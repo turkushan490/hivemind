@@ -1646,7 +1646,11 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       // R176: the night's summary goes to Problems when the night's part ends (done, or paused for the next night).
       if (opts.nightly && !stopped && (!paused || byWindow)) {
         const tested = state!.nightly?.tested ?? [];
-        if (tested.length) logError({ source: 'server', message: `Nightly model test: ${tested.length} model${tested.length === 1 ? '' : 's'} tested — ${tested.map((m) => m.split('/').slice(1).join('/')).join(', ')}${paused ? '. The rest goes on next night.' : ''}`.slice(0, 600), userId: user.id });
+        // R219: the "n models tested" line is a notice; models that could not be tested tonight are a problem of their own.
+        if (tested.length) logError({ source: 'server', level: 'notice', message: `Nightly model test: ${tested.length} model${tested.length === 1 ? '' : 's'} tested — ${tested.map((m) => m.split('/').slice(1).join('/')).join(', ')}${paused ? '. The rest goes on next night.' : ''}`.slice(0, 600), userId: user.id });
+        const night = state!.nightly?.at ?? '';
+        const failed = state!.results.filter((r) => tested.includes(r.model) && r.error && r.at >= night);
+        if (failed.length) logError({ source: 'server', message: `Nightly model test: ${failed.length} model${failed.length === 1 ? '' : 's'} failed — ${failed.map((r) => `${r.model.split('/').slice(1).join('/')}: ${r.error}`).join('; ')}`.slice(0, 600), userId: user.id });
       }
       save();
       running = null;

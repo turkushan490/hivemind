@@ -720,6 +720,8 @@ export interface Problem {
   id: number;
   at: string;
   source: 'server' | 'crash' | 'run' | 'provider' | 'web' | 'voice';
+  /** R219: problem = something failed (red, counts for the badge); notice = normal work (orange, never counted). Old servers: missing = problem. */
+  level?: 'problem' | 'notice';
   message: string;
   detail?: string;
   runId?: string;

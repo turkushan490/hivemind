@@ -34,11 +34,15 @@ export function useToasts(): Toast[] {
   return list;
 }
 
-/** Sends a browser-side crash to the server's Problems log. Never throws. */
-export function reportProblem(message: string, detail?: string) {
+/**
+ * Sends a browser-side crash to the server's Problems log. Never throws. R219: level 'notice' for the page's own normal
+ * events (it reloaded itself after an update): orange, never in the badge. keepalive: it also arrives when the page reloads.
+ */
+export function reportProblem(message: string, detail?: string, level?: 'notice') {
   fetch('/api/problems/report', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ message: message.slice(0, 2000), detail: detail?.slice(0, 20000) }),
+    keepalive: true,
+    body: JSON.stringify({ message: message.slice(0, 2000), detail: detail?.slice(0, 8000), ...(level && { level }) }),
   }).catch(() => {});
 }

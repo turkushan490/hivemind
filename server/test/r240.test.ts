@@ -65,6 +65,8 @@ it('what an app must be able to delete is not a wish against it', async () => {
   expect(nots('Build a savings app. I can add an amount with a name, see the total, and delete an entry.')).toEqual([]);
   expect(nots('can you add a scarf and remove the hat')).toEqual(['hat']);
   expect(nots('remove the hat')).toEqual(['hat']);
+  expect(nots('remove the broken vase')).toHaveLength(1);
+  expect(nots('My list is gone after a reload, delete removes the wrong item, and the total is wrong.')).toEqual([]);
 });
 
 it('several questions in one message each find their own earlier passage', async () => {

@@ -129,6 +129,8 @@ export interface Refusal {
   pronoun?: boolean;
 }
 
+/** R245: "delete removes the wrong item", "the remove button does not work": a bug that is told, no wish either. */
+const BROKEN_DELETE = /[^.?!,;\n]*\b(?:(?:deletes|removes|clears|verwijdert|wist)\b[^.?!,;\n]*\b(?:wrong|verkeerde?)|(?:delet|remov|clear|verwijder|wis)\w*\b[^.?!,;\n]*\b(?:does ?n[o']t|doesnt|never|nothing|fails?|is broken|werkt niet|is kapot))\b[^.?!,;\n]*/gi;
 /** R241: "I can add an amount … and delete an entry" is what an app must do, not a wish to take entries away. */
 const CAN_DELETE = /(\b(?:i|users?|people|we|they|ik|je|men)\s+(?:can|could|(?:want|need|must|should)(?: to)? be able to|kan|kunnen|wil kunnen)\b[^.?!\n]*?)(?:,|\band\b|\bor\b|\/|\ben\b)\s*(?:to\s+)?(?:delete|remove|clear|verwijder\w*|wissen)\b[^,.?!\n]*/gi;
 
@@ -138,7 +140,7 @@ const CAN_DELETE = /(\b(?:i|users?|people|we|they|ik|je|men)\s+(?:can|could|(?:w
  * what "remove that" means when the message names nothing itself (the last thing complained about).
  */
 export function readRefusals(text: string, last?: string): Refusal[] {
-  text = text.replace(CAN_DELETE, '$1');
+  text = text.replace(CAN_DELETE, '$1').replace(BROKEN_DELETE, ' ');
   const t = normalize(text);
   const out: Refusal[] = [];
   const pronouns: string[] = [];

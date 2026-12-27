@@ -2684,14 +2684,15 @@ export async function summarizeHistory(deps: ChatAgentDeps, ownerId: string, mod
     let next = 0;
     let ready = 0;
     onPart?.(0, parts.length);
-    const lane = async () => {
+    const lane = async (second = false) => {
       while (next < parts.length) {
+        if (second && busyChats.size > 1) return;
         const i = next++;
         got[i] = await write(`\n\nThis is part ${i + 1} of ${parts.length} of a long conversation, in order: summarise only this part, short.`, textOf(parts[i]), each);
         onPart?.(++ready, parts.length);
       }
     };
-    await Promise.all([lane(), lane()]);
+    await Promise.all([lane(), lane(true)]);
     const said = got.filter(Boolean);
     got.forEach((s, i) => !s && failed.push(i));
     const join = async (texts: string[]): Promise<string> => {
@@ -2810,7 +2811,22 @@ async function collect(deps: ChatAgentDeps, ownerId: string, model: string, req:
  * made) and adds the lasting facts to the chat memory itself — before v1.0.87 only the model could save one, and the
  * small chat models never did. Each saved fact shows as a "Saved to memory" line in the chat.
  */
+/** Chats with an answer running now (R245: a second summary at once would push another chat's model off its card). */
+const busyChats = new Map<string, number>();
+
 export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps): AsyncGenerator<ChatEvent> {
+  const id = input.chat.id;
+  busyChats.set(id, (busyChats.get(id) ?? 0) + 1);
+  try {
+    yield* closedTurn(input, deps);
+  } finally {
+    const left = (busyChats.get(id) ?? 1) - 1;
+    if (left > 0) busyChats.set(id, left);
+    else busyChats.delete(id);
+  }
+}
+
+async function* closedTurn(input: ChatTurnInput, deps: ChatAgentDeps): AsyncGenerator<ChatEvent> {
   const catcher = !input.job && !input.continueFrom ? deps.chatMemory?.catch : undefined;
   const seen: ChatEvent[] = [];
   for await (let ev of agentTurn(input, deps)) {

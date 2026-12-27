@@ -59,6 +59,12 @@ describe('R229: a small story of two who meet', () => {
       '${main} in <Picture 1> and ${main2} in <Picture 2> walk side by side. They hold hands as they laugh.',
     ]);
   });
+  it('R231: a name stands once, and "toward" is not missing', () => {
+    const one = SEA.replace(' with three prompts', ', one image');
+    const d = '${main=a squirrel}\n${main2=a bear}\n\n';
+    expect(tidyPrompt(d + '${main} in <Picture 1> walks on the water ${main2} in <Picture 2> ${main2} stands still. ${main2} ${main2} looks up.', RULES, one, 1)).toBe(d + '${main} in <Picture 1> walks on the water toward ${main2} in <Picture 2> stands still. ${main2} looks up.');
+    expect(tidyPrompt(d + '${main} in <Picture 1> walks on the water toward ${main2} in <Picture 2>. ${main} and ${main2} smile.', RULES, one, 1)).toBe(d + '${main} in <Picture 1> walks on the water toward ${main2} in <Picture 2>. ${main} and ${main2} smile.');
+  });
   it('"on the water" is never lost, and no sunset nobody asked for', () => {
     const one = SEA.replace(' with three prompts', ', one image');
     const t = tidyPrompt('${main=a squirrel that is walking on the water}\n${main2=a bear}\n\n${main} in <Picture 1> walking toward ${main2} in <Picture 2>. They are meeting on a calm lake at sunset. The sky is overcast, casting a soft light over the scene.', RULES, one, 1);

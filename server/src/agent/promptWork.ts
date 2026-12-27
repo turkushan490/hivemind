@@ -136,7 +136,7 @@ export function writerSystem(o: { /** The number of prompts the message asks for
 - Nobody speaks unless the user has them speak or talk: a scene without words has no spoken line. Somebody who is outside the picture has no <Picture N>.
 - "main 1" is \${main}, "main 2" is \${main2}, "main 3" is \${main3}.
 - A definition says who or what somebody is, never what they do: "a squirrel that is walking on the ice" is \${main=a squirrel}, and it walks on the ice in the scene. The action, the place and the way of moving they give stay the same everywhere: who walks on the water never swims.
-- "Make it a small story": the scenes tell one story in order, from what the user gives. First on the way there, then the moment they come together, last what they do together, as an ending. No time of day, weather or light they did not give. Each scene is two or three full sentences that follow on from the one before. In one single picture: the one moment that tells the story best, with everybody in it.
+- "Make it a small story": the scenes tell one story in order, from what the user gives. First on the way there, then the moment they come together, last what they do together, as an ending. No time of day, weather or light they did not give. Every scene plays in the place they gave; make up no other place (no cliff, forest or city) and no fall, fight or danger they did not ask for. Each scene is two or three full sentences that follow on from the one before. In one single picture: the one moment that tells the story best, with everybody in it.
 - Read past typing and dictation mistakes.
 - Hard line: never sexual content involving minors.
 - Answer with the finished prompt only: no introduction, no explanation, no question, no code fence. Write it in the language of the prompt they are working on, or else of their message; spoken words stay in the language they gave.`,
@@ -383,6 +383,14 @@ function repairMarks(answer: string, rules: string, asked: string, count?: numbe
       const own = [...defs].filter(([n]) => used.has(n)).map(([, d]) => d);
       if (scene && own.length) p = `${own.join('\n')}\n\n${scene}`;
     }
+    p = p.split('\n').map((l) => {
+      if (isDef(l)) return l;
+      // R231: "${main2} in <Picture 2> ${main2} stands", "sits. ${main2} ${main2} walks": the name stands once.
+      let x = l.replace(/(\$\{([^{}=]+)\}(?:\s+in\s+<Picture \d+>)?)(?:\s+\$\{\2\})+(?!\s+in\s+<Picture)/g, '$1').replace(/(\$\{([^{}=]+)\})\s+(?=\$\{\2\}\s+in\s+<Picture)/g, '');
+      // "walking on the water ${main2}": the word between them is missing.
+      if (onWater) x = x.replace(/(\bwalk\w*\s+(?:on|over|across)\s+(?:the\s+)?water)\s+(?=\$\{)/gi, '$1 toward ');
+      return x;
+    }).join('\n');
     if (asked.trim() && !LIGHT.test(asked)) p = withoutLight(p, isDef);
     return p.replace(/[ \t]+([.,!?])/g, '$1').replace(/([^\n ])[ \t]{2,}/g, '$1 ').trim();
   });

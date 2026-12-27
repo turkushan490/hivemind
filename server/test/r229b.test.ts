@@ -52,6 +52,15 @@ describe('R229: a thing with a face, arms and legs', () => {
     expect(f('No.\n- arm: 0 fingers')).toEqual([]);
   });
 
+  it('R231: an asked part without a part in the script is named once', () => {
+    const want = 'a walking television with a round screen, 2 antennas on top, no hat';
+    const s = '# Screen: round, on the front\ntv = box("tv", (-40,40), (-30,30), (0,60), "wood")\nant1 = limb("ant1", [(6,0,58),(20,0,90)], [2,2])\nm = mascot("m", [tv, ant1])';
+    expect(tool.forgotten(s, want)).toHaveLength(1);
+    expect(tool.forgotten(s, want)[0]).toMatch(/^screen: disc/);
+    expect(tool.forgotten(s.replace('ant1 =', 'screen = disc("screen", (0,-30,30), 20, 3)\nant1 ='), want)).toEqual([]);
+    expect(tool.forgotten('tv = box("tv", (0,1), (0,1), (0,1))', want)).toEqual([]);
+  });
+
   it('parts in the same place are refused, parts inside another one are named', () => {
     expect(py).toMatch(/are at exactly the same place/);
     expect(py).toMatch(/lies completely inside/);

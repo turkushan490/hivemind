@@ -463,6 +463,28 @@ export function countFaults(answer: string, want: string): { text: string; none:
 /** Parts that belong at the back: not seen from the front is right. */
 const AT_BACK = /\b(?:tails?|back|spikes?|spines?|wings?|cape|cloak|rucksack|backpack|plug|cord|cable|staart|rug|vleugels?)\b/i;
 
+/** R231: parts of a living thing that are easily forgotten ("a round screen, 2 antennas"): [in the request, how its part's name starts, how to make it]. */
+const THING_PARTS: [RegExp, RegExp, string][] = [
+  [/\b(?:screens?|displays?|scherm\w*)\b/i, /^(?:scr|dis|gla|crt|sch|fro|lcd)/, 'disc("screen", (0, y of the front, z of the middle), r, 3, "#1c2430") when it is round, a thin box when it is not; then face_on=screen'],
+  [/\b(?:antenn\w+|aerials?)\b/i, /^(?:ant|aer|rod)/, 'antenna = limb("antenna", [(6, 0, top - 2), (22, 0, top + 28)], [1.6, 1.6], "silver") and mirror(antenna)'],
+  [/\b(?:buttons?|knobs?|knop\w*)\b/i, /^(?:but|kno|dia|btn)/, 'disc("knob", (x, y of the front, z), 4, 5, "gold")'],
+  [/\b(?:handles?|handvat\w*)\b/i, /^(?:han|gri)/, 'limb("handle", [four points of the bow], [2.5]*4, "silver")'],
+  [/\b(?:hats?|caps?|hoed\w*|pet)\b/i, /^(?:hat|cap|bri|hoe|pet|top)/, 'a cylinder with a flat brim on top'],
+  [/\b(?:horns?|hoorns?)\b/i, /^(?:hor|hoo)/, 'cone(…) and mirror(…)'],
+  [/\b(?:ears?|oren)\b/i, /^(?:ear|oor|ore)/, 'a part and mirror(…)'],
+  [/\b(?:tails?|staart)\b/i, /^(?:tai|sta|plu)/, 'limb(…) at the back (+y)'],
+  [/\b(?:wings?|vleugels?)\b/i, /^(?:win|vle)/, 'a flat part and mirror(…)'],
+];
+/** What the user asked of a living thing and its script has no part for. */
+export function forgotten(script: string, want: string): string[] {
+  if (!/\bmascot\s*\(/.test(script)) return [];
+  const names = [...script.matchAll(/^([A-Za-z]\w*)\s*=(?!=)|["']([A-Za-z]\w*)["']/gm)].flatMap((m) => (m[1] ?? m[2]).toLowerCase().split('_'));
+  return THING_PARTS.filter(([asked, part]) => {
+    const m = asked.exec(want);
+    return m && !/\b(?:no|without|zonder|geen)\s+(?:\w+\s+)?$/i.test(want.slice(0, m.index)) && !names.some((n) => part.test(n));
+  }).map(([asked, , how]) => `${asked.exec(want)![0]}: ${how}`);
+}
+
 export interface Model3dToolOpts {
   /** R229: what it is doing now, for the live line (building and looking take a minute together). */
   onStatus?: (text: string) => void;
@@ -568,6 +590,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   let toldExample = false;
   /** Told once that a body placed by hand (loose balls and tubes) goes wrong: creature() keeps it joined and in proportion. */
   let toldBody = false;
+  let toldParts = false;
   let gains = 0;
   let best: { version: number; score: number; kind: 'iou' | 'faults'; faults?: number } | undefined;
   let keptScript = '';
@@ -818,6 +841,12 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           failed: true,
         };
       }
+      const lost = figure && !toldParts && !changeOf && !opened.files.length ? forgotten(script, o.request?.() ?? '') : [];
+      if (lost.length) {
+        toldParts = true;
+        ran = false;
+        return { text: `NOT BUILT (this costs no try). The user asked for parts this script does not make:\n- ${lost.join('\n- ')}\nMake each as a part of its own and put it in the list of mascot(). Send the WHOLE script again. (Is it there under another name, or meant otherwise? Then send your script as it is.)`, failed: true };
+      }
       // A figure that keeps being rebuilt: after this long the best version so far is the answer.
       if (!o.keep && figure && made.length && started && Date.now() - started > FIGURE_MS) {
         stopped = `Time is up (${Math.round(FIGURE_MS / 60_000)} minutes of building). Do not call make_3d_model again. ${stands()} Present that version, and say honestly in one or two sentences what is still off and that the user can ask for a next round.`;
@@ -967,8 +996,12 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
               : [];
         for (const c of calls) {
           try {
-            o.onStatus?.(`Looking at the 3D model (${c.side})…`);
-            const answer = await o.lookAt(c.images, c.q, signal);
+            // R231: loading the viewer and looking takes up to a minute: a line every five seconds says so.
+            const from = Date.now();
+            const tell = () => o.onStatus?.(`Looking at the 3D model (${c.side})${Date.now() - from > 4000 ? `, ${Math.round((Date.now() - from) / 1000)} s: the vision model is loading or counting the parts` : ''}…`);
+            tell();
+            const ticker = setInterval(tell, 5000);
+            const answer = await o.lookAt(c.images, c.q, signal).finally(() => clearInterval(ticker));
             const front = c.side === 'front and angle' || c.side === 'four views';
             let f = faultsOf(answer, c.side === 'next to the reference' ? 8 : c.side === 'front and angle' || c.side === 'four views' ? 6 : 3);
             // R210: "add teeth" on a model with teeth: with the user's own picture next to it, every fault gets a second look.

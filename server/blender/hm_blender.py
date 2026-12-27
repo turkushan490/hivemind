@@ -89,9 +89,14 @@ COLOURS = {
     'purple': (0.35, 0.12, 0.55), 'pink': (0.9, 0.4, 0.55), 'brown': (0.28, 0.14, 0.06), 'beige': (0.75, 0.62, 0.45), 'gold': (0.8, 0.55, 0.12),
     'cream': (0.88, 0.8, 0.62), 'tan': (0.6, 0.42, 0.25), 'cyan': (0.05, 0.6, 0.7), 'teal': (0.03, 0.38, 0.38), 'lime': (0.4, 0.75, 0.08),
     'navy': (0.03, 0.06, 0.25), 'maroon': (0.35, 0.03, 0.05), 'magenta': (0.75, 0.08, 0.5), 'violet': (0.45, 0.2, 0.7), 'skin': (0.82, 0.55, 0.42),
+    'wood': (0.36, 0.17, 0.06), 'wooden': (0.36, 0.17, 0.06), 'oak': (0.5, 0.29, 0.12), 'walnut': (0.2, 0.09, 0.04), 'copper': (0.62, 0.27, 0.12),
+    'bronze': (0.45, 0.27, 0.09), 'brass': (0.7, 0.48, 0.14), 'steel': (0.5, 0.52, 0.55), 'metal': (0.5, 0.52, 0.55), 'chrome': (0.65, 0.66, 0.68),
+    'turquoise': (0.05, 0.55, 0.52), 'olive': (0.25, 0.27, 0.05), 'ivory': (0.88, 0.85, 0.72), 'glass': (0.6, 0.75, 0.82), 'stone': (0.4, 0.38, 0.35),
 }
 DEFAULT_COLOUR = (0.5, 0.56, 0.64)
 PARTS = []  # the names the script made, in order
+SAID_COLOUR = set()
+LIFTED = {}  # a mascot(): how far its thing went up onto the legs, where it stood, and the parts that were made before it
 OPTS = {'earlier': None}
 
 
@@ -136,6 +141,9 @@ def rgb(c):
                 k = 0.45 if s.startswith('dark') else 1
                 base = tuple(x * k for x in COLOURS[w])
                 return tuple(x + (0.9 - x) * 0.45 for x in base) if s.startswith('light') else base
+        if s and s not in SAID_COLOUR:
+            SAID_COLOUR.add(s)
+            say(f'{c!r} is no colour name here, so that part is plain grey: use a basic name ("brown") or "#8b4513"')
         return DEFAULT_COLOUR
     c = tuple(c)
     if len(c) < 3:
@@ -738,11 +746,28 @@ def hidden(xs):
                 break
 
 
+def lift_along(xs):
+    """An antenna made for the thing on the floor and joined to the mascot afterwards goes up with it onto the legs."""
+    for m in list(xs):
+        up, lo, hi, before = LIFTED.get(m.name, (0, None, None, ()))
+        if not up:
+            continue
+        for x in xs:
+            if x is m or x.name not in before or x.name in LIFTED:
+                continue
+            a, b = bounds(x)
+            if all(a[i] <= hi[i] + 5 and b[i] >= lo[i] - 5 for i in range(3)):
+                x.data.transform(Matrix.Translation((0, 0, up)))
+                TREES.clear()
+                say(f'{x.name} went up {up:.0f} mm with the thing it stands on (mascot lifts it onto its legs)')
+
+
 def join(name, *parts):
     """One solid with the exact shapes and hard seams (technical parts)."""
     xs = [bake(p) for p in wanted(parts)]
     if not xs:
         raise ModelError('join(name, part, part, …) needs parts')
+    lift_along(xs)
     # Teeth, eyes and claws on a blended skin (thousands of faces): set on it, as in a blend.
     small = []
     if len(xs[0].data.polygons) > 8000:
@@ -1013,6 +1038,7 @@ def blend(name, *parts, soft=None, detail=1.0):
     xs = [bake(p) for p in wanted(parts)]
     if not xs:
         raise ModelError('blend(name, part, part, …) needs parts')
+    lift_along(xs)
     # A mouth line is cut into the finished skin: melted in, it was gone.
     grooves = [x for x in xs if x.get('hm_groove')]
     xs = [x for x in xs if x not in grooves] or xs
@@ -2464,6 +2490,10 @@ MASCOT_POSES = {  # elbow and hand from the shoulder: sideways, front to back, u
 }
 
 
+corner_low = lambda vs: Vector([min(v[i] for v in vs) for i in range(3)])
+corner_high = lambda vs: Vector([max(v[i] for v in vs) for i in range(3)])
+
+
 def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pose='down', arms=0.5, legs=0.32, thick=0.055, feet=0.3, hands=0.2, eyes=0.11, eye_color=None, pupil=None, line=None, smile=0.5, face=True):
     """A thing that came alive: thing (a part, or a list of parts, built standing on z = 0) gets a face, two arms with gloves and two legs with shoes, all joined."""
     xs = [bake(x) for x in flat_list([thing])]
@@ -2486,6 +2516,7 @@ def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pos
     f, r = share(feet, 'feet', 0.1, 1) * S, max(1.2, S * share(thick, 'thick', 0.02, 0.25))
     leg = H * share(legs, 'legs', 0.12, 1.5) + f * 0.45  # the leg you see, above the shoe
     low = min(bounds(x)[0].z for x in xs)
+    stood, before = [f([bounds(x)[k] for x in xs]) for k, f in ((0, corner_low), (1, corner_high))], {o.name for o in bpy.data.objects} - {x.name for x in xs}
     for x in xs:
         x.data.transform(Matrix.Translation((0, 0, leg - low)))
         TREES.clear()
@@ -2546,6 +2577,7 @@ def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pos
     BODIES[str(name)] = []
     STIFF[str(name)] = [tree_of(x) for x in xs]
     whole = join(name, main, *[x for x in xs if x is not main], *out)
+    LIFTED[whole.name] = (leg - low, stood[0], stood[1], before)
     say(f'{name}: standing thing with a face, 2 arms with gloves, 2 legs with shoes; the thing itself was lifted {leg - low:.0f} mm onto its legs')
     return whole
 

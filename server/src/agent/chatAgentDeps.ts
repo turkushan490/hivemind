@@ -18,7 +18,7 @@ import { CHAT_FILE_TEXT_MAX, seesPictures } from '@hivemind/shared';
 import { countForced, requiredToolStream, schemaToolStream } from './forceCall.js';
 import { EVAL_USER } from './evalUser.js';
 import { rawToolStream, useRawTools } from './rawTools.js';
-import { fileTextForModel } from '../services/chatFiles.js';
+import { fileForModel } from '../services/chatFiles.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { builderSystemPrompt, builderUserPrompt, parseReply, toGraph } from '../builder/index.js';
 import type { ChatMessage, ChatRequest, StreamChunk } from '../providers/types.js';
@@ -607,7 +607,7 @@ async function context(ownerId: string, chat: Chat, attachments: ChatAttachment[
         // attached every turn; both say where they are saved and say so when cut or not plain text.
         const fromPc = a.id.startsWith(`chats/${chat.id}/files/`);
         const data = readOwnFile(user, a.id, { run: hidden || fromPc });
-        out.notes.push({ kind: 'file', name: a.name, text: fileTextForModel(a.name, a.id, data, fromPc ? CHAT_FILE_TEXT_MAX : CAP) });
+        out.notes.push({ kind: 'file', name: a.name, text: await fileForModel(a.name, a.id, data, fromPc ? CHAT_FILE_TEXT_MAX : CAP) });
       } else if (a.kind === 'workflow') {
         out.notes.push({ kind: 'workflow', name: a.name, text: `The user's workflow "${a.name}" (id ${a.id}).` });
       }

@@ -82,3 +82,11 @@ it('what the user said earlier in the chat backs a fact, the question itself doe
   const raw = JSON.stringify({ facts: [{ fact: 'Kestrel uses port 7431 because port 8080 is taken.', quote: '', says: false }, { fact: 'Jan de Vries won in 1996.', quote: '', says: false }] });
   expect(unbackedFacts(raw, 'some page', { chat: ['Decision: the Kestrel service listens on port 7431, because 8080 is taken by the printer.'] })).toEqual(['Jan de Vries won in 1996.']);
 });
+
+it('its own site is tested or read, never opened as a public web page', async () => {
+  const { ownSiteCall } = await import('../src/agent/chatAgent.js');
+  expect(ownSiteCall('fetch_page', { url: '/api/projects/site/abc12/index.html' })).toEqual({ name: 'test_site', args: { project: 'abc12', page: 'index.html' } });
+  expect(ownSiteCall('open_pages', { urls: ['http://localhost:8080/projects/site/abc12/'] })).toEqual({ name: 'test_site', args: { project: 'abc12' } });
+  expect(ownSiteCall('fetch_page', { url: 'localhost:8080/api/projects/site/abc12/js/app.js' })).toEqual({ name: 'read_file', args: { project: 'abc12', path: 'js/app.js' } });
+  expect(ownSiteCall('fetch_page', { url: 'https://example.com/projects/site/abc12/' })).toBeUndefined();
+});

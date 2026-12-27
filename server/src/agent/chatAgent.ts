@@ -66,6 +66,7 @@ import { recallBlock } from '../services/recallBlock.js';
 import { hasPromptMarks, isPromptSkill, pointsBack, promptBlocksOf, promptFaults, promptsAsked, promptsWanted, saysMore, skillBody, sureOfPrompt, tidyPrompt, wantsPicture, wantsSaved, withoutMarks, writerSystem } from './promptWork.js';
 import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
+import { chatFileRefs, fileReadTools } from './fileReadTools.js';
 import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks, FACT_CHECK_SYSTEM, unbackedFacts } from './factWork.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
@@ -2612,6 +2613,16 @@ async function splitIntoParts(deps: ChatAgentDeps, ownerId: string, model: strin
  * The history the agent gets: after a compaction, the latest summary stands for everything up to the message it
  * names, followed by the messages after it. Without one: every message.
  */
+/** R243: fetch_page / open_pages / page_screenshot on the site of an own project: the call that was meant, or undefined. */
+export function ownSiteCall(name: string, args: Record<string, unknown>): { name: string; args: Record<string, unknown> } | undefined {
+  if (!['fetch_page', 'open_pages', 'page_screenshot'].includes(name)) return undefined;
+  const urls = [args.url, ...(Array.isArray(args.urls) ? args.urls : [args.urls])].filter((u): u is string => typeof u === 'string' && !!u);
+  const m = urls.length ? /^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|\[::1\])?(?::\d+)?\/(?:api\/)?projects\/(?:site|preview)\/([\w-]+)\/?([^?#]*)/i.exec(urls[0].trim()) : null;
+  if (!m) return undefined;
+  const path = decodeURIComponent(m[2]);
+  return path && !/\.html?$/i.test(path) ? { name: 'read_file', args: { project: m[1], path } } : { name: 'test_site', args: { project: m[1], ...(path && { page: path }) } };
+}
+
 export function agentHistory(all: ChatTurnMessage[]): ChatTurnMessage[] {
   const at = all.map((m) => m.role).lastIndexOf('summary');
   if (at < 0) return all;
@@ -2639,7 +2650,7 @@ export async function summarizeHistory(deps: ChatAgentDeps, ownerId: string, mod
     const messages: ChatMessage[] = [
       {
         role: 'system',
-        content: `Summarise this conversation so it can replace it. Keep everything needed to go on: what the user wants, decisions, names, project names, files made, pictures made (numbered, with what they show), the latest version of any prompt or code the user is still working on (copy it exactly), and open questions. Bullet points, no intro.${note}`,
+        content: `Summarise this conversation so it can replace it. Keep everything needed to go on: what the user wants, decisions, names, project names, files made, pictures made (numbered, with what they show; only pictures that are really in the text, never invent one), the latest version of any prompt or code the user is still working on (copy it exactly), and open questions. Bullet points, no intro.${note}`,
       },
       { role: 'user', content: text },
     ];
@@ -3728,7 +3739,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R163: one 3D model is one piece of work: "show it and fill it" became 2 website jobs with 8 helpers (8 minutes, nothing made).
     // R236: only repairs on something that exists are split. A search, a table or one new app cut in three jobs gave three jobs
     // that each did the site routine and made things up.
-    const splits = coding && !plan.intents?.includes('search') && !BUILDS_NEW.test(workText);
+    // R244: files dropped with the message are one small thing: three jobs on the same app.js undid each other's work.
+    const splits = coding && !plan.intents?.includes('search') && !BUILDS_NEW.test(workText) && !input.message.meta?.files?.length;
     let jobTasks = (turn3d && !namesProject(workText)) || !splits ? [] : plan.tasks ?? [];
     let jobFiles = jobTasks.map((t, i) => taskFiles(t, plan.files?.[i]));
     const confirmed = asked?.askedTasks?.length ? confirmedTasks(asked.askedTasks, text) : undefined;
@@ -6077,6 +6089,19 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
       }
     }
+    // R244: files dropped in this chat can be read again and added up, in any later message too.
+    if (tools.length && !input.job) {
+      let more: AgentTool[] = [];
+      try {
+        more = fileReadTools(() => chatFileRefs(chat.id));
+      } catch {
+        /* no chat folder */
+      }
+      if (more.length) {
+        tools = [...tools, ...more];
+        toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
+      }
+    }
     const size = deps.modelSize ? await deps.modelSize(ownerId, model).catch(() => undefined) : undefined;
     const smallRules = isSmallModel(model, size);
     const base: ChatMessage[] = [
@@ -7487,6 +7512,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             args = JSON.parse(c.arguments || '{}') as Record<string, unknown>;
           } catch {
             /* bad JSON: the tool says what it misses */
+          }
+          // R243: its own project's site opened as a web page ("/api/projects/site/<id>/", also behind a localhost it made
+          // up) failed 3 times and ended the turn: a page of it is tested in the browser, another file of it is read.
+          const own = ownSiteCall(c.name, args);
+          if (own && toolByName.has(own.name)) {
+            c.name = own.name;
+            args = own.args;
           }
           // R237: the same look-up for a list is always the ready-made workflow, over every item the user named.
           if (c.name === 'make_workflow' && draftsOut && (plan.items?.length ?? 0) >= LOOKUP_MIN) {

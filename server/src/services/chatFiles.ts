@@ -3,6 +3,7 @@
 // a text-like file, cut at a sensible size and told so when it was cut.
 import { takeKeysOut } from './vault.js';
 import { hasKeyBlock } from './vaultKeys.js';
+import { docText, isDoc, isTable } from './docText.js';
 import { CHAT_FILE_MAX, CHAT_FILE_TEXT_MAX, fileSizeLabel, type Chat, type ChatFile } from '@hivemind/shared';
 import { extname } from 'node:path';
 import { chatFileName, saveInChatFolder } from './chatFolder.js';
@@ -32,6 +33,19 @@ const TEXT_EXT = new Set(
   ),
 );
 const BINARY_EXT = new Set('.pdf .zip .gz .tgz .7z .rar .tar .exe .dll .bin .png .jpg .jpeg .gif .webp .bmp .ico .mp3 .mp4 .wav .ogg .flac .mov .mkv .webm .docx .xlsx .pptx .doc .xls .ppt .sqlite .db .safetensors .gguf .ckpt .pt'.split(' '));
+
+/** R244: like fileTextForModel, and an Excel, CSV, Word, PowerPoint or PDF file is really read. */
+export async function fileForModel(name: string, path: string, data: Buffer, max = CHAT_FILE_TEXT_MAX): Promise<string> {
+  if (!isDoc(name) && !isTable(name)) return fileTextForModel(name, path, data, max);
+  const where = `Saved in the chat's files at ${path} (${fileSizeLabel(data.length)}).`;
+  try {
+    const text = await docText(name, data, max);
+    const cut = text.length > max ? `\n(cut off here: ${text.length.toLocaleString('en')} characters in all; read_chat_file with find reads the rest)` : '';
+    return `${where} This is what is in it:\n\n${text.slice(0, max)}${cut}`;
+  } catch (e) {
+    return `${where} It could not be read: ${(e as Error).message}. Say so; never guess what is in it.`;
+  }
+}
 
 /** Text the model can read: a known text extension, or (unknown extension) no NUL bytes and valid UTF-8 at the start. */
 export function isTextLike(name: string, data: Buffer): boolean {

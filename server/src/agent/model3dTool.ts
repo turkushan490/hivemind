@@ -397,6 +397,19 @@ export function looseBody(script: string): boolean {
   const made = [...script.matchAll(/^([A-Za-z]\w*)\s*=\s*(?:ball|limb|loft|profile|cylinder|box)\s*\(/gm)].map((m) => m[1].toLowerCase());
   return bodyWords(made);
 }
+const LIMB_PART = /(?:^|_)(?:arms?|legs?|hands?|gloves?|feet|foot|shoes?|boots?|fingers?|thumbs?|shoulders?|elbows?|knees?|cuffs?|thighs?|shins?|soles?)(?:_|\d|$)/;
+const FACE_PART = /(?:^|_)(?:eyes?|pupils?|smile|mouth|face|glints?|eyebrows?|brows?)(?:_|\d|$)/;
+/** R229: a thing with its own arms and legs put together by hand (a television on legs): the parts of the thing itself, and where its face goes. */
+export function looseThing(script: string): { thing: string[]; front?: string } | undefined {
+  if (/\b(?:creature|mascot|open_file|earlier)\s*\(/.test(script)) return undefined;
+  const made = [...new Set([...script.matchAll(/^([A-Za-z]\w*)\s*=\s*(?:ball|limb|loft|profile|cylinder|cone|disc|lathe|plate|ring|tube|box|mirror)\s*\(/gm)].map((m) => m[1]))];
+  const has = (re: RegExp) => made.some((n) => re.test(n.toLowerCase()));
+  if (!has(/(?:^|_)arms?(?:_|\d|$)/) || !has(/(?:^|_)(?:legs?|feet|foot)(?:_|\d|$)/) || has(/head(?!er|band|phone|light)|skull|torso|(?:^|_)(?:tail|snout|muzzle)(?:_|$)/)) return undefined;
+  const thing = made.filter((n) => !LIMB_PART.test(n.toLowerCase()) && !FACE_PART.test(n.toLowerCase()));
+  if (!thing.length) return undefined;
+  const front = thing.find((n) => /screen|dial|front|display|face|panel|speaker|label|door/i.test(n));
+  return { thing: thing.slice(0, 20), ...(front && { front }) };
+}
 export const scriptParts = (script: string) => [...new Set([...script.matchAll(/^([A-Za-z]\w*)\s*=(?!=)/gm)].map((m) => m[1]))].slice(0, 40);
 /** R217: only what a viewer can see: a place (tail_pt = on(…)), a number or a sum is no part ("tail_pt: missing" threw good versions away). */
 const NO_PART = /^(?:on|at|point|spot|vec|Vector|bounds|size|centre|center|middle|top|bottom|float|int|round|abs|min|max|len|sum|range|list|dict|tuple|sorted|sin|cos|tan|sqrt|radians|math)$/;
@@ -427,7 +440,32 @@ export function faultsOf(answer: string, max = 3): string[] {
   return (list.length ? list : [said.replace(/^\W*(?:no|not really)\b[\s,.:;-]*/i, '').trim()].filter(Boolean)).slice(0, max).map((x) => x.slice(0, 200));
 }
 
+const ASKED_N: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, een: 1, één: 1, twee: 2, drie: 3, vier: 4, vijf: 5, zes: 6 };
+const single = (w: string) => w.toLowerCase().replace(/(?:ies)$/, 'y').replace(/(?<=(?:sh|ch|x|ss))es$/, '').replace(/(?<=[^s])s$/, '').replace(/^feet$/, 'foot');
+/** R229: what the viewer counted ("SEEN: antenna 1, leg 0") against the request ("2 antennas"): a model counts right and then still says "yes". */
+export function countFaults(answer: string, want: string): { text: string; none: boolean }[] {
+  const block = /SEEN\b[\s:*]*([\s\S]*?)(?:\n\s*\n\s*(?![-*\s]*[\w ]{2,24}[\s:(*]+\d)|\n\W*(?:yes|no)\b|$)/i.exec(answer)?.[1] ?? '';
+  const asked = new Map<string, number>();
+  for (const m of want.toLowerCase().matchAll(/(?<![\p{L}\d.,])(\d{1,2}|one|two|three|four|five|six|een|één|twee|drie|vier|vijf|zes)\s+((?:[\p{L}-]+\s+){0,2}?)([\p{L}-]+)/gu)) {
+    const n = Number(m[1]) || ASKED_N[m[1]];
+    for (const w of `${m[2]}${m[3]}`.trim().split(/\s+/)) if (!asked.has(single(w))) asked.set(single(w), n);
+  }
+  const out: { text: string; none: boolean }[] = [];
+  for (const m of block.matchAll(/([\p{L}][\p{L}_ -]{1,28}?)[\s*]*[:(=x ]\s*(\d{1,2})(?!\s*(?:mm|cm))(?![\d])/gu)) {
+    const name = m[1].trim().replace(/_/g, ' ');
+    const n = Number(m[2]);
+    const must = asked.get(single(name.split(' ').at(-1)!));
+    if (n === 0) out.push({ text: `${name}: not seen from the front`, none: true });
+    else if (must && n < must) out.push({ text: `${name}: only ${n} seen, ${must} asked`, none: false });
+  }
+  return out;
+}
+/** Parts that belong at the back: not seen from the front is right. */
+const AT_BACK = /\b(?:tails?|back|spikes?|spines?|wings?|cape|cloak|rucksack|backpack|plug|cord|cable|staart|rug|vleugels?)\b/i;
+
 export interface Model3dToolOpts {
+  /** R229: what it is doing now, for the live line (building and looking take a minute together). */
+  onStatus?: (text: string) => void;
   /** R217: the user said to go on until it is right: no limit on looks, rounds, tries or time in here. */
   keep?: boolean;
   user: { id: string };
@@ -770,6 +808,16 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           failed: true,
         };
       }
+      const own = figure && !toldBody && !opened.files.length ? looseThing(script) : undefined;
+      if (own) {
+        toldBody = true;
+        ran = false;
+        const n = slug.replace(/-/g, '_');
+        return {
+          text: `NOT BUILT (this costs no try). This script puts the arms, legs and face on by hand; that is how both legs end up in one place, the hands float and the face disappears. Keep only the thing itself (${own.thing.join(', ')}), standing on z = 0, and let mascot() make the face, the arms with gloves and the legs with shoes. Leave every arm, hand, leg, shoe, eye and mouth out of your script. A round flat part (a round screen) is disc("screen", (0, y of the front of the body, z of its middle), r, 3, color), never a cylinder standing up. A part that comes twice (an antenna) is made once at its own x and mirrored: antenna = limb("antenna", [(6, 0, top - 2), (22, 0, top + 28)], [1.6, 1.6], "silver"). The last line is then: ${n} = mascot("${n}", [${own.thing.filter((x) => x !== own.front).slice(0, 8).join(', ')}${own.front ? `, ${own.front}` : ''}]${own.front ? `, face_on=${own.front}` : ''}, color=…, glove="white", shoe=…, feet=0.42, pose="down"). Send the WHOLE new script. Only for something that is no thing with a face, arms and legs: send your script again as it is.`,
+          failed: true,
+        };
+      }
       // A figure that keeps being rebuilt: after this long the best version so far is the answer.
       if (!o.keep && figure && made.length && started && Date.now() - started > FIGURE_MS) {
         stopped = `Time is up (${Math.round(FIGURE_MS / 60_000)} minutes of building). Do not call make_3d_model again. ${stands()} Present that version, and say honestly in one or two sentences what is still off and that the user can ask for a next round.`;
@@ -780,7 +828,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const refs = !figure ? [] : known.length ? known.slice(0, 4) : o.photo && pictureSide !== 'angle' ? [{ side: pictureSide as OutlineSide, ...o.photo }] : [];
       const views = figure && (o.lookAt || refs.length) ? [...new Set([...refs.map((x) => x.side as string), ...(refs.length ? [] : ['front']), 'angle'])] : undefined;
       const run = (x: string): Promise<BlenderResult> =>
-        blender ? runBlender({ script: x, formats, signal, ...(fit && { fit }), ...(views && { views }), ...(refs.length && { refs }), ...(opened.files.length && { files: opened.files }), ...(/\bearlier\s*\(/.test(x) && earlierOf(o.chat.id, slug)) }) : runSculta({ script: x, formats, signal });
+        (o.onStatus?.(`Building the 3D model in ${blender ? 'Blender' : 'Sculta'} and drawing its pictures…`), blender) ? runBlender({ script: x, formats, signal, ...(fit && { fit }), ...(views && { views }), ...(refs.length && { refs }), ...(opened.files.length && { files: opened.files }), ...(/\bearlier\s*\(/.test(x) && earlierOf(o.chat.id, slug)) }) : runSculta({ script: x, formats, signal });
       // R199: the found references (or a photo from an angle) are what a figure is compared with; their details are listed
       // once, before the first build, so nothing is built from the name alone.
       const found = figure && !refs.length && !(opened.files.length && !keptScript && !before.length) ? (o.photo ? { subject: '', pics: [{ n: 1, ...o.photo }] } : o.references?.(a.references)) : undefined;
@@ -919,7 +967,10 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
               : [];
         for (const c of calls) {
           try {
-            let f = faultsOf(await o.lookAt(c.images, c.q, signal), c.side === 'next to the reference' ? 8 : c.side === 'front and angle' || c.side === 'four views' ? 6 : 3);
+            o.onStatus?.(`Looking at the 3D model (${c.side})…`);
+            const answer = await o.lookAt(c.images, c.q, signal);
+            const front = c.side === 'front and angle' || c.side === 'four views';
+            let f = faultsOf(answer, c.side === 'next to the reference' ? 8 : c.side === 'front and angle' || c.side === 'four views' ? 6 : 3);
             // R210: "add teeth" on a model with teeth: with the user's own picture next to it, every fault gets a second look.
             if (f.length && o.photo && (refs.length || c.side === 'next to the reference')) f = confirmed(f, await o.lookAt(c.images, CONFIRM_QUESTION(f, c.images.length - 1), signal).catch(() => ''));
             // R217: from the front nobody sees a tail or back spikes: "missing" is looked at again from all sides.
@@ -928,6 +979,13 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
               const left = confirmed(gone, await o.lookAt([r.preview], MISSING_QUESTION(gone), signal).catch(() => ''));
               f = f.filter((x) => !gone.includes(x) || left.includes(x));
             }
+            // R229: the count is read by code. A face or screen the second look finds at the back is still not at the front.
+            if (front)
+              for (const x of countFaults(answer, want)) {
+                const name = x.text.split(':')[0].toLowerCase();
+                if (AT_BACK.test(name) || f.length >= 8 || f.some((y) => new RegExp(`\\b${single(name.split(' ').at(-1)!)}`, 'i').test(y))) continue;
+                f.push(x.none ? `${name}: cannot be seen from the front (missing, hidden inside another part, or on the back; the front is -y)` : x.text);
+              }
             if (signal.aborted) throw new Error('Stopped');
             faults = [...(faults ?? []), ...f];
             lookLines.push(`${c.side}: ${f.length ? f.join('; ') : 'matches'}`);

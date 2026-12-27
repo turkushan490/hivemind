@@ -709,6 +709,18 @@ def twins(xs):
                 raise ModelError(f'{o.name} and {q.name} are at exactly the same place ({spot(a, b)}): only one of them can be seen. Give one its own side (its middle is now at x = {x:.0f}; think of x = {max(5, max(b.x - a.x, 1) * 0.7):.0f}) and make the other with mirror()')
 
 
+def face_front(xs):
+    """The front is -y: eyes, a mouth or a screen on the back of the body is always a mistake in the sign."""
+    main = max(xs, key=lambda o: math.prod(max(0.01, v) for v in bounds(o)[1] - bounds(o)[0]))
+    lo, hi = bounds(main)
+    for o in xs:
+        if o is main or not re.search(r'(^|_)(eyes?|pupils?|smile|mouth|nose|face|screen|display|dial)(_|\d|$)', o.name.split('.')[0].lower()):
+            continue
+        a, b = bounds(o)
+        if (a.y + b.y) / 2 > (lo.y + hi.y) / 2 + (hi.y - lo.y) * 0.3:
+            raise ModelError(f'{o.name} is on the BACK of {main.name} (y {a.y:.0f}..{b.y:.0f}): the front is -y, so it belongs at y = {lo.y:.0f}')
+
+
 def hidden(xs):
     """Which parts lie completely inside another one: nobody sees those."""
     if not 1 < len(xs) <= 60:
@@ -991,6 +1003,8 @@ def wanted(parts):
         if o and o not in out and base(o) in twice:
             out.append(o)
     twins(out)
+    if len(out) > 1:
+        face_front(out)
     return out
 
 

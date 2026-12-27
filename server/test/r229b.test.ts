@@ -33,6 +33,25 @@ describe('R229: a thing with a face, arms and legs', () => {
     expect(tool.looseBody('head = ball("head", (0,0,9), 9)\nbody = ball("body", (0,0,3), 9)\narm = limb("arm", [(0,0,1),(0,0,2)], [1,1])\nm = mascot("m", [body, head])')).toBe(false);
   });
 
+  it('a thing with arms and legs put on by hand is sent to mascot, with its own parts', () => {
+    const tv = 'body = box("body", (-30,30), (-20,20), (0,80), "brown")\nscreen = cylinder("screen", (0,-20,30), (0,-20,60), 20)\neye_l = ball("eye_l", (-5,-22,40), 5)\nantenna_l = limb("antenna_l", [(5,0,80),(9,0,99)], [2,2])\narm_l = limb("arm_l", [(-30,0,50),(-40,0,30)], [5,5])\nglove_l = ball("glove_l", (-40,0,30), 9)\nleg_l = limb("leg_l", [(15,0,0),(15,0,-20)], [5,5])\nshoe_l = ball("shoe_l", (15,0,-20), 9)\ntv = join("tv", body, screen)';
+    expect(tool.looseThing(tv)).toEqual({ thing: ['body', 'screen', 'antenna_l'], front: 'screen' });
+    expect(tool.looseThing(`${tv}\nm = mascot("m", [body])`)).toBeUndefined();
+    // A chair has legs and arms of its own, but a figure with a head goes to creature.
+    expect(tool.looseThing('head = ball("head", (0,0,9), 9)\narm = limb("arm", [(0,0,1),(0,0,2)], [1,1])\nleg = limb("leg", [(0,0,1),(0,0,2)], [1,1])')).toBeUndefined();
+    expect(tool.looseThing('seat = box("seat", (0,9), (0,9), (0,1))\nleg = box("leg", (0,1), (0,1), (0,9))')).toBeUndefined();
+  });
+
+  it('code reads what the viewer counted, also when it says yes', () => {
+    const want = 'a television with a screen, 2 antennas on top, 2 arms with white gloves and two legs with big shoes. 12 cm high';
+    const f = (s: string) => tool.countFaults(s, want).map((x) => x.text);
+    expect(f('SEEN: body (1), screen (1), eye (2), antenna (1), arm (2), leg (0), shoe (0).\n\nyes')).toEqual(['antenna: only 1 seen, 2 asked', 'leg: not seen from the front', 'shoe: not seen from the front']);
+    expect(f('SEEN: body 1, screen 0, antenna 2, arm 2, leg 2\n- screen missing')).toEqual(['screen: not seen from the front']);
+    expect(f('**SEEN:**\n- Body: 1\n- Screen: 1\n- Antenna: 2\n- Arm: 2\n- Leg: 2\n\n**yes**\n\n- The body is 0 problem')).toEqual([]);
+    expect(f('yes')).toEqual([]);
+    expect(f('No.\n- arm: 0 fingers')).toEqual([]);
+  });
+
   it('parts in the same place are refused, parts inside another one are named', () => {
     expect(py).toMatch(/are at exactly the same place/);
     expect(py).toMatch(/lies completely inside/);

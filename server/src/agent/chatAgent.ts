@@ -5773,7 +5773,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             return said;
           }
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, ...(see3d && { lookAt: see3d }), request: () => workText, ...(wantsKeep3d && { keep: true }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), ...(see3d && { lookAt: see3d }), request: () => workText, ...(wantsKeep3d && { keep: true }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       // R211: it can look at its own model from every side and close up; code makes it do so before it says done.

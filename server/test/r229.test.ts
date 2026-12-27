@@ -59,6 +59,12 @@ describe('R229: a small story of two who meet', () => {
       '${main} in <Picture 1> and ${main2} in <Picture 2> walk side by side. They hold hands as they laugh.',
     ]);
   });
+  it('"on the water" is never lost, and no sunset nobody asked for', () => {
+    const one = SEA.replace(' with three prompts', ', one image');
+    const t = tidyPrompt('${main=a squirrel that is walking on the water}\n${main2=a bear}\n\n${main} in <Picture 1> walking toward ${main2} in <Picture 2>. They are meeting on a calm lake at sunset. The sky is overcast, casting a soft light over the scene.', RULES, one, 1);
+    expect(t).toBe('${main=a squirrel that is walking on the water}\n${main2=a bear}\n\n${main} in <Picture 1> walking toward ${main2} in <Picture 2>. They are meeting on a calm lake.');
+    expect(tidyPrompt('${main=a squirrel}\n\n${main} sits at sunset.', RULES, 'main is a squirrel that sits outside at sunset', 1)).toMatch(/at sunset/);
+  });
   it('"use the image prompt skill" is a new prompt, "use that prompt" is not', () => {
     const o = { chat: true, rough: false, follows: false, intents: [], newPrompt: false };
     expect(sureOfPrompt('use the image prompt skill. main is a squirrel on the water, main 2 is a bear', o)).toBe(true);

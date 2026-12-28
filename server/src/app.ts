@@ -52,6 +52,7 @@ import { providerRoutes } from './api/providers.js';
 import { runRoutes } from './api/runs.js';
 import { scheduleRoutes } from './api/schedules.js';
 import { chatPlanRoutes } from './api/chatPlans.js';
+import { toolSwitchRoutes } from './api/toolSwitches.js';
 import { scopeGuard } from './api/scope.js';
 import { shareRoutes } from './api/shares.js';
 import { settingsRoutes } from './api/settings.js';
@@ -182,6 +183,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   datasetRoutes(app);
   scheduleRoutes(app);
   chatPlanRoutes(app);
+  toolSwitchRoutes(app);
   activityRoutes(app);
   accessRoutes(app);
   projectRoutes(app);

@@ -15,6 +15,7 @@ import { agentHistory, backgroundJobsEndedAt, backgroundJobsRunning, chatAgentTu
 import { HISTORY_FLOOR, historyRoom, keepWhole, summaryMs, summedNote, worthSumming } from '../agent/longChat.js';
 import { RESTART_STOP, asksUser, turnUnfinished } from '@hivemind/shared';
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
+import { withSwitches } from '../agent/toolSwitch.js';
 import { logError } from '../errors.js';
 import { startLiveCall } from '../services/activity.js';
 import { buildChatExport, safeName } from '../services/chatExport.js';
@@ -354,7 +355,7 @@ export async function streamTurn(
     }
     for await (const ev of chatAgentTurn(
       { ownerId: user.id, chat, history, message: userMsg, ...(userMsg.meta?.saidAloud && { spoken: true }), attachments: chat.attachments, signal: controller.signal, ...(opts.continueFrom && { continueFrom: opts.continueFrom }), onLate: (late) => lateSink(late), onSummary: (s) => void (summed ??= s) },
-      defaultChatDeps(),
+      withSwitches(defaultChatDeps(), user.id),
     )) {
       // Every step gets its time (and a silent wait after a result its own "idle" line), stored with the events.
       for (const idle of stamp(ev)) {

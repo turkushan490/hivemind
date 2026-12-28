@@ -102,7 +102,7 @@ export function visibleLines(text: string, events: ChatEvent[]): number {
 async function runTask(env: EvalEnv, user: User, model: string, task: EvalTask, n: number, prev: Turn | undefined, signal: AbortSignal): Promise<Turn> {
   const real = env.deps();
   const goesOn = task.after !== undefined ? prev : undefined;
-  const chat: Chat = goesOn?.chat ?? { id: `${EVAL_CHAT}${task.id}-${n}-${Date.now().toString(36)}`, title: 'Agent test', lock: 'locked', preset: 'agent', attachments: [], artifacts: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  const chat: Chat = goesOn?.chat ?? { id: `${EVAL_CHAT}${task.id}-${n}-${Date.now().toString(36)}`, title: 'Agent test', lock: 'locked', preset: 'agent', attachments: [], artifacts: [], unloadWhenDone: false, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
   const history: StoredTurn[] = goesOn ? goesOn.history.map((m) => ({ ...m })) : task.prepare === 'garden' ? gardenChat().map((m) => message(m.role, m.text)) : [];
   if (task.prepare === 'site' || task.prepare === 'site-bug') {
     const id = prepareSite(user, task.prepare === 'site-bug');

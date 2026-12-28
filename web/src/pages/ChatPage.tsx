@@ -1197,7 +1197,7 @@ export function ChatPage({ active }: { active: boolean }) {
             )}
             {current && (
               <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-slate-400" title="Right after each answer the chat's model leaves the GPU, so pictures and other chats get it at once. The next message loads it again (a few seconds).">
-                <input type="checkbox" checked={!!current.unloadWhenDone} onChange={(e) => void patchCurrent({ unloadWhenDone: e.target.checked })} />
+                <input type="checkbox" checked={current.unloadWhenDone !== false} onChange={(e) => void patchCurrent({ unloadWhenDone: e.target.checked })} />
                 Unload the model when done
               </label>
             )}

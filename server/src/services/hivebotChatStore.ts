@@ -237,8 +237,9 @@ export function agentHistoryOf(chatId: string, before?: number, forCharacter?: s
 /**
  * What the chat agent sees as "the chat": always `lock: 'locked'` in HiveMind's sense, so hidden memory, hidden files,
  * locked skills and hidden workflows never exist for a HiveBot chat — also an unlocked one, also in unlock mode (C5).
+ * R296: its model stays loaded after an answer (unloadWhenDone false): the next words must not wait for a load.
  */
 export function agentChatOf(c: HiveBotChat): Chat {
   const iso = (ms: number) => new Date(ms).toISOString();
-  return { id: c.id, title: c.title, lock: 'locked', preset: 'agent', attachments: [], artifacts: [], createdAt: iso(c.createdAt), updatedAt: iso(c.updatedAt) };
+  return { id: c.id, title: c.title, lock: 'locked', preset: 'agent', attachments: [], artifacts: [], unloadWhenDone: false, createdAt: iso(c.createdAt), updatedAt: iso(c.updatedAt) };
 }

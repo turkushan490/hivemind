@@ -312,3 +312,10 @@ export function markRows(answer: string, bad: BadRow[], dutch: boolean): string 
   const names = [...new Set(bad.map((b) => b.row.label))].join(', ');
   return `${lines.join('\n').trimEnd()}\n\n${dutch ? '**Niet bevestigd door de pagina van die rij:**' : '**Not confirmed by the page of that row:**'} ${names}`;
 }
+
+/** R286: how many of the asked things have a row of their own with a number in it ("not found" is no row). */
+export function itemsCovered(items: string[], answer: string): number {
+  const flat = (t: string) => t.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const rows = rowsOf(answer).map((r) => ({ label: ` ${flat(r.label)} `, said: r.cells.join(' ').replace(LINK, ' ') })).filter((r) => /\d/.test(r.said));
+  return items.filter((i) => flat(i) && rows.some((r) => r.label.includes(` ${flat(i)} `))).length;
+}

@@ -4,7 +4,7 @@ import type { Chat, ChatEvent, ChatModelSettings, ChatTurnMessage } from '@hivem
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { AgentTool } from '../src/agent/chatAgent.js';
 import { falseReadClaims, filesText, linesAbout } from '../src/agent/projectNow.js';
-import { badRows, factLines, markRows, PageBook, putRows, rowsMessage, rowsOf } from '../src/agent/rowCheck.js';
+import { badRows, factLines, itemsCovered, markRows, PageBook, putRows, rowsMessage, rowsOf } from '../src/agent/rowCheck.js';
 import { testApp } from './helpers.js';
 
 let agent: typeof import('../src/agent/chatAgent.js');
@@ -418,5 +418,32 @@ describe('R282: the second live test', () => {
     for (const [n, v] of [['Krita', '5.3.5'], ['GIMP', '3.2.8'], ['VLC', '3.0.24']]) b.add({ url: `https://${n}.org/`, title: n, text: `${n} ${v}` });
     const t = `| Program | Version | Source |\n|---|---|---|\n| Krita | 5.3.5 | https://krita.org/ |\n| GIMP | 3.2.8 | https://gimp.org/ |\n| VLC | 3.0.24 | https://vlc.org/ |\n\n- Blender's site blocks robots (HTTP 403): https://krita.org/`;
     expect(badRows(t, b)).toEqual([]);
+  });
+});
+
+describe('R286: a full list is done, and never replaced by a shorter one', () => {
+  const items = ['Krita', 'GIMP', 'VLC', 'OBS Studio', 'Blender'];
+  const table = (names: string[]) => `| Program | Version | Source |\n|---|---|---|\n${names.map((n) => `| ${n} | 5.3.5 | https://krita.org/en/ |`).join('\n')}`;
+  const search = fake('search_web', () => ({ text: 'Web results for "x":\n1. Krita\n   https://krita.org/en/\n   Krita GIMP VLC OBS Studio Blender 5.3.5' }));
+  const flow = fake('make_workflow', () => ({ text: 'Result: Krita GIMP VLC OBS Studio Blender 5.3.5 https://krita.org/en/' }));
+  const nag = ['{"done":false,"missing":["search the remaining programs"],"next":"search the rest"}'];
+  const start: Step = { call: ['make_workflow', { task: 'version', items }] };
+  const text = `Look up online for each of these 5 programs the newest version: ${items.join(', ')}.`;
+
+  it('counts the things with a row and a number; "not found" is none', () => {
+    expect(itemsCovered(items, table(items))).toBe(5);
+    expect(itemsCovered(items, `${table(items.slice(0, 3))}\n| Blender | not found | https://krita.org/en/ |`)).toBe(3);
+    expect(itemsCovered(items, '- **OBS Studio**: 33.0.3\n- **VLC** (player): 3.0.24')).toBe(2);
+  });
+
+  it('the supervisor does not send a full table back', async () => {
+    const r = await play({ text, plan: { intents: ['search'], items }, tools: [search, flow], supervisor: nag, steps: [start, { text: table(items) }, { text: 'Still need: Blender.' }] });
+    expect(itemsCovered(items, r.answer)).toBe(5);
+    expect(r.answer).not.toMatch(/Still need|Not finished/);
+  });
+
+  it('a later answer with fewer rows does not take the place of the fuller one', async () => {
+    const r = await play({ text, plan: { intents: ['search'], items }, tools: [search, flow], supervisor: nag, steps: [start, { text: table(items.slice(0, 4)) }, { call: ['search_web', { query: 'Blender' }] }, { text: `${table(items.slice(0, 2))}\n\nStill need: Blender.` }] });
+    expect(itemsCovered(items, r.answer)).toBe(4);
   });
 });

@@ -73,7 +73,7 @@ import { outsideMeasures, estimates, makeSheet, objectName, placedNote, placePar
 import { otherLanguages, passagesFor, wikiWithSizes } from './searchRead.js';
 import { dayFaults } from './dayCheck.js';
 import { asksFresh, calculateTool, dropLinks, listedIn, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
-import { badRows, markRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
+import { badRows, itemsCovered, markRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
 import { aboutPage, checkFacts, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
@@ -6512,6 +6512,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let lastStep = '';
       // R278: the answer whose rows went back; the rows it writes again are put in their places.
       let rowsOut = '';
+      // R286: the fullest list so far. The countries stood in a table; "not done" made it start over, and it ended with 11 of 15.
+      let fullest = '';
+      let fullestN = 0;
       let rowRounds = 0;
       let freshTries = 0;
       const rowsMatter = () => !coding && !plan.write && !input.job && didLookUp();
@@ -7802,7 +7805,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // R177: a plain answer (read-only turn, no search asked, no tool ran, no to-do list) has nothing for the supervisor
         // to compare: it was a third model call on every "what is a LoRA?" and could only slow the answer down.
         const plainAnswer = !!readOnly && !plan.intents?.includes('search') && !did.length && !ctx.skills.length;
-        if (!signal.aborted && !looped && !calls.size && !leftOver && plan.action !== 'images' && ((supModels.length && !plainAnswer) || todo.open().length)) {
+        // R286: a look-up of a list is done when every item has its row; the rows themselves were checked against their pages above.
+        const listed = (plan.items?.length ?? 0) >= LOOKUP_MIN && draftsOut ? itemsCovered(plan.items!, stepText) : 0;
+        if (!calls.size && listed > fullestN) {
+          fullestN = listed;
+          fullest = stepText;
+        }
+        const listDone = !!listed && listed === plan.items!.length && !plan.write && !asks3d(workText);
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !listDone && plan.action !== 'images' && ((supModels.length && !plainAnswer) || todo.open().length)) {
           yield where('supervisor', step);
           const r = supModels.length ? await askSupervisor(stepText || answer) : undefined;
           const open = todo.open();
@@ -8372,6 +8382,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (!answer.trim() && draft && !signal.aborted) {
         answer = draft;
         yield { type: 'token', text: draft };
+      }
+      // R286: what was written last lists fewer of the asked things than an answer before it: the fuller one stands.
+      if (!signal.aborted && fullest && !askedUser && itemsCovered(plan.items!, answer) < fullestN) {
+        answer = fullest;
+        yield { type: 'redo', note: '' };
+        yield { type: 'token', text: answer };
       }
       // R278: rows that still hold a number their page does not say are marked, whichever step wrote the answer.
       if (!signal.aborted && answer.trim() && rowsMatter()) {

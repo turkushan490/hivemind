@@ -33,6 +33,9 @@ const pending = new Map<string, Pending>();
 export const yesButton = (label: string, host: string) => `Yes, press "${label.slice(0, 60)}" on ${host}`;
 export const NO_BUTTON = "No, don't press it";
 export const yesLogin = (host: string) => `Yes, log in on ${host}`;
+/** R295: the page is the user's for a moment (to log in, to answer a check): his button when he is ready. */
+export const DONE_BUTTON = "I'm done, go on";
+export const SKIP_BUTTON = 'Go on without it';
 export const NO_LOGIN = "No, don't log in there";
 
 /** "urls" as a list, or as one string with several addresses (small models do that). */
@@ -65,7 +68,7 @@ export function pageBlock(r: PageResult, textChars: number, o: { maxTargets?: nu
   if (r.n !== undefined) lines.push(`Address: ${r.url}${r.status ? ` (HTTP ${r.status})` : ''} · Engine: ${r.engine ? ENGINE_LABEL[r.engine] : '?'}`);
   if (r.notes.length) lines.push(`Notes: ${r.notes.join('; ')}`);
   if (r.error) lines.push(`Problem: ${r.error}`);
-  if (r.botWall) lines.push('This site keeps automated browsers out (a CAPTCHA or bot check). HiveMind does not get around that: tell the user this site could not be read automatically.');
+  if (r.botWall) lines.push('This site keeps automated browsers out (a CAPTCHA or bot check). HiveMind does not get around that. When the user needs exactly this site: use_page hand_over, so they can open it themselves; else use another site and say so.');
   if (r.n === undefined) return lines.join('\n');
   const from = o.from ?? 0;
   const part = r.text.slice(from, from + textChars);
@@ -92,6 +95,8 @@ export function browserTools(o: {
   said?: string[];
   /** Saves a screenshot for the tool row (an unlocked chat's are hidden files); returns its path. */
   saveShot: (data: Buffer, name: string) => string | undefined;
+  /** R295: saves a download with the files of this chat; returns its path. */
+  saveFile?: (data: Buffer, name: string) => string;
   /** The user's message of this turn: a "Yes, press …" button press allows that one risky press. */
   now?: string;
   lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>;
@@ -103,6 +108,18 @@ export function browserTools(o: {
   const engine = o.engine ?? webBrowserSettings().engine;
   const said = () => [...(o.said ?? []), ...(o.now ? [o.now] : [])];
   let opened = 0;
+  // R295: a page the user got in an earlier answer is the AI's again now that he wrote back.
+  b.backToAi(o.chatId);
+  const handOver = async (page: number, why: string, signal?: AbortSignal) => {
+    const { host } = await b.handOver(o.chatId, page, why, signal);
+    return {
+      text: `Page ${page} (${host}) is the user's now: they see it live in the chat and use it with their own mouse and keyboard. STOP now and wait. After their answer: use_page read on page ${page}, and go on from there.`,
+      event: { type: 'ask' as const, question: `${why} The page is open here in the chat: do it there yourself. I do not see what you type in a password field. Press the button when you are done.`, buttons: [DONE_BUTTON, SKIP_BUTTON] },
+    };
+  };
+  const fileLine = (f: { name: string; path: string; bytes: number }) => `Saved with the files of this chat: ${f.name} (${f.bytes < 1048576 ? `${Math.max(1, Math.round(f.bytes / 1024))} KB` : `${(f.bytes / 1048576).toFixed(1)} MB`}), path ${f.path}. What is in it was not checked.`;
+  /** Files the user (or a click) downloaded meanwhile. */
+  const got = () => b.takeFiles(o.chatId).map(fileLine).join('\n');
   const goalOf = (a: Record<string, unknown>) => (typeof a.goal === 'string' && a.goal.trim() ? a.goal.trim().replace(/\s+/g, ' ').slice(0, 60) : '');
   const save = (rs: PageResult[]) => {
     const out: string[] = [];
@@ -118,7 +135,7 @@ export function browserTools(o: {
   const isAction = (x: string): x is (typeof ACTIONS)[number] => (ACTIONS as readonly string[]).includes(x);
 
   /** Logging in: the code finds the login and fills it in. The model gets to know how it went, never the password. */
-  const login = async (page: number, username?: string, item?: string) => {
+  const login = async (page: number, username?: string, item?: string, signal?: AbortSignal) => {
     const { origin, host } = b.loginOrigin(o.chatId, page);
     const ask = (question: string, buttons: string[]) => {
       b.hold(o.chatId, HOLD_MS);
@@ -131,7 +148,8 @@ export function browserTools(o: {
       if (got.need === 'denied') throw new Error(`Not logged in on ${host}: ${got.why}. Tell the user.`);
       if (got.need === 'choose' && got.items?.length) return ask(`Which login should I use on ${host}?`, got.items.slice(0, 6).map((x) => `Use ${x.name}`));
       const typed = typedLogin(said(), username);
-      if (!typed) return ask(`To log in on ${host} I need your login (${got.why}). Send it like this: username: …, password: … — with a cloud model your message goes to that provider.`, []);
+      // R295: he logs in himself, on the page in the chat: nobody has to type a password in a message.
+      if (!typed) return handOver(page, `${host} asks you to log in.`, signal);
       // His password only goes to a site he named himself; else he says yes to exactly this site first.
       if (!ownerNamed(host, said())) {
         const yes = yesLogin(host);
@@ -173,6 +191,7 @@ export function browserTools(o: {
         const max = o.pagesPerTurn ?? PAGES_PER_TURN;
         if (opened + urls.length > max) throw new Error(`At most ${max} pages per answer (${opened} opened already): work with the pages that are open (use_page)`);
         opened += urls.length;
+        if (o.saveFile) b.keepFiles(o.chatId, (name, data) => o.saveFile!(data, name));
         const rs = await b.open(o.chatId, urls, { engine, signal, ownWords: said().join('\n') });
         const ok = rs.filter((r) => r.n !== undefined);
         const shares = fairCut(rs.map((r) => (r.n !== undefined ? r.text.length : 0)), OPEN_BUDGET);
@@ -189,10 +208,10 @@ export function browserTools(o: {
     {
       def: fn(
         'use_page',
-        'Do one thing on a page opened with open_pages, then see the page again: click (target = number), type (target + text), select (target + text = the option), scroll, back, read (read the page again; target = the part number for long pages), login (on a page with a login form: HiveMind fills in the user\'s login itself; you never need, ask for or write the password; item = the name of a saved login, text = the user name, both optional). Buttons that pay, order, send, post, delete or accept terms ask the owner first. Never type passwords or card numbers.',
+        'Do one thing on a page opened with open_pages, then see the page again: click (target = number), type (target + text), select (target + text = the option), scroll, back, read (read the page again; target = the part number for long pages), login (on a page with a login form: HiveMind fills in the user\'s saved login, or gives the page to the user to log in; you never need, ask for or write the password; item = the name of a saved login, text = the user name, both optional), download (target = the download button or link: the file is saved with this chat\'s files), hand_over (text = what the user must do there, e.g. "Pick the right file": the user sees the page live and does it themselves). A page or download that needs an account: use login, never give up on it or take something else instead. Buttons that pay, order, send, post, delete or accept terms ask the owner first. Never type passwords or card numbers.',
         {
           page: { type: 'number', description: 'The page number from open_pages' },
-          action: { type: 'string', enum: [...ACTIONS, 'login'] },
+          action: { type: 'string', enum: [...ACTIONS, 'download', 'login', 'hand_over'] },
           target: { type: 'number', description: 'The number of the thing to click or fill in' },
           text: { type: 'string', description: 'For type: what to type; for select: the option; for login: the user name (optional), never a password' },
           item: { type: 'string', description: 'For login: the name of a saved login (optional)' },
@@ -215,6 +234,10 @@ export function browserTools(o: {
             return `Typing in ${name || 'a field'} on ${host}`;
           case 'select':
             return `Choosing ${typeof a.text === 'string' ? `"${a.text.slice(0, 30)}"` : 'an option'} on ${host}`;
+          case 'download':
+            return `Downloading ${name} from ${host}`;
+          case 'hand_over':
+            return `Giving you the page of ${host}`;
           case 'login':
             return `Logging in on ${host}`;
           case 'scroll':
@@ -229,8 +252,9 @@ export function browserTools(o: {
         const page = num(a.page);
         if (page === undefined) throw new Error('Give page: the page number from open_pages');
         const action = String(a.action ?? '').toLowerCase();
-        if (action === 'login') return login(page, typeof a.text === 'string' ? a.text : undefined, typeof a.item === 'string' ? a.item : undefined);
-        if (!isAction(action)) throw new Error(`action must be one of ${ACTIONS.join(', ')}, login`);
+        if (action === 'login') return login(page, typeof a.text === 'string' ? a.text : undefined, typeof a.item === 'string' ? a.item : undefined, signal);
+        if (action === 'hand_over') return handOver(page, (typeof a.text === 'string' && a.text.trim() ? a.text.trim().replace(/\s+/g, ' ').slice(0, 200) : `Something on ${b.slotInfo(o.chatId, page)?.host ?? 'this page'} needs you.`).replace(/([^.!?])$/, '$1.'), signal);
+        if (action !== 'download' && !isAction(action)) throw new Error(`action must be one of ${ACTIONS.join(', ')}, download, login, hand_over`);
         const targetN = num(a.target);
         const text = typeof a.text === 'string' ? a.text : a.text === undefined || a.text === null ? '' : String(a.text);
         const t = targetN !== undefined ? b.target(o.chatId, page, targetN) : undefined;
@@ -243,7 +267,7 @@ export function browserTools(o: {
           const secret = sensitiveText(text);
           if (secret) throw new Error(`That text looks like ${secret}: HiveMind never types those. Ask the user to do this part themselves.`);
         }
-        if (action === 'click' && t && t.kind !== 'field' && RISKY.test(t.label)) {
+        if ((action === 'click' || action === 'download') && t && t.kind !== 'field' && RISKY.test(t.label)) {
           const p = pending.get(o.chatId);
           const yes = yesButton(t.label, host);
           const approved = !!p && p.page === page && p.label === t.label && Date.now() - p.at < HOLD_MS && (o.now ?? '').trim() === p.yes;
@@ -251,16 +275,22 @@ export function browserTools(o: {
             pending.set(o.chatId, { page, label: t.label, host, yes, at: Date.now() });
             b.hold(o.chatId, HOLD_MS);
             return {
-              text: `Not pressed: "${t.label}" on ${host} could pay, order, send, post, delete something or accept terms. The owner is asked with buttons — stop now and wait for the answer. If the answer is yes, call use_page click on page ${page} target ${t.n} again.`,
+              text: `Not pressed: "${t.label}" on ${host} could pay, order, send, post, delete something or accept terms. The owner is asked with buttons — stop now and wait for the answer. If the answer is yes, call use_page ${action} on page ${page} target ${t.n} again.`,
               event: { type: 'ask' as const, question: `On ${host} I want to press "${t.label.slice(0, 80)}". That could pay, order, send, post, delete something or accept terms. Press it?`, buttons: [yes, NO_BUTTON] },
             };
           }
           pending.delete(o.chatId);
         }
+        if (action === 'download') {
+          if (!t) throw new Error(`Page ${page} has no thing number ${targetN ?? '(none given)'}: give target = the number of the download button or link`);
+          const d = await b.download(o.chatId, page, targetN, { signal });
+          const shots = save([d.page]);
+          return { text: `${d.file ? fileLine(d.file) : `No file came from "${t.label}". Read the page: it may ask to log in first (use login), or the real download button is on the next page.`}\n\n${pageBlock(d.page, USE_BUDGET, { maxTargets: 100 })}`, link: d.page.url, ...(shots.length && { shots }), ...(!d.file && { failed: true }) };
+        }
         const r = await b.use(o.chatId, page, action, targetN, text, { signal });
         const part = action === 'read' && targetN && targetN > 1 ? (targetN - 1) * USE_BUDGET : 0;
         const shots = save([r]);
-        return { text: pageBlock(r, USE_BUDGET, { maxTargets: 100, from: part }), link: r.url, ...(shots.length && { shots }) };
+        return { text: [got(), pageBlock(r, USE_BUDGET, { maxTargets: 100, from: part })].filter(Boolean).join('\n\n'), link: r.url, ...(shots.length && { shots }) };
       },
     },
     {

@@ -61,6 +61,8 @@ export interface Model3dCard {
 export interface Model3dMeshInfo {
   /** The picture it was made from (a copy in the version's folder). */
   picture: string;
+  /** R295: what that picture is ("reference picture 7", "a picture made for it"). */
+  from?: string;
   /** Rendered views of the textured model (front first). */
   views?: string[];
   quality: 'draft' | 'good';

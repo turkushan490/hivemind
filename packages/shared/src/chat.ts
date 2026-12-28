@@ -415,7 +415,8 @@ export type ChatEvent = (
   /** remakeOf: the wrong picture this one was made again for (R50: folded under it in the gallery). */
   | { type: 'image'; path: string; name: string; prompt?: string; recipe?: PictureRecipe; remakeOf?: number }
   /** R199: found reference pictures (numbered 1.. in this order), shown so the user can tick the right ones. */
-  | { type: 'references'; subject: string; paths: string[] }
+  /** from (R295): the web address each picture came from. */
+  | { type: 'references'; subject: string; paths: string[]; from?: string[] }
   /** R50: a picture gallery card from stored picture events ("list the pictures you made"), not model-written text. */
   | { type: 'gallery'; gallery: import('./gallery.js').PictureGallery }
   /** R73: the user's 👍/👎 on a picture (newest wins; 'none' takes it back); why = what was wrong (👎 only). */
@@ -450,6 +451,8 @@ export type ChatEvent = (
   | { type: 'model3d'; model: import('./model3d.js').Model3dCard }
   /** R292: Blender works on a model right now: the page follows the steps at /api/chats/:id/build3d/:build. */
   | { type: 'build3d'; id: string; chat: string; name: string; state: 'running' | 'done' | 'failed'; error?: string }
+  /** R295: the AI is in its web browser: the page follows it at /api/chats/:id/web. yours: the page is handed to the user (to log in). */
+  | { type: 'web'; chat: string; yours?: true }
   | PictureVerdictEvent
   | { type: 'timing'; timing: TurnTiming }
   | { type: 'done'; message: ChatTurnMessage }

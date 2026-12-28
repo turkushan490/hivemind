@@ -3549,7 +3549,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // the message is (a "make it again" redo of a whole project). Detected from the words, from what is attached (code
     // files, a project, a workflow), from code blocks in the message, or from file edits earlier in the chat.
     // R61: a picture-only ask is never coding, whatever is attached or was done before (it is a picture turn).
-    const pictureOnly = pictureOnlyAsk(workText);
+    // R295: "Use reference picture 7." was read together with the question it answers ("give me 10 images"), so it counted as
+    // a picture turn: not the 3D model of Settings, and a picture made up by the AI. The answer itself decides.
+    const answer3d = !input.job && !pictureOnlyAsk(text) && model3dAvailable() && !input.message.images?.length && answers3dAsk(input.history.filter((m) => m.id !== input.message.id), text, asks3d, lastAsked);
+    const pictureOnly = !answer3d && pictureOnlyAsk(workText);
     // R71: "check picture 26" / "check the last picture": a picture check of pictures that exist — never coding or Deep
     // thinking (it went to TwIL-8B as "a coding task", called check_jobs and listed every picture with made-up scores).
     const checkAsk = !input.job && !cont && chatPictures.length ? pictureCheckAsk(workText, Math.max(...chatPictures.map((p) => p.n))) : undefined;
@@ -3571,7 +3574,6 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R201: a 3D file the user put in the chat (GLB, STL…) makes it a turn about 3D, whatever the words are.
     const file3d = !input.job && turnHasFile3d({ text: workText, meta: input.message.meta }, input.history);
     // R207: the pick of the pictures lost the 3D tool, because "Use reference pictures 1, 3." does not say 3D.
-    const answer3d = !input.job && !pictureOnly && model3dAvailable() && !input.message.images?.length && answers3dAsk(input.history.filter((m) => m.id !== input.message.id), text, asks3d, lastAsked);
     if (answer3d && plan.action !== 'answer') plan = { ...plan, action: 'answer', count: 1, why: 'an answer about the 3D model you asked for' };
     const turn3d = !writes && !!deps.tools && (answer3d || wantsFiles || (file3d && !checkNums.length) || (!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
     // "Create a 3D model of X" is no coding project: read as one it kept every tool, made a project and a to-do list for a
@@ -5381,7 +5383,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       shownRefs = { subject, paths };
       tickedRefs = [];
       refsShownNow = true;
-      bgEvents.push({ type: 'references', subject, paths });
+      const from = (paths as { from?: string[] }).from;
+      bgEvents.push({ type: 'references', subject, paths, ...(from && { from }) });
       const names = paths.map((p) => p.split('/').pop()).join(', ');
       // The search worked even when reading them fails: keep the references (new pictures are still
       // compared with them by CLIP) and say plainly which step failed and why.
@@ -6055,7 +6058,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R186: picture → 3D next to make_3d_model, only when the owner's ComfyUI has every node and file for it.
       if (deps.mesh3d && !marks && !blenderOnly([...earlier3d, workText]) && (await deps.mesh3d.available(ownerId).catch(() => false))) {
         withMesh3d = true;
-        tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_from_picture'), chatMesh3dTool({ dep: deps.mesh3d, ownerId, chat, chatPictures: () => chatPictures, references: pickRefs, ...(deps.makeImages && { makeImages: deps.makeImages }), ...(see3d && { lookAt: see3d }), checkPicture: pictureCheckFor(deps.pictureCheck, ownerId, chat, settings.pictureCheck ?? {}), onStatus: (text) => void bgEvents.push({ type: 'status', text }), onImage: (img) => void bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt }) })];
+        tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_from_picture'), chatMesh3dTool({ dep: deps.mesh3d, ownerId, chat, chatPictures: () => chatPictures, references: pickRefs, inBlender: () => t3d?.made().at(-1), ...(deps.makeImages && { makeImages: deps.makeImages }), ...(see3d && { lookAt: see3d }), checkPicture: pictureCheckFor(deps.pictureCheck, ownerId, chat, settings.pictureCheck ?? {}), onStatus: (text) => void bgEvents.push({ type: 'status', text }), onImage: (img) => void bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt }) })];
       }
       // R207: builds wait for the user's choice, whatever the model tries.
       refsWanted = !input.job && tools.some((t) => t.def.function.name === 'find_references') && wantsRefsFirst([...earlier3d, workText]);
@@ -6716,8 +6719,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         let gpuGone = '';
         // R160: make_3d_model was called again after its tries were used up: this turn stops offering it.
         if (t3d?.spent() && toolByName.has('make_3d_model')) {
-          tools = tools.filter((t) => t !== t3d);
+          // R295: the picture way is no way round used-up tries: it gave a model in another style that nobody asked for.
+          const swap = t3d.made().length > 0;
+          tools = tools.filter((t) => t !== t3d && !(swap && t.def.function.name === 'make_3d_from_picture'));
           toolByName.delete('make_3d_model');
+          if (swap) toolByName.delete('make_3d_from_picture');
         }
         // Room to work: many local models ship with an 8k window, which a chat with tools (whole files as arguments)
         // fills up — the output is then cut off mid tool call. 32k fits a 9B model on a 16 GB card.

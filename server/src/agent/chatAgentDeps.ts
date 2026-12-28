@@ -1026,7 +1026,9 @@ export function defaultChatDeps(): ChatAgentDeps {
       references: async (ownerId, chat, subject, count, signal) => {
         const user = need(ownerId);
         const got = await downloadImages(await searchImages(subject, { signal }), count, { signal });
-        return got.map((g, i) => writeUnique(`chats/${chat.id}/reference-${i + 1}.${g.ext}`, g.data, user.id, { hidden: chat.lock === 'unlocked' }));
+        const paths: string[] & { from?: string[] } = got.map((g, i) => writeUnique(`chats/${chat.id}/reference-${i + 1}.${g.ext}`, g.data, user.id, { hidden: chat.lock === 'unlocked' }));
+        paths.from = got.map((g) => g.url);
+        return paths;
       },
       // R72: the references saved in this chat earlier (a later "check picture N" compares with them).
       referenceFiles: (ownerId, chat) => {

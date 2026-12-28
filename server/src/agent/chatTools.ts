@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import type { ChatEvent, Chat } from '@hivemind/shared';
 import { db } from '../db/index.js';
 import type { User } from '../api/auth.js';
-import { listChatFolder } from '../services/chatFolder.js';
+import { listChatFolder, saveInChatFolder } from '../services/chatFolder.js';
 import { readOwnFile, safePath, writeUnique } from '../services/files.js';
 import { webBrowserSettings } from '../services/webBrowser.js';
 import { browserTools } from './browserTools.js';
@@ -771,7 +771,7 @@ export function chatTools(o: {
     });
     // R175: the browser the agent uses by itself (open_pages, use_page, page_screenshot), whenever the web tools are.
     if (webBrowserSettings().enabled)
-      tools.push(...browserTools({ chatId: chat.id, userId: user.id, said: o.scope?.saidList ?? [], ...(o.scope?.now && { now: o.scope.now }), ...(o.lookAt && { lookAt: o.lookAt }), saveShot: (data, name) => writeUnique(`chats/${chat.id}/${name}`, data, user.id, { hidden: chat.lock === 'unlocked' }) }));
+      tools.push(...browserTools({ chatId: chat.id, userId: user.id, said: o.scope?.saidList ?? [], ...(o.scope?.now && { now: o.scope.now }), ...(o.lookAt && { lookAt: o.lookAt }), saveFile: (data, name) => saveInChatFolder(user.id, chat, name, data), saveShot: (data, name) => writeUnique(`chats/${chat.id}/${name}`, data, user.id, { hidden: chat.lock === 'unlocked' }) }));
   }
 
   // R150/R168: the user's own words only: this message asks to find/download a LoRA, or an earlier standing wish. An

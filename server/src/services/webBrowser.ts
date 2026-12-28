@@ -7,7 +7,7 @@
 // (no saved logins), closed after 5 idle minutes.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, connect as tcpConnect } from 'node:net';
 import { getSetting } from '../db/index.js';
 import type { Login } from './secretSource.js';
@@ -16,6 +16,7 @@ import { pickAddress, startGuard, type Guard, type GuardOptions } from './webGua
 type Browser = import('playwright-core').Browser;
 type BrowserContext = import('playwright-core').BrowserContext;
 type Page = import('playwright-core').Page;
+type Download = import('playwright-core').Download;
 
 export type EngineName = 'obscura' | 'chromium';
 export type EngineChoice = 'auto' | EngineName;
@@ -439,9 +440,51 @@ interface Slot {
   url: string;
   title: string;
   targets: Target[];
+  /** R295: the tabs a page opened from this one (a "sign in with…" window): when that closes, this one is back. */
+  under?: Page[];
 }
 
+/** R295: one thing the browser did, for the live view: where on the picture (0..1) and what. */
+export interface WebStep {
+  at: number;
+  page: number;
+  host: string;
+  text: string;
+  x?: number;
+  y?: number;
+}
+interface Watch {
+  page: Page;
+  frame?: Buffer;
+  no: number;
+  stop: () => void;
+  /** Asks for one picture (engines without a live stream). */
+  poke?: () => Promise<void>;
+}
+/** A saved download. */
+export interface SavedFile {
+  name: string;
+  path: string;
+  bytes: number;
+}
+const DOWNLOAD_BYTES = 300 * 1024 * 1024;
+const DOWNLOAD_MS = 5 * 60_000;
+const VIEW = { width: 1280, height: 800 };
+
 interface Session {
+  /** R295: what happened, newest last. */
+  steps: WebStep[];
+  /** The page the owner sees: the one the AI touched last. */
+  front?: number;
+  /** The owner has the mouse and keyboard now. asked: the AI handed it over and its turn ended. */
+  owner?: { asked: boolean; why?: string; page?: number };
+  freed: Set<() => void>;
+  watch?: Watch;
+  /** When the owner's page last asked for a picture. */
+  seen: number;
+  keep?: (name: string, data: Buffer) => string;
+  files: SavedFile[];
+  downloads: Set<Promise<unknown>>;
   chatId: string;
   contexts: Partial<Record<string, { ctx: BrowserContext; engine: EngineName }>>;
   /** Guards of pages on the owner's own network, per host:port. */
@@ -493,6 +536,9 @@ export interface WebBrowserOptions {
   shots?: boolean;
 }
 
+/** R295: what the owner does on the page while he has it. x and y: 0..1 of the picture. */
+export type WebInput = { k: 'click'; x: number; y: number; double?: boolean } | { k: 'wheel'; x: number; y: number; dy: number } | { k: 'text'; text: string } | { k: 'key'; key: string } | { k: 'back' };
+
 export type Action = 'click' | 'type' | 'select' | 'scroll' | 'back' | 'read';
 export const ACTIONS: readonly Action[] = ['click', 'type', 'select', 'scroll', 'back', 'read'];
 const MAX_SLOTS = 12;
@@ -541,7 +587,7 @@ export class WebBrowser {
   private session(chatId: string): Session {
     let s = this.sessions.get(chatId);
     if (!s) {
-      s = { chatId, contexts: {}, guards: new Map(), secrets: [], slots: [], next: 1, lastUse: Date.now(), holdUntil: 0 };
+      s = { steps: [], freed: new Set(), seen: 0, files: [], downloads: new Set(), chatId, contexts: {}, guards: new Map(), secrets: [], slots: [], next: 1, lastUse: Date.now(), holdUntil: 0 };
       this.sessions.set(chatId, s);
     }
     s.lastUse = Date.now();
@@ -594,6 +640,8 @@ export class WebBrowser {
     const s = this.sessions.get(chatId);
     if (!s) return;
     this.sessions.delete(chatId);
+    s.watch?.stop();
+    for (const f of [...s.freed]) f();
     for (const c of Object.values(s.contexts)) await c?.ctx.close().catch(() => {});
     for (const g of s.guards.values()) g.close();
     s.secrets = [];
@@ -631,9 +679,268 @@ export class WebBrowser {
     const b = await this.engine(name);
     // An own network page has its own proxy (guard) and usually a home-made certificate.
     const own = local ? { proxy: { server: (await this.localGuard(s, local)).url, bypass: '<-loopback>' }, ignoreHTTPSErrors: true } : {};
-    const ctx = await b.newContext({ ...own, viewport: { width: 1280, height: 800 }, serviceWorkers: 'block', acceptDownloads: false, locale: 'en-US', permissions: [] });
+    const ctx = await b.newContext({ ...own, viewport: VIEW, serviceWorkers: 'block', acceptDownloads: true, locale: 'en-US', permissions: [] });
     s.contexts[key] = { ctx, engine: name };
+    ctx.on?.('page', (p) => this.newTab(s, p));
     return ctx;
+  }
+
+  // ---- R295: the live view: the owner sees the page, every click, and can take over (to log in himself) ----
+
+  private step(s: Session, page: number, url: string, text: string, x?: number, y?: number) {
+    s.steps.push({ at: Date.now(), page, host: url ? hostName(url) : '', text: String(redact(text, s.secrets)).slice(0, 160), ...(x !== undefined && y !== undefined && { x, y }) });
+    if (s.steps.length > 60) s.steps.splice(0, s.steps.length - 60);
+  }
+
+  private watched = (s: Session) => Date.now() - s.seen < 5000;
+
+  /** Notes where the browser is about to click; when the owner looks on, it is slow enough to follow. */
+  private async pointAt(s: Session, slot: Slot, action: Action, t: Target | undefined, text: string) {
+    if (action === 'read') return;
+    let at: { x: number; y: number } | undefined;
+    if (t) {
+      const el = slot.page.locator(`[data-hm-n="${t.n}"]`).first();
+      await el.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+      const b = await el.boundingBox({ timeout: 2000 }).catch(() => null);
+      if (b) at = { x: Math.min(1, Math.max(0, (b.x + b.width / 2) / VIEW.width)), y: Math.min(1, Math.max(0, (b.y + b.height / 2) / VIEW.height)) };
+    }
+    const name = t ? `"${t.label || 'a field'}"` : '';
+    const what = { click: `clicks ${name}`, type: `types "${text.slice(0, 80)}" in ${name}`, select: `chooses "${text.slice(0, 60)}" in ${name}`, scroll: 'scrolls down', back: 'goes back' }[action];
+    this.step(s, slot.n, slot.url, what, at?.x, at?.y);
+    if (this.watched(s)) await slot.page.waitForTimeout(500).catch(() => {});
+  }
+
+  /** While the owner has the mouse, the AI waits. */
+  private async myTurn(s: Session, signal?: AbortSignal) {
+    while (s.owner) {
+      signal?.throwIfAborted();
+      await new Promise<void>((res) => {
+        const go = () => {
+          s.freed.delete(go);
+          signal?.removeEventListener('abort', go);
+          clearTimeout(timer);
+          res();
+        };
+        const timer = setTimeout(() => {
+          s.owner = undefined;
+          go();
+        }, 15 * 60_000);
+        s.freed.add(go);
+        signal?.addEventListener('abort', go, { once: true });
+      });
+      signal?.throwIfAborted();
+      if (this.sessions.get(s.chatId) !== s) throw new Error('The browser of this chat was closed: open the page again with open_pages');
+    }
+  }
+
+  takeOver(chatId: string, on: boolean, o: { asked?: boolean; why?: string; page?: number } = {}) {
+    const s = this.sessions.get(chatId);
+    if (!s) return false;
+    s.lastUse = Date.now();
+    if (on) {
+      if (o.page !== undefined) s.front = o.page;
+      s.owner = { asked: !!o.asked || !!s.owner?.asked, ...((o.why ?? s.owner?.why) && { why: o.why ?? s.owner?.why }) };
+    } else {
+      s.owner = undefined;
+      for (const f of [...s.freed]) f();
+    }
+    return true;
+  }
+
+  /** The user's next message: what was handed over is the AI's again. */
+  backToAi(chatId: string) {
+    if (this.sessions.get(chatId)?.owner?.asked) this.takeOver(chatId, false);
+  }
+
+  /** Gives the page to the owner (always in Chromium: only that one takes his mouse and keyboard). */
+  async handOver(chatId: string, n: number, why: string, signal?: AbortSignal) {
+    const s = this.session(chatId);
+    const slot = s.slots.find((x) => x.n === n);
+    if (!slot) throw new Error(`There is no page ${n} open — open it with open_pages first`);
+    if (slot.engine !== 'chromium') {
+      const got = await this.openIn(s, slot.url, 'chromium', signal);
+      void slot.page.close().catch(() => {});
+      Object.assign(slot, { engine: 'chromium' as const, guard: got.guard, page: got.page, url: got.state.url, title: got.state.title, targets: got.state.targets });
+    }
+    this.takeOver(chatId, true, { asked: true, why, page: n });
+    this.hold(chatId, 30 * 60_000);
+    return { host: hostName(slot.url), url: slot.url };
+  }
+
+  /** A tab that opened by itself: while the owner has the mouse it is what he sees, until it closes. */
+  private newTab(s: Session, p: Page) {
+    this.catchFiles(s, p);
+    if (!s.owner) return;
+    void p
+      .opener()
+      .then((from) => {
+        const slot = s.slots.find((x) => x.page === from);
+        if (!slot || !from) return;
+        watchHosts(p);
+        (slot.under ??= []).push(from);
+        slot.page = p;
+        p.on('close', () => {
+          if (slot.page === p) slot.page = slot.under?.pop() ?? slot.page;
+        });
+      })
+      .catch(() => {});
+  }
+
+  /** Where downloads go (the chat's own files). */
+  keepFiles(chatId: string, keep: (name: string, data: Buffer) => string) {
+    this.session(chatId).keep = keep;
+  }
+  private wanted = new WeakSet<Session>();
+  private catchFiles(s: Session, p: Page) {
+    p.on?.('download', (d) => {
+      // Only a download somebody asked for: the owner with the mouse, or the AI's "download".
+      if (!s.keep || (!s.owner && !this.wanted.has(s))) return void d.cancel().catch(() => {});
+      const job = this.saveDownload(s, d, p).finally(() => s.downloads.delete(job));
+      s.downloads.add(job);
+    });
+  }
+  private async saveDownload(s: Session, d: Download, p: Page) {
+    const name = d.suggestedFilename().slice(0, 150) || 'download';
+    const n = s.slots.find((x) => x.page === p)?.n ?? s.front ?? 0;
+    this.step(s, n, p.url(), `downloads ${name}…`);
+    const timer = setTimeout(() => void d.cancel().catch(() => {}), DOWNLOAD_MS);
+    try {
+      const at = await d.path();
+      const bytes = statSync(at).size;
+      if (bytes > DOWNLOAD_BYTES) throw new Error(`it is ${Math.round(bytes / 1024 / 1024)} MB, more than ${DOWNLOAD_BYTES / 1024 / 1024} MB`);
+      const f = { name, path: s.keep!(name, readFileSync(at)), bytes };
+      s.files.push(f);
+      this.step(s, n, p.url(), `saved ${name} in the chat files`);
+      return f;
+    } catch (e) {
+      this.step(s, n, p.url(), `could not download ${name}: ${(e as Error).message.split('\n')[0].slice(0, 80)}`);
+      throw new Error(`Could not download ${name}: ${(e as Error).message.split('\n')[0].slice(0, 160)}`);
+    } finally {
+      clearTimeout(timer);
+      void d.delete().catch(() => {});
+    }
+  }
+  /** Files saved since the last time somebody asked. */
+  takeFiles(chatId: string): SavedFile[] {
+    return this.sessions.get(chatId)?.files.splice(0) ?? [];
+  }
+
+  /** Clicks something that gives a file, and waits for that file. */
+  async download(chatId: string, n: number, targetN: number | undefined, o: { signal?: AbortSignal } = {}): Promise<{ page: PageResult; file?: SavedFile }> {
+    const s = this.session(chatId);
+    await this.myTurn(s, o.signal);
+    const slot = s.slots.find((x) => x.n === n);
+    if (!slot) throw new Error(`There is no page ${n} open — open it with open_pages first`);
+    if (!s.keep) throw new Error('Downloads cannot be saved here');
+    this.wanted.add(s);
+    try {
+      const page = await this.use(chatId, n, 'click', targetN, '', o);
+      for (let i = 0; i < 16 && !s.downloads.size && !s.files.length; i++) await slot.page.waitForTimeout(500).catch(() => {});
+      const abort = new Promise<never>((_, no) => o.signal?.addEventListener('abort', () => no(new Error('Stopped')), { once: true }));
+      if (s.downloads.size) await Promise.race([Promise.all([...s.downloads]), abort]);
+      const file = s.files.pop();
+      return { page, ...(file && { file }) };
+    } finally {
+      this.wanted.delete(s);
+    }
+  }
+
+  private async startWatch(s: Session, page: Page): Promise<Watch> {
+    const w: Watch = { page, no: Date.now(), stop: () => {} };
+    s.watch = w;
+    const put = async (data: Buffer) => {
+      // The same rule as for the saved screenshots; the owner typing his own password sees his own page.
+      if (!s.owner && (await this.showsSecret(s, page))) return;
+      w.frame = data;
+      w.no++;
+    };
+    w.poke = async () => {
+      const b = await page.screenshot({ type: 'jpeg', quality: 55, timeout: 5000 }).catch(() => undefined);
+      if (b) await put(b);
+    };
+    try {
+      const cdp = await page.context().newCDPSession(page);
+      cdp.on('Page.screencastFrame', (f: { data: string; sessionId: number }) => {
+        void cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => {});
+        void put(Buffer.from(f.data, 'base64')).catch(() => {});
+      });
+      await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 55, maxWidth: VIEW.width, maxHeight: VIEW.height });
+      w.stop = () => {
+        if (s.watch === w) s.watch = undefined;
+        void cdp.send('Page.stopScreencast').catch(() => {});
+        void cdp.detach().catch(() => {});
+      };
+      await w.poke();
+      w.poke = undefined;
+    } catch {
+      w.stop = () => {
+        if (s.watch === w) s.watch = undefined;
+      };
+    }
+    return w;
+  }
+
+  /** What the owner's page shows now; waits a moment for a newer picture than the one it has. */
+  async look(chatId: string, o: { page?: number; after?: number; waitMs?: number } = {}) {
+    const s = this.sessions.get(chatId);
+    if (!s) return undefined;
+    s.seen = Date.now();
+    this.tick();
+    const slot = s.slots.find((x) => x.n === o.page) ?? s.slots.find((x) => x.n === s.front) ?? s.slots.at(-1);
+    let w = s.watch;
+    if (slot && !slot.page.isClosed() && w?.page !== slot.page) {
+      w?.stop();
+      w = await this.startWatch(s, slot.page);
+    }
+    const end = Date.now() + (o.waitMs ?? 1000);
+    if (w?.poke) await w.poke();
+    while (w && w.no <= (o.after ?? 0) && Date.now() < end) await new Promise((r) => setTimeout(r, 60));
+    return {
+      pages: s.slots.map((x) => ({ n: x.n, host: hostName(x.page.isClosed() ? x.url : x.page.url()), title: x.title })),
+      ...(slot && { page: slot.n, url: slot.page.isClosed() ? slot.url : String(redact(slot.page.url(), s.secrets)) }),
+      ...(s.owner && { owner: { asked: s.owner.asked, ...(s.owner.why && { why: s.owner.why }) } }),
+      canTake: slot?.engine === 'chromium',
+      steps: s.steps.slice(-30),
+      ...(w?.frame && w.no > (o.after ?? 0) && { frame: w.frame.toString('base64') }),
+      no: w?.no ?? 0,
+    };
+  }
+
+  /** The owner's own mouse and keyboard. What he types into a password field is kept out of everything the AI gets. */
+  async input(chatId: string, n: number, list: readonly WebInput[]) {
+    const s = this.sessions.get(chatId);
+    const slot = s?.slots.find((x) => x.n === n);
+    if (!s || !slot || slot.page.isClosed()) throw Object.assign(new Error('This page is not open any more'), { statusCode: 404 });
+    if (!s.owner) throw Object.assign(new Error('Take over first'), { statusCode: 409 });
+    s.lastUse = Date.now();
+    this.hold(chatId, 30 * 60_000);
+    for (const e of list) {
+      const page = slot.page;
+      const at = 'x' in e ? { x: Math.min(1, Math.max(0, e.x)) * VIEW.width, y: Math.min(1, Math.max(0, e.y)) * VIEW.height } : undefined;
+      if (e.k === 'click') await page.mouse.click(at!.x, at!.y, { clickCount: e.double ? 2 : 1 });
+      else if (e.k === 'wheel') {
+        await page.mouse.move(at!.x, at!.y);
+        await page.mouse.wheel(0, Math.max(-2000, Math.min(2000, e.dy)));
+      } else if (e.k === 'back') await page.goBack({ timeout: this.navMs, waitUntil: 'domcontentloaded' }).catch(() => {});
+      else {
+        // Before Enter (the page may go on) and after typing: the password as it stands in the field.
+        await this.learnSecret(s, page);
+        if (e.k === 'text') await page.keyboard.insertText(e.text.slice(0, 2000));
+        else await page.keyboard.press(e.key);
+        await this.learnSecret(s, page);
+      }
+    }
+  }
+  private async learnSecret(s: Session, page: Page) {
+    for (const f of page.frames()) {
+      const got = (await f.evaluate("Array.from(document.querySelectorAll('input')).filter((e) => e.type === 'password' || /password|one-time-code/.test(e.autocomplete || '')).map((e) => e.value)").catch(() => [])) as string[];
+      for (const v of got) {
+        if (v.length < 4 || s.secrets.includes(v)) continue;
+        // Typed letter by letter: the longer one takes the place of its beginning.
+        s.secrets = s.secrets.filter((x) => !(v.startsWith(x) && v.length === x.length + 1));
+        s.secrets.push(v);
+      }
+    }
   }
 
   /** Which page a number points to, for labels ("Clicking "Pricing" on example.com"). */
@@ -752,6 +1059,8 @@ export class WebBrowser {
           continue;
         }
         const n = s.next++;
+        s.front = n;
+        this.step(s, n, got.state.url, `opened ${got.state.title || hostName(got.state.url)}`);
         s.slots.push({ n, guard: got.guard, ...(pre.local && { local: pre.local }), engine: name, page: got.page, url: got.state.url, title: got.state.title, targets: got.state.targets });
         while (s.slots.length > MAX_SLOTS) void s.slots.shift()!.page.close().catch(() => {});
         return {
@@ -785,6 +1094,7 @@ export class WebBrowser {
   /** Opens up to 8 pages, at most 4 at the same time; a page that hangs ends on its own time limit. */
   async open(chatId: string, urls: string[], o: { engine?: EngineChoice; signal?: AbortSignal; /** What the owner typed in this chat: a page on his own network opens only when its address is in here. */ ownWords?: string } = {}): Promise<PageResult[]> {
     const s = this.session(chatId);
+    await this.myTurn(s, o.signal);
     const list = urls.slice(0, 8);
     const out: PageResult[] = new Array(list.length);
     let next = 0;
@@ -858,6 +1168,7 @@ export class WebBrowser {
   /** One step on an open page; on an Obscura failure the page opens in Chromium and the step runs there. */
   async use(chatId: string, n: number, action: Action, targetN: number | undefined, text = '', o: { signal?: AbortSignal } = {}): Promise<PageResult> {
     const s = this.session(chatId);
+    await this.myTurn(s, o.signal);
     const slot = s.slots.find((x) => x.n === n);
     if (!slot) throw new Error(`There is no page ${n} open${s.slots.length ? ` (open: ${s.slots.map((x) => `${x.n} ${hostName(x.url)}`).join(', ')})` : ''} — open it with open_pages first`);
     const needsTarget = action === 'click' || action === 'type' || action === 'select';
@@ -868,6 +1179,8 @@ export class WebBrowser {
     const notes: string[] = [];
     const mark = slot.guard.mark();
     let did: string;
+    s.front = n;
+    await this.pointAt(s, slot, action, t, text);
     try {
       did = await this.act(slot, action, t, text);
     } catch (e) {
@@ -928,6 +1241,9 @@ export class WebBrowser {
    */
   async login(chatId: string, n: number, cred: Login, origin: string): Promise<PageResult> {
     const s = this.session(chatId);
+    await this.myTurn(s);
+    s.front = n;
+    this.step(s, n, '', 'fills in your login');
     const slot = s.slots.find((x) => x.n === n);
     if (!slot) throw new Error(`There is no page ${n} open — open it with open_pages first`);
     const ms = this.o.actionMs ?? 10_000;

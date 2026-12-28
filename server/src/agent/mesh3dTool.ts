@@ -58,6 +58,8 @@ export interface Mesh3dToolOpts {
   chatPictures: () => readonly { n: number; path: string; prompt?: string }[];
   /** R199: found reference pictures: the given number(s), else what the user ticked; tickedOnly: nothing when they ticked none. */
   references?: (numbers?: unknown, tickedOnly?: boolean) => { subject: string; pics: { n: number; data: Buffer; ext: string }[] } | undefined;
+  /** R295: the model this turn builds in Blender: never replaced by one from a picture in the same turn. */
+  inBlender?: () => { name: string; version: number } | undefined;
   /** Reads a chat file the owner may see (default: from the data folder). */
   readPicture?: (path: string) => Pic | undefined;
   /** Makes the mesh on ComfyUI (under the GPU lock and queue of pictures). */
@@ -262,8 +264,18 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
         });
       if (runs >= MAX_MESH_RUNS) return { text: `make_3d_from_picture ran ${MAX_MESH_RUNS} times in this turn already. STOP: show what was made and let the user say what to change.`, failed: true };
       const changeOf = typeof a.change_of === 'string' && a.change_of.trim() ? modelSlug(a.change_of) : '';
-      const slug = changeOf || modelSlug(a.name);
-      const before = versionsOf(o.chat.id, slug);
+      let slug = changeOf || modelSlug(a.name);
+      let before = versionsOf(o.chat.id, slug);
+      // R295: version 10 was built in Blender from the user's picture; version 11 under the same name was a drawn picture made
+      // into 3D: another style, another figure. One way of making per model name, and no swap halfway a turn.
+      const now = o.inBlender?.();
+      if (now) return { text: `NOT DONE. ${now.name} is being built in Blender in this turn (version ${now.version} stands). A model from a picture is a different figure in a different style, no repair of it. Show version ${now.version}, say honestly what is still wrong with it, and ask whether the user wants to go on in Blender or wants a separate model made straight from the picture.`, failed: true };
+      const last = before.at(-1);
+      if (last?.script && !last.recipe) {
+        if (changeOf) return { text: `${slug} version ${last.version} was built in Blender: change it with make_3d_model (change_of). A model from a picture is a new, different figure: only when the user wants that, call this tool without change_of.`, failed: true };
+        slug = modelSlug(`${slug}-from-picture`);
+        before = versionsOf(o.chat.id, slug);
+      }
       const prevMesh = [...before].reverse().find((x) => x.recipe);
       const prev = prevMesh?.recipe ? readJson<MeshRecipe>(prevMesh.recipe) : undefined;
       if (changeOf && !before.length) return { text: `There is no 3D model "${changeOf}" in this chat. Leave change_of out for a new model.`, failed: true };
@@ -341,9 +353,16 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
       }
       if (!source && typeof a.picture === 'number') {
         const p = byNumber(a.picture);
-        if (!p) return { text: `There is no picture ${a.picture} in this chat${pics.length ? ` (it has ${pics.map((x) => x.n).join(', ')})` : ''}.`, failed: true };
-        source = read(p.path);
-        sourceFrom = `picture ${p.n}`;
+        // R295: "picture 7" of a chat that made no pictures is number 7 on the card with the found ones.
+        const ref = p ? undefined : o.references?.(a.picture)?.pics.find((x) => x.n === a.picture);
+        if (ref) {
+          source = { data: ref.data, ext: ref.ext };
+          sourceFrom = `reference picture ${ref.n}`;
+        } else if (!p) return { text: `There is no picture ${a.picture} in this chat${pics.length ? ` (it has ${pics.map((x) => x.n).join(', ')})` : ''}.`, failed: true };
+        else {
+          source = read(p.path);
+          sourceFrom = `picture ${p.n}`;
+        }
       }
       // R199: a found reference picture: the named one, or the first the user ticked (never one nobody chose).
       if (!source && !changeOf) {
@@ -387,7 +406,7 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
       let pictureNote = '';
       if (!source) {
         // R207: found pictures are on the user's screen: never a self-made one instead.
-        if (!changeOf && o.references?.()) return { text: 'The user has reference pictures on their screen: build from one of those with "reference": number, not from a picture you make up. When it is unclear which one, ask.', failed: true };
+        if (o.references?.()) return { text: 'The user has reference pictures on their screen: build from one of those with "reference": number, not from a picture you make up. When it is unclear which one, ask.', failed: true };
         const what = prompt || (changeOf ? '' : String(a.name ?? '').trim());
         if (!what || !o.makePicture) return { text: o.makePicture ? 'Give "picture" (a picture number from this chat) or "prompt" (what the thing is).' : 'No picture tool here: give "picture", a picture number from this chat.', failed: true };
         // A clean picture first: one subject, whole, plain background. Checked; one more try when the check says no.
@@ -606,6 +625,7 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
         ...(heightAssumed && { sizeAssumed: true }),
         mesh: {
           picture: picturePath,
+          from: sourceFrom.slice(0, 200),
           views: viewList.map((k) => renders[k]!),
           quality: r.quality,
           seed: r.seed,

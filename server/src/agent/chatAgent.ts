@@ -17,7 +17,7 @@ import { ArgsDecoder, askedLine, LiveBatch } from './liveView.js';
 import { OldTextMissing } from './closestLines.js';
 import { saysNothing, StepNotes } from './stepNotes.js';
 import { asksToSave, claimsSkillWork, draftNote, skillFollowUp } from './skillTools.js';
-import { isOpenModel } from './chatModelSettings.js';
+import { MODEL_3D, isOpenModel } from './chatModelSettings.js';
 import { NEEDS, TASKS, catalogTable, modelDetails, pickForTask, pickNote, planChoices, rankModels, type Need, type Task } from './modelCatalog.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
@@ -283,6 +283,8 @@ export interface ChatAgentDeps {
   /** R120/R126: another model for this work than the one from Settings: a better Model test, or the user's own ratings (Auto only). */
   /** R303 `tools`: this turn is work with tools, so the agent test's score counts before the general rating. */
   benchPick?(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string, tools?: boolean): Promise<{ model: string; why: string } | undefined>;
+  /** R303: the best tested model for 3D work (write the shape, or look at the result), when "Use the best one" is on. */
+  pick3d?(ownerId: string, work: 'build' | 'look', current?: string): Promise<{ model: string; why: string } | undefined>;
   /** R258: the Model test's code score of a model (undefined: not tested well enough). */
   codeScore?(modelId: string): number | undefined;
   /** Opens a HiveMind path ("/api/projects/site/<id>/") on HiveMind itself and gives the HTTP status (link check). */
@@ -3748,9 +3750,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R193: in Auto a 3D model is written by the model from Settings → Chat → 3D models, when it is installed. Not with a
     // picture attached (that is ComfyUI's work, and this model may not see), and not in a mode the user chose or a pinned model.
-    const for3d = mode === 'auto' && !pinned && turn3d && !input.message.images?.length ? settings.model3d?.[lock] : undefined;
-    const use3d = !!for3d && (!deps.available || (await deps.available(ownerId, for3d).catch(() => false)));
-    if (use3d) {
+    const auto3d = mode === 'auto' && !pinned && turn3d && !input.message.images?.length;
+    const for3d = auto3d ? settings.model3d?.[lock] : undefined;
+    const has3d = !!for3d && (!deps.available || (await deps.available(ownerId, for3d).catch(() => false)));
+    // R303: the best one of the 3D building test, unless the owner chose another 3D model by hand in Settings.
+    const best3 = auto3d && (!for3d || for3d === MODEL_3D || !has3d) ? await deps.pick3d?.(ownerId, 'build', has3d ? for3d : model).catch(() => undefined) : undefined;
+    const use3d = has3d || !!best3;
+    if (best3) {
+      model = best3.model;
+      reason = `Auto picked the best model for 3D models · ${best3.why}`;
+    } else if (use3d) {
       model = for3d!;
       reason = `Auto picked your model for 3D models (Settings → Chat): ${model.split('/').slice(1).join('/') || model}`;
     }
@@ -6108,7 +6117,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     if (with3d) {
       // Only a model that can see looks at the preview (the picture checker/reader set in Settings, or a local vision
       // model); none: the tool says nobody looked.
-      const eyes3d = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || viewerPick || visionTagged;
+      const set3d = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || viewerPick;
+      // R303: nobody chosen by hand: the best one of the 3D checking test, else the best that can see.
+      const eyes3d = set3d || (await deps.pick3d?.(ownerId, 'look', visionTagged).catch(() => undefined))?.model || visionTagged;
       // R213: a viewer that only thinks and gives an empty answer: the next local vision model looks, for the rest of the turn.
       let eye3d = eyes3d;
       const spare3d = eyes3d ? (await localBest('vision')).filter((m) => m !== eyes3d).slice(0, 2) : [];

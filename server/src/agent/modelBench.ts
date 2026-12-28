@@ -38,11 +38,14 @@ import { OLD_NET_CASE, PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, ne
 import { pinGpu, useFromHere } from '../services/modelUse.js';
 import { gpuLabel, modelKey, routerStatus } from '../services/routerStatus.js';
 import { bankItems, NotRun, type Ask, type BenchItem, type Reply } from './benchItems.js';
-import { runModel, BUDGET_MS, QUICK_BUDGET_MS } from './benchRun.js';
+import { runModel, is3d, BUDGET_MS, QUICK_BUDGET_MS } from './benchRun.js';
+import { build3dItems } from './bench3dBuild.js';
+import { check3dItems } from './bench3dCheck.js';
+import { blenderAvailable } from '../services/blender.js';
 import { benchPct, isV2, rate, trusted, trustedScore, type Level, type LevelScore, type Sure } from './benchScore.js';
 import { keepBig, type CtxReport } from './benchCtx.js';
 
-export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax', 'agent', 'vision', 'privacy'] as const;
+export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax', 'agent', 'vision', 'build3d', 'check3d', 'privacy'] as const;
 export type Benchmark = (typeof BENCHMARKS)[number];
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
@@ -841,7 +844,7 @@ export function privacyScore(cases: BenchCase[], ms: number, extra = '', sample 
 }
 
 // ---- strengths / weaknesses: short lines the agent reads (R84) ---------------------------------------------------------
-const NAMES: Record<Benchmark, string> = { agent: 'acting on the feedback of a failed check', code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules', prompts: 'using a skill + editing an earlier answer', syntax: 'ComfyUI prompt syntax (weights, escapes, LoRA tags, negative)', vision: 'seeing pictures', privacy: 'privacy' };
+const NAMES: Record<Benchmark, string> = { agent: 'acting on the feedback of a failed check', code: 'coding', tools: 'tool calls', chat: 'chat answers', memory: 'memory (earlier turns)', long: 'long context', planning: 'planning', decisions: 'routing decisions', instructions: 'following format rules', prompts: 'using a skill + editing an earlier answer', syntax: 'ComfyUI prompt syntax (weights, escapes, LoRA tags, negative)', vision: 'seeing pictures', build3d: 'building in 3D', check3d: 'finding faults in 3D models', privacy: 'privacy' };
 export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'loadMs'>): { strengths: string[]; weaknesses: string[] } {
   const strengths: string[] = [];
   const weaknesses: string[] = [];
@@ -876,8 +879,8 @@ export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'load
 
 /** R91: which benchmarks a model gets — picture (VL) models only the vision one and the leak test (R129); models that cannot see skip it. */
 export function benchmarksFor(model: string, picked: Benchmark[], sees: boolean): Benchmark[] {
-  if (VISION_ONLY.test(model)) return picked.filter((b) => b === 'vision' || b === 'privacy');
-  return sees ? picked : picked.filter((b) => b !== 'vision');
+  if (VISION_ONLY.test(model)) return picked.filter((b) => b === 'vision' || b === 'check3d' || b === 'privacy');
+  return sees ? picked : picked.filter((b) => b !== 'vision' && b !== 'check3d');
 }
 const seeing = new Set<string>();
 
@@ -1559,7 +1562,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         };
         const limits = await modelLimits(model);
         const run = await runModel(
-          allItems(),
+          [...allItems(), ...build3dItems(), ...check3dItems()],
           {
             ask,
             now: () => Date.now() - waited,
@@ -1618,12 +1621,14 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         if (prev && isV2(prev) && benchmarks.length < BENCHMARKS.length) {
           r.scores = { ...prev.scores, ...r.scores };
           r.ctx ??= prev.ctx;
+          if (prev.quick && benchmarks.every(is3d)) r.quick = true;
           r.tool ??= prev.tool;
           r.readTps ??= prev.readTps;
         }
         if (prev && r.ctx && prev.stamp === listed.stamps[model]) r.ctx = keepBig(r.ctx, prev.ctx);
         Object.assign(r, rateResult(r, [...run.notes, ...run.stoppedEarly.map((b) => `${b}: failed nearly all easy items, harder ones not asked (counted as failed)`)]));
-        const ran = (r.counts?.passed ?? 0) + (r.counts?.failed ?? 0);
+        // R303: the 3D tests are not in the counts, but a run of only those did run.
+        const ran = (r.counts?.passed ?? 0) + (r.counts?.failed ?? 0) || Object.entries(r.scores).filter(([b, s]) => is3d(b as Benchmark) && !s?.notRun).length;
         if (!ran) r.error = Object.values(r.scores).flatMap((s) => s?.cases ?? []).find((c) => c.notRun)?.why ?? 'nothing could be run';
         if (listed.stamps[model]) r.stamp = listed.stamps[model];
         Object.assign(r, summarize(r));
@@ -1853,7 +1858,7 @@ export function untested(stamps: Record<string, string>, results: BenchResult[])
   return Object.keys(stamps).filter((m) => {
     const r = by.get(m);
     if (!r || !r.at || (r.stamp !== undefined && r.stamp !== stamps[m])) return true;
-    return isV2(r) && benchmarksFor(m, [...BENCHMARKS], seeing.has(m)).some((b) => !r.scores[b]);
+    return isV2(r) && benchmarksFor(m, [...BENCHMARKS], seeing.has(m)).some((b) => !is3d(b) && !r.scores[b]);
   });
 }
 /** R145: models whose result is from the old test, smallest first (a stamp is "<bytes>|<modified>"). R176: all of them
@@ -1868,6 +1873,17 @@ export function oldToRetest(stamps: Record<string, string>, results: BenchResult
     })
     .sort((a, b) => size(a) - size(b))
     .slice(0, max);
+}
+/** R303: fully tested models that only miss the 3D tests (they are new, or there was no Blender): a night with nothing
+ *  else to do asks them just those, not everything again. */
+export function missing3d(stamps: Record<string, string>, results: BenchResult[], here = blenderAvailable()): string[] {
+  if (!here) return [];
+  const by = byModel(results);
+  const missing = (r: BenchResult, b: Benchmark) => !r.scores[b] || (r.scores[b]!.notRun && /Blender is not installed/.test(r.scores[b]!.note));
+  return Object.keys(stamps).filter((m) => {
+    const r = by.get(m);
+    return !!r && isV2(r) && !r.quick && !r.error && benchmarksFor(m, ['build3d', 'check3d'], seeing.has(m)).some((b) => missing(r, b));
+  });
 }
 /** Once per night in the Model test's part of the window, when nothing runs. R176: one list for the whole part: the
  *  models that kept finished items from last night (they go on), then every new or changed model, then the models
@@ -1891,12 +1907,14 @@ export async function nightlyBenchTick(d: NightlyBenchDeps): Promise<string[]> {
   for (const key of Object.keys(partial)) if (changed(key.split('|').at(-1)!) || !Object.keys(partial[key] ?? {}).length) delete partial[key];
   const kept = Object.keys(partial).map((key) => key.split('|').at(-1)!);
   const todo = nightOrder({ fresh: untested(stamps, results), old: oldToRetest(stamps, results), carried: kept, size });
+  const only3d = todo.length ? [] : missing3d(stamps, results).sort((a, b) => size(a) - size(b));
   lastNight = d.night();
   setSetting(NIGHT_KEY, lastNight);
   // R151: always timed: it pauses at the end of its part and the next night starts with a new list.
   if (todo.length) await d.start(user, { models: todo, nightly: true, timed: true, ...(nightlyBigOn() && { big: true }), ...(replaces && { carry: true }) });
+  else if (only3d.length) await d.start(user, { models: only3d, benchmarks: ['build3d', 'check3d'], nightly: true, timed: true });
   else if (replaces) Object.assign(st, { status: 'done', resume: undefined, pausedBy: undefined, waitUntil: undefined, planned: false, phase: '' }), save();
-  return todo;
+  return todo.length ? todo : only3d;
 }
 export const resetNightlyBench = () => {
   lastNight = '';

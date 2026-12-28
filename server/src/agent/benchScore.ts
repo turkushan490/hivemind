@@ -16,7 +16,8 @@ export const LEVEL_WEIGHT: Record<Level, number> = { easy: 1, normal: 2, hard: 4
 /** Benchmarks that count more: the work Auto hands to a model (code, tools, acting on feedback). */
 const BENCH_WEIGHT: Partial<Record<Benchmark, number>> = { code: 2, tools: 2, agent: 2 };
 /** Never part of the rating. */
-const NOT_RATED: Benchmark[] = ['privacy'];
+// R303: the 3D tests have their own columns: in the rating, a model tested on them would no longer compare with the rest.
+const NOT_RATED: Benchmark[] = ['privacy', 'build3d', 'check3d'];
 /** The rating without any hard item, and with fewer than half of them. */
 export const CAP_NO_HARD = 60;
 export const CAP_FEW_HARD = 80;

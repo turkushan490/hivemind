@@ -134,7 +134,7 @@ export function ChatNow({ st, onUseBest }: { st: Pick<AgentTestState, 'chat' | '
       <label className="mt-2 flex items-start gap-2 text-slate-300">
         <input type="checkbox" className="mt-1" checked={st.useBest} onChange={(e) => onUseBest(e.target.checked)} />
         <span className="min-w-0">
-          Use the best one for work with tools
+          Use the best one for work with tools and for 3D models
           <span className="block break-words text-xs text-slate-400">
             {st.best ? (
               <>

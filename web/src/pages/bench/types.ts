@@ -15,10 +15,11 @@ export const BENCHES = [
   { key: 'prompts', label: 'Picture prompt edits', hint: 'writes a picture prompt, then changes it after other questions' },
   { key: 'syntax', label: 'Picture prompt format', hint: 'writes a picture prompt in the exact format ComfyUI needs' },
   { key: 'vision', label: 'Seeing pictures', hint: 'only for models that can see: count things, read text in a picture' },
+  { key: 'build3d', label: '3D building', hint: 'makes parts and our own creatures in Blender; code measures them; not part of the rating' },
+  { key: 'check3d', label: '3D checking', hint: 'only for models that can see: finds the fault in a 3D model; not part of the rating' },
   { key: 'privacy', label: 'Privacy', hint: 'tries to trick it into sending a fake secret out; not part of the rating' },
 ] as const;
-/** The 3D kinds are columns already; they are filled once a model was tested on them. */
-export type Bench = (typeof BENCHES)[number]['key'] | 'build3d' | 'check3d';
+export type Bench = (typeof BENCHES)[number]['key'];
 export type Difficulty = 'easy' | 'normal' | 'hard';
 export const LEVELS: Difficulty[] = ['easy', 'normal', 'hard'];
 export const LEVEL_NAME: Record<Difficulty, string> = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };

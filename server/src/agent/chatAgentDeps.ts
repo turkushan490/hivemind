@@ -66,6 +66,7 @@ import { token as hfToken } from '../lab/hf.js';
 import { civitaiKey } from '../api/chatSettings.js';
 import { chatTools, projectInScope, projectNowOf } from './chatTools.js';
 import { mesh3dDep } from './mesh3dWire.js';
+import { best3d, type Work3d } from './best3d.js';
 import { fileProgressStore } from '../services/chatProgress.js';
 
 const userById = (id: string): User | undefined => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as User | undefined;
@@ -911,6 +912,33 @@ export function agentCandidates(ids: string[], scores: Record<string, AgentScore
     .sort((a, b) => b.pct - a.pct);
 }
 
+/** R303: "Use the best one" is on: the best tested model for 3D work that is installed and fits (best3d.ts). `current` =
+ *  the one that would do it now; a model that is no bigger always fits as well as that one. */
+async function pick3d(ownerId: string, work: Work3d, current?: string): Promise<{ model: string; why: string } | undefined> {
+  if (!agentBestOn(ownerId)) return undefined;
+  const bench = byModel(getBench().results);
+  const found = best3d([...bench.keys()], bench, work, current);
+  if (!found.length) return undefined;
+  const resolve = resolverFor(need(ownerId));
+  const info = async (id: string) => {
+    const split = splitModelId(id);
+    const provider = split && (await resolve(split.providerId).catch(() => undefined));
+    return { url: provider?.baseUrl, bytes: split && provider ? (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes : undefined };
+  };
+  const mine = current ? (await info(current)).bytes : undefined;
+  const nm = (m: string) => m.split('/').slice(1).join('/') || m;
+  for (const c of found) {
+    const to = await info(c.id);
+    if (!to.bytes) continue;
+    const first = to.url ? (await routerStatus(to.url, 2000).catch(() => null))?.routes.find((x) => !x.cpu && x.uuid) : undefined;
+    const room = first && reallyFree(first);
+    if (!((mine && to.bytes <= mine) || (room !== undefined && to.bytes * 1.1 + 1024 ** 3 <= room))) continue;
+    if (!(await available(ownerId, c.id).catch(() => false))) continue;
+    return { model: c.id, why: `Model test: ${nm(c.id)} scores ${c.pct}% for ${work === 'build' ? 'building in 3D' : 'checking 3D models'}${current ? ` (${nm(current)}: ${c.was === undefined ? 'not tested' : `${c.was}%`})` : ''}` };
+  }
+  return undefined;
+}
+
 async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string, tools = false): Promise<{ model: string; why: string } | undefined> {
   const bench = byModel(getBench().results);
   const resolve = resolverFor(need(ownerId));
@@ -1071,6 +1099,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     whyUnavailable,
     tagged,
     benchPick,
+    pick3d,
     codeScore: (id) => trustedScore(byModel(getBench().results).get(id), 'code'),
     modelCatalog: async (ownerId) => (await import('./modelCatalog.js')).buildCatalog(need(ownerId)),
     designWorkflow,

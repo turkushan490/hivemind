@@ -44,6 +44,9 @@ export interface ModelRun extends Rated {
 export const BUDGET_MS = 25 * 60_000;
 export const QUICK_BUDGET_MS = 2 * 60_000;
 export const CTX_BUDGET_MS = 12 * 60_000;
+/** R303: the 3D tests come last with their own time: they never take it from the questions the rating is made of. */
+export const BUDGET_3D_MS = 25 * 60_000;
+export const is3d = (b: Benchmark) => b === 'build3d' || b === 'check3d';
 
 /** The items a run asks: all of them, or the quick ones; only the benchmarks picked. */
 export function itemsFor(items: BenchItem[], o: Pick<RunOpts, 'quick' | 'benches'>): BenchItem[] {
@@ -64,44 +67,46 @@ export async function runModel(items: BenchItem[], d: RunDeps, o: RunOpts = {}):
   const add = (b: Benchmark, c: BenchCase) => (byBench[b] ??= []).push(c);
   const notes = new Set<string>();
   const stoppedEarly = new Set<Benchmark>();
-  const t0 = d.now();
-  const budget = o.budgetMs ?? (o.quick ? QUICK_BUDGET_MS : BUDGET_MS);
   const ask: Ask = async (req) => {
     const r = await d.ask(req);
     if (r.note) notes.add(r.note);
     return r;
   };
-  for (const level of LEVELS) {
-    for (const item of list.filter((i) => i.level === level)) {
-      if (stoppedEarly.has(item.bench)) {
-        add(item.bench, { ...caseOf(item, { points: 0, max: 1, why: '' }, 0), why: `not asked: failed nearly all easy ${item.bench} items` });
-        continue;
+  const pass = async (these: BenchItem[], budget: number) => {
+    const t0 = d.now();
+    for (const level of LEVELS) {
+      for (const item of these.filter((i) => i.level === level)) {
+        if (stoppedEarly.has(item.bench)) {
+          add(item.bench, { ...caseOf(item, { points: 0, max: 1, why: '' }, 0), why: `not asked: failed nearly all easy ${item.bench} items` });
+          continue;
+        }
+        const had = d.prior?.[item.id];
+        if (had && !had.notRun) {
+          add(item.bench, had);
+          continue;
+        }
+        if (d.stop()) {
+          add(item.bench, caseOf(item, { notRun: 'the test was stopped' }, 0));
+          continue;
+        }
+        if (d.now() - t0 > budget) {
+          add(item.bench, caseOf(item, { notRun: `the time budget (${Math.round(budget / 60_000)} min) was used up` }, 0));
+          continue;
+        }
+        d.phase?.(`${item.bench} (${level}): ${item.id}`);
+        const s = d.now();
+        try {
+          const c = caseOf(item, await item.run(ask), d.now() - s);
+          add(item.bench, c);
+          if (!c.notRun) d.keep?.(item.id, c);
+        } catch (e) {
+          add(item.bench, caseOf(item, { notRun: e instanceof NotRun ? e.message : `harness error: ${(e as Error).message.slice(0, 120)}` }, d.now() - s));
+        }
       }
-      const had = d.prior?.[item.id];
-      if (had && !had.notRun) {
-        add(item.bench, had);
-        continue;
-      }
-      if (d.stop()) {
-        add(item.bench, caseOf(item, { notRun: 'the test was stopped' }, 0));
-        continue;
-      }
-      if (d.now() - t0 > budget) {
-        add(item.bench, caseOf(item, { notRun: `the time budget (${Math.round(budget / 60_000)} min) was used up` }, 0));
-        continue;
-      }
-      d.phase?.(`${item.bench} (${level}): ${item.id}`);
-      const s = d.now();
-      try {
-        const c = caseOf(item, await item.run(ask), d.now() - s);
-        add(item.bench, c);
-        if (!c.notRun) d.keep?.(item.id, c);
-      } catch (e) {
-        add(item.bench, caseOf(item, { notRun: e instanceof NotRun ? e.message : `harness error: ${(e as Error).message.slice(0, 120)}` }, d.now() - s));
-      }
+      if (level === 'easy') for (const [b, cs] of Object.entries(byBench)) if (failedEasy(cs)) stoppedEarly.add(b as Benchmark);
     }
-    if (level === 'easy') for (const [b, cs] of Object.entries(byBench)) if (failedEasy(cs)) stoppedEarly.add(b as Benchmark);
-  }
+  };
+  await pass(list.filter((i) => !is3d(i.bench)), o.budgetMs ?? (o.quick ? QUICK_BUDGET_MS : BUDGET_MS));
   let ctx: CtxReport | undefined;
   if (d.ctx && (!o.benches?.length || o.benches.includes('long'))) {
     d.phase?.('long context');
@@ -109,6 +114,7 @@ export async function runModel(items: BenchItem[], d: RunDeps, o: RunOpts = {}):
     for (const c of lad.cases) add('long', c);
     ctx = lad.ctx;
   }
+  await pass(list.filter((i) => is3d(i.bench)), BUDGET_3D_MS);
   return { ...rate(byBench, { quick: o.quick }), byBench, ...(ctx && { ctx }), stoppedEarly: [...stoppedEarly], notes: [...notes] };
 }
 

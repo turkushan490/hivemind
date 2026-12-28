@@ -381,12 +381,14 @@ def grid_solid(rows, name, colour=None, smooth=True):
     return from_bm(bm, name, colour, smooth)
 
 
-def frames(pts):
-    """A direction and two side vectors per point, without sudden twists."""
+def frames(pts, face=None):
+    """A direction and two side vectors per point, without sudden twists. face = the way its thin side looks (an ear)."""
     n = len(pts)
     tan = [((pts[min(i + 1, n - 1)] - pts[max(i - 1, 0)]).normalized() or Vector((0, 0, 1))) for i in range(n)]
     up = Vector((0, 0, 1)) if abs(tan[0].z) < 0.9 else Vector((0, 1, 0))
     u = tan[0].cross(up).normalized()
+    if face is not None and tan[0].cross(face).length > 0.2:
+        u = tan[0].cross(face).normalized()
     out = []
     for t in tan:
         u = (u - t * u.dot(t))
@@ -411,7 +413,7 @@ def curve_points(pts, radii, steps):
 
 
 @no_on('limb("name", [p - (0, 0, 2), p + (0, 0, 12)], [4, 1], "white")')
-def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=28, flat=1.0, both=False):
+def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=28, flat=1.0, both=False, face=None, fine=10):
     # Points written without the outer brackets, limb("leg", (x,y,z), (x,y,z), [6, 4]), mean the same.
     rest = list(rest)
     if len(points) == 3 and all(isinstance(p, (int, float)) for p in points):
@@ -440,8 +442,8 @@ def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=
     fl = num(flat, 'flat')
     if not 0.1 <= fl <= 10:
         raise ModelError('limb: flat is between 0.1 (very flat) and 1 (round)')
-    pts, rs = curve_points(pts, rs, 10)
-    fr = frames(pts)
+    pts, rs = curve_points(pts, rs, fine)
+    fr = frames(pts, vec(face, 'face') if face is not None else None)
     ring = lambda c, u, v, r: [c + (u * math.cos(a) + v * math.sin(a) * fl) * r for a in (2 * math.pi * k / segments for k in range(segments))]
     rows = []
     cap = [math.radians(a) for a in (0, 18, 36, 54, 72)]
@@ -1212,8 +1214,10 @@ def recall(xs):
         elif not x.name.startswith('_') and not x.get('hm_groove'):
             lo, hi = bounds(x)
             pts, gap = skin_points(x, 70)
+            co = [v.co for v in x.data.vertices]
+            tips = [f(co, key=lambda c: c[i]).copy() for i in range(3) for f in (min, max)] if co else []
             name = base_name(x)
-            out.append({'name': name, 'quiet': bool(x.get('hm_quiet')), 'eye': bool(re.search(EYE_NAMES, name.lower())), 'size': (hi - lo).length, 'gap': gap, 'pts': pts})
+            out.append({'name': name, 'quiet': bool(x.get('hm_quiet')), 'eye': bool(re.search(EYE_NAMES, name.lower())), 'size': (hi - lo).length, 'gap': gap, 'pts': pts, 'tips': tips})
     return out
 
 
@@ -1230,7 +1234,7 @@ def carry_memo(o, m):
     r = m.to_3x3()
     k = abs(r.determinant()) ** (1 / 3)
     turn_ = r.inverted().transposed()
-    memorize(o, [{**q, 'size': q['size'] * k, 'gap': q['gap'] * k, 'pts': [(m @ p, (turn_ @ n).normalized()) for p, n in q['pts']]} for q in recs])
+    memorize(o, [{**q, 'size': q['size'] * k, 'gap': q['gap'] * k, 'pts': [(m @ p, (turn_ @ n).normalized()) for p, n in q['pts']], 'tips': [m @ p for p in q.get('tips', [])]} for q in recs])
 
 
 def stands_out(x, trees):
@@ -1466,8 +1470,12 @@ def inspect(objs):
             far[[i for i, k in enumerate(owner) if recs[k] is but]] = 1e18
         return recs[owner[int(far.argmin())]]
     free = lambda p, d: all(t.ray_cast(p, d)[0] is None for t in trees)
-    shown = {}
+    shown, where = {}, {}
     for q in recs:
+        for p in q.get('tips') or [p for p, _ in q['pts']]:
+            a, b = where.setdefault(q['name'], (list(p), list(p)))
+            for i in range(3):
+                a[i], b[i] = min(a[i], p[i]), max(b[i], p[i])
         seen = front = 0
         for p, n in q['pts']:
             s = p + n * 0.25
@@ -1496,7 +1504,7 @@ def inspect(objs):
                 worst = (share, up, near(at)['name'])
     if worst:
         fault('eyes', 'eyes', f'seen from the front {worst[2]} covers {worst[0]:.0%} of the eyes: lift {worst[2]} {worst[1]:.1f} mm, or make it smaller')
-    return [{'name': k, 'any': round(a, 2), 'front': round(f, 2)} for k, (a, f) in shown.items()]
+    return [{'name': k, 'any': round(a, 2), 'front': round(f, 2), 'min': [round(v, 2) for v in where[k][0]], 'max': [round(v, 2) for v in where[k][1]]} for k, (a, f) in shown.items()]
 
 
 def tidy(o):
@@ -1969,8 +1977,63 @@ def loose_groups(o):
     return g, int(g.max()) + 1 if n else 0
 
 
+def read_3mf(path):
+    """The shapes of a .3mf (a zip with an XML list of points and triangles), in mm. Nothing in it is run."""
+    import xml.etree.ElementTree as ET
+    scale = {'micron': 0.001, 'millimeter': 1, 'centimeter': 10, 'inch': 25.4, 'foot': 304.8, 'meter': 1000}
+    left = [1_500_000]
+    with zipfile.ZipFile(path) as z:
+        docs = {}
+        for i in z.infolist():
+            if not i.filename.lower().endswith('.model') or len(docs) >= 50:
+                continue
+            if i.file_size > 400_000_000:
+                raise ModelError('open_file: this .3mf is too big inside')
+            with z.open(i) as f:
+                raw = f.read(400_000_001)
+            if len(raw) > 400_000_000 or b'<!DOCTYPE' in raw or b'<!ENTITY' in raw:
+                raise ModelError('open_file: this .3mf cannot be read safely')
+            docs['/' + i.filename.lstrip('/')] = ET.fromstring(raw)
+    tag = lambda e: e.tag.rsplit('}', 1)[-1]
+    kids = lambda e, t: [x for x in e if tag(x) == t]
+    objs = {(d, o.get('id')): o for d, root in docs.items() for r in kids(root, 'resources') for o in kids(r, 'object')}
+
+    def mat(s):
+        v = [float(x) for x in (s or '').split()]
+        return Matrix(((v[0], v[3], v[6], v[9]), (v[1], v[4], v[7], v[10]), (v[2], v[5], v[8], v[11]), (0, 0, 0, 1))) if len(v) == 12 else Matrix.Identity(4)
+
+    def put(doc, oid, m, deep=0):
+        o = objs.get((doc, oid))
+        if o is None or deep > 8:
+            return
+        for me in kids(o, 'mesh'):
+            vs = [m @ Vector((float(v.get('x')), float(v.get('y')), float(v.get('z')))) for l in kids(me, 'vertices') for v in l]
+            fs = [tuple(int(t.get(k)) for k in ('v1', 'v2', 'v3')) for l in kids(me, 'triangles') for t in l]
+            left[0] -= len(fs)
+            if left[0] < 0:
+                raise ModelError('open_file: more than 1.5 million faces: too heavy to work with')
+            fs = [f for f in fs if len(set(f)) == 3 and 0 <= min(f) and max(f) < len(vs)]
+            me_ = bpy.data.meshes.new(o.get('name') or 'part')
+            me_.from_pydata(vs, [], fs)
+            me_.validate()
+            bpy.context.scene.collection.objects.link(bpy.data.objects.new(o.get('name') or 'part', me_))
+        for l in kids(o, 'components'):
+            for c in l:
+                other = next((v for k, v in c.attrib.items() if k.rsplit('}', 1)[-1] == 'path'), doc)
+                put(other, c.get('objectid'), m @ mat(c.get('transform')), deep + 1)
+    for d, root in docs.items():
+        k = Matrix.Scale(scale.get(root.get('unit', 'millimeter'), 1), 4)
+        for b in kids(root, 'build'):
+            for it in b:
+                other = next((v for q, v in it.attrib.items() if q.rsplit('}', 1)[-1] == 'path'), d)
+                put(other, it.get('objectid'), k @ mat(it.get('transform')))
+
+
+OBJ_MARK = b'# HiveMind: mm, Z is up'
+
+
 def open_file(name, height=None):
-    """A 3D file the user put in this chat (GLB, STL, OBJ, FBX) as one part in mm: standing on z = 0, in the middle. height = how high it gets."""
+    """A 3D file the user put in this chat (GLB, GLTF, STL, OBJ, PLY, 3MF, FBX) as one part in mm: standing on z = 0, in the middle. height = how high it gets."""
     want = str(name).strip().replace('\\', '/').split('/')[-1].lower()
     p = (OPTS.get('files') or {}).get(want)
     if not p:
@@ -1978,12 +2041,22 @@ def open_file(name, height=None):
     old = set(bpy.data.objects)
     ext = p.rsplit('.', 1)[-1]
     try:
-        if ext == 'glb':
+        if ext in ('glb', 'gltf'):
             bpy.ops.import_scene.gltf(filepath=p)
         elif ext == 'stl':
             bpy.ops.wm.stl_import(filepath=p)
         elif ext == 'obj':
-            bpy.ops.wm.obj_import(filepath=p)
+            # A plain .obj does not say which way is up; ours does.
+            with open(p, 'rb') as f:
+                ours = OBJ_MARK in f.read(400)
+            if ours:
+                bpy.ops.wm.obj_import(filepath=p, forward_axis='Y', up_axis='Z')
+            else:
+                bpy.ops.wm.obj_import(filepath=p)
+        elif ext == 'ply':
+            bpy.ops.wm.ply_import(filepath=p)
+        elif ext == '3mf':
+            read_3mf(p)
         else:
             bpy.ops.import_scene.fbx(filepath=p)
     except RuntimeError as e:
@@ -1992,6 +2065,8 @@ def open_file(name, height=None):
     shown = [o for o in new if o.type == 'MESH' and len(o.data.polygons) and not o.hide_render]
     # Rigs come with little helper shapes for their bones: those are not the model.
     helpers = {b.custom_shape for o in new if o.type == 'ARMATURE' for b in o.pose.bones if b.custom_shape}
+    bones = sum(len(o.data.bones) for o in new if o.type == 'ARMATURE')
+    names = [o.name for o in shown if o not in helpers]
     ms = [bake(o) for o in shown if o not in helpers]
     if not ms:
         raise ModelError(f'open_file: {name!r} has no shape in it')
@@ -2024,7 +2099,7 @@ def open_file(name, height=None):
     size = hi - lo
     if max(size) < 1e-9:
         raise ModelError(f'open_file: {name!r} has no size')
-    k, why = 1000.0 if ext in ('glb', 'fbx') else 1.0, 'its own size'
+    k, why = 1000.0 if ext in ('glb', 'gltf', 'fbx') else 1.0, 'its own size'
     if height is not None:
         k, why = num(height, 'height') / max(1e-9, size.z), 'the height asked for'
     elif not 10 <= max(size) * k <= 500:
@@ -2035,6 +2110,7 @@ def open_file(name, height=None):
     n = loose_groups(o)[1]
     say(f'open_file {want}: {hi.x - lo.x:.0f} x {hi.y - lo.y:.0f} x {hi.z - lo.z:.0f} mm ({why}), {len(me.polygons)} faces, {n} loose piece{"" if n == 1 else "s"}, {"closed" if not open_edges(me) else "with open edges (blend it for printing)"}. '
         f'Colours{" (from its texture)" if textured else ""}: {colours}')
+    say(f'{want} has {len(names)} part{"" if len(names) == 1 else "s"}: {", ".join(names[:12])}{" and more" if len(names) > 12 else ""}; {f"a skeleton of {bones} bones" if bones else "no bones"}; {"with" if textured else "no"} texture')
     say(f'{o.name} measured, width x depth per slice of its height from the ground up: {profile_words(profile_of([o]), hi.z - lo.z)}')
     return o
 
@@ -3553,7 +3629,193 @@ def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pos
     return whole
 
 
-HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, disc, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, lean_back, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, mascot, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend, hold, wear, hat, cape, staff, star)}
+# ---- R301: what grows out of a body: one line each, with a length that can be changed ----------------------------------
+SPURS = {  # base as a share of the length, tip as a share of the base, degrees it bends, to where, flat, how long it stays thick, its own way
+    'horn': (0.30, 0.08, 25, (0, 1, 0), 1.0, 0.9, (0, 0, 1)),
+    'claw': (0.38, 0.06, 40, (0, 0, -1), 1.0, 0.7, (0, -1, 0)),
+    'spike': (0.36, 0.05, 0, (0, 1, 0), 1.0, 1.0, (0, 0, 1)),
+    'ear': (0.55, 0.08, 10, (0, 1, 0), 0.32, None, (0, 0, 1)),
+    'tail': (0.24, 0.12, 45, (0, 0, 1), 1.0, 0.85, (0, 1, 0)),
+    'tooth': (0.42, 0.08, 12, (0, 1, 0), 1.0, 0.55, (0, 0, -1)),
+}
+
+
+def spur(kind, name, at, length, base, tip, bend, toward, to, on_, color_, both, flat):
+    b_, t_, turn_, to_, flat_, keep, way = SPURS[kind]
+    n = num(length, 'length')
+    if n <= 0:
+        raise ModelError(f'{kind}: length must be above 0 (mm from the skin to the tip)')
+    base = num(base, 'base') if base is not None else n * b_
+    tip = num(tip, 'tip') if tip is not None else base * t_
+    if base <= 0 or tip < 0:
+        raise ModelError(f'{kind}: base (how thick it starts) must be above 0 and tip 0 or more')
+    p, d = Vector(vec(at, 'at')), Vector(way)
+    if on_ is not None:
+        p, skin_ = put_on(on_, at)
+        if kind != 'tooth' and skin_.length > 1e-9:
+            d = skin_.normalized()
+    if toward is not None:
+        d = vec(toward, 'toward')
+        if d.length < 1e-9:
+            raise ModelError(f'{kind}: toward must not be (0, 0, 0)')
+        d.normalize()
+    e = vec(to, 'to') if to is not None else Vector(to_)
+    e = e - d * e.dot(d)
+    if e.length < 0.15:
+        e = Vector((0, 0, 1)) - d * d.z if abs(d.z) < 0.9 else Vector((0, 1, 0)) - d * d.y
+    e.normalize()
+    deg = math.radians(num(bend, 'bend') if bend is not None else turn_)
+    if abs(deg) > math.radians(300):
+        raise ModelError(f'{kind}: bend is in degrees, at most 300')
+    steps = max(24, int(abs(math.degrees(deg)) / 8))
+    def thick(s):
+        if keep is None:  # a leaf: widest a third of the way
+            k = 0.72 + 0.28 * s / 0.35 if s < 0.35 else 1 - ((s - 0.35) / 0.65) ** 1.7
+            return max(tip, base * k) / 2
+        return (tip + (base - tip) * (1 - s) ** keep) / 2
+    run = max(n - tip / 2, n * 0.5)
+    pts, rs = [p - d * base * 0.3, p], [thick(0), thick(0)]
+    q = p.copy()
+    for i in range(steps):
+        a = deg * (i + 0.5) / steps
+        q = q + (d * math.cos(a) + e * math.sin(a)) * (run / steps)
+        pts.append(q.copy())
+        rs.append(max(thick((i + 1) / steps), 0.05))
+    return limb(name, [tuple(x) for x in pts], rs, color_, flat=flat if flat is not None else flat_, both=both, face=(0, -1, 0) if kind == 'ear' else None, fine=1)
+
+
+def horn(name, at, length, base=None, tip=None, bend=None, color='white', on=None, toward=None, to=None, both=False, flat=None):
+    """A horn that grows out of on= at a place or direction: length = mm from the skin to its tip, base = how thick it starts, bend = degrees it curves (to the back)."""
+    return spur('horn', name, at, length, base, tip, bend, toward, to, on, color, both, flat)
+
+
+def claw(name, at, length, base=None, tip=None, bend=None, color='white', on=None, toward=None, to=None, both=False, flat=None):
+    """One curved claw, pointing down at its tip."""
+    return spur('claw', name, at, length, base, tip, bend, toward, to, on, color, both, flat)
+
+
+def spike(name, at, length, base=None, tip=None, bend=None, color='white', on=None, toward=None, to=None, both=False, flat=None):
+    """One straight spike standing on the skin."""
+    return spur('spike', name, at, length, base, tip, bend, toward, to, on, color, both, flat)
+
+
+def ear(name, at, length, base=None, tip=None, bend=None, color=None, on=None, toward=None, to=None, both=False, flat=None):
+    """A flat ear shaped like a leaf; its flat side looks to the front."""
+    return spur('ear', name, at, length, base, tip, bend, toward, to, on, color, both, flat)
+
+
+def tail(name, at, length, base=None, tip=None, bend=None, color=None, on=None, toward=None, to=None, both=False, flat=None):
+    """A tail that gets thinner and bends up."""
+    return spur('tail', name, at, length, base, tip, bend, toward, to, on, color, both, flat)
+
+
+def tooth(name, at, length, base=None, tip=None, bend=None, color='white', on=None, toward=None, to=None, both=False, flat=None):
+    """One tooth, pointing down."""
+    return spur('tooth', name, at, length, base, tip, bend, toward, to, on, color, both, flat)
+
+
+def skin(name, lines, radii, color=None, levels=2):
+    """One soft body over lines of points that share points (a branch, a hand, antlers), made with Blender's skin modifier. lines = [[(x, y, z), ...], ...], radii = the same lists with a radius per point."""
+    if lines and all(isinstance(v, (int, float)) for v in lines[0]):
+        lines, radii = [lines], [radii]
+    if len(radii) != len(lines):
+        raise ModelError(f'skin: {len(lines)} lines need {len(lines)} lists of radii')
+    vs, rs, es = [], [], set()
+    for line, rr in zip(lines, radii):
+        rr = [rr] * len(line) if isinstance(rr, (int, float)) else list(rr)
+        if len(line) < 2 or len(rr) != len(line):
+            raise ModelError('skin: every line needs at least two points, and a radius for each')
+        last = None
+        for p, r in zip(line, rr):
+            v = vec(p, 'points')
+            i = next((k for k, w in enumerate(vs) if (w - v).length < 0.05), None)
+            if i is None:
+                i = len(vs)
+                vs.append(v)
+                rs.append(max(0.1, num(r, 'radii')))
+            if last is not None and last != i:
+                es.add((min(last, i), max(last, i)))
+            last = i
+    me = bpy.data.meshes.new(str(name))
+    me.from_pydata([tuple(v) for v in vs], sorted(es), [])
+    o = link(me, name, color)
+    m = o.modifiers.new('skin', 'SKIN')
+    m.use_smooth_shade = True
+    for i, r in enumerate(rs):
+        d = me.skin_vertices[0].data[i]
+        d.radius = (r, r)
+        d.use_root = i == 0
+    s = o.modifiers.new('round', 'SUBSURF')
+    s.levels = s.render_levels = max(0, min(3, int(num(levels, 'levels'))))
+    return bake(o)
+
+
+def thicken(part, mm=1.0):
+    """Every wall and thin part gets this much thicker, for 3D printing; a skin without an inside gets one."""
+    o = bake(obj(part))
+    mm = num(mm, 'mm')
+    if not 0 < mm <= 20:
+        raise ModelError('thicken: mm is between 0 and 20')
+    lo, hi = bounds(o)
+    voxel = max(0.25, max(hi - lo) / 260)
+    if open_edges(o.data):
+        m = o.modifiers.new('wall', 'SOLIDIFY')
+        m.thickness = max(mm, voxel * 2.2)
+        m.offset = 0
+        m.use_even_offset = True
+        o = bake(o)
+    else:
+        offset(o.data, mm / 2)
+    remesh(o, voxel)
+    TREES.clear()
+    return o
+
+
+def pose(part, about, turn=(0, 0, 0), x=None, y=None, z=None, soft=5):
+    """Bends one piece of a whole body (an arm, a tail, a head of an opened file): what lies in the box x, y, z turns about the point about, softly over soft mm."""
+    o = bake(obj(part))
+    if x is None and y is None and z is None:
+        raise ModelError('pose: say which piece with x, y and/or z as (start, end) in mm')
+    c = vec(about, 'about')
+    r = [math.radians(num(a, 'turn')) for a in turn]
+    box_ = [tuple(sorted(num(v, 'pose') for v in q)) if q is not None else None for q in (x, y, z)]
+    s = max(0.01, num(soft, 'soft'))
+    hit = 0
+    for v in o.data.vertices:
+        w = 1.0
+        for i, q in enumerate(box_):
+            if q is not None:
+                w *= max(0.0, min(1.0, min(v.co[i] - q[0], q[1] - v.co[i]) / s + 0.5))
+        if w <= 0:
+            continue
+        hit += 1
+        w = w * w * (3 - 2 * w)
+        m = Matrix.Rotation(r[2] * w, 4, 'Z') @ Matrix.Rotation(r[1] * w, 4, 'Y') @ Matrix.Rotation(r[0] * w, 4, 'X')
+        v.co = c + m @ (v.co - c)
+    if not hit:
+        lo, hi = bounds(o)
+        raise ModelError(f'pose: nothing of {o.name} is in that box; it goes from ({lo.x:.0f}, {lo.y:.0f}, {lo.z:.0f}) to ({hi.x:.0f}, {hi.y:.0f}, {hi.z:.0f})')
+    o.data.update()
+    TREES.clear()
+    return o
+
+
+def flat_base(part, cut_off=1.0):
+    """Cuts the lowest mm off, so it stands flat on the printer, and puts it on z = 0."""
+    o = obj(part)
+    lo, hi = bounds(o)
+    n = num(cut_off, 'cut_off')
+    if not 0 < n < (hi.z - lo.z) / 2:
+        raise ModelError('flat_base: cut_off is a few mm at most, less than half the height')
+    name = o.name
+    flat_ = take(o, z=(lo.z + n, hi.z + 1), name=name + '_flat')
+    drop(o)
+    flat_.name = name
+    place(flat_, Matrix.Translation((0, 0, -(lo.z + n))))
+    return flat_
+
+
+HELPERS = {f.__name__: f for f in (thicken, pose, flat_base, horn, claw, spike, ear, tail, tooth, skin, box, ball, limb, cylinder, disc, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, lean_back, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, mascot, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend, hold, wear, hat, cape, staff, star)}
 
 
 # ---- After the script ----------------------------------------------------------------------------------------------
@@ -3895,7 +4157,12 @@ def main():
         safe = {k: v for k, v in vars(builtins).items() if k not in NO_NAMES or k == '__import__'}
         safe['print'] = said
         globals()['print'] = said
-        ns = {'__builtins__': safe, '__name__': '__main__', 'bpy': bpy, 'bmesh': bmesh, 'math': math, 'random': random, 'Vector': Vector, 'Matrix': Matrix, 'pi': math.pi, 'sin': math.sin, 'cos': math.cos, 'radians': math.radians, 'sqrt': math.sqrt, **{k.upper(): k for k in COLOURS}, **HELPERS, '_point': P, '_look': lambda line: hm_steps.tick('script', line)}
+        # ear = ear("ear", …) and then ear(…) once more: a call of a helper is always the helper, whatever the parts are named.
+        own = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)} | {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Lambda) for t in n.targets if isinstance(t, ast.Name)}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in HELPERS and n.func.id not in own:
+                n.func.id = '_do_' + n.func.id
+        ns = {'__builtins__': safe, '__name__': '__main__', 'bpy': bpy, 'bmesh': bmesh, 'math': math, 'random': random, 'Vector': Vector, 'Matrix': Matrix, 'pi': math.pi, 'sin': math.sin, 'cos': math.cos, 'radians': math.radians, 'sqrt': math.sqrt, **{k.upper(): k for k in COLOURS}, **HELPERS, **{'_do_' + k: f for k, f in HELPERS.items()}, '_point': P, '_look': lambda line: hm_steps.tick('script', line)}
         exec(compile(tree, SCRIPT, 'exec'), ns)
         double_eyes()
         whole_body(src)
@@ -3928,7 +4195,7 @@ def main():
         if job.get('preview', True):
             render(os.path.join(here, 'preview.png'), objs)
         if job.get('views'):
-            result['sides'] = render_sides(here, objs, [str(s) for s in job['views']][:5], zoom=job.get('zoom'))
+            result['sides'] = render_sides(here, objs, [str(s) for s in job['views']][:6], zoom=job.get('zoom'))
         if job.get('refs'):
             result['refs'] = load_refs(here, job['refs'])
         copies = [o for o in objs if o not in real]
@@ -3955,6 +4222,10 @@ def main():
                 o.name = n
         if 'obj' in want:
             bpy.ops.wm.obj_export(filepath=out('obj'), export_materials=False, forward_axis='Y', up_axis='Z')
+            with open(out('obj'), 'rb') as f:
+                body = f.read()
+            with open(out('obj'), 'wb') as f:
+                f.write(OBJ_MARK + b'\n' + body)
         if 'glb' in want:
             for o in objs:
                 o.data.transform(Matrix.Scale(0.001, 4))

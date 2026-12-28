@@ -37,6 +37,8 @@ export interface Model3dCard {
   build?: { path: string; steps: number };
   /** What a vision model said about the preview (absent: nobody looked). */
   looked?: string;
+  /** R301: the user's own file, opened as it is (its name), not made here. */
+  given?: string;
   /** R158: the overall sizes the user asked for against the real bounding box, in mm (absent: no size was asked). */
   sizes?: Model3dSizeCheck[];
   /** R289: what it has to hold, put in the finished model by code (absent: it holds nothing, or it was not measured). */

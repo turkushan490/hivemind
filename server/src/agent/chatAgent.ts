@@ -70,6 +70,7 @@ import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
 import { HOLD_GUIDE } from './blocks3d.js';
+import { cardEvent, open3dFile, open3dTool, openedBefore, openedStl, type Opened3d } from './open3dTool.js';
 import { findTool } from './toolBox.js';
 import { applyRoles, askRoles, heldAsked, type Held3d, heldFrom, heldOfCard, heldSays, holdHow, type Roles3d, sizeWords } from './holds3d.js';
 import { outsideMeasures, estimates, makeSheet, objectName, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
@@ -80,14 +81,14 @@ import { badRows, claimsAsTable, datesInRows, foundMessage, itemsCovered, lookAg
 import { joinTexts, seam, textsAsked, withTexts, type MadeFile } from './answerText.js';
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
 import { aboutPage, checkFacts, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
-import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
+import { asks3d, correctFailClaim, droppedModels, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
 import { memoryCap, memoryFor, memoryTool, nextMemory, type MemoryLimits } from './memorySize.js';
 import { earlierBlock, historyLine, historyRoom, historyTokens, keepWhole, lookBackParts, lookBackTool, partsOf, SUMMARY_PART_CHARS, summedNote, worthSumming } from './longChat.js';
 import { check3dTool, type Check3dTool } from './check3dTool.js';
 import { MAX_PICS_3D, measurePictures, SIDE_QUESTION, sidesFrom } from './picture3d.js';
 import type { OutlineSide } from '../services/outline3d.js';
-import { blenderAvailable } from '../services/blender.js';
+import { blenderAvailable, FILE3D } from '../services/blender.js';
 import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, SHAPE_FAULTS, shapeLeft, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
 import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint, promisesPictures, refusalProblem, secondWish, turnNotePictures, verdictClash, withoutClaims } from './talkPictures.js';
 import { KEEP_IDLE, KEEP_MS, KEEP_STEPS, keeps3d, LEARN_EVERY, nextRound3d, withoutLeft } from './keep3d.js';
@@ -6120,6 +6121,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       toolByName.delete('make_pictures');
       for (let i = toolBox.length - 1; i >= 0; i--) if (drawn(toolBox[i])) toolBox.splice(i, 1);
     }
+    // R301: a 3D file of this chat can be opened in any turn (find_tool).
+    if (!with3d && plan.action === 'answer' && tools.length && blenderAvailable() && droppedModels(chat.id).length)
+      toolBox.push(...mayOffer([{ ...open3dTool({ ownerId, chat, lookAt: async (images, q, sig) => (visionTagged ? collect(deps, ownerId, visionTagged, { model: visionTagged, think: false, temperature: 0.1, maxTokens: 1500, messages: [{ role: 'user', content: q, images: images.map((data) => ({ data, ext: 'png' })) }] }, sig) : '') }), later: true }]));
     const boxOpen = toolBox.length > 0 && tools.length > 0 && !promptOnly && !loraDownloadAsk(workText) && (!readOnly || readOnly('search_web'));
     if (boxOpen) {
       tools = [
@@ -6151,6 +6155,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     let autoScript3d = 0;
     let said3d = '';
     let withMesh3d = false;
+    const opened3d: Opened3d[] = [];
+    let opened3dNote = '';
     if (with3d) {
       // Only a model that can see looks at the preview (the picture checker/reader set in Settings, or a local vision
       // model); none: the tool says nobody looked.
@@ -6164,6 +6170,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             (await collect(deps, ownerId, eye3d!, { model: eye3d!, think: false, temperature: 0.1, maxTokens: 1500, messages: [{ role: 'system', content: 'You look at a rendered 3D model for an assistant. Be concrete, short and honest; say when you cannot tell.' }, { role: 'user', content: question.slice(0, 4000), images: images.map((x) => (Buffer.isBuffer(x) ? { data: x, ext: 'png' } : x)) }] }, sig))
               .replace(/<think>[\s\S]*?<\/think>/g, '')
               .trim();
+      // R301: the file every version is compared with: the named one, else the newest; "none" when it is about something else.
+      const target3d = async (want: string | undefined, sig: AbortSignal) => {
+        if (/^none$/i.test(want?.trim() ?? '')) return undefined;
+        const names = droppedModels(chat.id).map((f) => f.name);
+        const name = names.find((x) => x.toLowerCase() === want?.trim().toLowerCase()) ?? names[0];
+        if (!name) return undefined;
+        const r = await open3dFile({ ownerId, chat, name, signal: sig });
+        const stl = 'opened' in r ? openedStl(r.opened) : undefined;
+        return stl && { name, stl };
+      };
       const see3d = eyes3d
         ? async (images: (Buffer | Picture)[], question: string, sig: AbortSignal) => {
             let said = await look3d(images, question, sig);
@@ -6174,7 +6190,25 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             return said;
           }
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), onBuild: (e) => void bgEvents.push(e), ...(see3d && { lookAt: see3d }), request: () => workText, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }), held: () => held3d ?? (roles3d ? 'nothing' : undefined) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), onBuild: (e) => void bgEvents.push(e), ...(see3d && { lookAt: see3d }), request: () => workText, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), ...(file3d && !newObject3d(workText) || input.message.meta?.files?.some((f) => FILE3D.test(f.name)) ? { target: target3d } : {}), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }), held: () => held3d ?? (roles3d ? 'nothing' : undefined) });
+      // R301: a 3D file that came with this message is opened right away: its facts are in the request, its card in the chat.
+      if (blenderAvailable() && !marks && droppedModels(chat.id).length) {
+        const came = (input.message.meta?.files ?? []).filter((f) => FILE3D.test(f.name)).slice(0, 2);
+        for (const f of came) {
+          yield { type: 'status', text: `Opening ${f.name}…` };
+          const r = await open3dFile({ ownerId, chat, name: f.name, ...(see3d && { lookAt: see3d }), signal }).catch((e: unknown) => {
+            if (signal.aborted) throw e;
+            return { error: `${f.name} could not be opened (${e instanceof Error ? e.message : String(e)}). Tell the user.` };
+          });
+          if ('opened' in r) {
+            opened3d.push(r.opened);
+            yield cardEvent(r.opened);
+          } else opened3dNote += `\n\n${r.error}`;
+        }
+        for (const x of openedBefore(chat.id)) if (!opened3d.some((y) => y.file === x.file)) opened3d.push(x);
+        opened3dNote += opened3d.slice(0, 3).map((x) => `\n\n${x.text}`).join('');
+        tools = [...tools.filter((t) => t.def.function.name !== 'open_3d_file'), open3dTool({ ownerId, chat, ...(see3d && { lookAt: see3d }), onStatus: (text) => void bgEvents.push({ type: 'status', text }) })];
+      }
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       // R211: it can look at its own model from every side and close up; code makes it do so before it says done.
@@ -6382,7 +6416,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     };
     freshFilesMsg();
     if (filesMsg) yield { type: 'watch', level: 'info', note: `📂 Put the files of ${chatProject!.name} in front of the AI (${shownFiles.size} of ${chatProject!.files.length} whole)` };
-    const note3d = with3d ? model3dNote(chat.id, { measures: measures3d, pictureWay: withMesh3d }) : '';
+    const note3d = with3d ? model3dNote(chat.id, { measures: measures3d, pictureWay: withMesh3d }) + opened3dNote : '';
     const base: ChatMessage[] = [
       {
         role: 'system',

@@ -25,6 +25,8 @@ import { buildLive, howMade } from '../services/build3d.js';
 import { SCRIPT_UNIT_MM, stlBounds, stlToMm } from '../services/stlUnits.js';
 import { BLOCKS_GUIDE, BLOCKS_OFFER, blocksJson, blocksPathOf, blocksToScript, consumedHelpers, hasBlocks, prefixHelpers, SCULTA_SHORT, type Blocks } from './blocks3d.js';
 import type { AgentTool } from './chatAgent.js';
+import { readStl } from './bench3dMeasure.js';
+import { compareTarget, targetLines, type TargetResult } from './target3d.js';
 import { type Round3d, scriptChange, type Verdict3d } from './lessons3d.js';
 import { closedMesh, floatLines, modelPieces, separateIn } from './pieces3d.js';
 import { about3d, BY_CODE, hideHelpers, isHollow, noHoles, sizedObject, withoutShell } from './talk3d.js';
@@ -92,14 +94,14 @@ export function turnHasFile3d(message: { text?: string; meta?: { files?: { name:
 function filesOfScript(chatId: string, script: string): { files: { name: string; data: Buffer; ext: string }[] } | { error: string } {
   const names = [...new Set([...script.matchAll(/\bopen_file\s*\(\s*(?:name\s*=\s*)?(["'])([^"'\n]+)\1/g)].map((m) => m[2].split(/[\\/]/).pop()!.trim()))];
   const have = droppedModels(chatId).map((f) => f.name);
-  const list = have.length ? `The 3D files in this chat: ${have.join(', ')}.` : 'There is no 3D file in this chat: ask the user to drop a GLB, STL, OBJ or FBX file into the message box.';
+  const list = have.length ? `The 3D files in this chat: ${have.join(', ')}.` : 'There is no 3D file in this chat: ask the user to drop a GLB, STL, OBJ, PLY, 3MF or FBX file into the message box.';
   if (/\bopen_file\s*\(/.test(script) && !names.length) return { error: `open_file needs the file name written out, like open_file("model.glb"). ${list}` };
   if (names.length > 4) return { error: 'open_file: at most 4 files in one script.' };
   const files: { name: string; data: Buffer; ext: string }[] = [];
   for (const name of names) {
     try {
       const f = findChatFile(chatId, name);
-      if (!FILE3D.test(f.name)) return { error: `"${name}" is not a 3D file open_file can open (GLB, STL, OBJ or FBX). ${list}` };
+      if (!FILE3D.test(f.name)) return { error: `"${name}" is not a 3D file open_file can open (GLB, GLTF, STL, OBJ, PLY, 3MF or FBX). ${list}` };
       files.push({ name, data: readFileSync(safePath(f.path)), ext: f.name.split('.').pop()!.toLowerCase() });
     } catch {
       return { error: `open_file: there is no file "${name}" in this chat. ${list}` };
@@ -259,11 +261,16 @@ function model3dNoteBase(chatId: string): string {
   const meshes = mesh.length ? `\n3D MODELS MADE FROM A PICTURE IN THIS CHAT (for an exact change such as a hole, a cut, a stand or a size: make_3d_model with change_of = its name and a script that starts with base = earlier(), which is that model in mm):\n${mesh.map((m) => `- ${m.slug} (version ${m.version}, ${m.recipe.heightMm} mm high)`).join('\n')}` : '';
   const own = blender ? droppedModels(chatId) : [];
   const dropped = own.length
-    ? `\n3D FILES THE USER PUT IN THIS CHAT (start from them instead of building from nothing):\n${own.map((f) => `- ${f.name}`).join('\n')}
-model = open_file("${own[0].name}", height=120) in a script opens one as a part in mm, on z = 0, with its colours (leave height out to keep its own size). Then:
-- First look: a script with only that line shows the user the file as it is and gives you its size, loose pieces and measures. Do this first unless the user already said exactly what to change.
+    ? `\n3D FILES THE USER PUT IN THIS CHAT:\n${own.map((f) => `- ${f.name}`).join('\n')}
+Two ways to use one, the user's words decide:
+A) AS THE EXAMPLE (the user wants their own model made like it, or says it is something to look at or copy from): build your own model with make_3d_model. Code puts yours and the file at the same height after every build and tells per part what differs in mm ("horn: 12 mm too short"): change exactly those numbers, the biggest first, and build again.
+B) AS THE BASE (the user says you may use or change the file itself, or asks for a change of it: bigger, thicker, cut, another pose, ready to print): a script that starts with open_file. Never use B when the user wants it built by you.
+Say in your answer which file you used and how.
+For B: model = open_file("${own[0].name}", height=120) in a script opens one as a part in mm, on z = 0, with its colours (leave height out to keep its own size). Then:
+- First look: open_3d_file gives its size, parts, loose pieces and what it looks like from six sides, and shows the user its card. Do this first, unless it was opened already (then its measures stand below).
 - pieces(model) gives its loose pieces, largest first: ps = pieces(model); horn = ps[2]. Those you do not use: name them in no join; delete with bpy.data.objects.remove(ps[3]).
 - horn = take(model, z=(100, 130)) cuts out what is inside a box, closed at the cut. To use only that, end with bpy.data.objects.remove(model).
+- thicken(model, 1.2) makes thin walls and parts thicker; pose(model, about=(x,y,z), turn=(0,30,0), x=(20,60)) bends the piece in that box about a joint (an arm, a tail, a head); flat_base(model, 1) cuts the lowest mm off so it stands flat. Print ready = blend, thicken what is thin, flat_base.
 - cut, move, scale, turn, paint, spikes(on=model), eye(on=model), join and blend work on it as on any part. blend("body", model) makes one closed skin of it for 3D printing; join keeps every detail.
 Look at the pictures after each build: a file can stand the wrong way round or lie on its back (turn it). Keep what the user did not ask to change.`
     : '';
@@ -555,9 +562,14 @@ export interface Model3dToolOpts {
   holes?: boolean;
   /** R159: the marks the user painted (checked against the new version of that model). */
   marks?: Model3dMarks;
+  /** R301: the user's own 3D file this model must look like (its STL in mm); undefined: there is none for this name. */
+  target?: (want: string | undefined, signal: AbortSignal) => Promise<{ name: string; stl: Buffer } | undefined>;
   /** R289: the thing it has to hold ('nothing': the request names none; undefined: not known). */
   held?: () => Held3d | 'nothing' | undefined;
 }
+
+/** What a version is measured by: the user's 3D file, the outlines of their pictures, or the faults a viewer names. */
+export type Score3d = 'target' | 'iou' | 'faults';
 
 /** R159: rounds of "a mark did not change: fix it" per turn (like the size fixes). */
 export const MAX_MARK_FIXES = 2;
@@ -639,7 +651,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   let toldBody = false;
   let toldParts = false;
   let gains = 0;
-  let best: { version: number; score: number; kind: 'iou' | 'faults'; faults?: number } | undefined;
+  let best: { version: number; score: number; kind: Score3d; faults?: number } | undefined;
   let keptScript = '';
   /** R287: faults named or measured on any version of this turn: only something new is worth another one. */
   const named = new Set<string>();
@@ -826,6 +838,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
               },
               stage: { type: 'string', enum: ['blockout', 'refine', 'details', 'final'], description: 'For a figure, animal or vehicle: which stage this build is (see the guide)' },
               ...(o.references && { references: { type: 'array', items: { type: 'number' }, description: 'Numbers of the reference pictures (on the card in this chat) the model must look like' } }),
+              ...(o.target && { target: { type: 'string', description: "The user's 3D file this model must look like: code compares every version with it (default: the newest one). \"none\" when this model is about something else" } }),
               picture_side: { type: 'string', enum: ['front', 'left', 'back', 'right', 'angle'], description: "Which side of the object the user's picture shows (default front; angle: it cannot be measured)" },
             }),
             ...(exampleNames.length && { example: { type: 'string', enum: exampleNames, description: 'Instead of building: read one proven example script by name, nothing is built and it costs no try' } }),
@@ -1185,19 +1198,34 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const closed = r.parts.every((p) => p.watertight);
       const sure = measured3d.filter((f) => f.kind !== 'open').map((f) => `${f.text} ${BY_CODE}`);
       const openText = closed ? '' : (measured3d.find((f) => f.kind === 'open')?.text ?? `the skin of ${r.parts.filter((p) => !p.watertight).map((p) => p.name).slice(0, 4).join(', ')} is not closed`);
-      byWords = figure && !o.keep && !o.marks && !refs.length && !found?.pics.length;
       if (faults) looksDone++;
       const freshFaults = news([...(faults ?? []).map(faultKey), ...measured3d.map((f) => `${f.part}|${f.kind}`)]);
       const codeBetter = fixedOne || (!!stood && ((closed && !stood.closed) || (closed === stood.closed && measured3d.length < stood.measured)));
-      const kind: 'iou' | 'faults' | undefined = outline.length ? 'iou' : faults ? 'faults' : undefined;
-      const score = kind === 'iou' ? outline.reduce((s, x) => s + x.iou, 0) / outline.length : kind === 'faults' ? -faults!.length : 0;
+      // R301: the user's file is the surest measure: the same height, six sides, the skins, and the parts that differ.
+      let like: TargetResult | undefined;
+      let likeName = '';
+      if (tris && o.target && blender && !opened.files.length && !o.marks) {
+        const file = await o.target(typeof a.target === 'string' ? a.target : undefined, signal).catch((e: unknown) => {
+          if (signal.aborted) throw e;
+          return undefined;
+        });
+        if (file) {
+          const boxed3d = (r.shown ?? []).flatMap((s) => (s.min && s.max ? [{ name: s.name, min: s.min, max: s.max }] : []));
+          like = compareTarget(tris, readStl(file.stl), [...boxed3d, ...partBoxes.filter((p) => !boxed3d.some((b) => b.name === p.name))]);
+          likeName = file.name;
+        }
+      }
+      // Only opinions to go by (no picture, no file to measure against): the limits of R287 hold.
+      byWords = figure && !like && !o.keep && !o.marks && !refs.length && !found?.pics.length;
+      const kind: Score3d | undefined = like ? 'target' : outline.length ? 'iou' : faults ? 'faults' : undefined;
+      const score = kind === 'target' ? like!.score : kind === 'iou' ? outline.reduce((s, x) => s + x.iou, 0) / outline.length : kind === 'faults' ? -faults!.length : 0;
       const comparable = !!kind && !!best && best.kind === kind;
       // R217: a finer detail does not move the outline: with (nearly) the same outline, fewer named faults is better.
-      const fewer = kind === 'iou' && comparable && !!faults && best!.faults !== undefined && faults.length < best!.faults && score > best!.score - 0.02;
-      const worse = comparable && !fewer && !codeBetter && (kind === 'iou' ? score < best!.score - 0.005 : score < best!.score);
-      const better = codeBetter || !best || !comparable || fewer || (kind === 'iou' ? score > best.score + 0.005 : score > best.score);
-      const scoreText = (k: 'iou' | 'faults', v: number) => (k === 'iou' ? `outline overlap ${v.toFixed(3)}` : `${-v} fault${v === -1 ? '' : 's'} named`);
-      const measured = kind ? `${scoreText(kind, score)}${best && best.kind === kind ? `, the best before was ${scoreText(kind, best.score)}` : ''}${lookLines.length ? `; seen: ${lookLines.join(' | ')}` : ''}` : '';
+      const fewer = kind !== 'faults' && comparable && !!faults && best!.faults !== undefined && faults.length < best!.faults && score > best!.score - 0.02;
+      const worse = comparable && !fewer && !codeBetter && (kind !== 'faults' ? score < best!.score - 0.005 : score < best!.score);
+      const better = codeBetter || !best || !comparable || fewer || (kind !== 'faults' ? score > best.score + 0.005 : score > best.score);
+      const scoreText = (k: Score3d, v: number) => (k === 'target' ? `${(v * 100).toFixed(1)}% like the user's file` : k === 'iou' ? `outline overlap ${v.toFixed(3)}` : `${-v} fault${v === -1 ? '' : 's'} named`);
+      const measured = kind ? `${scoreText(kind, score)}${best && best.kind === kind ? `, the best before was ${scoreText(kind, best.score)}` : ''}${lookLines.length ? `; seen: ${lookLines.join(' | ')}` : ''}${like?.faults.length ? `; against the file: ${like.faults.slice(0, 4).map((f) => f.text).join(' | ')}` : ''}` : '';
       if (figure && !o.marks && (closed ? !fixedOne && !!stood?.closed && measured3d.length > stood.measured : (stood?.closed ?? closedVersion(o.chat.id, slug, lastV?.version)))) {
         // R287: version 2 of a printable model was not closed any more, and still became the one on the card.
         noGain++;
@@ -1218,12 +1246,13 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           failed: true,
         };
       }
-      if (figure && worse && !o.marks) {
+      if ((figure || like) && worse && !o.marks) {
         noGain++;
         round(slug, script, 'worse', `thrown back: ${measured}`);
         return {
           text: [
             `Not kept: this one measures worse than ${slug} version ${best!.version}, which stays (${scoreText(kind!, score)} against ${scoreText(kind!, best!.score)}). Nothing was saved.`,
+            ...(like ? targetLines(like, likeName) : []),
             ...outlineReport(outline),
             ...(lookLines.length ? [`Viewer: ${lookLines.join(' | ')}`] : []),
             noGain >= NO_GAIN_STOP && !o.keep
@@ -1233,7 +1262,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           failed: true,
         };
       }
-      if (figure && kind && best) {
+      if ((figure || like) && kind && best) {
         if (better) {
           noGain = 0;
           gains++;
@@ -1524,6 +1553,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...(stepNote ? [stepNote] : []),
         ...(blender && r.notes?.length ? [`Notes from the script: ${r.notes.join(' | ')}`] : []),
         ...(editNote ? [editNote] : []),
+        ...(like ? targetLines(like, likeName) : []),
         ...outlineReport(outline),
         ...(notMeasured.length ? [`The picture of the ${notMeasured.join(', ')} has no plain background, so its outline was not measured.`] : []),
         ...(figure && refs.length === 0 && o.photo && pictureSide === 'angle' ? ["The user's picture is from an angle, so the outline was not measured."] : []),

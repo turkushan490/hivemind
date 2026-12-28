@@ -92,7 +92,17 @@ export const BLENDER_HELPERS: Record<string, string> = {
   hair: 'name, on=head, n=12, length, r, around=(0, 0.3, 1), spread=70, fall=0.6, curl=0, color',
   smooth: 'part, levels=1',
   bend: 'body, part, front=0, out=0, turn=0',
+  horn: 'name, at, length, base=thickness at the skin, tip, bend=25, color="white", on=part, toward=(dx, dy, dz), both=False',
+  claw: 'name, at, length, base, tip, bend=40, color="white", on=part, toward=(dx, dy, dz), both=False',
+  spike: 'name, at, length, base, tip, bend=0, color="white", on=part, toward=(dx, dy, dz), both=False',
+  ear: 'name, at, length, base=width, tip, bend=10, color, on=part, toward=(dx, dy, dz), both=False, flat=0.32',
+  tail: 'name, at, length, base, tip, bend=45, color, on=part, toward=(dx, dy, dz)',
+  tooth: 'name, at, length, base, tip, bend=12, color="white", on=part, toward=(0, 0, -1), both=False',
+  skin: 'name, lines=[[(x, y, z), …], …], radii=[[r, …], …], color, levels=2',
   open_file: '"file name", height=mm',
+  thicken: 'part, mm=1',
+  pose: 'part, about=(x, y, z), turn=(rx, ry, rz), x=(start, end), y=(start, end), z=(start, end), soft=5',
+  flat_base: 'part, cut_off=1',
   pieces: 'part',
   take: 'part, x=(start, end), y=(start, end), z=(start, end), name',
 };
@@ -150,6 +160,9 @@ export interface ShownPart {
   name: string;
   any: number;
   front: number;
+  /** R301: where it is, in mm. */
+  min?: number[];
+  max?: number[];
 }
 const SIDE_NAMES = ['front', 'back', 'left', 'right', 'angle', 'angle_back', 'top', 'below'];
 const REF_EXT = /^(png|jpe?g|webp|bmp)$/;
@@ -175,7 +188,7 @@ export function blenderHint(error: string, script = ''): string {
     const words = new Set((lines[at - 1] ?? '').match(/[A-Za-z_]\w*/g) ?? []);
     const eaten = lines.slice(0, Math.max(0, at - 1)).flatMap((l, i) => {
       const m = /^\s*(\w+)\s*=\s*(blend|join|cut|hole)\((.*)/.exec(l);
-      const used = m ? [...new Set(m[3].replace(/"[^"]*"|'[^']*'|copy\([^)]*\)/g, ' ').match(/[A-Za-z_]\w*/g) ?? [])].filter((x) => x !== m[1] && words.has(x) && !BLENDER_HELPERS[x]) : [];
+      const used = m ? [...new Set(m[3].replace(/"[^"]*"|'[^']*'|copy\([^)]*\)/g, ' ').match(/[A-Za-z_]\w*/g) ?? [])].filter((x) => x !== m[1] && words.has(x) && (!BLENDER_HELPERS[x] || lines.some((l2) => new RegExp(`^\\s*${x}\\s*=(?!=)`).test(l2)))) : [];
       return used.length ? [`${used.join(', ')} went into ${m![1]} on line ${i + 1}`] : [];
     });
     return `That part is used up: after cut, join or blend only the result exists.${eaten.length ? ` ${eaten.slice(0, 3).join('; ')}: use that result on line ${at}, and leave the used parts out.` : ''} Use copy(part) first when you need it twice.`;
@@ -189,6 +202,8 @@ function command(bin: string, args: string[]): [string, string[]] {
   return /\.[cm]?js$/i.test(bin) ? [process.execPath, [bin, ...args]] : [bin, args];
 }
 
+const at3 = (v: unknown): number[] | undefined => (Array.isArray(v) && v.length === 3 && v.every((x) => Number.isFinite(x)) ? v.map(Number) : undefined);
+
 interface BlenderJson {
   ok?: boolean;
   error?: string;
@@ -200,11 +215,37 @@ interface BlenderJson {
   profile?: BlenderProfileSlice[];
   rig?: unknown[];
   faults?: { kind?: unknown; part?: unknown; text?: unknown }[];
-  shown?: { name?: unknown; any?: unknown; front?: unknown }[];
+  shown?: { name?: unknown; any?: unknown; front?: unknown; min?: unknown; max?: unknown }[];
 }
 
 /** R201: the 3D files open_file() can open. */
-export const FILE3D = /\.(?:glb|stl|obj|fbx)$/i;
+export const FILE3D = /\.(?:glb|gltf|stl|obj|ply|3mf|fbx)$/i;
+/** R301: the biggest 3D file that is opened. */
+export const FILE3D_MAX = 100 * 1024 * 1024;
+
+/** R301: a 3D file is data: nothing in it may point outside itself. Returns what is safe to open, or why not. */
+export function safe3d(data: Buffer, ext: string): { data: Buffer } | { error: string } {
+  if (!data.length) return { error: 'the file is empty' };
+  if (data.length > FILE3D_MAX) return { error: `the file is too big (${Math.round(data.length / 1024 / 1024)} MB, at most ${FILE3D_MAX / 1024 / 1024})` };
+  const e = ext.toLowerCase();
+  if (e === 'gltf' || e === 'glb') {
+    let json: string;
+    if (e === 'glb') {
+      if (data.length < 20 || data.toString('latin1', 0, 4) !== 'glTF') return { error: 'this is not a real .glb file' };
+      json = data.toString('utf8', 20, 20 + Math.min(data.length - 20, data.readUInt32LE(12)));
+    } else json = data.toString('utf8');
+    try {
+      const j = JSON.parse(json) as { buffers?: { uri?: unknown }[]; images?: { uri?: unknown }[] };
+      if ([...(j.buffers ?? []), ...(j.images ?? [])].some((x) => typeof x?.uri === 'string' && !x.uri.startsWith('data:'))) return { error: 'its shape or colours are in other files next to it: save it as one .glb file and send that' };
+    } catch {
+      return { error: 'the file is damaged' };
+    }
+  }
+  // An .obj may name other files for its colours: those lines go.
+  if (e === 'obj') return { data: Buffer.from(data.toString('latin1').replace(/^[ \t]*(?:mtllib|call|csh)\b[^\n]*$/gim, ''), 'latin1') };
+  if (e === '3mf' && data.toString('latin1', 0, 2) !== 'PK') return { error: 'this is not a real .3mf file' };
+  return { data };
+}
 
 /** Runs one script. The answer has the same shape as Sculta's, always in mm. The temporary folder is always removed. */
 export async function runBlender(o: {
@@ -254,6 +295,10 @@ export async function runBlender(o: {
     const given = Object.fromEntries(
       (o.files ?? [])
         .filter((f) => FILE3D.test(`.${f.ext}`) && f.data.length)
+        .flatMap((f) => {
+          const s = safe3d(f.data, f.ext);
+          return 'data' in s ? [{ ...f, data: s.data }] : [];
+        })
         .slice(0, 4)
         .map((f, i) => {
           const file = `file-${i + 1}.${f.ext.toLowerCase()}`;
@@ -374,7 +419,7 @@ export async function runBlender(o: {
     const profile = Array.isArray(j.profile) ? j.profile.slice(0, 20) : undefined;
     const rig = Array.isArray(j.rig) ? j.rig.filter((x): x is string => typeof x === 'string').slice(0, 60) : [];
     const measured = (Array.isArray(j.faults) ? j.faults : []).flatMap((f): MeasuredFault[] => (/^(?:hidden|link|eyes|open)$/.test(String(f.kind)) && f.text ? [{ kind: String(f.kind) as MeasuredFault['kind'], part: String(f.part ?? '').slice(0, 80), text: String(f.text).slice(0, 400) }] : [])).slice(0, 12);
-    const shown = (Array.isArray(j.shown) ? j.shown : []).flatMap((s): ShownPart[] => (s.name && Number.isFinite(s.any) && Number.isFinite(s.front) ? [{ name: String(s.name), any: Number(s.any), front: Number(s.front) }] : [])).slice(0, 160);
+    const shown = (Array.isArray(j.shown) ? j.shown : []).flatMap((s): ShownPart[] => (s.name && Number.isFinite(s.any) && Number.isFinite(s.front) ? [{ name: String(s.name), any: Number(s.any), front: Number(s.front), ...(at3(s.min) && at3(s.max) && { min: at3(s.min), max: at3(s.max) }) }] : [])).slice(0, 160);
     return { ok: true, parts, warnings, unit: 'mm', size, files, ...(preview && { preview }), ms: Date.now() - t0, ...(notes.length && { notes }), ...(sides.length && { sides }), ...(refPixels.length && { refPixels }), ...(rig.length && { rig }), ...(measured.length && { measured }), ...(shown.length && { shown }), ...(profile?.length && { profile }) };
   } finally {
     free();
@@ -433,7 +478,7 @@ Make parts (each returns a part; color is a name or "#rrggbb"):
 ball(name, at, size, color, turn=, on=) size = full (width, depth, height); on=part (only ball and disc have it) puts it ON the skin of that part, at is then a direction from its middle as in on(part, at): ball("nose", (0,-1,0), 6, "black", on=head). limb(name, points, radii, color) = a bent round shape through the points, thick or thin per point: arms, legs, tails, necks, ears, horns, claws, branches (a last radius of 0.5 is a point). box(name, x=(a,b), y=(a,b), z=(a,b), color, radius=) cylinder(name, start, end, r, r2, color) (start and end are the middles of its two flat ends) disc(name, at, r, thick, color, toward=(0,-1,0), dome=0) = a round flat plate lying AGAINST a surface (a round screen, dial, button, badge, speaker): at = the middle of its back, toward = where it looks (the front by itself; with on=part away from that part), dome = how far it bulges. cone(name, start, end, r, r2, color) tube(name, start, end, r, wall, color) ring(name, at, r, thick, color, turn=) lathe(name, profile=[(radius,z),...], at, color) plate(name, outline=[(x,y),...], z=(a,b), color, turn=) text3d(name, text, at, size, depth, color, turn=) gear(name, teeth, module, height, bore) thread(name, diameter, pitch, length)
 FOR EVERYTHING THAT STANDS ON TWO LEGS (a monster, a cartoon creature, a character): START WITH creature, never place a head, body, arms and legs yourself and never use "parts" (blocks) for it: blocks give a stack of boxes. creature(name, height=100, color=, belly_color=, ...) = a WHOLE standing figure with every part joined and in the right place: body, neck, head, muzzle, arms, legs, feet, tail. You choose what it looks like; all sizes are shares of the height: head (0.28; a child or a cute one 0.4) head_width (1 = round) neck (0.03; long 0.15) shoulders and belly (widths; stocky 0.45 and 0.5, slim 0.22 and 0.24) depth (front to back, 0.85) legs (length 0.24) leg_thick (0.2) feet (0.22) arms (length 0.34) arm_thick (0.12) pose ("ready" = fists in front, "down", "forward", "up" = raised, "out" = wide) tail (length, 0 = none; 0.6 long) tail_thick (0.17) tail_up (0.25) snout (length, 0 = flat face; 0.12) snout_width (share of the head, 0.62) mouth (True) smile (0.25; 0 straight, -0.4 grim, 0.7 happy) ears (length, 0 = none; 0.2) ear_width (0.5) ear_out (0 straight up, 1 sideways up, 1.8 hanging) ear_color (the inside) horn (one on the forehead, length) horns (a pair, length) horn_color spikes (how many down the back and tail) spike_size (0.08) spike_color belly_plates (how many, 0 = a smooth belly; their colour is belly_color) claws and toes (how many claws per hand and per foot; none unless you give them, 3 for a beast) claw_size (0.05) claw_color toe_size (0 = as the claws; 0.1 with toes=1 = one big toe claw) stance (1; 1.5 = legs wide apart, a fighter) teeth (how many fangs, 0 = none) eyes (radius 0.045) eye_color pupil angry (False; True = heavy brows for a fierce one) lean (0.1 = bent forward) eyes_up (0; 1 = big eyes bulging on top of the head, like a frog) mouth_width (0.62; 1 = a very wide mouth). Round and friendly: head=0.42, head_width=1.3, belly=0.58, legs=0.15, eyes=0.08, smile=0.6. ITS EYES, WITH PUPILS, ARE ALREADY THERE: never add eye or pupil parts to it; change eyes, eye_color, pupil or angry, or give eyes=0 first when you must make your own. It gives a list for blend, and each part by name for on(): body.head, body.torso, body.snout, body.tail, body.shoulder, body.hands, body.feet; body.tail_tip is the POINT at the end of the tail: ball("flame", body.tail_tip, (14,14,20), "orange"). ONLY these option names exist; anything else is a part you add yourself. SKELETON AND POSE: every creature gets a real skeleton in its Blender file by itself (hips, chest, neck, head, left_/right_ arm, forearm, hand, leg, shin, foot, tail, tail_mid, tail_tip), so the user can pose and animate it. To pose it yourself, add lines at the END, after blend, in degrees: bend(body, "left_arm", out=70), bend(body, "right_leg", front=35), bend(body, "head", turn=30). front = to the front (a tail: up), out = sideways away from the middle, turn = look to its own left. left is the figure's own left. READY CLOTHES AND GEAR, one line each AFTER blend, code makes them fit (never build your own brimmed hat, cape or staff): hat(body, color="purple", style="pointed", buckle="gold", stars=3) (style also "top", "round") = a hat with a brim above the eyes. cape(body, color="red", length=0.85) = hangs from the shoulders, with a collar and a clasp. staff(body, hand="right", top="crystal") (top also "orb", "star", "none") = a long staff standing on the ground in its hand. With a hat give creature() no horns. star("name", (0,-1,0), r, 2, "gold", on=part) = a flat star ON a part. A detail (star, buckle, badge) must stand 1 mm or more OUT of the part it lies on, and whatever hangs on something needs a link of 1.2 mm or thicker; code measures both. OTHER THINGS IN THE HANDS AND ON THE HEAD: never work out where a hand or the head is. Make the thing by itself around (0,0,0), standing up (a sword with its hilt low and its blade up, a shield as a disc, a helmet or hat with its opening down), and give it to the figure AFTER blend, never also in blend: hold(body, sword, hand="right"), hold(body, shield, hand="left"), wear(body, helmet, feather). Name the part it is held by "handle", "hilt" or "grip" before you join it: that end goes in the hand. Code puts it exactly in the hand or on the head, and it goes along with the pose. To bend an arm start from pose="ready" or "out", never "down" (an arm against a fat belly is one skin with it). Sizes: a sword about 0.45 of the height, a shield 0.35 across, a helmet as wide as the head; anything longer than 0.7 of the height stands on the ground beside the figure. For a pose change of an existing model only add or change bend lines. Keep comments to one or two lines.
 FOR A THING THAT CAME ALIVE (a cartoon object, machine, food or household thing with a face, arms and legs): NEVER creature() and never your own arms, legs or face. Build only the thing itself, standing on z = 0, then mascot(name, [thing, extra parts], face_on=part, color=, glove="white", shoe="red", pose="down") = two eyes and a smile on the front of face_on, two arms with gloves (cuff, fingers, thumb), two legs with shoes, joined and standing. color = arms and legs. pose: "down", "out", "up", "hips", "wave". Shares of the thing: arms (0.5) legs (0.32) thick (0.055) feet (0.3; big shoes 0.42) hands (0.2) eyes (0.11) smile (0.5; -0.5 sad). Eyes are white on a dark front, black on a light one, or eye_color, pupil, line (the mouth). It is the finished model: no join after it, so every extra part (antennas, knobs, a hat) goes in the list. A part the user names gets its own part: a round screen is disc(…) and face_on. Mind the shape of the thing: a television or radio is wider than high. bend(name, "left_arm", out=40) works on it.
-FOR FOUR-LEGGED ANIMALS, VEHICLES, AND EXTRA PARTS ON A creature: loft(name, [(z, width, depth, dx, dy), ...], color) = a body through cross-sections (a torso, a neck, a snout; axis="y" for a body lying front to back: (y, width, height, dx, dz); round=5 makes it boxy, for car bodies; width 0 at an end = a point). profile(name, front=[(z, width), ...], side=[(z, y_front, y_back), ...], color) = a standing body from its outline seen from the front and from the side. limb(..., flat=0.3) = flattened (ears, leaves, tails, wings); both=True also makes the mirrored one. on(part, (dx, dy, dz)) = the point ON the skin of a part in that direction from its middle: put things there so nothing floats (horn = limb("horn", [on(head, (0,0,1)), on(head, (0,0,1)) + (0,-4,12)], [4,0.5], "white")). eye(name, at, r, on=head, lid="green") = eyeball, pupil and lid, both sides. claws(name, at, toward, n, length, r) = claws or (blunt=True) fingers, both sides. plates(name, start, end, n, width, thick, color, on=body) = belly plates or armour lying on a part. spikes(name, [points], n, length, color=, on=body, toward=(0,1,0)) = spikes standing on the skin along a line. hair(name, head, n, length, r, around=(0,0.6,0.4), fall=0.9) = hair locks lying on the head and falling down. cloth(name, (z_bottom, z_top), (r_bottom, r_top), folds=8) = a skirt; around=200, toward=(0,1) = a cape. mouth(part, at, width, smile=0.5) cuts a mouth into the finished skin. smooth(part) rounds a boxy part off. blend(..., detail=2) = a finer skin (slower).
+FOR FOUR-LEGGED ANIMALS, VEHICLES, AND EXTRA PARTS ON A creature: loft(name, [(z, width, depth, dx, dy), ...], color) = a body through cross-sections (a torso, a neck, a snout; axis="y" for a body lying front to back: (y, width, height, dx, dz); round=5 makes it boxy, for car bodies; width 0 at an end = a point). profile(name, front=[(z, width), ...], side=[(z, y_front, y_back), ...], color) = a standing body from its outline seen from the front and from the side. limb(..., flat=0.3) = flattened (ears, leaves, tails, wings); both=True also makes the mirrored one. on(part, (dx, dy, dz)) = the point ON the skin of a part in that direction from its middle: put things there so nothing floats (horn = limb("horn", [on(head, (0,0,1)), on(head, (0,0,1)) + (0,-4,12)], [4,0.5], "white")). eye(name, at, r, on=head, lid="green") = eyeball, pupil and lid, both sides. claws(name, at, toward, n, length, r) = claws or (blunt=True) fingers, both sides. plates(name, start, end, n, width, thick, color, on=body) = belly plates or armour lying on a part. spikes(name, [points], n, length, color=, on=body, toward=(0,1,0)) = spikes standing on the skin along a line. WHAT GROWS OUT OF A BODY, one line each with a length you can change: horn(name, (0,-0.3,1), 24, base=8, bend=30, on=head) = a curved horn from the skin of head in that direction, 24 mm to its tip, 8 thick where it starts, bent 30 degrees to the back; claw, spike, ear, tail and tooth work the same way (both=True also makes the other side; toward= another way, to= where it bends to). Too short? Only change length. skin(name, [[p, p, p], [p, p]], [[r, r, r], [r, r]], color) = one soft body over lines that share a point (a branch, antlers, a hand). hair(name, head, n, length, r, around=(0,0.6,0.4), fall=0.9) = hair locks lying on the head and falling down. cloth(name, (z_bottom, z_top), (r_bottom, r_top), folds=8) = a skirt; around=200, toward=(0,1) = a cape. mouth(part, at, width, smile=0.5) cuts a mouth into the finished skin. smooth(part) rounds a boxy part off. blend(..., detail=2) = a finer skin (slower).
 Change parts: mirror(part) = a copy on the other side (x to -x). EVERYTHING THAT COMES IN PAIRS (legs, arms, ears, antennas, wheels) is made ONCE at its own x, never x = 0, and then mirrored. copy(part) move(part,(dx,dy,dz)) turn(part,(rx,ry,rz)) lean_back(part, 15) = leans back 15 degrees about its foot, the top away from the viewer (the back plate of a stand; never turn() for that) scale(part, f) fit(part, height=100) = exactly that size. hole(part, at, axis, d, depth=) cut(part, cutter) hollow(part, wall) round_edges(part, r) ring_of(part, n) = n copies in a circle; put the first one at HALF the circle's diameter (6 bolt holes on a 60 mm circle: the first at x = 30). paint(part, color, at, r) colours a spot of a finished skin. color(part, c, roughness, metallic)
 Make it one: blend(name, part, part, ..., soft=2) = ONE smooth skin over organic parts, colours stay. join(name, part, part, ...) = one solid with sharp seams (technical). After cut, join or blend the old parts are used up; give the result a name.
 Loops, lists and math work too.

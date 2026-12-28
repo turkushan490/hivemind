@@ -460,6 +460,8 @@ def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=
 @no_on('cylinder("name", p - (0, 0, 1), p + (0, 0, 10), 3, color="white")')
 def cylinder(name, start, end, r, r2=None, color=None):
     a, b = vec(start, 'start'), vec(end, 'end')
+    if isinstance(r2, str) and color is None and not r2.replace('.', '', 1).isdigit():
+        r2, color = None, r2  # cylinder(name, a, b, 4, "brown"): the colour in the place of r2
     r = num(r, 'r')
     r2 = r if r2 is None else num(r2, 'r2')
     if (b - a).length < 1e-4 or max(r, r2) <= 0:
@@ -491,6 +493,8 @@ def disc(name, at, r, thick=2, color=None, toward=None, dome=0, on=None):
 
 @no_on('cone("name", p - (0, 0, 1), p + (0, 0, 12), 4, 0, "white")')
 def cone(name, start, end, r, r2=0, color=None):
+    if isinstance(r2, str) and color is None and not r2.replace('.', '', 1).isdigit():
+        r2, color = 0, r2
     return cylinder(name, start, end, r, r2, color)
 
 
@@ -2323,6 +2327,9 @@ def equip():
         # In the hand as it will stand; put back to where that hand is before the pose.
         for x in xs:
             x.data.transform((M.inverted() if how == 'hand' else Matrix.Identity(4)) @ F)
+        # A feather just above the hat, a shield just off the fist: moved until it touches (nothing floats in a print).
+        attach([main] + xs)
+        for x in xs:
             GEAR.append((tree_of(x), bone))
         pour(main, xs)
         for x in xs:

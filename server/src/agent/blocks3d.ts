@@ -501,16 +501,19 @@ export function expandHollow(b: Blocks): Blocks {
 export function expandMirror(b: Blocks): Blocks {
   const ax = b.mirror;
   if (!ax) return b;
-  const flip = (p: BlockPart): BlockPart[] => {
-    if (Math.abs(p[ax][0] + p[ax][1]) < 0.01) return [];
+  // R274: a left foot, a right foot AND "mirror": the other side is there already, so no copy is made on top of it.
+  const covers = (o: Range, r: Range) => near(o[0], r[0]) && near(o[1], r[1]);
+  const there = (p: BlockPart, all: BlockPart[]) => all.some((o) => o !== p && o.shape === p.shape && AXES.every((a) => covers(o[a], a === ax ? mirrorRange(p[a]) : p[a])));
+  const flip = (p: BlockPart, _: number, all: BlockPart[]): BlockPart[] => {
+    if (Math.abs(p[ax][0] + p[ax][1]) < 0.01 || there(p, all)) return [];
     const q: BlockPart = { ...p, name: `${p.name}_mirror`, [ax]: mirrorRange(p[ax]) };
     if (p.shape === 'cone' && p.axis === ax) q.tip = p.tip === 'start' ? 'end' : 'start';
     if (p.slant && p.slant.axis !== ax) q.slant = { axis: p.slant.axis, deg: -p.slant.deg };
     return [q];
   };
   return {
-    parts: b.parts.flatMap((p) => [p, ...flip(p)]),
-    cuts: b.cuts.flatMap((p) => [p, ...flip(p)]),
+    parts: b.parts.flatMap((p, i, all) => [p, ...flip(p, i, all)]),
+    cuts: b.cuts.flatMap((p, i, all) => [p, ...flip(p, i, all)]),
     holes: b.holes.flatMap((h) => (Math.abs(h[ax]) < 0.01 ? [h] : [h, { ...h, name: `${h.name}_mirror`, [ax]: -h[ax] }])),
   };
 }

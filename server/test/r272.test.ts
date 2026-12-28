@@ -127,3 +127,12 @@ describe('what holds the graphics card', () => {
     expect(note).not.toContain('pictures');
   });
 });
+
+it('R274: left and right drawn by hand plus "mirror" gives no double parts', async () => {
+  const { expandMirror } = await import('../src/agent/blocks3d.js');
+  const foot = (name: string, x: [number, number]) => ({ name, shape: 'box' as const, x, y: [0, 20] as [number, number], z: [0, 5] as [number, number] });
+  const both = expandMirror({ parts: [foot('left', [-40, -30]), foot('right', [30, 40])], cuts: [], holes: [], mirror: 'x' } as any);
+  expect(both.parts.map((p) => p.name)).toEqual(['left', 'right']);
+  const one = expandMirror({ parts: [foot('left', [-40, -30])], cuts: [], holes: [], mirror: 'x' } as any);
+  expect(one.parts.map((p) => p.name)).toEqual(['left', 'left_mirror']);
+});

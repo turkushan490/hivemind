@@ -70,7 +70,7 @@ import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
 import { outsideMeasures, estimates, makeSheet, objectName, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
-import { otherLanguages, passagesFor } from './searchRead.js';
+import { otherLanguages, passagesFor, wikiWithSizes } from './searchRead.js';
 import { dayFaults } from './dayCheck.js';
 import { asksFresh, calculateTool, dropLinks, listedIn, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
 import { badRows, markRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
@@ -7867,7 +7867,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'status', text: 'Writing the size sheet: every part with its real size…' };
           try {
             // How it is put together: the same article in other languages often has what the English one leaves out.
-            const wiki = [...new Set(toolSaid.match(/https:\/\/[a-z]{2,3}\.wikipedia\.org\/wiki\/[^\s)>\]"]+/g) ?? [])];
+            const wiki = wikiWithSizes(toolSaid);
             const size = toolSaid.match(/\d[\d.,]*\s?(?:mm)?\s?(?:x|×)\s?\d[\d.,]*(?:\s?(?:mm)?\s?(?:x|×)\s?\d[\d.,]*)?/)?.[0] ?? '';
             const more = wiki.length && !process.env.VITEST ? await otherLanguages(wiki, `${size} mm size dimensions`, signal) : '';
             const notes: string[] = [];

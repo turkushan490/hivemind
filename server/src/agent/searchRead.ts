@@ -160,6 +160,20 @@ export async function readBest(query: string, hits: Hit[], signal: AbortSignal, 
 }
 
 /**
+ * R284: the Wikipedia articles in what was read, the one with the most sizes in it first; one without any is left out. "EPAL"
+ * is a pallet and a privacy language: the Dutch, German and French articles were then about the language.
+ */
+export function wikiWithSizes(said: string): string[] {
+  const at = [...said.matchAll(/https:\/\/[a-z]{2,3}\.wikipedia\.org\/wiki\/[^\s)>\]"]+/g)];
+  const score = new Map<string, number>();
+  for (const [n, m] of at.entries()) {
+    const part = said.slice(m.index + m[0].length, Math.min(at[n + 1]?.index ?? said.length, m.index + 8000));
+    score.set(m[0], (score.get(m[0]) ?? 0) + (part.match(/\d\s?(?:mm|cm|m|in|inch(?:es)?)\b|\d\s?[x×]\s?\d/g)?.length ?? 0));
+  }
+  return [...score].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([u]) => u);
+}
+
+/**
  * R264: the same Wikipedia article in other languages. How a thing is put together often stands in only one of them (the
  * Dutch page on the Euro pallet: "five top boards, three bottom boards, three cross boards").
  */

@@ -624,6 +624,14 @@ export async function makeSheet(ask: AskModel, asked: string, pages: string, onS
       if (more.trim()) all = `FROM THE MAKER'S PRODUCT SHEET SEARCH (these win when facts differ):\n${more}\nFROM THE OTHER PAGES:\n${all}`;
     }
   }
+  // R284: "11 boards" and not which ones: without 5 top, 3 cross and 3 bottom the layers are a guess. One more look for that.
+  const total = [...countsIn(all)].find(([, n]) => n > 3);
+  if (lookAgain && total && !kindsIn(all).size) {
+    const name = await objectName(ask, asked);
+    onStep(`how it is built up: ${name}`);
+    const more = name ? await factsOf(await lookAgain(`${name} construction how many top ${total[0]}s, cross ${total[0]}s and bottom ${total[0]}s`)) : '';
+    if (more.trim()) all = `${all}\nHOW IT IS BUILT UP:\n${more}`;
+  }
   // No facts, no sheet: it once made one up from nothing.
   if (!/\d/.test(all)) return { faults: ['no page gave a size'], facts: all, outside: { width: 0, depth: 0, height: 0 } };
   // R269: a TV was laid flat as a pile of layers. Only a thing of counted layers gets the layer sheet.

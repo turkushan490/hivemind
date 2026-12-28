@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { wikiWithSizes } from '../src/agent/searchRead.js';
 import { listedIn } from '../src/agent/factWork.js';
 import { datesIn, dayFaults } from '../src/agent/dayCheck.js';
 
@@ -32,4 +33,9 @@ describe('R282: the list in a message, when the planner did not give it', () => 
     expect(listedIn('Find the price, the size, the weight and the colour of this TV.')).toEqual([]);
     expect(listedIn('Compare Ajax, PSV and Feyenoord for me.')).toEqual([]);
   });
+});
+
+it('R284: the article with the sizes in it, not the one with the same name', () => {
+  const said = '# EPAL\nhttps://en.wikipedia.org/wiki/Enterprise_Privacy_Authorization_Language\nA language for rules, 2003.\n# EUR-pallet\nhttps://en.wikipedia.org/wiki/EUR-pallet\nIt is 1,200 mm × 800 mm × 144 mm.';
+  expect(wikiWithSizes(said)).toEqual(['https://en.wikipedia.org/wiki/EUR-pallet']);
 });

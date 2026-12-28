@@ -54,6 +54,7 @@ import { saveChatFile } from '../services/chatFiles.js';
 import { personBegins } from '../services/personFirst.js';
 import { lastWorkEndedAt, workEnded, workRunningTotal } from '../services/workTracker.js';
 import { useFromHere } from '../services/modelUse.js';
+import { modelNeeded } from '../services/unloadWhenDone.js';
 
 /** Turns a thrown {statusCode, message} (from the store) into the API's error reply. */
 function bad(reply: FastifyReply, e: unknown): FastifyReply {
@@ -286,6 +287,7 @@ export async function streamTurn(
 
   const controller = new AbortController();
   running.set(chat.id, controller);
+  cancelUnload(chat.id);
   const personDone = personBegins(); // R194: night work stops now
   startedAt.set(controller, Date.now());
   let markSaved = () => {};
@@ -453,17 +455,48 @@ export async function streamTurn(
   // R68: the next message waiting for this chat goes out now (not for a shared link's guest).
   if (!opts.onCutOff) void drainQueue(user, chat.id).then(() => autoContinueSoon(user, chat.id, !!userMsg.meta?.auto));
   setTimeout(() => !running.has(chat.id) && void tidyAfter(user.id, chat.id), 1500).unref();
-  // R116: "unload the model when done": a few seconds after the answer (no queued message, no auto-continue, no new
-  // turn) the chat's model leaves the GPU.
-  const usedModel = doneMessage?.meta?.model;
-  if (usedModel && getChat(user.id, chat.id).unloadWhenDone) {
-    setTimeout(() => {
-      if (running.has(chat.id) || listQueue(chat.id).length) return;
-      void defaultChatDeps()
-        .freeGpu?.(user.id, usedModel)
-        .catch(() => false);
-    }, autoTiming.pauseMs + 5_000).unref();
-  }
+  // R116: "unload the model when done": a few seconds after the answer the chat's model leaves the GPU.
+  if (doneMessage?.meta?.model && getChat(user.id, chat.id).unloadWhenDone) unloadSoon(user, chat.id, doneMessage.meta.model);
+}
+
+/** R296: the unload waiting per chat; a new message in that chat drops it (its own answer plans the next one). */
+const unloads = new Map<string, { model: string; since: number }>();
+const cancelUnload = (chatId: string) => void unloads.delete(chatId);
+/** Another chat is answering with this model (or has not picked its model yet). */
+const otherChatUses = (chatId: string, model: string) =>
+  [...running.keys()].some((id) => {
+    if (id === chatId) return false;
+    const picked = (liveTurns.get(id)?.events ?? []).flatMap((e) => (e.type === 'model' ? [e.model] : []));
+    return !picked.length || picked.includes(model);
+  });
+/**
+ * After the auto-continue pause: unloads the chat's model when nothing else uses it; while something does, it looks
+ * again later. Dropped when this chat goes on, the user switched it off, or another chat that used the same model later
+ * plans its own unload.
+ */
+function unloadSoon(user: User, chatId: string, model: string): void {
+  const plan = { model, since: Date.now() };
+  unloads.set(chatId, plan);
+  const mine = () => unloads.get(chatId) === plan && !running.has(chatId) && !editing.has(chatId) && !listQueue(chatId).length;
+  const look = async (): Promise<void> => {
+    let again = false;
+    try {
+      if (!mine() || !getChat(user.id, chatId).unloadWhenDone) return;
+      if ([...unloads].some(([id, u]) => id !== chatId && u.model === model && u.since > plan.since)) return;
+      const need = otherChatUses(chatId, model) || tidying.has(chatId) ? 'wait' : await modelNeeded(user, model, plan.since);
+      // Looked at again: a message may have come in while the check ran.
+      if (need === 'keep' || !mine()) return;
+      again = need === 'wait' || otherChatUses(chatId, model);
+      if (!again) await defaultChatDeps().freeGpu?.(user.id, model);
+    } catch {
+      /* the chat or the server is gone: nothing to unload */
+    } finally {
+      if (again) later();
+      else if (unloads.get(chatId) === plan) unloads.delete(chatId);
+    }
+  };
+  const later = () => void setTimeout(() => void look(), autoTiming.pauseMs + autoTiming.unloadMs).unref();
+  later();
 }
 
 /**
@@ -474,7 +507,7 @@ export async function streamTurn(
  * user; at most AUTO_MAX times in a row, and not when the last try changed nothing.
  */
 export const AUTO_MAX = 4;
-export const autoTiming = { pauseMs: 10_000 };
+export const autoTiming = { pauseMs: 10_000, unloadMs: 5_000 };
 const autoChain = new Map<string, { n: number; sig: string }>();
 function autoContinueSoon(user: User, chatId: string, wasAuto: boolean): void {
   if (!wasAuto) autoChain.delete(chatId);
@@ -1080,6 +1113,7 @@ export function chatRoutes(app: FastifyInstance) {
       if (marks && !text) text = MARKS_DEFAULT_TEXT;
       files = messageFiles(user, chat, body.files);
       if (!text && !raw.length && !files.length) return reply.code(400).send({ error: 'Send some text (or a picture or file)' });
+      cancelUnload(chat.id); // before the pictures are fetched: this message needs the model
       images = await savePictures(user, chat, raw);
     } catch (e) {
       return bad(reply, e);
@@ -1170,6 +1204,7 @@ export function chatRoutes(app: FastifyInstance) {
       files = messageFiles(user, chat, body.files);
       if (!text && !raw.length && !files.length) return reply.code(400).send({ error: 'Send some text (or a picture or file)' });
       planEdit(listMessages(user.id, chat.id), mid); // a wrong message fails before anything stops
+      cancelUnload(chat.id);
       images = await savePictures(user, chat, raw);
     } catch (e) {
       return bad(reply, e);

@@ -46,21 +46,21 @@ interface MessageRow {
   created_at: string;
 }
 
-/** R116: the chats whose model is unloaded after each answer (a setting: no table change). */
-const UNLOAD_KEY = 'chats.unloadWhenDone';
-const unloadSet = (): Set<string> => {
+/** R296: a chat's model is unloaded after each answer, unless the user switched that off: the ids of those chats. */
+const KEEP_LOADED_KEY = 'chats.unloadWhenDoneOff';
+const keepLoadedSet = (): Set<string> => {
   try {
-    return new Set(JSON.parse(getSetting(UNLOAD_KEY) ?? '[]') as string[]);
+    return new Set(JSON.parse(getSetting(KEEP_LOADED_KEY) ?? '[]') as string[]);
   } catch {
     return new Set();
   }
 };
 export function setUnloadWhenDone(ownerId: string, id: string, on: boolean): Chat {
   ownRow(ownerId, id);
-  const s = unloadSet();
-  if (on) s.add(id);
-  else s.delete(id);
-  setSetting(UNLOAD_KEY, JSON.stringify([...s]));
+  const s = keepLoadedSet();
+  if (on) s.delete(id);
+  else s.add(id);
+  setSetting(KEEP_LOADED_KEY, JSON.stringify([...s]));
   return getChat(ownerId, id);
 }
 
@@ -74,7 +74,7 @@ function rowToChat(r: ChatRow): Chat {
     attachments: parseList<ChatAttachment>(r.attachments),
     artifacts: parseList<ChatArtifact>(r.artifacts),
     ...(r.pinned ? { pinned: true } : {}),
-    ...(unloadSet().has(r.id) && { unloadWhenDone: true }),
+    unloadWhenDone: !keepLoadedSet().has(r.id),
     deletedAt: r.deleted_at,
     createdAt: r.created_at,
     updatedAt: r.updated_at,

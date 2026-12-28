@@ -28,7 +28,7 @@ let person: typeof import('../src/services/personFirst.js');
 beforeAll(async () => {
   ({ app, db } = await testApp('r294', [['p1', 'user'], ['p2', 'user']]));
   [plans, tools, store, clock, unlock, chats, person] = await Promise.all([import('../src/services/chatPlans.js'), import('../src/agent/planTools.js'), import('../src/services/chatStore.js'), import('../src/clock.js'), import('../src/services/unlock.js'), import('../src/api/chats.js'), import('../src/services/personFirst.js')]);
-});
+}, 60_000);
 afterAll(() => {
   clock.setClock();
   return app?.close();

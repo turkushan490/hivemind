@@ -20,6 +20,7 @@ import { closestLines, OldTextMissing } from './closestLines.js';
 import { linesAbout, type ProjectNow } from './projectNow.js';
 import { redactSecrets } from '../services/vault.js';
 import { boxTools } from './boxTools.js';
+import { comfyFor, makeTools } from './makeTools.js';
 import { planTools } from './planTools.js';
 import { moreTools } from './moreTools.js';
 import { readBest, rememberHits } from './searchRead.js';
@@ -891,6 +892,7 @@ export function chatTools(o: {
   tools.push(...boxTools({ user, chat, chatPictures: o.chatPictures, project, ...(o.lookAt && { lookAt: o.lookAt }), hear: async (wav, language) => (await import('../services/voice.js')).transcribe(wav, 'audio/wav', user.id, language) }));
   // R294: the chat's agenda (not for HiveBot's chats: they are another list).
   if (!o.hivebotUnlocked) tools.push(...planTools({ user, chat, ...(o.scope?.now && { now: o.scope.now }) }));
+  tools.push(...makeTools({ user, chat, chatPictures: o.chatPictures, comfy: comfyFor(user) }));
   return tools;
 }
 

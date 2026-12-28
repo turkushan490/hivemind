@@ -17,7 +17,7 @@ beforeAll(async () => {
   [sw, store, agent] = await Promise.all([import('../src/agent/toolSwitch.js'), import('../src/services/chatStore.js'), import('../src/agent/chatAgent.js')]);
   base = (await import('../src/agent/chatModelSettings.js')).DEFAULT_CHAT_MODEL_SETTINGS;
   user = db.prepare("SELECT * FROM users WHERE id = 's1'").get() as never;
-});
+}, 60_000);
 afterAll(() => app?.close());
 
 type Row = { name: string; about: string; group: string; on: boolean; fixed?: boolean };

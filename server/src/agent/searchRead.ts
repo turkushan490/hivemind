@@ -1,7 +1,7 @@
 // R259: a web search that also READS. The small model got eight links with a line each, then guessed an address of its own
 // (404) or asked the user whether it should look further. Now the best pages are read at once, side by side, and the parts
 // about the question come with the results.
-import { pageText } from '../services/pageText.js';
+import { boxFor, pageText } from '../services/pageText.js';
 import { publicUrl } from './moreTools.js';
 
 export interface Hit {
@@ -51,8 +51,14 @@ interface PageRead {
   url: string;
   title: string;
   text: string;
+  /** R276: the info box the text starts with. */
+  box?: string;
   links?: { url: string; label: string }[];
 }
+
+/** What a page says about the question: the rows of its info box, then the best parts of the running text. */
+const partOf = (p: PageRead, query: string, max?: number, box = 900) =>
+  p.box ? `${boxFor(p.box, query, box)}\n${passagesFor(p.text.slice(p.box.length).trim(), query, max)}` : passagesFor(p.text, query, max);
 
 /** The links of a page to other pages of the same site, with their words. */
 function siteLinks(html: string, at: string): { url: string; label: string }[] {
@@ -127,8 +133,8 @@ async function read(raw: string, signal: AbortSignal): Promise<PageRead | undefi
       if (res.ok && (/\/pdf/i.test(res.headers.get('content-type') ?? '') || /\.pdf$/i.test(url.pathname))) return await readPdf(res, url.toString());
       if (!res.ok || !/text|html/i.test(res.headers.get('content-type') ?? 'text')) return undefined;
       const html = (await res.text()).slice(0, 3_000_000);
-      const { title, text } = pageText(html);
-      return text.length > 200 ? { url: url.toString(), title, text, links: siteLinks(html, url.toString()) } : undefined;
+      const { title, text, box } = pageText(html);
+      return text.length > 200 ? { url: url.toString(), title, text, ...(box && { box }), links: siteLinks(html, url.toString()) } : undefined;
     }
   } catch {
     /* the other pages */
@@ -142,7 +148,7 @@ export async function readBest(query: string, hits: Hit[], signal: AbortSignal, 
   const clicks = nextClicks(got.filter((p): p is PageRead => !!p), query, hits.map((h) => h.url));
   const deeper = await Promise.all(clicks.map((u) => reader(u, signal)));
   const said = (p: { part: string }) => words(query).filter((w) => p.part.toLowerCase().includes(w)).length;
-  const parts = (ps: (PageRead | undefined)[], max?: number) => ps.filter((p): p is PageRead => !!p).map((p) => ({ ...p, part: passagesFor(p.text, query, max) }));
+  const parts = (ps: (PageRead | undefined)[], max?: number) => ps.filter((p): p is PageRead => !!p).map((p) => ({ ...p, part: partOf(p, query, max) }));
   // A question about sizes: the data sheet behind the product page has the drawing.
   const pdfs = MEASURED.test(query) ? [...deeper, ...got].flatMap((p) => (p?.links ?? []).filter((l) => /\.pdf$/i.test(l.url) && SHEET_LINK.test(`${l.label} ${l.url}`))) : [];
   const pdf = pdfs.length ? await reader(pdfs[0].url, signal) : undefined;
@@ -173,7 +179,7 @@ export async function otherLanguages(urls: string[], query: string, signal: Abor
     const j = (await res.json()) as { query?: { pages?: Record<string, { langlinks?: { lang: string; url: string }[] }> } };
     const links = Object.values(j.query?.pages ?? {})[0]?.langlinks ?? [];
     const pages = await Promise.all(links.filter((l) => langs.includes(l.lang)).map((l) => read(l.url, signal)));
-    return pages.filter((p): p is PageRead => !!p).map((p) => `## ${p.title}\n${p.url}\n${passagesFor(p.text, query, 1300)}`).join('\n\n');
+    return pages.filter((p): p is PageRead => !!p).map((p) => `## ${p.title}\n${p.url}\n${partOf(p, query, 1300, 500)}`).join('\n\n');
   } catch {
     return '';
   }

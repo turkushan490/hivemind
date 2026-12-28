@@ -167,23 +167,24 @@ export { FACT_CHECK_SYSTEM, unbackedFacts } from './factCheck.js';
 /** From this many things on, one workflow does the look-ups instead of the chat model one by one. */
 export const LOOKUP_MIN = 4;
 
-/** The workflow: every item is searched on the web, its pages are read, and only what they say is written down. */
+/** The workflow: for every item its own Wikipedia page and the best other site are read, and only what they say is written down. */
 export function lookupGraph(task: string, model: ModelRef, search?: string): CanvasGraph {
   const what = task.replace(/\{\{|\}\}/g, '').trim();
   const nodes = [
     { id: 'list', type: 'input', label: 'The list', config: {} },
-    { id: 'each', type: 'foreach', label: 'For each', config: { maxItems: 30 } },
+    // Three at once: while the model writes down one item, the pages of the next ones are read.
+    { id: 'each', type: 'foreach', label: 'For each', config: { maxItems: 30, atOnce: 3 } },
     // The search words are the same for every item when the chat model gave them: no model call per item for that.
     search?.trim() ? { id: 'words', type: 'template', label: 'Search words', config: { raw: true, prompt: `{{inputs}} ${search.replace(/\{\{|\}\}|\{?\bitem\b\}?/gi, '').replace(/\s+/g, ' ').trim().slice(0, 120)}` } } : { id: 'words', type: 'llm', label: 'Search words', config: { model, think: false, temperature: 0, maxTokens: 60, system: 'You write ONE web search query. Reply with only the query: 3 to 10 words, no quotes.', prompt: `The thing: {{inputs}}\nWhat must be found: ${what}\nToday: {{now}}` } },
-    { id: 'search', type: 'deepSearch', label: 'Search and read', config: { model, source: 'duckduckgo', pageBatch: 2, maxPages: 2, maxRounds: 1 } },
+    { id: 'search', type: 'deepSearch', label: 'Search and read', config: { model, source: 'duckduckgo', itemPages: true, pageBatch: 2, maxPages: 2, maxRounds: 1 } },
     {
       id: 'facts',
       type: 'llm',
       label: 'Write down the facts',
       config: {
         model, think: false, temperature: 0, maxTokens: 700,
-        system: 'You copy facts from web pages. Use ONLY what the pages below say, never your own memory. Every fact gets the link of the page it stands on, copied exactly. What the pages do not say: write "not found". A number must be about the thing itself as a whole: not a city, a part, an older year or a smaller group of it. When pages differ, take the most official and newest one and say so. Short: a few lines.',
-        prompt: `What must be found: ${what}\nToday: {{now}}\n\nThe pages (JSON):\n{{inputs}}`,
+        system: 'You copy facts about ONE thing from web pages. Use ONLY what the pages below say, never your own memory. Start with the name of the thing. Every fact gets the link of the page it stands on (its LINK line), copied exactly. A page often starts with a table of facts, one "name: value" per line: look there first. A page about something else with a similar name does not count. A search result that was not opened counts only when no page has the fact. What none of them say: write for that fact "not found on the pages". A number must be about the thing itself as a whole: not a city, a part, an older year or a smaller group of it. When pages differ, take the most official and newest one and say so. Short: a few lines.',
+        prompt: `What must be found: ${what}\nToday: {{now}}\n\n{{inputs}}`,
       },
     },
     { id: 'all', type: 'collect', label: 'All results', config: {} },
@@ -191,6 +192,7 @@ export function lookupGraph(task: string, model: ModelRef, search?: string): Can
   ];
   return {
     nodes: nodes.map((n, i) => ({ ...n, position: { x: i * 260, y: 120 } })),
-    edges: nodes.slice(1).map((n, i) => ({ id: `e${i}`, source: nodes[i].id, target: n.id })),
+    // The item itself goes to the search too, not only the search words.
+    edges: [...nodes.slice(1).map((n, i) => ({ id: `e${i}`, source: nodes[i].id, target: n.id })), { id: 'item', source: 'each', target: 'search' }],
   } as unknown as CanvasGraph;
 }

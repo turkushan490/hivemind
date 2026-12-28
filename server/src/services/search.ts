@@ -1,4 +1,4 @@
-import { pageText, partsWith } from './pageText.js';
+import { boxFor, pageText, partsWith } from './pageText.js';
 import type { SearchSettings, SearchSource } from '@hivemind/shared';
 import { decrypt, encrypt } from '../crypto.js';
 import { getSetting, setSetting } from '../db/index.js';
@@ -59,14 +59,174 @@ const entities = (s: string) =>
 
 const strip = (html: string) => entities(html.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
 
-async function json(url: string, init?: RequestInit) {
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(20_000), headers: { accept: 'application/json', 'user-agent': 'HiveMind (+https://github.com/turkushan490/hivemind)', ...init?.headers } });
+async function json(url: string, init?: RequestInit, ms = 20_000) {
+  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(ms), headers: { accept: 'application/json', 'user-agent': 'HiveMind (+https://github.com/turkushan490/hivemind)', ...init?.headers } });
   if (!res.ok) throw new Error(`Search answered HTTP ${res.status}`);
   return res.json() as Promise<any>;
 }
 
-/** Free and keyless: Wikipedia's own API, with the intro of each article. */
+interface WikiPage {
+  title: string;
+  extract?: string;
+  description?: string;
+  fullurl: string;
+  index?: number;
+  missing?: unknown;
+  pageprops?: { disambiguation?: unknown };
+}
+const WIKI_MS = 4000;
+
+const wikiApi = (lang: string, params: Record<string, string>, ms?: number) =>
+  json(`https://${encodeURIComponent(lang)}.wikipedia.org/w/api.php?${new URLSearchParams({ format: 'json', ...params })}`, undefined, ms);
+const PAGE_PROPS = { action: 'query', redirects: '1', prop: 'extracts|info|pageprops|description', ppprop: 'disambiguation', exintro: '1', explaintext: '1', exchars: '900', exlimit: 'max', inprop: 'url' };
+
+const hasCapital = (w: string) => /\p{Lu}/u.test(w);
+/** A title without the part in brackets: "Blender (software)" is about "blender". */
+const bareTitle = (t: string) => t.replace(/\s*\([^)]*\)\s*$/, '').toLowerCase();
+
+/**
+ * R276: what the subject of a query may be called, longest first: the words it begins with (dropped one by one from the
+ * end), and the names further on ("newest version of OBS Studio").
+ */
+export function titleGuesses(q: string): { begins: string[]; names: string[] } {
+  const ws = q.replace(/\b(?:site|intitle|OR|AND):\S*/g, ' ').replace(/["“”„?!,;:|#<>[\]{}_]+/g, ' ').split(/\s+/).filter(Boolean).slice(0, 16);
+  const small = (w: string) => SMALL.has(w.toLowerCase());
+  const from = ws.findIndex((w) => !small(w));
+  if (from < 0) return { begins: [], names: [] };
+  const begins: string[] = [];
+  // With the small words in front too: "The Hague".
+  for (const at of from && from <= 2 ? [0, from] : [from])
+    for (let n = Math.min(6, ws.length - at); n > 0; n--) {
+      const part = ws.slice(at, at + n);
+      if (!small(part[n - 1]) && !part.every((w) => /^\d+$/.test(w))) begins.push(part.join(' '));
+    }
+  const names: string[] = [];
+  for (let i = from + 1; i < ws.length; i++) {
+    if (!hasCapital(ws[i]) || small(ws[i])) continue;
+    let to = i + 1;
+    while (to < ws.length && (hasCapital(ws[to]) || /^\d/.test(ws[to]))) to++;
+    const start = i > 0 && ws[i - 1] === 'The' ? i - 1 : i;
+    names.push(ws.slice(start, to).join(' '));
+    // "iPhone 16" is a name, "Utrecht 2026" is a name and a year.
+    if (to - i > 1 && /^\d/.test(ws[to - 1])) names.push(ws.slice(start, to - 1).join(' '));
+    i = to;
+  }
+  return { begins: [...new Set(begins)].sort((a, b) => b.split(' ').length - a.split(' ').length), names: [...new Set(names)].filter((n) => !begins.includes(n)).slice(0, 4) };
+}
+
+const stem = (w: string) => w.toLowerCase().slice(0, 6);
+const longWords = (t: string) => [...new Set((t.match(/[\p{L}\p{N}]{4,}/gu) ?? []).map(stem))];
+
+/** How well a page with the right name fits the rest of the query and what the ordinary search found. */
+function fits(p: WikiPage, phrase: string, q: string, around: string): number {
+  const about = `${p.title} ${p.description ?? ''} ${p.extract ?? ''}`.toLowerCase();
+  const name = longWords(phrase);
+  const asked = longWords(q).filter((w) => !name.includes(w) && about.includes(w)).length;
+  const own = longWords(`${/\(([^)]*)\)\s*$/.exec(p.title)?.[1] ?? ''} ${p.description ?? ''}`).filter((w) => !name.includes(w));
+  return asked + (own.length ? (2 * own.filter((w) => around.includes(w)).length) / own.length : 0);
+}
+
+/** The pages whose titles begin with these words. */
+async function wikiPrefix(text: string, lang: string): Promise<WikiPage[]> {
+  const data = await wikiApi(lang, { ...PAGE_PROPS, generator: 'prefixsearch', gpssearch: text, gpslimit: '10' }, WIKI_MS);
+  return (Object.values(data.query?.pages ?? {}) as WikiPage[]).sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+}
+
+/**
+ * R276: the page ABOUT the subject. Wikipedia's search looks for all the words anywhere, so "OBS Studio latest version
+ * release date" gave a singer and a song. At most three requests: the titles, other pages of the same name, the info box.
+ */
+async function wikiSubject(q: string, lang: string, ordinary: Promise<SearchResult[]>): Promise<SearchResult[]> {
+  const { begins, names } = titleGuesses(q);
+  // Titles are exact about capitals after the first letter.
+  const spelled = (t: string) => [...new Set([t, t.replace(/(^|\s)\p{Ll}/gu, (x) => x.toUpperCase()), ...(!t.includes(' ') && t.length <= 5 ? [t.toUpperCase()] : [])])];
+  const ask = [...new Set([...begins, ...names].flatMap(spelled))].slice(0, 40);
+  if (!ask.length) return [];
+  const data = await wikiApi(lang, { ...PAGE_PROPS, titles: ask.join('|') }, WIKI_MS);
+  const moved = new Map<string, string>([...(data.query?.normalized ?? []), ...(data.query?.redirects ?? [])].map((r: { from: string; to: string }) => [r.from, r.to]));
+  const pages = (Object.values(data.query?.pages ?? {}) as WikiPage[]).filter((p) => p.missing === undefined && p.fullurl);
+  const pageOf = (phrase: string): WikiPage | undefined => {
+    for (let t of spelled(phrase)) {
+      for (let hop = 0; hop < 3 && moved.has(t); hop++) t = moved.get(t)!;
+      const p = pages.find((x) => x.title === t);
+      if (p) return p;
+    }
+    return undefined;
+  };
+  const first = (list: string[]) => {
+    for (const phrase of list) {
+      const page = pageOf(phrase);
+      if (page) return { phrase, page };
+    }
+    return undefined;
+  };
+  const begin = first(begins);
+  const name = first(names);
+  // "tall is the Eiffel Tower": a name says more than an ordinary word in front.
+  const order = [begin, name].filter((x) => !!x);
+  if (begin && name && !hasCapital(begin.phrase)) order.reverse();
+  let top = order[0];
+  if (!top) {
+    // Other capitals ("vlc media player", "obs studio"): the titles that begin with the first two words.
+    const start = begins.find((b) => b.split(' ').length === 2) ?? begins[0];
+    if (!start) return [];
+    const near = await wikiPrefix(start, lang);
+    const phrase = begins.find((b) => near.some((p) => bareTitle(p.title) === b.toLowerCase()));
+    const page = phrase && near.find((p) => bareTitle(p.title) === phrase.toLowerCase() && p.pageprops?.disambiguation === undefined);
+    if (!page) return [];
+    top = { phrase, page };
+  } else {
+    const list = top.page.pageprops?.disambiguation !== undefined;
+    if (list || !top.phrase.includes(' ')) {
+      // One word is often the name of several things: the one that fits the rest of the question.
+      const phrase = top.phrase;
+      const own = top.page;
+      const [near, found] = await Promise.all([wikiPrefix(`${phrase} (`, lang).catch(() => []), ordinary.catch(() => [])]);
+      const around = found.map((r) => `${r.title} ${r.text}`).join(' ').toLowerCase();
+      const others = near.filter((p) => bareTitle(p.title) === phrase.toLowerCase() && p.title !== own.title && p.pageprops?.disambiguation === undefined);
+      let page = list ? undefined : own;
+      // The page that has the plain name is what most people mean: another one must fit clearly better.
+      let best = page ? fits(own, phrase, q, around) + 1 : -1;
+      for (const p of others) {
+        const s = fits(p, phrase, q, around);
+        if (s > best) {
+          page = p;
+          best = s;
+        }
+      }
+      if (page) top = { phrase, page };
+      else {
+        const hit = found.find((r) => covers({ ...r, text: '', url: '' }, [phrase]) === 1);
+        return hit ? [hit] : [];
+      }
+    }
+  }
+  const chosen = top.page;
+  const box = await wikiApi(lang, { action: 'parse', page: chosen.title, prop: 'text', section: '0', disablelimitreport: '1' }, WIKI_MS).then(
+    (d) => pageText(String(d.parse?.text?.['*'] ?? d.parse?.text ?? '')).box,
+    () => '',
+  );
+  const out = [chosen, ...order.map((o) => o.page).filter((p) => p !== top.page && p.pageprops?.disambiguation === undefined && order[0].page !== p)];
+  return out.map((p) => ({ title: p.title, url: p.fullurl, text: `${p === chosen && box ? `${boxFor(box, q, 700)}\n` : ''}${(p.extract ?? '').trim()}` }));
+}
+
+/**
+ * Free and keyless: Wikipedia's own API, with the intro of each article. The page whose title is the subject of the query
+ * comes first (R276), then what its search finds.
+ */
 async function wikipedia(q: string, count: number, lang: string): Promise<SearchResult[]> {
+  const ordinary = wikiSearch(q, count, lang);
+  ordinary.catch(() => undefined); // it is awaited below, after the subject
+  const subject = await wikiSubject(q, lang, ordinary).catch(() => []);
+  const found = await ordinary.catch((e: unknown) => {
+    if (!subject.length) throw e;
+    return [];
+  });
+  const rest = found.filter((r) => !subject.some((s) => s.url === r.url));
+  return [...subject, ...aboutSubject(rest, q, Math.max(0, 2 - subject.length))].slice(0, count);
+}
+
+async function wikiSearch(q: string, count: number, lang: string): Promise<SearchResult[]> {
   const found = await wikipediaNow(q, count, lang);
   // R262: Wikipedia wants every word on the page, so a full question often finds nothing: then any of the words, best first.
   const ws = topicWords(q);
@@ -90,7 +250,12 @@ async function wikipediaNow(q: string, count: number, lang: string): Promise<Sea
     inprop: 'url',
   }))
     url.searchParams.set(k, v);
-  const data = await json(url.toString());
+  const data = await json(url.toString()).catch(async (e: Error) => {
+    // Several items at once: Wikipedia asks for a pause now and then. One pause, one more try.
+    if (!/HTTP 429/.test(e.message)) throw e;
+    await new Promise((r) => setTimeout(r, 2000));
+    return json(url.toString());
+  });
   const pages = Object.values(data.query?.pages ?? {}) as { title: string; extract?: string; fullurl: string; index: number }[];
   return pages.sort((a, b) => a.index - b.index).map((p) => ({ title: p.title, url: p.fullurl, text: (p.extract ?? '').trim() }));
 }
@@ -124,6 +289,7 @@ export async function duckduckgo(q: string, count: number, signal?: AbortSignal)
       found = await bingBest(q, count, signal);
       if (!found.length) throw new SearchRefused();
     }
+    found = aboutSubject(found, q);
     recent.set(key, { at: Date.now(), found });
     if (recent.size > 300) recent.delete(recent.keys().next().value!);
     return found;
@@ -139,6 +305,27 @@ export const topicWords = (q: string) => [...new Set((q.replace(/\b(?:site|OR|AN
 export function covers(r: SearchResult, ws: string[]): number {
   const t = `${r.title} ${decodeURIComponent(r.url.replace(/%(?![0-9a-f]{2})/gi, ''))} ${r.text}`.toLowerCase();
   return ws.length ? ws.filter((w) => t.includes(w.toLowerCase())).length / ws.length : 1;
+}
+
+/**
+ * R276: results that have nothing to do with the subject (the Microsoft update catalog for a question on Krita). One that
+ * names no word of the query is dropped, one that only names words around the subject ("version", "release") goes last.
+ * Never fewer than `least` results are left.
+ */
+export function aboutSubject(results: SearchResult[], q: string, least = 2): SearchResult[] {
+  const ws = topicWords(q);
+  if (!ws.length || results.length <= least) return results;
+  const names = ws.filter((w, i) => i > 0 && hasCapital(w));
+  // No name further on: the first word, when at least half of the results are about it.
+  const some = (r: SearchResult, list: string[]) => covers(r, list.map((w) => (w.length > 5 ? w.slice(0, Math.max(5, w.length - 2)) : w))) > 0;
+  const subject = [ws[0], ...names];
+  const known = names.length > 0 || results.filter((r) => some(r, subject)).length >= Math.max(2, results.length / 2);
+  const good: SearchResult[] = [];
+  const weak: SearchResult[] = [];
+  const off: SearchResult[] = [];
+  for (const r of results) (!some(r, ws) ? off : !known || some(r, subject) || covers(r, ws) >= 0.6 ? good : weak).push(r);
+  const kept = [...good, ...weak];
+  return kept.length >= least ? kept : [...kept, ...off.slice(0, least - kept.length)];
 }
 
 /**
@@ -260,14 +447,16 @@ export async function readPage(url: string, maxChars = 6000, find?: string): Pro
   const type = res.headers.get('content-type') ?? '';
   if (!/text\/|json|xml/.test(type)) throw new Error(`not a text page (${type.split(';')[0]})`);
   const body = (await readCapped(res, 3_000_000, 'That page')).toString('utf8');
-  const text = (/html/.test(type) ? entities(pageText(body).text) : body)
-    .split('\n')
-    .map((l) => l.replace(/\s+/g, ' ').trim())
-    .filter(Boolean)
-    .join('\n');
+  const page = /html/.test(type) ? pageText(body) : { text: body, box: '' };
+  const tidy = (t: string) => t.split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
+  const text = tidy(page.text);
   // A long page: its start and the parts with the words looked for, not only the first screen.
   const parts = find && text.length > maxChars ? partsWith(text, find, Math.max(1, Math.floor((maxChars * 0.6) / 1050))) : undefined;
-  return (parts ? `${text.slice(0, Math.floor(maxChars * 0.4))}\n${parts}` : text).slice(0, maxChars);
+  if (!parts) return text.slice(0, maxChars);
+  // R276: with an info box: its rows about the question, a bit of the introduction, then the parts.
+  const box = tidy(page.box);
+  const start = box ? `${boxFor(box, find!, Math.floor(maxChars * 0.25))}\n${text.slice(box.length, box.length + Math.floor(maxChars * 0.15)).trim()}` : text.slice(0, Math.floor(maxChars * 0.4));
+  return `${start}\n${parts}`.slice(0, maxChars);
 }
 
 async function brave(q: string, count: number, key: string): Promise<SearchResult[]> {

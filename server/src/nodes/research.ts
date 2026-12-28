@@ -18,6 +18,7 @@ export interface Site {
 
 const err = (message: string) => new Error(message);
 const SITE_CHARS = 5000;
+const ITEM_CHARS = 6000;
 
 const NEXT_STEPS = {
   enough: 'The sites read so far answer the question well enough; stop searching',
@@ -66,13 +67,97 @@ async function betterQuery(ctx: NodeContext, question: string, sites: Site[], tr
   return q && !tried.some((t) => t.toLowerCase() === q.toLowerCase()) ? q : undefined;
 }
 
+type Found = { title: string; url: string; text: string };
+const wordsOf = (t: string) => (t.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => w.length > 1);
+const hostOf = (u: string) => {
+  try {
+    return new URL(u).hostname.replace(/^www\./, '').toLowerCase();
+  } catch {
+    return '';
+  }
+};
+const isWiki = (u: string) => /(?:^|\.)wikipedia\.org$/.test(hostOf(u));
+
+/** Is this encyclopedia page about the item: its words stand in the title or the first lines, or it has a part of its name. */
+function pageOfItem(r: Found, item: string): boolean {
+  const plain = (t: string) => wordsOf(t.replace(/\([^)]*\)/g, ''));
+  const ws = plain(item).length ? plain(item) : wordsOf(item);
+  const title = plain(r.title);
+  const start = `${r.title} ${r.text.slice(0, 1200)}`.toLowerCase();
+  // Most of its name, not a loose word of it: "Euro" is not the page of the "Euro pallet".
+  return ws.length > 0 && (ws.every((w) => start.includes(w)) || (title.length > ws.length / 2 && title.every((w) => ws.includes(w))));
+}
+
+/**
+ * The other sites, best first: one the encyclopedia page itself names (its "Website" row), then one whose address is the
+ * name of the item, then the order of the search.
+ */
+export function bestSites(found: Found[], item: string, wikiText: string): Found[] {
+  const named = new Set((wikiText.toLowerCase().match(/(?:[a-z0-9-]+\.)+[a-z]{2,}/g) ?? []).map((h) => h.replace(/^www\./, '')));
+  const name = wordsOf(item).join('');
+  const rank = (r: Found) => {
+    const h = hostOf(r.url);
+    if ([...named].some((n) => h === n || h.endsWith(`.${n}`))) return 0;
+    return h.split('.').slice(0, -1).some((part) => part.replace(/-/g, '') === name) ? 1 : 2;
+  };
+  return found.map((r, i) => ({ r, i, k: rank(r) })).sort((a, b) => a.k - b.k || a.i - b.i).map((x) => x.r);
+}
+
+/**
+ * R276: one item of a list looked up: its own Wikipedia page and the best other site are opened. Before, the first two web
+ * results were read whatever they were; a junk result or a page that refused left nothing to answer from.
+ */
+async function lookUpItem(ctx: NodeContext, item: string, words: string): Promise<string> {
+  const search = ctx.services.search!;
+  const readPage = ctx.services.readPage!;
+  // The item first: that is where the encyclopedia looks for the title.
+  const query = (words.toLowerCase().startsWith(item.toLowerCase()) ? words : `${item} ${words}`).trim().slice(0, 300);
+  ctx.progress(`Searching "${query.slice(0, 60)}"`);
+  const look = (source: 'wikipedia' | undefined, count: number) => search(query, { source: source ?? ctx.node.config.source, count }).catch(() => [] as Found[]);
+  let [wiki, web] = await Promise.all([look('wikipedia', 3), look(undefined, 8)]);
+  if (!wiki.length && !web.length && !ctx.signal?.aborted) {
+    ctx.progress('The search gave nothing, trying again');
+    await new Promise((r) => setTimeout(r, 3000));
+    [wiki, web] = await Promise.all([look('wikipedia', 3), look(undefined, 8)]);
+  }
+  const read = async (r: Found) => (await readPage(r.url, ITEM_CHARS, query).catch(() => '')).trim();
+  const pages: Found[] = [];
+  const own = wiki.find((r) => pageOfItem(r, item)) ?? web.find((r) => isWiki(r.url) && pageOfItem(r, item));
+  if (own) pages.push({ ...own, text: (await read(own)) || own.text });
+  const sites = bestSites(web.filter((r) => !isWiki(r.url) || !own), item, own ? pages[0].text.slice(0, 3000) : '');
+  const tried = new Set<string>(own ? [own.url] : []);
+  // One more page next to the encyclopedia, two without it; a site that can't be read makes room for the next one.
+  for (const r of sites.slice(0, 4)) {
+    if (pages.length >= 2 || ctx.signal?.aborted) break;
+    if (tried.has(r.url)) continue;
+    const text = await read(r);
+    if (text.length < 80) continue;
+    tried.add(r.url);
+    pages.push({ ...r, text });
+  }
+  ctx.progress(pages.length ? `Read ${pages.map((p) => hostOf(p.url)).join(' and ')}` : 'No page could be read');
+  const lines = sites.filter((r) => !tried.has(r.url) && r.text.trim()).slice(0, 3).map((r) => `- ${r.title}\n  LINK: ${r.url}\n  ${r.text.slice(0, 250)}`);
+  return [
+    `THE THING: ${item}`,
+    ...pages.map((p, i) => `PAGE ${i + 1}: ${p.title}\nLINK: ${p.url}\n${p.text}`),
+    ...(pages.length ? [] : ['NO PAGE COULD BE READ.']),
+    ...(lines.length ? [`OTHER SEARCH RESULTS (not opened, only the line the search gave):\n${lines.join('\n')}`] : []),
+  ].join('\n\n');
+}
+
 const DEEP_SEARCH: NodeDefinition = {
   usesModel: true,
+  callsNoModel: (c) => !!c.itemPages,
   async execute(ctx) {
     const { search, readPage } = ctx.services;
     if (!search || !readPage) throw err('Web search is not available here');
     const c = ctx.node.config;
     const prev = answers(ctx.inputs);
+    if (c.itemPages) {
+      const item = (prev.find((i) => i.type === 'foreach') ?? prev[0])?.text.trim() || ctx.question.trim();
+      const words = prev.filter((i) => i.type !== 'foreach').at(-1)?.text.split('\n').find((l) => l.trim())?.trim() ?? '';
+      return lookUpItem(ctx, item.slice(0, 200), words);
+    }
     const input = prev.length ? prev[prev.length - 1].text : ctx.question;
     // A list of things to look up (leads from an analysis), or one search: the question or what is wired in.
     const starts = (c.searchList ? researchList(input) : [input.trim().slice(0, 300)]).filter(Boolean).slice(0, 5);

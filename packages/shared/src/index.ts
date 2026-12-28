@@ -274,6 +274,13 @@ export interface NodeConfig {
   pageBatch?: number;
   maxPages?: number;
   maxRounds?: number;
+  /**
+   * Deep search inside a For each (the For each wired in next to the search words): the item is looked up itself: its
+   * Wikipedia page and the best other site (R276).
+   */
+  itemPages?: boolean;
+  /** For each: this many items side by side (default 1, at most 4). */
+  atOnce?: number;
   /** Skills (LLM, Review, Judge): fixed skills by name, "auto": the model's own pick from the list, or "force": the named skills first, a reminder, and one check of the answer. */
   skills?: string[];
   skillMode?: 'off' | 'fixed' | 'auto' | 'force';

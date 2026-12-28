@@ -36,6 +36,8 @@ export interface BlockPart {
   color?: [number, number, number];
   /** A slant in degrees about one axis (turned about its own middle). */
   slant?: { axis: Axis; deg: number };
+  /** R289: leans back this many degrees: the top to +y, turned about the middle of its foot (the axis is no choice). */
+  lean_back?: number;
   /** Its own object (a lid next to a box): exported apart, never "floating". */
   separate?: boolean;
 }
@@ -298,7 +300,7 @@ function readPart(raw: unknown, i: number, kind: 'part' | 'cut', notes: string[]
       const min = Math.min(...(['x', 'y'] as const).map((a) => part[a][1] - part[a][0]));
       if (min <= 2 * w + 1 || part.z[1] - part.z[0] <= w) return { error: `${who}: walls of ${fmt(w)} mm leave no room inside. Give a thinner "wall", or leave "wall" out for a solid block` };
       if ((part.radius ?? 0) > 3 * w) return { error: `${who}: radius ${fmt(part.radius!)} is too round for walls of ${fmt(w)} mm; use at most ${fmt(3 * w)}` };
-      if (part.slant || o.slant || o.tilt) return { error: `${who}: a box with "wall" cannot have a slant` };
+      if (part.slant || o.slant || o.tilt || o.lean_back) return { error: `${who}: a box with "wall" cannot have a slant or lean back` };
       part.wall = w;
       if (lid !== undefined && lid > 0) part.lid = lid;
     } else if (lid !== undefined && lid > 0) return { error: `${who}: "lid" needs "wall" (the wall thickness) on the same box` };
@@ -312,8 +314,16 @@ function readPart(raw: unknown, i: number, kind: 'part' | 'cut', notes: string[]
   const colour = colourOf(colourRaw);
   if (colour) part.color = colour;
   else if (colourRaw !== undefined && colourRaw !== null && colourRaw !== '') notes.push(`${who}: colour "${String(colourRaw).slice(0, 20)}" not known, left out`);
-  const slant = slantOf(o.slant ?? o.tilt ?? o.rotate ?? o.rotation, o.slant_axis ?? o.tilt_axis);
-  if (slant) part.slant = slant;
+  // R289: a bare "tilt": 15 means leaning back; turned about "x" by +15 the top came to the front.
+  const bare = o.tilt !== undefined && o.tilt_axis === undefined && o.slant === undefined && Number.isFinite(Number(o.tilt)) ? o.tilt : undefined;
+  const lean = Number(o.lean_back ?? o.leans_back ?? o.lean ?? bare);
+  if (Number.isFinite(lean) && lean !== 0) {
+    if (Math.abs(lean) > 80) return { error: `${who}: lean_back is in degrees from upright, at most 80 (15 to 25 for a stand)` };
+    part.lean_back = lean;
+  } else {
+    const slant = slantOf(o.slant ?? o.tilt ?? o.rotate ?? o.rotation, o.slant_axis ?? o.tilt_axis);
+    if (slant) part.slant = slant;
+  }
   if (kind === 'part' && (o.separate === true || o.separate === 'true' || o.loose === true)) part.separate = true;
   const asCut = kind === 'part' && (shape === 'hole' || o.cut === true || o.subtract === true || o.remove === true || o.negative === true);
   return { part, ...(asCut && { asCut }) };
@@ -509,6 +519,7 @@ export function expandMirror(b: Blocks): Blocks {
     const q: BlockPart = { ...p, name: `${p.name}_mirror`, [ax]: mirrorRange(p[ax]) };
     if (p.shape === 'cone' && p.axis === ax) q.tip = p.tip === 'start' ? 'end' : 'start';
     if (p.slant && p.slant.axis !== ax) q.slant = { axis: p.slant.axis, deg: -p.slant.deg };
+    if (p.lean_back && ax !== 'x') q.lean_back = -p.lean_back;
     return [q];
   };
   return {
@@ -539,7 +550,7 @@ function cutHits(c: BlockPart, p: BlockPart, parts: readonly BlockPart[]): boole
   return !(covers && AXES.every((a) => gapOn(model, c, a) < 0));
 }
 
-const boxy = (p: BlockPart) => (p.shape === 'box' || p.shape === 'rounded_box') && !p.slant;
+const boxy = (p: BlockPart) => (p.shape === 'box' || p.shape === 'rounded_box') && !p.slant && !p.lean_back;
 
 /** R264: a pallet got the advice for a box with a lid, and the model gave up. */
 const BOXY_NAME = /(?:^|[\s_])(?:lid|deksel|cover|box|doos|case|tray|drawer|lade|cap|dop|rim|base|bodem|wall|wand|shell)(?=$|[\s_\d])/i;
@@ -794,8 +805,10 @@ const moveTo = (p: BlockPart) => ` | move(${fmt(mid(p.x))}, ${fmt(mid(p.y))}, ${
 const rangeText = (p: BlockPart) => AXES.map((a) => `${a} ${fmt(p[a][0])}..${fmt(p[a][1])}`).join(', ');
 
 function partLines(p: BlockPart, ident: string, what = ''): [string, string] {
-  const desc = `${p.shape}${p.axis ? ` along ${p.axis}` : ''}${p.slant ? `, slanted ${fmt(p.slant.deg)}° about ${p.slant.axis}` : ''}`;
+  const desc = `${p.shape}${p.axis ? ` along ${p.axis}` : ''}${p.slant ? `, slanted ${fmt(p.slant.deg)}° about ${p.slant.axis}` : ''}${p.lean_back ? `, leans back ${fmt(p.lean_back)}°` : ''}`;
   const colour = p.color ? ` | color(${p.color.map(fmt).join(', ')})` : '';
+  // Its foot at the origin, the top turned to the back (rot(-90, 0, 0) points up to +y), then to its place.
+  if (p.lean_back) return [`# ${what}${p.name}: ${desc}, ${rangeText(p)}`, `${ident} = ${shapeExpr(p)} | move(0, 0, ${fmt(sizeOf(p, 'z') / 2)})${rotAbout('x', -p.lean_back)} | move(${fmt(mid(p.x))}, ${fmt(mid(p.y))}, ${fmt(p.z[0])})${colour}`];
   return [`# ${what}${p.name}: ${desc}, ${rangeText(p)}`, `${ident} = ${shapeExpr(p)}${p.slant ? rotAbout(p.slant.axis, p.slant.deg) : ''}${moveTo(p)}${colour}`];
 }
 
@@ -892,6 +905,7 @@ export function blocksBlender(b: Blocks, name: string): string {
       else e = `cone(${q}, ${from}, ${to}, ${fmt(d / 2)}, ${fmt(Math.min(d / 2, Math.max(0, (p.tip_diameter ?? 0) / 2)))}${colour})`;
       if (!near(d, sizeOf(p, v))) e = `scale(${e}, (${AXES.map((a) => (a === v ? fmt(sizeOf(p, v) / d) : '1')).join(', ')}))`;
     }
+    if (p.lean_back) return `lean_back(${e}, ${fmt(p.lean_back)})`;
     return p.slant ? `turn(${e}, (${AXES.map((a) => (a === p.slant!.axis ? fmt(p.slant!.deg) : '0')).join(', ')}))` : e;
   };
   const box = boundsOf(b.parts);
@@ -930,6 +944,7 @@ export function blocksJson(b: Blocks): string {
     ...(p.tip === 'start' && { tip: 'start' }),
     ...(p.color && { color: p.color }),
     ...(p.slant && { slant: p.slant }),
+    ...(p.lean_back && { lean_back: r3(p.lean_back) }),
     ...(p.separate && { separate: true }),
   });
   return JSON.stringify({
@@ -1026,10 +1041,15 @@ export function prefixHelpers(script: string, names: readonly string[]): string 
 
 // ---- Texts for the model -------------------------------------------------------------------------------------------
 
+/** R289: read only when the request really has something that must fit in it (the guide is in every 3D turn). */
+export const HOLD_GUIDE = `SOMETHING THAT HAS TO HOLD A THING (a stand, holder, box, case, shelf, clip for a phone, bottle, battery, book, cable): the size of that thing is never the size of your model. Give "holds": {"name", "size":[x,y,z] of the thing as it sits, "at":[x,y,z] = the middle of its underside, "tilt": degrees it leans back, "round": true for a round one, "fixed": true when the model is screwed or clamped on}; code puts it in and measures if it fits. Leave 1 to 2 mm more room than the thing is thick.
+Example, a stand for a tablet of 170 wide, 9 thick, 240 high: a base, a lip in front and a plate behind that leans back, 11 mm apart:
+{"name":"tablet-stand","parts":[{"name":"base","shape":"box","x":[-70,70],"y":[-30,75],"z":[0,8]},{"name":"lip","shape":"box","x":[-70,70],"y":[-26,-21],"z":[7,24]},{"name":"back","shape":"box","x":[-70,70],"y":[-10,-4],"z":[6,130],"lean_back":18}],"holds":{"name":"tablet","size":[170,9,240],"at":[0,-15,8],"tilt":18}}`;
+
 /** R160: the block way, first and recommended (the direction text and examples of the prototype). */
 export const BLOCKS_GUIDE = `3D MODELS (tool make_3d_model). BEST WAY: give "parts" (and "holes", "cuts") instead of a script; code writes the script. Numbers in mm (8 cm = 80).
 Directions: x = left (-) to right (+), 0 is the middle. y = front (-) to back (+): what sticks out towards the viewer has negative y. z = down to up, the lowest point is 0.
-parts: {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]}; the shape fills that space. Shapes: box, rounded_box (radius), cylinder, cone (tip_diameter), tube (a ROUND pipe, wall), sphere; a box or rounded_box with "wall" is hollow and open at the top, and "lid" (its thickness) adds a loose lid that fits; cylinder/cone/tube get "axis" = the direction of their length. Optional: "color", "slant":{"axis","deg"}, "separate":true (its own object, e.g. a lid). Parts that belong together must touch or overlap.
+parts: {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]}; the shape fills that space. Shapes: box, rounded_box (radius), cylinder, cone (tip_diameter), tube (a ROUND pipe, wall), sphere; a box or rounded_box with "wall" is hollow and open at the top, and "lid" (its thickness) adds a loose lid that fits; cylinder/cone/tube get "axis" = the direction of their length. Optional: "color", "lean_back": degrees (top to the back), "slant":{"axis","deg"}, "separate":true (its own object, e.g. a lid). Parts that belong together must touch or overlap.
 holes: {"axis","x","y","z","diameter"}: a round hole right through along axis (y = front to back, z = top to bottom, x = left to right) at that middle point; "depth" makes it blind; "countersink" = its top diameter. cuts: like parts, removed. "mirror":"x" copies all to the other side.
 A picture from an angle makes front parts look shifted to the left or right: give x around 0 (like [-8, 8]) unless clearly off to one side. The user's sizes are for the whole object. Work out every part first, also small ones, then check each sits where the picture shows it.
 Example, an upright board 60 wide, 4 thick, 90 high with a shelf 40 deep in front and two screw holes:

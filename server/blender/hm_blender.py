@@ -642,6 +642,13 @@ def turn(part, degrees, about=None):
     return turned(bake(obj(part)), degrees, about)
 
 
+def lean_back(part, degrees):
+    """R289: the top goes to the back (+y), turned about the middle of its foot: there is no axis to get wrong."""
+    o = bake(obj(part))
+    lo, hi = bounds(o)
+    return turned(o, (-num(degrees, 'degrees'), 0, 0), ((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z))
+
+
 def scale(part, factor, about=None):
     o = bake(obj(part))
     f = Vector((factor,) * 3) if isinstance(factor, (int, float)) else vec(factor, 'factor')
@@ -3546,7 +3553,7 @@ def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pos
     return whole
 
 
-HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, disc, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, mascot, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend, hold, wear, hat, cape, staff, star)}
+HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, disc, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, lean_back, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, mascot, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend, hold, wear, hat, cape, staff, star)}
 
 
 # ---- After the script ----------------------------------------------------------------------------------------------

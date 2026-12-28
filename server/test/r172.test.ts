@@ -161,7 +161,8 @@ describe('R172: make_3d_model', () => {
     await t.run({ name: 'nido', script: LOOSE }, sig());
     await t.run({ name: 'nido', change_of: 'nido', script: LOOSE.replace('arm 32', 'arm 31') + 'x' }, sig());
     const r = await t.run({ name: 'nido', change_of: 'nido', script: LOOSE.replace('arm 32', 'arm 30') + 'y' }, sig());
-    expect(r.text).toContain('Still not one piece: arm hangs loose');
-    expect(r.text).toContain('Do not try again this turn');
+    expect(r.text).toContain('NOT one piece: arm');
+    // R289: one stop for every kind of fault that code measures.
+    expect(r.text).toMatch(/STOP: 3 versions.*Do not call make_3d_model again.*arm hangs loose in the air/s);
   });
 });

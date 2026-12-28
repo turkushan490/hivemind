@@ -213,7 +213,12 @@ export function workflowTools(
     const r = db.prepare('SELECT id, graph FROM canvases WHERE (owner_id = ? OR shared = 1) AND (id = ? OR lower(name) = lower(?)) ORDER BY id = ? DESC').get(user.id, canvas, canvas, canvas) as { id: string; graph: string } | undefined;
     return canvas && r ? { id: r.id, graph: JSON.parse(r.graph) as CanvasGraph } : undefined;
   };
-  const notFound = (raw: string) => new Error(`No workflow "${raw.slice(0, 80)}". Use list_workflows to find the right one.`);
+  /** R277: a wrong name costs no extra step: the newest ones (the one just made here comes first) stand in the answer. */
+  const notFound = (raw: string) => {
+    const some = rows().slice(0, 6);
+    const list = some.map((r) => `- ${r.name} (id ${r.id})${r.description ? `: ${r.description.slice(0, 100)}` : ''}`).join('\n');
+    return new Error(`No workflow "${raw.slice(0, 80)}".${list ? ` The newest ones, newest first (one made in this chat stands on top):\n${list}\nCall this tool again now with the right name or id; new items go one per line in its question.` : ' There are no saved workflows yet: make one with make_workflow.'}`);
+  };
   /** By id, else by exact name, else by a single name that contains the words. Hidden ones the chat may not see don't exist. */
   const find = (v: unknown): WorkflowRow => {
     const raw = typeof v === 'string' ? v.trim() : '';

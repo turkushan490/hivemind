@@ -223,6 +223,8 @@ export interface NodeDefinition {
   usesModel: boolean;
   /** This configuration needs no config.model / config.models after all (Auto model, Jev router, Jev scoring). */
   modelOptional?(c: NodeConfig): boolean;
+  /** R276: with this configuration the block never calls its model, so it does not take the GPU. */
+  callsNoModel?(c: NodeConfig): boolean;
   /** A readable problem with the configuration, checked before the run starts. */
   check?(c: NodeConfig): string | undefined;
   /** Needs config.models with at least this many models. */
@@ -1013,11 +1015,11 @@ export const NODES: Record<NodeType, NodeDefinition> = {
         // The first pages themselves, for real documentation and examples instead of snippets only.
         const read = Math.max(0, Math.min(3, c.readPages ?? 0));
         if (read && ctx.services.readPage) {
-          for (const r of results.slice(0, read)) {
-            ctx.progress(`Reading ${r.url.replace(/^https?:\/\//, '').slice(0, 60)}`);
-            const page = await ctx.services.readPage(r.url).catch((err: Error) => `(could not read it: ${err.message})`);
-            text += `\n\n### Page: ${r.title}\n${r.url}\n${page}`;
-          }
+          const best = results.slice(0, read);
+          ctx.progress(`Reading ${best.map((r) => r.url.replace(/^https?:\/\//, '').slice(0, 60)).join(', ')}`);
+          // Side by side, and of a long page the parts about the search (R276).
+          const pages = await Promise.all(best.map((r) => ctx.services.readPage!(r.url, undefined, query).catch((err: Error) => `(could not read it: ${err.message})`)));
+          best.forEach((r, i) => (text += `\n\n### Page: ${r.title}\n${r.url}\n${pages[i]}`));
         }
         parts.push(queries.length > 1 ? `## ${query}\n${text}` : text);
       }

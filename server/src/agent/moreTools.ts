@@ -1,7 +1,7 @@
 // The chat agent's working tools on top of the project tools (like Claude Code's): read part of a file, grep, glob,
 // fetch a web page, and look at a picture. Files: only inside the owner's own HiveMind projects (never an "outside"
 // project that points at a host folder). Web: only public http(s) addresses, never the LAN or the host.
-import { pageText, partsWith } from '../services/pageText.js';
+import { boxFor, pageText, partsWith } from '../services/pageText.js';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import type { User } from '../api/auth.js';
@@ -197,11 +197,12 @@ export function moreTools(o: {
         if (r.status === 404 || r.status === 410) throw new Error(`This page does not exist (HTTP ${r.status}). Never guess an address: use one from the search results.${foundPages(o.chatId)}`);
         if (r.status >= 400) throw new Error(`The page answered HTTP ${r.status}`);
         if (!/text|html|json|xml/i.test(r.type) && r.type) throw new Error(`Not a text page (${r.type})`);
-        const { title, text } = /html/i.test(r.type) || /<html|<body/i.test(r.body) ? pageText(r.body) : { title: '', text: r.body };
+        const { title, text, box } = /html/i.test(r.type) || /<html|<body/i.test(r.body) ? pageText(r.body) : { title: '', text: r.body, box: '' };
         const find = String(a.find ?? '').trim();
         if (find && text.length > 6000) {
           const parts = partsWith(text, find);
-          if (parts) return { text: `${title ? `# ${title}\n` : ''}${url.toString()}\n\nThe start:\n${text.slice(0, 1500)}\n\nThe parts about "${find}":\n${parts}`, link: url.toString() };
+          const start = box ? `${boxFor(box, find, 1500)}\n${text.slice(box.length, box.length + 700).trim()}` : text.slice(0, 1500);
+          if (parts) return { text: `${title ? `# ${title}\n` : ''}${url.toString()}\n\nThe start:\n${start}\n\nThe parts about "${find}":\n${parts}`, link: url.toString() };
         }
         const from = Math.max(0, Number(a.offset) || 0);
         const part = text.slice(from, from + 12_000);

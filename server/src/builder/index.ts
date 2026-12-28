@@ -281,6 +281,8 @@ export function toGraph(c: BuilderCanvas, models: ModelInfo[]): { graph: CanvasG
     if (type === 'search') {
       if (SEARCH_SOURCES.includes(raw.source as never)) config.source = raw.source as NodeConfig['source'];
       if (raw.count) config.count = Math.max(1, Math.min(10, Number(raw.count) || 5));
+      // R276: a line per result seldom holds the fact: the best two pages are opened too.
+      config.readPages = 2;
     }
     if (type === 'save') config.format = (['auto', 'md', 'txt', 'html', 'json', 'csv', 'code'] as const).find((f) => f === raw.format) ?? 'auto';
     if (type === 'memory') {

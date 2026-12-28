@@ -477,6 +477,9 @@ export async function runGraph(
   const skipped = new Set<string>();
   /** Wires a Router did not choose ("source->target"). */
   const blocked = new Set<string>();
+  /** Where a block reads and writes its state: the whole run, or one item of a For each that runs items side by side. */
+  type State = { outputs: Map<string, string>; failed: Set<string>; skipped: Set<string>; blocked: Set<string> };
+  const whole: State = { outputs, failed, skipped, blocked };
   if (deps.resume) {
     for (const [id, text] of Object.entries(deps.resume.outputs)) if (byId.has(id)) outputs.set(id, text);
     for (const id of deps.resume.failed) failed.add(id);
@@ -535,11 +538,12 @@ export async function runGraph(
     if (!allowed(ref)) throw refused(ref.model);
   };
 
-  const runNode = async (node: CanvasNode, fallbackFor?: string): Promise<void> => {
+  const runNode = async (node: CanvasNode, fallbackFor?: string, at: State = whole): Promise<void> => {
+    const { outputs, failed, skipped, blocked } = at;
     // H16: the tail after an Output waits until the answer has been spoken, so it never holds up the voice.
     if (deps.afterAnswer && tail.has(node.id) && !fallbackFor) {
       // First the answer (or every block it needs has finished), then a quiet voice.
-      while (!answeredAt && !signal.aborted && [...needed].some((id) => !outputs.has(id) && !failed.has(id) && !skipped.has(id))) await new Promise((r) => setTimeout(r, 200));
+      while (!answeredAt && !signal.aborted && [...needed].some((id) => !finished(id))) await new Promise((r) => setTimeout(r, 200));
       if (answeredAt) await deps.afterAnswer(answeredAt).catch(() => {});
     }
     const def = NODES[node.type];
@@ -566,7 +570,7 @@ export async function runGraph(
 
     // The block's main model decides the GPU lock: local blocks wait their turn on that GPU.
     const primary: ModelRef | undefined = model ?? node.config.models?.[0];
-    const usesModels = def.usesModel || !!def.minModels;
+    const usesModels = (def.usesModel || !!def.minModels) && !def.callsNoModel?.(node.config);
     const provider = usesModels && primary ? await deps.resolve(primary.providerId).catch(() => undefined) : undefined;
     // An Agent takes the GPU per model call, not for its whole task: while it is paused, waits for the owner or for a
     // workflow it started, others (that workflow too) can use the GPU.
@@ -974,7 +978,7 @@ export async function runGraph(
             if (started || signal.aborted) throw err;
             deps.emit({ ...base, type: 'node_progress', note: `The GPU is busy — ${fb.model.model} answers instead of ${model.model}` });
             const { fallback: _f, models: _m, ...rest } = node.config;
-            return runNode({ ...node, config: { ...rest, model: fb.model } }, model.model);
+            return runNode({ ...node, config: { ...rest, model: fb.model } }, model.model, at);
           } finally {
             clearTimeout(timer);
             signal.removeEventListener('abort', stop);
@@ -1002,17 +1006,17 @@ export async function runGraph(
     }
   };
 
-  const finished = (id: string) => outputs.has(id) || failed.has(id) || skipped.has(id);
+  const finished = (id: string, at: State = whole) => at.outputs.has(id) || at.failed.has(id) || at.skipped.has(id);
 
   /** Runs these blocks, each as soon as all its parents are finished (done, failed or skipped). */
-  const schedule = (ids: string[], run: (n: CanvasNode) => Promise<void>) =>
+  const schedule = (ids: string[], run: (n: CanvasNode) => Promise<void>, at: State = whole) =>
     new Promise<void>((resolve) => {
       const mine = new Set<string>();
       let running = 0;
       const tick = () => {
         for (const id of ids) {
           if (mine.has(id)) continue;
-          if (!parents.get(id)!.every(finished)) continue;
+          if (!parents.get(id)!.every((p) => finished(p, at))) continue;
           mine.add(id);
           running++;
           run(byId.get(id)!).finally(() => {
@@ -1069,11 +1073,27 @@ export async function runGraph(
     const progress = loopProgress.get(node.id) ?? { results: [], ok: 0 };
     loopProgress.set(node.id, progress);
     const results = progress.results;
-    let ok = progress.ok;
     const feeding = parents.get(collect.id)!.filter((p) => loop.body.has(p));
     if (results.length) deps.emit({ ...base, type: 'node_progress', note: `Going on after a restart at item ${results.length + 1} of ${items.length}` });
-    for (let i = results.length; i < items.length; i++) {
-      if (signal.aborted) break;
+    // Items side by side (R276): each with its own state; a model still takes its turn on the GPU as always.
+    const side = Math.max(1, Math.min(4, Math.floor(Number(node.config.atOnce) || 1)));
+    const ready = new Map<number, { text: string; ok: boolean }>();
+    let nextItem = results.length;
+    const lane = async () => {
+      while (nextItem < items.length && !signal.aborted) {
+        const i = nextItem++;
+        const at: State = side === 1 ? whole : { outputs: new Map(outputs), failed: new Set(failed), skipped: new Set(skipped), blocked: new Set(blocked) };
+        ready.set(i, await oneItem(i, at));
+        // Kept in order: a restart goes on after the last item that has everything before it.
+        for (let r = ready.get(results.length); r; r = ready.get(results.length)) {
+          if (r.ok) progress.ok++;
+          results.push(r.text);
+        }
+        save();
+      }
+    };
+    const oneItem = async (i: number, at: State): Promise<{ text: string; ok: boolean }> => {
+      const { outputs, failed, skipped, blocked } = at;
       deps.emit({ ...base, type: 'node_progress', note: `Item ${i + 1} of ${items.length}: ${itemLabel(items[i])}` });
       // A fresh pass: the loop's blocks forget the last item.
       for (const id of bodyIds) {
@@ -1083,14 +1103,12 @@ export async function runGraph(
       }
       for (const key of [...blocked]) if (loop.body.has(key.split('->')[0]) || key.startsWith(`${node.id}->`)) blocked.delete(key);
       outputs.set(node.id, items[i]);
-      await schedule(bodyIds, runNode);
+      await schedule(bodyIds, (n) => runNode(n, undefined, at), at);
       const got = feeding.filter((p) => outputs.has(p)).map((p) => outputs.get(p)!);
       const broke = feeding.filter((p) => failed.has(p));
-      if (got.length) ok++;
-      results.push(`### Item ${i + 1}: ${itemLabel(items[i])}\n${got.length ? got.join('\n\n') : broke.length ? '(failed)' : '(skipped)'}`);
-      progress.ok = ok;
-      save();
-    }
+      return { text: `### Item ${i + 1}: ${itemLabel(items[i])}\n${got.length ? got.join('\n\n') : broke.length ? '(failed)' : '(skipped)'}`, ok: !!got.length };
+    };
+    await Promise.all(Array.from({ length: side }, lane));
     loopProgress.delete(node.id);
     outputs.set(node.id, items.join('\n'));
     deps.emit({ ...base, type: 'node_done', label: node.label || node.id, text: `${items.length} item${items.length === 1 ? '' : 's'}`, elapsedMs: Date.now() - t0 });
@@ -1101,7 +1119,7 @@ export async function runGraph(
       deps.emit({ ...cbase, type: 'error', error: cancelText(signal) });
       return;
     }
-    if (!ok) {
+    if (!progress.ok) {
       failed.add(collect.id);
       deps.emit({ ...cbase, type: 'error', error: 'Every item failed' });
       return;

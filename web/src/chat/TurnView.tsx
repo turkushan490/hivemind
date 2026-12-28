@@ -7,7 +7,7 @@ import { RateAnswer, type OnRate } from './RateAnswer';
 import { useRef, useState } from 'react';
 import { bubbleOf, useEnterOnce } from '../components/enterOnce';
 import { Working } from '../components/Motion';
-import { AnswerView, fileUrl, rawFile } from '../components/AnswerView';
+import { AnswerView, fileIcon, fileUrl, rawFile } from '../components/AnswerView';
 import { TimingSummary, useNow } from './Timing';
 import { LinkText } from '../components/LinkText';
 import { GpuTurnCard, PlaceTag } from './GpuAlert';
@@ -418,8 +418,10 @@ export function TurnView({
       {own && s.files.length > 0 && (
         <div className="flex flex-wrap gap-2" data-testid="made-files">
           {s.files.map((f) => (
-            <a key={f.path} href={fileUrl(f.path, false)} download={f.name} className="flex min-w-0 items-center gap-2 rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-2 text-sm text-slate-100 hover:border-indigo-500" title={`Download ${f.name}`}>
-              <span className="min-w-0 break-all">📄 {f.name}</span>
+            <a key={f.path} href={fileUrl(f.path, false)} download={f.name} className="flex min-h-11 min-w-0 items-center gap-2 rounded-md border border-[#30363d] bg-[#0d1117] px-3 py-2 text-sm text-slate-100 hover:border-indigo-500" title={`Download ${f.name}`}>
+              <span className="min-w-0 break-all">
+                {fileIcon(f.name)} {f.name}
+              </span>
               <span className="shrink-0 text-indigo-300">⤓ Download</span>
             </a>
           ))}

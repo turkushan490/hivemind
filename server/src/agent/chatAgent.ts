@@ -2181,9 +2181,11 @@ const CLAIMS_WORK = /✅|\b(i(?:'ve| have)?\s+(?:created|made|written|built|wrot
  */
 const CLAIMED_ACTION = /\b(?:i'?ll|i will|let me|now|i'?m|going to|then)?\s*(test|run|verify|check|build|fix|rebuild|debug)(?:ing|s|ed|'?s)?\b/i;
 /** R114: the user asks for a file to get ("make me a .bat file", "maak een bat file en geef het aan mij"). */
-export const FILE_ASK = /\b(make|create|write|give|send|maak|schrijf|geef|stuur)\b[^.?!\n]{0,60}\b(file|bestand|script|\.?(bat|cmd|ps1|py|sh|txt|csv|json|ya?ml|ini|md))\b/i;
+export const FILE_ASK = /\b(make|create|write|give|send|maak|schrijf|geef|stuur)\b[^.?!\n]{0,60}\b(file|bestand|script|\.?(bat|cmd|ps1|py|sh|txt|csv|json|ya?ml|ini|md)|(?<!\b(?:this|that|the|my|your|of|from|in|dit|dat|deze|die|de|het|mijn|van|uit)\s)(?:excel|xlsx|spreadsheet|docx|pdf|word[- ]?doc(?:ument)?))\b/i;
 /** R114: the answer says a file was made or saved. */
 export const FILE_CLAIM = /\b(i'?ve|i have|i)\s+(created|made|saved|written|generated)\b[^.\n]{0,40}\b(file|script)\b|\b(ik heb)\b[^.\n]{0,30}\b(bestand|file)\b[^.\n]{0,30}\b(gemaakt|opgeslagen)\b/i;
+/** R290: "I've added water and updated the total in costs.xlsx": it says a workbook or document was changed. */
+export const CHANGE_CLAIM = /\b(?:i'?ve|i have|i|ik heb|has been|have been|is|are|zijn)\s+(?:now |nu |also |ook )?(?:added|updated|changed|removed|toegevoegd|bijgewerkt|aangepast|veranderd|verwijderd)\b[^\n]{0,160}(?:\.(?:xlsx|docx|pdf)\b|\b(?:excel|spreadsheet|workbook|sheet|file|document|bestand)\b)/i;
 /** R170: a project was made this turn, nothing was written in it, and the code stands in the answer. */
 export function codeOnlyInAnswer(text: string, projectMade: boolean, filesWritten: number): boolean {
   return projectMade && !filesWritten && /```[^\n]*\n(?:[^\n]*\n){3,}/.test(text);
@@ -6552,7 +6554,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const LOOKS_ENOUGH = plan.level === 'easy' ? 4 : 8;
       // R267: looked enough, but the turn still has to MAKE something (the 3D model, the file): only the searching stops. All
       // tools were taken away and it wrote "Here is the model" with a link to nothing.
-      const owes = (): string => (t3d && !t3d.made().length && !t3d.spent() && !t3d.broken() && !card3d && (aimed3d || (asks3d(workText) && !asksOnly(workText))) ? 'make_3d_model' : toolByName.has('make_chat_file') && FILE_ASK.test(workText) && !ranOk.get('make_chat_file') ? 'make_chat_file' : '');
+      const owes = (): string => (t3d && !t3d.made().length && !t3d.spent() && !t3d.broken() && !card3d && (aimed3d || (asks3d(workText) && !asksOnly(workText))) ? 'make_3d_model' : toolByName.has('make_chat_file') && FILE_ASK.test(workText) && !ranOk.get('make_chat_file') && !ranOk.get('change_chat_file') ? 'make_chat_file' : '');
       let searchShut = false;
       const draftsOut = !input.job && !!(plan.exact || plan.intents?.includes('search')) && !BUILDS_NEW.test(workText);
       let toolSaid = '';
@@ -7636,7 +7638,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         // R114 — A FILE ASKED FOR, NONE MADE: "make me a .bat file" answered with the text pasted and "I've created the
         // file" while no tool ran (2026-12-18). Once: tell it to call make_chat_file; still nothing → not finished.
-        if (!signal.aborted && !looped && !calls.size && !toolsRan && !leftOver && toolByName.has('make_chat_file') && (FILE_ASK.test(workText) || FILE_CLAIM.test(stepText))) {
+        if (!signal.aborted && !looped && !calls.size && !toolsRan && !leftOver && toolByName.has('make_chat_file') && (FILE_ASK.test(workText) || FILE_CLAIM.test(stepText) || (toolByName.has('change_chat_file') && CHANGE_CLAIM.test(stepText)))) {
           if (fileNudges < 1 && roomForMore(step)) {
             fileNudges++;
             forceTools = true;
@@ -7644,7 +7646,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             convo = [
               ...convo,
               { role: 'assistant', content: stepText },
-              { role: 'user', content: 'You did not make a file: pasting the text is not a file. Call make_chat_file now with the file name (with its extension) and the whole content, then answer with the download link it returns.' },
+              { role: 'user', content: `You did not make a file: pasting the text is not a file. ${toolByName.has('change_chat_file') ? 'To change the file that is there call change_chat_file now with only what changes; for a new file call' : 'Call'} make_chat_file ${toolByName.has('change_chat_file') ? '' : 'now '}with the file name (with its extension) and the whole content, then answer with the download link it returns.` },
             ];
             answer = answer.slice(0, answer.length - stepText.length);
             yield { type: 'redo', note: 'it said it made a file but none exists — making it for real now' };

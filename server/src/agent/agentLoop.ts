@@ -131,6 +131,17 @@ export function schemaLine(def: ToolDef): string {
   return `{${props.join(', ')}}`;
 }
 
+/** '["a"]' or '{"a":1}' typed as text, for a list or an object. */
+const jsonAs = (types: string[], v: unknown): unknown => {
+  if (typeof v !== 'string' || !/^\s*[[{]/.test(v) || !types.some((t) => t === 'array' || t === 'object')) return undefined;
+  try {
+    const j = JSON.parse(v) as unknown;
+    return types.some((t) => typeOk(t, j)) ? j : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * Item 4: check a call's arguments against the tool's schema (required keys, types, enums). Plain fixes are made in
  * place (a number written as "3", a single value where a list is expected); what cannot be fixed is the error.
@@ -148,6 +159,9 @@ export function checkArgs(def: ToolDef, args: Record<string, unknown>): { args: 
     if (types.length && !types.some((t) => typeOk(t, v))) {
       if (types.some((t) => t === 'number' || t === 'integer') && typeof v === 'string' && v.trim() && Number.isFinite(Number(v))) out[k] = Number(v);
       else if (types.includes('boolean') && (v === 'true' || v === 'false')) out[k] = v === 'true';
+      // R290: a list or object typed as text ('{"D2":"=B2*C2"}'), and rows given as a list where the file's text belongs.
+      else if (jsonAs(types, v) !== undefined) out[k] = jsonAs(types, v);
+      else if (k === 'content' && types.includes('string') && v !== null && typeof v === 'object') out[k] = JSON.stringify(v, null, 2);
       else if (types.includes('array') && v !== null && typeof v !== 'object') out[k] = [v];
       else if (types.includes('string') && (typeof v === 'number' || typeof v === 'boolean')) out[k] = String(v);
       else errors.push(`"${k}" must be ${types.join(' or ')}, not ${Array.isArray(v) ? 'a list' : typeof v}`);

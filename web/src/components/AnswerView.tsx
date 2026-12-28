@@ -26,6 +26,9 @@ export function rawFile(href: string | undefined): { path: string; name: string 
   return path ? { path, name: path.split('/').pop() || path } : undefined;
 }
 
+/** R290: a workbook, a PDF or another file, seen at a glance. */
+export const fileIcon = (name: string) => (/\.(xlsx|csv)$/i.test(name) ? '📊' : /\.pdf$/i.test(name) ? '📕' : /\.docx$/i.test(name) ? '📝' : '📄');
+
 /**
  * R127: a file address the model typed as code or as bare text becomes a real download link with the file's name. (The
  * small models write `/api/files/raw?path=…` in backticks, which nobody can click.) Not inside links or code blocks.

@@ -17,6 +17,7 @@ const HIVEMIND_TOOLS = `HIVEMIND WORK
 - Copy existing files with copy_files and chat pictures with copy_chat_picture ("all" or "1,2,3" in one call). Never retype a file that exists.
 - After making or changing a website or game, open it with test_site, fix what it reports and test again. A site is done only when its test passes.
 - To fix a bug: read the file, find the exact wrong lines and change only those. Rewrite a whole file only when it is small or broken beyond repair, and never write the same file twice in a row without reading and testing in between.
+- Excel, Word or PDF asked for: make_chat_file with a .xlsx, .docx or .pdf name makes a real file (rows as CSV with total: true, or Markdown). Change it later with change_chat_file.
 - After the work, say briefly what you made and give the links from your tool results.`;
 
 /** The full behaviour rules: big local models and cloud models. */
@@ -71,7 +72,7 @@ const SHORT_RULES = `RULES (follow all of them)
 4. Simple job: just do it. Three or more steps: write a todo list first, then one step at a time.
 5. Questions and small talk: answer directly. No tools, no search, no plan.
 6. Search the web only for current or unknown facts. Few searches; never repeat a failed one.
-7. Read a file before changing it. Change only the wrong lines with replace_in_file. Copy existing files with copy_files or copy_chat_picture; never retype them. Big new files: write_file, then append_file, about 150 lines each.
+7. Read a file before changing it. Change only the wrong lines with replace_in_file. Copy existing files with copy_files or copy_chat_picture; never retype them. Big new files: write_file, then append_file, about 150 lines each. Excel, Word, PDF: make_chat_file with a .xlsx, .docx or .pdf name; change it later with change_chat_file.
 8. Websites and games: test with test_site after every change; done only when the test passes.
 9. Pictures: keep the look the user saw. Reuse the old recipe with make_pictures "like": <number>. Never switch the model or LoRAs unless the user asked. Count what already exists and make only what is missing.
 10. A tool failed? Read the error, fix the call, try again. After 2-3 failures at the same thing: stop and say what you tried and what you need.

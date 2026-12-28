@@ -150,7 +150,10 @@ describe('R292 following a build', () => {
     expect(folder.listChatFolder(chat.id)).toEqual([]);
     const url = `/api/chats/${chat.id}/build3d/video`;
     expect((await app.inject({ method: 'POST', url, headers: bearer('u1'), payload: { build: 'chats/../../secret.build.gz' } })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url, headers: bearer('u1'), payload: { build: path, look: true } })).json()).toEqual({ busy: false });
     const { video } = (await app.inject({ method: 'POST', url, headers: bearer('u1'), payload: { build: path } })).json() as { video: string };
+    // A second page asks for the same one: not made twice.
+    expect((await app.inject({ method: 'POST', url, headers: bearer('u1'), payload: { build: path } })).statusCode).toBe(409);
     const post = (q: string, body?: Buffer, who = 'u1') => app.inject({ method: 'POST', url: `${url}/${video}?${q}`, headers: { ...bearer(who), ...(body && { 'content-type': 'application/octet-stream' }) }, ...(body && { payload: body }) });
     expect((await post('n=1', Buffer.from('not a picture'))).statusCode).toBe(400);
     expect((await post('n=2', Buffer.from([0xff, 0xd8, 1, 2, 3]))).statusCode).toBe(200);

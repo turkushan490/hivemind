@@ -122,9 +122,11 @@ export function dropVideo(id: string) {
   rmSync(v.dir, { recursive: true, force: true });
 }
 
+export const videoBusy = (path: string) => [...videos.values()].some((v) => v.path === path);
+
 /** ffmpeg waits for JPEG pictures on its input. path: the model's build file (says where the video goes). */
 export function startVideo(owner: string, chatId: string, path: string, bin = process.env.FFMPEG_BIN || 'ffmpeg'): string {
-  for (const [id, v] of videos) if (v.owner === owner) dropVideo(id);
+  if (videoBusy(path)) throw fail(409, 'This video is being made on another page right now');
   if (videos.size >= 3) throw fail(429, 'Other videos are being made right now: try again in a minute');
   const dir = mkdtempSync(join(tmpdir(), 'hm-video-'));
   const id = randomUUID();

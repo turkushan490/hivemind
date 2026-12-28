@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import { existsSync, readdirSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { runBlender } from '../services/blender.js';
-import { addFrames, buildLive, buildSteps, dropVideo, endVideo, howMade, startVideo, VIDEO_FPS } from '../services/build3d.js';
+import { addFrames, buildLive, buildSteps, dropVideo, endVideo, howMade, startVideo, VIDEO_FPS, videoBusy } from '../services/build3d.js';
 import { inChatFolder, saveInChatFolder } from '../services/chatFolder.js';
 import { ownPath, readOwnFile, safePath } from '../services/files.js';
 import { requireUser } from './auth.js';
@@ -76,6 +76,7 @@ export function build3dRoutes(app: FastifyInstance) {
       if (!existsSync(ownPath(req.user!, at.path))) return reply.code(404).send({ error: 'The steps of this model are not there' });
       const ready = there(at.path, '-how-it-was-made.mp4');
       if (ready) return { path: ready, name: basename(ready) };
+      if ((req.body as { look?: unknown }).look) return { busy: videoBusy(at.path) };
       return { video: startVideo(req.user!.id, chat.id, at.path), fps: VIDEO_FPS };
     } catch (e) {
       return bad(reply, e);

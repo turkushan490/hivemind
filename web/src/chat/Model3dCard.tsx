@@ -6,8 +6,9 @@
 // A share page shows the picture and the facts only (the model files and the paint tools stay the owner's).
 import type { Model3dCard as Card } from '@hivemind/shared';
 import { marksResultLine } from '@hivemind/shared';
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { ChunkBoundary } from '../components/ChunkBoundary';
+import { useVideo, videoByItself } from './buildVideoStore';
 import { fileUrl } from '../components/AnswerView';
 import { cardFacts, chatIdOfPath, webglAvailable } from './model3d';
 import { cardViewFile, open3d, useChatCards, versionsOf } from './model3dView';
@@ -64,10 +65,25 @@ export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: bo
   };
   // R292: made by Blender from a script: its steps are kept with it, or (an older model) can be made again.
   const canFilm = !!own && webgl && !!chatId && (!!model.build || (!model.mesh && /\.py$/.test(model.script ?? '')));
+  // Its video is made by itself, as soon as the card is really on the screen.
+  const video = useVideo(model.build?.path);
+  const card = useRef<HTMLDivElement>(null);
+  const build = canFilm ? model.build?.path : undefined;
+  useEffect(() => {
+    const el = card.current;
+    if (!el || !build || !chatId) return;
+    const io = new IntersectionObserver((x) => {
+      if (!x.some((e) => e.isIntersecting)) return;
+      io.disconnect();
+      void videoByItself(chatId, build, f.title);
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [build, chatId, f.title]);
   const versions = canView ? versionsOf(cards, model) : [];
   const marks = marksResultLine(model.marks);
   return (
-    <div className="space-y-2 rounded-lg border border-[#30363d] bg-[#0d1117] p-2" data-testid="model3d-card">
+    <div ref={card} className="space-y-2 rounded-lg border border-[#30363d] bg-[#0d1117] p-2" data-testid="model3d-card">
       {film && chatId && (
         <ChunkBoundary onClose={() => setFilm(false)}>
           <Suspense fallback={<div className="p-3 text-sm text-slate-400">Loading the film…</div>}>
@@ -110,6 +126,12 @@ export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: bo
             <button className="min-h-11 rounded-md border border-emerald-500/50 bg-emerald-500/15 px-3 py-2 text-sm text-emerald-100 hover:bg-emerald-500/30" onClick={() => setFilm(true)} title={`Watch how ${f.title} was made, step by step`} data-testid="model3d-film">
               ▶ How it was made
             </button>
+          )}
+          {!film && video && 'share' in video && <span className="flex min-h-11 items-center rounded-md border border-[#30363d] px-3 text-sm text-slate-400">🎬 Making the video… {Math.round(video.share * 100)}%</span>}
+          {!film && video && 'path' in video && (
+            <a className="flex min-h-11 items-center rounded-md border border-[#30363d] bg-[#161b22] px-3 text-sm text-slate-100 hover:bg-[#21262d]" href={fileUrl(video.path, false)} download={video.name} data-testid="model3d-video">
+              ⤓ Video
+            </a>
           )}
           {canView && view && (
             <button className="min-h-11 rounded-md border border-indigo-500/50 bg-indigo-500/15 px-3 py-2 text-sm text-indigo-100 hover:bg-indigo-500/30" onClick={() => openFile(model, view.path, view.bytes)} aria-label={`Open ${f.title} in the 3D view: turn it around and paint marks`}>

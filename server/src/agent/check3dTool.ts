@@ -6,7 +6,7 @@ import type { AgentTool } from './chatAgent.js';
 import { earlierOf, faultsOf, modelSlug } from './model3dTool.js';
 import { stlTriangles } from '@hivemind/shared';
 import { modelPieces } from './pieces3d.js';
-import { CONFIRM_QUESTION, confirmed } from './picture3d.js';
+import { AGAIN_QUESTION, CONFIRM_QUESTION, confirmed } from './picture3d.js';
 
 type Pic = { data: Buffer; ext: string };
 export type Check3dTool = AgentTool & { checked(m: { name: string; version: number }): boolean };
@@ -41,6 +41,8 @@ export function check3dTool(o: {
   found: (faults: readonly string[], whole?: boolean, of?: { name: string; version: number }) => void;
   /** R217: the user said to go on until it is right: as many checks as it takes. */
   keep?: boolean;
+  /** R287: after found(): is another version still worth it? */
+  more?: () => boolean;
 }): Check3dTool {
   const seen = new Set<string>();
   let n = 0;
@@ -107,7 +109,7 @@ export function check3dTool(o: {
       if (faults.length) {
         const again = o.photo
           ? CONFIRM_QUESTION(faults, pics.length)
-          : `These pictures show one 3D model from different sides. Somebody named these faults:\n${faults.map((f, i) => `${i + 1}. ${f}`).join('\n')}\nLook again at each one. Write one line per number: "true" when the fault is really there, "false" when it is not. Example: "1: false". Nothing else.`;
+          : AGAIN_QUESTION(faults);
         faults = confirmed(faults, await ask(images, again));
       }
       const outline: OutlineResult[] = [];
@@ -126,7 +128,7 @@ export function check3dTool(o: {
         text: [
           seenFrom,
           ...(first ? [`Somebody who was not told what it is says: "${first}". If that is not what the user asked for, the main shape is wrong: fix that first.`] : []),
-          faults.length ? `Really wrong (looked at twice):\n${faults.map((f) => `- ${f}`).join('\n')}\nFix the biggest ones together with make_3d_model and change_of "${slug}".` : 'No faults that hold up on a second look.',
+          faults.length ? `Really wrong (looked at twice):\n${faults.map((f) => `- ${f}`).join('\n')}\n${whole && o.more && !o.more() ? `These are no reason for another version (seen before, or enough versions were made). Do NOT call make_3d_model again: present ${slug} version ${last?.version ?? ''} and say in one sentence what may still be off.` : `Fix the biggest ones together with make_3d_model and change_of "${slug}".`}` : 'No faults that hold up on a second look.',
           ...(pieces ? [`Measured: ${pieces.count === 1 ? 'one closed piece, nothing is loose' : `${pieces.count} loose pieces`}.`] : []),
           ...outlineReport(outline),
         ].join('\n'),

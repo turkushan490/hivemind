@@ -12,6 +12,10 @@ export type PicSide = OutlineSide | 'angle';
 
 export const MAX_PICS_3D = 4;
 
+/** The second look at faults somebody named, without a picture of the user next to it. */
+export const AGAIN_QUESTION = (faults: readonly string[]) =>
+  `These pictures show one 3D model from different sides. Somebody named these faults:\n${faults.map((f, i) => `${i + 1}. ${f}`).join('\n')}\nLook again at each one. Write one line per number: "true" when the fault is really there, "false" when it is not. Example: "1: false". Nothing else.`;
+
 export const SIDE_QUESTION = (n: number) =>
   `There ${n === 1 ? 'is 1 picture' : `are ${n} pictures`} of one object or figure. From which side does each picture show it? front = straight from the front, back = straight from behind, faces-left = a side view with its nose or front pointing to the LEFT edge of the picture, faces-right = a side view with it pointing to the RIGHT edge, angle = turned (you see the front and a side at once), from above, or you are not sure. Write ${n} line${n === 1 ? '' : 's'}, only the number and one word, e.g. "1: front".`;
 

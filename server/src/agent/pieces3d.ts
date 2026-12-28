@@ -299,6 +299,30 @@ function nearest(g: Shell, others: readonly Shell[], tri: (t: number) => Tri): {
   return best ? { gap: Math.sqrt(d), move: best } : {};
 }
 
+/** R287: is every edge of this mesh shared (triangles in mm)? Then the skin has no hole, also with shells that lie in each other. */
+export function closedMesh(pos: Float32Array | undefined): boolean | undefined {
+  const n = Math.floor((pos?.length ?? 0) / 9);
+  if (!pos || !n || n > MAX_PIECE_TRIS) return undefined;
+  const ids = new Map<string, number>();
+  const id = (i: number) => {
+    const k = `${pos[i]},${pos[i + 1]},${pos[i + 2]}`;
+    let v = ids.get(k);
+    if (v === undefined) ids.set(k, (v = ids.size));
+    return v;
+  };
+  const odd = new Set<number>();
+  for (let t = 0; t < n; t++) {
+    const c = [id(t * 9), id(t * 9 + 3), id(t * 9 + 6)];
+    if (c[0] === c[1] || c[1] === c[2] || c[2] === c[0]) continue;
+    for (let k = 0; k < 3; k++) {
+      const [a, b] = [c[k], c[(k + 1) % 3]];
+      const e = Math.min(a, b) * 2 ** 26 + Math.max(a, b);
+      if (!odd.delete(e)) odd.add(e);
+    }
+  }
+  return !odd.size;
+}
+
 /** Objects a script declares as their own ("# separate: lid, base"): stays in the script, so a later version keeps it. */
 export const separateIn = (script: string): string[] => [...script.matchAll(/^[^\n#]*#\s*separate\s*:\s*([^\n]*)/gim)].flatMap((m) => m[1].split(/[\s,;]+/)).filter((x) => /^\w+$/.test(x));
 

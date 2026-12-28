@@ -42,7 +42,7 @@ const script = (n: number) => `body = creature("grumbor", height=100, horn=0.${n
 describe('R208: faults the check named', () => {
   it('are kept for the version that stands, and gone when the next one matches', async () => {
     const said = ['no\n- horn: too small\n- teeth: missing', 'no\n- horn: too small\n- teeth: missing\n- tail: too thin', 'yes'];
-    const t = tool.model3dTool({ user: { id: 'm1' }, chat: { id: 'f208', lock: 'locked' } as unknown as Chat, lookAt: async (_i, q) => (/Somebody who saw only one side/.test(q) ? '1: true' : said.shift()!) });
+    const t = tool.model3dTool({ user: { id: 'm1' }, chat: { id: 'f208', lock: 'locked' } as unknown as Chat, lookAt: async (_i, q) => (/Somebody (?:who saw only one side|named these faults)/.test(q) ? '1: true' : said.shift()!) });
     await t.run({ name: 'grumbor', script: script(1) }, signal);
     expect(t.faults()).toEqual({ name: 'grumbor', version: 1, list: ['horn: too small', 'teeth: missing'], more: true });
     expect((await t.run({ name: 'grumbor', change_of: 'grumbor', script: script(2) }, signal)).text).toContain('Not kept');
@@ -90,7 +90,8 @@ describe('R208: faults the check named', () => {
   it('that do not go away end the turn, and are said', async () => {
     const r = await play('c208b', ['no\n- horn: too small']);
     expect(r.models).toBeLessThanOrEqual(4);
-    expect(r.text).toContain('Still off on grumbor version 1');
+    // R287: the version on the last card, never an older one next to it.
+    expect(r.text).toContain(`Still off on grumbor version ${r.models}`);
     expect(r.text).toContain('- horn: too small');
   });
 });

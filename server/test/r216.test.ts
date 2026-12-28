@@ -42,7 +42,7 @@ const L = '../src/agent/lessons3d.js';
 describe('R216: it learns from its own 3D models', () => {
   it('code writes down what each try changed and what came of it', async () => {
     const said = ['no\n- horn: too small\n- teeth: missing', 'no\n- horn: too small\n- teeth: missing\n- tail: too thin', 'yes'];
-    const t = tool.model3dTool({ user: { id: 'm1' }, chat: { id: 'f216', lock: 'locked' } as unknown as Chat, lookAt: async (_i, q) => (/Somebody who saw only one side/.test(q) ? '1: true' : said.shift()!) });
+    const t = tool.model3dTool({ user: { id: 'm1' }, chat: { id: 'f216', lock: 'locked' } as unknown as Chat, lookAt: async (_i, q) => (/Somebody (?:who saw only one side|named these faults)/.test(q) ? '1: true' : said.shift()!) });
     await t.run({ name: 'grumbor', script: script(1) }, signal);
     await t.run({ name: 'grumbor', change_of: 'grumbor', script: script(2) }, signal);
     await t.run({ name: 'grumbor', change_of: 'grumbor', script: script(3) }, signal);

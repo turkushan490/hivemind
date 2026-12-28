@@ -1023,7 +1023,7 @@ def set_on(o, details):
 
 def wanted(parts):
     """The parts of a blend or join, once each. eye = left; eye = right; blend(eye, eye): the left one is meant too."""
-    xs = flat_list(parts)
+    xs = [x for x in flat_list(parts) if not (isinstance(x, bpy.types.Object) and x.get('hm_held'))]
     out = list(dict.fromkeys(xs))
     base = lambda o: o.name.split('.')[0]
     twice = {base(x) for x in xs if isinstance(x, bpy.types.Object) and xs.count(x) > 1}
@@ -2083,6 +2083,153 @@ def bend(body, part, front=0, out=0, turn=0):
     return body
 
 
+HELD = []  # what hold() and wear() asked: (figure, parts, bone, how it lies, given direction)
+GEAR = []  # (skin of a held thing, its bone): it never bends, it goes along with that bone
+SKULLS = {}  # each creature()'s head: middle, width, height, eye radius
+
+
+def held(body, parts, what):
+    if not JOINTS:
+        raise ModelError(f'{what}: only a creature() or mascot() has hands and a head; make the figure with that first')
+    mine = [o for o in flat_list(parts) if isinstance(o, bpy.types.Object)]
+    if not mine:
+        raise ModelError(f'{what}(body, part, ...) needs the finished part, for example {what}(body, sword)')
+    for o in mine:
+        o['hm_held'] = 1
+        o.hide_render = True
+    return list(JOINTS)[-1], mine
+
+
+def hold(body, *parts, hand='right', point=None):
+    """A thing in the hand (sword, staff, cup) or on the arm (a shield). Made anywhere, at any place: code puts it in the hand, upright, and it goes along with the arm. point: the way its top points."""
+    side = 'left' if str(hand).lower().startswith('l') else 'right'
+    who, mine = held(body, parts, 'hold')
+    HELD.append((who, mine, f'{side}_hand', 'hand', None if point is None else vec(point, 'point')))
+    return body
+
+
+def wear(body, *parts):
+    """A hat, helmet or crown on the head, above the eyes. Made anywhere (standing up, z = up): code puts it on the head and fits its width."""
+    who, mine = held(body, parts, 'wear')
+    HELD.append((who, mine, 'head', 'head', None))
+    return body
+
+
+def pose_of(bones):
+    """Where every bone goes by the bend() lines, as rig() turns them."""
+    at = {n: a for n, _, a, _, _ in bones}
+    up = {n: p for n, p, _, _, _ in bones}
+    M = {n: Matrix.Identity(4) for n in at}
+    for n, front, out, turn_ in BENDS:
+        if n not in M:
+            continue
+        s = 1 if n.startswith('left') else -1
+        limb_, tail_ = n.startswith(('left', 'right')), n.startswith('tail')
+        rx = math.radians(-front if limb_ else front)
+        ry = 0 if tail_ else math.radians(-out * s if limb_ else out)
+        rz = math.radians(-out if tail_ else 0) + math.radians(turn_ * (s if limb_ else 1))
+        h = Matrix.Translation(M[n] @ at[n])
+        D = h @ Matrix.Rotation(rz, 4, 'Z') @ Matrix.Rotation(ry, 4, 'Y') @ Matrix.Rotation(rx, 4, 'X') @ h.inverted()
+        for k in M:
+            q = k
+            while q and q != n:
+                q = up[q]
+            if q == n:
+                M[k] = D @ M[k]
+    return M
+
+
+def all_bounds(xs):
+    b = [bounds(x) for x in xs]
+    return Vector([min(q[0][i] for q in b) for i in range(3)]), Vector([max(q[1][i] for q in b) for i in range(3)])
+
+
+def equip():
+    """After the script and its poses: every held or worn thing goes to its place on the finished skin."""
+    main = max((o for o in bpy.context.scene.objects if o.type == 'MESH' and not o.hide_render and not o.name.startswith('_')), key=lambda o: (bounds(o)[1] - bounds(o)[0]).length, default=None)
+    if not HELD or main is None:
+        return
+    main = bake(main)
+    for who, mine, bone, how, point in HELD:
+        bones = JOINTS.get(who) or []
+        b = next((x for x in bones if x[0] == bone), None)
+        xs = []
+        for o in mine:
+            try:
+                o.hide_render = False
+                xs.append(bake(o))
+            except ReferenceError:
+                continue
+        if not b or not xs:
+            say(f'the {bone} is not there: a held thing was left out')
+            continue
+        H = max(max(q[2].z, q[3].z) for q in bones)
+        M = pose_of(bones)[bone]
+        lo, hi = all_bounds(xs)
+        size, mid = hi - lo, (lo + hi) / 2
+        k = 1.0
+        if how == 'head':
+            hc, hw, hd, r = SKULLS.get(who) or ((b[2] + b[3]) / 2, b[4] * 2, (b[3] - b[2]).length, 0)
+            # The first part is the hat itself; a feather on it does not count for the width.
+            l0, h0 = bounds(xs[0])
+            # A ball as a helmet: only its upper half goes over the head.
+            far = max(xs[0].data.vertices, key=lambda v: (v.co.x - (l0.x + h0.x) / 2) ** 2 + (v.co.y - (l0.y + h0.y) / 2) ** 2)
+            if far.co.z > l0.z + (h0.z - l0.z) * 0.25:
+                bm = bmesh.new()
+                bm.from_mesh(xs[0].data)
+                bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=(0, 0, far.co.z - (h0.z - l0.z) * 0.06), plane_no=(0, 0, 1), clear_inner=True)
+                bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary], sides=0)
+                bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+                bm.to_mesh(xs[0].data)
+                bm.free()
+                l0, h0 = bounds(xs[0])
+            wide = max(h0.x - l0.x, 1e-6)
+            if not hw * 0.9 <= wide <= hw * 1.7:
+                k = hw * (1.12 if wide < hw else 1.5) / wide
+            top = hc.z + hd / 2
+            z = min(hc.z + hd * 0.17 + r * 0.9, hc.z + hd * 0.4)
+            # High enough that the head does not come through its top.
+            z = max(z, top + hd * 0.05 - (h0.z - l0.z) * k)
+            F = Matrix.Translation(Vector((0, hc.y + hd * 0.05, z))) @ Matrix.Scale(k, 4) @ Matrix.Translation(-Vector(((l0.x + h0.x) / 2, (l0.y + h0.y) / 2, l0.z)))
+        else:
+            side = 1 if bone.startswith('left') else -1
+            axes = sorted(range(3), key=lambda i: size[i])
+            flat = size[axes[0]] < size[axes[1]] * 0.4 and size[axes[1]] > size[axes[2]] * 0.55
+            long_ = size[axes[2]]
+            low, high = (0.24, 0.6) if flat else (0.22, 1.3)
+            if long_ < H * low or long_ > H * high:
+                k = H * ((0.36 if flat else 0.45) if long_ < H * low else high) / long_
+                say(f'{xs[0].name} was {long_ / H:.0%} of the figure: made {long_ * k / H:.0%}')
+            grip = M @ ((b[2] + b[3]) / 2)
+            if flat:
+                a = Vector((0, 0, 0))
+                a[axes[0]] = {0: side, 1: -1, 2: 1}[axes[0]]
+                to = (point or Vector((side * 0.35, -1, 0))).normalized()
+                F = Matrix.Translation(grip + to * (b[4] * 0.55 + size[axes[0]] * k / 2)) @ a.rotation_difference(to).to_matrix().to_4x4() @ Matrix.Scale(k, 4) @ Matrix.Translation(-mid)
+            else:
+                i = axes[2]
+                # The end with the handle goes in the hand; without a handle that is the low (or left, or front) end.
+                handle = [x for x in xs if re.search(r'hilt|handle|grip|pommel|haft', x.name.lower())] if len(xs) > 1 else []
+                end = -1
+                if handle:
+                    q = all_bounds(handle)
+                    end = 1 if (q[0][i] + q[1][i]) / 2 > mid[i] else -1
+                a = Vector((0, 0, 0))
+                a[i] = -end
+                at_ = mid.copy()
+                at_[i] = (lo[i] if end < 0 else hi[i]) - end * size[i] * 0.12
+                to = (point or Vector((side * 0.18, -0.5, 1))).normalized()
+                F = Matrix.Translation(grip) @ a.rotation_difference(to).to_matrix().to_4x4() @ Matrix.Scale(k, 4) @ Matrix.Translation(-at_)
+        # In the hand as it will stand; put back to where that hand is before the pose.
+        for x in xs:
+            x.data.transform((M.inverted() if how == 'hand' else Matrix.Identity(4)) @ F)
+            GEAR.append((tree_of(x), bone))
+        pour(main, xs)
+        for x in xs:
+            drop(x)
+    HELD.clear()
+
+
 def skin_weights(co, edges, bones):
     """How much each bone moves each point: near a bone (measured in its own thickness) counts, evened out over the skin."""
     w = np.empty((len(co), len(bones)), 'f')
@@ -2142,6 +2289,13 @@ def rig(objs, src):
                 if any(t.find_nearest(q, 0.05)[0] is not None for t in stiff):
                     w[i] = 0
                     w[i, chest] = 1
+        for skin, bone in GEAR:
+            j = next((i for i, b in enumerate(bones) if b[0] == bone), None)
+            if j is not None:
+                for i, p in enumerate(co):
+                    if skin.find_nearest(Vector((p / k).tolist()), 0.02)[0] is not None:
+                        w[i] = 0
+                        w[i, j] = 1
         w = np.round(w * 50).astype('i')
         for i, b in enumerate(bones):
             g = o.vertex_groups.new(name=b[0])
@@ -2288,6 +2442,7 @@ def creature_body(name='body', height=100, color='grey', belly_color=None, head=
     hc = Vector((0, -ln - hd * 0.06, H - hd / 2))
     put('neck', limb(f'{name}_neck', [(0, -ln, top - sh * 0.12), hc], [max(sh * 0.27, hw * 0.24), hw * 0.30], skin))
     skull = put('head', ball(f'{name}_head', hc, (hw, hd * 1.02, hd), skin))
+    SKULLS[str(name)] = (hc.copy(), hw, hd, lim(eyes, 0, 0.15, 'eyes') * H)
     face = skull
     if num(snout, 'snout') > 0:
         sl, sw = lim(snout, 0.02, 0.5, 'snout') * H, hw * lim(snout_width, 0.25, 1.1, 'snout_width')
@@ -2604,7 +2759,7 @@ def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pos
     return whole
 
 
-HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, disc, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, mascot, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend)}
+HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, disc, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, mascot, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend, hold, wear)}
 
 
 # ---- After the script ----------------------------------------------------------------------------------------------
@@ -2936,6 +3091,7 @@ def main():
         ns = {'__builtins__': safe, '__name__': '__main__', 'bpy': bpy, 'bmesh': bmesh, 'math': math, 'random': random, 'Vector': Vector, 'Matrix': Matrix, 'pi': math.pi, 'sin': math.sin, 'cos': math.cos, 'radians': math.radians, 'sqrt': math.sqrt, **{k.upper(): k for k in COLOURS}, **HELPERS, '_point': P}
         exec(compile(tree, SCRIPT, 'exec'), ns)
         whole_body(src)
+        equip()
         objs = finish(job.get('fit'))
         real = objs
         names = [o.name for o in objs]

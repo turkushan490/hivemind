@@ -39,3 +39,9 @@ test('R206: the option names in the hint are the ones creature() really has', as
   const words = /CREATURE_WORDS = \{([\s\S]*?)\n\}/.exec(py)![1];
   for (const m of words.matchAll(/'\w+': '(\w+)'/g)) expect(real).toContain(m[1]);
 });
+
+test('R271: things in the hand and on the head are placed by code, and the AI is told', () => {
+  expect(blenderGuide()).toContain('hold(body, sword, hand="right")');
+  expect(blenderGuide()).toContain('wear(body, helmet, feather)');
+  expect(Object.keys(BLENDER_HELPERS)).toEqual(expect.arrayContaining(['hold', 'wear']));
+});

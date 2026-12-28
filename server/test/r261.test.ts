@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { checkSizes } from '../src/agent/measurements.js';
 import { commentCircles, toolCallRunaway } from '../src/agent/runaway.js';
 import { passagesFor } from '../src/agent/searchRead.js';
 import { covers, duckduckgo, topicWords, webSearch } from '../src/services/search.js';
@@ -171,6 +172,9 @@ describe('R264: the size sheet', async () => {
     expect(r).toEqual({ stacked: false, outside: { width: 1222, depth: 230, height: 757 } });
     expect(readShape('{"stacked":false,"width":1235,"depth":77,"height":757}', f).outside).toEqual({ width: 0, depth: 0, height: 757 });
     expect(outsideMeasures(r.outside, 0.1).map((m) => [m.kind, m.mm])).toEqual([['height', 75.7], ['width', 122.2], ['depth', 23]]);
+    const m = outsideMeasures({ width: 71.6, depth: 7.8, height: 147.6 }, 1);
+    expect(checkSizes(m, [72.6, 12, 147.6]).checks.map((c) => c.ok)).toEqual([true, true, true]);
+    expect(checkSizes(m, [75.6, 14, 140]).checks.map((c) => c.ok)).toEqual([false, false, false]);
     const phone = 'The outside size is 147.6 mm × 71.6 mm × 7.8 mm.';
     expect(readShape('{"stacked":false,"width":72,"depth":78,"height":148}', phone).outside).toEqual({ width: 71.6, depth: 0, height: 147.6 });
     expect(readShape('{"stacked":false,"width":71.6,"depth":7.8,"height":147.6}', phone).outside).toEqual({ width: 71.6, depth: 7.8, height: 147.6 });

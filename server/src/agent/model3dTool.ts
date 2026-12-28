@@ -961,7 +961,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       if (lastV && !base) base = readText(lastV.script);
       if (lastV && !o.marks && scriptKey(readText(lastV.script)) === scriptKey(script)) {
         same = true;
-        return { text: `Nothing changed: this script is the same as ${slug} version ${lastV.version}, so no new version was saved (the user still gets its card). ${o.keep ? 'Other comments or names are no change: change numbers or parts that fix a fault, clearly.' : `If version ${lastV.version} already is what the user asked, stop and say so in one sentence. If not, change the script.`}`, failed: true };
+        return { text: `Nothing changed: this script is the same as ${slug} version ${lastV.version}, so no new version was saved (the user still gets its card). ${open ? `That version is NOT right yet: ${open.fix}. Change the numbers of the parts that cause it (a part that sticks out counts in the size) and send it again.` : o.keep ? 'Other comments or names are no change: change numbers or parts that fix a fault, clearly.' : `If version ${lastV.version} already is what the user asked, stop and say so in one sentence. If not, change the script.`}`, failed: true };
       }
       // R196: measure the outline against the user's pictures, and let a viewer name faults per side (before saving:
       // a version that is worse than the best one this turn is thrown back, the better one stays).

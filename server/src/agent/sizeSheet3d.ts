@@ -544,10 +544,17 @@ export function readShape(raw: string, facts: string): { stacked: boolean; outsi
   }
 }
 /** The looked-up outside size at the asked scale, as sizes that code measures on the finished model. */
-export const outsideMeasures = (o: Outside, scale: number) =>
-  (['height', 'width', 'depth'] as const)
+export const outsideMeasures = (o: Outside, scale: number) => {
+  const thin = Math.min(...[o.height, o.width, o.depth].filter((n) => n > 0));
+  return (['height', 'width', 'depth'] as const)
     .filter((k) => o[k] > 0)
-    .map((kind) => ({ kind, mm: Math.round(o[kind] * scale * 100) / 100, overall: true, said: `${kind} ${Math.round(o[kind] * 10) / 10} mm on the page${scale === 1 ? '' : `, at scale 1:${Math.round(1 / scale)}`}` }));
+    .map((kind) => {
+      const mm = Math.round(o[kind] * scale * 100) / 100;
+      // A phone of 7.8 mm is 12 mm at its camera; its buttons stick out a hair at the sides.
+      const upTo = Math.round((o[kind] === thin && kind !== 'height' ? o[kind] + Math.min(5, o[kind] * 0.6) : o[kind] * 1.03) * scale * 100) / 100;
+      return { kind, mm, upTo, overall: true, said: `${kind} ${Math.round(o[kind] * 10) / 10} mm on the page${scale === 1 ? '' : `, at scale 1:${Math.round(1 / scale)}`}` };
+    });
+};
 
 async function sheetFrom(ask: AskModel, asked: string, all: string, onStep: (note: string) => void): Promise<Made> {
   const kinds = [...kindsIn(all)].map(([t, n]) => `${n} ${t}s`).join(', ');

@@ -19,6 +19,8 @@ export interface Measure {
   said: string;
   /** "2 cm higher": a change relative to before, not a size (it replaces an earlier size of that kind). */
   relative?: SizeKind | 'all';
+  /** R270: a maker's size leaves out what sticks out (camera bump, buttons): the finished model may be up to this big. */
+  upTo?: number;
 }
 
 export const OVERALL: readonly SizeKind[] = ['height', 'width', 'depth', 'length'];
@@ -239,7 +241,7 @@ export function checkSizes(ms: readonly Measure[], sizeMm: readonly [number, num
   const err = (asked: number, made: number) => Math.abs(asked - made) / Math.max(asked, 1e-9);
   const check = (m: Measure, axis: 'X' | 'Y' | 'Z'): SizeCheck => {
     const made = sizeMm[axis === 'X' ? 0 : axis === 'Y' ? 1 : 2];
-    return { measure: m, axis, made: round(made), ok: Math.abs(m.mm - made) <= sizeTolerance(m.mm) };
+    return { measure: m, axis, made: round(made), ok: Math.abs(m.mm - made) <= sizeTolerance(m.mm) || (m.upTo !== undefined && made > m.mm && made <= m.upTo) };
   };
   const overall = ms.filter((m) => m.overall);
   for (const m of overall.filter((x) => x.kind === 'height')) checks.push(check(m, 'Z'));

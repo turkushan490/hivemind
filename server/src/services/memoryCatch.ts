@@ -119,6 +119,28 @@ export const saidToLast = (sentence: string) => {
   return staysTrue(sentence) || (SELF.test(s) && ![TASK, REQUEST, CORRECT, THIS_ONE].some((r) => r.test(s)) && !aboutOneResult(s));
 };
 
+const FILLER = new Set(
+  `a an the and or but so then of to for from in on at by with about as if when what which who how why there here i me my mine we us our you your he she they them their it its this that these those is are was were be been am do does did can could will would shall should may might must have has had not no yes please pls also just only too very really always never ever again every each any some all more now later next time times future on first before after everything something anything nothing same
+   de het een en of maar dus dan van voor met op aan bij te om uit over als wat welke wie hoe waarom er hier daar ik mij me mijn we wij ons onze jij je jou jouw u uw hij zij ze hun dit dat deze die is zijn was waren ben bent kan kun kunnen zal zullen zou zouden moet moeten mag heb hebt heeft had niet geen ja nee graag ook alleen altijd nooit weer elke keer nu later volgende eerst alles iets niets zo`.split(/\s+/),
+);
+/** Doing words and empty nouns that say nothing without the thing they are about. */
+const EMPTY = new Set(
+  `ask tell say give get show know keep save store remember forget note use make made go come want need like information info data detail details thing things stuff question questions answer point way
+   vraag vragen zeg zeggen geef geven toon weet weten bewaar bewaren onthoud onthouden vergeet gebruik maak doe doen wil nodig informatie gegevens ding dingen vraag antwoord manier`.split(/\s+/),
+);
+const POINTS = /\b(?:it|this|that|these|those|them|dit|dat|deze|die|het)\b/i;
+/**
+ * R295: a line that only points at something in its own chat ("ask me this information") says nothing later: without
+ * that chat nobody knows what "this" was. A line with one word of its own (a name, a thing, a language) is kept, and so
+ * is a rule that needs none ("always ask me first").
+ */
+export function saysNoFact(line: string): boolean {
+  const all = line.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{N}'.-]*/gu)?.map((w) => w.replace(/[.'-]+$/, '')) ?? [];
+  const left = all.filter((w) => !FILLER.has(w));
+  if (left.some((w) => !EMPTY.has(w))) return false;
+  return !left.length || POINTS.test(line);
+}
+
 /** Sentences of a message, without code blocks and quoted text. */
 export function sentences(text: string): string[] {
   return text
@@ -227,7 +249,7 @@ export const looksSecret = (line: string) => SECRET.test(line);
 export function dedupCaught<T extends { line: string }>(caught: T[], existing: string[]): T[] {
   const out: T[] = [];
   for (const c of caught) {
-    if (looksSecret(c.line) || c.line.trim().length < 4) continue;
+    if (looksSecret(c.line) || c.line.trim().length < 4 || saysNoFact(c.line)) continue;
     if (existing.some((l) => sameFact(l, c.line)) || out.some((o) => sameFact(o.line, c.line))) continue;
     out.push(c);
   }

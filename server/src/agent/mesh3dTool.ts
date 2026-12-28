@@ -285,6 +285,21 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
       const figure = a.figure === true && !changeOf;
       const pics = o.chatPictures();
       const byNumber = (n: unknown) => (typeof n === 'number' ? pics.find((p) => p.n === n) : undefined);
+      // R295: "picture 7" of a chat that made no pictures is number 7 on the card with the found ones.
+      const refNumber = (n: unknown): Pic | undefined => {
+        const r = typeof n === 'number' && !byNumber(n) ? o.references?.(n)?.pics.find((x) => x.n === n) : undefined;
+        return r && { data: r.data, ext: r.ext };
+      };
+      const picked = () => {
+        const r = o.references?.(undefined, true)?.pics.map((x) => x.n);
+        return r?.length ? ` The user picked reference picture ${r.join(', ')}: use "reference": ${r[0]}.` : '';
+      };
+      const numbered = (n: unknown): { n: number; from: string; pic?: Pic } | undefined => {
+        const p = byNumber(n);
+        if (p) return { n: p.n, from: `picture ${p.n}`, pic: read(p.path) };
+        const pic = refNumber(n);
+        return pic && { n: n as number, from: `reference picture ${n as number}`, pic };
+      };
       // The source: approved sides, several views, a chat picture, the earlier version's picture, or one made now.
       let source: Pic | undefined;
       let sourceFrom = '';
@@ -316,14 +331,14 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
         Object.assign(leftOut, rec.record.leftOut ?? {});
       }
       const v = !source && a.views && typeof a.views === 'object' ? (a.views as Record<string, unknown>) : undefined;
-      const frontPic = v ? byNumber(v.front) : undefined;
+      const frontPic = v ? numbered(v.front) : undefined;
       if (frontPic) {
-        const front = read(frontPic.path);
+        const front = frontPic.pic;
         if (front) {
           const given: Partial<Record<Side, { ok: boolean; pic: Pic; n: number }>> = { front: { ok: true, pic: front, n: frontPic.n } };
           for (const side of ['left', 'back', 'right'] as const) {
-            const p = byNumber(v![side]);
-            const data = p ? read(p.path) : undefined;
+            const p = numbered(v![side]);
+            const data = p?.pic;
             if (p && data) given[side] = { ok: true, pic: data, n: p.n };
           }
           source = front;
@@ -341,34 +356,27 @@ export function mesh3dTool(o: Mesh3dToolOpts): Mesh3dAgentTool {
             }
             const u = usableSides(given);
             views = u.views;
-            sourceFrom = u.views ? `picture ${frontPic.n} and its checked sides (${u.good.join(', ')})` : `picture ${frontPic.n}`;
+            sourceFrom = u.views ? `${frontPic.from} and its checked sides (${u.good.join(', ')})` : frontPic.from;
           } else {
             views = { front };
             for (const s of ['left', 'back', 'right'] as const) if (given[s]) views[s] = given[s]!.pic;
-            sourceFrom = `picture ${frontPic.n} and its other views`;
+            sourceFrom = `${frontPic.from} and its other views`;
             if (Object.keys(views).length > 1) sideNote = 'The pictures given as sides were NOT checked (no vision model here): say so.';
             else views = undefined;
           }
         }
       }
       if (!source && typeof a.picture === 'number') {
-        const p = byNumber(a.picture);
-        // R295: "picture 7" of a chat that made no pictures is number 7 on the card with the found ones.
-        const ref = p ? undefined : o.references?.(a.picture)?.pics.find((x) => x.n === a.picture);
-        if (ref) {
-          source = { data: ref.data, ext: ref.ext };
-          sourceFrom = `reference picture ${ref.n}`;
-        } else if (!p) return { text: `There is no picture ${a.picture} in this chat${pics.length ? ` (it has ${pics.map((x) => x.n).join(', ')})` : ''}.`, failed: true };
-        else {
-          source = read(p.path);
-          sourceFrom = `picture ${p.n}`;
-        }
+        const p = numbered(a.picture);
+        if (!p) return { text: `There is no picture ${a.picture} in this chat${pics.length ? ` (it has ${pics.map((x) => x.n).join(', ')})` : ''}.${picked()}`, failed: true };
+        source = p.pic;
+        sourceFrom = p.from;
       }
       // R199: a found reference picture: the named one, or the first the user ticked (never one nobody chose).
       if (!source && !changeOf) {
         const found = o.references?.(a.reference, typeof a.reference !== 'number');
         const pic = found?.pics[0];
-        if (typeof a.reference === 'number' && !pic) return { text: `There is no reference picture ${a.reference} in this chat.`, failed: true };
+        if (typeof a.reference === 'number' && !pic) return { text: `Reference picture ${a.reference} is not one to use here.${picked()}`, failed: true };
         if (pic) {
           source = { data: pic.data, ext: pic.ext };
           sourceFrom = `reference picture ${pic.n} of ${found.subject}`;

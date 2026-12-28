@@ -63,7 +63,7 @@ import {
 import { collapseRepeats, FreshLines, LoopGuard, oneCopy, type LoopVerdict } from '../providers/loopGuard.js';
 import { ARG_ERROR, CallLoops, checkArgs, MISTAKE_LIMIT, Mistakes, Reflections, repairedArgs, repairPrompt, STILL_MAKING, trimToolOutput } from './agentLoop.js';
 import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from './writtenChoices.js';
-import { catchFromEvents, catchFromUser, ONE_OFF_RULE, type Caught } from '../services/memoryCatch.js';
+import { catchFromEvents, catchFromUser, ONE_OFF_RULE, saysNoFact, type Caught } from '../services/memoryCatch.js';
 import { recallBlock } from '../services/recallBlock.js';
 import { hasPromptMarks, isPromptSkill, pointsBack, promptBlocksOf, promptFaults, promptsAsked, promptsWanted, saysMore, skillBody, sureOfPrompt, tidyPrompt, wantsPicture, wantsSaved, withoutMarks, writerSystem } from './promptWork.js';
 import { keptBlock, keptFacts } from './keptFacts.js';
@@ -97,8 +97,10 @@ import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/blender.js';
 import { chatMesh3dTool, pictureCheckFor } from './mesh3dWire.js';
 import { mesh3dNote, sidePictures } from './mesh3dTool.js';
-import { answers3dAsk, blenderOnly, GATE_TEXT, PICK_BUTTONS, refGate, wantsRefsFirst, withoutRefs, referencesIn, referencesNote, SHOWN_NOTE, validNumbers } from './referencePics.js';
+import { answers3dAsk, blenderOnly, GATE_TEXT, PICK_BUTTONS, refGate, wantsRefsFirst, withoutRefs, referenceAt, referencesIn, referencesNote, SHOWN_NOTE, validNumbers } from './referencePics.js';
 import { INTENT_NAMES } from './intentNames.js';
+import { DONE_BUTTON } from './browserTools.js';
+import { webBrowser } from '../services/webBrowser.js';
 import { PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA } from './schemas.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
@@ -151,6 +153,10 @@ export interface ProjectScope {
   saidList?: string[];
   /** R168: this message alone. */
   now?: string;
+  /** R295: one of several parts of an answer: it cannot ask the user anything. */
+  job?: boolean;
+  /** R295: the found reference pictures the user sees now (a picture number no made picture has is one of these). */
+  references?: () => import('./referencePics.js').ReferenceSet | undefined;
 }
 
 /** R81: the message itself asks for a project ("make a project for it", "start a new project called…", "maak een project"). */
@@ -2858,10 +2864,14 @@ async function collect(deps: ChatAgentDeps, ownerId: string, model: string, req:
  */
 /** Chats with an answer running now (R245: a second summary at once would push another chat's model off its card). */
 const busyChats = new Map<string, number>();
+/** R295: tools that use the chat's web browser: the page shows it live. */
+const WEB_TOOLS = new Set(['open_pages', 'use_page', 'page_screenshot']);
 
 export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps): AsyncGenerator<ChatEvent> {
   const id = input.chat.id;
   busyChats.set(id, (busyChats.get(id) ?? 0) + 1);
+  // R295: the user wrote back: a page of the web browser they had in hand is the AI's again.
+  if (!input.job && !input.continueFrom && !input.message.meta?.auto) webBrowser().backToAi(id);
   try {
     yield* closedTurn(input, deps);
   } finally {
@@ -2870,6 +2880,9 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
     else busyChats.delete(id);
   }
 }
+
+/** R295: what a picture closing and its question are about: not a picture that was only drawn to build a 3D model from. */
+const shownWork = (seen: ChatEvent[]) => seen.filter((e) => !(e.type === 'image' && e.for3d));
 
 async function* closedTurn(input: ChatTurnInput, deps: ChatAgentDeps): AsyncGenerator<ChatEvent> {
   const catcher = !input.job && !input.continueFrom ? deps.chatMemory?.catch : undefined;
@@ -2881,8 +2894,9 @@ async function* closedTurn(input: ChatTurnInput, deps: ChatAgentDeps): AsyncGene
         try {
           // R73: pictures end with a question to the user, not a verdict ("Is this what you want?" / "I'd go with #N —
           // is that right?"), unless the turn already asks something with buttons.
-          const pAsk = pictureAskFor(input, seen, ev.message);
-          const closing = await turnClosing(input, deps, seen, ev.message, pAsk?.question);
+          const work = shownWork(seen);
+          const pAsk = pictureAskFor(input, work, ev.message);
+          const closing = await turnClosing(input, deps, work, ev.message, pAsk?.question);
           if (closing) {
             yield { type: 'closing', text: closing };
             const text = ev.message.text.trim();
@@ -3903,7 +3917,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         else if (ev.type === 'status') yield { ...ev, text: `${tag}: ${ev.text}` };
         else if (ev.type === 'watch') yield { ...ev, note: `${tag}: ${ev.note}` };
         else if (ev.type === 'error') yield { type: 'watch', level: 'warn', note: `${tag} failed: ${ev.message}` };
-        else if (ev.type === 'image' || ev.type === 'artifact' || ev.type === 'verify' || ev.type === 'skill' || ev.type === 'model3d' || ev.type === 'build3d' || ev.type === 'references' || ev.type === 'gallery' || ev.type === 'workflow') yield ev;
+        else if (ev.type === 'image' || ev.type === 'artifact' || ev.type === 'verify' || ev.type === 'skill' || ev.type === 'model3d' || ev.type === 'build3d' || ev.type === 'web' || ev.type === 'references' || ev.type === 'gallery' || ev.type === 'workflow') yield ev;
       }
       yield* jobLive.flush();
       answer = jobTasks.map((t, i) => `**Job ${i + 1} — ${t}**\n${stripToolNote(results[i]).trim() || '(no summary)'}`).join('\n\n');
@@ -4242,6 +4256,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       said: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText].join('\n').slice(-8000),
       saidList: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText],
       now: text,
+      ...(input.job && { job: true }),
     };
     // R38: copy_chat_picture copies only pictures that passed, and no more than the user asked for in total.
     const pictureInfo = {
@@ -4442,6 +4457,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R199: the reference pictures the user sees (this turn's, or the newest card of the chat) and the ones they ticked.
     const refsBefore = withoutRefs(input.message.text) ? { chosen: [] } as ReturnType<typeof referencesIn> : referencesIn(input.history);
     let shownRefs = refsBefore.set;
+    projectScope.references = () => shownRefs;
     let tickedRefs = withoutRefs(input.message.text) ? [] : referencesIn([...input.history.filter((m) => m.id !== input.message.id), { role: 'user', text: input.message.text }]).chosen;
     // R207: "show me pictures first, I pick" holds back every 3D build until they were shown and answered.
     let refsWanted = false;
@@ -4450,7 +4466,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const gateNow = () => refGate({ wanted: refsWanted, shownBefore: !!refsBefore.set, shownNow: refsShownNow, tried: refsTried });
     const pickRefs = (numbers?: unknown, tickedOnly = false) => {
       if (!shownRefs || !deps.pictures) return undefined;
-      const asked = numbers === undefined ? [] : validNumbers(numbers, shownRefs);
+      // R295: once the user picked, only those count, or a number this very message names.
+      const asked = (numbers === undefined ? [] : validNumbers(numbers, shownRefs)).filter((n) => !tickedRefs.length || tickedRefs.includes(n) || new RegExp(`(?<![\\d.,])${n}(?![\\d]|[.,]\\d)`).test(text));
       const nums = asked.length ? asked : tickedRefs.length ? tickedRefs : tickedOnly || numbers !== undefined ? [] : shownRefs.paths.slice(0, 3).map((_, i) => i + 1);
       const pics = nums.flatMap((n) => deps.pictures!(ownerId, [shownRefs!.paths[n - 1]]).slice(0, 1).map((p) => ({ n, data: p.data, ext: p.ext })));
       return pics.length ? { subject: shownRefs.subject, pics } : undefined;
@@ -5735,6 +5752,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                   if (!nums.length) throw new Error('Give "pictures": the numbers of the pictures to check');
                   const pics = nums.map((n) => {
                     const pic = chatPictures.find((x) => x.n === n);
+                    if (!pic && referenceAt(shownRefs, n)) throw new Error(`Number ${n} is a reference picture the user sees, not a picture made in this chat: there is nothing to check. look_at with picture ${n} shows it`);
                     if (!pic) throw new Error(`There is no picture ${n} (this chat has ${chatPictures.length})`);
                     return pic;
                   });
@@ -6058,7 +6076,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R186: picture → 3D next to make_3d_model, only when the owner's ComfyUI has every node and file for it.
       if (deps.mesh3d && !marks && !blenderOnly([...earlier3d, workText]) && (await deps.mesh3d.available(ownerId).catch(() => false))) {
         withMesh3d = true;
-        tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_from_picture'), chatMesh3dTool({ dep: deps.mesh3d, ownerId, chat, chatPictures: () => chatPictures, references: pickRefs, inBlender: () => t3d?.made().at(-1), ...(deps.makeImages && { makeImages: deps.makeImages }), ...(see3d && { lookAt: see3d }), checkPicture: pictureCheckFor(deps.pictureCheck, ownerId, chat, settings.pictureCheck ?? {}), onStatus: (text) => void bgEvents.push({ type: 'status', text }), onImage: (img) => void bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt }) })];
+        tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_from_picture'), chatMesh3dTool({ dep: deps.mesh3d, ownerId, chat, chatPictures: () => chatPictures, references: pickRefs, inBlender: () => t3d?.made().at(-1), ...(deps.makeImages && { makeImages: deps.makeImages }), ...(see3d && { lookAt: see3d }), checkPicture: pictureCheckFor(deps.pictureCheck, ownerId, chat, settings.pictureCheck ?? {}), onStatus: (text) => void bgEvents.push({ type: 'status', text }), onImage: (img) => void bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt, for3d: true }) })];
       }
       // R207: builds wait for the user's choice, whatever the model tries.
       refsWanted = !input.job && tools.some((t) => t.def.function.name === 'find_references') && wantsRefsFirst([...earlier3d, workText]);
@@ -6723,7 +6741,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const swap = t3d.made().length > 0;
           tools = tools.filter((t) => t !== t3d && !(swap && t.def.function.name === 'make_3d_from_picture'));
           toolByName.delete('make_3d_model');
-          if (swap) toolByName.delete('make_3d_from_picture');
+          if (swap) {
+            toolByName.delete('make_3d_from_picture');
+            // The last words are about the version that stands, not about a try that failed or a picture.
+            const last = t3d.made().at(-1)!;
+            const off = t3d.faults()?.list ?? [];
+            convo.push({ role: 'user', content: `Watchdog: building is over for this answer, and no other 3D tool is left. ${last.name} version ${last.version} is the newest one that worked: the user sees its card. Write your answer now, only about version ${last.version}: in one or two sentences what it is and what changed, then honestly what is still not right${off.length ? ` (${off.slice(0, 5).join('; ')})` : ''}, then what they can ask next. It is a 3D model: say nothing about light, rendering or a single picture, and do not promise work you will not do now.` });
+          }
         }
         // Room to work: many local models ship with an 8k window, which a chat with tools (whole files as arguments)
         // fills up — the output is then cut off mid tool call. 32k fits a 9B model on a 16 GB card.
@@ -8217,6 +8241,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           for (const j of runnable) {
             began.set(j, Date.now());
             yield { type: 'tool', name: j.name, status: 'start', at: Date.now(), asked: askedLine(j.args) };
+            if (WEB_TOOLS.has(j.c.name)) yield { type: 'web', chat: chat.id };
             const say = progressLine(j.c.name, j.args, 'start', { pictures: chatPictures.length });
             if (say) yield { type: 'say', text: say, of: 'tool' };
           }
@@ -8236,6 +8261,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (!together) {
               began.set(j, Date.now());
               yield { type: 'tool', name: j.name, status: 'start', at: Date.now(), asked: askedLine(j.args) };
+              if (WEB_TOOLS.has(j.c.name)) yield { type: 'web', chat: chat.id };
               const say = progressLine(j.c.name, j.args, 'start', { pictures: chatPictures.length });
               if (say) yield { type: 'say', text: say, of: 'tool' };
             }
@@ -8280,7 +8306,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               if (said) yield { type: 'say', text: said, of: 'tool' };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
               // R150: a tool that offers choices (find_lora's candidates) ends the turn with that question and its buttons.
-              if (o.r.event?.type === 'ask' && !input.job) askedUser ??= { question: o.r.event.question, buttons: o.r.event.buttons };
+              if (o.r.event?.type === 'ask' && !input.job) {
+                askedUser ??= { question: o.r.event.question, buttons: o.r.event.buttons };
+                // R295: the page is the user's now: it stays in the answer until they write back.
+                if (WEB_TOOLS.has(j.c.name) && o.r.event.buttons.includes(DONE_BUTTON)) yield { type: 'web', chat: chat.id, yours: true };
+              }
               else if (o.r.event) yield o.r.event;
               for (const line of todo.take()) yield { type: 'say', text: line, of: 'plan' };
               if (j.c.name === 'todo' && todo.items.length) yield { type: 'plan', steps: todo.items.map((x) => ({ ...x })), own: true };
@@ -9249,6 +9279,7 @@ export function memoryTools(mem: NonNullable<ChatAgentDeps['chatMemory']>, owner
       def: def('memory_save', 'Save ONE lasting fact about the user in the chat memory (it is shown to you in every later chat). Same name = update it. ' + ONE_OFF_RULE, { name: { type: 'string', description: 'Short title, e.g. "User name"' }, description: { type: 'string', description: 'One line: what this fact is for' }, fact: { type: 'string' } }, ['name', 'fact']),
       label: (a) => `Remembering: ${String(a.name ?? '')}`,
       run: async (a) => {
+        if (saysNoFact(String(a.fact ?? ''))) throw new Error('Nothing saved: this line only points at something in this chat, so it says nothing later. Save the fact itself (what exactly), or nothing');
         const file = mem.save(ownerId, lock, { name: String(a.name ?? ''), description: String(a.description ?? ''), body: String(a.fact ?? '') });
         // The "saved to memory" line links to the fact on the Memory page.
         return { text: `Saved as ${file}.`, link: `/?tab=memory&chatmem=${lock}&fact=${encodeURIComponent(file)}` };

@@ -188,7 +188,7 @@ export function withoutLiveText<M extends WithEvents>(m: M): M {
   const versions = m.meta?.versions;
   return {
     ...m,
-    ...(m.events && { events: m.events.filter((e) => e.type !== 'live') }),
+    ...(m.events && { events: m.events.filter((e) => e.type !== 'live' && e.type !== 'web') }),
     ...(versions && { meta: { ...m.meta, versions: versions.map((v) => ({ ...v, ...(v.messages && { messages: v.messages.map(withoutLiveText) }) })) } }),
   };
 }

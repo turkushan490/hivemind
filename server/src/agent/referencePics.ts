@@ -7,10 +7,25 @@ export interface ReferenceSet {
   paths: string[];
 }
 
+/** R295: "picture 7" when the chat made no picture 7: number 7 on the card with the found ones the user sees. */
+export function referenceAt(set: ReferenceSet | undefined, n: unknown): { n: number; path: string; subject: string } | undefined {
+  const k = Number(n);
+  const path = Number.isInteger(k) && k >= 1 ? set?.paths[k - 1] : undefined;
+  return path ? { n: k, path, subject: set!.subject } : undefined;
+}
+
 interface Turn {
   role: string;
   text?: string;
   events?: unknown;
+}
+
+/** The numbers of a pick: the card's own button text, or a message that is nothing but the numbers ("7", "2 and 4"). */
+export function pickedNumbers(text: string): number[] {
+  const button = /^Use reference pictures? ([\d, ]+)\./.exec(text)?.[1];
+  if (button) return button.split(',').map(Number);
+  const bare = text.trim().toLowerCase().replace(/\b(?:please|use|take|pick|i|want|the|only|just|numbers?|nr|no|references?|pictures?|images?|ones?|and|graag|neem|pak|gebruik|nummers?|foto'?s?|plaatjes?|en|alleen)\b/g, ' ');
+  return /^[\s\d,.&+#!]*\d[\s\d,.&+#!]*$/.test(bare) ? (bare.match(/\d+/g) ?? []).map(Number) : [];
 }
 
 /** The newest reference card of the chat, and the numbers the user ticked on it (the card's own button text). */
@@ -25,8 +40,9 @@ export function referencesIn(history: readonly Turn[]): { set?: ReferenceSet; ch
         chosen = [];
       }
     } else if (m.role === 'user' && set) {
-      const nums = /^Use reference pictures? ([\d, ]+)\./.exec(m.text ?? '')?.[1];
-      if (nums) chosen = validNumbers(nums.split(',').map(Number), set);
+      const nums = pickedNumbers(m.text ?? '');
+      const valid = nums.length ? validNumbers(nums, set) : [];
+      if (valid.length) chosen = valid;
     }
   }
   return { ...(set && { set }), chosen };
@@ -99,7 +115,9 @@ export const SHOWN_NOTE = (n: number, for3d: boolean) =>
 export function referencesNote(set: ReferenceSet | undefined, chosen: readonly number[], pictureWay: boolean): string {
   if (!set) return '';
   return `\nREFERENCE PICTURES IN THIS CHAT: ${set.paths.length} of ${set.subject.slice(0, 80)}, numbered 1-${set.paths.length} on the card the user sees.${
-    chosen.length ? ` The user ticked: ${chosen.join(', ')}. Use exactly those.` : ' The user may name the right ones in their message.'
+    chosen.length
+      ? `\nThe user ticked: ${chosen.join(', ')}. THE USER PICKED ${chosen.map((n) => `reference ${n} (${set.paths[n - 1]})`).join(', ')}. That is settled for this whole chat, also for later changes and versions ("add more details"), until they pick other ones: every version must look like THAT picture: the same character or thing, the same shape, colours and style. Never go over to another picture and never make up one of your own. look_at with the path shows it to you.`
+      : ' The user may name the right ones in their message.'
   } They are the example for the 3D model: make_3d_model takes them as "references": [numbers]${
     pictureWay ? '; make_3d_from_picture takes ONE as "reference": number (with figure: true for a character: its sides are made from it). A character or animal that must look like its references: make_3d_from_picture, unless the user wants it built in Blender by hand' : ''
   }.`;

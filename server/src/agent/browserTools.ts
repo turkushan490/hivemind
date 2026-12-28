@@ -97,6 +97,8 @@ export function browserTools(o: {
   saveShot: (data: Buffer, name: string) => string | undefined;
   /** R295: saves a download with the files of this chat; returns its path. */
   saveFile?: (data: Buffer, name: string) => string;
+  /** R295: one of several parts of an answer: it cannot give the page to the user. */
+  job?: boolean;
   /** The user's message of this turn: a "Yes, press …" button press allows that one risky press. */
   now?: string;
   lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>;
@@ -108,9 +110,9 @@ export function browserTools(o: {
   const engine = o.engine ?? webBrowserSettings().engine;
   const said = () => [...(o.said ?? []), ...(o.now ? [o.now] : [])];
   let opened = 0;
-  // R295: a page the user got in an earlier answer is the AI's again now that he wrote back.
-  b.backToAi(o.chatId);
   const handOver = async (page: number, why: string, signal?: AbortSignal) => {
+    // Part of a bigger answer: nobody sees a question of it.
+    if (o.job) throw new Error(`${why} Only the user can do that, and this part of the work cannot ask them. Go on without it and say in your summary, with the address, what they have to do on this page`);
     const { host } = await b.handOver(o.chatId, page, why, signal);
     return {
       text: `Page ${page} (${host}) is the user's now: they see it live in the chat and use it with their own mouse and keyboard. STOP now and wait. After their answer: use_page read on page ${page}, and go on from there.`,
@@ -119,7 +121,7 @@ export function browserTools(o: {
   };
   const fileLine = (f: { name: string; path: string; bytes: number }) => `Saved with the files of this chat: ${f.name} (${f.bytes < 1048576 ? `${Math.max(1, Math.round(f.bytes / 1024))} KB` : `${(f.bytes / 1048576).toFixed(1)} MB`}), path ${f.path}. What is in it was not checked.`;
   /** Files the user (or a click) downloaded meanwhile. */
-  const got = () => b.takeFiles(o.chatId).map(fileLine).join('\n');
+  const got = () => [...b.takeFiles(o.chatId).map(fileLine), ...(b.coming(o.chatId) ? ['A file is still coming in: read this page again in a moment to see where it is saved.'] : [])].join('\n');
   const goalOf = (a: Record<string, unknown>) => (typeof a.goal === 'string' && a.goal.trim() ? a.goal.trim().replace(/\s+/g, ' ').slice(0, 60) : '');
   const save = (rs: PageResult[]) => {
     const out: string[] = [];
@@ -162,7 +164,7 @@ export function browserTools(o: {
       }
       cred = typed;
     }
-    const r = await b.login(o.chatId, page, cred, origin);
+    const r = await b.login(o.chatId, page, cred, origin, signal);
     const shots = save([r]);
     return { text: pageBlock(r, USE_BUDGET, { maxTargets: 100 }), link: r.url, ...(shots.length && { shots }) };
   };
@@ -311,7 +313,7 @@ export function browserTools(o: {
       run: async (a, signal) => {
         const page = num(a.page);
         if (page === undefined) throw new Error('Give page: the page number from open_pages');
-        const s = await b.screenshot(o.chatId, page, a.full === true);
+        const s = await b.screenshot(o.chatId, page, a.full === true, signal);
         const path = o.saveShot(s.data, `browser-${s.host.replace(/[^a-z0-9.-]+/gi, '-').slice(0, 40)}.jpg`);
         const q = typeof a.question === 'string' && a.question.trim() ? a.question.trim() : '';
         let seen = '';

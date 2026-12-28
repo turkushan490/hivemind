@@ -413,7 +413,7 @@ export type ChatEvent = (
   /** The answer so far is thrown away and written again (it broke a skill rule); note says why. */
   | { type: 'redo'; note: string }
   /** remakeOf: the wrong picture this one was made again for (R50: folded under it in the gallery). */
-  | { type: 'image'; path: string; name: string; prompt?: string; recipe?: PictureRecipe; remakeOf?: number }
+  | { type: 'image'; path: string; name: string; prompt?: string; recipe?: PictureRecipe; remakeOf?: number; /** R295: drawn only to build a 3D model from. */ for3d?: true }
   /** R199: found reference pictures (numbered 1.. in this order), shown so the user can tick the right ones. */
   /** from (R295): the web address each picture came from. */
   | { type: 'references'; subject: string; paths: string[]; from?: string[] }

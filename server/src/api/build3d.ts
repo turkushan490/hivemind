@@ -29,6 +29,8 @@ const there = (path: string, end: string) => {
     return undefined;
   }
 };
+/** What a film belongs to: the steps of Blender, or (R295) the recipe of a model made from a picture. */
+const FILMED = /\.(?:build\.gz|mesh\.json)$/;
 const remaking = new Map<string, Promise<{ path: string }>>();
 
 export function build3dRoutes(app: FastifyInstance) {
@@ -72,7 +74,7 @@ export function build3dRoutes(app: FastifyInstance) {
   app.post('/api/chats/:id/build3d/video', { preHandler: requireUser }, async (req, reply) => {
     try {
       const chat = seeChat(req.user!, (req.params as P).id);
-      const at = place(chat.id, String((req.body as { build?: unknown } | undefined)?.build ?? ''), /\.build\.gz$/);
+      const at = place(chat.id, String((req.body as { build?: unknown } | undefined)?.build ?? ''), FILMED);
       if (!existsSync(ownPath(req.user!, at.path))) return reply.code(404).send({ error: 'The steps of this model are not there' });
       const ready = there(at.path, '-how-it-was-made.mp4');
       if (ready) return { path: ready, name: basename(ready) };
@@ -94,7 +96,7 @@ export function build3dRoutes(app: FastifyInstance) {
         return { ok: true };
       }
       const { data, path } = await endVideo(build, req.user!.id, chat.id);
-      const at = place(chat.id, path, /\.build\.gz$/);
+      const at = place(chat.id, path, FILMED);
       const saved = saveInChatFolder(req.user!.id, chat, `${at.slug}-how-it-was-made.mp4`, data, { sub: at.sub });
       return { path: saved, name: basename(saved) };
     } catch (e) {

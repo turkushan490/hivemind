@@ -7,8 +7,10 @@
 // (no saved logins), closed after 5 idle minutes.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { createServer, connect as tcpConnect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { getSetting } from '../db/index.js';
 import type { Login } from './secretSource.js';
 import { pickAddress, startGuard, type Guard, type GuardOptions } from './webGuard.js';
@@ -101,7 +103,9 @@ const STATE_JS = `(() => {
     const s = document.createElement('span'); s.textContent = ' [' + say + '] ';
     el.insertAdjacentElement('afterend', s); put.push({ el, s });
   }
-  const text = (document.body && document.body.innerText) || '';
+  let text = (document.body && document.body.innerText) || '';
+  // R295: what the owner typed himself in an editor stays his.
+  for (const e of Array.from(document.querySelectorAll('[contenteditable][data-hm-typed]'))) if (e.innerText.trim()) text = text.split(e.innerText).join('[typed by the user]');
   for (const x of put) x.s.remove();
   return { title: document.title || '', url: location.href, text, targets: out };
 })()`;
@@ -256,13 +260,53 @@ export function redact(v: unknown, secrets: string[]): unknown {
   if (!secrets.length) return v;
   if (typeof v === 'string') {
     let out = v;
-    for (const x of secrets) for (const form of new Set([x, encodeURIComponent(x), encodeURIComponent(x).replace(/%20/g, '+')])) out = out.split(form).join('[password]');
+    // The longest first: "hunter2" before "hunter". A very short one only where it stands alone ("abc", not "abcess").
+    for (const x of [...secrets].sort((a, b) => b.length - a.length))
+      for (const form of new Set([x, encodeURIComponent(x), encodeURIComponent(x).replace(/%20/g, '+')]))
+        out = form.length < 4 ? out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'gu'), '[password]') : out.split(form).join('[password]');
     return out;
   }
   if (Array.isArray(v)) return v.map((x) => redact(x, secrets));
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redact(x, secrets)]));
   return v;
 }
+
+/**
+ * R295: runs in every frame while the owner types himself: the values of its secret fields (password, one-time code, card;
+ * a field stays secret when "show password" makes it plain text), and the field he types in. Six boxes for a six-digit
+ * code are one value.
+ */
+const SECRETS_JS = `(() => {
+  const all = (root, out) => { for (const e of root.querySelectorAll('*')) { if (e.matches('input, textarea') && !/^(hidden|checkbox|radio|button|submit|reset|image|file|range|color)$/.test(e.type)) out.push(e); if (e.shadowRoot) all(e.shadowRoot, out); } return out; };
+  const list = all(document, []);
+  const ones = list.filter((e) => e.maxLength === 1);
+  const isBox = (e) => ones.length > 2 && e.maxLength === 1;
+  const secret = (e) => {
+    if (e.hasAttribute('data-hm-secret')) return true;
+    const w = [e.name, e.id, e.placeholder, e.getAttribute('aria-label'), e.labels && e.labels[0] ? e.labels[0].innerText : ''].join(' ').toLowerCase().replace(/(zip|post\\w*|country|area|promo\\w*|discount|coupon|gift|sort)[ _-]?code/g, '');
+    const yes = e.type === 'password' || isBox(e) || /password|one-time-code|cc-/.test((e.getAttribute('autocomplete') || '').toLowerCase()) || /passw|passcode|pass\\b|pwd|wachtwoord|\\bpin\\b|\\botp\\b|2fa|mfa|totp|two.?factor|one.?time|verif\\w*.?code|security.?code|auth\\w*.?code|\\bcode\\b|cvc|cvv|card.?(number|no)|creditcard|iban|\\bssn\\b/.test(w);
+    if (yes) e.setAttribute('data-hm-secret', '');
+    return yes;
+  };
+  const box = list.filter(isBox);
+  const boxes = box.map((e) => e.value).join('');
+  const values = list.filter((e) => secret(e) && !isBox(e)).map((e) => e.value);
+  if (boxes) values.push(boxes);
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  let next;
+  if (a && list.includes(a) && document.hasFocus()) {
+    a.setAttribute('data-hm-typed', '');
+    if (isBox(a)) { const i = box.indexOf(a); next = [box.slice(0, i).map((e) => e.value).join(''), box.slice(i + 1).map((e) => e.value).join('')]; }
+    else if (secret(a)) { const v = a.value; let f = v.length, t = v.length; try { if (a.selectionStart !== null) { f = a.selectionStart; t = a.selectionEnd; } } catch {} next = [v.slice(0, f), v.slice(t)]; }
+  } else if (a && a.isContentEditable) a.setAttribute('data-hm-typed', '');
+  return { values, next };
+})()`;
+/** Everything readable on a frame: the text and what stands in its fields (a password field shows dots). */
+const READABLE_JS = `(() => {
+  const list = Array.from(document.querySelectorAll('input, textarea')).filter((e) => e.type !== 'password');
+  return list.map((e) => e.value).join('\\n') + '\\n' + list.filter((e) => e.maxLength === 1).map((e) => e.value).join('') + '\\n' + (document.body ? document.body.innerText : '');
+})()`;
 
 // ---- Engines ----
 
@@ -393,6 +437,8 @@ class ObscuraServer {
 class ChromiumServer {
   private browser?: Browser;
   private starting?: Promise<Browser>;
+  /** R295: downloads land here first (Playwright takes them away with their chat). */
+  downloads?: string;
   lastUse = 0;
   constructor(private proxy: () => Promise<string>) {}
   running() {
@@ -407,8 +453,10 @@ class ChromiumServer {
       });
       const { chromiumPath } = await import('./browser.js');
       const exe = existsSync(pw.chromium.executablePath()) ? undefined : chromiumPath();
+      this.downloads ??= mkdtempSync(join(tmpdir(), 'hm-web-'));
       const b = await pw.chromium.launch({
         headless: true,
+        downloadsPath: this.downloads,
         ...(exe && { executablePath: exe }),
         proxy: { server: await this.proxy(), bypass: '<-loopback>' },
         args: ['--no-sandbox', '--disable-dev-shm-usage', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-features=DnsOverHttps'],
@@ -422,7 +470,11 @@ class ChromiumServer {
     return this.browser?.version();
   }
   stop() {
-    void this.browser?.close().catch(() => {});
+    const dir = this.downloads;
+    this.downloads = undefined;
+    const clean = () => dir && rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    if (this.browser) void this.browser.close().catch(() => {}).then(clean).catch(() => {});
+    else if (dir) clean();
     this.browser = undefined;
   }
 }
@@ -470,6 +522,11 @@ export interface SavedFile {
 const DOWNLOAD_BYTES = 300 * 1024 * 1024;
 const DOWNLOAD_MS = 5 * 60_000;
 const VIEW = { width: 1280, height: 800 };
+/** The owner took the mouse and does nothing with it: after this long the AI goes on. */
+const OWNER_MS = 15 * 60_000;
+/** Nobody asked for a picture for this long: the live pictures stop. */
+const LOOK_MS = 10_000;
+const viewOf = (p: Page) => p.viewportSize?.() ?? VIEW;
 
 interface Session {
   /** R295: what happened, newest last. */
@@ -477,7 +534,11 @@ interface Session {
   /** The page the owner sees: the one the AI touched last. */
   front?: number;
   /** The owner has the mouse and keyboard now. asked: the AI handed it over and its turn ended. */
-  owner?: { asked: boolean; why?: string; page?: number };
+  owner?: { asked: boolean; why?: string; at: number };
+  /** What stands half typed in his secret fields: the longer one takes the place of its beginning. */
+  draft: string[];
+  /** He typed something himself in this session. */
+  typed?: boolean;
   freed: Set<() => void>;
   watch?: Watch;
   /** When the owner's page last asked for a picture. */
@@ -534,6 +595,10 @@ export interface WebBrowserOptions {
   parallel?: number;
   /** A small screenshot per step, for the owner to follow along. */
   shots?: boolean;
+  /** Tests: the biggest download, how long the live pictures go on, how long the AI waits. */
+  downloadBytes?: number;
+  lookMs?: number;
+  ownerMs?: number;
 }
 
 /** R295: what the owner does on the page while he has it. x and y: 0..1 of the picture. */
@@ -587,7 +652,7 @@ export class WebBrowser {
   private session(chatId: string): Session {
     let s = this.sessions.get(chatId);
     if (!s) {
-      s = { steps: [], freed: new Set(), seen: 0, files: [], downloads: new Set(), chatId, contexts: {}, guards: new Map(), secrets: [], slots: [], next: 1, lastUse: Date.now(), holdUntil: 0 };
+      s = { steps: [], draft: [], freed: new Set(), seen: 0, files: [], downloads: new Set(), chatId, contexts: {}, guards: new Map(), secrets: [], slots: [], next: 1, lastUse: Date.now(), holdUntil: 0 };
       this.sessions.set(chatId, s);
     }
     s.lastUse = Date.now();
@@ -641,6 +706,7 @@ export class WebBrowser {
     if (!s) return;
     this.sessions.delete(chatId);
     s.watch?.stop();
+    s.owner = undefined;
     for (const f of [...s.freed]) f();
     for (const c of Object.values(s.contexts)) await c?.ctx.close().catch(() => {});
     for (const g of s.guards.values()) g.close();
@@ -688,32 +754,45 @@ export class WebBrowser {
   // ---- R295: the live view: the owner sees the page, every click, and can take over (to log in himself) ----
 
   private step(s: Session, page: number, url: string, text: string, x?: number, y?: number) {
-    s.steps.push({ at: Date.now(), page, host: url ? hostName(url) : '', text: String(redact(text, s.secrets)).slice(0, 160), ...(x !== undefined && y !== undefined && { x, y }) });
+    // Every step its own moment: the page asks for what came after the last one it has.
+    const at = Math.max(Date.now(), (s.steps.at(-1)?.at ?? 0) + 1);
+    s.steps.push({ at, page, host: url ? hostName(url) : '', text: String(redact(text, s.secrets)).slice(0, 160), ...(x !== undefined && y !== undefined && { x, y }) });
     if (s.steps.length > 60) s.steps.splice(0, s.steps.length - 60);
   }
 
   private watched = (s: Session) => Date.now() - s.seen < 5000;
 
-  /** Notes where the browser is about to click; when the owner looks on, it is slow enough to follow. */
+  /** Notes what the browser is about to do; only when the owner looks on it also finds the spot and is slow enough to follow. */
   private async pointAt(s: Session, slot: Slot, action: Action, t: Target | undefined, text: string) {
     if (action === 'read') return;
+    const seen = this.watched(s);
     let at: { x: number; y: number } | undefined;
-    if (t) {
+    if (t && seen) {
       const el = slot.page.locator(`[data-hm-n="${t.n}"]`).first();
-      await el.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
-      const b = await el.boundingBox({ timeout: 2000 }).catch(() => null);
-      if (b) at = { x: Math.min(1, Math.max(0, (b.x + b.width / 2) / VIEW.width)), y: Math.min(1, Math.max(0, (b.y + b.height / 2) / VIEW.height)) };
+      await el.scrollIntoViewIfNeeded({ timeout: 1000 }).catch(() => {});
+      const b = await el.boundingBox({ timeout: 1000 }).catch(() => null);
+      const v = viewOf(slot.page);
+      if (b) at = { x: Math.min(1, Math.max(0, (b.x + b.width / 2) / v.width)), y: Math.min(1, Math.max(0, (b.y + b.height / 2) / v.height)) };
     }
     const name = t ? `"${t.label || 'a field'}"` : '';
-    const what = { click: `clicks ${name}`, type: `types "${text.slice(0, 80)}" in ${name}`, select: `chooses "${text.slice(0, 60)}" in ${name}`, scroll: 'scrolls down', back: 'goes back' }[action];
+    const what = { click: `clicks ${name}`, type: t?.sensitive ? `fills in ${name}` : `types "${text.slice(0, 80)}" in ${name}`, select: `chooses "${text.slice(0, 60)}" in ${name}`, scroll: 'scrolls down', back: 'goes back' }[action];
     this.step(s, slot.n, slot.url, what, at?.x, at?.y);
-    if (this.watched(s)) await slot.page.waitForTimeout(500).catch(() => {});
+    if (seen) await slot.page.waitForTimeout(500).catch(() => {});
   }
 
-  /** While the owner has the mouse, the AI waits. */
+  /**
+   * While the owner has the mouse, the AI waits (Stop ends the wait, closing the browser too). A page the AI gave to him
+   * itself is only its own again after his next message, so there it is told to stop instead.
+   */
   private async myTurn(s: Session, signal?: AbortSignal) {
     while (s.owner) {
       signal?.throwIfAborted();
+      if (s.owner.asked) throw new Error('The page is with the user now. Do nothing more in the browser: end your answer and wait for theirs');
+      const left = (this.o.ownerMs ?? OWNER_MS) - (Date.now() - s.owner.at);
+      if (left <= 0) {
+        this.takeOver(s.chatId, false);
+        return;
+      }
       await new Promise<void>((res) => {
         const go = () => {
           s.freed.delete(go);
@@ -721,10 +800,7 @@ export class WebBrowser {
           clearTimeout(timer);
           res();
         };
-        const timer = setTimeout(() => {
-          s.owner = undefined;
-          go();
-        }, 15 * 60_000);
+        const timer = setTimeout(go, left);
         s.freed.add(go);
         signal?.addEventListener('abort', go, { once: true });
       });
@@ -739,17 +815,21 @@ export class WebBrowser {
     s.lastUse = Date.now();
     if (on) {
       if (o.page !== undefined) s.front = o.page;
-      s.owner = { asked: !!o.asked || !!s.owner?.asked, ...((o.why ?? s.owner?.why) && { why: o.why ?? s.owner?.why }) };
-    } else {
+      const why = o.why ?? s.owner?.why;
+      s.owner = { asked: !!o.asked || !!s.owner?.asked, at: Date.now(), ...(why && { why }) };
+      this.hold(chatId, 30 * 60_000);
+    } else if (s.owner) {
       s.owner = undefined;
+      s.draft = [];
+      s.holdUntil = 0;
       for (const f of [...s.freed]) f();
     }
     return true;
   }
 
-  /** The user's next message: what was handed over is the AI's again. */
+  /** The user's next message: the page is the AI's again (also when he forgot to give it back). */
   backToAi(chatId: string) {
-    if (this.sessions.get(chatId)?.owner?.asked) this.takeOver(chatId, false);
+    if (this.sessions.get(chatId)?.owner) this.takeOver(chatId, false);
   }
 
   /** Gives the page to the owner (always in Chromium: only that one takes his mouse and keyboard). */
@@ -763,25 +843,31 @@ export class WebBrowser {
       Object.assign(slot, { engine: 'chromium' as const, guard: got.guard, page: got.page, url: got.state.url, title: got.state.title, targets: got.state.targets });
     }
     this.takeOver(chatId, true, { asked: true, why, page: n });
-    this.hold(chatId, 30 * 60_000);
+    this.step(s, n, slot.url, 'gives the page to you');
     return { host: hostName(slot.url), url: slot.url };
   }
 
-  /** A tab that opened by itself: while the owner has the mouse it is what he sees, until it closes. */
+  /** A tab that opened by itself: while the owner has the mouse it is what he sees, until it closes. Same guard as its page. */
   private newTab(s: Session, p: Page) {
     this.catchFiles(s, p);
     if (!s.owner) return;
     void p
-      .opener()
-      .then((from) => {
-        const slot = s.slots.find((x) => x.page === from);
-        if (!slot || !from) return;
+      .opener?.()
+      .then(async (from) => {
+        const slot = from && s.slots.find((x) => x.page === from);
+        if (!slot || p.isClosed()) return;
         watchHosts(p);
         (slot.under ??= []).push(from);
         slot.page = p;
         p.on('close', () => {
-          if (slot.page === p) slot.page = slot.under?.pop() ?? slot.page;
+          // The one below it that is still open.
+          if (slot.page !== p) return void (slot.under = slot.under?.filter((x) => x !== p));
+          let back = slot.under?.pop();
+          while (back?.isClosed()) back = slot.under?.pop();
+          if (back) slot.page = back;
         });
+        // A small "sign in with…" window: as large as the others, so it can be read and clicked.
+        await p.setViewportSize(VIEW);
       })
       .catch(() => {});
   }
@@ -790,33 +876,58 @@ export class WebBrowser {
   keepFiles(chatId: string, keep: (name: string, data: Buffer) => string) {
     this.session(chatId).keep = keep;
   }
-  private wanted = new WeakSet<Session>();
+  /** The files the AI's "download" is waiting for, also those that failed before it came to look. */
+  private wanted = new WeakMap<Session, Promise<SavedFile>[]>();
   private catchFiles(s: Session, p: Page) {
     p.on?.('download', (d) => {
       // Only a download somebody asked for: the owner with the mouse, or the AI's "download".
       if (!s.keep || (!s.owner && !this.wanted.has(s))) return void d.cancel().catch(() => {});
       const job = this.saveDownload(s, d, p).finally(() => s.downloads.delete(job));
+      // Nobody may be waiting for it (the owner clicked it): the step list says what went wrong.
+      job.catch(() => {});
       s.downloads.add(job);
+      this.wanted.get(s)?.push(job);
     });
   }
   private async saveDownload(s: Session, d: Download, p: Page) {
     const name = d.suggestedFilename().slice(0, 150) || 'download';
     const n = s.slots.find((x) => x.page === p)?.n ?? s.front ?? 0;
-    this.step(s, n, p.url(), `downloads ${name}…`);
-    const timer = setTimeout(() => void d.cancel().catch(() => {}), DOWNLOAD_MS);
+    const url = /^https?:/i.test(p.url()) ? p.url() : d.url();
+    const most = this.o.downloadBytes ?? DOWNLOAD_BYTES;
+    const big = (bytes: number) => `it is ${bytes ? `${Math.round(bytes / 1024 / 1024)} MB, ` : ''}more than ${Math.round(most / 1024 / 1024)} MB`;
+    this.step(s, n, url, `downloads ${name}…`);
+    let why = '';
+    const stop = (because: string) => {
+      why ||= because;
+      void d.cancel().catch(() => {});
+    };
+    const timer = setTimeout(() => stop(`it took longer than ${DOWNLOAD_MS / 60_000} minutes`), DOWNLOAD_MS);
+    // The site need not say how big it is: a file that grows past the limit is stopped, not only refused at the end.
+    const dir = this.chromium.downloads;
+    const size = setInterval(() => {
+      try {
+        if (dir && readdirSync(dir).some((f) => statSync(join(dir, f)).size > most)) stop(big(0));
+      } catch {
+        /* a file that is gone already */
+      }
+    }, 500);
     try {
-      const at = await d.path();
+      const at = await d.path().catch((e: Error) => {
+        throw new Error(why || e.message);
+      });
       const bytes = statSync(at).size;
-      if (bytes > DOWNLOAD_BYTES) throw new Error(`it is ${Math.round(bytes / 1024 / 1024)} MB, more than ${DOWNLOAD_BYTES / 1024 / 1024} MB`);
+      if (bytes > most) throw new Error(big(bytes));
       const f = { name, path: s.keep!(name, readFileSync(at)), bytes };
       s.files.push(f);
-      this.step(s, n, p.url(), `saved ${name} in the chat files`);
+      this.step(s, n, url, `saved ${name} in the chat files`);
       return f;
     } catch (e) {
-      this.step(s, n, p.url(), `could not download ${name}: ${(e as Error).message.split('\n')[0].slice(0, 80)}`);
-      throw new Error(`Could not download ${name}: ${(e as Error).message.split('\n')[0].slice(0, 160)}`);
+      const said = String(redact((e as Error).message.split('\n')[0].slice(0, 160), s.secrets));
+      this.step(s, n, url, `could not download ${name}: ${said}`);
+      throw new Error(`Could not download ${name}: ${said}`);
     } finally {
       clearTimeout(timer);
+      clearInterval(size);
       void d.delete().catch(() => {});
     }
   }
@@ -824,6 +935,8 @@ export class WebBrowser {
   takeFiles(chatId: string): SavedFile[] {
     return this.sessions.get(chatId)?.files.splice(0) ?? [];
   }
+  /** Files that are still coming in. */
+  coming = (chatId: string) => this.sessions.get(chatId)?.downloads.size ?? 0;
 
   /** Clicks something that gives a file, and waits for that file. */
   async download(chatId: string, n: number, targetN: number | undefined, o: { signal?: AbortSignal } = {}): Promise<{ page: PageResult; file?: SavedFile }> {
@@ -832,25 +945,59 @@ export class WebBrowser {
     const slot = s.slots.find((x) => x.n === n);
     if (!slot) throw new Error(`There is no page ${n} open — open it with open_pages first`);
     if (!s.keep) throw new Error('Downloads cannot be saved here');
-    this.wanted.add(s);
+    const mine: Promise<SavedFile>[] = [];
+    this.wanted.set(s, mine);
+    let quit = () => {};
     try {
       const page = await this.use(chatId, n, 'click', targetN, '', o);
-      for (let i = 0; i < 16 && !s.downloads.size && !s.files.length; i++) await slot.page.waitForTimeout(500).catch(() => {});
-      const abort = new Promise<never>((_, no) => o.signal?.addEventListener('abort', () => no(new Error('Stopped')), { once: true }));
-      if (s.downloads.size) await Promise.race([Promise.all([...s.downloads]), abort]);
-      const file = s.files.pop();
-      return { page, ...(file && { file }) };
+      for (let i = 0; i < 16 && !mine.length; i++) {
+        o.signal?.throwIfAborted();
+        await slot.page.waitForTimeout(500).catch(() => {});
+      }
+      let f: SavedFile | undefined;
+      if (mine.length) {
+        const abort = new Promise<never>((_, no) => {
+          quit = () => no(new Error('Stopped'));
+          o.signal?.addEventListener('abort', quit, { once: true });
+        });
+        [f] = await Promise.race([Promise.all(mine), abort]);
+      }
+      const i = f ? s.files.indexOf(f) : -1;
+      if (i >= 0) s.files.splice(i, 1);
+      return { page, ...(f && { file: f }) };
     } finally {
+      o.signal?.removeEventListener('abort', quit);
       this.wanted.delete(s);
     }
   }
 
+  /** The live pictures of one page, until nobody asks for them any more. */
   private async startWatch(s: Session, page: Page): Promise<Watch> {
-    const w: Watch = { page, no: Date.now(), stop: () => {} };
+    let cdp: import('playwright-core').CDPSession | undefined;
+    let over = false;
+    const end = () => {
+      void cdp?.send('Page.stopScreencast').catch(() => {});
+      void cdp?.detach().catch(() => {});
+      cdp = undefined;
+    };
+    const most = this.o.lookMs ?? LOOK_MS;
+    const timer = setInterval(() => Date.now() - s.seen > most && w.stop(), Math.min(2000, most));
+    timer.unref?.();
+    const w: Watch = {
+      page,
+      no: Date.now(),
+      stop: () => {
+        over = true;
+        clearInterval(timer);
+        if (s.watch === w) s.watch = undefined;
+        end();
+      },
+    };
     s.watch = w;
+    page.once?.('close', w.stop);
     const put = async (data: Buffer) => {
       // The same rule as for the saved screenshots; the owner typing his own password sees his own page.
-      if (!s.owner && (await this.showsSecret(s, page))) return;
+      if (over || (!s.owner && (await this.showsSecret(s, page)))) return;
       w.frame = data;
       w.no++;
     };
@@ -859,42 +1006,41 @@ export class WebBrowser {
       if (b) await put(b);
     };
     try {
-      const cdp = await page.context().newCDPSession(page);
+      cdp = await page.context().newCDPSession(page);
       cdp.on('Page.screencastFrame', (f: { data: string; sessionId: number }) => {
-        void cdp.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => {});
+        void cdp?.send('Page.screencastFrameAck', { sessionId: f.sessionId }).catch(() => {});
         void put(Buffer.from(f.data, 'base64')).catch(() => {});
       });
       await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 55, maxWidth: VIEW.width, maxHeight: VIEW.height });
-      w.stop = () => {
-        if (s.watch === w) s.watch = undefined;
-        void cdp.send('Page.stopScreencast').catch(() => {});
-        void cdp.detach().catch(() => {});
-      };
       await w.poke();
       w.poke = undefined;
     } catch {
-      w.stop = () => {
-        if (s.watch === w) s.watch = undefined;
-      };
+      /* an engine without live pictures: one per question */
     }
+    // Stopped while it was starting.
+    if (over) end();
     return w;
   }
 
-  /** What the owner's page shows now; waits a moment for a newer picture than the one it has. */
-  async look(chatId: string, o: { page?: number; after?: number; waitMs?: number } = {}) {
+  /** What the owner's page shows now; waits a moment for something newer than what it has (after: the picture, step: the last step). */
+  async look(chatId: string, o: { page?: number; after?: number; step?: number; waitMs?: number } = {}) {
     const s = this.sessions.get(chatId);
     if (!s) return undefined;
     s.seen = Date.now();
     this.tick();
-    const slot = s.slots.find((x) => x.n === o.page) ?? s.slots.find((x) => x.n === s.front) ?? s.slots.at(-1);
+    const end = Date.now() + (o.waitMs ?? 1000);
+    const had = s.owner;
+    const pick = () => s.slots.find((x) => x.n === o.page) ?? s.slots.find((x) => x.n === s.front) ?? s.slots.at(-1);
+    const nap = () => new Promise((r) => setTimeout(r, 60));
+    while (!pick() && Date.now() < end) await nap();
+    const slot = pick();
     let w = s.watch;
     if (slot && !slot.page.isClosed() && w?.page !== slot.page) {
       w?.stop();
       w = await this.startWatch(s, slot.page);
     }
-    const end = Date.now() + (o.waitMs ?? 1000);
     if (w?.poke) await w.poke();
-    while (w && w.no <= (o.after ?? 0) && Date.now() < end) await new Promise((r) => setTimeout(r, 60));
+    while (w && w.no <= (o.after ?? 0) && (s.steps.at(-1)?.at ?? 0) <= (o.step ?? Infinity) && s.owner === had && slot?.page === w.page && Date.now() < end) await nap();
     return {
       pages: s.slots.map((x) => ({ n: x.n, host: hostName(x.page.isClosed() ? x.url : x.page.url()), title: x.title })),
       ...(slot && { page: slot.n, url: slot.page.isClosed() ? slot.url : String(redact(slot.page.url(), s.secrets)) }),
@@ -906,41 +1052,66 @@ export class WebBrowser {
     };
   }
 
-  /** The owner's own mouse and keyboard. What he types into a password field is kept out of everything the AI gets. */
+  /** The owner's own mouse and keyboard. What he types in a secret field is kept out of everything the AI gets. */
   async input(chatId: string, n: number, list: readonly WebInput[]) {
     const s = this.sessions.get(chatId);
     const slot = s?.slots.find((x) => x.n === n);
     if (!s || !slot || slot.page.isClosed()) throw Object.assign(new Error('This page is not open any more'), { statusCode: 404 });
-    if (!s.owner) throw Object.assign(new Error('Take over first'), { statusCode: 409 });
-    s.lastUse = Date.now();
+    if (slot.engine !== 'chromium') throw Object.assign(new Error('This page cannot be taken over'), { statusCode: 409 });
     this.hold(chatId, 30 * 60_000);
     for (const e of list) {
+      // Given back halfway: the rest is not typed any more.
+      if (!s.owner) throw Object.assign(new Error('Take over first'), { statusCode: 409 });
+      s.lastUse = s.owner.at = Date.now();
       const page = slot.page;
-      const at = 'x' in e ? { x: Math.min(1, Math.max(0, e.x)) * VIEW.width, y: Math.min(1, Math.max(0, e.y)) * VIEW.height } : undefined;
-      if (e.k === 'click') await page.mouse.click(at!.x, at!.y, { clickCount: e.double ? 2 : 1 });
-      else if (e.k === 'wheel') {
-        await page.mouse.move(at!.x, at!.y);
-        await page.mouse.wheel(0, Math.max(-2000, Math.min(2000, e.dy)));
-      } else if (e.k === 'back') await page.goBack({ timeout: this.navMs, waitUntil: 'domcontentloaded' }).catch(() => {});
-      else {
-        // Before Enter (the page may go on) and after typing: the password as it stands in the field.
-        await this.learnSecret(s, page);
-        if (e.k === 'text') await page.keyboard.insertText(e.text.slice(0, 2000));
-        else await page.keyboard.press(e.key);
-        await this.learnSecret(s, page);
+      try {
+        await this.oneInput(s, page, e);
+      } catch {
+        // A window that closed on this very click did what it had to do. Never the browser's own words: they can hold what was typed.
+        if (!page.isClosed()) throw Object.assign(new Error('The website did not take that. Try again'), { statusCode: 502 });
       }
     }
   }
-  private async learnSecret(s: Session, page: Page) {
-    for (const f of page.frames()) {
-      const got = (await f.evaluate("Array.from(document.querySelectorAll('input')).filter((e) => e.type === 'password' || /password|one-time-code/.test(e.autocomplete || '')).map((e) => e.value)").catch(() => [])) as string[];
-      for (const v of got) {
-        if (v.length < 4 || s.secrets.includes(v)) continue;
-        // Typed letter by letter: the longer one takes the place of its beginning.
-        s.secrets = s.secrets.filter((x) => !(v.startsWith(x) && v.length === x.length + 1));
-        s.secrets.push(v);
+  private async oneInput(s: Session, page: Page, e: WebInput) {
+    const v = viewOf(page);
+    const at = 'x' in e ? { x: Math.min(1, Math.max(0, e.x)) * v.width, y: Math.min(1, Math.max(0, e.y)) * v.height } : { x: 0, y: 0 };
+    if (e.k === 'click') {
+      await this.learnSecrets(s, page);
+      s.draft = [];
+      await page.mouse.click(at.x, at.y, { clickCount: e.double ? 2 : 1 });
+    } else if (e.k === 'wheel') {
+      await page.mouse.move(at.x, at.y);
+      await page.mouse.wheel(0, Math.max(-2000, Math.min(2000, e.dy)));
+    } else if (e.k === 'back') await page.goBack({ timeout: this.navMs, waitUntil: 'domcontentloaded' }).catch(() => {});
+    else {
+      // Known before it is typed: a page may go on by itself at the last digit of a code.
+      const text = e.k === 'text' ? e.text.slice(0, 2000) : '';
+      s.typed = true;
+      await this.learnSecrets(s, page, text);
+      if (e.k === 'text') await page.keyboard.insertText(text);
+      else {
+        // Sent or left: what stands there now stays a secret, whatever is typed after it.
+        if (/^(?:Enter|Tab|Shift\+Tab)$/.test(e.key)) s.draft = [];
+        await page.keyboard.press(e.key);
       }
+      await this.learnSecrets(s, page);
     }
+  }
+  private async learnSecrets(s: Session, page: Page, coming = '') {
+    const late = new Promise<undefined>((r) => setTimeout(() => r(undefined), 1500).unref?.());
+    await Promise.all(
+      page.frames().map(async (f) => {
+        const got = (await Promise.race([f.evaluate(SECRETS_JS).catch(() => undefined), late])) as { values: string[]; next?: [string, string] } | undefined;
+        for (const v of got?.values ?? []) this.learn(s, v);
+        if (coming && got?.next) this.learn(s, got.next[0] + coming + got.next[1]);
+      }),
+    );
+  }
+  private learn(s: Session, v: string) {
+    if (v.trim().length < 2 || s.secrets.includes(v)) return;
+    const half = s.draft.filter((x) => v.startsWith(x));
+    s.secrets = [...s.secrets.filter((x) => !half.includes(x)), v];
+    s.draft = [...s.draft.filter((x) => !half.includes(x)), v];
   }
 
   /** Which page a number points to, for labels ("Clicking "Pricing" on example.com"). */
@@ -991,16 +1162,21 @@ export class WebBrowser {
   /** Is a password readable on the page right now (a "show password" eye, or the page repeats it)? Then no picture of it. */
   private async showsSecret(s: Session, page: Page): Promise<boolean> {
     if (!s.secrets.length) return false;
-    const seen = (await page
-      .evaluate("Array.from(document.querySelectorAll('input, textarea')).filter((e) => e.type !== 'password').map((e) => e.value).join('\\n') + '\\n' + (document.body ? document.body.innerText : '')")
-      .catch(() => undefined)) as string | undefined;
-    return seen === undefined || s.secrets.some((x) => seen.includes(x));
+    for (const f of page.frames()) {
+      const seen = (await f.evaluate(READABLE_JS).catch(() => undefined)) as string | undefined;
+      // A frame that is gone meanwhile shows nothing; the page itself must be readable.
+      if (seen === undefined ? f === page.mainFrame() : redact(seen, s.secrets) !== seen) return true;
+    }
+    return false;
   }
 
   private async shot(s: Session, page: Page): Promise<Buffer | undefined> {
-    if (this.o.shots === false || (await this.showsSecret(s, page))) return undefined;
-    return page.screenshot({ type: 'jpeg', quality: 50, timeout: 8000 }).catch(() => undefined);
+    if (this.o.shots === false || s.owner || (await this.showsSecret(s, page))) return undefined;
+    return page.screenshot({ type: 'jpeg', quality: 50, timeout: 8000, ...this.hideTyped(s, page) }).catch(() => undefined);
   }
+
+  /** R295: the fields the owner filled in himself are covered on every picture that is kept or shown to a model. */
+  private hideTyped = (s: Session, page: Page) => (s.typed ? { mask: page.frames().map((f) => f.locator('[data-hm-typed]')), maskColor: '#444444' } : {});
 
   /** Opens one page in one engine. Throws on an engine failure; a page that is bad in itself comes back with notes. */
   private async openIn(s: Session, url: string, name: EngineName, signal?: AbortSignal, local?: string): Promise<{ page: Page; state: PageState; status?: number; notes: string[]; guard: Guard }> {
@@ -1059,7 +1235,8 @@ export class WebBrowser {
           continue;
         }
         const n = s.next++;
-        s.front = n;
+        // The owner keeps the page he works on in front of him.
+        if (!s.owner) s.front = n;
         this.step(s, n, got.state.url, `opened ${got.state.title || hostName(got.state.url)}`);
         s.slots.push({ n, guard: got.guard, ...(pre.local && { local: pre.local }), engine: name, page: got.page, url: got.state.url, title: got.state.title, targets: got.state.targets });
         while (s.slots.length > MAX_SLOTS) void s.slots.shift()!.page.close().catch(() => {});
@@ -1140,6 +1317,12 @@ export class WebBrowser {
         const p = await Promise.race([popup, page.waitForTimeout(500).then(() => undefined, () => undefined)]);
         if (p) {
           await p.waitForLoadState('domcontentloaded', { timeout: this.navMs }).catch(() => {});
+          // R295: a tab that only gave a file, or never became a page: this page stays.
+          for (let i = 0; i < 6 && !p.isClosed() && !/^https?:/i.test(p.url()); i++) await page.waitForTimeout(250).catch(() => {});
+          if (p.isClosed() || !/^https?:/i.test(p.url())) {
+            void p.close().catch(() => {});
+            return `pressed "${t!.label}"`;
+          }
           slot.page = p;
           watchHosts(p);
           return `pressed "${t!.label}" (it opened a new tab)`;
@@ -1179,8 +1362,9 @@ export class WebBrowser {
     const notes: string[] = [];
     const mark = slot.guard.mark();
     let did: string;
-    s.front = n;
+    if (!s.owner) s.front = n;
     await this.pointAt(s, slot, action, t, text);
+    await this.myTurn(s, o.signal);
     try {
       did = await this.act(slot, action, t, text);
     } catch (e) {
@@ -1195,12 +1379,14 @@ export class WebBrowser {
       notes.push(`Obscura could not ${action} (${why}): done in Chromium`);
       did = await this.act(slot, action, again, text);
     }
-    return this.after(s, slot, did, notes, mark);
+    return this.after(s, slot, did, notes, mark, o.signal);
   }
 
   /** The page after a step: read again, checked, and remembered. */
-  private async after(s: Session, slot: Slot, did: string, notes: string[], mark: number): Promise<PageResult> {
+  private async after(s: Session, slot: Slot, did: string, notes: string[], mark: number, signal?: AbortSignal): Promise<PageResult> {
     await this.settle(slot.page);
+    // R295: the owner took the mouse meanwhile: the page is read when he gives it back.
+    await this.myTurn(s, signal);
     const state = await this.read(s, slot.page);
     if (!/^https?:/i.test(state.url)) {
       await slot.page.goBack().catch(() => {});
@@ -1239,13 +1425,13 @@ export class WebBrowser {
    * presses log in. The password never comes back: it is taken out of everything read from this session, and the origin
    * is checked again right before it is filled.
    */
-  async login(chatId: string, n: number, cred: Login, origin: string): Promise<PageResult> {
+  async login(chatId: string, n: number, cred: Login, origin: string, signal?: AbortSignal): Promise<PageResult> {
     const s = this.session(chatId);
-    await this.myTurn(s);
-    s.front = n;
-    this.step(s, n, '', 'fills in your login');
+    await this.myTurn(s, signal);
     const slot = s.slots.find((x) => x.n === n);
     if (!slot) throw new Error(`There is no page ${n} open — open it with open_pages first`);
+    s.front = n;
+    this.step(s, n, slot.url, 'fills in your login');
     const ms = this.o.actionMs ?? 10_000;
     const mark = slot.guard.mark();
     const same = () => {
@@ -1277,7 +1463,7 @@ export class WebBrowser {
             throw e;
           });
         }
-        if (!f.password) return await this.after(s, slot, 'filled in the name, but no password field came after it', [], mark);
+        if (!f.password) return await this.after(s, slot, 'filled in the name, but no password field came after it', [], mark, signal);
       } else if (f.user) await mine('user').fill(cred.username, { timeout: ms });
       f = await find();
       same();
@@ -1287,24 +1473,25 @@ export class WebBrowser {
       throw new Error(String(redact((e as Error).message.split('\n')[0].slice(0, 300), s.secrets)));
     }
     await slot.page.waitForTimeout(800);
-    let r = await this.after(s, slot, 'filled in the login and pressed log in', [], mark);
+    let r = await this.after(s, slot, 'filled in the login and pressed log in', [], mark, signal);
     const code = r.targets.find((t) => t.sensitive === 'code');
     if (code && cred.totp && this.loginOrigin(chatId, n).origin === origin) {
       await slot.page.locator(`[data-hm-n="${code.n}"]`).first().fill(cred.totp, { timeout: ms });
       await slot.page.locator(`[data-hm-n="${code.n}"]`).first().press('Enter', { timeout: ms });
       await slot.page.waitForTimeout(800);
-      r = await this.after(s, slot, 'filled in the login and the one-time code', [], mark);
+      r = await this.after(s, slot, 'filled in the login and the one-time code', [], mark, signal);
     } else if (code) r.notes.push('the site asks for a one-time code: ask the user for it, then use_page type it');
     if (r.targets.some((t) => t.sensitive === 'password')) r.notes.push('the login form is still there: probably not logged in (wrong name or password?) — read the page and do not keep trying');
     return r;
   }
 
-  async screenshot(chatId: string, n: number, full = false): Promise<{ data: Buffer; host: string; engine: EngineName }> {
+  async screenshot(chatId: string, n: number, full = false, signal?: AbortSignal): Promise<{ data: Buffer; host: string; engine: EngineName }> {
     const s = this.sessions.get(chatId);
+    if (s) await this.myTurn(s, signal);
     const slot = s?.slots.find((x) => x.n === n);
     if (!s || !slot) throw new Error(`There is no page ${n} open — open it with open_pages first`);
     if (await this.showsSecret(s, slot.page)) throw new Error('No screenshot: a password is readable on this page right now');
-    const data = await slot.page.screenshot({ type: 'jpeg', quality: 70, fullPage: full, timeout: 15_000 });
+    const data = await slot.page.screenshot({ type: 'jpeg', quality: 70, fullPage: full, timeout: 15_000, ...this.hideTyped(s, slot.page) });
     return { data, host: hostName(slot.url), engine: slot.engine };
   }
 }

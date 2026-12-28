@@ -32,11 +32,10 @@ const KEYS = new Set(['Enter', 'Tab', 'Escape', 'Delete', 'ArrowUp', 'ArrowDown'
 
 /** The browser of these events, when there is something to see: while the answer runs, or when the page is the user's. */
 export function webOf(events: readonly ChatEvent[], live: boolean, newest: boolean) {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i];
-    if (e.type === 'web') return live || (newest && e.yours) ? e : undefined;
-  }
-  return undefined;
+  const all = events.filter((e) => e.type === 'web');
+  // Handed over once in this answer: it stays the user's until they write back, whatever the AI tried after it.
+  const e = all.find((x) => x.yours) ?? all.at(-1);
+  return e && (live || (newest && e.yours)) ? e : undefined;
 }
 
 export function WebLive({ events, live, newest }: { events: readonly ChatEvent[]; live: boolean; newest: boolean }) {
@@ -85,12 +84,13 @@ export function WebPlayer({ chat, yours, onClose }: { chat: string; yours: boole
     let timer = 0;
     let after = 0;
     let misses = 0;
+    let step = 0;
     const next = async () => {
       let wait = 60;
       if (document.hidden) wait = 1000;
       else
         try {
-          const r = await api<Look>(`${base}?after=${after}${page ? `&page=${page}` : ''}`, { quiet: true });
+          const r = await api<Look>(`${base}?after=${after}&step=${step}${page ? `&page=${page}` : ''}`, { quiet: true });
           if (over) return;
           misses = 0;
           setGone(false);
@@ -98,12 +98,18 @@ export function WebPlayer({ chat, yours, onClose }: { chat: string; yours: boole
             after = r.no;
             setFrame(`data:image/jpeg;base64,${r.frame}`);
           }
+          step = r.steps.at(-1)?.at ?? step;
           setLook(r);
         } catch {
           if (over) return;
           // It is still starting, or closed after a while without use.
-          wait = Math.min(5000, 700 * ++misses);
-          if (misses > 4) setGone(true);
+          wait = Math.min(15_000, 700 * ++misses);
+          if (misses > 4) {
+            setGone(true);
+            setFrame('');
+            setLook(undefined);
+            after = 0;
+          }
         }
       timer = window.setTimeout(() => void next(), wait);
     };
@@ -152,6 +158,20 @@ export function WebPlayer({ chat, yours, onClose }: { chat: string; yours: boole
     const b = e.currentTarget.getBoundingClientRect();
     return { x: (e.clientX - b.left) / b.width, y: (e.clientY - b.top) / b.height };
   };
+  // The wheel turns the website, not the chat around it.
+  const view = useRef<HTMLDivElement>(null);
+  const roll = useRef<(e: WheelEvent) => void>(() => {});
+  roll.current = (e) => {
+    if (!mine || !(e.target instanceof HTMLImageElement)) return;
+    e.preventDefault();
+    send({ k: 'wheel', ...spot({ clientX: e.clientX, clientY: e.clientY, currentTarget: e.target }), dy: e.deltaY });
+  };
+  useEffect(() => {
+    const el = view.current;
+    const on = (e: WheelEvent) => roll.current(e);
+    el?.addEventListener('wheel', on, { passive: false });
+    return () => el?.removeEventListener('wheel', on);
+  }, []);
   const click = (e: MouseEvent) => {
     if (!mine) return;
     send({ k: 'click', ...spot(e) });
@@ -163,7 +183,10 @@ export function WebPlayer({ chat, yours, onClose }: { chat: string; yours: boole
     e.preventDefault();
     send({ k: 'key', key: name });
   };
-  const typed = (v: string) => {
+  const typed = (v: string, how: string | undefined) => {
+    // Only what is really typed or pasted: a password manager that fills in this field must never send its password to the website.
+    if (!how?.startsWith('insert') && !how?.startsWith('delete')) return void (field.current && (field.current.value = HOLD));
+    if (how === 'insertReplacementText') return void (field.current && (field.current.value = HOLD));
     const text = v.replaceAll(HOLD, '');
     if (text) send({ k: 'text', text });
     else if (!v.includes(HOLD)) send({ k: 'key', key: 'Backspace' });
@@ -186,7 +209,8 @@ export function WebPlayer({ chat, yours, onClose }: { chat: string; yours: boole
         <span className="min-w-0 flex-1 basis-32 truncate text-sm text-slate-200" title={look?.url}>
           🌐 {host ?? 'Web browser'}
         </span>
-        {look?.canTake && !yours && (
+        {/* A page that was handed over goes back with the button under the question. */}
+        {look?.canTake && !(yours && mine) && (
           <button className={BTN} onClick={() => void control(!mine)} data-testid="web-take">
             {mine ? 'Give it back' : '🖱 Take over'}
           </button>
@@ -212,14 +236,14 @@ export function WebPlayer({ chat, yours, onClose }: { chat: string; yours: boole
       {(look?.pages.length ?? 0) > 1 && (
         <div className="flex gap-1.5 overflow-x-auto" role="group" aria-label="Open pages">
           {look!.pages.map((p) => (
-            <button key={p.n} className={`min-h-9 shrink-0 rounded border px-2 text-xs ${p.n === look!.page ? 'border-indigo-400 text-indigo-100' : 'border-[#30363d] text-slate-300 hover:bg-[#21262d]'}`} title={p.title} onClick={() => setPage(p.n === page ? undefined : p.n)}>
+            <button key={p.n} className={`min-h-11 shrink-0 rounded border px-3 text-xs ${p.n === look!.page ? 'border-indigo-400 text-indigo-100' : 'border-[#30363d] text-slate-300 hover:bg-[#21262d]'}`} title={p.title} onClick={() => setPage(p.n === page ? undefined : p.n)}>
               {p.n}. {p.host}
               {p.n === page ? ' 📌' : ''}
             </button>
           ))}
         </div>
       )}
-      <div className="relative overflow-auto rounded-md border border-[#30363d] bg-black">
+      <div ref={view} className="relative overflow-auto rounded-md border border-[#30363d] bg-black">
         <div className={`relative ${big ? 'w-[1280px] max-w-none' : 'w-full'}`}>
           {frame ? (
             <img
@@ -228,7 +252,6 @@ export function WebPlayer({ chat, yours, onClose }: { chat: string; yours: boole
               draggable={false}
               className={`block aspect-[1280/800] w-full select-none ${mine ? 'cursor-pointer' : ''}`}
               onClick={click}
-              onWheel={(e) => mine && send({ k: 'wheel', ...spot(e), dy: e.deltaY })}
             />
           ) : (
             <div className="flex aspect-[1280/800] w-full items-center justify-center p-3 text-center text-sm text-slate-400">{gone ? 'The browser of this chat is closed.' : 'Opening the website…'}</div>
@@ -244,7 +267,7 @@ export function WebPlayer({ chat, yours, onClose }: { chat: string; yours: boole
       {mine && (
         <div className="flex flex-wrap gap-1.5">
           {/* What the keyboard goes into: a password field, so that nothing typed is shown or suggested here. */}
-          <input ref={field} type="password" autoComplete="one-time-code" defaultValue={HOLD} aria-label="Type in the website" className="min-h-11 w-28 min-w-0 flex-1 rounded-md border border-[#30363d] bg-[#0d1117] px-3 text-sm text-transparent caret-amber-300 focus:border-amber-300" onKeyDown={key} onInput={(e) => typed(e.currentTarget.value)} />
+          <input ref={field} type="password" autoComplete="one-time-code" defaultValue={HOLD} aria-label="Type in the website" className="min-h-11 w-28 min-w-0 flex-1 rounded-md border border-[#30363d] bg-[#0d1117] px-3 text-base text-transparent caret-amber-300 focus:border-amber-300" onKeyDown={key} onFocus={(e) => e.currentTarget.setSelectionRange(1, 1)} onInput={(e) => typed(e.currentTarget.value, (e.nativeEvent as InputEvent).inputType)} />
           <button className={BTN} onClick={() => send({ k: 'key', key: 'Enter' })}>
             Enter
           </button>

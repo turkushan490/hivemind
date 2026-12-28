@@ -391,6 +391,7 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
                 <TurnView
                   own
                   events={turnOf(m)}
+                  newest={!busy && m.id === lastId}
                   onAnswer={busy || m.id !== lastId ? undefined : (t) => void send(t)}
                   onRetry={!busy && m.id === lastId && lastUser && !chat?.guest ? retry : undefined}
                   onContinue={!busy && m.id === lastId && !chat?.guest && unfinished(m) ? () => void send('Go on where you stopped.') : undefined}

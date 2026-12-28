@@ -15,7 +15,7 @@
 import { personHere } from './personFirst.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { knownLines, readFact, saveFact } from './chatMemory.js';
-import { aboutOneResult, looksSecret, ONE_OFF_RULE } from './memoryCatch.js';
+import { aboutOneResult, looksSecret, ONE_OFF_RULE, saysNoFact } from './memoryCatch.js';
 import { grounded } from './memoryExtract.js';
 import * as memFiles from './memoryFiles.js';
 import { madeNames, setArchived } from './hivebotChats.js';
@@ -141,7 +141,7 @@ export function parseNightLines(text: string, source: string, characters: Set<st
     const m = /^\s*(?:[-*•]|\d+[.)])?\s*\**(SHARED|OWN\s+([A-Za-z][A-Za-z0-9-]{0,29}))\**\s*[:\-–]\s*(.+)$/i.exec(raw);
     if (!m) continue;
     const line = m[3].replace(/\s+/g, ' ').trim().replace(/^["“]|["”]$/g, '');
-    if (line.length < 6 || line.length > 240 || /^none\b/i.test(line) || looksSecret(line) || line.includes('[PIN]') || !grounded(line, source) || aboutOneResult(line)) continue;
+    if (line.length < 6 || line.length > 240 || /^none\b/i.test(line) || looksSecret(line) || saysNoFact(line) || line.includes('[PIN]') || !grounded(line, source) || aboutOneResult(line)) continue;
     if (!m[2]) {
       out.shared.push(line);
       continue;

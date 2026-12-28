@@ -130,9 +130,11 @@ export function kindsIn(facts: string): Map<string, number> {
   const text = same(facts);
   for (const [thing, total] of countsIn(facts)) {
     const kinds = new Map<string, number>();
+    // "Deck boards: 11" next to "11 boards" is the total again, not a kind.
+    const set = (k: string, v: number) => v < total && kinds.set(as[k] ?? k, v);
     const n = `(\\d{1,2}|${NUMBER_WORDS.join('|')})`;
-    for (const m of text.matchAll(new RegExp(`(?<![\\d.,:x×-])\\b${n} (?:\\w+ )??(top|deck|upper|bottom|base|lower|cross|crossed|middle|transverse|side|back|front|seat|long|short|inner|outer)[ -]${thing}s?\\b`, 'g'))) kinds.set(as[m[2]] ?? m[2], num1(m[1]));
-    for (const m of text.matchAll(new RegExp(`\\b(top|deck|upper|bottom|base|lower|cross|crossed|middle|transverse|side|back|front|seat|long|short|inner|outer)[ -]${thing}s?[^\\n:\\d]{0,20}: ?${n}\\b(?! ?(?:mm|cm|kg|[.,x×]))`, 'g'))) kinds.set(as[m[1]] ?? m[1], num1(m[2]));
+    for (const m of text.matchAll(new RegExp(`(?<![\\d.,:x×-])\\b${n} (?:\\w+ )??(top|deck|upper|bottom|base|lower|cross|crossed|middle|transverse|side|back|front|seat|long|short|inner|outer)[ -]${thing}s?\\b`, 'g'))) set(m[2], num1(m[1]));
+    for (const m of text.matchAll(new RegExp(`\\b(top|deck|upper|bottom|base|lower|cross|crossed|middle|transverse|side|back|front|seat|long|short|inner|outer)[ -]${thing}s?[^\\n:\\d]{0,20}: ?${n}\\b(?! ?(?:mm|cm|kg|[.,x×]))`, 'g'))) set(m[1], num1(m[2]));
     if (kinds.size > 1 && sum([...kinds.values()]) === total) for (const [k, v] of kinds) out.set(`${k} ${thing}`, v);
   }
   return out;
@@ -181,15 +183,22 @@ export function readSheet(raw: string, facts: string, plan: readonly LayerRow[] 
   // One layer in the wrong place or turned the wrong way: when a swap or a quarter turn makes everything rest and fit, that is it.
   const other = (n: number, from: number, to: number) => (Math.abs(n - from) < from * 0.02 ? to : n);
   const turned = (l: SheetLayer): SheetLayer => ({ ...l, x: other(l.y, j.y, j.x), y: other(l.x, j.x, j.y), along_x: l.along_y, along_y: l.along_x, at_height: -1 });
-  const moves: SheetLayer[][] = [];
-  kinds.forEach((l, a) => {
-    if (l.x !== l.y) moves.push(kinds.map((k, n) => (n === a ? turned(k) : k)));
-    for (let b = a + 1; b < kinds.length; b++) moves.push(kinds.map((k, n) => ({ ...(n === a ? kinds[b] : n === b ? kinds[a] : k), at_height: -1 })));
-  });
-  for (const m of moves) {
-    const next = measure(size, m, facts);
-    if (next.sheet && !next.faults.length) return next;
+  let now = first;
+  let at = [...kinds];
+  for (let turn = 0; turn < 3 && now.faults.length; turn++) {
+    const moves: SheetLayer[][] = [];
+    at.forEach((l, a) => {
+      if (l.x !== l.y) moves.push(at.map((k, n) => (n === a ? turned(k) : k)));
+      for (let b = a + 1; b < at.length; b++) moves.push(at.map((k, n) => ({ ...(n === a ? at[b] : n === b ? at[a] : k), at_height: -1 })));
+    });
+    const tries = moves.map((m) => ({ m, got: measure(size, m, facts) })).filter((t) => t.got.sheet);
+    const best = tries.sort((a, b) => a.got.faults.length - b.got.faults.length)[0];
+    if (!best || best.got.faults.length >= now.faults.length) break;
+    at = best.m;
+    now = best.got;
   }
+  // Only a whole repair counts: half of one would hide from the AI what it did wrong.
+  if (now.sheet && !now.faults.length) return now;
   return first;
 }
 
@@ -200,19 +209,28 @@ const drawnIn = (facts: string) => [...new Set(facts.split('\n').filter((l) => /
  * "Gaps on top: 40–43 mm": the widths of that row are the ones from the drawing that leave this gap, wide and narrow in
  * turn, when only one pair does. Five boards of 100 mm left 75 mm.
  */
-export function fitGap(s: SizeSheet, facts: string): SizeSheet {
+function gapRow(s: { layers: SheetLayer[] }, facts: string): { lo: number; hi: number; said: string; row: SheetLayer } | undefined {
   const line = facts.split('\n').map((l) => ({ l, m: /\b(?:gaps?|spac(?:e|es|ing)|openings?)\b[^\d]{0,60}(\d+(?:\.\d+)?)(?:\s*(?:mm)?\s*(?:-|–|to|and|\/)\s*(\d+(?:\.\d+)?))?\s*mm/i.exec(l) })).filter((x) => x.m && /\b(?:top|deck|boards?|planks?|slats?)\b/i.test(x.l)).sort((a, b) => Number(!!b.m![2]) - Number(!!a.m![2]))[0];
-  if (!line) return s;
-  const lo = Number(line.m![1]) * 0.97;
-  const hi = Number(line.m![2] ?? line.m![1]) * 1.03;
+  if (!line) return undefined;
   const rows = s.layers.filter((l) => (l.along_x === 1) !== (l.along_y === 1) && l.along_x * l.along_y >= 3);
   const row = rows.find((l) => /\b(?:top|deck)\b/i.test(l.name)) ?? rows.sort((a, b) => b.along_x * b.along_y - a.along_x * a.along_y)[0];
-  if (!row) return s;
+  return row && { lo: Number(line.m![1]) * 0.97, hi: Number(line.m![2] ?? line.m![1]) * 1.03, said: line.l.trim().slice(0, 100), row };
+}
+const rowGap = (s: { x: number; y: number }, l: SheetLayer, w?: number[]) => {
+  const n = l.along_x * l.along_y;
+  const widths = w ?? (l.widths.length === n ? l.widths : Array.from({ length: n }, () => (l.along_y > 1 ? l.y : l.x)));
+  return ((l.along_y > 1 ? s.y : s.x) - sum(widths)) / (n - 1);
+};
+
+export function fitGap(s: SizeSheet, facts: string): SizeSheet {
+  const g = gapRow(s, facts);
+  if (!g) return s;
+  const { lo, hi } = g;
+  const row = g.row as SizeSheet['layers'][number];
   const n = row.along_x * row.along_y;
   const side = row.along_y > 1 ? s.y : s.x;
-  const gapOf = (w: number[]) => (side - sum(w)) / (n - 1);
-  const now = row.widths.length === n ? row.widths : Array.from({ length: n }, () => (row.along_y > 1 ? row.y : row.x));
-  if (gapOf(now) >= lo && gapOf(now) <= hi) return s;
+  const gapOf = (w: number[]) => rowGap(s, row, w);
+  if (rowGap(s, row) >= lo && rowGap(s, row) <= hi) return s;
   const can = drawnIn(facts).filter((w) => w > row.z * 1.5 && w < side / 2 && ![s.x, s.y, s.z].includes(w));
   const fits = can.flatMap((a) => (n % 2 ? can : [a]).map((b) => Array.from({ length: n }, (_, i) => (i % 2 ? b : a)))).filter((w) => gapOf(w) >= lo && gapOf(w) <= hi);
   if (fits.length !== 1) return s;
@@ -227,6 +245,8 @@ function measure(j: { object: string; x: number; y: number; z: number }, kinds: 
   const seen = facts.replace(/(\d)[.,\s](\d{3})\b/g, '$1$2');
   const has = (n: number) => [j.x, j.y, j.z].some((w) => Math.abs(w - n) < 0.05) || new RegExp(`(?<![\\d.,])${say(n).replace('.', '[.,]')}(?![\\d]|[.,]\\d)`).test(seen);
   const drawn = drawnIn(facts);
+  const unsaid = [j.x, j.y, j.z].filter((n) => !new RegExp(`(?<![\\d.,])${say(n).replace('.', '[.,]')}(?![\\d]|[.,]\\d)`).test(seen));
+  if (unsaid.length) faults.push(`the outside size ${unsaid.map(say).join(' and ')} mm is on no page`);
   /** The loose numbers of a drawing that can be the width of this board. */
   const widthsFor = (l: SheetLayer) => {
     const fit = drawn.filter((n) => n > l.z * 1.5 && n < Math.min(j.x, j.y) / 2 && Math.abs(n - j.z) > 0.05);
@@ -243,7 +263,7 @@ function measure(j: { object: string; x: number; y: number; z: number }, kinds: 
     const grid = (n: number) => Array.from({ length: Math.floor(Math.sqrt(n)) }, (_, i) => i + 1).filter((a) => a > 1 && n % a === 0).at(-1);
     const a = nx === 1 || ny === 1 ? grid(nx * ny) : undefined;
     if (a && (nx * l.x > j.x * 1.005 || ny * l.y > j.y * 1.005 || (nx * ny >= 4 && l.x < j.x * 0.3 && l.y < j.y * 0.3))) [nx, ny] = [(nx * ny) / a, a];
-    if (/board|plank|slat|lat\b/i.test(l.name) && !l.widths?.length && Math.min(l.x, l.y) <= l.z * 1.3) faults.push(`${l.name} is ${say(Math.min(l.x, l.y))} mm wide and ${say(l.z)} mm thick: a board is clearly wider than it is thick; ${widthsFor(l)}`);
+    if (/board|plank|slat|lat\b/i.test(l.name) && !l.widths?.length && Math.min(l.x, l.y) <= l.z * 1.3 && Math.max(l.x, l.y) > l.z * 10) faults.push(`${l.name} is ${say(Math.min(l.x, l.y))} mm wide and ${say(l.z)} mm thick: a board is clearly wider than it is thick; ${widthsFor(l)}`);
     let widths = (Array.isArray(l.widths) ? l.widths : []).filter(ok);
     // The widths belong to the direction with the row in it.
     if (widths.length !== (ny > 1 ? ny : nx) || widths.every((w) => w === widths[0])) widths = [];
@@ -292,8 +312,28 @@ function measure(j: { object: string; x: number; y: number; z: number }, kinds: 
     if (/\b(?:bottom|base|foot|feet|legs?)\b/i.test(l.name) && l.from > 0.05) faults.push(`${l.name} start at height ${say(l.from)}; they are the lowest layer and come first in the list`);
     if (/\btop\b/i.test(l.name) && l.from + l.z < ends - 0.5) faults.push(`${l.name} end at height ${say(l.from + l.z)}; they are the highest layer and come last in the list`);
   }
-  // Every part has to rest on something: a board between two rows of blocks hangs in the air.
   const plank = (l: SheetLayer) => Math.min(l.x, l.y) > l.z * 1.3 && Math.max(l.x / l.y, l.y / l.x) > 2.5;
+  const board = (l: SheetLayer) => same(l.name).includes('board');
+  stack.forEach((l, i) => {
+    const under = stack[i - 1];
+    // Boards right on boards cross: in the same direction they hold nothing together.
+    if (under && plank(l) && plank(under) && l.x > l.y === under.x > under.y) faults.push(`${l.name} lie on ${under.name} in the same direction; boards on boards run the other way`);
+  });
+  // "Deck boards, stringers, bottom boards: 22 to 24 mm thick": the first page that says it (the maker's) counts.
+  const thick = facts.split('\n').find((l) => /thick/i.test(l) && /board|plank|slat|stringer/i.test(l) && /\d/.test(l));
+  const range = (thick?.match(/\d+(?:\.\d+)?/g) ?? []).map(Number).filter((n) => n > 0 && n < j.z);
+  if (range.length)
+    for (const l of layers) if (board(l) && l.z < j.z / 2 && (l.z < Math.min(...range) * 0.95 || l.z > Math.max(...range) * 1.15)) faults.push(`${l.name} are ${say(l.z)} mm thick, but the page says: ${thick!.trim().slice(0, 100)}`);
+  for (const l of layers) {
+    const w = l.widths;
+    if (w.length > 2 && w.some((v, i) => v !== w[w.length - 1 - i])) faults.push(`the row of ${l.name} (${w.map(say).join('/')} mm) is not the same from both sides: use one width, or wide and narrow in turn`);
+    const long = l.along_y > 1 ? l.x : l.along_x > 1 ? l.y : Math.max(l.x, l.y);
+    const wide = w.length ? Math.max(...w) : l.along_y > 1 ? l.y : l.along_x > 1 ? l.x : Math.min(l.x, l.y);
+    if (board(l) && l.along_x * l.along_y > 1 && long < wide * 1.5) faults.push(`${l.name} are ${say(long)} mm long and ${say(wide)} mm wide: give the length of ONE board, the whole side it runs along (${say(l.along_y > 1 ? j.x : j.y)} mm)`);
+    const n = l.along_x * l.along_y;
+    if (!board(l) && n >= 4 && (l.along_x === 1 || l.along_y === 1) && (l.x >= j.x * 0.95 || l.y >= j.y * 0.95)) faults.push(`${n} ${l.name} are not ${n} long bars: rows and columns (along_x and along_y both more than 1), each one small`);
+  }
+  // Every part has to rest on something: a board between two rows of blocks hangs in the air.
   if (!faults.length) {
     const all = layers.map((l) => sheetParts({ ...j, layers: [l] }));
     layers.forEach((l, i) => {
@@ -304,10 +344,15 @@ function measure(j: { object: string; x: number; y: number; z: number }, kinds: 
     });
   }
   for (const l of layers)
-    if (plank(l) && Math.abs(Math.min(l.x, l.y) - j.z) < 0.05) faults.push(`${say(j.z)} mm is the height of the whole object, not the width of ${l.name}; ${widthsFor(l)}`);
-    else if (plank(l) && !has(Math.min(l.x, l.y)) && !widthsFor(l).startsWith('take')) faults.push(`the width ${say(Math.min(l.x, l.y))} mm of ${l.name} is not in the facts; ${widthsFor(l)}`);
+    if (plank(l) && !l.widths.length && Math.abs(Math.min(l.x, l.y) - j.z) < 0.05) faults.push(`${say(j.z)} mm is the height of the whole object, not the width of ${l.name}; ${widthsFor(l)}`);
+    else if (plank(l) && !l.widths.length && !has(Math.min(l.x, l.y)) && !widthsFor(l).startsWith('take')) faults.push(`the width ${say(Math.min(l.x, l.y))} mm of ${l.name} is not in the facts; ${widthsFor(l)}`);
   for (const l of layers) if (l.from + l.z > j.z * 1.005) faults.push(`${l.name} ends at height ${say(l.from + l.z)}, above the object (${say(j.z)})`);
-  return { sheet: { ...j, layers }, faults };
+  if (faults.length) return { sheet: { ...j, layers }, faults };
+  const sheet = fitGap({ ...j, layers }, facts);
+  const g = gapRow(sheet, facts);
+  const gap = g && rowGap(sheet, g.row);
+  if (g && (gap! < g.lo * 0.9 || gap! > g.hi * 1.1)) faults.push(`the gaps between the ${g.row.name} are ${say(gap!)} mm, but the page says: ${g.said}; choose the widths and the direction so that it fits`);
+  return { sheet, faults };
 }
 
 /** "The width of each block is 95 mm" stood on no page: a fact with a number that is not in the text it came from is dropped. */
@@ -403,8 +448,8 @@ export function readLayers(raw: string, facts: string): { rows: LayerRow[]; faul
   } catch {
     return { rows, faults: ['not readable'] };
   }
-  const low = (r: LayerRow) => (/\bbottom\b/i.test(r.name) ? 0 : /\b(?:top|deck)\b/i.test(r.name) ? 2 : 1);
-  rows = [0, 1, 2].flatMap((k) => rows.filter((r) => low(r) === k));
+  const low = (r: LayerRow) => (/\bbottom\b/i.test(r.name) ? 0 : /\b(?:top|deck)\b/i.test(r.name) ? 3 : /\bcross|stringer/i.test(r.name) ? 2 : 1);
+  rows = [0, 1, 2, 3].flatMap((k) => rows.filter((r) => low(r) === k));
   const faults: string[] = [];
   for (const [kind, n] of kindsIn(facts)) {
     const [which, thing] = kind.split(' ');
@@ -422,7 +467,34 @@ export function readLayers(raw: string, facts: string): { rows: LayerRow[]; faul
 export type AskModel = (o: { system: string; user: string; json?: Record<string, unknown>; temperature: number; maxTokens: number }) => Promise<string>;
 
 /** Parts that are missing weigh more than a size that is off. */
-const weight = (faults: string[]) => sum(faults.map((f) => (/in total, your layers have/.test(f) ? 3 : /not in the facts/.test(f) ? 0.5 : 1)));
+const weight = (faults: string[]) => sum(faults.map((f) => (/in total, your layers have/.test(f) ? 3 : /on no page$/.test(f) ? 5 : /^the gaps/.test(f) ? 0.7 : /not in the facts/.test(f) ? 0.5 : 1)));
+
+/** The backup search looks mostly at the first words: "EPAL 1 Euro pallet" brings the maker, "Euro pallet EPAL 1" shops. */
+export const makerFirst = (name: string): string => {
+  const w = name.split(/\s+/);
+  const own = (x: string) => /^[A-Z][A-Z0-9-]+$|\d/.test(x);
+  return [...w.filter(own), ...w.filter((x) => !own(x))].join(' ');
+};
+
+/** The tries are used up and only board widths are off: a board is as wide as the block it rests on, told as an estimate. */
+export function settle(got: { sheet?: SizeSheet; faults: string[] }, facts: string): { sheet?: SizeSheet; faults: string[] } {
+  const s = got.sheet;
+  if (!s || !got.faults.length) return got;
+  const block = s.layers.find((l) => l.along_x > 1 && l.along_y > 1);
+  if (!block) return got;
+  const layers = s.layers.map((l): SheetLayer => {
+    if (!same(l.name).includes('board') || l.along_x * l.along_y < 2) return l;
+    const w = l.widths;
+    const wide = l.along_y > 1 ? l.y : l.x;
+    const odd = w.length ? w.some((v, i) => v !== w[w.length - 1 - i]) : wide <= l.z * 1.3 || got.faults.some((f) => f.includes(l.name) && /mm wide|width/.test(f));
+    const long = l.along_y > 1 ? { x: s.x } : { y: s.y };
+    return odd ? { ...l, ...long, widths: [], ...(l.along_y > 1 ? { y: block.y } : { x: block.x }) } : { ...l, ...long };
+  });
+  const next = readSheet(JSON.stringify({ ...s, layers }), facts);
+  if (!next.sheet || next.faults.length) return got;
+  next.sheet.layers = next.sheet.layers.map((l, i) => (layers[i] && layers[i] !== s.layers[i] && !l.gap && same(l.name).includes('board') ? { ...l, known: false } : l));
+  return next;
+}
 
 type Made = { sheet?: SizeSheet; faults: string[]; facts: string };
 
@@ -442,17 +514,16 @@ async function sheetFrom(ask: AskModel, asked: string, all: string, onStep: (not
   for (let i = 0; i < 4; i++) {
     const raw = await ask({ system: SHEET_SYSTEM, user: `ASKED: ${asked}\n\nFACTS FROM THE PAGES:\n${all}${fixed}${i ? sheetAgain(best.faults, best.sheet) : ''}`, json: SHEET_SCHEMA, temperature: i * 0.2, maxTokens: 1500 });
     const got = readSheet(raw, all, plan.faults.length ? [] : plan.rows);
-    if (got.sheet && !got.faults.length) got.sheet = fitGap(got.sheet, all);
     if (got.sheet && (!best.sheet || weight(got.faults) <= weight(best.faults))) best = got;
     onStep(got.sheet ? `${sheetText(got.sheet)}\n${got.faults.join(' | ')}` : 'not readable');
     if (best.sheet && !best.faults.length) break;
   }
-  return { ...best, facts: all };
+  return { ...settle(best, all), facts: all };
 }
 
 /**
- * Pages → facts → layers → sizes, each step checked; the best one is what the next try builds on. No counts on the pages, or
- * a sheet that does not add up: the maker's product sheet is looked up once, and it starts again with that in front.
+ * Pages → facts → layers → sizes, each step checked; the best one is what the next try builds on. The maker's product sheet is
+ * always looked up too: which pages a search happens to bring decided between 22 mm (the maker) and 8 mm (a general page).
  */
 export async function makeSheet(ask: AskModel, asked: string, pages: string, onStep: (note: string) => void = () => undefined, lookAgain?: (query: string) => Promise<string>): Promise<Made> {
   const factsOf = async (text: string): Promise<string> => {
@@ -460,17 +531,18 @@ export async function makeSheet(ask: AskModel, asked: string, pages: string, onS
     for (const p of pagePortions(text)) out.push(onPage(await ask({ system: PARTS_SYSTEM, user: `ASKED: ${asked}\n\nPAGES:\n${p}\n\nWrite the facts in ENGLISH, also from a page in another language ("5 top boards", "3 cross boards").`, temperature: 0, maxTokens: 700 }), p));
     return out.filter((f) => !/^\W*NONE\W*$/i.test(f)).join('\n');
   };
-  const all = await factsOf(pages);
-  const first = countsIn(all).size || !lookAgain ? await sheetFrom(ask, asked, all, onStep) : undefined;
-  if (first?.sheet && !first.faults.length) return first;
-  if (!lookAgain) return first ?? { faults: [], facts: all };
-  const name = (await ask({ system: 'Which object is asked for? Only its name as you would type it in a search, at most 5 words, English.', user: asked, temperature: 0, maxTokens: 30 })).split('\n')[0].replace(/["'.]/g, '').trim().slice(0, 80);
-  if (!name) return first ?? { faults: [], facts: all };
-  onStep(`looked again: ${name} product sheet`);
-  const more = await factsOf(await lookAgain(`${name} product data sheet dimensions number of parts`));
-  if (!more.trim()) return first ?? { faults: [], facts: all };
-  const second = await sheetFrom(ask, asked, `${more}\n${all}`, onStep);
-  return first?.sheet && (!second.sheet || weight(first.faults) < weight(second.faults)) ? first : second;
+  let all = await factsOf(pages);
+  if (lookAgain) {
+    const name = (await ask({ system: 'Which object is asked for? Only its name as you would type it in a search, at most 5 words, English.', user: asked, temperature: 0, maxTokens: 30 })).split('\n')[0].replace(/["'.]/g, '').trim().slice(0, 80);
+    if (name) {
+      onStep(`the maker's product sheet: ${name}`);
+      const more = await factsOf(await lookAgain(`${makerFirst(name)} dimensions specifications`));
+      if (more.trim()) all = `FROM THE MAKER'S PRODUCT SHEET SEARCH (these win when facts differ):\n${more}\nFROM THE OTHER PAGES:\n${all}`;
+    }
+  }
+  // No facts, no sheet: it once made one up from nothing.
+  if (!/\d/.test(all)) return { faults: ['no page gave a size'], facts: all };
+  return sheetFrom(ask, asked, all, onStep);
 }
 
 /**

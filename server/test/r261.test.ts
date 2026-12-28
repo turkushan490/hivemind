@@ -70,6 +70,14 @@ describe('R263: one click further', () => {
 describe('R264: the size sheet', async () => {
   const { countsIn, estimates, fitGap, kindsIn, LAYERS_SYSTEM, makerFirst, makeSheet, onPage, outsideMeasures, readShape, SHAPE_SYSTEM, pagePortions, placeParts, readLayers, readSheet, scaleOf, settle, sheetCall, sheetParts } = await import('../src/agent/sizeSheet3d.js');
   const L = (name: string, along_x: number, along_y: number, x: number, y: number, z: number, more: object = {}) => ({ name, along_x, along_y, x, y, z, at_height: -1, widths: [], ...more });
+  it('R280: top and cross boards both laid the wrong way are turned by code', async () => {
+    const { readSheet } = await import('../src/agent/sizeSheet3d.js');
+    const facts = 'Size 1200 x 800 x 144 mm\n5 top boards\n3 cross boards\n3 bottom boards\n9 blocks\nboard width 90 mm, 27 mm thick\nblocks 140 mm, 63 mm high';
+    const sheet = { object: 'Euro pallet', x: 1200, y: 800, z: 144, layers: [L('bottom boards', 1, 3, 1200, 90, 27), L('blocks', 3, 3, 140, 140, 63), L('cross boards', 1, 3, 1200, 90, 27), L('top boards', 5, 1, 90, 1200, 27)] };
+    const got = readSheet(JSON.stringify(sheet), facts);
+    expect(got.faults).toEqual([]);
+    expect(got.sheet!.layers.map((l) => [l.x, l.y, l.along_x, l.along_y])).toEqual([[1200, 90, 1, 3], [140, 140, 3, 3], [90, 800, 3, 1], [1200, 90, 1, 5]]);
+  });
   const sheet = (layers: object[]) => JSON.stringify({ object: 'Pallet', x: 1200, y: 800, z: 144, layers });
   const facts = 'Size 1,200 x 800 x 144 mm\n11 boards, 9 blocks\nNumber of blocks: 9\nTotal: 11 boards\nBoard thickness 22 mm\nOn the drawing: 145 mm, 100 mm';
   const right = [L('bottom boards', 1, 3, 1200, 100, 22), L('blocks', 3, 3, 145, 100, 100), L('cross boards', 3, 1, 145, 800, 22), L('top boards', 1, 5, 1200, 145, 22, { widths: [145, 100, 145, 100, 145] })];

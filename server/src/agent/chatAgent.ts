@@ -7739,7 +7739,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               sheet3d = got.sheet;
               // It adds up: code places the parts in the call itself. Otherwise the AI hears what does not fit yet.
               if (!got.faults.length) sheetPlaced = got.sheet;
-              else sheetSays = sheetCall(got.sheet, got.faults, scaleOf(workText));
+              else {
+                sheetSays = sheetCall(got.sheet, got.faults, scaleOf(workText));
+                // R280: the outside size stands on a page, also when the layers do not fit yet: a pallet of 120 × 120 is measured and refused.
+                if (!got.faults.some((f) => /outside size/.test(f)) && !measures3d.some((m) => m.overall)) measures3d.push(...outsideMeasures({ width: got.sheet.x, depth: got.sheet.y, height: got.sheet.z }, scaleOf(workText)));
+              }
               toolSaid += `\n${more}`;
               yield { type: 'watch', level: got.faults.length ? 'warn' : 'info', note: `${sheetText(got.sheet)}${got.faults.length ? `\nDoes not add up: ${got.faults.join('; ')}` : ''}` };
             } else if (got.outside) {

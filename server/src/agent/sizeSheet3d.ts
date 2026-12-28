@@ -201,6 +201,13 @@ export function readSheet(raw: string, facts: string, plan: readonly LayerRow[] 
   }
   // Only a whole repair counts: half of one would hide from the AI what it did wrong.
   if (now.sheet && !now.faults.length) return now;
+  // R280: two layers turned the wrong way (top AND cross boards) never got better one at a time: all ways to turn them, the fewest turns first.
+  const long = kinds.flatMap((l, i) => (Math.max(l.x, l.y) > Math.min(l.x, l.y) * 2.5 ? [i] : [])).slice(0, 6);
+  const sets = Array.from({ length: 2 ** long.length }, (_, bits) => long.filter((_, n) => bits & (1 << n))).filter((v) => v.length > 1).sort((x, y) => x.length - y.length);
+  for (const set of sets) {
+    const got = measure(size, kinds.map((l, i) => (set.includes(i) ? turned(l) : l)), facts);
+    if (got.sheet && !got.faults.length) return got;
+  }
   return first;
 }
 
@@ -480,7 +487,7 @@ const weight = (faults: string[]) => sum(faults.map((f) => (/in total, your laye
 export const NAME_SYSTEM = 'Which real object is asked for? Only the name (maker, model, size) as a shop would write it, at most 6 words, English. Never the words 3D, model of, print or scale.';
 /** "LG C4 55 inch TV": the thing to look up, without the words of the job (3D, scale). */
 export async function objectName(ask: AskModel, asked: string): Promise<string> {
-  return (await ask({ system: NAME_SYSTEM, user: asked, temperature: 0, maxTokens: 30 })).split('\n')[0].replace(/["'.]/g, '').replace(/\b(?:3d(?:[- ]?model)?|scale|print(?:ing|able)?)\b/gi, '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return (await ask({ system: NAME_SYSTEM, user: asked, temperature: 0, maxTokens: 30 })).split('\n')[0].replace(/["'.]/g, '').replace(/\b\d+\s?[:/]\s?\d+\b/g, '').replace(/\b(?:3d(?:[- ]?model)?|scale|print(?:ing|able)?)\b/gi, '').replace(/\s+/g, ' ').trim().slice(0, 80);
 }
 
 /** The backup search looks mostly at the first words: "EPAL 1 Euro pallet" brings the maker, "Euro pallet EPAL 1" shops. */

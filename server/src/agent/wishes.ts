@@ -36,7 +36,7 @@ const NO_LORA = new RegExp(`\\b(?:no|without|zonder|geen)\\s+(?:a\\s+|any\\s+|th
 const NAMED_LORA = new RegExp(`\\b(?:with|use|using|met)\\s+(?:the\\s+)?([a-z0-9][\\w.\\-]*(?:\\s+[a-z0-9][\\w.\\-]*){0,2})\\s+${LORA}\\b`, 'i');
 const NOT_A_NAME = /^(?:a|an|any|the|different|other|another|new|no|that|this|these|those|same|some|your|my|his|her|their|its|our|both|all|one|andere|nieuwe|een|zijn|haar|hun)\b/i;
 // The number belongs to a make verb ("make 2 pictures", "I want you to make 4 images"), not to "a site with these 6 pictures".
-const COUNT = /\b(?:make|generate|create|draw|render|paint|try|maak|teken|give me)\s+(?:me\s+|us\s+)?(?:[a-z]+\s+){0,2}?(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|twee|drie|vier|vijf|zes)\s+(?:new\s+|more\s+|other\s+|nieuwe\s+)?(?:pictures?|images?|photos?|pics?|afbeeldingen|plaatjes|foto'?s)\b/i;
+const COUNT = /\b(?:make|generate|create|draw|render|paint|try|maak|teken|give me)\s+(?:me\s+|us\s+)?(?:[a-z]+\s+){0,2}?(?<!\b(?:number|nummer|nr\.?)\s)(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|twee|drie|vier|vijf|zes)\s+(?:new\s+|more\s+|other\s+|nieuwe\s+)?(?:pictures?|images?|photos?|pics?|afbeeldingen|plaatjes|foto'?s)\b/i;
 const MAKE = /\b(?:make|generate|create|draw|render|redo|remake|try|maak|teken|build|install|download|paint|another|again|instead|version|change|fix|add|remove|update|put|turn|give it|use)\b/i;
 const SIZE = /\b(\d{3,4})\s*[x×]\s*(\d{3,4})\b/;
 const NOT_X = /\b(?:no|without|zonder|geen)\s+([a-z][a-z-]{2,20}(?:\s+[a-z][a-z-]{2,20}){0,2})(?=\s*(?:[,.;!?]|$|\b(?:and|or|but|please|en|of)\b))/gi;

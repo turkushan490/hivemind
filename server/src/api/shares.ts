@@ -1,10 +1,11 @@
 // Shared chat links. Owner routes (logged in): make, list, turn on/off and delete links. Guest routes
 // (/api/share/:token/…, no login): read that one chat, open its pictures, and — for a "can prompt" link — send a
 // prompt. A guest can do nothing else: no settings, no other chats, no other API; every request checks the link again.
+import { sendFile } from '../services/sendFile.js';
 import { takeKeysOut } from '../services/vault.js';
 import type { Chat } from '@hivemind/shared';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { createReadStream, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 import { db } from '../db/index.js';
 import { appendMessage, getChat, listMessages, type StoredMessage } from '../services/chatStore.js';
@@ -159,11 +160,10 @@ export function shareRoutes(app: FastifyInstance) {
     const inline = (req.query as { inline?: string }).inline === '1' && !!type;
     reply
       .header('content-type', type ?? 'application/octet-stream')
-      .header('content-length', size)
       .header('x-content-type-options', 'nosniff')
       .header('content-security-policy', "default-src 'none'; img-src 'self'; sandbox")
       .header('content-disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(basename(full))}`);
-    return reply.send(createReadStream(full));
+    return sendFile(req, reply, full, size);
   });
 
   /**

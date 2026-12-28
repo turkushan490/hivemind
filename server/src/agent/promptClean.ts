@@ -109,7 +109,7 @@ const LEAD = new Set(['a', 'an', 'the', 'any', 'some', 'these', 'those', 'de', '
 const BREAK = new Set(['and', 'or', 'but', 'please', 'pls', 'plz', 'in', 'on', 'at', 'from', 'with', 'remove', 'delete', 'it', 'there', 'here', 'now', 'anymore', 'again', 'still', 'too', 'also', 'everywhere', 'already', 'ok', 'okay', 'lol', 'thanks', 'thank', 'you', 'then', 'so', 'because', 'cuz', 'is', 'are', 'was', 'to', 'out', 'away', 'off', 'meer', 'weg', 'op', 'bij', 'er', 'nog', 'aan', 'uit', 'en', 'of', 'maar', 'alsjeblieft', 'aub', 'that', 'this', 'its', 'her', 'his', 'their', 'she', 'he', 'they', 'for', 'when', 'if', 'like', 'next', 'beside', 'near', 'by', 'haal', 'stop', 'why', 'waarom']);
 const PRONOUN = new Set(['that', 'it', 'this', 'them', 'those', 'these', 'dat', 'die', 'het', 'dit']);
 /** No thing to keep out of a picture. */
-const NOT_A_THING = /^(?:lora|loras|lore|model|models|style|picture|pictures|image|images|photo|prompt|prompts|problem|idea|way|thing|things|stuff|one|ones|different|other|another|new|same|it|that|this|you|me|him|her|them|time|waiting|asking|talking|search|searching|online|no|not|geen|niet|the|a|an)\b/;
+const NOT_A_THING = /^(?:files?|bestand(?:en|je)?|lora|loras|lore|model|models|style|picture|pictures|image|images|photo|prompt|prompts|problem|idea|way|thing|things|stuff|one|ones|different|other|another|new|same|it|that|this|you|me|him|her|them|time|waiting|asking|talking|search|searching|online|no|not|geen|niet|the|a|an)\b/;
 
 const PUNCT = /^[.,;:!?\n]$/;
 const tokens = (s: string) => s.match(/[\p{L}\p{N}'-]+|[.,;:!?\n]/gu) ?? [];
@@ -139,8 +139,10 @@ const CAN_DELETE = /(\b(?:i|users?|people|we|they|ik|je|men)\s+(?:can|could|(?:w
  * icecream" → ice cream). A complaint that something must be there ("why is there no tail") is no refusal. `last` is
  * what "remove that" means when the message names nothing itself (the last thing complained about).
  */
+/** R301: "you can take the base off if you need": leave to do it, not a wish. */
+const MAY_DO = /\b(?:you|u|je|jij)\s+(?:can|could|may|might|kan|kunt|mag)\s+(?:also\s+|ook\s+)?(?:take|remove|delete|leave|drop|haal|verwijder|weghalen|weglaten)\b[^.?!\n]*|\b(?:take|remove|delete|leave|haal|verwijder)\b[^.?!,;\n]*\bif\s+you\s+(?:need|want|like|have)\b[^.?!,;\n]*|\b(?:haal|verwijder)\b[^.?!,;\n]*\bals\s+(?:je|dat|het)\b[^.?!,;\n]*\b(?:wilt?|nodig|moet)\b/gi;
 export function readRefusals(text: string, last?: string): Refusal[] {
-  text = text.replace(CAN_DELETE, '$1').replace(BROKEN_DELETE, ' ');
+  text = text.replace(MAY_DO, ' ').replace(CAN_DELETE, '$1').replace(BROKEN_DELETE, ' ');
   const t = normalize(text);
   const out: Refusal[] = [];
   const pronouns: string[] = [];

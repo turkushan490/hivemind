@@ -97,7 +97,7 @@ import { applyMarks, MARKS_PICTURE_NOTE, marksBlock } from './model3dMarks.js';
 import { model3dAvailable } from '../services/blender.js';
 import { chatMesh3dTool, pictureCheckFor } from './mesh3dWire.js';
 import { mesh3dNote, sidePictures } from './mesh3dTool.js';
-import { answers3dAsk, blenderOnly, GATE_TEXT, PICK_BUTTONS, refGate, wantsRefsFirst, withoutRefs, referenceAt, referencesIn, referencesNote, SHOWN_NOTE, validNumbers } from './referencePics.js';
+import { answers3dAsk, GATE_TEXT, PICK_BUTTONS, pickedNumbers, refGate, wantsPictureWay, wantsRefsFirst, withOwn, withoutRefs, referenceAt, referencesIn, referencesNote, SHOWN_NOTE, validNumbers } from './referencePics.js';
 import { INTENT_NAMES } from './intentNames.js';
 import { DONE_BUTTON } from './browserTools.js';
 import { webBrowser } from '../services/webBrowser.js';
@@ -730,17 +730,30 @@ function skillAbout(text: string): string {
 
 /** R238: any word that can mean a picture. */
 const PICTURE_WORD = /\b(?:pictures?|pics?|images?|photos?|draw\w*|paint\w*|render\w*|sprites?|art(?:work)?|illustrat\w*|icons?|logos?|posters?|wallpapers?|lora|portraits?|assets?|plaatjes?|foto'?s?|afbeelding\w*|teken\w*|visual\w*)\b/i;
-const PICTURE_ORDER = /\b(make|generate|create|draw|render|paint|produce|give)\b([^.?!\n]{0,80}?)\b(images?|pictures?|pics?|photos?|renders?|drawings?|art(work)?)\b/gi;
+const PICTURE_ORDER = /\b(make|generate|create|draw|render|paint|produce|give|maak|genereer|teken|schilder|geef)\b([^.?!\n]{0,80}?)\b(images?|pictures?|pics?|photos?|renders?|drawings?|art(?:work)?|afbeelding(?:en)?|plaatjes?|foto(?:'?s)?|tekening(?:en)?|illustraties?)\b/gi;
+/** Dutch puts the verb last: "wil je 3 plaatjes van een vos maken". */
+const PICTURE_ORDER_NL = /\b(?:een|\d{1,2}|twee|drie|vier|vijf|zes|zeven|acht|negen|tien|wat|nieuwe|andere)\s+(?:[a-zé]+\s+){0,3}?(?:afbeelding(?:en)?|plaatjes?|foto(?:'?s)?|tekening(?:en)?|illustraties?)\b([^.?!\n]{0,60}?)\b(?:maken|genereren|tekenen|schilderen)\b/gi;
 /** R301: the pictures are only looked at or used ("make a workflow for looking at X images"), or another thing is made. */
-const NOT_THE_ORDER = /\b(?:workflows?|3d|blender|models?|stl)\b|\b(?:look(?:ing)?\s+(?:at|for)|based\s+on|out\s+of|describ\w+|using|reads?|reading)\b/i;
+const NOT_THE_ORDER = /\b(?:workflows?|3d|3d-?model(?:len)?|blender|models?|modellen|stl)\b|\b(?:look(?:s|ing)?\s+(?:at|for|like)|based\s+on|out\s+of|describ\w+|using|reads?|reading|bekijk\w*|kijk(?:t|en)?|op\s+basis\s+van|gebaseerd|gebruik\w*|beschrij\w+)\b/i;
+/** Another thing about pictures ("a list of my images", "een tekst bij de foto's"). */
+const ABOUT_PICTURES = /\b(?:texts?|lists?|tables?|descriptions?|captions?|summar(?:y|ies)|stor(?:y|ies)|tekst(?:en)?|lijst(?:je|en)?|tabel(?:len)?|beschrijving(?:en)?|verhaal|samenvatting)\b[^.?!\n]*\b(?:of|for|from|about|with|to|van|voor|uit|over|bij|met|op)\b/i;
+/** "… from these pictures": they are there already; a new version of one is a picture. */
+const FROM_THESE = /\b(?:for|from|voor|uit|aan\s+de\s+hand\s+van)\s+(?:all\s+|al\s+)?(?:these|those|this|my|the|deze|die|dit|mijn|de)\s+(?:\w+\s+){0,2}$/i;
+const NEW_VERSION = /\b(?:versions?|variations?|variants?|cop(?:y|ies)|versies?|variaties?|varianten?)\b/i;
 /** "I can give you some images": the user gives them. */
-const USER_GIVES = /\b(?:i|we)(?:['’]\w+)?(?:\s+(?:can|will|could|may|might|also|just|already|have|am|gonna|going|to|wanna|want|did))*\s+$|\blet\s+me\s+$/i;
+const USER_GIVES = /\b(?:i|we|ik|wij)(?:['’]\w+)?(?:\s+(?:can|will|could|may|might|also|just|already|have|am|gonna|going|to|wanna|want|did|kan|zal|wil|ook))*\s+$|\blet\s+me\s+$/i;
+const otherThing = (between: string) => {
+  // "a 3D render of a cat" is a picture.
+  const b = between.replace(/\b3d\s*$/i, '');
+  return NOT_THE_ORDER.test(b) || ABOUT_PICTURES.test(b) || (FROM_THESE.test(b) && !NEW_VERSION.test(b));
+};
 export function asksForPictures(t: string): boolean {
   for (const m of t.matchAll(PICTURE_ORDER)) {
-    if (m[1].toLowerCase() === 'give' && USER_GIVES.test(t.slice(0, m.index))) continue;
-    // "a 3D render of a cat" is a picture.
-    if (!NOT_THE_ORDER.test(m[2].replace(/\b3d\s*$/i, ''))) return true;
+    // "geef ik je": Dutch may turn it round.
+    if (/^(?:give|geef)$/i.test(m[1]) && (USER_GIVES.test(t.slice(0, m.index)) || /^\s+ik\b/i.test(m[2]))) continue;
+    if (!otherThing(m[2])) return true;
   }
+  for (const m of t.matchAll(PICTURE_ORDER_NL)) if (!otherThing(m[0]) && !/\b(?:workflow|lijst|tekst|verhaal|3d)\S*\b[^.?!\n]*$/i.test(t.slice(Math.max(0, m.index - 60), m.index)) && !/\b(?:workflow|lijst|tekst|verhaal|3d)/i.test(m[1])) return true;
   return /\b(images?|pictures?)\s+(of|from)\s+(it|this|that|them)\b/i.test(t);
 }
 const PICTURE_ASK = { test: asksForPictures };
@@ -901,7 +914,7 @@ export function doneCheck(o: {
 }
 
 export function countIn(text: string): number | undefined {
-  const m = text.match(/\b(\d{1,2})\s+(?:\w+\s+){0,2}(images?|pictures?|pics?|photos?|positions?|poses?|versions?|variations?|options?|prompts?|opstions?|postions?|diffe?rent)\b/i);
+  const m = text.match(/(?<!\b(?:number|nummer|nr\.?|no\.?)\s*|#\s*)\b(\d{1,2})\s+(?:\w+\s+){0,2}(images?|pictures?|pics?|photos?|positions?|poses?|versions?|variations?|options?|prompts?|opstions?|postions?|diffe?rent)\b/i);
   if (m) return Math.max(1, Math.min(MAX_PICTURES, Number(m[1])));
   const w = text.toLowerCase().match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|twelve|een|twee|drie|vier|vijf|zes|zeven|acht|negen|tien|twaalf)\s+(?:\w+\s+){0,2}(images?|pictures?|pics?|photos?|positions?|poses?|versions?|variations?|options?|prompts?)\b/);
   return w ? WORD_NUM[w[1]] : undefined;
@@ -4009,7 +4022,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R159: the picture of a message with marks is the user's view of the painted model: never a photo to model from.
     const photo3d = !marks && turn3d && plan.action === 'answer' && pictures.length > 0 && (!!input.message.images?.length || pointsAtPicture(workText)) ? pictures[0] : undefined;
     // R210: every picture they sent counts, each measured for the side it shows.
-    const photos3d = photo3d ? pictures.slice(0, MAX_PICS_3D) : [];
+    // R301: what the user sent goes first, then the found picture this very message names ("the number 7 image").
+    const cardNow = turn3d && !withoutRefs(input.message.text) ? referencesIn(input.history.filter((m) => m.id !== input.message.id)) : undefined;
+    const named3d = photo3d && cardNow?.set && deps.pictures ? validNumbers(pickedNumbers(input.message.text), cardNow.set).slice(0, 2).flatMap((n) => deps.pictures!(ownerId, [cardNow.set!.paths[n - 1]]).slice(0, 1)) : [];
+    const photos3d = photo3d ? [...pictures.slice(0, MAX_PICS_3D - named3d.length), ...named3d] : [];
     let refs3d: { side: OutlineSide; data: Buffer; ext: string }[] = [];
     if (marks) {
       // A model that sees gets that view; one that does not needs no description: the MARKS are the exact data.
@@ -4527,8 +4543,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R199: the reference pictures the user sees (this turn's, or the newest card of the chat) and the ones they ticked.
     const refsBefore = withoutRefs(input.message.text) ? { chosen: [] } as ReturnType<typeof referencesIn> : referencesIn(input.history);
     let shownRefs = refsBefore.set;
+    // R301: pictures found before there was a card: they are still references with a number.
+    if (!shownRefs && turn3d && !withoutRefs(input.message.text)) shownRefs = savedReferences(input.history as Parameters<typeof savedReferences>[0], deps.pictureCheck?.referenceFiles?.(ownerId, chat) ?? [], text);
     projectScope.references = () => shownRefs;
     let tickedRefs = withoutRefs(input.message.text) ? [] : referencesIn([...input.history.filter((m) => m.id !== input.message.id), { role: 'user', text: input.message.text }]).chosen;
+    // R301: the user's own pictures of a 3D ask are references with a number, and count before the found ones.
+    const own3d = photo3d && input.message.images?.length ? input.message.images.slice(0, MAX_PICS_3D) : [];
+    if (own3d.length) {
+      if (!tickedRefs.length && shownRefs) tickedRefs = validNumbers(pickedNumbers(input.message.text), shownRefs);
+      shownRefs = withOwn(shownRefs, own3d);
+      tickedRefs = [...shownRefs.own!, ...tickedRefs.filter((n) => !shownRefs!.own!.includes(n))];
+      yield { type: 'references', subject: shownRefs.subject, paths: shownRefs.paths, own: shownRefs.own!, ...(shownRefs.from && { from: shownRefs.from }) };
+    }
     // R207: "show me pictures first, I pick" holds back every 3D build until they were shown and answered.
     let refsWanted = false;
     let refsShownNow = false;
@@ -5467,11 +5493,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
       watch(`${paths.length} reference pictures of ${subject} saved in the chat — reading them in one batch (tags + caption)…`);
       // R199: the user sees them at once and can tick the right ones.
-      shownRefs = { subject, paths };
-      tickedRefs = [];
+      // R301: the pictures the user sent stay on the new card, in front.
+      const mine = shownRefs?.own?.map((n) => shownRefs!.paths[n - 1]) ?? [];
+      const got = (paths as { from?: string[] }).from;
+      const from = got && [...mine.map(() => ''), ...got];
+      const own = mine.map((_, i) => i + 1);
+      shownRefs = { subject, paths: [...mine, ...paths], ...(from && { from }), ...(own.length && { own }) };
+      tickedRefs = own;
       refsShownNow = true;
-      const from = (paths as { from?: string[] }).from;
-      bgEvents.push({ type: 'references', subject, paths, ...(from && { from }) });
+      bgEvents.push({ type: 'references', ...shownRefs });
       const names = paths.map((p) => p.split('/').pop()).join(', ');
       // The search worked even when reading them fails: keep the references (new pictures are still
       // compared with them by CLIP) and say plainly which step failed and why.
@@ -6083,6 +6113,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
     }
     // R293: not for a plain answer from what it knows, nor where only a LoRA is fetched or a prompt is written.
+    // R301: with the user's own pictures, a chosen reference or a 3D file nothing is drawn: those are the example.
+    if (with3d && (photo3d || own3d.length || tickedRefs.length || file3d)) {
+      const drawn = (t: AgentTool) => t.def.function.name === 'make_pictures';
+      tools = tools.filter((t) => !drawn(t));
+      toolByName.delete('make_pictures');
+      for (let i = toolBox.length - 1; i >= 0; i--) if (drawn(toolBox[i])) toolBox.splice(i, 1);
+    }
     const boxOpen = toolBox.length > 0 && tools.length > 0 && !promptOnly && !loraDownloadAsk(workText) && (!readOnly || readOnly('search_web'));
     if (boxOpen) {
       tools = [
@@ -6146,7 +6183,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         tools = [...tools, c3d];
       }
       // R186: picture → 3D next to make_3d_model, only when the owner's ComfyUI has every node and file for it.
-      if (deps.mesh3d && !marks && !blenderOnly([...earlier3d, workText]) && (await deps.mesh3d.available(ownerId).catch(() => false))) {
+      if (deps.mesh3d && !marks && (!blenderAvailable() || wantsPictureWay([...earlier3d, workText])) && (await deps.mesh3d.available(ownerId).catch(() => false))) {
         withMesh3d = true;
         tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_from_picture'), chatMesh3dTool({ dep: deps.mesh3d, ownerId, chat, chatPictures: () => chatPictures, references: pickRefs, inBlender: () => t3d?.made().at(-1), ...(deps.makeImages && { makeImages: deps.makeImages }), ...(see3d && { lookAt: see3d }), checkPicture: pictureCheckFor(deps.pictureCheck, ownerId, chat, settings.pictureCheck ?? {}), onStatus: (text) => void bgEvents.push({ type: 'status', text }), onImage: (img) => void bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt, for3d: true }) })];
       }

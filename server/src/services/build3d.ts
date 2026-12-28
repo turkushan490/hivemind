@@ -130,7 +130,7 @@ export function startVideo(owner: string, chatId: string, path: string, bin = pr
   if (videos.size >= 3) throw fail(429, 'Other videos are being made right now: try again in a minute');
   const dir = mkdtempSync(join(tmpdir(), 'hm-video-'));
   const id = randomUUID();
-  const args = ['-loglevel', 'error', '-y', '-f', 'image2pipe', '-c:v', 'mjpeg', '-framerate', String(VIDEO_FPS), '-i', 'pipe:0', '-vf', 'scale=1280:720,format=yuv420p', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-threads', '4', '-movflags', '+faststart', join(dir, 'out.mp4')];
+  const args = ['-loglevel', 'error', '-y', '-f', 'image2pipe', '-c:v', 'mjpeg', '-framerate', String(VIDEO_FPS), '-i', 'pipe:0', '-vf', 'scale=1280:720:out_range=tv,format=yuv420p', '-c:v', 'libx264', '-profile:v', 'main', '-color_range', 'tv', '-preset', 'veryfast', '-crf', '21', '-threads', '4', '-movflags', '+faststart', join(dir, 'out.mp4')];
   const ff = spawn(bin, args, { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
   const v: Video = { owner, chatId, path, dir, ff, bytes: 0, frames: 0, err: '', ended: new Promise((res) => (ff.on('close', res), ff.on('error', () => res(null)))), timer: setTimeout(() => dropVideo(id), QUIET_MS) };
   ff.on('error', (e) => (v.err = e.message));

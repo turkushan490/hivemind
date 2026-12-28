@@ -41,7 +41,7 @@ interface Shaped {
   /** R179: vault cards (a secret to type, a login to allow, a host key, a command to confirm, a password to move). */
   vault: Extract<ChatEvent, { type: 'vault' }>['card'][];
   /** R199: found reference pictures, to tick the right ones. */
-  references?: { subject: string; paths: string[]; from?: string[] }[];
+  references?: { subject: string; paths: string[]; from?: string[]; own?: number[] }[];
   stats?: ChatStats;
   /** R86: how the turn ended (typed, with the reason). */
   ending?: TurnEnding;
@@ -156,7 +156,7 @@ export function shape(events: ChatEvent[]): Shaped {
         s.gallery = ev.gallery;
         break;
       case 'references':
-        s.references = [...(s.references ?? []).filter((r) => r.subject !== ev.subject), { subject: ev.subject, paths: ev.paths, ...(ev.from && { from: ev.from }) }];
+        s.references = [...(s.references ?? []).filter((r) => r.subject !== ev.subject), { subject: ev.subject, paths: ev.paths, ...(ev.from && { from: ev.from }), ...(ev.own && { own: ev.own }) }];
         break;
       case 'skill':
         // A newer draft of the same skill in this answer takes the place of the first.

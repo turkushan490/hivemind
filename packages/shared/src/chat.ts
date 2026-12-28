@@ -418,7 +418,8 @@ export type ChatEvent = (
   | { type: 'image'; path: string; name: string; prompt?: string; recipe?: PictureRecipe; remakeOf?: number; /** R295: drawn only to build a 3D model from. */ for3d?: true }
   /** R199: found reference pictures (numbered 1.. in this order), shown so the user can tick the right ones. */
   /** from (R295): the web address each picture came from. */
-  | { type: 'references'; subject: string; paths: string[]; from?: string[] }
+  /** own (R301): the numbers (from 1) of the pictures the user sent. */
+  | { type: 'references'; subject: string; paths: string[]; from?: string[]; own?: number[] }
   /** R50: a picture gallery card from stored picture events ("list the pictures you made"), not model-written text. */
   | { type: 'gallery'; gallery: import('./gallery.js').PictureGallery }
   /** R73: the user's 👍/👎 on a picture (newest wins; 'none' takes it back); why = what was wrong (👎 only). */

@@ -5,6 +5,17 @@ import type { ChatEvent } from '@hivemind/shared';
 export interface ReferenceSet {
   subject: string;
   paths: string[];
+  /** The website each came from. */
+  from?: string[];
+  /** R301: the numbers of the pictures the user sent. */
+  own?: number[];
+}
+
+/** R301: the pictures the user sent get the next numbers: "number 7" on a card they have seen stays number 7. */
+export function withOwn(set: ReferenceSet | undefined, sent: readonly string[]): ReferenceSet & { own: number[] } {
+  const paths = [...(set?.paths ?? [])];
+  for (const p of sent) if (!paths.includes(p)) paths.push(p);
+  return { subject: set?.subject ?? 'what you sent', paths, ...(set?.from && { from: set.from }), own: sent.map((p) => paths.indexOf(p) + 1) };
 }
 
 /** R295: "picture 7" when the chat made no picture 7: number 7 on the card with the found ones the user sees. */
@@ -21,11 +32,30 @@ interface Turn {
 }
 
 /** The numbers of a pick: the card's own button text, or a message that is nothing but the numbers ("7", "2 and 4"). */
+const PIC1 = String.raw`(?:pictures?|pics?|images?|photos?|plaatjes?|foto(?:'?s)?|afbeelding(?:en)?)`;
+const REF1 = String.raw`(?:references?|referenties?|voorbeeld(?:en)?)`;
+const NR1 = String.raw`(?:numbers?|nummers?|nr\.?|#)\s*`;
+const LIST1 = String.raw`(\d{1,2}(?:\s*(?:,|&|\+|and|en)\s*\d{1,2})*)(?![\d.]*\s*(?:mm|cm|%|x\b)|[\d]|[.,]\d)`;
+/** Clear in any sentence: "the number 7 image", "image number 7", "reference 7", "the 7th picture". */
+const SAID = new RegExp(String.raw`\b${NR1}${LIST1}\s+(?:${REF1}\s+)?(?:${PIC1}|${REF1})\b|\b(?:${PIC1}|${REF1})\s+${NR1}${LIST1}|\b${REF1}\s+(?:${PIC1}\s+)?${LIST1}|\b(\d{1,2})(?:st|nd|rd|th|e|ste|de)\s+(?:${REF1}\s+)?(?:${PIC1}|${REF1})\b`, 'gi');
+/** "picture 7" can also be one the chat made: only next to a word of using it. */
+const USED = new RegExp(String.raw`\b(?:use|using|base[ds]?|like|pick|choose|copy|take|gebruik\w*|neem|kies|zoals|basis|gebaseerd|lijkt?)\b[^.!?\n]{0,40}\b${PIC1}\s+${LIST1}`, 'gi');
+const NOT_IT = /\b(?:not|never|isn'?t|wrong|bad|without|niet|geen|zonder|fout|verkeerd\w*)\b/i;
+/** R301: the numbers named inside a longer message. */
+function namedNumbers(text: string): number[] {
+  const out: number[] = [];
+  for (const s of text.split(/(?<=[.!?])\s+|\n|,\s*(?=(?:not|but|niet|maar)\b)/)) {
+    if (NOT_IT.test(s)) continue;
+    for (const m of [...s.matchAll(SAID), ...s.matchAll(USED)]) out.push(...(m.slice(1).find(Boolean)?.match(/\d+/g) ?? []).map(Number));
+  }
+  return [...new Set(out)];
+}
+
 export function pickedNumbers(text: string): number[] {
   const button = /^Use reference pictures? ([\d, ]+)\./.exec(text)?.[1];
   if (button) return button.split(',').map(Number);
   const bare = text.trim().toLowerCase().replace(/\b(?:please|use|take|pick|i|want|the|only|just|numbers?|nr|no|references?|pictures?|images?|ones?|and|graag|neem|pak|gebruik|nummers?|foto'?s?|plaatjes?|en|alleen)\b/g, ' ');
-  return /^[\s\d,.&+#!]*\d[\s\d,.&+#!]*$/.test(bare) ? (bare.match(/\d+/g) ?? []).map(Number) : [];
+  return /^[\s\d,.&+#!]*\d[\s\d,.&+#!]*$/.test(bare) ? (bare.match(/\d+/g) ?? []).map(Number) : namedNumbers(text);
 }
 
 /** The newest reference card of the chat, and the numbers the user ticked on it (the card's own button text). */
@@ -36,8 +66,9 @@ export function referencesIn(history: readonly Turn[]): { set?: ReferenceSet; ch
     if (m.role === 'assistant') {
       for (const e of (Array.isArray(m.events) ? m.events : []) as ChatEvent[]) {
         if (e.type !== 'references' || !Array.isArray(e.paths) || !e.paths.length) continue;
-        set = { subject: e.subject, paths: e.paths };
-        chosen = [];
+        set = { subject: e.subject, paths: e.paths, ...(e.from && { from: e.from }), ...(e.own?.length && { own: e.own }) };
+        // The card that shows the user's own pictures keeps the numbers, so also what they picked before.
+        chosen = e.own?.length ? [...e.own, ...chosen.filter((n) => !e.own!.includes(n) && n <= e.paths.length)] : [];
       }
     } else if (m.role === 'user' && set) {
       const nums = pickedNumbers(m.text ?? '');
@@ -72,6 +103,18 @@ export function blenderOnly(asks: readonly string[]): boolean {
   for (const t of [...asks].reverse()) {
     if (/\bcomfy\s?ui\b/i.test(t)) return false;
     if (/\bblender\b/i.test(t)) return true;
+  }
+  return false;
+}
+/** R301: Blender builds; a model made straight from a picture only when the user asks for that way. The newest word counts. */
+const PICTURE_WAY =
+  /\b(?:comfy\s?ui|trellis|pixal\s?3d|hunyuan\s?3d)\b|\b(?:picture|image|photo|foto|plaatje|afbeelding)[\s-]*(?:to|into|naar|2)[\s-]*(?:a\s+)?3\s?d\b|\b(?:straight|directly|automatically|direct|rechtstreeks|automatisch)\s+(?:from|out\s+of|van|uit)\s+(?:\w+\s+){0,2}(?:pictures?|images?|photos?|foto'?s?|plaatjes?|afbeelding(?:en)?)\b|\b(?:from|out\s+of|van|uit)\s+(?:\w+\s+){0,2}(?:pictures?|images?|photos?|foto'?s?|plaatjes?|afbeelding(?:en)?)\s+(?:directly|automatically|instead|direct|rechtstreeks)\b/i;
+export function wantsPictureWay(asks: readonly string[]): boolean {
+  for (const t of [...asks].reverse()) {
+    const way = t.search(PICTURE_WAY);
+    const blender = t.search(/\bblender\b/i);
+    if (way >= 0 && !/\b(?:no|not|without|never|geen|niet|zonder)\b[^.!?\n]{0,20}$/i.test(t.slice(0, way))) return blender < 0 || /\bcomfy\s?ui\b/i.test(t);
+    if (blender >= 0) return false;
   }
   return false;
 }
@@ -115,6 +158,8 @@ export const SHOWN_NOTE = (n: number, for3d: boolean) =>
 export function referencesNote(set: ReferenceSet | undefined, chosen: readonly number[], pictureWay: boolean): string {
   if (!set) return '';
   return `\nREFERENCE PICTURES IN THIS CHAT: ${set.paths.length} of ${set.subject.slice(0, 80)}, numbered 1-${set.paths.length} on the card the user sees.${
+    set.own?.length ? ` THE USER SENT ${set.own.map((n) => `picture ${n}`).join(', ')} THEMSELVES: those come first; the model must look like them. Never draw or look for other pictures instead, and say in your answer what you used (their pictures by number, their file by name).` : ''
+  }${
     chosen.length
       ? `\nThe user ticked: ${chosen.join(', ')}. THE USER PICKED ${chosen.map((n) => `reference ${n} (${set.paths[n - 1]})`).join(', ')}. That is settled for this whole chat, also for later changes and versions ("add more details"), until they pick other ones: every version must look like THAT picture: the same character or thing, the same shape, colours and style. Never go over to another picture and never make up one of your own. look_at with the path shows it to you.`
       : ' The user may name the right ones in their message.'

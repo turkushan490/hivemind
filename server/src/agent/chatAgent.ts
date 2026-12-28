@@ -594,6 +594,11 @@ export function workNote(plan: Pick<Plan, 'exact' | 'items' | 'intents'>): strin
 
 /** Tools that build, change or make things: not on a turn that only answers, lists or remembers. */
 const BUILD_TOOLS = new Set(['create_project', 'write_file', 'append_file', 'replace_in_file', 'write_code', 'test_site', 'copy_chat_picture', 'copy_chat_file', 'copy_files', 'make_workflow', 'install_lora', 'make_pictures', 'find_references']);
+/** R282: "use that same workflow again", "draai die workflow nog eens voor…": run the saved one, not make or explain one. */
+export const runsSaved = (t: string) =>
+  /\b(?:same|that|this|the|my|saved|dezelfde|hetzelfde|zelfde|die|deze|de|mijn)\b[^.\n]{0,40}\bwork\s?flows?\b/i.test(t) && /\b(?:use|run|start|again|gebruik|draai|opnieuw|nog\s(?:een|eens|'n))\b/i.test(t) && !/\b(?:make|makes|build|create|change|edit|explain|how|what|why|delete|remove|maak|bouw|wijzig|verander|leg|hoe|wat|waarom|verwijder)\b/i.test(t);
+/** Tools that open an address. */
+const PAGE_READS = new Set(['fetch_page', 'open_pages']);
 const SEARCH_TOOLS = new Set(['search_web', 'fetch_page', 'open_pages', 'use_page', 'page_screenshot']);
 /** The only tools a "find / download a LoRA" request needs. */
 export const LORA_DOWNLOAD_TOOLS = new Set(['search_web', 'fetch_page', 'find_lora', 'install_lora', 'lora_info', 'list_image_models']);
@@ -6526,8 +6531,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let factChecks = 0;
       // R237: a list to look up starts with the workflow: one by one took 6 minutes and ended without a table.
       const listTurn = () => draftsOut && (plan.items?.length ?? 0) >= LOOKUP_MIN && toolByName.has('make_workflow') && !ranOk.get('make_workflow') && !ranOk.get('run_workflow') && (toolFails.get('make_workflow') ?? 0) < 2;
+      // R282: "Use that same workflow again, now for these 3 programs": it read the pages itself and never ran it.
+      const againTurn = () => runsSaved(input.message.text) && toolByName.has('run_workflow') && !ranOk.get('run_workflow') && !ranOk.get('make_workflow') && (toolFails.get('run_workflow') ?? 0) < 2;
       const listFirst = (list: AgentTool[]) =>
-        listTurn()
+        againTurn()
+          ? list.filter((t) => ['run_workflow', 'list_workflows'].includes(t.def.function.name))
+          : listTurn()
           ? list.filter((t) => ['make_workflow', 'run_workflow', 'list_workflows'].includes(t.def.function.name))
           : list;
       const didLookUp = () => LOOKED_UP.some((n) => ranOk.get(n));
@@ -7956,6 +7965,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                   ? 'Not run: no more tools this turn. Write the answer now from what you found.'
                 : searchShut && SEARCH_TOOLS.has(c.name) && owes()
                   ? `Not run: looked enough. Call ${owes()} now with what you found.`
+                : SEARCH_TOOLS.has(c.name) && againTurn()
+                  ? 'Not run: the user asked for the workflow itself. Call run_workflow now with its name (one made in this chat stands on top in list_workflows) and "question" = the new items, one per line. Then answer from its results.'
                 : SEARCH_TOOLS.has(c.name) && listTurn()
                   ? `Not run: one by one is slow and fills your memory. Call make_workflow ONCE now with look_up: true, "task" = what to find for one, "search" = the search words behind each one, "items" = ${JSON.stringify(plan.items)}. It looks up every one and gives you all results.`
                   : wishErr;
@@ -8151,7 +8162,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               stepErrors.add(`${j.c.name}|${why}`);
               const fails = waitForJob ? 0 : (toolFails.get(j.c.name) ?? 0) + 1;
               if (!waitForJob) toolFails.set(j.c.name, fails);
-              if (waitForJob || again) {
+              // R282: a site that refuses or a page that is gone is normal in a look-up, no mistake: with all five programs found
+              // it stopped with "Not finished: fetch_page failed 3 times". From the third on it writes with what it has.
+              const deadPage = !j.argError && PAGE_READS.has(j.c.name) && didLookUp();
+              if (deadPage) {
+                if (fails >= MISTAKE_LIMIT) nudges.push(`${fails} pages could not be read. Open no more pages: write the whole answer now from what you did find, and say plainly per part what you did not find.`);
+              } else if (waitForJob || again) {
                 if (!again) nudges.push('Nothing went wrong: your pictures are still being made and checked. Do not call make_pictures now — write your answer; you get the result as soon as the job is done.');
               } else if (mistakes.add(j.argError ? 'invalid_tool_call' : 'tool_failed', `${j.c.name}: ${why}`)) mistakeHit = true;
               else if (fails >= MISTAKE_LIMIT && !mistakeHit) {

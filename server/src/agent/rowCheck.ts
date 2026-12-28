@@ -189,9 +189,12 @@ export interface BadRow {
 export function badRows(answer: string, book: PageBook, free = ''): BadRow[] {
   if (!book.size) return [];
   const fine = numbersOf(joined(free));
-  const rows = rowsOf(answer)
+  const all = rowsOf(answer)
     .map((row) => ({ row, cells: row.cells.map((c) => (UNKNOWN.test(c) ? [] : claimed(words(c)))) }))
     .filter((r) => r.cells.some((c) => c.length));
+  // R282: with a table in the answer the bullets under it are remarks ("the site blocks robots (HTTP 403)"), no items.
+  const inTable = all.filter((r) => r.row.table);
+  const rows = inTable.length >= ROWS_MIN ? inTable : all;
   if (rows.length < ROWS_MIN) return [];
   // A table without sources is held against the page about each item, when there is one.
   const sourced = rows.filter((r) => r.row.links.length).length * 2 >= rows.length;

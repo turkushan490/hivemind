@@ -370,3 +370,53 @@ describe('3: every row stands on its own page', () => {
     expect(got.pages![0].text).toContain('123,456');
   });
 });
+
+describe('R282: the second live test', () => {
+  const page = (u: string) => fake('fetch_page', () => ({ text: `# Page\n${u}\n\nKrita 5.3.5 is the newest.`, link: u }));
+  const TABLE3 = '| Program | Version | Source |\n|---|---|---|\n| Krita | 5.3.5 | https://krita.org/en/ |';
+
+  it('pages that can not be read are no reason to stop with "Not finished"', async () => {
+    const tools = [
+      fake('search_web', () => ({ text: 'Web results for "x":\n1. Krita\n   https://krita.org/en/' })),
+      fake('fetch_page', (a) => {
+        if (String(a.url).includes('good')) return { text: `# Page\n${String(a.url)}\n\nKrita 5.3.5`, link: String(a.url) };
+        throw new Error(`${String(a.url)} does not let programs read it (HTTP 403).`);
+      }),
+    ];
+    // As it went live: a page that opens between the ones that do not.
+    const dead = ['site1', 'good1', 'site2', 'good2', 'site3'].map((n): Step => ({ call: ['fetch_page', { url: `https://${n}.org/` }] }));
+    const r = await play({ text: 'Look up the newest version of Krita online.', plan: { intents: ['search'] }, tools, steps: [{ call: ['search_web', { query: 'krita' }] }, ...dead, { text: TABLE3 }] });
+    expect(r.answer).toContain('5.3.5');
+    expect(r.answer).not.toMatch(/Not finished|failed 3 times/);
+    expect(r.seen[6].map((m) => m.content).join('\n')).toContain('3 pages could not be read');
+  });
+
+  it('"use that same workflow again" runs it; reading the pages itself is refused', async () => {
+    const ran: string[] = [];
+    const tools = [
+      page('https://krita.org/en/'),
+      fake('list_workflows', () => ({ text: 'Workflows (1):\nprogram-versions' })),
+      fake('run_workflow', (a) => (ran.push(String(a.question)), { text: `Result:\n${TABLE3}` })),
+    ];
+    const r = await play({
+      text: 'Use that same workflow again, now for these 3 programs: Inkscape, Audacity, HandBrake.',
+      plan: { intents: ['search'] },
+      tools,
+      steps: [{ call: ['fetch_page', { url: 'https://krita.org/en/' }] }, { call: ['run_workflow', { workflow: 'program-versions', question: 'Inkscape\nAudacity\nHandBrake' }] }, { text: TABLE3 }],
+    });
+    expect(r.seen[1].at(-1)!.content).toMatch(/the user asked for the workflow itself/);
+    expect(ran).toEqual(['Inkscape\nAudacity\nHandBrake']);
+  });
+
+  it('only a request to run one counts', () => {
+    for (const t of ['Use that same workflow again, now for Inkscape.', 'draai die workflow nog eens voor 3 programma\'s', 'Run my workflow program-versions']) expect(agent.runsSaved(t), t).toBe(true);
+    for (const t of ['Make a workflow and run it here', 'How do I run that workflow?', 'Look up these 3 programs', 'Change the workflow so it can run again']) expect(agent.runsSaved(t), t).toBe(false);
+  });
+
+  it('a remark under a table is no row', () => {
+    const b = new PageBook();
+    for (const [n, v] of [['Krita', '5.3.5'], ['GIMP', '3.2.8'], ['VLC', '3.0.24']]) b.add({ url: `https://${n}.org/`, title: n, text: `${n} ${v}` });
+    const t = `| Program | Version | Source |\n|---|---|---|\n| Krita | 5.3.5 | https://krita.org/ |\n| GIMP | 3.2.8 | https://gimp.org/ |\n| VLC | 3.0.24 | https://vlc.org/ |\n\n- Blender's site blocks robots (HTTP 403): https://krita.org/`;
+    expect(badRows(t, b)).toEqual([]);
+  });
+});

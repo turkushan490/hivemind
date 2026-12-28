@@ -5911,6 +5911,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     /** R264: the sheet code put into the last call: the AI hears which sizes these are. */
     let placed3d: SizeSheet | undefined;
     let circles3d = 0;
+    /** R265: a 3D call was started this turn, also one that was stopped or held back: then the turn owes a model. */
+    let aimed3d = false;
     let unmade3d = 0;
     let c3d: Check3dTool | undefined;
     // R212: the window this turn works with; the agent may choose another one with set_memory.
@@ -6428,6 +6430,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           ? list.filter((t) => ['make_workflow', 'run_workflow', 'list_workflows'].includes(t.def.function.name))
           : list;
       const didLookUp = () => LOOKED_UP.some((n) => ranOk.get(n));
+      const sheetFirst = () => !sheet3d && !signal.aborted && draftsOut && !!toolSaid && didLookUp() && !card3d && !marks && !wantsKeep3d;
       const seenText = () => `${base.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n')}\n${toolSaid}`;
       const canLookUp = () => ['search_web', 'make_workflow'].some((n) => toolByName.has(n));
       const nudges: string[] = [];
@@ -6578,6 +6581,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         let waitingGpu = false;
         // R22: why this step's streamed tool call was stopped (time, size or repetition), and when it started streaming.
         let runaway = '';
+        let sheetEarly = false;
         let callStart = 0;
         let argsChecked = 0;
         // R61: a picture turn that thinks past PICTURE_THINK_MS in one step is stopped and told to call make_pictures.
@@ -6680,7 +6684,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 break;
               }
               // R265: it reasons in circles about a model that is not made yet: that is no answer, the call is asked again.
-              if (verdict.loop && !calls.size && t3d?.tried() && !t3d.made().length && circles3d < 2) {
+              if (verdict.loop && !calls.size && aimed3d && t3d && !t3d.made().length && circles3d < 2) {
                 circles3d++;
                 guard = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
                 runaway = 'answer went round in circles about the 3D model (in circles)';
@@ -6737,6 +6741,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 const got = dec.push(chunk.arguments);
                 yield* mainLive.push({ stream: 'main', kind: 'code', step, ...(c.name && { tool: c.name }), ...(got.file && { file: got.file }), text: got.text });
               }
+              // R264: a looked-up thing gets its size sheet first: what it types now (a minute, often in circles) would be replaced anyway.
+              if (c.name === 'make_3d_model') aimed3d = true;
+              if (c.name === 'make_3d_model' && sheetFirst()) {
+                c.arguments = '{}';
+                sheetEarly = true;
+                stepCtl.abort();
+                break;
+              }
               // R22: the arguments are checked as they stream — size at once, repetition each time they grew by 500 chars.
               callStart ||= Date.now();
               const grew = c.arguments.length - argsChecked >= 500;
@@ -6776,7 +6788,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // The model wrote a tool call that is not valid JSON (often cut off): Ollama then fails the whole request.
           // Tell the model and let it try that step again, a few times.
           const m = (e as Error).message;
-          if ((stalled || runaway || thinkCapped) && !signal.aborted) {
+          if ((stalled || runaway || thinkCapped || sheetEarly) && !signal.aborted) {
             /* the watchdog ended it: handled below */
           } else if (
             !signal.aborted && !/invalid tool call|unexpected end of JSON|tool call arguments/i.test(m) && stepModel !== planner && canDirect && directorSteps < 12 &&
@@ -6792,7 +6804,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         } finally {
           signal.removeEventListener('abort', onStop);
         }
-        for (const i of typed) calls.delete(i);
+        if (!sheetEarly) for (const i of typed) calls.delete(i);
         yield* pieces(split.flush());
         yield* mainLive.flush();
         // R152: a text the guard (or the size cap) stopped keeps ONE copy of the part it repeated — in the answer, the
@@ -7347,7 +7359,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           continue;
         }
         // R265: a new model was tried and failed, and it ends with only words: told to make it, twice at most.
-        if (!signal.aborted && !looped && !calls.size && t3d && !card3d && t3d.tried() && !t3d.made().length && unmade3d < 2 && !t3d.spent() && !t3d.broken() && roomForMore(step)) {
+        if (!signal.aborted && !looped && !calls.size && t3d && !card3d && aimed3d && !askedUser && !t3d.made().length && unmade3d < 2 && !t3d.spent() && !t3d.broken() && roomForMore(step)) {
           unmade3d++;
           forceTools = true;
           yield { type: 'watch', level: 'warn', note: `🧊 The 3D model is not made yet — told it to make it (${unmade3d} of 2)` };
@@ -7643,7 +7655,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // R264 — FIRST THE SIZES: a real thing that was looked up is not drawn from a guess ("9 boards of 10 mm").
         let sheetSays = '';
         let sheetPlaced: SizeSheet | undefined;
-        if (!sheet3d && !signal.aborted && draftsOut && toolSaid && didLookUp() && !card3d && !marks && !wantsKeep3d && list.some((c) => c.name === 'make_3d_model')) {
+        if (sheetFirst() && list.some((c) => c.name === 'make_3d_model')) {
           sheet3d = 'none';
           yield { type: 'status', text: 'Writing the size sheet: every part with its real size…' };
           try {
@@ -7681,9 +7693,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               else sheetSays = sheetCall(got.sheet, got.faults, scaleOf(workText));
               toolSaid += `\n${more}`;
               yield { type: 'watch', level: got.faults.length ? 'warn' : 'info', note: `${sheetText(got.sheet)}${got.faults.length ? `\nDoes not add up: ${got.faults.join('; ')}` : ''}` };
-            } else yield { type: 'watch', level: 'info', note: `The pages did not give enough for a size sheet${got.faults.length ? `: ${got.faults.join('; ').slice(0, 400)}` : ''}` };
+            } else if (sheetEarly) sheetSays = `Not run yet. FACTS from the pages, use only these for the sizes and counts:\n${got.facts.slice(0, 4000)}\nNow write the whole make_3d_model call.`;
+            if (sheet3d === 'none') yield { type: 'watch', level: 'info', note: `The pages did not give enough for a size sheet${got.faults.length ? `: ${got.faults.join('; ').slice(0, 400)}` : ''}` };
           } catch {
             if (signal.aborted) throw new Error('stopped');
+            if (sheetEarly) sheetSays = 'Not run yet: write the whole make_3d_model call now, with the sizes from the pages.';
           }
         }
         // Several tool calls in one step don't depend on each other (the model only sees their results next step): they
@@ -8113,7 +8127,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // Pictures the GPU could not check: never ground through on the CPU — the user decides.
       const gpuLeft = gpuRefused ? [...uncheckedPics].filter((n) => gpuBusyPics.has(n)) : [];
       if (gpuLeft.length && !signal.aborted && !leftOver) leftOver = gpuBusyLine(gpuRefused!, gpuLeft);
-      if (!signal.aborted && !leftOver && t3d?.tried() && !t3d.made().length && !card3d) leftOver = 'the 3D model was not made';
+      if (!signal.aborted && !leftOver && aimed3d && !askedUser && t3d && !t3d.made().length && !card3d) {
+        leftOver = 'the 3D model was not made';
+        // "Here is the model: EPAL 1 Euro Pallet (1:10)" with a link to nothing: only what is true stays.
+        if (/\]\(|\b(?:here is|here's|is ready|i(?:'ve| have)? (?:made|built|created|constructed)|constructed|hier is|is klaar|heb .{0,40}gemaakt)\b/i.test(answer)) {
+          answer = '';
+          yield { type: 'redo', note: 'it said the 3D model was made, but it was not' };
+        }
+      }
       // R80 general: compare the RESULT with the PLAN before the turn may end. A partial picture set (2 of 4) with nothing
       // still rendering is "Not finished" with ▶ Continue (no picture at all is already handled above).
       if (!signal.aborted && tools.length) {
@@ -8566,6 +8587,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const open3d = t3d?.open();
       const last3d = t3d?.made().at(-1);
       const left3d = t3d?.faults();
+      // "[EPAL Pallet](pallet)": a link to nothing; the card is above.
+      if (last3d) finalText = finalText.replace(/(?<!!)\[([^\]\n]+)\]\((?!https?:|\/|#|mailto:)[^)\s]*\)/g, '$1');
       if (typeof sheet3d === 'object' && last3d && !signal.aborted) finalText = `${finalText.trim()}\n\n${estimates(sheet3d, languageOf(text) === 'Dutch')}`.trim();
       if (left3d && !open3d && !signal.aborted) finalText = `${finalText.trim()}\n\n${shapeLeft(left3d.name, left3d.version, left3d.list, languageOf(text) === 'Dutch')}`.trim();
       if (open3d && last3d && !signal.aborted) finalText = honestWrong(last3d.name, last3d.version, open3d.user, languageOf(text) === 'Dutch');

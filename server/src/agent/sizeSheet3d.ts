@@ -17,6 +17,8 @@ export interface SheetLayer {
   at_height: number;
   /** Two or more widths in one row of boards ("145, 100, 145, 100, 145"), in order; empty when they are all the same. */
   widths: number[];
+  /** "#c49a6c" */
+  color?: string;
 }
 export interface SizeSheet {
   object: string;
@@ -27,6 +29,7 @@ export interface SizeSheet {
 }
 export interface SheetPart {
   name: string;
+  color?: string;
   x: [number, number];
   y: [number, number];
   z: [number, number];
@@ -39,7 +42,7 @@ One fact per line, at most 25 lines, no other text:
 - how many of EVERY kind of part (never leave one out), and where: top, middle, between, bottom, side, which way they run
 - every size in mm that stands on a page, with what it belongs to; on a drawing the numbers stand loose: copy them all on one line ("on the drawing: 145 mm, 100 mm, ...")
 - gaps, openings, thicknesses, rounded or cut corners (a size with "x 45°" is a cut corner, never a thickness)
-The pages are in several languages; the detailed facts often stand in only one of them. Never add a fact that is not on a page.`;
+The pages are in several languages; the detailed facts often stand in only one of them. Never add a fact that is not on a page. A page about another object, another model of it or the kind in general: leave its sizes and counts out. No facts at all: NONE.`;
 
 const num = { type: 'number' } as const;
 const txt = { type: 'string' } as const;
@@ -55,7 +58,7 @@ export const SHEET_SCHEMA: Record<string, unknown> = {
       maxItems: 12,
       items: {
         type: 'object',
-        properties: { name: txt, along_x: num, along_y: num, x: num, y: num, z: num, at_height: num, widths: { type: 'array', maxItems: 20, items: num } },
+        properties: { name: txt, color: txt, along_x: num, along_y: num, x: num, y: num, z: num, at_height: num, widths: { type: 'array', maxItems: 20, items: num } },
         required: ['name', 'along_x', 'along_y', 'x', 'y', 'z', 'at_height', 'widths'],
       },
     },
@@ -71,6 +74,7 @@ export const SHEET_SYSTEM = `You write how a REAL object is built up, before it 
 - widths: only when the boards of one row are not all as wide: the widths in order (two widths on a drawing usually alternate, the wide ones on the outside; they plus the gaps from the facts make the outside size). Otherwise [].
 - Parts that rest on each other line up: a board on a row of blocks is about as wide as those blocks.
 - The widths of a row plus its gaps are the outside size; the thicknesses of the layers together are the height.
+- color: the real colour of that part as #rrggbb.
 Use the sizes from the facts; where there is none, give the size that fits best.`;
 
 /** The pages in portions a small model reads well: whole pages together up to `size`, at most `most` portions. */
@@ -86,8 +90,8 @@ export function pagePortions(pages: string, size = 6000, most = 6): string[] {
 }
 
 const NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
-/** Pages say planks, slats and boards for the same thing: counted as one. */
-const same = (t: string) => t.toLowerCase().replace(/\b(?:cross|deck|top|bottom|base)?(?:plank|slat|board)(s?)\b/g, (w, end) => (/^(cross|deck|top|bottom|base)/.test(w) ? `${/^(cross|deck|top|bottom|base)/.exec(w)![1]} board${end}` : `board${end}`));
+/** Pages say planks, slats, stringers and boards for the same thing: counted as one. */
+const same = (t: string) => t.toLowerCase().replace(/\b(?:cross|deck|top|bottom|base)?(?:plank|slat|board|stringer)(s?)\b/g, (w, end) => (/^(cross|deck|top|bottom|base)/.test(w) ? `${/^(cross|deck|top|bottom|base)/.exec(w)![1]} board${end}` : `board${end}`));
 
 /** "11 boards", "Number of blocks: 9", "5 top boards" → the count per thing that at least two lines of the facts agree on. */
 export function countsIn(facts: string): Map<string, number> {
@@ -115,11 +119,30 @@ export function countsIn(facts: string): Map<string, number> {
   return out;
 }
 
+/**
+ * "5 top boards", "bottom boards: 3", "3 cross boards" next to "11 boards": when the kinds add up to the total, they are the
+ * layers. The AI now and then took two together ("8 deck boards").
+ */
+export function kindsIn(facts: string): Map<string, number> {
+  const out = new Map<string, number>();
+  const as: Record<string, string> = { deck: 'top', upper: 'top', base: 'bottom', lower: 'bottom', crossed: 'cross', middle: 'cross', transverse: 'cross' };
+  const num1 = (v: string) => (/\d/.test(v) ? Number(v) : NUMBER_WORDS.indexOf(v));
+  const text = same(facts);
+  for (const [thing, total] of countsIn(facts)) {
+    const kinds = new Map<string, number>();
+    const n = `(\\d{1,2}|${NUMBER_WORDS.join('|')})`;
+    for (const m of text.matchAll(new RegExp(`(?<![\\d.,:x×-])\\b${n} (?:\\w+ )??(top|deck|upper|bottom|base|lower|cross|crossed|middle|transverse|side|back|front|seat|long|short|inner|outer)[ -]${thing}s?\\b`, 'g'))) kinds.set(as[m[2]] ?? m[2], num1(m[1]));
+    for (const m of text.matchAll(new RegExp(`\\b(top|deck|upper|bottom|base|lower|cross|crossed|middle|transverse|side|back|front|seat|long|short|inner|outer)[ -]${thing}s?[^\\n:\\d]{0,20}: ?${n}\\b(?! ?(?:mm|cm|kg|[.,x×]))`, 'g'))) kinds.set(as[m[1]] ?? m[1], num1(m[2]));
+    if (kinds.size > 1 && sum([...kinds.values()]) === total) for (const [k, v] of kinds) out.set(`${k} ${thing}`, v);
+  }
+  return out;
+}
+
 const say = (n: number) => String(Math.round(n * 10) / 10);
 const sum = (a: number[]) => a.reduce((n, v) => n + v, 0);
 
 /** Reads the AI's sheet and does the sums: heights that end exactly at the top, rows that fit. */
-export function readSheet(raw: string, facts: string): { sheet?: SizeSheet; faults: string[] } {
+export function readSheet(raw: string, facts: string, plan: readonly LayerRow[] = []): { sheet?: SizeSheet; faults: string[] } {
   const faults: string[] = [];
   let j: { object?: string; x: number; y: number; z: number; layers: SheetLayer[] };
   try {
@@ -139,6 +162,18 @@ export function readSheet(raw: string, facts: string): { sheet?: SizeSheet; faul
       if (same.x >= same.y) same.along_y += Math.max(1, l.along_y || 1);
       else same.along_x += Math.max(1, l.along_x || 1);
     } else kinds.push({ ...l, name });
+  }
+  // The layers were settled before the sizes: the same names, counts and order, whatever the second answer made of them.
+  if (plan.length) {
+    const named = (n: string) => same(n).replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/s\b/g, '').trim();
+    const found = plan.map((r) => kinds.find((k) => named(k.name) === named(r.name)));
+    if (found.every(Boolean)) {
+      kinds.splice(0, kinds.length, ...plan.map((r, i): SheetLayer => {
+        const k = found[i]!;
+        const have = Math.max(1, k.along_x) * Math.max(1, k.along_y);
+        return have === r.count ? { ...k, at_height: -1 } : { ...k, at_height: -1, ...(k.along_x > 1 && k.along_y <= 1 ? { along_x: r.count } : { along_x: 1, along_y: r.count }) };
+      }));
+    }
   }
   const size = { object: j.object ?? '', x: j.x, y: j.y, z: j.z };
   const first = measure(size, kinds, facts);
@@ -314,7 +349,7 @@ export function sheetParts(s: SizeSheet, scale = 1): SheetPart[] {
     const ys = spread(l.along_y, l.y, s.y, inY ? l.widths : []);
     const name = l.name.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '_').replace(/s?_?$/, '') || 'part';
     let i = 0;
-    for (const x of xs) for (const y of ys) out.push({ name: xs.length * ys.length > 1 ? `${name}_${++i}` : name, x: r(x), y: r(y), z: r([l.from, l.from + l.z]) });
+    for (const x of xs) for (const y of ys) out.push({ name: xs.length * ys.length > 1 ? `${name}_${++i}` : name, x: r(x), y: r(y), z: r([l.from, l.from + l.z]), ...(/^#[0-9a-f]{6}$/i.test(l.color ?? '') && { color: l.color }) });
   }
   return out;
 }
@@ -371,6 +406,11 @@ export function readLayers(raw: string, facts: string): { rows: LayerRow[]; faul
   const low = (r: LayerRow) => (/\bbottom\b/i.test(r.name) ? 0 : /\b(?:top|deck)\b/i.test(r.name) ? 2 : 1);
   rows = [0, 1, 2].flatMap((k) => rows.filter((r) => low(r) === k));
   const faults: string[] = [];
+  for (const [kind, n] of kindsIn(facts)) {
+    const [which, thing] = kind.split(' ');
+    const names = which === 'top' ? /\b(?:top|deck|upper)\b/ : which === 'bottom' ? /\b(?:bottom|base|lower)\b/ : which === 'cross' ? /\b(?:cross|middle|transverse)|stringer/ : new RegExp(`\\b${which}\\b`);
+    if (!rows.some((r) => r.count === n && (names.test(r.name.toLowerCase()) || names.test(same(r.name))) && same(r.name).includes(thing))) faults.push(`the facts name ${n} ${kind}s: its own layer, with that count`);
+  }
   for (const [thing, n] of countsIn(facts)) {
     const mine = rows.filter((r) => same(r.name).includes(thing));
     const have = sum(mine.map((r) => r.count));
@@ -384,22 +424,14 @@ export type AskModel = (o: { system: string; user: string; json?: Record<string,
 /** Parts that are missing weigh more than a size that is off. */
 const weight = (faults: string[]) => sum(faults.map((f) => (/in total, your layers have/.test(f) ? 3 : /not in the facts/.test(f) ? 0.5 : 1)));
 
-/** Pages → facts → sheet, at most five tries; the best one (fewest faults) is what the next try builds on. */
-export async function makeSheet(ask: AskModel, asked: string, pages: string, onStep: (note: string) => void = () => undefined, lookAgain?: (query: string) => Promise<string>): Promise<{ sheet?: SizeSheet; faults: string[]; facts: string }> {
-  const facts: string[] = [];
-  for (const p of pagePortions(pages)) facts.push(onPage(await ask({ system: PARTS_SYSTEM, user: `ASKED: ${asked}\n\nPAGES:\n${p}`, temperature: 0, maxTokens: 700 }), p));
-  let all = facts.join('\n');
-  // No total that two lines agree on: the pages told the size but not the build-up. Looked up once more, on just that.
-  if (lookAgain && ![...countsIn(all)].length) {
-    const name = /^\W*(?:ASKED: )?([^\n]{0,90})/.exec(await ask({ system: 'Give web search words (at most 9, English) that find how many parts of which kind this object is built from, with their sizes. Only the words.', user: asked, temperature: 0, maxTokens: 40 }))?.[1]?.replace(/["']/g, '').trim();
-    const found = name ? await lookAgain(name) : '';
-    onStep(`looked again: ${name}`);
-    for (const p of pagePortions(found, 6000, 4)) facts.push(onPage(await ask({ system: PARTS_SYSTEM, user: `ASKED: ${asked}\n\nPAGES:\n${p}`, temperature: 0, maxTokens: 700 }), p));
-    all = facts.join('\n');
-  }
+type Made = { sheet?: SizeSheet; faults: string[]; facts: string };
+
+async function sheetFrom(ask: AskModel, asked: string, all: string, onStep: (note: string) => void): Promise<Made> {
+  const kinds = [...kindsIn(all)].map(([t, n]) => `${n} ${t}s`).join(', ');
+  const totals = [...countsIn(all)].map(([t, n]) => `${n} ${t}s`).join(', ') + (kinds ? `, of which ${kinds}, each its own layer` : '');
   let plan: { rows: LayerRow[]; faults: string[] } = { rows: [], faults: [] };
   for (let i = 0; i < 4; i++) {
-    const raw = await ask({ system: LAYERS_SYSTEM, user: `ASKED: ${asked}\n\nFACTS FROM THE PAGES:\n${all}${i && plan.rows.length ? `\n\nAN EARLIER LIST WAS WRONG: ${JSON.stringify(plan.rows)}\n${plan.faults.join('; ')}.` : ''}`, json: LAYERS_SCHEMA, temperature: i * 0.2, maxTokens: 500 });
+    const raw = await ask({ system: LAYERS_SYSTEM, user: `ASKED: ${asked}\n\nFACTS FROM THE PAGES:\n${all}${totals ? `\n\nTOTALS that two facts agree on: ${totals} (planks, slats and stringers are boards; the same layer is often named twice with another word: list it once).` : ''}${i && plan.rows.length ? `\n\nAN EARLIER LIST WAS WRONG: ${JSON.stringify(plan.rows)}\n${plan.faults.join('; ')}.` : ''}`, json: LAYERS_SCHEMA, temperature: i * 0.2, maxTokens: 500 });
     const got = readLayers(raw, all);
     if (got.rows.length && (!plan.rows.length || got.faults.length <= plan.faults.length)) plan = got;
     onStep(`layers: ${got.rows.map((r) => `${r.count} ${r.name} (${r.runs})`).join(' / ')}\n${got.faults.join(' | ')}`);
@@ -407,15 +439,38 @@ export async function makeSheet(ask: AskModel, asked: string, pages: string, onS
   }
   const fixed = plan.rows.length ? `\n\nTHE LAYERS, from the bottom up (keep these names, counts and this order):\n${plan.rows.map((r) => `- ${r.count} × ${r.name}, ${r.runs}`).join('\n')}` : '';
   let best: { sheet?: SizeSheet; faults: string[] } = { faults: [] };
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 4; i++) {
     const raw = await ask({ system: SHEET_SYSTEM, user: `ASKED: ${asked}\n\nFACTS FROM THE PAGES:\n${all}${fixed}${i ? sheetAgain(best.faults, best.sheet) : ''}`, json: SHEET_SCHEMA, temperature: i * 0.2, maxTokens: 1500 });
-    const got = readSheet(raw, all);
+    const got = readSheet(raw, all, plan.faults.length ? [] : plan.rows);
     if (got.sheet && !got.faults.length) got.sheet = fitGap(got.sheet, all);
     if (got.sheet && (!best.sheet || weight(got.faults) <= weight(best.faults))) best = got;
     onStep(got.sheet ? `${sheetText(got.sheet)}\n${got.faults.join(' | ')}` : 'not readable');
     if (best.sheet && !best.faults.length) break;
   }
   return { ...best, facts: all };
+}
+
+/**
+ * Pages → facts → layers → sizes, each step checked; the best one is what the next try builds on. No counts on the pages, or
+ * a sheet that does not add up: the maker's product sheet is looked up once, and it starts again with that in front.
+ */
+export async function makeSheet(ask: AskModel, asked: string, pages: string, onStep: (note: string) => void = () => undefined, lookAgain?: (query: string) => Promise<string>): Promise<Made> {
+  const factsOf = async (text: string): Promise<string> => {
+    const out: string[] = [];
+    for (const p of pagePortions(text)) out.push(onPage(await ask({ system: PARTS_SYSTEM, user: `ASKED: ${asked}\n\nPAGES:\n${p}\n\nWrite the facts in ENGLISH, also from a page in another language ("5 top boards", "3 cross boards").`, temperature: 0, maxTokens: 700 }), p));
+    return out.filter((f) => !/^\W*NONE\W*$/i.test(f)).join('\n');
+  };
+  const all = await factsOf(pages);
+  const first = countsIn(all).size || !lookAgain ? await sheetFrom(ask, asked, all, onStep) : undefined;
+  if (first?.sheet && !first.faults.length) return first;
+  if (!lookAgain) return first ?? { faults: [], facts: all };
+  const name = (await ask({ system: 'Which object is asked for? Only its name as you would type it in a search, at most 5 words, English.', user: asked, temperature: 0, maxTokens: 30 })).split('\n')[0].replace(/["'.]/g, '').trim().slice(0, 80);
+  if (!name) return first ?? { faults: [], facts: all };
+  onStep(`looked again: ${name} product sheet`);
+  const more = await factsOf(await lookAgain(`${name} product data sheet dimensions number of parts`));
+  if (!more.trim()) return first ?? { faults: [], facts: all };
+  const second = await sheetFrom(ask, asked, `${more}\n${all}`, onStep);
+  return first?.sheet && (!second.sheet || weight(first.faults) < weight(second.faults)) ? first : second;
 }
 
 /**
@@ -430,6 +485,7 @@ export function placeParts(args: Record<string, unknown>, s: SizeSheet, scale: n
     const best = mine.map((p) => ({ c: p.color, n: words(p.name).filter((x) => w.includes(x)).length })).filter((p) => typeof p.c === 'string').sort((a, b) => b.n - a.n)[0];
     return best?.c;
   };
+  if (!mine.length) return { ...args, name: args.name ?? s.object, script: undefined, parts: sheetParts(s, scale).map((p) => ({ ...p, shape: 'box' })) };
   const { script: _s, holes: _h, cuts: _c, mirror: _m, change_of: _o, ...rest } = args;
   return { ...rest, parts: sheetParts(s, scale).map((p) => { const c = colour(p.name); return { ...p, shape: 'box', ...(c !== undefined && { color: c }) }; }) };
 }

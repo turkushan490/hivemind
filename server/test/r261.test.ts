@@ -67,7 +67,7 @@ describe('R263: one click further', () => {
 });
 
 describe('R264: the size sheet', async () => {
-  const { countsIn, estimates, fitGap, LAYERS_SYSTEM, makeSheet, onPage, pagePortions, placeParts, readLayers, readSheet, scaleOf, sheetCall, sheetParts } = await import('../src/agent/sizeSheet3d.js');
+  const { countsIn, estimates, fitGap, kindsIn, LAYERS_SYSTEM, makeSheet, onPage, pagePortions, placeParts, readLayers, readSheet, scaleOf, sheetCall, sheetParts } = await import('../src/agent/sizeSheet3d.js');
   const L = (name: string, along_x: number, along_y: number, x: number, y: number, z: number, more: object = {}) => ({ name, along_x, along_y, x, y, z, at_height: -1, widths: [], ...more });
   const sheet = (layers: object[]) => JSON.stringify({ object: 'Pallet', x: 1200, y: 800, z: 144, layers });
   const facts = 'Size 1,200 x 800 x 144 mm\n11 boards, 9 blocks\nNumber of blocks: 9\nTotal: 11 boards\nBoard thickness 22 mm\nOn the drawing: 145 mm, 100 mm';
@@ -141,18 +141,26 @@ describe('R264: the size sheet', async () => {
     expect([top.widths, top.gap]).toEqual([[145, 100, 145, 100, 145], 41.3]);
     expect(fitGap(plain, facts)).toBe(plain);
   });
+  it('kinds that add up to the total are the layers', () => {
+    const f = `${facts}\nfive top planks and three bottom planks\nCross planks: 3`;
+    expect(Object.fromEntries(kindsIn(f))).toEqual({ 'top board': 5, 'bottom board': 3, 'cross board': 3 });
+    expect(kindsIn(`${facts}\nfive top planks`).size).toBe(0);
+    const rows = (n: [string, number][]) => readLayers(JSON.stringify({ layers: n.map(([name, count]) => ({ name, count, runs: 'grid' })) }), f).faults;
+    expect(rows([['bottom boards', 3], ['blocks', 9], ['deck boards', 8]]).join()).toMatch(/5 top boards: its own layer.*3 cross boards/);
+    expect(rows([['bottom boards', 3], ['blocks', 9], ['stringers', 3], ['deck boards', 5]])).toEqual([]);
+  });
   it('drops a fact with a number that is on no page', () => {
     expect(onPage('Size 1200 x 800 mm\nEach block is 95 mm wide\n9 blocks\nGap 40.5 mm\nMade of wood', 'It is 1.200 mm by 80 cm, gaps of 40,5 mm, nine blocks')).toBe('Size 1200 x 800 mm\n9 blocks\nGap 40.5 mm\nMade of wood');
   });
   it('looks once more for the build-up when no page gave a count', async () => {
     const asked: string[] = [];
     const got = await makeSheet(
-      async (o) => (o.system === LAYERS_SYSTEM ? JSON.stringify({ layers: [{ name: 'boards', count: 11, runs: 'grid' }] }) : o.json ? sheet(right) : /search words/.test(o.system) ? 'pallet boards blocks count' : o.user.includes('MORE') ? facts : 'Size 1200 x 800 x 144 mm'),
+      async (o) => (o.system === LAYERS_SYSTEM ? JSON.stringify({ layers: [{ name: 'boards', count: 11, runs: 'grid' }] }) : o.json ? sheet(right) : /Which object/.test(o.system) ? 'Euro pallet' : o.user.includes('MORE') ? facts : 'Size 1200 x 800 x 144 mm'),
       'a pallet',
       '## p\nSize 1200 x 800 x 144 mm',
       undefined,
       async (q) => (asked.push(q), `## MORE\n${facts}`),
     );
-    expect([asked, got.faults]).toEqual([['pallet boards blocks count'], []]);
+    expect([asked, got.faults]).toEqual([['Euro pallet product data sheet dimensions number of parts'], []]);
   });
 });

@@ -477,6 +477,12 @@ export type AskModel = (o: { system: string; user: string; json?: Record<string,
 /** Parts that are missing weigh more than a size that is off. */
 const weight = (faults: string[]) => sum(faults.map((f) => (/in total, your layers have/.test(f) ? 3 : /on no page$/.test(f) ? 5 : /^the gaps/.test(f) ? 0.7 : /not in the facts/.test(f) ? 0.5 : 1)));
 
+export const NAME_SYSTEM = 'Which real object is asked for? Only the name (maker, model, size) as a shop would write it, at most 6 words, English. Never the words 3D, model of, print or scale.';
+/** "LG C4 55 inch TV": the thing to look up, without the words of the job (3D, scale). */
+export async function objectName(ask: AskModel, asked: string): Promise<string> {
+  return (await ask({ system: NAME_SYSTEM, user: asked, temperature: 0, maxTokens: 30 })).split('\n')[0].replace(/["'.]/g, '').replace(/\b(?:3d(?:[- ]?model)?|scale|print(?:ing|able)?)\b/gi, '').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
 /** The backup search looks mostly at the first words: "EPAL 1 Euro pallet" brings the maker, "Euro pallet EPAL 1" shops. */
 export const makerFirst = (name: string): string => {
   const w = name.split(/\s+/);
@@ -592,7 +598,7 @@ export async function makeSheet(ask: AskModel, asked: string, pages: string, onS
   };
   let all = await factsOf(pages);
   if (lookAgain) {
-    const name = (await ask({ system: 'Which real object is asked for? Only the name (maker, model, size) as a shop would write it, at most 6 words, English. Never the words 3D, model of, print or scale.', user: asked, temperature: 0, maxTokens: 30 })).split('\n')[0].replace(/["'.]/g, '').replace(/\b(?:3d(?:[- ]?model)?|scale|print(?:ing|able)?)\b/gi, '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const name = await objectName(ask, asked);
     if (name) {
       onStep(`the maker's product sheet: ${name}`);
       const more = await factsOf(await lookAgain(`${makerFirst(name)} dimensions specifications`));

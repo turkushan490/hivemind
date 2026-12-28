@@ -58,8 +58,7 @@ describe('R264/R265: a looked-up thing as a 3D model', () => {
       else if (req.tools?.length) {
         told.push(...req.messages.map((x) => String(x.content)));
         n++;
-        if (n === 1) yield { type: 'tool_call', index: 0, id: 't1', name: 'search_web', arguments: '{"query":"euro pallet size"}' };
-        else if (n === 2) yield { type: 'tool_call', index: 0, id: 't2', name: 'make_3d_model', arguments: '{"name":"pallet","script":"# wrong' };
+        if (n === 1) yield { type: 'tool_call', index: 0, id: 't2', name: 'make_3d_model', arguments: '{"name":"pallet","script":"# wrong' };
         else yield say('Here is the model: [EPAL Pallet](pallet). It is ready.');
       } else yield say('{"ok":true,"problems":[]}');
       yield { type: 'done' };

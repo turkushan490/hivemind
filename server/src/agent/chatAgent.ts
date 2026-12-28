@@ -69,7 +69,7 @@ import { hasPromptMarks, isPromptSkill, pointsBack, promptBlocksOf, promptFaults
 import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
-import { outsideMeasures, estimates, makeSheet, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
+import { outsideMeasures, estimates, makeSheet, objectName, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
 import { otherLanguages, passagesFor } from './searchRead.js';
 import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
 import { aboutPage, checkFacts, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
@@ -6452,6 +6452,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           ? list.filter((t) => ['make_workflow', 'run_workflow', 'list_workflows'].includes(t.def.function.name))
           : list;
       const didLookUp = () => LOOKED_UP.some((n) => ranOk.get(n));
+      let lookedFirst = false;
       const sheetFirst = () => !sheet3d && !signal.aborted && draftsOut && !!toolSaid && didLookUp() && !card3d && !marks && !wantsKeep3d;
       const seenText = () => `${base.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n')}\n${toolSaid}`;
       const canLookUp = () => ['search_web', 'make_workflow'].some((n) => toolByName.has(n));
@@ -6619,7 +6620,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // R266: the thing is looked up and it is to be a 3D model: the size sheet is made now (it looks up the rest itself).
           // Left to itself it searched eight times more, and the good page was buried under general ones.
           const sheetNow = sheetFirst() && toolByName.has('make_3d_model') && asks3d(workText) && !asksOnly(workText);
-          const source = sheetNow
+          // R279: "look up online … and make a 3D model": it drew the pallet from memory without one search. Code starts the look-up.
+          const lookFirst = !sheetNow && !lookedFirst && !signal.aborted && draftsOut && !didLookUp() && !card3d && !marks && !wantsKeep3d && !!plan.intents?.includes('search') && toolByName.has('make_3d_model') && toolByName.has('search_web') && asks3d(workText) && !asksOnly(workText);
+          if (lookFirst) lookedFirst = true;
+          const source = lookFirst
+            ? (async function* (): AsyncGenerator<{ type: 'tool_call'; index: number; id: string; name: string; arguments: string }> {
+                const name = await objectName((q) => collect(deps, ownerId, stepModel, { model: stepModel, think: false, temperature: q.temperature, maxTokens: q.maxTokens, numCtx, messages: [{ role: 'system', content: q.system }, { role: 'user', content: q.user }] }, stepCtl.signal), workText.slice(0, 600)).catch(() => '');
+                yield { type: 'tool_call', index: 0, id: `r279_${Date.now()}`, name: 'search_web', arguments: JSON.stringify({ query: `${name || workText.slice(0, 120)} dimensions` }) };
+              })()
+            : sheetNow
             ? (async function* (): AsyncGenerator<{ type: 'tool_call'; index: number; id: string; name: string; arguments: string }> {
                 yield { type: 'tool_call', index: 0, id: `r266_${Date.now()}`, name: 'make_3d_model', arguments: '{}' };
               })()

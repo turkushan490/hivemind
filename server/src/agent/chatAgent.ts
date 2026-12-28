@@ -6420,6 +6420,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let looks = 0;
       let answerNow = false;
       const LOOKS_ENOUGH = plan.level === 'easy' ? 4 : 8;
+      // R267: looked enough, but the turn still has to MAKE something (the 3D model, the file): only the searching stops. All
+      // tools were taken away and it wrote "Here is the model" with a link to nothing.
+      const owes = (): string => (t3d && !t3d.made().length && !t3d.spent() && !t3d.broken() && !card3d && (aimed3d || (asks3d(workText) && !asksOnly(workText))) ? 'make_3d_model' : toolByName.has('make_chat_file') && FILE_ASK.test(workText) && !ranOk.get('make_chat_file') ? 'make_chat_file' : '');
+      let searchShut = false;
       const draftsOut = !input.job && !!(plan.exact || plan.intents?.includes('search')) && !BUILDS_NEW.test(workText);
       let toolSaid = '';
       let factChecks = 0;
@@ -6593,7 +6597,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const onStop = () => stepCtl.abort();
         signal.addEventListener('abort', onStop, { once: true });
         try {
-          for await (const chunk of ticking(deps.stream(ownerId, stepModel, req, stepCtl.signal), 5000)) {
+          // R266: the thing is looked up and it is to be a 3D model: the size sheet is made now (it looks up the rest itself).
+          // Left to itself it searched eight times more, and the good page was buried under general ones.
+          const sheetNow = sheetFirst() && toolByName.has('make_3d_model') && asks3d(workText) && !asksOnly(workText);
+          const source = sheetNow
+            ? (async function* (): AsyncGenerator<{ type: 'tool_call'; index: number; id: string; name: string; arguments: string }> {
+                yield { type: 'tool_call', index: 0, id: `r266_${Date.now()}`, name: 'make_3d_model', arguments: '{}' };
+              })()
+            : deps.stream(ownerId, stepModel, req, stepCtl.signal);
+          for await (const chunk of ticking(source, 5000)) {
             if (signal.aborted) break;
             if (chunk.type === 'tick') {
               yield* drain();
@@ -7558,7 +7570,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               { role: 'user', content: `Fact check: none of the pages you read says this:\n${bad.map((b) => `- ${b}`).join('\n')}\nWrite the whole answer again without these. For what was asked but no page says: say in one short sentence that you could not find it (a question can be about something that never happened). Start with the answer to the question, in the language of the question, short and plain. No headings like "what the pages say", nothing about pages, tools or this check. What the pages do show clearly (a list of models with the newest on top) you may say. No more searching. Never fill a gap from memory.` },
             ];
             answer = answer.slice(0, answer.length - stepText.length);
-            answerNow = true;
+            answerNow = !owes();
             yield { type: 'redo', note: 'a fact had no source — correcting it' };
             if (answer) yield { type: 'token', text: answer };
             continue;
@@ -7686,6 +7698,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               if (!sheetDone) yield { type: 'status', text: `Size sheet: ${notes.length ? (notes.at(-1)!.startsWith('layers') ? 'the layers are clear, now the sizes' : `checking if it adds up (try ${notes.length})`) : 'taking the sizes and counts from the pages'}… ${Math.round((Date.now() - since) / 1000)}s` };
             }
             const got = await work;
+            lastProgressAt = Date.now();
             if (got.sheet && got.faults.length < 3) {
               sheet3d = got.sheet;
               // It adds up: code places the parts in the call itself. Otherwise the AI hears what does not fit yet.
@@ -7750,6 +7763,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 ? `There is no tool "${c.name}". The tools are: ${mayOffer([...toolByName.values()]).map((t) => t.def.function.name).join(', ')}.`
                 : answerNow
                   ? 'Not run: no more tools this turn. Write the answer now from what you found.'
+                : searchShut && SEARCH_TOOLS.has(c.name) && owes()
+                  ? `Not run: looked enough. Call ${owes()} now with what you found.`
                 : SEARCH_TOOLS.has(c.name) && listTurn()
                   ? `Not run: one by one is slow and fills your memory. Call make_workflow ONCE now with look_up: true, "task" = what to find for one, "search" = the search words behind each one, "items" = ${JSON.stringify(plan.items)}. It looks up every one and gives you all results.`
                   : wishErr;
@@ -7978,7 +7993,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           continue;
         }
         // R240: a look-up that goes round in circles (or looked enough) writes its answer from what it found; no question.
-        if (draftsOut && !answerNow && (looks >= LOOKS_ENOUGH || (looks && (stale >= 2 || mistakeHit))) && (plan.items?.length ?? 0) < LOOKUP_MIN && step < limit) {
+        if (draftsOut && !answerNow && owes() && !searchShut && looks >= LOOKS_ENOUGH && step < limit) {
+          searchShut = true;
+          forceTools = true;
+          yield { type: 'watch', level: 'info', note: `Looked enough (${looks} times) — now ${owes()} with what it found` };
+          convo = [...convo, { role: 'user', content: `You looked enough. Call ${owes()} NOW with what you found; what no page said you estimate, and you tell the user so.` }];
+          continue;
+        }
+        if (draftsOut && !answerNow && !(owes() && !mistakeHit) && (looks >= LOOKS_ENOUGH || (looks && (stale >= 2 || mistakeHit))) && (plan.items?.length ?? 0) < LOOKUP_MIN && step < limit) {
           answerNow = true;
           stale = 0;
           mistakeHit = false;

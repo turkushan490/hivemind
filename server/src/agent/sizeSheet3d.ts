@@ -4,6 +4,8 @@
 // 2. the AI writes the layers from the bottom up: which parts, how many in a row, how big;
 // 3. code does the sums it kept getting wrong: it stacks the layers to the real height and spreads the rows evenly;
 // 4. what no page gave stays marked, and the user is told.
+import { blocksToScript } from './blocks3d.js';
+
 export interface SheetLayer {
   name: string;
   /** How many next to each other along x and along y. */
@@ -329,7 +331,8 @@ function measure(j: { object: string; x: number; y: number; z: number }, kinds: 
     if (w.length > 2 && w.some((v, i) => v !== w[w.length - 1 - i])) faults.push(`the row of ${l.name} (${w.map(say).join('/')} mm) is not the same from both sides: use one width, or wide and narrow in turn`);
     const long = l.along_y > 1 ? l.x : l.along_x > 1 ? l.y : Math.max(l.x, l.y);
     const wide = w.length ? Math.max(...w) : l.along_y > 1 ? l.y : l.along_x > 1 ? l.x : Math.min(l.x, l.y);
-    if (board(l) && l.along_x * l.along_y > 1 && long < wide * 1.5) faults.push(`${l.name} are ${say(long)} mm long and ${say(wide)} mm wide: give the length of ONE board, the whole side it runs along (${say(l.along_y > 1 ? j.x : j.y)} mm)`);
+    const whole = l.along_y > 1 ? j.x : j.y;
+    if (board(l) && l.along_x * l.along_y > 1 && (long < wide * 1.5 || (long < whole * 0.95 && [j.x, j.y].some((n) => Math.abs(n - long) < 1)))) faults.push(`${l.name} are ${say(long)} mm long and ${say(wide)} mm wide: give the length of ONE board, the whole side it runs along (${say(l.along_y > 1 ? j.x : j.y)} mm)`);
     const n = l.along_x * l.along_y;
     if (!board(l) && n >= 4 && (l.along_x === 1 || l.along_y === 1) && (l.x >= j.x * 0.95 || l.y >= j.y * 0.95)) faults.push(`${n} ${l.name} are not ${n} long bars: rows and columns (along_x and along_y both more than 1), each one small`);
   }
@@ -352,6 +355,11 @@ function measure(j: { object: string; x: number; y: number; z: number }, kinds: 
   const g = gapRow(sheet, facts);
   const gap = g && rowGap(sheet, g.row);
   if (g && (gap! < g.lo * 0.9 || gap! > g.hi * 1.1)) faults.push(`the gaps between the ${g.row.name} are ${say(gap!)} mm, but the page says: ${g.said}; choose the widths and the direction so that it fits`);
+  // The same check the 3D tool does before it builds, now instead of after.
+  if (!faults.length) {
+    const b = blocksToScript({ parts: sheetParts(sheet).map((p) => ({ ...p, shape: 'box' })) }, { name: 'check' });
+    if (!b.ok) faults.push(`as a 3D model: ${b.text.replace(/\s+/g, ' ').slice(0, 300)}`);
+  }
   return { sheet, faults };
 }
 

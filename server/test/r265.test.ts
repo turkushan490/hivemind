@@ -76,6 +76,8 @@ describe('R264/R265: a looked-up thing as a 3D model', () => {
   it('is built from the sheet: twenty parts at the asked scale, whatever the AI was typing', async () => {
     const r = await play('c265a', true);
     expect(r.models).toBe(1);
+    // R266: right after the first look-up, without waiting for the AI to start drawing.
+    expect(r.told).not.toContain('# wrong');
     const job = (JSON.parse(readFileSync(join(dir, 'log.json'), 'utf8')) as { job: { script: string } }).job.script;
     expect(job).toMatch(/top_board_5/);
     expect(job).toMatch(/14\.4|13\.3/);

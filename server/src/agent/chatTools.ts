@@ -14,6 +14,8 @@ import { workflowTools } from './workflowTools.js';
 import { createProject, findProject, listProjects, projectTree, readProjectFile, readProjectText, recordChanges, siteUrl, writeProjectFile } from '../services/projects.js';
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
 import { closestLines, OldTextMissing } from './closestLines.js';
+import { linesAbout, type ProjectNow } from './projectNow.js';
+import { redactSecrets } from '../services/vault.js';
 import { moreTools } from './moreTools.js';
 import { readBest, rememberHits } from './searchRead.js';
 import { candidateKey } from './loraDownload.js';
@@ -283,7 +285,7 @@ export function chatTools(o: {
           repl = repl.replace(/\r?\n/g, '\r\n');
         }
         const count = old.split(find).length - 1;
-        if (!count) throw new OldTextMissing(path, closestLines(old, find));
+        if (!count) throw new OldTextMissing(path, closestLines(old, find), old.length <= 6000 ? old : linesAbout(old, `${find} ${repl}`, 5000));
         if (count > 1 && a.all !== true) throw new Error(`That old text occurs ${count} times in ${path}: give more lines around it so it occurs once, or set "all": true.`);
         const next = a.all === true ? old.split(find).join(repl) : old.replace(find, () => repl);
         const change = writeProjectFile(p, path, next, { byBlock: true });
@@ -742,6 +744,32 @@ export function projectInScope(p: { id: string; name: string }, scope: { text: s
   if (scope.ids.includes(p.id) || scope.text.includes(p.id)) return true;
   const name = norm(p.name).trim();
   return name.length >= 3 && norm(scope.text).includes(` ${name} `);
+}
+
+const TEXT_FILE = /\.(?:html?|css|m?jsx?|tsx?|json|md|txt|py|svg|xml|ya?ml|csv|sh|bat|ps1|php|sql|vue)$/i;
+/**
+ * R278: the project this chat works on (attached, named in this message, made or used in this chat; else none) with the
+ * contents of its text files as they are now. `id` = exactly that project.
+ */
+export function projectNowOf(o: { user: User; chat: Chat; scope: { text: string; ids: string[]; now?: string }; id?: string }): ProjectNow | undefined {
+  const user = { ...o.user, space: o.chat.lock === 'unlocked' ? ('unlocked' as const) : ('locked' as const) };
+  const all = listProjects(user);
+  const p = o.id
+    ? all.find((x) => x.id === o.id)
+    : (all.find((x) => o.scope.ids.includes(x.id)) ?? all.find((x) => projectInScope(x, { text: o.scope.now ?? '', ids: [] })) ?? all.find((x) => x.chatId === o.chat.id || o.scope.text.includes(x.id)));
+  if (!p) return undefined;
+  let read = 0;
+  return {
+    id: p.id,
+    name: p.name,
+    files: projectTree(p, 400)
+      .filter((f) => !(f as { dir?: boolean }).dir)
+      .map((f) => {
+        const text = TEXT_FILE.test(f.path) && !/(?:^|\/)node_modules\//.test(f.path) && f.size <= 300_000 && read++ < 80 ? readProjectText(p, f.path) : undefined;
+        // Straight into the prompt, so without the user's saved secrets, like the result of read_file.
+        return { path: f.path, size: f.size, ...(text !== undefined && { text: redactSecrets(text, o.user.id) }) };
+      }),
+  };
 }
 
 /** Why something failed, never empty (an error without a message still says what it was). */

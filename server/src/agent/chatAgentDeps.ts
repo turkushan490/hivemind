@@ -58,7 +58,7 @@ import { loraCardFor, loraLocked } from './loraCardStore.js';
 import { matchLoras } from './picturePlan.js';
 import { token as hfToken } from '../lab/hf.js';
 import { civitaiKey } from '../api/chatSettings.js';
-import { chatTools, projectInScope } from './chatTools.js';
+import { chatTools, projectInScope, projectNowOf } from './chatTools.js';
 import { mesh3dDep } from './mesh3dWire.js';
 import { fileProgressStore } from '../services/chatProgress.js';
 
@@ -1041,6 +1041,7 @@ export function defaultChatDeps(): ChatAgentDeps {
         }
       },
     },
+    projectNow: (ownerId, chat, scope, id) => projectNowOf({ user: need(ownerId), chat, scope, ...(id && { id }) }),
     // R29: the pictures the project this chat works on already holds (the newest project in scope).
     projectPictures: (ownerId, scope, lock = 'locked') => {
       const p = listProjects({ ...need(ownerId), space: lock }).filter((x) => projectInScope(x, scope)).at(0);

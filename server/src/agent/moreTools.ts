@@ -201,12 +201,12 @@ export function moreTools(o: {
         const find = String(a.find ?? '').trim();
         if (find && text.length > 6000) {
           const parts = partsWith(text, find);
-          if (parts) return { text: `${title ? `# ${title}\n` : ''}${url.toString()}\n\nThe start:\n${text.slice(0, 1500)}\n\nThe parts about "${find}":\n${parts}`, link: url.toString() };
+          if (parts) return { text: `${title ? `# ${title}\n` : ''}${url.toString()}\n\nThe start:\n${text.slice(0, 1500)}\n\nThe parts about "${find}":\n${parts}`, link: url.toString(), pages: [{ url: url.toString(), title, text }] };
         }
         const from = Math.max(0, Number(a.offset) || 0);
         const part = text.slice(from, from + 12_000);
         const more = text.length > from + 12_000 ? `\n… ${text.length - from - 12_000} more characters (offset ${from + 12_000})` : '';
-        return { text: `${title ? `# ${title}\n` : ''}${url.toString()}\n\n${part}${more}`, link: url.toString() };
+        return { text: `${title ? `# ${title}\n` : ''}${url.toString()}\n\n${part}${more}`, link: url.toString(), pages: [{ url: url.toString(), title, text }] };
       },
     },
   ];

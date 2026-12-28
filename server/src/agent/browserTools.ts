@@ -183,7 +183,7 @@ export function browserTools(o: {
           ok.length ? `Pages to name as links in your answer:\n${links(ok).join('\n')}` : 'No page opened: say so, and why.',
         ].join('\n\n');
         const shots = save(rs);
-        return { text, ...(ok[0] && { link: ok[0].url }), ...(shots.length && { shots }), ...(!ok.length && { failed: true }) };
+        return { text, ...(ok[0] && { link: ok[0].url, pages: ok.map((r) => ({ url: r.url, title: r.title, text: r.text })) }), ...(shots.length && { shots }), ...(!ok.length && { failed: true }) };
       },
     },
     {

@@ -15,7 +15,7 @@ import { spokenNote } from './spokenTurn.js';
 import { downloadAsked, NO_LORA_BUTTON, offerAnswer, offerButtons, offerQuestion, rememberCandidates } from './loraFind.js';
 import { ArgsDecoder, askedLine, LiveBatch } from './liveView.js';
 import { OldTextMissing } from './closestLines.js';
-import { StepNotes } from './stepNotes.js';
+import { saysNothing, StepNotes } from './stepNotes.js';
 import { asksToSave, claimsSkillWork, draftNote, skillFollowUp } from './skillTools.js';
 import { isOpenModel } from './chatModelSettings.js';
 import { NEEDS, TASKS, catalogTable, modelDetails, pickForTask, pickNote, planChoices, rankModels, type Need, type Task } from './modelCatalog.js';
@@ -72,6 +72,8 @@ import { chatFileRefs, fileReadTools } from './fileReadTools.js';
 import { outsideMeasures, estimates, makeSheet, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
 import { otherLanguages, passagesFor } from './searchRead.js';
 import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
+import { badRows, markRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
+import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
 import { aboutPage, checkFacts, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
@@ -255,6 +257,8 @@ export interface ChatAgentDeps {
   context?(ownerId: string, chat: Chat, attachments: ChatAttachment[], said?: string): Promise<TurnContext>;
   /** The pictures behind stored message paths. */
   pictures?(ownerId: string, paths: string[]): Picture[];
+  /** R278: the project this chat works on (or the one with this id), with the contents of its files as they are now. */
+  projectNow?(ownerId: string, chat: Chat, scope: ProjectScope, id?: string): ProjectNow | undefined;
   /** Whether a model can read pictures itself. */
   canSee?(ownerId: string, modelId: string): Promise<boolean>;
   /** Whether a model is there to use (installed, provider on). */
@@ -482,7 +486,7 @@ export interface AgentTool {
   def: ToolDef;
   /** What the user sees while it runs ("Writing index.html"). */
   label(args: Record<string, unknown>): string;
-  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact; /** A card for the answer (R127: a drafted skill). */ event?: ChatEvent; /** R157: it did not work (the chip shows ✕), yet the text is what the model needs to go on (e.g. a script's error line). */ failed?: boolean; /** R175: screenshots (file paths) shown in the tool row. */ shots?: string[] }>;
+  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact; /** A card for the answer (R127: a drafted skill). */ event?: ChatEvent; /** R157: it did not work (the chip shows ✕), yet the text is what the model needs to go on (e.g. a script's error line). */ failed?: boolean; /** R175: screenshots (file paths) shown in the tool row. */ shots?: string[]; /** R278: the whole texts of the pages it read; kept by code to check the answer, never sent to the model. */ pages?: KeptPage[] }>;
 }
 
 // ---- Planning --------------------------------------------------------------------------------------
@@ -2044,9 +2048,10 @@ export function compactSteps(messages: ChatMessage[], from: number, asked = ''):
 /** Files a final answer says were changed (a claim word on the same line) that no tool wrote this turn. */
 export function falseFileClaims(text: string, written: Set<string>): string[] {
   const out = new Set<string>();
-  for (const line of stripToolNote(text).split('\n')) {
-    if (!/\b(updated|replaced|copied|written|wrote|saved|created|added|changed|modified|regenerated)\b/i.test(line)) continue;
-    if (/\b(not|never|remain|remains|unchanged|as they were|kept)\b/i.test(line)) continue;
+  // Per sentence: "I have read index.html. I changed script.js" claims one change.
+  for (const line of stripToolNote(text).split(/\n|(?<=[.!?…])\s+(?=\p{Lu})/u)) {
+    if (!/\b(updated|replaced|copied|written|wrote|saved|created|added|changed|modified|regenerated|aangepast|gewijzigd|bijgewerkt|toegevoegd|vervangen|opgeslagen|gemaakt)\b/i.test(line)) continue;
+    if (/\b(not|never|remain|remains|unchanged|as they were|kept|niet|nooit|geen|ongewijzigd)\b/i.test(line)) continue;
     for (const m of line.matchAll(/(?:^|[\s`'"(*])((?:[\w-]+\/)*[\w-]+\.(?:png|jpe?g|webp|gif|html?|css|js|ts|json|md))\b/gi)) {
       const f = m[1].toLowerCase();
       if (![...written].some((w) => w === f || w.endsWith('/' + f))) out.add(m[1]);
@@ -3059,6 +3064,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
   const ranOk = new Map<string, number>();
   // R177: the web pages the tools really opened this turn (their addresses): the answer names them as its sources.
   const openedPages: string[] = [];
+  // R278: the whole texts of the pages of this turn, whatever is shortened in the conversation.
+  const pageBook = new PageBook();
   // R70: the models that fit the last picture ask (best first): "Try another model" names the next ones.
   let lastFits: import('./chatImages.js').PictureStyle[] = [];
   /** The retry button with the real models it would use ("Try another model or LoRA: waiIllustrious (anime) / …"). */
@@ -6165,6 +6172,35 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     const size = deps.modelSize ? await deps.modelSize(ownerId, model).catch(() => undefined) : undefined;
     const smallRules = isSmallModel(model, size);
+    // R278 — A FOLLOW-UP THAT CHANGES THIS CHAT'S PROJECT starts with its files as they are now, so nothing is edited from
+    // memory. All of them when they fit in a fair share of the memory, else the parts that fit the request.
+    const filesRoom = Math.floor(Math.min(CHAT_CONTEXT, ctxLimits?.max ?? CHAT_CONTEXT) * 3.2 * 0.25);
+    const projectFiles = (id?: string): ProjectNow | undefined => {
+      try {
+        return deps.projectNow?.(ownerId, chat, projectScope, id);
+      } catch {
+        return undefined; // no project, or not one of this user
+      }
+    };
+    const changesProject =
+      !input.job && !with3d && !turn3d && !pictureOnly && plan.action === 'answer' && toolByName.has('replace_in_file') && wantsToolWork(plan, workText) &&
+      !(plan.intents?.includes('search') && !coding) && !(BUILDS_NEW.test(workText) && !namesProject(workText)) &&
+      (input.history.some((m) => m.role === 'assistant') || projectScope.ids.length > 0);
+    const chatProject = changesProject ? projectFiles() : undefined;
+    // The files it has seen in this turn (a claim to have read another one is not true).
+    const shownFiles = new Set<string>();
+    const filesNote = (p: ProjectNow, room = filesRoom): string => {
+      const f = filesText(p, workText, room);
+      for (const w of f.whole) shownFiles.add(w);
+      return f.text;
+    };
+    const filesMsg: ChatMessage | undefined = chatProject?.files.length ? { role: 'system', content: '' } : undefined;
+    const freshFilesMsg = () => {
+      if (filesMsg)
+        filesMsg.content = `THE PROJECT OF THIS CHAT, with its files exactly as they were when this message came. When the request is about it: change these files with tool calls (replace_in_file with "find" copied exactly from here), and never say that you read or changed a file without a tool call.\n${filesNote(projectFiles(chatProject!.id) ?? chatProject!)}`;
+    };
+    freshFilesMsg();
+    if (filesMsg) yield { type: 'watch', level: 'info', note: `📂 Put the files of ${chatProject!.name} in front of the AI (${shownFiles.size} of ${chatProject!.files.length} whole)` };
     const base: ChatMessage[] = [
       {
         role: 'system',
@@ -6189,6 +6225,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           (tools.length && !readOnly ? '\n\nWORK LIKE THIS: for work of three or more steps, first call todo with your steps; a single step needs no list. Do them one by one and check each. When a step fails, add steps to fix it and carry on. Finish when no step is open.' : ''),
       },
       ...historyMessages(turnHistory),
+      ...(filesMsg ? [filesMsg] : []),
       // Right before the message: small models drift into the language of an earlier answer otherwise.
       { role: 'system', content: `Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.${with3d ? turnNote3d({ cards: chatCards, files: wantsFiles, only: filesOnly3d, hollow: stillHollow ? card3d?.name : undefined, fresh: newObject3d(workText) }) : ''}${turnNotePictures(picFacts)}` },
       {
@@ -6279,6 +6316,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let genMs: number | undefined;
       let looped = false;
       const t0 = Date.now();
+      if (attempt > 1 || escalated) freshFilesMsg();
       let short = model.split('/').slice(1).join('/') || model;
       let convo = messages;
       const note = toolByName.has('update_skill') && !input.job ? draftNote(ownerId, chat) : '';
@@ -6394,9 +6432,38 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         answer = '';
         yield { type: 'redo', note: 'not right yet — going on with the 3D model' };
       };
+      const freshTry = (step: number): boolean => {
+        if (freshTries || signal.aborted || input.job || t3d || !toolWork || (picturesAsked && !written.size) || !toolByName.has('replace_in_file') || lastIn > numCtx * 0.6) return false;
+        if (!coding && !chatProject && !written.size) return false;
+        // Only when the files are what went wrong: a service that keeps failing is not helped by them.
+        if (mistakes.count && !tried.slice(-3).some((t) => /^(?:read_file|read_lines|write_file|append_file|replace_in_file|write_code|test_site) failed/.test(t))) return false;
+        const p = projectFiles([...siteProjects].at(-1) ?? chatProject?.id);
+        return !!p?.files.some((f) => f.text !== undefined) && roomForMore(step);
+      };
       const roomForMore = (step: number) => {
         if (step >= limit && limit < maxSteps + 4) limit = step + 1;
         return step < limit;
+      };
+      const didWork = () => [...ranOk.keys()].some((n) => n !== 'todo' && n !== 'ask_user');
+      /** R278: one answer without tools, from all that the tools gave. '' when nothing came. */
+      const writeNow = async (from: ChatMessage[], open: string): Promise<string> => {
+        const all: ChatMessage[] = [
+          ...(lastIn > numCtx * 0.6 ? compactSteps(from, loopFrom, workText) : from),
+          { role: 'user', content: `Write the answer to the user now, from what the tools gave. No tools, no plans, no promises. Go through every part of the request: what was found or done (with the links the tools gave), and say per part what was not found or not done.${open ? ` Still open: ${open}. Never say that this was done.` : ''} Use only what the tool results say, never your memory. In the form and the language the user asked for.\n\nThe request:\n«${workText.slice(0, 3000)}»` },
+        ];
+        const loops = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
+        let out = '';
+        try {
+          for await (const chunk of ticking(deps.stream(ownerId, model, { model, messages: foldSystem(all), ...(!/(^|\/)hivemind-desk-/i.test(model) && { numCtx }), think: false }, AbortSignal.any([signal, AbortSignal.timeout(deps.stallMs ?? 12 * 60_000)])), 5000)) {
+            if (signal.aborted) break;
+            if (chunk.type !== 'token') continue;
+            out += chunk.text;
+            if (loops.push(chunk.text).loop || out.length > ANSWER_MAX_CHARS) break;
+          }
+        } catch {
+          /* what came so far, or the draft */
+        }
+        return stripToolNote(ThinkSplitter.strip(out).replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)|<function=[\s\S]*?(?:<\/function>|$)/g, '')).trim();
       };
       // Why the turn ended with work still left (shown as "Not finished: …", so the chat offers ▶ Continue).
       let leftOver = '';
@@ -6427,6 +6494,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let emptySteps = 0;
       /** The last whole answer a check sent back: better than nothing when the model then goes silent. */
       let lastDraft = '';
+      // R278: the answer the supervisor (or the row check) sent back: it returns when nothing better follows.
+      let withdrawn = '';
+      /** The text of the last step when it called no tool. */
+      let lastStep = '';
+      // R278: the answer whose rows went back; the rows it writes again are put in their places.
+      let rowsOut = '';
+      let rowRounds = 0;
+      let freshTries = 0;
+      const rowsMatter = () => !coding && !plan.write && !input.job && didLookUp();
+      const freeNumbers = () => `${workText}\n${sumSaid}`;
       let linkNudges = 0;
       // R239: on a look-up or a sum, what it writes between two searches is a draft: the answer held the same lists 3 times.
       let draft = '';
@@ -7119,6 +7196,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           ];
           continue;
         }
+        lastStep = calls.size ? '' : stepText;
+        // R278: only the rows that failed were written again: they go into the answer they came from.
+        if (rowsOut && !calls.size && !signal.aborted && !looped) {
+          const whole = putRows(rowsOut, stepText) ?? rowsOut;
+          rowsOut = '';
+          if (whole !== stepText) {
+            answer = answer.slice(0, answer.length - stepText.length) + whole;
+            stepText = lastStep = whole;
+            yield { type: 'redo', note: '' };
+            yield { type: 'token', text: answer };
+          }
+        }
         // The director: it wants to stop while the pictures render, but the request has more than pictures (a game, a site,
         // code): go on with that part now instead of sitting idle for the whole picture job (Snorlax chat, 2026-12-06).
         if (
@@ -7291,6 +7380,26 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           continue;
         }
         // The final answer says it changed files that no tool wrote this turn: make it do the work or tell the truth.
+        // R278: also when it says it READ files nobody showed it, and when it called no tool at all: back once with the real files.
+        if (!signal.aborted && !looped && !calls.size && toolByName.has('read_file') && toolWork && !askedUser && claimNudges < 1 && step < limit) {
+          const changed = falseFileClaims(stepText, written);
+          const untrue = [...new Set([...falseReadClaims(stepText, shownFiles), ...changed])];
+          const project = untrue.length ? projectFiles([...siteProjects].at(-1) ?? chatProject?.id) : undefined;
+          const real = project && { ...project, files: project.files.filter((f) => untrue.some((u) => f.path.toLowerCase() === u.toLowerCase() || f.path.toLowerCase().endsWith(`/${u.toLowerCase()}`))) };
+          if (real?.files.length) {
+            claimNudges++;
+            forceTools = !toolsRan;
+            yield { type: 'watch', level: 'warn', note: `It said it ${changed.length ? 'changed' : 'read'} ${(changed.length ? changed : untrue).join(', ')}, but no tool did that — sent back with the real contents` };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              { role: 'user', content: `Your text says you read or changed ${untrue.join(', ')}, but no tool did that in this turn: nothing was changed there. This is what is really in ${untrue.length > 1 ? 'them' : 'it'} now:\n${filesNote(real, Math.floor(filesRoom / 2))}\nDo the work that is still open now with real tool calls (replace_in_file with "find" copied exactly from these files, or write_file), or tell the user plainly what was NOT done. No text about steps.` },
+            ];
+            answer = '';
+            yield { type: 'redo', note: 'it said it read or changed files without doing it — doing it for real now' };
+            continue;
+          }
+        }
         if (!signal.aborted && !looped && !calls.size && tools.length && toolsRan && claimNudges < 1 && step < limit) {
           const claimed = falseFileClaims(stepText, written);
           if (claimed.length) {
@@ -7605,7 +7714,24 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           if (bad.length) {
             const add = `${unsaid.length ? `\n\n**Not confirmed by a page I read:** ${named(unsaid)}` : ''}${wrongSum.length ? `\n\n**Not what the calculator gave:** ${named(wrongSum)}` : ''}`;
             answer += add;
+            // The step's text is what a later check takes out of the answer: it must be all of it.
+            stepText += add;
             yield { type: 'token', text: add };
+          }
+        }
+        // R278 — ONE ROW PER ITEM: every number of a row must stand on the page the row names. Code reads the kept pages; the
+        // rows that fail go back in one message with the lines of their page.
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && rowsMatter() && rowRounds < ROW_ROUNDS && roomForMore(step)) {
+          const bad = badRows(stepText, pageBook, freeNumbers());
+          if (bad.length) {
+            rowRounds++;
+            rowsOut = withdrawn = stepText;
+            yield { type: 'watch', level: 'warn', note: `${bad.length} row${bad.length > 1 ? 's have' : ' has'} numbers that the page of that row does not say (${bad.map((b) => b.row.label).join(', ').slice(0, 200)}) — sent back with the lines of the pages (${rowRounds} of ${ROW_ROUNDS})` };
+            convo = [...convo, { role: 'assistant', content: stepText }, { role: 'user', content: rowsMessage(stepText, bad, workText, !answerNow && toolByName.has('fetch_page')) }];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'some numbers are not on the pages — correcting those rows' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
           }
         }
         // R127 — A SKILL CHANGE CLAIMED, NO CARD: "Added step 2.5, press Save on the card" after only reading the skill.
@@ -7657,6 +7783,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (supPushes < MAX_SUPERVISOR_PUSHES && (supPushes === 0 || (tried.length > triedAtPush && !v.askUser && step + 2 <= maxSteps + 4)) && roomForMore(step)) {
               const round = supPushes++;
               triedAtPush = tried.length;
+              if (stepText.trim().length > withdrawn.length) withdrawn = stepText.trim();
               yield { type: 'supervisor', ok: false, note: supervisorLine({ ...res, verdict: v }, { pushed: true }), model: res.model, ms: res.ms };
               yield { type: 'watch', level: 'warn', note: `Supervisor: not done (${(v.missing.join(', ') || v.next).slice(0, 200)}) — told the agent what to do now` };
               convo = [...convo, { role: 'assistant', content: stepText }, { role: 'user', content: supervisorPush(v, round, wishLines(wishGuard.wishes)) }];
@@ -7870,6 +7997,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         };
         const outcomes = new Map<(typeof jobs)[number], Awaited<ReturnType<typeof runOne>>>();
         let stepProgress = false;
+        let missedEdit = false;
         const openBefore = todo.open().length;
         const doneBefore = todo.items.filter((i) => i.status === 'done').length;
         if (together) {
@@ -7920,6 +8048,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               toolSaid += `\n${o.r.text}${o.r.link ? `\n${o.r.link}` : ''}`;
               if (WORKED_OUT.has(j.c.name)) sumSaid += `${o.r.failed ? o.r.text.split('\n').filter((l) => l.includes(' = ')).join('\n') : o.r.text}\n`;
               else if (isSource(j.c.name)) pageSaid += `\n${o.r.text}${o.r.link ? `\n${o.r.link}` : ''}`;
+              if (outcomeOk && LOOKED_UP.some((n) => n === j.c.name)) pageBook.addResult(o.r);
+              if (typeof j.args.path === 'string' && /^(?:read_file|read_lines|write_file|append_file|replace_in_file|write_code)$/.test(j.c.name)) shownFiles.add(j.args.path.replace(/^\.?\//, '').toLowerCase());
               progress.tools.push({ label: j.name, result: o.r.text.slice(0, 400), ...(o.r.link && { link: o.r.link }) });
               keep();
               yield { type: 'tool', name: j.name, status: o.r.failed ? 'error' : 'done', detail: o.r.failed ? o.r.text.slice(0, 1800) : stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }), ...(o.r.shots?.length && { shots: o.r.shots.slice(0, 8) }), ...timeOf(j) };
@@ -7975,6 +8105,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               result = `Failed: ${o.e instanceof OldTextMissing ? o.e.message : why}`;
               yield { type: 'tool', name: j.name, status: 'error', detail: why, ...timeOf(j) };
               tried.push(`${j.c.name} failed: ${String(why).replace(/\s+/g, ' ').slice(0, 120)}`);
+              // R278: an edit of text that is not there is one mistake (it got the real lines back), not a step without
+              // progress; the very same edit again is.
+              if (o.e instanceof OldTextMissing) {
+                const sig = `${j.c.name}|${JSON.stringify(j.args)}`;
+                if (!seenCalls.has(sig)) missedEdit = true;
+                seenCalls.add(sig);
+              }
               did.push(tried[tried.length - 1]);
               failsInRow++;
               // R86 item 3: 3 mistakes in a row ask the user (buttons) instead of a nudge the model ignores.
@@ -8016,7 +8153,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (todo.items.filter((i) => i.status === 'done').length > doneBefore || todo.open().length > openBefore) stepProgress = true;
         // Background jobs still at work are progress too (it is waiting on them, not stuck).
         if (bgJobs.some((b) => b.status === 'running')) stepProgress = true;
-        stale = stepProgress ? 0 : stale + 1;
+        stale = stepProgress ? 0 : missedEdit ? stale : stale + 1;
         // R82: no progress for ~2 minutes → the supervisor looks mid-turn and its `next` goes to the agent (twice at most).
         if (stepProgress) lastProgressAt = Date.now();
         else if (supModels.length && supIdleLooks < 2 && Date.now() - lastProgressAt > (deps.supervisorIdleMs ?? SUPERVISOR_IDLE_MS) && !signal.aborted) {
@@ -8053,6 +8190,21 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           stale = 0;
           mistakeHit = false;
           convo.push({ role: 'user', content: 'You searched enough: no more tools now. Write the whole answer from what the tools showed, every part of the question. What none of them showed: say plainly that you found nothing that confirms it (it may never have happened). Never guess.' });
+        } else if ((mistakeHit || stale >= 3) && freshTry(step)) {
+          // R278: a coding job that got stuck gets its files freshly in front of it and one more try, before the user is asked.
+          freshTries++;
+          const p = projectFiles([...siteProjects].at(-1) ?? chatProject?.id)!;
+          const why = mistakeHit ? `${mistakes.reason()}; latest error: ${mistakes.latest()}` : 'your last 3 steps did nothing new';
+          yield { type: 'watch', level: 'info', note: `Stuck (${why.slice(0, 200)}) — one more try with the files of ${p.name} freshly in front of it` };
+          convo = [
+            ...convo.filter((m) => m !== filesMsg),
+            { role: 'user', content: `You got stuck: ${why}. Forget what you remember of the files. This is what is in them now${written.size ? ` (changed this turn: ${[...written].join(', ')})` : ''}:\n${filesNote(p)}\n\nThe request:\n«${workText.slice(0, 2000)}»\nDo now what is still missing of it, with real tool calls: replace_in_file with "find" copied exactly from the files above, or write_file with the whole new file when it is small. Not the calls that failed.` },
+          ];
+          mistakes = new Mistakes();
+          toolFails.clear();
+          stale = 0;
+          mistakeHit = false;
+          forceTools = true;
         } else if (mistakeHit) {
           // R86 item 3: 3 mistakes in a row: it writes what it did, then asks (buttons: another approach / stop), with
           // the reason and the latest error.
@@ -8131,6 +8283,33 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           if (stuckStop) break;
         }
       }
+      // R278 — NEVER WITHOUT AN ANSWER: a turn that read or made something and ends with (nearly) no text gets one last step,
+      // without tools, only to write. The draft that was sent back returns when that brings nothing either.
+      {
+        const now = answer.trim();
+        const none = !now || saysNothing(now);
+        const thin = none ? !now || !!leftOver || !!withdrawn : withdrawn.length >= 200 && now.length < 200 && now.length * 4 < withdrawn.length;
+        const silentEnd = !thin && !!leftOver && !lastStep.trim() && !summarised;
+        if (
+          !signal.aborted && (thin || silentEnd) && didWork() && !askedUser && !stuckButtons && !talkOnlyEnd && plan.action !== 'images' &&
+          !(said3d && t3d?.made().length) && !(canEscalate && (looped || claimedNoTools))
+        ) {
+          // The summary of a stuck turn was that last step already.
+          if (!summarised) {
+            yield { type: 'status', text: 'Writing the answer from what was found and done…' };
+            yield { type: 'watch', level: 'info', note: 'The turn was about to end without an answer — one last step, only to write it' };
+          }
+          const wrote = summarised ? '' : await writeNow(convo, leftOver);
+          if (signal.aborted) throw new Error('Stopped');
+          const good = saysNothing(wrote) ? '' : wrote;
+          const whole = silentEnd ? [now, good].filter(Boolean).join('\n\n') : good || [withdrawn || draft || lastDraft, none ? '' : now].filter(Boolean).join('\n\n') || now;
+          if (whole && whole !== now) {
+            answer = whole;
+            yield { type: 'redo', note: '' };
+            yield { type: 'token', text: answer };
+          }
+        }
+      }
       // A tool call written as text is never part of the answer.
       if (draftsOut && /<tool_call>|<function=/.test(answer)) {
         answer = answer.replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)|<function=[\s\S]*?(?:<\/function>|$)/g, '').trim();
@@ -8140,6 +8319,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (!answer.trim() && draft && !signal.aborted) {
         answer = draft;
         yield { type: 'token', text: draft };
+      }
+      // R278: rows that still hold a number their page does not say are marked, whichever step wrote the answer.
+      if (!signal.aborted && answer.trim() && rowsMatter()) {
+        const bad = badRows(answer, pageBook, freeNumbers());
+        if (bad.length) {
+          answer = markRows(answer, bad, languageOf(workText) === 'Dutch');
+          yield { type: 'watch', level: 'warn', note: `Not confirmed by the page of the row: ${bad.map((b) => b.row.label).join(', ').slice(0, 300)}` };
+          yield { type: 'redo', note: '' };
+          yield { type: 'token', text: answer };
+        }
       }
       // R275: the last step says nothing ("Done."): what was written before it stands.
       if (!signal.aborted && !draftsOut && (!askedUser || !answer.trim()) && !(said3d && t3d?.made().length)) {
@@ -8209,9 +8398,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (!signal.aborted && !leftOver && aimed3d && !askedUser && t3d && !t3d.made().length && !card3d) {
         leftOver = 'the 3D model was not made';
         // "Here is the model: EPAL 1 Euro Pallet (1:10)" with a link to nothing: only what is true stays.
-        if (/\]\(|\b(?:here is|here's|is ready|i(?:'ve| have)? (?:made|built|created|constructed)|constructed|hier is|is klaar|heb .{0,40}gemaakt)\b/i.test(answer)) {
+        const claims = /\]\(|\b(?:here is|here's|is ready|i(?:'ve| have)? (?:made|built|created|constructed)|constructed|hier is|is klaar|heb .{0,40}gemaakt)\b/i;
+        if (claims.test(answer)) {
           answer = '';
           yield { type: 'redo', note: 'it said the 3D model was made, but it was not' };
+          // R278: what it did find is still told.
+          const wrote = didWork() ? await writeNow(convo, leftOver) : '';
+          if (wrote && !saysNothing(wrote) && !claims.test(wrote)) {
+            answer = wrote;
+            yield { type: 'token', text: answer };
+          }
         }
       }
       // R80 general: compare the RESULT with the PLAN before the turn may end. A partial picture set (2 of 4) with nothing
@@ -8230,6 +8426,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // R70: the options the stuck answer wrote ("1. … 2. … How should I go on?") are the buttons (no stuck plan).
         const wrote = stuckStop && !stuckPlan && !gpuLeft.length ? writtenChoices(answer) : undefined;
         yield { type: 'watch', level: 'warn', note: `Not finished: ${leftOver} — ▶ Continue picks it up` };
+        // R278: the AI wrote nothing, also when asked only for that: at least what was really done stands there.
+        if (!answer.trim() && didWork() && progress.tools.length) {
+          answer = `The AI wrote no answer. What was done:\n${[...new Set(progress.tools.map((t) => t.label))].slice(-12).map((l) => `- ${l}`).join('\n')}`;
+          yield { type: 'token', text: answer };
+        }
         const line = `${answer.trim() ? '\n\n' : ''}**Not finished:** ${leftOver}. Press ▶ Continue to pick it up.`;
         answer += line;
         yield { type: 'token', text: line };

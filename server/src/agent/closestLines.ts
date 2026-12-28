@@ -83,11 +83,12 @@ export function closestLines(file: string, find: string): Closest | undefined {
 
 /** An edit whose old text is not in the file. The first line is the reason, the rest is for the model. */
 export class OldTextMissing extends Error {
-  constructor(path: string, near: Closest | undefined) {
+  /** `now`: what the file holds, for when nothing looks like the old text (R278: shown at once, no step to read it). */
+  constructor(path: string, near: Closest | undefined, now?: string) {
     super(
       near
         ? `That old text is not in ${path}. Nothing was changed.\nThe closest part of ${path} now (lines ${near.from}-${near.to}${near.cut ? ', not all of it' : ''}):\n<<<\n${near.text}\n>>>\nIf this is the place: call replace_in_file again with "find" copied exactly from these lines (spaces and line breaks too)${near.cut ? '; of a very long line copy only a part' : ''}. If it is not: read_file.`
-        : `That old text is not in ${path}, and nothing in the file looks like it. Read the file again with read_file and copy the text exactly (spaces and line breaks too).`,
+        : `That old text is not in ${path}, and nothing in the file looks like it. Nothing was changed.\n${now ? `${path} now:\n<<<\n${now}\n>>>\nCall replace_in_file again with "find" copied exactly from these lines (spaces and line breaks too).` : 'Read the file again with read_file and copy the text exactly (spaces and line breaks too).'}`,
     );
     this.name = 'OldTextMissing';
   }

@@ -154,7 +154,8 @@ export function redactTools(userId: string, tools: AgentTool[]): AgentTool[] {
     run: async (a, signal) => {
       try {
         const r = await t.run(a, signal);
-        return { ...r, text: redactSecrets(r.text, userId) };
+        // R278: lines of the kept pages go to the model too, when a row of a table is sent back.
+        return { ...r, text: redactSecrets(r.text, userId), ...(r.pages && { pages: r.pages.map((p) => ({ ...p, text: redactSecrets(p.text, userId) })) }) };
       } catch (e) {
         if (e instanceof Error) e.message = redactSecrets(e.message, userId);
         throw e;

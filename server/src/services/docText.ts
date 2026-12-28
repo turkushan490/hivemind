@@ -11,11 +11,11 @@ export interface Sheet {
 export const isTable = (name: string) => /\.(xlsx|xlsm|csv|tsv)$/i.test(name);
 export const isDoc = (name: string) => /\.(xlsx|xlsm|docx|pptx|pdf)$/i.test(name);
 
-const LIMITS = { file: 60 * 1024 * 1024, total: 200 * 1024 * 1024 };
-const unxml = (s: string) =>
+export const LIMITS = { file: 60 * 1024 * 1024, total: 200 * 1024 * 1024 };
+export const unxml = (s: string) =>
   s.replace(/&(?:#(\d+)|#x([\da-f]+)|(lt|gt|quot|apos|amp));/gi, (_, d, h, n) => (d ? String.fromCodePoint(Number(d)) : h ? String.fromCodePoint(parseInt(h, 16)) : ({ lt: '<', gt: '>', quot: '"', apos: "'", amp: '&' } as Record<string, string>)[String(n).toLowerCase()]));
-const texts = (xml: string, tag: string) => [...xml.matchAll(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => unxml(m[1])).join('');
-const attr = (tag: string, name: string) => new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1];
+export const texts = (xml: string, tag: string) => [...xml.matchAll(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => unxml(m[1])).join('');
+export const attr = (tag: string, name: string) => new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1];
 
 /** 45000 → 2023-03-15 (Excel counts days from 1899-12-30); with a part of a day: the time too. */
 function excelDate(n: number): string {
@@ -72,7 +72,8 @@ function xlsxSheets(data: Buffer): Sheet[] {
   return out;
 }
 
-function csvSheet(name: string, text: string): Sheet {
+/** `blank`: keep empty lines (R290: cell addresses must stay right). */
+export function csvSheet(name: string, text: string, blank = false): Sheet {
   const first = text.split(/\r?\n/, 1)[0];
   const sep = /\.tsv$/i.test(name) ? '\t' : ([';', ',', '\t', '|'] as const).map((s) => [s, first.split(s).length] as const).sort((a, b) => b[1] - a[1])[0][0];
   const rows: string[][] = [];
@@ -80,7 +81,7 @@ function csvSheet(name: string, text: string): Sheet {
   let cell = '';
   let quoted = false;
   const end = () => (row.push(cell.trim()), (cell = ''));
-  const line = () => (end(), row.some(Boolean) && rows.push(row), (row = []));
+  const line = () => (end(), (blank || row.some(Boolean)) && rows.push(row), (row = []));
   for (let i = 0; i < text.length && rows.length < 100_000; i++) {
     const ch = text[i];
     if (quoted) {

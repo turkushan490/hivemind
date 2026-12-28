@@ -21,7 +21,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
   { id: 'notes', label: 'Notes and memory', hint: 'Save, read and forget notes; look in archived chats.', tools: ['memory_save', 'memory_read', 'memory_forget', 'archive_search', 'archive_read'] },
   { id: 'chats', label: 'Read HiveBot chats', hint: 'Find and read other HiveBot chats of the same lock.', tools: ['search_hivebot_chats', 'read_hivebot_chat'] },
   { id: 'browser', label: 'Use a browser', hint: 'Open pages, click and type in a real browser.', tools: ['open_pages', 'use_page', 'page_screenshot'] },
-  { id: 'files', label: 'Chat files', hint: 'Make a file for you in the chat, look at pictures you sent.', tools: ['make_chat_file', 'look_at'] },
+  { id: 'files', label: 'Chat files', hint: 'Make a file for you in the chat, look at pictures you sent.', tools: ['make_chat_file', 'change_chat_file', 'look_at'] },
   {
     id: 'projects',
     label: 'Projects',

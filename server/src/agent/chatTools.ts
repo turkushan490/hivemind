@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import type { ChatEvent, Chat } from '@hivemind/shared';
 import { db } from '../db/index.js';
 import type { User } from '../api/auth.js';
+import { listChatFolder } from '../services/chatFolder.js';
 import { readOwnFile, safePath, writeUnique } from '../services/files.js';
 import { webBrowserSettings } from '../services/webBrowser.js';
 import { browserTools } from './browserTools.js';
@@ -25,6 +26,9 @@ import { candidateText, downloadAsked, offerButtons, offerQuestion, parseLoraLin
 import { skillTools } from './skillTools.js';
 import { readAloudTools } from './readAloudTool.js';
 import { listMessages } from '../services/chatStore.js';
+import { changeOffice, excelName, isOffice, isVersionOf, makeOffice, officeText, realName } from '../services/officeFile.js';
+import { docText, isDoc } from '../services/docText.js';
+import type { BookOptions } from '../services/workbook.js';
 
 const str = (v: unknown, what: string): string => {
   const s = typeof v === 'string' ? v.trim() : '';
@@ -38,6 +42,26 @@ const fn = (name: string, description: string, properties: Record<string, unknow
 });
 
 const PROJECT = { type: 'string', description: 'Project name or id' };
+
+/** R290: what a workbook can get next to its rows (make_chat_file and change_chat_file). */
+const BOOK_FIELDS = {
+  total: { type: 'boolean', description: 'Excel: true = add a Total row; code writes the sums' },
+  formulas: { type: 'object', description: 'Excel, only for real formulas: {"D2:D9": "=B2*C2"} (filled down)' },
+  formats: { type: 'object', description: 'Excel, per column: {"Cost": "euro"} (euro, dollar, percent, number, integer, date, text)' },
+  header_color: { type: 'string', description: 'Excel: colour of the header row, e.g. blue' },
+};
+const filled = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length ? (v as Record<string, unknown>) : undefined);
+const bookOptions = (a: Record<string, unknown>): BookOptions => ({
+  ...(a.total === true && { total: true }),
+  ...(filled(a.formulas) && { formulas: filled(a.formulas) }),
+  ...(filled(a.formats) && { formats: filled(a.formats) }),
+  ...(typeof a.header_color === 'string' && a.header_color.trim() && { headerColor: a.header_color }),
+});
+/** Text cannot be added to or changed inside a workbook, a document or a picture. */
+const textOnly = (path: string) => {
+  realName(path);
+  if (isOffice(path)) throw new Error(`${path} is not a text file. Write it again as a whole with write_file (rows for .xlsx, Markdown for .docx and .pdf).`);
+};
 
 /** R38: the name of the project a chat's pictures go into when none was named: from the chat's title. */
 export const chatProjectName = (title: string | undefined) => (title ?? '').replace(/[^\p{L}\p{N} _-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Chat pictures';
@@ -137,6 +161,39 @@ export function chatTools(o: {
     }
   };
 
+  /** R290: a workbook, Word file or PDF for the user: really that type, opened again to check it. */
+  const makeRealFile = async (name: string, content: string, opts: BookOptions): Promise<Awaited<ReturnType<AgentTool['run']>>> => {
+    const { chatFileName, saveInChatFolder } = await import('../services/chatFolder.js');
+    const clean = chatFileName(name);
+    const file = await makeOffice(clean, content, opts);
+    const key = `${content}\n${JSON.stringify(opts)}`;
+    const mine = listChatFolder(chat.id).filter((f) => f.path.includes('/made/') && f.name.replace(/ \(\d+\)(?=\.[^.]*$)/, '') === clean);
+    const textOf = (path: string) => {
+      try {
+        return officeText(clean, readFileSync(safePath(path)));
+      } catch {
+        return undefined; // text under this name, made before R290
+      }
+    };
+    const linkTo = (rel: string) => `[${rel.split('/').pop()}](${chatFileLink(rel)})`;
+    const before = madeBefore(chatMade, clean, key);
+    const same = before?.how === 'same' ? before.file.rel : mine.find((f) => textOf(f.path) === file.text)?.path;
+    if (same) return { text: `${same.split('/').pop()} is already there with exactly this content: nothing was made again. Its link: ${linkTo(same)}. Do not make it again, also not under another name: go on with what is still open, or write the answer.`, link: chatFileLink(same), again: true };
+    // Another version of a file that is there goes into that file and keeps its look; another table with that name does not.
+    let old = before?.file.rel;
+    for (const f of old ? [] : mine) if (await isVersionOf(clean, readFileSync(safePath(f.path)), content)) old ??= f.path;
+    if (old) {
+      const next = await makeOffice(clean, content, opts, readFileSync(safePath(old)));
+      writeFileSync(safePath(old), next.data);
+      if (before) before.file.content = key;
+      else chatMade.push({ name: clean, content: key, rel: old });
+      return { text: `Put the new version in ${old.split('/').pop()}, the file that was there (still one file).\n${next.said}\nLink: ${linkTo(old)}`, link: chatFileLink(old) };
+    }
+    const rel = saveInChatFolder(o.user.id, chat, clean, file.data, { sub: 'made' });
+    chatMade.push({ name: clean, content: key, rel });
+    return { text: `Made ${rel.split('/').pop()} in this chat (Chat files), a real ${clean.split('.').pop()} file, opened again and checked.\n${file.said}\nThe user sees it under your answer with a Download button. If you also link it, write exactly: ${linkTo(rel)}`, link: chatFileLink(rel) };
+  };
+
   const tools: AgentTool[] = [
     {
       def: fn('list_projects', "List the user's projects (name and id).", {}, []),
@@ -210,7 +267,9 @@ export function chatTools(o: {
       label: (a) => `Reading ${String(a.path ?? '')}`,
       run: async (a) => {
         const p = project(a.project);
-        const text = readProjectText(p, str(a.path, 'the file path'));
+        const path = str(a.path, 'the file path');
+        if (isDoc(path)) return { text: (await docText(path, readProjectFile(p, path), 20_000)).slice(0, 20_000) };
+        const text = readProjectText(p, path);
         if (text === undefined) throw new Error('Not a text file (or it does not exist)');
         return { text: text.slice(0, 20000) };
       },
@@ -218,7 +277,7 @@ export function chatTools(o: {
     {
       def: fn(
         'write_file',
-        'Write a WHOLE text file into a project (made or replaced; folders are made). Only for NEW content: to move or copy files that already exist (another project, chat pictures) use copy_files / copy_chat_picture — never type an existing file out again. The content becomes the entire file — to change only a part of an existing file use replace_in_file instead. Keep one call SHORT (at most about 150 lines): write a big file as a first part here and add the rest with append_file calls, so the user sees progress. For websites write index.html, style.css, script.js… with working content.',
+        'Write a WHOLE text file into a project (made or replaced; folders are made). Only for NEW content: to move or copy files that already exist (another project, chat pictures) use copy_files / copy_chat_picture — never type an existing file out again. The content becomes the entire file — to change only a part of an existing file use replace_in_file instead. Keep one call SHORT (at most about 150 lines): write a big file as a first part here and add the rest with append_file calls, so the user sees progress. For websites write index.html, style.css, script.js… with working content. A .xlsx (rows as CSV), .docx or .pdf (Markdown) becomes a real file; other binary types cannot be made.',
         {
           project: PROJECT,
           path: { type: 'string', description: 'e.g. index.html or css/style.css' },
@@ -230,8 +289,15 @@ export function chatTools(o: {
       label: (a) => `Writing ${String(a.path ?? '')}`,
       run: async (a) => {
         const p = project(a.project, { write: true });
-        const path = str(a.path, 'the file path');
+        const path = realName(str(a.path, 'the file path'));
         const content = typeof a.content === 'string' ? a.content : String(a.content ?? '');
+        // R290: never text under the name of a workbook or a document: the real file.
+        if (isOffice(path)) {
+          const file = await makeOffice(path.split(/[\\/]/).pop()!, content);
+          const change = writeProjectFile(p, path, file.data, { byBlock: true });
+          record(p.id, change);
+          return { text: `Wrote ${change.path} (${change.status}), a real ${path.split('.').pop()} file, opened again and checked.\n${file.said}\nLink: ${siteUrl(p.id, change.path)}`, link: siteUrl(p.id, change.path) };
+        }
         // A snippet written over a whole file (to "change one line") wipes the rest of it: refuse and point at replace_in_file.
         const old = readProjectText(p, path);
         if (old && a.overwrite !== true && old.length >= 1000 && content.length < old.length * 0.2)
@@ -254,6 +320,7 @@ export function chatTools(o: {
       run: async (a) => {
         const p = project(a.project, { write: true });
         const path = str(a.path, 'the file path');
+        textOnly(path);
         const add = typeof a.content === 'string' ? a.content : String(a.content ?? '');
         const old = readProjectText(p, path) ?? '';
         const all = old && !old.endsWith('\n') && !add.startsWith('\n') ? `${old}\n${add}` : old + add;
@@ -279,6 +346,7 @@ export function chatTools(o: {
       run: async (a) => {
         const p = project(a.project, { write: true });
         const path = str(a.path, 'the file path');
+        textOnly(path);
         let find = str(a.find, 'the old text');
         let repl = typeof a.replace === 'string' ? a.replace : String(a.replace ?? '');
         const old = readProjectText(p, path);
@@ -310,6 +378,7 @@ export function chatTools(o: {
             run: async (a: Record<string, unknown>, signal: AbortSignal) => {
               const p = project(a.project, { write: true });
               const path = str(a.path, 'the file path');
+              textOnly(path);
               const task = str(a.task, 'the task');
               const old = readProjectText(p, path);
               const files = projectTree(p).map((f) => f.path).slice(0, 60).join(', ');
@@ -444,20 +513,22 @@ export function chatTools(o: {
       // pasted and "I've created the file" — with no file anywhere.
       def: fn(
         'make_chat_file',
-        "Make a file for the user in THIS CHAT (it shows under Chat files with a download link): a .bat / .ps1 / .py / .sh script, a config, a .txt or .md note, a .csv... Use it whenever the user asks you to make, create or give them a file and names no project. Never only paste the content and say you made it: call this tool, then say in a sentence what is in it. Text files only, whole content in one call.",
+        "Make a file for the user in THIS CHAT (it shows under Chat files with a download link): a .bat / .ps1 / .py / .sh script, a config, a .txt or .md note, a .csv, a real Excel (.xlsx), Word (.docx) or PDF (.pdf)... Use it whenever the user asks you to make, create or give them a file and names no project. Never only paste the content and say you made it: call this tool, then say in a sentence what is in it. Whole content in one call. .xlsx: give the rows as CSV or a Markdown table (more sheets: a line '## Sheet name' above each) and total: true for a total row; .docx and .pdf: write Markdown.",
         {
           name: { type: 'string', description: 'File name with its extension, e.g. check_processes.bat' },
-          content: { type: 'string', description: 'The whole file content' },
+          content: { type: 'string', description: 'The whole file content (for .xlsx the rows, one per line: Item,Cost then Rent,950)' },
+          ...BOOK_FIELDS,
         },
         ['name', 'content'],
       ),
       label: (a) => `Making ${String(a.name ?? 'a file')}`,
       run: async (a) => {
-        const { chatFileName, listChatFolder, saveInChatFolder } = await import('../services/chatFolder.js');
-        const name = str(a.name, 'the file name (with its extension)');
+        const { chatFileName, saveInChatFolder } = await import('../services/chatFolder.js');
+        const name = realName(excelName(str(a.name, 'the file name (with its extension)'), o.scope?.now ?? ''));
         let content = typeof a.content === 'string' ? a.content : String(a.content ?? '');
         if (!content.trim()) throw new Error('The file content is empty');
         if (content.length > 500_000) throw new Error('Too big for one chat file (max 500 KB of text)');
+        if (isOffice(name)) return makeRealFile(name, content, bookOptions(a));
         // Windows scripts need CRLF line ends (cmd reads a .bat with LF ends badly).
         if (/\.(bat|cmd)$/i.test(name)) content = content.replace(/\r?\n/g, '\r\n');
         const before = madeBefore(chatMade, name, content);
@@ -494,7 +565,7 @@ export function chatTools(o: {
         return `${a.move === true ? 'Moving' : 'Copying'} chat file${/,|^all$/i.test(names) ? 's' : ''} ${names} into ${String(a.project ?? '')}`;
       },
       run: async (a) => {
-        const { chatDir, chatFileToProject, listChatFolder } = await import('../services/chatFolder.js');
+        const { chatDir, chatFileToProject } = await import('../services/chatFolder.js');
         const asked = chatFileRefs(a);
         if (!asked.length) throw new Error('Give "files": the names of the chat files, or ["all"]');
         const p = project(a.project, { create: true, write: true });
@@ -612,6 +683,65 @@ export function chatTools(o: {
       },
     },
   ];
+
+  // R290: only when the chat has such a file ("add water 30 and update the total").
+  const officeFiles = () => {
+    try {
+      return listChatFolder(chat.id).filter((f) => isOffice(f.name));
+    } catch {
+      return [];
+    }
+  };
+  const firstOffice = officeFiles()[0];
+  if (firstOffice)
+    tools.push({
+      def: fn(
+        'change_chat_file',
+        'Change an Excel, Word or PDF file of this chat: only what you name changes, the rest stays, and sums follow by themselves. Excel: {"file":"costs.xlsx","add_rows":[["Water",30]]} (goes above the total) or {"file":"costs.xlsx","header_color":"blue"}. Word and PDF: find + replace, or add.',
+        {
+          file: { type: 'string', description: `The file name, e.g. ${firstOffice.name}` },
+          add_rows: { type: 'array', items: {}, description: 'Excel: new rows, e.g. [["Water", 30]]' },
+          remove_rows: { type: 'array', items: { type: 'string' }, description: 'Excel: rows to remove, by their first cell, e.g. ["Food"]' },
+          set: { type: 'object', description: 'Excel: new values, e.g. {"B3": 160} or {"Energy": 160}' },
+          ...BOOK_FIELDS,
+          sheet: { type: 'string', description: 'Excel: the sheet (default the first); a new name with add_rows makes a new sheet' },
+          find: { type: 'string', description: 'Word/PDF: the exact text that is in it now' },
+          replace: { type: 'string', description: 'Word/PDF: the text (Markdown) in its place; empty removes it' },
+          add: { type: 'string', description: 'Word/PDF: Markdown to add at the end' },
+        },
+        ['file'],
+      ),
+      label: (a) => `Changing ${String(a.file ?? 'the file').split('/').pop()}`,
+      run: async (a) => {
+        const ref = str(a.file, 'the file name');
+        const all = officeFiles();
+        const want = ref.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
+        const f = all.find((x) => x.path === ref) ?? all.find((x) => x.name.toLowerCase() === want) ?? (all.length === 1 ? all[0] : undefined);
+        if (!f) throw new Error(`This chat has no file "${ref}" that can be changed here. There are: ${all.map((x) => x.name).join(', ')}`);
+        const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v : undefined);
+        const next = await changeOffice(f.name, readFileSync(safePath(f.path)), {
+          ...bookOptions(a),
+          ...(text(a.sheet) && { sheet: text(a.sheet)!.trim() }),
+          ...(Array.isArray(a.add_rows) && a.add_rows.length && { addRows: a.add_rows }),
+          ...(Array.isArray(a.remove_rows) && a.remove_rows.length && { removeRows: a.remove_rows }),
+          ...(filled(a.set) && { set: filled(a.set) }),
+          ...(text(a.find) && { find: text(a.find), replace: text(a.replace) ?? '' }),
+          ...(text(a.add) && { add: text(a.add) }),
+        });
+        // A file the user added stays as it is: the changed one is a new file next to it.
+        const own = f.path.includes('/made/');
+        const { saveInChatFolder } = await import('../services/chatFolder.js');
+        const rel = own ? f.path : saveInChatFolder(o.user.id, chat, f.name, next.data, { sub: 'made' });
+        if (own) writeFileSync(safePath(rel), next.data);
+        const at = chatMade.findIndex((x) => x.rel === rel);
+        if (at >= 0) chatMade.splice(at, 1);
+        const file = rel.split('/').pop();
+        return {
+          text: `Changed ${file}: ${next.did.join('; ')}. Everything else stayed.\n${next.said}\n${own ? '' : "The user's own file is untouched; this is a changed copy with the text, numbers and formulas (charts, pictures and special layout are not in it: say so).\n"}Link: [${file}](${chatFileLink(rel)})`,
+          link: chatFileLink(rel),
+        };
+      },
+    });
 
   // R197: make_workflow (make + check + run in one call) lives with the other workflow tools (workflowTools.ts).
 

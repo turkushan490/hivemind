@@ -25,7 +25,7 @@ export interface Wish {
 }
 
 /** Tools that make or change something: a question never runs them. */
-export const MAKING_TOOLS = new Set(['make_pictures', 'install_lora', 'create_project', 'write_file', 'append_file', 'replace_in_file', 'write_code', 'copy_chat_picture', 'copy_chat_file', 'copy_files', 'make_workflow', 'make_chat_file']);
+export const MAKING_TOOLS = new Set(['make_pictures', 'install_lora', 'create_project', 'write_file', 'append_file', 'replace_in_file', 'write_code', 'copy_chat_picture', 'copy_chat_file', 'copy_files', 'make_workflow', 'make_chat_file', 'change_chat_file']);
 /** Tools that find a LoRA online and add it (R150): find_lora offers what it found, or installs when the user asked for that. */
 export const ONLINE_LORA_TOOLS = ['find_lora', 'install_lora'];
 

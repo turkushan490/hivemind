@@ -14,6 +14,8 @@
 import { spokenNote } from './spokenTurn.js';
 import { downloadAsked, NO_LORA_BUTTON, offerAnswer, offerButtons, offerQuestion, rememberCandidates } from './loraFind.js';
 import { ArgsDecoder, askedLine, LiveBatch } from './liveView.js';
+import { OldTextMissing } from './closestLines.js';
+import { StepNotes } from './stepNotes.js';
 import { asksToSave, claimsSkillWork, draftNote, skillFollowUp } from './skillTools.js';
 import { isOpenModel } from './chatModelSettings.js';
 import { NEEDS, TASKS, catalogTable, modelDetails, pickForTask, pickNote, planChoices, rankModels, type Need, type Task } from './modelCatalog.js';
@@ -6419,6 +6421,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let linkNudges = 0;
       // R239: on a look-up or a sum, what it writes between two searches is a draft: the answer held the same lists 3 times.
       let draft = '';
+      // R275: planning and progress lines written between tool calls go to the work card, not into the answer.
+      const stepNotes = new StepNotes();
       let looks = 0;
       let answerNow = false;
       const LOOKS_ENOUGH = plan.level === 'easy' ? 4 : 8;
@@ -7779,6 +7783,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                   : wishErr;
           return { c, args, tool, fixed, again, wishErr, argError: checked?.error, repaired: false, name: tool && fixed === undefined ? tool.label(args) : '' };
         });
+        if (!draftsOut) {
+          const own = stepNotes.add(answer, stepText, jobs.map((j) => ({ name: j.c.name, args: j.args })), todo.items.map((i) => i.text), new Set(toolByName.keys()));
+          if (own.moved) {
+            answer = own.answer ? `${own.answer}\n\n` : '';
+            yield { type: 'redo', note: '' };
+            if (answer) yield { type: 'token', text: answer };
+            yield { type: 'watch', level: 'info', note: `📝 ${own.moved.slice(0, 1200)}` };
+          }
+        }
         for (const j of jobs) if (j.again) yield { type: 'watch', level: 'warn', note: `Loop: ${j.again} — stopped that path` };
         for (const j of jobs) if (j.wishErr) yield { type: 'watch', level: 'warn', note: `✋ ${j.c.name} not run: ${j.wishErr.slice(0, 300)}` };
         const runnable = jobs.filter((j) => j.fixed === undefined);
@@ -7813,7 +7826,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           } catch (e) {
             if (signal.aborted) throw e;
             const why = errText(e);
-            if (ARG_ERROR.test(why)) {
+            // (The file lines in a missed edit can hold any word: they are no argument error.)
+            if (!(e instanceof OldTextMissing) && ARG_ERROR.test(why)) {
               const fixedArgs = await repairArgs(j, why);
               if (fixedArgs && !signal.aborted) {
                 j.args = fixedArgs;
@@ -7907,7 +7921,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 if (lm && /^(write_file|append_file|replace_in_file|write_code|copy_chat_picture|copy_chat_file|copy_files|test_site|file_link)$/.test(j.c.name)) siteProjects.add(lm[1] ?? lm[2]);
               }
               if (/^(copy_chat_picture|copy_chat_file|copy_files)$/.test(j.c.name))
-                for (const m of o.r.text.matchAll(/((?:[\w-]+\/)*[\w.-]+\.(?:html?|css|js|png|jpe?g|webp|gif|svg|json|md))\b/gi)) {
+                // The first line only: the lines after it name files that were NOT copied.
+                for (const m of o.r.text.split('\n')[0].matchAll(/((?:[\w-]+\/)*[\w.-]+\.(?:html?|css|js|png|jpe?g|webp|gif|svg|json|md))\b/gi)) {
                   written.add(m[1].toLowerCase());
                   if (/\.(html?|css|js)$/i.test(m[1])) siteDirty = siteWork = true;
                 }
@@ -7934,7 +7949,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               }
             } else {
               const why = reasonOf(o.e);
-              result = `Failed: ${why}`;
+              // R275: the model gets the closest lines of the file too, the step row only the reason.
+              result = `Failed: ${o.e instanceof OldTextMissing ? o.e.message : why}`;
               yield { type: 'tool', name: j.name, status: 'error', detail: why, ...timeOf(j) };
               tried.push(`${j.c.name} failed: ${String(why).replace(/\s+/g, ' ').slice(0, 120)}`);
               did.push(tried[tried.length - 1]);
@@ -8102,6 +8118,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (!answer.trim() && draft && !signal.aborted) {
         answer = draft;
         yield { type: 'token', text: draft };
+      }
+      // R275: the last step says nothing ("Done."): what was written before it stands.
+      if (!signal.aborted && !draftsOut && (!askedUser || !answer.trim()) && !(said3d && t3d?.made().length)) {
+        const whole = stepNotes.finish(answer);
+        if (whole !== answer) {
+          answer = whole;
+          yield { type: 'redo', note: '' };
+          yield { type: 'token', text: answer };
+        }
       }
       // R147: the closing text is checked against what the tools really did ("I will proceed by calling make_pictures",
       // "here are the new pictures" with none made): one plain line each under the answer. A wish the user gave up

@@ -13,6 +13,7 @@ import { ownChatReadTools } from './crossChatTools.js';
 import { workflowTools } from './workflowTools.js';
 import { createProject, findProject, listProjects, projectTree, readProjectFile, readProjectText, recordChanges, siteUrl, writeProjectFile } from '../services/projects.js';
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
+import { closestLines, OldTextMissing } from './closestLines.js';
 import { moreTools } from './moreTools.js';
 import { readBest, rememberHits } from './searchRead.js';
 import { candidateKey } from './loraDownload.js';
@@ -272,12 +273,17 @@ export function chatTools(o: {
       run: async (a) => {
         const p = project(a.project, { write: true });
         const path = str(a.path, 'the file path');
-        const find = str(a.find, 'the old text');
-        const repl = typeof a.replace === 'string' ? a.replace : String(a.replace ?? '');
+        let find = str(a.find, 'the old text');
+        let repl = typeof a.replace === 'string' ? a.replace : String(a.replace ?? '');
         const old = readProjectText(p, path);
         if (old === undefined) throw new Error(`${path} is not a text file in this project (or it does not exist)`);
+        // A file made on Windows ends its lines with CRLF, a model never writes that: several lines could never match.
+        if (!old.includes(find) && old.includes('\r\n') && old.includes(find.replace(/\r?\n/g, '\r\n'))) {
+          find = find.replace(/\r?\n/g, '\r\n');
+          repl = repl.replace(/\r?\n/g, '\r\n');
+        }
         const count = old.split(find).length - 1;
-        if (!count) throw new Error(`That old text is not in ${path}. Read the file again with read_file and copy the text exactly (spaces and line breaks too).`);
+        if (!count) throw new OldTextMissing(path, closestLines(old, find));
         if (count > 1 && a.all !== true) throw new Error(`That old text occurs ${count} times in ${path}: give more lines around it so it occurs once, or set "all": true.`);
         const next = a.all === true ? old.split(find).join(repl) : old.replace(find, () => repl);
         const change = writeProjectFile(p, path, next, { byBlock: true });
@@ -460,24 +466,34 @@ export function chatTools(o: {
       // pictures; the same project and history plumbing as copy_chat_picture. A move removes the chat's copy.
       def: fn(
         'copy_chat_file',
-        "Copy or move files of this chat's own folder (files the user added, pictures, references; see the chat files list) into a project. Files left only in the chat are deleted when the chat is deleted for good, so copy what the user wants to keep.",
+        'Copy or move files of this chat (files the user added, pictures, references) into a project. Take ALL the files you need in ONE call: files: ["index.html", "app.js", "style.css"], or files: ["all"] for every file of this chat. The result names the added files that are not in the project yet. Files left only in the chat are deleted when the chat is deleted for good.',
         {
           project: PROJECT,
-          file: { type: 'string', description: 'The chat file: its name or path; several as "a.md, b.txt", or "all"' },
+          files: { type: 'array', items: { type: 'string' }, description: 'The names of all the files, in one list; or ["all"]' },
           move: { type: 'boolean', description: 'true = move (the chat keeps no copy); default copy' },
           to: { type: 'string', description: 'Folder or path in the project, e.g. docs/ (empty: pictures to images/, other files to the top)' },
         },
-        ['project', 'file'],
+        ['project'],
       ),
-      label: (a) => `${a.move === true ? 'Moving' : 'Copying'} chat file${/,|^all$/i.test(String(a.file ?? '').trim()) ? 's' : ''} ${String(a.file ?? '')} into ${String(a.project ?? '')}`,
+      label: (a) => {
+        const names = chatFileRefs(a).join(', ');
+        return `${a.move === true ? 'Moving' : 'Copying'} chat file${/,|^all$/i.test(names) ? 's' : ''} ${names} into ${String(a.project ?? '')}`;
+      },
       run: async (a) => {
-        const { chatFileToProject, listChatFolder } = await import('../services/chatFolder.js');
+        const { chatDir, chatFileToProject, listChatFolder } = await import('../services/chatFolder.js');
+        const asked = chatFileRefs(a);
+        if (!asked.length) throw new Error('Give "files": the names of the chat files, or ["all"]');
         const p = project(a.project, { create: true, write: true });
-        const raw = str(a.file, 'the chat file (its name or path)');
-        const refs = /^all$/i.test(raw) ? listChatFolder(chat.id).map((f) => f.path) : raw.split(/\s*,\s*/).filter(Boolean);
+        const have = listChatFolder(chat.id);
+        // A name with a comma in it is one file; else "a.md, b.txt" is two.
+        const split = (r: string) => (have.some((f) => f.name === r || f.path === r) ? [r] : r.split(/\s*,\s*/).filter(Boolean));
+        const refs = asked.some((r) => /^all$/i.test(r)) ? have.map((f) => f.path) : [...new Set(asked.flatMap(split))];
         if (!refs.length) throw new Error('This chat has no files yet');
         const move = a.move === true;
-        const to = typeof a.to === 'string' ? a.to : '';
+        let to = typeof a.to === 'string' ? a.to.trim() : '';
+        // Several files to one file path would overwrite each other: they go into its folder.
+        if (refs.length > 1 && /\.[^./\\]+$/.test(to)) to = to.replace(/[^/\\]*$/, '');
+        const copied = new Set<string>();
         const done: string[] = [];
         const kept: string[] = [];
         const failed: string[] = [];
@@ -486,17 +502,22 @@ export function chatTools(o: {
             const r = chatFileToProject(chat.id, ref, p, { move, to });
             record(p.id, r.change);
             done.push(r.change.path);
+            copied.add(r.from);
             if (move && r.kept) kept.push(r.change.path);
           } catch (e) {
             failed.push(`${ref}: ${(e as Error).message}`);
           }
         }
         if (!done.length) throw new Error(failed.join('\n'));
+        // R275: a forgotten style.css was only found by a 404 in the site test.
+        const inProject = new Set(projectTree(p).map((f) => f.path.split('/').pop()!.toLowerCase()));
+        const left = have.filter((f) => f.path.startsWith(`${chatDir(chat.id)}/files/`) && !copied.has(f.path) && !inProject.has(f.name.toLowerCase())).map((f) => f.name);
         const verb = move ? 'Moved' : 'Copied';
         const lines = [
           `${verb} ${done.length} chat file${done.length > 1 ? 's' : ''} into ${p.name}: ${done.join(', ')}.`,
           ...(kept.length ? [`Also kept in the chat (it shows them): ${kept.join(', ')}.`] : []),
           ...(failed.length ? [`Not copied:\n${failed.join('\n')}`] : []),
+          ...(left.length ? [`Added to this chat but NOT in ${p.name} yet: ${left.slice(0, 20).join(', ')}${left.length > 20 ? ` and ${left.length - 20} more` : ''}. Copy what the project needs of these in one more call.`] : []),
         ];
         return { text: lines.join('\n'), link: siteUrl(p.id, done[0]) };
       },
@@ -693,6 +714,25 @@ export function chatTools(o: {
   // R184: "read that to me": the page reads the last answer (this chat's own messages) or a given text aloud.
   tools.push(...readAloudTools({ lastAnswer: () => listMessages(o.user.id, chat.id).filter((m) => m.role === 'assistant').pop()?.text }));
   return tools;
+}
+
+/** The chat files a copy_chat_file call names: "files" (a list), or the older "file" (one name, "a, b" or "all"). */
+function chatFileRefs(a: Record<string, unknown>): string[] {
+  // A small model may type the list as one text: '["a.js", "b.js"]'.
+  const list = (v: unknown): unknown => {
+    if (typeof v !== 'string' || !/^\s*\[.*\]\s*$/s.test(v)) return v;
+    try {
+      return JSON.parse(v) as unknown;
+    } catch {
+      return v;
+    }
+  };
+  return [a.files, a.file]
+    .flat()
+    .flatMap(list)
+    .filter((x): x is string => typeof x === 'string')
+    .map((x) => x.trim())
+    .filter(Boolean);
 }
 
 const norm = (t: string) => ` ${t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;

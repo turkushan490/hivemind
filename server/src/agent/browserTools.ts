@@ -139,7 +139,7 @@ export function browserTools(o: {
     const { origin, host } = b.loginOrigin(o.chatId, page);
     const ask = (question: string, buttons: string[]) => {
       b.hold(o.chatId, HOLD_MS);
-      return { text: `Not logged in on ${host} yet: the owner is asked — stop now and wait for the answer, then call use_page login on page ${page} again.`, event: { type: 'ask' as const, question, buttons } };
+      return { text: `Not logged in on ${host} yet: the owner is asked — stop now and wait for the answer, then call use_page login on page ${page} again.`, nothing: true, event: { type: 'ask' as const, question, buttons } };
     };
     const got = await secretSource().loginFor({ userId: o.userId ?? '', chatId: o.chatId, origin, ...(item?.trim() && { item: item.trim() }) });
     let cred: Login;
@@ -276,6 +276,7 @@ export function browserTools(o: {
             b.hold(o.chatId, HOLD_MS);
             return {
               text: `Not pressed: "${t.label}" on ${host} could pay, order, send, post, delete something or accept terms. The owner is asked with buttons — stop now and wait for the answer. If the answer is yes, call use_page ${action} on page ${page} target ${t.n} again.`,
+              nothing: true,
               event: { type: 'ask' as const, question: `On ${host} I want to press "${t.label.slice(0, 80)}". That could pay, order, send, post, delete something or accept terms. Press it?`, buttons: [yes, NO_BUTTON] },
             };
           }

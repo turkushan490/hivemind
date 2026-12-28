@@ -845,7 +845,7 @@ export function chatTools(o: {
         const subject = candidate?.title ?? (typeof a.subject === 'string' && a.subject.trim() ? a.subject.trim() : ref);
         const key = candidate ? candidateKey(candidate) : `subject:${subject.toLowerCase()}|${fam ?? ''}`;
         const before = failed.get(key);
-        if (before) return { text: `Already tried this turn: ${before} Do not try the same install again — go on without it, or offer another one.` };
+        if (before) return { text: `Already tried this turn: ${before} Do not try the same install again — go on without it, or offer another one.`, failed: true };
         // Not asked to download: show what is there and let the user pick.
         if (!userAsked() && o.loraSearch) {
           if (candidate) {
@@ -854,7 +854,7 @@ export function chatTools(o: {
             return offer(subject, one, `Found online (not installed yet):\n${candidateText(one, candidate.family)}`);
           }
           const r = await o.loraSearch.find({ subject, ...(fam && { family: fam }), signal });
-          if (!r.list.length) return { text: `No LoRA for "${subject}" was found on Civitai or Hugging Face (searched: ${r.tried.join(' / ')}). Go on without a LoRA and say so.` };
+          if (!r.list.length) return { text: `No LoRA for "${subject}" was found on Civitai or Hugging Face (searched: ${r.tried.join(' / ')}). Go on without a LoRA and say so.`, failed: true };
           rememberCandidates(chat.id, r.list);
           return offer(subject, r.list, `LoRAs found online for "${subject}" (not installed yet):\n${candidateText(r.list, r.family)}`);
         }
@@ -867,7 +867,7 @@ export function chatTools(o: {
         }
         if (!got) {
           failed.set(key, `no LoRA that fits "${subject}" was found.`);
-          return { text: `No LoRA that fits "${subject}" was found on Civitai or Hugging Face. Go on without a LoRA and say so.` };
+          return { text: `No LoRA that fits "${subject}" was found on Civitai or Hugging Face. Go on without a LoRA and say so.`, failed: true };
         }
         const triggers = got.triggers.length ? ` Trigger words: ${got.triggers.join(', ')}.` : '';
         if (got.source === 'installed') return { text: `Using the installed LoRA "${got.name}" (${got.family})${got.page ? ` — it is the one from ${got.page}` : ''}.${triggers} Use exactly this name in make_pictures.`, ...(got.page && { link: got.page }) };

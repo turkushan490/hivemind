@@ -401,7 +401,7 @@ export type ChatEvent = (
   | LiveEvent
   | { type: 'model'; model: string; level: ChatLevel; reason: string; mode?: ChatMode; /** R126: the kind of work (ratings are kept per kind). */ kind?: 'chat' | 'code' }
   /** R164: asked = what the call was asked, in plain words (on its start, so a running step shows it). */
-  | { type: 'tool'; name: string; status: 'start' | 'done' | 'error'; detail?: string; link?: string; asked?: string; /** R175: screenshots of the chat's browser (file paths). */ shots?: string[] }
+  | { type: 'tool'; name: string; status: 'start' | 'done' | 'error'; /** R297: with 'done': the call only answered, nothing was made or changed (no ✓). */ nothing?: boolean; detail?: string; link?: string; asked?: string; /** R175: screenshots of the chat's browser (file paths). */ shots?: string[] }
   | { type: 'workflow'; id: string; name: string; status: 'made' | 'running' | 'done' | 'error'; runId?: string; /** R197: the saved workflow (Open on canvas). */ canvasId?: string }
   | { type: 'artifact'; artifact: ChatArtifact }
   | { type: 'ask'; question: string; buttons: string[] }

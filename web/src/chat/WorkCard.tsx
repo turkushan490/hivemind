@@ -88,7 +88,7 @@ function Row({ c, open, onToggle, events, now }: { c: StepRef; open: boolean; on
           ) : (
             c.label
           )}
-          {running ? <span className="animate-pulse">…</span> : c.status === 'error' ? <span className="line-clamp-2 text-red-300">✕ {c.detail ?? 'failed'}</span> : <span className="text-emerald-300"> ✓</span>}
+          {running ? <span className="animate-pulse">…</span> : c.status === 'error' ? <span className="line-clamp-2 text-red-300">✕ {c.detail ?? 'failed'}</span> : c.nothing ? <span className="text-slate-500"> – nothing done yet</span> : <span className="text-emerald-300"> ✓</span>}
         </span>
         {c.start !== undefined && (c.end !== undefined || running) && (
           <span className="shrink-0 tabular-nums text-[10px] text-slate-500">{c.end !== undefined ? fmtDuration(c.end - c.start) : `⏱ ${fmtDuration(elapsedSince(c.start, now))}`}</span>

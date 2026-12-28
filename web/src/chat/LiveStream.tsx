@@ -5,7 +5,7 @@ import type { ChatEvent } from '@hivemind/shared';
 import { fmtDuration } from '@hivemind/shared';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { stepTimeText } from './Timing';
-import { activeStream, ago, codeOfSteps, isHelperStep, jobLog, lastSign, lineCount, liveStreams, QUIET_MS, streamOfTool, type Seg } from './live';
+import { activeStream, ago, codeOfSteps, isHelperStep, jobLog, lastSign, lineCount, liveStreams, QUIET_MS, runningWorkflow, streamOfTool, type Seg } from './live';
 
 const OPEN_KEY = 'hm.liveNow.open';
 
@@ -77,7 +77,7 @@ function useLastChange(events: ChatEvent[]): number {
 }
 
 /** "Last: ✓ write_file index.html · 4 s ago", and plainly when nothing came for a while. */
-export function LastSign({ last, now, quietSince }: { last?: { what: string; at: number }; now: number; quietSince?: number }) {
+export function LastSign({ last, now, quietSince, workflow }: { last?: { what: string; at: number }; now: number; quietSince?: number; /** R297: the workflow that runs now. */ workflow?: string }) {
   const since = quietSince ?? last?.at;
   const quiet = since !== undefined ? now - since : 0;
   return (
@@ -87,7 +87,7 @@ export function LastSign({ last, now, quietSince }: { last?: { what: string; at:
           Last: <span className="text-slate-400">{last.what.slice(0, 220)}</span> · {ago(now - last.at)}
         </div>
       )}
-      {quiet > QUIET_MS && <div className="text-amber-300/90">No sign of life for {fmtDuration(quiet)}.</div>}
+      {quiet > QUIET_MS && (workflow ? <div className="text-slate-400">The workflow "{workflow}" is running.</div> : <div className="text-amber-300/90">No sign of life for {fmtDuration(quiet)}.</div>)}
     </div>
   );
 }
@@ -156,7 +156,7 @@ export function LiveNowBox({ events, now, status }: { events: ChatEvent[]; now: 
             </div>
           )}
           {shown ? <LiveText segs={shown.segs} writing={writingNow(shown.key)} className="max-h-48" testId="live-now-text" /> : <div className="text-slate-500">Nothing typed yet — the lines above say what it waits for.</div>}
-          <LastSign last={last} now={now} quietSince={Math.max(changed, newest?.at ?? 0)} />
+          <LastSign last={last} now={now} quietSince={Math.max(changed, newest?.at ?? 0)} workflow={runningWorkflow(events)} />
         </div>
       )}
     </section>
@@ -176,6 +176,8 @@ export interface StepRef {
   end?: number;
   /** R175: screenshots the chat's browser took in this step (file paths). */
   shots?: string[];
+  /** R297: the call only answered: nothing was made or changed. */
+  nothing?: boolean;
 }
 
 /**
@@ -225,7 +227,7 @@ export function StepLive({ events, step, now }: { events: ChatEvent[]; step: Ste
       {segs.length > 0 && <LiveText segs={segs} writing={running} className="max-h-72" testId="step-live-text" />}
       {step.detail && !(segs.length && running) && <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words text-slate-300">{step.detail}</pre>}
       {running && !segs.length && !step.asked && !log.length && <div className="text-slate-500">Nothing typed for this step yet.</div>}
-      {running && <LastSign last={last} now={now} />}
+      {running && <LastSign last={last} now={now} {...(!isJob && { workflow: runningWorkflow(events) })} />}
     </div>
   );
 }

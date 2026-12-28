@@ -17,3 +17,25 @@ describe('one Ollama in HiveMind, CPU side', () => {
     expect(list.map((m) => m.name)).toEqual(['big:latest', 'small:latest']);
   });
 });
+
+describe('R303: a model that cannot think', () => {
+  it('is asked again without the think field, and never gets it again', async () => {
+    const thinks: boolean[] = [];
+    vi.stubGlobal('fetch', async (url: unknown, init?: RequestInit) => {
+      if (!String(url).endsWith('/api/chat')) return new Response('{}');
+      const has = 'think' in JSON.parse(String(init?.body));
+      thinks.push(has);
+      if (has) return new Response(JSON.stringify({ error: '"plain:latest" does not support thinking' }), { status: 400 });
+      return new Response(`${JSON.stringify({ message: { role: 'assistant', content: 'hello' }, done: false })}\n${JSON.stringify({ message: { role: 'assistant', content: '' }, done: true })}\n`);
+    });
+    const ask = async () => {
+      let text = '';
+      const a = ollamaAdapter({ id: 'ollama', kind: 'ollama', preset: 'ollama', baseUrl: 'http://127.0.0.1:11999' });
+      for await (const c of a.stream({ model: 'plain:latest', messages: [{ role: 'user', content: 'hi' }], think: true }, new AbortController().signal)) if (c.type === 'token') text += c.text;
+      return text;
+    };
+    expect(await ask()).toBe('hello');
+    expect(await ask()).toBe('hello');
+    expect(thinks).toEqual([true, false, false]);
+  });
+});

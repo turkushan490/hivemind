@@ -205,7 +205,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
             messages: ollamaMessages(messages),
             stream: true,
             ...(req.json && { format: req.json === true || noSchema.has(base) ? 'json' : req.json }),
-            ...(req.think !== undefined && { think: ollamaThink(req.think, model) }),
+            ...(req.think !== undefined && !noThink.has(`${base}|${model}`) && { think: ollamaThink(req.think, model) }),
             ...(keepAlive(req.keepAlive) && { keep_alive: keepAlive(req.keepAlive) }),
             ...(req.tools?.length && { tools: req.tools }),
             options: {
@@ -270,6 +270,14 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
         const detail = await res.clone().text().catch(() => '');
         if (/\bformat\b|schema|grammar/i.test(detail)) {
           noSchema.add(base);
+          res = await chat(sentMessages);
+        }
+      }
+      if (res.status === 400 && req.think !== undefined && !noThink.has(`${base}|${model}`)) {
+        // R303: a model that cannot think refuses the think field: once more without it, and never again for this model.
+        const detail = await res.clone().text().catch(() => '');
+        if (/does not support thinking/i.test(detail)) {
+          noThink.add(`${base}|${model}`);
           res = await chat(sentMessages);
         }
       }
@@ -448,6 +456,9 @@ function gpuFullNote(model: string, provider: string) {
   }
   gpuFullSeen.set(model, s);
 }
+
+/** R303: server|model pairs that refused the think field (until the next start). */
+const noThink = new Set<string>();
 
 /** Ollama's think field: true/false for most thinking models; gpt-oss takes a level (low/medium/high) instead. */
 export function ollamaThink(think: boolean | 'high', model: string): boolean | string {

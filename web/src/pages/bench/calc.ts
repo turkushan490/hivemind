@@ -85,10 +85,27 @@ export function countsOf(r: Res): Count {
   return out;
 }
 
+/** The 3D tests measure many things per question: their score is the share of the measures that were right, not of the
+ *  questions that were perfect (as on the server: a hard one counts most). */
+const LEVEL_WEIGHT = { easy: 1, normal: 2, hard: 4 } as const;
+const measured = (b: Bench) => b === 'build3d' || b === 'check3d';
+function measuredPct(s: Score, level?: Difficulty): number | null {
+  let got = 0;
+  let all = 0;
+  for (const c of s.cases ?? []) {
+    if (notRunCase(c) || (level && c.level !== level)) continue;
+    const w = LEVEL_WEIGHT[c.level ?? 'normal'];
+    all += w * (c.max ?? 1);
+    got += w * Math.max(0, c.points ?? (c.ok ? (c.max ?? 1) : 0));
+  }
+  return all ? Math.round((got / all) * 100) : null;
+}
+
 /** The score of one kind of test, or null when it did not run. */
 export function benchPct(r: Res, b: Bench): number | null {
   const s = r.scores[b];
   if (!s) return null;
+  if (measured(b) && s.cases?.length) return measuredPct(s);
   if (isNew(r) && s.cases?.length) return pctOf(benchCount(s));
   return s.pct;
 }
@@ -482,6 +499,7 @@ export function orderCases(cases: Case[], onlyFailed: boolean): Case[] {
 
 /** The score of one kind of test at one level, or null when it was not tested there. */
 export function benchAtLevel(r: Res, b: Bench, d: Difficulty): number | null {
+  if (measured(b) && r.scores[b]?.cases?.length) return measuredPct(r.scores[b]!, d);
   if (isNew(r)) {
     const s = r.scores[b];
     if (s?.cases?.some((c) => c.level)) return pctOf(benchCount(s, d));

@@ -3,9 +3,11 @@ import { estimateBytes, libraryTags, paramsOf, recentPopularity, searchLibrary }
 import type { FastifyInstance } from 'fastify';
 import { newId } from '../crypto.js';
 import { describe, logError } from '../errors.js';
-import { requireUser, type User } from './auth.js';
+import { requireAdmin, requireUser, type User } from './auth.js';
 import { adapterFor, canEdit, forgetModels, rowFor, usableRows } from './providers.js';
 import { friendlyMessage, pullWithRetries } from '../services/download.js';
+import { dirname, join } from 'node:path';
+import { ggufDir, ggufModels, putInOllama } from '../services/ggufFolder.js';
 
 // Downloads run in the background on the server, so they keep going when the page is closed.
 const jobs = new Map<string, PullJob & { abort: AbortController; ownerId: string }>();
@@ -37,13 +39,15 @@ export async function deleteLocalModel(user: User, providerId: string, model: st
   forgetModels(row.id);
 }
 
-function startPull(user: User, providerId: string, model: string): PullJob {
+type Work = (signal: AbortSignal, tell: (p: { status: string; completed?: number; total?: number }) => void) => Promise<void>;
+/** `work`: another way to get the model than a download (files that are already on this server). */
+function startPull(user: User, providerId: string, model: string, work?: Work): PullJob {
   const row = localRow(user, providerId);
   if (!canEdit(user, row)) throw Object.assign(new Error('Only an admin can download models to a shared provider'), { statusCode: 403 });
   const running = [...jobs.values()].find((j) => j.providerId === providerId && j.model === model && j.state === 'running');
   if (running) return publicJob(running);
   const adapter = adapterFor(row);
-  if (!adapter.pull) throw Object.assign(new Error('This provider cannot download models'), { statusCode: 400 });
+  if (!work && !adapter.pull) throw Object.assign(new Error('This provider cannot download models'), { statusCode: 400 });
 
   const job: PullJob & { abort: AbortController; ownerId: string } = {
     id: newId(),
@@ -58,7 +62,8 @@ function startPull(user: User, providerId: string, model: string): PullJob {
   jobs.set(job.id, job);
   (async () => {
     try {
-      await pullWithRetries(adapter.pull!.bind(adapter), model, job.abort.signal, (p) => {
+      const get: Work = work ?? ((signal, tell) => pullWithRetries(adapter.pull!.bind(adapter), model, signal, tell));
+      await get(job.abort.signal, (p) => {
         job.status = p.status;
         // Ollama reports progress per layer; follow the biggest one (the weights).
         if (p.total && p.total >= (job.totalBytes ?? 0)) {
@@ -74,8 +79,8 @@ function startPull(user: User, providerId: string, model: string): PullJob {
         job.status = 'cancelled';
       } else {
         job.state = 'error';
-        job.error = friendlyMessage(`Download ${model}`, describe(err).message);
-        logError({ source: 'provider', message: `Download ${model} failed: ${job.error}`, userId: user.id });
+        job.error = work ? describe(err).message : friendlyMessage(`Download ${model}`, describe(err).message);
+        logError({ source: 'provider', message: `${work ? 'Adding' : 'Download'} ${model} failed: ${job.error}`, userId: user.id });
       }
     } finally {
       forgetModels(providerId);
@@ -145,6 +150,19 @@ export function libraryRoutes(app: FastifyInstance) {
     const model = String((req.body as { model?: string })?.model ?? '').trim();
     if (!MODEL_NAME.test(model)) return reply.code(400).send({ error: 'Not a valid model name (example: qwen3:4b or hf.co/user/repo:Q4_K_M)' });
     return startPull(req.user!, (req.params as { providerId: string }).providerId, model);
+  });
+
+  // R303: model files that are already on this server (/data/models-gguf). Admins only: it is the server's own disk.
+  app.get('/api/ollama/gguf', { preHandler: requireAdmin }, async () => ggufModels());
+  app.post('/api/ollama/:providerId/gguf', { preHandler: requireAdmin }, async (req, reply) => {
+    const { providerId } = req.params as { providerId: string };
+    const m = ggufModels().find((x) => x.id === (req.body as { id?: unknown } | undefined)?.id);
+    if (!m) return reply.code(404).send({ error: 'These model files are no longer there' });
+    if (m.problem) return reply.code(409).send({ error: `This model is not complete: ${m.problem}` });
+    const row = localRow(req.user!, providerId);
+    if (row.kind !== 'ollama') return reply.code(400).send({ error: 'Pick an Ollama server to add it to' });
+    const folder = join(ggufDir(), dirname(m.id));
+    return startPull(req.user!, providerId, m.name, (signal, tell) => putInOllama(m.files.map((f) => join(folder, f)), m.name, row.base_url, { signal, tell }));
   });
 
   app.post('/api/ollama/pulls/:id/cancel', { preHandler: requireUser }, async (req, reply) => {

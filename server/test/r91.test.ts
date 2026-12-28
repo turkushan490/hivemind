@@ -45,7 +45,7 @@ describe('R91 vision benchmark', () => {
 
   it('vision is a benchmark; VL models get only it and the leak test, models that cannot see skip it', () => {
     expect(BENCHMARKS).toContain('vision');
-    expect(benchmarksFor('o/qwen2.5vl:7b', [...BENCHMARKS], true)).toEqual(['vision', 'privacy']);
+    expect(benchmarksFor('o/qwen2.5vl:7b', [...BENCHMARKS], true)).toEqual(['vision', 'check3d', 'privacy']);
     expect(benchmarksFor('o/qwen3-vl:8b', ['code', 'chat'], true)).toEqual([]);
     expect(benchmarksFor('o/qwen3:8b', [...BENCHMARKS], false)).not.toContain('vision');
     expect(benchmarksFor('o/gemma3:12b', [...BENCHMARKS], true)).toContain('vision');

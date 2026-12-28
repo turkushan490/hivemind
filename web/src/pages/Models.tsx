@@ -161,6 +161,20 @@ function Downloads({ active }: { active: boolean }) {
     return () => clearTimeout(timer);
   }, [active, host?.id]);
 
+  // R303: model files somebody put on the server (admins only; the others get nothing and see nothing).
+  const [found, setFound] = useState<GgufFound[]>([]);
+  useEffect(() => {
+    if (active) void api<GgufFound[]>('/api/ollama/gguf', { quiet: true }).then(setFound, () => setFound([]));
+  }, [active]);
+  const addFound = async (g: GgufFound) => {
+    if (!host) return;
+    try {
+      await api(`/api/ollama/${host.id}/gguf`, { body: { id: g.id } });
+      toast(`Adding ${g.name}…`, 'info');
+      setJobs(await api<PullJob[]>('/api/ollama/pulls'));
+    } catch {}
+  };
+
   const isInstalled = (name: string) => installed.some((m) => m.model === name || m.model === `${name}:latest`);
 
   const download = async (model: string, bytes?: number) => {
@@ -233,6 +247,33 @@ function Downloads({ active }: { active: boolean }) {
         </div>
       )}
 
+      {found.length > 0 && (
+        <div className="card space-y-2">
+          <h2 className="font-semibold">Model files on this server</h2>
+          <p className="text-xs text-slate-400">Found in the folder models-gguf. Add one and it is in every list like any other model. A big one is split over the graphics card and the memory by itself. Ollama keeps its own copy, so it needs the same space once more.</p>
+          {found.map((g) => {
+            const busy = jobs.some((j) => j.model === g.name && j.state === 'running');
+            return (
+              <div key={g.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#30363d] pt-2 text-sm">
+                <span className="min-w-0 flex-1 basis-48 break-all">
+                  {g.name}
+                  {g.problem && <span className="block text-xs text-amber-300">Not ready: {g.problem}</span>}
+                </span>
+                {g.sees && <span className="text-xs text-slate-400">sees pictures</span>}
+                <span className="text-xs text-slate-400">{size(g.sizeBytes)}</span>
+                {isInstalled(g.name) ? (
+                  <span className="px-2 text-xs text-emerald-400">installed</span>
+                ) : (
+                  <button className="btn-ghost px-2 py-0.5 text-xs" disabled={busy || !!g.problem} onClick={() => void addFound(g)}>
+                    {busy ? 'Adding…' : 'Add'}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       <Recommended active={active} {...ctx} />
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -287,6 +328,15 @@ function Downloads({ active }: { active: boolean }) {
       </div>
     </div>
   );
+}
+
+/** Model files in the server's models-gguf folder (GET /api/ollama/gguf). */
+interface GgufFound {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  sees: boolean;
+  problem?: string;
 }
 
 interface Ctx {

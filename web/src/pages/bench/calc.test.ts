@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bestFor, benchAtLevel, countsOf, etaMs, filterRows, fitChoices, groupRows, levelViews, memoryOf, niceName, orderCases, scoreOf, sizeOf, sortRows, statusLine, warnings, whyText } from './calc';
+import { bestFor, benchAtLevel, benchPct, countsOf, etaMs, filterRows, fitChoices, groupRows, levelViews, memoryOf, niceName, orderCases, scoreOf, sizeOf, sortRows, statusLine, warnings, whyText } from './calc';
 import type { Case, Res, State } from './types';
 
 const AT = '2026-12-20T10:00:00.000Z';
@@ -141,5 +141,11 @@ describe('Model test page calculations', () => {
     expect(statusLine({ ...st, etaMs: 25 * 60_000 }, [], NOW)).toBe('Testing now: big — 2 of 10 models done, about 25 min left. 0 models tested on coding, tools, chat, memory and more.');
     const done: State = { ...st, status: 'done', finishedAt: '2026-12-22T09:30:00.000Z' };
     expect(statusLine(done, groupRows([old('ollama/a')]), NOW, () => '22 Dec')).toBe('1 model tested on coding, tools, chat, memory and more. Last test 22 Dec (took 30 min). All of these are from the old test and do not count yet.');
+  });
+  it('R303: a 3D test counts every right measure, also in a model that is not perfect', () => {
+    const c = (level: 'easy' | 'hard', points: number, max: number): Case => ({ name: level, ok: points === max, why: '', level, points, max });
+    const r = { model: 'o/a', v: 2, scores: { build3d: { pct: 0, ms: 1, note: '', sample: '', cases: [c('easy', 6, 6), c('hard', 6, 12)] } } } as unknown as Res;
+    expect(benchPct(r, 'build3d')).toBe(56); // (6 + 4 x 6) of (6 + 4 x 12)
+    expect(benchAtLevel(r, 'build3d', 'hard')).toBe(50);
   });
 });

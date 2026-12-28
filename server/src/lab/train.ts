@@ -1,4 +1,5 @@
 import type { TrainBase, TrainJob, TrainOverview, TrainState } from '@hivemind/shared';
+import { putInOllama } from '../services/ggufFolder.js';
 import { personHere, personWhy } from '../services/personFirst.js';
 import { createHash } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -716,29 +717,7 @@ export async function publishTrain(id: string, ownerId: string, opts: { repo?: s
 /** The GGUF into Ollama: upload it as a blob, then create the model from it (Ollama reads the chat template from the GGUF). */
 export async function importGguf(file: string, name: string, ollamaUrl: string, signal?: AbortSignal) {
   if (!existsSync(file)) throw new Error(`The trainer said it made ${basename(file)}, but HiveMind can't find it in the Lab folder`);
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
-  const digest = `sha256:${hash.digest('hex')}`;
-  const base = ollamaUrl.replace(/\/+$/, '');
-  const head = await fetch(`${base}/api/blobs/${digest}`, { method: 'HEAD', signal: AbortSignal.timeout(30_000) });
-  if (!head.ok) {
-    const up = await fetch(`${base}/api/blobs/${digest}`, {
-      method: 'POST',
-      body: Readable.toWeb(createReadStream(file)) as unknown as RequestInit['body'],
-      headers: { 'content-length': String(statSync(file).size) },
-      duplex: 'half',
-      signal,
-    } as RequestInit);
-    if (!up.ok) throw new Error(`Ollama refused the model file: HTTP ${up.status} ${(await up.text().catch(() => '')).slice(0, 200)}`);
-  }
-  const res = await fetch(`${base}/api/create`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model: name, files: { [basename(file)]: digest }, stream: false }),
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30 * 60_000)]) : AbortSignal.timeout(30 * 60_000),
-  });
-  const data = (await res.json().catch(() => ({}))) as { error?: string; status?: string };
-  if (!res.ok || data.error) throw new Error(`Ollama could not create ${name}: ${data.error ?? `HTTP ${res.status}`}`);
+  await putInOllama([file], name, ollamaUrl, { signal });
 }
 
 /** Every GGUF a job made (for a manual import or download). */

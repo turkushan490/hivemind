@@ -8,7 +8,7 @@ import type { User } from '../api/auth.js';
 import { readOwnFile } from '../services/files.js';
 import { isOutside, isTextPath, projectTree, readProjectFile, readProjectText } from '../services/projects.js';
 import type { AgentTool, ChatPicture } from './chatAgent.js';
-import { foundPages } from './searchRead.js';
+import { foundPages, readPdf } from './searchRead.js';
 import { listChatFolder } from '../services/chatFolder.js';
 
 type ProjectRow = { id: string; name: string };
@@ -182,6 +182,7 @@ export function moreTools(o: {
           (async (u: URL, sig: AbortSignal) => {
             const res = await fetch(u, { signal: AbortSignal.any([sig, AbortSignal.timeout(20_000)]), redirect: 'manual', headers: { 'user-agent': 'Mozilla/5.0 (HiveMind page reader)', accept: 'text/html,text/plain,*/*' } });
             const loc = res.headers.get('location');
+            if (!loc && res.ok && (/\/pdf/i.test(res.headers.get('content-type') ?? '') || /\.pdf$/i.test(u.pathname))) return { status: res.status, type: 'text/plain', body: (await readPdf(res, u.toString())).text, url: u.toString() };
             const body = loc ? '' : (await res.text()).slice(0, 3_000_000);
             return { status: res.status, type: res.headers.get('content-type') ?? '', body, url: loc ? new URL(loc, u).toString() : u.toString() };
           });

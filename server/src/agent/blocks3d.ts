@@ -538,6 +538,9 @@ function cutHits(c: BlockPart, p: BlockPart, parts: readonly BlockPart[]): boole
 
 const boxy = (p: BlockPart) => (p.shape === 'box' || p.shape === 'rounded_box') && !p.slant;
 
+/** R264: a pallet got the advice for a box with a lid, and the model gave up. */
+const BOXY_NAME = /(?:^|[\s_])(?:lid|deksel|cover|box|doos|case|tray|drawer|lade|cap|dop|rim|base|bodem|wall|wand|shell)(?=$|[\s_\d])/i;
+
 /**
  * R193: where an object of its own (a lid) and the model fill the same space: it cannot be put on. Exact for straight
  * boxes and cuts (the space is split at every edge); other shapes are left alone.
@@ -699,7 +702,11 @@ export function blockProblems(b: Blocks, measures: readonly Measure[] = []): str
   const hit = collision(b);
   if (hit) {
     const r = (a: Axis) => `${a} ${fmt(hit.at[a][0])} to ${fmt(hit.at[a][1])}`;
-    out.push(`${hit.p.name} and ${hit.q.name} fill the same space (${AXES.map(r).join(', ')}), so ${hit.p.name} cannot be put on or taken off. What goes INTO the box must be 0.3 mm smaller than the opening on every side (opening x -48 to 48: rim x -47.7 to 47.7); what lies on top starts at the top edge of the box`);
+    out.push(
+      BOXY_NAME.test(b.parts.map((x) => x.name).join(' '))
+        ? `${hit.p.name} and ${hit.q.name} fill the same space (${AXES.map(r).join(', ')}), so ${hit.p.name} cannot be put on or taken off. What goes INTO the box must be 0.3 mm smaller than the opening on every side (opening x -48 to 48: rim x -47.7 to 47.7); what lies on top starts at the top edge of the box`
+        : `${hit.p.name} is "separate" but fills the same space as ${hit.q.name} (${AXES.map(r).join(', ')}). When it is fixed to the rest (glued, nailed, one print), leave "separate" out: joined parts may touch and overlap. When it is loose, move it out of there`,
+    );
   }
   // R193: a cut that goes right through a lid leaves an open ring. The AI gets the same cut, ending inside the lid.
   for (const p of parts.filter((x) => x.separate && LID_NAME.test(x.name)))

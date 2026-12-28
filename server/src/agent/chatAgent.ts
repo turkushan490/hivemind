@@ -67,6 +67,8 @@ import { hasPromptMarks, isPromptSkill, pointsBack, promptBlocksOf, promptFaults
 import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
+import { estimates, makeSheet, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
+import { otherLanguages } from './searchRead.js';
 import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks, FACT_CHECK_SYSTEM, unbackedFacts } from './factWork.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
@@ -5905,6 +5907,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const stillHollow = !!card3d && !marks && !newObject3d(workText) && wantsSolid([...earlier3d, workText]) && isHollow(readText(card3d.script));
     const filesOnly3d = wantsFiles && !!card3d && !stillHollow && onlyFile3d(workText, card3d);
     let t3d: Model3dAgentTool | undefined;
+    let sheet3d: SizeSheet | 'none' | undefined;
     let c3d: Check3dTool | undefined;
     // R212: the window this turn works with; the agent may choose another one with set_memory.
     let ctxNow = CHAT_CONTEXT;
@@ -7615,6 +7618,31 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           answer += '\n\n';
           yield { type: 'token', text: '\n\n' };
         }
+        // R264 — FIRST THE SIZES: a real thing that was looked up is not drawn from a guess ("9 boards of 10 mm").
+        let sheetSays = '';
+        if (!sheet3d && !signal.aborted && draftsOut && toolSaid && didLookUp() && !card3d && !marks && !wantsKeep3d && list.some((c) => c.name === 'make_3d_model')) {
+          sheet3d = 'none';
+          yield { type: 'status', text: 'Writing the size sheet: every part with its real size…' };
+          try {
+            // How it is put together: the same article in other languages often has what the English one leaves out.
+            const wiki = [...new Set(toolSaid.match(/https:\/\/[a-z]{2,3}\.wikipedia\.org\/wiki\/[^\s)>\]"]+/g) ?? [])];
+            const size = toolSaid.match(/\d[\d.,]*\s?(?:mm)?\s?(?:x|×)\s?\d[\d.,]*(?:\s?(?:mm)?\s?(?:x|×)\s?\d[\d.,]*)?/)?.[0] ?? '';
+            const more = wiki.length && !process.env.VITEST ? await otherLanguages(wiki, `${size} mm size dimensions`, signal) : '';
+            const got = await makeSheet(
+              (q) => collect(deps, ownerId, stepModel, { model: stepModel, ...(q.json && { json: q.json }), think: false, temperature: q.temperature, maxTokens: q.maxTokens, numCtx, messages: [{ role: 'system', content: q.system }, { role: 'user', content: q.user }] }, signal),
+              workText.slice(0, 600),
+              `${more}\n${toolSaid}`,
+            );
+            if (got.sheet && got.faults.length < 3) {
+              sheet3d = got.sheet;
+              sheetSays = sheetCall(got.sheet, got.faults, scaleOf(workText));
+              toolSaid += `\n${more}`;
+              yield { type: 'watch', level: 'info', note: sheetText(got.sheet) };
+            } else yield { type: 'watch', level: 'info', note: 'The pages did not give enough for a size sheet' };
+          } catch {
+            if (signal.aborted) throw new Error('stopped');
+          }
+        }
         // Several tool calls in one step don't depend on each other (the model only sees their results next step): they
         // run at the same time. Calls on the same file, or a project being made, keep their order.
         const jobs = list.map((c) => {
@@ -7650,7 +7678,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const again = v.loop ? undefined : callLoops.hit(c.name, callKey);
           // R147: a call that breaks one of the user's wishes does not run; the model hears which wish and what is possible.
           const wishErr = v.loop || again || !tool ? undefined : wishGuard.check(c.name, args);
-          const fixed = v.loop
+          const fixed = sheetSays && c.name === 'make_3d_model'
+            ? sheetSays
+            : v.loop
             ? 'You already did exactly this. Do not repeat it: go on with the next step or finish.'
             : again
               ? `Not run: ${again}. That path is closed — do not call it again. Use the results you already have, try something else, or finish.`
@@ -8482,6 +8512,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const open3d = t3d?.open();
       const last3d = t3d?.made().at(-1);
       const left3d = t3d?.faults();
+      if (typeof sheet3d === 'object' && last3d && !signal.aborted) finalText = `${finalText.trim()}\n\n${estimates(sheet3d, languageOf(text) === 'Dutch')}`.trim();
       if (left3d && !open3d && !signal.aborted) finalText = `${finalText.trim()}\n\n${shapeLeft(left3d.name, left3d.version, left3d.list, languageOf(text) === 'Dutch')}`.trim();
       if (open3d && last3d && !signal.aborted) finalText = honestWrong(last3d.name, last3d.version, open3d.user, languageOf(text) === 'Dutch');
     }

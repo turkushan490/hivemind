@@ -49,3 +49,83 @@ describe('R262: the backup search', () => {
     expect(passagesFor(`${talk}The pallet is 800 mm x 1200 mm x 144 mm and weighs 25 kg. ${talk}`, 'pallet dimensions mm')).toContain('144 mm');
   });
 });
+
+describe('R263: one click further', () => {
+  it('the product page behind the front page, never an encyclopedia link or a page already found', async () => {
+    const { nextClicks, readBest } = await import('../src/agent/searchRead.js');
+    const front = { url: 'https://www.maker.example/en/', title: 'Maker | pallets', text: 'news', links: [{ url: 'https://www.maker.example/en/euro-pallet-xl', label: 'Euro pallet XL box' }, { url: 'https://www.maker.example/en/euro-pallet', label: 'Euro pallet' }, { url: 'https://www.maker.example/en/jobs', label: 'Jobs' }] };
+    expect(nextClicks([front], 'Euro pallet dimensions', [])).toEqual(['https://www.maker.example/en/euro-pallet']);
+    expect(nextClicks([{ ...front, url: 'https://en.wikipedia.org/wiki/X' }], 'Euro pallet dimensions', [])).toEqual([]);
+    const pages: Record<string, unknown> = {
+      'https://www.maker.example/en/': front,
+      'https://www.maker.example/en/euro-pallet': { url: 'https://www.maker.example/en/euro-pallet', title: 'Euro pallet', text: 'Euro pallet page', links: [{ url: 'https://www.maker.example/x/datasheet_GB.pdf', label: 'Product Sheet' }] },
+      'https://www.maker.example/x/datasheet_GB.pdf': { url: 'https://www.maker.example/x/datasheet_GB.pdf', title: 'datasheet_GB.pdf (PDF)', text: 'board 145 mm' },
+    };
+    const r = await readBest('Euro pallet dimensions', [{ title: 'Maker', url: 'https://www.maker.example/en/' }], new AbortController().signal, 3, async (u) => pages[u] as never);
+    expect(r).toMatch(/^## datasheet_GB\.pdf \(PDF\)[\s\S]*145 mm[\s\S]*## Euro pallet\n/);
+  });
+});
+
+describe('R264: the size sheet', async () => {
+  const { countsIn, estimates, LAYERS_SYSTEM, makeSheet, readLayers, pagePortions, readSheet, scaleOf, sheetCall, sheetParts } = await import('../src/agent/sizeSheet3d.js');
+  const L = (name: string, along_x: number, along_y: number, x: number, y: number, z: number, more: object = {}) => ({ name, along_x, along_y, x, y, z, at_height: -1, widths: [], ...more });
+  const sheet = (layers: object[]) => JSON.stringify({ object: 'Pallet', x: 1200, y: 800, z: 144, layers });
+  const facts = 'Size 1,200 x 800 x 144 mm\n11 boards, 9 blocks\nNumber of blocks: 9\nTotal: 11 boards\nBoard thickness 22 mm\nOn the drawing: 145 mm, 100 mm';
+  const right = [L('bottom boards', 1, 3, 1200, 100, 22), L('blocks', 3, 3, 145, 100, 100), L('cross boards', 3, 1, 145, 800, 22), L('top boards', 1, 5, 1200, 145, 22, { widths: [145, 100, 145, 100, 145] })];
+  it('code stacks the layers to the real height and spreads the rows from edge to edge', () => {
+    const { sheet: s, faults } = readSheet(sheet(right), facts);
+    expect(faults).toEqual([]);
+    expect(s!.layers.map((l) => [l.from, l.z])).toEqual([[0, 22], [22, 78], [100, 22], [122, 22]]);
+    const p = sheetParts(s!, 0.1);
+    expect(p).toHaveLength(20);
+    expect([Math.min(...p.map((x) => x.y[0])), Math.max(...p.map((x) => x.y[1])), Math.max(...p.map((x) => x.z[1]))]).toEqual([-40, 40, 14.4]);
+    const top = p.filter((x) => x.name.startsWith('top'));
+    expect(top.map((x) => Math.round((x.y[1] - x.y[0]) * 10) / 10)).toEqual([14.5, 10, 14.5, 10, 14.5]);
+    expect(Math.round((top[1].y[0] - top[0].y[1]) * 100) / 100).toBeCloseTo(4.13, 1);
+    expect(sheetCall(s!, [], 0.1)).toMatch(/× 0\.1\)/);
+  });
+  it('sees a missing layer, bars instead of blocks, a stick for a board, and a row that does not fit', () => {
+    const f = (l: object[]) => readSheet(sheet(l), facts).faults.join(' ');
+    expect(f(right.filter((l) => l.name !== 'cross boards'))).toMatch(/11 boards in total, your layers have 8/);
+    expect(f(right.map((l) => (l.name === 'blocks' ? L('blocks', 3, 1, 145, 800, 100) : l)))).toMatch(/not 3 long bars: write blocks as along_x 3, along_y 3/);
+    expect(f([L('bottom boards', 1, 3, 1200, 22, 22), ...right.slice(1)])).toMatch(/wider than it is thick/);
+    const heights = (l: object[]) => { const r = readSheet(sheet(l), facts); return [r.faults.length, ...r.sheet!.layers.map((x) => `${x.name} ${x.from}`)]; };
+    const good = [0, 'bottom boards 0', 'blocks 22', 'cross boards 100', 'top boards 122'];
+    // Turned the wrong way, or on top of the deck: only one arrangement leaves nothing in the air.
+    expect(heights(right.map((l) => (l.name === 'cross boards' ? L('cross boards', 1, 3, 1200, 145, 22) : l)))).toEqual(good);
+    expect(heights([right[0], right[1], right[3], right[2]]).slice(1)).toEqual(good.slice(1));
+    expect(f([L('bottom boards', 1, 3, 1200, 160, 22), ...right.slice(1)])).toMatch(/160 mm of bottom boards is not in the facts; the drawing has 145, 100 mm/);
+    expect(f([L('bottom boards', 1, 3, 1200, 144, 22), ...right.slice(1)])).toMatch(/144 mm is the height/);
+    expect(f([L('bottom boards', 1, 3, 1200, 500, 22), ...right.slice(1)])).toMatch(/only 800 mm in y/);
+  });
+  it('puts simple mix-ups right: a row in the wrong direction, nine in a line, a line per board', () => {
+    const { sheet: s, faults } = readSheet(sheet([L('bottom boards', 3, 1, 1200, 100, 22), L('blocks', 9, 1, 145, 100, 100), right[2], ...[1, 2, 3, 4, 5].map((n) => L(`Top board ${n}`, 1, 1, 1200, 145, 22))]), facts);
+    expect(faults).toEqual([]);
+    expect(s!.layers.map((l) => [l.along_x, l.along_y])).toEqual([[1, 3], [3, 3], [3, 1], [1, 5]]);
+  });
+  it('reads counts two lines agree on, the scale, and says what was estimated', () => {
+    expect([...countsIn(facts)]).toEqual([['board', 11], ['block', 9]]);
+    expect(countsIn('25 kg boards\n11 blocks').size).toBe(0);
+    expect([scaleOf('print it at scale 1:10'), scaleOf('a pallet')]).toEqual([0.1, 1]);
+    expect(estimates(readSheet(sheet([L('seat', 1, 1, 1200, 800, 22)]), facts).sheet!, false)).toBe('');
+    expect(estimates(readSheet(sheet([L('leg', 2, 2, 41, 41, 111), L('seat', 1, 1, 1200, 800, 33, { at_height: -1 })]), facts).sheet!, false)).toMatch(/Estimated.*seat/);
+    expect(pagePortions(`## a\n${'x'.repeat(9000)}\n## b\nshort\n## c\nshort`).map((p) => p.length <= 6000)).toEqual([true, true]);
+  });
+  it('builds on the best sheet and stops when it adds up', async () => {
+    const users: string[] = [];
+    const got = await makeSheet(
+      async (o) => {
+        if (o.system === LAYERS_SYSTEM) return JSON.stringify({ layers: [{ name: 'top boards', count: 5, runs: 'along the long side' }, { name: 'bottom boards', count: 3, runs: 'along the long side' }, { name: 'blocks', count: 9, runs: 'grid' }, { name: 'cross boards', count: 3, runs: 'along the short side' }] });
+        users.push(o.user);
+        return !o.json ? facts : users.length === 2 ? sheet(right.filter((l) => l.name !== 'cross boards')) : sheet(right);
+      },
+      'a pallet',
+      '## page\ntext',
+    );
+    expect(got.faults).toEqual([]);
+    expect(users).toHaveLength(3);
+    expect(users[2]).toMatch(/ALMOST RIGHT/);
+    expect(users[1]).toMatch(/order\):\n- 3 × bottom boards.*\n- 9 × blocks, grid\n- 3 × cross.*\n- 5 × top/);
+    expect(readLayers(JSON.stringify({ layers: [{ name: 'top boards', count: 8, runs: 'grid' }] }), facts).faults[0]).toMatch(/3 boards are missing/);
+  });
+});

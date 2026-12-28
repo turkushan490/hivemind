@@ -208,6 +208,7 @@ describe('R264: the size sheet', async () => {
       undefined,
       async (q) => (asked.push(q), `## MORE\n${facts}`),
     );
-    expect([asked, got.faults]).toEqual([['EPAL Euro pallet dimensions specifications'], []]);
+    // R284: these facts say 11 boards and not which ones: one more look for that.
+    expect([asked, got.faults]).toEqual([['EPAL Euro pallet dimensions specifications', 'Euro pallet EPAL construction how many top boards, cross boards and bottom boards'], []]);
   });
 });

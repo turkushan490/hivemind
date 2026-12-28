@@ -135,6 +135,14 @@ describe('R292 following a build', () => {
     expect(told.at(-1)).toMatchObject({ state: 'failed', error: 'line 2: bad' });
   });
 
+  it('lets the pictures of the video in, and raw files nowhere else', async () => {
+    const chat = store.createChat('u1', {});
+    const raw = (url: string) => app.inject({ method: 'POST', url, headers: { ...bearer('u1'), 'content-type': 'application/octet-stream' }, payload: Buffer.from('x') });
+    expect((await raw(`/api/chats/${chat.id}/build3d/video/abc?n=1`)).statusCode).toBe(404);
+    expect((await raw(`/api/chats/${chat.id}/build3d/video`)).statusCode).toBe(415);
+    expect((await raw(`/api/chats/${chat.id}/build3d/remake`)).statusCode).toBe(415);
+  });
+
   it('makes a video from the pictures of the page and keeps it next to the model', async () => {
     // A stand-in for ffmpeg: copies what it reads to the output file.
     const dir = mkdtempSync(join(tmpdir(), 'hm-ff-'));

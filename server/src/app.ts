@@ -105,6 +105,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
         (req.url.startsWith('/api/files') && type.startsWith('application/octet-stream')) ||
         (req.url.startsWith('/api/import/') && type.startsWith('application/zip')) ||
         (/^\/api\/projects\/[^/]+\/file/.test(req.url) && type.startsWith('application/octet-stream')) ||
+        (/^\/api\/chats\/[^/]+\/build3d\/video\/[^/?]+\?/.test(req.url) && type.startsWith('application/octet-stream')) ||
         (/^\/api\/projects\/[^/]+\/zip/.test(req.url) && type.startsWith('application/zip')) ||
         (req.url.startsWith('/api/skills/import') && !req.url.startsWith('/api/skills/import/github') && /^application\/(zip|octet-stream)/.test(type)) ||
         (/^\/api\/voice\/(transcribe|burst|lab\/recordings|speakers\/(check|[^/?]+\/samples))(\?|$)/.test(req.url) && /^(audio\/|video\/|application\/octet-stream)/.test(type)) ||

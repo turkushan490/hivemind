@@ -238,3 +238,17 @@ describe('R299: the same run again', () => {
     expect((await go('rain')).text).not.toMatch(/exactly this before/);
   });
 });
+
+describe('R301: a word about pictures is no order for pictures', () => {
+  it.each([
+    ['Okay, I want you to make a workflow in the chat for looking at Nidoking images and then making plain text out of it what describing the image.', false],
+    ['based on the number 7 image, if you want, I can give you some images too. Wait, let me give you some images that you can base it on.', false],
+    ['Make a 3D model out of these images', false],
+    ['make 10 images of a dragon', true],
+    ['make a 3D render of a cat', true],
+    ['Can you give me 5 pictures of a red fox?', true],
+    ['I want you to draw a nice picture of a cat', true],
+    ['make a website with 3 pictures', true],
+    ['Make a workflow for me. Also make a picture of a cat.', true],
+  ])('%s → %s', (t, yes) => expect(agent.asksForPictures(t)).toBe(yes));
+});

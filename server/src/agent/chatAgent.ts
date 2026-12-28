@@ -727,7 +727,20 @@ function skillAbout(text: string): string {
 
 /** R238: any word that can mean a picture. */
 const PICTURE_WORD = /\b(?:pictures?|pics?|images?|photos?|draw\w*|paint\w*|render\w*|sprites?|art(?:work)?|illustrat\w*|icons?|logos?|posters?|wallpapers?|lora|portraits?|assets?|plaatjes?|foto'?s?|afbeelding\w*|teken\w*|visual\w*)\b/i;
-const PICTURE_ASK = /\b(make|generate|create|draw|render|paint|produce|give)\b[^.?!\n]{0,80}\b(images?|pictures?|pics?|photos?|renders?|drawings?|art(work)?)\b|\b(images?|pictures?)\s+(of|from)\s+(it|this|that|them)\b/i;
+const PICTURE_ORDER = /\b(make|generate|create|draw|render|paint|produce|give)\b([^.?!\n]{0,80}?)\b(images?|pictures?|pics?|photos?|renders?|drawings?|art(work)?)\b/gi;
+/** R301: the pictures are only looked at or used ("make a workflow for looking at X images"), or another thing is made. */
+const NOT_THE_ORDER = /\b(?:workflows?|3d|blender|models?|stl)\b|\b(?:look(?:ing)?\s+(?:at|for)|based\s+on|out\s+of|describ\w+|using|reads?|reading)\b/i;
+/** "I can give you some images": the user gives them. */
+const USER_GIVES = /\b(?:i|we)(?:['’]\w+)?(?:\s+(?:can|will|could|may|might|also|just|already|have|am|gonna|going|to|wanna|want|did))*\s+$|\blet\s+me\s+$/i;
+export function asksForPictures(t: string): boolean {
+  for (const m of t.matchAll(PICTURE_ORDER)) {
+    if (m[1].toLowerCase() === 'give' && USER_GIVES.test(t.slice(0, m.index))) continue;
+    // "a 3D render of a cat" is a picture.
+    if (!NOT_THE_ORDER.test(m[2].replace(/\b3d\s*$/i, ''))) return true;
+  }
+  return /\b(images?|pictures?)\s+(of|from)\s+(it|this|that|them)\b/i.test(t);
+}
+const PICTURE_ASK = { test: asksForPictures };
 const WORD_NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, een: 1, twee: 2, drie: 3, vier: 4, vijf: 5, zes: 6, zeven: 7, acht: 8, negen: 9, tien: 10, twaalf: 12 };
 /** R52: the most pictures one message makes ("make 10 more" made 8: the old cap). The number asked for wins up to this. */
 export const MAX_PICTURES = 20;
@@ -6469,7 +6482,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // question about the pictures ("what prompt did you use?").
       const afterPictures = !![...input.history].reverse().find((m) => m.role === 'assistant')?.images?.length && !ASKS_QUESTION.test(workText.trim()) && !saysNoPictures(workText);
       let autoPictures = 0;
-      const picturesAsked = plan.action !== 'images' && !(turn3d && !toolByName.has('make_pictures')) && !noNewPictures && !saysNoPictures(workText) && (!!plan.intents?.some((i) => i === 'picture' || i === 'pictures') || PICTURE_ASK.test(workText) || /\b(?:more|again|another|other)\b[^.?!\n]{0,30}\b(?:lora|model|style)\b/i.test(workText) || planSaysPictures(plan));
+      const picturesAsked = plan.action !== 'images' && !(turn3d && (!toolByName.has('make_pictures') || !PICTURE_ASK.test(workText) || !!input.message.images?.length || tickedRefs.length > 0)) && !noNewPictures && !saysNoPictures(workText) && (!!plan.intents?.some((i) => i === 'picture' || i === 'pictures') || PICTURE_ASK.test(workText) || /\b(?:more|again|another|other)\b[^.?!\n]{0,30}\b(?:lora|model|style)\b/i.test(workText) || planSaysPictures(plan));
       // Steps can run a little past maxSteps while it waits for its own jobs or is told to do what it promised.
       let limit = maxSteps;
       // Steps in a row that changed nothing (only failures or repeats, no to-do step done): at 3 it stops and asks.

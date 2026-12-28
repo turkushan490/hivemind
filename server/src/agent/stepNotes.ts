@@ -131,7 +131,7 @@ export function splitNotes(text: string, work: OwnWork, prose = true): { keep: s
 }
 
 /** Says nothing by itself: "Done.", "Klaar!" (a number, a link or code does say something). */
-const saysNothing = (t: string) => !/[\d`]|https?:|\]\(/.test(t) && (t.match(/[\p{L}\p{N}]+/gu) ?? []).length < 4;
+export const saysNothing = (t: string) => !/[\d`]|https?:|\]\(/.test(t) && (t.match(/[\p{L}\p{N}]+/gu) ?? []).length < 4;
 
 interface Step {
   text: string;

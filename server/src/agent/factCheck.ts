@@ -46,7 +46,7 @@ const COUNT_WORDS: Record<string, string> = { zero: '0', nil: '0', one: '1', two
 /** Words with a capital only because the sentence starts there, and units. */
 const NO_NAME = new Set('a an the this that these those there it its he she they we you i his her their our in on at by for from of to with and or but as if when after before between during since until about over under here no not yes is are was were has have had do does did will would can could how what who which where why all both each every most many some one two three four five six seven eight nine ten total answer score result according today now currently de het een er dit dat deze die hij zij ze wij je jij ik zijn haar hun ons op aan bij voor van naar met en of maar als toen na tussen tijdens sinds tot hier geen niet ja nee waren heeft hebben hoe wat wie welke waar waarom alle beide elke volgens vandaag nu totaal eur usd gbp cm mm km kg gb tb mb'.split(' '));
 
-interface Num {
+export interface Num {
   s: string;
   v: number;
   /** How exact it is written: 1.2 million = 100,000. */
@@ -55,7 +55,7 @@ interface Num {
   digits: number;
 }
 const SCALE: Record<string, number> = { thousand: 1e3, duizend: 1e3, million: 1e6, miljoen: 1e6, mln: 1e6, billion: 1e9, miljard: 1e9, bn: 1e9 };
-function numbersOf(text: string): Num[] {
+export function numbersOf(text: string): Num[] {
   return [...norm(text).matchAll(/(\d+(?:[.,]\d+)*)(?:\s?(thousand|duizend|million|miljoen|mln|billion|miljard|bn)\b)?/gi)].map((m) => {
     const raw = m[1].replace(/,/g, '.');
     const scale = m[2] ? SCALE[m[2].toLowerCase()] : 1;
@@ -67,10 +67,10 @@ function numbersOf(text: string): Num[] {
   });
 }
 /** The same number, or the exact one behind a rounded one ("1.2 million" for 1,234,567). */
-const sameNumber = (said: Num, real: Num) =>
+export const sameNumber = (said: Num, real: Num) =>
   (said.s === real.s && (said.scaled !== real.scaled || said.v === real.v || Number.isNaN(said.v))) || ((said.digits >= 2 || said.scaled) && real.step < said.step && Math.abs(said.v - real.v) <= said.step / 2);
 /** Numbers, also the ones in words ("three") and months ("July" = 7). */
-const allNumbers = (text: string) => [...numbersOf(text), ...tokens(text).flatMap((w) => (Object.hasOwn(COUNT_WORDS, w) ? numbersOf(COUNT_WORDS[w]) : monthOf(w) ? numbersOf(String(monthOf(w))) : []))];
+export const allNumbers = (text: string) => [...numbersOf(text), ...tokens(text).flatMap((w) => (Object.hasOwn(COUNT_WORDS, w) ? numbersOf(COUNT_WORDS[w]) : monthOf(w) ? numbersOf(String(monthOf(w))) : []))];
 /** Scores and ranges ("2-1"): both numbers in one, also the other way round. */
 const pairsOf = (text: string) => [...norm(text).matchAll(/(?<![\d.,–—-])(\d{1,3})\s?[-–—:]\s?(\d{1,3})(?!\d|[-–—]\d)/g)].map((m) => [Number(m[1]), Number(m[2])].sort((a, b) => a - b).join('-'));
 

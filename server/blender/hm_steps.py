@@ -17,7 +17,8 @@ SCRIPT = 'model.py'
 WHOLE = {'creature', 'mascot', 'hat', 'cape', 'staff', 'claws', 'spikes', 'plates', 'eye', 'hair', 'star', 'ring_of', 'row_of', 'on_figure'}
 QUIET = {'on', 'point', 'keep_solid'}  # these only answer
 TRIS = 5000  # of one part in one step
-LAST_TRIS = 30000  # of the finished model
+SKIN_TRIS = 14000  # of a skin melted from many parts: its colours need finer borders
+LAST_TRIS = 50000  # of the finished model
 MAX_STEPS = 600
 MAX_BYTES = 24 * 1024 * 1024
 
@@ -163,7 +164,7 @@ def tick(op, line=0, using=(), only=None, last=False, most=None):
         return
     objs = list(only) if only is not None else seen()
     now, new, change, move = {}, [], [], []
-    most = most or (max(1500, LAST_TRIS // max(1, len(objs))) if last else TRIS if S['bytes'] < MAX_BYTES / 2 else 1200)
+    most = most or (max(1500, LAST_TRIS // max(1, len(objs))) if last else (SKIN_TRIS if op in ("blend", "equip", "mascot") else TRIS) if S["bytes"] < MAX_BYTES / 2 else 1200)
     old = S['known']
     for o in objs:
         key = getattr(o, 'session_uid', None) or id(o)

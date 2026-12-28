@@ -205,6 +205,14 @@ describe('five things in one message', () => {
     expect(r.answer).toContain('77 days');
     expect(r.answer).not.toMatch(/78|Not what/);
   });
+  it('R281: with both dates in the sentence code counts the days itself', async () => {
+    const dated = (days: number) => whole('1-0 against Argentina', days).replace('It is', 'From 27 December 2026 to 14 March 2027 is');
+    const r = await turn([['search_web', 'calculate', 'make_chat_file'], dated(78), dated(77)]);
+    expect(r.notes.join('\n')).toContain('The number of days is not right');
+    expect(r.said.some((x) => x.startsWith('Counted on the calendar:') && x.includes('77 days'))).toBe(true);
+    expect(r.answer).toContain('77 days');
+    expect(r.answer).not.toMatch(/78|calendar/);
+  });
   it('it never checks more than three times, and says what stays unproved', async () => {
     const r = await turn([['search_web', 'calculate', 'make_chat_file'], whole('2-1 against Belgium', 77), `Here it is. ${whole('2-1 against Belgium', 77)}`, `All five, in short. ${whole('2-1 against Belgium', 77)} Good luck!`]);
     expect(r.lists).toBe(3);

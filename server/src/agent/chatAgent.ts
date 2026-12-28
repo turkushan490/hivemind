@@ -71,6 +71,7 @@ import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
 import { outsideMeasures, estimates, makeSheet, objectName, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
 import { otherLanguages, passagesFor } from './searchRead.js';
+import { dayFaults } from './dayCheck.js';
 import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
 import { badRows, markRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
@@ -6490,6 +6491,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R235: did it look things up, and does every link in the answer come from what it saw?
       let lookNudges = 0;
       let sumNudges = 0;
+      let dayNudges = 0;
       let offerNudges = 0;
       let emptySteps = 0;
       /** The last whole answer a check sent back: better than nothing when the model then goes silent. */
@@ -7628,6 +7630,22 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           ];
           answer = answer.slice(0, answer.length - stepText.length);
           yield { type: 'redo', note: 'working the numbers out for real' };
+          if (answer) yield { type: 'token', text: answer };
+          continue;
+        }
+        // R281 — THE DAYS BETWEEN TWO DATES: it used the calculator, with month lengths it added up itself (78, it is 77).
+        const wrongDays = !signal.aborted && !looped && !calls.size && !leftOver && !askedUser && !coding && stepText.trim() ? dayFaults(stepText) : [];
+        if (wrongDays.length && dayNudges < 1 && roomForMore(step)) {
+          dayNudges++;
+          lastDraft = stepText;
+          yield { type: 'watch', level: 'warn', note: `The number of days is not right — ${wrongDays.join('; ')}` };
+          convo = [
+            ...convo,
+            { role: 'assistant', content: stepText },
+            { role: 'user', content: `Counted on the calendar: ${wrongDays.join('; ')}. Write the whole answer again with this number, also in everything that follows from it. Keep the rest as it was. Nothing about this check in the answer.` },
+          ];
+          answer = answer.slice(0, answer.length - stepText.length);
+          yield { type: 'redo', note: 'the number of days was wrong — putting it right' };
           if (answer) yield { type: 'token', text: answer };
           continue;
         }

@@ -16,6 +16,7 @@ import type { ChatEvent, ChatTurnMessage, HiveBotEvent, HiveBotStoredMessage } f
 import { RESTART_STOP } from '@hivemind/shared';
 import { chatAgentTurn, historyTokens, smallAsk, summarizeHistory, type AgentTool, type ChatAgentDeps } from '../agent/chatAgent.js';
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
+import { withSwitches } from '../agent/toolSwitch.js';
 import { hivebotChatReadTools, modelIsLocal } from '../agent/crossChatTools.js';
 import { vaultTools } from '../agent/vaultTools.js';
 import { asksUser } from '../agent/wishes.js';
@@ -517,7 +518,9 @@ async function runTurn(m: MessageInput & { mode: 'talk' | 'agent'; lock: 'locked
   }
 }
 
-function wrapDeps(base: ChatAgentDeps, o: { ownerId: string; chat: HiveBotChat; character?: string; caller: HiveBotCaller }): ChatAgentDeps {
+function wrapDeps(plain: ChatAgentDeps, o: { ownerId: string; chat: HiveBotChat; character?: string; caller: HiveBotCaller }): ChatAgentDeps {
+  // R294: what the owner switched off on the Tools page is off here too.
+  const base = withSwitches(plain, o.ownerId);
   // R190 (§5): the character's tool groups, enforced here (every tool offered or called is checked, also the agent's
   // own picture, 3D and memory tools). Undefined: this character may use everything.
   const allow = toolCheck(o.ownerId, o.character);
@@ -535,7 +538,7 @@ function wrapDeps(base: ChatAgentDeps, o: { ownerId: string; chat: HiveBotChat; 
         ]
       : undefined,
     ...(allow && {
-      allowTool: (name: string) => allow(name),
+      allowTool: (name: string) => allow(name) && (base.allowTool?.(name) ?? true),
       // The direct paths that need no tool call: off with their group.
       ...(!allow('make_pictures') && { makeImages: undefined }),
       ...(!allow('make_3d_from_picture') && { mesh3d: undefined }),

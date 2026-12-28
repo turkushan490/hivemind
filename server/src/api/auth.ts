@@ -117,6 +117,10 @@ export const VIEWER_WRITES = new Set([
   'POST /api/chats/:id/restore',
   'DELETE /api/chats/:id',
   'POST /api/chats/:id/turn',
+  // What their own chats planned (R294).
+  'POST /api/chat-notices/:id/seen',
+  'PATCH /api/chat-plans/:id',
+  'DELETE /api/chat-plans/:id',
 ]);
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

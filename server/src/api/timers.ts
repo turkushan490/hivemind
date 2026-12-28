@@ -11,7 +11,9 @@ import { trainingWindow } from '../lab/window.js';
 import { comfyIdleFreeMin } from '../services/comfyLeash.js';
 import { inNightWindow, nightSettings } from '../services/nightWork.js';
 import { nightlySettings } from '../services/nightlyMemory.js';
-import { requireUser } from './auth.js';
+import { listPlans, sayMoment, sayRepeat } from '../services/chatPlans.js';
+import { isUnlocked } from '../services/unlock.js';
+import { requireUser, type User } from './auth.js';
 
 export interface TimerRow {
   id: string;
@@ -26,7 +28,7 @@ export interface TimerRow {
   /** The Settings section where it is changed (or "workflow:<id>" / "uncensor"; empty: not settable). */
   where: string;
   whereLabel: string;
-  kind: 'window' | 'daily' | 'job' | 'background';
+  kind: 'window' | 'daily' | 'chat' | 'job' | 'background';
 }
 
 const pad = (h: number) => `${String(h % 24).padStart(2, '0')}:00`;
@@ -103,6 +105,18 @@ export function timersFor(user: { id: string; role: string }, at = new Date()): 
       kind: 'daily',
     });
   }
+  // R294: what the user's own chats planned (an unlocked chat's only while unlock mode is on).
+  for (const p of [...listPlans(user.id, false, at), ...(isUnlocked(user as User) ? listPlans(user.id, true, at) : [])].filter((x) => x.nextAt))
+    rows.push({
+      id: `plan:${p.id}`,
+      name: p.text.length > 90 ? `${p.text.slice(0, 89)}…` : p.text,
+      what: p.kind === 'remind' ? 'A reminder from a chat.' : p.kind === 'task' ? 'A task a chat does by itself.' : p.kind === 'wait' ? 'A chat waits for this, then goes on.' : 'A chat goes on by itself.',
+      when: p.kind === 'wait' ? 'looks every few minutes' : p.time || p.everyMin ? sayRepeat(p) : sayMoment(p.nextAt!),
+      on: p.enabled,
+      where: `chat:${p.chatId}`,
+      whereLabel: 'its chat',
+      kind: 'chat',
+    });
   if (admin) {
     for (const j of listHereticJobs(user.id).filter((x) => ['waiting', 'running', 'paused'].includes(x.state))) {
       rows.push({

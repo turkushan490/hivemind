@@ -12,12 +12,13 @@ interface TimerRow {
   open?: boolean;
   where: string;
   whereLabel: string;
-  kind: 'window' | 'daily' | 'job' | 'background';
+  kind: 'window' | 'daily' | 'chat' | 'job' | 'background';
 }
 
 const GROUPS: [TimerRow['kind'], string][] = [
   ['window', 'Time windows'],
   ['daily', 'Every day at a set time'],
+  ['chat', 'Planned by your chats'],
   ['job', 'Jobs with hours'],
   ['background', 'Always running in the background'],
 ];
@@ -37,6 +38,13 @@ export function TimersPanel({ active, onOpen }: { active: boolean; onOpen: (sect
     return () => clearInterval(t);
   }, [active]);
 
+  // R294: what a chat planned is switched off or deleted right here.
+  const change = (r: TimerRow, init: { method: string; body?: unknown }) =>
+    api(`/api/chat-plans/${r.id.slice('plan:'.length)}`, init)
+      .then(() => api<{ timers: TimerRow[] }>('/api/timers', { quiet: true }))
+      .then((x) => setRows(x.timers))
+      .catch(() => {}); // api() already said what went wrong
+
   // R103: every row is clickable and goes to where the timer is set (a Settings section, a workflow, a tab).
   const open = (where: string) => {
     if (where === 'uncensor') {
@@ -45,6 +53,12 @@ export function TimersPanel({ active, onOpen }: { active: boolean; onOpen: (sect
     } else if (where.startsWith('workflow:')) {
       window.dispatchEvent(new CustomEvent('hm:open-tab', { detail: 'canvas' }));
       setTimeout(() => window.dispatchEvent(new CustomEvent('hm:open-workflow', { detail: where.slice('workflow:'.length) })), 0);
+    } else if (where.startsWith('chat:')) {
+      const id = where.slice('chat:'.length);
+      try {
+        localStorage.setItem('hm.chatv2.current', JSON.stringify(id));
+      } catch {}
+      window.dispatchEvent(new CustomEvent('hm:open-chat', { detail: { id } }));
     } else if (where.startsWith('tab:')) window.dispatchEvent(new CustomEvent('hm:open-tab', { detail: where.slice(4) }));
     else if (where) onOpen(where);
   };
@@ -65,9 +79,9 @@ export function TimersPanel({ active, onOpen }: { active: boolean; onOpen: (sect
             <div key={kind} className="card space-y-2">
               <h4 className="text-sm font-semibold text-slate-300">{title}</h4>
               {list.map((r) => (
+                <div key={r.id} className="flex flex-wrap items-start sm:flex-nowrap">
                 <button
                   type="button"
-                  key={r.id}
                   disabled={!r.where}
                   onClick={() => open(r.where)}
                   title={r.where ? `Go to ${r.whereLabel}` : r.whereLabel}
@@ -86,6 +100,17 @@ export function TimersPanel({ active, onOpen }: { active: boolean; onOpen: (sect
                     <div className={`text-xs ${r.where ? 'text-indigo-300' : 'text-slate-500'}`}>{r.where ? `Change → ${r.whereLabel}` : r.whereLabel}</div>
                   </div>
                 </button>
+                {r.id.startsWith('plan:') && (
+                  <div className="flex shrink-0 gap-1 self-center">
+                    <button type="button" className="btn-ghost min-h-9 text-xs" onClick={() => void change(r, { method: 'PATCH', body: { enabled: !r.on } })}>
+                      {r.on ? 'Turn off' : 'Turn on'}
+                    </button>
+                    <button type="button" className="btn-ghost min-h-9 text-xs" onClick={() => confirm(`Delete “${r.name}”?`) && void change(r, { method: 'DELETE' })}>
+                      Delete
+                    </button>
+                  </div>
+                )}
+                </div>
               ))}
             </div>
           );

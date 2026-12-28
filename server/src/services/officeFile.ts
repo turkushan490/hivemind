@@ -17,7 +17,7 @@ export function realName(name: string): string {
   const ext = extname(name.trim()).toLowerCase();
   if (OLD_NAMES[ext]) return `${name.trim().slice(0, -ext.length)}${OLD_NAMES[ext]}`;
   if (!BINARY.has(ext)) return name;
-  if (/^\.(ppt|odp)/.test(ext)) throw new Error(`I cannot make a ${ext} file (slides). I can make a real .docx or .pdf with one heading per slide: tell the user, or make one of those.`);
+  if (/^\.(ppt|odp)/.test(ext)) throw new Error(`I cannot make a ${ext} file (slides). I can make a real .docx or .pdf with one heading per slide: tell the user, or make one of those. For PowerPoint in a chat there is the tool make_presentation.`);
   throw new Error(`I cannot make a ${ext} file: it is not text, and text under that name would not open. I can make .xlsx, .docx, .pdf and text files (.csv, .md, .txt, .html, code). Tell the user plainly.`);
 }
 

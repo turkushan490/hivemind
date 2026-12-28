@@ -97,14 +97,16 @@ export function tickSchedules(start: (s: { canvasId: string; ownerId: string; ti
   return started;
 }
 
-/** The minute ticker: checks a few seconds after every full minute. */
-export function startScheduler(start: Parameters<typeof tickSchedules>[0]): () => void {
+/** The minute ticker: checks a few seconds after every full minute. `also`: R294, what chats planned. */
+export function startScheduler(start: Parameters<typeof tickSchedules>[0], also?: () => void): () => void {
   let timer: NodeJS.Timeout | undefined;
   const loop = () => {
-    try {
-      tickSchedules(start);
-    } catch (err) {
-      logError({ source: 'server', message: `Scheduler: ${(err as Error).message}` });
+    for (const work of [() => tickSchedules(start), also]) {
+      try {
+        work?.();
+      } catch (err) {
+        logError({ source: 'server', message: `Scheduler: ${(err as Error).message}` });
+      }
     }
     timer = setTimeout(loop, 60_000 - (Date.now() % 60_000) + 2000);
     timer.unref();

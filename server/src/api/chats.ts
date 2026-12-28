@@ -15,6 +15,7 @@ import { agentHistory, backgroundJobsEndedAt, backgroundJobsRunning, chatAgentTu
 import { HISTORY_FLOOR, historyRoom, keepWhole, summaryMs, summedNote, worthSumming } from '../agent/longChat.js';
 import { RESTART_STOP, asksUser, turnUnfinished } from '@hivemind/shared';
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
+import { withSwitches } from '../agent/toolSwitch.js';
 import { logError } from '../errors.js';
 import { startLiveCall } from '../services/activity.js';
 import { buildChatExport, safeName } from '../services/chatExport.js';
@@ -52,6 +53,9 @@ import { forgetCaughtLines } from '../services/chatMemory.js';
 import { planEdit } from '../services/messageEdit.js';
 import { saveChatFile } from '../services/chatFiles.js';
 import { personBegins } from '../services/personFirst.js';
+import { planMessage, type PlanRunner, setTurnBy } from '../services/chatPlans.js';
+import { checkWait } from '../services/waitFor.js';
+import { stopHelpers } from '../agent/helperTools.js';
 import { lastWorkEndedAt, workEnded, workRunningTotal } from '../services/workTracker.js';
 import { useFromHere } from '../services/modelUse.js';
 import { modelNeeded } from '../services/unloadWhenDone.js';
@@ -256,8 +260,9 @@ export async function streamTurn(
   const user = opts.user ?? req.user!;
   // R179: the vault is open for this turn only when the owner himself started it on his screen (never a shared link's
   // guest, an API token, an auto-continue).
-  const vaultCaller = { user: opts.onCutOff ? undefined : (req.user ?? opts.user), share: !!opts.onCutOff, background: !!userMsg.meta?.auto };
+  const vaultCaller = { user: opts.onCutOff ? undefined : (req.user ?? opts.user), share: !!opts.onCutOff, background: !!userMsg.meta?.auto || !!userMsg.meta?.planned };
   const closeVault = openVaultTurn(chat.id, vaultCaller);
+  setTurnBy(chat.id, opts.onCutOff || req.user?.scope ? 'guest' : userMsg.meta?.planned ? 'planned' : 'owner');
   // R104: the Loaded models list says this chat loaded / used its models (a hidden chat without its title).
   useFromHere(chat.lock === 'unlocked' ? 'Hidden chat' : `Chat “${(chat.title || 'new chat').slice(0, 40)}”`);
   reply.hijack();
@@ -354,7 +359,7 @@ export async function streamTurn(
     }
     for await (const ev of chatAgentTurn(
       { ownerId: user.id, chat, history, message: userMsg, ...(userMsg.meta?.saidAloud && { spoken: true }), attachments: chat.attachments, signal: controller.signal, ...(opts.continueFrom && { continueFrom: opts.continueFrom }), onLate: (late) => lateSink(late), onSummary: (s) => void (summed ??= s) },
-      defaultChatDeps(),
+      withSwitches(defaultChatDeps(), user.id),
     )) {
       // Every step gets its time (and a silent wait after a result its own "idle" line), stored with the events.
       for (const idle of stamp(ev)) {
@@ -388,7 +393,11 @@ export async function streamTurn(
   } finally {
     clearInterval(ping);
     live.finish();
-    if (running.get(chat.id) === controller) running.delete(chat.id);
+    if (running.get(chat.id) === controller) {
+      running.delete(chat.id);
+      setTurnBy(chat.id, undefined);
+      stopHelpers(chat.id);
+    }
     release?.();
     closeVault();
   }
@@ -588,6 +597,49 @@ export async function drainQueue(user: User, chatId: string): Promise<void> {
   } catch (e) {
     logError({ source: 'server', message: `Chat queue: ${(e as Error).message}`, userId: user.id });
   }
+}
+
+/**
+ * R294: what a chat planned runs as an ordinary turn of that chat (its rules, its models). The message is marked: the
+ * vault stays closed, and a question the chat asked before is still the user's to answer: its buttons are not pressed.
+ */
+export const planRunner: PlanRunner = {
+  busy: (chatId) => chatBusy(chatId) || editing.has(chatId) || listQueue(chatId).length > 0,
+  check: checkWait,
+  run: async (user, plan) => {
+    const chat = seeChat(user, plan.chatId);
+    if (chat.deletedAt) throw new Error('its chat is in the trash');
+    if (running.has(chat.id) || restarting) throw new Error('its chat was busy');
+    const history = agentHistory(listMessages(user.id, chat.id)).map((m) => (m.role === 'assistant' && m.meta ? { ...m, meta: { model: m.meta.model } } : m));
+    const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: planMessage(plan), meta: { planned: plan.id } });
+    await streamTurn({ user } as unknown as FastifyRequest, headlessReply(), chat, userMsg, history, { user });
+    const last = listMessages(user.id, chat.id).filter((m) => m.role === 'assistant').at(-1);
+    if (last?.meta?.error) throw new Error(last.meta.error);
+    return last?.text ?? '';
+  },
+};
+
+/** Archives these chats (the page's button and the chat's manage_chats); one that is running is skipped. */
+export function archiveChats(user: User, pick: { id: string; title: string }[]) {
+  const archived: { id: string; title: string; path: string; hidden: boolean }[] = [];
+  const skipped: { id: string; title: string; why: string }[] = [];
+  const done: ArchiveResult[] = [];
+  for (const c of pick) {
+    if (chatBusy(c.id)) {
+      skipped.push({ id: c.id, title: c.title, why: 'it is running' });
+      continue;
+    }
+    try {
+      const r = archiveChat(user.id, c.id);
+      unmirrorChat(user, c.id);
+      done.push(r);
+      archived.push({ id: c.id, title: r.chat.title, path: r.path, hidden: r.space === 'hidden' });
+    } catch (e) {
+      skipped.push({ id: c.id, title: c.title, why: (e as Error).message });
+    }
+  }
+  if (done.length) void betterSummaries(user.id, done);
+  return { archived, skipped };
 }
 
 /** The model that sums up this chat, and whose memory says how long it may get: the chat's normal one. */
@@ -829,25 +881,7 @@ export function chatRoutes(app: FastifyInstance) {
     const pick: { id: string; title: string; pinned?: boolean }[] =
       b.all === true ? listChats(user.id).filter((c) => !c.pinned && c.id !== String(b.open ?? '')) : Array.isArray(b.ids) ? b.ids.slice(0, 500).map((id) => ({ id: String(id), title: '' })) : [];
     if (!pick.length) return reply.code(400).send({ error: 'No chats to archive' });
-    const archived: { id: string; title: string; path: string; hidden: boolean }[] = [];
-    const skipped: { id: string; title: string; why: string }[] = [];
-    const done: ArchiveResult[] = [];
-    for (const c of pick) {
-      if (chatBusy(c.id)) {
-        skipped.push({ id: c.id, title: c.title, why: 'it is running' });
-        continue;
-      }
-      try {
-        const r = archiveChat(user.id, c.id);
-        unmirrorChat(user, c.id);
-        done.push(r);
-        archived.push({ id: c.id, title: r.chat.title, path: r.path, hidden: r.space === 'hidden' });
-      } catch (e) {
-        skipped.push({ id: c.id, title: c.title, why: (e as Error).message });
-      }
-    }
-    if (done.length) void betterSummaries(user.id, done);
-    return { archived, skipped };
+    return archiveChats(user, pick);
   });
 
   /** The archived chats: ?space=unlocked lists the hidden ones (only in unlock mode). */

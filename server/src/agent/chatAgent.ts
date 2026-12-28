@@ -72,7 +72,7 @@ import { chatFileRefs, fileReadTools } from './fileReadTools.js';
 import { outsideMeasures, estimates, makeSheet, objectName, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
 import { otherLanguages, passagesFor } from './searchRead.js';
 import { dayFaults } from './dayCheck.js';
-import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
+import { asksFresh, calculateTool, dropLinks, listedIn, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
 import { badRows, markRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
 import { aboutPage, checkFacts, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
@@ -3479,6 +3479,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       if (signal.aborted) throw e;
       plan = fallback;
     }
+    // R282: no list from the planner (too slow on a busy processor, or forgotten): 15 countries were then searched one by one.
+    if (plan.intents?.includes('search') && !plan.items?.length && /\b(?:each|every|all|these|elk|elke|ieder|iedere|alle|deze)\b/i.test(workText)) {
+      const items = listedIn(workText);
+      if (items.length >= LOOKUP_MIN) plan = { ...plan, items };
+    }
     // R177: a saved fact matches the message: the agent reads it first (it still has ask_user when the memory does not
     // settle it). Asking the user what they already told the memory is the one question never to ask.
     if ((plan.action === 'ask' || plan.unclear) && factHits.length && !input.job) {
@@ -6714,7 +6719,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const source = lookFirst
             ? (async function* (): AsyncGenerator<{ type: 'tool_call'; index: number; id: string; name: string; arguments: string }> {
                 const name = await objectName((q) => collect(deps, ownerId, stepModel, { model: stepModel, think: false, temperature: q.temperature, maxTokens: q.maxTokens, numCtx, messages: [{ role: 'system', content: q.system }, { role: 'user', content: q.user }] }, stepCtl.signal), workText.slice(0, 600)).catch(() => '');
-                yield { type: 'tool_call', index: 0, id: `r279_${Date.now()}`, name: 'search_web', arguments: JSON.stringify({ query: `${name || workText.slice(0, 120)} dimensions` }) };
+                yield { type: 'tool_call', index: 0, id: `r279_${Date.now()}`, name: 'search_web', arguments: JSON.stringify({ query: `${name || workText.slice(0, 120)} exact dimensions and construction specifications` }) };
               })()
             : sheetNow
             ? (async function* (): AsyncGenerator<{ type: 'tool_call'; index: number; id: string; name: string; arguments: string }> {

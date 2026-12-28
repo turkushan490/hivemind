@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { listedIn } from '../src/agent/factWork.js';
 import { datesIn, dayFaults } from '../src/agent/dayCheck.js';
 
 describe('R281: the days between two dates are counted by code', () => {
@@ -16,5 +17,19 @@ describe('R281: the days between two dates are counted by code', () => {
     expect(dayFaults('From 2026-12-27 to 2027-03-14 are 55 working days.')).toEqual([]);
     expect(dayFaults('The trip is 10 days. It starts on 2026-12-27 and the next one on 2027-03-14.')).toEqual([]);
     expect(dayFaults('From 2026-02-30 to 2027-03-14 are 5 days.')).toEqual([]);
+  });
+});
+
+describe('R282: the list in a message, when the planner did not give it', () => {
+  it('names with commas, bullets, "and" before the last one', () => {
+    const c = listedIn('Look up online for each of these 15 countries: the capital, the population and the year of the newest population figure, with the source link. Netherlands, Belgium, Germany, France, Spain, Portugal, Italy, Austria, Switzerland, Denmark, Sweden, Norway, Finland, Poland, Ireland. Make one table.');
+    expect(c).toHaveLength(15);
+    expect([c[0], c[14]]).toEqual(['Netherlands', 'Ireland']);
+    expect(listedIn('for each of these 5 programs, search the newest version: Blender, Krita, GIMP, OBS Studio and VLC. Then a table.')).toEqual(['Blender', 'Krita', 'GIMP', 'OBS Studio', 'VLC']);
+    expect(listedIn('Zoek voor elk van deze:\n- Utrecht\n- Den Haag\n- Gouda\n- Leiden')).toEqual(['Utrecht', 'Den Haag', 'Gouda', 'Leiden']);
+  });
+  it('a normal sentence is no list', () => {
+    expect(listedIn('Find the price, the size, the weight and the colour of this TV.')).toEqual([]);
+    expect(listedIn('Compare Ajax, PSV and Feyenoord for me.')).toEqual([]);
   });
 });

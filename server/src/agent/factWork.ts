@@ -167,6 +167,24 @@ export { FACT_CHECK_SYSTEM, unbackedFacts } from './factCheck.js';
 /** From this many things on, one workflow does the look-ups instead of the chat model one by one. */
 export const LOOKUP_MIN = 4;
 
+/**
+ * R282: the things of "for each of these 15 countries: … Netherlands, Belgium, …, Poland and Ireland." when the planner was too
+ * slow or left them out: the longest row of short names with commas between them, or the lines of a list. [] = no list.
+ */
+export function listedIn(text: string): string[] {
+  const name = (x: string) => x.replace(/^\s*(?:[-*•]|\d{1,2}[.)])\s+/, '').replace(/^(?:and|en|&|or|of)\s+/i, '').replace(/[.!?;]+$/, '').trim();
+  // A name: 1 to 4 words, starting with a capital or a digit ("7-Zip"), no sentence.
+  const isName = (x: string) => /^[\p{Lu}\d]/u.test(x) && x.length <= 40 && x.split(/\s+/).length <= 4;
+  const rows = text.split(/\n|(?<=[^\s.]{2}[.!?:])\s+/).map((part) => {
+    const parts = part.replace(/,?\s+(?:and|en|&)\s+(?=[\p{Lu}\d][^,]*$)/u, ', ').split(/\s*,\s*/).map(name).filter(Boolean);
+    return parts.length >= LOOKUP_MIN && parts.every(isName) ? parts : [];
+  });
+  const lines = text.split('\n').filter((l) => /^\s*(?:[-*•]|\d{1,2}[.)])\s+\S/.test(l)).map(name);
+  if (lines.length >= LOOKUP_MIN && lines.every(isName)) rows.push(lines);
+  const best = rows.sort((x, y) => y.length - x.length)[0] ?? [];
+  return [...new Set(best)].slice(0, 30);
+}
+
 /** The workflow: for every item its own Wikipedia page and the best other site are read, and only what they say is written down. */
 export function lookupGraph(task: string, model: ModelRef, search?: string): CanvasGraph {
   const what = task.replace(/\{\{|\}\}/g, '').trim();

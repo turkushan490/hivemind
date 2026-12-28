@@ -223,6 +223,10 @@ html {
   .hm-tap {
     min-height: 40px;
   }
+  /* R295: the rule above is outside Tailwind's layers and beat the buttons that ask for 44px. */
+  .min-h-11 {
+    min-height: 2.75rem !important;
+  }
   .react-flow__controls-button {
     min-width: 40px;
   }

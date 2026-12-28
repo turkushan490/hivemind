@@ -1,6 +1,6 @@
 // R197: the chat uses workflows by itself. make_workflow is offered without the word "workflow", makes + checks (one
-// repair round) + saves + runs in one call with a fake builder, runs over a list with a For each, shows saved ones that
-// may fit first, keeps acting blocks asked first, has limits, Stop stops the run, and hidden/locked rules hold.
+// repair round) + saves + runs in one call with a fake builder, runs over a list with a For each, says when a saved one
+// has the same name or task, keeps acting blocks asked first, has limits, Stop stops the run, and hidden/locked rules hold.
 import type { CanvasGraph } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -86,14 +86,14 @@ describe('make + run in one go', () => {
     next = [plain()];
     const seen: { type: string; status?: string; runId?: string }[] = [];
     let atStart = 0;
-    await run(tools({ onEvent: (e) => { seen.push(e as never); atStart = started.length; } }), 'make_workflow', { task: 'Write a poem about rain', name: 'Rain poem', new: true });
+    await run(tools({ onEvent: (e) => { seen.push(e as never); atStart = started.length; } }), 'make_workflow', { task: 'Write a poem about rain', name: 'Rain poem', run: true });
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ type: 'workflow', status: 'running', runId: expect.any(String) });
     expect(atStart).toBe(1);
   });
   it('builds, saves in "From chat" with the chat it came from, runs it and gives the card', async () => {
     next = [plain()];
-    const r = await run(tools(), 'make_workflow', { task: 'Write a short poem about the sea', name: 'Sea poem', new: true });
+    const r = await run(tools(), 'make_workflow', { task: 'Write a short poem about the sea', name: 'Sea poem', run: true });
     expect(designs).toHaveLength(1);
     expect(started).toHaveLength(1);
     expect(started[0].question).toBe('Write a short poem about the sea');
@@ -103,12 +103,12 @@ describe('make + run in one go', () => {
     expect(c.description).toContain('Made in the chat "My site" (chat chat-a)');
     expect(c.hidden).toBe(0);
     expect(r.event).toMatchObject({ type: 'workflow', canvasId: idOf(r), runId: expect.stringMatching(/^run-r197-/) });
-    expect(r.text).toMatch(/Saved workflow "Sea poem"/);
+    expect(r.text).toMatch(/Saved workflow as "Sea poem"/);
   });
   it('a bad first design gets one repair round with the problems; still bad = nothing saved', async () => {
     const bad = () => chain(node('q', 'input'), node('w', 'runWorkflow', { canvas: 'x' }), node('out', 'output'));
     next = [bad(), plain()];
-    const r = await run(tools(), 'make_workflow', { task: 'Make a page', new: true });
+    const r = await run(tools(), 'make_workflow', { task: 'Make a page', new: true, run: true });
     expect(designs).toHaveLength(2);
     expect(designs[1].message).toMatch(/Fix these problems.*may not start other workflows/);
     expect(designs[1].current).toBeDefined();
@@ -117,7 +117,7 @@ describe('make + run in one go', () => {
     next = [bad(), bad()];
     designs = [];
     const before = (db.prepare('SELECT COUNT(*) AS n FROM canvases').get() as { n: number }).n;
-    const r2 = await run(tools(), 'make_workflow', { task: 'Make a page', new: true });
+    const r2 = await run(tools(), 'make_workflow', { task: 'Make a page', new: true, run: true });
     expect(designs).toHaveLength(2);
     expect(r2.failed).toBe(true);
     expect(r2.text).toMatch(/Nothing was saved/);
@@ -132,18 +132,17 @@ describe('make + run in one go', () => {
     const g = JSON.parse(canvas(idOf(r)).graph) as CanvasGraph;
     expect(g.nodes.find((x) => x.type === 'foreach')!.config.maxItems).toBe(wt.CHAT_WF_LIMITS.maxItems);
   });
-  it('first shows saved workflows that may fit (never changes them), then makes a new one when asked', async () => {
-    next = [plain()];
-    const r = await run(tools(), 'make_workflow', { task: 'Write the newsletter for this week' });
-    expect(r.text).toMatch(/may fit:\n- Newsletter maker \(id wf-own\)/);
-    expect(started).toEqual([]);
+  it('a real match (same name, or the same task in this chat) is said first; a shared word is none (R297)', async () => {
+    const before = canvas('wf-own').graph;
+    const r = await run(tools(), 'make_workflow', { task: 'Write the newsletter for this week', name: 'newsletter-maker' });
+    expect(r.text).toMatch(/^NOTHING WAS MADE YET\. .*"Newsletter maker" \(id wf-own\)/);
+    expect(r.nothing).toBe(true);
     expect(designs).toEqual([]);
-    expect(canvas('wf-own').graph).toBe(JSON.stringify(plain()));
-    // One made in this chat is offered again next time.
-    const made = await run(tools(), 'make_workflow', { task: 'Write the newsletter for this week', name: 'Weekly letter', new: true });
-    expect(made.artifact).toBeDefined();
-    const again = await run(tools(), 'make_workflow', { task: 'something else entirely' });
-    expect(again.text).toContain('Weekly letter');
+    expect(canvas('wf-own').graph).toBe(before);
+    next = [plain()];
+    expect((await run(tools(), 'make_workflow', { task: 'Write the newsletter for this week', name: 'Weekly letter' })).artifact).toBeDefined();
+    const again = await run(tools(), 'make_workflow', { task: 'write the newsletter for this week.' });
+    expect(again.text).toMatch(/NOTHING WAS MADE YET.*same task: "Weekly letter"/);
   });
 });
 
@@ -161,7 +160,7 @@ describe('limits and confirmations', () => {
   });
   it('a made workflow that acts outside HiveMind is saved but asked first before it runs', async () => {
     next = [chain(node('q', 'input'), node('a', 'llm', { model: M }), node('d', 'discord', { body: '{{input}}' }), node('out', 'output'))];
-    const r = await run(tools(), 'make_workflow', { task: 'Post the news to Discord', name: 'News poster', new: true });
+    const r = await run(tools(), 'make_workflow', { task: 'Post the news to Discord', name: 'News poster', run: true });
     expect(started).toEqual([]);
     expect(r.event).toMatchObject({ type: 'ask' });
     expect(r.text).toMatch(/Then call run_workflow with workflow "/);
@@ -185,17 +184,18 @@ describe('Stop and hidden rules', () => {
       return { jobId: jobsMod.createJob({ runId, ownerId: x.user.id, canvasId: x.row.id, title: 'Long job' }), runId };
     };
     setTimeout(() => ac.abort(), 400);
-    const r = await run(tools({}, { waitMs: 30_000, startJob }), 'make_workflow', { task: 'A long job', name: 'Long job', new: true }, ac.signal);
+    const r = await run(tools({}, { waitMs: 30_000, startJob }), 'make_workflow', { task: 'A long job', name: 'Long job', run: true }, ac.signal);
     expect(r.text).toMatch(/Stopped "Long job"/);
     const job = jobsMod.getJob('u1', (r.event as { id: string }).id)!;
     for (let i = 0; i < 40 && !['cancelled', 'failed'].includes(jobsMod.jobView(job).status); i++) await new Promise((res) => setTimeout(res, 50));
     expect(['cancelled', 'failed']).toContain(jobsMod.jobView(job).status);
   });
-  it('made in an unlocked chat = hidden; a HiveBot chat is never shown hidden workflows as "may fit"', async () => {
+  it('made in an unlocked normal chat = hidden; a HiveBot chat is never told of hidden workflows', async () => {
     next = [plain()];
     const r = await run(tools({ unlocked: () => true }), 'make_workflow', { task: 'Private notes', name: 'Private notes', new: true });
     expect(canvas(idOf(r)).hidden).toBe(1);
     db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('user:u1:unlocked', ?)").run(String(Date.now()));
+    next = [plain()];
     const hb = await run(tools({ kind: 'hivebot', unlocked: () => true, chatId: 'hb-1' }), 'make_workflow', { task: 'Make a secret gallery of private notes' });
     expect(hb.text).not.toContain('Secret gallery');
     expect(hb.text).not.toContain('Private notes');

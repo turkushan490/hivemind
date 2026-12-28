@@ -93,19 +93,20 @@ export function vaultTools(o: { userId: string; chatId: string }, deps: VaultToo
         const port = item.port ?? 22;
         // 1. May this key be used here at all?
         const grant = grantFor(o.userId, item.id, o.chatId, host, false);
-        if (!grant) return { text: `The owner is asked whether "${item.name}" may be used for ${host}. ${STOP}`, event: card({ kind: 'consent', secretKind: 'ssh', itemId: item.id, itemName: item.name, host, text: `Use SSH key "${item.name}" for ${item.username}@${host}?` }) };
+        if (!grant) return { text: `The owner is asked whether "${item.name}" may be used for ${host}. ${STOP}`, nothing: true, event: card({ kind: 'consent', secretKind: 'ssh', itemId: item.id, itemName: item.name, host, text: `Use SSH key "${item.name}" for ${item.username}@${host}?` }) };
         // 2. The host key: the first time its fingerprint is confirmed and pinned.
         const pinned = getItem(o.userId, item.id)?.hostKeys?.[host];
         if (!pinned) {
           const seen = await (deps.scanHostKey ?? scanHostKey)(host, port, signal);
           return {
             text: `First connection to ${host}: the owner is asked to confirm its host key fingerprint (${seen.fingerprint}). ${STOP}`,
+            nothing: true,
             event: card({ kind: 'host_key', secretKind: 'ssh', itemId: item.id, itemName: item.name, host, fingerprint: seen.fingerprint, text: `First connection to ${host}${port !== 22 ? `:${port}` : ''}. It shows this host key fingerprint. Trust it?` }, { key: seen.key }),
           };
         }
         // 3. Only a clearly reading command runs on the earlier yes; anything else: he confirms this exact command.
         if (!readOnlyCommand(command) && !commandApproved(o.userId, o.chatId, item.id, host, command))
-          return { text: `This command changes things or is not clearly read-only: the owner is asked to confirm it. ${STOP}`, event: card({ kind: 'ssh_command', secretKind: 'ssh', itemId: item.id, itemName: item.name, host, command, text: `Run this command on ${item.username}@${host}?` }) };
+          return { text: `This command changes things or is not clearly read-only: the owner is asked to confirm it. ${STOP}`, nothing: true, event: card({ kind: 'ssh_command', secretKind: 'ssh', itemId: item.id, itemName: item.name, host, command, text: `Run this command on ${item.username}@${host}?` }) };
         if (grant === 'once') grantFor(o.userId, item.id, o.chatId, host, true);
         const s = revealSecret(o.userId, item.id);
         if (!s.privateKey) return { text: `"${item.name}" has no private key.`, failed: true };

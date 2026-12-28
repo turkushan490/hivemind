@@ -847,7 +847,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         if (examples >= MAX_EXAMPLES) return { text: `You have read ${MAX_EXAMPLES} examples this turn: build the model now.`, failed: true };
         if (!ex) return { text: `There is no example "${String(a.example).slice(0, 40)}". There are: ${exampleNames.join(', ') || 'none'}.`, failed: true };
         examples++;
-        return { text: `Example "${String(a.example).trim().toLowerCase()}" (a proven script that was really built and looked at; its numbers belong to that thing: keep the way it is built, work out your own parts, sizes and places for what the user asked). Nothing was built.\n${ex}` };
+        return { text: `Example "${String(a.example).trim().toLowerCase()}" (a proven script that was really built and looked at; its numbers belong to that thing: keep the way it is built, work out your own parts, sizes and places for what the user asked). Nothing was built.\n${ex}`, nothing: true };
       }
       // R159/R161: painted marks are always about the painted model (a 9B gave the result a new name: nothing was checked).
       const changeOf = o.marks?.model ? o.marks.model : typeof a.change_of === 'string' && a.change_of.trim() ? modelSlug(a.change_of) : '';

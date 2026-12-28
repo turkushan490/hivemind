@@ -8,6 +8,7 @@ import { fmtDuration } from '@hivemind/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { NODE_META } from '../canvas/meta';
 import { Aura, Burst, WritingTail } from '../canvas/NodeFx';
+import { endedRuns } from './live';
 import { IDLE, STATE_COLOR, useRun, type NodeState, type NodeView } from '../run/state';
 
 export type WorkflowEv = Extract<ChatEvent, { type: 'workflow' }>;
@@ -230,6 +231,8 @@ export function WorkflowLive({ ev, own }: { ev: WorkflowEv; own?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, ev.runId, replay]);
   const ended = !!run.final || !going;
+  // R297: the live box says a running workflow is a sign of life, until its card saw it end.
+  if (run.final && ev.runId) endedRuns.add(ev.runId);
   // A run that ends while it is shown folds to its one line a moment later.
   useEffect(() => {
     if (!run.final || !going) return;

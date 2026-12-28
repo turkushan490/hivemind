@@ -173,6 +173,7 @@ export function ownChatReadTools(o: { userId: string; chatId: string; model: str
     cloudAsked.add(pass);
     return {
       text: 'Not read: this chat runs on a cloud model, so the owner is asked first. Stop now; when he presses the button, call this tool again.',
+      nothing: true,
       event: { type: 'ask', question: `This chat runs on a cloud model (${o.model}). What it reads from your HiveBot chats goes to that provider. Is that OK?`, buttons: [CLOUD_YES, 'No, keep them here'] },
     };
   };

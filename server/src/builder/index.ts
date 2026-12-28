@@ -38,6 +38,10 @@ export interface BuilderCanvas {
     canvas?: string;
     conditionText?: string;
     conditionNot?: boolean;
+    /** R297: thinking models: false = answer straight away, true = think first. Unset = the model's own default. */
+    think?: boolean | 'high';
+    /** R298: the kind of work, so the right model is picked for it (see agent/workflowModels.ts). */
+    work?: string;
   }[];
   edges: [string, string][];
 }
@@ -45,6 +49,9 @@ export interface BuilderCanvas {
 export interface BuilderReply {
   reply: string;
   canvas: BuilderCanvas | null;
+  /** R298: with a current canvas: the ids of the blocks that were added, changed or removed; and whether other models were asked for. */
+  changed?: string[];
+  newModels?: boolean;
   /** Ask-first: 1-4 short clarifying questions when the request is too vague to build yet (canvas is null then). */
   questions?: string[];
 }
@@ -105,13 +112,13 @@ export const BLOCKS: Record<NodeType, string> = {
 
 const ref = (m: ModelInfo) => `${m.providerId}|${m.model}`;
 
-function modelLine(m: ModelInfo): string {
+function modelLine(m: ModelInfo, facts?: string): string {
   const gb = (m.sizeBytes ?? 0) / 1e9;
   if (m.kind === 'image') return `- ${ref(m)} (IMAGE model, only for "image" blocks)`;
   if (m.kind === 'decision') return `- ${ref(m)} (DECISION model, only for "decide" blocks and Auto/Jev routing)`;
   const tier = !m.sizeBytes ? 'cloud' : gb < 2 ? 'tiny, fast but weak' : gb < 6 ? 'small' : gb < 12 ? 'medium' : 'large';
   const tags = [m.free ? 'free' : 'paid', m.sizeBytes ? `local ${gb.toFixed(1)} GB` : 'cloud', ...(m.sizeBytes ? [tier] : [])];
-  return `- ${ref(m)} (${tags.join(', ')})`;
+  return `- ${ref(m)} (${tags.join(', ')}${facts ? `; ${facts}` : ''})`;
 }
 
 /** Turns a stored graph into the compact shape the model reads and writes. */
@@ -147,13 +154,14 @@ export function toBuilderCanvas(g: CanvasGraph): BuilderCanvas {
         ...(c.canvas && { canvas: c.canvas }),
         ...(c.conditionText && { conditionText: c.conditionText }),
         ...(c.conditionNot && { conditionNot: c.conditionNot }),
+        ...(c.think !== undefined && { think: c.think }),
       };
     }),
     edges: g.edges.map((e) => [e.source, e.target]),
   };
 }
 
-export function builderSystemPrompt(models: ModelInfo[]): string {
+export function builderSystemPrompt(models: ModelInfo[], facts: ReadonlyMap<string, string> = new Map()): string {
   const text = models.filter((m) => !m.kind && !(m.sizeBytes !== undefined && m.sizeBytes < 50e6)).slice(0, 50);
   const usable = [...text, ...models.filter((m) => m.kind === 'image').slice(0, 12), ...models.filter((m) => m.kind === 'decision').slice(0, 8)];
   return [
@@ -164,9 +172,10 @@ export function builderSystemPrompt(models: ModelInfo[]): string {
     ...NODE_TYPES.map((t) => `- ${t}: ${BLOCKS[t]}`),
     '',
     'Models you may use (copy the id before the space exactly; never invent one):',
-    ...(usable.length ? usable.map(modelLine) : ['- (no models connected yet: leave "model" out)']),
+    ...(usable.length ? usable.map((m) => modelLine(m, facts.get(`${m.providerId}/${m.model}`))) : ['- (no models connected yet: leave "model" out)']),
     ...(usable.some((m) => m.kind === 'image') ? [] : ['(No image models are connected: do not use "image" blocks.)']),
     ...(usable.some((m) => m.kind === 'decision') ? [] : ['(No decision models are connected: do not use "decide" blocks.)']),
+    ...(facts.size ? ['Pick by the test score for the kind of work of that block, then by speed. Every other model costs loading time: use one model for several blocks when it is about as good.'] : []),
     'Prefer local or free models. Use the strongest local or a cloud model as judge. Avoid "tiny" models for answering when small or medium ones exist; tiny ones are fine for a Router.',
     '',
     'Rules: every canvas has exactly one "input" and one "output"; edges go from earlier to later blocks, no loops; ids are short words like "q", "coder", "judge", "out".',
@@ -199,6 +208,8 @@ export function parseReply(text: string): BuilderReply {
   return {
     reply: typeof data.reply === 'string' ? data.reply : '',
     canvas: data.canvas ?? null,
+    ...(Array.isArray(data.changed) && { changed: data.changed.map(String) }),
+    ...(data.newModels === true && { newModels: true }),
     ...(questions.length && !data.canvas ? { questions } : {}),
   };
 }
@@ -278,6 +289,7 @@ export function toGraph(c: BuilderCanvas, models: ModelInfo[]): { graph: CanvasG
     if (type === 'debate') config.rounds = Math.max(1, Math.min(4, Number(raw.rounds) || 2));
     if (raw.prompt) config.prompt = String(raw.prompt);
     if (raw.system && (def.usesModel || def.minModels)) config.system = String(raw.system);
+    if ((def.usesModel || def.minModels) && (typeof raw.think === 'boolean' || raw.think === 'high')) config.think = raw.think;
     if (type === 'search') {
       if (SEARCH_SOURCES.includes(raw.source as never)) config.source = raw.source as NodeConfig['source'];
       if (raw.count) config.count = Math.max(1, Math.min(10, Number(raw.count) || 5));

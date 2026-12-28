@@ -47,6 +47,8 @@ describe('the night run: memory from the chats, then the archive', () => {
   };
 
   beforeAll(async () => {
+    // R298: the archive is a choice now, no longer the default.
+    (await import('../src/services/hivebotNight.js')).setHiveBotNight('u1', { mode: 'archive' });
     const { saveFact } = await import('../src/services/chatMemory.js');
     const mem = await import('../src/services/memoryFiles.js');
     // Existing memories that must stay exactly as they are.
@@ -158,9 +160,9 @@ describe('the night run: memory from the chats, then the archive', () => {
 });
 
 describe('settings and modes', () => {
-  it('nightMemory is on by default (archive); the owner sets mode and days; a token sees only cloud and nightMemory', async () => {
+  it('nightMemory is on by default (the chats stay in the list, R298); the owner sets mode and days; a token sees only cloud and nightMemory', async () => {
     const s = (await get('/api/hivebot/chats/settings', bearer('u2'))).json();
-    expect(s).toMatchObject({ nightMemory: true, night: { mode: 'archive', archiveDays: 14 } });
+    expect(s).toMatchObject({ nightMemory: true, night: { mode: 'memory', archiveDays: 14 } });
     const put = (payload: Record<string, unknown>) => app.inject({ method: 'PUT', url: '/api/hivebot/chats/settings', headers: bearer('u2'), payload });
     expect((await put({ night: { mode: 'sometimes' } })).statusCode).toBe(400);
     expect((await put({ night: { archiveDays: 0 } })).statusCode).toBe(400);

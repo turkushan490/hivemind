@@ -13,7 +13,7 @@ import { indexMemory, memorySearchSettings, recallMemories, type Embedder } from
 import { randomUUID } from 'node:crypto';
 import { chatFolderNote } from '../services/chatFolder.js';
 import { extname } from 'node:path';
-import type { Chat, ChatAttachment } from '@hivemind/shared';
+import type { CanvasGraph, Chat, ChatAttachment } from '@hivemind/shared';
 import { CHAT_FILE_TEXT_MAX, seesPictures } from '@hivemind/shared';
 import { countForced, requiredToolStream, schemaToolStream } from './forceCall.js';
 import { EVAL_USER } from './evalUser.js';
@@ -21,6 +21,9 @@ import { rawToolStream, useRawTools } from './rawTools.js';
 import { fileForModel } from '../services/chatFiles.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { builderSystemPrompt, builderUserPrompt, parseReply, toGraph } from '../builder/index.js';
+import { validateGraph } from '../engine/graph.js';
+import { buildCatalog, type CatalogEntry } from './modelCatalog.js';
+import { designerModel, goneModels, idOf, modelFacts, namedModels, onlyAsked, planModels, workflowModels, WORKS, type Work } from './workflowModels.js';
 import type { ChatMessage, ChatRequest, StreamChunk } from '../providers/types.js';
 import type { User } from '../api/auth.js';
 import { allowedFor } from '../services/access.js';
@@ -692,20 +695,85 @@ async function allModels(user: User) {
   return lists.flatMap((l) => (l.status === 'fulfilled' ? l.value : []));
 }
 
-async function designWorkflow(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal; current?: import('@hivemind/shared').CanvasGraph }): Promise<WorkflowDesign> {
+const cardSeen = new Map<string, number>();
+/** R298: the models of this user with their test scores, and the memory of the fast graphics card. */
+async function modelsForWorkflows(user: User): Promise<{ all: CatalogEntry[]; cardGB?: number }> {
+  const all = await buildCatalog(user).catch(() => []);
+  const url = usableRows(user, allowedFor(user)).find((r) => r.enabled && r.local && !r.cpu_only && all.some((e) => e.where === 'gpu' && e.id.startsWith(`${r.id}/`)))?.base_url;
+  const free = url ? firstGpuRoom((await routerStatus(url, 5000).catch(() => null))?.routes ?? []) : undefined;
+  // The most that was ever free: a picture being made right now does not make the card smaller for a workflow of later.
+  if (url && free !== undefined) cardSeen.set(url, Math.max(free, cardSeen.get(url) ?? 0));
+  const card = url ? cardSeen.get(url) : undefined;
+  return { all, ...(card && { cardGB: card / 1e9 }) };
+}
+
+/** R298: what a saved workflow needs that is not there any more (its models), in words. */
+async function workflowTrouble(ownerId: string, graph: CanvasGraph, lock: 'locked' | 'unlocked'): Promise<string[]> {
+  const { all, cardGB } = await modelsForWorkflows(need(ownerId));
+  return goneModels(graph, all, { lock, cardGB });
+}
+
+async function designWorkflow(o: Parameters<NonNullable<ChatAgentDeps['designWorkflow']>>[0]): Promise<WorkflowDesign> {
   const user = need(o.ownerId);
-  const models = await allModels(user);
+  const lock = o.lock ?? 'locked';
+  const [models, { all, cardGB }] = await Promise.all([allModels(user), modelsForWorkflows(user)]);
+  const rules = { lock, cardGB };
+  const named = namedModels(o.repairOf ?? o.message, all);
+  const may = new Set([...workflowModels(all, rules).map((e) => e.id), ...named, ...(o.current?.nodes.flatMap((n) => (n.config?.model ? [idOf(n.config.model)] : [])) ?? [])]);
+  // Only the models it may use (picture and decision models have their own list); no catalog = all of them, as before.
+  const offered = all.length ? models.filter((m) => m.kind || may.has(idOf(m))) : models;
+  const facts = new Map(all.map((e) => [e.id, modelFacts(e)]));
+  const saved = !!o.current && !o.repairOf;
+  const extra = [
+    `Give every block with a model "work": ${WORKS.map((w) => `"${w}"`).join(' | ')} (what it mostly does).`,
+    ...(saved ? ['This changes a saved canvas. Change only what is asked and repeat everything else exactly. Next to "reply" and "canvas" also give "changed": [ids of the blocks you added, changed or removed] and "newModels": true only when the user asks for other models.'] : []),
+  ];
   const messages: ChatMessage[] = [
-    { role: 'system', content: builderSystemPrompt(models) },
+    { role: 'system', content: `${builderSystemPrompt(offered, facts)}\n\n${extra.join('\n')}` },
     { role: 'user', content: builderUserPrompt(o.message, o.current) },
   ];
-  let text = '';
-  for await (const c of streamModel(o.ownerId, o.modelId, { model: o.modelId, messages, json: true, temperature: 0.2, think: false, maxTokens: 8192 }, o.signal)) if (c.type === 'token') text += c.text;
-  const parsed = parseReply(text);
+  const designer = designerModel(all, o.modelId, rules);
+  const ask = async (modelId: string) => {
+    let text = '';
+    for await (const c of streamModel(o.ownerId, modelId, { model: modelId, messages, json: true, temperature: 0.2, think: false, maxTokens: 8192 }, o.signal)) if (c.type === 'token') text += c.text;
+    return parseReply(text);
+  };
+  // The better planner may not load right now: then the chat's own model does it.
+  const parsed = await ask(designer).catch((e) => {
+    if (designer === o.modelId || o.signal.aborted) throw e;
+    return ask(o.modelId);
+  });
   const id = `chat-wf-${randomUUID().slice(0, 8)}`;
   if (!parsed.canvas) return { id, name: 'Chat workflow', reply: parsed.reply || 'Nothing to build.', ok: true, note: 'nothing to build' };
-  const { graph, warnings } = toGraph(parsed.canvas, models);
-  return { id, name: (parsed.reply || 'Chat workflow').slice(0, 60), reply: parsed.reply || 'Here is your workflow.', graph, ok: !warnings.length, note: warnings.join('; ') || 'validated' };
+  const built = toGraph(parsed.canvas, offered);
+  const works = new Map(parsed.canvas.nodes.flatMap((n) => ((WORKS as readonly string[]).includes(String(n.work)) ? [[String(n.id), n.work as Work] as const] : [])));
+  let graph = built.graph;
+  let keep: Set<string> | undefined;
+  if (saved) {
+    graph = onlyAsked(o.current!, graph, parsed.changed);
+    if (!parsed.newModels) {
+      const was = new Map(o.current!.nodes.map((n) => [n.id, n]));
+      keep = new Set(graph.nodes.filter((n) => was.get(n.id)?.type === n.type && !(n.config?.model && named.includes(idOf(n.config.model)))).map((n) => n.id));
+      graph = { ...graph, nodes: graph.nodes.map((n) => (keep!.has(n.id) ? { ...n, config: { ...n.config, model: was.get(n.id)!.config?.model, models: was.get(n.id)!.config?.models, auto: was.get(n.id)!.config?.auto } } : n)) };
+    } else if (parsed.changed) {
+      const said = new Set(parsed.changed);
+      keep = new Set(o.current!.nodes.filter((n) => !said.has(n.id)).map((n) => n.id));
+    }
+    // No keys with "undefined" in them: the difference that is shown to the owner compares them.
+    graph = JSON.parse(JSON.stringify(graph)) as CanvasGraph;
+    validateGraph(graph);
+  }
+  const plan = planModels(graph, all, { ...rules, works, named, chatModel: o.modelId, ...(keep && { keep }) });
+  return {
+    id,
+    name: (parsed.reply || 'Chat workflow').slice(0, 60),
+    reply: parsed.reply || 'Here is your workflow.',
+    graph: plan.graph,
+    ok: !built.warnings.length,
+    note: built.warnings.join('; ') || 'validated',
+    models: plan.lines,
+    modelNotes: plan.notes,
+  };
 }
 
 /** The chat's web search: DuckDuckGo without a key (calmly, see services/search.ts); Wikipedia when it keeps refusing. */
@@ -985,6 +1053,7 @@ export function defaultChatDeps(): ChatAgentDeps {
         ...(o.pictureInfo && { pictureInfo: o.pictureInfo }),
         ...(o.onEvent && { onEvent: o.onEvent }),
         designWorkflow,
+        workflowTrouble,
         reviewShots: o.reviewShots,
         lookAt: o.lookAt,
         writeCode: o.writeCode,

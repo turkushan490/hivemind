@@ -33,7 +33,7 @@ import { ExportMenu, MapButton, PanelToggle, PhoneMoreMenu, TrashButton } from '
 import { ShareButton } from '../chat/ShareButton';
 import { ChatJobsPanel } from '../chat/ChatJobsPanel';
 import { HiveBotChatView } from '../chat/HiveBotChatView';
-import { CHAT_PAGE_DEVICE, loadListMode, saveListMode, type ListMode } from '../chat/hivebotChatApi';
+import { CHAT_PAGE_DEVICE, loadHiveBotChat, saveHiveBotChat, stillOpen, loadListMode, saveListMode, type ListMode } from '../chat/hivebotChatApi';
 import { api } from '../api';
 import { HIVEBOT_LOOK, HiveBotChatList } from './HiveBotChatList';
 import {
@@ -158,7 +158,14 @@ export function ChatPage({ active }: { active: boolean }) {
   const [showLeft, setShowLeft] = useState(!phone);
   // R181: "My chats" | "HiveBot" at the bottom of the chat list (remembered per browser). The two lists never mix.
   const [listMode, setListModeState] = useState<ListMode>(loadListMode);
-  const [hbChatId, setHbChatId] = useState<string | undefined>();
+  // R298: the open HiveBot chat opens again after a reload ("+ New chat" stays a new one).
+  const [hbChatId, setHbChatIdState] = useState<string | undefined>(loadHiveBotChat);
+  const setHbChatId = useCallback((id?: string) => (saveHiveBotChat(id), setHbChatIdState(id)), []);
+  useEffect(() => {
+    // Deleted, archived or locked since: an empty new chat instead of an error. No connection: it stays, the view tries again.
+    if (hbChatId) void stillOpen(hbChatId).then((ok) => !ok && setHbChatIdState((now) => (now === hbChatId ? (saveHiveBotChat(undefined), undefined) : now)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [hbKey, setHbKey] = useState(0);
   // P7: on a phone the right panel starts closed (it opens as a sheet over the chat); the desktop keeps its choice.
   const [rightStored, setRightStored] = useStored('chatv2.right', true);

@@ -354,23 +354,23 @@ export function HiveBotNightSettings() {
     <details className="w-full rounded-lg border border-[#30363d] p-3 text-sm">
       <summary className="cursor-pointer text-slate-200">Memory and archive of the chats</summary>
       <p className="mt-2 text-xs text-slate-400">
-        At night HiveMind reads your HiveBot chats of that day and keeps what matters in memory, with a link to the chat. The chat then goes to the archive, where it stays forever: you can search it, open it and go on with it. Guest talks
-        never go into memory.
+        At night HiveMind reads your HiveBot chats of that day and keeps what matters in memory, with a link to the chat. The chats stay in the list; pick "Make memory, then archive" to clear the list every night (an archived chat
+        stays forever: you can search it, open it and go on with it). Guest talks never go into memory.
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-300">
         <label className="flex items-center gap-1.5">
           At night
           <select className="input w-auto text-xs" value={n.mode} onChange={(e) => void save({ mode: e.target.value })}>
+            <option value="memory">Make memory, keep the chats in the list</option>
             <option value="archive">Make memory, then archive</option>
-            <option value="memory">Only make memory</option>
             <option value="off">Nothing</option>
           </select>
         </label>
-        <label className="flex items-center gap-1.5">
+        {n.mode === 'archive' && <label className="flex items-center gap-1.5">
           Archive after
           <input className="input w-16 text-xs" type="number" min={1} max={3650} defaultValue={n.archiveDays} onBlur={(e) => Number(e.target.value) >= 1 && Number(e.target.value) !== n.archiveDays && void save({ archiveDays: Number(e.target.value) })} />
           days without use
-        </label>
+        </label>}
       </div>
       {last && (
         <p className="mt-2 text-[11px] text-slate-500">

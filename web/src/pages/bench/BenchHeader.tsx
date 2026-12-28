@@ -54,6 +54,7 @@ export function BenchHeader(p: {
   onStop: () => void;
   onPanel: (x: Panel) => void;
   onNightly: (on: boolean) => void;
+  onNightlyBig?: (on: boolean) => void;
   /** Save new test times (takes effect at once for a test that waits for them). */
   onTimes?: (from: string, to: string) => void;
   night?: Night | null;
@@ -134,6 +135,15 @@ export function BenchHeader(p: {
                     )}
                   </span>
                 </label>
+                {p.onNightlyBig && st?.nightlyOn !== false && (
+                  <label className="flex items-start gap-2 rounded px-3 py-2 pl-8 text-sm hover:bg-[#21262d]">
+                    <input type="checkbox" className="mt-1" checked={st?.nightlyBig === true} onChange={(e) => p.onNightlyBig!(e.target.checked)} />
+                    <span>
+                      Big memory too (slow)
+                      <span className="block text-xs text-slate-400">Texts from 128K to 1M tokens. Fewer models get their turn in a night.</span>
+                    </span>
+                  </label>
+                )}
                 <button role="menuitem" className={item} onClick={panel('compare')}>
                   ⇄ Compare models…
                 </button>

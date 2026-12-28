@@ -70,7 +70,7 @@ export interface RanOn {
 export interface Ctx {
   asked: number;
   real?: number;
-  tested: { tokens: number; pct: number; note?: string }[];
+  tested: { tokens: number; pct: number; note?: string; notRun?: boolean; ms?: number }[];
   good?: number;
 }
 export interface Res {
@@ -115,6 +115,8 @@ export interface Lane {
 export interface State {
   nightly?: { at: string; tested: string[] };
   nightlyOn?: boolean;
+  /** The nights also test 128K to 1M. */
+  nightlyBig?: boolean;
   /** Per model its newest result in the agent test. */
   agent?: Record<string, AgentScore>;
   status: 'idle' | 'running' | 'paused' | 'done';
@@ -168,6 +170,8 @@ export interface RunBody {
   times?: { from: string; to: string };
   models?: string[];
   quick?: boolean;
+  /** Also the memory steps from 128K to 1M. */
+  big?: boolean;
   difficulty?: Difficulty;
   difficulties?: Difficulty[];
   benchmarks?: Bench[];

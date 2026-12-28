@@ -41,7 +41,7 @@ export function ModelBenchPage({ active, isAdmin = false }: { active: boolean; i
 function ModelsTest({ active }: { active: boolean }) {
   const [st, setState] = useState<State | null>(null);
   // The answers of start, pause and stop leave out what does not change by them: that stays as it was.
-  const setSt = useCallback((s: State) => setState((x) => ({ ...(x && { agent: x.agent, gpus: x.gpus, window: x.window, nightlyOn: x.nightlyOn }), ...s })), []);
+  const setSt = useCallback((s: State) => setState((x) => ({ ...(x && { agent: x.agent, gpus: x.gpus, window: x.window, nightlyOn: x.nightlyOn, nightlyBig: x.nightlyBig }), ...s })), []);
   const [night, setNight] = useState<Night | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState<{ only?: string[]; gpu?: string } | null>(null);
@@ -113,9 +113,9 @@ function ModelsTest({ active }: { active: boolean }) {
       /* toast shown */
     }
   };
-  const nightly = (on: boolean) =>
-    void api<{ nightlyOn: boolean }>('/api/models/bench/nightly', { method: 'PUT', body: { on } })
-      .then((r) => setState((x) => (x ? { ...x, nightlyOn: r.nightlyOn } : x)))
+  const nightly = (body: { on: boolean } | { big: boolean }) =>
+    void api<{ nightlyOn: boolean; nightlyBig: boolean }>('/api/models/bench/nightly', { method: 'PUT', body })
+      .then((r) => setState((x) => (x ? { ...x, ...r } : x)))
       .catch(() => {});
 
   const all = useMemo(() => groupRows(st?.results ?? []), [st?.results]);
@@ -168,7 +168,8 @@ function ModelsTest({ active }: { active: boolean }) {
         onContinue={() => void post('continue')}
         onStop={() => void post('stop')}
         onPanel={setPanel}
-        onNightly={nightly}
+        onNightly={(on) => nightly({ on })}
+        onNightlyBig={(big) => nightly({ big })}
         onTimes={(f, t) => void saveTimes(f, t)}
       />
       {st?.status === 'paused' && st.pausedBy === 'window' && (

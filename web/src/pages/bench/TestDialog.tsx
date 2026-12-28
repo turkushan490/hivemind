@@ -24,6 +24,7 @@ export function TestDialog(p: {
   const [picked, setPicked] = useState<string[]>(p.only ?? []);
   const [q, setQ] = useState('');
   const [quick, setQuick] = useState(false);
+  const [big, setBig] = useState(false);
   const [gpus, setGpus] = useState<string[]>(p.gpu ? [p.gpu] : []);
   const [kinds, setKinds] = useState<Bench[]>(BENCHES.map((b) => b.key));
   const [level, setLevel] = useState<'' | Difficulty>('');
@@ -34,6 +35,10 @@ export function TestDialog(p: {
 
   const start = () => {
     const body: RunBody = { quick, benchmarks: kinds };
+    if (big && !quick) {
+      body.big = true;
+      if (!kinds.includes('long')) body.benchmarks = [...kinds, 'long'];
+    }
     if (level) body.difficulty = level;
     else if (quick) body.difficulty = 'normal';
     else body.difficulties = [...LEVELS];
@@ -97,6 +102,15 @@ export function TestDialog(p: {
             </span>
           </label>
         </div>
+        {!quick && (
+          <label className="mt-2 flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={big} onChange={(e) => setBig(e.target.checked)} />
+            <span>
+              Big memory (slow)
+              <span className="block text-xs text-slate-400">Also texts of 128K, 200K, 256K, 400K, 512K and 1M tokens, as far as the model and this computer can hold. Can take an hour or more a model.</span>
+            </span>
+          </label>
+        )}
       </section>
 
       <section>

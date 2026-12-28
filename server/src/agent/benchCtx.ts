@@ -1,4 +1,4 @@
-// R145: long context, tested for real. Lengths 4K, 16K, 32K, 64K ... up to the model's own maximum and what fits in
+// R145: long context, tested for real. Lengths 4K, 16K, 32K, 64K (and with "Big memory" 128K to 1M) up to the model's own maximum and what fits in
 // GPU + RAM. Each length is ONE call with a varied text (no repeated filler) that hides facts at the start, the middle
 // and the end, two facts that must be combined, and a question whose answer is NOT in the text (ideas from RULER and
 // NoLiMa: several depths, multi-hop, "not in the text"; the questions use other words than the facts).
@@ -10,14 +10,19 @@ import type { BenchCase } from './modelBench.js';
 import type { Level } from './benchScore.js';
 import { NotRun, rng, type Ask } from './benchItems.js';
 
-export const CTX_LENGTHS = [4096, 16_384, 32_768, 65_536, 131_072, 262_144];
+export const CTX_LENGTHS = [4096, 16_384, 32_768, 65_536];
+/** R303: "Big memory (slow)", only when ticked. Its steps say how far the memory goes; they are not in the rating, or a
+ *  model that was asked for more would score lower than one that never was. */
+export const BIG_LENGTHS = [131_072, 200_000, 262_144, 400_000, 524_288, 1_000_000];
+/** Time for one step (both tries together): reading a million tokens partly from RAM takes long. */
+export const stepCapMs = (tokens: number) => (tokens <= 65_536 ? 10 : tokens <= 131_072 ? 15 : tokens <= 262_144 ? 25 : tokens <= 524_288 ? 40 : 60) * 60_000;
 /** Characters per token used to size the text (English prose is about 4; the check allows for less). */
 const CHARS_PER_TOKEN = 4;
 /** The text fills this share of the context: the questions and the answer need the rest. */
 const FILL = 0.8;
 
 const levelOf = (tokens: number): Level => (tokens <= 4096 ? 'easy' : tokens <= 16_384 ? 'normal' : 'hard');
-const kTok = (n: number) => `${Math.round(n / 1024)}K`;
+const kTok = (n: number) => (n >= 1_000_000 ? '1M' : n % 1000 === 0 ? `${n / 1000}K` : `${Math.round(n / 1024)}K`);
 
 // A varied text: sentences built from templates and word lists (seeded), so no two lines repeat and nothing in it
 // looks like one of the facts.
@@ -55,6 +60,10 @@ export function ctxText(tokens: number, variant = 0): CtxText {
     [0.75, `The public library of ${town} opens every day at ${hour} o'clock.`],
     [0.93, `The first ferry to ${island} leaves at ${ferry}.`],
   ];
+  // R303: a big text hides more facts, so one lucky find says nothing about the rest of it.
+  const boxes = tokens > 65_536 ? ([['red', 0.12], ['green', 0.37], ['white', 0.62], ['yellow', 0.86]] as const).map(([c, at]) => ({ c, at, n: num(1000, 9999) })) : [];
+  for (const b of boxes) facts.push([b.at, `The ${b.c} suitcase in the cellar weighs exactly ${b.n} grams.`]);
+  facts.sort((a, b) => a[0] - b[0]);
   const target = Math.floor(tokens * FILL * CHARS_PER_TOKEN);
   const lines: string[] = [];
   let chars = 0;
@@ -79,6 +88,7 @@ export function ctxText(tokens: number, variant = 0): CtxText {
       `At what time does the first boat to ${island} depart?`,
       `At what hour does the library open in the town ${person} moved to?`,
       'What is the phone number of the harbour master?',
+      ...boxes.map((b) => `How heavy is the ${b.c} suitcase, in grams?`),
     ],
     judge: [
       has(code),
@@ -86,8 +96,9 @@ export function ctxText(tokens: number, variant = 0): CtxText {
       (l) => l.replace('.', ':').includes(ferry),
       (l) => new RegExp(`(^|\\D)${hour}(\\D|$)`).test(l),
       (l) => /not (in|mentioned|given|stated|found)|no (phone )?number|unknown|does ?n[o']t (say|mention)|cannot (be )?f|n\/a|\bnone\b|not provided/i.test(l) && !/\d{5,}/.test(l),
+      ...boxes.map((b) => (l: string) => l.replace(/[.,\s](?=\d{3}\b)/g, '').includes(String(b.n))),
     ],
-    expected: [code, String(locker), ferry, String(hour), 'not in the text'],
+    expected: [code, String(locker), ferry, String(hour), 'not in the text', ...boxes.map((b) => String(b.n))],
   };
 }
 
@@ -107,11 +118,15 @@ export interface CtxDeps {
   realCtx?(): Promise<number | undefined>;
   now(): number;
   stop(): boolean;
+  /** Steps finished before a pause, by id ("ctx.<tokens>"), and where a finished one is kept. */
+  prior?: Record<string, BenchCase>;
+  keep?(id: string, c: BenchCase): void;
 }
 export interface CtxReport {
   asked: number;
   real?: number;
-  tested: { tokens: number; pct: number; note?: string }[];
+  /** `notRun` = not tried (does not fit, cut off, no time): no failure. */
+  tested: { tokens: number; pct: number; note?: string; notRun?: boolean; ms?: number }[];
   good?: number;
 }
 
@@ -124,38 +139,56 @@ export function cutOff(o: { tokens: number; textChars: number; inputTokens?: num
 }
 
 /** Runs the ladder: one case per length (its level: 4K easy, 16K normal, longer hard), plus the `ctx` report. */
-export async function runLadder(d: CtxDeps, o: { quick?: boolean; budgetMs: number }): Promise<{ cases: BenchCase[]; ctx: CtxReport }> {
+export async function runLadder(d: CtxDeps, o: { quick?: boolean; budgetMs: number; big?: boolean }): Promise<{ cases: BenchCase[]; ctx: CtxReport }> {
   const t0 = d.now();
-  const lengths = (o.quick ? CTX_LENGTHS.slice(0, 2) : CTX_LENGTHS).filter((n) => d.maxCtx === undefined || n <= Math.max(d.maxCtx, 4096) || n === CTX_LENGTHS.find((x) => x > d.maxCtx!));
+  const base0 = (o.quick ? CTX_LENGTHS.slice(0, 2) : CTX_LENGTHS).filter((n) => d.maxCtx === undefined || n <= Math.max(d.maxCtx, 4096) || n === CTX_LENGTHS.find((x) => x > d.maxCtx!));
+  const lengths = o.big && !o.quick ? [...base0, ...BIG_LENGTHS] : base0;
   const cases: BenchCase[] = [];
   const ctx: CtxReport = { asked: 0, tested: [] };
+  const add = (tokens: number, c: BenchCase) => void (tokens <= 65_536 && cases.push(c));
   let stopWhy: { notRun: boolean; why: string } | undefined;
   for (const tokens of lengths) {
+    const big = tokens > 65_536;
     const base = { name: `long.${kTok(tokens)}`, level: levelOf(tokens), asked: `${kTok(tokens)} tokens: facts at start, middle, end, two to combine, one not in the text`, expected: '5 of 5 (4 to pass)' };
+    if (big && stopWhy) break; // the reason is already in the report
+    if (big && d.maxCtx !== undefined && tokens > d.maxCtx) {
+      ctx.tested.push({ tokens, pct: 0, notRun: true, note: `does not fit here: the model's own maximum is ${d.maxCtx} tokens` });
+      break;
+    }
     if (stopWhy) {
-      cases.push({ ...base, ok: false, ...(stopWhy.notRun ? { notRun: true } : { points: 0, max: 5 }), why: stopWhy.why });
+      add(tokens, { ...base, ok: false, ...(stopWhy.notRun ? { notRun: true } : { points: 0, max: 5 }), why: stopWhy.why });
       continue;
     }
     // Longer than the model's own maximum: it cannot hold this much text. That is the model, not the harness.
     if (d.maxCtx !== undefined && tokens > d.maxCtx) {
-      cases.push({ ...base, ok: false, points: 0, max: 5, why: `the model's own maximum is ${d.maxCtx} tokens` });
+      add(tokens, { ...base, ok: false, points: 0, max: 5, why: `the model's own maximum is ${d.maxCtx} tokens` });
       continue;
     }
     if (d.stop()) {
       stopWhy = { notRun: true, why: 'not run: the test was stopped' };
-      cases.push({ ...base, ok: false, notRun: true, why: stopWhy.why });
+      add(tokens, { ...base, ok: false, notRun: true, why: stopWhy.why });
       continue;
     }
-    if (d.now() - t0 > o.budgetMs) {
+    if (!big && d.now() - t0 > o.budgetMs) {
       stopWhy = { notRun: true, why: 'not run: the time budget for long context was used up' };
-      cases.push({ ...base, ok: false, notRun: true, why: stopWhy.why });
+      add(tokens, { ...base, ok: false, notRun: true, why: stopWhy.why });
+      continue;
+    }
+    const had = d.prior?.[`ctx.${tokens}`];
+    if (had?.max) {
+      const pct = Math.round(((had.points ?? 0) / had.max) * 100);
+      add(tokens, had);
+      ctx.asked = tokens;
+      ctx.tested.push({ tokens, pct, ...(!had.ok && { note: 'failed twice' }) });
+      if (had.ok) ctx.good = tokens;
+      else stopWhy = { notRun: false, why: `not asked: failed twice at ${kTok(tokens)}` };
       continue;
     }
     const fit = await d.fits(tokens);
     if (fit !== true) {
       stopWhy = { notRun: true, why: `not run: does not fit (${fit})` };
-      cases.push({ ...base, ok: false, notRun: true, why: stopWhy.why });
-      ctx.tested.push({ tokens, pct: 0, note: 'does not fit' });
+      add(tokens, { ...base, ok: false, notRun: true, why: stopWhy.why });
+      ctx.tested.push({ tokens, pct: 0, notRun: true, note: big ? `does not fit here: ${fit}` : 'does not fit' });
       continue;
     }
     ctx.asked = tokens;
@@ -163,18 +196,26 @@ export async function runLadder(d: CtxDeps, o: { quick?: boolean; budgetMs: numb
     let passed = false;
     let cut: number | undefined;
     let fail: string | undefined;
+    let of = 5;
+    const began = d.now();
     for (const variant of [0, 1]) {
+      const left = stepCapMs(tokens) - (d.now() - began);
+      if (variant && (left < 30_000 || d.stop())) {
+        fail = d.stop() ? 'the test was stopped' : `no time left for the second try (${stepCapMs(tokens) / 60_000} min a step)`;
+        break;
+      }
       const t = ctxText(tokens, variant);
-      const prompt = `${t.text}\n\nAnswer these questions about the text above. One line per question, as "1. ..." to "5. ...". If the text does not say, write "not in the text".\n${t.questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}`;
+      of = t.questions.length;
+      const prompt = `${t.text}\n\nAnswer these questions about the text above. One line per question, as "1. ..." to "${of}. ...". If the text does not say, write "not in the text".\n${t.questions.map((q, i) => `${i + 1}. ${q}`).join('\n')}`;
       const s = d.now();
       try {
-        const r = await d.ask({ maxTokens: 220, numCtx: tokens, capMs: 600_000, messages: [{ role: 'user', content: prompt }] });
+        const r = await d.ask({ maxTokens: big ? 400 : 220, numCtx: tokens, capMs: left, messages: [{ role: 'user', content: prompt }] });
         const real = await d.realCtx?.().catch(() => undefined);
         cut = cutOff({ tokens, textChars: prompt.length, inputTokens: r.inputTokens, realCtx: real });
         if (cut !== undefined) break;
         const right = t.judge.filter((j, i) => j(answerLine(r.text, i + 1))).length;
         last = { right, ms: d.now() - s, got: t.questions.map((_, i) => answerLine(r.text, i + 1)).join(' | ') };
-        if (right >= 4) {
+        if (right >= Math.ceil(of * 0.75)) {
           passed = true;
           break;
         }
@@ -186,21 +227,30 @@ export async function runLadder(d: CtxDeps, o: { quick?: boolean; budgetMs: numb
     if (cut !== undefined) {
       ctx.real = Math.min(ctx.real ?? Infinity, cut);
       stopWhy = { notRun: true, why: `not run: the server cuts the context at about ${cut} tokens` };
-      cases.push({ ...base, ok: false, notRun: true, why: `not run: cut off by the server (it read about ${cut} of ${kTok(tokens)} tokens)` });
-      ctx.tested.push({ tokens, pct: 0, note: `cut off by the server at ${cut}` });
+      add(tokens, { ...base, ok: false, notRun: true, why: `not run: cut off by the server (it read about ${cut} of ${kTok(tokens)} tokens)` });
+      ctx.tested.push({ tokens, pct: 0, notRun: true, note: `cut off by the server at ${cut}` });
       continue;
     }
     if (fail || !last) {
       stopWhy = { notRun: true, why: `not run: ${fail ?? 'no answer'} at a shorter length` };
-      cases.push({ ...base, ok: false, notRun: true, why: `not run: ${fail ?? 'no answer'}` });
-      ctx.tested.push({ tokens, pct: 0, note: `not run: ${fail ?? 'no answer'}` });
+      add(tokens, { ...base, ok: false, notRun: true, why: `not run: ${fail ?? 'no answer'}` });
+      ctx.tested.push({ tokens, pct: 0, notRun: true, note: `not run: ${fail ?? 'no answer'}` });
       continue;
     }
-    const pct = Math.round((last.right / 5) * 100);
-    cases.push({ ...base, ok: passed, points: last.right, max: 5, ms: last.ms, why: passed ? `${last.right}/5 right` : `${last.right}/5 right, failed twice (two different texts)`, got: last.got.slice(0, 160) });
-    ctx.tested.push({ tokens, pct, ...(!passed && { note: 'failed twice' }) });
+    const pct = Math.round((last.right / of) * 100);
+    const done: BenchCase = { ...base, ok: passed, points: last.right, max: of, ms: last.ms, why: passed ? `${last.right}/${of} right` : `${last.right}/${of} right, failed twice (two different texts)`, got: last.got.slice(0, 160) };
+    add(tokens, done);
+    d.keep?.(`ctx.${tokens}`, done);
+    ctx.tested.push({ tokens, pct, ...(big && { ms: d.now() - began }), ...(!passed && { note: 'failed twice' }) });
     if (passed) ctx.good = tokens;
     else stopWhy = { notRun: false, why: `not asked: failed twice at ${kTok(tokens)}` };
   }
   return { cases, ctx };
+}
+
+/** A later test without "Big memory" keeps what an earlier one found, as long as the model still passes the 64K before it. */
+export function keepBig(now: CtxReport, before?: CtxReport): CtxReport {
+  const old = before?.tested.filter((t) => t.tokens > 65_536) ?? [];
+  if (!old.length || now.good !== 65_536 || now.tested.some((t) => t.tokens > 65_536)) return now;
+  return { ...now, asked: Math.max(now.asked, before!.asked), tested: [...now.tested, ...old], good: Math.max(now.good, before!.good ?? 0) };
 }

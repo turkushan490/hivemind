@@ -16,7 +16,7 @@ export interface RunDeps {
   /** What is going on, for the page. */
   phase?(s: string): void;
   /** Long context ladder; none = the long benchmark is not run. */
-  ctx?: Omit<CtxDeps, 'ask' | 'now' | 'stop'>;
+  ctx?: Omit<CtxDeps, 'ask' | 'now' | 'stop' | 'prior' | 'keep'>;
   /** R151: items this model already finished before a pause (by item id): used as they are, not asked again. */
   prior?: Record<string, BenchCase>;
   /** R151: an item finished (passed or failed, not "not run"): kept so a pause does not lose it. */
@@ -27,6 +27,8 @@ export interface RunOpts {
   /** Time for the items (long context has its own budget). */
   budgetMs?: number;
   ctxBudgetMs?: number;
+  /** R303: also the memory steps from 128K to 1M (slow; each step has its own time limit). */
+  big?: boolean;
   /** Only these benchmarks (default all of the items given). */
   benches?: Benchmark[];
 }
@@ -103,7 +105,7 @@ export async function runModel(items: BenchItem[], d: RunDeps, o: RunOpts = {}):
   let ctx: CtxReport | undefined;
   if (d.ctx && (!o.benches?.length || o.benches.includes('long'))) {
     d.phase?.('long context');
-    const lad = await runLadder({ ...d.ctx, ask, now: d.now, stop: d.stop }, { quick: o.quick, budgetMs: o.ctxBudgetMs ?? (o.quick ? 60_000 : CTX_BUDGET_MS) });
+    const lad = await runLadder({ ...d.ctx, ask, now: d.now, stop: d.stop, prior: d.prior, keep: d.keep }, { quick: o.quick, big: o.big, budgetMs: o.ctxBudgetMs ?? (o.quick ? 60_000 : CTX_BUDGET_MS) });
     for (const c of lad.cases) add('long', c);
     ctx = lad.ctx;
   }

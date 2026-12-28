@@ -87,9 +87,9 @@ describe('R145: a small model that only solves easy items ends clearly below a b
     expect(small.byLevel.easy?.pct).toBe(100);
     expect(small.byLevel.hard?.pct).toBeLessThan(10);
     expect(big.sure).toBe('high');
-    // The long-context ladder: the big one is good up to 64K; 128K does not fit = not run, never failed.
+    // The long-context ladder: the big one is good up to 64K (longer is R303's own tick).
     const fit = (b: typeof big) => b.byBench.long!.map((c) => `${c.name}:${c.notRun ? 'notRun' : c.ok ? 'ok' : 'failed'}`);
-    expect(fit(big)).toEqual(['long.4K:ok', 'long.16K:ok', 'long.32K:ok', 'long.64K:ok', 'long.128K:notRun', 'long.256K:notRun']);
+    expect(fit(big)).toEqual(['long.4K:ok', 'long.16K:ok', 'long.32K:ok', 'long.64K:ok']);
     expect(big.ctx?.good).toBe(65_536);
     expect(small.ctx?.good).toBe(4096);
     expect(small.ctx?.tested.find((t) => t.tokens === 16_384)?.note).toBe('failed twice');

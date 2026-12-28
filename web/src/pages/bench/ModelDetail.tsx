@@ -224,9 +224,12 @@ function Memory({ r }: { r: Res }) {
             <tr key={t.tokens}>
               <td className="pr-3 text-slate-400">{fmtTokens(t.tokens)} tokens</td>
               <td className="pr-3">
-                <Pct v={t.pct} />
+                {t.notRun ? <span className="text-slate-500">not run</span> : <Pct v={t.pct} />}
               </td>
-              <td className="text-slate-400">{t.note}</td>
+              <td className="text-slate-400">
+                {t.note}
+                {t.ms !== undefined && ` ${Math.max(1, Math.round(t.ms / 60_000))} min`}
+              </td>
             </tr>
           ))}
         </tbody>

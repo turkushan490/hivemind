@@ -40,7 +40,7 @@ import { gpuLabel, modelKey, routerStatus } from '../services/routerStatus.js';
 import { bankItems, NotRun, type Ask, type BenchItem, type Reply } from './benchItems.js';
 import { runModel, BUDGET_MS, QUICK_BUDGET_MS } from './benchRun.js';
 import { benchPct, isV2, rate, trusted, trustedScore, type Level, type LevelScore, type Sure } from './benchScore.js';
-import type { CtxReport } from './benchCtx.js';
+import { keepBig, type CtxReport } from './benchCtx.js';
 
 export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax', 'agent', 'vision', 'privacy'] as const;
 export type Benchmark = (typeof BENCHMARKS)[number];
@@ -1056,26 +1056,41 @@ async function whereNow(model: string, fellBack: boolean): Promise<RanOn> {
   return ranOnFrom({ local: true, kind: 'ollama', ...(route && { route: { name: route.name, cpu: route.cpu } }), ps: await ollamaPs(row.base_url, model), fellBack });
 }
 /** The model's own maximum context (Ollama /api/show model_info "<arch>.context_length"). */
-async function maxCtxOf(model: string): Promise<number | undefined> {
+async function modelLimits(model: string): Promise<{ maxCtx?: number; kvPerToken?: number }> {
   const row = await providerRow(model);
-  if (row?.kind !== 'ollama') return undefined;
+  if (row?.kind !== 'ollama') return {};
   try {
     const res = await fetch(`${row.base_url.replace(/\/+$/, '')}/api/show`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: bareName(model) }), signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) return undefined;
+    if (!res.ok) return {};
     const info = ((await res.json()) as { model_info?: Record<string, unknown> }).model_info ?? {};
     const k = Object.keys(info).find((x) => x.endsWith('.context_length'));
-    return k && typeof info[k] === 'number' ? (info[k] as number) : undefined;
+    return { ...(k && typeof info[k] === 'number' && { maxCtx: info[k] as number }), kvPerToken: kvPerToken(info) };
   } catch {
-    return undefined;
+    return {};
   }
+}
+/** Bytes of memory (KV cache, 16 bit) one token takes, from the model's own numbers in /api/show; undefined = unknown.
+ *  Needed for the big steps: a mixture-of-experts model has far more weights than memory per token. */
+export function kvPerToken(info: Record<string, unknown>): number | undefined {
+  const at = (end: string) => info[Object.keys(info).find((k) => !k.startsWith('general.') && k.endsWith(end) && !/\.vision\.|\.audio\./.test(k)) ?? ''];
+  const n = (end: string) => (typeof at(end) === 'number' && (at(end) as number) > 0 ? (at(end) as number) : undefined);
+  const layers = n('.block_count');
+  const heads = n('.attention.head_count');
+  const kv = at('.attention.head_count_kv') ?? heads;
+  const width = n('.embedding_length');
+  const key = n('.attention.key_length') ?? (width && heads ? width / heads : undefined);
+  const val = n('.attention.value_length') ?? key;
+  if (!layers || !key || !val) return undefined;
+  const kvHeads = Array.isArray(kv) ? kv.reduce((a: number, x) => a + (typeof x === 'number' ? x : 0), 0) : typeof kv === 'number' ? kv * layers : 0;
+  return kvHeads > 0 ? kvHeads * (key + val) * 2 : undefined;
 }
 /**
  * Does `tokens` of context fit next to the weights in GPU + RAM? A rough estimate: the KV cache of a quantized model
  * needs about 25 KB per token per GB of weights (an 8B model ~5 GB: ~128 KB a token, 64K tokens ≈ 8 GB).
  */
-export function ctxFits(tokens: number, o: { sizeBytes?: number; freeBytes?: number }): true | string {
+export function ctxFits(tokens: number, o: { sizeBytes?: number; freeBytes?: number; kvPerToken?: number }): true | string {
   if (!o.sizeBytes || o.freeBytes === undefined) return true;
-  const need = o.sizeBytes + tokens * (o.sizeBytes / 1e9) * 25_000;
+  const need = o.sizeBytes + tokens * (o.kvPerToken ?? (o.sizeBytes / 1e9) * 25_000);
   return need <= o.freeBytes * 0.9 ? true : `needs about ${Math.round(need / 1e9)} GB, about ${Math.round(o.freeBytes / 1e9)} GB free (estimate)`;
 }
 /** Free GPU memory (all routes of the router) + free RAM + what the model itself holds now (freed when it reloads). */
@@ -1189,6 +1204,8 @@ export interface BenchOptions {
   gpus?: string[];
   /** R145: the quick run (about 2 minutes a model): fewer items, never sure. */
   quick?: boolean;
+  /** R303: also the memory steps from 128K to 1M (slow). */
+  big?: boolean;
   /** R145: time for one model's items, in minutes (default 25; quick 2). Long context has its own budget. */
   budgetMin?: number;
   /** R151: only between the Model test's times: planned when they are not now, paused when they end. */
@@ -1540,6 +1557,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           if (lane) lane.phase = s;
           save();
         };
+        const limits = await modelLimits(model);
         const run = await runModel(
           allItems(),
           {
@@ -1548,8 +1566,8 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
             stop,
             phase: setPhase,
             ctx: {
-              maxCtx: await maxCtxOf(model),
-              fits: async (tokens) => ctxFits(tokens, { sizeBytes, freeBytes: await freeFor(model) }),
+              maxCtx: limits.maxCtx,
+              fits: async (tokens) => ctxFits(tokens, { sizeBytes, kvPerToken: limits.kvPerToken, freeBytes: await freeFor(model) }),
               realCtx: async () => (base ? (await ollamaPs(base, model))?.ctx : undefined),
             },
             // R151: what this model finished before a pause is kept and not asked again.
@@ -1561,7 +1579,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
               save();
             },
           },
-          { quick, budgetMs, benches: mine.filter((b) => b !== 'privacy') },
+          { quick, budgetMs, big: opts.big === true, benches: mine.filter((b) => b !== 'privacy') },
         );
         r.scores = scoresOf(run.byBench);
         if (run.ctx) r.ctx = run.ctx;
@@ -1603,6 +1621,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           r.tool ??= prev.tool;
           r.readTps ??= prev.readTps;
         }
+        if (prev && r.ctx && prev.stamp === listed.stamps[model]) r.ctx = keepBig(r.ctx, prev.ctx);
         Object.assign(r, rateResult(r, [...run.notes, ...run.stoppedEarly.map((b) => `${b}: failed nearly all easy items, harder ones not asked (counted as failed)`)]));
         const ran = (r.counts?.passed ?? 0) + (r.counts?.failed ?? 0);
         if (!ran) r.error = Object.values(r.scores).flatMap((s) => s?.cases ?? []).find((c) => c.notRun)?.why ?? 'nothing could be run';
@@ -1820,6 +1839,10 @@ const NIGHT_KEY = 'models.bench.lastNight';
 const AUTO_KEY = 'models.bench.nightly';
 let lastNight = getSetting(NIGHT_KEY) ?? '';
 export const nightlyBenchOn = () => getSetting(AUTO_KEY) !== 'off';
+/** R303: the nights also do the memory steps from 128K to 1M; off unless the owner ticks it. */
+const BIG_KEY = 'models.bench.nightlyBig';
+export const nightlyBigOn = () => getSetting(BIG_KEY) === 'on';
+export const setNightlyBig = (on: boolean) => setSetting(BIG_KEY, on ? 'on' : 'off');
 export const setNightlyBench = (on: boolean) => setSetting(AUTO_KEY, on ? 'on' : 'off');
 /** The night a moment belongs to (before noon = the night that began the evening before). */
 export const nightOf = (d: Date) => new Date(d.getTime() - 12 * 3600_000).toDateString();
@@ -1871,7 +1894,7 @@ export async function nightlyBenchTick(d: NightlyBenchDeps): Promise<string[]> {
   lastNight = d.night();
   setSetting(NIGHT_KEY, lastNight);
   // R151: always timed: it pauses at the end of its part and the next night starts with a new list.
-  if (todo.length) await d.start(user, { models: todo, nightly: true, timed: true, ...(replaces && { carry: true }) });
+  if (todo.length) await d.start(user, { models: todo, nightly: true, timed: true, ...(nightlyBigOn() && { big: true }), ...(replaces && { carry: true }) });
   else if (replaces) Object.assign(st, { status: 'done', resume: undefined, pausedBy: undefined, waitUntil: undefined, planned: false, phase: '' }), save();
   return todo;
 }

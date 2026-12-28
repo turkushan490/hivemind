@@ -192,11 +192,13 @@ export function goodBad(r: Res): { good: string[]; bad: string[] } {
   return { good, bad };
 }
 
-export const fmtTokens = (n: number) => (n >= 1024 && n % 1024 === 0 ? `${n / 1024}K` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
+export const fmtTokens = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 1024 && n % 1024 === 0 ? `${n / 1024}K` : n >= 1000 ? `${Math.round(n / 1000)}K` : String(n));
+
+const avg = (l: number[]) => (l.length ? Math.round(l.reduce((a, x) => a + x, 0) / l.length) : null);
 
 /** Memory: the longest text it still passed (new test: per length; old test: the one long text, if passed). */
 export function memoryOf(r: Res): { good?: number; pct: number | null } {
-  if (r.ctx) return { good: r.ctx.good, pct: benchPct(r, 'long') ?? (r.ctx.tested.length ? Math.round(r.ctx.tested.reduce((a, t) => a + t.pct, 0) / r.ctx.tested.length) : null) };
+  if (r.ctx) return { good: r.ctx.good, pct: benchPct(r, 'long') ?? avg(r.ctx.tested.filter((t) => !t.notRun).map((t) => t.pct)) };
   const s = r.scores.long;
   if (!s) return { pct: null };
   const m = /~?\s*(\d+)\s*k\s*tokens/i.exec(`${s.cases?.[0]?.name ?? ''} ${s.note}`);

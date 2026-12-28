@@ -4,7 +4,7 @@ import { agentScores, mergeBenchPrefs } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { getSetting, setSetting } from '../db/index.js';
 import { requireAdmin, requireUser } from './auth.js';
-import { benchGpus, benchWindowInfo, continueBench, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
+import { benchGpus, benchWindowInfo, continueBench, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, setNightlyBig, nightlyBigOn, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { nightReport } from '../agent/nightReport.js';
 import { agentEvalModels, getAgentEval, nextModel, pauseAgentEval, refreshAgentModels, setAgentEval, startAgentEval, stopAgentEval } from '../agent/agentEval.js';
 import { agentBestOn, setAgentBest } from '../agent/agentScores.js';
@@ -52,7 +52,7 @@ export function modelBenchRoutes(app: FastifyInstance) {
     if (typeof model !== 'string' || !model) return reply.code(400).send({ error: 'Send {model}' });
     return { ok: true, removed: forgetModel(req.user!.id, model) };
   });
-  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), gpus: await benchGpus(), window: benchWindowInfo(), agent: agentScores(getAgentEval().runs) }));
+  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), nightlyBig: nightlyBigOn(), gpus: await benchGpus(), window: benchWindowInfo(), agent: agentScores(getAgentEval().runs) }));
   // R303: the columns this user chose for the list (PC and phone apart) and the own sets.
   app.get('/api/models/bench/columns', { preHandler: requireUser }, async (req) => benchColumns(req.user!.id));
   app.put('/api/models/bench/columns', { preHandler: requireUser }, async (req) => {
@@ -73,8 +73,10 @@ export function modelBenchRoutes(app: FastifyInstance) {
   });
   // R104: the nightly test of new / changed models, on or off.
   app.put('/api/models/bench/nightly', { preHandler: requireAdmin }, async (req) => {
-    setNightlyBench(((req.body ?? {}) as { on?: unknown }).on === true);
-    return { nightlyOn: nightlyBenchOn() };
+    const b = (req.body ?? {}) as { on?: unknown; big?: unknown };
+    if (b.big === undefined || b.on !== undefined) setNightlyBench(b.on === true);
+    if (b.big !== undefined) setNightlyBig(b.big === true);
+    return { nightlyOn: nightlyBenchOn(), nightlyBig: nightlyBigOn() };
   });
   app.post('/api/models/bench/run', { preHandler: requireUser }, async (req) => (pauseAgentEval(), startBench(req.user!, (req.body ?? {}) as BenchOptions)));
   // R88: ComfyUI custom node packs to review (not from the official registry / network-looking), per ComfyUI server,

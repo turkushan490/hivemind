@@ -70,7 +70,8 @@ export function sendHiveBotMessage(
   const body = {
     device: CHAT_PAGE_DEVICE,
     kind: 'browser',
-    ...(chatId && { chatId }),
+    // The screen shows an empty new chat: never quietly go on in the last one.
+    ...(chatId ? { chatId } : { newChat: true }),
     text,
     mode: 'auto',
     ...(spoken && { spoken: true }),

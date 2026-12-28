@@ -140,6 +140,8 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     let chatId = typeof b.chatId === 'string' && b.chatId ? b.chatId : undefined;
     // A retry without chatId goes to the chat the first try went to.
     if (!chatId && messageId) chatId = chatOfMessageId(owner, messageId);
+    // R299: sent from an empty new chat on the page: not the chat this device had last.
+    if (!chatId && yes(b.newChat)) startNewChat(owner, device);
     let target;
     try {
       target = chatForMessage(owner, { device, kind, chatId, guest, character, firstText: text });

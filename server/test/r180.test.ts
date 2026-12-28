@@ -348,3 +348,11 @@ describe('C4: a restart mid-turn', () => {
     expect(m.meta?.error).toBeTruthy();
   });
 });
+
+describe('R299: an empty new chat on the page', () => {
+  it('newChat starts a new one; without it the talk goes on in the last chat', async () => {
+    const a = chatOf((await send({ device: 'pc-r299', text: 'hello there' })).ev).chatId;
+    expect(chatOf((await send({ device: 'pc-r299', text: 'and now?' })).ev).chatId).toBe(a);
+    expect(chatOf((await send({ device: 'pc-r299', text: 'something else', newChat: true })).ev).chatId).not.toBe(a);
+  });
+});

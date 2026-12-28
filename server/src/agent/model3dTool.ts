@@ -23,9 +23,10 @@ import { compareOutline, cutOut, maskFromHex, OUTLINE_SIDES, outlineReport, prof
 import { runSculta, scriptHint, scultaBin, type ScultaPart } from '../services/model3d.js';
 import { buildLive, howMade } from '../services/build3d.js';
 import { SCRIPT_UNIT_MM, stlBounds, stlToMm } from '../services/stlUnits.js';
-import { BLOCKS_GUIDE, BLOCKS_OFFER, blocksJson, blocksPathOf, blocksToScript, consumedHelpers, hasBlocks, prefixHelpers, SCULTA_SHORT, type Blocks } from './blocks3d.js';
+import { BLOCKS_GUIDE, BLOCKS_OFFER, GROWN, SHAPES, blocksJson, blocksPathOf, blocksToScript, consumedHelpers, hasBlocks, prefixHelpers, SCULTA_SHORT, type Blocks } from './blocks3d.js';
 import type { AgentTool } from './chatAgent.js';
 import { readStl } from './bench3dMeasure.js';
+import { buildWay, type BuildWay, faultPart, type Learned3d, MAX_FORM, STALE_BUILDS, startOver, wayNote } from './goOn3d.js';
 import { compareTarget, targetLines, type TargetResult } from './target3d.js';
 import { type Round3d, scriptChange, type Verdict3d } from './lessons3d.js';
 import { closedMesh, floatLines, modelPieces, separateIn } from './pieces3d.js';
@@ -536,6 +537,10 @@ export interface Model3dToolOpts {
   onStatus?: (text: string) => void;
   /** R292: a build began or ended, for the live view in the chat. */
   onBuild?: (e: Extract<ChatEvent, { type: 'build3d' }>) => void;
+  /** R301: how others make this part in Blender (a search and one page, as data); undefined: nothing found or no web. */
+  lookUp?: (part: string, signal: AbortSignal) => Promise<string | undefined>;
+  /** R301: another way of building a part measured better: kept as a lesson. */
+  learned?: (l: Learned3d) => void;
   /** R217: the user said to go on until it is right: no limit on looks, rounds, tries or time in here. */
   keep?: boolean;
   user: { id: string };
@@ -579,7 +584,7 @@ export const MAX_FAULT_VERSIONS = 3;
 export const MAX_FLOAT_FIXES = 2;
 
 /** R158: what make_3d_model made this turn (the answer must never say it could not be made). */
-export type Model3dAgentTool = AgentTool & { /** R211: the faults the closing check found on the version that stands. */ found(list: readonly string[], whole?: boolean, of?: { name: string; version: number }): void; /** R217: the script and version that stand, and the error of the last call when it built nothing. */ stand(): { name: string; version: number; script: string } | undefined; lastError(): string | undefined; /** The tool itself does not work now. */ broken(): boolean; /** R216: every try of this turn, with what it changed and what came of it. */ rounds(): Round3d[]; /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
+export type Model3dAgentTool = AgentTool & { /** R301: its versions are measured in numbers (the user's file or pictures), so it goes on while they get better. */ measures(): boolean; /** R301: no better measure in STALE_BUILDS builds: the best version, the part that fails and why. */ stale(): { name: string; version: number; builds: number; part?: string; why: string } | undefined; /** R301: it starts over with a new script now. */ fresh(): boolean; /** R301: the best version of the turn by measure (after starting over the newest one may be worse). */ champion(): { name: string; version: number; score: string } | undefined; /** R211: the faults the closing check found on the version that stands. */ found(list: readonly string[], whole?: boolean, of?: { name: string; version: number }): void; /** R217: the script and version that stand, and the error of the last call when it built nothing. */ stand(): { name: string; version: number; script: string } | undefined; lastError(): string | undefined; /** The tool itself does not work now. */ broken(): boolean; /** R216: every try of this turn, with what it changed and what came of it. */ rounds(): Round3d[]; /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
 
 /** Phrases about how a preview is drawn, not about the shape ("the top view", "scale indicators"). */
 const VIEW_PHRASES = /\b(?:(?:front|side|top|back|bottom|3d|iso(?:metric)?)\s+views?|scale\s+(?:indicators?|references?|bars?|lines?|markers?)|reference\s+objects?|rulers?)\b/gi;
@@ -632,6 +637,17 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   let markFixes = 0;
   let floatFixes = 0;
   let stopped = '';
+  /** R301: calls refused for their form (a size of 0, an unknown shape): nothing was built, so they are no tries. */
+  let form = 0;
+  /** R301: parts with the same fault in builds after each other, the ways tried for them, and the one tried now. */
+  const again = new Map<string, number>();
+  const ways = new Map<string, number>();
+  const lookedUp = new Set<string>();
+  let trial: { part: string; way: BuildWay; source?: string } | undefined;
+  let worst = '';
+  let freshStart = false;
+  let restarts = 0;
+  let champ: { name: string; version: number; score: number; kind: Score3d } | undefined;
   const made: { name: string; version: number }[] = [];
   let failedAfter = false;
   let ran = false;
@@ -671,7 +687,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   let settled = '';
   /** One more version with a fault that code measured: the last allowed one ends the building ('' = go on). */
   const oneMoreFault = (slug: string): string => {
-    if (o.keep || o.marks) return '';
+    if (goes() || o.marks) return '';
     const n = (faulty.get(slug) ?? 0) + 1;
     faulty.set(slug, n);
     if (n < MAX_FAULT_VERSIONS || !made.length) return '';
@@ -680,6 +696,63 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
     enough = { slug, why: `${n} versions, and code still measured a fault in each` };
     const last = made[made.length - 1];
     return `STOP: ${n} versions were built and code still measures a fault. Do not call make_3d_model again. ${last.name} version ${last.version} is the best one and stands.${bestCode?.list.length ? ` Tell the user in plain words what is not right about it: ${bestCode.list.join('; ')}.` : ''} Never say it fits or is finished when that is not so.`;
+  };
+  /** R301: measured in numbers, and it still gets better now and then: no limit on time, looks or versions. */
+  const byNumber = () => !!best && best.kind !== 'faults';
+  const goes = () => !!o.keep || (byNumber() && noGain < STALE_BUILDS);
+  const gainStop = () => (byNumber() ? STALE_BUILDS : NO_GAIN_STOP);
+  const scoreText = (k: Score3d, v: number) => (k === 'target' ? `${(v * 100).toFixed(1)}% like the user's file` : k === 'iou' ? `outline overlap ${v.toFixed(3)}` : `${-v} fault${v === -1 ? '' : 's'} named`);
+  /** What the answer says when it stands still (the app puts the ways on under it as buttons). */
+  const lastWords = (version: number) => `present version ${version}, ${byNumber() ? `the best one, and say honestly which part does not get right and why${worst ? ` (${worst})` : ''}. End with one short question: how to go on (the app shows the choices as buttons, do not list them).` : 'and say honestly what is still off.'}`;
+  /** The best of the whole turn: a line that was started over is only better once it measures better. */
+  const crown = () => {
+    if (best && made.length && (!champ || champ.kind !== best.kind || best.score > champ.score)) champ = { name: made[made.length - 1].name, version: best.version, score: best.score, kind: best.kind };
+  };
+  /** R301: "till it is right" and nothing got better: from zero, the best version stays where it is. */
+  const restart = (slug: string): string => {
+    crown();
+    restarts++;
+    noGain = 0;
+    fails = 0;
+    best = undefined;
+    stood = undefined;
+    bestCode = undefined;
+    rightSize = 0;
+    keptScript = '';
+    freshStart = true;
+    again.clear();
+    trial = undefined;
+    return startOver({ slug, best: champ && `${champ.name} version ${champ.version} (${scoreText(champ.kind, champ.score)})`, part: worst, times: restarts });
+  };
+  /**
+   * The same part wrong in two builds after each other: another way of building it, and once a look at how others do it.
+   * What helped is kept as a lesson, only when this build measured better.
+   */
+  const nextWay = async (now: readonly { part: string; text: string }[], script: string, better: boolean, signal: AbortSignal): Promise<string[]> => {
+    const parts = new Map<string, string>();
+    for (const x of now) if (x.part && !parts.has(x.part)) parts.set(x.part, x.text);
+    if (trial && better && !parts.has(trial.part) && trial.way.used.test(script)) {
+      o.learned?.({ part: trial.part, way: trial.way.lesson, ...(trial.source && { source: trial.source }) });
+      trial = undefined;
+    }
+    for (const p of [...again.keys()]) if (!parts.has(p)) again.delete(p);
+    for (const p of parts.keys()) again.set(p, (again.get(p) ?? 0) + 1);
+    worst = [...parts][0] ? `${[...parts][0][0]}: ${[...parts][0][1]}` : worst;
+    const stuck = [...parts.keys()].find((p) => again.get(p)! >= 2 && again.get(p)! % 2 === 0);
+    if (!stuck) return [];
+    const way = buildWay(stuck, script, ways.get(stuck) ?? 0);
+    ways.set(stuck, (ways.get(stuck) ?? 0) + 1);
+    let found: string | undefined;
+    if (o.lookUp && !lookedUp.has(stuck)) {
+      lookedUp.add(stuck);
+      o.onStatus?.(`The ${stuck.replace(/_/g, ' ')} is wrong twice: looking up how it is made in Blender…`);
+      found = await o.lookUp(stuck, signal).catch((e: unknown) => {
+        if (signal.aborted) throw e;
+        return undefined;
+      });
+    }
+    trial = { part: stuck, way, ...(found && { source: /https?:\/\/[^\s)>\]]+/.exec(found)?.[0] }) };
+    return wayNote(stuck, parts.get(stuck)!, again.get(stuck)!, way, found);
   };
   const versions = (name: string) => made.filter((m) => m.name === name).length;
   const news = (list: readonly string[]) => {
@@ -712,6 +785,20 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   };
   /** R160: blocks that code refused before running count as a failed try (one concrete line per problem). */
   const blockFail = (problems: string) => {
+    // R301: nothing was built, so it is no try; only a long row of them counts, or it would never end.
+    const free = ++form <= MAX_FORM;
+    if (free) {
+      rounds.push({ name: 'model', changed: 'blocks (parts, holes, cuts)', verdict: 'error', result: problems.replace(/\s+/g, ' ').slice(0, 500) });
+      return {
+        text: [
+          '✕ The blocks were not run (nothing was built, this costs no try): code found these problems:',
+          problems,
+          'Fix those numbers and call make_3d_model again with the WHOLE parts / holes / cuts (all in mm).',
+          ...(form >= 3 && blender ? ['Or leave "parts" out and send a "script": its helpers (ball, limb, box, horn, blend) take a middle and a size, so these mistakes cannot happen there.'] : []),
+        ].join('\n'),
+        failed: true,
+      };
+    }
     fails++;
     if (made.length) failedAfter = true;
     rounds.push({ name: 'model', changed: 'blocks (parts, holes, cuts)', verdict: 'error', result: problems.replace(/\s+/g, ' ').slice(0, 500) });
@@ -741,9 +828,20 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
     same: () => same,
     open: () => open,
     broken: () => broken,
-    stand: () => (made.length && keptScript ? { ...made[made.length - 1], script: keptScript } : undefined),
+    stand: () => (made.length && (keptScript || freshStart) ? { ...made[made.length - 1], script: keptScript } : undefined),
     lastError: () => (rounds.at(-1)?.verdict === 'error' && !stopped ? rounds.at(-1)!.result : undefined),
-    faults: () => shapeFaults && { ...shapeFaults, more: o.keep ? !stopped : !spent && !stopped && !enough && fails < failLimit() && noGain < NO_GAIN_STOP && looks < MAX_FIGURE_LOOKS && !(started && Date.now() - started > FIGURE_MS) },
+    measures: () => blender && byNumber() && !stopped && !enough,
+    stale: () => {
+      crown();
+      const top = champ ?? (made.length ? { ...made[made.length - 1], score: 0, kind: 'faults' as const } : undefined);
+      return !o.keep && byNumber() && noGain >= STALE_BUILDS && top ? { name: top.name, version: top.version, builds: noGain, ...(worst && { part: worst.split(':')[0] }), why: worst || 'the measures did not get better' } : undefined;
+    },
+    fresh: () => freshStart,
+    champion: () => {
+      crown();
+      return champ && { name: champ.name, version: champ.version, score: scoreText(champ.kind, champ.score) };
+    },
+    faults: () => shapeFaults && { ...shapeFaults, more: goes() ? !stopped && !spent && !enough : !spent && !stopped && !enough && fails < failLimit() && noGain < NO_GAIN_STOP && looks < MAX_FIGURE_LOOKS && !(started && Date.now() - started > FIGURE_MS) },
     spent: () => spent,
     found: (list, whole, of) => {
       const last = made[made.length - 1] ?? of;
@@ -778,7 +876,12 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
                 type: 'object',
                 properties: {
                   name: { type: 'string' },
-                  shape: { type: 'string', enum: ['box', 'rounded_box', 'cylinder', 'cone', 'sphere', 'tube'] },
+                  shape: { type: 'string', enum: [...SHAPES, ...GROWN] },
+                  on: { type: 'string', description: 'horn, claw, spike, ear, tail, tooth, limb: the part it grows out of; then no x, y, z but "at" and "length"' },
+                  at: { type: 'array', items: { type: 'number' }, description: 'with on: the direction from the middle of that part, e.g. [0, -0.3, 1] = on top, a bit to the front' },
+                  length: { type: 'number', description: 'with on: mm from the skin to the tip' },
+                  base_diameter: { type: 'number' },
+                  bend: { type: 'number', description: 'degrees it curves' },
                   x: RANGE,
                   y: RANGE,
                   z: RANGE,
@@ -792,7 +895,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
                   slant: { type: 'object', properties: { axis: { type: 'string', enum: ['x', 'y', 'z'] }, deg: { type: 'number' } }, description: 'any other turn; never for leaning back' },
                   separate: { type: 'boolean', description: 'its own object (e.g. a lid)' },
                 },
-                required: ['name', 'shape', 'x', 'y', 'z'],
+                required: ['name', 'shape'],
               },
             },
             holes: {
@@ -947,6 +1050,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const filled = o.solid ? (blender ? (isHollow(script) ? script.replace(/\bhollow(?=\s*\()/g, 'keep_solid') : undefined) : withoutShell(script)) : undefined;
       if (filled) script = filled;
       ran = true;
+      form = 0;
       // R192: the user gave one overall size and nothing else ("120 mm high"): Blender scales a script's model to it exactly.
       const only = (o.measures ?? []).length === 1 ? o.measures![0] : undefined;
       const fit = only?.overall && !only.relative && !blocks && !o.marks && (only.kind === 'height' || only.kind === 'width' || only.kind === 'depth') ? { [only.kind]: only.mm } : undefined;
@@ -985,7 +1089,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         return { text: `NOT BUILT (this costs no try). The user asked for parts this script does not make:\n- ${lost.join('\n- ')}\nMake each as a part of its own and put it in the list of mascot(). Send the WHOLE script again. (Is it there under another name, or meant otherwise? Then send your script as it is.)`, failed: true };
       }
       // A figure that keeps being rebuilt: after this long the best version so far is the answer.
-      if (!o.keep && figure && made.length && started && Date.now() - started > FIGURE_MS) {
+      if (!goes() && figure && made.length && started && Date.now() - started > FIGURE_MS) {
         stopped = `Time is up (${Math.round(FIGURE_MS / 60_000)} minutes of building). Do not call make_3d_model again. ${stands()} Present that version, and say honestly in one or two sentences what is still off and that the user can ask for a next round.`;
         return { text: stopped, failed: true };
       }
@@ -1137,10 +1241,10 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         const res = compareOutline(maskFromHex(side.mask), pic, px.side as OutlineSide);
         if (res) outline.push(res);
       }
-      const timeUp = !o.keep && !!started && Date.now() - started > FIGURE_MS;
+      const timeUp = !goes() && !!started && Date.now() - started > FIGURE_MS;
       let faults: string[] | undefined;
       const lookLines: string[] = [];
-      if (figure && o.lookAt && (o.keep || (looks < MAX_FIGURE_LOOKS && noGain < NO_GAIN_STOP)) && !timeUp) {
+      if (figure && o.lookAt && (goes() || (looks < MAX_FIGURE_LOOKS && noGain < gainStop())) && !timeUp) {
         looks++;
         const want = (o.request?.() ?? '').replace(/\s+/g, ' ').trim().slice(0, 1200) || slug;
         const parts = seenParts(script);
@@ -1224,8 +1328,16 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const fewer = kind !== 'faults' && comparable && !!faults && best!.faults !== undefined && faults.length < best!.faults && score > best!.score - 0.02;
       const worse = comparable && !fewer && !codeBetter && (kind !== 'faults' ? score < best!.score - 0.005 : score < best!.score);
       const better = codeBetter || !best || !comparable || fewer || (kind !== 'faults' ? score > best.score + 0.005 : score > best.score);
-      const scoreText = (k: Score3d, v: number) => (k === 'target' ? `${(v * 100).toFixed(1)}% like the user's file` : k === 'iou' ? `outline overlap ${v.toFixed(3)}` : `${-v} fault${v === -1 ? '' : 's'} named`);
       const measured = kind ? `${scoreText(kind, score)}${best && best.kind === kind ? `, the best before was ${scoreText(kind, best.score)}` : ''}${lookLines.length ? `; seen: ${lookLines.join(' | ')}` : ''}${like?.faults.length ? `; against the file: ${like.faults.slice(0, 4).map((f) => f.text).join(' | ')}` : ''}` : '';
+      // R301: which parts are wrong in this build, the surest measure first: twice the same = another way for that part.
+      const wrongNow = [
+        ...(like?.faults ?? []).map((f) => ({ part: f.part, text: f.text })),
+        ...measured3d.map((f) => ({ part: f.part, text: f.text })),
+        ...loose.map((p) => ({ part: p.name, text: 'hangs loose in the air' })),
+        ...(faults ?? []).map((f) => ({ part: faultPart(f), text: f })),
+      ].filter((x) => x.part && x.part !== 'model' && !slug.split('-').includes(x.part));
+      const wayLines = figure || like ? await nextWay(wrongNow, script, better && comparable, signal) : [];
+      freshStart = false;
       if (figure && !o.marks && (closed ? !fixedOne && !!stood?.closed && measured3d.length > stood.measured : (stood?.closed ?? closedVersion(o.chat.id, slug, lastV?.version)))) {
         // R287: version 2 of a printable model was not closed any more, and still became the one on the card.
         noGain++;
@@ -1239,8 +1351,11 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
               ? `Not kept: code measures more faults than on ${slug} version ${keepV} (${measured3d.length} against ${stood!.measured}):\n${sure.map((f) => `- ${f}`).join('\n')}`
               : `Not kept: this version cannot be 3D printed, and code could not close it: ${openText}.`,
             `Nothing was saved. ${slug} version ${keepV}${closed ? '' : ' is closed and'} stands, and that is the card the user sees.`,
-            noGain >= NO_GAIN_STOP && !o.keep
-              ? `${NO_GAIN_STOP} rounds without improvement: STOP, do not call make_3d_model again; present version ${keepV} and say honestly what is still off.`
+            ...(noGain >= gainStop() ? [] : wayLines),
+            noGain >= STALE_BUILDS && o.keep
+              ? restart(slug)
+              : noGain >= gainStop() && !o.keep
+              ? `${gainStop()} rounds without improvement: STOP, do not call make_3d_model again; ${lastWords(keepV)}`
               : `Leave out or change only what broke it ("edit", change_of "${slug}"), or present version ${keepV}.`,
           ].join('\n'),
           failed: true,
@@ -1255,8 +1370,11 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
             ...(like ? targetLines(like, likeName) : []),
             ...outlineReport(outline),
             ...(lookLines.length ? [`Viewer: ${lookLines.join(' | ')}`] : []),
-            noGain >= NO_GAIN_STOP && !o.keep
-              ? `${NO_GAIN_STOP} rounds without improvement: STOP, do not call make_3d_model again; present version ${best!.version} and say honestly what is still off.`
+            ...(noGain >= gainStop() ? [] : wayLines),
+            noGain >= STALE_BUILDS && o.keep
+              ? restart(slug)
+              : noGain >= gainStop() && !o.keep
+              ? `${gainStop()} rounds without improvement: STOP, do not call make_3d_model again; ${lastWords(best!.version)}`
               : `Try another change to the worst part (send "edit" with only that part, change_of "${slug}"), or ${o.keep ? 'build that part in a different way' : `stop and present version ${best!.version}`}.`,
           ].join('\n'),
           failed: true,
@@ -1266,6 +1384,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         if (better) {
           noGain = 0;
           gains++;
+          // R301: a script that failed on the way here is no reason to stop something that gets better.
+          if (kind !== 'faults') fails = 0;
         } else noGain++;
       }
       const off = misses;
@@ -1330,7 +1450,9 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       // Just as many faults: the newest one is on the card, so the answer is about that one.
       const even = kind === 'faults' && best?.kind === 'faults' && score === best.score;
       if (figure && kind && (better || even)) best = { version, score, kind, ...(faults && { faults: faults.length }) };
-      if (figure && (faults || sure.length || shapeFaults?.list.some((f) => f.includes(BY_CODE))) && (better || even || !shapeFaults)) shapeFaults = sure.length || faults?.length ? { name: slug, version, list: [...sure, ...(faults ?? [])].slice(0, 8) } : undefined;
+      // R301: what differs from the user's own file is a fault that code measured.
+      const byFile = (like?.faults ?? []).slice(0, 5).map((f) => `${f.text} ${BY_CODE}`);
+      if (figure && (faults || byFile.length || sure.length || shapeFaults?.list.some((f) => f.includes(BY_CODE))) && (better || even || !shapeFaults)) shapeFaults = byFile.length || sure.length || faults?.length ? { name: slug, version, list: [...byFile, ...sure, ...(faults ?? [])].slice(0, 8) } : undefined;
       if (figure) {
         stood = { slug, version, closed, measured: measured3d.length };
         shownNow = r.shown ?? [];
@@ -1349,7 +1471,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       if (byWords && closed && !misses.length && (faults?.length || sure.length) && (versions(slug) >= MAX_FIGURE_VERSIONS || ((looksDone > 1 || versions(slug) > 1) && !freshFaults))) enough = { slug, why: freshFaults ? `${versions(slug)} versions made` : 'the same faults as before, nothing new' };
       let sizeNote = '';
       if (misses.length) {
-        if (o.keep || sizeFixes < MAX_SIZE_FIXES) {
+        if (goes() || sizeFixes < MAX_SIZE_FIXES) {
           sizeFixes++;
           sizeNote = `A size is off: fix it now with change_of "${slug}" and the whole ${blocks ? 'blocks' : 'script'} (sizes in mm${r.unit !== 'mm' ? '; this script uses ' + r.unit : ''}).`;
         } else sizeNote = 'Do not try the size again this turn: show the model and say honestly which size is off.';
@@ -1359,7 +1481,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       let lookNote = 'Nobody looked at the preview (no vision model here): do not say it was checked.';
       if (figure) {
         // R196: the figure's look happened above, per side.
-        const stop = o.keep ? '' : enough ? enough.why : noGain >= NO_GAIN_STOP ? `${NO_GAIN_STOP} rounds without improvement` : looks >= MAX_FIGURE_LOOKS ? `${MAX_FIGURE_LOOKS} looks used` : timeUp ? 'the time for this model is up' : '';
+        const stop = goes() ? '' : enough ? enough.why : noGain >= gainStop() ? `${gainStop()} rounds without improvement` : looks >= MAX_FIGURE_LOOKS ? `${MAX_FIGURE_LOOKS} looks used` : timeUp ? 'the time for this model is up' : '';
         if (lookLines.length) looked = lookLines.join(' | ').slice(0, 400);
         lookNote = lookLines.length
           ? `A vision model looked at ${refs.length ? "each side next to the user's picture of it" : 'the model from the front and at an angle'} and named these faults: ${lookLines.join(' | ')}.`
@@ -1441,7 +1563,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       let looseNote = '';
       if (loose.length) {
         const how = `Attach each one so it sinks into its neighbour (or, only if it really is an object of its own, ${blocks ? 'give that part "separate": true' : 'add a line "# separate: its_name" to the script'})`;
-        if (o.keep || floatFixes < MAX_FLOAT_FIXES) {
+        if (goes() || floatFixes < MAX_FLOAT_FIXES) {
           floatFixes++;
           looseNote = `NOT one piece: ${loose.length} piece${loose.length === 1 ? '' : 's'} hang${loose.length === 1 ? 's' : ''} loose in the air (measured by code):\n${looseLines.map((l) => `- ${l}`).join('\n')}\n${how}: fix it now with change_of "${slug}" and the whole ${blocks ? 'blocks' : 'script'}.`;
         } else looseNote = `Still not one piece: ${loose.map((p) => p.name).slice(0, 8).join(', ')} hang${loose.length === 1 ? 's' : ''} loose in the air. Do not try again this turn: show it and say this honestly.`;
@@ -1560,7 +1682,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...(r.rig?.length ? [`The Blender file has a skeleton of ${r.rig.length} bones (${r.rig.join(', ')}): the user can pose and animate it there (click the skeleton, Ctrl+Tab for Pose Mode, R to turn a bone), or ask you for another pose (bend lines).`] : []),
         ...(figure && r.profile ? [profileLine(r.profile)] : []),
         ...(lookNote ? [lookNote] : []),
-        ...(stopNote ? [stopNote] : []),
+        ...(stopNote ? [stopNote] : noGain >= STALE_BUILDS && o.keep ? [restart(slug)] : goes() ? wayLines : []),
       ].join('\n');
       return { text, event: { type: 'model3d', model: card } };
     },

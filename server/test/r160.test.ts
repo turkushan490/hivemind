@@ -233,7 +233,7 @@ describe('R160: messy arguments from weak models', () => {
   });
 
   it('never throws: a clear text for garbage', () => {
-    const bad: unknown[] = [null, 5, 'nonsense', '[{"name":', [1, 2], [{ name: 'a' }], [{ name: 'a', shape: 'blob', x: [0, 1], y: [0, 1], z: [0, 1] }], [{ name: 'a', shape: 'box', x: [1, 1], y: [0, 1], z: [0, 1] }], [{ name: 'a', shape: 'box', x: ['a', 'b'], y: [0, 1], z: [0, 1] }]];
+    const bad: unknown[] = [null, 5, 'nonsense', '[{"name":', [1, 2], [{ name: 'a' }], [{ name: 'a', shape: 'blob', x: [0, 1], y: [0, 1], z: [0, 1] }], [{ name: 'a', shape: 'box', x: [1, 1], y: [0, 0], z: [0, 0] }], [{ name: 'a', shape: 'box', x: ['a', 'b'], y: [0, 1], z: [0, 1] }]];
     const texts = bad.map((parts) => {
       const r = b3.blocksToScript({ parts }, { name: 'x' });
       expect(r.ok).toBe(false);
@@ -302,12 +302,12 @@ describe('R160: the tool with blocks', () => {
     expect(runs().at(-1)).toContain('_hook_arm = cyl(4, 50.2, segs=48)');
   });
 
-  it('problems are refused before running and count as a try; script and blocks together are refused', async () => {
+  it('problems are refused before running and cost no try (R301); script and blocks together are refused', async () => {
     const t = tool.model3dTool({ user: { id: 'n1' }, chat: chatOf() });
     const before = runs().length;
     const r = await t.run({ name: 'hook', parts: [HOOK.parts[0], { ...HOOK.parts[1], y: [-40, -12] }] }, sig());
     expect(r.failed).toBe(true);
-    expect(r.text).toContain('✕ The blocks were not run (try 1 of 5)');
+    expect(r.text).toContain('✕ The blocks were not run (nothing was built, this costs no try)');
     expect(r.text).toContain('- hook_arm floats: nearest part plate is 12 mm away in y');
     expect(runs().length).toBe(before);
     const both = await t.run({ name: 'hook', script: 'units("mm")\nx = box(1,1,1)', parts: HOOK.parts }, sig());

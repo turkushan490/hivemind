@@ -32,6 +32,21 @@ export function personBegins(): () => void {
   };
 }
 
+// R301: a 3D model that builds on by itself for an hour is a background job: another chat gets the GPU first.
+let aside = 0;
+/** This turn goes on by itself from here; call the returned function when it ends. */
+export function goesAside(): () => void {
+  aside++;
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    aside = Math.max(0, aside - 1);
+  };
+}
+/** Is there a person waiting for an answer, apart from the work that goes on by itself? */
+export const personWaits = () => running > aside;
+
 /** Is something being answered for a person right now? */
 export const personWorking = () => running > 0;
 /** Something is being answered, or was less than five minutes ago: no night work now. */
@@ -73,6 +88,7 @@ export function personStops(outer: AbortSignal): { signal: AbortSignal; yielded(
 /** Tests only. */
 export function resetPerson(ms = PERSON_QUIET_MS) {
   running = 0;
+  aside = 0;
   lastAt = Number.NEGATIVE_INFINITY;
   subs.clear();
   quietMs = ms;

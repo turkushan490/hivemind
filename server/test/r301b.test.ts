@@ -191,7 +191,7 @@ describe.runIf(process.env.REAL_BLENDER)('on real Blender', () => {
     if (!a.ok) throw new Error(a.error);
     expect(a.parts.every((p) => p.watertight)).toBe(true);
     const horn = a.parts.find((p) => p.name === 'horn')!;
-    expect(Math.hypot(...horn.size)).toBeGreaterThan(14);
+    expect(Math.hypot(...horn.size!)).toBeGreaterThan(14);
     const b = await runBlender({ script: 'm = open_file("a.glb")\nm = thicken(m, 1)\nm = flat_base(m, 1)', formats: ['stl'], preview: false, files: [{ name: 'a.glb', data: a.files.glb!, ext: 'glb' }] });
     if (!b.ok) throw new Error(b.error);
     expect(b.parts[0].watertight).toBe(true);

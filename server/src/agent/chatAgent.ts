@@ -91,6 +91,8 @@ import type { OutlineSide } from '../services/outline3d.js';
 import { blenderAvailable, FILE3D } from '../services/blender.js';
 import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, SHAPE_FAULTS, shapeLeft, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
 import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint, promisesPictures, refusalProblem, secondWish, turnNotePictures, verdictClash, withoutClaims } from './talkPictures.js';
+import { type Learned3d, lookUpQuery, staleOptions } from './goOn3d.js';
+import { goesAside, personWaits } from '../services/personFirst.js';
 import { KEEP_IDLE, KEEP_MS, KEEP_STEPS, keeps3d, LEARN_EVERY, nextRound3d, withoutLeft } from './keep3d.js';
 import { type Lesson3d, learnPrompt, LESSONS_FILE, lessonsNote, mergeLessons, pickLessons, readLearned, worthLearning } from './lessons3d.js';
 import { about3d, asksFile3d, asksOnly, astray3d, buildsApp, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
@@ -2939,6 +2941,9 @@ const busyChats = new Map<string, number>();
 /** R295: tools that use the chat's web browser: the page shows it live. */
 const WEB_TOOLS = new Set(['open_pages', 'use_page', 'page_screenshot']);
 
+/** R301: 3D models that go on by themselves, per chat: they let other chats go first (personFirst.ts). */
+const aside3d = new Map<string, () => void>();
+
 export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps): AsyncGenerator<ChatEvent> {
   const id = input.chat.id;
   busyChats.set(id, (busyChats.get(id) ?? 0) + 1);
@@ -2947,6 +2952,8 @@ export async function* chatAgentTurn(input: ChatTurnInput, deps: ChatAgentDeps):
   try {
     yield* closedTurn(input, deps);
   } finally {
+    aside3d.get(id)?.();
+    aside3d.delete(id);
     const left = (busyChats.get(id) ?? 1) - 1;
     if (left > 0) busyChats.set(id, left);
     else busyChats.delete(id);
@@ -3666,7 +3673,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const file3d = !input.job && turnHasFile3d({ text: workText, meta: input.message.meta }, input.history);
     // R207: the pick of the pictures lost the 3D tool, because "Use reference pictures 1, 3." does not say 3D.
     if (answer3d && plan.action !== 'answer') plan = { ...plan, action: 'answer', count: 1, why: 'an answer about the 3D model you asked for' };
-    const turn3d = !writes && !!deps.tools && (answer3d || wantsFiles || (file3d && !checkNums.length) || (!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
+    const stuck3d = !!stuckPick && stuckPick.do.includes('make_3d_model');
+    const turn3d = !writes && !!deps.tools && (answer3d || stuck3d || wantsFiles || (file3d && !checkNums.length) || (!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
     // "Create a 3D model of X" is no coding project: read as one it kept every tool, made a project and a to-do list for a
     // game page, and made its own pictures on the card its own model needed (48 minutes).
     const coding = codingAsk && !(turn3d && !namesProject(workText) && !buildsApp(workText));
@@ -6072,7 +6080,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R157: make_3d_model (and the Sculta reference in the system prompt) only in a turn about 3D: the words ask for a
     // 3D model / STL / 3D print…, or the chat has a model and this message changes it. Never when Sculta is not here.
-    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && (answer3d || wantsFiles || file3d || (!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
+    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && (answer3d || stuck3d || wantsFiles || file3d || (!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
     const card3d = with3d ? recentCard(input.history) ?? (wantsFiles ? oldCard : undefined) : undefined;
     // R158: the sizes the user asked for (this message and the earlier ones about the same model), read by code.
     const earlier3d = with3d ? sameObject(input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).map((m) => m.text ?? ''), marks ? '' : workText) : [];
@@ -6155,6 +6163,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     let autoScript3d = 0;
     let said3d = '';
     let withMesh3d = false;
+    const ways3d: Learned3d[] = [];
+    /** Names in the request (a character): never sent to a search engine. */
+    const names3d = () => [...workText.matchAll(/(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}]{2,}/gu)].map((m) => m[0]);
     const opened3d: Opened3d[] = [];
     let opened3dNote = '';
     if (with3d) {
@@ -6180,6 +6191,22 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const stl = 'opened' in r ? openedStl(r.opened) : undefined;
         return stl && { name, stl };
       };
+      // R301: once per part that stays wrong: a search and the first page that opens, as data for the next build.
+      const lookUp3d = async (part: string, sig: AbortSignal): Promise<string | undefined> => {
+        const query = lookUpQuery(part, [...t3d!.made().map((m) => m.name), ...names3d()]);
+        const search = toolByName.get('search_web') ?? toolBox.find((t) => t.def.function.name === 'search_web');
+        if (!query || !search) return undefined;
+        const time = AbortSignal.any([sig, AbortSignal.timeout(60_000)]);
+        const hits = await search.run({ query }, time);
+        if (hits.failed) return undefined;
+        const page = toolByName.get('fetch_page') ?? toolBox.find((t) => t.def.function.name === 'fetch_page');
+        for (const url of [...new Set(hits.text.match(/https?:\/\/[^\s)>\]"']+/g) ?? [])].slice(0, page ? 2 : 0)) {
+          const got = await page!.run({ url }, time).catch(() => undefined);
+          if (got && !got.failed && got.text.length > 300) return `${url}\n${got.text.slice(0, 2300)}`;
+          if (sig.aborted) break;
+        }
+        return hits.text.slice(0, 1500);
+      };
       const see3d = eyes3d
         ? async (images: (Buffer | Picture)[], question: string, sig: AbortSignal) => {
             let said = await look3d(images, question, sig);
@@ -6190,7 +6217,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             return said;
           }
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), onBuild: (e) => void bgEvents.push(e), ...(see3d && { lookAt: see3d }), request: () => workText, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), ...(file3d && !newObject3d(workText) || input.message.meta?.files?.some((f) => FILE3D.test(f.name)) ? { target: target3d } : {}), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }), held: () => held3d ?? (roles3d ? 'nothing' : undefined) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), onBuild: (e) => void bgEvents.push(e), ...(see3d && { lookAt: see3d }), request: () => workText, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), lookUp: lookUp3d, learned: (l) => void ways3d.push({ ...l, part: l.part.split('_').filter((w) => !names3d().some((n) => n.toLowerCase() === w)).join('_') || 'part' }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), ...(file3d && !newObject3d(workText) || input.message.meta?.files?.some((f) => FILE3D.test(f.name)) ? { target: target3d } : {}), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }), held: () => held3d ?? (roles3d ? 'nothing' : undefined) });
       // R301: a 3D file that came with this message is opened right away: its facts are in the request, its card in the chat.
       if (blenderAvailable() && !marks && droppedModels(chat.id).length) {
         const came = (input.message.meta?.files ?? []).filter((f) => FILE3D.test(f.name)).slice(0, 2);
@@ -6625,7 +6652,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         yield { type: 'ask', question: q, buttons: stuckButtons };
       };
       // R217: goes on until the 3D model is right; false once the check is happy, the time is up or the tool is broken.
-      const keep3d = () => wantsKeep3d && !!t3d && !!c3d && !t3d.broken() && !signal.aborted && !askedUser && !gateNow() && idle3d < KEEP_IDLE && Date.now() < keepUntil3d;
+      const goes3d = () => (wantsKeep3d || (!input.job && !marks && !!t3d?.measures() && !t3d.stale() && !t3d.spent()));
+      const keep3d = () => goes3d() && !!t3d && !!c3d && !t3d.broken() && !signal.aborted && !askedUser && !gateNow() && idle3d < KEEP_IDLE && Date.now() < keepUntil3d;
       /** The next round starts clean: the chat so far, then the script that stands, its faults and the last tries. */
       const round3d = async function* (why?: string): AsyncGenerator<ChatEvent> {
         const stand = t3d!.stand() ?? (old3d && { name: modelSlug(old3d.name), version: old3d.version, script: readText(old3d.script) });
@@ -6634,10 +6662,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         idle3d = made > lastMade3d ? 0 : idle3d + 1;
         lastMade3d = made;
         rounds3d++;
+        // From the second round on it is work that goes on by itself: any other chat goes first.
+        if (rounds3d > 1 && !aside3d.has(chat.id)) aside3d.set(chat.id, goesAside());
         if (t3d!.rounds().length - learned3d >= LEARN_EVERY) yield* learn3d();
         const faults = t3d!.faults()?.list ?? [];
-        yield { type: 'watch', level: 'info', note: `🔁 Round ${rounds3d}: ${stand.name} version ${stand.version} is not right yet${faults.length ? ` (${faults.length} thing${faults.length > 1 ? 's' : ''} left)` : ''} — going on, as you asked (Stop ends it)` };
-        convo = [...messages, { role: 'user', content: nextRound3d({ ...stand, round: rounds3d, faults, tries: t3d!.rounds(), ...(why && { why }) }) }];
+        yield { type: 'watch', level: 'info', note: `🔁 Round ${rounds3d}: ${stand.name} version ${stand.version} is not right yet${faults.length ? ` (${faults.length} thing${faults.length > 1 ? 's' : ''} left)` : ''} — ${t3d!.fresh() ? 'starting over from zero' : 'going on'}${wantsKeep3d ? ', as you asked' : ', it still gets better'} (Stop ends it)` };
+        convo = [...messages, { role: 'user', content: nextRound3d({ ...stand, round: rounds3d, faults, tries: t3d!.rounds(), asked: wantsKeep3d, ...(why && { why }) }) }];
         guard = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
         callLoops = new CallLoops();
         mistakes = new Mistakes();
@@ -6815,8 +6845,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           todoSig = sig;
           limit = Math.min(maxSteps, stepBudget(step, todo.open().length, maxSteps) + (stuckPick ? RECOVERY_EXTRA : 0));
         }
+        if (rounds3d > 1 && aside3d.has(chat.id) && personWaits()) {
+          yield { type: 'watch', level: 'info', note: 'Another chat is being answered: the 3D model waits and goes on after it' };
+          while (personWaits() && !signal.aborted) {
+            yield { type: 'status', text: 'The 3D model waits: another chat goes first…' };
+            await new Promise((res) => setTimeout(res, Math.min(deps.pollMs ?? 1000, 1000)));
+          }
+        }
         if (keep3d()) limit = KEEP_STEPS;
-        else if (wantsKeep3d && limit === KEEP_STEPS) limit = step + CALLS_PER_STEP;
+        else if (limit === KEEP_STEPS) limit = step + CALLS_PER_STEP;
         yield* drain();
         yield where('waiting', step);
         if (ctxWish) {
@@ -9372,6 +9409,21 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         askedUser = { question: wrote.question, buttons: await nameVagueModels(wrote.options) };
         yield { type: 'ask', question: '', buttons: askedUser.buttons };
       }
+    }
+    // R301: building stands still: the best version is shown, and the user chooses how it goes on.
+    const still3d = !signal.aborted && !input.job && !stuckButtons ? t3d?.stale() : undefined;
+    if (still3d) {
+      stuckPlan = { step: rounds3d, tried: (t3d?.rounds() ?? []).slice(-6).map((r) => `${r.verdict}: ${r.result.slice(0, 160)}`), cause: `${still3d.builds} builds of ${still3d.name} in a row were not better than version ${still3d.version}: ${still3d.why}`.slice(0, 300), options: staleOptions(still3d) };
+      stuckButtons = stuckPlan.options.map((o) => o.label);
+      yield { type: 'watch', level: 'info', note: `${still3d.builds} builds in a row measured no better than ${still3d.name} version ${still3d.version} (${still3d.why.slice(0, 160)}): it stops and asks how to go on` };
+      yield { type: 'ask', question: '', buttons: stuckButtons };
+    }
+    // R301: another way that measured better is kept, whatever the AI writes down itself.
+    if (ways3d.length && store3d && !signal.aborted) {
+      const fresh = ways3d.splice(0).map((w): Lesson3d => ({ for: 'figure', text: `A ${w.part.replace(/_/g, ' ')} that stays wrong after two builds: ${w.way}`, good: 1, bad: 0 }));
+      const now = mergeLessons(store3d.own(ownerId, lock), { fresh, held: [], wrong: [] });
+      store3d.save(ownerId, lock, now.list);
+      for (const l of now.added) yield { type: 'tool', name: `Saved to memory: 3D lesson — ${l.text.length > 110 ? `${l.text.slice(0, 109)}…` : l.text}`, status: 'done', detail: LESSONS_FILE, link: `/?tab=memory&chatmem=${lock}&fact=${LESSONS_FILE}` };
     }
     yield* learn3d();
     yield {

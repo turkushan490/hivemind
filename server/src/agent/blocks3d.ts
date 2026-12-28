@@ -10,9 +10,13 @@ import type { Measure } from './measurements.js';
 import { sizeTolerance } from './measurements.js';
 
 export type Axis = 'x' | 'y' | 'z';
-export type Shape = 'box' | 'rounded_box' | 'cylinder' | 'cone' | 'sphere' | 'tube';
+/** R301: what grows out of a body, made by the ready helpers of the Blender kit (horn(…), tail(…)). */
+export type Grown = 'limb' | 'horn' | 'claw' | 'spike' | 'ear' | 'tail' | 'tooth';
+export type Shape = 'box' | 'rounded_box' | 'cylinder' | 'cone' | 'sphere' | 'tube' | Grown;
 export type Range = [number, number];
 export const SHAPES: readonly Shape[] = ['box', 'rounded_box', 'cylinder', 'cone', 'sphere', 'tube'];
+export const GROWN: readonly Grown[] = ['limb', 'horn', 'claw', 'spike', 'ear', 'tail', 'tooth'];
+const isGrown = (s: Shape): s is Grown => (GROWN as readonly Shape[]).includes(s);
 const AXES: readonly Axis[] = ['x', 'y', 'z'];
 
 export interface BlockPart {
@@ -32,6 +36,13 @@ export interface BlockPart {
   /** cone: the diameter at its tip (0 = a point), and which end of its axis range the tip is at (default end). */
   tip_diameter?: number;
   tip?: 'start' | 'end';
+  /** R301, grown shapes: degrees it bends; the part it grows out of, where on it (a direction like [0, 0, 1] or a place in mm) and how long. */
+  bend?: number;
+  base_diameter?: number;
+  on?: string;
+  at?: [number, number, number];
+  toward?: [number, number, number];
+  length?: number;
   /** 0..1 each. */
   color?: [number, number, number];
   /** A slant in degrees about one axis (turned about its own middle). */
@@ -96,7 +107,7 @@ const parseJson = (s: string): unknown => {
   }
 };
 
-type RangeRead = { range: Range; note?: string } | { error: string };
+type RangeRead = { range: Range; note?: string } | { error: string; /** R301: start and end are this same number. */ flat?: number };
 
 /**
  * A [start, end] range from what a weak model sends: [0, 80], ["0", "80 mm"], {min, max} / {start, end} / {from, to},
@@ -129,7 +140,7 @@ export function toRange(v: unknown, what: string): RangeRead {
       const a = toMm(x[0]);
       const b = toMm(x[1]);
       if (a === undefined || b === undefined) return { error: `${what} must be two numbers [start, end] in mm, got ${JSON.stringify(v).slice(0, 60)}` };
-      if (a === b) return { error: `${what} starts and ends at ${fmt(a)}: give it a size, [start, end] with start < end` };
+      if (a === b) return { flat: a, error: `${what} starts and ends at ${fmt(a)}: give it a size, [start, end] with start < end` };
       return { range: a < b ? [a, b] : [b, a] };
     }
   }
@@ -138,6 +149,7 @@ export function toRange(v: unknown, what: string): RangeRead {
     const h = Math.abs(one) / 2;
     return { range: [-h, h], note: `${what} was one number (${fmt(one)}): taken as a size centred at 0, [${fmt(-h)}, ${fmt(h)}]` };
   }
+  if (one === 0) return { flat: 0, error: `${what} is 0: give it a size, [start, end] in mm with start < end` };
   if (v === undefined || v === null || v === '') return { error: `${what} is missing: give [start, end] in mm` };
   return { error: `${what} must be [start, end] in mm, got ${JSON.stringify(v).slice(0, 60)}` };
 }
@@ -149,11 +161,27 @@ const SHAPE_ALIAS: Record<string, Shape> = {
   cone: 'cone', taper: 'cone', tapered: 'cone', frustum: 'cone',
   sphere: 'sphere', ball: 'sphere', ellipsoid: 'sphere', globe: 'sphere',
   tube: 'tube', pipe: 'tube', ring: 'tube', hollow_cylinder: 'tube', sleeve: 'tube', bushing: 'tube',
+  limb: 'limb', arm: 'limb', leg: 'limb', finger: 'limb', neck: 'limb', capsule: 'limb', bent_limb: 'limb', curve: 'limb', tapered_cylinder: 'limb', branch: 'limb',
+  horn: 'horn', antler: 'horn', tusk: 'horn', claw: 'claw', talon: 'claw', nail: 'claw', spike: 'spike', thorn: 'spike', spine: 'spike', ear: 'ear', tail: 'tail', tentacle: 'tail', tooth: 'tooth', teeth: 'tooth', fang: 'tooth',
 };
 const shapeOf = (v: unknown): Shape | 'hole' | undefined => {
   const s = String(v ?? '').toLowerCase().trim().replace(/[\s-]+/g, '_');
   if (/^(?:hole|bore|drill|drill_hole)$/.test(s)) return 'hole';
   return SHAPE_ALIAS[s] ?? SHAPE_ALIAS[s.replace(/s$/, '')];
+};
+/** R301: an unknown shape on a part called "left_horn_tip": its name says what it is. */
+const shapeByName = (name: string): Grown | undefined => {
+  for (const w of name.split('_')) {
+    const s = shapeOf(w);
+    if (s && s !== 'hole' && isGrown(s)) return s;
+  }
+  return undefined;
+};
+const vecOf = (v: unknown): [number, number, number] | undefined => {
+  const x = typeof v === 'string' ? parseJson(v.trim().replace(/^\(/, '[').replace(/\)$/, ']')) : v;
+  if (!Array.isArray(x) || x.length < 3) return undefined;
+  const n = x.slice(0, 3).map((e) => toMm(e));
+  return n.every((e) => e !== undefined) && n.some((e) => e !== 0) ? (n as [number, number, number]) : undefined;
 };
 
 const axisOf = (v: unknown): Axis | undefined => {
@@ -248,7 +276,7 @@ export function hasBlocks(a: Record<string, unknown>): boolean {
   return given(a.parts) || given(a.holes) || given(a.cuts) || given(a.blocks);
 }
 
-type PartRead = { part: BlockPart; asCut?: boolean } | { error: string };
+type PartRead = { part: BlockPart; asCut?: boolean; /** R301: sides whose start and end are the same; no ranges at all (it stands "on" a part). */ flat?: Axis[]; placeless?: boolean } | { error: string };
 
 function readPart(raw: unknown, i: number, kind: 'part' | 'cut', notes: string[]): PartRead {
   const label = `${kind} ${i + 1}`;
@@ -257,8 +285,13 @@ function readPart(raw: unknown, i: number, kind: 'part' | 'cut', notes: string[]
   const name = identOf(o.name ?? o.id ?? o.label, `${kind}_${i + 1}`);
   const who = `${kind} ${name}`;
   const shapeRaw = o.shape ?? o.type ?? o.kind ?? 'box';
-  const shape = shapeOf(shapeRaw);
-  if (!shape) return { error: `${who}: shape "${String(shapeRaw).slice(0, 30)}" is not known; use one of ${SHAPES.join(', ')}` };
+  const shape = shapeOf(shapeRaw) ?? (kind === 'part' ? shapeByName(name) : undefined);
+  if (!shape) return { error: `${who}: shape "${String(shapeRaw).slice(0, 30)}" is not known; use one of ${SHAPES.join(', ')}, ${GROWN.join(', ')}` };
+  if (!shapeOf(shapeRaw)) notes.push(`${who}: shape "${String(shapeRaw).slice(0, 30)}" is not known, made as a ${shape}`);
+  const grown = shape !== 'hole' && isGrown(shape);
+  const on = grown && typeof o.on === 'string' && o.on.trim() ? identOf(o.on, '') : '';
+  const flat: Axis[] = [];
+  let missing = 0;
   // x/y/z from ranges, or from a size + a centre ("size":[30,5,80], "center":[0,2.5,40]).
   const size = Array.isArray(o.size) ? o.size : Array.isArray(o.dimensions) ? o.dimensions : undefined;
   const at = Array.isArray(o.center) ? o.center : Array.isArray(o.centre) ? o.centre : Array.isArray(o.position) ? o.position : Array.isArray(o.at) ? o.at : undefined;
@@ -271,7 +304,20 @@ function readPart(raw: unknown, i: number, kind: 'part' | 'cut', notes: string[]
       if (s !== undefined && c !== undefined) v = [c - Math.abs(s) / 2, c + Math.abs(s) / 2];
     }
     const r = toRange(v, `${who} ${ax}`);
-    if ('error' in r) return { error: r.error };
+    if ('error' in r) {
+      // R301: [c, c] means "centre c": its size comes from the sides that are known (settle).
+      if (r.flat !== undefined && kind === 'part') {
+        flat.push(ax);
+        ranges[ax] = [r.flat, r.flat];
+        continue;
+      }
+      if (on && v === undefined) {
+        missing++;
+        ranges[ax] = [0, 0];
+        continue;
+      }
+      return { error: r.error };
+    }
     if (r.note) notes.push(r.note);
     ranges[ax] = r.range;
   }
@@ -282,6 +328,28 @@ function readPart(raw: unknown, i: number, kind: 'part' | 'cut', notes: string[]
     const sz = AXES.map((a) => part[a][1] - part[a][0]);
     const guess = AXES.map((a, n) => ({ a, d: Math.abs(sz[(n + 1) % 3] - sz[(n + 2) % 3]) / Math.max(sz[(n + 1) % 3], sz[(n + 2) % 3]) })).sort((p, q) => p.d - q.d)[0].a;
     part.axis = given ?? guess;
+  }
+  if (isGrown(part.shape)) {
+    // Its length runs along the longest side, and code says at which end the tip is (settle).
+    part.axis = axisOf(o.axis ?? o.direction ?? o.along);
+    const num = (...v: unknown[]) => v.map(toMm).find((x) => x !== undefined && x > 0);
+    const base = num(o.base_diameter, o.base, o.thickness, o.diameter);
+    const tip = toMm(o.tip_diameter ?? o.end_diameter ?? (Number.isFinite(Number(o.tip)) ? o.tip : undefined));
+    const length = num(o.length);
+    const bend = Number(o.bend ?? o.curve ?? o.curl);
+    if (base) part.base_diameter = base;
+    if (tip !== undefined && tip >= 0) part.tip_diameter = tip;
+    if (length) part.length = length;
+    if (Number.isFinite(bend) && bend !== 0) part.bend = Math.max(-300, Math.min(300, bend));
+    if (/^(?:start|bottom|begin|low|down)$/i.test(String(o.tip ?? ''))) part.tip = 'start';
+    if (/^(?:end|top|high|up)$/i.test(String(o.tip ?? ''))) part.tip = 'end';
+    if (on) {
+      part.on = on;
+      const at = vecOf(o.at) ?? vecOf(o.position) ?? vecOf(o.center);
+      if (at) part.at = at;
+    }
+    const toward = vecOf(o.toward);
+    if (toward) part.toward = toward;
   }
   if (part.shape === 'tube') {
     const w = toMm(o.wall ?? o.thickness ?? o.wall_thickness);
@@ -326,7 +394,83 @@ function readPart(raw: unknown, i: number, kind: 'part' | 'cut', notes: string[]
   }
   if (kind === 'part' && (o.separate === true || o.separate === 'true' || o.loose === true)) part.separate = true;
   const asCut = kind === 'part' && (shape === 'hole' || o.cut === true || o.subtract === true || o.remove === true || o.negative === true);
-  return { part, ...(asCut && { asCut }) };
+  if (asCut && flat.length) return { error: `${who} ${flat[0]} starts and ends at ${fmt(part[flat[0]][0])}: give it a size, [start, end] with start < end` };
+  return { part, ...(asCut && { asCut }), ...(flat.length && { flat }), ...(missing === 3 && { placeless: true }) };
+}
+
+/** Where a grown shape points when nothing else says so: [direction, does "on" decide it]. */
+const GROWS: Record<Grown, [number, number, number]> = { limb: [0, 0, -1], horn: [0, 0, 1], claw: [0, -1, 0], spike: [0, 0, 1], ear: [0, 0, 1], tail: [0, 1, 0], tooth: [0, 0, -1] };
+
+/**
+ * R301: what is clear is repaired, not sent back (5 tries went on "x starts and ends at 0"): [c, c] is a centre, its size
+ * comes from the other sides of the part, or from the parts next to it; a horn "on" the head gets its place from the head.
+ */
+function settle(read: { part: BlockPart; flat?: Axis[]; placeless?: boolean }[], notes: string[], errors: string[]): void {
+  const whole = read.filter((r) => !r.flat && !r.placeless).map((r) => r.part);
+  for (const r of read.filter((x) => x.flat)) {
+    const { part: p } = r;
+    const flat = r.flat!;
+    const known = AXES.filter((a) => !flat.includes(a)).map((a) => sizeOf(p, a));
+    const boxed = p.shape === 'box' || p.shape === 'rounded_box';
+    const away = (q: BlockPart) => Math.hypot(...AXES.map((a) => Math.max(0, gapOn(p, q, a))));
+    const near3 = [...whole].filter((q) => q !== p).sort((a, b) => away(a) - away(b));
+    let size: number | undefined;
+    if (known.length && boxed) {
+      // A flat plate: as thick as the thinnest side of the nearest box, never thicker than a quarter of itself.
+      const next = near3.find((q) => q.shape === 'box' || q.shape === 'rounded_box');
+      size = Math.max(1, Math.min(next ? Math.min(...AXES.map((a) => sizeOf(next, a))) : Infinity, Math.min(...known) / (known.length > 1 ? 10 : 4)));
+    } else if (known.length === 2) size = Math.min(...known);
+    else if (known.length === 1) size = known[0] / 4;
+    else if (near3[0]) size = Math.max(...AXES.map((a) => sizeOf(near3[0], a))) * 0.3;
+    if (!size || size <= 0) {
+      errors.push(`part ${p.name} ${flat[0]} starts and ends at ${fmt(p[flat[0]][0])}: give it a size, [start, end] with start < end`);
+      continue;
+    }
+    size = r3(size);
+    for (const a of flat) p[a] = [r3(p[a][0] - size / 2), r3(p[a][0] + size / 2)];
+    notes.push(`part ${p.name}: ${flat.join(' and ')} had the same start and end, taken as its middle with a size of ${fmt(size)} mm (give [start, end] for another size)`);
+  }
+  const all = read.map((r) => r.part);
+  const big = [...all].filter((p) => !read.find((r) => r.part === p)?.placeless).sort((p, q) => vol(q) - vol(p))[0];
+  for (const { part: p, placeless } of read) {
+    if (!isGrown(p.shape)) continue;
+    let host = p.on ? (all.find((q) => q !== p && q.name === p.on) ?? all.find((q) => q !== p && !q.on && (q.name.includes(p.on!) || p.on!.includes(q.name)))) : undefined;
+    // Never round in a circle: a on b on a.
+    for (let q = host, n = 0; q && n <= all.length; q = q.on ? all.find((x) => x.name === q!.on) : undefined, n++) if (q === p || n === all.length) host = undefined;
+    if (p.on && !host) {
+      if (placeless) {
+        errors.push(`part ${p.name}: there is no part "${p.on}" to stand on. The parts are: ${all.filter((q) => q !== p).map((q) => q.name).join(', ') || 'none'}`);
+        continue;
+      }
+      notes.push(`part ${p.name}: there is no part "${p.on}", so it stands at its own x, y, z`);
+      delete p.on;
+    }
+    if (host) p.on = host.name;
+    if (placeless && host) {
+      const c = AXES.map((a) => mid(host![a]));
+      const half = AXES.map((a) => sizeOf(host!, a) / 2);
+      const len = p.length ?? r3(Math.max(...half) * 0.8);
+      p.length = len;
+      const at = p.at ?? GROWS[p.shape];
+      p.at = at as [number, number, number];
+      const place = Math.max(...at.map(Math.abs)) > 2;
+      const d = place ? at.map((v, i) => v - c[i]) : [...at];
+      const long = Math.hypot(...d) || 1;
+      const n = d.map((v) => v / long);
+      const out = Math.min(...n.map((v, i) => (Math.abs(v) < 1e-6 ? Infinity : half[i] / Math.abs(v))));
+      const from = place ? at : c.map((v, i) => v + n[i] * out * 0.85);
+      const way = p.toward ? p.toward.map((v) => v / Math.hypot(...p.toward!)) : p.shape === 'tooth' ? GROWS.tooth : n;
+      const thick = (p.base_diameter ?? len * 0.3) / 2;
+      AXES.forEach((a, i) => (p[a] = [r3(Math.min(from[i], from[i] + way[i] * len) - thick * (1 - Math.abs(way[i]))), r3(Math.max(from[i], from[i] + way[i] * len) + thick * (1 - Math.abs(way[i])))]));
+    }
+    p.axis ??= [...AXES].sort((a, b) => sizeOf(p, b) - sizeOf(p, a))[0];
+    if (!p.tip) {
+      // Up for a horn or an ear, down for a claw, a tooth or a leg, and away from the body to the sides.
+      const down = p.shape === 'claw' || p.shape === 'tooth' || p.shape === 'limb';
+      const start = p.axis === 'z' ? down : big && big !== p ? mid(p[p.axis]) < mid(big[p.axis]) : false;
+      if (start) p.tip = 'start';
+    }
+  }
 }
 
 function readHole(raw: unknown, i: number, notes: string[]): { hole: BlockHole } | { error: string } {
@@ -412,11 +556,14 @@ export function readBlocks(a: Record<string, unknown>): BlocksRead {
   const parts: BlockPart[] = [];
   const cuts: BlockPart[] = [];
   const holes: BlockHole[] = [];
+  const readParts: { part: BlockPart; flat?: Axis[]; placeless?: boolean }[] = [];
   lists.parts.forEach((p, i) => {
     const r = readPart(p, i, 'part', notes);
-    if ('error' in r) errors.push(r.error);
-    else (r.asCut ? cuts : parts).push(r.part);
+    if ('error' in r) return void errors.push(r.error);
+    (r.asCut ? cuts : parts).push(r.part);
+    if (!r.asCut) readParts.push(r);
   });
+  if (!errors.length) settle(readParts, notes, errors);
   lists.cuts.forEach((p, i) => {
     const r = readPart(p, i, 'cut', notes);
     if ('error' in r) errors.push(r.error);
@@ -517,9 +664,14 @@ export function expandMirror(b: Blocks): Blocks {
   const flip = (p: BlockPart, _: number, all: BlockPart[]): BlockPart[] => {
     if (Math.abs(p[ax][0] + p[ax][1]) < 0.01 || there(p, all)) return [];
     const q: BlockPart = { ...p, name: `${p.name}_mirror`, [ax]: mirrorRange(p[ax]) };
-    if (p.shape === 'cone' && p.axis === ax) q.tip = p.tip === 'start' ? 'end' : 'start';
+    if ((p.shape === 'cone' || isGrown(p.shape)) && p.axis === ax) q.tip = p.tip === 'start' ? 'end' : 'start';
     if (p.slant && p.slant.axis !== ax) q.slant = { axis: p.slant.axis, deg: -p.slant.deg };
     if (p.lean_back && ax !== 'x') q.lean_back = -p.lean_back;
+    const turned = (v: [number, number, number]) => v.map((n, i) => (AXES[i] === ax ? -n : n)) as [number, number, number];
+    if (p.at) q.at = turned(p.at);
+    if (p.toward) q.toward = turned(p.toward);
+    // What grows on a part that is copied too grows on the copy.
+    if (p.on && all.some((h) => h.name === p.on && Math.abs(h[ax][0] + h[ax][1]) >= 0.01 && !there(h, all))) q.on = `${p.on}_mirror`;
     return [q];
   };
   return {
@@ -687,7 +839,7 @@ export function blockProblems(b: Blocks, measures: readonly Measure[] = []): str
   // 2. Parts that touch nothing: every group of joined parts must hold the biggest group or a separate part.
   const parent = parts.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-  for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) if (AXES.every((a) => gapOn(parts[i], parts[j], a) <= TOUCH_GAP)) parent[find(i)] = find(j);
+  for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) if ((parts[i].on === parts[j].name || parts[j].on === parts[i].name || AXES.every((a) => gapOn(parts[i], parts[j], a) <= TOUCH_GAP))) parent[find(i)] = find(j);
   const groups = new Map<number, number[]>();
   parts.forEach((_, i) => groups.set(find(i), [...(groups.get(find(i)) ?? []), i]));
   const plain = [...groups.values()].filter((g) => !g.some((i) => parts[i].separate));
@@ -733,7 +885,7 @@ export function blockProblems(b: Blocks, measures: readonly Measure[] = []): str
   // 3. A part wholly inside another box does nothing.
   for (const p of parts)
     for (const q of parts) {
-      if (p === q || !!p.separate !== !!q.separate || (q.shape !== 'box' && q.shape !== 'rounded_box')) continue;
+      if (p === q || p.on || !!p.separate !== !!q.separate || (q.shape !== 'box' && q.shape !== 'rounded_box')) continue;
       const same = AXES.every((a) => near(p[a][0], q[a][0]) && near(p[a][1], q[a][1]));
       if (AXES.every((a) => p[a][0] >= q[a][0] - 0.01 && p[a][1] <= q[a][1] + 0.01) && !(same && parts.indexOf(p) < parts.indexOf(q))) {
         out.push(`${p.name} is wholly inside ${q.name}: it adds nothing. Move it to where it shows, or leave it out.`);
@@ -796,7 +948,7 @@ function shapeExpr(p: BlockPart): string {
     const wall = Math.max(0.2, Math.min(p.wall ?? Math.max(1, d * 0.1), d / 2 - 0.2));
     return `pipe(${fmt(d / 2)}, ${fmt(d / 2 - wall)}, ${fmt(len)})${TURN[axis].end}${stretch}`;
   }
-  const tip = Math.min(d / 2, Math.max(0.05, (p.tip_diameter ?? 0) / 2));
+  const tip = Math.min(d / 2, Math.max(0.05, (p.tip_diameter ?? (p.shape === 'limb' ? d * 0.75 : 0)) / 2));
   return `cone(${fmt(d / 2)}, ${fmt(tip)}, ${fmt(len)}, segs=48)${TURN[axis][p.tip ?? 'end']}${stretch}`;
 }
 
@@ -894,7 +1046,29 @@ export function blocksBlender(b: Blocks, name: string): string {
     if (p.shape === 'box') e = `box(${q}, ${r(p.x)}, ${r(p.y)}, ${r(p.z)}${colour})`;
     else if (p.shape === 'rounded_box') e = `box(${q}, ${r(p.x)}, ${r(p.y)}, ${r(p.z)}${colour}, radius=${fmt(p.radius ?? 2)})`;
     else if (p.shape === 'sphere') e = `ball(${q}, ${at({ x: mid(p.x), y: mid(p.y), z: mid(p.z) })}, (${size})${colour})`;
-    else {
+    else if (isGrown(p.shape)) {
+      const axis = p.axis ?? 'z';
+      const cross = AXES.filter((a) => a !== axis).map((a) => sizeOf(p, a));
+      const base = p.base_diameter ?? (p.on && p.length ? undefined : Math.min(...cross));
+      const [from, to] = p.tip === 'start' ? [1, 0] : [0, 1];
+      const foot = { x: mid(p.x), y: mid(p.y), z: mid(p.z), [axis]: p[axis][from] } as Record<Axis, number>;
+      const dir = AXES.map((a) => (a === axis ? (p.tip === 'start' ? -1 : 1) : 0));
+      const len = p.length ?? sizeOf(p, axis);
+      if (p.shape === 'limb' && !p.bend && !p.on) {
+        const b = base ?? len * 0.25;
+        return `limb(${q}, [${at(foot)}, ${at({ ...foot, [axis]: p[axis][to] } as Record<Axis, number>)}], radii=[${fmt(b / 2)}, ${fmt((p.tip_diameter ?? b * 0.75) / 2)}]${colour})`;
+      }
+      const more = [
+        base !== undefined && `base=${fmt(base)}`,
+        (p.tip_diameter ?? (p.shape === 'limb' && base !== undefined ? base * 0.75 : undefined)) !== undefined && `tip=${fmt(p.tip_diameter ?? base! * 0.75)}`,
+        p.bend !== undefined ? `bend=${fmt(p.bend)}` : p.shape === 'limb' && 'bend=0',
+        p.on && `on=${`p_${p.on}`}`,
+        // Without "at" on a part the place is its foot; on a skin the shape grows straight out, unless told where to.
+        p.toward ? `toward=(${p.toward.map(fmt).join(', ')})` : !(p.on && p.at) && `toward=(${dir.join(', ')})`,
+      ].filter(Boolean);
+      // A limb that bends is a tail with a thick end.
+      e = `${p.shape === 'limb' ? 'tail' : p.shape}(${q}, ${p.at ? `(${p.at.map(fmt).join(', ')})` : at(foot)}, ${fmt(len)}, ${more.join(', ')}${colour})`;
+    } else {
       const axis = p.axis ?? 'z';
       const [u, v] = AXES.filter((a) => a !== axis);
       const d = sizeOf(p, u);
@@ -912,7 +1086,9 @@ export function blocksBlender(b: Blocks, name: string): string {
   const L = [`# ${main}: made from blocks by HiveMind. 1 = 1 mm, x = left-right, y = front(-)/back(+), z = up. About ${fmt(sizeOf(box, 'x'))} x ${fmt(sizeOf(box, 'y'))} x ${fmt(sizeOf(box, 'z'))} mm.`];
   // Every block is a variable p_<name>; a cutter is made once per object it goes through (a cut uses it up).
   const v = (n: string) => `p_${n}`;
-  for (const p of b.parts) L.push(`${v(p.name)} = ${shape(p, JSON.stringify(p.name))}`);
+  // R301: what grows on a part comes after that part.
+  const deep = (p: BlockPart): number => (p.on ? 1 + deep(b.parts.find((q) => q.name === p.on) ?? ({} as BlockPart)) : 0);
+  for (const p of [...b.parts].sort((x, y) => deep(x) - deep(y))) L.push(`${v(p.name)} = ${shape(p, JSON.stringify(p.name))}`);
   const joined = b.parts.filter((p) => !p.separate);
   const objects = [...(joined.length ? [{ ident: 'model', parts: joined }] : []), ...separateObjects(b.parts).map((g) => ({ ident: v(g[0].name), parts: g }))];
   if (joined.length) L.push(`model = join(${JSON.stringify(main)}, ${joined.map((p) => v(p.name)).join(', ')})`);
@@ -942,6 +1118,12 @@ export function blocksJson(b: Blocks): string {
     ...(p.radius !== undefined && { radius: r3(p.radius) }),
     ...(p.tip_diameter !== undefined && { tip_diameter: r3(p.tip_diameter) }),
     ...(p.tip === 'start' && { tip: 'start' }),
+    ...(p.base_diameter !== undefined && { base_diameter: r3(p.base_diameter) }),
+    ...(p.bend !== undefined && { bend: r3(p.bend) }),
+    ...(p.on && { on: p.on }),
+    ...(p.at && { at: p.at.map(r3) }),
+    ...(p.toward && { toward: p.toward.map(r3) }),
+    ...(p.length !== undefined && { length: r3(p.length) }),
     ...(p.color && { color: p.color }),
     ...(p.slant && { slant: p.slant }),
     ...(p.lean_back && { lean_back: r3(p.lean_back) }),
@@ -1049,7 +1231,7 @@ Example, a stand for a tablet of 170 wide, 9 thick, 240 high: a base, a lip in f
 /** R160: the block way, first and recommended (the direction text and examples of the prototype). */
 export const BLOCKS_GUIDE = `3D MODELS (tool make_3d_model). BEST WAY: give "parts" (and "holes", "cuts") instead of a script; code writes the script. Numbers in mm (8 cm = 80).
 Directions: x = left (-) to right (+), 0 is the middle. y = front (-) to back (+): what sticks out towards the viewer has negative y. z = down to up, the lowest point is 0.
-parts: {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]}; the shape fills that space. Shapes: box, rounded_box (radius), cylinder, cone (tip_diameter), tube (a ROUND pipe, wall), sphere; a box or rounded_box with "wall" is hollow and open at the top, and "lid" (its thickness) adds a loose lid that fits; cylinder/cone/tube get "axis" = the direction of their length. Optional: "color", "lean_back": degrees (top to the back), "slant":{"axis","deg"}, "separate":true (its own object, e.g. a lid). Parts that belong together must touch or overlap.
+parts: {"name","shape","x":[start,end],"y":[start,end],"z":[start,end]}; the shape fills that space. Shapes: box, rounded_box (radius), cylinder, cone (tip_diameter), tube (a ROUND pipe, wall), sphere, horn, claw, spike, ear, tail, tooth, limb; a box or rounded_box with "wall" is hollow and open at the top, and "lid" (its thickness) adds a loose lid that fits; cylinder/cone/tube get "axis" = the direction of their length. Optional: "color", "lean_back": degrees (top to the back), "slant":{"axis","deg"}, "separate":true (its own object, e.g. a lid). Parts that belong together must touch or overlap.
 holes: {"axis","x","y","z","diameter"}: a round hole right through along axis (y = front to back, z = top to bottom, x = left to right) at that middle point; "depth" makes it blind; "countersink" = its top diameter. cuts: like parts, removed. "mirror":"x" copies all to the other side.
 A picture from an angle makes front parts look shifted to the left or right: give x around 0 (like [-8, 8]) unless clearly off to one side. The user's sizes are for the whole object. Work out every part first, also small ones, then check each sits where the picture shows it.
 Example, an upright board 60 wide, 4 thick, 90 high with a shelf 40 deep in front and two screw holes:

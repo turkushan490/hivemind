@@ -209,12 +209,17 @@ describe('make_3d_model works in stages on a figure', () => {
     expect(log().job.script).toBe('body = ball("body", (0,0,42), 40, "green")\ndragon = blend("dragon", body)');
   });
 
-  it('after two rounds without improvement it says to stop and present the best version', async () => {
+  // R301: measured against the user's picture it goes on longer: 6 builds without a better number, then it asks.
+  it('after six rounds without improvement it says to stop and present the best version', async () => {
     const t = tool.model3dTool({ user: { id: 'm1' }, chat: chat('fig2'), photo: { data: Buffer.from('p'), ext: 'png' }, lookAt: async () => 'yes' });
     await t.run({ name: 'cat', script: 'cat = ball("cat", (0,0,40), 40)' }, signal);
-    await t.run({ name: 'cat', change_of: 'cat', script: '# WIDE 1\ncat = ball("cat", (0,0,40), 80)' }, signal);
-    const two = await t.run({ name: 'cat', change_of: 'cat', script: '# WIDE 2\ncat = ball("cat", (0,0,40), 85)' }, signal);
-    expect(two.text).toMatch(/2 rounds without improvement: STOP.*present version 1/);
+    let last = { text: '' };
+    for (let i = 1; i <= 6; i++) {
+      expect(last.text).not.toContain('STOP');
+      last = await t.run({ name: 'cat', change_of: 'cat', script: `# WIDE ${i}\ncat = ball("cat", (0,0,40), ${80 + i})` }, signal);
+    }
+    expect(last.text).toMatch(/6 rounds without improvement: STOP.*present version 1/);
+    expect(t.stale()).toMatchObject({ name: 'cat', version: 1, builds: 6 });
   });
 
   it('a picture from an angle is not measured; technical blocks get no side pictures', async () => {

@@ -22,11 +22,18 @@ export const keeps3d = (text: string, goesOn: boolean, earlier: readonly string[
 const LEFT = /(?:^|\n)[ \t]*\*\*(?:Still off on|Nog niet goed aan) [^\n]*\n(?:[ \t]*[-*•][^\n]*(?:\n|$))*/g;
 export const withoutLeft = (text: string) => text.replace(LEFT, '\n').replace(/\n{3,}/g, '\n\n').trim();
 
-export function nextRound3d(o: { name: string; version: number; round: number; script: string; faults: readonly string[]; tries: readonly Round3d[]; why?: string }): string {
+export function nextRound3d(o: { name: string; version: number; round: number; script: string; faults: readonly string[]; tries: readonly Round3d[]; why?: string; /** R301: false: nobody said "until it is right", it goes on because it gets better. */ asked?: boolean }): string {
   const tries = o.tries.slice(-6).map((r) => `- ${r.verdict}: ${r.changed.replace(/\s+/g, ' ').slice(0, 260)} => ${r.result.slice(0, 220)}`);
+  if (!o.script.trim())
+    return [
+      `ROUND ${o.round}. ${o.why ?? `Start ${o.name} over from zero.`}`,
+      ...(o.faults.length ? [`What was wrong with the old one:\n${o.faults.map((f) => `- ${f}`).join('\n')}`] : []),
+      ...(tries.length ? [`What was tried before (do not do it the same way):\n${tries.join('\n')}`] : []),
+      `Now make ONE real make_3d_model call: name "${o.name}", change_of "${o.name}", with a whole new "script". Do not write an answer: only the tool call counts.`,
+    ].join('\n\n');
   const bad = o.tries.slice(-3).filter((r) => r.verdict === 'worse' || r.verdict === 'same').length === 3;
   return [
-    `ROUND ${o.round}. The user told you to go on until it is right, and it is not yet. ${o.name} version ${o.version} stands; every version you wrote about but did not build does not exist.${o.why ? ` ${o.why}` : ''}`,
+    `ROUND ${o.round}. ${o.asked === false ? 'It still gets better, so go on' : 'The user told you to go on until it is right, and it is not yet'}. ${o.name} version ${o.version} stands; every version you wrote about but did not build does not exist.${o.why ? ` ${o.why}` : ''}`,
     o.faults.length ? `What the check still sees on version ${o.version}:\n${o.faults.map((f) => `- ${f}`).join('\n')}` : 'The user says it is not right yet: compare it with what was asked and improve the weakest part.',
     ...(tries.length ? [`Your last tries (do not repeat one that failed or was worse):\n${tries.join('\n')}`] : []),
     `The script of version ${o.version}:\n${o.script}`,

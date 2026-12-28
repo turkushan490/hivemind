@@ -27,10 +27,35 @@ export function saveListMode(m: ListMode) {
   }
 }
 
+const OPEN_KEY = 'hm.hbChat';
+/** R298: the HiveBot chat that was open in this browser; undefined = an empty new chat. */
+export function loadHiveBotChat(): string | undefined {
+  try {
+    return localStorage.getItem(OPEN_KEY) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+export function saveHiveBotChat(id?: string) {
+  try {
+    if (id) localStorage.setItem(OPEN_KEY, id);
+    else localStorage.removeItem(OPEN_KEY);
+  } catch {
+    /* a convenience only */
+  }
+}
+
 /** The device name this page uses for its HiveBot turns. */
 export const CHAT_PAGE_DEVICE = 'chat-page';
 
 export const getHiveBotChat = (id: string) => api<{ chat: HiveBotChat; messages: HiveBotMessage[] }>(`/api/hivebot/chats/${encodeURIComponent(id)}?last=200`, { quiet: true });
+
+/** R298: may the remembered chat open again? Not when it is deleted, archived or locked now; without a connection: yes. */
+export const stillOpen = (id: string): Promise<boolean> =>
+  api<{ chat: HiveBotChat }>(`/api/hivebot/chats/${encodeURIComponent(id)}?last=1`, { quiet: true }).then(
+    ({ chat }) => !chat.archived,
+    (e) => !((e as { status?: number }).status! >= 400 && (e as { status?: number }).status! < 500),
+  );
 
 /** One message to a HiveBot chat; the answer comes as the normal chat events (plus `speak`, not read aloud here). */
 export function sendHiveBotMessage(

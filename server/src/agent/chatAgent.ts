@@ -254,6 +254,9 @@ export interface WorkflowDesign {
   ok: boolean;
   note: string;
   runId?: string;
+  /** R298: the model of every block and why, one line each; and what the user should hear about them. */
+  models?: string[];
+  modelNotes?: string[];
 }
 
 /** Everything the agent reaches the outside world through. Inject fakes in tests; see defaultChatDeps(). */
@@ -384,7 +387,7 @@ export interface ChatAgentDeps {
   loraInfo?(ownerId: string, name: string, hidden?: boolean): Promise<string>;
   /** R74: a LoRA's Civitai card (trigger words, weight, examples), cached; undefined when it has no Civitai page. */
   loraCard?(ownerId: string, name: string, o: { sfw: boolean; versionId?: number; modelId?: number; signal?: AbortSignal }): Promise<import('./loraCard.js').LoraCard | undefined>;
-  designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal; current?: import('@hivemind/shared').CanvasGraph }): Promise<WorkflowDesign>;
+  designWorkflow?(o: { ownerId: string; modelId: string; message: string; signal: AbortSignal; current?: import('@hivemind/shared').CanvasGraph; /** R298: the lock of the chat, and what the user asked for (with `current`: this is a repair of that design, not a change to a saved one). */ lock?: 'locked' | 'unlocked'; repairOf?: string }): Promise<WorkflowDesign>;
   loopGuard?(): LoopChecker;
   /** The agent test: every tool call of the turn once it is over. ran: false = refused by code before it ran. */
   onTool?(c: { name: string; args: Record<string, unknown>; ran: boolean; ok: boolean; result: string }): void;

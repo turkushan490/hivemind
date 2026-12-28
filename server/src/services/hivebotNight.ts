@@ -2,7 +2,8 @@
 // model) HiveMind reads the HiveBot chats of the day and writes what is worth keeping: facts about the owner,
 // decisions, wishes, what was made and where it is. Each line names its chat and day. Then the day's chats go to the
 // archive (never deleted: search finds them, opening or talking puts them back). A chat not used for N days (default
-// 14) is archived in any case. Setting per owner: archive (default) / only make memory / off.
+// 14) is archived in any case. Setting per owner: only make memory (default since R298: the chats stay in the list) /
+// make memory, then archive / off.
 //
 // - Only the owner's own HiveBot chats feed memory, never a guest (locked) talk. A HiveBot chat is always a locked
 //   HiveMind chat (hivebotChatStore.agentChatOf), so facts go to the locked chat memory and the normal memory files,
@@ -62,7 +63,7 @@ export interface HiveBotNightDeps {
 }
 
 const KEY = 'hivebotNight:';
-const DEFAULTS: HiveBotNightSettings = { mode: 'archive', archiveDays: 14, log: [] };
+const DEFAULTS: HiveBotNightSettings = { mode: 'memory', archiveDays: 14, log: [] };
 const LOG_KEEP = 20;
 const DAY = 86_400_000;
 const err = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
@@ -73,7 +74,7 @@ export function hiveBotNightSettings(ownerId: string): HiveBotNightSettings {
     return {
       ...DEFAULTS,
       ...raw,
-      mode: NIGHT_MODES.includes(raw.mode as NightMode) ? (raw.mode as NightMode) : 'archive',
+      mode: NIGHT_MODES.includes(raw.mode as NightMode) ? (raw.mode as NightMode) : 'memory',
       archiveDays: Number(raw.archiveDays) >= 1 ? Math.min(Math.round(Number(raw.archiveDays)), 3650) : 14,
       log: Array.isArray(raw.log) ? raw.log.slice(0, LOG_KEEP) : [],
     };

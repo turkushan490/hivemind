@@ -75,7 +75,9 @@ export function chatTools(o: {
   chatPictures: ChatPicture[];
   /** R180: a HiveBot chat: whether HiveBot is unlocked right now (asked at every call). */
   hivebotUnlocked?: () => boolean;
-  designWorkflow?: (x: { ownerId: string; modelId: string; message: string; signal: AbortSignal; current?: import('@hivemind/shared').CanvasGraph }) => Promise<WorkflowDesign>;
+  /** R298: models of a saved workflow that are not there any more. */
+  workflowTrouble?: (ownerId: string, graph: import('@hivemind/shared').CanvasGraph, lock: 'locked' | 'unlocked') => Promise<string[]>;
+  designWorkflow?: (x: { ownerId: string; modelId: string; message: string; signal: AbortSignal; current?: import('@hivemind/shared').CanvasGraph; lock?: 'locked' | 'unlocked'; repairOf?: string }) => Promise<WorkflowDesign>;
   /** A vision model looks at the test screenshots and lists what looks wrong (test_site). */
   reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>;
   /** A vision model answers a question about pictures (look_at). */

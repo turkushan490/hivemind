@@ -82,7 +82,8 @@ export function graphDiff(a: CanvasGraph, b: CanvasGraph): string[] {
     const keys = [...new Set([...Object.keys(oc), ...Object.keys(nc)])].filter((k) => JSON.stringify(oc[k]) !== JSON.stringify(nc[k]));
     if (o.label !== n.label) keys.unshift('label');
     if (o.type !== n.type) keys.unshift('type');
-    if (keys.length) out.push(`~ ${name(n)}: ${keys.slice(0, 6).join(', ')} changed`);
+    const model = keys.includes('model') && n.config?.model ? ` (model: ${o.config?.model?.model ?? 'none'} → ${n.config.model.model})` : '';
+    if (keys.length) out.push(`~ ${name(n)}: ${keys.slice(0, 6).join(', ')} changed${model}`);
   }
   const edge = (e: CanvasGraph['edges'][number]) => `${e.source}>${e.target}`;
   const ea = new Set(a.edges.map(edge));
@@ -171,6 +172,10 @@ const unfilled = (s: string) => /\{\{[^}]*\}\}/.test(s) || /^\s*[<[{][\p{L}\p{N}
 /** Asked of the designer: a thinking model spent two minutes on four lines of a poem. */
 const THINK_NOTE = '\nPer "llm" block set "think": false when it writes something short, translates, rewrites, sums up or picks from a text, and "think": true only when it needs hard reasoning (maths, code, a plan with many conditions).';
 
+/** R298: which model does which block and why, for the answer. */
+const modelsSaid = (d: Pick<WorkflowDesign, 'models' | 'modelNotes'>) =>
+  `${d.models?.length ? `Models, name them in the answer: ${d.models.slice(0, 12).join('; ')}. ` : ''}${d.modelNotes?.length ? `Tell the user: ${d.modelNotes.join('; ')}. ` : ''}`;
+
 /** The input for a run over a list: one item per line (a For each block splits it). */
 export const itemsInput = (items: string[]) =>
   items
@@ -202,7 +207,9 @@ export function workflowTools(
     /** The owner's own message that started this turn (a pressed button arrives as its text). */
     now?: string;
     model?: string;
-    designWorkflow?: (x: { ownerId: string; modelId: string; message: string; current?: CanvasGraph; signal: AbortSignal }) => Promise<WorkflowDesign>;
+    designWorkflow?: (x: { ownerId: string; modelId: string; message: string; current?: CanvasGraph; signal: AbortSignal; lock?: 'locked' | 'unlocked'; repairOf?: string }) => Promise<WorkflowDesign>;
+    /** R298: models of a saved workflow that are not there any more, in words. */
+    workflowTrouble?: (ownerId: string, graph: CanvasGraph, lock: 'locked' | 'unlocked') => Promise<string[]>;
     /** The live card, sent while the run is still going. */
     onEvent?: (e: ChatEvent) => void;
     /** R197: the chat's title, kept with a workflow made in it. */
@@ -212,6 +219,7 @@ export function workflowTools(
 ): AgentTool[] {
   const { user } = o;
   let makes = 0;
+  const lockNow = () => (o.unlocked() ? ('unlocked' as const) : ('locked' as const));
   /** R297: the workflows made in this answer, with the name that was asked for. */
   const madeNow = new Map<string, string>();
   // Hidden workflows: never in a HiveBot chat; in a normal chat only while the chat is unlocked and unlock mode is on.
@@ -281,6 +289,8 @@ export function workflowTools(
     let question = q.trim() ? q.trim().slice(0, 20_000) : 'Go';
     let vars = values;
     const graph = JSON.parse(r.graph) as CanvasGraph;
+    const trouble = (await o.workflowTrouble?.(user.id, graph, lockNow()).catch(() => [])) ?? [];
+    if (trouble.length) then += `Tell the user: ${trouble.join('; ')}. change_workflow can give it another model (he is asked first). `;
     const acts = actingBlocks(graph, inner, new Set([r.id]));
     const key = `run:${r.id}`;
     if (acts.length) {
@@ -502,12 +512,12 @@ export function workflowTools(
         // R237: a look-up over a list is always the same workflow: made by code, so it can not come out wrong.
         let d: WorkflowDesign = lookUp
           ? { id: 'lookup', name: 'Look up', reply: `Looks up on the web for every item: ${task.slice(0, 200)}`, graph: lookupGraph(task, lookUp, typeof a.search === 'string' ? a.search : undefined), ok: true, note: 'validated' }
-          : await design({ ownerId: user.id, modelId: model, message: `${task}${listNote}${THINK_NOTE}`, signal });
+          : await design({ ownerId: user.id, modelId: model, message: `${task}${listNote}${THINK_NOTE}`, lock: lockNow(), signal });
         if (!d.graph) return { text: `Could not build a workflow: ${d.reply}`, failed: true };
         let graph = d.graph as CanvasGraph;
         let problems = await chatGraphProblems(graph);
         for (let round = 0; problems.length && round < CHAT_WF_LIMITS.repairRounds; round++) {
-          const fix = await design({ ownerId: user.id, modelId: model, message: `Fix these problems and keep the rest: ${problems.join('; ')}${listNote}${THINK_NOTE}`, current: graph, signal });
+          const fix = await design({ ownerId: user.id, modelId: model, message: `Fix these problems and keep the rest: ${problems.join('; ')}${listNote}${THINK_NOTE}`, current: graph, repairOf: task, lock: lockNow(), signal });
           if (fix.graph) ((graph = fix.graph as CanvasGraph), (d = { ...fix, reply: d.reply }));
           problems = await chatGraphProblems(graph);
         }
@@ -531,7 +541,7 @@ export function workflowTools(
         madeNow.set(id, base);
         const words = new Set(`${task} ${name}`.toLowerCase().split(/[^\p{L}\p{N}]+/u));
         const near = all.filter((r) => !match.includes(r) && r.name.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3).reduce((n, w) => (words.has(w) ? n + 1 : n), 0) >= 2).slice(0, 3);
-        const said = `Saved workflow as "${name}" (id ${id}, ${graph.nodes.length} blocks, folder "From chat")${d.ok ? '' : ` (warnings: ${d.note})`}.${near.length ? ` Saved ones that look like it: ${near.map((r) => `"${r.name}"`).join(', ')}.` : ''} `;
+        const said = `Saved workflow as "${name}" (id ${id}, ${graph.nodes.length} blocks, folder "From chat")${d.ok ? '' : ` (warnings: ${d.note})`}.${near.length ? ` Saved ones that look like it: ${near.map((r) => `"${r.name}"`).join(', ')}.` : ''} ${modelsSaid(d)}`;
         // R297: no real input = it is only saved (its task, or a "{{topic}}", is no input to run on).
         const asked = typeof a.question === 'string' ? a.question.trim() : '';
         const values = valuesOf(a.values);
@@ -587,13 +597,13 @@ export function workflowTools(
         }
         const change = typeof a.change === 'string' ? a.change.trim() : '';
         if (!change) throw new Error('Say what to change');
-        const d = await design({ ownerId: user.id, modelId: model, message: change.slice(0, 4000), current, signal });
+        const d = await design({ ownerId: user.id, modelId: model, message: change.slice(0, 4000), current, lock: lockNow(), signal });
         if (!d.graph) return { text: `Could not make the change: ${d.reply}`, failed: true };
         const next = d.graph as CanvasGraph;
         return askFirst(
           o.chatId,
           key,
-          `Change the workflow "${r.name}" like this?\n${graphDiff(current, next).slice(0, 15).join('\n')}${d.ok ? '' : `\n(warnings: ${d.note})`}`,
+          `Change the workflow "${r.name}" like this?\n${graphDiff(current, next).slice(0, 15).join('\n')}${d.modelNotes?.length ? `\n${d.modelNotes.join('\n')}` : ''}${d.ok ? '' : `\n(warnings: ${d.note})`}`,
           `Save the change to ${r.name}`.slice(0, 80),
           'Keep it as it is',
           { graph: next, base: r.graph },

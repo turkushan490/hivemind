@@ -2,6 +2,8 @@ import type { CanvasGraph, ModelInfo, ModelRef } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { builderSystemPrompt, builderUserPrompt, parseReply, toGraph } from '../builder/index.js';
 import { getSetting, setSetting } from '../db/index.js';
+import { buildCatalog } from '../agent/modelCatalog.js';
+import { modelFacts } from '../agent/workflowModels.js';
 import { describe, logError } from '../errors.js';
 import type { ChatMessage } from '../providers/types.js';
 import { requireUser, type User } from './auth.js';
@@ -43,6 +45,9 @@ async function allModels(user: User): Promise<ModelInfo[]> {
   const lists = await Promise.allSettled(rows.map((r) => allowedModelsOf(r, access, true)));
   return lists.flatMap((l) => (l.status === 'fulfilled' ? l.value : []));
 }
+
+/** R298: what the Model test measured, so the Builder does not choose by name and size alone. */
+const factsFor = async (user: User) => new Map((await buildCatalog(user).catch(() => [])).map((e) => [e.id, modelFacts(e)]));
 
 export function builderRoutes(app: FastifyInstance) {
   app.get('/api/me/prefs', { preHandler: requireUser }, async (req) => getPrefs(req.user!));
@@ -88,7 +93,7 @@ export function builderRoutes(app: FastifyInstance) {
     if (!allowedFor(req.user!).model(model.providerId, model.model)) return reply.code(403).send({ error: notAllowed(model.model).message });
     const models = await allModels(req.user!);
     const history = (body.history ?? []).filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string').slice(-6);
-    const runId = startBuilderRun(req.user!, { model, system: builderSystemPrompt(models), history, prompt: builderUserPrompt(message, body.graph) });
+    const runId = startBuilderRun(req.user!, { model, system: builderSystemPrompt(models, await factsFor(req.user!)), history, prompt: builderUserPrompt(message, body.graph) });
     builderJobs.set(runId, { userId: req.user!.id, model, t0: Date.now(), attempt: 0, history, prompt: builderUserPrompt(message, body.graph) });
     return { runId };
   });
@@ -125,7 +130,7 @@ export function builderRoutes(app: FastifyInstance) {
       // Once more, with the exact problem.
       const next = startBuilderRun(req.user!, {
         model: job.model,
-        system: builderSystemPrompt(models),
+        system: builderSystemPrompt(models, await factsFor(req.user!)),
         history: [...job.history, { role: 'user', content: job.prompt }, { role: 'assistant', content: text }],
         prompt: `That did not work: ${problem}. Answer again with only the JSON object.`,
       });

@@ -4,7 +4,17 @@ import { fileUrl } from '../components/AnswerView';
 
 export const useText = (nums: readonly number[]) => `Use reference picture${nums.length === 1 ? '' : 's'} ${[...nums].sort((a, b) => a - b).join(', ')}.`;
 
-export function ReferencesCard({ set, onSay, onOpen }: { set: { subject: string; paths: string[] }; onSay?: (text: string) => void; onOpen?: (path: string) => void }) {
+/** R295: the website a picture came from; only a real web address becomes a link. */
+export function siteOf(from: string | undefined): { host: string; url: string } | undefined {
+  try {
+    const u = new URL(from ?? '');
+    return u.protocol === 'http:' || u.protocol === 'https:' ? { host: u.hostname.replace(/^www\./, ''), url: u.href } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function ReferencesCard({ set, onSay, onOpen }: { set: { subject: string; paths: string[]; from?: string[] }; onSay?: (text: string) => void; onOpen?: (path: string) => void }) {
   const [picked, setPicked] = useState<number[]>([]);
   const toggle = (n: number) => setPicked((l) => (l.includes(n) ? l.filter((x) => x !== n) : [...l, n]));
   return (
@@ -17,8 +27,10 @@ export function ReferencesCard({ set, onSay, onOpen }: { set: { subject: string;
         {set.paths.map((path, i) => {
           const n = i + 1;
           const on = picked.includes(n);
+          const site = siteOf(set.from?.[i]);
           return (
-            <div key={path} className={`relative overflow-hidden rounded-md border ${on ? 'border-emerald-400 ring-2 ring-emerald-400/60' : 'border-[#30363d]'}`}>
+            <div key={path} className="min-w-0">
+            <div className={`relative overflow-hidden rounded-md border ${on ? 'border-emerald-400 ring-2 ring-emerald-400/60' : 'border-[#30363d]'}`}>
               <button type="button" className="block w-full" aria-pressed={on} aria-label={`Reference ${n}${on ? ', picked' : ''}`} onClick={() => (onSay ? toggle(n) : onOpen?.(path))}>
                 <img src={fileUrl(path)} alt={`Reference ${n} of ${set.subject}`} loading="lazy" className="aspect-square w-full bg-[#0d1117] object-contain" />
               </button>
@@ -27,6 +39,12 @@ export function ReferencesCard({ set, onSay, onOpen }: { set: { subject: string;
                 <button type="button" className="absolute bottom-0 right-0 rounded-tl bg-black/70 px-2 py-1 text-xs text-white" aria-label={`Open reference ${n} large`} onClick={() => onOpen(path)}>
                   ⤢
                 </button>
+              )}
+            </div>
+              {site && (
+                <a href={site.url} target="_blank" rel="noreferrer noopener" className="block truncate py-1 text-xs text-slate-400 hover:text-indigo-200 hover:underline" title={`Where picture ${n} came from: ${site.url}`}>
+                  {site.host}
+                </a>
               )}
             </div>
           );

@@ -4,6 +4,13 @@ import { useSyncExternalStore } from 'react';
 import { api } from '../api';
 import { fileUrl } from '../components/AnswerView';
 
+/** R295: a model made from a picture: what its film shows. */
+export interface MeshSource {
+  picture: string;
+  glb: string;
+  /** "reference picture 7". */
+  from?: string;
+}
 export type VideoState = { share: number } | { path: string; name: string } | { error: string };
 const states = new Map<string, VideoState>();
 const jobs = new Map<string, { ctl: AbortController; done: Promise<{ path: string; name: string } | undefined> }>();
@@ -24,7 +31,7 @@ export const useVideo = (build: string | undefined) => {
 
 let line: Promise<unknown> = Promise.resolve();
 /** The video of this build: the one that is there, or a new one (after the others that are being made). */
-export function wantVideo(chat: string, build: string, title: string): Promise<{ path: string; name: string } | undefined> {
+export function wantVideo(chat: string, build: string, title: string, mesh?: MeshSource): Promise<{ path: string; name: string } | undefined> {
   const has = states.get(build);
   if (has && 'path' in has) return Promise.resolve(has);
   const busy = jobs.get(build);
@@ -35,7 +42,8 @@ export function wantVideo(chat: string, build: string, title: string): Promise<{
     try {
       ctl.signal.throwIfAborted();
       const v = await import('./buildVideo');
-      const f = await v.makeVideo(chat, build, title, await v.loadSteps(build, ctl.signal), (share) => put(build, { share }), ctl.signal);
+      const told = (share: number) => put(build, { share });
+      const f = mesh ? await v.makeMeshVideo(chat, build, title, mesh, told, ctl.signal) : await v.makeVideo(chat, build, title, await v.loadSteps(build, ctl.signal), told, ctl.signal);
       put(build, f);
       return f;
     } catch (e) {
@@ -54,7 +62,7 @@ export const stopVideo = (build: string) => jobs.get(build)?.ctl.abort();
 
 const asked = new Set<string>();
 /** By itself, once per page: is there a video of this build? No: make it. Not over a phone's mobile data (30 MB goes up). */
-export async function videoByItself(chat: string, build: string, title: string) {
+export async function videoByItself(chat: string, build: string, title: string, mesh?: MeshSource) {
   if (asked.has(build)) return;
   asked.add(build);
   try {
@@ -62,7 +70,7 @@ export async function videoByItself(chat: string, build: string, title: string) 
     if (r.path) return put(build, { path: r.path, name: r.name ?? 'video.mp4' });
     const net = (navigator as { connection?: { type?: string; saveData?: boolean } }).connection;
     if (r.busy || net?.saveData || net?.type === 'cellular') return;
-    await wantVideo(chat, build, title);
+    await wantVideo(chat, build, title, mesh);
   } catch {
     asked.delete(build); // the button is still there
   }

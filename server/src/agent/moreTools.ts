@@ -1,6 +1,7 @@
 // The chat agent's working tools on top of the project tools (like Claude Code's): read part of a file, grep, glob,
 // fetch a web page, and look at a picture. Files: only inside the owner's own HiveMind projects (never an "outside"
 // project that points at a host folder). Web: only public http(s) addresses, never the LAN or the host.
+import { referenceAt, type ReferenceSet } from './referencePics.js';
 import { boxFor, pageText, partsWith } from '../services/pageText.js';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
@@ -97,6 +98,8 @@ export function moreTools(o: {
   /** The chat whose own files look_at may read. */
   chatId?: string;
   chatPictures: ChatPicture[];
+  /** R295: the found reference pictures the user sees. */
+  references?: () => ReferenceSet | undefined;
   project: (v: unknown) => ProjectRow;
   /** A vision model looks at pictures and answers a question about them (on the GPU, never the cloud). */
   lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>;
@@ -218,27 +221,32 @@ export function moreTools(o: {
     tools.push({
       def: fn(
         'look_at',
-        'Look at a picture yourself and get an answer about it: a picture made in this chat (picture = its number), a screenshot or picture in the own files of this chat (path = its name or chats/… path), or an image file in a project (project + path). Ask a concrete question ("is the cat orange?", "what is wrong with this sprite?").',
+        'Look at a picture yourself and get an answer about it: a picture made in this chat (picture = its number; a reference picture on the screen too), a screenshot or picture in the own files of this chat (path = its name or chats/… path; give a path OR a picture number, not both), or an image file in a project (project + path). Ask a concrete question ("is the cat orange?", "what is wrong with this sprite?").',
         { question: { type: 'string' }, picture: { type: 'number' }, project: PROJECT, path: { type: 'string' } },
         ['question'],
       ),
       label: (a) => `Looking at ${a.picture ? `picture ${String(a.picture)}` : String(a.path ?? 'the picture')}`,
       run: async (a, signal) => {
         const q = str(a.question, 'a question about the picture');
-        let img: Buffer;
-        if (a.picture !== undefined && a.picture !== null && a.picture !== '') {
-          const pic = o.chatPictures.find((x) => x.n === Number(a.picture));
-          if (!pic) {
-            const files = chatImages();
-            throw new Error(`There is no picture ${String(a.picture)}: this chat made ${o.chatPictures.length}.${files.length ? ` Pictures and screenshots in the chat's own files (use path): ${files.slice(0, 12).join(', ')}` : ''}`);
-          }
-          img = readOwnFile(o.user, pic.path, { run: true });
-        } else {
-          const path = str(a.path, 'the picture number or the image path');
+        const path = typeof a.path === 'string' ? a.path.trim() : '';
+        const numbered = a.picture !== undefined && a.picture !== null && a.picture !== '';
+        const mine = path ? chatImages().find((f) => f === path || f.split('/').pop() === path.split('/').pop()) : undefined;
+        const hasProject = !!a.project && !path.startsWith('chats/') && !String(a.project).startsWith('chats/');
+        // R295: a path that is there wins over a number left over from another call (it asked three times for "picture 3").
+        if (path && (mine || hasProject || !numbered)) {
           if (!/\.(png|jpe?g|webp|gif)$/i.test(path)) throw new Error('Only png, jpg, webp or gif pictures');
-          const mine = chatImages().find((f) => f === path || f.split('/').pop() === path.split('/').pop());
-          img = mine && (!a.project || path.startsWith('chats/') || String(a.project).startsWith('chats/')) ? readOwnFile(o.user, mine, { run: true }) : readProjectFile(own(a.project), path);
+          const img = mine && !hasProject ? readOwnFile(o.user, mine, { run: true }) : readProjectFile(own(a.project), path);
+          return { text: await lookAt([img], q, signal) };
         }
+        if (!numbered) str(a.path, 'the picture number or the image path');
+        const pic = o.chatPictures.find((x) => x.n === Number(a.picture));
+        const ref = pic ? undefined : referenceAt(o.references?.(), a.picture);
+        if (!pic && !ref) {
+          const files = chatImages();
+          throw new Error(`There is no picture ${String(a.picture)}: this chat made ${o.chatPictures.length}.${files.length ? ` Pictures and screenshots in the chat's own files (use path, without picture): ${files.slice(0, 12).join(', ')}` : ''}`);
+        }
+        const img = readOwnFile(o.user, (pic ?? ref)!.path, { run: true });
+        if (ref) return { text: `This is reference picture ${ref.n} of ${ref.subject}, the one the user sees under that number (${ref.path}).\n${await lookAt([img], q, signal)}` };
         return { text: await lookAt([img], q, signal) };
       },
     });

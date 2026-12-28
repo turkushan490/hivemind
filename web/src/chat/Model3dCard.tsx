@@ -13,6 +13,7 @@ import { fileUrl } from '../components/AnswerView';
 import { cardFacts, chatIdOfPath, webglAvailable } from './model3d';
 import { cardViewFile, open3d, useChatCards, versionsOf } from './model3dView';
 
+const MeshFilmPlayer = lazy(() => import('./MeshFilmPlayer').then((m) => ({ default: m.MeshFilmPlayer })));
 const HowItWasMade = lazy(() => import('./Build3dPlayer').then((m) => ({ default: m.HowItWasMade })));
 
 /** R186: a model made from a picture: the picture it was made from and the other sides, and how it was made. */
@@ -23,7 +24,7 @@ function MeshStrip({ model, title, onOpenImage }: { model: Card; title: string; 
   const sideName: Record<string, string> = { front: 'Front', left: 'Left', back: 'Back', right: 'Right' };
   const thumbs = mesh.sides?.length
     ? mesh.sides.slice(0, 4).map((s) => ({ path: s.path, label: `${sideName[s.side] ?? s.side} side picture`, tag: sideName[s.side] ?? s.side }))
-    : [{ path: mesh.picture, label: 'The picture it was made from', tag: '' }, ...others.map((p, i) => ({ path: p, label: `Another side (${i + 1})`, tag: '' }))];
+    : [{ path: mesh.picture, label: `The picture it was made from${mesh.from ? `: ${mesh.from}` : ''}`, tag: 'Source' }, ...others.map((p, i) => ({ path: p, label: `Another side (${i + 1})`, tag: '' }))];
   const print = mesh.print;
   return (
     <div className="space-y-1" data-testid="model3d-mesh">
@@ -36,7 +37,8 @@ function MeshStrip({ model, title, onOpenImage }: { model: Card; title: string; 
         ))}
       </div>
       <div className="px-0.5 text-[11px] text-slate-400">
-        🖼 Made from {mesh.sides?.length ? `${mesh.sides.length} sides` : `a picture${mesh.multi ? ' (several sides)' : ''}`} on ComfyUI, {mesh.quality === 'good' ? 'good quality' : 'draft quality'}. Ask to improve it: a new version is only kept when it looks better.
+        🖼 Made from <span className="break-words text-slate-200" data-testid="model3d-from">{mesh.from ?? 'a picture'}</span>
+        {mesh.sides?.length ? ` (${mesh.sides.length} sides)` : mesh.multi ? ' (several sides)' : ''} on ComfyUI, {mesh.quality === 'good' ? 'good quality' : 'draft quality'}. Ask to improve it: a new version is only kept when it looks better.
       </div>
       {mesh.sidesLeftOut && <div className="break-words px-0.5 text-[11px] text-amber-300/90">Left out as a side: {mesh.sidesLeftOut}</div>}
       {mesh.sideCompare && <div className="break-words px-0.5 text-[11px] text-slate-400" data-testid="model3d-sides">👁 Each side against its picture: {mesh.sideCompare}</div>}
@@ -63,19 +65,25 @@ export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: bo
   const openFile = (c: Card, path: string, bytes?: number) => {
     if (chatId) open3d({ chatId, path, name: path.split('/').pop() ?? path, ...(bytes !== undefined && { bytes }), card: c });
   };
+  // R295: made from a picture: no steps; its film is that picture and the finished model all around.
+  const glb = model.mesh && model.files.find((x) => x.format === 'glb')?.path;
+  const mesh = glb && /\.mesh\.json$/.test(model.script ?? '') ? { picture: model.mesh!.picture, glb, ...(model.mesh!.from && { from: model.mesh!.from }) } : undefined;
+  const filmPath = model.build?.path ?? (mesh && model.script);
   // R292: made by Blender from a script: its steps are kept with it, or (an older model) can be made again.
-  const canFilm = !!own && webgl && !!chatId && (!!model.build || (!model.mesh && /\.py$/.test(model.script ?? '')));
+  const canFilm = !!own && webgl && !!chatId && (!!filmPath || (!model.mesh && /\.py$/.test(model.script ?? '')));
   // Its video is made by itself, as soon as the card is really on the screen.
-  const video = useVideo(model.build?.path);
+  const video = useVideo(filmPath);
   const card = useRef<HTMLDivElement>(null);
-  const build = canFilm ? model.build?.path : undefined;
+  const build = canFilm ? filmPath : undefined;
+  const source = useRef(mesh);
+  source.current = mesh;
   useEffect(() => {
     const el = card.current;
     if (!el || !build || !chatId) return;
     const io = new IntersectionObserver((x) => {
       if (!x.some((e) => e.isIntersecting)) return;
       io.disconnect();
-      void videoByItself(chatId, build, f.title);
+      void videoByItself(chatId, build, f.title, source.current);
     });
     io.observe(el);
     return () => io.disconnect();
@@ -87,7 +95,11 @@ export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: bo
       {film && chatId && (
         <ChunkBoundary onClose={() => setFilm(false)}>
           <Suspense fallback={<div className="p-3 text-sm text-slate-400">Loading the film…</div>}>
-            <HowItWasMade chat={chatId} title={f.title} path={model.build?.path} script={model.script} onClose={() => setFilm(false)} />
+            {mesh && !model.build ? (
+              <MeshFilmPlayer chat={chatId} title={f.title} path={model.script} mesh={mesh} onClose={() => setFilm(false)} />
+            ) : (
+              <HowItWasMade chat={chatId} title={f.title} path={model.build?.path} script={model.script} onClose={() => setFilm(false)} />
+            )}
           </Suspense>
         </ChunkBoundary>
       )}
@@ -128,7 +140,7 @@ export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: bo
       {own && (
         <div className="flex flex-wrap gap-1.5">
           {canFilm && !film && (
-            <button className="min-h-11 rounded-md border border-emerald-500/50 bg-emerald-500/15 px-3 py-2 text-sm text-emerald-100 hover:bg-emerald-500/30" onClick={() => setFilm(true)} title={`Watch how ${f.title} was made, step by step`} data-testid="model3d-film">
+            <button className="min-h-11 rounded-md border border-emerald-500/50 bg-emerald-500/15 px-3 py-2 text-sm text-emerald-100 hover:bg-emerald-500/30" onClick={() => setFilm(true)} title={mesh ? `The picture ${f.title} was made from, then the model all around` : `Watch how ${f.title} was made, step by step`} data-testid="model3d-film">
               ▶ How it was made
             </button>
           )}

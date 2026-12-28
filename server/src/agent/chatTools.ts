@@ -10,6 +10,7 @@ import { listChatFolder, saveInChatFolder } from '../services/chatFolder.js';
 import { readOwnFile, safePath, writeUnique } from '../services/files.js';
 import { webBrowserSettings } from '../services/webBrowser.js';
 import { browserTools } from './browserTools.js';
+import { referenceAt } from './referencePics.js';
 import { vaultTools } from './vaultTools.js';
 import { ownChatReadTools } from './crossChatTools.js';
 import { workflowTools } from './workflowTools.js';
@@ -457,6 +458,18 @@ export function chatTools(o: {
         // Several pictures in one call (the Blastoise site spent 5 model steps copying one picture each, R27).
         const many = pictureNumbers(a.pictures, o.chatPictures.map((x) => x.n));
         let nums = many ?? [Number(a.picture)];
+        // R295: number 7 on the card with the found pictures, when no picture 7 was made here.
+        const refs = nums.filter((n) => !o.chatPictures.some((x) => x.n === n)).map((n) => referenceAt(o.scope?.references?.(), n));
+        if (refs.length && refs.length === nums.length && refs.every((r) => r)) {
+          const p = project(a.project, { create: true, write: true });
+          const done = refs.map((r) => {
+            const at = refs.length === 1 && typeof a.path === 'string' && a.path.trim() ? a.path.trim() : `images/reference-${r!.n}.${r!.path.split('.').pop() || 'png'}`;
+            const change = writeProjectFile(p, at, readOwnFile(user, r!.path, { run: true }));
+            record(p.id, change);
+            return change.path;
+          });
+          return { text: `Copied reference picture${refs.length > 1 ? 's' : ''} ${refs.map((r) => r!.n).join(', ')} (found online, not made here) into ${p.name}: ${done.join(', ')}.`, link: siteUrl(p.id, done[0]) };
+        }
         for (const n of nums) if (!o.chatPictures.some((x) => x.n === n)) throw new Error(`There is no picture ${String(n)}: this chat has ${o.chatPictures.length} pictures (1-${o.chatPictures.length})`);
         // R38: only pictures that passed the check, and never more than the user asked for ("6 total", not 13-19).
         const failed = o.pictureInfo ? nums.filter((n) => o.pictureInfo!.ok(n) === false) : [];
@@ -771,7 +784,7 @@ export function chatTools(o: {
     });
     // R175: the browser the agent uses by itself (open_pages, use_page, page_screenshot), whenever the web tools are.
     if (webBrowserSettings().enabled)
-      tools.push(...browserTools({ chatId: chat.id, userId: user.id, said: o.scope?.saidList ?? [], ...(o.scope?.now && { now: o.scope.now }), ...(o.lookAt && { lookAt: o.lookAt }), saveFile: (data, name) => saveInChatFolder(user.id, chat, name, data), saveShot: (data, name) => writeUnique(`chats/${chat.id}/${name}`, data, user.id, { hidden: chat.lock === 'unlocked' }) }));
+      tools.push(...browserTools({ chatId: chat.id, userId: user.id, said: o.scope?.saidList ?? [], ...(o.scope?.now && { now: o.scope.now }), ...(o.lookAt && { lookAt: o.lookAt }), ...(o.scope?.job && { job: true }), saveFile: (data, name) => saveInChatFolder(user.id, chat, name, data), saveShot: (data, name) => writeUnique(`chats/${chat.id}/${name}`, data, user.id, { hidden: chat.lock === 'unlocked' }) }));
   }
 
   // R150/R168: the user's own words only: this message asks to find/download a LoRA, or an earlier standing wish. An
@@ -877,7 +890,7 @@ export function chatTools(o: {
   }
   // R89: real HiveMind skills (Skills tab), saved by the agent.
   tools.push(...skillTools({ user: o.user, chat }));
-  tools.push(...moreTools({ user, chatId: chat.id, chatPictures: o.chatPictures, project, ...(o.lookAt && { lookAt: o.lookAt }) }));
+  tools.push(...moreTools({ user, chatId: chat.id, chatPictures: o.chatPictures, ...(o.scope && { references: () => o.scope?.references?.() }), project, ...(o.lookAt && { lookAt: o.lookAt }) }));
   // R179: the vault (vault_list, ask_secret, ssh_run): each tool checks the owner started this turn on his screen.
   tools.push(...vaultTools({ userId: user.id, chatId: chat.id }));
   // R180: his own chat may look into HiveBot chats (read only; only a turn he started on his own screen).

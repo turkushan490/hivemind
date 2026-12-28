@@ -13,6 +13,7 @@ import { LinkText } from '../components/LinkText';
 import { GpuTurnCard, PlaceTag } from './GpuAlert';
 import { isLegacyGpuLine, turnGpu } from './gpuNotice';
 import { Build3dLive } from './Build3dLive';
+import { WebLive } from './WebLive';
 import { Model3dCard } from './Model3dCard';
 import { VaultCard } from './VaultCard';
 import { turnModels } from './model3d';
@@ -40,7 +41,7 @@ interface Shaped {
   /** R179: vault cards (a secret to type, a login to allow, a host key, a command to confirm, a password to move). */
   vault: Extract<ChatEvent, { type: 'vault' }>['card'][];
   /** R199: found reference pictures, to tick the right ones. */
-  references?: { subject: string; paths: string[] }[];
+  references?: { subject: string; paths: string[]; from?: string[] }[];
   stats?: ChatStats;
   /** R86: how the turn ended (typed, with the reason). */
   ending?: TurnEnding;
@@ -155,7 +156,7 @@ export function shape(events: ChatEvent[]): Shaped {
         s.gallery = ev.gallery;
         break;
       case 'references':
-        s.references = [...(s.references ?? []).filter((r) => r.subject !== ev.subject), { subject: ev.subject, paths: ev.paths }];
+        s.references = [...(s.references ?? []).filter((r) => r.subject !== ev.subject), { subject: ev.subject, paths: ev.paths, ...(ev.from && { from: ev.from }) }];
         break;
       case 'skill':
         // A newer draft of the same skill in this answer takes the place of the first.
@@ -336,6 +337,7 @@ export function TurnView({
   onVote,
   onRate,
   own,
+  newest,
   speakVoice,
 }: {
   events: ChatEvent[];
@@ -348,6 +350,8 @@ export function TurnView({
   onRate?: OnRate;
   /** The owner's own chat page (not a shared link): file and skill cards work. */
   own?: boolean;
+  /** R295: the last answer of the chat, with nothing running after it. */
+  newest?: boolean;
   live?: boolean;
   onAnswer?: (answer: string) => void;
   onRetry?: () => void;
@@ -408,6 +412,8 @@ export function TurnView({
       {/* What the agent told the user while working: its plan first, then a line as each part starts or finishes. */}
       {/* R292: Blender at work, step by step. */}
       {live && own && <Build3dLive events={events} />}
+      {/* R295: the web browser, live; a page handed to the user stays until they write back. */}
+      {own && <WebLive events={events} live={!!live} newest={!!newest} />}
       {s.says.length > 0 && (
         <div className="space-y-0.5 border-l-2 border-indigo-500/40 pl-2 text-sm text-slate-200">
           {s.says.map((t, i) => (

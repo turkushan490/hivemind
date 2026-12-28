@@ -274,7 +274,7 @@ export async function streamTurn(
   const liveKept = new LiveJoin(liveTurn.events, LIVE_KEEP_RUNNING);
   const send = (ev: LiveEvent) => {
     // A shared link's guest never gets the live view (only the owner's own pages do).
-    if (!closed && !(ev.type === 'live' && opts.onCutOff)) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    if (!closed && !((ev.type === 'live' || ev.type === 'web') && opts.onCutOff)) res.write(`data: ${JSON.stringify(ev)}\n\n`);
     // Tokens are many and small: a page that attaches later gets them merged into a few events.
     const last = liveTurn.events[liveTurn.events.length - 1];
     if (ev.type === 'live') liveKept.add(ev);

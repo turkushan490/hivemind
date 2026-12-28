@@ -1478,6 +1478,7 @@ export function ChatPage({ active }: { active: boolean }) {
                   <TurnView
                     own
                     events={[...(m.events ?? []), { type: 'done', message: m }]}
+                    newest={!busy && m.id === lastAssistantId && m.id === messages.at(-1)?.id}
                     onAnswer={busy ? undefined : send}
                     onRetry={!busy && m.id === lastAssistantId && lastUserId ? () => retry(lastUserId) : undefined}
                     onContinue={!busy && m.id === lastAssistantId && turnUnfinished(m) ? () => continueFrom(m.id) : undefined}

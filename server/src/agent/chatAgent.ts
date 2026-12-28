@@ -61,7 +61,7 @@ import {
   WANTS_NEW_PICTURES,
 } from './pictureRecipe.js';
 import { collapseRepeats, FreshLines, LoopGuard, oneCopy, type LoopVerdict } from '../providers/loopGuard.js';
-import { ARG_ERROR, CallLoops, checkArgs, MISTAKE_LIMIT, Mistakes, Reflections, repairedArgs, repairPrompt, STILL_MAKING, trimToolOutput } from './agentLoop.js';
+import { ARG_ERROR, CallLoops, callSignature, checkArgs, MISTAKE_LIMIT, Mistakes, Reflections, repairedArgs, repairPrompt, STILL_MAKING, trimToolOutput } from './agentLoop.js';
 import { modelChoiceNames, nameModels, VAGUE_MODEL_SWITCH, writtenChoices } from './writtenChoices.js';
 import { catchFromEvents, catchFromUser, ONE_OFF_RULE, saysNoFact, type Caught } from '../services/memoryCatch.js';
 import { recallBlock } from '../services/recallBlock.js';
@@ -189,6 +189,7 @@ export function continueFrom(request: Pick<ChatTurnMessage, 'text'>, turn: ChatT
   const jobs = new Map<string, { name: string; status: string; detail?: string }>();
   for (const e of events) {
     if (e.type === 'tool' && e.status === 'done') {
+      if (e.nothing) continue;
       const d = done.get(e.name);
       done.set(e.name, { n: (d?.n ?? 0) + 1, link: e.link ?? d?.link });
       failed.delete(e.name);
@@ -500,7 +501,7 @@ export interface AgentTool {
   brief?: string;
   /** What the user sees while it runs ("Writing index.html"). */
   label(args: Record<string, unknown>): string;
-  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact; /** A card for the answer (R127: a drafted skill). */ event?: ChatEvent; /** R157: it did not work (the chip shows ✕), yet the text is what the model needs to go on (e.g. a script's error line). */ failed?: boolean; /** R175: screenshots (file paths) shown in the tool row. */ shots?: string[]; /** R278: the whole texts of the pages it read; kept by code to check the answer, never sent to the model. */ pages?: KeptPage[]; /** R288: nothing new was made: it was there already. */ again?: boolean }>;
+  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact; /** A card for the answer (R127: a drafted skill). */ event?: ChatEvent; /** R157: it did not work (the chip shows ✕), yet the text is what the model needs to go on (e.g. a script's error line). */ failed?: boolean; /** R175: screenshots (file paths) shown in the tool row. */ shots?: string[]; /** R278: the whole texts of the pages it read; kept by code to check the answer, never sent to the model. */ pages?: KeptPage[]; /** R288: nothing new was made: it was there already. */ again?: boolean; /** R297: nothing was made, changed or started (a choice, a question to the user, "not yet"): the row gets no ✓ and the same call may come again. */ nothing?: boolean }>;
 }
 
 // ---- Planning --------------------------------------------------------------------------------------
@@ -699,7 +700,7 @@ export function modelCatalogTools(
           if (big && fast) return { text: `Ask the user with ask_user: "This looks like a big plan — use the big planner ${big.id.split('/').slice(1).join('/')} (slower) or the fast ${fast.id.split('/').slice(1).join('/')}?" with those two options.` };
         }
         const r = pickForTask(list, task, { lock, big: a.size === 'big', ...(typeof a.model === 'string' && a.model.trim() && { want: a.model }) });
-        if ('error' in r) return { text: `Not picked: ${r.error}.${r.alternatives.length ? ` Good ones: ${r.alternatives.join(', ')}.` : ''}` };
+        if ('error' in r) return { text: `Not picked: ${r.error}.${r.alternatives.length ? ` Good ones: ${r.alternatives.join(', ')}.` : ''}`, nothing: true };
         const swapped = o.onPick?.(task, r);
         return { text: `${r.note}. Picked ${r.model} for ${task} (${a.reason ? String(a.reason).slice(0, 200) : r.reason}).${swapped ? ` ${swapped}.` : ''}` };
       },
@@ -1989,7 +1990,7 @@ function historyMessages(history: ChatTurnMessage[]): ChatMessage[] {
       // The answer text alone hides what really happened: say which tools ran (or that none did), so the model does
       // not learn to just write "✅ index.html created" without calling a tool.
       const events = (m as { events?: ChatEvent[] }).events ?? [];
-      const used = events.filter((e): e is Extract<ChatEvent, { type: 'tool' }> => e.type === 'tool' && e.status !== 'start').map((e) => `${e.name} ${e.status === 'error' ? '✕' : '✓'}`);
+      const used = events.filter((e): e is Extract<ChatEvent, { type: 'tool' }> => e.type === 'tool' && e.status !== 'start').map((e) => `${e.name} ${e.status === 'error' ? '✕' : e.nothing ? '– (nothing was done)' : '✓'}`);
       // Kept inside the answer (Qwen/colibri refuse a later system message); it is stripped if a model repeats it.
       // R152: a looped answer (also one stored before R152) goes back once with "(repeated)": never an example to copy.
       const text = collapseRepeats(withoutLeft(stripToolNote(m.text)));
@@ -2443,6 +2444,10 @@ export function progressLine(name: string, args: Record<string, unknown>, phase:
   return undefined;
 }
 
+/** R297: how a call that did nothing, or did not work, stands in the list of what was tried. */
+const NOTHING_DONE = ' (nothing was done)';
+const NOT_WORKED = ' (did not work)';
+
 export type StuckPlan = NonNullable<NonNullable<ChatTurnMessage['meta']>['stuckPlan']>;
 
 /**
@@ -2456,7 +2461,17 @@ export function stuckDiagnosis(o: { step: number; tried: string[]; open: string[
   const [rep, times] = [...count.entries()].sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
   const fails = o.tried.filter((t) => / failed: /.test(t));
   const causes: string[] = [];
-  if (times >= 2) causes.push(`it did "${rep}" ${times} times — it was already done, so nothing changed`);
+  // R297: "already done" only of a call that did something to a file or picture.
+  if (times >= 2)
+    causes.push(
+      rep.endsWith(NOTHING_DONE)
+        ? `it called ${rep.split(' ')[0]} ${times} times, and each time nothing was made or changed`
+        : / failed: /.test(rep) || rep.endsWith(NOT_WORKED)
+          ? `it tried the same thing ${times} times and it failed each time: "${rep}"`
+          : rep.includes(' ')
+            ? `it did "${rep}" ${times} times — it was already done, so nothing changed`
+            : `it called ${rep} ${times} times and got no further`,
+    );
   else if (fails.length && fails.length === o.tried.length) causes.push(`every step failed (last: ${fails[fails.length - 1].slice(0, 160)})`);
   else causes.push('its last steps changed nothing');
   if (o.unchecked.length) causes.push(`picture${o.unchecked.length > 1 ? 's' : ''} ${o.unchecked.join(', ')} could not be checked (GPU busy)`);
@@ -5591,7 +5606,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 job.status = 'done';
                 job.detail = 'waiting for your choice of LoRA — nothing made yet';
                 bgEvents.push({ type: 'job', id: job.id, name: job.name, status: 'done', detail: job.detail });
-                return { text: `A LoRA for ${loraOffer.subject} was found online. Nothing is downloaded or made yet: the user is asked with buttons — stop now.`, event: { type: 'ask' as const, ...q } };
+                return { text: `A LoRA for ${loraOffer.subject} was found online. Nothing is downloaded or made yet: the user is asked with buttons — stop now.`, nothing: true, event: { type: 'ask' as const, ...q } };
               }
               // Other work goes on; the question comes at the end.
               loraQuestion ??= { ...q, question: `The pictures were made without a LoRA for ${loraOffer.subject}. ${q.question} Then I make them again with it.` };
@@ -5858,7 +5873,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             ...t,
             run: async (a: Record<string, unknown>, sig: AbortSignal) => {
               const busy = bgJobs.filter((j) => j.status === 'running');
-              if (busy.length) return { text: `Not yet: ${busy.map((j) => `${j.id} (${j.name})`).join(', ')} still running. Wait for it (check_jobs), copy the pictures in with copy_chat_picture, then write the page with their file names, then test.` };
+              if (busy.length) return { text: `Not yet: ${busy.map((j) => `${j.id} (${j.name})`).join(', ')} still running. Wait for it (check_jobs), copy the pictures in with copy_chat_picture, then write the page with their file names, then test.`, nothing: true };
               return t.run(a, sig);
             },
           },
@@ -6464,6 +6479,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const tried: string[] = [];
       // R86: the same call 3× in the turn stops that path; 3 mistakes in a row ask the user; one cap for verify loops.
       let callLoops = new CallLoops();
+      /** R297: how the newest call with these exact arguments ended: a repeat is only "already done" when it did something. */
+      const endedAs = new Map<string, 'done' | 'nothing' | 'failed'>();
       let mistakes = new Mistakes();
       // R177: failures per tool in this turn. A success of ANOTHER tool resets the mistakes in a row, so a tool that
       // always fails, called with other words and a search between, ran on past the agent test's 5 minutes (2026-12-24).
@@ -8143,15 +8160,20 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const edits = ['write_file', 'replace_in_file', 'write_code', 'copy_chat_file', 'copy_chat_picture', 'delete_file'].reduce((n, t) => n + (ranOk.get(t) ?? 0), 0);
           const callKey = c.name === 'check_3d_model' ? { ...args, version: t3d?.made().at(-1)?.version } : ['test_site', 'read_file', 'list_files'].includes(c.name) ? { ...args, edits } : args;
           // R288: a file that is there already is no error: the tool gives its link again.
-          const v = c.name === 'make_chat_file' ? { loop: false } : guard.tool(c.name, callKey);
+          // R297: nor is a call that did nothing yet (three of those in a row still end the turn: no progress).
+          const sig = callSignature(c.name, callKey);
+          const free = c.name === 'make_chat_file' || endedAs.get(sig) === 'nothing';
+          const v = free ? { loop: false } : guard.tool(c.name, callKey);
           // R86 item 2: the same call 3× in this turn (not only in a row) — that path is stopped, with the reason.
-          const again = v.loop || c.name === 'make_chat_file' ? undefined : callLoops.hit(c.name, callKey);
+          const again = v.loop || free ? undefined : callLoops.hit(c.name, callKey);
           // R147: a call that breaks one of the user's wishes does not run; the model hears which wish and what is possible.
           const wishErr = v.loop || again || !tool ? undefined : wishGuard.check(c.name, args);
           const fixed = sheetSays && c.name === 'make_3d_model'
             ? sheetSays
             : v.loop
-            ? 'You already did exactly this. Do not repeat it: go on with the next step or finish.'
+            ? endedAs.get(sig) === 'failed'
+              ? 'Not run: exactly this call failed before and would fail again. Change the arguments, try another way, or say what does not work.'
+              : 'You already did exactly this. Do not repeat it: go on with the next step or finish.'
             : again
               ? `Not run: ${again}. That path is closed — do not call it again. Use the results you already have, try something else, or finish.`
               : !tool
@@ -8165,7 +8187,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 : SEARCH_TOOLS.has(c.name) && listTurn()
                   ? `Not run: one by one is slow and fills your memory. Call make_workflow ONCE now with look_up: true, "task" = what to find for one, "search" = the search words behind each one, "items" = ${JSON.stringify(plan.items)}. It looks up every one and gives you all results.`
                   : wishErr;
-          return { c, args, tool, fixed, again, wishErr, argError: checked?.error, repaired: false, name: tool && fixed === undefined ? tool.label(args) : '' };
+          return { c, args, sig, tool, fixed, again, wishErr, argError: checked?.error, repaired: false, name: tool && fixed === undefined ? tool.label(args) : '' };
         });
         if (!draftsOut) {
           const own = stepNotes.add(answer, stepText, jobs.map((j) => ({ name: j.c.name, args: j.args })), todo.items.map((i) => i.text), new Set(toolByName.keys()));
@@ -8268,10 +8290,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             const o = outcomes.get(j) ?? (yield* during(runOne(j)));
             if (o.ok) {
               outcomeOk = !o.r.failed;
+              const nothing = !!o.r.nothing && outcomeOk;
+              endedAs.set(j.sig, nothing ? 'nothing' : outcomeOk ? 'done' : 'failed');
               toolsRan++;
               mistakes.ok();
               if (j.repaired) yield { type: 'watch', level: 'info', note: `${j.c.name} failed on its arguments — one small repair call fixed them and it ran again` };
-              ranOk.set(j.c.name, (ranOk.get(j.c.name) ?? 0) + 1);
+              if (!nothing) ranOk.set(j.c.name, (ranOk.get(j.c.name) ?? 0) + 1);
               if (outcomeOk && PAGE_TOOLS.has(j.c.name)) openedPages.push(...pagesFrom(o.r));
               wishGuard.ran(j.c.name, j.args);
               if (j.c.name === 'make_pictures') pictureCalls++;
@@ -8299,9 +8323,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               else if (isSource(j.c.name)) pageSaid += `\n${o.r.text}${o.r.link ? `\n${o.r.link}` : ''}`;
               if (outcomeOk && LOOKED_UP.some((n) => n === j.c.name)) pageBook.addResult(o.r);
               if (typeof j.args.path === 'string' && /^(?:read_file|read_lines|write_file|append_file|replace_in_file|write_code)$/.test(j.c.name)) shownFiles.add(j.args.path.replace(/^\.?\//, '').toLowerCase());
-              progress.tools.push({ label: j.name, result: o.r.text.slice(0, 400), ...(o.r.link && { link: o.r.link }) });
+              if (!nothing) progress.tools.push({ label: j.name, result: o.r.text.slice(0, 400), ...(o.r.link && { link: o.r.link }) });
               keep();
-              yield { type: 'tool', name: j.name, status: o.r.failed ? 'error' : 'done', detail: o.r.failed ? o.r.text.slice(0, 1800) : stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }), ...(o.r.shots?.length && { shots: o.r.shots.slice(0, 8) }), ...timeOf(j) };
+              yield { type: 'tool', name: j.name, status: o.r.failed ? 'error' : 'done', ...(nothing && { nothing }), detail: o.r.failed ? o.r.text.slice(0, 1800) : stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }), ...(o.r.shots?.length && { shots: o.r.shots.slice(0, 8) }), ...timeOf(j) };
               const said = progressLine(j.c.name, j.args, 'done', { pictures: chatPictures.length });
               if (said) yield { type: 'say', text: said, of: 'tool' };
               if (o.r.artifact) yield { type: 'artifact', artifact: o.r.artifact };
@@ -8315,7 +8339,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               for (const line of todo.take()) yield { type: 'say', text: line, of: 'plan' };
               if (j.c.name === 'todo' && todo.items.length) yield { type: 'plan', steps: todo.items.map((x) => ({ ...x })), own: true };
               failsInRow = 0;
-              tried.push(`${j.c.name}${typeof j.args.path === 'string' ? ` ${j.args.path}` : ''}${typeof j.args.picture === 'number' ? ` (picture ${j.args.picture})` : ''}`);
+              tried.push(`${j.c.name}${typeof j.args.path === 'string' ? ` ${j.args.path}` : ''}${typeof j.args.picture === 'number' ? ` (picture ${j.args.picture})` : ''}${nothing ? NOTHING_DONE : outcomeOk ? '' : NOT_WORKED}`);
               did.push(`${tried[tried.length - 1]}: ${o.r.text.replace(/\s+/g, ' ').trim().slice(0, 90)}`);
               // Progress: a call that did something new (the to-do list itself only counts when a step got done).
               const sig = `${j.c.name}|${JSON.stringify(j.args)}`;
@@ -8337,7 +8361,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 if (path) written.add(path.replace(/^\.?\//, '').toLowerCase());
                 if (path && /\.(html?|css|js)$/i.test(path)) siteDirty = siteWork = true;
               }
-              if (j.c.name === 'test_site') {
+              if (j.c.name === 'test_site' && !nothing) {
                 siteDirty = false;
                 siteWork = true;
                 const vision = o.r.text.split('(vision check):')[1]?.trim() ?? '';
@@ -8353,6 +8377,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 }
               }
             } else {
+              endedAs.set(j.sig, 'failed');
               const why = reasonOf(o.e);
               // R275: the model gets the closest lines of the file too, the step row only the reason.
               result = `Failed: ${o.e instanceof OldTextMissing ? o.e.message : why}`;

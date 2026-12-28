@@ -38,6 +38,8 @@ export interface BuilderCanvas {
     canvas?: string;
     conditionText?: string;
     conditionNot?: boolean;
+    /** R297: thinking models: false = answer straight away, true = think first. Unset = the model's own default. */
+    think?: boolean | 'high';
   }[];
   edges: [string, string][];
 }
@@ -147,6 +149,7 @@ export function toBuilderCanvas(g: CanvasGraph): BuilderCanvas {
         ...(c.canvas && { canvas: c.canvas }),
         ...(c.conditionText && { conditionText: c.conditionText }),
         ...(c.conditionNot && { conditionNot: c.conditionNot }),
+        ...(c.think !== undefined && { think: c.think }),
       };
     }),
     edges: g.edges.map((e) => [e.source, e.target]),
@@ -278,6 +281,7 @@ export function toGraph(c: BuilderCanvas, models: ModelInfo[]): { graph: CanvasG
     if (type === 'debate') config.rounds = Math.max(1, Math.min(4, Number(raw.rounds) || 2));
     if (raw.prompt) config.prompt = String(raw.prompt);
     if (raw.system && (def.usesModel || def.minModels)) config.system = String(raw.system);
+    if ((def.usesModel || def.minModels) && (typeof raw.think === 'boolean' || raw.think === 'high')) config.think = raw.think;
     if (type === 'search') {
       if (SEARCH_SOURCES.includes(raw.source as never)) config.source = raw.source as NodeConfig['source'];
       if (raw.count) config.count = Math.max(1, Math.min(10, Number(raw.count) || 5));

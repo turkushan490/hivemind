@@ -107,7 +107,7 @@ export function codeOfSteps(events: ChatEvent[]): { byChip: Map<string, Seg[]>; 
 export function eventLine(ev: ChatEvent): string | undefined {
   switch (ev.type) {
     case 'tool':
-      return `${ev.status === 'start' ? '▶' : ev.status === 'error' ? '✕' : '✓'} ${ev.name}${ev.status === 'error' && ev.detail ? ` — ${ev.detail.slice(0, 160)}` : ''}`;
+      return `${ev.status === 'start' ? '▶' : ev.status === 'error' ? '✕' : ev.nothing ? '–' : '✓'} ${ev.name}${ev.status === 'error' && ev.detail ? ` — ${ev.detail.slice(0, 160)}` : ''}`;
     case 'status':
       return ev.text;
     case 'watch':
@@ -195,6 +195,15 @@ export const ago = (ms: number) => `${fmtDuration(Math.max(0, ms))} ago`;
 
 /** Silence longer than this is said plainly ("no sign of life for 34 s"). */
 export const QUIET_MS = 20_000;
+
+/** R297: runs whose card saw them end (a run that went on in the background sends the turn no last event). */
+export const endedRuns = new Set<string>();
+/** The workflow of this turn that still runs, if any: also a sign of life. */
+export function runningWorkflow(events: ChatEvent[]): string | undefined {
+  const last = new Map<string, Extract<ChatEvent, { type: 'workflow' }>>();
+  for (const e of events) if (e.type === 'workflow') last.set(e.id, { ...e, runId: e.runId ?? last.get(e.id)?.runId });
+  return [...last.values()].find((e) => e.status === 'running' && !(e.runId && endedRuns.has(e.runId)))?.name;
+}
 
 // ---- the work card ----------------------------------------------------------------------------------
 

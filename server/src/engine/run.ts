@@ -139,7 +139,7 @@ interface Waiter {
 /** Per local host: whether the GPU is held, by whom, and who waits for it. */
 interface HostQueue {
   busy: boolean;
-  holder?: { label?: string; priority: number };
+  holder?: { label?: string; priority: number; model?: string };
   waiters: Waiter[];
   /** The model the last job loaded: still on the GPU, so the next job of that model needs no swap. */
   lastModel?: string;
@@ -156,6 +156,9 @@ let arrivals = 0;
 
 /** The label of whoever holds this host's GPU right now. */
 export const hostHolder = (key: string): string | undefined => queues.get(key)?.holder?.label;
+
+/** R272: who holds this host's GPU right now, with the model it named ("comfyui", "chat:<id>"): the reason in a note. */
+export const hostHolding = (key: string): { label?: string; model?: string } | undefined => queues.get(key)?.holder;
 
 /** What this host's GPU is doing now (Activity): who holds it and who waits, best priority first. */
 export function hostQueue(key: string): { holder?: { label?: string; priority: number }; waiting: { label?: string; priority: number }[] } {
@@ -233,7 +236,7 @@ export async function withHostLock<T>(key: string, fn: () => Promise<T>, opts: {
   } else {
     q.busy = true;
   }
-  q.holder = { label: opts.label, priority };
+  q.holder = { label: opts.label, priority, ...(opts.model && { model: opts.model }) };
   try {
     return await fn();
   } finally {

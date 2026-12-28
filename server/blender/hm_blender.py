@@ -5,6 +5,7 @@
 # The script runs as the unprivileged build user in its own folder; the import list is a second fence, not the only one.
 import re
 import ast
+import functools
 import json
 import math
 import os
@@ -99,6 +100,9 @@ SAID_COLOUR = set()
 EATEN = {}  # parts that went into a join: (the part, its name, from, to, how light): a script often names them once more
 LIFTED = {}  # a mascot(): how far its thing went up onto the legs, where it stood, and the parts that were made before it
 OPTS = {'earlier': None}
+GRIP_NAMES = r'hilt|handle|grip|pommel|haft'  # what a hand holds a thing by
+EYES = []  # eyes and pupils the script made itself, outside creature() and mascot()
+EYE_NAMES = r'(^|_)(left|right)?(eye(ball)?s?|pupils?)(?!_?(brow|lid|lash|patch|hole|socket|slit|cut|mask|ring))(_|\d|$)'
 
 
 def num(v, what='number'):
@@ -179,6 +183,8 @@ def link(me, name, colour=None):
         me.materials.clear()
         me.materials.append(material(rgb(colour)))
     PARTS.append(o.name)
+    if not OPTS.get('figure') and not name.startswith('_') and re.search(EYE_NAMES, name.lower()):
+        EYES.append(name)
     return o
 
 
@@ -231,6 +237,7 @@ def bake(o):
     if o.matrix_world.determinant() < 0:
         me.flip_normals()
     if o.type == 'MESH':
+        carry_grip(o, o.matrix_world)
         o.modifiers.clear()
         o.data = me
         o.parent = None
@@ -243,6 +250,45 @@ def bake(o):
     bpy.data.objects.remove(o)
     n.name = name
     return n
+
+
+def carry_grip(o, m):
+    """The grip a joined part remembers (see grip_of) goes along with its mesh. Two points, not marks on the skin: a boolean or a remesh makes new skin."""
+    g = o.get('hm_grip')
+    if g is not None:
+        g = list(g)
+        o['hm_grip'] = [c for p in (g[:3], g[3:]) for c in m @ Vector(p)]
+
+
+def place(o, m):
+    """Moves, turns or sizes the mesh of a part, and what it remembers."""
+    o.data.transform(m)
+    carry_grip(o, m)
+
+
+def grip_of(xs):
+    """Where these parts together are held: (the middle of the handle, the middle of the rest), or None when nothing is named like a handle."""
+    at, rest = [], []
+    for x in xs:
+        lo, hi = bounds(x)
+        g = x.get('hm_grip')
+        g = [Vector(list(g)[:3]), Vector(list(g)[3:])] if g is not None else None
+        if g and (g[0] - g[1]).length > 1e-4:
+            at.append(g[0])
+            rest.append(g[1])
+        elif g or re.search(GRIP_NAMES, x.name.lower()):
+            at += [lo, hi]
+        else:
+            rest += [lo, hi]
+    if not at:
+        return None
+    mid = lambda ps: Vector([(min(p[i] for p in ps) + max(p[i] for p in ps)) / 2 for i in range(3)])
+    return mid(at), mid(rest or at)
+
+
+def remember_grip(o, grip):
+    if grip:
+        o['hm_grip'] = [*grip[0], *grip[1]]
 
 
 def drop(o):
@@ -267,12 +313,25 @@ def turned(o, turn, about=None):
     lo, hi = bounds(o)
     c = vec(about, 'about') if about is not None else (lo + hi) / 2
     m = Matrix.Translation(c) @ Matrix.Rotation(math.radians(t.z), 4, 'Z') @ Matrix.Rotation(math.radians(t.y), 4, 'Y') @ Matrix.Rotation(math.radians(t.x), 4, 'X') @ Matrix.Translation(-c)
-    o.data.transform(m)
+    place(o, m)
     return o
 
 
 # ---- Helpers the script uses ---------------------------------------------------------------------------------------
 
+def no_on(how):
+    """box, cylinder, cone and limb have their own start and end: on= has no clear meaning there, so the error shows the call that works."""
+    def wrap(f):
+        @functools.wraps(f)
+        def g(*a, **k):
+            if k.pop('on', None) is not None:
+                raise ModelError(f'{f.__name__} has no on=. Ask for the point on that part first and build from there: p = on(part, (0, 0, 1)); {how}')
+            return f(*a, **k)
+        return g
+    return wrap
+
+
+@no_on('box("name", (p[0] - 5, p[0] + 5), (p[1] - 5, p[1] + 5), (p[2] - 1, p[2] + 8), "white")')
 def box(name, x, y, z, color=None, radius=0, turn=None):
     (x0, x1), (y0, y1), (z0, z1) = rng(x, 'x'), rng(y, 'y'), rng(z, 'z')
     bm = bmesh.new()
@@ -286,8 +345,8 @@ def box(name, x, y, z, color=None, radius=0, turn=None):
     return turned(from_bm(bm, name, color, smooth=r > 0.01), turn)
 
 
-def ball(name, at, size, color=None, turn=None):
-    at = vec(at, 'at')
+def ball(name, at, size, color=None, turn=None, on=None):
+    at = vec(at, 'at') if on is None else put_on(on, at)[0]
     s = Vector((size, size, size)) if isinstance(size, (int, float)) else vec(size, 'size')
     if min(s) <= 0:
         raise ModelError('ball: size is the full width, depth and height in mm, each above 0')
@@ -344,6 +403,7 @@ def curve_points(pts, radii, steps):
     return out + [pts[-1]], rs + [radii[-1]]
 
 
+@no_on('limb("name", [p - (0, 0, 2), p + (0, 0, 12)], [4, 1], "white")')
 def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=28, flat=1.0, both=False):
     # Points written without the outer brackets, limb("leg", (x,y,z), (x,y,z), [6, 4]), mean the same.
     rest = list(rest)
@@ -397,6 +457,7 @@ def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=
     return [o, mirror(o)] if both and abs((bounds(o)[0].x + bounds(o)[1].x) / 2) > 0.5 else o
 
 
+@no_on('cylinder("name", p - (0, 0, 1), p + (0, 0, 10), 3, color="white")')
 def cylinder(name, start, end, r, r2=None, color=None):
     a, b = vec(start, 'start'), vec(end, 'end')
     r = num(r, 'r')
@@ -410,10 +471,11 @@ def cylinder(name, start, end, r, r2=None, color=None):
     return grid_solid([ring(a, r), ring(b, r2)], name, color)
 
 
-def disc(name, at, r, thick=2, color=None, toward=(0, -1, 0), dome=0):
-    """A round flat plate lying against a surface: at = the middle of its BACK, toward = where its face looks. dome = how far the middle bulges."""
-    c, r, h, bulge = vec(at, 'at'), num(r, 'r'), num(thick, 'thick'), num(dome, 'dome')
-    t = vec(toward, 'toward')
+def disc(name, at, r, thick=2, color=None, toward=None, dome=0, on=None):
+    """A round flat plate lying against a surface: at = the middle of its BACK, toward = where its face looks (the front; with on=part: away from its skin). dome = how far the middle bulges."""
+    c, out = (vec(at, 'at'), (0, -1, 0)) if on is None else put_on(on, at)
+    r, h, bulge = num(r, 'r'), num(thick, 'thick'), num(dome, 'dome')
+    t = vec(out if toward is None else toward, 'toward')
     if t.length < 1e-9 or r <= 0 or h <= 0:
         raise ModelError('disc: r and thick are above 0 and toward is a direction: (0, -1, 0) looks to the front')
     t.normalize()
@@ -427,6 +489,7 @@ def disc(name, at, r, thick=2, color=None, toward=(0, -1, 0), dome=0):
     return grid_solid(rows, name, color)
 
 
+@no_on('cone("name", p - (0, 0, 1), p + (0, 0, 12), 4, 0, "white")')
 def cone(name, start, end, r, r2=0, color=None):
     return cylinder(name, start, end, r, r2, color)
 
@@ -560,7 +623,7 @@ def thread(name, diameter, pitch, length, at=(0, 0, 0), color=None):
 
 def move(part, by):
     o = bake(obj(part))
-    o.data.transform(Matrix.Translation(vec(by, 'by')))
+    place(o, Matrix.Translation(vec(by, 'by')))
     return o
 
 
@@ -575,7 +638,7 @@ def scale(part, factor, about=None):
         raise ModelError('scale: a factor of 0 makes the part vanish')
     lo, hi = bounds(o)
     c = vec(about, 'about') if about is not None else (lo + hi) / 2
-    o.data.transform(Matrix.Translation(c) @ Matrix.Diagonal((*f, 1)) @ Matrix.Translation(-c))
+    place(o, Matrix.Translation(c) @ Matrix.Diagonal((*f, 1)) @ Matrix.Translation(-c))
     if f.x * f.y * f.z < 0:
         o.data.flip_normals()
     return o
@@ -596,7 +659,10 @@ def fit(part, width=None, depth=None, height=None):
 
 def copy(part, name=None):
     o = bake(obj(part))
-    return link(o.data.copy(), name or o.name)
+    n = link(o.data.copy(), name or o.name)
+    if o.get('hm_grip') is not None:
+        n['hm_grip'] = list(o['hm_grip'])
+    return n
 
 
 def mirror(part, name=None, axis='x'):
@@ -605,7 +671,7 @@ def mirror(part, name=None, axis='x'):
     i = {'x': 0, 'y': 1, 'z': 2}.get(str(axis).lower())
     if i is None:
         raise ModelError('mirror: axis is "x", "y" or "z"')
-    o.data.transform(Matrix.Diagonal([-1 if k == i else 1 for k in range(3)] + [1]))
+    place(o, Matrix.Diagonal([-1 if k == i else 1 for k in range(3)] + [1]))
     o.data.flip_normals()
     return o
 
@@ -758,7 +824,7 @@ def lift_along(xs):
                 continue
             a, b = bounds(x)
             if all(a[i] <= hi[i] + 5 and b[i] >= lo[i] - 5 for i in range(3)):
-                x.data.transform(Matrix.Translation((0, 0, up)))
+                place(x, Matrix.Translation((0, 0, up)))
                 TREES.clear()
                 say(f'{x.name} went up {up:.0f} mm with the thing it stands on (mascot lifts it onto its legs)')
 
@@ -780,6 +846,7 @@ def join(name, *parts):
         # One solid: a small gap (an antenna 0.5 mm above its foot) closes, a large one is said.
         attach(big, max(1.0, max((bounds(x)[1] - bounds(x)[0]).length for x in big) * 0.03))
         hidden(big)
+    grip = grip_of(xs)
     if len(xs) > 1 + len(small):
         boolean(xs[0], [x for x in xs[1:] if x not in small], 'UNION')
     if small:
@@ -790,6 +857,7 @@ def join(name, *parts):
         drop(x)
     xs[0].name = str(name).replace(' ', '_')[:50]
     PARTS.append(xs[0].name)
+    remember_grip(xs[0], grip)
     return xs[0]
 
 
@@ -943,7 +1011,7 @@ def attach(xs, near=None):
         thin = min(boxes[i][1] - boxes[i][0])
         step = step + (step.normalized() if step.length > 1e-6 else Vector((0, 0, -1))) * max(0.4, min(thin * 0.45, 4))
         for k in s:
-            xs[k].data.transform(Matrix.Translation(step))
+            place(xs[k], Matrix.Translation(step))
             trees[k], boxes[k] = tree_of(xs[k]), bounds(xs[k])
         if d > 0.3 or near is not None:
             say(f'{", ".join(xs[k].name for k in s[:4])} did not touch the model: moved {d:.0f} mm onto {xs[j].name}. Give a better place if that is wrong')
@@ -1055,6 +1123,7 @@ def blend(name, *parts, soft=None, detail=1.0):
         small = []
     if len(xs) > 1:
         attach(xs)
+    grip = grip_of(xs + small)
     ground = min(b[0].z for b in ends)
     for x in xs:
         round_ends(x, ground, whole)
@@ -1125,6 +1194,7 @@ def blend(name, *parts, soft=None, detail=1.0):
         drop(x)
     o.name = str(name).replace(' ', '_')[:50]
     PARTS.append(o.name)
+    remember_grip(o, grip)
     return o
 
 
@@ -1600,13 +1670,18 @@ def skin_point(o, start, d):
     return hit, n.normalized()
 
 
+def on_part(part):
+    """The part something goes on: of a figure its torso, of a group (both horns) the first one."""
+    if isinstance(part, (list, tuple)) and flat_list(part):
+        part = part.torso if isinstance(part, Body) else flat_list(part)[0]
+    return bake(obj(part, 'on: part'))
+
+
 def on(part, direction=(0, -1, 0), at=None, out=0):
     """The point ON the skin of a part: from its middle (or from at) towards direction, where the skin is. out = mm above it."""
     if isinstance(part, P):
         return part  # a point already (body.tail_tip)
-    if isinstance(part, (list, tuple)) and flat_list(part):
-        part = part.torso if isinstance(part, Body) else flat_list(part)[0]  # a group (both horns): its first one
-    o = bake(obj(part, 'on: part'))
+    o = on_part(part)
     d = vec(direction, 'direction')
     if d.length < 1e-9:
         raise ModelError('on: direction must not be (0, 0, 0): (0, -1, 0) is the front, (0, 0, 1) the top')
@@ -1615,6 +1690,24 @@ def on(part, direction=(0, -1, 0), at=None, out=0):
     start = vec(at, 'at') if at is not None else (lo + hi) / 2
     hit, n = skin_point(o, start, d)
     return P(hit + n * num(out, 'out'))
+
+
+def put_on(part, at):
+    """For ball(…, on=part) and disc(…, on=part): the point on its skin and the way the skin looks there. at is a direction, as in on(part, at), or a place in mm at that part."""
+    v = vec(at, 'at')
+    if isinstance(part, P):  # a point already (body.tail_tip)
+        return Vector(part), v if v.length > 1e-9 else Vector((0, -1, 0))
+    o = on_part(part)
+    lo, hi = bounds(o)
+    near = (hi - lo).length * 0.25
+    start = None
+    # Numbers up to 2 are a direction, like (0, -1, 0.3); larger ones at or near the part are a place.
+    if max(abs(x) for x in v) > 2 and all(lo[i] - near <= v[i] <= hi[i] + near for i in range(3)):
+        start, v = v, v - (lo + hi) / 2
+        if v.length < 1e-6:
+            v = Vector((0, -1, 0))
+    p = Vector(on(o, v, start))
+    return p, Vector(on(o, v, start, 1)) - p
 
 
 def sec_ring(c, ax, w, d, rnd, n):
@@ -1902,6 +1995,8 @@ def claws(name, at, toward=(0, -1, 0), n=3, length=8, r=2, spread=25, color='whi
 
 def eye(name, at, r, color='white', pupil='black', look=(0, -1, 0), lid=None, both=True, on=None):
     """An eye: eyeball, pupil and (lid = a colour) an upper lid. on = the head: it sinks a third into its skin."""
+    if not OPTS.get('figure'):
+        EYES.append(str(name))
     p, rr = vec(at, 'at'), num(r, 'r')
     lk = vec(look, 'look').normalized()
     if on is not None:
@@ -2115,6 +2210,13 @@ def wear(body, *parts):
     return body
 
 
+def double_eyes():
+    """After the script: eyes of its own on a creature() that has eyes already. Only said, nothing is taken away."""
+    names = list(dict.fromkeys(EYES))
+    if names and any(s[3] > 0 for s in SKULLS.values()):
+        say(f'{", ".join(names[:3])}{" and more" if len(names) > 3 else ""}: creature() already has eyes, so now there are two pairs. Leave these parts out and change its own in creature(): eyes= (size), eye_color=, pupil=, angry=. To make your own: give creature eyes=0 first')
+
+
 def pose_of(bones):
     """Where every bone goes by the bend() lines, as rig() turns them."""
     at = {n: a for n, _, a, _, _ in bones}
@@ -2208,12 +2310,10 @@ def equip():
                 F = Matrix.Translation(grip + to * (b[4] * 0.55 + size[axes[0]] * k / 2)) @ a.rotation_difference(to).to_matrix().to_4x4() @ Matrix.Scale(k, 4) @ Matrix.Translation(-mid)
             else:
                 i = axes[2]
-                # The end with the handle goes in the hand; without a handle that is the low (or left, or front) end.
-                handle = [x for x in xs if re.search(r'hilt|handle|grip|pommel|haft', x.name.lower())] if len(xs) > 1 else []
-                end = -1
-                if handle:
-                    q = all_bounds(handle)
-                    end = 1 if (q[0][i] + q[1][i]) / 2 > mid[i] else -1
+                # The end with the handle goes in the hand, also when it was joined in; without a handle that is the low (or
+                # left, or front) end. Measured against the rest: the haft of an axe is as long as the axe itself.
+                g = grip_of(xs)
+                end = 1 if g and g[0][i] - g[1][i] > size[i] * 0.05 else -1
                 a = Vector((0, 0, 0))
                 a[i] = -end
                 at_ = mid.copy()
@@ -2393,7 +2493,9 @@ def creature(name='body', *args, **given):
         if bpy.data.objects.get(n):
             drop(bpy.data.objects[n])
     before = set(bpy.data.objects.keys())
+    OPTS['figure'] = True  # its own eyes are not "made by the script"
     body = creature_body(name, *args, **{k: v for k, v in use.items() if v is not None})
+    OPTS['figure'] = False
     BODIES[str(name)] = [n for n in bpy.data.objects.keys() if n not in before]
     return body
 
@@ -2736,6 +2838,7 @@ def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pos
         bones += [(f'{side}_arm', 'chest', p + (e - p) * 0.08, e, r), (f'{side}_forearm', f'{side}_arm', e, h - d * g * 0.5, r), (f'{side}_hand', f'{side}_forearm', h - d * g * 0.5, h + d * g * 0.9, g * 0.9)]
     # The face: raised, on the front of face_on. White on a dark front, dark on a light one.
     if face:
+        OPTS['figure'] = True
         up = Vector((0, 0, leg - low))
         a, b = (screen[2] + up, screen[3] + up) if screen else bounds(front)
         fw, fh, c = b.x - a.x, b.z - a.z, (a + b) / 2
@@ -2750,6 +2853,7 @@ def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pos
         w, up = fw * 0.42, max(-1.0, min(1.5, num(smile, 'smile'))) * fw * 0.42 * 0.32
         pts = [at(c.x + w / 2 * i, c.z - fh * 0.24 + up * i * i) for i in (-1, -0.66, -0.33, 0, 0.33, 0.66, 1)]
         out.append(limb('smile', pts, [max(0.8, k * 0.24)] * 7, line or ('white' if dark else 'black')))
+        OPTS['figure'] = False
     JOINTS[str(name)] = bones
     BODIES[str(name)] = []
     STIFF[str(name)] = [tree_of(x) for x in xs]
@@ -3090,6 +3194,7 @@ def main():
         globals()['print'] = said
         ns = {'__builtins__': safe, '__name__': '__main__', 'bpy': bpy, 'bmesh': bmesh, 'math': math, 'random': random, 'Vector': Vector, 'Matrix': Matrix, 'pi': math.pi, 'sin': math.sin, 'cos': math.cos, 'radians': math.radians, 'sqrt': math.sqrt, **{k.upper(): k for k in COLOURS}, **HELPERS, '_point': P}
         exec(compile(tree, SCRIPT, 'exec'), ns)
+        double_eyes()
         whole_body(src)
         equip()
         objs = finish(job.get('fit'))

@@ -25,7 +25,7 @@ import type { ChatMessage, ChatRequest, StreamChunk } from '../providers/types.j
 import type { User } from '../api/auth.js';
 import { allowedFor } from '../services/access.js';
 import { allowedModelsOf, colibriGpuHost, GPU_MARGIN, gpuFreerFor, resolverFor, usableRows } from '../api/providers.js';
-import { holdHost, holdHostShared, hostBusy, hostHolder, hostWaitingFor } from '../engine/run.js';
+import { holdHost, holdHostShared, hostBusy, hostHolder, hostHolding, hostWaitingFor } from '../engine/run.js';
 import { currentGpuClass, gpuPriority, makeRoom, ollamaCard } from '../services/gpuPriority.js';
 import { isDeskModel } from '../providers/ollama.js';
 import { splitModelId } from '../services/v1Models.js';
@@ -170,14 +170,25 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
   }
 }
 
-/** A GPU model whose GPU something else holds right now (ComfyUI drawing, training, another model): the director steps in. */
-async function gpuBusy(ownerId: string, modelId: string): Promise<boolean> {
+/** R272: what holds the GPU, in words: pictures only when ComfyUI has the turn, else the model or job that has it. */
+export function gpuHeldWhy(holder?: { label?: string; model?: string }): string {
+  const model = holder?.model ?? '';
+  if (model === 'comfyui') return holder?.label === 'Chat 3D model' ? 'ComfyUI makes a 3D model' : 'ComfyUI makes pictures';
+  const [, who, id] = /^(chat|checker):(.+)$/.exec(model) ?? [];
+  if (id) return `${who === 'chat' ? 'another chat' : 'the picture check'} uses ${splitModelId(id)?.model ?? id}`;
+  return `${holder?.label ?? 'another job'} is using it`;
+}
+
+/** A GPU model whose GPU something else holds right now (ComfyUI drawing, training, another model): the director steps in. Says what holds it. */
+async function gpuBusy(ownerId: string, modelId: string): Promise<string | false> {
   const split = splitModelId(modelId);
   if (!split) return false;
   const provider = await resolverFor(need(ownerId))(split.providerId);
   if (!provider.local || provider.exclusive === false) return false;
   // R111: another GPU of the same Ollama is free for it → not busy, it runs there.
-  return hostBusy(provider.hostKey) && !(await freeLane(need(ownerId), provider, split.model));
+  if (!hostBusy(provider.hostKey)) return false;
+  const why = gpuHeldWhy(hostHolding(provider.hostKey));
+  return (await freeLane(need(ownerId), provider, split.model)) ? false : why;
 }
 
 /**

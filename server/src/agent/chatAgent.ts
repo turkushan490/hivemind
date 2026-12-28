@@ -296,8 +296,8 @@ export interface ChatAgentDeps {
   jobIdleMs?: number;
   /** Time limit of one picture check (default 6 minutes): then the picture counts as "not checked". */
   checkMs?: number;
-  /** Whether a model's GPU is in use by something else right now (ComfyUI drawing, training): the director (CPU) steps in. */
-  gpuBusy?(ownerId: string, modelId: string): Promise<boolean>;
+  /** Whether a model's GPU is in use by something else right now (ComfyUI drawing, training): the director (CPU) steps in. A text says what holds it. */
+  gpuBusy?(ownerId: string, modelId: string): Promise<boolean | string>;
   /** Whether a model runs on a shared GPU (it can be unloaded for ComfyUI): when it breaks off, the director takes over. */
   isGpuModel?(ownerId: string, modelId: string): Promise<boolean>;
   /** How often that wait looks at the jobs (default 1 s; tests use less). */
@@ -6542,10 +6542,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // seconds: the GPU model stays away until the batch is done instead of reloading (39–50 s) between its parts.
         // Real code work (a game, a new site) stays on the main model: the desk model is too weak to write it.
         const picturesRunning = bgJobs.some((j) => j.status === 'running') && (!CODE_WORK.test(text) || lightSiteEdit(text));
-        if (canDirect && (directorNext || picturesRunning || (deps.gpuBusy && (await deps.gpuBusy(ownerId, model).catch(() => false))))) {
+        const gpuHeld = canDirect && !directorNext && !picturesRunning && (await deps.gpuBusy?.(ownerId, model).catch(() => false));
+        if (canDirect && (directorNext || picturesRunning || gpuHeld)) {
           stepModel = planner;
           directorSteps++;
-          yield { type: 'watch', level: 'info', note: `🧭 Director: ${directorNext ? `${short} is gone from the GPU` : picturesRunning ? 'pictures are still being made' : 'the GPU is busy (pictures)'} — step ${step} runs on the desk model (CPU, ${planner.split('/').pop()}); ${short} comes back for the steps that need it` };
+          yield { type: 'watch', level: 'info', note: `🧭 Director: ${directorNext ? `${short} is gone from the GPU` : picturesRunning ? 'pictures are still being made' : `the GPU is busy${typeof gpuHeld === 'string' ? ` (${gpuHeld})` : ''}`} — step ${step} runs on the desk model (CPU, ${planner.split('/').pop()}); ${short} comes back for the steps that need it` };
         }
         directorNext = false;
         let gpuGone = '';

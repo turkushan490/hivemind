@@ -70,6 +70,15 @@ describe('R263: one click further', () => {
 describe('R264: the size sheet', async () => {
   const { countsIn, estimates, fitGap, kindsIn, LAYERS_SYSTEM, makerFirst, makeSheet, onPage, outsideMeasures, readShape, SHAPE_SYSTEM, pagePortions, placeParts, readLayers, readSheet, scaleOf, settle, sheetCall, sheetParts } = await import('../src/agent/sizeSheet3d.js');
   const L = (name: string, along_x: number, along_y: number, x: number, y: number, z: number, more: object = {}) => ({ name, along_x, along_y, x, y, z, at_height: -1, widths: [], ...more });
+  it('R283: a gap read as a block, and bottom boards the wrong way round', async () => {
+    const { readSheet } = await import('../src/agent/sizeSheet3d.js');
+    const facts = 'Size 1200 x 800 x 144 mm\n5 top boards\n3 cross boards\n3 bottom boards\n9 blocks\nboards 24 mm thick, 100 mm wide\n287 mm (block length)';
+    const sheet = (bx: number) => JSON.stringify({ object: 'Euro pallet', x: 1200, y: 800, z: 144, layers: [L('bottom boards', 3, 1, 100, 800, 24), L('blocks', 3, 3, bx, 100, 72), L('cross boards', 3, 1, 100, 800, 24), L('top boards', 1, 5, 1200, 100, 24)] });
+    expect(readSheet(sheet(287), facts).faults.join()).toContain('the gap between them');
+    const got = readSheet(sheet(100), facts);
+    expect(got.faults).toEqual([]);
+    expect([got.sheet!.layers[0].x, got.sheet!.layers[0].y]).toEqual([1200, 100]);
+  });
   it('R280: top and cross boards both laid the wrong way are turned by code', async () => {
     const { readSheet } = await import('../src/agent/sizeSheet3d.js');
     const facts = 'Size 1200 x 800 x 144 mm\n5 top boards\n3 cross boards\n3 bottom boards\n9 blocks\nboard width 90 mm, 27 mm thick\nblocks 140 mm, 63 mm high';

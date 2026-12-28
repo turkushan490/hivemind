@@ -33,8 +33,13 @@ export const PLAN_SCHEMA = object(
   ['why', 'web', 'exact', 'items', 'unclear', 'intents', 'level', 'action', 'count', 'skills'],
 );
 
-/** R240: the facts of an answer, each with the words of a page that say it. */
-export const FACTS_SCHEMA = object({ facts: { type: 'array', items: object({ fact: text, quote: text, says: yes }) } });
+/** R273: what was asked, and the facts the answer gives for it. */
+export const FACT_LIST_SCHEMA = object({
+  parts: { type: 'array', items: object({ ask: text, english: text, kind: oneOf('look up', 'work out', 'make') }) },
+  facts: { type: 'array', items: object({ part: { type: 'integer' }, fact: text, english: text }) },
+});
+/** R240: per fact the sentence of a page that says it. R273: what that sentence is about comes before the two verdicts. */
+export const FACTS_SCHEMA = object({ facts: { type: 'array', items: object({ n: { type: 'integer' }, quote: text, about: text, same: yes, says: yes }) } });
 
 /** The supervisor. */
 export const SUPERVISOR_SCHEMA = object({ why: text, missing: list, done: yes, next: text, askUser: text });

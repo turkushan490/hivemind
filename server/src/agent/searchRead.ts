@@ -12,7 +12,10 @@ export interface Hit {
 
 const STOP = new Set('the and for with what who which when where how many much does did was were are has have that this from about give source sources find look tell een het van voor wat wie welke hoeveel is zijn met door over naar waar wanneer'.split(' '));
 const MEASURED = /\b(?:sizes?|dimensions?|measure\w*|thick\w*|width|height|length|weight?|weigh\w*|specs?|specifications?|mm|cm|kg|price|cost|afmeting\w*|maten|dikte|breedte|hoogte|gewicht|prijs)\b/i;
-const words = (t: string) => [...new Set((t.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((w) => !STOP.has(w)).map((w) => (w.length > 5 ? w.replace(/(?:ings?|ers?|s|en)$/, '') : w)))];
+/** The words of a text that say what it is about, without their endings. */
+export const contentWords = (t: string) => [...new Set((t.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).filter((w) => !STOP.has(w)).map((w) => (w.length > 5 ? w.replace(/(?:ings?|ers?|s|en)$/, '') : w)))];
+
+const words = contentWords;
 
 /** The parts of a page that hold most of the question's words (rare words count more), in page order. */
 export function passagesFor(text: string, query: string, max = 900, parts = 2): string {

@@ -30,6 +30,11 @@ const GROUPS: Record<string, [name: string, about: string, needs?: string][]> = 
     ['schedule_task', 'Does a task by itself later, or every day or week.'],
     ['notify_me', 'Puts a message on your screen in HiveMind.'],
     ['wake_up_later', 'Lets a chat go on by itself after some minutes.'],
+    ['wait_for', 'Goes on by itself when a page, file or workflow run changes.'],
+    ['start_helper', 'Lets a second AI look things up next to the chat.'],
+    ['message_helper', 'Tells a helper something extra.'],
+    ['list_helpers', 'Shows how the helpers are doing.'],
+    ['stop_helper', 'Stops a helper.'],
   ],
   'Files and pictures': [
     ['make_chat_file', 'Makes a file for you: text, Word, Excel, PDF.'],
@@ -90,6 +95,8 @@ const GROUPS: Record<string, [name: string, about: string, needs?: string][]> = 
     ['library_docs', 'The manual and newest version of a package.'],
   ],
   'Memory and chats': [
+    ['new_chat', 'Moves a task to its own new chat.'],
+    ['manage_chats', 'Finds, renames and archives your chats, asks first.'],
     ['memory_save', 'Remembers something about you.'],
     ['memory_read', 'Reads what it remembered.'],
     ['memory_forget', 'Forgets something.'],

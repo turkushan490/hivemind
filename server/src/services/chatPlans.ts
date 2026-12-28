@@ -216,7 +216,11 @@ export const turnBy = (chatId: string): TurnBy => turnsBy.get(chatId) ?? 'guest'
 // ---- the ticker ------------------------------------------------------------------------------------------------------
 /** What the message of a planned turn says (the chat shows it as sent by the plan, and the model knows nobody is there). */
 export const planMessage = (p: Plan) =>
-  `⏰ ${p.kind === 'task' ? `Planned task (${sayRepeat(p)})` : p.kind === 'wait' ? 'What you waited for is there' : 'You wanted to go on now'}: ${p.text}`;
+  p.data?.from
+    ? `From your chat “${String(p.data.from)}”: ${p.text}`
+    : p.kind === 'wait'
+      ? `⏰ ${p.data?.happened === 'late' ? 'What you waited for did not happen in time' : 'What you waited for happened'}: ${String(p.data?.seen ?? '')}\nYour note: ${p.text}`
+      : `⏰ ${p.kind === 'task' ? `Planned task (${sayRepeat(p)})` : 'You wanted to go on now'}: ${p.text}`;
 
 export interface PlanRunner {
   /** Runs the plan as a turn of its chat; the answer's last words, or an error. */
@@ -231,13 +235,41 @@ let working: Promise<void> | undefined;
 /** Tests: the plan that runs right now. */
 export const planRunning = () => working;
 
+const looking = new Map<string, Promise<void>>();
+/** Tests: the looks (wait_for) that are going on. */
+export const plansLooking = () => Promise.all(looking.values());
+/** A 'wait' plan that is due: look once. It happened, or its time is over: the chat may go on; otherwise look again later. */
+function lookAgain(r: PlanRunner, user: User, p: Plan, t: Date): void {
+  if (looking.has(p.id) || !r.check) return;
+  const until = Number(p.data?.until) || 0;
+  const every = Math.max(1, Number(p.data?.every) || 10);
+  const go = r
+    .check(user, p)
+    .then(
+      (seen) => ({ seen, result: 'not yet' }),
+      (e: Error) => ({ seen: undefined, result: `could not look: ${short(e.message, 200)}` }),
+    )
+    .then(({ seen, result }) => {
+      const late = !seen && t.getTime() >= until;
+      const data = seen || late ? { ...p.data, happened: seen ? 'yes' : 'late', seen: seen ?? `nothing until ${sayMoment(until)} (last look: ${result})` } : p.data;
+      db.prepare('UPDATE chat_plans SET next_at = ?, last_result = ?, data = ? WHERE id = ? AND enabled = 1').run(seen || late ? t.getTime() : Math.min(t.getTime() + every * 60_000, Math.max(until, t.getTime() + 60_000)), seen ? 'it happened' : result, JSON.stringify(data), p.id);
+    })
+    .catch((e: Error) => void logError({ source: 'server', message: `Waiting: ${e.message}`, userId: user.id }))
+    .finally(() => looking.delete(p.id));
+  looking.set(p.id, go);
+}
+
 /** Starts what is due: every reminder, and at most one task. Returns the ids it handled. */
 export function tickPlans(r: PlanRunner, t: Date = now()): string[] {
   const did: string[] = [];
-  const due = (db.prepare("SELECT * FROM chat_plans WHERE enabled = 1 AND next_at IS NOT NULL AND next_at <= ? AND kind != 'wait' ORDER BY next_at").all(t.getTime()) as unknown as Row[]).map(toPlan);
+  const due = (db.prepare("SELECT * FROM chat_plans WHERE enabled = 1 AND next_at IS NOT NULL AND next_at <= ? ORDER BY next_at").all(t.getTime()) as unknown as Row[]).map(toPlan);
   for (const p of due) {
     const user = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(p.ownerId) as User | undefined;
     if (!user) continue;
+    if (p.kind === 'wait' && !p.data?.happened) {
+      if (!p.hidden || isUnlocked(user)) lookAgain(r, user, p, t);
+      continue;
+    }
     const next = nextAfter(p, t);
     // Marked first: something that goes wrong is said once, not every minute.
     const mark = (result: string) => db.prepare('UPDATE chat_plans SET last_run_at = ?, last_result = ?, next_at = ?, enabled = ? WHERE id = ?').run(t.getTime(), result, next ?? null, next ? 1 : 0, p.id);

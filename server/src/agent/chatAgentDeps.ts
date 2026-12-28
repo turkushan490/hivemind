@@ -4,6 +4,8 @@ import { logError } from '../errors.js';
 // Locked chats only ever see normal data; an unlocked chat of an unlocked owner may also use their locked skills,
 // hidden memory and hidden files — exactly like a hidden workflow's run.
 import { redactTools } from './vaultTools.js';
+import { helperTools } from './helperTools.js';
+import { offTools } from './toolSwitch.js';
 import { readdirSync } from 'node:fs';
 import { LESSONS_ABOUT, LESSONS_FILE, LESSONS_NAME, lessonsBody, parseLessons } from './lessons3d.js';
 import { addCaught, forgetFact, knownLines, memoryIndex, readableSpaces, readFact, saveFact } from '../services/chatMemory.js';
@@ -43,7 +45,7 @@ import { mayUseFile, ownPath, readOwnFile, safePath, writeUnique } from '../serv
 import { checkPictureBatch, pictureCheckInstalled, runWorker, type GpuTurn, type PictureCheckDeps } from '../services/pictureCheck.js';
 import { downloadImages, searchImages } from '../services/imageSearch.js';
 import { isUnlocked } from '../services/unlock.js';
-import type { ChatAgentDeps, CheckerTurn, Picture, TurnContext, WorkflowDesign } from './chatAgent.js';
+import type { AgentTool, ChatAgentDeps, CheckerTurn, Picture, TurnContext, WorkflowDesign } from './chatAgent.js';
 import { getChatModelSettings, isOpenModel } from './chatModelSettings.js';
 import { avoided, chooseRated, failedOn, tallies } from './modelSheets.js';
 import { onlineInfo, typeTagsOf } from '../services/modelTypeTags.js';
@@ -97,6 +99,13 @@ const need = (id: string): User => {
 };
 /** An unlocked chat sees the hidden part only while its owner is unlocked too. */
 const hiddenOk = (user: User, chat: Chat) => chat.lock === 'unlocked' && isUnlocked(user as Parameters<typeof isUnlocked>[0]);
+
+/** R294: the chat's tools and its helpers, who get the looking tools of the same list (not what the user switched off). */
+function withHelpers(o: { ownerId: string; chat: Pick<Chat, 'id'>; model: string; hivebotUnlocked?: unknown }, tools: AgentTool[]): AgentTool[] {
+  if (o.hivebotUnlocked) return tools;
+  const off = offTools(o.ownerId);
+  return [...tools, ...helperTools({ chatId: o.chat.id, model: o.model, tools: tools.filter((t) => !off.has(t.def.function.name)), stream: (req, signal) => streamModel(o.ownerId, o.model, req, signal) })];
+}
 
 /** Stream one "providerId/model" through the real provider adapter (same path /v1 uses). */
 export async function* streamModel(ownerId: string, modelId: string, req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamChunk> {
@@ -975,7 +984,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     recall: recallFor,
     // R179: vault values in tool output are hidden before the model or the events get them.
     tools: (o) =>
-      redactTools(o.ownerId, chatTools({
+      withHelpers(o, redactTools(o.ownerId, chatTools({
         user: need(o.ownerId),
         chat: o.chat,
         model: o.model,
@@ -1018,7 +1027,7 @@ export function defaultChatDeps(): ChatAgentDeps {
           },
           fromLink: (link, signal) => candidateFromLink(link, { sfw: o.chat.lock !== 'unlocked', civitaiKey: civitaiKey(o.ownerId), hfToken: hfToken(), signal }),
         },
-      })),
+      }))),
     progress: fileProgressStore(),
     pictureCheck: {
       ready: pictureCheckInstalled,

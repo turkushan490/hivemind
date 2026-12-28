@@ -54,6 +54,8 @@ import { planEdit } from '../services/messageEdit.js';
 import { saveChatFile } from '../services/chatFiles.js';
 import { personBegins } from '../services/personFirst.js';
 import { planMessage, type PlanRunner, setTurnBy } from '../services/chatPlans.js';
+import { checkWait } from '../services/waitFor.js';
+import { stopHelpers } from '../agent/helperTools.js';
 import { lastWorkEndedAt, workEnded, workRunningTotal } from '../services/workTracker.js';
 import { useFromHere } from '../services/modelUse.js';
 
@@ -392,6 +394,7 @@ export async function streamTurn(
     if (running.get(chat.id) === controller) {
       running.delete(chat.id);
       setTurnBy(chat.id, undefined);
+      stopHelpers(chat.id);
     }
     release?.();
     closeVault();
@@ -569,6 +572,7 @@ export async function drainQueue(user: User, chatId: string): Promise<void> {
  */
 export const planRunner: PlanRunner = {
   busy: (chatId) => chatBusy(chatId) || editing.has(chatId) || listQueue(chatId).length > 0,
+  check: checkWait,
   run: async (user, plan) => {
     const chat = seeChat(user, plan.chatId);
     if (chat.deletedAt) throw new Error('its chat is in the trash');
@@ -581,6 +585,29 @@ export const planRunner: PlanRunner = {
     return last?.text ?? '';
   },
 };
+
+/** Archives these chats (the page's button and the chat's manage_chats); one that is running is skipped. */
+export function archiveChats(user: User, pick: { id: string; title: string }[]) {
+  const archived: { id: string; title: string; path: string; hidden: boolean }[] = [];
+  const skipped: { id: string; title: string; why: string }[] = [];
+  const done: ArchiveResult[] = [];
+  for (const c of pick) {
+    if (chatBusy(c.id)) {
+      skipped.push({ id: c.id, title: c.title, why: 'it is running' });
+      continue;
+    }
+    try {
+      const r = archiveChat(user.id, c.id);
+      unmirrorChat(user, c.id);
+      done.push(r);
+      archived.push({ id: c.id, title: r.chat.title, path: r.path, hidden: r.space === 'hidden' });
+    } catch (e) {
+      skipped.push({ id: c.id, title: c.title, why: (e as Error).message });
+    }
+  }
+  if (done.length) void betterSummaries(user.id, done);
+  return { archived, skipped };
+}
 
 /** The model that sums up this chat, and whose memory says how long it may get: the chat's normal one. */
 async function normalModel(ownerId: string, chat: Chat): Promise<string> {
@@ -821,25 +848,7 @@ export function chatRoutes(app: FastifyInstance) {
     const pick: { id: string; title: string; pinned?: boolean }[] =
       b.all === true ? listChats(user.id).filter((c) => !c.pinned && c.id !== String(b.open ?? '')) : Array.isArray(b.ids) ? b.ids.slice(0, 500).map((id) => ({ id: String(id), title: '' })) : [];
     if (!pick.length) return reply.code(400).send({ error: 'No chats to archive' });
-    const archived: { id: string; title: string; path: string; hidden: boolean }[] = [];
-    const skipped: { id: string; title: string; why: string }[] = [];
-    const done: ArchiveResult[] = [];
-    for (const c of pick) {
-      if (chatBusy(c.id)) {
-        skipped.push({ id: c.id, title: c.title, why: 'it is running' });
-        continue;
-      }
-      try {
-        const r = archiveChat(user.id, c.id);
-        unmirrorChat(user, c.id);
-        done.push(r);
-        archived.push({ id: c.id, title: r.chat.title, path: r.path, hidden: r.space === 'hidden' });
-      } catch (e) {
-        skipped.push({ id: c.id, title: c.title, why: (e as Error).message });
-      }
-    }
-    if (done.length) void betterSummaries(user.id, done);
-    return { archived, skipped };
+    return archiveChats(user, pick);
   });
 
   /** The archived chats: ?space=unlocked lists the hidden ones (only in unlock mode). */

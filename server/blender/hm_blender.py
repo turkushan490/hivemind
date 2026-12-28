@@ -20,6 +20,12 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import hm_steps  # R292: tells the chat's live view what happens; the build never needs it
+except Exception:  # noqa: BLE001
+    hm_steps = None
+
 SCRIPT = 'model.py'
 
 
@@ -3879,16 +3885,23 @@ def main():
         # With two figures nobody knows whose hat it is: then only what is measured counts.
         OPTS['worn'] = calls.count('creature') == 1 and ('wear' in calls or 'hat' in calls)
         random.seed(1)
+        if hm_steps and job.get('steps'):
+            hm_steps.start(here, globals(), HELPERS)
+            if 'bpy.' in src:
+                # Plain Blender code has no helper to report it: look after every line of it.
+                tree.body = [x for n in tree.body for x in (n, ast.copy_location(ast.Expr(ast.copy_location(ast.Call(ast.copy_location(ast.Name('_look', ast.Load()), n), [ast.copy_location(ast.Constant(n.lineno), n)], []), n)), n))]
         import builtins
         said = lambda *a, **k: notes.append(' '.join(str(x) for x in a)[:300]) if len(notes) < 200 else None
         safe = {k: v for k, v in vars(builtins).items() if k not in NO_NAMES or k == '__import__'}
         safe['print'] = said
         globals()['print'] = said
-        ns = {'__builtins__': safe, '__name__': '__main__', 'bpy': bpy, 'bmesh': bmesh, 'math': math, 'random': random, 'Vector': Vector, 'Matrix': Matrix, 'pi': math.pi, 'sin': math.sin, 'cos': math.cos, 'radians': math.radians, 'sqrt': math.sqrt, **{k.upper(): k for k in COLOURS}, **HELPERS, '_point': P}
+        ns = {'__builtins__': safe, '__name__': '__main__', 'bpy': bpy, 'bmesh': bmesh, 'math': math, 'random': random, 'Vector': Vector, 'Matrix': Matrix, 'pi': math.pi, 'sin': math.sin, 'cos': math.cos, 'radians': math.radians, 'sqrt': math.sqrt, **{k.upper(): k for k in COLOURS}, **HELPERS, '_point': P, '_look': lambda line: hm_steps.tick('script', line)}
         exec(compile(tree, SCRIPT, 'exec'), ns)
         double_eyes()
         whole_body(src)
         equip()
+        if hm_steps:
+            hm_steps.tick('equip')
         objs = finish(job.get('fit'))
         result['shown'] = inspect(objs)
         result['faults'] = FAULTS[:12]
@@ -3897,6 +3910,8 @@ def main():
         result['rig'] = rig(objs, src) if JOINTS and (BENDS or 'blend' in (job.get('formats') or [])) else []
         if BENDS and result['rig']:
             objs = posed(objs, job.get('fit'))
+        if hm_steps:
+            hm_steps.tick('finish', only=objs, last=True)
         result['parts'] = [{**facts(o), 'name': n} for o, n in zip(objs, names)]
         span = [max(p['bbox_max'][i] for p in result['parts']) - min(p['bbox_min'][i] for p in result['parts']) for i in range(3)]
         if max(span) > 20000:
@@ -3959,6 +3974,9 @@ def main():
         if not line:
             result['system'] = True
             traceback.print_exc()
+    if hm_steps:
+        at = re.match(r'line (\d+)', result.get('error') or '')
+        hm_steps.end(result.get('error'), int(at[1]) if at else None)
     # "tooth.001 was hidden…" twelve times is one line: same words, one count.
     lines = {}
     for n in notes:

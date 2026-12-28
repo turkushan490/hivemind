@@ -7,6 +7,7 @@ import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { extname, join, relative, sep } from 'node:path';
 import { db } from '../db/index.js';
 import { filesDir, safePath, writeUnique } from './files.js';
+import { isOffice, officeText } from './officeFile.js';
 import { isProjectHidden, writeProjectFile } from './projects.js';
 
 const fail = (status: number, message: string) => Object.assign(new Error(message), { statusCode: status });
@@ -53,6 +54,8 @@ export function listChatFolder(chatId: string): ChatFolderEntry[] {
       const full = join(dir, name);
       const st = statSync(full);
       if (st.isDirectory()) walk(full);
+      // R292: the steps of a 3D model belong to its card, they are no file to open.
+      else if (name.endsWith('.build.gz')) continue;
       else out.push({ path: relative(filesDir, full).split(sep).join('/'), name, size: st.size, modified: st.mtime.toISOString(), picture: PICTURE.test(name) });
     }
   };
@@ -157,12 +160,22 @@ export function chatFolderNote(chatId: string, max = 60): string | undefined {
   const others = files.filter((f) => !f.picture);
   const line = (f: ChatFolderEntry) => `- ${f.name} (${sizeLabel(f.size)}${f.picture ? ', picture' : ''}) — ${f.path}`;
   const shownPics = pics.slice(0, 8);
+  // R290: "add water 30 and update the total": the model sees what is in the file it made, with the cell names.
+  let now = '';
+  const made = others.find((f) => f.path.includes('/made/') && isOffice(f.name));
+  try {
+    const text = made && officeText(made.name, readFileSync(safePath(made.path)), 2500);
+    if (text) now = `What is in ${made.name} now (to change it: change_chat_file, only what changes):\n${text}`;
+  } catch {
+    /* not a real file: nothing to show */
+  }
   return [
     `This chat's own folder (${chatDir(chatId)}/) holds ${files.length} file${files.length > 1 ? 's' : ''}${pics.length ? ` (${pics.length} picture${pics.length > 1 ? 's' : ''})` : ''}. They are deleted when the chat is deleted for good, unless they were copied or moved into a project.`,
     ...others.slice(0, max).map(line),
     ...(others.length > max ? [`…and ${others.length - max} more files`] : []),
     ...shownPics.map(line),
     ...(pics.length > shownPics.length ? [`…and ${pics.length - shownPics.length} more pictures (list_pictures lists them)`] : []),
+    ...(now ? [now] : []),
     'To change or fix code files from here: create_project, then ONE copy_chat_file call with all of them in "files" (they stay the same), then change and test them there. Fix what the user named and what a test shows is broken, check every point of the user one by one, and add nothing they did not ask for. To read an Excel, Word or PDF file again: read_chat_file.',
     "To keep or use one in a project, call copy_chat_file (move: true to move it). When the user asks to make a project from this chat's work, copy or move the files it needs into that project and say which.",
   ].join('\n');

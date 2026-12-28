@@ -6,7 +6,7 @@
 // and the turn's stop. hm_blender.py itself refuses scripts that import or reach for anything but modelling.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -225,6 +225,8 @@ export async function runBlender(o: {
   refs?: readonly { side: string; data: Buffer; ext: string }[];
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** R292: what the kit does, as it happens (whole lines of steps.jsonl), for the live view. */
+  onSteps?: (lines: string[]) => void;
 }): Promise<BlenderResult> {
   const bin = blenderBin();
   const program = blenderProgram();
@@ -261,6 +263,8 @@ export async function runBlender(o: {
     );
     // The program goes along, so the build user needs no rights on HiveMind's own folder.
     writeFileSync(join(dir, 'hm_blender.py'), readFileSync(program));
+    const stepsProgram = join(dirname(program), 'hm_steps.py');
+    if (existsSync(stepsProgram)) writeFileSync(join(dir, 'hm_steps.py'), readFileSync(stepsProgram));
     const views = [...new Set((o.views ?? []).filter((v) => SIDE_NAMES.includes(v)))];
     // File names are chosen here (side and extension from short lists), never taken from the caller.
     const refs = (o.refs ?? [])
@@ -271,7 +275,7 @@ export async function runBlender(o: {
         writeFileSync(join(dir, file), r.data);
         return { side: r.side, file };
       });
-    writeFileSync(join(dir, 'job.json'), JSON.stringify({ script, formats, preview: o.preview !== false, ...(views.length && { views }), ...(o.zoom && { zoom: o.zoom }), ...(refs.length && { refs }), ...(o.fit && { fit: o.fit }), ...(Object.keys(given).length && { files: given }), ...(o.earlier && { earlier: `earlier.${o.earlier.ext}`, ...(o.earlier.heightMm && { earlierHeight: o.earlier.heightMm }) }) }));
+    writeFileSync(join(dir, 'job.json'), JSON.stringify({ script, formats, preview: o.preview !== false, ...(o.onSteps && { steps: true }), ...(views.length && { views }), ...(o.zoom && { zoom: o.zoom }), ...(refs.length && { refs }), ...(o.fit && { fit: o.fit }), ...(Object.keys(given).length && { files: given }), ...(o.earlier && { earlier: `earlier.${o.earlier.ext}`, ...(o.earlier.heightMm && { earlierHeight: o.earlier.heightMm }) }) }));
     if (user) chownTree(dir, user.uid, user.gid);
     const threads = Math.max(2, Math.min(12, Math.floor(availableParallelism() / 2)));
     const [file, argv] = command(bin, ['--background', '--factory-startup', '--threads', String(threads), '--python', join(dir, 'hm_blender.py'), '--', join(dir, 'job.json')]);
@@ -284,6 +288,7 @@ export async function runBlender(o: {
       let err = '';
       let ended: 'timeout' | 'stopped' | undefined;
       let done = false;
+      const steps = o.onSteps ? followLines(join(dir, 'steps.jsonl'), o.onSteps) : undefined;
       const child = spawn(file, argv, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: !win, ...(user && { uid: user.uid, gid: user.gid }) });
       const kill = () => {
         try {
@@ -297,6 +302,7 @@ export async function runBlender(o: {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        steps?.stop();
         o.signal?.removeEventListener('abort', onAbort);
         res({ code, err, ...(ended && { ended }), ...(spawnError && { spawnError }) });
       };
@@ -374,6 +380,41 @@ export async function runBlender(o: {
     free();
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** R292: the whole lines a program adds to a file, a few times a second. Its trouble is never the build's trouble. */
+export function followLines(path: string, tell: (lines: string[]) => void, every = 250, most = 40 * 1024 * 1024): { stop: () => void } {
+  let at = 0;
+  let rest = Buffer.alloc(0);
+  const read = () => {
+    try {
+      const size = Math.min(statSync(path).size, most);
+      if (size <= at) return;
+      const buf = Buffer.alloc(size - at);
+      const fd = openSync(path, 'r');
+      let n = 0;
+      try {
+        n = readSync(fd, buf, 0, buf.length, at);
+      } finally {
+        closeSync(fd);
+      }
+      at += n;
+      const all = Buffer.concat([rest, buf.subarray(0, n)]);
+      const end = all.lastIndexOf(10);
+      rest = Buffer.from(all.subarray(end + 1));
+      const lines = end < 0 ? [] : all.subarray(0, end).toString('utf8').split('\n').filter(Boolean);
+      if (lines.length) tell(lines);
+    } catch {
+      /* not there yet, or gone: the live view is extra */
+    }
+  };
+  const t = setInterval(read, every);
+  return {
+    stop: () => {
+      clearInterval(t);
+      read();
+    },
+  };
 }
 
 /** Temporary Blender folders a crash left behind. */

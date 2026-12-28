@@ -323,11 +323,6 @@ function measure(j: { object: string; x: number; y: number; z: number }, kinds: 
   }
   const plank = (l: SheetLayer) => Math.min(l.x, l.y) > l.z * 1.3 && Math.max(l.x / l.y, l.y / l.x) > 2.5;
   const board = (l: SheetLayer) => same(l.name).includes('board');
-  stack.forEach((l, i) => {
-    const under = stack[i - 1];
-    // Boards right on boards cross: in the same direction they hold nothing together.
-    if (under && plank(l) && plank(under) && l.x > l.y === under.x > under.y) faults.push(`${l.name} lie on ${under.name} in the same direction; boards on boards run the other way`);
-  });
   // R283: a grid of blocks between two layers of boards. "287 mm" on the drawing was the gap between them, not a block; and
   // boards that run the same way under and over the blocks hold them in one direction only (unless a page says so).
   stack.forEach((l, i) => {
@@ -335,10 +330,16 @@ function measure(j: { object: string; x: number; y: number; z: number }, kinds: 
     if (!under || !over || !plank(under) || !plank(over) || l.along_x < 2 || l.along_y < 2) return;
     for (const d of ['x', 'y'] as const) {
       const board = Math.min(under[d], over[d]);
-      if (l[d] > board * 1.6) faults.push(`${l.name} of ${say(l[d])} mm in ${d} stick out far beside the boards of ${say(board)} mm on them: that number is the gap between them, not their size`);
+      // The block is as wide as the board on it (said as an estimate): then a turn of the boards can make all of it fit.
+      if (l[d] > board * 1.6) Object.assign(l, { [d]: board, known: false });
     }
     const told = facts.split('\n').some((f) => /\b(?:bottom|base|lower)\b/i.test(f) && /\b(?:short|across|crosswise|width)\b/i.test(f));
     if (!told && under.x > under.y === over.x > over.y) faults.push(`${under.name} and ${over.name} run the same way under and over ${l.name}; one of them runs the other way`);
+  });
+  stack.forEach((l, i) => {
+    const under = stack[i - 1];
+    // Boards right on boards cross: in the same direction they hold nothing together.
+    if (under && plank(l) && plank(under) && l.x > l.y === under.x > under.y) faults.push(`${l.name} lie on ${under.name} in the same direction; boards on boards run the other way`);
   });
   // "Deck boards, stringers, bottom boards: 22 to 24 mm thick": the first page that says it (the maker's) counts.
   const thick = facts.split('\n').find((l) => /thick/i.test(l) && /board|plank|slat|stringer/i.test(l) && /\d/.test(l));

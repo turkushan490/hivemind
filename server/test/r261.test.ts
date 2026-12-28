@@ -74,8 +74,12 @@ describe('R264: the size sheet', async () => {
     const { readSheet } = await import('../src/agent/sizeSheet3d.js');
     const facts = 'Size 1200 x 800 x 144 mm\n5 top boards\n3 cross boards\n3 bottom boards\n9 blocks\nboards 24 mm thick, 100 mm wide\n287 mm (block length)';
     const sheet = (bx: number) => JSON.stringify({ object: 'Euro pallet', x: 1200, y: 800, z: 144, layers: [L('bottom boards', 3, 1, 100, 800, 24), L('blocks', 3, 3, bx, 100, 72), L('cross boards', 3, 1, 100, 800, 24), L('top boards', 1, 5, 1200, 100, 24)] });
-    expect(readSheet(sheet(287), facts).faults.join()).toContain('the gap between them');
-    const got = readSheet(sheet(100), facts);
+    const got = readSheet(sheet(287), facts);
+    expect([got.sheet!.layers[1].x, got.sheet!.layers[1].known]).toEqual([100, false]);
+    // As it went live: every board along the long side.
+    const live = readSheet(JSON.stringify({ object: 'Euro pallet', x: 1200, y: 800, z: 144, layers: [L('bottom boards', 1, 3, 1200, 100, 22), L('blocks', 3, 3, 287, 100, 78), L('cross boards', 1, 3, 1200, 100, 22), L('top boards', 1, 5, 1200, 100, 22)] }), facts.replace('24 mm thick', '22 mm thick'));
+    expect(live.faults).toEqual([]);
+    expect(live.sheet!.layers.map((l) => [l.x, l.y])).toEqual([[1200, 100], [100, 100], [100, 800], [1200, 100]]);
     expect(got.faults).toEqual([]);
     expect([got.sheet!.layers[0].x, got.sheet!.layers[0].y]).toEqual([1200, 100]);
   });

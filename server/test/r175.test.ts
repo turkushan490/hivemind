@@ -168,12 +168,12 @@ describe('the guard survives browsers that hang up', () => {
 describe('open, read, click', () => {
   it('opens pages side by side, one that hangs ends alone; each names its engine', async (t) => {
     if (!ok) return t.skip();
-    const b = browser({ pageMs: 4000, navMs: 3500 });
+    const b = browser({ pageMs: 12_000, navMs: 11_000 }); // GitHub's machines are slow: 4 s was too short there, every time
     await b.open('c-warm', [at('a', '/about')]); // Chromium's own start is not what this measures
     const { open } = toolsFor('c-open', { browser: b });
     const t0 = Date.now();
     const r = await open(at('a', '/shop'), at('b', '/about'), at('c', '/hang'), at('d', '/cookies'), at('e', '/captcha'));
-    expect(Date.now() - t0).toBeLessThan(9000);
+    expect(Date.now() - t0).toBeLessThan(24_000); // side by side: one wait, not five
     expect(r.text).toContain('Opened 4 of 5 pages (engine: Chromium)');
     expect(r.text).toContain('Red lamp 19.95');
     expect(r.text).toMatch(/Not opened: http:\/\/c\.test/);

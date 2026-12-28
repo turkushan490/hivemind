@@ -2,6 +2,7 @@ import type { ModelInfo } from '@hivemind/shared';
 import { describe, expect, it } from 'vitest';
 import { builderSystemPrompt, parseReply, toBuilderCanvas, toGraph, validateCanvas } from '../src/builder/index.js';
 import { validateGraph } from '../src/engine/graph.js';
+import { fill } from '../src/nodes/index.js';
 
 const models: ModelInfo[] = [
   { providerId: 'ollama', model: 'small:1b', name: 'small', free: true, sizeBytes: 1.2e9 },
@@ -226,5 +227,38 @@ describe('builder: decisions', () => {
     const auto = graph.nodes.find((n) => n.id === 'n')!.config.auto!;
     expect(auto.decider).toEqual({ providerId: 'ts', model: 'jev-latest' });
     expect(auto.large).toEqual({ providerId: 'groq', model: 'llama-70b' });
+  });
+});
+
+// R299: "Rhyme check" wrote {{input}}, so the translator never saw the poem and asked for a text.
+describe('builder: a block gets what the block before it made', () => {
+  const made = (prompt: string, system?: string) =>
+    toGraph(
+      {
+        nodes: [
+          { id: 'q', type: 'input' },
+          { id: 'poet', type: 'llm', model: 'm', prompt: 'Write a poem about {{topic}}' },
+          { id: 'trans', type: 'llm', model: 'm', prompt, ...(system && { system }) },
+          { id: 'out', type: 'output' },
+        ],
+        edges: [['q', 'poet'], ['poet', 'trans'], ['trans', 'out']],
+      } as never,
+      [{ providerId: 'p', model: 'm' } as ModelInfo],
+    ).graph.nodes;
+  const prompt = (nodes: ReturnType<typeof made>, id: string) => nodes.find((n) => n.id === id)!.config.prompt;
+  it('a made-up name becomes what is wired in, or the question for the first block', () => {
+    const n = made('Translate this to Dutch: {{poem}}');
+    expect(prompt(n, 'trans')).toBe('Translate this to Dutch: {{inputs}}');
+    expect(prompt(n, 'poet')).toBe('Write a poem about {{question}}');
+  });
+  it('a prompt that forgets the text gets it; one that has it stays as it is', () => {
+    expect(prompt(made('Translate the poem to Dutch.'), 'trans')).toBe('Translate the poem to Dutch.\n\n{{inputs}}');
+    expect(prompt(made('Translate: {{input}}'), 'trans')).toBe('Translate: {{input}}');
+    expect(prompt(made('Translate it.', 'The poem: {{inputs}}'), 'trans')).toBe('Translate it.');
+    expect(prompt(made('To {{vars.lang}}: {{ inputs }}'), 'trans')).toBe('To {{vars.lang}}: {{ inputs }}');
+  });
+  it('{{input}} is filled when a workflow runs: what is wired in, else the question', () => {
+    expect(fill('Translate: {{input}}', { question: 'snow' } as never, 'Snow falls')).toBe('Translate: Snow falls');
+    expect(fill('About {{input}}', { question: 'snow' } as never)).toBe('About snow');
   });
 });

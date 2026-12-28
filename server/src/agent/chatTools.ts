@@ -901,7 +901,7 @@ export function chatTools(o: {
   // R180: his own chat may look into HiveBot chats (read only; only a turn he started on his own screen).
   tools.push(...ownChatReadTools({ userId: user.id, chatId: chat.id, model: o.model, ...(o.scope?.now && { now: o.scope.now }) }));
   // R181 (C3): find, run, follow, steer and change workflows; home (Home Assistant) only in an unlocked chat.
-  tools.push(...workflowTools({ user: o.user, chatId: chat.id, ...(o.onEvent && { onEvent: o.onEvent }), ...(o.hivebotUnlocked ? { kind: 'hivebot' as const, unlocked: o.hivebotUnlocked } : { kind: 'chat' as const, unlocked: () => chat.lock === 'unlocked' }), ...(o.scope?.now && { now: o.scope.now }), model: o.model, chatTitle: chat.title, ...(o.designWorkflow && { designWorkflow: o.designWorkflow }) }));
+  tools.push(...workflowTools({ user: o.user, chatId: chat.id, ...(o.onEvent && { onEvent: o.onEvent }), ...(o.hivebotUnlocked ? { kind: 'hivebot' as const, unlocked: o.hivebotUnlocked } : { kind: 'chat' as const, unlocked: () => chat.lock === 'unlocked' }), ...(o.scope?.now && { now: o.scope.now }), model: o.model, chatTitle: chat.title, ...(o.designWorkflow && { designWorkflow: o.designWorkflow }), ...(o.workflowTrouble && { workflowTrouble: o.workflowTrouble }) }));
   // R184: "read that to me": the page reads the last answer (this chat's own messages) or a given text aloud.
   tools.push(...readAloudTools({ lastAnswer: () => listMessages(o.user.id, chat.id).filter((m) => m.role === 'assistant').pop()?.text }));
   // R293: the tool box: offered by name through find_tool, loaded when the model takes one.

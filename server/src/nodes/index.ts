@@ -257,19 +257,20 @@ export const historyText = (history: ChatMessage[]) =>
   history.map((m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${m.content}`).join('\n\n');
 
 /**
- * Fills {{question}}, {{inputs}}, {{system}}, {{history}}, {{now}} ("2026-11-27 14:05", local time) and {{vars.name}}
+ * Fills {{question}}, {{inputs}} ({{input}} = the same, or the question when nothing is wired in), {{system}}, {{history}}, {{now}} ("2026-11-27 14:05", local time) and {{vars.name}}
  * in one pass, so text that came in is never filled in again. An unknown var becomes empty.
  */
 /** "2026-11-27 14:05" in the server's time zone (TZ). */
 export const nowText = () => new Date().toLocaleString('sv-SE', { timeZone: process.env.TZ || undefined }).slice(0, 16);
 
 export const fill = (tpl: string, ctx: Pick<NodeContext, 'question' | 'vars'> & { chat?: ChatContext }, inputs = '') =>
-  tpl.replace(/\{\{\s*(question|inputs|system|history|now|session\.history|session\.character|vars\.([a-zA-Z0-9_]{1,40}))\s*\}\}/g, (_, k: string, name?: string) => {
+  tpl.replace(/\{\{\s*(question|inputs?|system|history|now|session\.history|session\.character|vars\.([a-zA-Z0-9_]{1,40}))\s*\}\}/g, (_, k: string, name?: string) => {
     if (name !== undefined) return ctx.vars?.[name] ?? '';
     // H30: the session's conversation (it comes in as the chat history) and its character.
     if (k === 'session.history') return historyText(ctx.chat?.history ?? []);
     if (k === 'session.character') return ctx.vars?.character ?? '';
     if (k === 'question') return ctx.question;
+    if (k === 'input') return inputs || ctx.question;
     if (k === 'system') return ctx.chat?.system ?? '';
     if (k === 'history') return historyText(ctx.chat?.history ?? []);
     if (k === 'now') return nowText();

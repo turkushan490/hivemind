@@ -1338,7 +1338,7 @@ export function ChatPage({ active }: { active: boolean }) {
       <div ref={root} className="flex gap-3 overflow-hidden" style={{ height }}>
         {(showLeft || !phone) && hbLeft}
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#30363d] bg-[#0d1117] p-3">
-          <HiveBotChatView chatId={hbChatId} onChatId={setHbChatId} onChanged={() => setHbKey((k) => k + 1)} phone={phone} onShowList={() => setShowLeft(true)} />
+          <HiveBotChatView chatId={hbChatId} onChatId={setHbChatId} onStarted={saveHiveBotChat} onChanged={() => setHbKey((k) => k + 1)} phone={phone} onShowList={() => setShowLeft(true)} />
         </main>
       </div>
     );

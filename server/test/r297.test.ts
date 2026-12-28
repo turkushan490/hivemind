@@ -222,3 +222,19 @@ describe('a call that did nothing is not done', () => {
     expect(await run(tools(), 'make_workflow', { task: 'Post the news', name: 'News', question: 'today' })).toMatchObject({ nothing: false, event: { type: 'ask' } });
   });
 });
+
+describe('R299: the same run again', () => {
+  it('says that another run does not repair it, and tells about a model that is gone', async () => {
+    const quick = async (x: { user: { id: string }; row: { id: string; graph: string }; question: string }) => {
+      const runId = runs.startRun({ ownerId: x.user.id, canvasId: x.row.id, graph: chain(node('q', 'input'), node('t', 'template', { prompt: 'hi' }), node('out', 'output')), question: x.question, resolve: () => new Promise(() => undefined) });
+      return { jobId: jobs.createJob({ runId, ownerId: x.user.id, canvasId: x.row.id, title: x.question }), runId };
+    };
+    const t = wt.workflowTools({ user: admin, chatId: 'hb-1', kind: 'hivebot', unlocked: () => true, model: 'p/m', workflowTrouble: async () => ['the model p/gone is not there any more'] }, { waitMs: 10_000, startJob: quick as never });
+    const go = (question: string) => run(t, 'run_workflow', { workflow: 'Site test', question });
+    const first = await go('snow');
+    expect(first.text).toMatch(/p\/gone is not there/);
+    expect(first.text).not.toMatch(/exactly this before/);
+    expect((await go('snow')).text).toMatch(/exactly this before/);
+    expect((await go('rain')).text).not.toMatch(/exactly this before/);
+  });
+});

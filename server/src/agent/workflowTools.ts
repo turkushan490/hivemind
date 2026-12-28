@@ -285,6 +285,8 @@ export function workflowTools(
    * Runs a saved workflow as a background job of this chat: acting workflows are asked first, a short job answers here,
    * a long one goes on by itself. Stop in the chat (the turn's signal) while it still runs here stops the job too.
    */
+  /** The last finished run of a workflow in this chat: its question, its blocks and its answer. */
+  const ranBefore = new Map<string, string>();
   const runRow = async (r: WorkflowRow, q: string, values: Record<string, string>, signal: AbortSignal, then = '', waitMs?: number): Promise<Awaited<ReturnType<AgentTool['run']>>> => {
     let question = q.trim() ? q.trim().slice(0, 20_000) : 'Go';
     let vars = values;
@@ -323,8 +325,13 @@ export function workflowTools(
     for (;;) {
       const j = jobs.getJob(user.id, jobId);
       const v = j && jobs.jobView(j);
-      if (v && (v.status === 'done' || v.status === 'failed' || v.status === 'cancelled' || v.question))
+      if (v && (v.status === 'done' || v.status === 'failed' || v.status === 'cancelled' || v.question)) {
+        const same = `${question}\n${JSON.stringify(vars)}\n${r.graph}`;
+        // R299: it ran the same thing three times and hoped for another answer.
+        if (!v.question && ranBefore.get(r.id) === same) then += 'You ran exactly this before in this answer. Another run does not repair a wrong result: change the workflow with change_workflow (say which block gets or does what wrong), or tell the user what came out. ';
+        ranBefore.set(r.id, same);
         return { text: `${then}Job ${jobId} (${r.name}):\n${statusText(v)}`, failed: v.status !== 'done' && !v.question, event: card(v.question ? 'running' : v.status === 'done' ? 'done' : 'error') };
+      }
       if (signal.aborted) {
         jobs.cancelJob(user.id, jobId, true, 'Stopped from the chat');
         return { text: `${then}Stopped "${r.name}" (job ${jobId}): the chat was stopped.`, failed: true, event: card('error') };

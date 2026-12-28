@@ -132,10 +132,12 @@ const writeSession = (key: string, v: string) => {
   } catch {}
 };
 
-export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList }: {
+export function HiveBotChatView({ chatId, onChatId, onStarted, onChanged, phone, onShowList }: {
   /** undefined: a new HiveBot chat (made by the first message). */
   chatId?: string;
   onChatId?: (id: string) => void;
+  /** A new chat got its id, while its first answer is still being made. */
+  onStarted?: (id: string) => void;
   /** After an answer: the list shows the newest talk. */
   onChanged?: () => void;
   phone?: boolean;
@@ -304,7 +306,11 @@ export function HiveBotChatView({ chatId, onChatId, onChanged, phone, onShowList
       (ev) => {
         // The stream starts with the chat it runs in (a new chat gets its id here, so Stop works at once).
         const head = ev as unknown as { type: string; chatId?: string };
-        if (head.type === 'chat' && head.chatId) running.current = id = head.chatId;
+        if (head.type === 'chat' && head.chatId) {
+          running.current = id = head.chatId;
+          // R298: a reload during the very first answer finds this chat again.
+          if (!chatId) onStarted?.(id);
+        }
         setLive((l) => [...(l ?? []), ev]);
       },
       along,

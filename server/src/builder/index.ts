@@ -58,7 +58,7 @@ export interface BuilderReply {
 
 export const BLOCKS: Record<NodeType, string> = {
   input: 'the question comes in here. Exactly one per canvas.',
-  llm: 'one model answers. Needs "model". Optional "prompt" with {{question}} and {{inputs}}, optional "system". Or, when decision models exist, "auto": {"small": model, "medium": model, "large": model} (no "model"): a decision model picks the size per question ("smart router").',
+  llm: 'one model answers. Needs "model". Optional "prompt" with {{question}} (what the user asked) and {{inputs}} (what the blocks before it made; no other names exist), optional "system". Or, when decision models exist, "auto": {"small": model, "medium": model, "large": model} (no "model"): a decision model picks the size per question ("smart router").',
   review: 'one model critiques and ranks the answers wired into it (anonymously). Needs "model".',
   judge: 'one model merges all incoming answers/reviews into one final answer. Needs "model". Usually the strongest model.',
   output: 'the final answer of the canvas. Exactly one per canvas, at the end.',
@@ -229,6 +229,37 @@ function firstJsonObject(text: string): string | undefined {
     else if (c === '{') depth++;
     else if (c === '}' && --depth === 0) return text.slice(start, i + 1);
   }
+}
+
+/** Blocks that pass on or steer: they bring no text of their own that a prompt must name. */
+const NO_TEXT = new Set<NodeType>(['input', 'router', 'condition', 'decide', 'sayNow']);
+const FILLED = /^(?:question|inputs?|system|history|now|session\.\w+|vars\.\w+)$/;
+/**
+ * R299: a model block must get what the blocks before it made. A prompt with a made-up name ("{{poem}}"), or one that
+ * only says "translate the text", ran without that text: the model then asked for it.
+ */
+export function feedPrompts(nodes: CanvasNode[], edges: CanvasGraph['edges']): string[] {
+  const fixes: string[] = [];
+  for (const n of nodes) {
+    if (n.type !== 'llm' || !n.config.prompt) continue;
+    const name = n.label ?? n.id;
+    const fed = edges.some((e) => e.target === n.id && !NO_TEXT.has(nodes.find((x) => x.id === e.source)?.type ?? 'input'));
+    let odd = false;
+    const known = (t: string) =>
+      t.replace(/\{\{\s*([\w .-]{1,60}?)\s*\}\}/g, (all, k: string) => {
+        if (FILLED.test(k)) return all;
+        odd = true;
+        return fed ? '{{inputs}}' : '{{question}}';
+      });
+    n.config.prompt = known(n.config.prompt);
+    if (n.config.system) n.config.system = known(n.config.system);
+    if (odd) fixes.push(`"${name}" used a placeholder that does not exist`);
+    if (fed && !n.config.useMessages && !/\{\{\s*inputs?\s*\}\}/.test(`${n.config.prompt} ${n.config.system ?? ''}`)) {
+      n.config.prompt = `${n.config.prompt.trimEnd()}\n\n{{inputs}}`;
+      fixes.push(`"${name}" now gets the text of the block before it`);
+    }
+  }
+  return fixes;
 }
 
 /**
@@ -414,6 +445,8 @@ export function toGraph(c: BuilderCanvas, models: ModelInfo[]): { graph: CanvasG
   // The Question straight into the output only makes sense when nothing else feeds it.
   const direct = edges.findIndex((e) => e.source === q.id && e.target === out.id);
   if (direct >= 0 && edges.some((e) => e.target === out.id && e.source !== q.id)) edges.splice(direct, 1);
+
+  fixes.push(...feedPrompts(nodes, edges));
 
   // Validate the built canvas: auto-fix the obvious (placeholders that keep it runnable), warn about the rest.
   const warnings = validateCanvas({ nodes, edges });

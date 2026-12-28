@@ -178,7 +178,7 @@ export function fitGap(s: SizeSheet, facts: string): SizeSheet {
   const gapOf = (w: number[]) => (side - sum(w)) / (n - 1);
   const now = row.widths.length === n ? row.widths : Array.from({ length: n }, () => (row.along_y > 1 ? row.y : row.x));
   if (gapOf(now) >= lo && gapOf(now) <= hi) return s;
-  const can = drawnIn(facts).filter((w) => w > row.z * 1.5 && w < side / 2);
+  const can = drawnIn(facts).filter((w) => w > row.z * 1.5 && w < side / 2 && ![s.x, s.y, s.z].includes(w));
   const fits = can.flatMap((a) => (n % 2 ? can : [a]).map((b) => Array.from({ length: n }, (_, i) => (i % 2 ? b : a)))).filter((w) => gapOf(w) >= lo && gapOf(w) <= hi);
   if (fits.length !== 1) return s;
   const same = fits[0].every((w) => w === fits[0][0]);

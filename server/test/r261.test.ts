@@ -137,7 +137,7 @@ describe('R264: the size sheet', async () => {
   });
   it('takes the widths from the drawing that leave the gap a page names', () => {
     const plain = readSheet(sheet(right.map((l) => (l.name === 'top boards' ? L('top boards', 1, 5, 1200, 100, 22) : l))), facts).sheet!;
-    const top = fitGap(plain, `${facts}, 287 mm, 45 mm\nGaps between the boards on top: 40–43 mm`).layers.at(-1)!;
+    const top = fitGap(plain, `${facts}, 287 mm, 45 mm, 144 mm\nGaps between the boards on top: 40–43 mm`).layers.at(-1)!;
     expect([top.widths, top.gap]).toEqual([[145, 100, 145, 100, 145], 41.3]);
     expect(fitGap(plain, facts)).toBe(plain);
   });

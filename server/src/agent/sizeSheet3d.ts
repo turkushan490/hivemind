@@ -609,7 +609,7 @@ async function sheetFrom(ask: AskModel, asked: string, all: string, onStep: (not
  * Pages → facts → layers → sizes, each step checked; the best one is what the next try builds on. The maker's product sheet is
  * always looked up too: which pages a search happens to bring decided between 22 mm (the maker) and 8 mm (a general page).
  */
-export async function makeSheet(ask: AskModel, asked: string, pages: string, onStep: (note: string) => void = () => undefined, lookAgain?: (query: string) => Promise<string>): Promise<Made> {
+export async function makeSheet(ask: AskModel, asked: string, pages: string, onStep: (note: string) => void = () => undefined, lookAgain?: (query: string) => Promise<string>, /** R289: only its outside size: it goes IN the model, so its layers are nobody's business. */ outsideOnly = false): Promise<Made> {
   const factsOf = async (text: string): Promise<string> => {
     const out: string[] = [];
     for (const p of pagePortions(text)) out.push(onPage(await ask({ system: PARTS_SYSTEM, user: `ASKED: ${asked}\n\nPAGES:\n${p}\n\nWrite the facts in ENGLISH, also from a page in another language ("5 top boards", "3 cross boards").`, temperature: 0, maxTokens: 700 }), p));
@@ -627,7 +627,7 @@ export async function makeSheet(ask: AskModel, asked: string, pages: string, onS
   }
   // R284: "11 boards" and not which ones: without 5 top, 3 cross and 3 bottom the layers are a guess. One more look for that.
   const total = [...countsIn(all)].find(([, n]) => n > 3);
-  if (lookAgain && total && !kindsIn(all).size) {
+  if (lookAgain && total && !kindsIn(all).size && !outsideOnly) {
     const name = await objectName(ask, asked);
     onStep(`how it is built up: ${name}`);
     const more = name ? await factsOf(await lookAgain(`${name} construction how many top ${total[0]}s, cross ${total[0]}s and bottom ${total[0]}s`)) : '';
@@ -638,7 +638,7 @@ export async function makeSheet(ask: AskModel, asked: string, pages: string, onS
   // R269: a TV was laid flat as a pile of layers. Only a thing of counted layers gets the layer sheet.
   const shape = readShape(await ask({ system: SHAPE_SYSTEM, user: `ASKED: ${asked}\n\nFACTS FROM THE PAGES:\n${all}`, json: SHAPE_SCHEMA, temperature: 0, maxTokens: 200 }), all);
   onStep(`shape: ${JSON.stringify(shape)}`);
-  if (!shape.stacked && !kindsIn(all).size) return { faults: [], facts: all, outside: shape.outside };
+  if (outsideOnly || (!shape.stacked && !kindsIn(all).size)) return { faults: [], facts: all, outside: shape.outside };
   return sheetFrom(ask, asked, all, onStep);
 }
 

@@ -1,6 +1,6 @@
 // R157: the logic of the 3D model card (kept apart from React so it can be tested).
 import type { ChatEvent, Model3dCard, Model3dPrintState } from '@hivemind/shared';
-import { fileSizeLabel, MODEL3D_LABEL, model3dPrintState, model3dSize, model3dSizesLine } from '@hivemind/shared';
+import { fileSizeLabel, MODEL3D_LABEL, model3dFitsLine, model3dPrintState, model3dSize, model3dSizesLine } from '@hivemind/shared';
 import { view3dFormat } from './model3dView';
 
 /** R159: the chat a data path belongs to ("chats/<id>/…"), or '' for anything else. */
@@ -36,6 +36,8 @@ export interface CardFacts {
   downloads: { label: string; path: string; name: string; size: string; title: string; view: boolean; bytes?: number }[];
   /** R158: "Asked vs made: 90 mm high → 90 ✓ · …" ('' when no size was asked: older cards too). */
   asked: string;
+  /** R289: "Fits: iPhone 16 147.6 x 71.6 x 7.8 OK" ('' when it holds nothing). */
+  fits: string;
   /** R158: "Not checked by code: wall 2 mm · …" ('' when none). */
   unchecked: string;
   /** R158: the size is an assumption (no size was given). */
@@ -48,6 +50,8 @@ function printFacts(m: Model3dCard): CardFacts['print'] {
   const count = m.pieces?.count ?? 0;
   if (state === 'floating') return { state, text: `⚠ ${n} loose piece${n === 1 ? '' : 's'} in the air: not ready for 3D printing`, title: `Hanging loose: ${m.pieces!.floating.join(', ')}` };
   if (state === 'open') return { state, text: '⚠ not closed: check before 3D printing', title: 'Not every part is watertight' };
+  // R289: closed is not the same as good: a stand the phone falls out of is not ready to print.
+  if (m.fits?.some((f) => !f.ok)) return { state: 'closed', text: 'closed, but not right yet: see what does not fit', title: 'Every part is watertight (closed), but what it has to hold does not fit' };
   if (state === 'ready') return { state, text: `✓ closed, ${count > 1 ? `${count} separate pieces` : 'one piece'}, fit for 3D printing`, title: 'Every part is watertight (closed) and nothing hangs in the air' };
   return m.pieces
     ? { state, text: `closed, ${count} separate pieces: lay them flat before 3D printing`, title: 'Every part is watertight (closed); a separate object is drawn above the ground' }
@@ -85,6 +89,10 @@ export function cardFacts(m: Model3dCard): CardFacts {
     asked: (() => {
       const line = model3dSizesLine(m.sizes);
       return line ? `Asked vs made: ${line}` : '';
+    })(),
+    fits: (() => {
+      const line = model3dFitsLine(m.fits);
+      return line ? `Fits: ${line}` : '';
     })(),
     unchecked: Array.isArray(m.unchecked) && m.unchecked.length ? `Not checked by code: ${m.unchecked.filter((x) => typeof x === 'string').join(' · ')}` : '',
     assumed: m.sizeAssumed === true,

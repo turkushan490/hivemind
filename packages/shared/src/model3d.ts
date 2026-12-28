@@ -37,6 +37,8 @@ export interface Model3dCard {
   looked?: string;
   /** R158: the overall sizes the user asked for against the real bounding box, in mm (absent: no size was asked). */
   sizes?: Model3dSizeCheck[];
+  /** R289: what it has to hold, put in the finished model by code (absent: it holds nothing, or it was not measured). */
+  fits?: Model3dFit[];
   /** R158: sizes the user gave that code cannot check (wall 2 mm, hole 5 mm…), as labels. */
   unchecked?: string[];
   /** R158: the STL download is in millimetres (absent on older cards: not said). */
@@ -84,6 +86,34 @@ export interface Model3dPieces {
   floating: string[];
   /** Objects made to be loose (a lid) but drawn above the ground. */
   apart?: number;
+}
+
+/** R289: one held thing in the model (mm). */
+export interface Model3dFit {
+  /** "iPhone 16". */
+  name: string;
+  /** As it sits in the model: x, y, z (0 = it runs on, a cable). */
+  size: [number, number, number];
+  ok: boolean;
+  /** The numbers: "slot is 12.0 deep, 90.0 wide; back support reaches 40 % of its height". */
+  text: string;
+  /** What is not right, in plain words. */
+  wrong?: string[];
+  round?: boolean;
+  fixed?: boolean;
+  count?: number;
+  /** Where the AI put it (the middle of its underside, one per piece) and how far it leans back. */
+  at?: [number, number, number][];
+  tilt?: number;
+}
+
+/** R289: "iPhone 16 147.6 x 71.6 x 7.8 OK" ('' when there is nothing). */
+export function model3dFitsLine(fits: readonly Model3dFit[] | undefined): string {
+  if (!fits || !Array.isArray(fits)) return '';
+  return (fits as readonly Model3dFit[])
+    .filter((f) => f && Array.isArray(f.size))
+    .map((f) => `${(f.count ?? 1) > 1 ? `${f.count} x ` : ''}${f.name} ${f.size.filter((v) => v > 0).sort((a, b) => b - a).map((v) => String(Math.round(v * 10) / 10)).join(' x ')} ${f.ok ? 'OK' : `✕${f.wrong?.length ? ` ${f.wrong.join('; ')}` : ''}`}`)
+    .join(' · ');
 }
 
 /** R158: one asked overall size against what was made (mm). */

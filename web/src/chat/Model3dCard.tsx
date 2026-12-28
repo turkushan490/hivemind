@@ -81,6 +81,11 @@ export function Model3dCard({ model, own, onOpenImage }: { model: Card; own?: bo
           📏 {f.asked}
         </div>
       )}
+      {f.fits && (
+        <div className={`break-words px-0.5 text-xs tabular-nums ${model.fits?.every((x) => x.ok) ? 'text-emerald-300' : 'text-amber-300'}`} data-testid="model3d-fits" title={model.fits?.map((x) => x.text).join('\n')}>
+          📐 {f.fits}
+        </div>
+      )}
       {marks && (
         <div className={`px-0.5 text-xs ${model.marks?.every((m) => m.changed) ? 'text-emerald-300' : 'text-amber-300'}`} data-testid="model3d-marks" title="Code only sees THAT the surface at a mark changed, not whether it is what you meant">
           🎨 {marks}

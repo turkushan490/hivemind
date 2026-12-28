@@ -21,6 +21,10 @@ export interface Measure {
   relative?: SizeKind | 'all';
   /** R270: a maker's size leaves out what sticks out (camera bump, buttons): the finished model may be up to this big. */
   upTo?: number;
+  /** R289: whose size it is, when it is not the model's own ("iPhone 16"): never compared with the outside of the model. */
+  of?: string;
+  /** R289: of the thing the model has to hold (fit3d.ts measures whether it fits). */
+  held?: boolean;
 }
 
 export const OVERALL: readonly SizeKind[] = ['height', 'width', 'depth', 'length'];
@@ -205,19 +209,21 @@ const AXIS_WORD: Partial<Record<SizeKind, string>> = { height: 'high', width: 'w
 /** "90 mm high", "handle: 30 mm high", "wall 2 mm". */
 export function measureLabel(m: Measure): string {
   const base = AXIS_WORD[m.kind] ? `${fmt(m.mm)} ${AXIS_WORD[m.kind]}` : m.kind === 'other' ? `${fmt(m.mm)} ("${m.said}")` : `${m.kind} ${fmt(m.mm)}`;
-  return m.part ? `${m.part}: ${base}` : base;
+  return m.part ? `${m.part}: ${base}` : m.of ? `${m.of}: ${base}` : base;
 }
 
 /** The MEASUREMENTS block for a 3D turn's instructions ('' when the user gave no size). */
 export function measurementsBlock(ms: readonly Measure[]): string {
   if (!ms.length) return '';
   const overall = ms.filter((m) => m.overall);
-  const rest = ms.filter((m) => !m.overall);
+  const rest = ms.filter((m) => !m.overall && !m.of);
+  const others = ms.filter((m) => m.of);
   return [
-    "MEASUREMENTS (read by code from the user's words, in mm; build to them exactly, in units(\"mm\")):",
+    ...(overall.length || rest.length ? ["MEASUREMENTS (read by code from the user's words, in mm; build to them exactly, in units(\"mm\")):"] : []),
     ...overall.map((m) => `- overall ${m.kind}${m.kind === 'height' ? ' (Z)' : ''}: ${fmt(m.mm)} — "${m.said}"`),
     ...rest.map((m) => `- ${m.part ? `${m.part} ` : ''}${m.kind === 'other' ? 'size' : m.kind}: ${fmt(m.mm)} — "${m.said}"${m.relative ? ' (a change relative to before)' : ''}`),
     overall.length ? 'After each run code compares the overall sizes with the real bounding box (height = Z, width/depth/length = X or Y).' : '',
+    ...(others.length ? ['SIZES OF OTHER THINGS (in mm; NOT the size of the model, which you choose yourself so that it does its job):', ...others.map((m) => `- ${m.held ? `the ${m.of}, which it has to hold` : m.of}: ${m.kind === 'other' ? 'size' : m.kind} ${fmt(m.mm)} — "${m.said}"`)] : []),
   ]
     .filter(Boolean)
     .join('\n');
@@ -253,7 +259,7 @@ export function checkSizes(ms: readonly Measure[], sizeMm: readonly [number, num
     checks.push(...(xy <= yx ? [check(a, 'X'), check(b, 'Y')] : [check(a, 'Y'), check(b, 'X')]));
   }
   for (const m of flat.slice(flat.length >= 2 ? 2 : 0)) checks.push(err(m.mm, sizeMm[0]) <= err(m.mm, sizeMm[1]) ? check(m, 'X') : check(m, 'Y'));
-  return { checks, unchecked: ms.filter((m) => !m.overall && !m.relative) };
+  return { checks, unchecked: ms.filter((m) => !m.overall && !m.relative && !m.held) };
 }
 
 /** The lines for the tool result: what was asked against what was made, and what code could not check. */

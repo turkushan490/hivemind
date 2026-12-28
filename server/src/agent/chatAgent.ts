@@ -69,6 +69,7 @@ import { hasPromptMarks, isPromptSkill, pointsBack, promptBlocksOf, promptFaults
 import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
+import { applyRoles, askRoles, heldAsked, type Held3d, heldFrom, heldOfCard, heldSays, holdHow, type Roles3d, sizeWords } from './holds3d.js';
 import { outsideMeasures, estimates, makeSheet, objectName, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
 import { otherLanguages, passagesFor, wikiWithSizes } from './searchRead.js';
 import { dayFaults } from './dayCheck.js';
@@ -5949,6 +5950,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const stillHollow = !!card3d && !marks && !newObject3d(workText) && wantsSolid([...earlier3d, workText]) && isHollow(readText(card3d.script));
     const filesOnly3d = wantsFiles && !!card3d && !stillHollow && onlyFile3d(workText, card3d);
     let t3d: Model3dAgentTool | undefined;
+    /** R289: whose sizes the sizes are, asked once: the phone's, or the stand's. */
+    let roles3d: Roles3d | undefined;
+    let held3d: Held3d | undefined;
+    let askedRoles3d = false;
     let sheet3d: SizeSheet | 'none' | undefined;
     /** R264: the sheet code put into the last call: the AI hears which sizes these are. */
     let placed3d: SizeSheet | undefined;
@@ -6017,7 +6022,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             return said;
           }
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), ...(see3d && { lookAt: see3d }), request: () => workText, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), ...(see3d && { lookAt: see3d }), request: () => workText, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }), held: () => held3d ?? (roles3d ? 'nothing' : undefined) });
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       // R211: it can look at its own model from every side and close up; code makes it do so before it says done.
@@ -6225,6 +6230,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     };
     freshFilesMsg();
     if (filesMsg) yield { type: 'watch', level: 'info', note: `📂 Put the files of ${chatProject!.name} in front of the AI (${shownFiles.size} of ${chatProject!.files.length} whole)` };
+    const note3d = with3d ? model3dNote(chat.id, { measures: measures3d, pictureWay: withMesh3d }) : '';
     const base: ChatMessage[] = [
       {
         role: 'system',
@@ -6241,7 +6247,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           strayNote(stray) +
           wishNote(wishGuard.wishes) +
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
-          (with3d ? model3dNote(chat.id, { measures: measures3d, pictureWay: withMesh3d }) : '') +
+          note3d +
           (with3d ? lessonsNote(pickLessons(known3d, workText)) : '') +
           (withMesh3d ? mesh3dNote(chat.id) : '') +
           (with3d ? referencesNote(shownRefs, tickedRefs, withMesh3d) : '') +
@@ -6696,6 +6702,21 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // R171: files are typed live while a site is made; after its first browser test (small fixes, the answer) the
         // tools go the standard way: with results as plain text a 9B model kept changing index.html, or answered about something else.
         if (ranOk.get('test_site')) rawTools.add(stepModel);
+        // R289: the size of the phone became the size the stand had to have. Whose size it is, is asked before anything is built.
+        if (t3d && !askedRoles3d && !signal.aborted && !marks && !filesOnly3d && !asksOnly(workText) && (asks3d(workText) || newObject3d(workText) || !!card3d?.fits?.length || measures3d.some((m) => !m.relative))) {
+          askedRoles3d = true;
+          const mine = stepModel;
+          yield { type: 'status', text: 'Reading what has to be made, and what has to fit in it…' };
+          roles3d = await askRoles((q) => collect(deps, ownerId, mine, { model: mine, ...(q.json && { json: q.json }), think: false, temperature: q.temperature, maxTokens: q.maxTokens, ...(!/(^|\/)hivemind-desk-/i.test(mine) && { numCtx }), messages: [{ role: 'system', content: q.system }, { role: 'user', content: q.user }] }, signal), [...earlier3d, workText].join('\n').slice(-2000), measures3d, draftsOut).catch(() => undefined);
+          held3d = applyRoles(roles3d, measures3d);
+          const before3d = change3d && card3d ? heldOfCard(card3d.fits?.[0], card3d.name) : undefined;
+          if (before3d && !held3d?.size) held3d = before3d;
+          if (roles3d || held3d) {
+            const now = `${model3dNote(chat.id, { measures: measures3d, pictureWay: withMesh3d })}${held3d ? `\nIT HAS TO HOLD SOMETHING: you make the ${held3d.made}; the ${held3d.name} only goes in it, and its size is never the size of the ${held3d.made}. ${holdHow(held3d)}` : ''}`;
+            base[0].content = String(base[0].content).replace(note3d, () => now);
+          }
+          if (held3d) yield { type: 'watch', level: 'info', note: `📐 It makes: ${held3d.made}. It has to hold: ${held3d.count > 1 ? `${held3d.count} × ` : ''}${held3d.name}${held3d.size ? ` (${sizeWords(held3d.size)} mm)` : ''}` };
+        }
         const req: ChatRequest = {
           model: stepModel,
           // R86: tool results older than the last few go to a one-line preview before every call (no model call).
@@ -6744,7 +6765,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           if (lookFirst) lookedFirst = true;
           const source = lookFirst
             ? (async function* (): AsyncGenerator<{ type: 'tool_call'; index: number; id: string; name: string; arguments: string }> {
-                const name = await objectName((q) => collect(deps, ownerId, stepModel, { model: stepModel, think: false, temperature: q.temperature, maxTokens: q.maxTokens, numCtx, messages: [{ role: 'system', content: q.system }, { role: 'user', content: q.user }] }, stepCtl.signal), workText.slice(0, 600)).catch(() => '');
+                const name = held3d && roles3d?.lookedUp === 'held' ? held3d.name : await objectName((q) => collect(deps, ownerId, stepModel, { model: stepModel, think: false, temperature: q.temperature, maxTokens: q.maxTokens, numCtx, messages: [{ role: 'system', content: q.system }, { role: 'user', content: q.user }] }, stepCtl.signal), workText.slice(0, 600)).catch(() => '');
                 yield { type: 'tool_call', index: 0, id: `r279_${Date.now()}`, name: 'search_web', arguments: JSON.stringify({ query: `${name || workText.slice(0, 120)} exact dimensions and construction specifications` }) };
               })()
             : sheetNow
@@ -7972,6 +7993,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         let sheetPlaced: SizeSheet | undefined;
         if (sheetFirst() && list.some((c) => c.name === 'make_3d_model')) {
           sheet3d = 'none';
+          // R289: looked up is the thing that goes IN it (or something else): never the size of what is made.
+          const notMine = !!roles3d && roles3d.lookedUp !== 'made';
+          const ofHeld = notMine && roles3d!.lookedUp === 'held' ? held3d : undefined;
           yield { type: 'status', text: 'Writing the size sheet: every part with its real size…' };
           try {
             // How it is put together: the same article in other languages often has what the English one leaves out.
@@ -7982,7 +8006,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             let sheetDone = false;
             const work = makeSheet(
               (q) => collect(deps, ownerId, stepModel, { model: stepModel, ...(q.json && { json: q.json }), think: false, temperature: q.temperature, maxTokens: q.maxTokens, numCtx, messages: [{ role: 'system', content: q.system }, { role: 'user', content: q.user }] }, signal),
-              workText.slice(0, 600),
+              ofHeld ? heldAsked(ofHeld) : workText.slice(0, 600),
               `${more}\n${toolSaid}`,
               (n) => notes.push(n),
               async (query) => {
@@ -7992,6 +8016,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 toolSaid += `\n${found}`;
                 return found;
               },
+              notMine,
             ).finally(() => (sheetDone = true));
             work.catch(() => undefined);
             const since = Date.now();
@@ -8002,7 +8027,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             }
             const got = await work;
             lastProgressAt = Date.now();
-            if (got.sheet && got.faults.length < 3) {
+            if (notMine) {
+              if (ofHeld && got.outside && !ofHeld.size) heldFrom(ofHeld, got.outside, scaleOf(workText));
+              sheetSays = ofHeld ? heldSays(ofHeld, got.facts) : `Not run yet. The looked-up sizes are NOT the size of the ${roles3d!.made}: choose that yourself, so that it does its job. FACTS from the pages:\n${got.facts.slice(0, 2500)}\nNow write the whole make_3d_model call.`;
+              yield { type: 'watch', level: 'info', note: `Looked-up size${ofHeld ? ` of the ${ofHeld.name} (what it has to hold): ${ofHeld.size ? `${sizeWords(ofHeld.size)} mm` : 'no page gave all of it'}` : ' of something else than the model'}` };
+            } else if (got.sheet && got.faults.length < 3) {
               sheet3d = got.sheet;
               // It adds up: code places the parts in the call itself. Otherwise the AI hears what does not fit yet.
               if (!got.faults.length) sheetPlaced = got.sheet;
@@ -8020,7 +8049,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               sheetSays = `Not run yet. Now write the whole make_3d_model call. It STANDS upright as in use: x is the width, y the depth (front to back), z the height.${real.length ? ` The finished model must measure, all parts together: ${real.map((m) => `${m.kind} ${m.mm} mm (${m.said})`).join(', ')}. Code measures this. The main body has exactly these sizes; what sticks out of it (buttons, a camera bump) does so by as little as on the real one: buttons well under 1 mm.` : ' NO page gave its outside size: use what you know of it, and tell the user in one plain sentence that you did not find the size online and that these sizes are your estimate. Never call them exact or looked up.'}\nFACTS from the pages (real sizes; use them at the asked scale, and say what you estimated):\n${got.facts.slice(0, 4000)}`;
               yield { type: 'watch', level: 'info', note: `Looked-up size: ${real.length ? real.map((m) => m.said).join(', ') : 'no page gave one'}` };
             } else if (sheetEarly || list.some((c) => c.id?.startsWith('r266_'))) sheetSays = `Not run yet. FACTS from the pages, use only these for the sizes and counts:\n${got.facts.slice(0, 4000)}\nNow write the whole make_3d_model call.`;
-            if (sheet3d === 'none' && !got.outside) yield { type: 'watch', level: 'info', note: `The pages did not give enough for a size sheet${got.faults.length ? `: ${got.faults.join('; ').slice(0, 400)}` : ''}` };
+            if (sheet3d === 'none' && !got.outside && !notMine) yield { type: 'watch', level: 'info', note: `The pages did not give enough for a size sheet${got.faults.length ? `: ${got.faults.join('; ').slice(0, 400)}` : ''}` };
           } catch {
             if (signal.aborted) throw new Error('stopped');
             if (sheetEarly || list.some((c) => c.id?.startsWith('r266_'))) sheetSays = 'Not run yet: write the whole make_3d_model call now, with the sizes from the pages.';

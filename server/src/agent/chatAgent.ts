@@ -70,6 +70,7 @@ import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
 import { HOLD_GUIDE } from './blocks3d.js';
+import { findTool } from './toolBox.js';
 import { applyRoles, askRoles, heldAsked, type Held3d, heldFrom, heldOfCard, heldSays, holdHow, type Roles3d, sizeWords } from './holds3d.js';
 import { outsideMeasures, estimates, makeSheet, objectName, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
 import { otherLanguages, passagesFor, wikiWithSizes } from './searchRead.js';
@@ -488,6 +489,9 @@ export function listPicturesTool(pics: ChatPicture[]): AgentTool {
 /** One tool the chat agent can call. */
 export interface AgentTool {
   def: ToolDef;
+  /** R293: lies in the tool box (toolBox.ts): offered through find_tool, with these few words. */
+  later?: boolean;
+  brief?: string;
   /** What the user sees while it runs ("Writing index.html"). */
   label(args: Record<string, unknown>): string;
   run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact; /** A card for the answer (R127: a drafted skill). */ event?: ChatEvent; /** R157: it did not work (the chip shows ✕), yet the text is what the model needs to go on (e.g. a script's error line). */ failed?: boolean; /** R175: screenshots (file paths) shown in the tool row. */ shots?: string[]; /** R278: the whole texts of the pages it read; kept by code to check the answer, never sent to the model. */ pages?: KeptPage[]; /** R288: nothing new was made: it was there already. */ again?: boolean }>;
@@ -4246,7 +4250,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const mayOffer = (list: AgentTool[]) => (deps.allowTool ? list.filter((t) => deps.allowTool!(t.def.function.name)) : list);
     const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo, onEvent: (e: ChatEvent) => void bgEvents.push(e) }) : [];
     // A job running next to others may not write their files. ('let': an escalation (B) rebuilds the tools for the stronger model.)
-    let tools = input.job?.theirs?.length ? guardJobWrites(allTools, input.job.theirs) : allTools;
+    let tools = (input.job?.theirs?.length ? guardJobWrites(allTools, input.job.theirs) : allTools).filter((t) => !t.later);
+    // R293: the tool box: only find_tool (their names) is in the request until the model takes one out.
+    const toolBox = mayOffer(allTools.filter((t) => t.later));
     // A model that could not call tools earlier: work that needs tools goes straight to one that can.
     // R46: a listing older than 24 h is gone; plain names from before v1.0.86 (one bad turn put a model there for good)
     // are dropped and tested again in the background — a model whose test call fails goes back on with the reason.
@@ -5984,6 +5990,19 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         tools = [...tools, memoryTool({ limits: async () => (ctxLimits = (await deps.memoryLimits?.(ownerId, model)) ?? ctxLimits), now: () => ctxNow, used: () => ctxUsed, set: (n) => (ctxWish = n) })];
         toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
       }
+    }
+    // R293: not for a plain answer from what it knows, nor where only a LoRA is fetched or a prompt is written.
+    const boxOpen = toolBox.length > 0 && tools.length > 0 && !promptOnly && !loraDownloadAsk(workText) && (!readOnly || readOnly('search_web'));
+    if (boxOpen) {
+      tools = [
+        ...tools,
+        findTool(toolBox, (got) => {
+          const fresh = got.filter((t) => !toolByName.has(t.def.function.name));
+          tools = [...tools, ...fresh];
+          for (const t of fresh) toolByName.set(t.def.function.name, t);
+        }),
+      ];
+      toolByName = new Map(tools.map((t) => [t.def.function.name, t]));
     }
     let checks3d = 0;
     // R217: "keep going until it is perfect": rounds go on until a check from every side finds nothing wrong.
@@ -8084,7 +8103,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             placed3d = sheetPlaced;
           }
           // R190: a tool this character may not use does not exist for it (also when the model names it anyway).
-          const tool = deps.allowTool && !deps.allowTool(c.name) ? undefined : toolByName.get(c.name);
+          const tool = deps.allowTool && !deps.allowTool(c.name) ? undefined : (toolByName.get(c.name) ?? (boxOpen ? toolBox.find((t) => t.def.function.name === c.name) : undefined));
           // R86 item 4: the arguments are checked against the tool's schema (plain fixes made, the rest is an error).
           const checked = tool ? checkArgs(tool.def, args) : undefined;
           if (checked) args = checked.args;
@@ -8806,7 +8825,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         coder = undefined;
         // Rebuild the tools for the new model and drop the team's write_code handoff (one strong model does it all now).
         if (tools.length && deps.tools) {
-          let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo, onEvent: (e: ChatEvent) => void bgEvents.push(e) });
+          let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo, onEvent: (e: ChatEvent) => void bgEvents.push(e) }).filter((t) => !t.later || toolByName.has(t.def.function.name));
           if (input.job?.theirs?.length) rebuilt = guardJobWrites(rebuilt, input.job.theirs);
           for (let i = rebuilt.length - 1; i >= 0; i--) if (rebuilt[i].def.function.name === 'write_code') rebuilt.splice(i, 1);
           // R80: the stronger model gets the SAME tools as the one it replaces (rebuilt for the new model): the rebuild used

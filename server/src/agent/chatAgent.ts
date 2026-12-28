@@ -68,8 +68,9 @@ import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
 import { outsideMeasures, estimates, makeSheet, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
-import { otherLanguages } from './searchRead.js';
-import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks, FACT_CHECK_SYSTEM, unbackedFacts } from './factWork.js';
+import { otherLanguages, passagesFor } from './searchRead.js';
+import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
+import { aboutPage, checkFacts, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize } from '@hivemind/shared';
 import { memoryCap, memoryFor, memoryTool, nextMemory, type MemoryLimits } from './memorySize.js';
@@ -89,8 +90,7 @@ import { chatMesh3dTool, pictureCheckFor } from './mesh3dWire.js';
 import { mesh3dNote, sidePictures } from './mesh3dTool.js';
 import { answers3dAsk, blenderOnly, GATE_TEXT, PICK_BUTTONS, refGate, wantsRefsFirst, withoutRefs, referencesIn, referencesNote, SHOWN_NOTE, validNumbers } from './referencePics.js';
 import { INTENT_NAMES } from './intentNames.js';
-import { partsWith } from '../services/pageText.js';
-import { FACTS_SCHEMA, PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA } from './schemas.js';
+import { PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA } from './schemas.js';
 import { NO_TOOLS, expireNoTools, forgetNoTools, listNoTools, noCallReason, noToolsEntries, parseNoTools, probeToolCall, type NoToolsEntry } from './noTools.js';
 import type { ChatMessage, ChatRequest, StreamChunk, ToolCall, ToolDef } from '../providers/types.js';
 
@@ -579,7 +579,7 @@ export function workNote(plan: Pick<Plan, 'exact' | 'items' | 'intents'>): strin
   const lines: string[] = [];
   if (plan.exact) lines.push('Something must be worked out or counted: use the calculate tool for every sum, every count and every number of days between dates, then answer with its results.');
   if (plan.intents?.includes('search'))
-    lines.push('Your memory is old: names, numbers, dates, versions and links come only from what your tools show this turn. When the question itself is wrong (something that never happened), say so. What you can not find: say "not found", never guess. Copy links exactly from the results.');
+    lines.push('Your memory is old: names, numbers, dates, versions and links come only from what your tools show this turn. When the question itself is wrong (something that never happened), say so. What you can not find: say "not found", never guess. Copy links exactly from the results. When the message asks several things, look each fact up as if it were the only question: its own search_web for only that, then fetch_page (with "find") on the page about exactly that, before you write. Never two things in one search.');
   if ((plan.items?.length ?? 0) >= LOOKUP_MIN && plan.intents?.includes('search'))
     lines.push(`The same look-up is wanted for ${plan.items!.length} things: call make_workflow ONCE with look_up: true, "task" = what to find for one of them, "search" = the search words behind each one (2 to 7 words), and "items" = ${JSON.stringify(plan.items)}. It searches every one, the user sees it run in the chat, and you get all results back. Then write the answer from those results.`);
   return lines.join(' ');
@@ -1999,12 +1999,15 @@ export function foldSystem(messages: ChatMessage[]): ChatMessage[] {
   return head.length ? [{ role: 'system', content: head.join('\n\n') }, ...out] : out;
 }
 
+const PARTS_KEPT = '…(shortened to the parts about it)';
 /**
  * Room for a long tool loop: the files the model already wrote (whole contents as tool-call arguments) and old tool
  * results are cut down to a short note, except the last step. They exist in the project; read_file shows them again.
  * Without this a site build fills the window and the model loses the start of the conversation (the request itself).
+ * R273: a looked-up page keeps its parts about the search. With more tasks in one message (search, then the sum, then the
+ * file) it was cut to its first 300 characters before the answer was written; asked alone it was still whole.
  */
-export function compactSteps(messages: ChatMessage[], from: number): ChatMessage[] {
+export function compactSteps(messages: ChatMessage[], from: number, asked = ''): ChatMessage[] {
   let lastAssistant = -1;
   for (let i = messages.length - 1; i >= from; i--) if (messages[i].role === 'assistant' && messages[i].toolCalls?.length) {
     lastAssistant = i;
@@ -2012,6 +2015,12 @@ export function compactSteps(messages: ChatMessage[], from: number): ChatMessage
   }
   return messages.map((m, i) => {
     if (i < from || (lastAssistant >= 0 && i >= lastAssistant)) return m;
+    if (m.role === 'tool' && SEARCH_TOOLS.has(m.toolName ?? '') && m.content.includes(PARTS_KEPT)) return m;
+    if (m.role === 'tool' && SEARCH_TOOLS.has(m.toolName ?? '') && m.content.length > 2600) {
+      const about = /^Web results for "([^"\n]+)"/.exec(m.content)?.[1] ?? asked;
+      const page = pageAbout(m.content, about);
+      if (about) return { ...m, content: `${m.content.slice(0, 300)}\n${PARTS_KEPT}\n${page ? `The page about it: ${page}\n` : ''}${[passagesFor(aboutPage(m.content, about), about, 700, 1), passagesFor(m.content.slice(300), about, 700, 1)].filter(Boolean).join('\n…\n')}` };
+    }
     if (m.role === 'tool' && m.content.length > 400) return { ...m, content: `${m.content.slice(0, 300)}\n…(older result shortened to save room)` };
     if (m.role === 'assistant' && m.toolCalls?.length) {
       const toolCalls = m.toolCalls.map((c) => {
@@ -6428,6 +6437,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let searchShut = false;
       const draftsOut = !input.job && !!(plan.exact || plan.intents?.includes('search')) && !BUILDS_NEW.test(workText);
       let toolSaid = '';
+      // R273: what other sources said (pages, files) and what its calculator gave: the fact check keeps them apart.
+      let pageSaid = '';
+      let sumSaid = '';
       let factChecks = 0;
       // R237: a list to look up starts with the workflow: one by one took 6 minutes and ended without a table.
       const listTurn = () => draftsOut && (plan.items?.length ?? 0) >= LOOKUP_MIN && toolByName.has('make_workflow') && !ranOk.get('make_workflow') && !ranOk.get('run_workflow') && (toolFails.get('make_workflow') ?? 0) < 2;
@@ -6498,7 +6510,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         ctxUsed = lastIn;
         // The window is filling up: shorten what earlier steps wrote, and give it more room when that is not enough.
         if (lastIn > numCtx * 0.6) {
-          convo = compactSteps(convo, loopFrom);
+          convo = compactSteps(convo, loopFrom, workText);
           const ctxUsedOf = numCtx;
           if (lastIn > numCtx * 0.8) numCtx = nextMemory(numCtx, memoryCap(ctxLimits));
           ctxNow = numCtx;
@@ -7543,21 +7555,29 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && draftsOut && !plan.write && didLookUp() && toolSaid && (plan.items?.length ?? 0) < LOOKUP_MIN && stepText.trim().length > 20 && factChecks < 3) {
           factChecks++;
           yield { type: 'status', text: 'Checking the facts against the pages…' };
-          let bad: string[] = [];
+          let bad: BadFact[] = [];
           try {
-            const pages = toolSaid.length > 14_000 ? (partsWith(toolSaid, `${workText.slice(0, 300)} ${stepText.slice(0, 1500)}`, 12) ?? toolSaid.slice(-14_000)) : toolSaid;
-            bad = unbackedFacts(await collect(deps, ownerId, model, { model, json: FACTS_SCHEMA, think: false, temperature: 0, maxTokens: 900, numCtx, messages: [{ role: 'system', content: FACT_CHECK_SYSTEM }, { role: 'user', content: `QUESTION: ${workText.slice(0, 1200)}\n\nANSWER:\n${stepText.slice(0, 4000)}\n\nPAGES:\n${pages}` }] }, AbortSignal.any([signal, AbortSignal.timeout(60_000)])), toolSaid, { sums: !!plan.exact || /\b(?:how many|hoeveel|count|tel)\b/i.test(workText), chat: [...turnHistory.filter((m) => m.role !== 'assistant').map((m) => m.text), earlierNote].flatMap((t) => t.split(/\n+/)) });
+            bad = await checkFacts(
+              { question: workText, answer: stepText, pages: pageSaid, sums: sumSaid, exact: !!plan.exact || /\b(?:how many|hoeveel|count|tel)\b/i.test(workText), chat: [...turnHistory.filter((m) => m.role !== 'assistant').map((m) => m.text), earlierNote].flatMap((t) => t.split(/\n+/)) },
+              (system, user, json, maxTokens) => collect(deps, ownerId, model, { model, json, think: false, temperature: 0, maxTokens, numCtx, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }, AbortSignal.any([signal, AbortSignal.timeout(60_000)])),
+            );
           } catch {
             if (signal.aborted) throw new Error('stopped');
           }
           if (bad.length) lastDraft = stepText;
+          // R273: a number that is not the calculator's is put right with its result, never searched for.
+          const unsaid = bad.filter((b) => b.why === 'page');
+          const wrongSum = bad.filter((b) => b.why === 'sum');
+          const named = (l: BadFact[]) => l.map((b) => b.fact).join(' · ');
+          const sumSay = wrongSum.length ? `\n${sumFault(wrongSum, sumSaid)}` : '';
+          const badNote = [unsaid.length && `No page says this: ${named(unsaid).slice(0, 300)}`, wrongSum.length && `Not what the calculator gave: ${named(wrongSum).slice(0, 300)}`].filter(Boolean).join(' — ');
           // R260: the first time it looks up exactly what had no source (the mayor was right, only never searched for).
-          if (bad.length && factChecks < 2 && !answerNow && canLookUp() && roomForMore(step)) {
-            yield { type: 'watch', level: 'warn', note: `No page says this: ${bad.join(' · ').slice(0, 300)} — looking that up` };
+          if (unsaid.length && factChecks < 2 && !answerNow && canLookUp() && roomForMore(step)) {
+            yield { type: 'watch', level: 'warn', note: `${badNote} — looking that up` };
             convo = [
               ...convo,
               { role: 'assistant', content: stepText },
-              { role: 'user', content: `No page you read says this yet:\n${bad.map((b) => `- ${b}`).join('\n')}\nLook it up now: call search_web for exactly that, at most two searches, each about ONE thing. Then write the whole answer again with what the pages say.` },
+              { role: 'user', content: `No page you read says this yet, or it says it about something else:\n${openPageFor(unsaid, pageSaid)}\nIt may be wrong. Open the page about exactly that now: ${toolByName.has('fetch_page') ? 'fetch_page with "find" = the words of what was asked, or first ' : ''}search_web for what was asked (not for your own answer), at most two searches, each about ONE thing. Then write the whole answer again with what the pages say, and keep the parts that were right.${sumSay}` },
             ];
             answer = answer.slice(0, answer.length - stepText.length);
             forceTools = true;
@@ -7566,20 +7586,20 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             continue;
           }
           if (bad.length && factChecks < 3 && roomForMore(step)) {
-            yield { type: 'watch', level: 'warn', note: `No page says this: ${bad.join(' · ').slice(0, 300)} — sending it back` };
+            yield { type: 'watch', level: 'warn', note: `${badNote} — sending it back` };
             convo = [
               ...convo,
               { role: 'assistant', content: stepText },
-              { role: 'user', content: `Fact check: none of the pages you read says this:\n${bad.map((b) => `- ${b}`).join('\n')}\nWrite the whole answer again without these. For what was asked but no page says: say in one short sentence that you could not find it (a question can be about something that never happened). Start with the answer to the question, in the language of the question, short and plain. No headings like "what the pages say", nothing about pages, tools or this check. What the pages do show clearly (a list of models with the newest on top) you may say. No more searching. Never fill a gap from memory.` },
+              { role: 'user', content: !unsaid.length ? `${sumSay.trim()}\nWrite the whole answer again with the right numbers, and keep everything else as it was. Nothing about this check in the answer.` : `Fact check: none of the pages you read says this about what was asked:\n${unsaid.map((b) => `- ${b.fact}`).join('\n')}${sumSay}\nWrite the whole answer again without these; keep the other parts. For what was asked but no page says: say in one short sentence that you could not find it (a question can be about something that never happened). Start with the answer to the question, in the language of the question, short and plain. No headings like "what the pages say", nothing about pages, tools or this check. What the pages do show clearly (a list of models with the newest on top) you may say. No more searching. Never fill a gap from memory.` },
             ];
             answer = answer.slice(0, answer.length - stepText.length);
-            answerNow = !owes();
-            yield { type: 'redo', note: 'a fact had no source — correcting it' };
+            if (unsaid.length) answerNow = !owes();
+            yield { type: 'redo', note: unsaid.length ? 'a fact had no source — correcting it' : 'a number was not what the calculator gave — correcting it' };
             if (answer) yield { type: 'token', text: answer };
             continue;
           }
           if (bad.length) {
-            const add = `\n\n**Not confirmed by a page I read:** ${bad.join(' · ')}`;
+            const add = `${unsaid.length ? `\n\n**Not confirmed by a page I read:** ${named(unsaid)}` : ''}${wrongSum.length ? `\n\n**Not what the calculator gave:** ${named(wrongSum)}` : ''}`;
             answer += add;
             yield { type: 'token', text: add };
           }
@@ -7884,6 +7904,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 }
               result = o.r.text;
               toolSaid += `\n${o.r.text}${o.r.link ? `\n${o.r.link}` : ''}`;
+              if (WORKED_OUT.has(j.c.name)) sumSaid += `${o.r.failed ? o.r.text.split('\n').filter((l) => l.includes(' = ')).join('\n') : o.r.text}\n`;
+              else if (isSource(j.c.name)) pageSaid += `\n${o.r.text}${o.r.link ? `\n${o.r.link}` : ''}`;
               progress.tools.push({ label: j.name, result: o.r.text.slice(0, 400), ...(o.r.link && { link: o.r.link }) });
               keep();
               yield { type: 'tool', name: j.name, status: o.r.failed ? 'error' : 'done', detail: o.r.failed ? o.r.text.slice(0, 1800) : stepDetail(j.c.name, j.args as Record<string, unknown>, o.r.text), ...(o.r.link && { link: o.r.link }), ...(o.r.shots?.length && { shots: o.r.shots.slice(0, 8) }), ...timeOf(j) };

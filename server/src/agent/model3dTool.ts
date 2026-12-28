@@ -500,6 +500,8 @@ export interface Model3dToolOpts {
   lookAt?: (images: (Buffer | { data: Buffer; ext: string })[], question: string, signal: AbortSignal) => Promise<string>;
   /** What the user asked for (the vision model compares the preview with it). */
   request?: () => string;
+  /** R268: this call's parts were put in by code from the checked size sheet: counts and sizes are right, whatever a viewer thinks it sees. */
+  fromSheet?: () => boolean;
   /** R158: the sizes the user asked for (read by code from their words): checked against the bounding box. */
   measures?: readonly Measure[];
   /** R158: the user's picture the model is made from: the viewer sees it next to the preview. */
@@ -1146,6 +1148,9 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           lookNote += stop
             ? ` STOP improving (${stop}): present ${slug} version ${best?.version ?? version}${best && best.version !== version ? ' (the best measured one)' : ''}.`
             : ` Score of this version: ${scoreText(kind, score)}${best && best.version !== version ? `; the best is version ${best.version}` : ''}. Next: fix the WORST part named above with "edit" (only that part, change_of "${slug}", stage "${a.stage === 'blockout' ? 'refine' : a.stage === 'details' || a.stage === 'final' ? 'final' : 'refine'}"): a version that measures worse is thrown back. ${o.keep ? 'When nothing big is left, add the details, then call check_3d_model.' : 'When nothing big is left, add the details, then stop.'}`;
+      } else if (blocks && o.fromSheet?.()) {
+        // R268: a pallet that was exactly right was "missing its cross boards" for the viewer, made again, and shown as "corrected".
+        lookNote = 'Code built it from the size sheet and counted every part: it is finished. Do not change it, do not make it again, and do not say anything was corrected or missing. No viewer looked at it: do not say one did.';
       } else if (o.lookAt && r.preview && looks < maxLooks) {
         looks++;
         const want = (o.request?.() ?? '').replace(/\s+/g, ' ').trim().slice(0, 1200) || slug;
@@ -1246,7 +1251,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...(sized.checks.length && { sizes: sized.checks.map((c) => ({ what: c.measure.kind, asked: c.measure.mm, made: c.made, ok: c.ok })) }),
         ...(sized.unchecked.length && { unchecked: sized.unchecked.map(measureLabel) }),
         ...(stlMm && files.some((f) => f.format === 'stl') && { stlMm: true }),
-        ...(!changeOf && !measures.some((m) => m.overall) && !sized.unchecked.some((m) => !m.part && (m.kind === 'diameter' || m.kind === 'radius' || m.kind === 'other')) && { sizeAssumed: true }),
+        ...(!changeOf && !o.fromSheet?.() && !measures.some((m) => m.overall) && !sized.unchecked.some((m) => !m.part && (m.kind === 'diameter' || m.kind === 'radius' || m.kind === 'other')) && { sizeAssumed: true }),
       };
       const badMarks = (marksResult ?? []).filter((x) => !x.changed);
       const lostHoles = !!o.holes && noHoles(script);

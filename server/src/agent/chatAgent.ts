@@ -67,7 +67,7 @@ import { hasPromptMarks, isPromptSkill, pointsBack, promptBlocksOf, promptFaults
 import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
-import { estimates, makeSheet, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
+import { outsideMeasures, estimates, makeSheet, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
 import { otherLanguages } from './searchRead.js';
 import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks, FACT_CHECK_SYSTEM, unbackedFacts } from './factWork.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
@@ -5910,6 +5910,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     let sheet3d: SizeSheet | 'none' | undefined;
     /** R264: the sheet code put into the last call: the AI hears which sizes these are. */
     let placed3d: SizeSheet | undefined;
+    /** R268: the newest model came from the size sheet: nobody has to look whether a board is missing. */
+    let bySheet = false;
     let circles3d = 0;
     /** R265: a 3D call was started this turn, also one that was stopped or held back: then the turn owes a model. */
     let aimed3d = false;
@@ -5973,7 +5975,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             return said;
           }
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), ...(see3d && { lookAt: see3d }), request: () => workText, ...(wantsKeep3d && { keep: true }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), ...(see3d && { lookAt: see3d }), request: () => workText, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       // R211: it can look at its own model from every side and close up; code makes it do so before it says done.
@@ -7338,7 +7340,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           continue;
         }
         // R211: a figure it calls finished without a look at the version that stands: code asks for that look first.
-        if (!signal.aborted && !looped && !calls.size && c3d && made3d && !open3d && !t3d!.faults() && checks3d < 2 && !c3d.checked(made3d) && !asksOnly(workText) && !filesOnly3d && !marks && roomForMore(step)) {
+        if (!signal.aborted && !looped && !calls.size && c3d && made3d && !bySheet && !open3d && !t3d!.faults() && checks3d < 2 && !c3d.checked(made3d) && !asksOnly(workText) && !filesOnly3d && !marks && roomForMore(step)) {
           checks3d++;
           said3d = stepText.trim() || said3d;
           calls.set(0, { id: `r211_${Date.now()}`, name: 'check_3d_model', arguments: JSON.stringify({ name: made3d.name }) });
@@ -7706,11 +7708,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               else sheetSays = sheetCall(got.sheet, got.faults, scaleOf(workText));
               toolSaid += `\n${more}`;
               yield { type: 'watch', level: got.faults.length ? 'warn' : 'info', note: `${sheetText(got.sheet)}${got.faults.length ? `\nDoes not add up: ${got.faults.join('; ')}` : ''}` };
-            } else if (sheetEarly) sheetSays = `Not run yet. FACTS from the pages, use only these for the sizes and counts:\n${got.facts.slice(0, 4000)}\nNow write the whole make_3d_model call.`;
-            if (sheet3d === 'none') yield { type: 'watch', level: 'info', note: `The pages did not give enough for a size sheet${got.faults.length ? `: ${got.faults.join('; ').slice(0, 400)}` : ''}` };
+            } else if (got.outside) {
+              // R269: not a pile of layers (a TV): the AI draws it, code measures the finished model against the looked-up size.
+              const real = outsideMeasures(got.outside, scaleOf(workText));
+              if (!measures3d.some((m) => m.overall)) measures3d.push(...real);
+              sheetSays = `Not run yet. Now write the whole make_3d_model call. It STANDS upright as in use: x is the width, y the depth (front to back), z the height.${real.length ? ` The finished model must measure, all parts together: ${real.map((m) => `${m.kind} ${m.mm} mm (${m.said})`).join(', ')}. Code measures this.` : ' NO page gave its outside size: use what you know of it, and tell the user in one plain sentence that you did not find the size online and that these sizes are your estimate. Never call them exact or looked up.'}\nFACTS from the pages (real sizes; use them at the asked scale, and say what you estimated):\n${got.facts.slice(0, 4000)}`;
+              yield { type: 'watch', level: 'info', note: `Looked-up size: ${real.length ? real.map((m) => m.said).join(', ') : 'no page gave one'}` };
+            } else if (sheetEarly || list.some((c) => c.id?.startsWith('r266_'))) sheetSays = `Not run yet. FACTS from the pages, use only these for the sizes and counts:\n${got.facts.slice(0, 4000)}\nNow write the whole make_3d_model call.`;
+            if (sheet3d === 'none' && !got.outside) yield { type: 'watch', level: 'info', note: `The pages did not give enough for a size sheet${got.faults.length ? `: ${got.faults.join('; ').slice(0, 400)}` : ''}` };
           } catch {
             if (signal.aborted) throw new Error('stopped');
-            if (sheetEarly) sheetSays = 'Not run yet: write the whole make_3d_model call now, with the sizes from the pages.';
+            if (sheetEarly || list.some((c) => c.id?.startsWith('r266_'))) sheetSays = 'Not run yet: write the whole make_3d_model call now, with the sizes from the pages.';
           }
         }
         // Several tool calls in one step don't depend on each other (the model only sees their results next step): they
@@ -7795,6 +7803,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           try {
             if (j.argError) throw new Error(j.argError);
             const r = await j.tool!.run(j.args, signal);
+            if (j.c.name === 'make_3d_model' && !r.failed) bySheet = !!placed3d;
             if (placed3d && j.c.name === 'make_3d_model') {
               r.text += placedNote(placed3d);
               placed3d = undefined;

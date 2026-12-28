@@ -504,7 +504,50 @@ export function settle(got: { sheet?: SizeSheet; faults: string[] }, facts: stri
   return next;
 }
 
-type Made = { sheet?: SizeSheet; faults: string[]; facts: string };
+type Made = { sheet?: SizeSheet; faults: string[]; facts: string ; outside?: Outside };
+
+export const SHAPE_SYSTEM = `From the facts about the ASKED object:
+- stacked: true only when it is built from flat layers of counted parts lying on each other (a pallet, a crate, a rack). A device, a vehicle, a building, a cup, furniture with a curved or upright body: false.
+- width, depth, height: its outside size in mm, decimals too (7.8 mm stays 7.8), as it STANDS in use (a TV or phone stands upright: height is the tall side, depth is the thin one). With or without stand, lid or handle: take the one the user asked for. Convert cm (x 10) and inch (x 25.4). A size that no fact gives: 0.`;
+const SHAPE_SCHEMA = { type: 'object', properties: { stacked: { type: 'boolean' }, width: num, depth: num, height: num }, required: ['stacked', 'width', 'depth', 'height'] };
+
+export interface Outside {
+  width: number;
+  depth: number;
+  height: number;
+}
+const TO_MM: Record<string, number> = { mm: 1, cm: 10, m: 1000, in: 25.4, inch: 25.4, inches: 25.4, '"': 25.4, '″': 25.4 };
+/** Every number with the unit that belongs to it, in mm: "147.6 × 71.6 × 7.8 mm" gives the first two the unit of the last. */
+export function sizesIn(facts: string): number[] {
+  const flat = facts.replace(/(\d)[.,\s\u00a0](\d{3})(?!\d)/g, '$1$2').replace(/(\d),(\d)/g, '$1.$2');
+  const out: number[] = [];
+  for (const m of flat.matchAll(/((?:\d+(?:\.\d+)?\s*(?:mm|cm|m|inch(?:es)?|in|["″])?\s*(?:\([^)]*\)\s*)?(?:x|×|by|-|–)\s*)*)(\d+(?:\.\d+)?)\s*(mm|cm|m|inch(?:es)?|in|["″])(?![a-z])/gi)) {
+    const last = TO_MM[m[3].toLowerCase()];
+    out.push(Number(m[2]) * last);
+    for (const n of m[1].matchAll(/(\d+(?:\.\d+)?)\s*(mm|cm|m|inch(?:es)?|in|["″])?/gi)) out.push(Number(n[1]) * (n[2] ? TO_MM[n[2].toLowerCase()] : last));
+  }
+  return out;
+}
+/** R269: the sizes a page really gives, with the page's own number (71.6, not 72); one that no page gives is 0, never a guess. */
+export function readShape(raw: string, facts: string): { stacked: boolean; outside: Outside } {
+  const said = sizesIn(facts);
+  const ok = (v: unknown) => {
+    if (typeof v !== 'number' || v <= 0) return 0;
+    const near = said.map((n) => ({ n, off: Math.abs(n - v) })).filter((x) => x.off <= Math.max(0.6, v * 0.005)).sort((a, b) => a.off - b.off)[0];
+    return near ? Math.round(near.n * 100) / 100 : 0;
+  };
+  try {
+    const j = JSON.parse(raw) as Record<string, unknown>;
+    return { stacked: j.stacked === true, outside: { width: ok(j.width), depth: ok(j.depth), height: ok(j.height) } };
+  } catch {
+    return { stacked: true, outside: { width: 0, depth: 0, height: 0 } };
+  }
+}
+/** The looked-up outside size at the asked scale, as sizes that code measures on the finished model. */
+export const outsideMeasures = (o: Outside, scale: number) =>
+  (['height', 'width', 'depth'] as const)
+    .filter((k) => o[k] > 0)
+    .map((kind) => ({ kind, mm: Math.round(o[kind] * scale * 100) / 100, overall: true, said: `${kind} ${Math.round(o[kind] * 10) / 10} mm on the page${scale === 1 ? '' : `, at scale 1:${Math.round(1 / scale)}`}` }));
 
 async function sheetFrom(ask: AskModel, asked: string, all: string, onStep: (note: string) => void): Promise<Made> {
   const kinds = [...kindsIn(all)].map(([t, n]) => `${n} ${t}s`).join(', ');
@@ -537,11 +580,12 @@ export async function makeSheet(ask: AskModel, asked: string, pages: string, onS
   const factsOf = async (text: string): Promise<string> => {
     const out: string[] = [];
     for (const p of pagePortions(text)) out.push(onPage(await ask({ system: PARTS_SYSTEM, user: `ASKED: ${asked}\n\nPAGES:\n${p}\n\nWrite the facts in ENGLISH, also from a page in another language ("5 top boards", "3 cross boards").`, temperature: 0, maxTokens: 700 }), p));
-    return out.filter((f) => !/^\W*NONE\W*$/i.test(f)).join('\n');
+    // "The provided pages do not contain the exact size" is no fact.
+    return out.filter((f) => !/^\W*NONE\W*$/i.test(f)).join('\n').split('\n').filter((l) => !/\b(?:do(?:es)? not|don't|no facts|not) (?:contain|state|give|provide|mention|about|specified)/i.test(l) && !/^No facts/i.test(l.trim())).join('\n');
   };
   let all = await factsOf(pages);
   if (lookAgain) {
-    const name = (await ask({ system: 'Which object is asked for? Only its name as you would type it in a search, at most 5 words, English.', user: asked, temperature: 0, maxTokens: 30 })).split('\n')[0].replace(/["'.]/g, '').trim().slice(0, 80);
+    const name = (await ask({ system: 'Which real object is asked for? Only the name (maker, model, size) as a shop would write it, at most 6 words, English. Never the words 3D, model of, print or scale.', user: asked, temperature: 0, maxTokens: 30 })).split('\n')[0].replace(/["'.]/g, '').replace(/\b(?:3d(?:[- ]?model)?|scale|print(?:ing|able)?)\b/gi, '').replace(/\s+/g, ' ').trim().slice(0, 80);
     if (name) {
       onStep(`the maker's product sheet: ${name}`);
       const more = await factsOf(await lookAgain(`${makerFirst(name)} dimensions specifications`));
@@ -549,7 +593,11 @@ export async function makeSheet(ask: AskModel, asked: string, pages: string, onS
     }
   }
   // No facts, no sheet: it once made one up from nothing.
-  if (!/\d/.test(all)) return { faults: ['no page gave a size'], facts: all };
+  if (!/\d/.test(all)) return { faults: ['no page gave a size'], facts: all, outside: { width: 0, depth: 0, height: 0 } };
+  // R269: a TV was laid flat as a pile of layers. Only a thing of counted layers gets the layer sheet.
+  const shape = readShape(await ask({ system: SHAPE_SYSTEM, user: `ASKED: ${asked}\n\nFACTS FROM THE PAGES:\n${all}`, json: SHAPE_SCHEMA, temperature: 0, maxTokens: 200 }), all);
+  onStep(`shape: ${JSON.stringify(shape)}`);
+  if (!shape.stacked && !kindsIn(all).size) return { faults: [], facts: all, outside: shape.outside };
   return sheetFrom(ask, asked, all, onStep);
 }
 

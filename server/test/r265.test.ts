@@ -83,6 +83,9 @@ describe('R264/R265: a looked-up thing as a 3D model', () => {
     expect(job).toMatch(/14\.4|13\.3/);
     expect(r.text).toMatch(/^Here is the model: EPAL Pallet\. It is ready\./);
     expect(r.told).toContain('145/100/145/100/145');
+    // R268: right by the sheet, so no viewer talks it into a second version, and the size is no guess.
+    expect(r.told).toContain('counted every part: it is finished');
+    expect(JSON.stringify(r.evs.find((e) => e.type === 'model3d'))).not.toContain('sizeAssumed');
   });
   it('is never claimed when it was not made', async () => {
     const r = await play('c265b', false);

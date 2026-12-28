@@ -67,7 +67,7 @@ describe('R263: one click further', () => {
 });
 
 describe('R264: the size sheet', async () => {
-  const { countsIn, estimates, fitGap, kindsIn, LAYERS_SYSTEM, makerFirst, makeSheet, onPage, pagePortions, placeParts, readLayers, readSheet, scaleOf, settle, sheetCall, sheetParts } = await import('../src/agent/sizeSheet3d.js');
+  const { countsIn, estimates, fitGap, kindsIn, LAYERS_SYSTEM, makerFirst, makeSheet, onPage, outsideMeasures, readShape, SHAPE_SYSTEM, pagePortions, placeParts, readLayers, readSheet, scaleOf, settle, sheetCall, sheetParts } = await import('../src/agent/sizeSheet3d.js');
   const L = (name: string, along_x: number, along_y: number, x: number, y: number, z: number, more: object = {}) => ({ name, along_x, along_y, x, y, z, at_height: -1, widths: [], ...more });
   const sheet = (layers: object[]) => JSON.stringify({ object: 'Pallet', x: 1200, y: 800, z: 144, layers });
   const facts = 'Size 1,200 x 800 x 144 mm\n11 boards, 9 blocks\nNumber of blocks: 9\nTotal: 11 boards\nBoard thickness 22 mm\nOn the drawing: 145 mm, 100 mm';
@@ -123,6 +123,7 @@ describe('R264: the size sheet', async () => {
     const users: string[] = [];
     const got = await makeSheet(
       async (o) => {
+        if (o.system === SHAPE_SYSTEM) return '{"stacked":true,"width":0,"depth":0,"height":0}';
         if (o.system === LAYERS_SYSTEM) return JSON.stringify({ layers: [{ name: 'top boards', count: 5, runs: 'along the long side' }, { name: 'bottom boards', count: 3, runs: 'along the long side' }, { name: 'blocks', count: 9, runs: 'grid' }, { name: 'cross boards', count: 3, runs: 'along the short side' }] });
         users.push(o.user);
         return !o.json ? facts : users.length === 2 ? sheet(right.filter((l) => l.name !== 'cross boards')) : sheet(right);
@@ -164,13 +165,23 @@ describe('R264: the size sheet', async () => {
     expect(makerFirst('Euro pallet EPAL 1')).toBe('EPAL 1 Euro pallet');
     expect(readSheet(sheet(right), 'nothing').faults.join()).toMatch(/on no page/);
   });
+  it('R269: a TV stands up and gets the size from the page, never a made-up one', () => {
+    const f = 'Outside size with stand: 122.2 x 75.7 x 23.0 cm';
+    const r = readShape('{"stacked":false,"width":1222,"depth":230,"height":757}', f);
+    expect(r).toEqual({ stacked: false, outside: { width: 1222, depth: 230, height: 757 } });
+    expect(readShape('{"stacked":false,"width":1235,"depth":77,"height":757}', f).outside).toEqual({ width: 0, depth: 0, height: 757 });
+    expect(outsideMeasures(r.outside, 0.1).map((m) => [m.kind, m.mm])).toEqual([['height', 75.7], ['width', 122.2], ['depth', 23]]);
+    const phone = 'The outside size is 147.6 mm × 71.6 mm × 7.8 mm.';
+    expect(readShape('{"stacked":false,"width":72,"depth":78,"height":148}', phone).outside).toEqual({ width: 71.6, depth: 0, height: 147.6 });
+    expect(readShape('{"stacked":false,"width":71.6,"depth":7.8,"height":147.6}', phone).outside).toEqual({ width: 71.6, depth: 7.8, height: 147.6 });
+  });
   it('drops a fact with a number that is on no page', () => {
     expect(onPage('Size 1200 x 800 mm\nEach block is 95 mm wide\n9 blocks\nGap 40.5 mm\nMade of wood', 'It is 1.200 mm by 80 cm, gaps of 40,5 mm, nine blocks')).toBe('Size 1200 x 800 mm\n9 blocks\nGap 40.5 mm\nMade of wood');
   });
   it('always reads the product sheet too, and its facts come first', async () => {
     const asked: string[] = [];
     const got = await makeSheet(
-      async (o) => (o.system === LAYERS_SYSTEM ? JSON.stringify({ layers: [{ name: 'boards', count: 11, runs: 'grid' }] }) : o.json ? sheet(right) : /Which object/.test(o.system) ? 'Euro pallet EPAL' : o.user.includes('MORE') ? facts : 'Size 1200 x 800 x 144 mm'),
+      async (o) => (o.system === LAYERS_SYSTEM ? JSON.stringify({ layers: [{ name: 'boards', count: 11, runs: 'grid' }] }) : o.json ? sheet(right) : /Which real object/.test(o.system) ? 'Euro pallet EPAL' : o.user.includes('MORE') ? facts : 'Size 1200 x 800 x 144 mm'),
       'a pallet',
       '## p\nSize 1200 x 800 x 144 mm',
       undefined,

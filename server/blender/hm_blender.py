@@ -258,6 +258,7 @@ def carry_grip(o, m):
     if g is not None:
         g = list(g)
         o['hm_grip'] = [c for p in (g[:3], g[3:]) for c in m @ Vector(p)]
+    carry_memo(o, m)
 
 
 def place(o, m):
@@ -666,6 +667,8 @@ def copy(part, name=None):
     n = link(o.data.copy(), name or o.name)
     if o.get('hm_grip') is not None:
         n['hm_grip'] = list(o['hm_grip'])
+    if o.get('hm_memo') is not None:
+        n['hm_memo'] = o['hm_memo']
     return n
 
 
@@ -713,7 +716,7 @@ def boolean(o, others, how):
                 m.use_self = True
                 m.material_mode = 'TRANSFER'
         bake(o)
-        weld(o)
+        tidy(o)
         # A result with holes in its skin: the other solver gets one try.
         if len(o.data.polygons) and (not open_edges(o.data) or before):
             break
@@ -849,12 +852,18 @@ def join(name, *parts):
     if 1 < len(big) <= 60:
         # One solid: a small gap (an antenna 0.5 mm above its foot) closes, a large one is said.
         attach(big, max(1.0, max((bounds(x)[1] - bounds(x)[0]).length for x in big) * 0.03))
+    mend_links(xs)
+    show_details(xs)
+    if 1 < len(big) <= 60:
         hidden(big)
     grip = grip_of(xs)
+    recs = recall([x for x in xs if x not in small])
     if len(xs) > 1 + len(small):
         boolean(xs[0], [x for x in xs[1:] if x not in small], 'UNION')
     if small:
         set_on(xs[0], small)
+        recs += recall(small)
+    memorize(xs[0], recs)
     for x in xs[1:]:
         if id(x) not in EATEN:
             EATEN[id(x)] = (x, *kept[id(x)])
@@ -1070,14 +1079,14 @@ def set_on(o, details):
             out = tree.ray_cast(c, to) if to is not None and to.length > 0.5 else (None,)
             if out[0] is not None:
                 hit, d = out[0], out[3]
-                x.data.transform(Matrix.Translation(hit + to * max((v.co - c).dot(to) for v in x.data.vertices) * 0.3 - c))
+                place(x, Matrix.Translation(hit + to * max((v.co - c).dot(to) for v in x.data.vertices) * 0.3 - c))
                 if not x.get('hm_quiet'):
                     say(f'{x.name} was hidden inside the model: moved {d:.0f} mm out, the way it points')
                 continue
             w = way_in_plane(c, tree) if middle else None
             if w:
                 hit, n, d = c + w[0], w[1], w[2]
-            x.data.transform(Matrix.Translation(hit + n * half * 0.35 - c))
+            place(x, Matrix.Translation(hit + n * half * 0.35 - c))
             if not x.get('hm_quiet'):
                 say(f'{x.name} was hidden inside the model: moved {d:.0f} mm to the surface')
         elif not any(inside):
@@ -1087,10 +1096,494 @@ def set_on(o, details):
             if w:
                 v = Vector((0, v.y, v.z))
                 hit, n, d = v + w[0], w[1], w[2]
-            x.data.transform(Matrix.Translation(hit - v - n * half * 0.7))
+            place(x, Matrix.Translation(hit - v - n * half * 0.7))
             if d > 0.3 and not x.get('hm_quiet'):
                 say(f'{x.name} did not touch the model: moved {d:.0f} mm onto it. Give a better place if that is wrong')
     pour(o, details)
+
+
+# ---- R287: what can be seen, what hangs on a thread, what covers the eyes -------------------------------------------
+# A small part (a star on a hat, a buckle) that lies in a bigger one is gone after a join or blend. So before each join the
+# parts are measured against each other and put right where a small move does it; the parts' skin points are remembered on
+# the result, and on the finished model code looks which of them can still be seen.
+
+SHOW = 0.6  # mm a detail stands out of the others at least, to be seen in a print
+LINK = 1.2  # mm: a thinner link breaks off
+MEMO = {}  # number -> the remembered parts of an object: [{name, quiet, eye, size, gap, pts: [(point, normal)]}]
+FAULTS = []  # what code measured and could not put right: {kind, part, text}
+SUPPORT_NAMES = r'(^|_)(neck|core|inner|inside|fill|filler|spine|joint|pin|peg|rod|stem|connector|support)(_?\d+)?$'  # made to lie inside
+BODY_NAMES = r'(^|_)(head|torso|body|neck|snout|arms?|hands?|shoulders?|legs?|foot|feet|brow|belly|chest|hips?|waist|thighs?|tail|eyes?|bump|base)(_?\d+)?$'  # the figure itself: never moved or tucked away as a detail
+PAINTED = r'pupil|iris|glint|smile|mouth'  # a colour more than a shape
+
+
+def base_name(o):
+    return o.name.split('.')[0]
+
+
+def fault(kind, part, text):
+    if not any(f['kind'] == kind and f['part'] == part for f in FAULTS):
+        FAULTS.append({'kind': kind, 'part': part, 'text': text})
+
+
+def way_word(v):
+    """A move in words: the side it mostly goes to."""
+    i = max(range(3), key=lambda k: abs(v[k]))
+    return (('to the right (+x)', 'to the left (-x)'), ('to the back (+y)', 'to the front (-y)'), ('up', 'down'))[i][0 if v[i] > 0 else 1]
+
+
+def skin_points(o, n=90, zone=None):
+    """About n points spread evenly over the skin, each with the way the skin looks there, and how far apart they are. zone = (low, high): only that box."""
+    co, ix = triangles(o.data)
+    if not len(ix):
+        return [], 1.0
+    t = co[ix].astype('d')
+    if zone:
+        a, b = np.array(tuple(zone[0])), np.array(tuple(zone[1]))
+        t = t[((t.max(1) >= a) & (t.min(1) <= b)).all(1)]
+        if not len(t):
+            return [], 1.0
+    c = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    size = np.linalg.norm(c, axis=1)
+    total = float(size.sum()) / 2
+    if total < 1e-12:
+        return [], 1.0
+    k = np.arange(n)
+    at = np.searchsorted(np.cumsum(size), (k + 0.5) / n * size.sum()).clip(max=len(t) - 1)
+    u, v = (k * 0.7548776662) % 1, (k * 0.5698402910) % 1
+    over = u + v > 1
+    u, v = np.where(over, 1 - u, u), np.where(over, 1 - v, v)
+    p = t[at, 0] + u[:, None] * (t[at, 1] - t[at, 0]) + v[:, None] * (t[at, 2] - t[at, 0])
+    nn = c[at] / np.maximum(size[at], 1e-20)[:, None]
+    if zone:
+        inside = ((p >= a) & (p <= b)).all(1)
+        p, nn = p[inside], nn[inside]
+    return [(Vector(x), Vector(y)) for x, y in zip(p.tolist(), nn.tolist())], math.sqrt(total / n)
+
+
+def in_solid(p, tree):
+    """Is this point in the material? Counts the skins on the way out, so shells that lie in each other are right too."""
+    d = Vector((0.0137, 0.0071, 0.99988))
+    n, q = 0, p
+    for _ in range(64):
+        hit, no, _, _ = tree.ray_cast(q, d)
+        if hit is None:
+            break
+        n += 1 if no.dot(d) > 0 else -1
+        q = hit + d * 1e-4
+    return n > 0
+
+
+def way_out(p, d, trees):
+    """How far from p along d the last skin is (0: nothing in the way), and the place."""
+    far, at = 0.0, None
+    for tree in trees:
+        q, gone = p, 0.0
+        for _ in range(64):
+            hit, _, _, s = tree.ray_cast(q, d)
+            if hit is None:
+                break
+            gone += s + 1e-4
+            q = hit + d * 1e-4
+            if gone > far:
+                far, at = gone, hit
+    return far, at
+
+
+def recall(xs):
+    """What these parts remember: a composite its own parts, a plain part itself."""
+    out = []
+    for x in xs:
+        own = MEMO.get(x.get('hm_memo'))
+        if own:
+            out += own
+        elif not x.name.startswith('_') and not x.get('hm_groove'):
+            lo, hi = bounds(x)
+            pts, gap = skin_points(x, 70)
+            name = base_name(x)
+            out.append({'name': name, 'quiet': bool(x.get('hm_quiet')), 'eye': bool(re.search(EYE_NAMES, name.lower())), 'size': (hi - lo).length, 'gap': gap, 'pts': pts})
+    return out
+
+
+def memorize(o, recs):
+    MEMO[len(MEMO) + 1] = recs
+    o['hm_memo'] = len(MEMO)
+
+
+def carry_memo(o, m):
+    """The remembered places go along when the part moves, turns or gets another size (a copy keeps its own)."""
+    recs = MEMO.get(o.get('hm_memo'))
+    if not recs or m == Matrix.Identity(4):
+        return
+    r = m.to_3x3()
+    k = abs(r.determinant()) ** (1 / 3)
+    turn_ = r.inverted().transposed()
+    memorize(o, [{**q, 'size': q['size'] * k, 'gap': q['gap'] * k, 'pts': [(m @ p, (turn_ @ n).normalized()) for p, n in q['pts']]} for q in recs])
+
+
+def stands_out(x, trees):
+    """The share of its skin outside the other parts, and how far it stands out of them."""
+    pts, _ = skin_points(x)
+    out = [p for p, _ in pts if not any(in_solid(p, t) for t in trees)]
+    far = max((min(t.find_nearest(p)[3] for t in trees) for p in out), default=0.0)
+    return len(out) / max(1, len(pts)), far
+
+
+def show_details(xs):
+    """Before a join: a small part that lies in a bigger one comes out along the skin until it can be seen; else it is said with its number."""
+    if not 1 < len(xs) <= 60 or not OPTS.get('figure_script'):
+        return
+    trees, boxes = [tree_of(x) for x in xs], [bounds(x) for x in xs]
+    lo, hi = all_bounds(xs)
+    whole = (hi - lo).length
+    size = [(b[1] - b[0]).length for b in boxes]
+    meet = lambda i, j: all(boxes[i][0][k] <= boxes[j][1][k] and boxes[j][0][k] <= boxes[i][1][k] for k in range(3))
+    for i, x in enumerate(xs):
+        name = base_name(x)
+        if name.startswith('_') or x.get('hm_quiet') or x.get('hm_groove') or size[i] > whole * 0.35 or re.search(SUPPORT_NAMES, name.lower()) or re.search(BODY_NAMES, name.lower()) or re.search(PAINTED, name.lower()):
+            continue
+        near = [j for j in range(len(xs)) if j != i and size[j] > size[i] * 1.1 and meet(i, j)]
+        if not near:
+            continue
+        share, far = stands_out(x, [trees[j] for j in near])
+        if share >= 0.2 and far >= SHOW:
+            continue
+        # A part that holds two others together (a neck) is meant to lie inside.
+        touch = [j for j in range(len(xs)) if j != i and meet(i, j) and trees[i].overlap(trees[j])]
+        if any(not (meet(j, k) and trees[j].overlap(trees[k])) for j in touch for k in touch if j < k):
+            continue
+        a, b = boxes[i]
+        c = (a + b) / 2
+        host = max(near, key=lambda j: (in_solid(c, trees[j]), -trees[j].find_nearest(c)[3]))
+        hit, n, _, _ = trees[host].find_nearest(c)
+        mid = (boxes[host][0] + boxes[host][1]) / 2
+        wide = min(boxes[host][1].x - boxes[host][0].x, boxes[host][1].y - boxes[host][0].y) / 2
+        if (on_middle((a, b), hi.x - lo.x) and abs(n.x) > 0.2) or (in_solid(c, trees[host]) and math.hypot(c.x - mid.x, c.y - mid.y) < wide * 0.12):
+            # A clasp or badge on the middle line stays there: it comes out in front (or at the back, when it was made there).
+            d = Vector((0, 1 if c.y > mid.y + wide * 0.12 else -1, 0))
+            ends = [(*way_out(c, d, [trees[j]]), j) for j in near]
+            far_, at, j = max((e for e in ends if e[1] is not None), key=lambda e: e[0], default=(0, None, host))
+            if at is not None:
+                skin = trees[j].find_nearest(at)[1]
+                host, hit, n = j, at, Vector((0, skin.y, skin.z)) if skin.y * d.y > 0.2 else d
+        n = n.normalized()
+        along = [(v.co - c).dot(n) for v in x.data.vertices]
+        thick, top = max(along) - min(along), max(along)
+        deep = (hit - c).dot(n) - top  # above 0: its front lies this far under the skin
+        done = Vector((0, 0, 0))
+        fixed = False
+        stick = max(SHOW * 1.3, thick * 0.6)
+        while stick <= thick * 0.9 + 1e-6:
+            step = hit + n * (stick - top) - c - done
+            place(x, Matrix.Translation(step))
+            done += step
+            trees[i] = tree_of(x)
+            share, far = stands_out(x, [trees[j] for j in near])
+            if not trees[i].overlap(trees[host]):
+                break
+            if share >= 0.2 and far >= SHOW:
+                fixed = True
+                break
+            stick += 0.3
+        was = f'lay {deep:.1f} mm inside {base_name(xs[host])}' if deep > 0.05 else f'stood only {max(0, -deep):.1f} mm out of {base_name(xs[host])}'
+        if fixed and done.length <= max(4, whole * 0.2):
+            boxes[i] = bounds(x)
+            TREES.clear()
+            say(f'{name} {was}: code moved it {done.length:.1f} mm {way_word(done)}, so it can be seen')
+            continue
+        place(x, Matrix.Translation(-done))
+        trees[i] = tree_of(x)
+        fault('hidden', name, f'{name} {was}' + (f' and is only {thick:.1f} mm thick: make it at least 1.5 mm thick' if thick < SHOW * 1.45 else f': move it {max(0, deep) + 1:.1f} mm {way_word(n)}'))
+
+
+def spread(pts):
+    """The size of a cloud of points along its three own directions, largest first."""
+    q = np.array([tuple(p) for p in pts])
+    q = q - q.mean(0)
+    _, axes = np.linalg.eigh(q.T @ q)
+    along = q @ axes
+    return sorted((along.max(0) - along.min(0)).tolist(), reverse=True)
+
+
+def link_width(x, y, tx, ty):
+    """How thick the place is where two parts hold together (0: hardly touching), or None when they do not touch."""
+    (a, b), (c, d) = bounds(x), bounds(y)
+    zone = Vector([max(a[k], c[k]) - 0.2 for k in range(3)]), Vector([min(b[k], d[k]) + 0.2 for k in range(3)])
+    if any(zone[1][k] <= zone[0][k] for k in range(3)):
+        return None
+    pts = []
+    for o, tree in ((x, ty), (y, tx)):
+        pts += [p for p, _ in skin_points(o, 160, zone)[0] if in_solid(p, tree) or tree.find_nearest(p, 0.12)[0] is not None]
+    if not tx.overlap(ty) and not pts:
+        return None
+    return spread(pts)[1] if len(pts) > 3 else 0.0
+
+
+def mend_links(xs):
+    """Before a join: parts that hold on by a hair (a ring on a tiny pin) go against their neighbour when that is a small move; else it is said with its number."""
+    if not 1 < len(xs) <= 60 or not OPTS.get('figure_script'):
+        return
+    trees = [tree_of(x) for x in xs]
+    group = list(range(len(xs)))
+
+    def root(i):
+        while group[i] != i:
+            i = group[i]
+        return i
+    thin = {}
+    for i in range(len(xs)):
+        for j in range(i):
+            if xs[i].get('hm_quiet') and xs[j].get('hm_quiet'):
+                group[root(i)] = root(j)  # a creature()'s own parts fit
+                continue
+            w = link_width(xs[i], xs[j], trees[i], trees[j])
+            if w is None:
+                continue
+            if w >= LINK:
+                group[root(i)] = root(j)
+            else:
+                thin[i, j] = w
+    sets = {}
+    for i in range(len(xs)):
+        sets.setdefault(root(i), []).append(i)
+    lo, hi = all_bounds(xs)
+    cap = max(6, (hi - lo).length * 0.06)
+    big = lambda s: sum((bounds(xs[i])[1] - bounds(xs[i])[0]).length for i in s)
+    main = max(sets.values(), key=big)
+    for s in sorted((s for s in sets.values() if s is not main), key=big, reverse=True):
+        links = [w for (i, j), w in thin.items() if (i in s) != (j in s)]
+        hair = spread([p for i in s for p, _ in skin_points(xs[i], 60)[0]] or [Vector((0, 0, 0))])[1] < LINK
+        if not links or hair or any(xs[i].get('hm_quiet') for i in s):
+            continue
+        best = None
+        for i in s:
+            for p, _ in skin_points(xs[i], 150)[0]:
+                for j in main:
+                    c, n, _, d = trees[j].find_nearest(p)
+                    if c is not None and (best is None or d < best[0]):
+                        best = (d, p, c, n, i, j)
+        if best is None:
+            continue
+        d, p, c, n, i, j = best
+        way = (c - p).normalized() if d > 0.05 and not in_solid(p, trees[j]) else -n
+        names, host = ', '.join(dict.fromkeys(base_name(xs[k]) for k in s[:3])), base_name(xs[j])
+        w = max(links)
+        go, done, fixed = (d if d > 0.05 else 0.0) + 0.6, Vector((0, 0, 0)), False
+        while go <= cap and OPTS.get('living'):
+            for k in s:
+                place(xs[k], Matrix.Translation(way * go - done))
+                trees[k] = tree_of(xs[k])
+            done = way * go
+            if (link_width(xs[i], xs[j], trees[i], trees[j]) or 0) >= LINK:
+                fixed = True
+                break
+            go += 0.5
+        if fixed:
+            TREES.clear()
+            main += s
+            say(f'{names} hung on a link of only {w:.1f} mm: code moved it {done.length:.1f} mm {way_word(done)}, against {host}')
+            continue
+        for k in s:
+            place(xs[k], Matrix.Translation(-done))
+            trees[k] = tree_of(xs[k])
+        fault('link', names, f'{names} hangs on a link only {w:.1f} mm thick and breaks off: move it {d + 1:.1f} mm {way_word(way)} so it sinks into {host}, or make the link at least {LINK} mm thick')
+
+
+def covered(pts, trees, size, own=None):
+    """Seen straight from the front: the share of these eye points that something hangs in front of, how far that has to go up, and a place on it. own(place): that is the eye or the face itself; what lies in the face does not count."""
+    front = Vector((0, -1, 0))
+    look = [p for p, n in pts if n.y < -0.3]
+    ends = [(p, way_out(p + front * size * 0.12, front, trees)[1]) for p in look]
+    if own:
+        ends = [(p, at) for p, at in ends if at is None or not own(at)]
+        look = [p for p, _ in ends]
+    bad = [(p, at) for p, at in ends if at is not None]
+    if not bad:
+        return 0.0, 0.0, None
+    return len(bad) / len(look), max(p.z for p in look) - min(p.z for p, _ in bad) + 0.3, bad[0][1]
+
+
+def tuck(main, hat_, low):
+    """A horn or spike of the figure that comes through a hat goes back into it: its skin is drawn in, so the shape stays closed."""
+    trees = [tree_of(x) for x in hat_]
+    a, b = all_bounds(hat_)
+    recs = MEMO.get(main.get('hm_memo')) or []
+    inside = lambda p: any(in_solid(p, t) for t in trees)
+    over = lambda p: p.z > low + 0.3 and a.x <= p.x <= b.x and a.y <= p.y <= b.y
+    gone = []
+    for q in recs:
+        if q['eye'] or re.search(BODY_NAMES, q['name'].lower()):
+            continue
+        out = [p for p, _ in q['pts'] if over(p) and not inside(p)]
+        if out and any(inside(p) for p, _ in q['pts']):
+            gone.append((q, out))
+    if not gone:
+        return
+    for v in main.data.vertices:
+        p = v.co.copy()
+        if not over(p) or not any((p - o).length < q['gap'] * 1.6 for q, out in gone for o in out) or inside(p):
+            continue
+        c, n, _, _ = min((t.find_nearest(p) for t in trees), key=lambda h: h[3])
+        v.co = c - n * 0.6 if inside(c - n * 0.6) else c - n * 0.1
+    main.data.update()
+    TREES.clear()
+    memorize(main, [q for q in recs if not any(q is g for g, _ in gone)])
+    names, on_ = ', '.join(dict.fromkeys(g['name'] for g, _ in gone)), base_name(hat_[0])
+    say(f'{names} came through {on_}: code took away what stuck out. To keep it, put it ON {on_} with on()')
+
+
+def inspect(objs):
+    """On the finished model, in print size: which named parts can be seen (and from the front), which are gone, and whether the eyes are free."""
+    if not OPTS.get('figure_script'):
+        return []
+    trees = [tree_of(o) for o in objs]
+    recs = [q for o in objs for q in MEMO.get(o.get('hm_memo')) or [] if q['pts']][:160]
+    if not recs:
+        return []
+    lo, hi = all_bounds(objs)
+    whole = (hi - lo).length
+    cloud = np.array([tuple(p) for q in recs for p, _ in q['pts']])
+    looks = np.array([tuple(n) for q in recs for _, n in q['pts']])
+    owner = [i for i, q in enumerate(recs) for _ in q['pts']]
+
+    def near(at, but=None):
+        """Whose skin this place is on: a remembered point near it, with the place in the plane of its skin (the points are too far apart for only the nearest)."""
+        to = cloud - np.array(tuple(at))
+        far = np.abs((to * looks).sum(1)) + 0.3 * np.linalg.norm(to, axis=1)
+        if but is not None:
+            far[[i for i, k in enumerate(owner) if recs[k] is but]] = 1e18
+        return recs[owner[int(far.argmin())]]
+    free = lambda p, d: all(t.ray_cast(p, d)[0] is None for t in trees)
+    shown = {}
+    for q in recs:
+        seen = front = 0
+        for p, n in q['pts']:
+            s = p + n * 0.25
+            side = n.orthogonal().normalized()
+            ways = [n] + [(n + k).normalized() for k in (side, -side, n.cross(side), -n.cross(side))]
+            seen += any(free(s, d) for d in ways)
+            front += n.y < 0.1 and any(free(s, Vector(d)) for d in ((0, -1, 0), (0.45, -0.89, 0), (-0.45, -0.89, 0)))
+        many = len(q['pts'])
+        was = shown.get(q['name'], (0, 0))
+        shown[q['name']] = (max(was[0], seen / many), max(was[1], front / many))
+        if q['quiet'] or q['eye'] or seen / many >= 0.12 or q['size'] > whole * 0.35 or re.search(SUPPORT_NAMES, q['name'].lower()) or re.search(BODY_NAMES, q['name'].lower()) or re.search(PAINTED, q['name'].lower()):
+            continue
+        some = [p for p, _ in q['pts'][::7]]
+        # Cut away on purpose is not hidden: then its old skin lies nowhere on or in the model.
+        if all(min(t.find_nearest(p)[3] for t in trees) > 1 and not any(in_solid(p, t) for t in trees) for p in some):
+            continue
+        ends = [(*way_out(p + n * 0.05, n, trees), n) for p, n in q['pts']]
+        deep, at, n = min((e for e in ends if e[1] is not None), key=lambda e: e[0], default=(0, None, None))
+        if at is not None:
+            fault('hidden', q['name'], f'{q["name"]} cannot be seen: it lies {deep:.1f} mm inside {near(at, q)["name"]}: move it {deep + 1:.1f} mm {way_word(n)}')
+    worst = None
+    for q in recs:
+        if q['eye']:
+            share, up, at = covered(q['pts'], trees, q['size'], lambda c: (lambda k: k['eye'] or k['quiet'] or re.search(BODY_NAMES, k['name'].lower()))(near(c)))
+            if share > 0.2 and (worst is None or share > worst[0]):
+                worst = (share, up, near(at)['name'])
+    if worst:
+        fault('eyes', 'eyes', f'seen from the front {worst[2]} covers {worst[0]:.0%} of the eyes: lift {worst[2]} {worst[1]:.1f} mm, or make it smaller')
+    return [{'name': k, 'any': round(a, 2), 'front': round(f, 2)} for k, (a, f) in shown.items()]
+
+
+def tidy(o):
+    """weld(), but never when that ties two closed shells together at a shared edge (then neither is closed any more)."""
+    before = open_edges(o.data)
+    kept = o.data.copy()
+    weld(o)
+    if open_edges(o.data) > before:
+        o.data, kept = kept, o.data
+    bpy.data.meshes.remove(kept)
+
+
+def coloured_tree(x):
+    tree = tree_of(x)
+    return tree, [t.material_index for t in x.data.loop_triangles], [m for m in x.data.materials] or [material(None)]
+
+
+def recolour(o, trees):
+    """Every face of a new skin gets the colour of the nearest old one. trees: coloured_tree() of the old parts."""
+    me = o.data
+    mats, index = [], {}
+    me.materials.clear()
+    polys = np.empty(len(me.polygons) * 3, 'f')
+    me.polygons.foreach_get('center', polys)
+    idx = np.zeros(len(me.polygons), 'i')
+    for i, c in enumerate(polys.reshape(-1, 3)):
+        c = Vector(c.tolist())
+        best, bm_ = 1e18, None
+        for tree, mi, ml in trees:
+            hit = tree.find_nearest(c, best if best < 1e17 else 1e9)
+            if hit[0] is not None and hit[3] < best:
+                best, bm_ = hit[3], ml[min(mi[hit[2]], len(ml) - 1)]
+        bm_ = bm_ or material(None)
+        if bm_.name not in index:
+            index[bm_.name] = len(mats)
+            mats.append(bm_)
+        idx[i] = index[bm_.name]
+    for m in mats:
+        me.materials.append(m)
+    me.polygons.foreach_set('material_index', idx)
+
+
+def broken_at(o):
+    """Where a skin is open: (how many edges, the nearest named part, a place), or None when it is closed."""
+    me = o.data
+    n = np.empty(len(me.loops), 'i')
+    me.loops.foreach_get('edge_index', n)
+    bad = np.nonzero(np.bincount(n, minlength=len(me.edges)) != 2)[0].tolist()
+    if not bad:
+        return None
+    a, b = me.edges[bad[0]].vertices
+    at = (me.vertices[a].co + me.vertices[b].co) / 2
+    recs = [q for q in MEMO.get(o.get('hm_memo')) or [] if q['pts']]
+    name = min(((min((p - at).length for p, _ in q['pts']) / max(q['gap'], 1e-6), q['name']) for q in recs), default=(0, base_name(o)))[1]
+    return len(bad), name, at
+
+
+def heal(o, height):
+    """A part that is still open after filling its holes: only its open shells get a new closed skin (as print_ready.py does with a whole model); the others keep every detail."""
+    first = broken_at(o)
+    if not first:
+        return
+    count, name, at = first
+    g, n = loose_groups(o)
+    kept, shells, sheet = o.data.copy(), [], False
+    voxel = min(0.5, max(0.12, height / 600))
+    for k in range(n):
+        x = bpy.data.objects.new('_shell', kept.copy())
+        bpy.context.scene.collection.objects.link(x)
+        bm = bmesh.new()
+        bm.from_mesh(x.data)
+        bm.verts.ensure_lookup_table()
+        bmesh.ops.delete(bm, geom=[v for v in bm.verts if g[v.index] != k], context='VERTS')
+        bm.to_mesh(x.data)
+        bm.free()
+        if open_edges(x.data):
+            old = coloured_tree(x)
+            a, b = bounds(x)
+            remesh(x, voxel)
+            c, d = bounds(x)
+            if not len(x.data.polygons) or (d - c).length < (b - a).length * 0.9:
+                # A loose sheet without thickness has no inside: a crumb goes, a large one is said.
+                bpy.data.objects.remove(x)
+                sheet = sheet or (b - a).length >= height * 0.05
+                continue
+            recolour(x, [old])
+        shells.append(x)
+    if shells and not sheet:
+        bm = bmesh.new()
+        bm.to_mesh(o.data)
+        bm.free()
+        pour(o, shells)
+        soften(o, 50)
+    for x in shells:
+        bpy.data.objects.remove(x)
+    if not shells or sheet or open_edges(o.data):
+        o.data = kept
+        fault('open', name, f'the skin is not closed: {count} open edges, the first at ({at.x:.0f}, {at.y:.0f}, {at.z:.0f}) near {name}: build {name} in another way (a closed shape that sinks into its neighbour, no cut that leaves a paper-thin rest)')
+    else:
+        say(f'{base_name(o)} was not closed near {name}: code closed it')
 
 
 def wanted(parts):
@@ -1127,7 +1620,10 @@ def blend(name, *parts, soft=None, detail=1.0):
         small = []
     if len(xs) > 1:
         attach(xs)
+    mend_links(xs + small)
+    show_details(xs + small)
     grip = grip_of(xs + small)
+    recs = recall(xs)
     ground = min(b[0].z for b in ends)
     for x in xs:
         round_ends(x, ground, whole)
@@ -1139,10 +1635,7 @@ def blend(name, *parts, soft=None, detail=1.0):
     voxel = max(size / 420, min(size / 170, max(thin / 5, size / 420))) / max(0.4, min(2.5, num(detail, 'detail')))
     soft = size * 0.012 if soft is None else max(0, num(soft, 'soft'))
     # Which part (and which of its colours) is nearest, for the colours of the new skin.
-    trees = []
-    for x in xs:
-        x.data.calc_loop_triangles()
-        trees.append((BVHTree.FromPolygons([v.co.copy() for v in x.data.vertices], [tuple(t.vertices) for t in x.data.loop_triangles]), [t.material_index for t in x.data.loop_triangles], [m for m in x.data.materials] or [material(None)]))
+    trees = [coloured_tree(x) for x in xs]
     bm = bmesh.new()
     for x in xs:
         bm.from_mesh(x.data)
@@ -1162,27 +1655,8 @@ def blend(name, *parts, soft=None, detail=1.0):
     s.factor = 0.5
     s.iterations = 5
     bake(o)
+    recolour(o, trees)
     me = o.data
-    mats, index = [], {}
-    me.materials.clear()
-    polys = np.empty(len(me.polygons) * 3, 'f')
-    me.polygons.foreach_get('center', polys)
-    idx = np.zeros(len(me.polygons), 'i')
-    for i, c in enumerate(polys.reshape(-1, 3)):
-        c = Vector(c.tolist())
-        best, bm_ = 1e18, None
-        for tree, mi, ml in trees:
-            hit = tree.find_nearest(c, best if best < 1e17 else 1e9)
-            if hit[0] is not None and hit[3] < best:
-                best, bm_ = hit[3], ml[min(mi[hit[2]], len(ml) - 1)]
-        bm_ = bm_ or material(None)
-        if bm_.name not in index:
-            index[bm_.name] = len(mats)
-            mats.append(bm_)
-        idx[i] = index[bm_.name]
-    for m in mats:
-        me.materials.append(m)
-    me.polygons.foreach_set('material_index', idx)
     even_borders(o)
     if grooves:
         boolean(o, grooves, 'DIFFERENCE')
@@ -1191,6 +1665,8 @@ def blend(name, *parts, soft=None, detail=1.0):
         me = o.data
     if small:
         set_on(o, small)
+        recs += recall(small)
+    memorize(o, recs)
     me.shade_smooth()
     me.set_sharp_from_angle(angle=math.radians(50))
     me.update()
@@ -2148,7 +2624,7 @@ CREATURE_WORDS = {
     'tail_length': 'tail', 'tail_thickness': 'tail_thick', 'tail_curl': 'tail_up', 'muzzle': 'snout', 'snout_length': 'snout', 'muzzle_width': 'snout_width', 'ear_length': 'ears', 'ear_size': 'ears', 'ear_inner_color': 'ear_color', 'inner_ear_color': 'ear_color',
     'horn_length': 'horn', 'horn_size': 'horn', 'horns_length': 'horns', 'horns_color': 'horn_color', 'back_spikes': 'spikes', 'spikes_color': 'spike_color', 'spike_length': 'spike_size', 'plates': 'belly_plates',
     'hand_claws': 'claws', 'fingers': 'claws', 'toe_claws': 'toes', 'foot_claws': 'toes', 'hand_claw_color': 'claw_color', 'claws_color': 'claw_color', 'toe_color': 'claw_color', 'toe_claw_color': 'claw_color', 'toe_claw_size': 'toe_size',
-    'eye_size': 'eyes', 'eyes_color': 'eye_color', 'pupil_color': 'pupil', 'fangs': 'teeth', 'arm_pose': 'pose', 'leg_spread': 'stance', 'leg_stance': 'stance', 'wide': 'stance',
+    'mouth_size': 'mouth_width', 'wide_mouth': 'mouth_width', 'eye_height': 'eyes_up', 'eyes_on_top': 'eyes_up', 'eye_size': 'eyes', 'eyes_color': 'eye_color', 'pupil_color': 'pupil', 'fangs': 'teeth', 'arm_pose': 'pose', 'leg_spread': 'stance', 'leg_stance': 'stance', 'wide': 'stance',
 }
 
 
@@ -2185,6 +2661,7 @@ def bend(body, part, front=0, out=0, turn=0):
 HELD = []  # what hold() and wear() asked: (figure, parts, bone, how it lies, given direction)
 GEAR = []  # (skin of a held thing, its bone): it never bends, it goes along with that bone
 SKULLS = {}  # each creature()'s head: middle, width, height, eye radius
+FIGS = {}  # each creature()'s measures, for hat(), cape() and staff()
 
 
 def held(body, parts, what):
@@ -2212,6 +2689,148 @@ def wear(body, *parts):
     who, mine = held(body, parts, 'wear')
     HELD.append((who, mine, 'head', 'head', None))
     return body
+
+
+def star(name, at, r, thick=2, color='gold', points=5, toward=None, on=None):
+    """A flat star lying against a surface, like disc(): at = the middle of its back, or with on=part a direction or place on its skin."""
+    c, out = (vec(at, 'at'), (0, -1, 0)) if on is None else put_on(on, at)
+    r, h, n = num(r, 'r'), num(thick, 'thick'), int(max(3, min(12, num(points, 'points'))))
+    t = vec(out if toward is None else toward, 'toward')
+    if t.length < 1e-9 or r <= 0 or h <= 0:
+        raise ModelError('star: r and thick are above 0 and toward is a direction: (0, -1, 0) looks to the front')
+    u, t, v = frame_of(t)  # v: up along the surface, so one point looks up
+    ring_ = lambda up: [c + t * up + (u * math.sin(k * math.pi / n) + v * math.cos(k * math.pi / n)) * r * (0.45 if k % 2 else 1) for k in range(2 * n)]
+    low = -min(h, r) * 0.25
+    return grid_solid([[c + t * low], ring_(low), ring_(h), [c + t * (h + min(h, r) * 0.3)]], name, color, smooth=False)
+
+
+def figure_of(body, name, what):
+    """body and name in any order, and the measures of the figure it goes on."""
+    if isinstance(body, str) and not isinstance(name, str):
+        body, name = name, body
+    if not FIGS:
+        raise ModelError(f'{what}: make the figure with creature() first (a mascot() has no head or shoulders: build it as a part in its list)')
+    return body, str(name), list(FIGS.values())[-1]
+
+
+def hat(body, name='hat', color='purple', style='pointed', height=1.0, brim=1.45, bend=0.25, band='gold', buckle=None, stars=0, star_color='gold'):
+    """A finished hat with a brim that fits the head of a creature(), put on by code above its eyes. height = share of the head, brim = its width in heads, bend = how far the point leans."""
+    body, name, f = figure_of(body, name, 'hat')
+    style = str(style).lower()
+    if style not in ('pointed', 'top', 'round'):
+        raise ModelError('hat: style is "pointed", "top" or "round"')
+    w, H = f['head'][1], f['height']
+    tall = f['head'][2] * max(0.25, min(2.5, num(height, 'height')))
+    R = w / 2 * max(1.0, min(1.65, num(brim, 'brim')))
+    t = max(1.6, H * 0.022)
+    r = min(w * 0.42, R * 0.8)
+    lean = max(-1, min(1, num(bend, 'bend'))) if style == 'pointed' else 0
+    circle = lambda rr, z, dx=0, dy=0: [Vector((dx + rr * math.cos(a), dy + rr * math.sin(a), z)) for a in (2 * math.pi * i / 64 for i in range(64))]
+    # How wide the crown is at each share of its height.
+    wide = {'pointed': lambda s: r * (1 - s) ** 0.92 + max(0.9, H * 0.012) * s, 'top': lambda s: r * (0.94 + 0.12 * s * s), 'round': lambda s: r * math.sqrt(max(0.0025, 1 - s * s))}[style]
+    side = lambda s: tall * lean * 0.35 * s * s
+    rows = [circle(R - t * 0.4, 0), circle(R, t * 0.5), circle(R - t * 0.4, t), circle(r * 1.08, t * 1.15)]
+    rows += [circle(wide(s), t * 1.15 + (tall - t) * s, side(s), side(s) * 0.4) for s in (k / 16 for k in range(1, 17))]
+    crown = grid_solid(rows, name, color)
+    parts = [crown]
+    if band:
+        b = max(2.0, tall * 0.13)
+        out_ = lambda s: wide(s) + max(0.9, H * 0.011)
+        s1 = min(0.4, b / tall)
+        low, high = t * 1.0, t * 1.15 + (tall - t) * s1
+        parts.append(grid_solid([circle(max(out_(0), r * 1.08 + 0.7), low), circle(out_(s1), high)], f'{name}_band', band))
+        if buckle:
+            y = -out_(s1 / 2)
+            z, h = (low + high) / 2, (high - low) * 0.62
+            q = box(f'{name}_buckle', (-h * 1.15, h * 1.15), (y - 1.0, y + 1.6), (z - h, z + h), buckle)
+            cut(q, box('_buckle_hole', (-h * 0.6, h * 0.6), (y - 2, y - 0.1), (z - h * 0.5, z + h * 0.5)))
+            parts.append(q)
+    for i in range(int(max(0, min(8, num(stars, 'stars'))))):
+        # The first one in the middle of the front, the others around it.
+        s, a = (0.42, 0) if i == 0 else (0.3 + 0.12 * (i % 3), (1 if i % 2 else -1) * (0.55 + 0.45 * (i // 2)))
+        d = Vector((math.sin(a), -math.cos(a), 0))
+        p, n = skin_point(crown, Vector((side(s), side(s) * 0.4, t + (tall - t) * s)), d)
+        parts.append(star(f'{name}_star', p, max(2.0, wide(s) * (0.42 if i == 0 else 0.3)), max(1.3, H * 0.016), star_color, toward=n))
+    wear(body, *parts)
+    return body
+
+
+def cape(body, name='cape', color='red', length=0.85, wide=1.35, folds=5, collar=True, clasp='gold'):
+    """A cape that hangs from the shoulders of a creature() down its back, with a collar and a clasp in front. length = share of the way to the ground, wide = how far it spreads at the bottom."""
+    body, name, f = figure_of(body, name, 'cape')
+    H = f['height']
+    reach, flare, wall = max(0.2, min(0.97, num(length, 'length'))), max(1.0, min(2.2, num(wide, 'wide'))), max(1.6, H * 0.02)
+    top = f['top']
+    low = top * (1 - reach)
+    half = math.radians(80)
+    n, levels = 40, 18
+    angles = [half - 2 * half * i / (n - 1) for i in range(n)]
+    W, D = f['shoulder_out'], 0.0
+    rows = []
+    for k in range(levels + 1):
+        t = k / levels
+        z = top + (low - top) * t
+        w, d, y = torso_at(f, z)
+        W, D = max(W, w * 0.5), max(D, d * 0.5)
+        grow = (0.86 + 0.18 * min(1, t / 0.25)) * (1 + (flare - 1) * t)
+        a_, b_ = W * grow, D * grow
+        wave = H * 0.022 * t * min(1, max(0, num(folds, 'folds')))
+        inner = []
+        for a in angles:
+            q = 1 / math.sqrt((math.sin(a) / a_) ** 2 + (math.cos(a) / b_) ** 2) + wave * math.sin(a * num(folds, 'folds') * 2)
+            inner.append((math.sin(a) * q, y + math.cos(a) * q, math.sin(a), math.cos(a)))
+        rows.append([Vector((x, yy, z)) for x, yy, _, _ in inner] + [Vector((x + sx * wall, yy + sy * wall, z)) for x, yy, sx, sy in reversed(inner)])
+    parts = [grid_solid(rows, name, color)]
+    if collar:
+        # Round the neck, lying on the chest in front: below the chin of a big head, where it is seen.
+        thick = max(1.4, H * 0.024)
+        pts = []
+        for a in (math.radians(-176 + 352 * i / 12) for i in range(13)):
+            z = top + H * 0.01 - H * 0.05 * (1 - math.cos(a)) / 2
+            w, d, y = torso_at(f, z)
+            pts.append((math.sin(a) * w * 0.5, y + math.cos(a) * d * 0.5, z))
+        parts.append(limb(f'{name}_collar', pts, thick, color))
+        if clasp:
+            parts.append(ball(f'{name}_clasp', (0, pts[0][1] - thick * 0.6, pts[0][2]), max(3.2, H * 0.055), clasp))
+    who, mine = held(body, parts, 'cape')
+    HELD.append((who, mine, 'chest', 'as made', None))
+    return body
+
+
+def staff(body, name='staff', hand='right', color='brown', top='orb', top_color='cyan', length=1.0, thick=0.036):
+    """A long staff that stands on the ground in the hand of a creature(). top = "orb", "crystal", "star" or "none"."""
+    body, name, f = figure_of(body, name, 'staff')
+    top = str(top or 'none').lower()
+    if top not in ('orb', 'crystal', 'star', 'none'):
+        raise ModelError('staff: top is "orb", "crystal", "star" or "none"')
+    H = f['height']
+    L, r = H * max(0.6, min(1.3, num(length, 'length'))), max(1.3, H * max(0.02, min(0.1, num(thick, 'thick'))) / 2)
+    size = max(5.0, H * 0.12)
+    end = L - (size * 0.8 if top != 'none' else r)
+    parts = [limb(name, [(0, 0, r), (0, 0, end)], [r, r], color)]
+    if top != 'none':
+        # A cup under the top, wide enough to hold it.
+        parts.append(ball(f'{name}_cup', (0, 0, end), (size * 0.62, size * 0.62, size * 0.5), color))
+    c = (0, 0, end + size * 0.55)
+    if top == 'orb':
+        parts.append(ball(f'{name}_orb', c, size, top_color))
+    elif top == 'crystal':
+        parts.append(lathe(f'{name}_crystal', [(0, end - size * 0.05), (size * 0.36, end + size * 0.5), (size * 0.36, end + size * 0.7), (0, end + size * 1.35)], color=top_color, segments=6))
+    elif top == 'star':
+        parts.append(star(f'{name}_star', (0, size * 0.14, end + size * 0.6), size * 0.7, size * 0.28, top_color))
+    return hold(body, *parts, hand=hand)
+
+
+def torso_at(f, z):
+    """Width, depth and middle (front to back) of a creature()'s torso at a height."""
+    rows = f['torso']
+    if z <= rows[0][0]:
+        return rows[0][1], rows[0][2], rows[0][4]
+    for a, b in zip(rows, rows[1:]):
+        if z <= b[0]:
+            t = (z - a[0]) / max(1e-9, b[0] - a[0])
+            return tuple(a[i] + (b[i] - a[i]) * t for i in (1, 2, 4))
+    return rows[-1][1], rows[-1][2], rows[-1][4]
 
 
 def double_eyes():
@@ -2294,9 +2913,15 @@ def equip():
                 k = hw * (1.12 if wide < hw else 1.5) / wide
             top = hc.z + hd / 2
             z = min(hc.z + hd * 0.17 + r * 0.9, hc.z + hd * 0.4)
+            # Above the eyes where they really are: big ones, or eyes high on the head, come higher than that sum.
+            eyes_ = [q for q in MEMO.get(main.get('hm_memo')) or [] if q['eye']]
+            highest = hc.z + hd * 0.47
+            z = max(z, min(max((p.z for q in eyes_ for p, _ in q['pts']), default=z) + 0.4, highest))
             # High enough that the head does not come through its top.
             z = max(z, top + hd * 0.05 - (h0.z - l0.z) * k)
             F = Matrix.Translation(Vector((0, hc.y + hd * 0.05, z))) @ Matrix.Scale(k, 4) @ Matrix.Translation(-Vector(((l0.x + h0.x) / 2, (l0.y + h0.y) / 2, l0.z)))
+        elif how == 'as made':
+            F = Matrix.Identity(4)
         else:
             side = 1 if bone.startswith('left') else -1
             axes = sorted(range(3), key=lambda i: size[i])
@@ -2323,12 +2948,35 @@ def equip():
                 at_ = mid.copy()
                 at_[i] = (lo[i] if end < 0 else hi[i]) - end * size[i] * 0.12
                 to = (point or Vector((side * 0.18, -0.5, 1))).normalized()
+                floor = bounds(main)[0].z
+                if point is None and (not g or 0.3 < (g[0][i] - lo[i]) / size[i] < 0.7) and long_ * k > H * 0.7 and 0.12 < (grip.z - floor) / (long_ * k) < 0.88:
+                    # A long thing (a staff, a spear) stands on the ground beside the figure, the hand around its shaft.
+                    at_[i] = lo[i] if end < 0 else hi[i]
+                    shaft = [v.co for x in xs for v in x.data.vertices if abs(v.co[i] - at_[i]) < size[i] * 0.5]
+                    for q in range(3):
+                        if q != i and shaft:
+                            at_[q] = (min(p[q] for p in shaft) + max(p[q] for p in shaft)) / 2
+                    to, grip = Vector((0, 0, 1)), Vector((grip.x, grip.y, floor))
                 F = Matrix.Translation(grip) @ a.rotation_difference(to).to_matrix().to_4x4() @ Matrix.Scale(k, 4) @ Matrix.Translation(-at_)
         # In the hand as it will stand; put back to where that hand is before the pose.
         for x in xs:
-            x.data.transform((M.inverted() if how == 'hand' else Matrix.Identity(4)) @ F)
+            place(x, (M.inverted() if how == 'hand' else Matrix.Identity(4)) @ F)
+        if how == 'head':
+            # A brim in front of the eyes goes up as far as the hat still sits on the head.
+            trees = [tree_of(x) for x in xs]
+            share, up = max((covered(q['pts'], trees, q['size'])[:2] for q in eyes_), default=(0, 0))
+            up = min(up, highest - z)
+            if share > 0.1 and up > 0.2:
+                for x in xs:
+                    place(x, Matrix.Translation((0, 0, up)))
+                z += up
+                say(f'{base_name(xs[0])} covered {share:.0%} of the eyes: code lifted it {up:.1f} mm')
         # A feather just above the hat, a shield just off the fist: moved until it touches (nothing floats in a print).
         attach([main] + xs)
+        if how == 'head':
+            tuck(main, xs, all_bounds(xs)[0].z)
+        show_details([main] + xs)
+        memorize(main, recall([main]) + recall(xs))
         for x in xs:
             GEAR.append((tree_of(x), bone))
         pour(main, xs)
@@ -2472,6 +3120,7 @@ def whole_body(src):
     if loose:
         names = ', '.join(o.name for o in loose[:5])
         set_on(main, loose)
+        memorize(main, recall([main]) + recall(loose))
         for o in loose:
             drop(o)
         say(f'{names} was not in the blend: put on {main.name}')
@@ -2511,7 +3160,7 @@ def creature_body(name='body', height=100, color='grey', belly_color=None, head=
              depth=0.85, legs=0.24, leg_thick=0.20, feet=0.22, arms=0.34, arm_thick=0.12, pose='ready', tail=0.0, tail_thick=0.17, tail_up=0.25,
              snout=0.0, snout_width=0.62, mouth=True, smile=0.25, ears=0.0, ear_width=0.5, ear_out=0.6, ear_color=None, horn=0.0, horns=0.0, horn_color='cream',
              spikes=0, spike_size=0.08, spike_color=None, belly_plates=0, claws=0, toes=0, claw_size=0.05, claw_color='white', toe_size=0.0, stance=1.0, teeth=0,
-             eyes=0.045, eye_color='white', pupil='black', angry=False, lean=0.0):
+             eyes=0.045, eye_color='white', pupil='black', angry=False, lean=0.0, eyes_up=0.0, mouth_width=0.62):
     """A whole standing figure (monster, animal on two legs, character) with every part joined. Sizes are shares of height."""
     H = num(height, 'height')
     if H <= 0:
@@ -2552,6 +3201,17 @@ def creature_body(name='body', height=100, color='grey', belly_color=None, head=
     put('neck', limb(f'{name}_neck', [(0, -ln, top - sh * 0.12), hc], [max(sh * 0.27, hw * 0.24), hw * 0.30], skin))
     skull = put('head', ball(f'{name}_head', hc, (hw, hd * 1.02, hd), skin))
     SKULLS[str(name)] = (hc.copy(), hw, hd, lim(eyes, 0, 0.15, 'eyes') * H)
+    FIGS[str(name)] = {'height': H, 'head': (hc.copy(), hw, hd), 'top': hip + span * 0.9, 'shoulder_out': sh * 0.40 + at_ * 0.7, 'torso': [
+        (hip - be * 0.06, be * 0.62, be * 0.62 * dp, 0, 0), (hip + span * 0.18, be * 0.94, be * 0.92 * dp, 0, y(0.18)), (hip + span * 0.38, be, be * dp, 0, y(0.38)),
+        (hip + span * 0.64, (be + sh) / 2, (be * 0.52 + sh * 0.40) * dp, 0, y(0.64)), (hip + span * 0.86, sh * 0.92, sh * 0.78 * dp, 0, y(0.86)),
+        (top + hd * 0.05, max(sh * 0.55, hw * 0.45), max(sh * 0.5, hd * 0.42) * dp, 0, y(1))]}
+    # A hat comes on this head: no horns through it, ears out to the side under the brim, eyes below it.
+    worn = OPTS.get('worn')
+    if worn and (num(horn, 'horn') > 0 or num(horns, 'horns') > 0):
+        say('the horns of creature() were left out: they would come through what it wears on its head. To have both, make the horns as parts on the hat with on(hat, …) and give them to wear() too')
+        horn = horns = 0
+    if worn and num(ears, 'ears') > 0:
+        ear_out = max(1.6, num(ear_out, 'ear_out'))
     face = skull
     if num(snout, 'snout') > 0:
         sl, sw = lim(snout, 0.02, 0.5, 'snout') * H, hw * lim(snout_width, 0.25, 1.1, 'snout_width')
@@ -2566,9 +3226,19 @@ def creature_body(name='body', height=100, color='grey', belly_color=None, head=
             out.append(ball(f'{name}_nostril', nose, hd * 0.05, 'black'))
     r = lim(eyes, 0, 0.15, 'eyes') * H
     if r > 0:
-        ex = max(hw * 0.25, r * 1.05)
-        put('eyes', eye(f'{name}_eye', (ex, hc.y - hd * 0.42, hc.z + hd * 0.17), r, eye_color, pupil, look=(0.22, -1, 0), on=skull, lid=None if not angry else skin))
-        if not angry:
+        # eyes_up: from the middle of the face (0) to bulging on top of the head, like a frog (1).
+        high = min(lim(eyes_up, 0, 1, 'eyes_up'), 0.35 if worn else 1)
+        ex = max(hw * (0.25 + 0.05 * high), r * 1.05)
+        ez = hc.z + hd * (0.17 + 0.25 * high)
+        if worn:
+            ez = max(hc.z + hd * 0.02, min(ez, hc.z + hd * 0.44 - r))
+        put('eyes', eye(f'{name}_eye', (ex, hc.y - hd * (0.42 - 0.2 * high), ez), r, eye_color, pupil, look=(0.22, -1, 0), on=skull, lid=None if not angry else skin))
+        if high > 0.05:
+            a, b = bounds(out.eyes[0])
+            c = (a + b) / 2
+            bump = ball(f'{name}_bump', (c.x, c.y + r * 0.6, c.z - r * 0.15), (r * 2.5, r * 2.5, r * 2.4), skin)
+            put('eye_bumps', [bump, mirror(bump)])
+        elif not angry:
             for x in out.eyes:
                 move(x, (0, r * 0.45, 0))
         if angry:
@@ -2581,7 +3251,7 @@ def creature_body(name='body', height=100, color='grey', belly_color=None, head=
         zz = hc.z - hd * (0.24 if face is skull else 0.25)
         pts = []
         for k in (-1, -0.8, -0.5, 0, 0.5, 0.8, 1):
-            a = k * math.radians(48 if face is skull else 100)
+            a = k * math.radians((48 if face is skull else 100) * lim(mouth_width, 0.2, 1.1, 'mouth_width') / 0.62)
             mid = Vector((0, hc.y if face is skull else lo.y + (hi.y - lo.y) * 0.55, zz + hd * 0.28 * lim(smile, -0.6, 1, 'smile') * (k * k)))
             hit, _ = skin_point(face, mid, Vector((math.sin(a), -math.cos(a), 0)))
             pts.append(hit)
@@ -2603,7 +3273,7 @@ def creature_body(name='body', height=100, color='grey', belly_color=None, head=
         ew = el * lim(ear_width, 0.15, 1.2, 'ear_width')
         eo = lim(ear_out, 0, 2, 'ear_out')
         way = Vector((eo, 0.18, 1 - 1.7 * max(0, eo - 1))).normalized()
-        root = on(skull, (0.62 + 0.3 * max(0, eo - 1), 0.12, 0.78)) - way * el * 0.12
+        root = on(skull, (0.62 + 0.3 * max(0, eo - 1), 0.12, 0.12 if worn else 0.78)) - way * el * 0.12
         u = Vector((0, 1, 0)).cross(way).normalized()
         # Flat to the front: an ear is a leaf, not a stick; the inner side has its own colour.
         def leaf(nm, wide, thick, start, end, fwd, c):
@@ -2803,7 +3473,7 @@ def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pos
     low = min(bounds(x)[0].z for x in xs)
     stood, before = [f([bounds(x)[k] for x in xs]) for k, f in ((0, corner_low), (1, corner_high))], {o.name for o in bpy.data.objects} - {x.name for x in xs}
     for x in xs:
-        x.data.transform(Matrix.Translation((0, 0, leg - low)))
+        place(x, Matrix.Translation((0, 0, leg - low)))
         TREES.clear()
     lo, hi = bounds(main)
     mid = (lo + hi) / 2
@@ -2870,7 +3540,7 @@ def mascot(name, thing, face_on=None, color=None, glove='white', shoe='red', pos
     return whole
 
 
-HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, disc, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, mascot, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend, hold, wear)}
+HELPERS = {f.__name__: f for f in (box, ball, limb, cylinder, disc, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, mascot, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend, hold, wear, hat, cape, staff, star)}
 
 
 # ---- After the script ----------------------------------------------------------------------------------------------
@@ -2896,7 +3566,7 @@ def finish(fit_to=None):
     if not out:
         raise ModelError('Empty scene: the script made no part (names that start with _ are helpers and are left out)')
     for o in out:
-        weld(o)
+        tidy(o)
         if open_edges(o.data):
             bm = bmesh.new()
             bm.from_mesh(o.data)
@@ -2914,11 +3584,14 @@ def finish(fit_to=None):
         k = mm / max(1e-6, hi - lo)
         if abs(k - 1) > 0.002:
             for o in out:
-                o.data.transform(Matrix.Scale(k, 4))
+                place(o, Matrix.Scale(k, 4))
             OPTS['scaled'] = k
             if abs(k - 1) > 0.01:
                 say(f'the script made it {hi - lo:.0f} mm in {side}; code scaled the whole model to the asked {mm:g} mm')
         break
+    lo, hi = all_bounds(out)
+    for o in out:
+        heal(o, max(1, hi.z - lo.z))
     return out
 
 
@@ -3193,6 +3866,11 @@ def main():
         except SyntaxError as e:
             raise ModelError(f'line {e.lineno}: {e.msg}')
         check(tree)
+        calls = [n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+        OPTS['living'] = 'creature' in calls or 'mascot' in calls
+        OPTS['figure_script'] = OPTS['living'] or 'blend' in calls
+        # With two figures nobody knows whose hat it is: then only what is measured counts.
+        OPTS['worn'] = calls.count('creature') == 1 and ('wear' in calls or 'hat' in calls)
         random.seed(1)
         import builtins
         said = lambda *a, **k: notes.append(' '.join(str(x) for x in a)[:300]) if len(notes) < 200 else None
@@ -3205,6 +3883,8 @@ def main():
         whole_body(src)
         equip()
         objs = finish(job.get('fit'))
+        result['shown'] = inspect(objs)
+        result['faults'] = FAULTS[:12]
         real = objs
         names = [o.name for o in objs]
         result['rig'] = rig(objs, src) if JOINTS and (BENDS or 'blend' in (job.get('formats') or [])) else []

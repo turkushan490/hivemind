@@ -9,7 +9,7 @@
 // the user's photo next to the preview and never judges size; a version that was made is never reported as failed.
 // R159: a change made from painted marks is checked by code: every mark's surface against the new version ("mark 2
 // (green, top of the handle): nothing changed there: fix it"), and a big change far from the marks is said too.
-import { CONFIRM_QUESTION, confirmed } from './picture3d.js';
+import { AGAIN_QUESTION, CONFIRM_QUESTION, confirmed } from './picture3d.js';
 import { detailLines, detailQuestion, DETAILS_QUESTION } from './referencePics.js';
 import type { Chat, ChatEvent, Model3dCard, Model3dFormat, Model3dMarks } from '@hivemind/shared';
 import { MODEL3D_FORMATS, model3dPrintState, model3dSize, stlTriangles } from '@hivemind/shared';
@@ -18,15 +18,15 @@ import { checkMarks } from './model3dMarks.js';
 import { chatMeshModels, lastVersion, versionsOf } from './mesh3dTool.js';
 import { findChatFile, listChatFolder, saveInChatFolder } from '../services/chatFolder.js';
 import { safePath } from '../services/files.js';
-import { BLENDER_FORMATS, blenderAvailable, blenderExample, blenderExamples, blenderGuide, blenderHint, FILE3D, model3dAvailable, runBlender, type BlenderResult } from '../services/blender.js';
+import { BLENDER_FORMATS, blenderAvailable, blenderExample, blenderExamples, blenderGuide, blenderHint, FILE3D, model3dAvailable, runBlender, type BlenderResult, type ShownPart } from '../services/blender.js';
 import { compareOutline, cutOut, maskFromHex, OUTLINE_SIDES, outlineReport, profileLine, type OutlineResult, type OutlineSide } from '../services/outline3d.js';
 import { runSculta, scriptHint, scultaBin, type ScultaPart } from '../services/model3d.js';
 import { SCRIPT_UNIT_MM, stlBounds, stlToMm } from '../services/stlUnits.js';
 import { BLOCKS_GUIDE, BLOCKS_OFFER, blocksJson, blocksPathOf, blocksToScript, consumedHelpers, hasBlocks, prefixHelpers, SCULTA_SHORT, type Blocks } from './blocks3d.js';
 import type { AgentTool } from './chatAgent.js';
 import { type Round3d, scriptChange, type Verdict3d } from './lessons3d.js';
-import { floatLines, modelPieces, separateIn } from './pieces3d.js';
-import { about3d, hideHelpers, isHollow, noHoles, sizedObject, withoutShell } from './talk3d.js';
+import { closedMesh, floatLines, modelPieces, separateIn } from './pieces3d.js';
+import { about3d, BY_CODE, hideHelpers, isHollow, noHoles, sizedObject, withoutShell } from './talk3d.js';
 import { checkSizes, measureLabel, measurementsBlock, measurementsOf, sizeReport, type Measure } from './measurements.js';
 
 /** Words that clearly ask for a 3D model (English and Dutch). R158: also "this in 3D" / "dit als 3D" about a picture. */
@@ -287,6 +287,17 @@ export function earlierOf(chatId: string, slug: string): { earlier?: { data: Buf
 
 export const MAX_3D_FAILS = 5;
 
+/** R287: was the version the chat already has closed? Read from its STL (undefined or no file: not known, so false). */
+function closedVersion(chatId: string, slug: string, version: number | undefined): boolean {
+  if (!version) return false;
+  try {
+    const f = listChatFolder(chatId).find((x) => x.path.includes(`/3d/${slug}-v${version}/`) && x.path.endsWith('.stl'));
+    return !!f && closedMesh(stlTriangles(readFileSync(safePath(f.path)))) === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Every part was named as a helper (_hook = …), so Sculta had nothing to export: the last one is the finished part, so it
  * loses its _ (everywhere in the script). Undefined when there is none, or the plain name is taken.
@@ -464,6 +475,27 @@ export function countFaults(answer: string, want: string): { text: string; none:
   }
   return out;
 }
+/** What a fault is about: "hat_star: missing" → ["hat", "star"]. */
+const faultWords = (f: string) =>
+  (/^[\s*_-]*(?:(?:the|an?)\s+)?([\p{L}\d_ -]{2,40}?)[\s*]*(?::|\s(?:is|are|looks?|seems?)\b)/iu.exec(f)?.[1] ?? '').toLowerCase().split(/[\s_-]+/).filter(Boolean).map(single);
+/** R287: the same fault in other words ("hat_cone: too short", "hat cone: too plain") is no news; missing and there-but-wrong are two things. */
+export function faultKey(f: string): string {
+  const name = faultWords(f).join(' ') || (f.toLowerCase().match(/\p{L}{4,}/gu) ?? []).slice(0, 3).map(single).sort().join(' ');
+  return `${name}|${GONE.test(f) ? 'gone' : 'wrong'}`;
+}
+/** The part itself is not there. "hat: missing a band" and "staff: lacks detail" are about something else. */
+const GONE = /\b(?:missing|absent)(?=\s*(?:$|[.,;:!()]|from\b|on\b|in\b|entirely\b|completely\b))|\bnot (?:there|seen|visible|present)\b|\b(?:cannot|can't|can not) be seen\b|\b(?:invisible|hidden)\b/i;
+/** R287: "hat_star: missing" while code measured on the shape itself that the star can be seen: the viewer is wrong. */
+export function codeSees(f: string, shown: readonly ShownPart[] = []): boolean {
+  if (!GONE.test(f)) return false;
+  const words = faultWords(f);
+  return !!words.length && shown.some((s) => {
+    const name = s.name.toLowerCase().split(/[_.\d]+/).filter(Boolean).map(single);
+    return words.every((w) => name.includes(w)) && s.any >= 0.15 && (s.front >= 0.1 || !/\bfront\b/i.test(f));
+  });
+}
+/** R287: versions of one figure in a turn without a picture to measure against; more only for a skin that is not closed or a wrong size. */
+export const MAX_FIGURE_VERSIONS = 3;
 /** Parts that belong at the back: not seen from the front is right. */
 const AT_BACK = /\b(?:tails?|back|spikes?|spines?|wings?|cape|cloak|rucksack|backpack|plug|cord|cable|staart|rug|vleugels?)\b/i;
 
@@ -600,6 +632,22 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   let gains = 0;
   let best: { version: number; score: number; kind: 'iou' | 'faults'; faults?: number } | undefined;
   let keptScript = '';
+  /** R287: faults named or measured on any version of this turn: only something new is worth another one. */
+  const named = new Set<string>();
+  let looksDone = 0;
+  let shownNow: ShownPart[] = [];
+  /** R287: how the version that stands measures: closed, and how many faults code found. */
+  let stood: { slug: string; version: number; closed: boolean; measured: number } | undefined;
+  /** R287: why no more versions of this figure are made in this turn. */
+  let enough: { slug: string; why: string } | undefined;
+  /** The request alone decides (no picture or reference to measure against), and nobody said to go on until it is right. */
+  let byWords = false;
+  const versions = (name: string) => made.filter((m) => m.name === name).length;
+  const news = (list: readonly string[]) => {
+    const fresh = list.filter((k) => !named.has(k));
+    for (const k of list) named.add(k);
+    return fresh.length;
+  };
   /** R208: the faults the viewer named on the version that stands. */
   let shapeFaults: { name: string; version: number; list: string[] } | undefined;
   /** R216: every try, for the lessons. `base` = the script a try is compared with (the last one that was kept). */
@@ -656,12 +704,20 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
     broken: () => broken,
     stand: () => (made.length && keptScript ? { ...made[made.length - 1], script: keptScript } : undefined),
     lastError: () => (rounds.at(-1)?.verdict === 'error' && !stopped ? rounds.at(-1)!.result : undefined),
-    faults: () => shapeFaults && { ...shapeFaults, more: o.keep ? !stopped : !spent && !stopped && fails < failLimit() && noGain < NO_GAIN_STOP && looks < MAX_FIGURE_LOOKS && !(started && Date.now() - started > FIGURE_MS) },
+    faults: () => shapeFaults && { ...shapeFaults, more: o.keep ? !stopped : !spent && !stopped && !enough && fails < failLimit() && noGain < NO_GAIN_STOP && looks < MAX_FIGURE_LOOKS && !(started && Date.now() - started > FIGURE_MS) },
     spent: () => spent,
     found: (list, whole, of) => {
       const last = made[made.length - 1] ?? of;
       const r = rounds.at(-1);
+      list = list.filter((f) => !codeSees(f, shownNow));
       if (r) r.result = `${r.result}; looked at from every side: ${list.length ? list.join('; ') : 'nothing wrong'}`.slice(0, 1200);
+      if (list.length && last) {
+        const fresh = news(list.map(faultKey));
+        if (byWords && stood?.closed && !open && (versions(last.name) >= MAX_FIGURE_VERSIONS || (versions(last.name) > 1 && !fresh))) enough ??= { slug: last.name, why: fresh ? `${versions(last.name)} versions made` : 'the same faults as before, nothing new' };
+      }
+      // What code measured on that version stays: a look at pictures does not take a number away.
+      const sure = shapeFaults && last?.version === shapeFaults.version ? shapeFaults.list.filter((f) => f.includes(BY_CODE)) : [];
+      list = [...sure, ...list.filter((f) => !sure.includes(f))];
       if (last && list.length) shapeFaults = { ...last, list: list.slice(0, 8) };
       else if (last && whole) shapeFaults = undefined;
     },
@@ -759,6 +815,16 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       if (changeOf && !before.length && !(blender && lastVersion(o.chat.id, slug))) {
         const have = chatModels(o.chat.id).map((m) => m.slug);
         return { text: `There is no 3D model "${changeOf}" in this chat${have.length ? ` (it has: ${have.join(', ')})` : ''}. Give change_of one of those names, or leave it out for a new model.`, failed: true };
+      }
+      if (stood && stood.slug !== slug) {
+        // Another model in the same turn starts from nothing.
+        stood = undefined;
+        named.clear();
+        looksDone = 0;
+      }
+      if (enough?.slug === slug) {
+        spent = true;
+        return { text: `NOT BUILT. No more versions of ${slug} in this turn (${enough.why}). ${stands()} Present version ${stood?.version ?? made.at(-1)?.version} now and say in one sentence what may still be off.`, failed: true };
       }
       let script = typeof a.script === 'string' ? a.script : '';
       // R196: only the changed parts: code puts them into the newest kept script, so the good parts stay as they are.
@@ -1025,6 +1091,9 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
                 if (AT_BACK.test(name) || f.length >= 8 || f.some((y) => new RegExp(`\\b${single(name.split(' ').at(-1)!)}`, 'i').test(y))) continue;
                 f.push(x.none ? `${name}: cannot be seen from the front (missing, hidden inside another part, or on the back; the front is -y)` : x.text);
               }
+            f = f.filter((x) => !codeSees(x, r.shown));
+            // R287: a second version with news: looked at twice, or a weak viewer keeps finding something else.
+            if (looksDone && !o.keep && !o.photo && front && f.some((x) => !named.has(faultKey(x)))) f = confirmed(f, await o.lookAt(c.images, AGAIN_QUESTION(f), signal).catch(() => ''));
             if (signal.aborted) throw new Error('Stopped');
             faults = [...(faults ?? []), ...f];
             lookLines.push(`${c.side}: ${f.length ? f.join('; ') : 'matches'}`);
@@ -1033,15 +1102,44 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           }
         }
       }
+      // R287: what code measured on the shape itself counts before any opinion about its pictures.
+      const measured3d = r.measured ?? [];
+      const closed = r.parts.every((p) => p.watertight);
+      const sure = measured3d.filter((f) => f.kind !== 'open').map((f) => `${f.text} ${BY_CODE}`);
+      const openText = closed ? '' : (measured3d.find((f) => f.kind === 'open')?.text ?? `the skin of ${r.parts.filter((p) => !p.watertight).map((p) => p.name).slice(0, 4).join(', ')} is not closed`);
+      byWords = figure && !o.keep && !o.marks && !refs.length && !found?.pics.length;
+      if (faults) looksDone++;
+      const freshFaults = news([...(faults ?? []).map(faultKey), ...measured3d.map((f) => `${f.part}|${f.kind}`)]);
+      const codeBetter = !!stood && ((closed && !stood.closed) || (closed === stood.closed && measured3d.length < stood.measured));
       const kind: 'iou' | 'faults' | undefined = outline.length ? 'iou' : faults ? 'faults' : undefined;
       const score = kind === 'iou' ? outline.reduce((s, x) => s + x.iou, 0) / outline.length : kind === 'faults' ? -faults!.length : 0;
       const comparable = !!kind && !!best && best.kind === kind;
       // R217: a finer detail does not move the outline: with (nearly) the same outline, fewer named faults is better.
       const fewer = kind === 'iou' && comparable && !!faults && best!.faults !== undefined && faults.length < best!.faults && score > best!.score - 0.02;
-      const worse = comparable && !fewer && (kind === 'iou' ? score < best!.score - 0.005 : score < best!.score);
-      const better = !best || !comparable || fewer || (kind === 'iou' ? score > best.score + 0.005 : score > best.score);
+      const worse = comparable && !fewer && !codeBetter && (kind === 'iou' ? score < best!.score - 0.005 : score < best!.score);
+      const better = codeBetter || !best || !comparable || fewer || (kind === 'iou' ? score > best.score + 0.005 : score > best.score);
       const scoreText = (k: 'iou' | 'faults', v: number) => (k === 'iou' ? `outline overlap ${v.toFixed(3)}` : `${-v} fault${v === -1 ? '' : 's'} named`);
       const measured = kind ? `${scoreText(kind, score)}${best && best.kind === kind ? `, the best before was ${scoreText(kind, best.score)}` : ''}${lookLines.length ? `; seen: ${lookLines.join(' | ')}` : ''}` : '';
+      if (figure && !o.marks && (closed ? !!stood?.closed && measured3d.length > stood.measured : (stood?.closed ?? closedVersion(o.chat.id, slug, lastV?.version)))) {
+        // R287: version 2 of a printable model was not closed any more, and still became the one on the card.
+        noGain++;
+        failedAfter = true;
+        const keepV = stood?.version ?? lastV!.version;
+        const broke = closed ? sure.join('; ') : openText;
+        round(slug, script, 'worse', `thrown back: ${closed ? `${measured3d.length} measured faults, version ${keepV} has ${stood!.measured}` : 'not closed'}: ${broke}`);
+        return {
+          text: [
+            closed
+              ? `Not kept: code measures more faults than on ${slug} version ${keepV} (${measured3d.length} against ${stood!.measured}):\n${sure.map((f) => `- ${f}`).join('\n')}`
+              : `Not kept: this version cannot be 3D printed, and code could not close it: ${openText}.`,
+            `Nothing was saved. ${slug} version ${keepV}${closed ? '' : ' is closed and'} stands, and that is the card the user sees.`,
+            noGain >= NO_GAIN_STOP && !o.keep
+              ? `${NO_GAIN_STOP} rounds without improvement: STOP, do not call make_3d_model again; present version ${keepV} and say honestly what is still off.`
+              : `Leave out or change only what broke it ("edit", change_of "${slug}"), or present version ${keepV}.`,
+          ].join('\n'),
+          failed: true,
+        };
+      }
       if (figure && worse && !o.marks) {
         noGain++;
         round(slug, script, 'worse', `thrown back: ${measured}`);
@@ -1106,8 +1204,14 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       base = script;
       made.push({ name: slug, version });
       keptScript = blender ? script : '';
-      if (figure && kind && better) best = { version, score, kind, ...(faults && { faults: faults.length }) };
-      if (figure && faults && (better || !shapeFaults)) shapeFaults = faults.length ? { name: slug, version, list: faults.slice(0, 8) } : undefined;
+      // Just as many faults: the newest one is on the card, so the answer is about that one.
+      const even = kind === 'faults' && best?.kind === 'faults' && score === best.score;
+      if (figure && kind && (better || even)) best = { version, score, kind, ...(faults && { faults: faults.length }) };
+      if (figure && (faults || sure.length || shapeFaults?.list.some((f) => f.includes(BY_CODE))) && (better || even || !shapeFaults)) shapeFaults = sure.length || faults?.length ? { name: slug, version, list: [...sure, ...(faults ?? [])].slice(0, 8) } : undefined;
+      if (figure) {
+        stood = { slug, version, closed, measured: measured3d.length };
+        shownNow = r.shown ?? [];
+      }
       // R158: the asked overall sizes against the real bounding box, in code (tolerance max(0.5 mm, 1%)).
       const perUnit = SCRIPT_UNIT_MM[r.unit] ?? 1000;
       const sizeMm: [number, number, number] = [r.size[0] * perUnit, r.size[1] * perUnit, r.size[2] * perUnit];
@@ -1123,6 +1227,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       lastMisses = misses.length;
       const allRight = sized.checks.length >= 2 && !misses.length;
       if (sized.checks.length && !misses.length) rightSize = version;
+      // R287: the same faults again, or enough versions: a weak viewer always finds something. Never with a wrong size or an open skin.
+      if (byWords && closed && !misses.length && (faults?.length || sure.length) && (versions(slug) >= MAX_FIGURE_VERSIONS || ((looksDone > 1 || versions(slug) > 1) && !freshFaults))) enough = { slug, why: freshFaults ? `${versions(slug)} versions made` : 'the same faults as before, nothing new' };
       let sizeNote = '';
       if (misses.length) {
         if (o.keep || sizeFixes < MAX_SIZE_FIXES) {
@@ -1135,7 +1241,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       let lookNote = 'Nobody looked at the preview (no vision model here): do not say it was checked.';
       if (figure) {
         // R196: the figure's look happened above, per side.
-        const stop = o.keep ? '' : noGain >= NO_GAIN_STOP ? `${NO_GAIN_STOP} rounds without improvement` : looks >= MAX_FIGURE_LOOKS ? `${MAX_FIGURE_LOOKS} looks used` : timeUp ? 'the time for this model is up' : '';
+        const stop = o.keep ? '' : enough ? enough.why : noGain >= NO_GAIN_STOP ? `${NO_GAIN_STOP} rounds without improvement` : looks >= MAX_FIGURE_LOOKS ? `${MAX_FIGURE_LOOKS} looks used` : timeUp ? 'the time for this model is up' : '';
         if (lookLines.length) looked = lookLines.join(' | ').slice(0, 400);
         lookNote = lookLines.length
           ? `A vision model looked at ${refs.length ? "each side next to the user's picture of it" : 'the model from the front and at an angle'} and named these faults: ${lookLines.join(' | ')}.`
@@ -1147,7 +1253,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         if (kind)
           lookNote += stop
             ? ` STOP improving (${stop}): present ${slug} version ${best?.version ?? version}${best && best.version !== version ? ' (the best measured one)' : ''}.`
-            : ` Score of this version: ${scoreText(kind, score)}${best && best.version !== version ? `; the best is version ${best.version}` : ''}. Next: fix the WORST part named above with "edit" (only that part, change_of "${slug}", stage "${a.stage === 'blockout' ? 'refine' : a.stage === 'details' || a.stage === 'final' ? 'final' : 'refine'}"): a version that measures worse is thrown back. ${o.keep ? 'When nothing big is left, add the details, then call check_3d_model.' : 'When nothing big is left, add the details, then stop.'}`;
+            : `${sure.length ? ' The viewer can be wrong; what code measured is certain: fix that first.' : ''} Score of this version: ${scoreText(kind, score)}${best && best.version !== version ? `; the best is version ${best.version}` : ''}. Next: fix the WORST part named above with "edit" (only that part, change_of "${slug}", stage "${a.stage === 'blockout' ? 'refine' : a.stage === 'details' || a.stage === 'final' ? 'final' : 'refine'}"): a version that measures worse is thrown back. ${o.keep ? 'When nothing big is left, add the details, then call check_3d_model.' : 'When nothing big is left, add the details, then stop.'}`;
       } else if (blocks && o.fromSheet?.()) {
         // R268: a pallet that was exactly right was "missing its cross boards" for the viewer, made again, and shown as "corrected".
         lookNote = 'Code built it from the size sheet and counted every part: it is finished. Do not change it, do not make it again, and do not say anything was corrected or missing. No viewer looked at it: do not say one did.';
@@ -1255,13 +1361,19 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       };
       const badMarks = (marksResult ?? []).filter((x) => !x.changed);
       const lostHoles = !!o.holes && noHoles(script);
+      const openText3d = figure ? openText : '';
       open =
-        lostHoles || misses.length || loose.length || badMarks.length || spilledMarks.length
+        lostHoles || openText3d || misses.length || loose.length || badMarks.length || spilledMarks.length
           ? {
-              fix: [...(lostHoles ? ['the user asked for holes and there is no hole in it (put them in "holes", or cut() in a script)'] : []), ...misses.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`), ...looseLines, ...badMarks.map((x) => `mark ${x.n} (${x.where}): nothing changed there`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): the part of that side without paint changed too; only the painted part should`)].join('; '),
-              user: [...(lostHoles ? ['the holes you asked for are missing'] : []), ...misses.map((c) => `${measureLabel(c.measure)} → ${Math.round(c.made * 10) / 10} mm`), ...(loose.length ? [`${loose.length} loose piece${loose.length === 1 ? '' : 's'} in the air (${[...new Set(loose.map((p) => p.name))].slice(0, 5).join(', ')}), not ready for 3D printing`] : []), ...badMarks.map((x) => `mark ${x.n} (${x.where}): not changed`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): more changed than the painted part`)],
+              fix: [...(lostHoles ? ['the user asked for holes and there is no hole in it (put them in "holes", or cut() in a script)'] : []), ...(openText3d ? [openText3d] : []), ...misses.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`), ...looseLines, ...badMarks.map((x) => `mark ${x.n} (${x.where}): nothing changed there`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): the part of that side without paint changed too; only the painted part should`)].join('; '),
+              user: [...(lostHoles ? ['the holes you asked for are missing'] : []), ...(openText3d ? ['its skin is not closed, so it is not ready for 3D printing'] : []), ...misses.map((c) => `${measureLabel(c.measure)} → ${Math.round(c.made * 10) / 10} mm`), ...(loose.length ? [`${loose.length} loose piece${loose.length === 1 ? '' : 's'} in the air (${[...new Set(loose.map((p) => p.name))].slice(0, 5).join(', ')}), not ready for 3D printing`] : []), ...badMarks.map((x) => `mark ${x.n} (${x.where}): not changed`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): more changed than the painted part`)],
             }
           : undefined;
+      if (open && enough) {
+        // A loose piece or a lost hole is worth another version, whatever the viewer said.
+        enough = undefined;
+        lookNote = lookNote.replace(/ STOP improving[^]*$/, '');
+      }
       const PRINT = {
         ready: `Every part is closed and nothing hangs in the air${pieces && pieces.count > 1 ? ` (${pieces.count} loose pieces standing on the ground: fine for separate objects; if it should be one object, make them overlap)` : ' (one piece)'}: fit for 3D printing.`,
         closed: pieces ? `Every part is closed; ${pieces.apart} separate object${pieces.apart === 1 ? ' is' : 's are'} drawn above the ground: for 3D printing the user lays ${pieces.apart === 1 ? 'it' : 'them'} flat in the slicer.` : 'Every part is closed. Whether all parts are attached was not measured: do not say it is ready for 3D printing.',
@@ -1278,6 +1390,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...marksNote,
         ...(card.sizeAssumed ? ['No size was given: say plainly that this size is an assumption and which one number the user can give to scale it.'] : []),
         ...(looseNote ? [looseNote] : []),
+        ...(sure.length ? [`Measured on the finished shape by code (certain, with the number to use):\n${sure.map((f) => `- ${f}`).join('\n')}`] : []),
+        ...(openText3d ? [`${openText3d}. Fix this first.`] : []),
         PRINT,
         r.warnings.length ? `Warnings: ${r.warnings.join(' | ')}` : 'No warnings.',
         ...(blocks ? [`Made from blocks (code wrote the script)${blockNotes.length ? `; code: ${blockNotes.join('; ')}` : ''}. To change it, send the changed blocks with change_of "${slug}".`] : []),

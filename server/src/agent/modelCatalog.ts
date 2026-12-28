@@ -5,6 +5,8 @@
 import type { User } from '../api/auth.js';
 import { recordLine, records } from './modelSheets.js';
 import { BENCHMARKS, byModel, getBench, type Benchmark, type BenchCase, type BenchResult } from './modelBench.js';
+import { agentScores, fullRating } from '@hivemind/shared';
+import { getAgentRuns } from './agentScores.js';
 import { isV2, trusted } from './benchScore.js';
 
 export interface CatalogEntry {
@@ -311,10 +313,14 @@ export async function buildCatalog(user: User): Promise<CatalogEntry[]> {
   const tags = modelTags();
   const bench = byModel(getBench().results);
   const list: CatalogEntry[] = [];
+  const agents = agentScores(getAgentRuns());
   for (const row of usableRows(user, access).filter((r) => r.enabled && !/comfyui/i.test(r.preset))) {
     for (const info of await allowedModelsOf(row, access).catch(() => [])) {
       const id = `${row.id}/${info.model}`;
       list.push(entryOf(id, info, { cpu: !!row.cpu_only, local: !!row.local, typeTags: typeTagsOf({ providerId: row.id, model: info.model, preset: row.preset, info }, online), userTags: tags[id] ?? [], bench: bench.get(id) }));
+      // R303: the jobs of the agent test count in the overall number as much as the questions do.
+      const e = list[list.length - 1];
+      if (e.overall !== undefined) e.overall = fullRating(e.overall, agents[id]);
     }
   }
   list.sort((a, b) => Number(a.where === 'cloud') - Number(b.where === 'cloud'));

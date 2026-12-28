@@ -15,8 +15,8 @@ import { indexMemory, memorySearchSettings, recallMemories, type Embedder } from
 import { randomUUID } from 'node:crypto';
 import { chatFolderNote } from '../services/chatFolder.js';
 import { extname } from 'node:path';
-import type { CanvasGraph, Chat, ChatAttachment } from '@hivemind/shared';
-import { CHAT_FILE_TEXT_MAX, seesPictures } from '@hivemind/shared';
+import type { AgentScore, CanvasGraph, Chat, ChatAttachment } from '@hivemind/shared';
+import { AGENT_MIN, agentScores, CHAT_FILE_TEXT_MAX, seesPictures } from '@hivemind/shared';
 import { countForced, requiredToolStream, schemaToolStream } from './forceCall.js';
 import { EVAL_USER } from './evalUser.js';
 import { rawToolStream, useRawTools } from './rawTools.js';
@@ -34,7 +34,7 @@ import { holdHost, holdHostShared, hostBusy, hostHolder, hostHolding, hostWaitin
 import { currentGpuClass, gpuPriority, makeRoom, ollamaCard } from '../services/gpuPriority.js';
 import { isDeskModel } from '../providers/ollama.js';
 import { splitModelId } from '../services/v1Models.js';
-import { gpuLabel, routerStatus } from '../services/routerStatus.js';
+import { gpuLabel, reallyFree, routerStatus } from '../services/routerStatus.js';
 import { gpuCards, gpuGoneWhy, noteGpuGone, smiText, turnNotice, type GpuTurnNotice } from '../services/gpuHealth.js';
 import type { ModelPlace } from '@hivemind/shared';
 import { pinGpu } from '../services/modelUse.js';
@@ -54,6 +54,7 @@ import { avoided, chooseRated, failedOn, tallies } from './modelSheets.js';
 import { onlineInfo, typeTagsOf } from '../services/modelTypeTags.js';
 import { byModel, getBench, type BenchResult } from './modelBench.js';
 import { hardPct, trusted, trustedScore } from './benchScore.js';
+import { agentBestOn, getAgentRuns } from './agentScores.js';
 import { baseUrlOf, comfyQueue, comfyQueueWhy, freeComfy, listImageModels, loraEntries, loraInfo, makeImages } from './chatImages.js';
 import { sameModel } from '../events/runs.js';
 import { findAndDownloadLora, usableLoraName, type DownloadedLora } from './loraDownload.js';
@@ -900,7 +901,17 @@ export function betterOnHard(bench: BenchMap, id: string, current: string, sizes
  * work than the model from Settings (never instead of a cloud model). R126: then the user's own ratings have the last
  * word: a model that failed on this question, or keeps failing, gives way to another one (chooseRated).
  */
-async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string): Promise<{ model: string; why: string } | undefined> {
+/** R303: who does HiveMind's jobs best among these, by the agent test: better than the model that works now, open, and
+ *  fitting. A score of a few jobs, or under half of them right, picks nobody. */
+export function agentCandidates(ids: string[], scores: Record<string, AgentScore>, current: string): { id: string; pct: number; was?: number }[] {
+  const was = scores[current]?.asked >= AGENT_MIN ? scores[current].pct : undefined;
+  return ids
+    .filter((id) => id !== current && isOpenModel(id) && !/-desk(?:[-:]|$)/i.test(id) && scores[id]?.asked >= AGENT_MIN && scores[id].pct >= 50 && scores[id].pct > (was ?? 0))
+    .map((id) => ({ id, pct: scores[id].pct, ...(was !== undefined && { was }) }))
+    .sort((a, b) => b.pct - a.pct);
+}
+
+async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string, tools = false): Promise<{ model: string; why: string } | undefined> {
   const bench = byModel(getBench().results);
   const resolve = resolverFor(need(ownerId));
   const info = async (id: string) => {
@@ -923,9 +934,25 @@ async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string,
   const sizes = new Map(sized.filter((s) => s.size).map((s) => [s.id, s.size!] as [string, number]));
   sizes.set(current, mineBytes);
   let base: { model: string; why: string } | undefined;
+  const agents = tools ? agentScores(getAgentRuns()) : {};
+  // R303: "Use the best one" is on (Model test → Agent): for work with tools the best agent that fits the first card.
+  if (tools && agentBestOn(ownerId))
+    for (const c of agentCandidates(ids, agents, current)) {
+      const to = await info(c.id);
+      const url = to.provider?.baseUrl;
+      const first = url ? (await routerStatus(url, 2000).catch(() => null))?.routes.find((x) => !x.cpu && x.uuid) : undefined;
+      const room = first && reallyFree(first);
+      if (!to.bytes || !(to.bytes <= mineBytes || (room !== undefined && to.bytes * 1.1 + 1024 ** 3 <= room))) continue;
+      if (!(await available(ownerId, c.id).catch(() => false))) continue;
+      base = { model: c.id, why: `Agent test: ${nm(c.id)} does ${c.pct}% of the jobs right (${nm(current)}: ${c.was === undefined ? 'not tested as agent' : `${c.was}%`})` };
+      break;
+    }
   // R149: a Settings model without content limits is the user's own choice and is never swapped on test scores (one easy
   // exercise once gave a 4 GB model "100% for coding" and it pushed theirs out); the user's ratings below still count.
-  for (const c of isOpenModel(current) ? [] : swapCandidates(ids, bench, tag, current, sizes)) {
+  const swaps = base || isOpenModel(current) ? [] : swapCandidates(ids, bench, tag, current, sizes);
+  // R303: for work with tools the agent score comes before the general one.
+  if (tools) swaps.sort((a, b) => (agents[b.id]?.pct ?? -1) - (agents[a.id]?.pct ?? -1));
+  for (const c of swaps) {
     const to = await info(c.id);
     if (!autoMaySwap(mine, to, await roomOf(to.provider?.baseUrl))) continue;
     if (!(await available(ownerId, c.id).catch(() => false))) continue;

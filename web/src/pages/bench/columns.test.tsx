@@ -2,7 +2,7 @@
 import type { BenchView } from '@hivemind/shared';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { filterRows, groupRows } from './calc';
+import { filterRows, groupRows, ratingText, withAgents } from './calc';
 import { ColumnBar } from './ColumnBar';
 import { DEFAULT_VIEW, mixOf, move, pctOfColumn, READY_SETS, sortList, sortOn, toggle, type ListSort } from './columns';
 import { ModelList } from './ModelList';
@@ -77,5 +77,14 @@ describe('columns of the Model test', () => {
     expect(few).not.toContain('Score of these columns');
     const bar = renderToStaticMarkup(<ColumnBar view={{ cols: READY_SETS[1].cols, level: 'hard' }} setView={noop} sets={[{ name: 'Mine', cols: ['load'] }]} setSets={noop} />);
     for (const t of ['Everything', 'Speed and memory', 'Pictures', 'Mine', 'Save as set', '+ Load time', 'Change order', 'hard questions only']) expect(bar.replace(/<!-- -->/g, '')).toContain(t);
+  });
+
+  it('a model that does the jobs badly, or was never tested as agent, does not stay on top', () => {
+    const list = withAgents(groupRows([res('o/small', { rating: 94 }), res('o/works', { rating: 82 }), res('o/new', { rating: 90 })]), {
+      'o/small': { pct: 40, passed: 8, asked: 20, at: 'x' },
+      'o/works': { pct: 90, passed: 17, asked: 20, at: 'x' },
+    });
+    expect(sortList(list, { key: 'score', desc: true }, DEFAULT_VIEW.pc).map((r) => [r.name, r.score, r.sure])).toEqual([['works', 86, 'high'], ['new', 72, 'medium'], ['small', 67, 'high']]);
+    expect(ratingText(list.find((r) => r.name === 'new')!)).toContain('Not tested as agent');
   });
 });

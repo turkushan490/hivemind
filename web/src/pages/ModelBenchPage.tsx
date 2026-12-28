@@ -6,7 +6,7 @@ import { api } from '../api';
 import { BenchHeader, WaitingNote, type Panel } from './bench/BenchHeader';
 import { AgentTest } from './bench/AgentTest';
 import { BestFor } from './bench/BestFor';
-import { bestFor, filterRows, fitChoices, groupRows, niceName, rowKey, sortRows, type Filter } from './bench/calc';
+import { bestFor, filterRows, fitChoices, groupRows, niceName, rowKey, sortRows, withAgents, type Filter } from './bench/calc';
 import { ColumnBar, useColumns } from './bench/ColumnBar';
 import { sortList, type ListSort } from './bench/columns';
 import { Compare, ComparePicker } from './bench/Compare';
@@ -120,11 +120,11 @@ function ModelsTest({ active }: { active: boolean }) {
 
   const all = useMemo(() => groupRows(st?.results ?? []), [st?.results]);
   const agents = useMemo(() => st?.agent ?? {}, [st?.agent]);
-  const rows = useMemo(() => sortList(filterRows(all, filter), sort, view, agents), [all, filter, sort, view, agents]);
+  const rows = useMemo(() => sortList(withAgents(filterRows(all, filter), agents), sort, view, agents), [all, filter, sort, view, agents]);
   const byName = useMemo(() => sortRows(all, 'name', false), [all]);
   const best = useMemo(() => bestFor(all), [all]);
   const fits = useMemo(() => fitChoices(all), [all]);
-  const openRow = all.find((r) => r.model === open);
+  const openRow = withAgents(all, agents).find((r) => r.model === open);
 
   // The detail is a page of its own on a phone: the Back button closes it.
   const show = useCallback((model: string) => {

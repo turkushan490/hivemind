@@ -2,7 +2,7 @@
 // opens everything about the model.
 import type { BenchColumn, BenchView } from '@hivemind/shared';
 import { Select } from '../../components/Select';
-import { fmtTokens, gbText, SIZES, type Filter, type ModelRow, type SizeFilter } from './calc';
+import { fmtTokens, gbText, ratingText, SIZES, type Filter, type ModelRow, type SizeFilter } from './calc';
 import { column, firstDesc, hasMix, mixOf, pctOfColumn, sortOn, type Agents, type ListSort } from './columns';
 import { Counts, dateText, Pct, Sure } from './ui';
 
@@ -19,7 +19,7 @@ export function Cell({ row: r, col, view, agents }: { row: ModelRow; col: BenchC
       if (!all) break;
       return (
         <>
-          {r.score === null ? none('nothing ran') : <b className={r.old ? 'font-normal text-slate-400' : ''}>{r.score}</b>} <Sure sure={r.sure} old={r.old} />
+          {r.score === null ? none('nothing ran') : <b className={r.old ? 'font-normal text-slate-400' : ''} title={ratingText(r)}>{r.score}</b>} <Sure sure={r.sure} old={r.old} />
         </>
       );
     case 'memory':
@@ -167,6 +167,7 @@ export function ModelList(p: {
                     {c === 'score' && view.level === 'all' && (
                       <div className="text-[10px] text-slate-500">
                         <Counts c={r.counts} />
+                        {r.agent === null && <span title={ratingText(r)}> not tested as agent</span>}
                         {r.ran && r.ran.ran < r.ran.of && ` only ${r.ran.ran} of ${r.ran.of} kinds ran`}
                       </div>
                     )}

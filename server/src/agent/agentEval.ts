@@ -5,7 +5,7 @@ import { freeGpu } from './chatAgentDeps.js';
 import { personStops, personWhy } from '../services/personFirst.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentEvalRun, AgentEvalState, AgentEvalTry, Chat, ChatEvent, ChatTurnMessage } from '@hivemind/shared';
-import { agentEvalMark, turnEnding } from '@hivemind/shared';
+import { agentEvalMark, honestTry, serverError, turnEnding } from '@hivemind/shared';
 import type { User } from '../api/auth.js';
 import { now as clockNow } from '../clock.js';
 import { db, getSetting, setSetting } from '../db/index.js';
@@ -14,6 +14,7 @@ import { createProject, listProjects, projectTree, readProjectText, siteUrl, wri
 import type { ChatRequest, StreamChunk } from '../providers/types.js';
 import { splitModelId } from '../services/v1Models.js';
 import { BROKEN_ERROR, BROKEN_TOOL, EVAL_TASKS, evalGroups, gardenChat, SEED_SITE, strongerWings, withoutLastRow, type EvalTask, type Render, type Seen, type ToolSeen } from './agentEvalTasks.js';
+import { AGENT_EVAL_KEY } from './agentScores.js';
 import { checkArgs } from './agentLoop.js';
 import { benchWindow } from './benchWindow.js';
 import { trusted } from './benchScore.js';
@@ -22,7 +23,7 @@ import { getChatModelSettings } from './chatModelSettings.js';
 import { EVAL_CHAT, EVAL_USER } from './evalUser.js';
 import { lockedForAnyone, openSandbox, wipeSandbox } from './evalSandbox.js';
 import { forceCounts } from './forceCall.js';
-import { benchDoneTonight, byModel, getBench, listModels, nightOf, serverBusy } from './modelBench.js';
+import { benchDoneTonight, byModel, getBench, listModels, looksLikeToolText, nightOf, serverBusy } from './modelBench.js';
 import { agentReserve } from './nightPlan.js';
 import { nightGpuBusy, nightGpuUser } from '../services/nightGpu.js';
 import { forgetNoTools, NO_TOOLS } from './noTools.js';
@@ -118,6 +119,8 @@ async function runTask(env: EvalEnv, user: User, model: string, task: EvalTask, 
   let promptTokens = 0;
   let toolCalls = 0;
   let badCalls = 0;
+  let offered = 0;
+  let asText = false;
   let fittingLoras: string[] = [];
   /** The stubbed checker: which picture (by its bytes) was drawn how manieth, from which prompt. */
   const drawn = new Map<string, { n: number; prompt: string }>();
@@ -138,6 +141,8 @@ async function runTask(env: EvalEnv, user: User, model: string, task: EvalTask, 
       return;
     }
     calls++;
+    offered = Math.max(offered, req.tools?.length ?? 0);
+    let words = '';
     const open = new Map<number, { name: string; args: string }>();
     let told: number | undefined;
     try {
@@ -147,9 +152,11 @@ async function runTask(env: EvalEnv, user: User, model: string, task: EvalTask, 
           open.set(c.index, { name: o.name || c.name || '', args: o.args + (c.arguments ?? '') });
         } else if (c.type === 'tool_retry') open.clear();
         else if (c.type === 'done') told = c.inputTokens;
+        else if (c.type === 'token' && words.length < 4000) words += c.text;
         yield c;
       }
     } finally {
+      if (req.tools?.length && !open.size && looksLikeToolText(words)) asText = true;
       promptTokens += told ?? Math.round(req.messages.reduce((x, y) => x + y.content.length, 0) / 4);
       for (const o of open.values()) {
         toolCalls++;
@@ -281,8 +288,12 @@ async function runTask(env: EvalEnv, user: User, model: string, task: EvalTask, 
   const text = done?.text ?? '';
   const seen: Seen = { text, events, tools, renders, fittingLoras, files: projectFiles(user), before, ending: turnEnding({ text, meta: done?.meta, events }), calls, ms, ...(prev && { prev: prev.seen }) };
   const why = cap.aborted ? `it took more than ${task.capMin} minutes` : failure ? `it broke off: ${failure}` : task.judge(seen);
+  // R303: the server refused or fell over: that says nothing about the model.
+  const notRun = !cap.aborted && !!failure && serverError(failure);
+  const instead = why && !toolCalls ? (asText ? 'text' : events.some((e) => e.type === 'ask') || /\?\s*$/.test(text.trim()) ? 'asked' : text.trim() ? 'talked' : undefined) : undefined;
   const result: AgentEvalTry = {
     ok: !why,
+    ...(notRun && { notRun: true as const }),
     ...(why && { why: why.replace(/\s+/g, ' ').slice(0, 200) }),
     calls,
     promptTokens,
@@ -291,6 +302,9 @@ async function runTask(env: EvalEnv, user: User, model: string, task: EvalTask, 
     lines: visibleLines(text, events),
     toolCalls,
     badCalls,
+    offered,
+    ...(instead && { instead }),
+    ...(why && text.trim() && { said: text.trim().replace(/\s+/g, ' ').slice(0, 300) }),
   };
   return { seen, result, chat, history: [...history, user1, { ...(done ?? message('assistant', '')), events }] };
 }
@@ -323,7 +337,7 @@ export async function runGroup(env: EvalEnv, model: string, group: EvalTask[], n
 
 // ---- runs, kept state -------------------------------------------------------------------------------
 
-const KEY = 'agent.eval';
+const KEY = AGENT_EVAL_KEY;
 const EMPTY: AgentEvalState = { status: 'idle', phase: '', runs: [] };
 let state: AgentEvalState | undefined;
 let running: AbortController | undefined;
@@ -335,6 +349,7 @@ function load(): AgentEvalState {
   if (state) return state;
   try {
     state = { ...EMPTY, ...(JSON.parse(getSetting(KEY) ?? '{}') as Partial<AgentEvalState>) };
+    for (const r of [...state.runs, ...(state.current ? [state.current] : [])]) for (const [id, l] of Object.entries(r.tasks)) r.tasks[Number(id)] = l.map(honestTry);
   } catch {
     state = structuredClone(EMPTY);
   }
@@ -350,23 +365,43 @@ const LAST_NIGHT = 'agent.eval.lastNight';
 export const agentEvalNightly = () => getSetting(NIGHTLY) !== 'off';
 export function setAgentEval(b: { nightly?: unknown; models?: unknown }): void {
   if (typeof b.nightly === 'boolean') setSetting(NIGHTLY, b.nightly ? 'on' : 'off');
-  if (Array.isArray(b.models)) setSetting(MODELS, JSON.stringify([...new Set(b.models.filter((m): m is string => typeof m === 'string' && !!splitModelId(m)))].slice(0, 10)));
+  if (b.models === 'all') setSetting(MODELS, '"all"');
+  else if (Array.isArray(b.models)) setSetting(MODELS, JSON.stringify([...new Set(b.models.filter((m): m is string => typeof m === 'string' && !!splitModelId(m)))]));
 }
 
-/** The models the nights take turns with: the chosen ones, else the 3 best of the Model test that call tools. */
-export function agentEvalModels(): string[] {
-  try {
-    const own = JSON.parse(getSetting(MODELS) ?? '[]') as string[];
-    if (own.length) return own;
-  } catch {
-    /* the best ones */
-  }
-  return [...byModel(getBench().results).values()]
-    .filter((r) => trusted(r) && r.tool === 'native' && !r.error)
-    .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0))
-    .slice(0, 3)
-    .map((r) => r.model);
+/** R303: the installed models that can call tools, as last seen (the nights and the page need them without waiting). */
+const INSTALLED = 'agent.eval.installed';
+let seenAt = 0;
+export async function refreshAgentModels(maxAgeMs = 60_000): Promise<void> {
+  if (Date.now() - seenAt < maxAgeMs) return;
+  seenAt = Date.now();
+  const user = adminUser();
+  if (!user) return;
+  const { tools } = await listModels(user);
+  // A server that is down for a moment lists nothing: what was there stays.
+  if (tools.length) setSetting(INSTALLED, JSON.stringify(tools));
 }
+const adminUser = () => db.prepare("SELECT id, username, role FROM users WHERE role = 'admin' ORDER BY created_at LIMIT 1").get() as User | undefined;
+const listOf = (key: string): string[] | undefined => {
+  try {
+    const l = JSON.parse(getSetting(key) ?? 'null') as unknown;
+    return Array.isArray(l) ? (l as string[]) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+/** Every model that can be ticked, the best rated first: untested ones are then tested in that order. */
+export function agentChoices(): string[] {
+  const bench = byModel(getBench().results);
+  const all = listOf(INSTALLED) ?? [...bench.values()].filter((r) => r.tool === 'native' && !r.error).map((r) => r.model);
+  const rating = (m: string) => (trusted(bench.get(m)) ? (bench.get(m)!.rating ?? 0) : -1);
+  return [...all].sort((a, b) => rating(b) - rating(a));
+}
+/** "All" is ticked (also until something else is chosen): a model installed later is then in too. */
+export const agentAll = () => !listOf(MODELS);
+/** The models the nights take turns with: the ticked ones. */
+export const agentEvalModels = (): string[] => listOf(MODELS) ?? agentChoices();
+
 /** Tonight's model: the one tested longest ago (never tested comes first). */
 export function nextModel(models: string[], runs: AgentEvalRun[]): string | undefined {
   const last = (m: string) => runs.filter((r) => r.model === m).map((r) => r.startedAt).sort().at(-1) ?? '';
@@ -387,7 +422,7 @@ export function changes(run: AgentEvalRun, before: AgentEvalRun | undefined): st
 
 export function getAgentEval() {
   const st = load();
-  return { ...st, nightly: agentEvalNightly(), models: agentEvalModels(), tasks: EVAL_TASKS.map((t) => ({ id: t.id, title: t.title, say: t.say })), forced: forceCounts() };
+  return { ...st, nightly: agentEvalNightly(), models: agentEvalModels(), choices: agentChoices(), all: agentAll(), tasks: EVAL_TASKS.map((t) => ({ id: t.id, title: t.title, say: t.say })), forced: forceCounts() };
 }
 
 const fail = (message: string, statusCode: number) => Object.assign(new Error(message), { statusCode });
@@ -605,7 +640,8 @@ export function startAgentEvalNights(): void {
       // R176: the Model test is done for tonight, or its part of the window is over (the agent test runs every night).
       benchDone: () => benchDoneTonight(nightOf(clockNow()), agentReserveMs()),
       models: async () => {
-        const admin = db.prepare("SELECT id, username, role FROM users WHERE role = 'admin' ORDER BY created_at LIMIT 1").get() as User | undefined;
+        const admin = adminUser();
+        await refreshAgentModels(0).catch(() => {});
         return admin ? (await listModels(admin)).models : [];
       },
       start: (model) => void startAgentEval(model, { timed: true }),

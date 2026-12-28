@@ -1103,13 +1103,14 @@ function ollamaBase(model: string): string | undefined {
   return row?.kind === 'ollama' ? row.base_url : undefined;
 }
 
-export async function listModels(user: User): Promise<{ models: string[]; stamps: Record<string, string>; sizes: Record<string, number>; skipped: BenchState['skipped'] }> {
+export async function listModels(user: User): Promise<{ models: string[]; /** R303: those that can call tools. */ tools: string[]; stamps: Record<string, string>; sizes: Record<string, number>; skipped: BenchState['skipped'] }> {
   const access = allowedFor(user);
   const rows = usableRows(user, access).filter((r) => r.local && !/comfyui/i.test(r.preset));
   const ids: string[] = [];
   const stamps: Record<string, string> = {};
   const sizes: Record<string, number> = {};
   const skipped: BenchState['skipped'] = [];
+  const tools = new Set<string>();
   const { typeTagsOf, onlineInfo } = await import('../services/modelTypeTags.js');
   const online = onlineInfo();
   for (const row of rows) {
@@ -1125,11 +1126,13 @@ export async function listModels(user: User): Promise<{ models: string[]; stamps
       ids.push(id);
       stamps[id] = stampOf(m);
       if (m.sizeBytes) sizes[id] = m.sizeBytes;
-      if (VISION_ONLY.test(id) || typeTagsOf({ providerId: row.id, model: m.model, preset: row.preset, info: m }, online).some((t) => String(t) === 'vision')) seeing.add(id);
+      const tags = typeTagsOf({ providerId: row.id, model: m.model, preset: row.preset, info: m }, online).map(String);
+      if (tags.includes('tools')) tools.add(id);
+      if (VISION_ONLY.test(id) || tags.includes('vision')) seeing.add(id);
       presets.set(id, row.preset);
     }
   }
-  return { models: [...new Set(ids)], stamps, sizes, skipped };
+  return { models: [...new Set(ids)], tools: [...tools], stamps, sizes, skipped };
 }
 
 let running: AbortController | null = null;

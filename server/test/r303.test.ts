@@ -1,5 +1,5 @@
 // R303: the Model test's columns are kept per user, PC and phone apart; reading speed; the agent score per model.
-import { agentScores, mergeBenchPrefs, type AgentEvalRun, type AgentEvalTry } from '@hivemind/shared';
+import { agentScores, honestTry, mergeBenchPrefs, plainWhy, serverError, type AgentEvalRun, type AgentEvalTry } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { bearer, testApp } from './helpers.js';
@@ -45,5 +45,55 @@ describe('numbers', () => {
     const run = (at: string, tasks: AgentEvalRun['tasks']): AgentEvalRun => ({ model: 'o/a', version: '1', startedAt: at, finishedAt: at, tasks });
     const s = agentScores([run('2026-12-03', { 1: [t(false, true)] }), run('2026-12-02', { 1: [t(true), t(true)], 2: [t(true), t(false)], 3: [t(false, true)] }), run('2026-12-01', { 1: [t(false)] })]);
     expect(s).toEqual({ 'o/a': { pct: 75, passed: 1, asked: 2, at: '2026-12-02' } });
+  });
+});
+
+describe('the agent test', () => {
+  const t = (o: Partial<AgentEvalTry>): AgentEvalTry => ({ ok: false, calls: 2, promptTokens: 1, ms: 1, lines: 1, toolCalls: 0, badCalls: 0, ...o });
+  it('a refusal of the server is not run, a wrong call of the model is a failure', () => {
+    const think = 'it broke off: Ollama /api/chat failed: HTTP 400 {"error":"\\"m\\" does not support thinking"}';
+    expect(honestTry(t({ why: think })).notRun).toBe(true);
+    expect(plainWhy(honestTry(t({ why: think })))).toMatch(/^Not run: the server refused/);
+    expect(honestTry(t({ why: 'the row is still missing' })).notRun).toBeUndefined();
+    expect(serverError('HTTP 500 invalid tool call arguments')).toBe(false);
+    expect(serverError('fake/model gave an empty answer')).toBe(false);
+  });
+  it('says in plain words what it did instead', () => {
+    expect(plainWhy(t({ why: 'no project files', offered: 0 }))).toBe('No project files: HiveMind gave it no tools in this job');
+    expect(plainWhy(t({ why: 'no project files', offered: 9, instead: 'text' }))).toContain('wrote the tool call as text');
+    expect(plainWhy(t({ ok: true }))).toBeUndefined();
+  });
+  it('an order in two steps is never asked about, a bare prompt is a prompt, a pasted page is no file', async () => {
+    const { barePrompts, looksFirst, pastedFile } = await import('../src/agent/chatAgent.js');
+    expect(looksFirst('First check what picture models we have, then make a castle at night.')).toBe(true);
+    expect(looksFirst('Can you check what models we have first?')).toBe(false);
+    expect(looksFirst('Make a castle at night.')).toBe(false);
+    expect(barePrompts('a red fox in the snow, soft light, detailed fur')).toHaveLength(1);
+    expect(barePrompts('{"prompts":["a red fox in the snow"]}')).toEqual(['a red fox in the snow']);
+    expect(barePrompts('Sure, I will make a fox, a wolf, and more.')).toEqual([]);
+    expect(barePrompts('Which style do you want, real, anime, or paint?')).toEqual([]);
+    expect(pastedFile(`\`\`\`html\n${'<p>x</p>'.repeat(20)}\n\`\`\``)).toBe(true);
+  });
+  it('Auto takes only an open model that did enough jobs, and better than the one now', async () => {
+    const { agentCandidates } = await import('../src/agent/chatAgentDeps.js');
+    const s = (pct: number, asked = 20) => ({ pct, passed: 1, asked, at: 'x' });
+    const ids = ['o/a-abliterated', 'o/b-uncensored', 'o/limited', 'o/few-uncensored'];
+    const scores = { 'o/a-abliterated': s(60), 'o/b-uncensored': s(80), 'o/limited': s(99), 'o/few-uncensored': s(95, 4), 'o/now-uncensored': s(70) };
+    expect(agentCandidates(ids, scores, 'o/now-uncensored')).toEqual([{ id: 'o/b-uncensored', pct: 80, was: 70 }]);
+    expect(agentCandidates(ids, scores, 'o/untested').map((c) => c.id)).toEqual(['o/b-uncensored', 'o/a-abliterated']);
+  });
+  it('ticks: all by default, more than 10, none; and each person their own "use the best one"', async () => {
+    const ev = await import('../src/agent/agentEval.js');
+    const many = Array.from({ length: 14 }, (_, i) => `p/m${i}`);
+    expect(ev.agentAll()).toBe(true);
+    ev.setAgentEval({ models: many });
+    expect(ev.agentEvalModels()).toEqual(many);
+    ev.setAgentEval({ models: [] });
+    expect([ev.agentAll(), ev.agentEvalModels()]).toEqual([false, []]);
+    ev.setAgentEval({ models: 'all' });
+    expect(ev.agentAll()).toBe(true);
+    const url = '/api/models/agent-test';
+    expect((await app.inject({ method: 'PUT', url: `${url}/use-best`, headers: bearer('u2'), payload: { on: true } })).json().useBest).toBe(true);
+    expect((await app.inject({ url, headers: bearer('u1') })).json()).toMatchObject({ useBest: false, all: true, chat: { locked: { normal: expect.any(String) } } });
   });
 });

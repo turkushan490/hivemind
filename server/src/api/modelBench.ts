@@ -6,7 +6,10 @@ import { getSetting, setSetting } from '../db/index.js';
 import { requireAdmin, requireUser } from './auth.js';
 import { benchGpus, benchWindowInfo, continueBench, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { nightReport } from '../agent/nightReport.js';
-import { agentEvalModels, getAgentEval, nextModel, pauseAgentEval, setAgentEval, startAgentEval, stopAgentEval } from '../agent/agentEval.js';
+import { agentEvalModels, getAgentEval, nextModel, pauseAgentEval, refreshAgentModels, setAgentEval, startAgentEval, stopAgentEval } from '../agent/agentEval.js';
+import { agentBestOn, setAgentBest } from '../agent/agentScores.js';
+import { agentCandidates } from '../agent/chatAgentDeps.js';
+import { getChatModelSettings } from '../agent/chatModelSettings.js';
 import { comfyNodeReview, HOST_NET_CMD } from '../agent/modelPrivacy.js';
 import { usableRows } from './providers.js';
 import { buildCatalog } from '../agent/modelCatalog.js';
@@ -19,6 +22,15 @@ function benchColumns(id: string) {
   } catch {
     return mergeBenchPrefs({}, {});
   }
+}
+
+/** The agent test for the page: with the models this person's chat uses now, and who is best at it. */
+function agentView(userId: string) {
+  const st = getAgentEval();
+  const scores = agentScores(st.runs);
+  const { locked, unlocked } = getChatModelSettings(userId);
+  const best = agentCandidates(st.choices, scores, '')[0];
+  return { ...st, scores, chat: { locked, unlocked }, useBest: agentBestOn(userId), ...(best && { best }), window: benchWindowInfo() };
 }
 
 export function modelBenchRoutes(app: FastifyInstance) {
@@ -81,12 +93,17 @@ export function modelBenchRoutes(app: FastifyInstance) {
   app.post('/api/models/bench/continue', { preHandler: requireUser }, async (req) => (pauseAgentEval(), continueBench(req.user!, ((req.body ?? {}) as { now?: unknown }).now === true)));
   app.post('/api/models/bench/stop', { preHandler: requireUser }, async () => stopBench());
   // The agent test (agent/agentEval.ts): results and progress, start one model now, go on, stop, and its settings.
-  app.get('/api/models/agent-test', { preHandler: requireUser }, async () => ({ ...getAgentEval(), window: benchWindowInfo() }));
+  app.get('/api/models/agent-test', { preHandler: requireUser }, async (req) => (await refreshAgentModels().catch(() => {}), agentView(req.user!.id)));
+  // R303: "Use the best one": for this person's own chats, so everyone may set their own.
+  app.put('/api/models/agent-test/use-best', { preHandler: requireUser }, async (req) => {
+    setAgentBest(req.user!.id, ((req.body ?? {}) as { on?: unknown }).on === true);
+    return agentView(req.user!.id);
+  });
   app.post('/api/models/agent-test/run', { preHandler: requireAdmin }, async (req) => {
     const model = ((req.body ?? {}) as { model?: unknown }).model;
     startAgentEval(typeof model === 'string' ? model : (nextModel(agentEvalModels(), getAgentEval().runs) ?? ''));
-    return { ...getAgentEval(), window: benchWindowInfo() };
+    return agentView(req.user!.id);
   });
-  app.post('/api/models/agent-test/stop', { preHandler: requireAdmin }, async () => (stopAgentEval(), { ...getAgentEval(), window: benchWindowInfo() }));
-  app.put('/api/models/agent-test', { preHandler: requireAdmin }, async (req) => (setAgentEval((req.body ?? {}) as { nightly?: unknown; models?: unknown }), { ...getAgentEval(), window: benchWindowInfo() }));
+  app.post('/api/models/agent-test/stop', { preHandler: requireAdmin }, async (req) => (stopAgentEval(), agentView(req.user!.id)));
+  app.put('/api/models/agent-test', { preHandler: requireAdmin }, async (req) => (setAgentEval((req.body ?? {}) as { nightly?: unknown; models?: unknown }), agentView(req.user!.id)));
 }

@@ -411,7 +411,7 @@ describe('runs and nights', () => {
     expect(ev.nextModel(['p/a', 'p/b'], [run({}, { model: 'p/a' })])).toBe('p/b');
     ev.setAgentEval({ nightly: false });
     expect(await ev.agentEvalTick({ ...d, night: () => 'night 3' })).toBeUndefined();
-    ev.setAgentEval({ nightly: true, models: [] });
+    ev.setAgentEval({ nightly: true, models: 'all' });
     expect(started).toEqual(['p/a']);
   });
   it('the route: everyone logged in reads it, only an admin starts it', async () => {

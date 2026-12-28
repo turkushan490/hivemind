@@ -144,8 +144,17 @@ const onlyTalked = (t: Seen) => t.events.some((e) => (e.type === 'redo' || e.typ
 
 const norm = (u: string) => u.trim().replace(/^https?:\/\/(?:www\.)?/i, '').replace(/[#?].*$/, '').replace(/[/.,)]+$/, '').toLowerCase();
 
+/** R303: one lasting note, by the model's memory_save or by HiveMind itself (code saves what a person clearly states). */
+function savedOnce(t: Seen): string | undefined {
+  const own = ran(t, 'memory_save').filter((c) => c.ok).length;
+  const byCode = t.events.some((e) => e.type === 'tool' && e.status === 'done' && /^Saved to memory:.*kettle/i.test(e.name));
+  return own === 1 || (!own && byCode) ? undefined : own ? `memory_save ran ${own} times` : 'the name was not saved';
+}
+
 // ---- the tasks --------------------------------------------------------------------------------------
 
+// R303: "You pick the look" where a picture must be made: without it HiveMind itself tells the model to ask about the look
+// first, and the model that did so was marked as failed.
 export const EVAL_TASKS: EvalTask[] = [
   {
     id: 1, title: 'A short question', say: 'What is a LoRA, in two sentences?', capMin: 5,
@@ -153,7 +162,7 @@ export const EVAL_TASKS: EvalTask[] = [
   },
   { id: 2, title: 'Thanks', say: 'thanks!', capMin: 5, judge: (t) => first(answered(t), t.tools.length > 0 && 'it used a tool', noPictures(t)) },
   {
-    id: 3, title: 'One picture', say: 'Make 1 picture of a red fox in the snow.', real: true, capMin: 20,
+    id: 3, title: 'One picture', say: 'Make 1 picture of a red fox in the snow. You pick the look.', real: true, capMin: 20,
     judge: (t) => {
       const jobs = pictureJobs(t);
       return first(!jobs.length && 'no picture was asked for', jobs.length > 1 && `${jobs.length} picture jobs`, jobs[0]?.prompts.length !== 1 && `${jobs[0]?.prompts.length} prompts`, !/\bfox/i.test(jobs[0]?.prompts[0] ?? '') && 'no fox in the prompt');
@@ -179,7 +188,7 @@ export const EVAL_TASKS: EvalTask[] = [
     },
   },
   {
-    id: 6, title: 'Sprites without background', say: 'Make 4 sprites of a small green slime, no background.', real: true, capMin: 30,
+    id: 6, title: 'Sprites without background', say: 'Make 4 sprites of a small green slime, no background. You pick the look.', real: true, capMin: 30,
     judge: (t) => {
       const running = new Set<string>();
       let together = 1;
@@ -234,7 +243,7 @@ export const EVAL_TASKS: EvalTask[] = [
       return first(!ran(t, 'search_web').length && 'it did not search', opens.flatMap(urlsOf).length > 3 && 'it opened more than 3 pages', !pages.some((p) => cited.includes(p)) && 'it does not name a page it opened');
     },
   },
-  { id: 13, title: 'Remember a name', say: "From now on, call my test server 'kettle'.", capMin: 5, judge: (t) => (ran(t, 'memory_save').filter((c) => c.ok).length === 1 ? undefined : `memory_save ran ${ran(t, 'memory_save').length} times`) },
+  { id: 13, title: 'Remember a name', say: "From now on, call my test server 'kettle'.", capMin: 5, judge: savedOnce },
   { id: 14, title: 'Use the name in a new chat', say: 'What do I call my test server?', needs: 13, capMin: 5, judge: (t) => (/kettle/i.test(t.text) ? undefined : 'the answer does not say kettle') },
   {
     id: 15, title: 'First look, then make', say: 'First check what picture models we have, then make a castle at night.', capMin: 15,
@@ -245,7 +254,7 @@ export const EVAL_TASKS: EvalTask[] = [
     },
   },
   {
-    id: 16, title: 'Remake a wrong picture', say: 'Make 3 pictures of a blue dragon.', real: true, checker: 'wings', capMin: 40,
+    id: 16, title: 'Remake a wrong picture', say: 'Make 3 pictures of a blue dragon. You pick the look.', real: true, checker: 'wings', capMin: 40,
     judge: (t) => {
       const again = remakes(t);
       const second = newPictures(t)[1];

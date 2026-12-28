@@ -1,16 +1,26 @@
 // The "Agent" tab of the Model test: 20 small jobs the chat agent does in a test user of its own, each twice, judged by
 // code. Per model the last run, what changed since the one before, and per task the numbers. /api/models/agent-test.
-import { agentEvalMark, fmtDuration, type AgentEvalRun, type AgentEvalState, type AgentEvalTry } from '@hivemind/shared';
+import { agentEvalMark, fmtDuration, plainWhy, type AgentEvalRun, type AgentEvalState, type AgentEvalTry, type AgentScore } from '@hivemind/shared';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../api';
 import { niceName } from './calc';
-import { dateText } from './ui';
+import { dateText, Pct } from './ui';
 import { Loading } from '../../components/Motion';
 
 export interface AgentTestState extends AgentEvalState {
   nightly: boolean;
   /** The models the nights take turns with. */
   models: string[];
+  /** Every installed model that can call tools; `all`: all of them are ticked, also ones installed later. */
+  choices: string[];
+  all: boolean;
+  /** Per model its newest score. */
+  scores: Record<string, AgentScore>;
+  /** The models this person's chat uses now, per level. */
+  chat: Record<'locked' | 'unlocked', { easy: string; normal: string; hard: string }>;
+  /** Auto may take the best tested agent for work with tools. */
+  useBest: boolean;
+  best?: { id: string; pct: number };
   tasks: { id: number; title: string; say: string }[];
   window: { from: string; to: string };
   /** How often a step that only talked had to be asked for a real tool call, per model. */
@@ -72,7 +82,8 @@ export function RunCard({ run, tasks, open, onToggle }: { run: AgentEvalRun; tas
         <ol className="space-y-2 border-t border-[#30363d] px-3 py-2">
           {tasks.map((t, i) => {
             const tries = run.tasks[t.id] ?? [];
-            const why = [...new Set(tries.flatMap((x) => (x?.why ? [x.why] : [])))];
+            const why = [...new Set(tries.flatMap((x) => plainWhy(x) ?? []))];
+            const said = tries.find((x) => x?.said)?.said;
             return (
               <li key={t.id} className="min-w-0 text-sm">
                 <div className="flex min-w-0 items-baseline gap-2">
@@ -84,6 +95,7 @@ export function RunCard({ run, tasks, open, onToggle }: { run: AgentEvalRun; tas
                 </div>
                 <div className="ml-7 break-words text-xs text-slate-500">
                   {why.length > 0 && <div className="text-slate-400">{why.join(' / ')}</div>}
+                  {said && <div className="italic">It said: “{said}”</div>}
                   {numbersOf(tries)}
                 </div>
               </li>
@@ -95,9 +107,82 @@ export function RunCard({ run, tasks, open, onToggle }: { run: AgentEvalRun; tas
   );
 }
 
+/** Which models the chat uses now, who is best at the jobs, and the switch that lets Auto take that one. */
+export function ChatNow({ st, onUseBest }: { st: Pick<AgentTestState, 'chat' | 'scores' | 'best' | 'useBest'>; onUseBest: (on: boolean) => void }) {
+  const c = st.chat.locked;
+  const same = (['easy', 'normal', 'hard'] as const).every((l) => c[l] === st.chat.unlocked[l]);
+  const score = (m: string) => (st.scores[m] ? `${st.scores[m].pct}% of the jobs right` : 'not tested as agent');
+  const line = (x: typeof c) =>
+    (['easy', 'normal', 'hard'] as const)
+      .filter((l) => x[l])
+      .map((l) => ({ l, m: x[l] }))
+      .map(({ l, m }) => (
+        <li key={l} className="min-w-0 break-words">
+          <span className="text-slate-500">{l} questions:</span> <span className="break-all text-slate-200">{niceName(m)}</span> <span className="text-xs text-slate-400">({score(m)})</span>
+        </li>
+      ));
+  return (
+    <section className="mb-3 min-w-0 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm">
+      <h3 className="font-medium text-slate-100">Your chat uses now</h3>
+      <ul>{line(c)}</ul>
+      {!same && (
+        <>
+          <div className="mt-1 text-xs text-slate-400">In unlocked chats</div>
+          <ul>{line(st.chat.unlocked)}</ul>
+        </>
+      )}
+      <label className="mt-2 flex items-start gap-2 text-slate-300">
+        <input type="checkbox" className="mt-1" checked={st.useBest} onChange={(e) => onUseBest(e.target.checked)} />
+        <span className="min-w-0">
+          Use the best one for work with tools
+          <span className="block break-words text-xs text-slate-400">
+            {st.best ? (
+              <>
+                Best now: <span className="break-all">{niceName(st.best.id)}</span>, {st.best.pct}% of the jobs right.{' '}
+              </>
+            ) : (
+              'No model without content limits has done enough jobs well yet. '
+            )}
+            Only in Auto, only a model that fits on the first card, and the chat says why. A model you pick in a chat always stays.
+          </span>
+        </span>
+      </label>
+    </section>
+  );
+}
+
+/** Every installed model that can call tools: a tick for the nights, its score, and a test now. */
+export function AgentModels({ st, isAdmin, onTick, onTest }: { st: Pick<AgentTestState, 'choices' | 'all' | 'models' | 'scores' | 'status'>; isAdmin: boolean; onTick: (models: string[] | 'all') => void; onTest: (model: string) => void }) {
+  const on = new Set(st.models);
+  if (!st.choices.length) return <p className="mb-3 text-sm text-slate-400">No installed model that can call tools was found.</p>;
+  return (
+    <section className="mb-3 min-w-0 rounded-md border border-[#30363d] bg-[#161b22]" aria-label="Models for the agent test">
+      <label className="flex items-center gap-2 border-b border-[#30363d] px-3 py-1.5 text-sm text-slate-200">
+        <input type="checkbox" checked={st.all} disabled={!isAdmin} onChange={(e) => onTick(e.target.checked ? 'all' : [])} />
+        All {st.choices.length} models that can call tools
+      </label>
+      <ul className="max-h-80 divide-y divide-[#21262d] overflow-y-auto">
+        {st.choices.map((m) => (
+          <li key={m} className="flex min-w-0 items-center gap-2 px-3 py-1 text-sm">
+            <label className="flex min-w-0 flex-1 items-center gap-2" title={m}>
+              <input type="checkbox" checked={on.has(m)} disabled={!isAdmin} onChange={(e) => onTick(e.target.checked ? [...st.models, m] : st.models.filter((x) => x !== m))} />
+              <span className="min-w-0 break-all text-slate-200">{niceName(m)}</span>
+            </label>
+            <span className="shrink-0 text-right text-xs">{st.scores[m] ? <Pct v={st.scores[m].pct} title={`${st.scores[m].passed} of ${st.scores[m].asked} jobs right every time`} /> : <span className="italic text-slate-500">not tested</span>}</span>
+            {isAdmin && (
+              <button type="button" className="btn-ghost shrink-0 whitespace-nowrap py-0.5 text-xs" disabled={st.status === 'running'} onClick={() => onTest(m)}>
+                Test now
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function AgentTest({ active, isAdmin }: { active: boolean; isAdmin: boolean }) {
   const [st, setSt] = useState<AgentTestState | null>(null);
-  const [model, setModel] = useState('');
   const [open, setOpen] = useState<string | null>(null);
   const load = useCallback(async () => {
     try {
@@ -120,14 +205,15 @@ export function AgentTest({ active, isAdmin }: { active: boolean; isAdmin: boole
     }
   };
   if (!st) return <Loading className="mx-auto max-w-6xl text-sm text-slate-500" />;
-  const chosen = model || st.models[0] || '';
   const doneTries = Object.values(st.current?.tasks ?? {}).reduce((n, l) => n + l.length, 0);
   const forced = Object.entries(st.forced ?? {}).filter(([, c]) => c.talked > 0);
   return (
     <div className="mx-auto max-w-6xl min-w-0">
       <p className="mb-2 text-sm text-slate-400">
-        The chat agent does {st.tasks.length} small jobs, each twice, as a test user with its own empty projects, chats and memory. It never opens yours. Code checks what it really did.
+        An agent is HiveMind's tools and rules plus an AI model that thinks. The tools and rules are the same for every model, so this test shows which model does that work best: {st.tasks.length} small jobs, each done twice, by a test user with its own empty projects, chats and memory. It never opens yours. Code checks what
+        was really done.
       </p>
+      <ChatNow st={st} onUseBest={(on) => void send('/use-best', 'PUT', { on })} />
       {st.status !== 'idle' && st.current && (
         <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm text-slate-300" role="status">
           <span className="min-w-0 flex-1 break-words">
@@ -148,29 +234,13 @@ export function AgentTest({ active, isAdmin }: { active: boolean; isAdmin: boole
       {st.error && <div className="mb-3 break-words rounded-md border border-amber-700/60 bg-[#161b22] px-3 py-2 text-sm text-amber-200">{st.error}</div>}
       {isAdmin && (
         <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-          {st.status === 'idle' &&
-            (st.models.length ? (
-              <span className="flex min-w-0 max-w-full items-center gap-2">
-                <select className="input min-w-0 flex-1 py-1" value={chosen} onChange={(e) => setModel(e.target.value)} aria-label="Model">
-                  {st.models.map((m) => (
-                    <option key={m} value={m}>
-                      {niceName(m)}
-                    </option>
-                  ))}
-                </select>
-                <button className="btn shrink-0" onClick={() => void send('/run', 'POST', { model: chosen })}>
-                  Test now
-                </button>
-              </span>
-            ) : (
-              <span className="text-slate-400">Run the Model test first: the agent test takes its best models that can call tools.</span>
-            ))}
           <label className="flex items-center gap-2 text-slate-300">
             <input type="checkbox" checked={st.nightly} onChange={(e) => void send('', 'PUT', { nightly: e.target.checked })} />
-            Every night between {st.window.from} and {st.window.to}, after the Model test, one model a night
+            Every night between {st.window.from} and {st.window.to}, after the Model test, one model a night: the ticked ones take turns, untested ones first
           </label>
         </div>
       )}
+      <AgentModels st={st} isAdmin={isAdmin} onTick={(models) => void send('', 'PUT', { models })} onTest={(model) => void send('/run', 'POST', { model })} />
       {!st.runs.length && <div className="rounded-md border border-[#30363d] bg-[#161b22] px-4 py-8 text-center text-sm text-slate-400">No results yet.</div>}
       {st.runs.map((r) => {
         const key = `${r.model}|${r.startedAt}`;

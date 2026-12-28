@@ -3,7 +3,7 @@
 // screen on a phone; Esc, ✕ and the Back button close it.
 import { useEffect, useState } from 'react';
 import { Select } from '../../components/Select';
-import { benchCount, benchLabel, benchPct, countsOf, fmtTokens, gbText, goodBad, isNew, levelViews, notRunCase, orderCases, placeOf, placeText, rowKey, scoreOf, scoredBenches, secs, sizeOf, warnings, whyText, type ModelRow } from './calc';
+import { benchCount, benchLabel, benchPct, countsOf, fmtTokens, gbText, goodBad, isNew, levelViews, notRunCase, orderCases, placeOf, placeText, ratingText, rowKey, scoreOf, scoredBenches, secs, sizeOf, warnings, whyText, type ModelRow } from './calc';
 import { LEVELS, LEVEL_NAME, type Bench, type Case, type Res } from './types';
 import { Counts, dateText, Pct, Sure } from './ui';
 
@@ -62,7 +62,7 @@ export function ModelDetail(p: { row: ModelRow; rows: ModelRow[]; busy: boolean;
           <section className={`rounded-md border p-3 ${old ? 'border-slate-600 bg-[#161b22]' : 'border-indigo-700/60 bg-[#161b22]'}`}>
             {old && <div className="mb-2 rounded bg-slate-700/40 px-2 py-1 text-xs text-slate-300">Old test, does not count. Press "Test again" for a real rating.</div>}
             <div className="flex flex-wrap items-baseline gap-2">
-              <span className="text-xs text-slate-400">{old ? 'Old score (only what ran)' : 'Rating'}</span>
+              <span className="text-xs text-slate-400">{old ? 'Old score (only what ran)' : 'Questions'}</span>
               <span className={`text-2xl font-semibold ${old ? 'text-slate-400' : 'text-slate-100'}`}>{scoreOf(r) ?? '—'}</span>
               <Sure sure={r.sure} old={old} />
               <span className="ml-auto">
@@ -70,6 +70,7 @@ export function ModelDetail(p: { row: ModelRow; rows: ModelRow[]; busy: boolean;
               </span>
             </div>
             <p className="mt-1 text-slate-300">{whyText(r)}</p>
+            {row.agent !== undefined && <p className="mt-1 text-slate-300">Rating in the list: <b>{row.score}</b>. {ratingText(row)}.</p>}
             {gb.good.length > 0 && <p className="mt-1 text-emerald-300">Good at: {gb.good.join(', ')}.</p>}
             {gb.bad.length > 0 && <p className="mt-0.5 text-red-300">Bad at: {gb.bad.join(', ')}.</p>}
             {!gb.good.length && !gb.bad.length && <p className="mt-1 text-slate-400">Nothing stands out yet.</p>}

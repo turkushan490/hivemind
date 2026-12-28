@@ -281,7 +281,8 @@ export interface ChatAgentDeps {
   /** Local models with this type tag (Settings → Models → Tags), best first (by the Model test). */
   tagged?(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]>;
   /** R120/R126: another model for this work than the one from Settings: a better Model test, or the user's own ratings (Auto only). */
-  benchPick?(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string): Promise<{ model: string; why: string } | undefined>;
+  /** R303 `tools`: this turn is work with tools, so the agent test's score counts before the general rating. */
+  benchPick?(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string, tools?: boolean): Promise<{ model: string; why: string } | undefined>;
   /** R258: the Model test's code score of a model (undefined: not tested well enough). */
   codeScore?(modelId: string): number | undefined;
   /** Opens a HiveMind path ("/api/projects/site/<id>/") on HiveMind itself and gives the HTTP status (link check). */
@@ -909,6 +910,11 @@ const NO_PICTURES = /\b(don'?t|dont|do not|no|not|never|niet|geen|without|zonder
 
 /** The user tells the agent to find something out itself: never answered with a question back. */
 export const SELF_WORK = /\b(check|verify|test|find out|look (?:it )?up|look at|research|figure out|decide|yourself|your ?self|tell me (?:which|what|why)|controleer|zoek (?:het )?uit|zelf|kijk)\b/i;
+
+/** R303: "First check what picture models we have, then make a castle at night": both steps are said, so there is nothing to
+ *  ask first (two models ended the turn with "which picture model?" after one planner call). */
+export const looksFirst = (text: string) =>
+  /\b(?:first|eerst)\b[^?!\n]{0,20}\b(?:check|look|see|list|find|read|kijk|zoek|controleer|lees)\b[^?!\n]{3,160}\b(?:then|after that|daarna|dan)\b[^?!\n]{0,20}\b(?:make|draw|build|write|create|change|fix|maak|teken|bouw|schrijf|verander)\s+\S+/i.test(text);
 
 /** Whether the user says NOT to make pictures ("don't make image yet, only update the prompt"). */
 export const saysNoPictures = (text: string) => NO_PICTURES.test(text) || promptOnlyAsk(text);
@@ -2141,6 +2147,20 @@ export function promptsInText(text: string): { prompts: string[]; negative?: str
   return { prompts: [...new Set(prompts)].slice(0, MAX_PICTURES), ...(negative && { negative }) };
 }
 
+/** R303: the prompts of an answer that has no ```prompt block: "Prompt: …" lines, {"prompts": […]}, or the whole answer
+ *  when it is nothing but one prompt (one paragraph of parts between commas, no sentence about what it will do). */
+export function barePrompts(text: string): string[] {
+  const t = stripToolNote(text).trim();
+  const named = promptsInText(t).prompts;
+  if (named.length) return named;
+  const o = firstJsonObject(t);
+  const listed = [o?.prompts ?? o?.prompt].flat().filter((p): p is string => typeof p === 'string' && p.trim().length >= 12).map((p) => p.trim());
+  if (listed.length) return listed.slice(0, MAX_PICTURES);
+  if (o || /\n\s*\n|[?{}]|```/.test(t) || t.length < 20 || t.length > 1500) return [];
+  if ((t.match(/,/g)?.length ?? 0) < 2 || /\b(?:I|I'll|I'm|let me|here is|here's|you|your|sorry|cannot|can't|ik|je)\b/i.test(t)) return [];
+  return [t.replace(/^["'\s]+|["'\s]+$/g, '')];
+}
+
 /** R80: the planner's own reading says this turn makes or fixes a picture ("a correction of the prompt and a new image generation"). */
 const PLAN_PICTURES = /\b(?:image|picture|photo|render)s?\s+(?:generation|creation|correction|remake|redo)\b|\b(?:generat|mak|creat|render|draw|re-?generat|re-?mak|re-?do|redo|fix|correct)\w*\b[^.?!\n]{0,50}\b(?:images?|pictures?|photos?|renders?|drawings?)\b|\bmake_pictures\b/i;
 export function planSaysPictures(plan: Pick<Plan, 'intents' | 'action'> & Partial<Pick<Plan, 'why' | 'steps'>>): boolean {
@@ -2179,6 +2199,8 @@ export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'> & Partial<P
   if (plan.action === 'images' || plan.picturesToo) return true;
   // R157: a 3D model is made with a tool.
   if (asks3d(text)) return true;
+  // R303: an order in two steps is work, also when its first step is a list.
+  if (looksFirst(text)) return true;
   const intents = plan.intents;
   // No reading of the message (a job of a split task, a continue): the old behaviour, it is tool work.
   if (!intents?.length) return true;
@@ -2194,6 +2216,9 @@ export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'> & Partial<P
 
 /** A message that asks something: ends with "?" or starts like a question / an ask to explain. */
 const ASKS_QUESTION = /\?\s*$|^(?:what|why|how|who|when|where|which|explain|tell me|describe|is|are|can|could|does|do|did|wat|waarom|hoe|wie|wanneer|waar|welke|leg uit)\b/i;
+
+/** R303: a whole page or script written into the chat instead of into a file. */
+export const pastedFile = (text: string) => /```(?:html|css|js|javascript|jsx|tsx?|typescript|python|py)\b[^\n]*\n[\s\S]{80,}?```/i.test(text);
 
 /** An answer that really claims files, a project or pictures were made (the "made it without a tool" nudge). */
 export const claimsMadeWork = (text: string) => CLAIMS_WORK.test(stripToolNote(text));
@@ -3557,6 +3582,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const { question: _q, buttons: _b, unclear: _u, ...rest } = plan;
       plan = { ...rest, action: plan.action === 'ask' ? 'answer' : plan.action, why: `${plan.why} (the saved memory may answer it)` };
     }
+    // R303: the message itself says what to look at first and what to make then: that is done, not asked about.
+    if ((plan.action === 'ask' || plan.unclear) && !input.job && looksFirst(text)) {
+      const { question: _q, buttons: _b, unclear: _u, ...rest } = plan;
+      plan = { ...rest, action: plan.action === 'ask' ? 'answer' : plan.action, why: `${plan.why} (the order says what to do first and then)` };
+    }
     // R222: the planner says it is a text to write, and this chat is about prompts.
     const writes = surePrompt || (mayWrite && plan.write === true && !pictureWish && plan.action !== 'images' && plan.skills !== false && (promptOn || !!lastPrompt || hasPromptMarks(text)));
     if (writes) plan = { level: 'normal', action: 'answer', count: 1, intents: ['answer'], write: true, ...(plan.past && { past: true }), why: 'a prompt to write' };
@@ -3726,7 +3756,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R120: Auto takes the Model test's best model for this kind of work when it clearly beats the Settings one.
     if (mode === 'auto' && !pinned && !use3d && deps.benchPick) {
-      const bp = await deps.benchPick(ownerId, coding || turn3d ? 'code' : 'chat', model, input.message.id).catch(() => undefined);
+      const bp = await deps.benchPick(ownerId, coding || turn3d ? 'code' : 'chat', model, input.message.id, plan.action !== 'images' && wantsToolWork(plan, workText)).catch(() => undefined);
       if (bp) {
         reason += ` · ${bp.why}`;
         model = bp.model;
@@ -7317,7 +7347,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
         }
         // It says it made files but called no tool at all: nothing exists. Tell it and let it do the work for real.
-        if (!signal.aborted && !looped && !calls.size && tools.length && !toolsRan && fakeWork < 2 && toolWork && claimsMadeWork(stepText)) {
+        if (!signal.aborted && !looped && !calls.size && tools.length && !toolsRan && fakeWork < 2 && toolWork && (claimsMadeWork(stepText) || (PROJECT_ASK.test(workText) && pastedFile(stepText)))) {
           fakeWork++;
           forceTools = true;
           convo = [
@@ -8830,6 +8860,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
       if (talkOnlyEnd) break;
 
+      // R303: the prompt is there, only not in a ```prompt block: code puts it in one instead of asking twice for the same.
+      if (plan.action === 'images' && !promptBlocks(answer).length && !(offer && asksBack(answer))) {
+        const bare = barePrompts(answer).slice(0, Math.max(1, plan.count + (plan.extra ?? 0)));
+        if (bare.length) {
+          answer = bare.map((p) => `\`\`\`prompt\n${p}\n\`\`\``).join('\n\n');
+          yield { type: 'redo', note: '' };
+          yield { type: 'token', text: answer };
+        }
+      }
       // Pictures need prompts: a missing block is a broken rule even without a skill.
       const blocks = plan.action === 'images' ? promptBlocks(answer) : [];
       const problems: string[] = [];

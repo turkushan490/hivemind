@@ -18,7 +18,7 @@ export interface ColumnInfo {
   left?: boolean;
 }
 const INFO: Record<BenchColumn, Omit<ColumnInfo, 'key'>> = {
-  score: { label: 'Rating', hint: 'one number from 0 to 100 over all kinds of test; hard questions count most. Old tests are grey and do not count' },
+  score: { label: 'Rating', hint: 'one number from 0 to 100: the questions (hard ones count most) and the jobs of the agent test, half each; without agent test it is held back. Old tests are grey and do not count' },
   code: { label: 'Coding', hint: 'writes code that is run against tests', score: true, benches: ['code'] },
   tools: { label: 'Tools', hint: 'calls the right tool with the right details', score: true, benches: ['tools'] },
   memory: { label: 'Memory', hint: 'the longest text it still read correctly; at one level: the part of the memory questions it got right', score: true, benches: ['memory', 'long'] },

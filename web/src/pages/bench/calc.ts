@@ -1,5 +1,6 @@
 // The calculations of the Model test page, without React, so they can be tested. Everything here works with results of
 // the old test (no `v: 2`: shown, but they never count) and of the new one. A test that did not run is never 0%.
+import { fullRating, fullSure, type AgentScore } from '@hivemind/shared';
 import type { ExportRow } from '../benchExport';
 import { BENCHES, LEVELS, LEVEL_NAME, TEXT, type Bench, type Case, type Difficulty, type OldLevel, type RanOn, type Res, type Score, type State } from './types';
 
@@ -221,6 +222,8 @@ export interface ModelRow {
   code: number | null;
   tools: number | null;
   mem: { good?: number; pct: number | null };
+  /** The agent test's score that is in `score` (withAgents); null = not tested as agent, so held back. */
+  agent?: AgentScore | null;
   /** Old test: how many kinds of test ran at its level. */
   ran?: { ran: number; of: number };
 }
@@ -265,6 +268,13 @@ function rowOf(rs: Res[]): ModelRow {
     ran: isNew(main) ? undefined : coverage(main),
   };
 }
+/** The rating with the agent test in it, and how sure it then is. Old results do not count anyway and stay as they are. */
+export const withAgents = (rows: ModelRow[], agents: Record<string, AgentScore>): ModelRow[] =>
+  rows.map((r) => (r.old || r.score === null ? r : { ...r, score: fullRating(r.score, agents[r.model]), sure: fullSure(r.sure, agents[r.model]), agent: agents[r.model] ?? null }));
+/** What the rating in the list is made of. */
+export const ratingText = (r: ModelRow): string | undefined =>
+  r.agent ? `${scoreOf(r.main)} for the questions and ${r.agent.pct} for the jobs of the agent test (${r.agent.passed} of ${r.agent.asked} right), each counts half`
+  : r.agent === null ? `${scoreOf(r.main)} for the questions. Not tested as agent: held back until it is` : undefined;
 const fullyOnCard = (r: Res, card: string) => r.ranOn?.kind === 'gpu' && (r.ranOn.gpuPct ?? 100) >= 100 && r.ranOn.label === card;
 /** The same model with its result on this card in front: speed, load time and scores are then that card's own. */
 export function onCard(row: ModelRow, card: string): ModelRow {

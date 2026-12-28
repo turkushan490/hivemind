@@ -67,7 +67,7 @@ import { hasPromptMarks, isPromptSkill, pointsBack, promptBlocksOf, promptFaults
 import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
-import { estimates, makeSheet, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
+import { estimates, makeSheet, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
 import { otherLanguages } from './searchRead.js';
 import { asksFresh, calculateTool, dropLinks, LOOKED_UP, LOOKUP_MIN, unseenLinks, FACT_CHECK_SYSTEM, unbackedFacts } from './factWork.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
@@ -5908,6 +5908,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const filesOnly3d = wantsFiles && !!card3d && !stillHollow && onlyFile3d(workText, card3d);
     let t3d: Model3dAgentTool | undefined;
     let sheet3d: SizeSheet | 'none' | undefined;
+    /** R264: the sheet code put into the last call: the AI hears which sizes these are. */
+    let placed3d: SizeSheet | undefined;
+    let circles3d = 0;
+    let unmade3d = 0;
     let c3d: Check3dTool | undefined;
     // R212: the window this turn works with; the agent may choose another one with set_memory.
     let ctxNow = CHAT_CONTEXT;
@@ -6675,6 +6679,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 guard = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
                 break;
               }
+              // R265: it reasons in circles about a model that is not made yet: that is no answer, the call is asked again.
+              if (verdict.loop && !calls.size && t3d?.tried() && !t3d.made().length && circles3d < 2) {
+                circles3d++;
+                guard = deps.loopGuard ? deps.loopGuard() : new LoopGuard();
+                runaway = 'answer went round in circles about the 3D model (in circles)';
+                stepCtl.abort();
+                break;
+              }
               if (verdict.loop) {
                 yield { type: 'loop', note: verdict.note ?? 'the answer started repeating itself — stopped it there' };
                 looped = true;
@@ -7334,6 +7346,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'redo', note: 'the 3D model was not changed yet — making it now' };
           continue;
         }
+        // R265: a new model was tried and failed, and it ends with only words: told to make it, twice at most.
+        if (!signal.aborted && !looped && !calls.size && t3d && !card3d && t3d.tried() && !t3d.made().length && unmade3d < 2 && !t3d.spent() && !t3d.broken() && roomForMore(step)) {
+          unmade3d++;
+          forceTools = true;
+          yield { type: 'watch', level: 'warn', note: `🧊 The 3D model is not made yet — told it to make it (${unmade3d} of 2)` };
+          convo = [...convo, { role: 'user', content: `The 3D model does not exist yet. ${t3d.lastError() ? `The last call failed: ${t3d.lastError()!.slice(0, 500)}\n` : ''}Call make_3d_model NOW with that put right. No long reasoning in words.` }];
+          answer = answer.slice(0, answer.length - stepText.length);
+          yield { type: 'redo', note: 'the 3D model is not made yet — making it now' };
+          continue;
+        }
         // The answer only promises more work ("I'll check the pictures, then…") or writes a tool call as text: nothing
         // happens after a final answer, so it is told to do it now (twice at most), with a step or two more if needed.
         // R54: a picture ask that ends with NO picture made and no tool run is a promise too, whatever the words (OmniCoder
@@ -7620,6 +7642,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         // R264 — FIRST THE SIZES: a real thing that was looked up is not drawn from a guess ("9 boards of 10 mm").
         let sheetSays = '';
+        let sheetPlaced: SizeSheet | undefined;
         if (!sheet3d && !signal.aborted && draftsOut && toolSaid && didLookUp() && !card3d && !marks && !wantsKeep3d && list.some((c) => c.name === 'make_3d_model')) {
           sheet3d = 'none';
           yield { type: 'status', text: 'Writing the size sheet: every part with its real size…' };
@@ -7628,17 +7651,37 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             const wiki = [...new Set(toolSaid.match(/https:\/\/[a-z]{2,3}\.wikipedia\.org\/wiki\/[^\s)>\]"]+/g) ?? [])];
             const size = toolSaid.match(/\d[\d.,]*\s?(?:mm)?\s?(?:x|×)\s?\d[\d.,]*(?:\s?(?:mm)?\s?(?:x|×)\s?\d[\d.,]*)?/)?.[0] ?? '';
             const more = wiki.length && !process.env.VITEST ? await otherLanguages(wiki, `${size} mm size dimensions`, signal) : '';
-            const got = await makeSheet(
+            const notes: string[] = [];
+            let sheetDone = false;
+            const work = makeSheet(
               (q) => collect(deps, ownerId, stepModel, { model: stepModel, ...(q.json && { json: q.json }), think: false, temperature: q.temperature, maxTokens: q.maxTokens, numCtx, messages: [{ role: 'system', content: q.system }, { role: 'user', content: q.user }] }, signal),
               workText.slice(0, 600),
               `${more}\n${toolSaid}`,
-            );
+              (n) => notes.push(n),
+              async (query) => {
+                const tool = toolByName.get('search_web');
+                if (!tool) return '';
+                const found = (await tool.run({ query }, signal)).text;
+                toolSaid += `\n${found}`;
+                return found;
+              },
+            ).finally(() => (sheetDone = true));
+            work.catch(() => undefined);
+            const since = Date.now();
+            // Each check shows what it is at: 24 s of silence looked stuck.
+            while (!sheetDone) {
+              await Promise.race([work.catch(() => undefined), new Promise((r) => setTimeout(r, 4000))]);
+              if (!sheetDone) yield { type: 'status', text: `Size sheet: ${notes.length ? (notes.at(-1)!.startsWith('layers') ? 'the layers are clear, now the sizes' : `checking if it adds up (try ${notes.length})`) : 'taking the sizes and counts from the pages'}… ${Math.round((Date.now() - since) / 1000)}s` };
+            }
+            const got = await work;
             if (got.sheet && got.faults.length < 3) {
               sheet3d = got.sheet;
-              sheetSays = sheetCall(got.sheet, got.faults, scaleOf(workText));
+              // It adds up: code places the parts in the call itself. Otherwise the AI hears what does not fit yet.
+              if (!got.faults.length) sheetPlaced = got.sheet;
+              else sheetSays = sheetCall(got.sheet, got.faults, scaleOf(workText));
               toolSaid += `\n${more}`;
-              yield { type: 'watch', level: 'info', note: sheetText(got.sheet) };
-            } else yield { type: 'watch', level: 'info', note: 'The pages did not give enough for a size sheet' };
+              yield { type: 'watch', level: got.faults.length ? 'warn' : 'info', note: `${sheetText(got.sheet)}${got.faults.length ? `\nDoes not add up: ${got.faults.join('; ')}` : ''}` };
+            } else yield { type: 'watch', level: 'info', note: `The pages did not give enough for a size sheet${got.faults.length ? `: ${got.faults.join('; ').slice(0, 400)}` : ''}` };
           } catch {
             if (signal.aborted) throw new Error('stopped');
           }
@@ -7662,6 +7705,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // R237: the same look-up for a list is always the ready-made workflow, over every item the user named.
           if (c.name === 'make_workflow' && draftsOut && (plan.items?.length ?? 0) >= LOOKUP_MIN) {
             args = { ...args, look_up: true, items: Array.isArray(args.items) && args.items.length >= plan.items!.length ? args.items : plan.items };
+          }
+          // R264: the calculated parts go in as they are; the AI's name, colours and the rest stay.
+          if (sheetPlaced && c.name === 'make_3d_model') {
+            args = placeParts(args, sheetPlaced, scaleOf(workText));
+            placed3d = sheetPlaced;
           }
           // R190: a tool this character may not use does not exist for it (also when the model names it anyway).
           const tool = deps.allowTool && !deps.allowTool(c.name) ? undefined : toolByName.get(c.name);
@@ -7717,7 +7765,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           if (!began.has(j)) began.set(j, Date.now());
           try {
             if (j.argError) throw new Error(j.argError);
-            return { ok: true as const, r: await j.tool!.run(j.args, signal) };
+            const r = await j.tool!.run(j.args, signal);
+            if (placed3d && j.c.name === 'make_3d_model') {
+              r.text += placedNote(placed3d);
+              placed3d = undefined;
+            }
+            return { ok: true as const, r };
           } catch (e) {
             if (signal.aborted) throw e;
             const why = errText(e);
@@ -8060,6 +8113,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // Pictures the GPU could not check: never ground through on the CPU — the user decides.
       const gpuLeft = gpuRefused ? [...uncheckedPics].filter((n) => gpuBusyPics.has(n)) : [];
       if (gpuLeft.length && !signal.aborted && !leftOver) leftOver = gpuBusyLine(gpuRefused!, gpuLeft);
+      if (!signal.aborted && !leftOver && t3d?.tried() && !t3d.made().length && !card3d) leftOver = 'the 3D model was not made';
       // R80 general: compare the RESULT with the PLAN before the turn may end. A partial picture set (2 of 4) with nothing
       // still rendering is "Not finished" with ▶ Continue (no picture at all is already handled above).
       if (!signal.aborted && tools.length) {

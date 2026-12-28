@@ -67,7 +67,7 @@ describe('R263: one click further', () => {
 });
 
 describe('R264: the size sheet', async () => {
-  const { countsIn, estimates, LAYERS_SYSTEM, makeSheet, readLayers, pagePortions, readSheet, scaleOf, sheetCall, sheetParts } = await import('../src/agent/sizeSheet3d.js');
+  const { countsIn, estimates, fitGap, LAYERS_SYSTEM, makeSheet, onPage, pagePortions, placeParts, readLayers, readSheet, scaleOf, sheetCall, sheetParts } = await import('../src/agent/sizeSheet3d.js');
   const L = (name: string, along_x: number, along_y: number, x: number, y: number, z: number, more: object = {}) => ({ name, along_x, along_y, x, y, z, at_height: -1, widths: [], ...more });
   const sheet = (layers: object[]) => JSON.stringify({ object: 'Pallet', x: 1200, y: 800, z: 144, layers });
   const facts = 'Size 1,200 x 800 x 144 mm\n11 boards, 9 blocks\nNumber of blocks: 9\nTotal: 11 boards\nBoard thickness 22 mm\nOn the drawing: 145 mm, 100 mm';
@@ -105,6 +105,8 @@ describe('R264: the size sheet', async () => {
   });
   it('reads counts two lines agree on, the scale, and says what was estimated', () => {
     expect([...countsIn(facts)]).toEqual([['board', 11], ['block', 9]]);
+    expect([...countsIn('11 planks\n11 boards\n3 crossboards\n5 slats')]).toEqual([['board', 11]]);
+    expect(readLayers(JSON.stringify({ layers: [{ name: 'top planks', count: 8, runs: 'grid' }] }), facts).faults[0]).toMatch(/3 boards are missing/);
     expect(countsIn('25 kg boards\n11 blocks').size).toBe(0);
     expect([scaleOf('print it at scale 1:10'), scaleOf('a pallet')]).toEqual([0.1, 1]);
     expect(estimates(readSheet(sheet([L('seat', 1, 1, 1200, 800, 22)]), facts).sheet!, false)).toBe('');
@@ -120,12 +122,37 @@ describe('R264: the size sheet', async () => {
         return !o.json ? facts : users.length === 2 ? sheet(right.filter((l) => l.name !== 'cross boards')) : sheet(right);
       },
       'a pallet',
-      '## page\ntext',
+      `## page\n${facts}`,
     );
     expect(got.faults).toEqual([]);
     expect(users).toHaveLength(3);
     expect(users[2]).toMatch(/ALMOST RIGHT/);
     expect(users[1]).toMatch(/order\):\n- 3 × bottom boards.*\n- 9 × blocks, grid\n- 3 × cross.*\n- 5 × top/);
     expect(readLayers(JSON.stringify({ layers: [{ name: 'top boards', count: 8, runs: 'grid' }] }), facts).faults[0]).toMatch(/3 boards are missing/);
+  });
+  it('code puts the calculated parts in the call; the name, the colours and the rest stay', () => {
+    const a = placeParts({ name: 'Pallet', formats: ['stl'], parts: [{ name: 'top_plank_1', color: '#AAAAAA', x: [0, 1] }, { name: 'block_9', color: '#BBBBBB' }], holes: [1], mirror: 'x' }, readSheet(sheet(right), facts).sheet!, 0.1) as { parts: { name: string; color?: string; z: number[] }[]; holes?: unknown; mirror?: unknown; formats: string[] };
+    expect(a.parts).toHaveLength(20);
+    expect([a.parts.find((p) => p.name === 'block_1')?.color, a.parts.find((p) => p.name.startsWith('top'))?.color, a.holes, a.mirror, a.formats]).toEqual(['#BBBBBB', '#AAAAAA', undefined, undefined, ['stl']]);
+  });
+  it('takes the widths from the drawing that leave the gap a page names', () => {
+    const plain = readSheet(sheet(right.map((l) => (l.name === 'top boards' ? L('top boards', 1, 5, 1200, 100, 22) : l))), facts).sheet!;
+    const top = fitGap(plain, `${facts}, 287 mm, 45 mm\nGaps between the boards on top: 40–43 mm`).layers.at(-1)!;
+    expect([top.widths, top.gap]).toEqual([[145, 100, 145, 100, 145], 41.3]);
+    expect(fitGap(plain, facts)).toBe(plain);
+  });
+  it('drops a fact with a number that is on no page', () => {
+    expect(onPage('Size 1200 x 800 mm\nEach block is 95 mm wide\n9 blocks\nGap 40.5 mm\nMade of wood', 'It is 1.200 mm by 80 cm, gaps of 40,5 mm, nine blocks')).toBe('Size 1200 x 800 mm\n9 blocks\nGap 40.5 mm\nMade of wood');
+  });
+  it('looks once more for the build-up when no page gave a count', async () => {
+    const asked: string[] = [];
+    const got = await makeSheet(
+      async (o) => (o.system === LAYERS_SYSTEM ? JSON.stringify({ layers: [{ name: 'boards', count: 11, runs: 'grid' }] }) : o.json ? sheet(right) : /search words/.test(o.system) ? 'pallet boards blocks count' : o.user.includes('MORE') ? facts : 'Size 1200 x 800 x 144 mm'),
+      'a pallet',
+      '## p\nSize 1200 x 800 x 144 mm',
+      undefined,
+      async (q) => (asked.push(q), `## MORE\n${facts}`),
+    );
+    expect([asked, got.faults]).toEqual([['pallet boards blocks count'], []]);
   });
 });

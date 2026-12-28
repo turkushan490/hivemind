@@ -103,7 +103,7 @@ const pending = new Map<string, Pending>();
 const pendKey = (chatId: string, key: string) => `${chatId}\u0000${key}`;
 
 /** Did the owner press this exact "yes" button in the message that started this turn? Used up by this call. */
-function confirmed(chatId: string, key: string, now: string | undefined): Pending | undefined {
+export function confirmed(chatId: string,key: string, now: string | undefined): Pending | undefined {
   const k = pendKey(chatId, key);
   const p = pending.get(k);
   if (!p || p.until < Date.now() || !now || now.trim() !== p.yes) return undefined;
@@ -111,7 +111,7 @@ function confirmed(chatId: string, key: string, now: string | undefined): Pendin
   return p;
 }
 
-function askFirst(chatId: string, key: string, question: string, yes: string, no: string, data?: unknown): { text: string; event: ChatEvent } {
+export function askFirst(chatId: string,key: string, question: string, yes: string, no: string, data?: unknown): { text: string; event: ChatEvent } {
   pending.set(pendKey(chatId, key), { yes, until: Date.now() + 60 * 60_000, data });
   return {
     text: `The owner is asked first: "${question.split('\n')[0]}". Stop now: he answers with a button, and his next message tells you to go on (call the same tool again then).`,

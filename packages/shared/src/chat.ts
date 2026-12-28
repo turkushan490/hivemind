@@ -115,6 +115,8 @@ export interface ChatTurnMessage {
     stoppedBy?: 'user' | 'new-message' | 'link' | 'edit';
     /** A "▶ Continue" the page started by itself (auto-continue), not a click. */
     auto?: boolean;
+    /** R294: a user message sent by a planned task of this chat (its id), not typed by the user. */
+    planned?: string;
     /** A 'summary' message (the chat was compacted): it stands for every message up to this id. */
     compactedUpTo?: string;
     /** A user "▶ Continue" message: the id of the assistant turn it picks up. */

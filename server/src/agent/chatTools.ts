@@ -20,6 +20,7 @@ import { closestLines, OldTextMissing } from './closestLines.js';
 import { linesAbout, type ProjectNow } from './projectNow.js';
 import { redactSecrets } from '../services/vault.js';
 import { boxTools } from './boxTools.js';
+import { planTools } from './planTools.js';
 import { moreTools } from './moreTools.js';
 import { readBest, rememberHits } from './searchRead.js';
 import { candidateKey } from './loraDownload.js';
@@ -888,6 +889,8 @@ export function chatTools(o: {
   tools.push(...readAloudTools({ lastAnswer: () => listMessages(o.user.id, chat.id).filter((m) => m.role === 'assistant').pop()?.text }));
   // R293: the tool box: offered by name through find_tool, loaded when the model takes one.
   tools.push(...boxTools({ user, chat, chatPictures: o.chatPictures, project, ...(o.lookAt && { lookAt: o.lookAt }), hear: async (wav, language) => (await import('../services/voice.js')).transcribe(wav, 'audio/wav', user.id, language) }));
+  // R294: the chat's agenda (not for HiveBot's chats: they are another list).
+  if (!o.hivebotUnlocked) tools.push(...planTools({ user, chat, ...(o.scope?.now && { now: o.scope.now }) }));
   return tools;
 }
 

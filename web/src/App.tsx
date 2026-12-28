@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { api } from './api';
 import { MemoryButton } from './components/MemoryButton';
+import { ChatNotices } from './components/ChatNotices';
 import { Toasts } from './components/Toasts';
 import { CanvasPage, type FollowRequest } from './canvas/CanvasPage';
 import { ActivityPage } from './pages/ActivityPage';
@@ -558,6 +559,7 @@ export function App() {
         </>
       )}
       {wizard && <SetupWizard onDone={() => setWizard(false)} onOpen={(t) => setTab(t)} />}
+      <ChatNotices />
       <Toasts />
     </>
   );

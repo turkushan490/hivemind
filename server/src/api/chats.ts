@@ -52,6 +52,7 @@ import { forgetCaughtLines } from '../services/chatMemory.js';
 import { planEdit } from '../services/messageEdit.js';
 import { saveChatFile } from '../services/chatFiles.js';
 import { personBegins } from '../services/personFirst.js';
+import { planMessage, type PlanRunner, setTurnBy } from '../services/chatPlans.js';
 import { lastWorkEndedAt, workEnded, workRunningTotal } from '../services/workTracker.js';
 import { useFromHere } from '../services/modelUse.js';
 
@@ -255,8 +256,9 @@ export async function streamTurn(
   const user = opts.user ?? req.user!;
   // R179: the vault is open for this turn only when the owner himself started it on his screen (never a shared link's
   // guest, an API token, an auto-continue).
-  const vaultCaller = { user: opts.onCutOff ? undefined : (req.user ?? opts.user), share: !!opts.onCutOff, background: !!userMsg.meta?.auto };
+  const vaultCaller = { user: opts.onCutOff ? undefined : (req.user ?? opts.user), share: !!opts.onCutOff, background: !!userMsg.meta?.auto || !!userMsg.meta?.planned };
   const closeVault = openVaultTurn(chat.id, vaultCaller);
+  setTurnBy(chat.id, opts.onCutOff || req.user?.scope ? 'guest' : userMsg.meta?.planned ? 'planned' : 'owner');
   // R104: the Loaded models list says this chat loaded / used its models (a hidden chat without its title).
   useFromHere(chat.lock === 'unlocked' ? 'Hidden chat' : `Chat “${(chat.title || 'new chat').slice(0, 40)}”`);
   reply.hijack();
@@ -386,7 +388,10 @@ export async function streamTurn(
   } finally {
     clearInterval(ping);
     live.finish();
-    if (running.get(chat.id) === controller) running.delete(chat.id);
+    if (running.get(chat.id) === controller) {
+      running.delete(chat.id);
+      setTurnBy(chat.id, undefined);
+    }
     release?.();
     closeVault();
   }
@@ -556,6 +561,25 @@ export async function drainQueue(user: User, chatId: string): Promise<void> {
     logError({ source: 'server', message: `Chat queue: ${(e as Error).message}`, userId: user.id });
   }
 }
+
+/**
+ * R294: what a chat planned runs as an ordinary turn of that chat (its rules, its models). The message is marked: the
+ * vault stays closed, and a question the chat asked before is still the user's to answer: its buttons are not pressed.
+ */
+export const planRunner: PlanRunner = {
+  busy: (chatId) => chatBusy(chatId) || editing.has(chatId) || listQueue(chatId).length > 0,
+  run: async (user, plan) => {
+    const chat = seeChat(user, plan.chatId);
+    if (chat.deletedAt) throw new Error('its chat is in the trash');
+    if (running.has(chat.id) || restarting) throw new Error('its chat was busy');
+    const history = agentHistory(listMessages(user.id, chat.id)).map((m) => (m.role === 'assistant' && m.meta ? { ...m, meta: { model: m.meta.model } } : m));
+    const userMsg = appendMessage(user.id, chat.id, { role: 'user', text: planMessage(plan), meta: { planned: plan.id } });
+    await streamTurn({ user } as unknown as FastifyRequest, headlessReply(), chat, userMsg, history, { user });
+    const last = listMessages(user.id, chat.id).filter((m) => m.role === 'assistant').at(-1);
+    if (last?.meta?.error) throw new Error(last.meta.error);
+    return last?.text ?? '';
+  },
+};
 
 /** The model that sums up this chat, and whose memory says how long it may get: the chat's normal one. */
 async function normalModel(ownerId: string, chat: Chat): Promise<string> {

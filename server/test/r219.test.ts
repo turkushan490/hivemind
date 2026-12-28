@@ -24,7 +24,7 @@ describe('R219: migration of old rows', () => {
     const list = source.slice(source.indexOf('export const MIGRATIONS'), source.indexOf('];\n', source.indexOf('export const MIGRATIONS')));
     const all = [...list.matchAll(/`([\s\S]*?)`,/g)].map((m) => m[1]);
     const at = all.findIndex((m) => /ALTER TABLE error_log ADD COLUMN level/.test(m));
-    expect(at).toBe(all.length - 1);
+    expect(at).toBeGreaterThan(0);
     const d = new DatabaseSync(':memory:');
     for (const m of all.slice(0, at)) d.exec(m);
     const add = d.prepare('INSERT INTO error_log (source, message) VALUES (?, ?)');

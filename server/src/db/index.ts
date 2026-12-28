@@ -858,6 +858,38 @@ export const MIGRATIONS: string[] = [
     OR (message LIKE 'GPU watcher: moved %' AND message NOT LIKE '%fail%')
     OR message LIKE 'Speech to text was slow: %';
   `,
+  `
+  -- R294: what a chat planned for later (reminders, tasks, wake-ups, waits) and the messages for the owner's page.
+  -- next_at / last_run_at / created_at are milliseconds; hidden = made in an unlocked chat.
+  CREATE TABLE chat_plans (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    chat_id TEXT NOT NULL,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    next_at INTEGER,
+    time TEXT,
+    days TEXT NOT NULL DEFAULT '',
+    every_min INTEGER,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_run_at INTEGER,
+    last_result TEXT,
+    data TEXT,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000)
+  );
+  CREATE INDEX idx_chat_plans_due ON chat_plans(enabled, next_at);
+  CREATE TABLE chat_notices (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    chat_id TEXT NOT NULL,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    text TEXT NOT NULL,
+    seen INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_chat_notices_owner ON chat_notices(owner_id, seen, created_at);
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

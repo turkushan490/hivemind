@@ -12,7 +12,8 @@ import { describe, logError } from './errors.js';
 import { startScheduler } from './services/schedules.js';
 import { seedBuiltinSkills } from './services/skills.js';
 import { closeStaleRuns } from './events/runs.js';
-import { closeInterruptedTurns, stopAllTurns } from './api/chats.js';
+import { closeInterruptedTurns, planRunner, stopAllTurns } from './api/chats.js';
+import { tickPlans } from './services/chatPlans.js';
 import { stopAllHiveBotTurns } from './services/hivebotTurn.js';
 import { fileProgressStore } from './services/chatProgress.js';
 import { resumeStoppedRuns } from './api/runs.js';
@@ -122,7 +123,8 @@ const resumed = resumeStoppedRuns();
 if (resumed) console.log(`Went on with ${resumed} run${resumed === 1 ? '' : 's'} a restart had stopped`);
 
 // Scheduled workflows: every minute, the ones that are due run like POST /api/runs, as their owner (local time, TZ).
-startScheduler(runScheduled);
+// R294: and what chats planned (reminders, tasks).
+startScheduler(runScheduled, () => void tickPlans(planRunner));
 
 // Night work on Tower (H13): check every 15 minutes whether it is the quiet-hours window and the GPU is free.
 const { nightTick } = await import('./services/nightWork.js');

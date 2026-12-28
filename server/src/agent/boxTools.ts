@@ -1,18 +1,16 @@
 // R293: the tools in the tool box (toolBox.ts): facts from public services without a key, and work on the files of this
 // chat (sound, video, pictures, charts, zip). Only fixed public addresses, only files of this chat, everything with a limit.
-import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Chat } from '@hivemind/shared';
 import type { User } from '../api/auth.js';
-import { findChatFile, saveInChatFolder } from '../services/chatFolder.js';
-import { readOwnFile, safePath } from '../services/files.js';
+import { findChatFile } from '../services/chatFolder.js';
+import { readOwnFile } from '../services/files.js';
 import { isOutside, isTextPath, projectTree, readProjectText } from '../services/projects.js';
 import { createZip, readZip } from '../services/zip.js';
+import { boxTool as t, FFMPEG, fileKit, inTmp, type Json, N, num, PYTHON, run, S, SAFE_IN, str } from './boxKit.js';
 import type { AgentTool, ChatPicture } from './chatAgent.js';
 
-type Json = Record<string, any>;
 export interface BoxOpts {
   user: User;
   chat: Pick<Chat, 'id' | 'lock'>;
@@ -26,19 +24,6 @@ export interface BoxOpts {
   now?: () => Date;
 }
 
-const S = { type: 'string' } as const;
-const N = { type: 'number' } as const;
-const str = (v: unknown, what: string): string => {
-  const s = typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
-  if (!s) throw new Error(`Give ${what}`);
-  return s;
-};
-const num = (v: unknown, what: string): number => {
-  const s = String(v ?? '').trim();
-  const n = s ? Number(/^-?\d+,\d{1,2}$/.test(s) ? s.replace(',', '.') : s) : NaN;
-  if (!Number.isFinite(n)) throw new Error(`${what} must be a number`);
-  return n;
-};
 const round = (n: number, d = 4) => String(Number(n.toPrecision(Math.max(d, 1 + Math.floor(Math.log10(Math.abs(n) || 1)) + 3))));
 
 // ---- Units -----------------------------------------------------------------------------------------------------------
@@ -114,24 +99,6 @@ export function lineDiff(a: string, b: string): string[] {
 }
 
 // ---- Programs --------------------------------------------------------------------------------------------------------
-/** Runs a program without a shell. Its error text comes back in plain words. */
-function run(bin: string, args: string[], signal: AbortSignal, o: { input?: string; ms?: number } = {}): Promise<string> {
-  return new Promise((res, rej) => {
-    const c = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, signal: AbortSignal.any([signal, AbortSignal.timeout(o.ms ?? 180_000)]) });
-    let [out, err] = ['', ''];
-    c.stdout.on('data', (d: Buffer) => (out = (out + d.toString()).slice(-400_000)));
-    c.stderr.on('data', (d: Buffer) => (err = (err + d.toString()).slice(-4000)));
-    c.stdin.on('error', () => {});
-    c.stdin.end(o.input ?? '');
-    c.on('error', (e) => rej(new Error(signal.aborted ? 'Stopped' : (e as NodeJS.ErrnoException).code === 'ENOENT' ? `${bin} is not in this build` : e.name === 'AbortError' || e.name === 'TimeoutError' ? 'It took too long and was stopped: take a shorter piece' : e.message)));
-    c.on('close', (code) => (code === 0 ? res(out) : rej(new Error(err.trim().split('\n').slice(-3).join(' ').slice(0, 400) || `${bin} stopped with code ${code}`))));
-  });
-}
-const FFMPEG = () => process.env.FFMPEG_BIN || 'ffmpeg';
-const FFPROBE = () => process.env.FFPROBE_BIN || 'ffprobe';
-const MEDIA = /\.(mp4|m4v|mov|mkv|webm|avi|mp3|wav|flac|ogg|opus|m4a|aac|gif|png|jpe?g|webp)$/i;
-/** Never a playlist or a list of files: those could name other files on the disk. */
-const SAFE_IN = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mp3,wav,flac,ogg,aac,gif,png_pipe,jpeg_pipe,webp_pipe,image2'];
 /** "1:23.5" or 83.5 → seconds. */
 export const seconds = (v: unknown, what: string): number => {
   const p = String(v ?? '').trim().split(':').map(Number);
@@ -200,34 +167,7 @@ export function boxTools(o: BoxOpts): AgentTool[] {
     return hit;
   };
   const where = (p: Json) => [p.name, p.admin1, p.country].filter(Boolean).join(', ');
-  const file = (v: unknown, kinds = MEDIA) => {
-    const f = findChatFile(o.chat.id, str(v, 'the file of this chat'));
-    if (!kinds.test(f.name)) throw new Error(`${f.name} is not the right kind of file for this`);
-    return { ...f, full: safePath(f.path) };
-  };
-  const link = (rel: string) => `/api/files/raw?path=${q(rel).replace(/\(/g, '%28').replace(/\)/g, '%29')}`;
-  const save = (name: string, data: Buffer) => {
-    const rel = saveInChatFolder(o.user.id, o.chat, name, data, { sub: 'made' });
-    const file = rel.split('/').pop()!;
-    return { rel, said: `Made ${file} (${Math.max(1, Math.round(data.length / 1024))} KB) in Chat files: [${file}](${link(rel)})`, link: link(rel) };
-  };
-  const inTmp = async <T>(work: (dir: string) => Promise<T>): Promise<T> => {
-    const dir = mkdtempSync(join(tmpdir(), 'hm-box-'));
-    try {
-      return await work(dir);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  };
-  const probe = async (path: string, signal: AbortSignal) => JSON.parse(await run(FFPROBE(), ['-v', 'error', ...SAFE_IN, '-show_format', '-show_streams', '-of', 'json', path], signal, { ms: 20_000 }).catch((e: Error) => {
-      throw /not in this build|Stopped|too long/.test(e.message) ? e : new Error('This is no video, sound or picture file that can be read (damaged, or something else under that name)');
-    })) as { format: Json; streams: Json[] };
-  const picture = (v: unknown): Buffer => {
-    const n = Number(v);
-    const p = Number.isInteger(n) ? o.chatPictures.find((x) => x.n === n) : undefined;
-    return readOwnFile(o.user, p ? p.path : file(v, /\.(png|jpe?g|webp|gif)$/i).path, { run: true });
-  };
-  const t = (name: string, brief: string, description: string, properties: Json, required: string[], label: (a: Json) => string, go: AgentTool['run']): AgentTool => ({ later: true, brief, def: { type: 'function', function: { name, description, parameters: { type: 'object', properties, required } } }, label, run: go });
+  const { file, save, probe, picture } = fileKit(o);
 
   const tools: AgentTool[] = [
     t('weather', 'weather now and the coming days', 'The weather in a place, now and per day (up to 14 days ahead).', { place: { type: 'string', description: 'City, or "city, country"' }, days: N }, ['place'], (a) => `Weather in ${a.place ?? ''}`, async (a, signal) => {
@@ -416,7 +356,7 @@ export function boxTools(o: BoxOpts): AgentTool[] {
       if (kind === 'pie' && (series.length > 1 || series[0].values.some((v: number) => v < 0))) throw new Error('A pie has one series without negative numbers: use "bar"');
       return inTmp(async (dir) => {
         const out = join(dir, 'c.png');
-        await run(process.env.PYTHON_BIN || 'python3', ['-c', CHART], signal, { ms: 60_000, input: JSON.stringify({ kind, title: String(a.title ?? '').slice(0, 120), unit: String(a.unit ?? '').slice(0, 40), labels, series, out }) });
+        await run(PYTHON(),['-c', CHART], signal, { ms: 60_000, input: JSON.stringify({ kind, title: String(a.title ?? '').slice(0, 120), unit: String(a.unit ?? '').slice(0, 40), labels, series, out }) });
         const s = save(`${String(a.title || 'chart').replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 50)}.png`, readFileSync(out));
         return { text: `${s.said}. The user sees the chart in the chat.`, link: s.link, shots: [s.rel] };
       });

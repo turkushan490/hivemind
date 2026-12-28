@@ -54,6 +54,8 @@ export function listChatFolder(chatId: string): ChatFolderEntry[] {
       const full = join(dir, name);
       const st = statSync(full);
       if (st.isDirectory()) walk(full);
+      // R292: the steps of a 3D model belong to its card, they are no file to open.
+      else if (name.endsWith('.build.gz')) continue;
       else out.push({ path: relative(filesDir, full).split(sep).join('/'), name, size: st.size, modified: st.mtime.toISOString(), picture: PICTURE.test(name) });
     }
   };

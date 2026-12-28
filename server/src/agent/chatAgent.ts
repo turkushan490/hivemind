@@ -3895,7 +3895,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         else if (ev.type === 'status') yield { ...ev, text: `${tag}: ${ev.text}` };
         else if (ev.type === 'watch') yield { ...ev, note: `${tag}: ${ev.note}` };
         else if (ev.type === 'error') yield { type: 'watch', level: 'warn', note: `${tag} failed: ${ev.message}` };
-        else if (ev.type === 'image' || ev.type === 'artifact' || ev.type === 'verify' || ev.type === 'skill' || ev.type === 'model3d' || ev.type === 'references' || ev.type === 'gallery' || ev.type === 'workflow') yield ev;
+        else if (ev.type === 'image' || ev.type === 'artifact' || ev.type === 'verify' || ev.type === 'skill' || ev.type === 'model3d' || ev.type === 'build3d' || ev.type === 'references' || ev.type === 'gallery' || ev.type === 'workflow') yield ev;
       }
       yield* jobLive.flush();
       answer = jobTasks.map((t, i) => `**Job ${i + 1} — ${t}**\n${stripToolNote(results[i]).trim() || '(no summary)'}`).join('\n\n');
@@ -6019,7 +6019,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             return said;
           }
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), ...(see3d && { lookAt: see3d }), request: () => workText, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), onBuild: (e) => void bgEvents.push(e), ...(see3d && { lookAt: see3d }), request: () => workText, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }) });
       if (!tools.length) tools = [...extraTools()];
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       // R211: it can look at its own model from every side and close up; code makes it do so before it says done.

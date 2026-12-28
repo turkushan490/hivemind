@@ -448,6 +448,8 @@ export type ChatEvent = (
   | { type: 'gpu'; level: 'gone' | 'hot'; card: string; since?: number; temp?: number; why?: string }
   /** R157: a 3D model made with make_3d_model: the card with its preview, size, parts and downloads. */
   | { type: 'model3d'; model: import('./model3d.js').Model3dCard }
+  /** R292: Blender works on a model right now: the page follows the steps at /api/chats/:id/build3d/:build. */
+  | { type: 'build3d'; id: string; chat: string; name: string; state: 'running' | 'done' | 'failed'; error?: string }
   | PictureVerdictEvent
   | { type: 'timing'; timing: TurnTiming }
   | { type: 'done'; message: ChatTurnMessage }

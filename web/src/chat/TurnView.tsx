@@ -12,6 +12,7 @@ import { TimingSummary, useNow } from './Timing';
 import { LinkText } from '../components/LinkText';
 import { GpuTurnCard, PlaceTag } from './GpuAlert';
 import { isLegacyGpuLine, turnGpu } from './gpuNotice';
+import { Build3dLive } from './Build3dLive';
 import { Model3dCard } from './Model3dCard';
 import { VaultCard } from './VaultCard';
 import { turnModels } from './model3d';
@@ -405,6 +406,8 @@ export function TurnView({
           </div>
         ))}
       {/* What the agent told the user while working: its plan first, then a line as each part starts or finishes. */}
+      {/* R292: Blender at work, step by step. */}
+      {live && own && <Build3dLive events={events} />}
       {s.says.length > 0 && (
         <div className="space-y-0.5 border-l-2 border-indigo-500/40 pl-2 text-sm text-slate-200">
           {s.says.map((t, i) => (

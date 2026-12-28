@@ -21,6 +21,7 @@ import { safePath } from '../services/files.js';
 import { BLENDER_FORMATS, blenderAvailable, blenderExample, blenderExamples, blenderGuide, blenderHint, FILE3D, model3dAvailable, runBlender, type BlenderResult, type ShownPart } from '../services/blender.js';
 import { compareOutline, cutOut, maskFromHex, OUTLINE_SIDES, outlineReport, profileLine, type OutlineResult, type OutlineSide } from '../services/outline3d.js';
 import { runSculta, scriptHint, scultaBin, type ScultaPart } from '../services/model3d.js';
+import { buildLive, howMade } from '../services/build3d.js';
 import { SCRIPT_UNIT_MM, stlBounds, stlToMm } from '../services/stlUnits.js';
 import { BLOCKS_GUIDE, BLOCKS_OFFER, blocksJson, blocksPathOf, blocksToScript, consumedHelpers, hasBlocks, prefixHelpers, SCULTA_SHORT, type Blocks } from './blocks3d.js';
 import type { AgentTool } from './chatAgent.js';
@@ -524,6 +525,8 @@ export function forgotten(script: string, want: string): string[] {
 export interface Model3dToolOpts {
   /** R229: what it is doing now, for the live line (building and looking take a minute together). */
   onStatus?: (text: string) => void;
+  /** R292: a build began or ended, for the live view in the chat. */
+  onBuild?: (e: Extract<ChatEvent, { type: 'build3d' }>) => void;
   /** R217: the user said to go on until it is right: no limit on looks, rounds, tries or time in here. */
   keep?: boolean;
   user: { id: string };
@@ -929,7 +932,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const refs = !figure ? [] : known.length ? known.slice(0, 4) : o.photo && pictureSide !== 'angle' ? [{ side: pictureSide as OutlineSide, ...o.photo }] : [];
       const views = figure && (o.lookAt || refs.length) ? [...new Set([...refs.map((x) => x.side as string), ...(refs.length ? [] : ['front']), 'angle'])] : undefined;
       const run = (x: string): Promise<BlenderResult> =>
-        (o.onStatus?.(`Building the 3D model in ${blender ? 'Blender' : 'Sculta'} and drawing its pictures…`), blender) ? runBlender({ script: x, formats, signal, ...(fit && { fit }), ...(views && { views }), ...(refs.length && { refs }), ...(opened.files.length && { files: opened.files }), ...(/\bearlier\s*\(/.test(x) && earlierOf(o.chat.id, slug)) }) : runSculta({ script: x, formats, signal });
+        (o.onStatus?.(`Building the 3D model in ${blender ? 'Blender' : 'Sculta'} and drawing its pictures…`), blender) ? buildLive(o.chat.id, slug, x, o.onBuild, (onSteps) => runBlender({ script: x, formats, signal, onSteps, ...(fit && { fit }), ...(views && { views }), ...(refs.length && { refs }), ...(opened.files.length && { files: opened.files }), ...(/\bearlier\s*\(/.test(x) && earlierOf(o.chat.id, slug)) })) : runSculta({ script: x, formats, signal });
       // R199: the found references (or a photo from an angle) are what a figure is compared with; their details are listed
       // once, before the first build, so nothing is built from the name alone.
       const found = figure && !refs.length && !(opened.files.length && !keptScript && !before.length) ? (o.photo ? { subject: '', pics: [{ n: 1, ...o.photo }] } : o.references?.(a.references)) : undefined;
@@ -1196,6 +1199,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         else stepNote = `There is no STEP file: ${blocks ? 'it could not be made' : 'only a model made from parts (blocks) can have one'}. Say so.`;
       }
       const preview = r.preview ? save(`${slug}-preview.png`, r.preview) : undefined;
+      const how = howMade(r);
+      const build = how ? { path: save(`${slug}.build.gz`, how.data), steps: how.steps } : undefined;
       const scriptPath = save(`${slug}.${blender ? 'py' : 'sculta'}`, script);
       // R160: the blocks next to the script, so a later change edits one number.
       if (blocks) save(`${slug}.blocks.json`, blocksJson(blocks));
@@ -1336,6 +1341,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const card: Model3dCard = {
         name: slug,
         version,
+        ...(build && { build }),
         unit: r.unit,
         size: r.size,
         parts: r.parts.map((p) => ({

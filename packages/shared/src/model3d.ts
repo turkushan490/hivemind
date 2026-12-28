@@ -33,6 +33,8 @@ export interface Model3dCard {
   warnings?: string[];
   /** R209: the Blender file has a skeleton with this many bones (absent: none). */
   bones?: number;
+  /** R292: how it was made, step by step (a .build.gz in its folder), for "How it was made". */
+  build?: { path: string; steps: number };
   /** What a vision model said about the preview (absent: nobody looked). */
   looked?: string;
   /** R158: the overall sizes the user asked for against the real bounding box, in mm (absent: no size was asked). */

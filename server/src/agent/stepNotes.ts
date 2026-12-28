@@ -189,7 +189,7 @@ export class StepNotes {
       ? // The lists only when there is no sentence to give back.
         this.steps.flatMap((s) => (anyProse ? s.prose : s.listed))
       : // Said right before the last tool call (saving, copying): that can be the answer, unless a longer one follows.
-        (this.steps.at(-1)?.prose ?? []).filter((p) => last.length < p.length * 2);
+        (this.steps.at(-1)?.prose ?? []).filter((p) => last.length < p.length * 2 && !oneLine(last).includes(oneLine(p)));
     if (!back.length) return answer;
     return [answer.slice(0, cut).trim(), ...back, last].filter(Boolean).join('\n\n');
   }

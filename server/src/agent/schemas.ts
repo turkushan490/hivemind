@@ -18,6 +18,8 @@ export const PLAN_SCHEMA = object(
     web: yes,
     exact: yes,
     items: list,
+    // R288: the texts (an email, a letter) that must stand in the answer itself.
+    texts: list,
     unclear: text,
     intents: { type: 'array', items: oneOf(...INTENT_NAMES) },
     level: oneOf('easy', 'normal', 'hard'),

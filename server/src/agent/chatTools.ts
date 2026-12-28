@@ -2,10 +2,11 @@
 // workflows, and hand the user links. Everything goes through the same project/file services the Projects page uses,
 // so the agent can never reach outside the owner's own projects.
 import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
 import type { ChatEvent, Chat } from '@hivemind/shared';
 import { db } from '../db/index.js';
 import type { User } from '../api/auth.js';
-import { readOwnFile, writeUnique } from '../services/files.js';
+import { readOwnFile, safePath, writeUnique } from '../services/files.js';
 import { webBrowserSettings } from '../services/webBrowser.js';
 import { browserTools } from './browserTools.js';
 import { vaultTools } from './vaultTools.js';
@@ -13,6 +14,7 @@ import { ownChatReadTools } from './crossChatTools.js';
 import { workflowTools } from './workflowTools.js';
 import { createProject, findProject, listProjects, projectTree, readProjectFile, readProjectText, recordChanges, siteUrl, writeProjectFile } from '../services/projects.js';
 import type { AgentTool, ChatPicture, WorkflowDesign } from './chatAgent.js';
+import { madeBefore, sameText } from './answerText.js';
 import { closestLines, OldTextMissing } from './closestLines.js';
 import { linesAbout, type ProjectNow } from './projectNow.js';
 import { redactSecrets } from '../services/vault.js';
@@ -78,6 +80,8 @@ export function chatTools(o: {
   // R65: the tools act through this chat: an unlocked chat sees and makes hidden projects, a locked one never sees them.
   const user = { ...o.user, space: chat.lock === 'unlocked' ? ('unlocked' as const) : ('locked' as const) };
   let siteLooks = 0;
+  // R288: the files make_chat_file made this turn: the same one again gives its link, not a second file.
+  const chatMade: { name: string; content: string; rel: string }[] = [];
   // Projects made in this turn are in scope too.
   const made = new Set<string>();
   const inScope = (p: { id: string; name: string }) => !o.scope || made.has(p.id) || projectInScope(p, o.scope);
@@ -449,17 +453,25 @@ export function chatTools(o: {
       ),
       label: (a) => `Making ${String(a.name ?? 'a file')}`,
       run: async (a) => {
-        const { saveInChatFolder } = await import('../services/chatFolder.js');
+        const { chatFileName, listChatFolder, saveInChatFolder } = await import('../services/chatFolder.js');
         const name = str(a.name, 'the file name (with its extension)');
         let content = typeof a.content === 'string' ? a.content : String(a.content ?? '');
         if (!content.trim()) throw new Error('The file content is empty');
         if (content.length > 500_000) throw new Error('Too big for one chat file (max 500 KB of text)');
         // Windows scripts need CRLF line ends (cmd reads a .bat with LF ends badly).
         if (/\.(bat|cmd)$/i.test(name)) content = content.replace(/\r?\n/g, '\r\n');
-        const rel = saveInChatFolder(o.user.id, chat, name, content, { sub: 'made' });
-        // () too: they end a Markdown link ("notes (2).md").
-        const link = `/api/files/raw?path=${encodeURIComponent(rel).replace(/\(/g, '%28').replace(/\)/g, '%29')}`;
+        const before = madeBefore(chatMade, name, content);
+        const old = before?.file.rel ?? sameFileOnDisk(listChatFolder(chat.id), chatFileName(name), content);
+        const rel = old ?? saveInChatFolder(o.user.id, chat, name, content, { sub: 'made' });
+        const link = chatFileLink(rel);
         const file = rel.split('/').pop();
+        if (before?.how === 'newer') {
+          writeFileSync(safePath(rel), content);
+          before.file.content = content;
+          return { text: `Put the new text in ${file}, the file you made before (still one file). Link: [${file}](${link})`, link };
+        }
+        if (old) return { text: `${file} is already there with exactly this content: nothing was made again. Its link: [${file}](${link}). Do not make it again, also not under another name: go on with what is still open, or write the answer.`, link, again: true };
+        chatMade.push({ name, content, rel });
         return { text: `Made ${file} in this chat (Chat files). The user sees it under your answer with a Download button. If you also link it, write exactly: [${file}](${link})`, link };
       },
     },
@@ -559,14 +571,42 @@ export function chatTools(o: {
     {
       def: fn(
         'file_link',
-        'Get a link the user can click to open or download a file of a project (use it to give the user their files; no path = the project start page).',
-        { project: PROJECT, path: { type: 'string' } },
-        ['project'],
+        'Get a link the user can click to open or download a file: of a project (project + path; no path = the project start page), or of this chat (only path = its name, e.g. notes.txt).',
+        { project: { type: 'string', description: 'Project name or id. Leave it out for a file of this chat' }, path: { type: 'string', description: 'The file, e.g. index.html' } },
+        [],
       ),
       label: (a) => `Link to ${String(a.path || a.project || '')}`,
       run: async (a) => {
-        const p = project(a.project);
         const path = typeof a.path === 'string' ? a.path.trim() : '';
+        const named = typeof a.project === 'string' ? a.project.trim() : '';
+        // R288: "Link to made/email.txt" with project "chats" was refused 4 times: a file of this chat has a link too.
+        const { findChatFile } = await import('../services/chatFolder.js');
+        const chatFile = () => {
+          for (const ref of [path || named, (path || named).split(/[\\/]/).pop()!])
+            try {
+              return findChatFile(chat.id, ref);
+            } catch {
+              /* not that one */
+            }
+          return undefined;
+        };
+        const give = (f: { name: string; path: string }) => ({ text: `Link to the chat file: write exactly [${f.name}](${chatFileLink(f.path)})`, link: chatFileLink(f.path) });
+        const ofChat = !named || /^\/?(?:chats?|files|made)(?:\/|$)/i.test(named) || /^\/?(?:chats|made)\//i.test(path) || named === chat.id;
+        const mine = ofChat ? chatFile() : undefined;
+        if (mine) return give(mine);
+        let p: ReturnType<typeof project>;
+        try {
+          p = project(a.project);
+        } catch (e) {
+          const f = path ? chatFile() : undefined;
+          if (f) return give(f);
+          if (ofChat) findChatFile(chat.id, path || named); // says which files there are
+          throw e;
+        }
+        if (path && !projectTree(p).some((f) => f.path === path.replace(/^\.?\/+/, ''))) {
+          const f = chatFile();
+          if (f) return give(f);
+        }
         const link = siteUrl(p.id, path);
         return { text: `Link: ${link}`, link };
       },
@@ -716,6 +756,21 @@ export function chatTools(o: {
   // R184: "read that to me": the page reads the last answer (this chat's own messages) or a given text aloud.
   tools.push(...readAloudTools({ lastAnswer: () => listMessages(o.user.id, chat.id).filter((m) => m.role === 'assistant').pop()?.text }));
   return tools;
+}
+
+/** The download link of a chat file; () too: they end a Markdown link ("notes (2).md"). */
+const chatFileLink = (rel: string) => `/api/files/raw?path=${encodeURIComponent(rel).replace(/\(/g, '%28').replace(/\)/g, '%29')}`;
+
+/** A file this chat made before with this name ("x (2).txt" counts) and exactly this content. */
+function sameFileOnDisk(files: { path: string; name: string }[], name: string, content: string): string | undefined {
+  return files.find((f) => {
+    if (!f.path.includes('/made/') || f.name.replace(/ \(\d+\)(?=\.[^.]*$|$)/, '') !== name) return false;
+    try {
+      return sameText(readFileSync(safePath(f.path), 'utf8'), content);
+    } catch {
+      return false;
+    }
+  })?.path;
 }
 
 /** The chat files a copy_chat_file call names: "files" (a list), or the older "file" (one name, "a, b" or "all"). */

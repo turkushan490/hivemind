@@ -159,6 +159,58 @@ export const calculateTool = (): AgentTool => ({
   },
 });
 
+// ---- "3 months ago" ---------------------------------------------------------------------------------------------------
+
+const AMOUNTS: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, een: 1, één: 1, twee: 2, drie: 3, vier: 4, vijf: 5, zes: 6, zeven: 7, acht: 8, negen: 9, tien: 10, elf: 11, twaalf: 12 };
+const AGO_CORE = `(?<![\\p{L}\\p{N}.,])(\\d{1,3}|${Object.keys(AMOUNTS).join('|')})[^\\S\\n]{1,3}(hour|day|week|month|year|uur|dag|dagen|weken|maand|maanden|jaar|jaren)s?[^\\S\\n]{1,3}(?:ago|geleden)(?!\\p{L})`;
+const WORKED = '(?:[^\\S\\n]?\\((?:about|ongeveer) [^()\\n]{4,30}\\))?';
+/** "~", "about", "over" in front of it: all "about". */
+const NEARLY = "(?:(?:~|≈|±)[^\\S\\n]?|(?<!\\p{L})(?:about|around|approximately|roughly|over|more than|almost|nearly|ongeveer|circa|ruim|bijna|zo'n|meer dan)[^\\S\\n]{1,3}){0,2}";
+
+/** The day, or the month and year, some time before a date: exact enough for what was said. */
+function agoDate(amount: string, unit: string, from: Date, dutch: boolean): string {
+  const n = AMOUNTS[amount.toLowerCase()] ?? Number(amount);
+  const u = unit.toLowerCase();
+  const about = dutch ? 'ongeveer' : 'about';
+  const say = (d: Date, o: Intl.DateTimeFormatOptions) => `${about} ${d.toLocaleDateString(dutch ? 'nl-NL' : 'en-GB', { ...o, timeZone: 'UTC' })}`;
+  if (/^(?:year|jaar|jaren)$/.test(u)) return `${about} ${from.getUTCFullYear() - n}`;
+  // From the middle of the month: 31 December minus 3 months is September, not 1 October.
+  if (/^(?:month|maand|maanden)$/.test(u)) return say(new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() - n, 15)), { month: 'long', year: 'numeric' });
+  const days = /^(?:hour|uur)$/.test(u) ? n / 24 : /^we/.test(u) ? n * 7 : n;
+  const d = new Date(from.getTime() - days * 86_400_000);
+  return say(d, days < 14 ? { day: 'numeric', month: 'long', year: 'numeric' } : { month: 'long', year: 'numeric' });
+}
+
+const PAGE_DATE = /\b(?:published|posted|updated|modified|written|gepubliceerd|geplaatst|bijgewerkt)\b(?: on| op)?[\s:–-]{1,4}(\d{4}-\d{2}-\d{2}|\d{1,2} \p{L}{3,9}\.? \d{4}|\p{L}{3,9}\.? \d{1,2},? \d{4})/iu;
+/** The date a page gives itself at its top ("Published 12 May 2026"): its "3 months ago" counts from there. */
+export function pageDate(text: string, now = new Date()): Date | undefined {
+  const m = PAGE_DATE.exec(text.slice(0, 3000));
+  const t = m ? Date.parse(/^\d{4}/.test(m[1]) ? m[1] : `${m[1].replace('.', '').replace(/\bmaart\b/i, 'March').replace(/\bmei\b/i, 'May').replace(/\bokt/i, 'Oct').replace(/(\p{L})\p{L}*/u, (w) => w.slice(0, 3))} UTC`) : NaN;
+  return t > 0 && t <= now.getTime() ? new Date(t) : undefined;
+}
+
+/** What a page says, with the date worked out behind every "3 months ago": a small model copies it as it stands. */
+export function withDates(text: string, now = new Date()): string {
+  const from = pageDate(text, now) ?? now;
+  return text.replace(new RegExp(`${AGO_CORE}(?![^\\S\\n]?\\((?:about|ongeveer) )`, 'giu'), (m, n: string, u: string) => `${m} (${agoDate(n, u, from, false)})`);
+}
+
+/** A tool's result with its relative dates worked out; every page counts from its own date. */
+export function datedResult<T extends { text: string; pages?: { url: string; title: string; text: string }[] }>(r: T, now = new Date()): T {
+  const pages = r.pages?.map((p) => ({ ...p, text: withDates(p.text, now) }));
+  const text = r.pages?.length === 1
+    ? withDates(r.text, pageDate(r.pages[0].text, now) ?? now)
+    : r.text.split(/^(?=\s{0,3}(?:#{1,2}|\d{1,2}\.) )/m).map((part) => withDates(part, now)).join('');
+  return { ...r, text, ...(pages && { pages }) };
+}
+
+/** A cell without "~3 months ago": the month and year it means, marked "about". `from` = the date it counts from. */
+export const undoAgo = (cell: string, from: Date, dutch: boolean): string =>
+  cell.replace(new RegExp(`${NEARLY}${AGO_CORE}${WORKED}`, 'giu'), (m, n: string, u: string) => {
+    const known = /\((?:about|ongeveer) ([^()]+)\)$/.exec(m)?.[1];
+    return known && !dutch ? `about ${known}` : agoDate(n, u, from, dutch);
+  });
+
 // R240: does a page really say it? See factCheck.ts.
 export { FACT_CHECK_SYSTEM, unbackedFacts } from './factCheck.js';
 

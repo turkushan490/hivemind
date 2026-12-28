@@ -72,8 +72,9 @@ import { chatFileRefs, fileReadTools } from './fileReadTools.js';
 import { outsideMeasures, estimates, makeSheet, objectName, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
 import { otherLanguages, passagesFor, wikiWithSizes } from './searchRead.js';
 import { dayFaults } from './dayCheck.js';
-import { asksFresh, calculateTool, dropLinks, listedIn, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
-import { badRows, itemsCovered, markRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
+import { asksFresh, calculateTool, datedResult, dropLinks, listedIn, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
+import { badRows, claimsAsTable, datesInRows, foundMessage, itemsCovered, lookAgain, markRows, openRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
+import { joinTexts, seam, textsAsked, withTexts, type MadeFile } from './answerText.js';
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
 import { aboutPage, checkFacts, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
 import { asks3d, correctFailClaim, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
@@ -487,7 +488,7 @@ export interface AgentTool {
   def: ToolDef;
   /** What the user sees while it runs ("Writing index.html"). */
   label(args: Record<string, unknown>): string;
-  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact; /** A card for the answer (R127: a drafted skill). */ event?: ChatEvent; /** R157: it did not work (the chip shows ✕), yet the text is what the model needs to go on (e.g. a script's error line). */ failed?: boolean; /** R175: screenshots (file paths) shown in the tool row. */ shots?: string[]; /** R278: the whole texts of the pages it read; kept by code to check the answer, never sent to the model. */ pages?: KeptPage[] }>;
+  run(args: Record<string, unknown>, signal: AbortSignal): Promise<{ text: string; link?: string; artifact?: ChatArtifact; /** A card for the answer (R127: a drafted skill). */ event?: ChatEvent; /** R157: it did not work (the chip shows ✕), yet the text is what the model needs to go on (e.g. a script's error line). */ failed?: boolean; /** R175: screenshots (file paths) shown in the tool row. */ shots?: string[]; /** R278: the whole texts of the pages it read; kept by code to check the answer, never sent to the model. */ pages?: KeptPage[]; /** R288: nothing new was made: it was there already. */ again?: boolean }>;
 }
 
 // ---- Planning --------------------------------------------------------------------------------------
@@ -527,6 +528,8 @@ export interface Plan {
   exact?: boolean;
   /** R237: the same thing is wanted for each of these. */
   items?: string[];
+  /** R288: texts the user wants written (an email, a letter), not as a file: they stand in the answer itself. */
+  texts?: string[];
   why: string;
 }
 
@@ -582,8 +585,9 @@ export function intentNote(intents: Intent[] | undefined): string {
 /** Today's date in words. */
 export const todayNote = (now = new Date()) =>
   `Today is ${now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}. You learned your facts long before that: "newest", "now", "this year" mean today, and there are newer versions, prices and people than you know. In a search never fill in a version number or a year from memory.`;
-export function workNote(plan: Pick<Plan, 'exact' | 'items' | 'intents'>): string {
+export function workNote(plan: Pick<Plan, 'exact' | 'items' | 'intents' | 'texts'>): string {
   const lines: string[] = [];
+  if (plan.texts?.length) lines.push(`The user wants a text written (${plan.texts.join('; ').slice(0, 300)}): write the whole text itself in your answer, ready to copy. Not only a link to a file with it.`);
   if (plan.exact) lines.push('Something must be worked out or counted: use the calculate tool for every sum, every count and every number of days between dates, then answer with its results.');
   if (plan.intents?.includes('search'))
     lines.push('Your memory is old: names, numbers, dates, versions and links come only from what your tools show this turn. When the question itself is wrong (something that never happened), say so. What you can not find: say "not found", never guess. Copy links exactly from the results. When the message asks several things, look each fact up as if it were the only question: its own search_web for only that, then fetch_page (with "find") on the page about exactly that, before you write. Never two things in one search.');
@@ -1098,7 +1102,7 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
 }
 
 export const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
-{"why":"short reason","web":false,"exact":false,"items":[],"unclear":"","intents":["answer"],"level":"easy|normal|hard","action":"answer|images|show|ask","count":1,"skills":true,"write":false,"past":false,"tasks":[],"files":[],"steps":[],"question":"","buttons":[]}
+{"why":"short reason","web":false,"exact":false,"items":[],"texts":[],"unclear":"","intents":["answer"],"level":"easy|normal|hard","action":"answer|images|show|ask","count":1,"skills":true,"write":false,"past":false,"tasks":[],"files":[],"steps":[],"question":"","buttons":[]}
 - why: first, in at most 12 words: what the user wants and why that needs this plan. Every other field follows from it.
 - intents: what the user REALLY wants, read like a person would; several can apply. "answer" (explain, tell, chat), "picture" (one picture), "pictures" (a series, sprites, assets), "project" (a project, website, app or game to build), "search" (look something up, fresh facts), "code" (change existing code or files), "question" (the user wants to be asked / offered a choice), "list" (a list of what exists: projects, models, LoRAs, pictures made), "memory" (remember / "from now on we call X Y"). Never "project" unless they ask to build or keep something; a question about a game is "answer", not "project"; "list the models and what we made" is "list", never "project" or "pictures".
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
@@ -1107,6 +1111,7 @@ export const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with
 - web: true when a right answer needs facts you could have wrong: anything that changes or is recent (versions, releases, prices, news, records, who holds a post), numbers and dates about real places, people, products or companies, who won or made something, or when the user asks for sources or links. false for general knowledge that never changes (how a loop works, what a LoRA is), chat, writing, code, and questions about this chat or their own files.
 - exact: true when the answer needs a sum, a count (also letters in a word), a percentage, a date difference or a logic puzzle.
 - items: when the SAME thing must be looked up or done for several named things ("for each of these 15 countries"): those things, one string each, all of them. "The price of a kettle, a toaster, a blender and a mixer" → ["kettle","toaster","blender","mixer"]. Else [].
+- texts: every text the user wants written to use (an email, a message, a letter, an invitation), a few words each: ["email to the neighbour"]. Not one they ask for as a file, not an answer, a list, code or a picture prompt. Else [].
 - action "images": the user wants pictures MADE now (make/generate/create/draw an image/picture/photo). count = how many pictures (1-20, exactly the number the user asked for; "5 different positions" = 5).
 - action "show": the user wants to SEE pictures that were ALREADY made in this chat ("give me the images u made that are good till now", "which one is the best", "send me the good ones"): nothing new is made. Only when pictures were made earlier in this chat.
 - action "ask": ONLY when the request cannot be done at all without an answer from the user AND neither the conversation nor the saved memory (when shown) already says it. Read the conversation: "the images you made", "that project", "all three" refer to earlier turns — never ask about those. If a picture is attached, the picture IS the description. The assistant has tools (make projects, write files, copy chat pictures, make workflows), so "make a project/website/workflow" is "answer", not "ask". When the user tells the assistant to check, find out, look up, test, fix or decide something ITSELF (e.g. "check the pictures yourself", "tell me which are wrong"), it is "answer": the assistant has tools to look at pictures and files — never ask the user for what it was told to find out (unless the request itself is unclear, see "unclear"). When in doubt: "answer". If the assistant's last message was a question, the new message is the user's answer: act on it ("answer"), never ask again.
@@ -1222,7 +1227,8 @@ export function parsePlan(raw: string, fallback: Plan): Plan {
     // The planner's reading, plus what the words clearly say (a small planner misses "search" or a picture series).
     const intents = [...new Set([...(said.length ? said : []), ...(fallback.intents ?? []).filter((x) => x !== 'answer' || !said.length)])];
     // R235: facts that change or that a model gets wrong are looked up, never written from memory.
-    const more = j as { web?: unknown; exact?: unknown; items?: unknown };
+    const more = j as { web?: unknown; exact?: unknown; items?: unknown; texts?: unknown };
+    const texts = Array.isArray(more.texts) ? more.texts.map(buttonText).map((x) => x.trim().slice(0, 120)).filter(Boolean).slice(0, 5) : [];
     if (more.web === true && action === 'answer' && !promptOnly && !model3d && j.write !== true && !intents.some((i) => i === 'search' || i === 'memory' || i === 'project' || i === 'code')) intents.push('search');
     const items = Array.isArray(more.items) ? [...new Set(more.items.map(buttonText).map((x) => x.trim().slice(0, 200)).filter(Boolean))].slice(0, 30) : [];
     // R177: "first check what picture models we have, then make a castle" is more than pictures: the picture-only turn
@@ -1255,6 +1261,7 @@ export function parsePlan(raw: string, fallback: Plan): Plan {
       ...((j as { past?: unknown }).past === true && { past: true }),
       ...(more.exact === true && { exact: true }),
       ...(items.length > 1 && { items }),
+      ...(texts.length && { texts }),
       why: typeof j.why === 'string' && j.why.trim() ? j.why.trim().slice(0, 200) : 'planned by the desk model',
     };
   } catch {
@@ -3483,6 +3490,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     if (plan.intents?.includes('search') && !plan.items?.length && /\b(?:each|every|all|these|elk|elke|ieder|iedere|alle|deze)\b/i.test(workText)) {
       const items = listedIn(workText);
       if (items.length >= LOOKUP_MIN) plan = { ...plan, items };
+    }
+    // R288: an email that was asked for stands in the answer (the planner forgets it, or was too slow).
+    {
+      const { texts, ...rest } = plan;
+      const wanted = texts?.length ? texts : textsAsked(workText);
+      plan = wanted.length && plan.action === 'answer' && !input.job && !plan.intents?.some((i) => i === 'code' || i === 'project') ? { ...rest, texts: wanted } : rest;
     }
     // R177: a saved fact matches the message: the agent reads it first (it still has ask_user when the memory does not
     // settle it). Asking the user what they already told the memory is the one question never to ask.
@@ -6485,6 +6498,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const writes = new Map<string, number>();
       // Every project path a tool really wrote this turn: a final answer that claims other files is told to fix that.
       const written = new Set<string>();
+      // R288: a chat file is a written file too: "I made notes.md" was called untrue, and it made notes.md again.
+      const writtenAll = () => new Set([...written, ...madeFiles.map((f) => f.name.toLowerCase())]);
       let checkNudges = 0;
       // A website changed after its last browser test, or the last test found problems: it may not finish like that.
       let siteDirty = false;
@@ -6516,6 +6531,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let fullest = '';
       let fullestN = 0;
       let rowRounds = 0;
+      // R288: only these rows may change ("not found" that code found after all); it looks once.
+      let rowsOnly: string[] | undefined;
+      let rowLooks = 0;
+      // R288: the last step was cut off: what comes now goes on from there.
+      let resumed = false;
+      // R288: the files make_chat_file made this turn, and how often it asked for one that was already there.
+      const madeFiles: MadeFile[] = [];
+      let refiled = 0;
       let freshTries = 0;
       const rowsMatter = () => !coding && !plan.write && !input.job && didLookUp();
       const freeNumbers = () => `${workText}\n${sumSaid}`;
@@ -7208,9 +7231,23 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'redo', note: 'it said it made files without using a tool — doing it for real now' };
           continue;
         }
+        // R288 — SAID TWICE: what an earlier step wrote stays in the answer, and the last step wrote it again (the list of
+        // files, or the last lines before a cut-off). What stands in the later text goes out of the earlier one.
+        if (!signal.aborted && !looped && !calls.size && stepText.trim() && answer.length > stepText.length && answer.endsWith(stepText) && (resumed || !cutOff)) {
+          const before = answer.slice(0, answer.length - stepText.length);
+          const whole = resumed ? seam(before, stepText) : joinTexts(before, stepText);
+          if (whole !== answer) {
+            if (!whole.endsWith(stepText)) stepText = whole.endsWith(stepText.trimStart()) ? stepText.trimStart() : whole.slice(before.trimEnd().length);
+            answer = whole;
+            yield { type: 'redo', note: '' };
+            yield { type: 'token', text: answer };
+          }
+        }
+        resumed = false;
         // The answer ran out of room (length limit / full context window): go on from where it stopped, never restart.
         if (!signal.aborted && !looped && !answerCut && !calls.size && cutOff && stepText.trim() && cutOffs < 3) {
           cutOffs++;
+          resumed = true;
           // The window was (nearly) full: give the rest more room.
           if (stepIn + stepOut >= numCtx * 0.85) numCtx = nextMemory(numCtx, memoryCap(ctxLimits));
           yield { type: 'status', text: `The answer ran out of room — continuing where it stopped (${cutOffs} of 3)…` };
@@ -7227,8 +7264,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         lastStep = calls.size ? '' : stepText;
         // R278: only the rows that failed were written again: they go into the answer they came from.
         if (rowsOut && !calls.size && !signal.aborted && !looped) {
-          const whole = putRows(rowsOut, stepText) ?? rowsOut;
+          const whole = putRows(rowsOut, stepText, rowsOnly) ?? rowsOut;
           rowsOut = '';
+          rowsOnly = undefined;
           if (whole !== stepText) {
             answer = answer.slice(0, answer.length - stepText.length) + whole;
             stepText = lastStep = whole;
@@ -7410,7 +7448,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // The final answer says it changed files that no tool wrote this turn: make it do the work or tell the truth.
         // R278: also when it says it READ files nobody showed it, and when it called no tool at all: back once with the real files.
         if (!signal.aborted && !looped && !calls.size && toolByName.has('read_file') && toolWork && !askedUser && claimNudges < 1 && step < limit) {
-          const changed = falseFileClaims(stepText, written);
+          const changed = falseFileClaims(stepText, writtenAll());
           const untrue = [...new Set([...falseReadClaims(stepText, shownFiles), ...changed])];
           const project = untrue.length ? projectFiles([...siteProjects].at(-1) ?? chatProject?.id) : undefined;
           const real = project && { ...project, files: project.files.filter((f) => untrue.some((u) => f.path.toLowerCase() === u.toLowerCase() || f.path.toLowerCase().endsWith(`/${u.toLowerCase()}`))) };
@@ -7429,7 +7467,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
         }
         if (!signal.aborted && !looped && !calls.size && tools.length && toolsRan && claimNudges < 1 && step < limit) {
-          const claimed = falseFileClaims(stepText, written);
+          const claimed = falseFileClaims(stepText, writtenAll());
           if (claimed.length) {
             claimNudges++;
             yield { type: 'watch', level: 'warn', note: `It said it changed ${claimed.join(', ')}, but no tool wrote ${claimed.length > 1 ? 'those files' : 'that file'} — told it to do it or say it was not done` };
@@ -7779,6 +7817,65 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             continue;
           }
         }
+        // R288 — "NOT FOUND" THAT CAN BE FOUND: a row that was sent back came back empty, with nothing opened. Code looks once
+        // itself, for all such rows side by side; the AI fills in those rows from the lines it found.
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && rowsMatter() && rowLooks < 1 && roomForMore(step)) {
+          const open = openRows(stepText);
+          const page = toolByName.get('fetch_page');
+          const web = toolByName.get('search_web');
+          if (open.length && (page || web)) {
+            rowLooks++;
+            const names = open.map((o) => o.row.label).join(', ').slice(0, 200);
+            yield { type: 'status', text: `Looking once more for ${names}…` };
+            const use = async (tool: AgentTool, args: Record<string, unknown>, sig: AbortSignal) => {
+              const r = datedResult(await tool.run(args, AbortSignal.any([sig, AbortSignal.timeout(15_000)])));
+              if (r.failed) throw new Error(r.text);
+              return r;
+            };
+            const found = yield* during(
+              lookAgain(
+                open,
+                pageBook,
+                {
+                  ...(page && {
+                    open: async (url: string, sig: AbortSignal) => {
+                      const r = await use(page, { url }, sig);
+                      return r.pages?.[0] ?? { url, title: /^#+ (.+)$/m.exec(r.text)?.[1] ?? '', text: r.text };
+                    },
+                  }),
+                  ...(web && { search: async (query: string, sig: AbortSignal) => (await use(web, { query }, sig)).text }),
+                },
+                { asked: workText, signal },
+              ),
+            );
+            if (signal.aborted) throw new Error('Stopped');
+            lastProgressAt = Date.now();
+            yield { type: 'watch', level: 'info', note: `Looked once more for ${names} — ${found.length ? `found something for ${found.map((f) => f.row.label).join(', ').slice(0, 200)}` : 'nothing more was found'}` };
+            if (found.length) {
+              const said = found.map((f) => `\n${f.url}\n${f.lines}`).join('\n');
+              toolSaid += said;
+              pageSaid += said;
+              rowsOut = withdrawn = stepText;
+              rowsOnly = found.map((f) => f.row.label);
+              convo = [...convo, { role: 'assistant', content: stepText }, { role: 'user', content: foundMessage(stepText, found) }];
+              answer = answer.slice(0, answer.length - stepText.length);
+              yield { type: 'redo', note: 'some rows were not found — filling them in' };
+              if (answer) yield { type: 'token', text: answer };
+              continue;
+            }
+          }
+        }
+        // R288: the email itself, not only the link to its file (before the supervisor looks).
+        if (!signal.aborted && !looped && !calls.size && !askedUser && plan.texts?.length && madeFiles.length && stepText.trim()) {
+          const whole = withTexts(stepText, plan.texts, madeFiles);
+          if (whole.put.length) {
+            answer = answer.slice(0, answer.length - stepText.length) + whole.answer;
+            stepText = lastStep = whole.answer;
+            yield { type: 'watch', level: 'info', note: `The text of ${whole.put.join(', ')} was asked for itself — put in the answer` };
+            yield { type: 'redo', note: '' };
+            yield { type: 'token', text: answer };
+          }
+        }
         // R127 — A SKILL CHANGE CLAIMED, NO CARD: "Added step 2.5, press Save on the card" after only reading the skill.
         if (!signal.aborted && !looped && !calls.size && !leftOver && toolByName.has('update_skill') && !['create_skill', 'update_skill', 'save_skill'].some((n) => ranOk.get(n)) && claimsSkillWork(workText, stepText, skillFollowUp(ownerId, chat, workText))) {
           if (skillNudges < 1 && roomForMore(step)) {
@@ -7964,9 +8061,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // untested, and the coder went round in circles).
           const edits = ['write_file', 'replace_in_file', 'write_code', 'copy_chat_file', 'copy_chat_picture', 'delete_file'].reduce((n, t) => n + (ranOk.get(t) ?? 0), 0);
           const callKey = c.name === 'check_3d_model' ? { ...args, version: t3d?.made().at(-1)?.version } : ['test_site', 'read_file', 'list_files'].includes(c.name) ? { ...args, edits } : args;
-          const v = guard.tool(c.name, callKey);
+          // R288: a file that is there already is no error: the tool gives its link again.
+          const v = c.name === 'make_chat_file' ? { loop: false } : guard.tool(c.name, callKey);
           // R86 item 2: the same call 3× in this turn (not only in a row) — that path is stopped, with the reason.
-          const again = v.loop ? undefined : callLoops.hit(c.name, callKey);
+          const again = v.loop || c.name === 'make_chat_file' ? undefined : callLoops.hit(c.name, callKey);
           // R147: a call that breaks one of the user's wishes does not run; the model hears which wish and what is possible.
           const wishErr = v.loop || again || !tool ? undefined : wishGuard.check(c.name, args);
           const fixed = sheetSays && c.name === 'make_3d_model'
@@ -8102,6 +8200,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 } catch {
                   /* remembered for this run only */
                 }
+              // R288: "3 months ago" gets its month and year here, while its page is known.
+              if (LOOKED_UP.some((n) => n === j.c.name)) Object.assign(o.r, datedResult(o.r));
+              if (o.r.again) refiled++;
+              if (j.c.name === 'make_chat_file' && outcomeOk) {
+                const link = o.r.link ?? '';
+                const name = decodeURIComponent(link).split('/').pop() || String(j.args.name ?? '');
+                const old = madeFiles.find((f) => f.name === name);
+                if (old) old.content = String(j.args.content ?? '');
+                else madeFiles.push({ name, link, content: String(j.args.content ?? '') });
+              }
               result = o.r.text;
               toolSaid += `\n${o.r.text}${o.r.link ? `\n${o.r.link}` : ''}`;
               if (WORKED_OUT.has(j.c.name)) sumSaid += `${o.r.failed ? o.r.text.split('\n').filter((l) => l.includes(' = ')).join('\n') : o.r.text}\n`;
@@ -8124,7 +8232,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               did.push(`${tried[tried.length - 1]}: ${o.r.text.replace(/\s+/g, ' ').trim().slice(0, 90)}`);
               // Progress: a call that did something new (the to-do list itself only counts when a step got done).
               const sig = `${j.c.name}|${JSON.stringify(j.args)}`;
-              if (j.c.name !== 'todo' && !seenCalls.has(sig)) stepProgress = true;
+              if (j.c.name !== 'todo' && !o.r.again && !seenCalls.has(sig)) stepProgress = true;
               seenCalls.add(sig);
               {
                 const lm = /\/api\/projects\/(?:site\/([A-Za-z0-9_-]+)|preview\/([A-Za-z0-9_-]+)\.)/.exec(o.r.link ?? '');
@@ -8253,6 +8361,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           stale = 0;
           mistakeHit = false;
           convo.push({ role: 'user', content: 'You searched enough: no more tools now. Write the whole answer from what the tools showed, every part of the question. What none of them showed: say plainly that you found nothing that confirms it (it may never have happened). Never guess.' });
+        } else if (refiled >= 2 && stale >= 2 && !mistakeHit && !owes() && !todo.open().length && step < limit) {
+          // R288: it only makes files that are there already: the work is done, the answer is not.
+          answerNow = true;
+          stale = 0;
+          convo.push({ role: 'user', content: 'The files are there already. No more tools now: write the whole answer, every part of the request, with the links the tools gave.' });
         } else if ((mistakeHit || stale >= 3) && freshTry(step)) {
           // R278: a coding job that got stuck gets its files freshly in front of it and one more try, before the user is asked.
           freshTries++;
@@ -8334,6 +8447,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             answer += '\n\n';
             yield { type: 'token', text: '\n\n' };
           }
+          const had = answer;
           const last = new ThinkSplitter();
           for await (const chunk of ticking(deps.stream(ownerId, model, { model, messages: foldSystem(convo), ...(!/(^|\/)hivemind-desk-/i.test(model) && { numCtx }), think: false }, signal), 5000)) {
             if (chunk.type !== 'token') continue;
@@ -8342,6 +8456,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               answer += p.text;
               yield { type: 'token', text: p.text };
             }
+          }
+          const joined = joinTexts(had, answer.slice(had.length));
+          if (joined !== answer) {
+            answer = joined;
+            yield { type: 'redo', note: '' };
+            yield { type: 'token', text: answer };
           }
           if (stuckStop) break;
         }
@@ -8365,7 +8485,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const wrote = summarised ? '' : await writeNow(convo, leftOver);
           if (signal.aborted) throw new Error('Stopped');
           const good = saysNothing(wrote) ? '' : wrote;
-          const whole = silentEnd ? [now, good].filter(Boolean).join('\n\n') : good || [withdrawn || draft || lastDraft, none ? '' : now].filter(Boolean).join('\n\n') || now;
+          const whole = silentEnd ? joinTexts(now && `${now}\n\n`, good).trim() : good || joinTexts(((d) => d && `${d}\n\n`)(withdrawn || draft || lastDraft), none ? '' : now).trim() || now;
           if (whole && whole !== now) {
             answer = whole;
             yield { type: 'redo', note: '' };
@@ -8389,6 +8509,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         yield { type: 'redo', note: '' };
         yield { type: 'token', text: answer };
       }
+      // R288: a row never says "~3 months ago": the month and year it means.
+      if (!signal.aborted && answer.trim() && rowsMatter()) {
+        const dated = datesInRows(answer, pageBook, languageOf(workText) === 'Dutch');
+        if (dated !== answer) {
+          answer = dated;
+          yield { type: 'redo', note: '' };
+          yield { type: 'token', text: answer };
+        }
+      }
       // R278: rows that still hold a number their page does not say are marked, whichever step wrote the answer.
       if (!signal.aborted && answer.trim() && rowsMatter()) {
         const bad = badRows(answer, pageBook, freeNumbers());
@@ -8399,11 +8528,29 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'token', text: answer };
         }
       }
+      // R288: the text around the table says what the table says ("2026: …, Belgium" next to a row "not found").
+      if (!signal.aborted && answer.trim() && rowsMatter()) {
+        const honest = claimsAsTable(answer, pageBook, freeNumbers());
+        if (honest.out.length) {
+          answer = honest.answer;
+          yield { type: 'watch', level: 'warn', note: `Taken out, the table does not say it: ${honest.out.join(' · ').slice(0, 400)}` };
+          yield { type: 'redo', note: '' };
+          yield { type: 'token', text: answer };
+        }
+      }
       // R275: the last step says nothing ("Done."): what was written before it stands.
       if (!signal.aborted && !draftsOut && (!askedUser || !answer.trim()) && !(said3d && t3d?.made().length)) {
         const whole = stepNotes.finish(answer);
         if (whole !== answer) {
           answer = whole;
+          yield { type: 'redo', note: '' };
+          yield { type: 'token', text: answer };
+        }
+      }
+      if (!signal.aborted && !askedUser && answer.trim() && plan.texts?.length && madeFiles.length) {
+        const whole = withTexts(answer, plan.texts, madeFiles);
+        if (whole.put.length) {
+          answer = whole.answer;
           yield { type: 'redo', note: '' };
           yield { type: 'token', text: answer };
         }

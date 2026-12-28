@@ -1,6 +1,8 @@
 // Model test API: GET the latest results/progress, POST to start a run (difficulty, benchmarks, models), POST to stop.
 // See agent/modelBench.ts.
+import { agentScores, mergeBenchPrefs } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
+import { getSetting, setSetting } from '../db/index.js';
 import { requireAdmin, requireUser } from './auth.js';
 import { benchGpus, benchWindowInfo, continueBench, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { nightReport } from '../agent/nightReport.js';
@@ -9,6 +11,15 @@ import { comfyNodeReview, HOST_NET_CMD } from '../agent/modelPrivacy.js';
 import { usableRows } from './providers.js';
 import { buildCatalog } from '../agent/modelCatalog.js';
 import { forgetModel, records } from '../agent/modelSheets.js';
+
+const columnsKey = (id: string) => `user:${id}:benchColumns`;
+function benchColumns(id: string) {
+  try {
+    return mergeBenchPrefs(JSON.parse(getSetting(columnsKey(id)) ?? '{}'), {});
+  } catch {
+    return mergeBenchPrefs({}, {});
+  }
+}
 
 export function modelBenchRoutes(app: FastifyInstance) {
   // R126: the datasheet per model: what it is, what the Model test says and how the user rated it.
@@ -29,7 +40,14 @@ export function modelBenchRoutes(app: FastifyInstance) {
     if (typeof model !== 'string' || !model) return reply.code(400).send({ error: 'Send {model}' });
     return { ok: true, removed: forgetModel(req.user!.id, model) };
   });
-  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), gpus: await benchGpus(), window: benchWindowInfo() }));
+  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), gpus: await benchGpus(), window: benchWindowInfo(), agent: agentScores(getAgentEval().runs) }));
+  // R303: the columns this user chose for the list (PC and phone apart) and the own sets.
+  app.get('/api/models/bench/columns', { preHandler: requireUser }, async (req) => benchColumns(req.user!.id));
+  app.put('/api/models/bench/columns', { preHandler: requireUser }, async (req) => {
+    const next = mergeBenchPrefs(benchColumns(req.user!.id), req.body);
+    setSetting(columnsKey(req.user!.id), JSON.stringify(next));
+    return next;
+  });
   // R176: last night, what is left to test, and tonight's times (counts only).
   app.get('/api/models/bench/night', { preHandler: requireUser }, async () => nightReport());
   // R151: the times the Model test may run ({from, to} as "HH:MM", server-local); a waiting run follows them at once.

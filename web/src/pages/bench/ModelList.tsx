@@ -1,37 +1,99 @@
-// One list, one row per model. A table on a wide screen, cards on a phone; a click opens everything about the model.
+// One list, one row per model, with the columns the user chose. A table on a wide screen, cards on a phone; a click
+// opens everything about the model.
+import type { BenchColumn, BenchView } from '@hivemind/shared';
 import { Select } from '../../components/Select';
-import { fmtTokens, gbText, SIZES, type Filter, type ModelRow, type SizeFilter, type SortKey } from './calc';
+import { fmtTokens, gbText, SIZES, type Filter, type ModelRow, type SizeFilter } from './calc';
+import { column, firstDesc, hasMix, mixOf, pctOfColumn, sortOn, type Agents, type ListSort } from './columns';
 import { Counts, dateText, Pct, Sure } from './ui';
 
-const COLS: { key: SortKey; label: string; hint: string; right?: boolean }[] = [
-  { key: 'name', label: 'Model', hint: 'the full name is shown when you hover or open it' },
-  { key: 'size', label: 'Size', hint: 'size of the model file', right: true },
-  { key: 'score', label: 'Rating', hint: 'one number from 0 to 100; hard questions count most. Old tests are grey and do not count', right: true },
-  { key: 'passed', label: 'Passed / failed / not run', hint: 'questions answered right, wrong, and that did not run (time-out or error: those do not count)' },
-  { key: 'code', label: 'Coding', hint: 'writes code that is run against tests', right: true },
-  { key: 'tools', label: 'Tools', hint: 'calls the right tool with the right details', right: true },
-  { key: 'memory', label: 'Memory', hint: 'the longest text it still read correctly', right: true },
-  { key: 'speed', label: 'Speed', hint: 'tokens per second while writing', right: true },
-  { key: 'place', label: 'Tested on', hint: 'where it really ran' },
-  { key: 'at', label: 'When', hint: 'the newest test', right: true },
-];
+const none = (word = 'not tested') => <span className="whitespace-nowrap text-xs italic text-slate-500">{word}</span>;
+const VERDICT = { ok: ['✓ safe', 'text-emerald-300'], warn: ['⚠ look at it', 'text-amber-300'], fail: ['✕ sent it out', 'text-red-300'] } as const;
+const MIX = { label: 'Score of these columns', hint: 'the average of the score columns that are on now. Rating, privacy, speed and size are not in it' };
+const num = (n: number) => (n < 10 ? n.toFixed(1) : Math.round(n).toLocaleString('en'));
 
-const mem = (r: ModelRow) => (r.mem.good ? `${fmtTokens(r.mem.good)}` : r.mem.pct === null ? null : 'none passed');
+/** What a model shows in one column, the same in the table and on a card. */
+export function Cell({ row: r, col, view, agents }: { row: ModelRow; col: BenchColumn; view: BenchView; agents: Agents }) {
+  const all = view.level === 'all';
+  switch (col) {
+    case 'score':
+      if (!all) break;
+      return (
+        <>
+          {r.score === null ? none('nothing ran') : <b className={r.old ? 'font-normal text-slate-400' : ''}>{r.score}</b>} <Sure sure={r.sure} old={r.old} />
+        </>
+      );
+    case 'memory':
+      if (!all) break;
+      return r.mem.good ? <>{fmtTokens(r.mem.good)}</> : none(r.mem.pct === null ? undefined : 'none passed');
+    case 'agent': {
+      const a = agents[r.model];
+      return a ? <Pct v={a.pct} title={`${a.passed} of ${a.asked} jobs right every time, ${dateText(a.at)}`} /> : none('not tested as agent');
+    }
+    case 'privacy': {
+      const s = r.main.scores.privacy;
+      if (!s?.verdict || s.verdict === 'none') return none();
+      const [word, cls] = VERDICT[s.verdict];
+      return (
+        <span className={`whitespace-nowrap ${cls}`} title={s.note}>
+          {word}
+        </span>
+      );
+    }
+    case 'size':
+      return <>{gbText(r.size)}</>;
+    case 'speed':
+      return r.main.tps ? <>{num(r.main.tps)}</> : none('not measured');
+    case 'read':
+      return r.main.readTps ? <>{num(r.main.readTps)} tok/s</> : none('not measured');
+    case 'load':
+      return typeof r.main.loadMs === 'number' ? <>{(r.main.loadMs / 1000).toFixed(1)} s</> : none('not measured');
+    case 'place':
+      return <span title={r.places.join(', ')}>{r.places.join(', ')}</span>;
+    case 'at':
+      return <>{dateText(r.at)}</>;
+  }
+  return <Pct v={pctOfColumn(r, col, view.level, agents)} old={r.old} />;
+}
+
+function Mix({ row, view, agents }: { row: ModelRow; view: BenchView; agents: Agents }) {
+  const m = mixOf(row, view.cols, view.level, agents);
+  return (
+    <>
+      <Pct v={m.pct} old={row.old} />
+      {m.pct !== null && m.ran < m.of && (
+        <span className="ml-1 whitespace-nowrap text-[10px] font-normal text-slate-500">
+          {m.ran} of {m.of} tested
+        </span>
+      )}
+    </>
+  );
+}
 
 export function ModelList(p: {
   rows: ModelRow[];
   total: number;
-  sort: { key: SortKey; desc: boolean };
-  setSort: (s: { key: SortKey; desc: boolean }) => void;
+  sort: { key: ListSort; desc: boolean };
+  setSort: (s: { key: ListSort; desc: boolean }) => void;
+  view: BenchView;
+  agents: Agents;
   filter: Filter;
   setFilter: (f: Filter) => void;
   fits: string[];
   onOpen: (model: string) => void;
   open: string | null;
 }) {
-  const by = (key: SortKey) => p.setSort({ key, desc: p.sort.key === key ? !p.sort.desc : key !== 'name' && key !== 'place' });
+  const { view, agents } = p;
+  const mix = hasMix(view.cols);
+  const key = sortOn(p.sort.key, view.cols);
+  const desc = key === p.sort.key ? p.sort.desc : firstDesc(key);
+  const by = (k: ListSort) => p.setSort({ key: k, desc: key === k ? !desc : firstDesc(k) });
+  const heads: { key: ListSort; label: string; hint: string; left?: boolean }[] = [
+    { key: 'name', label: 'Model', hint: 'the full name is shown when you hover or open it', left: true },
+    ...(mix ? [{ key: 'mix' as const, ...MIX }] : []),
+    ...view.cols.map(column),
+  ];
   return (
-    <div className="mb-3">
+    <div>
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <input className="input w-full py-1 sm:w-56" placeholder="Search a model" aria-label="Search a model" value={p.filter.q} onChange={(e) => p.setFilter({ ...p.filter, q: e.target.value })} />
         <Select className="input w-auto py-1" aria-label="Size" value={p.filter.size} onChange={(e) => p.setFilter({ ...p.filter, size: e.target.value as SizeFilter })}>
@@ -42,7 +104,7 @@ export function ModelList(p: {
           ))}
         </Select>
         {p.fits.length > 0 && (
-          <Select className="input w-auto py-1" aria-label="Fits on" value={p.filter.fits} onChange={(e) => p.setFilter({ ...p.filter, fits: e.target.value })}>
+          <Select className="input w-auto py-1" aria-label="Fits on" title="Shows the result on that card" value={p.filter.fits} onChange={(e) => p.setFilter({ ...p.filter, fits: e.target.value })}>
             <option value="">Any graphics card</option>
             {p.fits.map((f) => (
               <option key={f} value={f}>
@@ -51,17 +113,20 @@ export function ModelList(p: {
             ))}
           </Select>
         )}
-        {/* Phone: the columns are not visible, so sorting is a drop-down. */}
-        <Select className="input w-auto py-1 md:hidden" aria-label="Sort by" value={`${p.sort.key}:${p.sort.desc ? 'd' : 'a'}`} onChange={(e) => p.setSort({ key: e.target.value.split(':')[0] as SortKey, desc: e.target.value.endsWith(':d') })}>
-          {COLS.map((c) => (
-            <option key={c.key} value={`${c.key}:${c.key === 'name' || c.key === 'place' ? 'a' : 'd'}`}>
-              Sort: {c.label}
-            </option>
-          ))}
-        </Select>
-        <span className="text-xs text-slate-400">
-          {p.rows.length === p.total ? `${p.total} models` : `${p.rows.length} of ${p.total} models`}
+        {/* Phone: there are no column heads, so sorting is a drop-down. */}
+        <span className="flex min-w-0 items-center gap-1 md:hidden">
+          <Select className="input w-auto min-w-0 py-1" aria-label="Sort by" value={key} onChange={(e) => p.setSort({ key: e.target.value as ListSort, desc: firstDesc(e.target.value as ListSort) })}>
+            {heads.map((c) => (
+              <option key={c.key} value={c.key}>
+                Sort: {c.label}
+              </option>
+            ))}
+          </Select>
+          <button type="button" className="btn-ghost shrink-0 px-2 py-1" aria-label={desc ? 'Highest first' : 'Lowest first'} title={desc ? 'Highest first' : 'Lowest first'} onClick={() => p.setSort({ key, desc: !desc })}>
+            {desc ? '↓' : '↑'}
+          </button>
         </span>
+        <span className="text-xs text-slate-400">{p.rows.length === p.total ? `${p.total} models` : `${p.rows.length} of ${p.total} models`}</span>
       </div>
 
       {/* Wide screen: a table. */}
@@ -69,11 +134,11 @@ export function ModelList(p: {
         <table className="w-full text-xs">
           <thead className="border-b border-[#30363d] text-slate-400">
             <tr>
-              {COLS.map((c) => (
-                <th key={c.key} className={`whitespace-nowrap px-2 py-1.5 font-medium ${c.right ? 'text-right' : 'text-left'}`} title={c.hint} aria-sort={p.sort.key === c.key ? (p.sort.desc ? 'descending' : 'ascending') : undefined}>
-                  <button className={`hover:text-slate-200 ${p.sort.key === c.key ? 'text-indigo-300' : ''}`} onClick={() => by(c.key)}>
+              {heads.map((c) => (
+                <th key={c.key} className={`whitespace-nowrap px-2 py-1.5 font-medium ${c.left ? 'text-left' : 'text-right'}`} title={c.hint} aria-sort={key === c.key ? (desc ? 'descending' : 'ascending') : undefined}>
+                  <button className={`hover:text-slate-200 ${key === c.key ? 'text-indigo-300' : ''}`} onClick={() => by(c.key)}>
                     {c.label}
-                    {p.sort.key === c.key ? (p.sort.desc ? ' ↓' : ' ↑') : ''}
+                    {key === c.key ? (desc ? ' ↓' : ' ↑') : ''}
                   </button>
                 </th>
               ))}
@@ -88,31 +153,25 @@ export function ModelList(p: {
                 onClick={() => p.onOpen(r.model)}
                 onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), p.onOpen(r.model))}
               >
-                <td className="max-w-[16rem] px-2 py-1.5" title={r.model}>
+                <td className="min-w-[9rem] max-w-[16rem] px-2 py-1.5" title={r.model}>
                   <div className="truncate">{r.name}</div>
                 </td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-right">{gbText(r.size)}</td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-right">
-                  {r.score === null ? <span className="italic text-slate-500">nothing ran</span> : <b className={r.old ? 'font-normal text-slate-400' : ''}>{r.score}</b>} <Sure sure={r.sure} old={r.old} />
-                  {r.ran && r.ran.ran < r.ran.of && <div className="text-[10px] text-slate-500">only {r.ran.ran} of {r.ran.of} kinds ran</div>}
-                </td>
-                <td className="px-2 py-1.5">
-                  <Counts c={r.counts} />
-                </td>
-                <td className="px-2 py-1.5 text-right">
-                  <Pct v={r.code} old={r.old} />
-                </td>
-                <td className="px-2 py-1.5 text-right">
-                  <Pct v={r.tools} old={r.old} />
-                </td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-right">{mem(r) ?? <span className="italic text-slate-500">not tested</span>}</td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-right">{r.tps ? `${Math.round(r.tps)} tok/s` : '—'}</td>
-                <td className="max-w-[12rem] px-2 py-1.5">
-                  <div className="truncate" title={r.places.join(', ')}>
-                    {r.places.join(', ')}
-                  </div>
-                </td>
-                <td className="whitespace-nowrap px-2 py-1.5 text-right">{dateText(r.at)}</td>
+                {mix && (
+                  <td className="whitespace-nowrap px-2 py-1.5 text-right font-medium">
+                    <Mix row={r} view={view} agents={agents} />
+                  </td>
+                )}
+                {view.cols.map((c) => (
+                  <td key={c} className={column(c).left ? 'max-w-[12rem] truncate px-2 py-1.5' : 'whitespace-nowrap px-2 py-1.5 text-right'}>
+                    <Cell row={r} col={c} view={view} agents={agents} />
+                    {c === 'score' && view.level === 'all' && (
+                      <div className="text-[10px] text-slate-500">
+                        <Counts c={r.counts} />
+                        {r.ran && r.ran.ran < r.ran.of && ` only ${r.ran.ran} of ${r.ran.of} kinds ran`}
+                      </div>
+                    )}
+                  </td>
+                ))}
               </tr>
             ))}
           </tbody>
@@ -123,30 +182,26 @@ export function ModelList(p: {
       <div className="space-y-2 md:hidden">
         {p.rows.map((r) => (
           <button key={r.model} onClick={() => p.onOpen(r.model)} className={`block w-full min-w-0 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-left ${r.old ? 'text-slate-400' : 'text-slate-200'}`}>
-            <div className="flex items-start gap-2">
+            <span className="flex items-start gap-2">
               <span className="min-w-0 flex-1 break-words text-sm" title={r.model}>
                 {r.name}
               </span>
-              <span className="shrink-0 text-right text-sm">
-                {r.score === null ? <span className="italic text-slate-500">nothing ran</span> : <b className={r.old ? 'font-normal' : ''}>{r.score}</b>} <Sure sure={r.sure} old={r.old} />
-              </span>
-            </div>
-            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-400">
-              <Counts c={r.counts} />
-              <span>
-                Coding <Pct v={r.code} old={r.old} />
-              </span>
-              <span>
-                Tools <Pct v={r.tools} old={r.old} />
-              </span>
-              {mem(r) && <span>Memory {mem(r)}</span>}
-            </div>
-            <div className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-slate-500">
-              <span>{gbText(r.size)}</span>
-              {r.tps ? <span>{Math.round(r.tps)} tok/s</span> : null}
-              <span className="break-words">{r.places.join(', ')}</span>
-              <span>{dateText(r.at)}</span>
-            </div>
+              {mix && (
+                <span className="shrink-0 text-right text-sm" title={MIX.label}>
+                  <Mix row={r} view={view} agents={agents} />
+                </span>
+              )}
+            </span>
+            <span className="mt-1 grid grid-cols-2 gap-x-4 gap-y-0.5 text-xs">
+              {view.cols.map((c) => (
+                <span key={c} className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2">
+                  <span className="text-slate-500">{column(c).label}</span>
+                  <span className="min-w-0 break-words text-right">
+                    <Cell row={r} col={c} view={view} agents={agents} />
+                  </span>
+                </span>
+              ))}
+            </span>
           </button>
         ))}
       </div>

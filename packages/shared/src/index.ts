@@ -1529,6 +1529,7 @@ export * from './chat.js';
 export * from './timing.js';
 export * from './live.js';
 export * from './agentEval.js';
+export * from './benchColumns.js';
 export * from './gallery.js';
 export * from './tidy.js';
 export * from './gpu.js';

@@ -335,7 +335,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
         let answered = false;
         let thought = false;
         let tools = false;
-        let last: { genMs?: number; loadMs?: number; stopped?: boolean } | undefined;
+        let last: { genMs?: number; loadMs?: number; readMs?: number; stopped?: boolean } | undefined;
         try {
         for await (const line of readLines(res.body!)) {
           if (!line.trim()) continue;
@@ -344,6 +344,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
             done?: boolean;
             error?: string;
             prompt_eval_count?: number;
+            prompt_eval_duration?: number;
             eval_count?: number;
             eval_duration?: number;
             load_duration?: number;
@@ -373,6 +374,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
             last = {
               genMs: msg.eval_duration ? msg.eval_duration / 1e6 : undefined,
               loadMs: msg.load_duration ? msg.load_duration / 1e6 : undefined,
+              readMs: msg.prompt_eval_duration ? msg.prompt_eval_duration / 1e6 : undefined,
               // num_predict reached: the answer was cut off at the token ceiling.
               stopped: msg.done_reason === 'length',
             };
@@ -417,6 +419,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
           inputTokens: inTokens || undefined,
           outputTokens: outTokens || undefined,
           genMs: last.genMs,
+          ...(last.readMs !== undefined && { readMs: last.readMs }),
           loadMs: last.loadMs,
           ...(last.stopped && { stopped: 'length' as const }),
           ...(biggerTried && { budget: numPredict }),

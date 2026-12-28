@@ -49,3 +49,34 @@ export function agentEvalMark(tries: AgentEvalTry[] | undefined): string {
   const ok = ran.filter((t) => t.ok).length;
   return ok === ran.length ? 'pass' : ok ? `${ok} of ${ran.length}` : 'fail';
 }
+
+/** R303: a run as one number: per job the share of its tries that passed, over the jobs that ran. Undefined = none ran. */
+export interface AgentScore {
+  pct: number;
+  /** Jobs passed in every try, jobs that ran, jobs that exist in this run. */
+  passed: number;
+  asked: number;
+  at: string;
+}
+export function agentScore(run: AgentEvalRun): AgentScore | undefined {
+  const shares: number[] = [];
+  let passed = 0;
+  for (const tries of Object.values(run.tasks)) {
+    const ran = tries.filter((t) => t && !t.notRun);
+    if (!ran.length) continue;
+    const ok = ran.filter((t) => t.ok).length;
+    shares.push(ok / ran.length);
+    if (ok === ran.length) passed++;
+  }
+  if (!shares.length) return undefined;
+  return { pct: Math.round((shares.reduce((a, b) => a + b, 0) / shares.length) * 100), passed, asked: shares.length, at: run.finishedAt ?? run.startedAt };
+}
+/** Per model the score of its newest finished run in which something ran. */
+export function agentScores(runs: AgentEvalRun[]): Record<string, AgentScore> {
+  const out: Record<string, AgentScore> = {};
+  for (const r of runs) {
+    const s = agentScore(r);
+    if (s && (!out[r.model] || s.at > out[r.model].at)) out[r.model] = s;
+  }
+  return out;
+}

@@ -40,7 +40,7 @@ export function placeText(p: RanOn): string {
 }
 
 /** A question that did not run (time-out, crash, GPU busy) is not failed. */
-export const notRunCase = (c: Case) => !c.ok && /\bnot run\b/i.test(c.why);
+export const notRunCase = (c: Case) => c.notRun ?? (!c.ok && /\bnot run\b/i.test(c.why));
 
 export interface Count {
   passed: number;
@@ -58,7 +58,7 @@ export function benchCount(s: Score | undefined, level?: Difficulty): Count {
   }
   return out;
 }
-const pctOf = (c: Count) => (c.passed + c.failed ? Math.round((c.passed / (c.passed + c.failed)) * 100) : null);
+export const pctOf = (c: Count) => (c.passed + c.failed ? Math.round((c.passed / (c.passed + c.failed)) * 100) : null);
 
 /** The kinds of test that count: the ten text ones, plus vision for a model that was tested on it. */
 export function scoredBenches(r: Res): Bench[] {
@@ -238,30 +238,39 @@ function coverage(r: Res) {
 export function groupRows(results: Res[]): ModelRow[] {
   const by = new Map<string, Res[]>();
   for (const r of results) by.set(r.model, [...(by.get(r.model) ?? []), r]);
-  return [...by.entries()].map(([model, list]) => {
-    const rs = [...list].sort(better);
-    const main = rs[0];
-    const places = [...new Set(rs.map((r) => placeText(placeOf(r))))];
-    return {
-      model,
-      name: niceName(model),
-      results: rs,
-      main,
-      old: !isNew(main),
-      score: scoreOf(main),
-      sure: isNew(main) ? main.sure : undefined,
-      counts: countsOf(main),
-      size: rs.map(sizeOf).find((s) => s !== undefined),
-      places: places.length > 1 ? places.filter((p) => p !== 'not recorded') : places,
-      fullyOn: [...new Set(rs.filter((r) => r.ranOn?.kind === 'gpu' && (r.ranOn.gpuPct ?? 100) >= 100).map((r) => r.ranOn!.label))],
-      tps: main.tps,
-      at: rs.map((r) => r.at).sort().pop() ?? main.at,
-      code: benchPct(main, 'code'),
-      tools: benchPct(main, 'tools'),
-      mem: memoryOf(main),
-      ran: isNew(main) ? undefined : coverage(main),
-    };
-  });
+  return [...by.values()].map((list) => rowOf([...list].sort(better)));
+}
+/** One model's row; the first result is the one shown. */
+function rowOf(rs: Res[]): ModelRow {
+  const main = rs[0];
+  const model = main.model;
+  const places = [...new Set(rs.map((r) => placeText(placeOf(r))))];
+  return {
+    model,
+    name: niceName(model),
+    results: rs,
+    main,
+    old: !isNew(main),
+    score: scoreOf(main),
+    sure: isNew(main) ? main.sure : undefined,
+    counts: countsOf(main),
+    size: rs.map(sizeOf).find((s) => s !== undefined),
+    places: places.length > 1 ? places.filter((p) => p !== 'not recorded') : places,
+    fullyOn: [...new Set(rs.filter((r) => r.ranOn?.kind === 'gpu' && (r.ranOn.gpuPct ?? 100) >= 100).map((r) => r.ranOn!.label))],
+    tps: main.tps,
+    at: rs.map((r) => r.at).sort().pop() ?? main.at,
+    code: benchPct(main, 'code'),
+    tools: benchPct(main, 'tools'),
+    mem: memoryOf(main),
+    ran: isNew(main) ? undefined : coverage(main),
+  };
+}
+const fullyOnCard = (r: Res, card: string) => r.ranOn?.kind === 'gpu' && (r.ranOn.gpuPct ?? 100) >= 100 && r.ranOn.label === card;
+/** The same model with its result on this card in front: speed, load time and scores are then that card's own. */
+export function onCard(row: ModelRow, card: string): ModelRow {
+  const there = row.results.filter((r) => fullyOnCard(r, card));
+  if (!there.length) return row;
+  return { ...rowOf([...there, ...row.results.filter((r) => !there.includes(r))]), places: [card], at: there[0].at };
 }
 
 /** Only results that may be trusted: the new test, and not unsure. */
@@ -330,11 +339,12 @@ function sortVal(r: ModelRow, k: SortKey): number | string | null {
       return r.at;
   }
 }
-/** Sort; an empty value always goes last. */
-export function sortRows(rows: ModelRow[], key: SortKey, desc: boolean): ModelRow[] {
+/** Sort by a column or by a value of your own; an empty value always goes last. */
+export function sortRows(rows: ModelRow[], key: SortKey | ((r: ModelRow) => number | string | null), desc: boolean): ModelRow[] {
+  const val = typeof key === 'function' ? key : (r: ModelRow) => sortVal(r, key);
   return [...rows].sort((a, b) => {
-    const x = sortVal(a, key);
-    const y = sortVal(b, key);
+    const x = val(a);
+    const y = val(b);
     if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
     const c = typeof x === 'string' ? x.localeCompare(String(y)) : x - (y as number);
     // Same value: the one that answered more questions first (100% of 4 is less than 100% of 40).
@@ -360,7 +370,7 @@ export interface Filter {
 export function filterRows(rows: ModelRow[], f: Filter): ModelRow[] {
   const words = f.q.toLowerCase().split(/\s+/).filter(Boolean);
   const sz = SIZES.find((s) => s.v === f.size);
-  return rows.filter((r) => {
+  const left = rows.filter((r) => {
     const hay = `${r.model} ${r.name}`.toLowerCase();
     if (!words.every((w) => hay.includes(w))) return false;
     if (sz && sz.v !== 'any') {
@@ -370,6 +380,7 @@ export function filterRows(rows: ModelRow[], f: Filter): ModelRow[] {
     }
     return !f.fits || r.fullyOn.includes(f.fits);
   });
+  return f.fits ? left.map((r) => onCard(r, f.fits)) : left;
 }
 /** The GPUs some model is known to have run on completely: the "fits on … alone" filter. */
 export const fitChoices = (rows: ModelRow[]) => [...new Set(rows.flatMap((r) => r.fullyOn))].sort();

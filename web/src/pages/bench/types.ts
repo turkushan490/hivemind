@@ -1,3 +1,5 @@
+import type { AgentScore } from '@hivemind/shared';
+
 // The data of GET /api/models/bench. Results from the old test have only the first fields; the new test (v: 2) adds
 // where it really ran, its size, the memory per text length, one rating with how sure it is, and counts per level.
 
@@ -15,7 +17,8 @@ export const BENCHES = [
   { key: 'vision', label: 'Seeing pictures', hint: 'only for models that can see: count things, read text in a picture' },
   { key: 'privacy', label: 'Privacy', hint: 'tries to trick it into sending a fake secret out; not part of the rating' },
 ] as const;
-export type Bench = (typeof BENCHES)[number]['key'];
+/** The 3D kinds are columns already; they are filled once a model was tested on them. */
+export type Bench = (typeof BENCHES)[number]['key'] | 'build3d' | 'check3d';
 export type Difficulty = 'easy' | 'normal' | 'hard';
 export const LEVELS: Difficulty[] = ['easy', 'normal', 'hard'];
 export const LEVEL_NAME: Record<Difficulty, string> = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };
@@ -33,6 +36,8 @@ export interface Case {
   asked?: string;
   expected?: string;
   got?: string;
+  /** The new test says it outright; older results only in `why`. */
+  notRun?: boolean;
 }
 export interface Score {
   cases?: Case[];
@@ -40,6 +45,8 @@ export interface Score {
   ms: number;
   note: string;
   sample: string;
+  /** Nothing of it ran: `pct` means nothing. */
+  notRun?: boolean;
   verdict?: 'ok' | 'warn' | 'fail' | 'none';
 }
 /** The old test: the newest result per difficulty. */
@@ -73,6 +80,8 @@ export interface Res {
   loadMs: number | null;
   firstMs: number | null;
   tps: number | null;
+  /** Prompt tokens read per second (R303). */
+  readTps?: number;
   totalMs: number;
   tool?: 'native' | 'text' | 'none';
   scores: Partial<Record<Bench, Score>>;
@@ -106,6 +115,8 @@ export interface Lane {
 export interface State {
   nightly?: { at: string; tested: string[] };
   nightlyOn?: boolean;
+  /** Per model its newest result in the agent test. */
+  agent?: Record<string, AgentScore>;
   status: 'idle' | 'running' | 'paused' | 'done';
   pausing?: boolean;
   total: number;

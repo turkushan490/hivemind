@@ -143,8 +143,9 @@ export type StreamChunk =
   /** Raw tool mode: what this step wrote so far does not count, the step starts again. */
   | { type: 'tool_retry' }
   /** genMs: pure generation time when the provider reports it (more exact tok/s). stopped: cut off at maxTokens.
-   *  budget: the token budget used in the end, when the provider asked again with a bigger one. */
-  | { type: 'done'; inputTokens?: number; outputTokens?: number; genMs?: number; loadMs?: number; stopped?: 'length'; budget?: number };
+   *  budget: the token budget used in the end, when the provider asked again with a bigger one.
+   *  readMs: how long it took to read the prompt (inputTokens), when the provider reports it. */
+  | { type: 'done'; inputTokens?: number; outputTokens?: number; genMs?: number; loadMs?: number; readMs?: number; stopped?: 'length'; budget?: number };
 
 /** Runtime config of one provider, key already decrypted. */
 export interface ProviderConfig {

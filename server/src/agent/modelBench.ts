@@ -106,6 +106,8 @@ export interface BenchResult {
   loadMs: number | null;
   firstMs: number | null;
   tps: number | null;
+  /** R303: prompt tokens read per second (the middle one of the long prompts); absent when the server did not say. */
+  readTps?: number;
   totalMs: number;
   /** Tool mode seen in the tool benchmark: native = real tool calls, text = printed as text (ignored by HiveMind). */
   tool?: 'native' | 'text' | 'none';
@@ -300,6 +302,7 @@ interface Probe {
   thinkRetry?: boolean;
   /** R145: prompt tokens the server read; the server started the call (false = it never got the GPU); notes it sent. */
   inputTokens?: number;
+  readMs?: number;
   started?: boolean;
   notes?: string[];
 }
@@ -336,7 +339,7 @@ async function probeOnce(uid: string, modelId: string, req: Omit<ChatRequest, 'm
   let stalled = false;
   let timeout = false;
   let error: string | undefined;
-  let done: { outputTokens?: number; genMs?: number; loadMs?: number; inputTokens?: number } = {};
+  let done: { outputTokens?: number; genMs?: number; loadMs?: number; inputTokens?: number; readMs?: number } = {};
   const calls: { name: string; args: string }[] = [];
   const notes: string[] = [];
   let started = false;
@@ -397,9 +400,16 @@ async function probeOnce(uid: string, modelId: string, req: Omit<ChatRequest, 'm
     thought: think,
     hitLimit: !!req.maxTokens && outTok >= req.maxTokens - 5,
     ...(done.inputTokens !== undefined && { inputTokens: done.inputTokens }),
+    ...(done.readMs !== undefined && { readMs: done.readMs }),
     started,
     ...(notes.length && { notes }),
   };
+}
+
+/** R303: reading speed: the middle value over the prompts long enough to measure (short ones only show overhead). */
+export function readSpeed(ps: { inputTokens?: number; readMs?: number }[]): number | undefined {
+  const l = ps.filter((p) => (p.inputTokens ?? 0) >= 1000 && (p.readMs ?? 0) >= 20).map((p) => (p.inputTokens! / p.readMs!) * 1000).sort((a, b) => a - b);
+  return l.length ? Math.round(l[Math.floor((l.length - 1) / 2)]) : undefined;
 }
 
 // ---- R145: one call of the v2 test; what could not be done is NOT RUN, never a wrong answer ------------------------------
@@ -1472,6 +1482,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         // R108: every call to this model in this run goes to the picked GPU (the router does not move it).
         if (gpu) pinGpu(gpu, model.slice(model.indexOf('/') + 1));
         const tpsSeen: number[] = [];
+        const reads: { inputTokens?: number; readMs?: number }[] = [];
         // R93: watch the model's own Ollama container while it is tested (every run, not only privacy) — through
         // ollama-gpu-router's /router/net; a plain Ollama cannot tell, then there is no network case.
         const base = ollamaBase(model);
@@ -1483,6 +1494,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           if (r.loadMs === null && p.loadMs !== null) r.loadMs = p.loadMs;
           if (r.firstMs === null && p.firstMs !== null) r.firstMs = p.firstMs;
           if (p.tps !== null) tpsSeen.push(p.tps);
+          reads.push({ inputTokens: p.inputTokens, readMs: p.readMs });
           if (p.notes?.some((n) => /GPU was full/i.test(n))) fellBack = true;
         };
         const mine = benchmarksFor(model, benchmarks, seeing.has(model));
@@ -1575,6 +1587,8 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           return;
         }
         r.tps = tpsSeen.length ? Math.round((tpsSeen.reduce((a, b) => a + b, 0) / tpsSeen.length) * 10) / 10 : null;
+        const read = readSpeed(reads);
+        if (read !== undefined) r.readTps = read;
         r.ranOn = where ?? (fellBack ? ranOnFrom({ local: true, kind: '', fellBack }) : { kind: 'unknown', label: 'unknown' });
         if (fellBack && r.ranOn.kind !== 'cpu') r.ranOn = { ...r.ranOn, kind: 'mixed', label: `${r.ranOn.label} (partly on the CPU: the GPU was full)` };
         if (tool) r.tool = tool;
@@ -1584,6 +1598,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           r.scores = { ...prev.scores, ...r.scores };
           r.ctx ??= prev.ctx;
           r.tool ??= prev.tool;
+          r.readTps ??= prev.readTps;
         }
         Object.assign(r, rateResult(r, [...run.notes, ...run.stoppedEarly.map((b) => `${b}: failed nearly all easy items, harder ones not asked (counted as failed)`)]));
         const ran = (r.counts?.passed ?? 0) + (r.counts?.failed ?? 0);

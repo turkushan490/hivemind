@@ -6,7 +6,9 @@ import { api } from '../api';
 import { BenchHeader, WaitingNote, type Panel } from './bench/BenchHeader';
 import { AgentTest } from './bench/AgentTest';
 import { BestFor } from './bench/BestFor';
-import { bestFor, filterRows, fitChoices, groupRows, niceName, rowKey, sortRows, type Filter, type SortKey } from './bench/calc';
+import { bestFor, filterRows, fitChoices, groupRows, niceName, rowKey, sortRows, type Filter } from './bench/calc';
+import { ColumnBar, useColumns } from './bench/ColumnBar';
+import { sortList, type ListSort } from './bench/columns';
 import { Compare, ComparePicker } from './bench/Compare';
 import { ExportPanel } from './bench/ExportPanel';
 import { ModelDetail } from './bench/ModelDetail';
@@ -37,7 +39,9 @@ export function ModelBenchPage({ active, isAdmin = false }: { active: boolean; i
 }
 
 function ModelsTest({ active }: { active: boolean }) {
-  const [st, setSt] = useState<State | null>(null);
+  const [st, setState] = useState<State | null>(null);
+  // The answers of start, pause and stop leave out what does not change by them: that stays as it was.
+  const setSt = useCallback((s: State) => setState((x) => ({ ...(x && { agent: x.agent, gpus: x.gpus, window: x.window, nightlyOn: x.nightlyOn }), ...s })), []);
   const [night, setNight] = useState<Night | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState<{ only?: string[]; gpu?: string } | null>(null);
@@ -45,7 +49,8 @@ function ModelsTest({ active }: { active: boolean }) {
   const [open, setOpen] = useState<string | null>(null);
   const [cmp, setCmp] = useState<string[]>([]);
   const [cmpLevels, setCmpLevels] = useState<Difficulty[]>([...LEVELS]);
-  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'score', desc: true });
+  const [sort, setSort] = useState<{ key: ListSort; desc: boolean }>({ key: 'score', desc: true });
+  const { view, setView, sets, setSets } = useColumns(active);
   const [filter, setFilter] = useState<Filter>({ q: '', size: 'any', fits: '' });
 
   const load = useCallback(async () => {
@@ -54,7 +59,7 @@ function ModelsTest({ active }: { active: boolean }) {
     } catch {
       /* keep what we have */
     }
-  }, []);
+  }, [setSt]);
   useEffect(() => {
     if (active) void load();
   }, [active, load]);
@@ -110,11 +115,12 @@ function ModelsTest({ active }: { active: boolean }) {
   };
   const nightly = (on: boolean) =>
     void api<{ nightlyOn: boolean }>('/api/models/bench/nightly', { method: 'PUT', body: { on } })
-      .then((r) => setSt((x) => (x ? { ...x, nightlyOn: r.nightlyOn } : x)))
+      .then((r) => setState((x) => (x ? { ...x, nightlyOn: r.nightlyOn } : x)))
       .catch(() => {});
 
   const all = useMemo(() => groupRows(st?.results ?? []), [st?.results]);
-  const rows = useMemo(() => sortRows(filterRows(all, filter), sort.key, sort.desc), [all, filter, sort]);
+  const agents = useMemo(() => st?.agent ?? {}, [st?.agent]);
+  const rows = useMemo(() => sortList(filterRows(all, filter), sort, view, agents), [all, filter, sort, view, agents]);
   const byName = useMemo(() => sortRows(all, 'name', false), [all]);
   const best = useMemo(() => bestFor(all), [all]);
   const fits = useMemo(() => fitChoices(all), [all]);
@@ -197,7 +203,8 @@ function ModelsTest({ active }: { active: boolean }) {
           No results yet. Press <b className="text-slate-200">Test models</b>. It takes a while; you can leave this page, the results are saved.
         </div>
       )}
-      {all.length > 0 && <ModelList rows={rows} total={all.length} sort={sort} setSort={setSort} filter={filter} setFilter={setFilter} fits={fits} onOpen={show} open={open} />}
+      {all.length > 0 && <ColumnBar view={view} setView={setView} sets={sets} setSets={setSets} />}
+      {all.length > 0 && <ModelList view={view} agents={agents} rows={rows} total={all.length} sort={sort} setSort={setSort} filter={filter} setFilter={setFilter} fits={fits} onOpen={show} open={open} />}
 
       {!!st?.skipped?.length && (
         <div className="mb-3 text-xs text-slate-500">

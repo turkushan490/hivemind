@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { BenchHeader } from './BenchHeader';
 import { BestFor } from './BestFor';
 import { bestFor, groupRows, rowKey } from './calc';
+import { DEFAULT_VIEW } from './columns';
 import { Compare } from './Compare';
 import { ModelDetail } from './ModelDetail';
 import { ModelList } from './ModelList';
@@ -61,7 +62,7 @@ const html = (el: React.ReactElement) => renderToStaticMarkup(el);
 
 describe('Model test page parts', () => {
   it('lists one row per model with the old test greyed and named', () => {
-    const out = html(<ModelList rows={rows} total={2} sort={{ key: 'score', desc: true }} setSort={noop} filter={{ q: '', size: 'any', fits: '' }} setFilter={noop} fits={[]} onOpen={noop} open={null} />);
+    const out = html(<ModelList view={DEFAULT_VIEW.pc} agents={{}} rows={rows} total={2} sort={{ key: 'score', desc: true }} setSort={noop} filter={{ q: '', size: 'any', fits: '' }} setFilter={noop} fits={[]} onOpen={noop} open={null} />);
     expect(out).toContain('tiny:2b');
     expect(out).toContain('old test');
     expect(out).toContain('RTX 3080 + CPU (70% on the GPU)');

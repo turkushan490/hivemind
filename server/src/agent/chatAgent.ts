@@ -7706,7 +7706,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
         }
         // R240 — DOES A PAGE SAY IT? "Jan de Vries won the 1996 Tour" came out of five searches that showed no such thing.
-        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && draftsOut && !plan.write && didLookUp() && toolSaid && (plan.items?.length ?? 0) < LOOKUP_MIN && stepText.trim().length > 20 && factChecks < 3) {
+        // R285: the sizes of the 3D model it made stand on no page (1:10); the size sheet checked them already.
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && draftsOut && !plan.write && didLookUp() && toolSaid && (plan.items?.length ?? 0) < LOOKUP_MIN && stepText.trim().length > 20 && factChecks < 3 && !(t3d?.made().length && asks3d(workText))) {
           factChecks++;
           yield { type: 'status', text: 'Checking the facts against the pages…' };
           let bad: BadFact[] = [];

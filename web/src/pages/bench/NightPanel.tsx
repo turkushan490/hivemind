@@ -67,9 +67,11 @@ export function NightPanel({ n, isAdmin, busy, onAnswer, onTest }: { n: Night; i
       {n.newer.length > 0 && (
         <details className="mb-3 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm">
           <summary className="cursor-pointer text-slate-300">Newer test available for {count(n.newer.length)} (the night leaves them alone)</summary>
-          <button className="btn mt-2 py-0.5" disabled={busy} onClick={() => onTest(n.newer.map((x) => x.model))}>
-            Test {n.newer.length === 1 ? 'it' : `all ${n.newer.length}`} again…
-          </button>
+          {n.newer.length > 1 && (
+            <button className="btn mt-2 py-0.5" disabled={busy} onClick={() => onTest(n.newer.map((x) => x.model))}>
+              Test all {n.newer.length} again…
+            </button>
+          )}
           {n.newer.map((x) => (
             <div key={x.model} className="mt-2 flex items-center gap-2">
               <span className="min-w-0 flex-1 break-words">

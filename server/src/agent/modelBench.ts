@@ -1724,8 +1724,10 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         // A run of only some benchmarks keeps the others from the model's last NEW-test result (an old one does not count).
         const prev = state!.results.find((x) => sameSlot(x, model, gpu));
         // R306: nothing of it could be asked: the night does not try again by itself.
-        const ranNothing = mine.every((b) => !r.scores[b] || r.scores[b]!.notRun);
-        const whyNot = Object.values(r.scores).find((s) => s?.notRun)?.note ?? 'nothing could be run';
+        // The privacy check always gives a score (it looks at the file too), so it does not count when more was asked.
+        const real = mine.filter((b) => mine.length === 1 || b !== 'privacy');
+        const ranNothing = real.every((b) => !r.scores[b] || r.scores[b]!.notRun);
+        const whyNot = real.map((b) => r.scores[b]).find((s) => s?.notRun)?.note ?? 'nothing could be run';
         // A kind that has no question for this model was looked at: not "never done".
         if (!quick) for (const b of mine) r.scores[b] ??= { pct: 0, ms: 0, notRun: true, note: 'nothing to ask this model', sample: '', cases: [] };
         if (prev && isV2(prev) && picked.length < BENCHMARKS.length) {
@@ -1748,7 +1750,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         if (!ranNothing && (opts.nightly || picked.length === BENCHMARKS.length)) nightDone(model);
         else if (ranNothing && opts.nightly) notDone(model, key, `it failed: ${whyNot.replace(/^not run: /, '')}`);
         if (opts.nightly && state!.nightly && !ranNothing) state!.nightly.tested = [...new Set([...state!.nightly.tested, model])];
-        took.push(Date.now() - started - waited);
+        if (!ranNothing) took.push(Date.now() - started - waited);
         eta();
         save();
       };

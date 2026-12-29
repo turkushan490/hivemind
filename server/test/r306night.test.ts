@@ -54,7 +54,7 @@ async function boot(results: unknown[]) {
       busy: async () => false,
       owner: () => user,
       models: async () => ({ [A]: '1000|x', [B]: '1000|x' }),
-      start: (u, o) => (opts.push(o), m.startBench(u, { ...o, benchmarks: ['instructions'] })),
+      start: (u, o) => (opts.push(o), m.startBench(u, { ...o, benchmarks: ['instructions', 'privacy'] })),
     });
     await vi.waitFor(() => expect(m.getBench().status).not.toBe('running'), { timeout: 10_000 });
     return l;

@@ -3,6 +3,7 @@ import type { ChatLevel, ChatModelSettings, ModelInfo, ProviderInfo, RecalledMem
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { ModelPicker } from '../components/ModelPicker';
+import { AnyShapeCard } from '../components/AnyShapeCard';
 import { PictureCheckCard } from '../components/PictureCheckCard';
 import { GpuPrioritySettings } from '../components/GpuPriority';
 import { toast } from '../notify';
@@ -158,6 +159,7 @@ export function ChatSettingsPanel({ active }: { active: boolean }) {
       <MemorySearch active={active} models={models} providers={providers} />
       <NoToolsList active={active} />
       <PictureCheckCard active={active} />
+      <AnyShapeCard active={active} />
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={settings.gpuMove !== false} onChange={(e) => void save({ gpuMove: e.target.checked })} />
         <span className="font-medium">🚀 Move models to the GPU when it frees up</span>

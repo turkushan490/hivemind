@@ -26,6 +26,7 @@ import { SCRIPT_UNIT_MM, stlBounds, stlToMm } from '../services/stlUnits.js';
 import { BLOCKS_GUIDE, BLOCKS_OFFER, GROWN, SHAPES, blocksJson, blocksPathOf, blocksToScript, consumedHelpers, hasBlocks, prefixHelpers, SCULTA_SHORT, type Blocks } from './blocks3d.js';
 import type { AgentTool } from './chatAgent.js';
 import { readStl } from './bench3dMeasure.js';
+import { isDraft } from './draftName.js';
 import { buildWay, type BuildWay, faultPart, type Learned3d, MAX_FORM, STALE_BUILDS, startOver, wayNote } from './goOn3d.js';
 import { compareTarget, targetLines, type TargetResult } from './target3d.js';
 import { type Round3d, scriptChange, type Verdict3d } from './lessons3d.js';
@@ -1308,7 +1309,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       // R301: the user's file is the surest measure: the same height, six sides, the skins, and the parts that differ.
       let like: TargetResult | undefined;
       let likeName = '';
-      if (tris && o.target && blender && !opened.files.length && !o.marks) {
+      // A first shape of Code-Any-Shape (draft-….glb) is not the user's file: it is measured against that one.
+      if (tris && o.target && blender && opened.files.every((f) => isDraft(f.name)) && !o.marks) {
         const file = await o.target(typeof a.target === 'string' ? a.target : undefined, signal).catch((e: unknown) => {
           if (signal.aborted) throw e;
           return undefined;

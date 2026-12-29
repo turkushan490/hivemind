@@ -70,6 +70,7 @@ import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
 import { HOLD_GUIDE } from './blocks3d.js';
+import { draft3dTool } from './draft3dTool.js';
 import { cardEvent, open3dFile, open3dTool, openedBefore, openedStl, type Opened3d } from './open3dTool.js';
 import { findTool } from './toolBox.js';
 import { applyRoles, askRoles, heldAsked, type Held3d, heldFrom, heldOfCard, heldSays, holdHow, type Roles3d, sizeWords } from './holds3d.js';
@@ -364,6 +365,8 @@ export interface ChatAgentDeps {
   releaseImages?(ownerId: string): Promise<void>;
   /** R186: picture → 3D mesh (TRELLIS.2 / Pixal3D on the owner's ComfyUI). */
   mesh3d?: import('./mesh3dWire.js').Mesh3dDep;
+  /** R301 D: a first 3D shape from a picture or a 3D file (Code-Any-Shape); undefined while it is not installed. */
+  draft3d?(): import('./draft3dTool.js').Draft3d | undefined;
   /** Checkpoints and LoRAs with each LoRA's base family and trigger words (to pick the LoRA that fits a request). */
   imageCatalog?(ownerId: string, request: string, hidden?: boolean): Promise<{ checkpoints: string[]; unets?: string[]; clips?: string[]; vaes?: string[]; loras: import('./picturePlan.js').LoraEntry[] }>;
   /** Find a LoRA for a character/style on Civitai / Hugging Face and put it in ComfyUI (undefined: nothing fits). */
@@ -6243,6 +6246,10 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         c3d = check3dTool({ chatId: chat.id, lookAt: see3d, request: () => workText, ...(photo3d && { photo: photo3d }), refs: refs3d, made: () => t3d!.made(), found: (l, whole, of) => t3d!.found(l, whole, of), more: () => t3d!.faults()?.more ?? true, ...(card3d && !newObject3d(workText) && { current: { name: modelSlug(card3d.name), version: card3d.version } }), ...(wantsKeep3d && { keep: true }) });
         tools = [...tools, c3d];
       }
+      // R301 D: a first shape from the user's picture or file, built on in Blender like every version.
+      const draft3d = blenderAvailable() && !marks && (deps.allowTool?.('draft_3d_program') ?? true) ? deps.draft3d?.() : undefined;
+      if (draft3d && (photo3d || own3d.length || shownRefs || droppedModels(chat.id).length))
+        tools = [...tools, draft3dTool({ ownerId, chat, draft: draft3d, build: t3d, picture: (n) => (n === undefined && photo3d ? { data: photo3d.data, ext: photo3d.ext } : pickRefs(n === undefined ? undefined : [n])?.pics[0]), onStatus: (text) => void bgEvents.push({ type: 'status', text }) })];
       // R186: picture → 3D next to make_3d_model, only when the owner's ComfyUI has every node and file for it.
       if (deps.mesh3d && !marks && (!blenderAvailable() || wantsPictureWay([...earlier3d, workText])) && (await deps.mesh3d.available(ownerId).catch(() => false))) {
         withMesh3d = true;
@@ -6252,7 +6259,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       refsWanted = !input.job && tools.some((t) => t.def.function.name === 'find_references') && wantsRefsFirst([...earlier3d, workText]);
       if (refsWanted)
         tools = tools.map((t) =>
-          /^(?:make_3d_model|make_3d_from_picture|make_pictures)$/.test(t.def.function.name)
+          /^(?:make_3d_model|draft_3d_program|make_3d_from_picture|make_pictures)$/.test(t.def.function.name)
             ? { ...t, run: async (...args: Parameters<typeof t.run>) => { const g = gateNow(); return g ? { text: GATE_TEXT[g], failed: true } : t.run(...args); } }
             : t,
         );
@@ -6921,8 +6928,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         if (t3d?.spent() && toolByName.has('make_3d_model')) {
           // R295: the picture way is no way round used-up tries: it gave a model in another style that nobody asked for.
           const swap = t3d.made().length > 0;
-          tools = tools.filter((t) => t !== t3d && !(swap && t.def.function.name === 'make_3d_from_picture'));
+          tools = tools.filter((t) => t !== t3d && t.def.function.name !== 'draft_3d_program' && !(swap && t.def.function.name === 'make_3d_from_picture'));
           toolByName.delete('make_3d_model');
+          toolByName.delete('draft_3d_program');
           if (swap) {
             toolByName.delete('make_3d_from_picture');
             // The last words are about the version that stands, not about a try that failed or a picture.

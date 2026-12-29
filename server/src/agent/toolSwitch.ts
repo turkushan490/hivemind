@@ -71,6 +71,8 @@ const GROUPS: Record<string, [name: string, about: string, needs?: string][]> = 
   '3D models': [
     ['make_3d_model', 'Makes a 3D model.'],
     ['check_3d_model', 'Looks at a 3D model for faults.', 'a model that can see'],
+    ['open_3d_file', 'Opens a 3D file you send.'],
+    ['draft_3d_program', 'Makes a first shape from a picture, to build on.', 'Code-Any-Shape (Settings)'],
     ['make_3d_from_picture', 'Makes a 3D model from a photo.', 'ComfyUI'],
   ],
   'Projects and code': [

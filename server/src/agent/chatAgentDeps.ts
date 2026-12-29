@@ -67,6 +67,8 @@ import { civitaiKey } from '../api/chatSettings.js';
 import { chatTools, projectInScope, projectNowOf } from './chatTools.js';
 import { mesh3dDep } from './mesh3dWire.js';
 import { best3d, type Work3d } from './best3d.js';
+import { anyShapeReady, draftShape } from '../services/anyShape.js';
+import { draftTurn } from '../services/anyShapeGpu.js';
 import { fileProgressStore } from '../services/chatProgress.js';
 
 const userById = (id: string): User | undefined => db.prepare('SELECT * FROM users WHERE id = ?').get(id) as User | undefined;
@@ -1234,6 +1236,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     findLora: async (ownerId, o) =>
       (await findLoras({ subject: o.subject, family: o.family, sfw: o.sfw, civitaiKey: civitaiKey(ownerId), hfToken: hfToken(), signal: o.signal })).list.filter((c) => c.fits),
     mesh3d: mesh3dDep(need),
+    draft3d: () => (anyShapeReady() ? (ownerId, src, o) => draftShape(src, { ...o, turn: (t) => draftTurn(need(ownerId), t) }) : undefined),
     makeImages: (o) =>
       makeImages({
         user: need(o.ownerId),

@@ -30,7 +30,7 @@ import { allowedFor } from '../services/access.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { now as clockNow } from '../clock.js';
 import { benchWindow, saveBenchWindow } from './benchWindow.js';
-import { estimateMs, nightOrder, testPart } from './nightPlan.js';
+import { estimateMs, nightOrder, testPart, turnMs } from './nightPlan.js';
 import { nightGpuBusy, nightGpuUser } from '../services/nightGpu.js';
 import { logError } from '../errors.js';
 import { visionCases } from './benchPictures.js';
@@ -1502,7 +1502,8 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         const kept = Object.keys(state!.resume?.partial?.[key] ?? {}).length > 0;
         return (!!p.openedAt && t - p.openedAt.getTime() <= benchTiming.openSlackMs) || (kept && left >= benchTiming.carryMinMs);
       };
-      const testOne = async (model: string, _difficulty: Difficulty, gpu: string | undefined, laneName: string | undefined, lane: NonNullable<BenchState['lanes']>[number] | undefined, key: string, laneIx: number) => {
+      /** `turn`: the most time it may hold the GPU now (R305); true = its turn ended before it was done. */
+      const testOne = async (model: string, _difficulty: Difficulty, gpu: string | undefined, laneName: string | undefined, lane: NonNullable<BenchState['lanes']>[number] | undefined, key: string, laneIx: number, turn = Infinity): Promise<boolean | void> => {
         state!.current = model;
         if (lane) lane.current = model;
         await waitTurn(laneIx);
@@ -1538,7 +1539,9 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           if (lane) lane.done += 1;
           return;
         }
-        const stop = () => (windowCheck(), ctl.signal.aborted || pauseNow());
+        const from = clockNow().getTime();
+        let turnOver = false;
+        const stop = () => (windowCheck(), (turnOver ||= clockNow().getTime() - from - waited > turn), turnOver || ctl.signal.aborted || pauseNow());
         let disturbed = false;
         let tool: BenchResult['tool'];
         let where: RanOn | undefined;
@@ -1618,7 +1621,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         }
         // Paused or stopped in the middle of a model: nothing is saved, Continue tests this model again from the start
         // (a half run would show the items it did not reach as "not run"). R176: the same when another job took the GPU.
-        if (stop()) return;
+        if (stop()) return turnOver && !ctl.signal.aborted && !pauseNow();
         if (disturbed) {
           leftOver = true;
           return;
@@ -1661,9 +1664,9 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           await Promise.resolve();
           const gpu = l.value || undefined;
           const winLen = benchPart().lengthMs;
-          // R176: the nightly list comes in its own order (kept items first, new or changed, then old; smallest
-          // first); another timed run puts the models that never fit a whole part first, so they start at the opening.
+          // R305: the nightly list comes in its own order (the fastest first); another timed run puts the models that never fit a whole part first, so they start at the opening.
           const order = timed && !opts.nightly ? [...models.filter((m) => estOf(m, gpu) > winLen), ...models.filter((m) => estOf(m, gpu) <= winLen)] : models;
+          const later: string[] = [];
           for (const difficulty of levels) {
             state!.difficulty = difficulty;
             for (const model of order) {
@@ -1672,10 +1675,18 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
               const key = l.value ? `${difficulty}|${l.value}|${model}` : `${difficulty}|${model}`;
               if (skip.has(key)) continue;
               if (timed && !fitsNow(model, gpu, key)) {
-                leftOver = true; // left for the next window
+                if (opts.nightly) later.push(model);
+                else leftOver = true; // left for the next window
                 continue;
               }
-              await testOne(model, difficulty, gpu, l.label || undefined, state!.lanes?.[i], key, i);
+              if (await testOne(model, difficulty, gpu, l.label || undefined, state!.lanes?.[i], key, i, opts.nightly ? turnMs(winLen) : undefined)) later.push(model);
+            }
+            // R305: what is left of the night goes to the slow ones: every question that gets done is kept for the next night.
+            for (const model of later.splice(0)) {
+              windowCheck();
+              if (ctl.signal.aborted || pauseNow()) return;
+              if (benchPart().endsAt.getTime() - clockNow().getTime() < benchTiming.carryMinMs) leftOver = true;
+              else await testOne(model, difficulty, gpu, l.label || undefined, state!.lanes?.[i], l.value ? `${difficulty}|${l.value}|${model}` : `${difficulty}|${model}`, i);
             }
           }
         }),
@@ -1900,10 +1911,22 @@ export function missing3d(stamps: Record<string, string>, results: BenchResult[]
     return !!r && isV2(r) && !r.quick && !r.error && benchmarksFor(m, ['build3d', 'check3d'], seeing.has(m)).some((b) => missing(r, b));
   });
 }
-/** Once per night in the Model test's part of the window, when nothing runs. R176: one list for the whole part: the
- *  models that kept finished items from last night (they go on), then every new or changed model, then the models
- *  that only have an old result, smallest first in each group; the run goes on until the part is used up (fitsNow
- *  never starts a model that cannot finish). Last night's paused nightly run is replaced by tonight's list. */
+/** R305: how long each model's test takes: what it took before, else what a model of about its size took; never less than
+ *  what its kept items took already. */
+export function nightTime(results: BenchResult[], size: (m: string) => number, partial: Record<string, Record<string, BenchCase>> = {}): (m: string) => number {
+  const by = byModel(results);
+  const others = results.filter((r) => isV2(r) && !r.quick && r.totalMs > 0 && !r.error).map((r) => ({ size: r.sizeBytes, ms: r.totalMs }));
+  const spent = new Map<string, number>();
+  for (const [key, items] of Object.entries(partial)) spent.set(key.split('|').at(-1)!, Object.values(items).reduce((n, c) => n + (c.ms ?? 0), 0));
+  return (m) => {
+    const r = by.get(m);
+    const s = size(m);
+    return Math.max(spent.get(m) ?? 0, estimateMs({ own: r && isV2(r) && !r.quick ? r.totalMs : undefined, size: Number.isFinite(s) ? s : undefined, others }));
+  };
+}
+/** Once per night in the Model test's part of the window, when nothing runs. R176: one list for the whole part:
+ *  every new or changed model and every model with only an old result, the fastest first (R305: a slow one that kept
+ *  items from last night went first and held up the whole night); the run goes on until the part is used up. Last night's paused nightly run is replaced by tonight's list. */
 export async function nightlyBenchTick(d: NightlyBenchDeps): Promise<string[]> {
   if (!nightlyBenchOn() || !d.open() || lastNight === d.night() || running) return [];
   const st = load();
@@ -1915,13 +1938,12 @@ export async function nightlyBenchTick(d: NightlyBenchDeps): Promise<string[]> {
   const stamps = await d.models(user);
   const results = load().results;
   const size = (m: string) => Number(stamps[m]?.split('|')[0]) || byModel(results).get(m)?.sizeBytes || Infinity;
-  // Items kept from last night: dropped for a model that changed since (pulled again), kept (and first) for the rest.
+  // Items kept from last night: dropped for a model that changed since (pulled again).
   const by = byModel(results);
   const changed = (m: string) => !stamps[m] || (by.get(m)?.stamp !== undefined && by.get(m)!.stamp !== stamps[m]);
   const partial = replaces ? (st.resume!.partial ?? {}) : {};
   for (const key of Object.keys(partial)) if (changed(key.split('|').at(-1)!) || !Object.keys(partial[key] ?? {}).length) delete partial[key];
-  const kept = Object.keys(partial).map((key) => key.split('|').at(-1)!);
-  const todo = nightOrder({ fresh: untested(stamps, results), old: oldToRetest(stamps, results), carried: kept, size });
+  const todo = nightOrder({ fresh: untested(stamps, results), old: oldToRetest(stamps, results), time: nightTime(results, size, partial), size });
   const only3d = todo.length ? [] : missing3d(stamps, results).sort((a, b) => size(a) - size(b));
   lastNight = d.night();
   setSetting(NIGHT_KEY, lastNight);

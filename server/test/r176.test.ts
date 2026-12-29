@@ -115,9 +115,9 @@ describe('R176 the plan of a night', () => {
     expect(nightsFor([250], 100)).toBe(3);
     expect(nightsFor([10], 0)).toBeNull();
   });
-  it('kept models first, then new ones, then old scores, smallest first', () => {
+  it('the fastest first (R305), new before old, then the smallest', () => {
     const size = (m: string) => ({ a: 3, b: 2, c: 1, d: 9 })[m] ?? 0;
-    expect(nightOrder({ fresh: ['a', 'b'], old: ['d', 'c'], carried: ['d', 'gone'], size })).toEqual(['d', 'b', 'a', 'c']);
+    expect(nightOrder({ fresh: ['a', 'b'], old: ['d', 'c'], time: (m) => (m === 'd' ? 1 : 5), size })).toEqual(['d', 'b', 'a', 'c']);
   });
 });
 
@@ -162,6 +162,27 @@ describe('R176 whole nights', () => {
     expect(hooks.calls.length).toBeLessThan(N); // not from the start again
     expect(casesOf(two.m, A)).toHaveLength(N);
   });
+
+  it('one slow model does not hold up the night: it gives its turn away, goes on at the end, and is not first next time (R305)', async () => {
+    cur = local(22, 5);
+    const { m, tick } = await night();
+    // Alpha comes first (nothing is known yet) and takes 15 minutes a question; beta is quick.
+    hooks.onCall = (model) => {
+      if (model === A) cur = new Date(cur.getTime() + 15 * MIN);
+    };
+    expect(await tick()).toEqual([A, B]);
+    await idle(m);
+    const firstB = hooks.calls.indexOf(B);
+    expect(firstB).toBeGreaterThan(0);
+    expect(firstB).toBeLessThan(6);
+    expect(hooks.calls.slice(firstB, firstB + N)).toEqual(Array(N).fill(B)); // beta all of it, then alpha again
+    expect(hooks.calls.at(-1)).toBe(A);
+    expect(m.getBench().nightly?.tested[0]).toBe(B);
+    // What alpha spent already counts: with something new to test it is last.
+    const time = m.nightTime([], () => 1, { [`normal|${A}`]: { x: { name: 'x', ok: true, why: '', ms: 99 * MIN } } });
+    expect(time(A)).toBe(99 * MIN);
+    expect(time('fake176/new')).toBeLessThan(time(A));
+  }, 20_000);
 
   it('a window over midnight is one night', async () => {
     cur = local(22, 23, 30);

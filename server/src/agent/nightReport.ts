@@ -5,10 +5,9 @@ import type { User } from '../api/auth.js';
 import { now as clockNow } from '../clock.js';
 import { db } from '../db/index.js';
 import { agentEvalNightly, agentLastNight, type AgentNight } from './agentEval.js';
-import { isV2 } from './benchScore.js';
 import { benchWindow } from './benchWindow.js';
-import { benchPart, byModel, getBench, listModels, nightlyBenchOn, nightOf, oldToRetest, refreshAgentReserve, untested } from './modelBench.js';
-import { estimateMs, nightOrder, nightsFor } from './nightPlan.js';
+import { benchPart, getBench, listModels, nightlyBenchOn, nightOf, nightTime, oldToRetest, refreshAgentReserve, untested } from './modelBench.js';
+import { nightOrder, nightsFor } from './nightPlan.js';
 
 export interface NightReport {
   /** The night that ended last (or is going now), as nightOf gives it. */
@@ -52,16 +51,11 @@ async function counts(): Promise<{ oldLeft: number; freshLeft: number; estimates
     try {
       const { stamps, sizes } = await listModels(owner);
       const results = getBench().results;
-      const by = byModel(results);
       const fresh = untested(stamps, results);
       const old = oldToRetest(stamps, results);
-      const size = (m: string) => sizes[m] || Number(stamps[m]?.split('|')[0]) || 0;
-      const known = results.filter((r) => isV2(r) && !r.quick && r.totalMs > 0 && !r.error).map((r) => ({ size: r.sizeBytes, ms: r.totalMs }));
-      const order = nightOrder({ fresh, old, carried: [], size: (m) => size(m) || Infinity });
-      const estimates = order.map((m) => {
-        const r = by.get(m);
-        return estimateMs({ own: r && isV2(r) && !r.quick ? r.totalMs : undefined, size: size(m) || undefined, others: known });
-      });
+      const size = (m: string) => sizes[m] || Number(stamps[m]?.split('|')[0]) || Infinity;
+      const time = nightTime(results, size, getBench().resume?.partial);
+      const estimates = nightOrder({ fresh, old, time, size }).map(time);
       out = { oldLeft: old.length, freshLeft: fresh.length, estimates };
     } catch {
       /* the counts are only shown */

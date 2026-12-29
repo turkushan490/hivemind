@@ -25,6 +25,8 @@ export const PLAN_SCHEMA = object(
     level: oneOf('easy', 'normal', 'hard'),
     action: oneOf('answer', 'images', 'show', 'ask'),
     count: { type: 'integer' },
+    // R302: a workflow (blocks) is what must be made.
+    workflow: yes,
     skills: yes,
     tasks: list,
     files: list,
@@ -32,7 +34,7 @@ export const PLAN_SCHEMA = object(
     question: text,
     buttons: list,
   },
-  ['why', 'web', 'exact', 'items', 'unclear', 'intents', 'level', 'action', 'count', 'skills'],
+  ['why', 'web', 'exact', 'items', 'unclear', 'intents', 'level', 'action', 'count', 'workflow', 'skills'],
 );
 
 /** R273: what was asked, and the facts the answer gives for it. */

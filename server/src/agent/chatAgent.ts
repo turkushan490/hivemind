@@ -38,6 +38,7 @@ import type { PictureCheckBatch, PictureCheckOut } from '../services/pictureChec
 import { TodoList, todoTool } from './todo.js';
 import { cleanPrompt, shows, strayThing } from './promptClean.js';
 import { asksUser, falseClaims, loraCounts, loraNextStep, ONLINE_LORA_TOOLS, readWishes, saysCannot, unclearStyle, WishGuard, wishLines, wishNote } from './wishes.js';
+import { workflowAsText } from './shownWork.js';
 import { DIAGNOSE_AND_FIX, doneWhat, SUPERVISOR_IDLE_MS, supervise, supervisorLine, supervisorModels, supervisorPush, todoContractOk, type SupervisorVerdict } from './supervisor.js';
 import { chatRules, FORMAT_GUIDE, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
 import { askedLook, bestPref, chosenLook, isDisliked, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
@@ -159,6 +160,8 @@ export interface ProjectScope {
   saidList?: string[];
   /** R168: this message alone. */
   now?: string;
+  /** R302: the pictures sent with this message (paths in the files folder): a workflow run gets them too. */
+  sent?: string[];
   /** R295: one of several parts of an answer: it cannot ask the user anything. */
   job?: boolean;
   /** R295: the found reference pictures the user sees now (a picture number no made picture has is one of these). */
@@ -551,6 +554,8 @@ export interface Plan {
   show?: boolean;
   /** R177: pictures are asked for next to other work (look up the models first, search…): the agent with its tools. */
   picturesToo?: boolean;
+  /** R302: a workflow must be made or changed: done only when a workflow tool did it. */
+  workflow?: boolean;
   /** R222: only a text is wanted (a prompt), made from what the message says. Undefined: the planner did not say. */
   write?: boolean;
   /** R222: the message points at a saved memory or an earlier chat. */
@@ -726,7 +731,7 @@ export function modelCatalogTools(
   ];
 }
 
-export function answerOnlyTools(plan: Pick<Plan, 'action' | 'intents'> & Partial<Pick<Plan, 'picturesToo'>>, text: string): ((name: string) => boolean) | undefined {
+export function answerOnlyTools(plan: Pick<Plan, 'action' | 'intents'> & Partial<Pick<Plan, 'picturesToo' | 'workflow'>>, text: string): ((name: string) => boolean) | undefined {
   if (plan.action !== 'answer' || !plan.intents?.length || wantsToolWork(plan, text)) return undefined;
   const search = plan.intents.includes('search');
   const list = plan.intents.includes('list');
@@ -1164,13 +1169,15 @@ export function heuristicPlan(text: string, hasSkills: boolean): Plan {
 }
 
 export const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with JSON only, no other text:
-{"why":"short reason","web":false,"exact":false,"items":[],"texts":[],"unclear":"","intents":["answer"],"level":"easy|normal|hard","action":"answer|images|show|ask","count":1,"skills":true,"write":false,"past":false,"tasks":[],"files":[],"steps":[],"question":"","buttons":[]}
+{"why":"short reason","web":false,"exact":false,"items":[],"texts":[],"unclear":"","intents":["answer"],"level":"easy|normal|hard","action":"answer|images|show|ask","count":1,"workflow":false,"skills":true,"write":false,"past":false,"tasks":[],"files":[],"steps":[],"question":"","buttons":[]}
 - why: first, in at most 12 words: what the user wants and why that needs this plan. Every other field follows from it.
 - intents: what the user REALLY wants, read like a person would; several can apply. "answer" (explain, tell, chat), "picture" (one picture), "pictures" (a series, sprites, assets), "project" (a project, website, app or game to build), "search" (look something up, fresh facts), "code" (change existing code or files), "question" (the user wants to be asked / offered a choice), "list" (a list of what exists: projects, models, LoRAs, pictures made), "memory" (remember / "from now on we call X Y"). Never "project" unless they ask to build or keep something; a question about a game is "answer", not "project"; "list the models and what we made" is "list", never "project" or "pictures".
 - skills: does an attached skill fit THIS message? true when the message asks for what the skill is about (e.g. prompts or pictures for a prompt skill); false for a plain question, small talk or anything the skill is not about.
 - write: true when all the user wants is a prompt written or changed (the text for a picture or video), also when they paste a prompt and say what to change. false for a question, for making the picture or video itself, and for anything that needs files, a search or another tool.
 - past: true only when the message itself points at something from before this chat (a saved memory, an earlier chat, "like last time", "my usual style"). false when it does not.
 - web: true when a right answer needs facts you could have wrong: anything that changes or is recent (versions, releases, prices, news, records, who holds a post), numbers and dates about real places, people, products or companies, who won or made something, or when the user asks for sources or links. false for general knowledge that never changes (how a loop works, what a LoRA is), chat, writing, code, and questions about this chat or their own files.
+- workflow: true when the user wants a workflow made or changed (saved steps or blocks that can run again), whatever the workflow itself does: one that looks at pictures or writes text makes no picture and no project now. Then action "answer", never "images" or "ask". false for a question about workflows and for running a saved one.
+- The assistant can search the web, open pages, find pictures online and look at them. When the user wants pictures looked up online and explained, that is "answer" with intents ["search"], not "images". Never ask whether it can or may do that.
 - exact: true when the answer needs a sum, a count (also letters in a word), a percentage, a date difference or a logic puzzle.
 - items: when the SAME thing must be looked up or done for several named things ("for each of these 15 countries"): those things, one string each, all of them. "The price of a kettle, a toaster, a blender and a mixer" → ["kettle","toaster","blender","mixer"]. Else [].
 - texts: every text the user wants written to use (an email, a message, a letter, an invitation), a few words each: ["email to the neighbour"]. Not one they ask for as a file, not an answer, a list, code or a picture prompt. Else [].
@@ -1278,6 +1285,9 @@ export function parsePlan(raw: string, fallback: Plan): Plan {
     // R157: "make a 3D model of a mug" is made with make_3d_model, never as pictures (a planner reads "model" as a picture).
     const model3d = fallback.why === THREE_D;
     if (model3d && action === 'images') action = 'answer';
+    // R302: "a workflow for looking at Nidoking images" is made with make_workflow: it drew a picture (2026-12-28).
+    const workflow = j.workflow === true;
+    if (workflow) action = 'answer';
     const said0 = typeof j.unclear === 'string' ? j.unclear.trim().slice(0, 240) : '';
     // "Complex / several actions" is never unclear: a clear request is done, not asked about.
     const unclear = onlyComplexity(said0) ? '' : said0;
@@ -1285,9 +1295,9 @@ export function parsePlan(raw: string, fallback: Plan): Plan {
     if (action === 'ask' && (!q0 || (said0 && !unclear) || onlyComplexity(q0)) && !unclear) action = 'answer';
     const tasks = Array.isArray(j.tasks) ? j.tasks.map(String).map((x) => x.trim()).filter(Boolean).slice(0, 3) : [];
     const files = tasks.length && Array.isArray(j.files) ? tasks.map((_, i) => (Array.isArray(j.files![i]) || typeof j.files![i] === 'string' ? [j.files![i] as unknown].flat().flatMap((x) => String(x).split(/[,;]\s*/)).map(normFile).filter(Boolean).slice(0, 8) : [])) : [];
-    const said = Array.isArray(j.intents) ? (j.intents as unknown[]).map((x) => String(x).toLowerCase().trim()).filter((x): x is Intent => (INTENTS as readonly string[]).includes(x) && !((promptOnly || model3d) && (x === 'picture' || x === 'pictures'))) : [];
+    const said = Array.isArray(j.intents) ? (j.intents as unknown[]).map((x) => String(x).toLowerCase().trim()).filter((x): x is Intent => (INTENTS as readonly string[]).includes(x) && !((promptOnly || model3d || workflow) && (x === 'picture' || x === 'pictures'))) : [];
     // The planner's reading, plus what the words clearly say (a small planner misses "search" or a picture series).
-    const intents = [...new Set([...(said.length ? said : []), ...(fallback.intents ?? []).filter((x) => x !== 'answer' || !said.length)])];
+    const intents = [...new Set([...(said.length ? said : []), ...(fallback.intents ?? []).filter((x) => (x !== 'answer' || !said.length) && !(workflow && (x === 'picture' || x === 'pictures')))])];
     // R235: facts that change or that a model gets wrong are looked up, never written from memory.
     const more = j as { web?: unknown; exact?: unknown; items?: unknown; texts?: unknown };
     const texts = Array.isArray(more.texts) ? more.texts.map(buttonText).map((x) => x.trim().slice(0, 120)).filter(Boolean).slice(0, 5) : [];
@@ -1305,7 +1315,8 @@ export function parsePlan(raw: string, fallback: Plan): Plan {
     const count = action === 'images' ? Math.max(1, Math.min(MAX_PICTURES, fallback.count > 1 ? fallback.count : Number.isFinite(n) && n > 0 ? Math.round(n) : 1)) : 1;
     return {
       ...(picturesToo && { picturesToo: true }),
-      level,
+      ...(workflow && { workflow: true }),
+      level: workflow && level === 'easy' ? 'normal' : level,
       action,
       count,
       ...(intents.length && { intents }),
@@ -2222,8 +2233,8 @@ const TOOL_WORK: readonly Intent[] = ['picture', 'pictures', 'project', 'code'];
  * real problem worth a nudge. A plain answer to a question, a list or a memory note never is: the 2026-12-11 LoRA
  * explanation got "Writing it again: it said it made files…" and the model then built a project nobody asked for.
  */
-export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'> & Partial<Pick<Plan, 'why' | 'steps' | 'picturesToo'>>, text = ''): boolean {
-  if (plan.action === 'images' || plan.picturesToo) return true;
+export function wantsToolWork(plan: Pick<Plan, 'action' | 'intents'> & Partial<Pick<Plan, 'why' | 'steps' | 'picturesToo' | 'workflow'>>, text = ''): boolean {
+  if (plan.action === 'images' || plan.picturesToo || plan.workflow) return true;
   // R157: a 3D model is made with a tool.
   if (asks3d(text)) return true;
   // R303: an order in two steps is work, also when its first step is a list.
@@ -3620,7 +3631,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       plan = { ...rest, action: plan.action === 'ask' ? 'answer' : plan.action, why: `${plan.why} (the order says what to do first and then)` };
     }
     // R222: the planner says it is a text to write, and this chat is about prompts.
-    const writes = surePrompt || (mayWrite && plan.write === true && !pictureWish && plan.action !== 'images' && plan.skills !== false && (promptOn || !!lastPrompt || hasPromptMarks(text)));
+    const writes = surePrompt || (mayWrite && plan.write === true && !plan.workflow && !pictureWish && plan.action !== 'images' && plan.skills !== false && (promptOn || !!lastPrompt || hasPromptMarks(text)));
     if (writes) plan = { level: 'normal', action: 'answer', count: 1, intents: ['answer'], write: true, ...(plan.past && { past: true }), why: 'a prompt to write' };
     // R140: said in other words, but the planner read it as "show what is there": shown, unless new work is asked too.
     if (plan.show && !cont && !input.job && !asked && chatPictures.length && !asksNewWork(text) && otherWords(text).length <= 2) {
@@ -4379,6 +4390,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       said: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText].join('\n').slice(-8000),
       saidList: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText],
       now: text,
+      ...(input.message.images?.length && { sent: input.message.images.filter((p) => !/^(?:data|https?):/i.test(p)) }),
       ...(input.job && { job: true }),
     };
     // R38: copy_chat_picture copies only pictures that passed, and no more than the user asked for in total.
@@ -6660,7 +6672,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // question about the pictures ("what prompt did you use?").
       const afterPictures = !![...input.history].reverse().find((m) => m.role === 'assistant')?.images?.length && !ASKS_QUESTION.test(workText.trim()) && !saysNoPictures(workText);
       let autoPictures = 0;
-      const picturesAsked = plan.action !== 'images' && !(turn3d && (!toolByName.has('make_pictures') || !PICTURE_ASK.test(workText) || !!input.message.images?.length || tickedRefs.length > 0)) && !noNewPictures && !saysNoPictures(workText) && (!!plan.intents?.some((i) => i === 'picture' || i === 'pictures') || PICTURE_ASK.test(workText) || /\b(?:more|again|another|other)\b[^.?!\n]{0,30}\b(?:lora|model|style)\b/i.test(workText) || planSaysPictures(plan));
+      const picturesAsked = plan.action !== 'images' && !plan.workflow && !(turn3d && (!toolByName.has('make_pictures') || !PICTURE_ASK.test(workText) || !!input.message.images?.length || tickedRefs.length > 0)) && !noNewPictures && !saysNoPictures(workText) && (!!plan.intents?.some((i) => i === 'picture' || i === 'pictures') || PICTURE_ASK.test(workText) || /\b(?:more|again|another|other)\b[^.?!\n]{0,30}\b(?:lora|model|style)\b/i.test(workText) || planSaysPictures(plan));
       // Steps can run a little past maxSteps while it waits for its own jobs or is told to do what it promised.
       let limit = maxSteps;
       // Steps in a row that changed nothing (only failures or repeats, no to-do step done): at 3 it stops and asks.
@@ -6774,6 +6786,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // C — it claimed it tested/ran/fixed/built something while calling NO tool: once, we make it actually do it.
       let ranNothingNudges = 0;
       let fileNudges = 0;
+      let workflowNudges = 0;
       let projectNudges = 0;
       let skillNudges = 0;
       // R235: did it look things up, and does every link in the answer come from what it saw?
@@ -7942,6 +7955,32 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
           leftOver = `it said it would ${claimedActionWord(stepText)} but ran nothing`;
           claimedNoTools = true;
+        }
+        // R302 — A WORKFLOW AS TEXT: a made-up YAML workflow stood in the answer and nothing was saved (2026-12-28). It is
+        // sent to the real tool (a character without it hands the request over); still nothing → not finished.
+        const wfTool = ['make_workflow', 'hand_over'].find((n) => toolByName.has(n));
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && wfTool && !['make_workflow', 'change_workflow', 'run_workflow', 'hand_over', 'ask_user'].some((n) => ranOk.get(n)) && (plan.workflow || (toolWork && !coding && workflowAsText(stepText)))) {
+          if (workflowNudges < (plan.workflow ? 2 : 1) && roomForMore(step)) {
+            workflowNudges++;
+            forceTools = true;
+            yield { type: 'watch', level: 'warn', note: `No workflow was made yet — telling it to do that with ${wfTool}` };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              {
+                role: 'user',
+                content:
+                  wfTool === 'hand_over'
+                    ? '(From the app, not the user) No workflow was made, and you do not have the tool for it. Call hand_over now.'
+                    : '(From the app, not the user) No workflow was made: one written as text is not saved and cannot run. Call make_workflow now: "task" = what it does, step by step; "question" = the input to run it with, when the user named one. Then tell in a few sentences what it is called and what came out.',
+              },
+            ];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'the workflow is not made yet — making it now' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+          if (plan.workflow) leftOver = 'the workflow was not made: it never called make_workflow';
         }
         // R114 — A FILE ASKED FOR, NONE MADE: "make me a .bat file" answered with the text pasted and "I've created the
         // file" while no tool ran (2026-12-18). Once: tell it to call make_chat_file; still nothing → not finished.

@@ -22,7 +22,7 @@ import { EVAL_USER } from './evalUser.js';
 import { rawToolStream, useRawTools } from './rawTools.js';
 import { fileForModel } from '../services/chatFiles.js';
 import { db, getSetting, setSetting } from '../db/index.js';
-import { builderSystemPrompt, builderUserPrompt, parseReply, toGraph } from '../builder/index.js';
+import { builderSystemPrompt, builderUserPrompt, parseReply, pictureLookers, toGraph } from '../builder/index.js';
 import { validateGraph } from '../engine/graph.js';
 import { buildCatalog, type CatalogEntry } from './modelCatalog.js';
 import { designerModel, goneModels, idOf, modelFacts, namedModels, onlyAsked, planModels, workflowModels, WORKS, type Work } from './workflowModels.js';
@@ -760,6 +760,7 @@ async function designWorkflow(o: Parameters<NonNullable<ChatAgentDeps['designWor
   if (!parsed.canvas) return { id, name: 'Chat workflow', reply: parsed.reply || 'Nothing to build.', ok: true, note: 'nothing to build' };
   const built = toGraph(parsed.canvas, offered);
   const works = new Map(parsed.canvas.nodes.flatMap((n) => ((WORKS as readonly string[]).includes(String(n.work)) ? [[String(n.id), n.work as Work] as const] : [])));
+  for (const id of pictureLookers(built.graph)) works.set(id, 'vision');
   let graph = built.graph;
   let keep: Set<string> | undefined;
   if (saved) {

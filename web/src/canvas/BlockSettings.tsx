@@ -365,6 +365,29 @@ function KindSettings(p: Props) {
       return (
         <div className="space-y-2">
           <label className="block space-y-1">
+            <Label>Look for</Label>
+            <Select className="input" value={p.config.searchFor ?? ''} onChange={(e) => p.onChange({ searchFor: (e.target.value || undefined) as NodeConfig['searchFor'] })}>
+              <option value="">Pages (text)</option>
+              <option value="pictures">Pictures (for a model that sees)</option>
+            </Select>
+          </label>
+          {p.config.searchFor === 'pictures' ? (
+            <>
+              <label className="block space-y-1">
+                <Label>Search words</Label>
+                <input className="input" value={p.config.query ?? ''} placeholder="{{question}}" onChange={(e) => p.onChange({ query: e.target.value || undefined })} />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-slate-400">Pictures: {p.config.count ?? 3}</span>
+                <input type="range" className="w-full" min={1} max={10} value={p.config.count ?? 3} onChange={(e) => p.onChange({ count: Number(e.target.value) })} />
+              </label>
+              <p className="text-xs text-slate-500">
+                Finds pictures on the web, or takes the ones sent with the question. Wire it into an AI model that sees pictures. One model sees at most 4 at a time: use For each for more.
+              </p>
+            </>
+          ) : (
+            <>
+          <label className="block space-y-1">
             <Label>Search with</Label>
             <Select className="input" value={p.config.source ?? ''} onChange={(e) => p.onChange({ source: (e.target.value || undefined) as NodeConfig['source'] })}>
               <option value="">Default (Settings → Web search)</option>
@@ -391,6 +414,8 @@ function KindSettings(p: Props) {
             </span>
           </label>
           <p className="text-xs text-slate-500">Searches for the question, or for the text of the block wired before it (e.g. a model that turns the question into search words).</p>
+            </>
+          )}
         </div>
       );
     case 'memory':

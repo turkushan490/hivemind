@@ -87,6 +87,8 @@ export interface NodeConfig {
   /** Web search: where to search, and how many results. Generate examples / Evaluate: how many examples. */
   source?: SearchSource;
   count?: number;
+  /** R302: Web search: find pictures instead of pages; they are saved and passed on for a model that sees pictures. */
+  searchFor?: 'pictures';
   /** Web search: also read the first N pages found (0-3), not only their snippets. */
   readPages?: number;
   /** Web search: the text wired in is a list of things to look up (JSON {"research": [...]} or one per line): each is searched. */
@@ -126,7 +128,7 @@ export interface NodeConfig {
   key?: string;
   mode?: 'recall' | 'save' | 'search';
   limit?: number;
-  /** Memory search: what to look up ({{vars.x}}, {{question}}, {{inputs}}); empty = the text wired in, else the question. */
+  /** Memory search, picture search: what to look up ({{vars.x}}, {{question}}, {{inputs}}); empty = the text wired in, else the question. */
   query?: string;
   /** readMemory (H11): the MD file paths to read (newline/comma/JSON list; {{inputs}}/{{vars}} filled). Empty = from the text wired in. */
   memoryPaths?: string;

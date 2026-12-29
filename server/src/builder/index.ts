@@ -20,6 +20,7 @@ export interface BuilderCanvas {
     prompt?: string;
     system?: string;
     source?: string;
+    searchFor?: string;
     count?: number;
     key?: string;
     mode?: string;
@@ -67,7 +68,7 @@ export const BLOCKS: Record<NodeType, string> = {
   vote: 'models vote for the best of the answers wired into it; only the winner is passed on. Needs "models" (1 or more).',
   template: 'fixed text in "prompt" with {{question}} and {{inputs}} filled in.',
   file: 'text from a file the user loads later. No inputs. Leave its content empty.',
-  search: `web search for the question (or the text of the block before it). Optional "source": ${SEARCH_SOURCES.join(' | ')}, "count" 1-10.`,
+  search: `web search for the question (or the text of the block before it). Optional "source": ${SEARCH_SOURCES.join(' | ')}, "count" 1-10. To LOOK AT pictures: "searchFor": "pictures" finds pictures on the web (or takes the ones sent in with the question) and passes them on, with "query" = short search words ("{{question}}" or fixed words); wire it into an "llm" block whose model sees pictures ("work": "vision") that writes what is on them, and pass that text on. One model block sees at most 4 pictures: for more, or for one text per picture, put a For each before it and a Collect after it. This never draws anything: "image" is only for making new pictures.`,
   memory: '"mode": "recall" brings back what was saved under "key"; "mode": "search" finds the best matching entries under "key" for "query" (default: the text wired in), e.g. rules from a rulebook; "mode": "save" remembers what flows through it under "key".',
   shell: 'Runs commands in a sandbox folder (bash, or "shellKind": "pwsh" for PowerShell): "commands" ({{inputs}} filled; empty = the commands the block before wrote, a ```bash block is fine), "project" copies a project in and copies dist/ back, "timeoutSec" (default 120). Has git, node/npm, python3, go, dotnet 8, gcc, wine + xvfb-run. Output: exit code + the last 20 KB of output.',
   browser: 'Headless browser: "commands" = steps, one per line: goto <url or /page.html>, click <text or #selector>, type <#field> <text>, press Enter, wait <ms or selector>, screenshot <name>, text, console, links. Or "browserTest": true with "project" = open every page, click every button, report console errors and broken links + screenshots. Never clicks pay/order/buy unless a Pause right before it was approved. "internet": true to open other sites.',
@@ -139,6 +140,7 @@ export function toBuilderCanvas(g: CanvasGraph): BuilderCanvas {
         ...(c.prompt && { prompt: c.prompt }),
         ...(c.system && { system: c.system }),
         ...(c.source && { source: c.source }),
+        ...(c.searchFor && { searchFor: c.searchFor }),
         ...(c.count && { count: c.count }),
         ...(c.key && { key: c.key }),
         ...(c.mode && { mode: c.mode }),
@@ -324,8 +326,12 @@ export function toGraph(c: BuilderCanvas, models: ModelInfo[]): { graph: CanvasG
     if (type === 'search') {
       if (SEARCH_SOURCES.includes(raw.source as never)) config.source = raw.source as NodeConfig['source'];
       if (raw.count) config.count = Math.max(1, Math.min(10, Number(raw.count) || 5));
+      if (raw.searchFor === 'pictures' || raw.source === 'pictures') {
+        config.searchFor = 'pictures';
+        if (raw.query) config.query = String(raw.query).slice(0, 300);
+      }
       // R276: a line per result seldom holds the fact: the best two pages are opened too.
-      config.readPages = 2;
+      else config.readPages = 2;
     }
     if (type === 'save') config.format = (['auto', 'md', 'txt', 'html', 'json', 'csv', 'code'] as const).find((f) => f === raw.format) ?? 'auto';
     if (type === 'memory') {
@@ -447,6 +453,13 @@ export function toGraph(c: BuilderCanvas, models: ModelInfo[]): { graph: CanvasG
   if (direct >= 0 && edges.some((e) => e.target === out.id && e.source !== q.id)) edges.splice(direct, 1);
 
   fixes.push(...feedPrompts(nodes, edges));
+  // R302: one model call sees at most 4 pictures (engine/run.ts withImages); more would be left out in silence.
+  const each = nodes.some((n) => n.type === 'foreach');
+  for (const n of nodes)
+    if (n.config.searchFor === 'pictures' && !each && (n.config.count ?? 3) > 4) {
+      n.config.count = 4;
+      fixes.push(`"${n.label ?? n.id}" finds 4 pictures: one model block sees at most 4`);
+    }
 
   // Validate the built canvas: auto-fix the obvious (placeholders that keep it runnable), warn about the rest.
   const warnings = validateCanvas({ nodes, edges });
@@ -503,6 +516,21 @@ export function validateCanvas(graph: CanvasGraph): string[] {
     if (n.type === 'router' && outCount(n.id) < 2) warnings.push(`Router "${name(n)}": give it at least two labelled branches to choose between.`);
   }
   return warnings;
+}
+
+/** R302: the model blocks that get the pictures of a picture search (also through a For each): they need a model that sees. */
+export function pictureLookers(g: CanvasGraph): string[] {
+  const byId = new Map(g.nodes.map((n) => [n.id, n]));
+  const out = new Set<string>();
+  const walk = (id: string) => {
+    for (const e of g.edges.filter((x) => x.source === id)) {
+      const n = byId.get(e.target);
+      if (n?.type === 'llm') out.add(n.id);
+      else if (n?.type === 'foreach') walk(n.id);
+    }
+  };
+  for (const n of g.nodes) if (n.config.searchFor === 'pictures') walk(n.id);
+  return [...out];
 }
 
 /** Left-to-right layers by longest path from the start; blocks in a layer are spread out vertically. */

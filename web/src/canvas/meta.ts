@@ -529,6 +529,7 @@ export function summary(kind: NodeType, c: import('@hivemind/shared').NodeConfig
     case 'file':
       return c.text ? { text: `${c.fileName ?? 'file'} · ${Math.round(c.text.length / 1000)}k chars` } : { text: 'Load a file →', missing: true };
     case 'search':
+      if (c.searchFor === 'pictures') return { text: `${c.count ?? 3} pictures` };
       return { text: `${c.source ?? 'default source'} · ${c.count ?? 5} results` };
     case 'memory':
       return { text: `${c.mode === 'save' ? 'Save to' : c.mode === 'search' ? 'Search' : 'Recall'} "${c.key || 'default'}"` };

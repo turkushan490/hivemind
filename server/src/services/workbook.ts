@@ -22,7 +22,11 @@ export interface WSheet {
   /** Every row at its own place, empty ones too. */
   rows: (Cell | undefined)[][];
   widths?: number[];
+  /** A real Excel chart of its number columns, next to the table. */
+  chart?: ChartKind;
 }
+export const CHARTS = ['column', 'bar', 'line', 'pie'] as const;
+export type ChartKind = (typeof CHARTS)[number];
 export interface Book {
   sheets: WSheet[];
   /** A formula only Excel can work out: it does so when it opens the file. */
@@ -36,6 +40,7 @@ export interface BookOptions {
   /** Column (its header or letter) → euro, dollar, pound, percent, number, date, text or an Excel format. */
   formats?: Record<string, unknown>;
   headerColor?: string;
+  chart?: ChartKind;
 }
 
 const MAX_COLS = 200;
@@ -479,6 +484,21 @@ function textFormulas(book: Book, notes: string[]) {
   if (at.length) notes.push(`${at.slice(0, 6).join(', ')}${at.length > 6 ? ` and ${at.length - 6} more` : ''}: text that starts with "=" is kept as text, not as a formula. If it must be a formula, call this again with "formulas": {"${at[0]}": "=…"}.`);
 }
 
+/** What a chart of this sheet shows: its columns (without one that only adds up the others), the labels and the rows. */
+function chartOf(s: WSheet): { label: number; series: number[]; rows: number[] } | undefined {
+  const rows = [...kinds(s)].filter(([, k]) => k === 'row').map(([r]) => r);
+  const nums = sumColumns(s);
+  const n = (r: number, c: number) => (typeof s.rows[r][c]?.v === 'number' ? (s.rows[r][c]!.v as number) : 0);
+  const adds = (c: number) => nums.length > 2 && rows.every((r) => near(n(r, c), nums.reduce((a, x) => a + (x === c ? 0 : n(r, x)), 0)));
+  const series = nums.filter((c) => !adds(c));
+  const label = headers(s).findIndex((_, c) => !nums.includes(c) && rows.some((r) => has(s.rows[r][c])));
+  return rows.length && series.length ? { label, series: s.chart === 'pie' ? series.slice(0, 1) : series, rows } : undefined;
+}
+function setChart(s: WSheet, kind: ChartKind) {
+  s.chart = kind;
+  if (!chartOf(s)) throw new Error(`Sheet "${s.name}" has no column of numbers to draw a chart of`);
+}
+
 function finish(book: Book, o: BookOptions, notes: string[], soft = false) {
   const own = book.sheets[0];
   if (o.formulas) setFormulas(book, own, o.formulas);
@@ -489,6 +509,8 @@ function finish(book: Book, o: BookOptions, notes: string[], soft = false) {
   if (o.formats) setFormats(own, o.formats);
   const color = o.headerColor ? colorOf(o.headerColor) : undefined;
   for (const s of book.sheets) dress(s, color);
+  if (o.chart) setChart(own, o.chart);
+  else if (!book.sheets.some((s) => s.chart)) notes.push('There is no chart in it. Only if the user asked for one: call this again with "chart": "column" (or bar, line, pie).');
   textFormulas(book, notes);
 }
 
@@ -510,6 +532,7 @@ function keepLook(old: Book, book: Book, notes: string[]) {
     if (!was) continue;
     used.add(was);
     s.name = was.name;
+    if (was.chart) s.chart = was.chart;
     const [oldHeads, look] = [headers(was).map((h) => h.toLowerCase()), was.rows[headAt(was)].find(has)];
     for (const c of s.rows[headAt(s)] ?? []) if (c) Object.assign(c, look?.fill && { fill: look.fill }, look?.color && { color: look.color });
     headers(s).forEach((h, c) => {
@@ -632,7 +655,7 @@ export function changeBook(book: Book, o: BookChange): { did: string[]; notes: s
     if (!hit && !o.addRows) throw new Error(`There is no sheet "${o.sheet}". The sheets are: ${book.sheets.map((x) => x.name).join(', ')}`);
     if (!hit) {
       const text = typeof o.addRows === 'string' ? o.addRows : JSON.stringify(o.addRows);
-      const made = makeBook(text, o.sheet, { total: o.total, formulas: o.formulas, formats: o.formats, headerColor: o.headerColor });
+      const made = makeBook(text, o.sheet, { total: o.total, formulas: o.formulas, formats: o.formats, headerColor: o.headerColor, chart: o.chart });
       book.sheets.push({ ...made.book.sheets[0], name: sheetName(o.sheet, new Set(book.sheets.map((x) => x.name.toLowerCase()))) });
       calculateBook(book, true);
       return { did: [`added sheet "${o.sheet}"`], notes: made.notes };
@@ -693,7 +716,8 @@ export function changeBook(book: Book, o: BookChange): { did: string[]; notes: s
   if (o.formats && Object.keys(o.formats).length) did.push(`formats of ${Object.keys(o.formats).join(', ')}`);
   if (o.headerColor) did.push(`header ${o.headerColor}`);
   if (o.total && ![...kinds(s).values()].includes('total')) did.push('added a total row');
-  if (!did.length) throw new Error('Nothing to change was given. Use add_rows, remove_rows, set, formulas, formats, header_color or total.');
+  if (o.chart) did.push(`a ${o.chart} chart`);
+  if (!did.length) throw new Error('Nothing to change was given. Use add_rows, remove_rows, set, formulas, formats, header_color, total or chart.');
   if (o.formulas) setFormulas(book, s, o.formulas);
   calculateBook(book, true);
   totals(s, notes);
@@ -701,6 +725,7 @@ export function changeBook(book: Book, o: BookChange): { did: string[]; notes: s
   calculateBook(book, true);
   if (o.formats) setFormats(s, o.formats);
   dress(s, o.headerColor ? colorOf(o.headerColor) : undefined);
+  if (o.chart) setChart(s, o.chart);
   return { did, notes };
 }
 
@@ -714,7 +739,40 @@ export const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
+const DRAW = 'http://schemas.openxmlformats.org/drawingml/2006';
+/** The chart of a sheet as Excel stores it: it points at the cells, so it follows them, and holds their values too. */
+function chartXml(s: WSheet, d: NonNullable<ReturnType<typeof chartOf>>): string {
+  const heads = headers(s);
+  const ref = (c: number) => {
+    // Subtotals between the rows are left out: one range per block of rows.
+    const blocks: number[][] = [];
+    for (const r of d.rows) blocks.at(-1)?.at(-1) === r - 1 ? blocks.at(-1)!.push(r) : blocks.push([r]);
+    const at = (r: number) => `$${colName(c)}$${r + 1}`;
+    const list = blocks.map((b) => `'${s.name.replace(/'/g, "''")}'!${at(b[0])}:${at(b.at(-1)!)}`);
+    return esc(list.length > 1 ? `(${list.join(',')})` : list[0]);
+  };
+  const points = (c: number) => `<c:ptCount val="${d.rows.length}"/>${d.rows.map((r, i) => (has(s.rows[r][c]) ? `<c:pt idx="${i}"><c:v>${esc(typeof s.rows[r][c]!.v === 'number' && c !== d.label ? String(s.rows[r][c]!.v) : show(s.rows[r][c]))}</c:v></c:pt>` : '')).join('')}`;
+  const series = d.series
+    .map((c, i) => `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:tx><c:strRef><c:f>${esc(`'${s.name.replace(/'/g, "''")}'!$${colName(c)}$${headAt(s) + 1}`)}</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>${esc(heads[c])}</c:v></c:pt></c:strCache></c:strRef></c:tx>${s.chart === 'line' ? '<c:marker><c:symbol val="circle"/></c:marker>' : s.chart === 'pie' ? '' : '<c:invertIfNegative val="0"/>'}${d.label < 0 ? '' : `<c:cat><c:strRef><c:f>${ref(d.label)}</c:f><c:strCache>${points(d.label)}</c:strCache></c:strRef></c:cat>`}<c:val><c:numRef><c:f>${ref(c)}</c:f><c:numCache><c:formatCode>General</c:formatCode>${points(c)}</c:numCache></c:numRef></c:val>${s.chart === 'line' ? '<c:smooth val="0"/>' : ''}</c:ser>`)
+    .join('');
+  const axes = '<c:axId val="111"/><c:axId val="222"/>';
+  const bar = s.chart === 'bar';
+  const plot =
+    s.chart === 'pie'
+      ? `<c:pieChart><c:varyColors val="1"/>${series}<c:firstSliceAng val="0"/></c:pieChart>`
+      : s.chart === 'line'
+        ? `<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>${series}<c:marker val="1"/>${axes}</c:lineChart>`
+        : `<c:barChart><c:barDir val="${bar ? 'bar' : 'col'}"/><c:grouping val="clustered"/><c:varyColors val="0"/>${series}<c:gapWidth val="80"/>${axes}</c:barChart>`;
+  const axis = (tag: string, id: number, cross: number, pos: string, rest: string) => `<c:${tag}><c:axId val="${id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="${pos}"/>${rest}<c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="low"/><c:crossAx val="${cross}"/><c:crosses val="autoZero"/></c:${tag}>`;
+  const both = s.chart === 'pie' ? '' : axis('catAx', 111, 222, bar ? 'l' : 'b', '') + axis('valAx', 222, 111, bar ? 'b' : 'l', '<c:majorGridlines/><c:numFmt formatCode="General" sourceLinked="1"/>');
+  return `${XML}<c:chartSpace xmlns:c="${DRAW}/chart" xmlns:a="${DRAW}/main" xmlns:r="${REL}"><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr lang="en-US" sz="1400"/><a:t>${esc(s.name)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/><c:plotArea><c:layout/>${plot}${both}</c:plotArea><c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend><c:plotVisOnly val="1"/></c:chart></c:chartSpace>`;
+}
+const drawingXml = (col: number) =>
+  `${XML}<xdr:wsDr xmlns:xdr="${DRAW}/spreadsheetDrawing" xmlns:a="${DRAW}/main"><xdr:twoCellAnchor><xdr:from><xdr:col>${col}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>${col + 9}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>20</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="Chart 1"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="${DRAW}/chart"><c:chart xmlns:c="${DRAW}/chart" xmlns:r="${REL}" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>`;
+const relXml = (type: string, target: string) => `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/${type}" Target="${target}"/></Relationships>`;
+
 export function writeBook(book: Book): Buffer {
+  const drawn = book.sheets.map((s) => (s.chart ? chartOf(s) : undefined));
   const pick = (list: string[], x: string) => (list.includes(x) ? list.indexOf(x) : list.push(x) - 1);
   const fonts = ['<font><sz val="11"/><name val="Calibri"/><family val="2"/></font>'];
   const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>'];
@@ -747,18 +805,29 @@ export function writeBook(book: Book): Buffer {
     const freeze = headAt(s) + 1;
     const cols = (s.widths ?? []).map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${w}" customWidth="1"/>`).join('');
     const rows = s.rows.map((r, n) => (r.some(Boolean) ? `<row r="${n + 1}">${r.map((c, k) => (c ? cellXml(c, cellName(k, n)) : '')).join('')}</row>` : '')).join('');
-    return `${XML}<worksheet xmlns="${NS}"><dimension ref="A1:${cellName(widthOf(s) - 1, Math.max(0, s.rows.length - 1))}"/><sheetViews><sheetView${i ? '' : ' tabSelected="1"'} workbookViewId="0"><pane ySplit="${freeze}" topLeftCell="A${freeze + 1}" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A${freeze + 1}" sqref="A${freeze + 1}"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>${cols ? `<cols>${cols}</cols>` : ''}<sheetData>${rows}</sheetData></worksheet>`;
+    return `${XML}<worksheet xmlns="${NS}"><dimension ref="A1:${cellName(widthOf(s) - 1, Math.max(0, s.rows.length - 1))}"/><sheetViews><sheetView${i ? '' : ' tabSelected="1"'} workbookViewId="0"><pane ySplit="${freeze}" topLeftCell="A${freeze + 1}" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A${freeze + 1}" sqref="A${freeze + 1}"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>${cols ? `<cols>${cols}</cols>` : ''}<sheetData>${rows}</sheetData>${drawn[i] ? `<drawing xmlns:r="${REL}" r:id="rId1"/>` : ''}</worksheet>`;
   });
   const list = (tag: string, x: string[]) => `<${tag} count="${x.length}">${x.join('')}</${tag}>`;
   const styles = `${XML}<styleSheet xmlns="${NS}">${formats.length ? list('numFmts', formats.map((z, i) => `<numFmt numFmtId="${164 + i}" formatCode="${esc(z)}"/>`)) : ''}${list('fonts', fonts)}${list('fills', fills)}<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>${list('cellXfs', xfs)}<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
   const n = sheets.length;
   const type = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
   return createZip([
-    { name: '[Content_Types].xml', data: `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="${type}.worksheet+xml"/>`).join('')}<Override PartName="/xl/styles.xml" ContentType="${type}.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="${type}.sharedStrings+xml"/></Types>` },
+    { name: '[Content_Types].xml', data: `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/>${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="${type}.worksheet+xml"/>`).join('')}${drawn.map((d, i) => (d ? `<Override PartName="/xl/drawings/drawing${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>` : '')).join('')}<Override PartName="/xl/styles.xml" ContentType="${type}.styles+xml"/><Override PartName="/xl/sharedStrings.xml" ContentType="${type}.sharedStrings+xml"/></Types>` },
     { name: '_rels/.rels', data: `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
     { name: 'xl/workbook.xml', data: `${XML}<workbook xmlns="${NS}" xmlns:r="${REL}"><bookViews><workbookView activeTab="0"/></bookViews><sheets>${book.sheets.map((s, i) => `<sheet name="${esc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${book.recalc ? '<calcPr calcId="191029" fullCalcOnLoad="1"/>' : ''}</workbook>` },
     { name: 'xl/_rels/workbook.xml.rels', data: `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${REL}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${n + 1}" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="rId${n + 2}" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>` },
     ...sheets.map((data, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data })),
+    ...book.sheets.flatMap((s, i) => {
+      const [d, k] = [drawn[i], i + 1];
+      return d
+        ? [
+            { name: `xl/worksheets/_rels/sheet${k}.xml.rels`, data: relXml('drawing', `../drawings/drawing${k}.xml`) },
+            { name: `xl/drawings/drawing${k}.xml`, data: drawingXml(widthOf(s) + 1) },
+            { name: `xl/drawings/_rels/drawing${k}.xml.rels`, data: relXml('chart', `../charts/chart${k}.xml`) },
+            { name: `xl/charts/chart${k}.xml`, data: chartXml(s, d) },
+          ]
+        : [];
+    }),
     { name: 'xl/styles.xml', data: styles },
     { name: 'xl/sharedStrings.xml', data: `${XML}<sst xmlns="${NS}" count="${uses}" uniqueCount="${strings.size}">${[...strings.keys()].map((t) => `<si><t xml:space="preserve">${esc(t)}</t></si>`).join('')}</sst>` },
   ]);
@@ -817,7 +886,16 @@ export function readBook(data: Buffer): Book {
       while (rows.length < at) rows.push([]);
       rows[at] = row;
     }
-    return { name: unxml(attr(m[0], 'name') ?? `Sheet${i + 1}`), rows };
+    // shortcut: only the kind of the first chart comes back (it is drawn again from the table), read it whole when people bring their own charts.
+    const next1 = (part: string) => {
+      const target = attr(/<Relationship\s[^>]*\/(?:drawing|chart)"[^>]*>/.exec(get(part.replace(/([^/]+)$/, '_rels/$1.rels')))?.[0] ?? '', 'Target');
+      return target ? `xl/${target.replace(/^\/?(?:\.\.\/|xl\/)?/, '')}` : '';
+    };
+    const drawing = next1(rels.get(attr(m[0], 'r:id')) ?? '');
+    const plot = drawing ? get(next1(drawing)) : '';
+    const kind = /<c:(bar|line|pie)Chart>/.exec(plot)?.[1];
+    const chart = kind === 'bar' ? (/<c:barDir val="bar"/.test(plot) ? 'bar' : 'column') : (kind as ChartKind | undefined);
+    return { name: unxml(attr(m[0], 'name') ?? `Sheet${i + 1}`), rows, ...(chart && { chart }) };
   });
   return { sheets: sheets.filter((s) => s.rows.length) };
 }
@@ -874,7 +952,8 @@ export function aboutBook(book: Book): string {
       const heads = headers(s);
       const n = [...ks.values()].filter((k) => k === 'row').length;
       const sums = [...ks].filter(([, k]) => k !== 'row').flatMap(([r]) => s.rows[r].flatMap((c, i) => (typeof c?.v === 'number' ? [`${labelOf(s.rows[r])} ${heads[i] || colName(i)} = ${show(c)}${c.f ? ` (${cellName(i, r)}: =${c.f})` : ''}`] : [])));
-      return `Sheet "${s.name}": ${n} row${n === 1 ? '' : 's'}${sums.length ? `; ${sums.slice(0, 8).join('; ')}` : ''}`;
+      const d = s.chart ? chartOf(s) : undefined;
+      return `Sheet "${s.name}": ${n} row${n === 1 ? '' : 's'}${sums.length ? `; ${sums.slice(0, 8).join('; ')}` : ''}${d ? `; a ${s.chart} chart of ${d.series.map((c) => heads[c]).join(', ')}` : ''}`;
     })
     .join('\n');
 }

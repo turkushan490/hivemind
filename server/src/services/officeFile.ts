@@ -127,7 +127,7 @@ export interface OfficeChange extends BookChange {
 /** Another version of the file: only what is named changes. */
 export async function changeOffice(name: string, data: Buffer, o: OfficeChange): Promise<Made & { did: string[] }> {
   if (/\.xlsx$/i.test(name)) {
-    if (o.find !== undefined || o.add !== undefined) throw new Error('This is a workbook: use set, add_rows, remove_rows, formulas, formats or header_color (find and add are for .docx and .pdf)');
+    if (o.find !== undefined || o.add !== undefined) throw new Error('This is a workbook: use set, add_rows, remove_rows, formulas, formats, header_color or chart (find and add are for .docx and .pdf)');
     const book = readBook(data);
     const { did, notes } = changeBook(book, o);
     return { ...closeBook(name, book, notes), did };

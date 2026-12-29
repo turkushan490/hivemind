@@ -33,7 +33,7 @@ import { readAloudTools } from './readAloudTool.js';
 import { messagesOfAnyChat } from '../services/hivebotChatStore.js';
 import { changeOffice, excelName, isOffice, isVersionOf, makeOffice, officeText, realName } from '../services/officeFile.js';
 import { docText, isDoc } from '../services/docText.js';
-import type { BookOptions } from '../services/workbook.js';
+import { CHARTS, type BookOptions, type ChartKind } from '../services/workbook.js';
 
 const str = (v: unknown, what: string): string => {
   const s = typeof v === 'string' ? v.trim() : '';
@@ -54,6 +54,7 @@ const BOOK_FIELDS = {
   formulas: { type: 'object', description: 'Excel, only for real formulas: {"D2:D9": "=B2*C2"} (filled down)' },
   formats: { type: 'object', description: 'Excel, per column: {"Cost": "euro"} (euro, dollar, percent, number, integer, date, text)' },
   header_color: { type: 'string', description: 'Excel: colour of the header row, e.g. blue' },
+  chart: { type: 'string', enum: [...CHARTS], description: 'Excel: a real chart of the number columns next to the table; code draws it' },
 };
 const filled = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length ? (v as Record<string, unknown>) : undefined);
 const bookOptions = (a: Record<string, unknown>): BookOptions => ({
@@ -61,6 +62,7 @@ const bookOptions = (a: Record<string, unknown>): BookOptions => ({
   ...(filled(a.formulas) && { formulas: filled(a.formulas) }),
   ...(filled(a.formats) && { formats: filled(a.formats) }),
   ...(typeof a.header_color === 'string' && a.header_color.trim() && { headerColor: a.header_color }),
+  ...(CHARTS.includes(a.chart as ChartKind) && { chart: a.chart as ChartKind }),
 });
 /** Text cannot be added to or changed inside a workbook, a document or a picture. */
 const textOnly = (path: string) => {
@@ -532,7 +534,7 @@ export function chatTools(o: {
       // pasted and "I've created the file" — with no file anywhere.
       def: fn(
         'make_chat_file',
-        "Make a file for the user in THIS CHAT (it shows under Chat files with a download link): a .bat / .ps1 / .py / .sh script, a config, a .txt or .md note, a .csv, a real Excel (.xlsx), Word (.docx) or PDF (.pdf)... Use it whenever the user asks you to make, create or give them a file and names no project. Never only paste the content and say you made it: call this tool, then say in a sentence what is in it. Whole content in one call. .xlsx: give the rows as CSV or a Markdown table (more sheets: a line '## Sheet name' above each) and total: true for a total row; .docx and .pdf: write Markdown.",
+        "Make a file for the user in THIS CHAT (it shows under Chat files with a download link): a .bat / .ps1 / .py / .sh script, a config, a .txt or .md note, a .csv, a real Excel (.xlsx), Word (.docx) or PDF (.pdf)... Use it whenever the user asks you to make, create or give them a file and names no project. Never only paste the content and say you made it: call this tool, then say in a sentence what is in it. Whole content in one call. .xlsx: give the rows as CSV or a Markdown table (more sheets: a line '## Sheet name' above each) and total: true for a total row, chart: 'column' for a chart; .docx and .pdf: write Markdown.",
         {
           name: { type: 'string', description: 'File name with its extension, e.g. check_processes.bat' },
           content: { type: 'string', description: 'The whole file content (for .xlsx the rows, one per line: Item,Cost then Rent,950)' },

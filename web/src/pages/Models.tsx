@@ -1,6 +1,7 @@
 import { Select } from '../components/Select';
 import type { HfFile, HfRepo, ModelInfo, OllamaLibraryModel, OllamaPick, OllamaTag, ProviderInfo, PullJob } from '@hivemind/shared';
 import { DownloadActions } from '../components/DownloadActions';
+import { StorageCard } from '../components/StorageCard';
 import { PictureCheckCard } from '../components/PictureCheckCard';
 import { HivemindLorasCard } from '../components/HivemindLorasCard';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
@@ -108,6 +109,7 @@ export function Models({ active, canEdit = true, isAdmin = false }: { active: bo
         <div className="card">
           <HivemindLorasCard active={active && shownTab === 'models'} />
         </div>
+        {isAdmin && <StorageCard active={active && shownTab === 'models'} />}
         <Downloads active={active && shownTab === 'models'} />
       </div>
       {isAdmin && <div hidden={shownTab !== 'uncensor'}>{<Uncensoring active={active && shownTab === 'uncensor'} />}</div>}

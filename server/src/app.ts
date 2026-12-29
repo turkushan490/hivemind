@@ -16,6 +16,7 @@ import { modelTagRoutes } from './api/modelTags.js';
 import { pictureCheckRoutes } from './api/pictureCheck.js';
 import { build3dRoutes } from './api/build3d.js';
 import { anyShapeRoutes } from './api/anyShape.js';
+import { storageRoutes } from './api/storage.js';
 import { chatIdleSeconds, chatRoutes as chatsRoutes, lastAnyWorkEndedAt, runningTurns } from './api/chats.js';
 import { processStartedAt, workRunning } from './services/workTracker.js';
 import { colibriRoutes } from './api/colibri.js';
@@ -159,6 +160,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   timersRoutes(app);
   logRoutes(app);
   libraryRoutes(app);
+  storageRoutes(app);
   settingsRoutes(app);
   builderRoutes(app);
   chatRoutes(app);

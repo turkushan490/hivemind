@@ -16,6 +16,8 @@ Colibri is built into the **Docker image** (not the Windows .exe). It needs no s
 
 Models are stored in `/data/colibri/models`. They are big: check your free disk first.
 
+A download that failed or was stopped shows **Retry** (goes on with what is there) and **Delete** (with its size). **Left behind** lists files in the models folder that no model in your list uses, with the reason: **Add to the list** when they are complete, or **Delete**. Nothing there is deleted by itself. What all models together take is under **Models → Storage**.
+
 ## Settings that matter
 
 - **GPU or CPU only:** CPU only leaves the GPU free for Ollama and ComfyUI. With a GPU, Colibri waits its turn in the shared [GPU queue](ollama.md#the-gpu-queue).

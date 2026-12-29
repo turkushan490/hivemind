@@ -190,7 +190,7 @@ export interface InstalledModel {
   sizeBytes: number;
 }
 
-function folderBytes(dir: string, depth = 0): number {
+export function folderBytes(dir: string, depth = 0): number {
   let n = 0;
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);
@@ -265,11 +265,25 @@ export const isInstalled = (model: string) => installedModels().some((m) => m.mo
 /** A model folder name: letters, digits, dot, dash and underscore only (it becomes a path and a model id). */
 export const validModelName = (name: string) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(name);
 
-export function deleteModel(model: string) {
+/** The folders in models/.gguf that a model's gguf.json names: its weights (the folder may have another name than the model). */
+export function weightFolders(model: string): string[] {
+  try {
+    const text = readFileSync(join(state.modelsDir, model, 'gguf.json'), 'utf8').replace(/\\+/g, '/');
+    return [...text.matchAll(/\/\.gguf\/([^/"]+)/g)].map((m) => m[1]);
+  } catch {
+    return [];
+  }
+}
+
+/** Removes a model, or what a download of it left: its folder and its weights in .gguf, except weights another listed model reads. */
+export async function deleteModel(model: string) {
   if (!validModelName(model)) throw new Error('Not a model name');
-  if (engines.has(model)) void stopEngine(model);
+  // The engine first: while it holds the files open, the disk space does not come back.
+  if (engines.has(model)) await stopEngine(model);
+  const inUse = new Set(installedModels().filter((m) => m.model !== model).flatMap((m) => weightFolders(m.model)));
+  for (const folder of new Set([model, ...weightFolders(model)]))
+    if (!inUse.has(folder) && !/^\.+$/.test(folder)) rmSync(join(state.modelsDir, '.gguf', folder), { recursive: true, force: true });
   rmSync(join(state.modelsDir, model), { recursive: true, force: true });
-  rmSync(join(state.modelsDir, '.gguf', model), { recursive: true, force: true });
   sizes.delete(join(state.modelsDir, model));
 }
 

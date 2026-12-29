@@ -8,6 +8,7 @@ line {"type": "error", "message": ...} and exit code 1. The token comes from HF_
   helper.py download <catalog_id> <models_dir>       one catalog model into <models_dir>/<id> (resumes)
   helper.py gguf <repo> <file_or_pattern> <models_dir> <name>
                                                      a GGUF from Hugging Face, then `coli import` into <models_dir>/<name>
+  helper.py import <gguf_file> <models_dir> <name>   only the `coli import`, of weights that are already there
 """
 import json
 import os
@@ -113,7 +114,6 @@ def missing_parts(paths):
 def cmd_gguf(repo, pattern, models_dir, name):
     token = setup_download.hf_token()
     src = os.path.join(models_dir, ".gguf", name)
-    target = os.path.join(models_dir, name)
     wanted = (pattern,) if any(c in pattern for c in "*?[") else (pattern, pattern.replace("-00001-of-", "-*-of-"))
     files = setup_download.list_repo_files(repo, "main", include=wanted, token=token)
     files = [f for f in files if f["path"].endswith(".gguf")]
@@ -128,9 +128,13 @@ def cmd_gguf(repo, pattern, models_dir, name):
             f"{' …' if len(gone) > 3 else ''}), so it can't be imported. Pick another quant or repository, or try again once the uploader adds it."
         )
     setup_download.download_repo(repo, "main", src, files, token=token, progress=progress_printer(name))
-    first = sorted(f["path"] for f in files)[0]
-    out({"type": "progress", "label": "Importing (coli import)", "done": 0, "total": 0, "file": first})
-    p = subprocess.run([sys.executable, os.path.join(COLI_DIR, "coli"), "import", os.path.join(src, first), "--out", target], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    cmd_import(os.path.join(src, sorted(f["path"] for f in files)[0]), models_dir, name)
+
+
+def cmd_import(first, models_dir, name):
+    target = os.path.join(models_dir, name)
+    out({"type": "progress", "label": "Importing (coli import)", "done": 0, "total": 0, "file": os.path.basename(first)})
+    p = subprocess.run([sys.executable, os.path.join(COLI_DIR, "coli"), "import", first, "--out", target], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     sys.stderr.write(p.stdout or "")
     if p.returncode:
         # coli's own words (its last lines, without the banner), not just the exit code.
@@ -150,6 +154,8 @@ def main(argv):
             return cmd_download(argv[1], argv[2])
         if argv[:1] == ["gguf"] and len(argv) == 5:
             return cmd_gguf(argv[1], argv[2], argv[3], argv[4])
+        if argv[:1] == ["import"] and len(argv) == 4:
+            return cmd_import(argv[1], argv[2], argv[3])
         raise SystemExit(__doc__)
     except KeyError as err:
         out({"type": "error", "message": f"unknown model {err}"})

@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
-import { colibriStatus, deleteModel, isInstalled, saveColibriSettings, stopEngine, warmModel, type ColibriSettings } from '../colibri/engine.js';
-import { cancelJob, catalog, listJobs, setHfTokenSource, startDownload, startGguf } from '../colibri/models.js';
+import { colibriStatus, isInstalled, saveColibriSettings, stopEngine, warmModel, type ColibriSettings } from '../colibri/engine.js';
+import { cancelJob, catalog, deleteJob, deleteLeft, leftBehind, listJobs, removeModel, retryJob, setHfTokenSource, startDownload, startGguf, useLeft } from '../colibri/models.js';
 import { db } from '../db/index.js';
 import { DEFAULT_PRIORITY, withHostLock } from '../engine/run.js';
 import { token as hfToken } from '../lab/hf.js';
@@ -66,10 +66,37 @@ export function colibriRoutes(app: FastifyInstance) {
     cancelJob((req.params as { id: string }).id) ? { ok: true } : reply.code(404).send({ error: 'No running job with that id' }),
   );
 
+  app.post('/api/colibri/jobs/:id/retry', { preHandler: requireAdmin }, async (req, reply) => retryJob((req.params as { id: string }).id) ?? reply.code(404).send({ error: 'This download is no longer there' }));
+
+  /** Stops the job when it runs and deletes what it downloaded. */
+  app.delete('/api/colibri/jobs/:id', { preHandler: requireAdmin }, async (req, reply) => {
+    if (!(await deleteJob((req.params as { id: string }).id))) return reply.code(404).send({ error: 'This download is no longer there' });
+    forgetColibriModels();
+    return { ok: true };
+  });
+
+  /** Files no listed model uses. They are only deleted when somebody asks for it. */
+  app.get('/api/colibri/left', { preHandler: requireAdmin }, async () => leftBehind());
+  app.post('/api/colibri/left/use', { preHandler: requireAdmin }, async (req, reply) => {
+    try {
+      return await useLeft(String((req.body as { id?: unknown } | undefined)?.id ?? ''));
+    } catch (err) {
+      return reply.code(409).send({ error: (err as Error).message });
+    }
+  });
+  app.delete('/api/colibri/left', { preHandler: requireAdmin }, async (req, reply) => {
+    try {
+      deleteLeft(String((req.query as { id?: string }).id ?? ''));
+      return { ok: true };
+    } catch (err) {
+      return reply.code(409).send({ error: (err as Error).message });
+    }
+  });
+
   app.delete('/api/colibri/models/:name', { preHandler: requireAdmin }, async (req, reply) => {
     const name = (req.params as { name: string }).name;
     if (!isInstalled(name) && !(await catalog().catch(() => undefined))?.models.some((m) => m.id === name && m.downloaded_bytes > 0)) return reply.code(404).send({ error: 'No such model' });
-    deleteModel(name);
+    await removeModel(name);
     forgetColibriModels();
     return { ok: true };
   });

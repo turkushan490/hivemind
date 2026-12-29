@@ -1167,7 +1167,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           text: [
             `✕ The script failed (try ${fails}${o.keep ? '' : ` of ${limit}`}).`,
             ...(editNote ? ['(The script is your last kept version with your edit put in.)'] : []),
-            ...(at !== undefined ? [`Line ${r.line}: ${at.trim().slice(0, 300)}`] : []),
+            ...(at !== undefined ? [`Line ${r.line}: ${at.trim().slice(0, 800)}`] : []),
             `Error: ${r.error}`,
             `Hint: ${r.kind === 'timeout' ? 'make it simpler: fewer segments (segs=32), fewer parts or copies.' : blender ? blenderHint(r.error, script) : scriptHint(r.error, script)}`,
             'Fix it and call make_3d_model again with the WHOLE script.',

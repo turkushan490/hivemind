@@ -263,6 +263,9 @@ describe('R157: the make_3d_model tool', () => {
     expect(r1.text).toContain("Error: line 2: expected ')', got end of input");
     expect(r1.text).toContain('Hint: A bracket is not closed');
     expect((await t.run({ script: bad, name: 'b' }, sig())).text).toContain('try 2 of 5');
+    // R304: a figure is one long call; its wrong part is often past the first 300 characters.
+    const long = `BAD = box(1, ${'1, '.repeat(200)}`;
+    expect((await tool.model3dTool({ user: { id: 'm1' }, chat: chatOf() }).run({ script: `units("mm")\n${long}`, name: 'long' }, sig())).text).toContain(`Line 2: ${long.trim()}`);
     for (let i = 0; i < 2; i++) await t.run({ script: bad, name: 'b' }, sig());
     const r3 = await t.run({ script: bad, name: 'b' }, sig());
     expect(r3.text).toContain('5 scripts failed');

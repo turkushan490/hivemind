@@ -1,6 +1,7 @@
 // Built-in local speech-to-text with whisper.cpp — the same engine in the Docker image and the Windows .exe.
 // HiveMind ships a whisper binary (Docker: /opt/whisper; exe: unpacked next to the data dir), downloads the ggml model
 // files on demand (the owner picks which one to use, like the model library), and runs it per transcription.
+import type { Heard } from './voiceLanguages.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -120,7 +121,7 @@ export function deleteWhisperModel(id: string): void {
  * Transcribes a 16 kHz mono WAV (the browser resamples before upload) with the chosen model. Returns the text.
  * Spawns whisper-cli with a per-request output file, reads its JSON, cleans up.
  */
-export async function whisperTranscribe(wav: Buffer, modelId: string, language?: string, prompt?: string): Promise<string> {
+export async function whisperTranscribe(wav: Buffer, modelId: string, language?: string, prompt?: string, heard?: (h: Heard) => void): Promise<string> {
   const bin = whisperBin();
   if (!bin) throw new Error('The built-in speech engine is not in this build');
   if (!existsSync(modelFile(modelId))) throw new Error(`The "${modelId}" model is not downloaded yet (Settings → Voice)`);
@@ -164,7 +165,8 @@ export async function whisperTranscribe(wav: Buffer, modelId: string, language?:
       const why = errText.split('\n').filter((l) => /^error/i.test(l.trim())).join(' ').trim();
       throw new Error(`Whisper could not read the recording${why ? `: ${why.slice(0, 300)}` : ''}`);
     }
-    const out = JSON.parse(readFileSync(jsonPath, 'utf8')) as { transcription?: { text?: string }[] };
+    const out = JSON.parse(readFileSync(jsonPath, 'utf8')) as { transcription?: { text?: string }[]; result?: { language?: string } };
+    if (lang === 'auto') heard?.({ language: out.result?.language, probability: Number(/auto-detected language:[^(]*\(p = ([\d.]+)\)/.exec(errText)?.[1]) || undefined });
     const text = dropRepeats((out.transcription ?? []).map((t) => t.text ?? '').join(' ').replace(/\s+/g, ' ').trim());
     // Per-call timing (H10): always to the log file; a Problem when it was slow (> 10 s), so a busy CPU shows up.
     const totalMs = Date.now() - t0;

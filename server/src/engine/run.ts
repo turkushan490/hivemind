@@ -357,12 +357,16 @@ export function withImages(messages: ChatMessage[], readFile?: (path: string) =>
   if (i < 0 || !IMAGE_LINK.test(messages[i].content)) return messages;
   IMAGE_LINK.lastIndex = 0;
   const images: { data: Buffer; ext: string }[] = [];
+  // R302: the same picture in the question and in the text of a block goes once.
+  const have = new Set<string>();
   const content = messages[i].content.replace(IMAGE_LINK, (all, name: string, path: string) => {
+    if (have.has(path)) return `[image: ${name || path.split('/').pop()}]`;
     if (images.length >= 4) return all;
     try {
       const data = readFile(decodeURIComponent(path));
       if (data.length > 20 * 1024 * 1024) return all;
       images.push({ data, ext: path.split('.').pop()!.toLowerCase() });
+      have.add(path);
       return `[image: ${name || path.split('/').pop()}]`;
     } catch {
       return all;

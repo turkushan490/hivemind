@@ -20,6 +20,7 @@ import { aboutOneResult, looksSecret, ONE_OFF_RULE, saysNoFact } from './memoryC
 import { grounded } from './memoryExtract.js';
 import * as memFiles from './memoryFiles.js';
 import { madeNames, setArchived } from './hivebotChats.js';
+import { cleanTitle, dayTitle, setTitle, TITLE_RULE } from './hivebotCheck.js';
 import { withGpuClass } from './gpuPriority.js';
 import { nightGpuBusy, nightGpuUser } from './nightGpu.js';
 
@@ -200,6 +201,15 @@ function saveOwn(ownerId: string, character: string, facts: string[], day: strin
   return fresh.length;
 }
 
+async function nightTitle(ownerId: string, chatId: string, talk: string, ask: NonNullable<HiveBotNightDeps['ask']>, busy: () => boolean) {
+  const r = db.prepare('SELECT title_set, title_from, character, created_at FROM hivebot_chats WHERE id = ?').get(chatId) as { title_set: number; title_from: string | null; character: string | null; created_at: number } | undefined;
+  // A title made from a real request says it better than the day.
+  if (!r || r.title_set || r.title_from === 'work' || busy()) return;
+  const said = await ask(`Below is a talk. Reply with one line only: its subject, ${TITLE_RULE().replace('at most 6 words', 'at most 4 words')}.\n\nThe talk:\n${talk.slice(0, 4000)}`, AbortSignal.timeout(60_000)).catch(() => '');
+  const subject = cleanTitle(ownerId, said.replace(/<think>[\s\S]*?<\/think>/g, '').trim());
+  if (subject) setTitle(ownerId, chatId, `${dayTitle(r.character, Number(r.created_at))}: ${subject}`, 'night');
+}
+
 /** How much of a talk one model call reads. */
 const CHUNK = 12_000;
 const STOPPED = 'Something else needed the GPU or a chat was answering, so the run stopped';
@@ -276,6 +286,8 @@ export async function runHiveBotNight(ownerId: string, deps: HiveBotNightDeps, b
         entry.chats++;
       }
       done.run(upTo, c.id, upTo);
+      // R302: with the memory of the day the title is made again ("Vision, 28 December: rain and football"), never the owner's own.
+      if (deps.ask && msgs.length) await nightTitle(ownerId, c.id, transcriptOf(msgs), deps.ask, deps.busy);
       dayChats.add(c.id);
     }
     if (!deps.ask && chats.length) entry.note = deps.noModel ?? 'No local model: no memory was made.';

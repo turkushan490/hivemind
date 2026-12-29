@@ -92,6 +92,7 @@ You don't have to say "workflow". When it pays off, the AI builds one and runs i
 - **Limits:** at most 25 blocks, 30 items per run, 3 new workflows per answer. A workflow made in a chat can't start other workflows (or itself), train or deploy models. Blocks that act outside HiveMind are still asked first before it runs.
 - **Stop** in the chat while it still runs stops the run too. A chat message still goes before night work.
 - **Live in the answer:** a small picture of the workflow, with its blocks in order and lines between them. The block that works glows, light runs along the line to the next one, finished blocks get a tick and their time, errors are red, and a For each shows *"Item 3 of 5"*. Under it you see the current step in words and the last lines being written. Tap a block to see what went in and what came out. **Open on canvas** and **Stop** are on the card. After the run it folds to one line; **Replay** plays it again, also after a reload and in HiveBot chats. It follows your motion setting (and the system's reduced motion).
+- **Workflows that look at pictures:** *"make a workflow that looks at Nidoking pictures and describes them"*. The Search block has **Look for: Pictures**; it finds pictures on the web, or takes the ones you sent, and a vision model describes them (at most 4 per block; more go one by one). A workflow the AI only wrote as text doesn't count: it is sent back to make a real one.
 
 ## You go before the night work
 

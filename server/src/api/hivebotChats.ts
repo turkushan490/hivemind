@@ -20,7 +20,7 @@ import {
 } from '../services/hivebotChats.js';
 import { hiveBotNightDeps, hiveBotNightRunning, hiveBotNightSettings, runHiveBotNight, setHiveBotNight } from '../services/hivebotNight.js';
 import { withGpuClass } from '../services/gpuPriority.js';
-import { MARKS_DEFAULT_TEXT, type HiveBotEvent } from '@hivemind/shared';
+import { MARKS_DEFAULT_TEXT, SPOKEN_LANGUAGES, type HiveBotEvent } from '@hivemind/shared';
 import { addAnswerEvents, agentChatOf, chatForMessage, chatOfMessageId, closeInterruptedHiveBotTurns, storedMessages, type SentAlong } from '../services/hivebotChatStore.js';
 import { chatFolderSummary, deleteChatFolderFile, listChatFolder, removeChatFolder } from '../services/chatFolder.js';
 import { saveChatFile } from '../services/chatFiles.js';
@@ -31,7 +31,8 @@ import { imageEventOf, matchPicture, picturePaths } from '../agent/voteMatch.js'
 import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { messageFiles, savePictures } from './chats.js';
 import type { HiveBotChat } from '../services/hivebotChats.js';
-import { callerUnlocked, cloudAllowed, followHiveBotTurn, hivebotMessage, resumeQueuedHiveBotMessages, runningRows, setCloudAllowed, stopHiveBotTurn, whereItStopped, type HiveBotCaller } from '../services/hivebotTurn.js';
+import { setSpokenLanguage, spokenLanguage } from '../services/hivebotCheck.js';
+import { callerUnlocked, cloudAllowed, followHiveBotTurn, hivebotMessage, resumeInterruptedHiveBotTurns, resumeQueuedHiveBotMessages, titleRecordedTurn, runningRows, setCloudAllowed, stopHiveBotTurn, whereItStopped, type HiveBotCaller } from '../services/hivebotTurn.js';
 
 /** R187: a robot's message keeps the old small body unless its chat is unlocked for that robot (pictures go along then). */
 export const ROBOT_BODY_MAX = 64 * 1024;
@@ -113,7 +114,11 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     closeInterruptedHiveBotTurns((id) => skip.has(id));
   } catch {}
   // R187: messages that waited behind an answer when HiveMind stopped run now (after the routes are up).
-  setImmediate(() => void resumeQueuedHiveBotMessages().catch(() => {}));
+  // R302: first the answers the restart cut off, then what waited behind them.
+  setImmediate(() => {
+    void resumeInterruptedHiveBotTurns().catch(() => {});
+    void resumeQueuedHiveBotMessages().catch(() => {});
+  });
 
   /**
    * R180 C1: one message into a HiveBot chat → a stream (SSE) of ChatEvents plus `speak` lines (HiveBotEvent).
@@ -156,6 +161,8 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     }
     // R187: a robot's text is spoken (unless it says otherwise); others say so with spoken: true.
     const spoken = robotId ? !no(b.spoken) : yes(b.spoken);
+    // R302: what the robot knows right now (battery, base, distance): only for this turn, never in a locked talk.
+    const context = typeof b.context === 'string' ? b.context.trim().slice(0, 8000) : '';
     let along: SentAlong | undefined;
     if (sendsAlong) {
       if (target.chat.lock !== 'unlocked') return reply.code(403).send({ error: 'A locked guest talk can only talk: pictures and files are not taken' });
@@ -167,7 +174,7 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     }
     const out = sse(reply);
     try {
-      await hivebotMessage({ caller: callerOf(req, guest), chat: target.chat, isNew: target.isNew, text, character, mode, messageId, ...(along && { along }), ...(spoken && { spoken: true }), send: out.send });
+      await hivebotMessage({ caller: callerOf(req, guest), chat: target.chat, isNew: target.isNew, text, character, mode, messageId, ...(along && { along }), ...(spoken && { spoken: true }), ...(context && { context }), send: out.send });
     } catch (e) {
       out.send({ type: 'error', message: (e as Error).message });
     } finally {
@@ -215,21 +222,23 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     const n = hiveBotNightSettings(req.user!.id);
     const base = { cloud: cloudAllowed(req.user!.id), nightMemory: n.mode !== 'off' };
     if (req.user!.scope) return base;
-    return { ...base, night: { mode: n.mode, archiveDays: n.archiveDays, running: hiveBotNightRunning() === req.user!.id, log: n.log.slice(0, 5) } };
+    return { ...base, speaks: spokenLanguage(req.user!.id) ?? '', night: { mode: n.mode, archiveDays: n.archiveDays, running: hiveBotNightRunning() === req.user!.id, log: n.log.slice(0, 5) } };
   };
   app.get('/api/hivebot/chats/settings', { preHandler: requireUser }, async (req) => settingsOf(req));
-  /** {cloud?: boolean, night?: {mode?: archive | memory | off, archiveDays?: 1..3650}} */
+  /** {cloud?: boolean, speaks?: a language's English name ('' = the message's own; R302), night?: {mode?: archive | memory | off, archiveDays?: 1..3650}} */
   app.put('/api/hivebot/chats/settings', { preHandler: requireUser }, async (req, reply) => {
     if (req.user!.scope) return reply.code(403).send({ error: 'Only the owner can change this' });
     const b = bodyOf(req);
     const night = b.night && typeof b.night === 'object' ? (b.night as Body) : undefined;
-    if (typeof b.cloud !== 'boolean' && !night) return reply.code(400).send({ error: 'Send { cloud: true | false } and/or { night: { mode, archiveDays } }' });
+    const speaks = typeof b.speaks === 'string' && (!b.speaks || Object.values(SPOKEN_LANGUAGES).includes(b.speaks)) ? b.speaks : undefined;
+    if (typeof b.cloud !== 'boolean' && !night && speaks === undefined) return reply.code(400).send({ error: 'Send { cloud: true | false } and/or { night: { mode, archiveDays } }' });
     try {
       if (night) setHiveBotNight(req.user!.id, { mode: night.mode, archiveDays: night.archiveDays });
     } catch (e) {
       return fail(reply, e);
     }
     if (typeof b.cloud === 'boolean') setCloudAllowed(req.user!.id, b.cloud);
+    if (speaks !== undefined) setSpokenLanguage(req.user!.id, speaks || undefined);
     return settingsOf(req);
   });
   /**
@@ -261,7 +270,7 @@ export function hivebotChatRoutes(app: FastifyInstance) {
     if (!question.trim() || !answer.trim()) return reply.code(400).send({ error: 'Send { question, answer } (a skipped sentence is not saved)' });
     const kind: ChatKind = req.user!.scope?.robot ? 'robot' : KINDS.includes(b.kind as ChatKind) ? (b.kind as ChatKind) : 'pc';
     try {
-      return recordChatTurn(req.user!.id, {
+      const kept = recordChatTurn(req.user!.id, {
         device,
         kind,
         character: typeof b.character === 'string' ? b.character : undefined,
@@ -272,6 +281,8 @@ export function hivebotChatRoutes(app: FastifyInstance) {
         turnId: typeof b.turnId === 'string' ? b.turnId : undefined,
         chatId: typeof b.chatId === 'string' && b.chatId ? b.chatId : undefined,
       });
+      void titleRecordedTurn(req.user!.id, kept.chatId, question);
+      return kept;
     } catch (e) {
       return fail(reply, e);
     }

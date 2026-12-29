@@ -10,7 +10,7 @@ import { AGENT_NODES, type BrowserServices, type SandboxServices, type Workspace
 import { AGENT_NODE } from './agent.js';
 import { RESEARCH_NODES } from './research.js';
 import { VOICE_NODES } from './voice.js';
-import { PICTURE_NODES } from './picture.js';
+import { PICTURE_NODES, pictureSearch } from './picture.js';
 import { SKILL_NODE } from './skill.js';
 
 /** What a model about to load needs, so other AI servers on the GPU only give memory back when it doesn't fit. */
@@ -43,6 +43,8 @@ export interface NodeInput {
 /** Things outside the graph a block may use. Missing services make those blocks fail with a clear message. */
 export interface NodeServices {
   search?(query: string, opts: { source?: SearchSource; count?: number }): Promise<{ title: string; url: string; text: string }[]>;
+  /** R302: finds pictures on the web and saves them in the files folder (Web search → pictures). */
+  findPictures?(query: string, count: number, signal?: AbortSignal): Promise<{ file: OutputFile; url: string }[]>;
   /** The readable text of a public web page (Web search → read the pages found). */
   readPage?(url: string, maxChars?: number, find?: string): Promise<string>;
   memory?: {
@@ -993,6 +995,7 @@ export const NODES: Record<NodeType, NodeDefinition> = {
       const prev = answers(ctx.inputs);
       const last = prev.length ? prev[prev.length - 1].text : ctx.question;
       const c = ctx.node.config;
+      if (c.searchFor === 'pictures') return pictureSearch(ctx, last);
       // A list of things to look up (a plan's "research"): each one is searched, at most 5.
       const queries = c.searchList ? researchList(last).slice(0, 5) : [last.slice(0, 300)];
       if (!queries.length) {

@@ -38,6 +38,7 @@ HiveMind uses any server with the OpenAI `POST /audio/transcriptions` endpoint:
 | Local [speaches](https://github.com/speaches-ai/speaches) / faster-whisper | `http://<server>:8000/v1` | e.g. `Systran/faster-whisper-small` | none |
 
 - **Language:** leave it empty to detect it, or set `en`, `nl`, `de` and so on.
+- **Languages I speak:** English and Dutch unless you change it. With Language empty, speech that comes out in another language, or that the recogniser was not sure of, is heard again in the likeliest of these.
 - **API key:** leave it empty when an AI provider with the same address is set up. HiveMind then reuses that provider's key, so a Groq provider is enough for free voice input.
 
 ### Microphone and https

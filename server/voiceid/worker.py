@@ -64,8 +64,8 @@ class Burst:
         self.model = WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=threads, num_workers=1)
         self.stt(np.zeros(8000, dtype=np.float32), None, None)
 
-    def stt(self, pcm: np.ndarray, language, prompt) -> str:
-        segments, _info = self.model.transcribe(
+    def stt(self, pcm: np.ndarray, language, prompt) -> dict:
+        segments, info = self.model.transcribe(
             pcm,
             language=language or None,
             beam_size=1,
@@ -74,7 +74,12 @@ class Burst:
             without_timestamps=True,
             initial_prompt=prompt or None,
         )
-        return " ".join(s.text.strip() for s in segments).strip()
+        return {
+            "text": " ".join(s.text.strip() for s in segments).strip(),
+            "language": info.language,
+            "probability": round(float(info.language_probability), 3),
+            "languages": {c: round(float(p), 4) for c, p in (getattr(info, "all_language_probs", None) or [])},
+        }
 
 
 def floats(b64: str) -> np.ndarray:
@@ -112,8 +117,8 @@ def main() -> None:
                 feats = floats(req["feats"]).reshape(frames, 80)
                 answer({"id": rid, "emb": engine.embed(feats), "ms": int((time.time() - t) * 1000)})
             elif op == "stt" and a.role == "burst":
-                text = engine.stt(floats(req["pcm"]).astype(np.float32), req.get("language"), req.get("prompt"))
-                answer({"id": rid, "text": text, "ms": int((time.time() - t) * 1000)})
+                heard = engine.stt(floats(req["pcm"]).astype(np.float32), req.get("language"), req.get("prompt"))
+                answer({"id": rid, **heard, "ms": int((time.time() - t) * 1000)})
             else:
                 answer({"id": rid, "error": f"unknown op {op!r} for role {a.role}"})
         except Exception as e:  # noqa: BLE001

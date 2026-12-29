@@ -40,6 +40,8 @@ afterAll(() => {
 function fake(reply: (req: ChatRequest, modelId: string) => string = () => 'Paris is the capital of France. It is lovely in spring!', during?: () => void) {
   const reqs: { modelId: string; req: ChatRequest }[] = [];
   const stream: ChatAgentDeps['stream'] = async function* (_o, modelId, req) {
+    // R302: the short check beside a turn (title, promise) is not the answer.
+    if (String(req.messages[0]?.content).startsWith('You check one moment')) return;
     reqs.push({ modelId, req });
     const sys = String(req.messages[0]?.content ?? '');
     const text = sys.startsWith('You plan ONE turn') ? '{"level":"normal","action":"answer","why":"test"}' : reply(req, modelId);

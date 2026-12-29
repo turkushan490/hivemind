@@ -12,6 +12,28 @@ export function picturePaths(text: string): string[] {
 }
 
 /**
+ * R302: the pictures for blocks that look at them: the ones sent in with the question, else found on the web. One line
+ * per picture, so a For each block can take them one by one.
+ */
+export async function pictureSearch(ctx: NodeContext, wired: string): Promise<string> {
+  const sent = picturePaths(`${ctx.question}\n${ctx.inputs.map((i) => i.text).join('\n')}`);
+  if (sent.length) {
+    ctx.progress(`${sent.length} picture${sent.length > 1 ? 's' : ''} sent in: nothing to search`);
+    return sent.map((p, i) => `![Picture ${i + 1}](hm-file:${p})`).join('\n');
+  }
+  if (!ctx.services.findPictures) throw new Error('Searching pictures is not available here');
+  const c = ctx.node.config;
+  const query = (c.query ? fill(c.query, ctx, wired) : wired).replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (!query) throw new Error('No words to search pictures with');
+  ctx.progress(`Searching pictures: ${query.slice(0, 60)}`);
+  const found = await ctx.services.findPictures(query, Math.max(1, Math.min(10, c.count ?? 3)), ctx.signal);
+  if (!found.length) throw new Error(`No pictures found for "${query}"`);
+  for (const f of found) ctx.attach(f.file);
+  ctx.progress(`Found ${found.length} picture${found.length > 1 ? 's' : ''}`);
+  return found.map((f, i) => `![Picture ${i + 1}](hm-file:${f.file.path}) from ${f.url}`).join('\n');
+}
+
+/**
  * Check picture: the local picture check inside HiveMind (OpenCLIP bigG similarity, WD14 Danbooru tags, a JoyCaption
  * caption; uncensored, no cloud) for ALL pictures wired in, in one batch — one load, then always unloaded. With
  * reference pictures it gives each picture a score and a verdict; without, it describes them (tags + caption).

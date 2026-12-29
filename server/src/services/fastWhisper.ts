@@ -1,6 +1,7 @@
 // Fast built-in speech to text with faster-whisper (MIT) in HiveMind's voice worker: the model stays loaded between
 // recordings and runs on the GPU when it has room (CPU int8 otherwise), so bigger, more accurate models (large-v3-turbo)
 // are usable. whisper.cpp (whisper.ts) stays as the engine for the Windows .exe and the fallback.
+import type { Heard } from './voiceLanguages.js';
 import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -126,7 +127,7 @@ export function deleteFastWhisperModel(id: string): void {
 }
 
 /** Transcribes any audio with the chosen model in the voice worker. Returns the text. */
-export async function fastWhisperTranscribe(audio: Buffer, modelId: string, language?: string, opts: { prompt?: string; gpuOnly?: boolean } = {}): Promise<string> {
+export async function fastWhisperTranscribe(audio: Buffer, modelId: string, language?: string, opts: { prompt?: string; gpuOnly?: boolean; heard?: (h: Heard) => void } = {}): Promise<string> {
   if (!fastSttAvailable()) throw new Error('The fast speech engine is not in this build');
   if (!isDownloaded(modelId)) throw new Error(`The "${modelId}" model is not downloaded yet (Settings → Voice)`);
   const warm = (await voiceWorkerStatus())?.stt === modelId;
@@ -147,6 +148,7 @@ export async function fastWhisperTranscribe(audio: Buffer, modelId: string, lang
     // The GPU was meant to be used but failed: a Problem, so a missing CUDA library doesn't stay a silent slowdown.
     if (r.note) logError({ source: 'voice', message: `Fast speech to text: ${r.note}`, detail: line });
     else if (warm && totalMs > 10_000) logError({ source: 'voice', level: 'notice', message: `Speech to text was slow: ${(totalMs / 1000).toFixed(1)} s`, detail: `${line}. A busy CPU or GPU, or a big model on the CPU, slows it down; a smaller model is faster.` });
+    opts.heard?.({ language: r.language, probability: r.probability, all: r.languages });
     return r.text.replace(/\s+/g, ' ').trim();
   } finally {
     rmSync(file, { force: true });

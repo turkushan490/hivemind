@@ -43,7 +43,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
 export const GROUP_IDS = TOOL_GROUPS.map((g) => g.id);
 
 /** Tools every character keeps: asking back, its to-do list, reading aloud, its jobs, picking a model, handing over. */
-export const ALWAYS = new Set(['ask_user', 'todo', 'read_aloud', 'check_jobs', 'list_models', 'model_details', 'pick_model', 'hand_over']);
+export const ALWAYS = new Set(['ask_user', 'todo', 'read_aloud', 'check_jobs', 'list_models', 'model_details', 'pick_model', 'hand_over', 'find_tool']);
 
 /** The characters with a setting (HiveBot's own names plus EDITH from the spec). */
 export const TOOL_CHARACTERS = [...new Set([...CHARACTERS, 'edith'])];
@@ -172,6 +172,19 @@ export function markHandedOver(chatId: string, h: HandOver | undefined) {
   else running.delete(chatId);
 }
 
+/** Records that `to` goes on with this request after the running turn. */
+export function askHandOver(o: { chatId: string; character?: string; to: string; why: string }) {
+  const old = pending.get(o.chatId);
+  if (old) {
+    old.to = o.to;
+    old.why = o.why || old.why;
+    return;
+  }
+  let release = () => {};
+  const done = new Promise<void>((r) => (release = r));
+  pending.set(o.chatId, { ...(o.character && { from: o.character }), to: o.to, why: o.why, release, done });
+}
+
 /** The hand_over tool for a limited character: the model decides; it only records who goes on. */
 export function handOverTool(o: { ownerId: string; chatId: string; character?: string }): AgentTool | undefined {
   const to = strongerThan(o.ownerId, o.character);
@@ -197,15 +210,7 @@ export function handOverTool(o: { ownerId: string; chatId: string; character?: s
     run: async (a) => {
       const target = pick(a.to);
       const why = typeof a.why === 'string' ? a.why.slice(0, 300) : '';
-      const old = pending.get(o.chatId);
-      if (old) {
-        old.to = target;
-        old.why = why || old.why;
-      } else {
-        let release = () => {};
-        const done = new Promise<void>((r) => (release = r));
-        pending.set(o.chatId, { ...(o.character && { from: o.character }), to: target, why, release, done });
-      }
+      askHandOver({ chatId: o.chatId, ...(o.character && { character: o.character }), to: target, why });
       return { text: `Handed over: ${nameOf(target)} goes on with this request in this chat as soon as you finish. Say in one short sentence that ${nameOf(target)} takes it over, then stop. Do not do the work yourself.` };
     },
   };

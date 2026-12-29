@@ -10,7 +10,7 @@ import { readdirSync } from 'node:fs';
 import { LESSONS_ABOUT, LESSONS_FILE, LESSONS_NAME, lessonsBody, parseLessons } from './lessons3d.js';
 import { addCaught, forgetFact, knownLines, memoryIndex, readableSpaces, readFact, saveFact } from '../services/chatMemory.js';
 import { readArchived, searchArchive } from '../services/chatArchive.js';
-import { listMessages } from '../services/chatStore.js';
+import { messagesOfAnyChat } from '../services/hivebotChatStore.js';
 import { indexMemory, memorySearchSettings, recallMemories, type Embedder } from '../services/memoryRecall.js';
 import { randomUUID } from 'node:crypto';
 import { chatFolderNote } from '../services/chatFolder.js';
@@ -22,7 +22,7 @@ import { EVAL_USER } from './evalUser.js';
 import { rawToolStream, useRawTools } from './rawTools.js';
 import { fileForModel } from '../services/chatFiles.js';
 import { db, getSetting, setSetting } from '../db/index.js';
-import { builderSystemPrompt, builderUserPrompt, parseReply, toGraph } from '../builder/index.js';
+import { builderSystemPrompt, builderUserPrompt, parseReply, pictureLookers, toGraph } from '../builder/index.js';
 import { validateGraph } from '../engine/graph.js';
 import { buildCatalog, type CatalogEntry } from './modelCatalog.js';
 import { designerModel, goneModels, idOf, modelFacts, namedModels, onlyAsked, planModels, workflowModels, WORKS, type Work } from './workflowModels.js';
@@ -108,8 +108,7 @@ const need = (id: string): User => {
 const hiddenOk = (user: User, chat: Chat) => chat.lock === 'unlocked' && isUnlocked(user as Parameters<typeof isUnlocked>[0]);
 
 /** R294: the chat's tools and its helpers, who get the looking tools of the same list (not what the user switched off). */
-function withHelpers(o: { ownerId: string; chat: Pick<Chat, 'id'>; model: string; hivebotUnlocked?: unknown }, tools: AgentTool[]): AgentTool[] {
-  if (o.hivebotUnlocked) return tools;
+function withHelpers(o: { ownerId: string; chat: Pick<Chat, 'id'>; model: string }, tools: AgentTool[]): AgentTool[] {
   const off = offTools(o.ownerId);
   return [...tools, ...helperTools({ chatId: o.chat.id, model: o.model, tools: tools.filter((t) => !off.has(t.def.function.name)), stream: (req, signal) => streamModel(o.ownerId, o.model, req, signal) })];
 }
@@ -760,6 +759,7 @@ async function designWorkflow(o: Parameters<NonNullable<ChatAgentDeps['designWor
   if (!parsed.canvas) return { id, name: 'Chat workflow', reply: parsed.reply || 'Nothing to build.', ok: true, note: 'nothing to build' };
   const built = toGraph(parsed.canvas, offered);
   const works = new Map(parsed.canvas.nodes.flatMap((n) => ((WORKS as readonly string[]).includes(String(n.work)) ? [[String(n.id), n.work as Work] as const] : [])));
+  for (const id of pictureLookers(built.graph)) works.set(id, 'vision');
   let graph = built.graph;
   let keep: Set<string> | undefined;
   if (saved) {
@@ -1113,7 +1113,7 @@ export function defaultChatDeps(): ChatAgentDeps {
       return l && { ...l, ...(free !== undefined && { free }) };
     },
     // R236: this owner's chat only (listMessages refuses a chat of someone else).
-    chatMessages: (ownerId, chatId) => listMessages(ownerId, chatId),
+    chatMessages: (ownerId, chatId) => messagesOfAnyChat(ownerId, chatId),
     settings: (ownerId) => getChatModelSettings(ownerId),
     stream: streamModel,
     context,

@@ -890,6 +890,11 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX idx_chat_notices_owner ON chat_notices(owner_id, seen, created_at);
   `,
+  // R302: what a HiveBot chat's title was made from (talk, work, night; NULL = none made yet), and the robot's uptime.
+  `
+  ALTER TABLE hivebot_chats ADD COLUMN title_from TEXT;
+  ALTER TABLE robots ADD COLUMN uptime_s INTEGER;
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

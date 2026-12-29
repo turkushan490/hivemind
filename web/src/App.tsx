@@ -58,7 +58,11 @@ export function App() {
     return (t === 'active' ? 'activity' : t) as Tab | null;
   });
   // R189: Activity → a HiveBot chat: the HiveBot page opens it (also when it mounts later).
-  const [hivebotOpen, setHivebotOpen] = useState<{ id: string; n: number }>();
+  // R302: a link to an older talk (?tab=hivebot&hivebot=…) opens it too.
+  const [hivebotOpen, setHivebotOpen] = useState<{ id: string; n: number } | undefined>(() => {
+    const id = new URLSearchParams(location.search).get('hivebot');
+    return id ? { id, n: 1 } : undefined;
+  });
   const setTab = (t: Tab) => {
     setStoredTab(t);
     try {

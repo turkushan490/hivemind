@@ -504,6 +504,14 @@ export function startRun(opts: {
       },
       services: {
         search: webSearch,
+        findPictures: async (query, count, signal) => {
+          const { downloadImages, searchImages } = await import('../services/imageSearch.js');
+          const got = await downloadImages(await searchImages(query, { signal }), count, { signal });
+          return got.map((g, i) => {
+            const path = writeUnique(`outputs/found/${id}-${i + 1}.${g.ext}`, g.data, opts.ownerId, { hidden: run.hidden });
+            return { file: { path, kind: kindOf(path) }, url: g.url };
+          });
+        },
         readPage,
         memory: opts.user ? scopedMemory(memoryFor(opts.ownerId), opts.user) : memoryFor(opts.ownerId),
         saveFile: (path, data) => {

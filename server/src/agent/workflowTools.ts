@@ -177,6 +177,9 @@ const modelsSaid = (d: Pick<WorkflowDesign, 'models' | 'modelNotes'>) =>
   `${d.models?.length ? `Models, name them in the answer: ${d.models.slice(0, 12).join('; ')}. ` : ''}${d.modelNotes?.length ? `Tell the user: ${d.modelNotes.join('; ')}. ` : ''}`;
 
 /** The input for a run over a list: one item per line (a For each block splits it). */
+/** R302: it looks for pictures with words of its own: there is nothing to wait for. */
+const needsNoInput = (g: CanvasGraph) => g.nodes.some((n) => n.config?.searchFor === 'pictures' && !!n.config.query?.trim() && !/\{\{/.test(n.config.query));
+
 export const itemsInput = (items: string[]) =>
   items
     .map((s) => String(s).replace(/\s*\n\s*/g, ' ').trim())
@@ -202,6 +205,8 @@ export function workflowTools(
     chatId: string;
     /** 'chat' = the Chat page; 'hivebot' = a HiveBot chat. */
     kind: 'chat' | 'hivebot';
+    /** R302: pictures the user sent with this message. */
+    sent?: string[];
     /** Is this chat unlocked right now? Asked again at every call (HiveBot can be locked halfway). */
     unlocked: () => boolean;
     /** The owner's own message that started this turn (a pressed button arrives as its text). */
@@ -291,6 +296,8 @@ export function workflowTools(
     let question = q.trim() ? q.trim().slice(0, 20_000) : 'Go';
     let vars = values;
     const graph = JSON.parse(r.graph) as CanvasGraph;
+    // R302: pictures sent with this message go with the run, as in the question box of the Workflow page.
+    if (o.sent?.length && !question.includes('hm-file:')) question += `\n${o.sent.map((p, i) => `![Picture ${i + 1}](hm-file:${p})`).join('\n')}`;
     const trouble = (await o.workflowTrouble?.(user.id, graph, lockNow()).catch(() => [])) ?? [];
     if (trouble.length) then += `Tell the user: ${trouble.join('; ')}. change_workflow can give it another model (he is asked first). `;
     const acts = actingBlocks(graph, inner, new Set([r.id]));
@@ -330,7 +337,7 @@ export function workflowTools(
         // R299: it ran the same thing three times and hoped for another answer.
         if (!v.question && ranBefore.get(r.id) === same) then += 'You ran exactly this before in this answer. Another run does not repair a wrong result: change the workflow with change_workflow (say which block gets or does what wrong), or tell the user what came out. ';
         ranBefore.set(r.id, same);
-        return { text: `${then}Job ${jobId} (${r.name}):\n${statusText(v)}`, failed: v.status !== 'done' && !v.question, event: card(v.question ? 'running' : v.status === 'done' ? 'done' : 'error') };
+        return { text: `${then}Job ${jobId} (${r.name}):\n${statusText(v)}${v.status === 'done' ? '\n(Put this result in your answer. When it holds what was asked, do not run it again.)' : ''}`, failed: v.status !== 'done' && !v.question, event: card(v.question ? 'running' : v.status === 'done' ? 'done' : 'error') };
       }
       if (signal.aborted) {
         jobs.cancelJob(user.id, jobId, true, 'Stopped from the chat');
@@ -468,7 +475,7 @@ export function workflowTools(
           task: { type: 'string', description: 'What it does for one input: the steps, the models or skills, what comes out' },
           name: { type: 'string', description: 'A short clear name' },
           items: { type: 'array', items: { type: 'string' }, description: 'The things to do it for, one each ("index.html", "about.html"…)' },
-          question: { type: 'string', description: 'The real input to run it with now. Leave it out when the user only wants the workflow: then it is only saved' },
+          question: { type: 'string', description: 'The real input to run it with now, also when it only stands in the wish itself ("look at Nidoking pictures" → "Nidoking"). Leave it out when the user only wants the workflow: then it is only saved' },
           values: { type: 'object', description: 'Values for {{vars.…}}', additionalProperties: { type: 'string' } },
           run: { type: 'boolean', description: 'false = only save it' },
           new: { type: 'boolean', description: 'true = make a new one next to a saved one with the same name or task' },
@@ -552,7 +559,7 @@ export function workflowTools(
         // R297: no real input = it is only saved (its task, or a "{{topic}}", is no input to run on).
         const asked = typeof a.question === 'string' ? a.question.trim() : '';
         const values = valuesOf(a.values);
-        const given = items.length > 0 || (!!asked && !unfilled(asked)) || Object.keys(values).length > 0 || (a.run === true && !asked);
+        const given = items.length > 0 || (!!asked && !unfilled(asked)) || Object.keys(values).length > 0 || (a.run === true && !asked) || !!o.sent?.length || needsNoInput(graph);
         if (a.run === false || !given)
           return {
             text: `${said}It is ready; do not make it again. It was not run${a.run === false ? '' : ': no real input was given'}. Tell the user its name and how to run it: here in the chat (you call run_workflow with workflow "${id}" and their input as question), or on the Workflow page.`,

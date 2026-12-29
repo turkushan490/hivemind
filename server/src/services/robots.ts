@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { logError } from '../errors.js';
 import { rulesFor, type HiveBotRules } from './hivebotRules.js';
 import { decrypt, encrypt, newId } from '../crypto.js';
 import { db, getSetting, setSetting } from '../db/index.js';
@@ -26,6 +27,7 @@ export interface RobotRow {
   ssid: string | null;
   rssi: number | null;
   last_event: string | null;
+  uptime_s: number | null;
   config_version: number;
   firmware_target: string | null;
   settings: string | null;
@@ -346,6 +348,16 @@ export function heartbeat(r: RobotRow, body: Record<string, unknown>, ip: string
     `UPDATE robots SET last_seen = datetime('now'), battery = COALESCE(?, battery), firmware = COALESCE(?, firmware), ssid = COALESCE(?, ssid), rssi = COALESCE(?, rssi), ip = COALESCE(?, ip), board = COALESCE(?, board) WHERE id = ?`,
   ).run(num(body.battery, 0, 100), str(body.firmware, 40), str(body.ssid, 32), num(body.rssi, -150, 0), ip ?? null, str(body.board, 40), r.id);
   if (body.moved === true) robotEvent(r, { type: 'moved' });
+  // R302: an uptime (seconds) smaller than the last one = the robot restarted: kept with the reason it gives.
+  const up = num(body.uptime, 0, 1e10);
+  if (up !== null) {
+    if (r.uptime_s !== null && up < r.uptime_s) {
+      const why = str(body.resetReason, 100) ?? 'no reason given';
+      robotEvent(r, { type: 'rebooted', error: why });
+      logError({ source: 'server', level: 'notice', message: `Robot ${r.name} restarted: ${why}`, detail: `It was on for ${Math.round(r.uptime_s / 60)} minutes`, userId: r.owner_id });
+    }
+    db.prepare('UPDATE robots SET uptime_s = ? WHERE id = ?').run(Math.round(up), r.id);
+  }
   // What it uses now (H4), and a PIN change it has taken over (H2): then HiveMind forgets the hash.
   if (body.settings && typeof body.settings === 'object') db.prepare('UPDATE robots SET reported = ? WHERE id = ?').run(JSON.stringify(cleanSettings(body.settings)), r.id);
   // R173: the salt and hash stay as pin_check (never the digits), so a spoken PIN is kept out of the HiveBot chats.

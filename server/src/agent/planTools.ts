@@ -5,7 +5,7 @@ import type { Chat } from '@hivemind/shared';
 import type { User } from '../api/auth.js';
 import { now } from '../clock.js';
 import { addNotice, addPlan, changePlan, deletePlan, getPlan, listPlans, MAX_PLANS, type Plan, sayMoment, sayRepeat, turnBy, whenOf } from '../services/chatPlans.js';
-import { listMessages } from '../services/chatStore.js';
+import { messagesOfAnyChat } from '../services/hivebotChatStore.js';
 import { boxTool as t, type Json, list, N, oneOf, S, str } from './boxKit.js';
 import type { AgentTool } from './chatAgent.js';
 import { askFirst, confirmed } from './workflowTools.js';
@@ -95,7 +95,7 @@ export function planTools(o: { user: User; chat: Pick<Chat, 'id' | 'lock'>; /** 
       guard(true);
       const minutes = Math.round(Number(a.minutes));
       if (!Number.isFinite(minutes) || minutes < 2 || minutes > 1440) throw new Error('minutes goes from 2 to 1440 (a day). For later than that use schedule_task');
-      const all = listMessages(o.user.id, o.chat.id).filter((m) => m.role === 'user');
+      const all = messagesOfAnyChat(o.user.id, o.chat.id).filter((m) => m.role === 'user');
       const mine = all.length - 1 - all.findLastIndex((m) => !m.meta?.planned && !m.meta?.auto);
       if (mine >= MAX_WAKES) throw new Error(`This chat went on by itself ${mine} times without a word from the user. Stop here: write what is still open and let the user decide`);
       const open = listPlans(o.user.id, hidden).find((p) => p.kind === 'wake' && p.chatId === o.chat.id && p.enabled && p.nextAt);

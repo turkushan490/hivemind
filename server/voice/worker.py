@@ -384,7 +384,8 @@ def transcribe(body: dict) -> dict:
         text, info = stt_run(model, audio, lang, False, prompt)
     ms = int((time.time() - t) * 1000)
     log(f"speech to text: {audio.size / 16000:.1f}s audio in {ms}ms on {device} ({name})")
-    return {"text": text, "language": info.language, "device": device, "seconds": round(audio.size / 16000, 2), "ms": ms, **({"note": note} if note else {})}
+    return {"text": text, "language": info.language, "probability": round(float(info.language_probability), 3),
+            "languages": {c: round(float(p), 4) for c, p in (getattr(info, "all_language_probs", None) or [])}, "device": device, "seconds": round(audio.size / 16000, 2), "ms": ms, **({"note": note} if note else {})}
 
 
 class Handler(BaseHTTPRequestHandler):

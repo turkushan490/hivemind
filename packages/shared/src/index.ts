@@ -87,6 +87,8 @@ export interface NodeConfig {
   /** Web search: where to search, and how many results. Generate examples / Evaluate: how many examples. */
   source?: SearchSource;
   count?: number;
+  /** R302: Web search: find pictures instead of pages; they are saved and passed on for a model that sees pictures. */
+  searchFor?: 'pictures';
   /** Web search: also read the first N pages found (0-3), not only their snippets. */
   readPages?: number;
   /** Web search: the text wired in is a list of things to look up (JSON {"research": [...]} or one per line): each is searched. */
@@ -126,7 +128,7 @@ export interface NodeConfig {
   key?: string;
   mode?: 'recall' | 'save' | 'search';
   limit?: number;
-  /** Memory search: what to look up ({{vars.x}}, {{question}}, {{inputs}}); empty = the text wired in, else the question. */
+  /** Memory search, picture search: what to look up ({{vars.x}}, {{question}}, {{inputs}}); empty = the text wired in, else the question. */
   query?: string;
   /** readMemory (H11): the MD file paths to read (newline/comma/JSON list; {{inputs}}/{{vars}} filled). Empty = from the text wired in. */
   memoryPaths?: string;
@@ -293,6 +295,11 @@ export interface NodeConfig {
 export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
 
+/** R302: the languages to choose from in Settings → Voice → Languages I speak. */
+export const SPOKEN_LANGUAGES: Record<string, string> = {
+  en: 'English', nl: 'Dutch', de: 'German', fr: 'French', es: 'Spanish', it: 'Italian', pt: 'Portuguese', tr: 'Turkish', pl: 'Polish', ru: 'Russian', uk: 'Ukrainian', ar: 'Arabic', ja: 'Japanese', ko: 'Korean', zh: 'Chinese', sv: 'Swedish', da: 'Danish', no: 'Norwegian',
+};
+
 /** Voice settings (GET/PUT /api/settings/voice); keys are never sent back. */
 export interface VoiceSettings {
   /**
@@ -303,8 +310,10 @@ export interface VoiceSettings {
   /** Speech to text: an OpenAI-compatible server with /audio/transcriptions (Groq, OpenAI, speaches / faster-whisper). */
   sttUrl?: string;
   sttModel?: string;
-  /** e.g. "en", "nl"; empty = detect. */
+  /** e.g. "en", "nl": always this one; empty = detect among `languages`. */
   sttLanguage?: string;
+  /** R302: "Languages I speak" (codes of SPOKEN_LANGUAGES, default en + nl): speech is only heard in these. */
+  languages?: string[];
   hasSttKey: boolean;
   /** Ready to transcribe (a server address is set, or the built-in engine has a downloaded model). */
   sttReady: boolean;

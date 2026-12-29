@@ -27,6 +27,8 @@ export function ChatNotices() {
   };
   const open = (n: Notice) => {
     read(n);
+    // R302: a HiveBot chat opens on its own page.
+    if (n.chatId?.startsWith('hb-')) return void location.assign(`/?tab=hivebot&hivebot=${encodeURIComponent(n.chatId)}`);
     try {
       localStorage.setItem('hm.chatv2.current', JSON.stringify(n.chatId));
     } catch {}

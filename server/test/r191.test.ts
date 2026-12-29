@@ -42,6 +42,8 @@ describe('the night run: memory from the chats, then the archive', () => {
   const ids: Record<string, string> = {};
   const prompts: string[] = [];
   const ask = async (prompt: string) => {
+    // R302: the title of the day is asked for apart.
+    if (prompt.startsWith('Below is a talk. Reply with one line')) return '';
     prompts.push(prompt);
     return MODEL_LINES;
   };

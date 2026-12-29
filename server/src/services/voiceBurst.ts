@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { inMyLanguages, type Heard } from './voiceLanguages.js';
 import { join } from 'node:path';
 import { config } from '../config.js';
 import { logError } from '../errors.js';
@@ -74,7 +75,7 @@ const worker = trackWorker(
 );
 export const burstWorkerStatus = () => ({ ...worker.status(), model: loaded });
 
-async function fastStt(model: string, samples: Float32Array, language: string | undefined, prompt: string): Promise<string> {
+async function fastStt(model: string, samples: Float32Array, language: string | undefined, prompt: string, heard: (h: Heard) => void): Promise<string> {
   if (loaded !== model) {
     await worker.stop();
     loaded = model;
@@ -82,6 +83,7 @@ async function fastStt(model: string, samples: Float32Array, language: string | 
   worker.keepAlive = true; // once used, it stays loaded
   const pcm = samples.length > MAX_SECONDS * SAMPLE_RATE ? samples.subarray(0, MAX_SECONDS * SAMPLE_RATE) : samples;
   const r = await worker.request('stt', { pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64'), ...(language && { language }), ...(prompt && { prompt }) }, 8000);
+  heard({ language: r.language as string | undefined, probability: r.probability as number | undefined, all: r.languages as Record<string, number> | undefined });
   return String(r.text ?? '').replace(/\s+/g, ' ').trim();
 }
 
@@ -103,7 +105,7 @@ export async function burstTranscribe(wav: Buffer, samples: Float32Array, userId
   const t0 = Date.now();
   if (e.engine === 'fast') {
     try {
-      const text = await fastStt(e.model!, samples, language, prompt);
+      const text = await inMyLanguages(language, (l, heard) => fastStt(e.model!, samples, l, prompt, heard));
       appendLog('voice', `Burst fast ${e.model}: ${(samples.length / SAMPLE_RATE).toFixed(1)}s audio, ${Date.now() - t0}ms`);
       return text;
     } catch (err) {
@@ -111,7 +113,7 @@ export async function burstTranscribe(wav: Buffer, samples: Float32Array, userId
       return transcribe(wav, 'audio/wav', userId, lang);
     }
   }
-  if (e.engine === 'cpp') return whisperTranscribe(wav, e.model!, language, prompt);
+  if (e.engine === 'cpp') return inMyLanguages(language, (l, heard) => whisperTranscribe(wav, e.model!, l, prompt, heard));
   return transcribe(wav, 'audio/wav', userId, lang);
 }
 

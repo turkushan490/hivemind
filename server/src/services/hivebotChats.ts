@@ -2,6 +2,7 @@
 // read and continue later. Strictly apart from the own HiveMind chats: own tables (hivebot_chats,
 // hivebot_chat_messages), never the chats tables, so the chat list, its search, shares, chat memory, nightly memory
 // and chat exports never see them. Kept until deleted. A PIN said out loud never gets stored.
+import { stripMarks } from './workMark.js';
 import { logBin } from './chatBin.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { db } from '../db/index.js';
@@ -68,7 +69,7 @@ const toMessage = (r: Row): HiveBotMessage => ({
   id: Number(r.id),
   role: r.role === 'assistant' ? 'assistant' : 'user',
   ...(r.character ? { character: r.character as string } : {}),
-  text: r.text as string,
+  text: r.role === 'assistant' ? stripMarks(r.text as string) : (r.text as string),
   ...(r.turn_id ? { turnId: r.turn_id as string } : {}),
   createdAt: Number(r.created_at),
 });
@@ -243,7 +244,7 @@ export function recordChatTurn(ownerId: string, t: TurnInput): { chatId: string;
     if (seen) return { chatId: seen.id, title: t.guest && !seen.guest ? '' : seen.title, isNew: false };
   }
   const question = scrubPin(ownerId, clip(t.question, MAX_TEXT).trim());
-  const answer = scrubPin(ownerId, clip(t.answer, MAX_TEXT).trim());
+  const answer = scrubPin(ownerId, stripMarks(clip(t.answer, MAX_TEXT)).trim());
   const character = charOf(t.character);
   let chat: HiveBotChat | undefined;
   if (t.chatId) {

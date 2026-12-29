@@ -28,6 +28,12 @@ describe('live activity', () => {
     expect(html({ ...s, lanes: [{ ...lane, quietMs: 75_000 }] })).toContain('No sign of life for 75 s');
     expect(html({ ...s, lanes: [{ ...lane, doing: 'waiting', quietMs: 75_000 }] })).not.toContain('No sign of life');
   });
+  it('R307: one row per card, and an idle card says why, without Skip', () => {
+    const out = html({ ...s, lanes: [{ ...lane, model: '', gpuName: 'RTX 3080', card: undefined, question: undefined, doing: 'waiting', note: 'nothing left that fits on 10 GB', tail: '' }, { ...lane, lane: 1, card: 'Tesla T4' }] });
+    expect(out).toContain('RTX 3080</span> idle: nothing left that fits on 10 GB');
+    expect(out).toContain('Tesla T4');
+    expect(out.match(/Skip this model/g)).toHaveLength(1);
+  });
 });
 
 describe('the questions of the night', () => {

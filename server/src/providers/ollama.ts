@@ -238,7 +238,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
           const r = await retryOnGpu(
             {
               chat: (lane) => ((route = lane ?? req.route), chat(sentMessages)),
-              lanes: () => routerLanes(base),
+              lanes: () => routerLanes(base, gpuPinFor(localName(model))),
               sizeBytes: async () => (size = await modelSize(base, model)),
               makeRoom: async () => {
                 const card = { base, loaded: () => self.loaded!(), unload: (m: string) => self.unload!(m), pinned: (m: string) => isDeskModel(localName(m)) };
@@ -321,7 +321,7 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
         ? setInterval(() => {
             if (visible || moveTried || moveTo) return;
             void (async () => {
-              const lane = laneWithRoom(await routerLanes(base), size ?? (await modelSize(base, model)));
+              const lane = laneWithRoom(await routerLanes(base, gpuPinFor(localName(model))), size ?? (await modelSize(base, model)));
               if (lane && !visible && !moveTried && !moveTo) {
                 moveTo = lane;
                 attempt.abort();
@@ -477,11 +477,12 @@ export function setGpuRetryTiming(o: { waits?: number[]; watchMs?: number }) {
   cpuWatchMs = o.watchMs ?? 5000;
 }
 
-/** R188b: the router's graphics cards with their free memory; undefined for a plain Ollama. */
-async function routerLanes(base: string): Promise<Lane[] | undefined> {
+/** R188b: the router's graphics cards with their free memory; undefined for a plain Ollama. R307: a model pinned by the
+ *  Model test stays on its card (`only`): the other one is testing another model. */
+async function routerLanes(base: string, only?: string): Promise<Lane[] | undefined> {
   const st = await routerStatus(base, 2000).catch(() => null);
   if (!st) return undefined;
-  return st.routes.filter((r) => !r.cpu && r.uuid).map((r) => ({ uuid: r.uuid!, name: gpuLabel(r.name), ...(r.freeBytes !== undefined && { freeBytes: r.freeBytes }) }));
+  return st.routes.filter((r) => !r.cpu && r.uuid && (!only || r.uuid === only)).map((r) => ({ uuid: r.uuid!, name: gpuLabel(r.name), ...(r.freeBytes !== undefined && { freeBytes: r.freeBytes }) }));
 }
 
 /** R188b: a model's file size from /api/tags (cached for a minute per server). */

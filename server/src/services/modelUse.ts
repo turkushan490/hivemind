@@ -24,6 +24,9 @@ export function gpuPinFor(model: string): string | undefined {
   return p && p.model === bare(model) ? p.route : undefined;
 }
 
+/** R307: the Model test runs on more than one card now: a chat takes the card it frees instead of waiting for all. */
+export const testLanes = { on: false };
+
 export interface ModelUse {
   loadedBy?: string;
   loadedAt?: number;

@@ -60,16 +60,18 @@ export function personWhy(): string | undefined {
 
 /**
  * A signal for one piece of night work: aborted by `outer`, and at once when a person comes in. `yielded()` tells the
- * two apart: then the piece is done again later. Call `done()` when the piece is over.
+ * two apart: then the piece is done again later. Call `done()` when the piece is over. R307: `mine` false = this piece
+ * may go on beside the person (another card); `stop()` ends it all the same.
  */
-export function personStops(outer: AbortSignal): { signal: AbortSignal; yielded(): boolean; done(): void } {
+export function personStops(outer: AbortSignal, mine: () => boolean = () => true): { signal: AbortSignal; yielded(): boolean; stop(): void; done(): void } {
   const ctl = new AbortController();
   let yielded = false;
-  const onPerson = () => {
+  const stop = () => {
     if (ctl.signal.aborted) return;
     yielded = true;
     ctl.abort('person');
   };
+  const onPerson = () => void (mine() && stop());
   const onOuter = () => ctl.abort(outer.reason);
   if (outer.aborted) onOuter();
   else outer.addEventListener('abort', onOuter, { once: true });
@@ -78,6 +80,7 @@ export function personStops(outer: AbortSignal): { signal: AbortSignal; yielded(
   return {
     signal: ctl.signal,
     yielded: () => yielded && !outer.aborted,
+    stop,
     done: () => {
       subs.delete(onPerson);
       outer.removeEventListener('abort', onOuter);

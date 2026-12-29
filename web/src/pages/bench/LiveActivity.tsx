@@ -68,6 +68,12 @@ export function LiveView({ s, onPause, onStop, onSkip }: { s: LiveState; onPause
       {!s.lanes.length && <p className="mt-2 text-slate-300">{s.phase || 'Starting…'}</p>}
       {s.lanes.map((l) => {
         const q = l.question;
+        if (!l.model)
+          return (
+            <p key={l.lane} className="mt-3 break-words border-t border-[#30363d] pt-2 text-slate-400">
+              <span className="text-xs text-violet-300">{l.gpuName}</span> idle: {l.note || 'nothing to test'}
+            </p>
+          );
         return (
           <div key={l.lane} className="mt-3 border-t border-[#30363d] pt-2">
             <div className="flex items-start gap-2">

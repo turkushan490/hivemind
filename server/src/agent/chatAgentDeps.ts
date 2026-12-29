@@ -37,7 +37,7 @@ import { splitModelId } from '../services/v1Models.js';
 import { gpuLabel, modelKey, routerStatus } from '../services/routerStatus.js';
 import { gpuCards, gpuGoneWhy, noteGpuGone, smiText, turnNotice, type GpuTurnNotice } from '../services/gpuHealth.js';
 import type { ModelPlace } from '@hivemind/shared';
-import { pinGpu } from '../services/modelUse.js';
+import { currentUse, gpuPinFor, pinGpu, testLanes } from '../services/modelUse.js';
 import type { ResolvedProvider } from '../engine/run.js';
 import { skillsForRun } from '../services/skills.js';
 import { skillsNamed } from './skillNames.js';
@@ -150,6 +150,24 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
     }
     return;
   }
+  // R307: the Model test on its own card: beside its other cards, never next to an exclusive job (ComfyUI, training). A
+  // chat during such a test takes the card the test just freed for it; the test on the other card goes on.
+  const test = !!currentUse()?.startsWith('Model test');
+  const pin = test ? gpuPinFor(split.model) : undefined;
+  const mine = pin ?? (testLanes.on && !test && !hostBusy(provider.hostKey) ? (await freedLane(user, provider, split.model, signal))?.uuid : undefined);
+  if (mine) {
+    const held: (() => void)[] = [];
+    try {
+      held.push(await holdHostShared(provider.hostKey, { signal }));
+      held.push(await holdHost(`${provider.hostKey}#${mine}`, { signal, label: pin ? 'Model test' : 'Chat', model: `chat:${modelId}`, priority: gpuPriority({ cls: currentGpuClass() ?? 'watched' }) }));
+      const bytes = (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes;
+      if (mine !== 'cpu') await gpuFreerFor(user)(provider.hostKey, split.providerId, { model: split.model, ...(bytes && { bytes }) }).catch(() => {});
+      yield* run({ ...req, model: split.model, route: mine }, signal);
+    } finally {
+      held.reverse().forEach((release) => release());
+    }
+    return;
+  }
   // R111: one lane per GPU. The machine's GPU turn is taken (ComfyUI drawing, the picture check, another chat), but
   // this Ollama has more GPUs (ollama-gpu-router): run now on a GPU that is free and holds the whole model, pinned
   // there, instead of waiting (2026-12-18: a chat waited ~50 min for the 3080 while the T4 sat empty).
@@ -257,20 +275,30 @@ async function comfyGpuName(user: User): Promise<string | undefined> {
  * the machine's GPU turn: not ComfyUI's GPU (a picture may grow into its memory any moment), not answering, no other
  * HiveMind chat on it, and room for the whole model plus its context. In the router's order (fastest first).
  */
-export async function freeLane(user: User, provider: ResolvedProvider, model: string): Promise<{ uuid: string; name: string } | undefined> {
+export async function freeLane(user: User, provider: ResolvedProvider, model: string, o: { /** ComfyUI is not drawing: its card counts too. */ comfyToo?: boolean; maxAgeMs?: number } = {}): Promise<{ uuid: string; name: string } | undefined> {
   if (!provider.baseUrl) return undefined;
-  const rs = await routerStatus(provider.baseUrl, 2000).catch(() => null);
+  const rs = await routerStatus(provider.baseUrl, o.maxAgeMs ?? 2000).catch(() => null);
   const gpus = rs?.routes.filter((r) => !r.cpu && r.uuid) ?? [];
   if (gpus.length < 2) return undefined;
   const size = (await provider.modelInfo(model).catch(() => undefined))?.sizeBytes;
   if (!size) return undefined;
-  const comfy = await comfyGpuName(user);
+  const comfy = o.comfyToo ? undefined : await comfyGpuName(user);
   for (const r of gpus) {
     const name = gpuLabel(r.name);
     if (comfy && comfy.includes(name)) continue;
     if (r.busy || hostBusy(`${provider.hostKey}#${r.uuid}`)) continue;
     if ((r.freeBytes ?? 0) < size * 1.25 + 1024 ** 3) continue;
     return { uuid: r.uuid!, name };
+  }
+  return undefined;
+}
+
+/** R307: the card the Model test frees for a chat: its answer is being cut off right now, so look a few times. */
+async function freedLane(user: User, provider: ResolvedProvider, model: string, signal: AbortSignal) {
+  for (let i = 0; i < 6 && !signal.aborted; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 500));
+    const lane = await freeLane(user, provider, model, { comfyToo: true, maxAgeMs: 0 });
+    if (lane) return lane;
   }
   return undefined;
 }

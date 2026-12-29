@@ -150,7 +150,7 @@ export function TestDialog(p: {
               </label>
             ))}
           </div>
-          <p className="mt-1 text-xs text-slate-400">Tick more than one to test every model on each of them, side by side. Nothing ticked = HiveMind chooses.</p>
+          <p className="mt-1 text-xs text-slate-400">Nothing ticked: all cards work through one list, each takes the next model that fits on it. Tick cards to test every model on each of them.</p>
         </section>
       )}
 

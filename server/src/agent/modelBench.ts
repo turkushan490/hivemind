@@ -23,9 +23,9 @@ import { runInNewContext } from 'node:vm';
 import { freemem } from 'node:os';
 import type { User } from '../api/auth.js';
 import type { ChatRequest, ToolDef } from '../providers/types.js';
-import { personHere, personStops, personWhy } from '../services/personFirst.js';
+import { personHere, personStops, personWhy, personWorking } from '../services/personFirst.js';
 import { freeGpu, streamModel } from './chatAgentDeps.js';
-import { usableRows, allowedModelsOf } from '../api/providers.js';
+import { usableRows, allowedModelsOf, gpuHostOf } from '../api/providers.js';
 import { allowedFor } from '../services/access.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { now as clockNow } from '../clock.js';
@@ -36,7 +36,7 @@ import { nightGpuBusy, nightGpuUser } from '../services/nightGpu.js';
 import { logError } from '../errors.js';
 import { visionCases } from './benchPictures.js';
 import { OLD_NET_CASE, PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, ollamaNetWatch, privacyVerdict, readRouterNet, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
-import { pinGpu, useFromHere } from '../services/modelUse.js';
+import { pinGpu, testLanes, useFromHere } from '../services/modelUse.js';
 import { gpuLabel, modelKey, routerStatus } from '../services/routerStatus.js';
 import { bankItems, NotRun, type Ask, type BenchItem, type Reply } from './benchItems.js';
 import { answerMs, runModel, is3d, BUDGET_MS, QUICK_BUDGET_MS } from './benchRun.js';
@@ -46,6 +46,9 @@ import { blenderAvailable } from '../services/blender.js';
 import { benchPct, isV2, rate, trusted, trustedScore, type Level, type LevelScore, type Sure } from './benchScore.js';
 import { Live, type LiveEvent, type LiveView } from './benchLive.js';
 import { keepBig, type CtxReport } from './benchCtx.js';
+import { CROWDED, crowded, pickNext, type Card, type Kind, type Place, type Size } from './benchQueue.js';
+import { smiOutput } from '../engines/localEngine.js';
+import { hostWaiter } from '../engine/run.js';
 
 export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax', 'agent', 'vision', 'build3d', 'check3d', 'privacy'] as const;
 export type Benchmark = (typeof BENCHMARKS)[number];
@@ -140,6 +143,10 @@ export interface BenchResult {
   /** Where it REALLY ran (router status / ps while it ran), with the share on the GPU. */
   ranOn?: { kind: 'gpu' | 'cpu' | 'mixed' | 'cloud' | 'unknown'; label: string; gpuPct?: number };
   sizeBytes?: number;
+  /** R307: the memory it really took and the context it had then: the next test chooses its card by it. */
+  took?: { bytes: number; ctx: number };
+  /** R307: what was tested on the other card(s) meanwhile ("model on card"). */
+  beside?: string[];
   /** Long context: the score per length; `good` = the longest length it still passed; `real` = the server cut it. */
   ctx?: CtxReport;
   /** The one number everything sorts by (0-100; capped without hard items); speed and privacy are not in it. */
@@ -164,6 +171,8 @@ export interface BenchState {
     opts: BenchOptions;
     done: string[];
     auto?: { done: number; tries: number };
+    /** R307: the cards the run shares its list over (after a restart it waits for them). */
+    cards?: string[];
     /** R151: the items a model had finished when the run paused (per resume key, per item id): not asked again. */
     partial?: Record<string, Record<string, BenchCase>>;
   };
@@ -194,7 +203,7 @@ export interface BenchState {
   nightKept?: Record<string, Record<string, BenchCase>>;
   /** R108: the GPU the current (or last) run was pinned to. */
   gpuName?: string;
-  /** R119: a run on several GPUs at once: what each lane is testing now. */
+  /** R119: a run on several GPUs at once: what each lane is testing now ('' = nothing: an idle card). */
   lanes?: { gpuName: string; current: string; phase: string; done: number }[];
   /** R145: time left of the run (an estimate from the models done so far). */
   etaMs?: number;
@@ -1108,24 +1117,26 @@ export function kvPerToken(info: Record<string, unknown>): number | undefined {
   const kvHeads = Array.isArray(kv) ? kv.reduce((a: number, x) => a + (typeof x === 'number' ? x : 0), 0) : typeof kv === 'number' ? kv * layers : 0;
   return kvHeads > 0 ? kvHeads * (key + val) * 2 : undefined;
 }
+/** Weights plus `tokens` of context, in bytes (an estimate). */
+const withCtx = (tokens: number, sizeBytes: number, kv?: number) => sizeBytes + tokens * (kv ?? (sizeBytes / 1e9) * 25_000);
 /**
  * Does `tokens` of context fit next to the weights in GPU + RAM? A rough estimate: the KV cache of a quantized model
  * needs about 25 KB per token per GB of weights (an 8B model ~5 GB: ~128 KB a token, 64K tokens ≈ 8 GB).
  */
 export function ctxFits(tokens: number, o: { sizeBytes?: number; freeBytes?: number; kvPerToken?: number }): true | string {
   if (!o.sizeBytes || o.freeBytes === undefined) return true;
-  const need = o.sizeBytes + tokens * (o.kvPerToken ?? (o.sizeBytes / 1e9) * 25_000);
+  const need = withCtx(tokens, o.sizeBytes, o.kvPerToken);
   return need <= o.freeBytes * 0.9 ? true : `needs about ${Math.round(need / 1e9)} GB, about ${Math.round(o.freeBytes / 1e9)} GB free (estimate)`;
 }
-/** Free GPU memory (all routes of the router) + free RAM + what the model itself holds now (freed when it reloads). */
-async function freeFor(model: string): Promise<number | undefined> {
+/** Free GPU memory (all routes of the router, or only the one it is pinned to) + free RAM + what the model itself holds now (freed when it reloads). */
+async function freeFor(model: string, only?: string): Promise<number | undefined> {
   const row = await providerRow(model);
   if (row?.kind !== 'ollama') return undefined;
   const st = await routerStatus(row.base_url, 0).catch(() => null);
   // A plain Ollama does not say what is free: then it is tried (and a crash is "not run", never failed).
   if (!st) return undefined;
   const ps = await ollamaPs(row.base_url, model);
-  const gpus = st.routes.filter((r) => !r.cpu).reduce((a, r) => a + (r.freeBytes ?? 0), 0);
+  const gpus = st.routes.filter((r) => !r.cpu && (!only || r.uuid === only)).reduce((a, r) => a + (r.freeBytes ?? 0), 0);
   // RAM: the router's CPU route says it; else this machine's (the usual setup: Ollama on the same host).
   const ram = st.routes.find((r) => r.cpu)?.freeBytes ?? freemem();
   return gpus + ram + (ps?.size ?? 0);
@@ -1195,14 +1206,16 @@ nightGpuUser(MODEL_TEST, () => !!running);
 
 /** Waits while a chat answer is running: the test never takes the GPU from a chat. R176: nor from a training job, the
  *  agent test or the nightly memory run (nightGpu.ts). The time it waits counts: at the end time it stops all the same. */
-async function chatQuiet(signal: AbortSignal, night = false, onWait?: (why: string) => void) {
+async function chatQuiet(signal: AbortSignal, night = false, onWait?: (why: string) => void, forChat: () => boolean = () => true, shared = false) {
   const { runningTurns } = await import('../api/chats.js');
   let said = '';
   const before = state!.phase;
   for (;;) {
     if (signal.aborted) return;
     // R194: at night it also waits until nobody used a chat or HiveBot for five minutes.
-    const other = (night && personWhy()) || (runningTurns() > 0 ? 'a chat is answering' : nightGpuBusy(MODEL_TEST) ? `${nightGpuBusy(MODEL_TEST)} uses the GPU` : '');
+    // R307: a chat only holds up the card it gets.
+    const chat = forChat() && ((night && personWhy()) || (runningTurns() > 0 || (shared && personWorking()) ? 'a chat is answering' : ''));
+    const other = chat || (nightGpuBusy(MODEL_TEST) ? `${nightGpuBusy(MODEL_TEST)} uses the GPU` : '');
     if (!other) return void (said && ((state!.phase = before), save()));
     onWait?.(other);
     if (said !== other) {
@@ -1276,6 +1289,23 @@ export async function benchGpus(): Promise<{ value: string; label: string }[]> {
   }
   return [...out].map(([value, label]) => ({ value, label }));
 }
+/** R307: what a run without ticked cards shares its list over: the cards of the router (its order: the fastest first)
+ *  that has most of the models, and how much each model needs. Undefined with fewer than two cards: then the server
+ *  chooses, as before. shortcut: one router's cards; models of another server run alone, for when there are two routers. */
+async function sharedCards(user: User): Promise<{ cards: Card[]; both?: string; base: string; hostKey: string } | undefined> {
+  const smi = new Map([...((await smiOutput().catch(() => '')) ?? '').matchAll(/(GPU-[\w-]+)\s*,\s*(\d+)/g)].map((m) => [m[1].toLowerCase(), Number(m[2]) * 1024 ** 2]));
+  const rows = usableRows(user, allowedFor(user)).filter((r) => r.local && r.kind === 'ollama' && !r.cpu_only && !DECISION_ONLY.test(r.preset) && !DECISION_ONLY.test(r.id));
+  for (const row of rows) {
+    const routes = ((await routerStatus(row.base_url).catch(() => null))?.routes ?? []).filter((r) => !r.cpu && r.uuid);
+    const over = (r: { name: string; uuid?: string }) => r.name.includes(') + GPU ') || /[+,]/.test(r.uuid!);
+    const cards = routes.filter((r) => !over(r)).map((r) => ({ uuid: r.uuid!, label: gpuLabel(r.name), bytes: smi.get(r.uuid!.toLowerCase()) ?? r.freeBytes ?? 0 }));
+    if (cards.length > 1) return { cards, both: routes.find(over)?.uuid, base: row.base_url.replace(/\/+$/, ''), hostKey: gpuHostOf(row) };
+  }
+  return undefined;
+}
+/** R307: the most context this test asks (the steps above 64K are asked only when they fit, so they do not count). */
+const testCtx = (quick: boolean, kinds: Benchmark[]) => (!quick && kinds.includes('long') ? 65_536 : 16_384);
+
 /** R108: one result per model for everything that reads the test (tags, picks, nightly): the router's own pick wins
  *  over a result pinned to one GPU; a model tested only on a pinned GPU uses that. R145: a result of the new test (v2)
  *  always wins over an old one; readers that rank or pick check `trusted()` (benchScore.ts) on top of that. */
@@ -1402,7 +1432,12 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   const known = await benchGpus();
   const wanted = [...new Set([...(opts.gpus ?? []), ...(opts.gpu ? [opts.gpu] : [])])];
   const lanes = wanted.map((v) => (v === 'auto' ? { value: '', label: 'Auto' } : known.find((g) => g.value === v))).filter((g): g is { value: string; label: string } => !!g);
+  // R307: no card ticked and more than one there: one list for all of them. Its results and keys name no card.
+  const shared = wanted.some((v) => v !== 'auto') ? undefined : await sharedCards(user);
+  if (shared) lanes.splice(0, lanes.length, ...shared.cards.map((c) => ({ value: '', label: c.label })));
   if (!lanes.length) lanes.push({ value: '', label: '' });
+  /** What is done once per model: each ticked card, or the shared list. */
+  const slots = shared ? [{ value: '', label: '' }] : lanes;
   opts.gpus = wanted;
   delete opts.gpu;
   const gpuName = lanes.length === 1 ? lanes[0].label || undefined : lanes.map((l) => l.label).join(' + ');
@@ -1431,7 +1466,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
     gpuName,
     quick,
     etaMs: undefined,
-    resume: { userId: user.id, opts: keep, done: [...skip], ...(partial && { partial }) },
+    resume: { userId: user.id, opts: keep, done: [...skip], ...(partial && { partial }), ...(shared && { cards: shared.cards.map((c) => c.uuid) }) },
     ...(carried && { nightKept: Object.fromEntries(Object.entries(st.nightKept ?? {}).filter(([k]) => !(k in carried))) }),
     // R176: a new night: its own list of models tested (a run that goes on after a restart keeps tonight's).
     ...(opts.nightly && !opts.skip && { nightly: { at: new Date().toISOString(), tested: [], night: nightOf(clockNow()) } }),
@@ -1471,13 +1506,20 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   const lastOf: string[] = [];
   /** R194: a run by the clock (nightly, or inside the test times) makes way for a person at once. */
   const night = timed || !!opts.nightly;
+  /** R307: what runs on each card now. */
+  const busy = new Map<number, { kind: Kind; label: string; beside: Set<string> }>();
+  /** Cards whose test made way because the chat's model needs that card too. */
+  const away = new Set<number>();
+  /** Does a chat stop this lane? On a shared list only the first (fastest) card, and what uses all cards. */
+  const forChat = (laneIx: number) => !shared || laneIx === 0 || away.has(laneIx) || busy.get(laneIx)?.kind === 'all';
   /** Waits its turn; when a person is there its model leaves the GPU first. Gives back how long it waited. */
   const waitTurn = async (laneIx: number, sig: AbortSignal): Promise<number> => {
     const t = Date.now();
     const l = lives.get(laneIx);
     if (l) l.idle = true;
-    if (night && personHere() && lastOf[laneIx]) await freeGpu(user.id, lastOf[laneIx]).catch(() => false);
-    await chatQuiet(sig, night, (why) => l?.live.set('waiting', why));
+    if ((night ? personHere() : !!shared && personWorking()) && forChat(laneIx) && lastOf[laneIx]) await freeGpu(user.id, lastOf[laneIx]).catch(() => false);
+    await chatQuiet(sig, night, (why) => l?.live.set('waiting', why), () => forChat(laneIx), !!shared);
+    away.delete(laneIx);
     if (l) l.idle = false;
     return Date.now() - t;
   };
@@ -1486,19 +1528,23 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
     for (;;) {
       onWait(await waitTurn(laneIx, sig));
       if (sig.aborted) throw new NotRun('the test was paused or stopped');
-      if (!night) return piece(sig);
-      const y = personStops(sig);
+      if (!night && !shared) return piece(sig);
+      const y = personStops(sig, () => forChat(laneIx));
+      // The chat's model does not fit on the freed card: it waits for the whole machine, so this card makes way too.
+      const needT = shared && setInterval(() => void (personWorking() && hostWaiter(shared.hostKey) && (away.add(laneIx), y.stop())), 1000);
       try {
         const got = await piece(y.signal);
         if (!y.yielded()) return got;
       } catch (e) {
         if (!y.yielded()) throw e;
       } finally {
+        if (needT) clearInterval(needT);
         y.done();
       }
     }
   };
   runDone = (async () => {
+    testLanes.on = !!shared;
     // R104: the Loaded models list says the Model test loaded these.
     useFromHere(opts.nightly ? 'Model test (nightly)' : 'Model test');
     try {
@@ -1506,8 +1552,8 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       // R176: the nightly list keeps its own order (see nightOrder); other runs go in the listing's order.
       const models = opts.models?.length ? (opts.nightly ? opts.models.filter((m) => listed.models.includes(m)) : listed.models.filter((m) => opts.models!.includes(m))) : listed.models;
       state!.skipped = listed.skipped;
-      state!.total = models.length * levels.length * lanes.length;
-      state!.done = lanes.reduce((t, l) => t + models.reduce((n, m) => n + levels.filter((d) => skip.has(l.value ? `${d}|${l.value}|${m}` : `${d}|${m}`)).length, 0), 0);
+      state!.total = models.length * levels.length * slots.length;
+      state!.done = slots.reduce((t, l) => t + models.reduce((n, m) => n + levels.filter((d) => skip.has(l.value ? `${d}|${l.value}|${m}` : `${d}|${m}`)).length, 0), 0);
       save();
       // R119: one async lane per GPU; each tests every model there (pinned), the lanes run side by side.
       state!.lanes = lanes.length > 1 ? lanes.map((l) => ({ gpuName: l.label, current: '', phase: '', done: 0 })) : undefined;
@@ -1558,7 +1604,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         logError({ source: 'server', level: 'notice', message: `Night test: ${model.slice(model.indexOf('/') + 1)}: ${why}. Test again? Answer Yes, No or Never at night on the Model test page or here on top.`.slice(0, 600), userId: user.id });
       };
       /** `turn`: the most time it may hold the GPU now (R305); true = its turn ended before it was done. */
-      const testOne = async (model: string, _difficulty: Difficulty, gpu: string | undefined, laneName: string | undefined, lane: NonNullable<BenchState['lanes']>[number] | undefined, key: string, laneIx: number, turn = Infinity): Promise<boolean | void> => {
+      const testOne = async (model: string, _difficulty: Difficulty, gpu: string | undefined, laneName: string | undefined, lane: NonNullable<BenchState['lanes']>[number] | undefined, key: string, laneIx: number, turn = Infinity, place?: Place): Promise<boolean | void> => {
         state!.current = model;
         if (lane) lane.current = model;
         const skip = new AbortController();
@@ -1575,7 +1621,8 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         const sizeBytes = listed.sizes[model];
         const r: BenchResult = { model, at: new Date().toISOString(), difficulty: 'normal', loadMs: null, firstMs: null, tps: null, totalMs: 0, scores: {}, pct: 0, v: 2, ...(quick && { quick: true }), ...(sizeBytes && { sizeBytes }), ...(gpu && { gpu, gpuName: laneName }) };
         // R108: every call to this model in this run goes to the picked GPU (the router does not move it).
-        if (gpu) pinGpu(gpu, model.slice(model.indexOf('/') + 1));
+        const route = gpu ?? place?.route;
+        if (route) pinGpu(route, model.slice(model.indexOf('/') + 1));
         const tpsSeen: number[] = [];
         const speedNow = () => (tpsSeen.length ? tpsSeen.reduce((a, b) => a + b, 0) / tpsSeen.length : undefined);
         const reads: { inputTokens?: number; readMs?: number }[] = [];
@@ -1647,6 +1694,8 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           if (req.tools?.length) tool = rep.calls.length ? 'native' : tool === 'native' ? tool : looksLikeToolText(rep.text) ? 'text' : (tool ?? 'none');
           // R145: where it REALLY runs, read while it is loaded (the router's route and the GPU share from /api/ps).
           where ??= await whereNow(model, fellBack).catch(() => undefined);
+          const b = busy.get(laneIx);
+          if (b?.kind === 'card' && where && where.kind !== 'gpu' && where.kind !== 'unknown') b.kind = 'part';
           live.answered();
           return rep;
         };
@@ -1668,8 +1717,12 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
             tps: speedNow,
             ctx: {
               maxCtx: limits.maxCtx,
-              fits: async (tokens) => ctxFits(tokens, { sizeBytes, kvPerToken: limits.kvPerToken, freeBytes: await freeFor(model) }),
-              realCtx: async () => (base ? (await ollamaPs(base, model))?.ctx : undefined),
+              fits: async (tokens) => ctxFits(tokens, { sizeBytes, kvPerToken: limits.kvPerToken, freeBytes: await freeFor(model, route) }),
+              realCtx: async () => {
+                const ps = base ? await ollamaPs(base, model) : undefined;
+                if (ps?.ctx && ps.size && ps.ctx >= (r.took?.ctx ?? 0)) r.took = { bytes: ps.size, ctx: ps.ctx };
+                return ps?.ctx;
+              },
             },
             // R151: what this model finished before a pause is kept and not asked again.
             prior: state!.resume?.partial?.[key],
@@ -1723,6 +1776,8 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         if (tool) r.tool = tool;
         // A run of only some benchmarks keeps the others from the model's last NEW-test result (an old one does not count).
         const prev = state!.results.find((x) => sameSlot(x, model, gpu));
+        if (prev?.stamp === listed.stamps[model]) r.took ??= prev?.took;
+        if (besideOf.get(key)?.size) r.beside = [...besideOf.get(key)!];
         // R306: nothing of it could be asked: the night does not try again by itself.
         // The privacy check always gives a score (it looks at the file too), so it does not count when more was asked.
         const real = mine.filter((b) => mine.length === 1 || b !== 'privacy');
@@ -1754,52 +1809,117 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         eta();
         save();
       };
+      // R307: how much each model needs, for the shared list: what it really took before at this context, else weights + context.
+      const sizes = new Map<string, Size>();
+      if (shared)
+        await Promise.all(
+          models.map(async (m) => {
+            const row = usableRows(user, allowedFor(user)).find((x) => x.id === m.split('/')[0]);
+            if (row?.cpu_only) return void sizes.set(m, { other: 'cpu' });
+            if (row?.kind !== 'ollama' || row.base_url.replace(/\/+$/, '') !== shared.base) return void sizes.set(m, { other: 'gpu' });
+            const { maxCtx, kvPerToken: kv } = await modelLimits(m);
+            const ctx = Math.min(testCtx(quick, opts.kinds?.[m] ?? benchmarks), maxCtx ?? Infinity);
+            const took = state!.results.find((x) => sameSlot(x, m) && x.stamp === listed.stamps[m])?.took;
+            const weights = sizeOf(m);
+            sizes.set(m, { bytes: took && took.ctx >= ctx ? took.bytes : weights ? withCtx(ctx, weights, kv) : undefined });
+          }),
+        );
+      const besideOf = new Map<string, Set<string>>();
+      const idle = new Set<number>();
+      const wake: (() => void)[] = [];
+      const winLen = benchPart().lengthMs;
+      state!.difficulty = difficulty;
+      const keyFor = (l: { value: string }, model: string) => (l.value ? `${difficulty}|${l.value}|${model}` : `${difficulty}|${model}`);
+      const listFor = (l: { value: string }) => {
+        const gpu = l.value || undefined;
+        // R305: the nightly list comes in its own order (the fastest first); another timed run puts the models that never fit a whole part first, so they start at the opening.
+        const order = timed && !opts.nightly ? [...models.filter((m) => estOf(m, gpu) > winLen), ...models.filter((m) => estOf(m, gpu) <= winLen)] : models;
+        return { waiting: order.filter((m) => !skip.has(keyFor(l, m))), later: [] as string[] };
+      };
+      const common = listFor(slots[0]);
       await Promise.all(
         lanes.map(async (l, i) => {
           await Promise.resolve();
           try {
             const gpu = l.value || undefined;
-            const winLen = benchPart().lengthMs;
-            // R305: the nightly list comes in its own order (the fastest first); another timed run puts the models that never fit a whole part first, so they start at the opening.
-            const order = timed && !opts.nightly ? [...models.filter((m) => estOf(m, gpu) > winLen), ...models.filter((m) => estOf(m, gpu) <= winLen)] : models;
-            const later: string[] = [];
+            const list = shared ? common : i ? listFor(l) : common;
             const total = nightModelMs(winLen);
-            /** One turn of a model; at night within its total, and a test that breaks does not end the night. */
-            const turnOf = async (model: string, difficulty: Difficulty, key: string, most: number) => {
-              const go = (turn?: number) => testOne(model, difficulty, gpu, l.label || undefined, state!.lanes?.[i], key, i, turn);
-              if (!opts.nightly) return void (await go());
+            const live = state!.lanes?.[i];
+            /** One turn of a model; at night within its total. A test that breaks does not end the run. */
+            const turnOf = async (model: string, key: string, most: number, place?: Place) => {
+              const go = (turn?: number) => testOne(model, difficulty, gpu, (place?.kind === 'all' ? lanes.map((x) => x.label).join(' + ') : l.label) || undefined, live, key, i, turn, place);
               const left = () => total - (state!.nightly?.spent?.[model] ?? 0);
               try {
+                if (!opts.nightly) return void (await go());
                 if (left() > 0 && !(await go(Math.min(most, left())))) return;
-                if (left() > 0) return void later.push(model);
+                if (left() > 0) return void list.later.push(model);
                 notDone(model, key, `it was not finished in its ${Math.round(total / 60_000)} minutes`);
               } catch (e) {
                 if (ctl.signal.aborted) throw e;
-                notDone(model, key, `it failed: ${(e as Error).message.slice(0, 120)}`);
+                const why = `it failed: ${(e as Error).message.slice(0, 120)}`;
+                if (opts.nightly) notDone(model, key, why);
+                else logError({ source: 'server', message: `Model test: ${bareName(model)}: ${why}`, userId: user.id });
               }
-              finished(key, state!.lanes?.[i]);
+              finished(key, live);
             };
-            for (const difficulty of levels) {
-              state!.difficulty = difficulty;
-              const keyOf = (model: string) => (l.value ? `${difficulty}|${l.value}|${model}` : `${difficulty}|${model}`);
-              for (const model of order) {
-                windowCheck();
-                if (ctl.signal.aborted || pauseNow()) return;
-                const key = keyOf(model);
-                if (skip.has(key)) continue;
-                if (timed && !fitsNow(model, gpu, key)) {
-                  if (opts.nightly) later.push(model);
-                  else leftOver = true; // left for the next window
+            const own: Kind = l.value === 'cpu' ? 'part' : 'card';
+            const next = (from: string[]): { model: string; place?: Place } | { why: string } => {
+              const running = [...busy.values()].map((b) => b.kind);
+              if (shared) return pickNext(i, from, { cards: shared.cards, both: shared.both, size: (m) => sizes.get(m) ?? {}, running, idle });
+              if (!from.length) return { why: 'no models left for this one, another card is still testing' };
+              return crowded(own, running) ? { why: CROWDED } : { model: from[0] };
+            };
+            for (;;) {
+              windowCheck();
+              if (ctl.signal.aborted || pauseNow()) return;
+              // R305: what is left of the night goes to the slow ones: every question that gets done is kept for the next night.
+              const first = next(list.waiting);
+              const again = !('model' in first) && list.later.length ? next(list.later) : undefined;
+              const got = again && 'model' in again ? again : first;
+              if (!('model' in got)) {
+                if (!busy.size && !list.waiting.length && !list.later.length) return;
+                // R307: this card has nothing to do now: it says why, and looks again when another card is ready.
+                if (!idle.has(i)) {
+                  const row = new Live('', { gpuName: l.label });
+                  lives.set(i, { live: row, skip: new AbortController() });
+                  if (live) Object.assign(live, { current: '', phase: '' });
+                  idle.add(i);
+                }
+                const none = list.waiting.length || !again ? first : again;
+                lives.get(i)!.live.set('waiting', 'why' in none ? none.why : '');
+                await new Promise<void>((r) => {
+                  const t = setTimeout(r, 1000);
+                  wake.push(() => (clearTimeout(t), r()));
+                });
+                continue;
+              }
+              idle.delete(i);
+              const { model, place } = got;
+              const key = keyFor(l, model);
+              const from = got === again ? list.later : list.waiting;
+              from.splice(from.indexOf(model), 1);
+              if (got === again) {
+                if (benchPart().endsAt.getTime() - clockNow().getTime() < benchTiming.carryMinMs) {
+                  leftOver = true;
                   continue;
                 }
-                await turnOf(model, difficulty, key, turnMs(winLen));
+              } else if (timed && !fitsNow(model, gpu, key)) {
+                if (opts.nightly) list.later.push(model);
+                else leftOver = true; // left for the next window
+                continue;
               }
-              // R305: what is left of the night goes to the slow ones: every question that gets done is kept for the next night.
-              for (let model = later.shift(); model; model = later.shift()) {
-                windowCheck();
-                if (ctl.signal.aborted || pauseNow()) return;
-                if (benchPart().endsAt.getTime() - clockNow().getTime() < benchTiming.carryMinMs) leftOver = true;
-                else await turnOf(model, difficulty, keyOf(model), Infinity);
+              const me = { kind: place?.kind ?? own, label: `${bareName(model)} on ${l.label}`, beside: besideOf.get(key) ?? new Set<string>() };
+              besideOf.set(key, me.beside);
+              for (const o of busy.values()) {
+                o.beside.add(me.label);
+                me.beside.add(o.label);
+              }
+              busy.set(i, me);
+              try {
+                await turnOf(model, key, got === again ? Infinity : turnMs(winLen), place);
+              } finally {
+                busy.delete(i);
+                wake.splice(0).forEach((w) => w());
               }
             }
           } finally {
@@ -1833,6 +1953,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       }
       save();
       running = null;
+      testLanes.on = false;
       lives.clear();
       // R151: a pause by the window frees the GPU for whatever comes after the window.
       if (byWindow) await Promise.all(lastOf.filter(Boolean).map((m) => freeGpu(user.id, m).catch(() => false)));
@@ -1931,7 +2052,9 @@ export async function resumeAfterRestart(waitMs = 15_000, tries = 20): Promise<'
     if (!user || again > 3) break;
     // The cards it was started on must be there, or it would test on others.
     const known = new Set((await benchGpus()).map((g) => g.value));
-    if ((opts.gpus ?? []).every((g) => g === 'auto' || known.has(g))) {
+    // R307: a shared list waits for all its cards too, but goes on with the ones there are when one stays away.
+    const there = (st.resume.cards ?? []).every((c) => known.has(c)) || i === tries - 1;
+    if (there && (opts.gpus ?? []).every((g) => g === 'auto' || known.has(g))) {
       cutOff = false;
       await continueBench(user);
       if (state?.resume) state.resume.auto = { done: done.length, tries: again };

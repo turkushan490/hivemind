@@ -260,7 +260,7 @@ describe('R151 timed runs', () => {
     cur = local(23, 3, 5);
     expect(await m.benchWindowTick()).toBe('continued');
     await vi.waitFor(() => expect(m.getBench().status).toBe('done'));
-    expect(hooks.calls).toEqual([...rep(B), ...rep(A)]); // the one that never fits went first, at the opening
+    expect(hooks.calls).toEqual([...rep(A), ...rep(B)]); // the smallest first (R309); the one that never fits gets its turn after it
   });
 
   it('a model that never fits is not started late in the window, but is the next night', async () => {

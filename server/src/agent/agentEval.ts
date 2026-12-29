@@ -189,6 +189,8 @@ async function runTask(env: EvalEnv, user: User, model: string, task: EvalTask, 
     progress: undefined,
     benchPick: undefined,
     pick3d: undefined,
+    bestForWork: undefined,
+    noteReal: undefined,
     gpuTrouble: undefined,
     // Nothing is downloaded or installed for a test.
     downloadLora: async () => undefined,

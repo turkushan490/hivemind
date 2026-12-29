@@ -124,6 +124,7 @@ const GROUPS: Record<string, [name: string, about: string, needs?: string][]> = 
     ['update_skill', 'Changes a skill.'],
     ['save_skill', 'Saves a skill you agreed to.'],
     ['list_models', 'Lists the AI models.'],
+    ['best_model_for', 'Says which model is best for a kind of work, by the Model test.'],
     ['model_details', 'Everything known about one model.'],
     ['pick_model', 'Goes on with another model.'],
     ['set_memory', 'Sets how much a model can hold.'],

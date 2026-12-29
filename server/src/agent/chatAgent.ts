@@ -84,7 +84,8 @@ import { joinTexts, seam, textsAsked, withTexts, type MadeFile } from './answerT
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
 import { aboutPage, checkFacts, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
 import { asks3d, correctFailClaim, droppedModels, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
-import { model3dSize } from '@hivemind/shared';
+import { model3dSize, pickName, type WorkKind } from '@hivemind/shared';
+import { bestModelTool, checkLine, choiceLine, choiceNote, type WorkChoice, type WorkPick } from './bestModel.js';
 import { memoryCap, memoryFor, memoryTool, nextMemory, type MemoryLimits } from './memorySize.js';
 import { earlierBlock, historyLine, historyRoom, historyTokens, keepWhole, lookBackParts, lookBackTool, partsOf, SUMMARY_PART_CHARS, summedNote, worthSumming } from './longChat.js';
 import { check3dTool, type Check3dTool } from './check3dTool.js';
@@ -93,7 +94,7 @@ import type { OutlineSide } from '../services/outline3d.js';
 import { blenderAvailable, FILE3D } from '../services/blender.js';
 import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, SHAPE_FAULTS, shapeLeft, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
 import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint, promisesPictures, refusalProblem, secondWish, turnNotePictures, verdictClash, withoutClaims } from './talkPictures.js';
-import { type Learned3d, lookUpQuery, staleOptions } from './goOn3d.js';
+import { type Learned3d, lookUpQuery, staleOptions, TAKE_OVER } from './goOn3d.js';
 import { goesAside, personWaits } from '../services/personFirst.js';
 import { KEEP_IDLE, KEEP_MS, KEEP_STEPS, keeps3d, LEARN_EVERY, nextRound3d, withoutLeft } from './keep3d.js';
 import { type Lesson3d, learnPrompt, LESSONS_FILE, lessonsNote, mergeLessons, pickLessons, readLearned, worthLearning } from './lessons3d.js';
@@ -287,9 +288,13 @@ export interface ChatAgentDeps {
   tagged?(ownerId: string, tag: 'code' | 'vision' | 'tools' | 'chat' | 'planning'): Promise<string[]>;
   /** R120/R126: another model for this work than the one from Settings: a better Model test, or the user's own ratings (Auto only). */
   /** R303 `tools`: this turn is work with tools, so the agent test's score counts before the general rating. */
-  benchPick?(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string, tools?: boolean): Promise<{ model: string; why: string } | undefined>;
-  /** R303: the best tested model for 3D work (write the shape, or look at the result), when "Use the best one" is on. */
-  pick3d?(ownerId: string, work: 'build' | 'look', current?: string): Promise<{ model: string; why: string } | undefined>;
+  benchPick?(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string, tools?: boolean, o?: { work?: WorkKind; level?: ChatLevel; sees?: boolean }): Promise<WorkPick | undefined>;
+  /** R303/R301 F: the best tested model for 3D work of this level (write the shape, or look at the result). */
+  pick3d?(ownerId: string, work: 'build' | 'look', current?: string, o?: { level?: ChatLevel; not?: readonly string[]; sees?: boolean }): Promise<WorkPick | undefined>;
+  /** R301 F: the scores of every model for a kind of work at one level, and the pick (tool best_model_for). */
+  bestForWork?(ownerId: string, work: WorkKind, level: ChatLevel): Promise<WorkChoice>;
+  /** R301 F: real work of a model with its measured score. */
+  noteReal?(model: string, work: WorkKind, level: ChatLevel, score: number): void;
   /** R258: the Model test's code score of a model (undefined: not tested well enough). */
   codeScore?(modelId: string): number | undefined;
   /** Opens a HiveMind path ("/api/projects/site/<id>/") on HiveMind itself and gives the HTTP status (link check). */
@@ -1176,7 +1181,7 @@ export const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with
 - A 3D model, an STL/GLB/STEP file or something to 3D print ("make a 3D model of a mug", "maak een 3D-model") = action "answer" (the assistant makes it with its 3D tool), never "images". "A picture in 3D style" or "a 3D render of a cat" is a picture.
 - "make/write a prompt for a video (or picture)" = the user wants the prompt TEXT: action "answer", intents ["answer"], no picture steps. Only when they also ask for the picture itself is it a picture task.
 - Pictures as PART of building or changing a site, game, app or files ("add a feeding mechanic … if images are needed make them too") = action "answer": the assistant writes the code and makes the pictures with its make_pictures tool. "images" is only for a request that is just pictures.
-- level "easy": greetings, small talk, thanks, quick questions, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts, and clear jobs of several tool steps (look something up, download a model or LoRA, make a picture in ComfyUI, check it). "hard": ONLY heavy reasoning, code, websites/projects/apps, long analysis. The number of steps never makes a task hard. "keep going"/"continue" = the same level as the task it continues.
+- level "easy": greetings, small talk, thanks, quick questions, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts, and clear jobs of several tool steps (look something up, download a model or LoRA, make a picture in ComfyUI, check it). "hard": ONLY heavy reasoning, code, websites/projects/apps, long analysis. The number of steps never makes a task hard. For a 3D model the level says how hard the SHAPE is, and "why" says what makes it so: "easy" = a plate, box or ring, also with holes; "normal" = an object of several simple parts; "hard" = an original creature, a figure, or a likeness from pictures or a 3D file. "keep going"/"continue" = the same level as the task it continues.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.
 - unclear: ONLY when something is genuinely unclear or missing: it is not clear WHAT is wrong or WHAT to do (e.g. a misheard name like "form facts" you cannot place), two asks contradict each other, or a needed choice is not given (e.g. size or style of pictures when the message does not say them). Say the concrete open point in one short line; otherwise "". NEVER unclear because the request is complex, long, has several steps or actions, or is dictated (no punctuation, run-on sentences) — read it, fix misheard words ("ConfuY" = ComfyUI, "wai" = the WAI model) and do it. When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question lists the tasks in your OWN short words (never paste the message) and asks about the open point, buttons with useful options plus "Pick for me" and "Yes, go ahead". Not when the assistant's last message was already a question.
 - tasks: ONLY for repairing or changing something that already exists (a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task in the user's meaning ("make the game work", not "make the game run at the same time"). Parts that depend on each other are ONE task, never separate: checking, verifying, styling or testing what another part makes ("make a site with 6 Gengar pictures", "check the pictures are Gengar", "make it Gengar styled" = one task). One problem, or anything else: [].
@@ -3777,10 +3782,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R193: in Auto a 3D model is written by the model from Settings → Chat → 3D models, when it is installed. Not with a
     // picture attached (that is ComfyUI's work, and this model may not see), and not in a mode the user chose or a pinned model.
     const auto3d = mode === 'auto' && !pinned && turn3d && !input.message.images?.length;
+    // R301 F2: how hard the shape is, by the planning AI; work that goes on keeps its level; copying a picture or a file is never easy.
+    const level3d: ChatLevel = priorLevel ? maxLevel(priorLevel, plan.level) : plan.level === 'easy' && (input.message.images?.length || file3d) ? 'normal' : plan.level;
+    const sees3d = !!input.message.images?.length;
     const for3d = auto3d ? settings.model3d?.[lock] : undefined;
     const has3d = !!for3d && (!deps.available || (await deps.available(ownerId, for3d).catch(() => false)));
     // R303: the best one of the 3D building test, unless the owner chose another 3D model by hand in Settings.
-    const best3 = auto3d && (!for3d || for3d === MODEL_3D || !has3d) ? await deps.pick3d?.(ownerId, 'build', has3d ? for3d : model).catch(() => undefined) : undefined;
+    const hand3d = settings.model3d?.[lock];
+    const free3d = mode === 'auto' && !pinned && turn3d && (!hand3d || hand3d === MODEL_3D || (auto3d && !has3d));
+    const found3 = free3d ? await deps.pick3d?.(ownerId, 'build', has3d ? for3d : model, { level: level3d, ...(sees3d && { sees: true }) }).catch(() => undefined) : undefined;
+    // Not tested at this level: the present choice stays, and the chat says so.
+    const best3 = found3?.choice?.pick?.known === false ? undefined : found3;
+    let choice: { work: WorkKind; level: ChatLevel; c: WorkChoice; hand?: boolean } | undefined = found3?.choice && { work: 'build3d', level: level3d, c: found3.choice };
     const use3d = has3d || !!best3;
     if (best3) {
       model = best3.model;
@@ -3791,7 +3804,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R120: Auto takes the Model test's best model for this kind of work when it clearly beats the Settings one.
     if (mode === 'auto' && !pinned && !use3d && deps.benchPick) {
-      const bp = await deps.benchPick(ownerId, coding || turn3d ? 'code' : 'chat', model, input.message.id, plan.action !== 'images' && wantsToolWork(plan, workText)).catch(() => undefined);
+      const bp = await deps.benchPick(ownerId, coding || turn3d ? 'code' : 'chat', model, input.message.id, plan.action !== 'images' && wantsToolWork(plan, workText), {
+        ...(turn3d ? {} : coding ? { work: 'code' as const } : plan.action === 'images' ? { work: 'pictures' as const } : wantsToolWork(plan, workText) ? { work: 'tools' as const } : {}),
+        level,
+        ...(input.message.images?.length && { sees: true }),
+      }).catch(() => undefined);
+      if (bp?.choice) choice = { work: bp.choice.pick!.work, level, c: bp.choice };
       if (bp) {
         reason += ` · ${bp.why}`;
         model = bp.model;
@@ -3811,6 +3829,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     modelShown = true;
     yield { type: 'model', model, level, reason, mode: effMode, kind: coding || turn3d ? 'code' : 'chat' };
+    // R301 F: which model does this work and why, in one line.
+    const picked = choice?.c.pick;
+    if (picked && (picked.id === model || !picked.known)) {
+      yield { type: 'watch', level: 'info', note: choiceLine(picked, model) };
+      if (picked.offer) yield { type: 'watch', level: 'info', note: `🏅 ${picked.offer.why}` };
+    }
 
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
     if (plan.action === 'ask' && (keepGoing || lastAsked || asked)) plan = { ...plan, action: 'answer', why: `${plan.why} (already asked once: going ahead)` };
@@ -6052,6 +6076,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           },
         })
       : [];
+    if (deps.bestForWork) catTools.push(bestModelTool((work, at) => deps.bestForWork!(ownerId, work, at), () => (turn3d ? level3d : level)));
     const extraTools = () => [calculateTool(), todoTool(todo), ...(input.job ? [] : [askTool]), ...memTools, ...catTools];
     if (tools.length && !toolByName.has('todo')) {
       tools = [...tools, ...extraTools()];
@@ -6177,7 +6202,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // model); none: the tool says nobody looked.
       const set3d = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || viewerPick;
       // R303: nobody chosen by hand: the best one of the 3D checking test, else the best that can see.
-      const eyes3d = set3d || (await deps.pick3d?.(ownerId, 'look', visionTagged).catch(() => undefined))?.model || visionTagged;
+      // Chosen together with the builder (R301 F), else for itself. Not tested at this level: the one that would look anyway.
+      const look3 = set3d || found3?.check ? undefined : await deps.pick3d?.(ownerId, 'look', visionTagged, { level: level3d }).catch(() => undefined);
+      const looker = set3d ? undefined : (found3?.check ?? look3?.choice?.pick);
+      const eyes3d = set3d || (looker?.known ? looker.id : look3 && !look3.choice ? look3.model : undefined) || visionTagged;
+      if (looker) yield { type: 'watch', level: 'info', note: checkLine(looker.known ? looker : { ...looker, id: eyes3d ?? looker.id }) };
       // R213: a viewer that only thinks and gives an empty answer: the next local vision model looks, for the rest of the turn.
       let eye3d = eyes3d;
       const spare3d = eyes3d ? (await localBest('vision')).filter((m) => m !== eyes3d).slice(0, 2) : [];
@@ -6470,6 +6499,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
           note3d +
           (with3d && blenderAvailable() ? craftNote() : '') +
+          (choice ? `\n\n${choiceNote(choice.work, choice.level, choice.c, { using: model, why: plan.why })}` : '') +
           (with3d ? lessonsNote(pickLessons(known3d, workText)) : '') +
           (withMesh3d ? mesh3dNote(chat.id) : '') +
           (with3d ? referencesNote(shownRefs, tickedRefs, withMesh3d) : '') +
@@ -6847,7 +6877,21 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       let stepsRun = 0;
       // R164: a tool call's arguments as they stream (the file being written) go out as live code, decoded.
       const mainLive = new LiveBatch();
+      const failed3d: string[] = [];
       for (let step = 1; step <= limit; step++) {
+        // R301 F: the same part wrong in four builds after each other, also in another way: the next best builder takes over.
+        const stuck3 = free3d && !keepModel ? t3d?.stuck() : undefined;
+        if (stuck3 && stuck3.times >= TAKE_OVER * (failed3d.length + 1) && failed3d.length < 2) {
+          failed3d.push(model);
+          const next = await deps.pick3d?.(ownerId, 'build', undefined, { level: level3d, not: failed3d, ...(sees3d && { sees: true }) }).catch(() => undefined);
+          if (next && next.model !== model && next.choice?.pick?.known) {
+            const part = stuck3.part.replace(/_/g, ' ');
+            yield { type: 'watch', level: 'info', note: `🔁 ${pickName(model)} got the ${part} wrong ${stuck3.times} times. ${pickName(next.model)} takes over: ${next.why}` };
+            model = next.model;
+            yield { type: 'model', model, level, reason: `the ${part} stayed wrong, the next best builder takes over`, mode: effMode, kind: 'code' };
+            convo = [...convo, { role: 'user', content: `(From the app, not the user) You take over this 3D model from another AI: it got the ${part} wrong ${stuck3.times} builds in a row. Go on from the version that stands, change that part in your own way, and say in the answer that you took over.` }];
+          }
+        }
         stepsRun = step;
         const sig = todo.items.map((i) => i.status).join(',');
         if (todo.items.length && sig !== todoSig) {
@@ -9421,6 +9465,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       }
     }
     // R301: building stands still: the best version is shown, and the user chooses how it goes on.
+    // R301 F: how well it really went counts a little in the next choice (for the model that finished it).
+    const real3 = t3d?.measured();
+    if (real3 !== undefined && !signal.aborted) deps.noteReal?.(model, 'build3d', level3d, real3);
     const still3d = !signal.aborted && !input.job && !stuckButtons ? t3d?.stale() : undefined;
     if (still3d) {
       stuckPlan = { step: rounds3d, tried: (t3d?.rounds() ?? []).slice(-6).map((r) => `${r.verdict}: ${r.result.slice(0, 160)}`), cause: `${still3d.builds} builds of ${still3d.name} in a row were not better than version ${still3d.version}: ${still3d.why}`.slice(0, 300), options: staleOptions(still3d) };

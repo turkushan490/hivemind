@@ -2,6 +2,7 @@
 // model that plans each turn, and how pictures are made. Stored one JSON row per owner (chat_model_settings),
 // merged over the defaults on read so a new field never breaks an old row.
 import type { ChatLevel, ChatModelSettings } from '@hivemind/shared';
+import { BUILDER_3D, isOpenName } from '@hivemind/shared';
 import { db } from '../db/index.js';
 import { DEFAULT_SUPERVISOR, normalizeSupervisor } from './supervisor.js';
 import { DEFAULT_GPU_PRIORITY, normalizeGpuPriority, type GpuPrioritySettings } from '../services/gpuPriority.js';
@@ -15,9 +16,9 @@ export const DEFAULT_PICTURE_MODEL = 'waiIllustriousSDXL_v170';
  *  ran at 9.7 tok/s, 1 min 24 s, and re-read the conversation 25–30 s per step). */
 export const FAST_ANSWER_MODEL = 'ollama/huihui_ai/qwen3-abliterated:4b-instruct-2507-q4_K_M';
 /** R193: writes the Blender scripts in Auto; not installed = the chat's own model does it. */
-export const MODEL_3D = 'ollama/qwen3.6:35b-a3b-coding';
+export const MODEL_3D = BUILDER_3D;
 /** R125: a model without content limits, by its name (the makers say so there): the only kind Auto may take in an unlocked chat. */
-export const isOpenModel = (id: string) => /uncensored|abliterat|heretic|unrestricted|unfiltered|decensored|desk-unlocked/i.test(id);
+export const isOpenModel = isOpenName;
 /** A CPU desk / planner model: never the model that answers at a level. */
 export const isDeskAnswerModel = (id: string) => /^ollama-cpu\/|(^|\/)(hivemind-desk-|hivebot-desk)/i.test(id);
 

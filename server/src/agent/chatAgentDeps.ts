@@ -15,8 +15,8 @@ import { indexMemory, memorySearchSettings, recallMemories, type Embedder } from
 import { randomUUID } from 'node:crypto';
 import { chatFolderNote } from '../services/chatFolder.js';
 import { extname } from 'node:path';
-import type { AgentScore, CanvasGraph, Chat, ChatAttachment } from '@hivemind/shared';
-import { AGENT_MIN, agentScores, CHAT_FILE_TEXT_MAX, seesPictures } from '@hivemind/shared';
+import type { AgentScore, Candidate, CanvasGraph, Chat, ChatAttachment, PickLevel, WorkKind } from '@hivemind/shared';
+import { AGENT_MIN, agentScores, CHAT_FILE_TEXT_MAX, mayPick, pickPair, rowsFor, seesPictures, withAgentJobs, WORK_MAX_MS, WORKS as WORK_INFO } from '@hivemind/shared';
 import { countForced, requiredToolStream, schemaToolStream } from './forceCall.js';
 import { EVAL_USER } from './evalUser.js';
 import { rawToolStream, useRawTools } from './rawTools.js';
@@ -34,7 +34,7 @@ import { holdHost, holdHostShared, hostBusy, hostHolder, hostHolding, hostWaitin
 import { currentGpuClass, gpuPriority, makeRoom, ollamaCard } from '../services/gpuPriority.js';
 import { isDeskModel } from '../providers/ollama.js';
 import { splitModelId } from '../services/v1Models.js';
-import { gpuLabel, reallyFree, routerStatus } from '../services/routerStatus.js';
+import { gpuLabel, modelKey, routerStatus } from '../services/routerStatus.js';
 import { gpuCards, gpuGoneWhy, noteGpuGone, smiText, turnNotice, type GpuTurnNotice } from '../services/gpuHealth.js';
 import type { ModelPlace } from '@hivemind/shared';
 import { pinGpu } from '../services/modelUse.js';
@@ -66,7 +66,7 @@ import { token as hfToken } from '../lab/hf.js';
 import { civitaiKey } from '../api/chatSettings.js';
 import { chatTools, projectInScope, projectNowOf } from './chatTools.js';
 import { mesh3dDep } from './mesh3dWire.js';
-import { best3d, type Work3d } from './best3d.js';
+import { candidatesOf, choose, noteReal, realScores, type WorkChoice, type WorkPick } from './bestModel.js';
 import { anyShapeReady, draftShape } from '../services/anyShape.js';
 import { draftTurn } from '../services/anyShapeGpu.js';
 import { fileProgressStore } from '../services/chatProgress.js';
@@ -914,34 +914,63 @@ export function agentCandidates(ids: string[], scores: Record<string, AgentScore
     .sort((a, b) => b.pct - a.pct);
 }
 
-/** R303: "Use the best one" is on: the best tested model for 3D work that is installed and fits (best3d.ts). `current` =
- *  the one that would do it now; a model that is no bigger always fits as well as that one. */
-async function pick3d(ownerId: string, work: Work3d, current?: string): Promise<{ model: string; why: string } | undefined> {
-  if (!agentBestOn(ownerId)) return undefined;
-  const bench = byModel(getBench().results);
-  const found = best3d([...bench.keys()], bench, work, current);
-  if (!found.length) return undefined;
+interface WorkAsk {
+  /** The model that would do it now. */
+  current?: string;
+  /** Models that kept failing on this task. */
+  not?: readonly string[];
+  /** Pictures go along: only models that can see. */
+  sees?: boolean;
+}
+/** The tested models that may do this work: installed, allowed for this user, without content limits, and fitting a card. */
+async function fitting(ownerId: string, work: WorkKind, level: PickLevel, o: WorkAsk): Promise<{ list: Candidate[]; together: (a: string, b: string) => boolean }> {
+  const real = work === 'tools' ? withAgentJobs(realScores(), agentScores(getAgentRuns()), level) : realScores();
+  const list = candidatesOf(work, level, byModel(getBench().results).values(), real).filter((c) => !o.not?.includes(c.id));
+  if (o.current && mayPick(work, o.current) && !o.not?.includes(o.current) && !list.some((c) => c.id === o.current)) list.push({ id: o.current });
   const resolve = resolverFor(need(ownerId));
-  const info = async (id: string) => {
-    const split = splitModelId(id);
-    const provider = split && (await resolve(split.providerId).catch(() => undefined));
-    return { url: provider?.baseUrl, bytes: split && provider ? (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes : undefined };
-  };
-  const mine = current ? (await info(current)).bytes : undefined;
-  const nm = (m: string) => m.split('/').slice(1).join('/') || m;
-  for (const c of found) {
-    const to = await info(c.id);
-    if (!to.bytes) continue;
-    const first = to.url ? (await routerStatus(to.url, 2000).catch(() => null))?.routes.find((x) => !x.cpu && x.uuid) : undefined;
-    const room = first && reallyFree(first);
-    if (!((mine && to.bytes <= mine) || (room !== undefined && to.bytes * 1.1 + 1024 ** 3 <= room))) continue;
-    if (!(await available(ownerId, c.id).catch(() => false))) continue;
-    return { model: c.id, why: `Model test: ${nm(c.id)} scores ${c.pct}% for ${work === 'build' ? 'building in 3D' : 'checking 3D models'}${current ? ` (${nm(current)}: ${c.was === undefined ? 'not tested' : `${c.was}%`})` : ''}` };
+  const sizes = new Map<string, number>();
+  let single: number[] = [];
+  const seen = await Promise.all(
+    list.map(async (c): Promise<Candidate | undefined> => {
+      const split = splitModelId(c.id);
+      const provider = split && (await resolve(split.providerId).catch(() => undefined));
+      if (!split || !provider || !(await available(ownerId, c.id).catch(() => false))) return undefined;
+      if (o.sees && !(await canSee(ownerId, c.id).catch(() => false))) return undefined;
+      const mi = await provider.modelInfo(split.model).catch(() => undefined);
+      const cards = (provider.baseUrl ? ((await routerStatus(provider.baseUrl, 5000).catch(() => null))?.routes ?? []) : []).filter((r) => !r.cpu);
+      const loaded = cards.some((r) => r.models.some((m) => modelKey(m.model) === modelKey(split.model)));
+      // The router's free room counts what it can unload. A route over two cards counts too: the measured speed says what that costs.
+      const rooms = cards.map((r) => r.freeBytes).filter((x): x is number => x !== undefined);
+      single = cards.filter((r) => r.uuid).map((r) => r.freeBytes ?? 0);
+      const bytes = mi?.sizeBytes ? mi.sizeBytes * 1.1 + 1024 ** 3 : undefined;
+      if (bytes) sizes.set(c.id, bytes);
+      if (c.id !== o.current && !loaded && bytes && rooms.length && bytes > Math.max(...rooms)) return undefined;
+      return { ...c, ...(loaded && { loaded }), ...(mi?.contextLength && { ctx: mi.contextLength }) };
+    }),
+  );
+  // Both stay in when each has a card of its own.
+  const together = (a: string, b: string) => single.some((x, i) => single.some((y, j) => i !== j && (sizes.get(a) ?? Infinity) <= x && (sizes.get(b) ?? Infinity) <= y));
+  return { list: seen.filter((c): c is Candidate => !!c), together };
+}
+/** R301 F: the best tested model for one kind of work at the level of the task (packages/shared pickModel.ts). */
+export async function bestForWork(ownerId: string, work: WorkKind, level: PickLevel, o: WorkAsk = {}): Promise<WorkChoice> {
+  return choose(work, level, (await fitting(ownerId, work, level, o)).list, o.current);
+}
+/** R303/R301 F: who builds in 3D and who looks at the result; for a builder the checker is chosen with it. */
+async function pick3d(ownerId: string, work: 'build' | 'look', current?: string, o: { level?: PickLevel; not?: readonly string[]; sees?: boolean } = {}): Promise<WorkPick | undefined> {
+  if (!agentBestOn(ownerId)) return undefined;
+  const level = o.level ?? 'normal';
+  const ask: WorkAsk = { ...o, ...(current && { current }) };
+  if (work === 'look') {
+    const c = await bestForWork(ownerId, 'check3d', level, ask);
+    return c.pick && { model: c.pick.id, why: c.pick.why, choice: c };
   }
-  return undefined;
+  const [b, l] = await Promise.all([fitting(ownerId, 'build3d', level, ask), fitting(ownerId, 'check3d', level, {})]);
+  const pair = pickPair(level, b.list, l.list, { ...(current && { current }), maxMs: WORK_MAX_MS.build3d, ctx: WORK_INFO.build3d.ctx, together: b.together });
+  return pair.build && { model: pair.build.id, why: pair.build.why, choice: { pick: pair.build, rows: rowsFor('build3d', level, b.list) }, ...(pair.check?.known && { check: pair.check }) };
 }
 
-async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string, tools = false): Promise<{ model: string; why: string } | undefined> {
+async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string, questionId?: string, tools = false, o: { work?: WorkKind; level?: PickLevel; sees?: boolean } = {}): Promise<WorkPick | undefined> {
   const bench = byModel(getBench().results);
   const resolve = resolverFor(need(ownerId));
   const info = async (id: string) => {
@@ -963,20 +992,14 @@ async function benchPick(ownerId: string, tag: 'code' | 'chat', current: string,
   const ids = sized.map((s) => s.id);
   const sizes = new Map(sized.filter((s) => s.size).map((s) => [s.id, s.size!] as [string, number]));
   sizes.set(current, mineBytes);
-  let base: { model: string; why: string } | undefined;
+  let base: WorkPick | undefined;
   const agents = tools ? agentScores(getAgentRuns()) : {};
-  // R303: "Use the best one" is on (Model test → Agent): for work with tools the best agent that fits the first card.
-  if (tools && agentBestOn(ownerId))
-    for (const c of agentCandidates(ids, agents, current)) {
-      const to = await info(c.id);
-      const url = to.provider?.baseUrl;
-      const first = url ? (await routerStatus(url, 2000).catch(() => null))?.routes.find((x) => !x.cpu && x.uuid) : undefined;
-      const room = first && reallyFree(first);
-      if (!to.bytes || !(to.bytes <= mineBytes || (room !== undefined && to.bytes * 1.1 + 1024 ** 3 <= room))) continue;
-      if (!(await available(ownerId, c.id).catch(() => false))) continue;
-      base = { model: c.id, why: `Agent test: ${nm(c.id)} does ${c.pct}% of the jobs right (${nm(current)}: ${c.was === undefined ? 'not tested as agent' : `${c.was}%`})` };
-      break;
-    }
+  // R301 F: the best tested model for exactly this kind of work, at the level of the task ("Use the best one", on by itself).
+  if (o.work && agentBestOn(ownerId)) {
+    const choice = await bestForWork(ownerId, o.work, o.level ?? 'normal', { current, ...(o.sees && { sees: true }) });
+    // Not tested at this level: the present choice stays, and that is said.
+    if (choice.pick) base = { model: choice.pick.known ? choice.pick.id : current, why: choice.pick.why, choice };
+  }
   // R149: a Settings model without content limits is the user's own choice and is never swapped on test scores (one easy
   // exercise once gave a 4 GB model "100% for coding" and it pushed theirs out); the user's ratings below still count.
   const swaps = base || isOpenModel(current) ? [] : swapCandidates(ids, bench, tag, current, sizes);
@@ -1102,6 +1125,8 @@ export function defaultChatDeps(): ChatAgentDeps {
     tagged,
     benchPick,
     pick3d,
+    bestForWork,
+    noteReal,
     codeScore: (id) => trustedScore(byModel(getBench().results).get(id), 'code'),
     modelCatalog: async (ownerId) => (await import('./modelCatalog.js')).buildCatalog(need(ownerId)),
     designWorkflow,

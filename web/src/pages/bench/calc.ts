@@ -1,6 +1,6 @@
 // The calculations of the Model test page, without React, so they can be tested. Everything here works with results of
 // the old test (no `v: 2`: shown, but they never count) and of the new one. A test that did not run is never 0%.
-import { fullRating, fullSure, type AgentScore } from '@hivemind/shared';
+import { candidatesOf, fullRating, fullSure, pickWork, withAgentJobs, WORK_KINDS, WORKS, type AgentScore, type RealScores, type WorkBest, type WorkKind } from '@hivemind/shared';
 import type { ExportRow } from '../benchExport';
 import { BENCHES, LEVELS, LEVEL_NAME, TEXT, type Bench, type Case, type Difficulty, type OldLevel, type RanOn, type Res, type Score, type State } from './types';
 
@@ -331,18 +331,20 @@ export function bestFor(rows: ModelRow[]): Best[] {
     return best;
   };
   const pct = (b: Bench) => (r: ModelRow) => (halfDone(r.main, [b]) ? null : benchPct(r.main, b));
-  const code = top(pct('code'));
   const chat = top(pct('chat'));
-  const tools = top(pct('tools'));
   const mem = top((r) => r.mem.good);
   const fast = top((r) => ((r.score ?? 0) >= 50 ? r.tps : null));
   return [
-    { key: 'code', label: 'Coding', row: code, value: code && `${benchPct(code.main, 'code')}%` },
     { key: 'chat', label: 'Chat', row: chat, value: chat && `${benchPct(chat.main, 'chat')}%` },
-    { key: 'tools', label: 'Using tools', row: tools, value: tools && `${benchPct(tools.main, 'tools')}%` },
     { key: 'memory', label: 'Long text', row: mem, value: mem && `up to ${fmtTokens(mem.mem.good!)}` },
     { key: 'fast', label: 'Fastest', row: fast, value: fast && `${Math.round(fast.tps!)} tokens/s` },
   ].map((b) => ({ ...b, value: b.value || undefined }));
+}
+
+/** R301 F: who does each kind of work best at this level. The chat decides with the same function (packages/shared). */
+export function bestWork(rows: ModelRow[], level: Difficulty, real: RealScores = {}, agents: Record<string, AgentScore> = {}): { work: WorkKind; label: string; pick?: WorkBest }[] {
+  const res = rows.map((r) => r.main);
+  return WORK_KINDS.map((work) => ({ work, label: WORKS[work].label, pick: pickWork(work, level, candidatesOf(work, level, res, work === 'tools' ? withAgentJobs(real, agents, level) : real)) }));
 }
 
 export type SortKey = 'name' | 'size' | 'score' | 'passed' | 'failed' | 'notRun' | 'code' | 'tools' | 'memory' | 'speed' | 'place' | 'at';

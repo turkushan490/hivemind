@@ -9,6 +9,8 @@ import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { testApp } from './helpers.js';
 import { blocksToScript } from '../src/agent/blocks3d.js';
 import { buildWay, lookUpQuery, staleOptions } from '../src/agent/goOn3d.js';
+import type { PickCase } from '@hivemind/shared';
+import { choose } from '../src/agent/bestModel.js';
 import { goesAside, personBegins, personWaits, resetPerson } from '../src/services/personFirst.js';
 
 type V = [number, number, number];
@@ -184,22 +186,27 @@ describe('R301 C in the tool', () => {
 });
 
 describe('R301 C4 in the chat', () => {
-  async function play(id: string, ask: string, heights: (number | string)[], history: ChatTurnMessage[] = [], more: Record<string, unknown> = {}) {
+  async function play(id: string, ask: string, heights: (number | string)[], history: ChatTurnMessage[] = [], more: Record<string, unknown> = {}, own: Partial<ChatModelSettings> = {}) {
     const at = new Date().toISOString();
     const chat = { id, title: 'Beast', lock: 'locked', preset: 'agent', attachments: [], artifacts: [], createdAt: at, updatedAt: at } as Chat;
     if (!history.length) folder.saveInChatFolder('m1', chat, 'beast.stl', stl(beast(30)), { sub: 'files' });
     const m3 = { easy: 'p/m', normal: 'p/m', hard: 'p/m' };
     const eye = { locked: 'p/eye', unlocked: 'p/eye' };
-    const settings = { ...base, locked: m3, unlocked: m3, planner: { locked: 'p/plan', unlocked: 'p/plan' }, pictureReader: eye, pictureChecker: eye, model3d: {} } as ChatModelSettings;
+    const settings = { ...base, locked: m3, unlocked: m3, planner: { locked: 'p/plan', unlocked: 'p/plan' }, pictureReader: eye, pictureChecker: eye, model3d: {}, ...own } as ChatModelSettings;
     let i = 0;
     let n = history.length;
     const told: string[] = [];
+    const builders: string[] = [];
+    const lookers: string[] = [];
+    let system = '';
     const stream = async function* (_o: string, model: string, req: { tools?: { function: { name: string } }[]; messages: { content: unknown }[] }) {
       const q = String(req.messages.at(-1)?.content);
       if (model === 'p/plan') yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
-      else if (model === 'p/eye') yield { type: 'token', text: 'yes' };
+      else if (/eye/.test(model) && (lookers.push(model), true)) yield { type: 'token', text: 'yes' };
       else if (req.tools?.some((t) => t.function.name === 'make_3d_model')) {
         told.push(q);
+        builders.push(model);
+        system ||= req.messages.map((m) => String(m.content)).join('\n');
         const s = heights[Math.min(i++, heights.length - 1)];
         if (typeof s === 'string') yield { type: 'token', text: s };
         else yield { type: 'tool_call', index: 0, id: `t${i}`, name: 'make_3d_model', arguments: JSON.stringify({ name: 'creature', ...(n++ && { change_of: 'creature' }), script: script(s, `\nr${i} = ${i}`) }) };
@@ -211,7 +218,7 @@ describe('R301 C4 in the chat', () => {
     for await (const e of agent.chatAgentTurn({ ownerId: 'm1', chat, history, message, attachments: [], signal }, { settings: () => settings, stream, tools: () => [], pollMs: 5, ...more } as never)) evs.push(e);
     if (process.env.DBG) console.log(evs.filter((e) => ['watch', 'redo', 'error', 'token', 'done', 'ask', 'tool'].includes(e.type)).map((e) => JSON.stringify(e).slice(0, 300)).join('\n'));
     const done = evs.find((e) => e.type === 'done') as Extract<ChatEvent, { type: 'done' }>;
-    return { evs, told, message, done: done.message, models: evs.filter((e) => e.type === 'model3d' && !(e as { model: { given?: string } }).model.given).length, notes: evs.flatMap((e) => (e.type === 'watch' ? [e.note] : [])).join('\n') };
+    return { evs, told, builders, lookers, system, message, done: done.message, models: evs.filter((e) => e.type === 'model3d' && !(e as { model: { given?: string } }).model.given).length, notes: evs.flatMap((e) => (e.type === 'watch' ? [e.note] : [])).join('\n') };
   }
   const ASK = 'Build my own creature in Blender as a 3D model, like my file beast.stl.';
 
@@ -231,5 +238,43 @@ describe('R301 C4 in the chat', () => {
     expect(r.told.join('\n')).toMatch(/START OVER|from zero|whole new "script"/);
     expect(r.models).toBe(3);
     expect(r.done.meta?.buttons).toBeUndefined();
+  });
+
+  // R301 F: the picks of the chat, with scores made up here.
+  const cases = (right: number, n = 5): PickCase[] => Array.from({ length: n }, (_, i) => ({ ok: i < right, level: 'normal', points: i < right ? 10 : 0, max: 10 }));
+  const scored = (o: { build: [string, PickCase[], number][]; look?: [string, PickCase[], number][] }) => ({
+    pick3d: async (_o: string, work: 'build' | 'look', current?: string, x: { level?: 'easy' | 'normal' | 'hard'; not?: string[] } = {}) => {
+      const list = (work === 'build' ? o.build : (o.look ?? [])).filter(([id]) => !x.not?.includes(id)).map(([id, c, tps]) => ({ id, cases: c, tps, loadMs: 1000 }));
+      const choice = choose(work === 'build' ? 'build3d' : 'check3d', x.level ?? 'normal', [...list, ...(current && !list.some((l) => l.id === current) ? [{ id: current }] : [])], current);
+      return choice.pick && { model: choice.pick.id, why: choice.pick.why, choice };
+    },
+  });
+  const one = { pictureReader: {}, pictureChecker: {} } as unknown as Partial<ChatModelSettings>;
+
+  it('F: the best tested builder and checker do the work, each said in one line; the AI has the facts', { timeout: 40_000 }, async () => {
+    const r = await play('f1', ASK, [30, 'Done now.'], [], scored({ build: [['p/slow-uncensored', cases(4), 9], ['p/fast-uncensored', cases(4), 50]], look: [['p/eye2-uncensored', cases(4), 20]] }), one);
+    expect(new Set(r.builders)).toEqual(new Set(['p/fast-uncensored']));
+    expect(new Set(r.lookers)).toEqual(new Set(['p/eye2-uncensored']));
+    expect(r.notes).toContain('🏅 fast-uncensored for this normal 3D model: 4 of 5 normal jobs right, 50 tokens/s');
+    expect(r.notes).toContain('🏅 eye2-uncensored checks: 4 of 5 normal jobs right in 3D checking');
+    expect(r.system).toMatch(/WHICH MODEL DOES THIS WORK[\s\S]*p\/slow-uncensored; 80% at normal/);
+  });
+  it('F: other scores, another builder; one chosen by hand stays; not tested is said', { timeout: 60_000 }, async () => {
+    const other = await play('f2', ASK, [30, 'Done now.'], [], scored({ build: [['p/slow-uncensored', cases(5), 9], ['p/fast-uncensored', cases(2), 50]] }));
+    expect(other.builders[0]).toBe('p/slow-uncensored');
+    const hand = await play('f3', ASK, [30, 'Done now.'], [], scored({ build: [['p/slow-uncensored', cases(5), 9]] }), { model3d: { locked: 'p/mine', unlocked: 'p/mine' } } as Partial<ChatModelSettings>);
+    expect(hand.builders[0]).toBe('p/mine');
+    expect(hand.notes).not.toContain('🏅 slow');
+    const none = await play('f4', ASK, [30, 'Done now.'], [], scored({ build: [['p/new-uncensored', [], 50]] }));
+    expect(none.builders[0]).toBe('p/m');
+    expect(none.notes).toMatch(/not tested at this level, your present choice \(no model has a complete normal score/);
+  });
+  it('F: the horn wrong four times: the next best builder takes over and the chat says so; real work is noted', { timeout: 40_000 }, async () => {
+    const real: unknown[][] = [];
+    const r = await play('f5', ASK, [8, 10, 12, 14, 30, 'Now it is right.'], [], { ...scored({ build: [['p/first-uncensored', cases(5), 50], ['p/second-uncensored', cases(4), 20]] }), noteReal: (...a: unknown[]) => real.push(a) });
+    expect(r.builders.slice(0, 5)).toEqual([...Array(4).fill('p/first-uncensored'), 'p/second-uncensored']);
+    expect(r.notes).toMatch(/first-uncensored got the horn wrong 4 times\. second-uncensored takes over: .*4 of 5 normal jobs right/);
+    expect(real).toEqual([['p/second-uncensored', 'build3d', 'normal', expect.any(Number)]]);
+    expect(real[0][3]).toBeGreaterThan(90);
   });
 });

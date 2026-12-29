@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { halfOf, pctOfColumn, sortList } from './columns';
-import { bestFor, benchAtLevel, benchPct, countsOf, etaMs, filterRows, fitChoices, groupRows, levelViews, memoryOf, niceName, orderCases, scoreOf, sizeOf, sortRows, statusLine, warnings, whyText } from './calc';
+import { bestFor, bestWork, benchAtLevel, benchPct, countsOf, etaMs, filterRows, fitChoices, groupRows, levelViews, memoryOf, niceName, orderCases, scoreOf, sizeOf, sortRows, statusLine, warnings, whyText } from './calc';
 import type { Case, Res, State } from './types';
 
 const AT = '2026-12-20T10:00:00.000Z';
@@ -108,8 +108,6 @@ describe('Model test page calculations', () => {
     expect(onlyOld.every((b) => !b.row)).toBe(true);
     const rows = groupRows([old('ollama/small', { tps: 200 }), v2('ollama/big'), v2('ollama/unsure', { sure: 'low', tps: 300 }), v2('ollama/fast', { tps: 90, rating: 55, ctx: undefined, scores: {} })]);
     const b = Object.fromEntries(bestFor(rows).map((x) => [x.key, x]));
-    // R301: one of its coding questions did not run: a half score is never "best".
-    expect(b.code.row).toBeUndefined();
     expect(b.memory.value).toBe('up to 32K');
     expect(b.fast.row?.model).toBe('ollama/fast');
   });
@@ -155,7 +153,18 @@ describe('Model test page calculations', () => {
     expect(halfOf(row, 'build3d', 'easy')).toBeNull();
     const view = { cols: ['build3d' as const], level: 'all' as const };
     expect(sortList(rows, { key: 'build3d', desc: true }, view).map((r) => r.model)).toEqual(['o/whole', 'o/half']);
-    expect(bestFor(rows).find((b) => b.key === 'code')!.row?.model).toBe('o/whole');
+
+  });
+  it('R301 F: the page picks as the chat does, per kind of work and level', () => {
+    const c = (level: 'easy' | 'hard', ok: boolean, notRun = false): Case => ({ name: level, ok, why: '', level, ...(notRun && { notRun }) });
+    const res = (model: string, tps: number, cases: Case[]) => v2(model, { tps, scores: { code: { pct: 0, ms: 1, note: '', sample: '', cases } } });
+    const six = (n: number) => Array.from({ length: 8 }, (_, i) => c('hard', i < n));
+    const rows = groupRows([res('o/slow-uncensored', 9, [c('easy', true), ...six(7)]), res('o/fast-uncensored', 50, [c('easy', true), ...six(7)]), res('o/half-uncensored', 90, [c('easy', true), c('hard', false, true)]), res('o/closed', 200, [c('easy', true), ...six(8)])]);
+    const at = (l: 'easy' | 'hard') => bestWork(rows, l).find((b) => b.work === 'code')!.pick;
+    expect(at('hard')?.id).toBe('o/fast-uncensored');
+    expect(at('hard')?.why).toBe('fast-uncensored for this hard coding job: 7 of 8 hard jobs right, 50 tokens/s');
+    expect(at('easy')?.id).toBe('o/half-uncensored');
+    expect(bestWork(rows, 'hard').find((b) => b.work === 'build3d')!.pick).toBeUndefined();
   });
   it('R303: a 3D test counts every right measure, also in a model that is not perfect', () => {
     const c = (level: 'easy' | 'hard', points: number, max: number): Case => ({ name: level, ok: points === max, why: '', level, points, max });

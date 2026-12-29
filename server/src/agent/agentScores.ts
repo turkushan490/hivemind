@@ -21,7 +21,7 @@ export function getAgentRuns(): AgentEvalRun[] {
   return runs;
 }
 
-/** "Use the best one": this user lets Auto take the best tested agent for work with tools. Off until they switch it on. */
+/** "Use the best one": Auto takes the best tested model for each kind of work. R301 F: on, until this user switches it off. */
 const bestKey = (userId: string) => `user:${userId}:agentBest`;
-export const agentBestOn = (userId: string) => getSetting(bestKey(userId)) === 'on';
+export const agentBestOn = (userId: string) => getSetting(bestKey(userId)) !== 'off';
 export const setAgentBest = (userId: string, on: boolean) => setSetting(bestKey(userId), on ? 'on' : 'off');

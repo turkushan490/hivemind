@@ -1,4 +1,4 @@
-import type { AgentScore } from '@hivemind/shared';
+import type { AgentScore, RealScores } from '@hivemind/shared';
 
 // The data of GET /api/models/bench. Results from the old test have only the first fields; the new test (v: 2) adds
 // where it really ran, its size, the memory per text length, one rating with how sure it is, and counts per level.
@@ -120,6 +120,8 @@ export interface State {
   nightlyBig?: boolean;
   /** Per model its newest result in the agent test. */
   agent?: Record<string, AgentScore>;
+  /** R301: measured scores of real work in the chats. */
+  real?: RealScores;
   status: 'idle' | 'running' | 'paused' | 'done';
   pausing?: boolean;
   total: number;

@@ -6,6 +6,8 @@ import { GROWN } from './blocks3d.js';
 
 /** Builds after each other without a better measure. */
 export const STALE_BUILDS = 6;
+/** R301 F: builds after each other with the same part wrong before another model takes over. */
+export const TAKE_OVER = 4;
 /** Calls after each other refused for their form before they count as tries again. */
 export const MAX_FORM = 8;
 

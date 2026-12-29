@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { best3d } from '../src/agent/best3d.js';
+import { candidatesOf, pickWork } from '@hivemind/shared';
 import { answerMs, runModel, slowness } from '../src/agent/benchRun.js';
 import { build3dItems, placeLines, TASKS3D } from '../src/agent/bench3dBuild.js';
 import { readStl } from '../src/agent/bench3dMeasure.js';
@@ -78,8 +78,8 @@ describe('R301 G1: a half test shows as half', () => {
     expect(doneOf(half.build3d!.cases, 'hard')).toEqual({ done: 0, asked: 2 });
     expect(isComplete(half.build3d!.cases)).toBe(false);
     const whole = scoresOf({ build3d: [c('easy', true), c('normal', true), c('hard', true), c('hard', false)] });
-    const m = new Map([['o/half-uncensored', res('o/half-uncensored', half)], ['o/whole-uncensored', res('o/whole-uncensored', whole)]]);
-    expect(best3d([...m.keys()], m, 'build').map((x) => x.id)).toEqual(['o/whole-uncensored']);
+    const list = candidatesOf('build3d', 'hard', [res('o/half-uncensored', half), res('o/whole-uncensored', whole)]);
+    expect(pickWork('build3d', 'hard', list)?.id).toBe('o/whole-uncensored');
   });
   it('an old result that was cut short is tested once more, a new one not every night', () => {
     const old = { ...half.build3d!, done: undefined, asked: undefined };

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { build3dItems, scriptOf, target3d, TASKS3D } from '../src/agent/bench3dBuild.js';
 import { ASK3D, brindle, check3dItems, FAULTS3D, PAIRS3D, saidFault, sideBySide } from '../src/agent/bench3dCheck.js';
 import { closed, piecesOf, readStl, sixSides, skinDistance, symmetryOf, togetherOf, volumeOf, type Tris } from '../src/agent/bench3dMeasure.js';
-import { best3d } from '../src/agent/best3d.js';
+import { candidatesOf, pickWork, rowsFor } from '@hivemind/shared';
 import { Canvas } from '../src/agent/benchPictures.js';
 import { decodePng } from '../src/agent/pictureDetails.js';
 import { NotRun, type BenchItem } from '../src/agent/benchItems.js';
@@ -136,11 +136,13 @@ describe('R303: the 3D tests in a run', () => {
     expect(missing3d({ 'o/a': 'x', 'o/b': 'x', 'o/c': 'x' }, l, true)).toEqual(['o/a']);
     expect(missing3d({ 'o/a': 'x' }, l, false)).toEqual([]);
   });
-  it('the best for 3D work: open ones, better than now; qwen3.6 may build but not look', () => {
-    const m = new Map([['o/a-uncensored', 70], ['o/closed', 99], [MODEL_3D, 80], ['o/few-uncensored', 95], ['o/weak-abliterated', 40]].map(([id, p]) => [id as string, res(id as string, { build3d: s(p as number, id === 'o/few-uncensored' ? 1 : 3), check3d: s(p as number) })]));
-    expect(best3d([...m.keys()], m, 'build').map((c) => c.id)).toEqual([MODEL_3D, 'o/a-uncensored']);
-    expect(best3d([...m.keys()], m, 'build', MODEL_3D)).toEqual([]);
-    expect(best3d([...m.keys()], m, 'look').map((c) => c.id)).toEqual(['o/few-uncensored', 'o/a-uncensored']);
+  it('the best for 3D work: open ones; qwen3.6 may build but not look', () => {
+    const q = (pct: number): BenchResult['scores'][string & keyof BenchResult['scores']] => ({ pct, ms: 1, note: '', sample: '', cases: Array.from({ length: 5 }, () => ({ name: 'q', ok: pct === 100, why: '', points: pct, max: 100 })) });
+    const m = ([['o/a-uncensored', 70], ['o/closed', 99], [MODEL_3D, 80], ['o/few-uncensored', 95], ['o/weak-abliterated', 40]] as const).map(([id, p]) => res(id, { build3d: q(p), check3d: q(p) }, { tps: 30, loadMs: 1000 }));
+    const best = (work: 'build3d' | 'check3d') => rowsFor(work, 'normal', candidatesOf(work, 'normal', m)).map((r) => r.id);
+    expect(best('build3d')).toEqual(['o/few-uncensored', MODEL_3D, 'o/a-uncensored', 'o/weak-abliterated']);
+    expect(best('check3d')).toEqual(['o/few-uncensored', 'o/a-uncensored', 'o/weak-abliterated']);
+    expect(pickWork('build3d', 'normal', candidatesOf('build3d', 'normal', m.filter((r) => r.model !== 'o/few-uncensored')))?.id).toBe(MODEL_3D);
   });
 });
 

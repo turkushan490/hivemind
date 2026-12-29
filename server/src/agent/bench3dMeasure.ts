@@ -13,6 +13,14 @@ export interface Box3 {
   min: number[];
   max: number[];
 }
+/** The same triangles as a binary STL. */
+export function stlOf(t: Tris): Buffer {
+  const n = Math.floor(t.length / 9);
+  const b = Buffer.alloc(84 + n * 50);
+  b.writeUInt32LE(n, 80);
+  for (let i = 0; i < n; i++) for (let k = 0; k < 9; k++) b.writeFloatLE(t[i * 9 + k], 84 + i * 50 + 12 + k * 4);
+  return b;
+}
 export function boxOf(t: Tris): Box3 {
   const min = [Infinity, Infinity, Infinity];
   const max = [-Infinity, -Infinity, -Infinity];

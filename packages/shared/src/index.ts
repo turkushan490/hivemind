@@ -1538,3 +1538,4 @@ export * from './meshGeom.js';
 export * from './model3dMarks.js';
 export * from './sentences.js';
 export * from './hivebot.js';
+export * from './pickModel.js';

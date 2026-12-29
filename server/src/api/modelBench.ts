@@ -9,6 +9,7 @@ import { nightReport } from '../agent/nightReport.js';
 import { agentEvalModels, getAgentEval, nextModel, pauseAgentEval, refreshAgentModels, setAgentEval, startAgentEval, stopAgentEval } from '../agent/agentEval.js';
 import { agentBestOn, setAgentBest } from '../agent/agentScores.js';
 import { agentCandidates } from '../agent/chatAgentDeps.js';
+import { realScores } from '../agent/bestModel.js';
 import { getChatModelSettings } from '../agent/chatModelSettings.js';
 import { comfyNodeReview, HOST_NET_CMD } from '../agent/modelPrivacy.js';
 import { usableRows } from './providers.js';
@@ -52,7 +53,7 @@ export function modelBenchRoutes(app: FastifyInstance) {
     if (typeof model !== 'string' || !model) return reply.code(400).send({ error: 'Send {model}' });
     return { ok: true, removed: forgetModel(req.user!.id, model) };
   });
-  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), nightlyBig: nightlyBigOn(), gpus: await benchGpus(), window: benchWindowInfo(), agent: agentScores(getAgentEval().runs) }));
+  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), nightlyBig: nightlyBigOn(), gpus: await benchGpus(), window: benchWindowInfo(), agent: agentScores(getAgentEval().runs), real: realScores() }));
   // R303: the columns this user chose for the list (PC and phone apart) and the own sets.
   app.get('/api/models/bench/columns', { preHandler: requireUser }, async (req) => benchColumns(req.user!.id));
   app.put('/api/models/bench/columns', { preHandler: requireUser }, async (req) => {

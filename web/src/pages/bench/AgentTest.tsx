@@ -134,16 +134,16 @@ export function ChatNow({ st, onUseBest }: { st: Pick<AgentTestState, 'chat' | '
       <label className="mt-2 flex items-start gap-2 text-slate-300">
         <input type="checkbox" className="mt-1" checked={st.useBest} onChange={(e) => onUseBest(e.target.checked)} />
         <span className="min-w-0">
-          Use the best one for work with tools and for 3D models
+          Use the best tested model for each kind of work
           <span className="block break-words text-xs text-slate-400">
             {st.best ? (
               <>
-                Best now: <span className="break-all">{niceName(st.best.id)}</span>, {st.best.pct}% of the jobs right.{' '}
+                Best in this test: <span className="break-all">{niceName(st.best.id)}</span>, {st.best.pct}% of the jobs right.{' '}
               </>
             ) : (
               'No model without content limits has done enough jobs well yet. '
             )}
-            Only in Auto, only a model that fits on the first card, and the chat says why. A model you pick in a chat always stays.
+            For 3D building and checking, coding, picture prompts and tools. Only in Auto, only a model that fits the cards, and the chat says why. A model you pick in a chat always stays.
           </span>
         </span>
       </label>

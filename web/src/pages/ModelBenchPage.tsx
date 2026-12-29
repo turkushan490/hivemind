@@ -6,7 +6,8 @@ import { api } from '../api';
 import { BenchHeader, WaitingNote, type Panel } from './bench/BenchHeader';
 import { AgentTest } from './bench/AgentTest';
 import { BestFor } from './bench/BestFor';
-import { bestFor, filterRows, fitChoices, groupRows, niceName, rowKey, sortRows, withAgents, type Filter } from './bench/calc';
+import { BestWork } from './bench/BestWork';
+import { bestFor, bestWork, filterRows, fitChoices, groupRows, niceName, rowKey, sortRows, withAgents, type Filter } from './bench/calc';
 import { ColumnBar, useColumns } from './bench/ColumnBar';
 import { sortList, type ListSort } from './bench/columns';
 import { Compare, ComparePicker } from './bench/Compare';
@@ -197,6 +198,7 @@ function ModelsTest({ active }: { active: boolean }) {
         />
       )}
 
+      {all.length > 0 && <BestWork bestAt={(l) => bestWork(all, l, st?.real, st?.agent)} onOpen={show} />}
       {all.length > 0 && <BestFor best={best} onOpen={show} />}
 
       {!all.length && st && !running && (

@@ -179,6 +179,8 @@ export function blenderHint(error: string, script = ''): string {
   }
   const fn = /(\w+)\(\) (?:got|missing|takes)/i.exec(error)?.[1];
   if (fn && BLENDER_HELPERS[fn] !== undefined) return `It is ${fn}(${BLENDER_HELPERS[fn]}).`;
+  const prop = /'Object' object has no attribute '(\w+)'/.exec(error)?.[1];
+  if (prop) return `Only what creature() or mascot() gives has .head, .torso and such; this is a plain part, without .${prop}.${new RegExp(`^\\s*${prop}\\s*=`, 'm').test(script) ? ` Your script has the part itself: write ${prop} instead (on=${prop}).` : ' Give that part a name of its own and use that name.'}`;
   if (/does not touch/.test(e)) return 'Look at the places in the message and move the cutter into the part; a cutter sticks out on both sides. Places count from the middle, so use half a diameter: something on a 60 mm circle sits at x = 30.';
   if (/empty scene/.test(e)) return 'Names that start with _ are helpers and are left out: give the finished part a name without _.';
   if (/removed|structrna/.test(e)) {

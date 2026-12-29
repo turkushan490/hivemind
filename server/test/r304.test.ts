@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { allWorkedOut, ownNumbers, unusedTools } from '../src/agent/factCheck.js';
+import { compareTarget } from '../src/agent/target3d.js';
 import { blenderHint } from '../src/services/blender.js';
 import { listItems } from '../src/nodes/projects.js';
 import { changeOffice, makeOffice } from '../src/services/officeFile.js';
@@ -68,5 +69,22 @@ describe('R304: the errors a figure script came back with', () => {
   it('a used-up part is named as that, also when the script says bpy somewhere', () => {
     const h = blenderHint('line 3: ReferenceError: StructRNA of type Object has been removed', '# no bpy here\nk = blend("k", body, horn)\nflat_base(body, 1)');
     expect(h).toContain('body went into k on line 2');
+  });
+  it('a part asked from a plain shape: it hears which name to use', () => {
+    const h = blenderHint("line 3: AttributeError: 'Object' object has no attribute 'head'", 'body = ball("body", (0, 0, 50), 50)\nhead = ball("head", (0, 0, 88), 30)\nh = horn("h", (0, 0, 1), length=20, on=body.head)');
+    expect(h).toContain('write head instead');
+  });
+  it('a head that is too small is not told to its little nose horn', () => {
+    const ball = (c: number[], r: number[]) => {
+      const p = (i: number, j: number) => [c[0] + r[0] * Math.sin((Math.PI * i) / 24) * Math.cos((Math.PI * j) / 24), c[1] + r[1] * Math.sin((Math.PI * i) / 24) * Math.sin((Math.PI * j) / 24), c[2] + r[2] * Math.cos((Math.PI * i) / 24)];
+      return Array.from({ length: 24 }, (_, i) => Array.from({ length: 48 }, (_, j) => [p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j), p(i + 1, j + 1), p(i, j + 1)])).flat(3);
+    };
+    const body = ball([0, 0, 30], [25, 25, 30]);
+    const horn = ball([0, -16, 85], [3, 8, 3]);
+    const part = (name: string, c: number[], r: number[]) => ({ name, min: c.map((v, i) => v - r[i]), max: c.map((v, i) => v + r[i]) }) as unknown as Parameters<typeof compareTarget>[2] extends readonly (infer P)[] | undefined ? P : never;
+    const r = compareTarget(Float32Array.from([...body, ...ball([0, 0, 85], [14, 14, 25]), ...horn]), Float32Array.from([...body, ...ball([0, 0, 85], [32, 32, 25]), ...horn]), [part('body', [0, 0, 30], [25, 25, 30]), part('head', [0, 0, 85], [14, 14, 25]), part('nose_horn', [0, -16, 85], [3, 8, 3])])!;
+    expect(r.faults.length).toBeGreaterThan(0);
+    expect(r.faults.map((f) => f.part)).not.toContain('nose_horn');
+    expect(r.faults.map((f) => f.part)).toContain('head');
   });
 });

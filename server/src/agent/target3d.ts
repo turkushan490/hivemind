@@ -212,7 +212,9 @@ function lineUp(m: Tris, t: Tris, high: number): Tris {
 function partAt(g: ReturnType<typeof box>, parts: readonly PartBox[], tol: number): PartBox | undefined {
   const size = (p: PartBox) => vol(p);
   const touching = parts.filter((p) => gap(g, p) <= tol).sort((a, b) => size(a) - size(b));
-  return touching[0] ?? [...parts].sort((a, b) => gap(g, a) - gap(g, b))[0];
+  // R304: a wide head around a small nose horn is not "the horn must be 77 mm wide": not a part it dwarfs in two directions.
+  const fits = touching.filter((p) => [0, 1, 2].filter((a) => g.max[a] - g.min[a] > (p.max[a] - p.min[a]) * 2.5).length < 2);
+  return fits[0] ?? touching.at(-1) ?? [...parts].sort((a, b) => gap(g, a) - gap(g, b))[0];
 }
 
 /** Where on the model, in words: "at 80% of the height, at the front, left". */

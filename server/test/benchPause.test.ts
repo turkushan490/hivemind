@@ -36,4 +36,11 @@ describe('R105 Model test pause', () => {
     expect(gone.getBench().status).toBe('paused');
     expect(await (await boot({}, { auto: { done: 1, tries: 3 } })).resumeAfterRestart(1, 2)).toBe('stays paused');
   });
+  it('R307: a shared list waits for its cards after a restart, and goes on without one that stays away', async () => {
+    const m = await boot({}, { cards: ['GPU-late'] });
+    const t = Date.now();
+    expect(await m.resumeAfterRestart(50, 3)).toBe('continued');
+    expect(Date.now() - t).toBeGreaterThanOrEqual(90);
+    await vi.waitFor(() => expect(m.getBench().status).toBe('done'));
+  });
 });

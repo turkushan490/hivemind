@@ -44,6 +44,16 @@ export function benchPct(cases: BenchCase[]): number | undefined {
   return all ? Math.round((got / all) * 100) : undefined;
 }
 
+/** R301 G1: how much of a benchmark was really done. A score with questions that were not run is never complete. */
+export function doneOf(cases: readonly BenchCase[] | undefined, level?: Level): { done: number; asked: number } {
+  const l = (cases ?? []).filter((c) => !level || (c.level ?? 'normal') === level);
+  return { done: l.filter(ran).length, asked: l.length };
+}
+export const isComplete = (cases: readonly BenchCase[] | undefined, level?: Level) => {
+  const d = doneOf(cases, level);
+  return d.asked > 0 && d.done === d.asked;
+};
+
 /** 95% Wilson interval of `k` passes out of `n` (works with few items, unlike k/n ± ...). */
 export function wilson(k: number, n: number, z = 1.96): { low: number; high: number } {
   if (n <= 0) return { low: 0, high: 1 };

@@ -88,6 +88,64 @@ def check(tree):
                 raise ModelError(f'line {line}: bpy.data.{d[2]} is not allowed in a model script')
 
 
+def late_positions(src):
+    """ball("a", at=(0,0,0), 6, "red"): Python refuses a value after a named option. Each such value gets a name (_late0, _late1, …)
+    here; name_late() then gives it the next open option of that helper. None when there is nothing to mend."""
+    import io
+    import tokenize
+    starts = [0]
+    for l in src.splitlines(True):
+        starts.append(starts[-1] + len(l))
+    where = lambda p: starts[p[0] - 1] + p[1]
+    put, stack, before = [], [], None
+    skip = {tokenize.NL, tokenize.COMMENT, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT}
+    try:
+        toks = [t for t in tokenize.generate_tokens(io.StringIO(src).readline) if t.type not in skip]
+    except (tokenize.TokenError, SyntaxError):
+        return None
+    for i, t in enumerate(toks):
+        # The first word of an argument of a call.
+        if stack and stack[-1]['call'] and stack[-1]['fresh'] and t.string not in ')':
+            stack[-1]['fresh'] = False
+            named = t.type == tokenize.NAME and i + 1 < len(toks) and toks[i + 1].string == '='
+            if named:
+                stack[-1]['named'] = True
+            elif stack[-1]['named'] and t.string not in ('*', '**'):
+                put.append((where(t.start), f"_late{stack[-1]['late']}="))
+                stack[-1]['late'] += 1
+        if t.type == tokenize.OP and t.string in '([{':
+            call = t.string == '(' and before is not None and (before.type == tokenize.NAME and before.string not in ('in', 'and', 'or', 'not', 'if', 'else', 'for', 'return', 'lambda') or before.string in (')', ']'))
+            stack.append({'call': call, 'fresh': True, 'named': False, 'late': 0})
+        elif t.type == tokenize.OP and t.string in ')]}' and stack:
+            stack.pop()
+        elif t.string == ',' and stack:
+            stack[-1]['fresh'] = True
+        before = t
+    if not put:
+        return None
+    for at, text in reversed(put):
+        src = src[:at] + text + src[at:]
+    return src
+
+
+def name_late(tree):
+    import inspect
+    for n in ast.walk(tree):
+        late = [k for k in getattr(n, 'keywords', []) if isinstance(n, ast.Call) and k.arg and re.fullmatch(r'_late\d+', k.arg)]
+        if not late:
+            continue
+        f = HELPERS.get(n.func.id) if isinstance(n.func, ast.Name) else None
+        names = [p.name for p in inspect.signature(f).parameters.values() if p.kind == p.POSITIONAL_OR_KEYWORD or p.kind == p.KEYWORD_ONLY] if f else []
+        given = {k.arg for k in n.keywords}
+        free = [x for x in names[len(n.args):] if x not in given]
+        if len(free) < len(late):
+            who = n.func.id if isinstance(n.func, ast.Name) else 'this call'
+            raise ModelError(f'line {n.lineno}: in {who}(…) a value without a name stands after a named option: put the values without a name first' + (f', as in {who}({", ".join(names)})' if names else ''))
+        for k, x in zip(late, free):
+            k.arg = x
+        print(f'HM-NOTE line {n.lineno}: {n.func.id}: a value stood after a named option; it was read as {", ".join(free[:len(late)])}')
+
+
 # ---- Small tools ---------------------------------------------------------------------------------------------------
 
 COLOURS = {
@@ -413,6 +471,20 @@ def curve_points(pts, radii, steps):
 
 
 @no_on('limb("name", [p - (0, 0, 2), p + (0, 0, 12)], [4, 1], "white")')
+def points_along(line, n, by_count=False):
+    """n points evenly along a line of points (by_count: every piece of the line counts the same, whatever its length)."""
+    steps = [1.0 if by_count else (b - a).length for a, b in zip(line, line[1:])]
+    whole = sum(steps) or 1.0
+    out = []
+    for k in range(n):
+        want, i = whole * k / (n - 1), 0
+        while i < len(steps) - 1 and want > steps[i]:
+            want -= steps[i]
+            i += 1
+        out.append(line[i] + (line[i + 1] - line[i]) * min(1.0, want / (steps[i] or 1.0)))
+    return out
+
+
 def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=28, flat=1.0, both=False, face=None, fine=10):
     # Points written without the outer brackets, limb("leg", (x,y,z), (x,y,z), [6, 4]), mean the same.
     rest = list(rest)
@@ -432,8 +504,15 @@ def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=
     rs = [num(radii, 'radii')] * len(pts) if isinstance(radii, (int, float)) else [num(r, 'radii') for r in radii]
     if len(rs) == 2 and len(pts) > 2:
         rs = [rs[0] + (rs[1] - rs[0]) * i / (len(pts) - 1) for i in range(len(pts))]
+    if len(rs) != len(pts) and len(rs) > 2:
+        # R301 G: 3 radii for 2 points mean thin, thick, thin: the line gets as many points, or the radii are spread over it.
+        print(f'HM-NOTE limb {name}: {len(rs)} radii for {len(pts)} points; they were spread evenly over its length')
+        if len(rs) > len(pts):
+            pts = points_along(pts, len(rs))
+        else:
+            rs = [r[0] for r in points_along([Vector((r, 0, 0)) for r in rs], len(pts), True)]
     if len(rs) != len(pts):
-        raise ModelError(f'limb: {len(pts)} points need {len(pts)} radii (or one number, or [start, end]), not {len(rs)}')
+        raise ModelError(f'limb: {len(pts)} points need {len(pts)} radii, not {len(rs)}: limb("{name}", [{", ".join("(x, y, z)" for _ in pts)}], [{", ".join("r" for _ in pts)}], "green")')
     if max(rs) <= 0:
         raise ModelError('limb: a radius must be above 0')
     for a, b in zip(pts, pts[1:]):
@@ -2318,6 +2397,20 @@ LOFT_AXES = {
 }
 
 
+def section_of(s, axis):
+    """A section the way models also write it: the place as a point, the size as a pair, one width for a round one."""
+    if isinstance(s, dict):
+        s = list(s.values())
+    s = [list(x) if isinstance(x, (list, tuple, Vector)) else x for x in s] if isinstance(s, (list, tuple, Vector)) else []
+    if s and isinstance(s[0], list) and len(s[0]) == 3:
+        at = {'z': 2, 'y': 1, 'x': 0}[axis]
+        off = [v for i, v in enumerate(s[0]) if i != at]
+        size = [v for x in s[1:] for v in (x if isinstance(x, list) else [x])][:2]
+        return [s[0][at], *(size * 2 if len(size) == 1 else size), *off] if size else []
+    flat = [v for x in s for v in (x if isinstance(x, list) else [x])]
+    return [flat[0], flat[1], flat[1]] if len(flat) == 2 else flat
+
+
 def loft(name, sections, color=None, axis='z', round=2, segments=40, both=False):
     """A body from cross-sections: [(place, width, depth, dx, dy), …] along axis. Width 0 at an end = a point."""
     ax = LOFT_AXES.get(str(axis).lower())
@@ -2325,9 +2418,10 @@ def loft(name, sections, color=None, axis='z', round=2, segments=40, both=False)
         raise ModelError('loft: axis is "z" (standing: sections are (z, width, depth, dx, dy)), "y" (lying, front to back: (y, width, height, dx, dz)) or "x"')
     rows = []
     for s in sections:
-        s = list(s) if not isinstance(s, (int, float)) else []
+        s = section_of(s, str(axis).lower())
         if not 3 <= len(s) <= 5:
-            raise ModelError('loft: each section is (place, width, depth) or (place, width, depth, dx, dy), e.g. (40, 30, 20)')
+            say = {'z': '(z, width, depth, dx, dy)', 'y': '(y, width, height, dx, dz)'}.get(str(axis).lower(), '(x, depth, height, dy, dz)')
+            raise ModelError(f'loft: each section is {say}, the last two may be left out: loft("{name}", [(0, 30, 24), (20, 40, 30), (45, 22, 18)], "green", axis="{axis}")')
         rows.append([num(x, 'loft section') for x in s] + [0] * (5 - len(s)))
     if len(rows) < 2:
         raise ModelError('loft needs at least two sections')
@@ -4139,7 +4233,13 @@ def main():
         try:
             tree = ast.parse(src, SCRIPT)
         except SyntaxError as e:
-            raise ModelError(f'line {e.lineno}: {e.msg}')
+            mended = late_positions(src) if 'positional argument follows' in str(e.msg) else None
+            try:
+                tree = ast.parse(mended, SCRIPT) if mended else None
+            except SyntaxError as e2:
+                raise ModelError(f'line {e2.lineno}: {e2.msg}')
+            if not tree:
+                raise ModelError(f'line {e.lineno}: {e.msg}')
         check(tree)
         calls = [n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
         OPTS['living'] = 'creature' in calls or 'mascot' in calls
@@ -4157,6 +4257,7 @@ def main():
         safe = {k: v for k, v in vars(builtins).items() if k not in NO_NAMES or k == '__import__'}
         safe['print'] = said
         globals()['print'] = said
+        name_late(tree)
         # ear = ear("ear", …) and then ear(…) once more: a call of a helper is always the helper, whatever the parts are named.
         own = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)} | {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Lambda) for t in n.targets if isinstance(t, ast.Name)}
         for n in ast.walk(tree):

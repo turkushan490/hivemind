@@ -2,7 +2,7 @@
 // are on. Without React, so it can be tested.
 import type { AgentScore, BenchColumn, BenchColumnLevel, BenchView } from '@hivemind/shared';
 import { BENCH_COLUMNS } from '@hivemind/shared';
-import { benchAtLevel, benchCount, benchPct, isNew, levelViews, pctOf, sortRows, type ModelRow } from './calc';
+import { benchAtLevel, benchCount, benchPct, halfDone, isNew, levelViews, pctOf, sortRows, type ModelRow } from './calc';
 import type { Bench, Difficulty, Res } from './types';
 
 export interface ColumnInfo {
@@ -88,6 +88,12 @@ export function pctOfColumn(row: ModelRow, key: BenchColumn, level: BenchColumnL
   return benches ? benchesPct(row.main, benches, level) : null;
 }
 
+/** R301: "4 of 6 done" of a score column: not every question behind it ran. The rating has its own "how sure". */
+export const halfOf = (row: ModelRow, key: BenchColumn, level: BenchColumnLevel): { done: number; asked: number } | null => {
+  const { benches } = INFO[key];
+  return benches ? halfDone(row.main, benches, level === 'all' ? undefined : level) : null;
+};
+
 /** "Score of these columns": the average of the score columns that are on, over what was tested. */
 export function mixOf(row: ModelRow, cols: BenchColumn[], level: BenchColumnLevel, agents?: Agents): { pct: number | null; ran: number; of: number } {
   const on = cols.filter((c) => INFO[c].score);
@@ -125,7 +131,8 @@ export function sortValue(row: ModelRow, key: ListSort, view: BenchView, agents?
   }
   if (key === 'memory' && view.level === 'all') return row.mem.good ?? (row.mem.pct === null ? null : row.mem.pct / 1000);
   const p = pctOfColumn(row, key, view.level, agents);
-  return p === null ? null : key === 'score' ? p + fresh : p;
+  // A half-done score always below the complete ones, however high.
+  return p === null ? null : key === 'score' ? p + fresh : halfOf(row, key, view.level) ? p - 1000 : p;
 }
 export const sortList = (rows: ModelRow[], sort: { key: ListSort; desc: boolean }, view: BenchView, agents?: Agents) => {
   const key = sortOn(sort.key, view.cols);

@@ -59,6 +59,13 @@ export function benchCount(s: Score | undefined, level?: Difficulty): Count {
   }
   return out;
 }
+/** R301: questions of some kinds of test that ran, of those that were asked; null = all of them ran (or an old result,
+ *  which never says). Such a score is shown as "4 of 6 done", goes below the complete ones and is never the best. */
+export function halfDone(r: Res, benches: Bench[], level?: Difficulty): { done: number; asked: number } | null {
+  if (!isNew(r)) return null;
+  const n = benches.map((b) => benchCount(r.scores[b], level)).reduce((a, c) => ({ done: a.done + c.passed + c.failed, asked: a.asked + c.passed + c.failed + c.notRun }), { done: 0, asked: 0 });
+  return n.done < n.asked ? n : null;
+}
 export const pctOf = (c: Count) => (c.passed + c.failed ? Math.round((c.passed / (c.passed + c.failed)) * 100) : null);
 
 /** The kinds of test that count: the ten text ones, plus vision for a model that was tested on it. */
@@ -323,7 +330,7 @@ export function bestFor(rows: ModelRow[]): Best[] {
     }
     return best;
   };
-  const pct = (b: Bench) => (r: ModelRow) => benchPct(r.main, b);
+  const pct = (b: Bench) => (r: ModelRow) => (halfDone(r.main, [b]) ? null : benchPct(r.main, b));
   const code = top(pct('code'));
   const chat = top(pct('chat'));
   const tools = top(pct('tools'));

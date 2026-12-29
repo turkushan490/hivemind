@@ -3,7 +3,7 @@
 import type { BenchColumn, BenchView } from '@hivemind/shared';
 import { Select } from '../../components/Select';
 import { fmtTokens, gbText, ratingText, SIZES, type Filter, type ModelRow, type SizeFilter } from './calc';
-import { column, firstDesc, hasMix, mixOf, pctOfColumn, sortOn, type Agents, type ListSort } from './columns';
+import { column, firstDesc, halfOf, hasMix, mixOf, pctOfColumn, sortOn, type Agents, type ListSort } from './columns';
 import { Counts, dateText, Pct, Sure } from './ui';
 
 const none = (word = 'not tested') => <span className="whitespace-nowrap text-xs italic text-slate-500">{word}</span>;
@@ -52,7 +52,18 @@ export function Cell({ row: r, col, view, agents }: { row: ModelRow; col: BenchC
     case 'at':
       return <>{dateText(r.at)}</>;
   }
-  return <Pct v={pctOfColumn(r, col, view.level, agents)} old={r.old} />;
+  const v = pctOfColumn(r, col, view.level, agents);
+  const half = v === null ? null : halfOf(r, col, view.level);
+  return (
+    <>
+      <Pct v={v} old={r.old || !!half} />
+      {half && (
+        <span className="ml-1 whitespace-nowrap text-[10px] text-amber-300" title="Not every question ran: this score never counts as the best">
+          {half.done} of {half.asked} done
+        </span>
+      )}
+    </>
+  );
 }
 
 function Mix({ row, view, agents }: { row: ModelRow; view: BenchView; agents: Agents }) {

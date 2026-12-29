@@ -64,11 +64,11 @@ describe('R303: 3D building', () => {
     expect(short.points).toBeLessThan(8);
     expect(short.why).toMatch(/one joined piece/);
   });
-  it('a script that fails is repaired once, then all its points are lost', async () => {
+  it('a script that fails is repaired twice, then all its points are lost', async () => {
     let asked = 0;
     const i = build3dItems(async () => ({ ok: false, kind: 'script', error: 'line 1: no' }) as never, () => true).find((x) => x.level === 'hard')!;
     const v = await i.run(async (q) => (asked++, asked === 2 && expect(JSON.stringify(q.messages)).toContain('line 1: no'), { text: '```python\nx = 1\n```', calls: [] }));
-    expect(asked).toBe(2);
+    expect(asked).toBe(3);
     expect(v).toMatchObject({ points: 0, max: 12 });
   });
   it('no Blender, or a Blender that breaks, is not run', async () => {

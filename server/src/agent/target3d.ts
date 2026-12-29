@@ -13,6 +13,13 @@ export interface TargetFault {
   kind: 'short' | 'long' | 'thin' | 'thick' | 'missing' | 'extra';
   mm: number;
   text: string;
+  /** R301 G4: where the part is and where it must be, in mm of the model's own places. */
+  is?: Place3d;
+  must?: Place3d;
+}
+export interface Place3d {
+  min: number[];
+  max: number[];
 }
 export interface TargetResult {
   /** 0 to 1: outlines from six sides and the distance between the skins together. */
@@ -26,6 +33,15 @@ export interface TargetResult {
   high: number;
   own: number;
   faults: TargetFault[];
+}
+
+const AX = ['x', 'y', 'z'];
+/** "is at z 76 to 94, must be at z 76 to 106": only the directions that differ clearly. */
+export function placeText(is: Place3d, must: Place3d, tol = 1): string {
+  const n = (v: number) => String(Math.round(v * 10) / 10);
+  const off = [0, 1, 2].filter((a) => Math.abs(is.min[a] - must.min[a]) > tol || Math.abs(is.max[a] - must.max[a]) > tol);
+  const say = (p: Place3d) => off.map((a) => `${AX[a]} ${n(p.min[a])} to ${n(p.max[a])}`).join(', ');
+  return off.length ? `is at ${say(is)}, must be at ${say(must)}` : '';
 }
 
 const POINTS = 5000;
@@ -286,11 +302,27 @@ export function compareTarget(model: Tris, target: Tris, parts: readonly PartBox
     // Much narrower than the end it stands on: another thing that is not there (an ear on a head), not a longer head.
     const grows = more && !!part && mm > tol && !around && growsOn(b, part, way);
     const at = where(b, whole);
+    const back = (p: { min: readonly number[]; max: readonly number[] }): Place3d => ({ min: p.min.map((v, i) => r1(v + shift[i])), max: p.max.map((v, i) => r1(v + shift[i])) });
+    const is = part && back(part);
     // Only points further than tol count, so what grows on from a thin end starts a bit after it.
     const own = !grows && part && gap(b, part) <= tol * 2.8;
-    if (more && !own) faults.push({ part: part?.name ?? 'model', kind: 'missing', mm: r1(far), text: `the file has something ${at} that your model does not have (${b.max.map((v, i) => r1(v - b.min[i])).join(' x ')} mm)${part ? `; the nearest part of yours is ${part.name}` : ''}` });
-    else if (mm > tol && !around) faults.push({ part: part?.name ?? 'model', kind: more ? 'short' : 'long', mm: r1(mm), text: `${part?.name ?? 'the model'}: ${r1(mm)} mm too ${more ? 'short' : 'long'} ${way} (${at})` });
-    else faults.push({ part: part?.name ?? 'model', kind: more ? 'thin' : 'thick', mm: r1(far), text: `${part?.name ?? 'the model'}: up to ${r1(far)} mm too ${more ? 'thin' : 'thick'} (${at})` });
+    if (more && !own) faults.push({ part: part?.name ?? 'model', kind: 'missing', mm: r1(far), text: `the file has something ${at} that your model does not have (${b.max.map((v, i) => r1(v - b.min[i])).join(' x ')} mm)${part ? `; the nearest part of yours is ${part.name}` : ''}. It must be at ${[0, 1, 2].map((a) => `${AX[a]} ${back(b).min[a]} to ${back(b).max[a]}`).join(', ')}`, must: back(b) });
+    else {
+      // The file has more: the part grows to what is there. The model has more: that side goes back.
+      let must: Place3d | undefined;
+      if (is && more) must = { min: is.min.map((v, a) => r1(Math.min(v, back(b).min[a]))), max: is.max.map((v, a) => r1(Math.max(v, back(b).max[a]))) };
+      else if (is && way) {
+        const a = WAY.findIndex((w) => (w as readonly string[]).includes(way));
+        must = { min: [...is.min], max: [...is.max] };
+        if (WAY[a][1] === way) must.max[a] = r1(must.max[a] - mm);
+        else must.min[a] = r1(must.min[a] + mm);
+      }
+      const place = is && must ? placeText(is, must, tol * 0.5) : '';
+      const more2 = { ...(is && { is }), ...(must && { must }) };
+      const tail = `(${at})${place ? `: ${place}` : ''}`;
+      if (mm > tol && !around) faults.push({ part: part?.name ?? 'model', kind: more ? 'short' : 'long', mm: r1(mm), text: `${part?.name ?? 'the model'}: ${r1(mm)} mm too ${more ? 'short' : 'long'} ${way} ${tail}`, ...more2 });
+      else faults.push({ part: part?.name ?? 'model', kind: more ? 'thin' : 'thick', mm: r1(far), text: `${part?.name ?? 'the model'}: up to ${r1(far)} mm too ${more ? 'thin' : 'thick'} ${tail}`, ...more2 });
+    }
   };
   for (const g of lacks.groups) add(g, true);
   for (const g of extra.groups) add(g, false);

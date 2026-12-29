@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { halfOf, pctOfColumn, sortList } from './columns';
 import { bestFor, benchAtLevel, benchPct, countsOf, etaMs, filterRows, fitChoices, groupRows, levelViews, memoryOf, niceName, orderCases, scoreOf, sizeOf, sortRows, statusLine, warnings, whyText } from './calc';
 import type { Case, Res, State } from './types';
 
@@ -107,8 +108,8 @@ describe('Model test page calculations', () => {
     expect(onlyOld.every((b) => !b.row)).toBe(true);
     const rows = groupRows([old('ollama/small', { tps: 200 }), v2('ollama/big'), v2('ollama/unsure', { sure: 'low', tps: 300 }), v2('ollama/fast', { tps: 90, rating: 55, ctx: undefined, scores: {} })]);
     const b = Object.fromEntries(bestFor(rows).map((x) => [x.key, x]));
-    expect(b.code.row?.model).toBe('ollama/big');
-    expect(b.code.value).toBe('67%'); // 6 of the 9 that ran; the one that did not run does not count
+    // R301: one of its coding questions did not run: a half score is never "best".
+    expect(b.code.row).toBeUndefined();
     expect(b.memory.value).toBe('up to 32K');
     expect(b.fast.row?.model).toBe('ollama/fast');
   });
@@ -141,6 +142,20 @@ describe('Model test page calculations', () => {
     expect(statusLine({ ...st, etaMs: 25 * 60_000 }, [], NOW)).toBe('Testing now: big — 2 of 10 models done, about 25 min left. 0 models tested on coding, tools, chat, memory and more.');
     const done: State = { ...st, status: 'done', finishedAt: '2026-12-22T09:30:00.000Z' };
     expect(statusLine(done, groupRows([old('ollama/a')]), NOW, () => '22 Dec')).toBe('1 model tested on coding, tools, chat, memory and more. Last test 22 Dec (took 30 min). All of these are from the old test and do not count yet.');
+  });
+  it('R301: a half-done score says so, goes below the complete ones and is never the best', () => {
+    const c = (level: 'easy' | 'normal' | 'hard', ok: boolean, notRun = false): Case => ({ name: level, ok, why: '', level, ...(notRun && { notRun }) });
+    const res = (model: string, cases: Case[]) => v2(model, { ctx: undefined, scores: { build3d: { pct: 0, ms: 1, note: '', sample: '', cases }, code: { pct: 0, ms: 1, note: '', sample: '', cases } } });
+    const half = res('o/half', [c('easy', true), c('easy', true), c('normal', true), c('normal', true), c('hard', false, true), c('hard', false, true)]);
+    const whole = res('o/whole', [c('easy', true), c('normal', true), c('hard', true), c('hard', false)]);
+    const rows = groupRows([half, whole]);
+    const row = rows.find((r) => r.model === 'o/half')!;
+    expect(pctOfColumn(row, 'build3d', 'all')).toBe(100);
+    expect(halfOf(row, 'build3d', 'all')).toEqual({ done: 4, asked: 6 });
+    expect(halfOf(row, 'build3d', 'easy')).toBeNull();
+    const view = { cols: ['build3d' as const], level: 'all' as const };
+    expect(sortList(rows, { key: 'build3d', desc: true }, view).map((r) => r.model)).toEqual(['o/whole', 'o/half']);
+    expect(bestFor(rows).find((b) => b.key === 'code')!.row?.model).toBe('o/whole');
   });
   it('R303: a 3D test counts every right measure, also in a model that is not perfect', () => {
     const c = (level: 'easy' | 'hard', points: number, max: number): Case => ({ name: level, ok: points === max, why: '', level, points, max });

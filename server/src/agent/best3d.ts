@@ -2,14 +2,15 @@
 // for the one that looks at the result. Same rules as "Use the best one": only models without content limits (the owner
 // allows qwen3.6 for building), at least half right, better than the one now; fitting is checked by the caller.
 import { isOpenModel, MODEL_3D } from './chatModelSettings.js';
+import { isComplete } from './benchScore.js';
 import type { BenchResult } from './modelBench.js';
 
 export type Work3d = 'build' | 'look';
 export const BENCH_3D = { build: 'build3d', look: 'check3d' } as const;
-/** The score, only when at least two of its questions really ran. */
+/** The score, only of a test that was done to the end: 4 of 6 jobs right is no 100 (R301 G1). */
 export const score3d = (r: BenchResult | undefined, work: Work3d): number | undefined => {
   const s = r?.scores[BENCH_3D[work]];
-  return s && !s.notRun && (s.cases ?? []).filter((c) => !c.notRun).length >= 2 ? s.pct : undefined;
+  return s && !s.notRun && (s.cases?.length ?? 0) >= 2 && isComplete(s.cases) ? s.pct : undefined;
 };
 export function best3d(ids: readonly string[], results: Map<string, BenchResult>, work: Work3d, current?: string): { id: string; pct: number; was?: number }[] {
   const was = current ? score3d(results.get(current), work) : undefined;

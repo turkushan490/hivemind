@@ -2,6 +2,7 @@
 // Blender really runs, and code measures the finished model. No Blender here = not run. The subjects are our own.
 import { runBlender, blenderAvailable, blenderGuide, blenderHint, type BlenderResult } from '../services/blender.js';
 import { BLOCKS_GUIDE, blocksToScript } from './blocks3d.js';
+import { compareTarget, type PartBox } from './target3d.js';
 import { boxOf, closed, crossings, grounded, inside, piecesOf, reach, readStl, samplesOf, sixSides, sizeOf3, skinDistance, symmetryOf, togetherOf, volumeOf, type Tris } from './bench3dMeasure.js';
 import { NotRun, type BenchItem, type Verdict } from './benchItems.js';
 import type { Level } from './benchScore.js';
@@ -21,6 +22,8 @@ interface Task3d {
   /** How many measures there are (a script that never ran misses them all). */
   max: number;
   judge(t: Tris): Check3d[] | Promise<Check3d[]>;
+  /** R301 G4: what each part hears after a build: where it is and where it must be, in mm (as in the chat). */
+  guide?(t: Tris, parts: PartBox[]): Promise<string[]>;
   /** A right answer. */
   answer: string;
 }
@@ -94,6 +97,34 @@ export function likeTarget(model: Tris, target: Tris, spots: { what: string; at:
   return [...basics(model), ok('size within 10%', sizeOf3(m).every((v, i) => close(v, size[i], size[i] * 0.1))), ok('left and right the same', symmetryOf(model) >= 0.93), ...spots.map((s) => ok(`${s.what} in its place`, s.at.every(there))), ok(`outline roughly right (${pct})`, same >= 0.6), ok(`outline right (${pct})`, same >= 0.8), ok(`shape roughly right (${mm})`, d <= 0.045), ok(`shape right (${mm})`, d <= 0.02)];
 }
 const both = (p: number[]) => [p, [-p[0], p[1], p[2]]];
+type Spot = { what: string; at: number[][] };
+const n1 = (v: number) => String(Math.round(v * 10) / 10);
+/** R301 G4: every model missed the size and the place of claws and tail, and only heard "not right". Now per part, in mm. */
+export function placeLines(model: Tris, target: Tris, spots: readonly Spot[], parts: readonly PartBox[] = []): string[] {
+  const m = boxOf(model);
+  const t = boxOf(target);
+  const big = Math.max(...t.max.map((v, i) => v - t.min[i]));
+  const out: string[] = [];
+  const [ms, ts] = [m, t].map((b) => b.max.map((v, i) => v - b.min[i]));
+  if (ms.some((v, i) => Math.abs(v - ts[i]) > ts[i] * 0.03)) out.push(`the whole figure: is ${ms.map(n1).join(' x ')} mm (x, y, z), must be ${ts.map(n1).join(' x ')} mm: ${['x', 'y', 'z'].flatMap((a, i) => (Math.abs(m.min[i] - t.min[i]) > 1 || Math.abs(m.max[i] - t.max[i]) > 1 ? [`${a} ${n1(m.min[i])} to ${n1(m.max[i])} must be ${n1(t.min[i])} to ${n1(t.max[i])}`] : [])).join('; ')}`);
+  const cloud = samplesOf(model, 8000);
+  for (const s of spots)
+    for (const tip of s.at) {
+      let d2 = Infinity;
+      let near = [0, 0, 0];
+      for (let i = 0; i < cloud.length; i += 3) {
+        const e = (cloud[i] - tip[0]) ** 2 + (cloud[i + 1] - tip[1]) ** 2 + (cloud[i + 2] - tip[2]) ** 2;
+        if (e < d2) [d2, near] = [e, [cloud[i], cloud[i + 1], cloud[i + 2]]];
+      }
+      if (Math.sqrt(d2) > big * 0.03) out.push(`${s.what}: must reach (${tip.map(n1).join(', ')}), your nearest skin is at (${near.map(n1).join(', ')}): ${tip.map((v, i) => ({ a: 'xyz'[i], d: v - near[i] })).filter((x) => Math.abs(x.d) > 1).map((x) => `${x.a} ${x.d > 0 ? '+' : ''}${n1(x.d)} mm`).join(', ')}`);
+    }
+  for (const f of compareTarget(model, target, parts, 5)?.faults ?? []) out.push(f.text);
+  return out;
+}
+const guided = (example: string, spots: Spot[]) => ({
+  judge: async (t: Tris) => likeTarget(t, await target3d(example), spots),
+  guide: async (t: Tris, parts: PartBox[]) => placeLines(t, await target3d(example), spots, parts),
+});
 
 export const TASKS3D: Task3d[] = [
   {
@@ -178,7 +209,7 @@ lid = lathe("lid", [(0,0),(25,0),(25,4),(21.5,4),(21.5,10),(0,10)], at=(70,0,0),
 - a tail to the back: from (0, 14, 26) by (0, 32, 14) and (0, 50, 12), curling up to a point at (0, 64, 22), 20 mm thick at the body.`,
     way: 'script',
     max: 12,
-    judge: async (t) => likeTarget(t, await target3d(GRUBBIK), [{ what: 'both horns', at: both([18, -6, 109]) }, { what: 'the claws', at: both([34, -36, 35]) }, { what: 'the tail', at: [[0, 50, 7], [0, 64, 22]] }]),
+    ...guided(GRUBBIK, [{ what: 'both horns', at: both([18, -6, 109]) }, { what: 'the claws', at: both([34, -36, 35]) }, { what: 'the tail', at: [[0, 50, 7], [0, 64, 22]] }]),
     answer: GRUBBIK,
   },
   {
@@ -193,7 +224,7 @@ lid = lathe("lid", [(0,0),(25,0),(25,4),(21.5,4),(21.5,10),(0,10)], at=(70,0,0),
 - a tail from (0, 32, 42) by (0, 52, 36) to (0, 72, 40), 18 mm thick at the body and 8 mm at the end, with a round club on it: middle (0, 78, 42), 20 wide, 20 long, 18 high.`,
     way: 'script',
     max: 12,
-    judge: async (t) => likeTarget(t, await target3d(TOLVAR), [{ what: 'the three horns', at: [[0, -72, 91], ...both([17, -24, 87])] }, { what: 'the claws', at: both([16, -44, 2]) }, { what: 'the tail with its club', at: [[0, 88, 42], [0, 52, 30]] }]),
+    ...guided(TOLVAR, [{ what: 'the three horns', at: [[0, -72, 91], ...both([17, -24, 87])] }, { what: 'the claws', at: both([16, -44, 2]) }, { what: 'the tail with its club', at: [[0, 88, 42], [0, 52, 30]] }]),
     answer: TOLVAR,
   },
 ];
@@ -217,18 +248,34 @@ export function scriptOf(way: Task3d['way'], text: string): { script: string } |
 export type Build3d = (script: string) => Promise<BlenderResult>;
 const really: Build3d = (script) => runBlender({ script, formats: ['stl'], preview: false });
 
-/** One task: ask, build, measure. A script that does not run may be repaired once, as in the chat. */
+/** Repairs of a script that does not run, and builds after the first one that hear where every part must be. */
+export const REPAIRS = 2;
+export const GUIDED = 1;
+/** One task: ask, build, measure. A script that does not run may be repaired twice; a creature gets one more build with its
+ *  places in mm, and the best one counts: the same help as in the chat. */
 async function runTask(t: Task3d, ask: Parameters<BenchItem['run']>[0], build: Build3d, here: () => boolean): Promise<Verdict> {
   if (!here()) throw new NotRun('Blender is not installed here');
   const how = t.way === 'blocks' ? `${BLOCKS_GUIDE}\n\nAnswer with ONLY the JSON of the blocks ({"name":…,"parts":[…],"holes":[…]}) in one \`\`\`json block.` : `${blenderGuide()}\n\nHere you have no tools and no examples to read: answer with ONLY the whole script in one \`\`\`python block.`;
-  const messages: Parameters<typeof ask>[0]['messages'] = [
+  // The task and the last try only: with every try in it a window of 16K is full after three.
+  let last: Parameters<typeof ask>[0]['messages'] = [];
+  const first: Parameters<typeof ask>[0]['messages'] = [
     { role: 'system', content: `You make 3D models for printing.\n${how}` },
     { role: 'user', content: `Make this:\n${t.text}` },
   ];
   let why = '';
   let got = '';
-  for (let round = 0; round < 2; round++) {
-    const said = await ask({ maxTokens: t.level === 'hard' ? 4000 : 2000, capMs: 600_000, numCtx: 16_384, messages });
+  let repairs = 0;
+  let guidedNow = 0;
+  let best: Verdict | undefined;
+  for (;;) {
+    let said: Awaited<ReturnType<typeof ask>>;
+    try {
+      said = await ask({ maxTokens: t.level === 'hard' ? 4000 : 2000, capMs: 600_000, numCtx: 16_384, messages: [...first, ...last] });
+    } catch (e) {
+      // The model that stands counts; only its better version was not reached.
+      if (best && e instanceof NotRun) return best;
+      throw e;
+    }
     got = said.text;
     const s = scriptOf(t.way, said.text);
     let error: string;
@@ -239,13 +286,22 @@ async function runTask(t: Task3d, ask: Parameters<BenchItem['run']>[0], build: B
         const tris = readStl(r.files.stl);
         const checks = volumeOf(tris) > 0 ? await t.judge(tris) : Array.from({ length: t.max }, () => ok('a solid model', false));
         const wrong = checks.filter((c) => !c.ok).map((c) => c.what);
-        return { points: checks.length - wrong.length, max: checks.length, why: `${wrong.length ? `not right: ${[...new Set(wrong)].join('; ')}` : 'all measures right'}${round ? ' (after one repair)' : ''}`, got: sizeOf3(tris).map((v) => Math.round(v * 10) / 10).join(' x ') + ' mm' };
+        const after = [repairs && `${repairs} repair${repairs > 1 ? 's' : ''}`, guidedNow && 'hearing where its parts must be'].filter(Boolean).join(' and ');
+        const v: Verdict = { points: checks.length - wrong.length, max: checks.length, why: `${wrong.length ? `not right: ${[...new Set(wrong)].join('; ')}` : 'all measures right'}${after ? ` (after ${after})` : ''}`, got: sizeOf3(tris).map((x) => Math.round(x * 10) / 10).join(' x ') + ' mm' };
+        if (!best || v.points! > best.points!) best = v;
+        const lines = wrong.length && t.guide && guidedNow < GUIDED && volumeOf(tris) > 0 ? await t.guide(tris, (r.shown ?? []).flatMap((p) => (p.min && p.max ? [{ name: p.name, min: p.min, max: p.max }] : []))) : [];
+        if (!lines.length) return best;
+        guidedNow++;
+        last = [{ role: 'assistant', content: said.text }, { role: 'user', content: `It was built and measured. Not right yet: ${[...new Set(wrong)].join('; ')}.\nWhere the parts are and where they must be, in mm (measured, certain):\n${lines.map((l) => `- ${l}`).join('\n')}\nSend the whole script again with these places put right. Keep what is right.` }];
+        continue;
       }
       if (!r.ok && (r.kind === 'failed' || r.kind === 'stopped')) throw new NotRun(r.error);
       error = r.ok ? 'no model came out' : `${r.error}. ${blenderHint(r.error, s.script)}`;
     }
     why = error;
-    messages.push({ role: 'assistant', content: said.text }, { role: 'user', content: `That did not work: ${error}\nSend the whole answer again, repaired.` });
+    if (best) return best;
+    if (repairs++ >= REPAIRS) break;
+    last = [{ role: 'assistant', content: said.text }, { role: 'user', content: `That did not work: ${error}\nSend the whole answer again, repaired.` }];
   }
   return { points: 0, max: t.max, why: `no model: ${why.slice(0, 200)}`, got };
 }

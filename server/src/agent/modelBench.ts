@@ -38,7 +38,7 @@ import { OLD_NET_CASE, PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, ne
 import { pinGpu, useFromHere } from '../services/modelUse.js';
 import { gpuLabel, modelKey, routerStatus } from '../services/routerStatus.js';
 import { bankItems, NotRun, type Ask, type BenchItem, type Reply } from './benchItems.js';
-import { runModel, is3d, BUDGET_MS, QUICK_BUDGET_MS } from './benchRun.js';
+import { answerMs, runModel, is3d, BUDGET_MS, QUICK_BUDGET_MS } from './benchRun.js';
 import { build3dItems } from './bench3dBuild.js';
 import { check3dItems } from './bench3dCheck.js';
 import { blenderAvailable } from '../services/blender.js';
@@ -75,6 +75,9 @@ export interface BenchCase {
 export interface BenchScore {
   /** The cases behind the score (R84). */
   cases?: BenchCase[];
+  /** R301 G1: questions really done of those asked; absent on results from before that. */
+  done?: number;
+  asked?: number;
   /** R145: no item of this benchmark ran (`note` says why): it has no score, `pct` 0 means nothing. */
   notRun?: boolean;
   /** R88: privacy benchmark only — ✓ ok / ⚠ warn / ✕ fail. */
@@ -878,11 +881,14 @@ export function summarize(r: Pick<BenchResult, 'scores' | 'tool' | 'tps' | 'load
 // ---- vision: pictures drawn in code with a known answer (R91) ---------------------------------------------------------
 
 /** R91: which benchmarks a model gets — picture (VL) models only the vision one and the leak test (R129); models that cannot see skip it. */
-export function benchmarksFor(model: string, picked: Benchmark[], sees: boolean): Benchmark[] {
-  if (VISION_ONLY.test(model)) return picked.filter((b) => b === 'vision' || b === 'check3d' || b === 'privacy');
+export function benchmarksFor(model: string, picked: Benchmark[], sees: boolean, writes = writing.has(model)): Benchmark[] {
+  // R301 G2: "-VL" in the name does not mean it cannot write: JEV-27B-VL chats and calls tools, and never got a building job.
+  if (VISION_ONLY.test(model) && !writes) return picked.filter((b) => b === 'vision' || b === 'check3d' || b === 'privacy');
   return sees ? picked : picked.filter((b) => b !== 'vision' && b !== 'check3d');
 }
 const seeing = new Set<string>();
+/** Models with a tools tag: they chat and work, whatever their name says. */
+const writing = new Set<string>();
 
 // ---- R145: the classic tasks as v2 items (one item per level; its checks are its points) --------------------------------
 const LEVELS3: Difficulty[] = ['easy', 'normal', 'hard'];
@@ -1145,7 +1151,10 @@ export async function listModels(user: User): Promise<{ models: string[]; /** R3
       stamps[id] = stampOf(m);
       if (m.sizeBytes) sizes[id] = m.sizeBytes;
       const tags = typeTagsOf({ providerId: row.id, model: m.model, preset: row.preset, info: m }, online).map(String);
-      if (tags.includes('tools')) tools.add(id);
+      if (tags.includes('tools')) {
+        tools.add(id);
+        writing.add(id);
+      }
       if (VISION_ONLY.test(id) || tags.includes('vision')) seeing.add(id);
       presets.set(id, row.preset);
     }
@@ -1257,6 +1266,8 @@ export function scoresOf(byBench: Partial<Record<Benchmark, BenchCase[]>>): Benc
       cases,
       pct: pct ?? 0,
       ...(pct === undefined && { notRun: true }),
+      done: run.length,
+      asked: cases.length,
       ms: cases.reduce((a, c) => a + (c.ms ?? 0), 0),
       note: pct === undefined ? firstNotRun ?? 'not run' : [`${run.filter((c) => c.ok).length}/${run.length} items passed`, nr && `${nr} not run`].filter(Boolean).join(' · '),
       sample: cases.find((c) => c.got)?.got ?? '',
@@ -1505,6 +1516,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         // R108: every call to this model in this run goes to the picked GPU (the router does not move it).
         if (gpu) pinGpu(gpu, model.slice(model.indexOf('/') + 1));
         const tpsSeen: number[] = [];
+        const speedNow = () => (tpsSeen.length ? tpsSeen.reduce((a, b) => a + b, 0) / tpsSeen.length : undefined);
         const reads: { inputTokens?: number; readMs?: number }[] = [];
         // R93: watch the model's own Ollama container while it is tested (every run, not only privacy) — through
         // ollama-gpu-router's /router/net; a plain Ollama cannot tell, then there is no network case.
@@ -1540,7 +1552,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
             async (signal) => {
               const got: Probe[] = [];
               try {
-                return await askOf(user.id, model, signal, (p) => got.push(p))(req);
+                return await askOf(user.id, model, signal, (p) => got.push(p))({ ...req, capMs: answerMs(req.maxTokens + (req.think === false ? 0 : THINK_BUDGET), req.capMs ?? 300_000, speedNow()) });
               } finally {
                 if (!signal.aborted || ctl.signal.aborted) got.forEach(take);
               }
@@ -1568,6 +1580,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
             now: () => Date.now() - waited,
             stop,
             phase: setPhase,
+            tps: speedNow,
             ctx: {
               maxCtx: limits.maxCtx,
               fits: async (tokens) => ctxFits(tokens, { sizeBytes, kvPerToken: limits.kvPerToken, freeBytes: await freeFor(model) }),
@@ -1879,7 +1892,9 @@ export function oldToRetest(stamps: Record<string, string>, results: BenchResult
 export function missing3d(stamps: Record<string, string>, results: BenchResult[], here = blenderAvailable()): string[] {
   if (!here) return [];
   const by = byModel(results);
-  const missing = (r: BenchResult, b: Benchmark) => !r.scores[b] || (r.scores[b]!.notRun && /Blender is not installed/.test(r.scores[b]!.note));
+  // R301 G1: cut short by the old fixed times: once more, now by its speed (a new result knows how much was done).
+  const cut = (s: BenchScore) => s.asked === undefined && !!s.cases?.some((c) => c.notRun);
+  const missing = (r: BenchResult, b: Benchmark) => !r.scores[b] || cut(r.scores[b]!) || (r.scores[b]!.notRun && /Blender is not installed/.test(r.scores[b]!.note));
   return Object.keys(stamps).filter((m) => {
     const r = by.get(m);
     return !!r && isV2(r) && !r.quick && !r.error && benchmarksFor(m, ['build3d', 'check3d'], seeing.has(m)).some((b) => missing(r, b));

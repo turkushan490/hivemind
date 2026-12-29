@@ -15,6 +15,8 @@ export interface RunDeps {
   stop(): boolean;
   /** What is going on, for the page. */
   phase?(s: string): void;
+  /** R301 G1: tokens a second measured so far: a slow model gets more time. */
+  tps?(): number | undefined;
   /** Long context ladder; none = the long benchmark is not run. */
   ctx?: Omit<CtxDeps, 'ask' | 'now' | 'stop' | 'prior' | 'keep'>;
   /** R151: items this model already finished before a pause (by item id): used as they are, not asked again. */
@@ -46,6 +48,11 @@ export const QUICK_BUDGET_MS = 2 * 60_000;
 export const CTX_BUDGET_MS = 12 * 60_000;
 /** R303: the 3D tests come last with their own time: they never take it from the questions the rating is made of. */
 export const BUDGET_3D_MS = 25 * 60_000;
+/** R301 G1: Muse Glimmer (a slow one) ran out of time on 2 of 6 building jobs. Time goes by the measured speed, up to 4 times as much. */
+export const FAIR_TPS = 30;
+export const slowness = (tps?: number) => (tps && tps > 0 ? Math.min(4, Math.max(1, FAIR_TPS / tps)) : 1);
+/** The time one answer may take: what the tokens need at this speed with a third extra, never less than what was asked, at most 30 minutes. */
+export const answerMs = (maxTokens: number, askedMs: number, tps?: number) => Math.max(askedMs, tps && tps > 0 ? Math.min(30 * 60_000, Math.round((maxTokens / tps) * 1300 + 60_000)) : 0);
 export const is3d = (b: Benchmark) => b === 'build3d' || b === 'check3d';
 
 /** The items a run asks: all of them, or the quick ones; only the benchmarks picked. */
@@ -72,8 +79,9 @@ export async function runModel(items: BenchItem[], d: RunDeps, o: RunOpts = {}):
     if (r.note) notes.add(r.note);
     return r;
   };
-  const pass = async (these: BenchItem[], budget: number) => {
+  const pass = async (these: BenchItem[], base: number, grows: boolean) => {
     const t0 = d.now();
+    let budget = base;
     for (const level of LEVELS) {
       for (const item of these.filter((i) => i.level === level)) {
         if (stoppedEarly.has(item.bench)) {
@@ -89,6 +97,7 @@ export async function runModel(items: BenchItem[], d: RunDeps, o: RunOpts = {}):
           add(item.bench, caseOf(item, { notRun: 'the test was stopped' }, 0));
           continue;
         }
+        if (grows) budget = Math.round(base * slowness(d.tps?.()));
         if (d.now() - t0 > budget) {
           add(item.bench, caseOf(item, { notRun: `the time budget (${Math.round(budget / 60_000)} min) was used up` }, 0));
           continue;
@@ -106,7 +115,7 @@ export async function runModel(items: BenchItem[], d: RunDeps, o: RunOpts = {}):
       if (level === 'easy') for (const [b, cs] of Object.entries(byBench)) if (failedEasy(cs)) stoppedEarly.add(b as Benchmark);
     }
   };
-  await pass(list.filter((i) => !is3d(i.bench)), o.budgetMs ?? (o.quick ? QUICK_BUDGET_MS : BUDGET_MS));
+  await pass(list.filter((i) => !is3d(i.bench)), o.budgetMs ?? (o.quick ? QUICK_BUDGET_MS : BUDGET_MS), !o.quick);
   let ctx: CtxReport | undefined;
   if (d.ctx && (!o.benches?.length || o.benches.includes('long'))) {
     d.phase?.('long context');
@@ -114,7 +123,7 @@ export async function runModel(items: BenchItem[], d: RunDeps, o: RunOpts = {}):
     for (const c of lad.cases) add('long', c);
     ctx = lad.ctx;
   }
-  await pass(list.filter((i) => is3d(i.bench)), BUDGET_3D_MS);
+  await pass(list.filter((i) => is3d(i.bench)), BUDGET_3D_MS, !o.quick);
   return { ...rate(byBench, { quick: o.quick }), byBench, ...(ctx && { ctx }), stoppedEarly: [...stoppedEarly], notes: [...notes] };
 }
 

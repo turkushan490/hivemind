@@ -1,5 +1,6 @@
 // R305: the storage lines add up, half Ollama downloads can be cleared, and deleting a poor model from the Model test.
-import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -9,12 +10,15 @@ import { bearer, testApp } from './helpers.js';
 const { app, db } = await testApp('r305storage', [['boss', 'admin'], ['kid', 'user']]);
 const { config } = await import('../src/config.js');
 const { setSetting } = await import('../src/db/index.js');
+const { diskBytes } = await import('../src/services/ollamaParts.js');
 const { getBench } = await import('../src/agent/modelBench.js');
 
+const written: string[] = [];
 const put = (rel: string, bytes: number, old = false) => {
   const f = join(config.dataDir, rel);
   mkdirSync(dirname(f), { recursive: true });
-  writeFileSync(f, Buffer.alloc(bytes));
+  writeFileSync(f, randomBytes(bytes)); // zeros take no room on a disk that compresses
+  written.push(f);
   if (old) utimesSync(f, 1e9, 1e9);
   return f;
 };
@@ -52,6 +56,8 @@ describe('R305 storage', () => {
     put('models3d/m/model.safetensors', 500);
     put('lab/train/t/out.bin', 400);
     put('projects/p/file', 300);
+    // ZFS says what a new file takes only after it wrote it out, a few seconds later.
+    await expect.poll(() => written.every((f) => diskBytes(statSync(f)) === statSync(f).size), { timeout: 30_000 }).toBe(true);
     expect((await ask('GET', '/api/storage', 'kid')).statusCode).toBe(403);
     const read = async () => (await ask('GET', '/api/storage?fresh=1')).json() as { lines: { kind: string; bytes: number; left?: number }[]; total: number };
     const st = await read();
@@ -66,7 +72,7 @@ describe('R305 storage', () => {
     expect((await ask('DELETE', '/api/storage/ollama-left')).statusCode).toBe(200);
     expect([existsSync(half), existsSync(fresh)]).toEqual([false, true]);
     expect((await read()).lines.find((l) => l.kind === 'ollama')).not.toHaveProperty('left');
-  });
+  }, 40_000);
 
   it('a poor model: says where it is used, then deletes it with its result; one that is gone already only loses its result', async () => {
     const res = (model: string) => ({ model, at: '2026-12-01', difficulty: 'normal', loadMs: null, firstMs: null, tps: 2, totalMs: 1, scores: {}, pct: 10, v: 2, rating: 10 });

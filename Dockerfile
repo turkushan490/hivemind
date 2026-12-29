@@ -111,7 +111,8 @@ COPY --from=colibri /opt/colibri /opt/colibri
 COPY --from=whisper /opt/whisper /opt/whisper
 # Built-in voice: Kokoro (kokoro-onnx) in its own folder, so the training stack's packages stay as they are. The model
 # files (~350 MB) are downloaded into /data/kokoro the first time a voice is needed.
-RUN /opt/unsloth-venv/bin/pip install --no-cache-dir --quiet --target /opt/kokoro-lib kokoro-onnx==0.6.1  && rm -rf /opt/kokoro-lib/bin && PYTHONPATH=/opt/kokoro-lib /opt/unsloth-venv/bin/python -c 'import kokoro_onnx, soundfile; print("kokoro ok")'
+# numpy is pinned: the voice engine's numba refuses 2.6.
+RUN /opt/unsloth-venv/bin/pip install --no-cache-dir --quiet --target /opt/kokoro-lib kokoro-onnx==0.6.1 'numpy==2.5.5'  && rm -rf /opt/kokoro-lib/bin && PYTHONPATH=/opt/kokoro-lib /opt/unsloth-venv/bin/python -c 'import kokoro_onnx, soundfile; print("kokoro ok")'
 # Voice engine for cloned voices (HiveBot's Voice trainer): Qwen3-TTS with the transformers it was made for, in its own
 # folder (the training stack keeps its own versions); onnxruntime and soundfile come from /opt/kokoro-lib. Its model
 # (~2.5 GB) is downloaded into /data/models/voice the first time a voice speaks.

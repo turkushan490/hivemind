@@ -3,11 +3,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { BenchHeader } from './BenchHeader';
 import { BestFor } from './BestFor';
-import { bestFor, groupRows, rowKey } from './calc';
+import { bestFor, groupRows, rowKey, withAgents } from './calc';
 import { DEFAULT_VIEW } from './columns';
 import { Compare } from './Compare';
 import { ModelDetail } from './ModelDetail';
 import { ModelList } from './ModelList';
+import { PoorModels, poorModels } from './PoorModels';
 import { TestDialog } from './TestDialog';
 import type { Res, State } from './types';
 
@@ -61,6 +62,19 @@ const rows = groupRows([old, v2]);
 const html = (el: React.ReactElement) => renderToStaticMarkup(el);
 
 describe('Model test page parts', () => {
+  it('R305: Delete only for models that never ran or score under 40 themselves, not for one the agent test did not see yet', () => {
+    const as = (model: string, more: Partial<Res>): Res => ({ ...v2, model: `ollama/${model}`, ...more });
+    const never = as('never:1b', { rating: undefined, byLevel: { normal: { pct: 0, passed: 0, failed: 0, notRun: 8 } } });
+    const all = groupRows([old, v2, as('held:1b', { rating: 45 }), as('low:1b', { rating: 30, sizeBytes: 4e9 }), as('job:1b', { rating: 60 }), never]);
+    const agent = { pct: 10, passed: 1, asked: 10 } as Parameters<typeof withAgents>[1][string];
+    const rated = withAgents(all, { 'ollama/job:1b': agent });
+    expect(poorModels(rated).map((r) => r.model).sort()).toEqual(['ollama/job:1b', 'ollama/low:1b', 'ollama/never:1b']);
+    const out = html(<PoorModels rows={rated} onGone={noop} />);
+    expect(out).toContain('4.0 GB · score 30 · 30 tok/s');
+    expect(out).toContain('never ran properly');
+    expect(html(<PoorModels rows={withAgents(groupRows([v2]), {})} onGone={noop} />)).toBe('');
+  });
+
   it('lists one row per model with the old test greyed and named', () => {
     const out = html(<ModelList view={DEFAULT_VIEW.pc} agents={{}} rows={rows} total={2} sort={{ key: 'score', desc: true }} setSort={noop} filter={{ q: '', size: 'any', fits: '' }} setFilter={noop} fits={[]} onOpen={noop} open={null} />);
     expect(out).toContain('tiny:2b');

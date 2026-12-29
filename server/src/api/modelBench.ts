@@ -4,7 +4,7 @@ import { agentScores, mergeBenchPrefs } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { getSetting, setSetting } from '../db/index.js';
 import { requireAdmin, requireUser } from './auth.js';
-import { benchGpus, benchWindowInfo, continueBench, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, setNightlyBig, nightlyBigOn, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
+import { benchGpus, benchWindowInfo, continueBench, forgetBenchModel, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, setNightlyBig, nightlyBigOn, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { nightReport } from '../agent/nightReport.js';
 import { agentEvalModels, getAgentEval, nextModel, pauseAgentEval, refreshAgentModels, setAgentEval, startAgentEval, stopAgentEval } from '../agent/agentEval.js';
 import { agentBestOn, setAgentBest } from '../agent/agentScores.js';
@@ -12,7 +12,10 @@ import { agentCandidates } from '../agent/chatAgentDeps.js';
 import { realScores } from '../agent/bestModel.js';
 import { getChatModelSettings } from '../agent/chatModelSettings.js';
 import { comfyNodeReview, HOST_NET_CMD } from '../agent/modelPrivacy.js';
-import { usableRows } from './providers.js';
+import { removeModel } from '../colibri/models.js';
+import { modelPlaces } from '../services/modelPlaces.js';
+import { deleteLocalModel } from './library.js';
+import { forgetModels, rowFor, usableRows } from './providers.js';
 import { buildCatalog } from '../agent/modelCatalog.js';
 import { forgetModel, records } from '../agent/modelSheets.js';
 
@@ -54,6 +57,27 @@ export function modelBenchRoutes(app: FastifyInstance) {
     return { ok: true, removed: forgetModel(req.user!.id, model) };
   });
   app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), nightlyBig: nightlyBigOn(), gpus: await benchGpus(), window: benchWindowInfo(), agent: agentScores(getAgentEval().runs), real: realScores() }));
+  // R305: a tested model: where it is used, and Delete (from the disk, with its result).
+  app.get('/api/models/bench/model', { preHandler: requireAdmin }, async (req) => ({ usedIn: modelPlaces(String((req.query as { model?: string }).model ?? '')) }));
+  app.delete('/api/models/bench/model', { preHandler: requireAdmin }, async (req, reply) => {
+    const id = String((req.query as { model?: string }).model ?? '');
+    const st = getBench();
+    if (!st.results.some((r) => r.model === id)) return reply.code(404).send({ error: 'This model is not in the Model test' });
+    if (st.status === 'running' && (st.current === id || st.lanes?.some((l) => l.current === id))) return reply.code(409).send({ error: 'This model is being tested right now' });
+    const cut = id.indexOf('/');
+    const row = rowFor(req.user!, id.slice(0, cut));
+    try {
+      if (row?.preset === 'colibri') {
+        await removeModel(id.slice(cut + 1));
+        forgetModels(row.id);
+      } else if (row) await deleteLocalModel(req.user!, row.id, id.slice(cut + 1));
+    } catch (err) {
+      // Gone already: only its result is left to take away.
+      if (!/not found/i.test((err as Error).message)) return reply.code((err as { statusCode?: number }).statusCode ?? 500).send({ error: (err as Error).message });
+    }
+    forgetBenchModel(id);
+    return { ok: true };
+  });
   // R303: the columns this user chose for the list (PC and phone apart) and the own sets.
   app.get('/api/models/bench/columns', { preHandler: requireUser }, async (req) => benchColumns(req.user!.id));
   app.put('/api/models/bench/columns', { preHandler: requireUser }, async (req) => {

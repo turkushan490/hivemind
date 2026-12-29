@@ -289,6 +289,12 @@ function save() {
 export function getBench(): BenchState {
   return load();
 }
+/** R305: a deleted model leaves the list. */
+export function forgetBenchModel(model: string) {
+  const st = load();
+  st.results = st.results.filter((r) => r.model !== model);
+  save();
+}
 
 // ---- one streamed call, with its timings ------------------------------------------------------------------------------
 interface Probe {

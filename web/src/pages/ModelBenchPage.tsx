@@ -14,6 +14,7 @@ import { Compare, ComparePicker } from './bench/Compare';
 import { ExportPanel } from './bench/ExportPanel';
 import { ModelDetail } from './bench/ModelDetail';
 import { ModelList } from './bench/ModelList';
+import { PoorModels } from './bench/PoorModels';
 import { PrivacyPanel } from './bench/PrivacyPanel';
 import { TestDialog } from './bench/TestDialog';
 import { LEVELS, type Difficulty, type Night, type RunBody, type State } from './bench/types';
@@ -32,14 +33,14 @@ export function ModelBenchPage({ active, isAdmin = false }: { active: boolean; i
         ))}
       </div>
       <div hidden={tab !== 'models'}>
-        <ModelsTest active={active && tab === 'models'} />
+        <ModelsTest active={active && tab === 'models'} isAdmin={isAdmin} />
       </div>
       {tab === 'agent' && <AgentTest active={active} isAdmin={isAdmin} />}
     </>
   );
 }
 
-function ModelsTest({ active }: { active: boolean }) {
+function ModelsTest({ active, isAdmin }: { active: boolean; isAdmin: boolean }) {
   const [st, setState] = useState<State | null>(null);
   // The answers of start, pause and stop leave out what does not change by them: that stays as it was.
   const setSt = useCallback((s: State) => setState((x) => ({ ...(x && { agent: x.agent, gpus: x.gpus, window: x.window, nightlyOn: x.nightlyOn, nightlyBig: x.nightlyBig }), ...s })), []);
@@ -206,6 +207,7 @@ function ModelsTest({ active }: { active: boolean }) {
           No results yet. Press <b className="text-slate-200">Test models</b>. It takes a while; you can leave this page, the results are saved.
         </div>
       )}
+      {isAdmin && <PoorModels rows={withAgents(all, agents)} onGone={() => void load()} />}
       {all.length > 0 && <ColumnBar view={view} setView={setView} sets={sets} setSets={setSets} />}
       {all.length > 0 && <ModelList view={view} agents={agents} rows={rows} total={all.length} sort={sort} setSort={setSort} filter={filter} setFilter={setFilter} fits={fits} onOpen={show} open={open} />}
 

@@ -1,4 +1,5 @@
 import type { VoiceSettings } from '@hivemind/shared';
+import { cleanLanguages, inMyLanguages, type Heard } from './voiceLanguages.js';
 import { decrypt, encrypt } from '../crypto.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { ensureKokoro, KOKORO_VOICES, kokoroAvailable } from './kokoro.js';
@@ -30,6 +31,7 @@ interface Stored {
   sttKey?: string;
   sttModel?: string;
   sttLanguage?: string;
+  languages?: string[];
   ttsMode?: 'browser' | 'server' | 'builtin';
   ttsUrl?: string;
   ttsKey?: string;
@@ -74,7 +76,7 @@ let noGpu = false;
  * unloads it after Voice engine → keep minutes). undefined = not used this time (no GPU, no room, or not downloaded
  * yet: the download starts in the background), and whisper.cpp with its model answers as before.
  */
-async function tryGpuModel(audio: Buffer, s: Stored, lang: string | undefined, prompt: string): Promise<string | undefined> {
+async function tryGpuModel(audio: Buffer, s: Stored, lang: string | undefined, prompt: string, heard: (h: Heard) => void): Promise<string | undefined> {
   const id = s.sttGpuModel || FAST_DEFAULT;
   if (id === 'off' || noGpu || !fastSttAvailable() || voiceEngineSettings().device === 'cpu') return;
   if (!FAST_WHISPER_MODELS.some((m) => m.id === id)) return;
@@ -83,7 +85,7 @@ async function tryGpuModel(audio: Buffer, s: Stored, lang: string | undefined, p
     return;
   }
   try {
-    return await fastWhisperTranscribe(audio, id, lang, { prompt, gpuOnly: true });
+    return await fastWhisperTranscribe(audio, id, lang, { prompt, gpuOnly: true, heard });
   } catch (err) {
     const msg = (err as Error).message;
     if (/no GPU in this container/.test(msg)) noGpu = true;
@@ -122,6 +124,7 @@ export function voiceSettings(): VoiceSettings {
     sttUrl: s.sttUrl,
     sttModel: s.sttModel,
     sttLanguage: s.sttLanguage,
+    languages: cleanLanguages(s.languages),
     hasSttKey: !!s.sttKey,
     sttReady: engine === 'builtin' ? builtinSttReady(s) : engine === 'fast' ? fastWhisperReady(s.fastWhisperModel || FAST_DEFAULT) : !!s.sttUrl,
     ttsMode: s.ttsMode ?? 'browser',
@@ -172,6 +175,7 @@ export function saveVoiceSettings(patch: Partial<Omit<VoiceSettings, 'hasSttKey'
     sttKey: key(patch.sttKey, s.sttKey),
     sttModel: text(patch.sttModel, s.sttModel),
     sttLanguage: text(patch.sttLanguage, s.sttLanguage),
+    languages: patch.languages !== undefined ? cleanLanguages(patch.languages) : s.languages,
     ttsMode: patch.ttsMode === 'server' || patch.ttsMode === 'browser' || patch.ttsMode === 'builtin' ? patch.ttsMode : s.ttsMode,
     ttsUrl: patch.ttsUrl !== undefined ? cleanUrl(patch.ttsUrl) : s.ttsUrl,
     ttsKey: key(patch.ttsKey, s.ttsKey),
@@ -276,34 +280,39 @@ export function cleanLanguage(language?: unknown): string | undefined {
   return /^[a-z]{2,3}(-[a-z0-9]{2,8})?$/.test(l) ? l : undefined;
 }
 
-/** Speech to text: returns the transcript. `language` overrides the saved Settings → Voice language for this call. */
-export async function transcribe(audio: Buffer, headerMime: string, userId: string, language?: string): Promise<string> {
+/**
+ * Speech to text: returns the transcript. `language` overrides the saved Settings → Voice language for this call; without
+ * either it is heard in one of "Languages I speak" (R302).
+ */
+export const transcribe = (audio: Buffer, headerMime: string, userId: string, language?: string): Promise<string> =>
+  inMyLanguages(cleanLanguage(language) ?? load().sttLanguage, (lang, heard) => hearOnce(audio, headerMime, userId, lang, heard));
+
+async function hearOnce(audio: Buffer, headerMime: string, userId: string, lang: string | undefined, heard: (h: Heard) => void): Promise<string> {
   const s = load();
   if (audio.length < 100) throw new UnreadableAudio('The recording is empty');
   let mime = sniffAudio(audio) ?? headerMime;
-  const lang = cleanLanguage(language) ?? s.sttLanguage;
   const prompt = sttPrompt(s.sttWords);
   // Built-in whisper.cpp: the browser sends a 16 kHz mono WAV; run it locally with the chosen model.
   const engine = s.sttEngine ?? (whisperAvailable() ? 'builtin' : 'server');
   if (engine === 'fast') {
     const model = s.fastWhisperModel || FAST_DEFAULT;
     try {
-      return await fastWhisperTranscribe(audio, model, lang, { prompt });
+      return await fastWhisperTranscribe(audio, model, lang, { prompt, heard });
     } catch (err) {
       // A recording that took too long is not tried again (it would take even longer); anything else falls back to
       // whisper.cpp when it has a model, and the reason is logged so the fast engine's problem stays visible.
       const cpp = s.whisperModel || 'base';
       if (/took too long/.test((err as Error).message) || !builtinSttReady(s)) throw err;
       logError({ source: 'voice', message: `Fast speech to text failed, used whisper.cpp (${cpp}) instead: ${(err as Error).message}` });
-      return whisperTranscribe(audio, cpp, lang, prompt);
+      return whisperTranscribe(audio, cpp, lang, prompt, heard);
     }
   }
   if (engine === 'builtin') {
     if (!whisperAvailable()) throw new Error('The built-in speech engine is not in this build — pick a server in Settings → Voice');
     const model = s.whisperModel || 'base';
-    const onGpu = await tryGpuModel(audio, s, lang, prompt);
+    const onGpu = await tryGpuModel(audio, s, lang, prompt, heard);
     if (onGpu !== undefined) return onGpu;
-    return whisperTranscribe(audio, model, lang, prompt);
+    return whisperTranscribe(audio, model, lang, prompt, heard);
   }
   if (!s.sttUrl) throw new Error('Speech to text is not set up: pick the built-in engine or a server in Settings → Voice');
   // A speech server picks its decoder from the file name and reads only the common types: a phone recorder's .amr,
@@ -321,13 +330,23 @@ export async function transcribe(audio: Buffer, headerMime: string, userId: stri
   form.append('model', s.sttModel || 'whisper-1');
   if (lang) form.append('language', lang);
   if (prompt) form.append('prompt', prompt);
-  form.append('response_format', 'json');
+  // Only the long answer names the language; OpenAI's newer models do not know it.
+  const names = !lang && !/gpt/i.test(s.sttModel ?? '');
+  form.append('response_format', names ? 'verbose_json' : 'json');
   const apiKey = keyFor(s.sttUrl, s.sttKey, userId);
-  const res = await call(`${s.sttUrl}/audio/transcriptions`, { method: 'POST', headers: apiKey ? { authorization: `Bearer ${apiKey}` } : undefined, body: form }, 'speech-to-text');
+  const send = () => call(`${s.sttUrl}/audio/transcriptions`, { method: 'POST', headers: apiKey ? { authorization: `Bearer ${apiKey}` } : undefined, body: form }, 'speech-to-text');
+  const res = await send().catch((err: Error) => {
+    // A server without verbose_json: the short answer, as before.
+    if (!names || !/\b(?:400|415|422)\b|verbose|response_format/i.test(err.message)) throw err;
+    form.set('response_format', 'json');
+    return send();
+  });
   const raw = await res.text();
   let out: string;
   try {
-    out = String((JSON.parse(raw) as { text?: string }).text ?? '');
+    const j = JSON.parse(raw) as { text?: string; language?: string };
+    out = String(j.text ?? '');
+    if (j.language) heard({ language: j.language });
   } catch {
     out = raw;
   }

@@ -295,6 +295,11 @@ export interface NodeConfig {
 export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 export type HttpMethod = (typeof HTTP_METHODS)[number];
 
+/** R302: the languages to choose from in Settings → Voice → Languages I speak. */
+export const SPOKEN_LANGUAGES: Record<string, string> = {
+  en: 'English', nl: 'Dutch', de: 'German', fr: 'French', es: 'Spanish', it: 'Italian', pt: 'Portuguese', tr: 'Turkish', pl: 'Polish', ru: 'Russian', uk: 'Ukrainian', ar: 'Arabic', ja: 'Japanese', ko: 'Korean', zh: 'Chinese', sv: 'Swedish', da: 'Danish', no: 'Norwegian',
+};
+
 /** Voice settings (GET/PUT /api/settings/voice); keys are never sent back. */
 export interface VoiceSettings {
   /**
@@ -305,8 +310,10 @@ export interface VoiceSettings {
   /** Speech to text: an OpenAI-compatible server with /audio/transcriptions (Groq, OpenAI, speaches / faster-whisper). */
   sttUrl?: string;
   sttModel?: string;
-  /** e.g. "en", "nl"; empty = detect. */
+  /** e.g. "en", "nl": always this one; empty = detect among `languages`. */
   sttLanguage?: string;
+  /** R302: "Languages I speak" (codes of SPOKEN_LANGUAGES, default en + nl): speech is only heard in these. */
+  languages?: string[];
   hasSttKey: boolean;
   /** Ready to transcribe (a server address is set, or the built-in engine has a downloaded model). */
   sttReady: boolean;

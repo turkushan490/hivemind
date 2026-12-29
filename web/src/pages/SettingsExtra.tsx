@@ -1,5 +1,5 @@
 import { Select } from '../components/Select';
-import { SEARCH_SOURCES, type HfSettings, type HomeAssistantSettings, type ModelInfo, type VoiceSettings, type ModelRef, type ProviderInfo, type SearchSettings, type SearchSource, type TrainWindow, type RunLimits } from '@hivemind/shared';
+import { SEARCH_SOURCES, SPOKEN_LANGUAGES, type HfSettings, type HomeAssistantSettings, type ModelInfo, type VoiceSettings, type ModelRef, type ProviderInfo, type SearchSettings, type SearchSource, type TrainWindow, type RunLimits } from '@hivemind/shared';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { BuilderModelChooser } from '../canvas/BuilderModelChooser';
@@ -699,7 +699,7 @@ function VoiceSettingsPanel({ isAdmin, active }: { isAdmin: boolean; active: boo
               selected={v.fastWhisperModel ?? 'large-v3-turbo'}
               onSelect={(id) => set({ sttEngine: 'fast', fastWhisperModel: id })}
             />
-            {field('Language', 'sttLanguage', 'empty = detect; or en, nl, de…')}
+            {field('Language', 'sttLanguage', 'empty = detect among the languages below')}
           </>
         ) : v.builtinStt && (v.sttEngine ?? 'builtin') === 'builtin' ? (
           <>
@@ -724,7 +724,7 @@ function VoiceSettingsPanel({ isAdmin, active }: { isAdmin: boolean; active: boo
                 downloads or when it fails, the model above is used.
               </p>
             )}
-            {field('Language', 'sttLanguage', 'empty = detect; or en, nl, de…')}
+            {field('Language', 'sttLanguage', 'empty = detect among the languages below')}
           </>
         ) : (
           <>
@@ -744,10 +744,11 @@ function VoiceSettingsPanel({ isAdmin, active }: { isAdmin: boolean; active: boo
             )}
             {field('Address', 'sttUrl', 'https://api.groq.com/openai/v1 (empty = off)')}
             {field('Model', 'sttModel', 'whisper-large-v3-turbo')}
-            {field('Language', 'sttLanguage', 'empty = detect; or en, nl, de…')}
+            {field('Language', 'sttLanguage', 'empty = detect among the languages below')}
             {keyField('sttKey', s.hasSttKey)}
           </>
         )}
+        <SpokenLanguages isAdmin={isAdmin} value={v.languages ?? ['en', 'nl']} onChange={(languages) => set({ languages })} />
         <label className="flex items-start gap-2">
           <span className="w-28 shrink-0 pt-1 text-slate-400">Words to know</span>
           <span className="flex-1 space-y-1">
@@ -1107,5 +1108,54 @@ export function NightWorkPanel({ isAdmin, active }: { isAdmin: boolean; active: 
         Run the night work now
       </button>
     </div>
+  );
+}
+
+/** R302: the languages speech is heard in, and the one language every HiveBot answer is in (said "speak only English", or picked here). */
+function SpokenLanguages({ isAdmin, value, onChange }: { isAdmin: boolean; value: string[]; onChange: (codes: string[]) => void }) {
+  const [speaks, setSpeaks] = useState<string>();
+  useEffect(() => void api<{ speaks?: string }>('/api/hivebot/chats/settings', { quiet: true }).then((r) => setSpeaks(r.speaks ?? '')).catch(() => {}), []);
+  return (
+    <>
+      <fieldset className="flex items-start gap-2">
+        <legend className="sr-only">Languages I speak</legend>
+        <span className="w-28 shrink-0 pt-1.5 text-slate-400">Languages I speak</span>
+        <span className="flex flex-1 flex-wrap gap-1">
+          {Object.entries(SPOKEN_LANGUAGES).map(([code, name]) => {
+            const on = value.includes(code);
+            return (
+              <button
+                key={code}
+                type="button"
+                disabled={!isAdmin || (on && value.length === 1)}
+                aria-pressed={on}
+                className={`min-h-9 rounded-md border px-2 text-xs ${on ? 'border-indigo-500 bg-indigo-500/15 text-indigo-100' : 'border-[#30363d] text-slate-400'}`}
+                onClick={() => onChange(on ? value.filter((c) => c !== code) : [...value, code])}
+              >
+                {name}
+              </button>
+            );
+          })}
+        </span>
+      </fieldset>
+      <p className="text-xs text-slate-500">Speech is only heard in these languages: anything else is listened to again in the likeliest of them.</p>
+      {speaks !== undefined && (
+        <label className="flex items-center gap-2">
+          <span className="w-28 shrink-0 text-slate-400">HiveBot answers in</span>
+          <Select
+            className="input py-1"
+            value={speaks}
+            onChange={(e) => void api<{ speaks?: string }>('/api/hivebot/chats/settings', { method: 'PUT', body: { speaks: e.target.value } }).then((r) => setSpeaks(r.speaks ?? '')).catch(() => {})}
+          >
+            <option value="">the language of my message</option>
+            {[...new Set([...Object.values(SPOKEN_LANGUAGES), ...(speaks ? [speaks] : [])])].map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </Select>
+        </label>
+      )}
+    </>
   );
 }

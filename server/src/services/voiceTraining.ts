@@ -191,7 +191,7 @@ export async function workerTranscribe(
   timeoutMs: number,
 ) {
   const res = await call('/transcribe', body, timeoutMs, true);
-  return (await res.json()) as { text: string; language?: string; device: string; seconds: number; ms: number; note?: string };
+  return (await res.json()) as { text: string; language?: string; probability?: number; languages?: Record<string, number>; device: string; seconds: number; ms: number; note?: string };
 }
 
 async function call(path: string, body: unknown, timeoutMs: number, stt = false): Promise<Response> {

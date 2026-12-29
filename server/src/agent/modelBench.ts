@@ -38,7 +38,7 @@ import { visionCases } from './benchPictures.js';
 import { OLD_NET_CASE, PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, ollamaNetWatch, privacyVerdict, readRouterNet, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
 import { pinGpu, testLanes, useFromHere } from '../services/modelUse.js';
 import { gpuLabel, modelKey, routerStatus } from '../services/routerStatus.js';
-import { bankItems, NotRun, type Ask, type BenchItem, type Reply } from './benchItems.js';
+import { bankItems, ModelFailed, NotRun, type Ask, type BenchItem, type Reply } from './benchItems.js';
 import { answerMs, runModel, is3d, BUDGET_MS, QUICK_BUDGET_MS } from './benchRun.js';
 import { build3dItems } from './bench3dBuild.js';
 import { check3dItems } from './bench3dCheck.js';
@@ -480,14 +480,14 @@ export function askOf(uid: string, model: string, signal: AbortSignal, take: (p:
     take(p);
     if (signal.aborted) throw new NotRun('the test was stopped');
     let why = notRunWhy(p, capMs);
-    if (why) throw new NotRun(why);
+    if (why) throw p.started === false || /cannot use tools/.test(why) ? new NotRun(why) : new ModelFailed(why);
     let note: string | undefined;
     if (thoughtOut(p) && req.think !== false) {
       p = await probeOnce(uid, model, { ...base, maxTokens: req.maxTokens, think: false }, capMs, signal, live);
       take(p);
       why = notRunWhy(p, capMs);
-      if (why) throw new NotRun(why);
-      if (thoughtOut(p)) throw new NotRun('thinking used the whole token budget, also when asked to answer straight away');
+      if (why) throw p.started === false || /cannot use tools/.test(why) ? new NotRun(why) : new ModelFailed(why);
+      if (thoughtOut(p)) throw new ModelFailed('thinking used the whole token budget, also when asked to answer straight away');
       note = 'a thinking model used its whole budget on thinking: asked again to answer straight away';
     }
     return { text: p.text, calls: parseCalls(p.calls), ...(p.inputTokens !== undefined && { inputTokens: p.inputTokens }), ...(note && { note }) } satisfies Reply;
@@ -1832,8 +1832,8 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       const keyFor = (l: { value: string }, model: string) => (l.value ? `${difficulty}|${l.value}|${model}` : `${difficulty}|${model}`);
       const listFor = (l: { value: string }) => {
         const gpu = l.value || undefined;
-        // R305: the nightly list comes in its own order (the fastest first); another timed run puts the models that never fit a whole part first, so they start at the opening.
-        const order = timed && !opts.nightly ? [...models.filter((m) => estOf(m, gpu) > winLen), ...models.filter((m) => estOf(m, gpu) <= winLen)] : models;
+        // The smallest first (the owner, 29 Dec): most models are done soon, the big ones come last.
+        const order = opts.nightly ? models : nightOrder({ models, time: () => 0, size: (m) => sizeOf(m) || Infinity });
         return { waiting: order.filter((m) => !skip.has(keyFor(l, m))), later: [] as string[] };
       };
       const common = listFor(slots[0]);
@@ -1865,7 +1865,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
             const own: Kind = l.value === 'cpu' ? 'part' : 'card';
             const next = (from: string[]): { model: string; place?: Place } | { why: string } => {
               const running = [...busy.values()].map((b) => b.kind);
-              if (shared) return pickNext(i, from, { cards: shared.cards, both: shared.both, size: (m) => sizes.get(m) ?? {}, running, idle });
+              if (shared) return pickNext(i, from, { cards: shared.cards, size: (m) => sizes.get(m) ?? {}, running, idle });
               if (!from.length) return { why: 'no models left for this one, another card is still testing' };
               return crowded(own, running) ? { why: CROWDED } : { model: from[0] };
             };
@@ -2123,6 +2123,21 @@ export function nightKinds(model: string, r: BenchResult | undefined, blender = 
     return !s;
   });
 }
+/** What a person fills up with "Test what is missing": also a model whose test broke off, and kinds where nothing ran. */
+export function missingKinds(model: string, r: BenchResult | undefined): 'all' | Benchmark[] {
+  if (!r || r.error) return 'all';
+  const never = nightKinds(model, r);
+  if (never === 'all') return never;
+  const open = isV2(r) ? (Object.keys(r.scores) as Benchmark[]).filter((b) => r.scores[b]!.notRun && !/nothing to ask|not fit|cannot use tools|Blender is not installed/.test(r.scores[b]!.note)) : [];
+  return [...new Set([...never, ...open])];
+}
+/** Starts a test of only what is missing; nothing missing = nothing starts. */
+export async function startMissing(user: User): Promise<BenchState> {
+  const l = await listModels(user);
+  const size = (m: string) => l.sizes[m] || Infinity;
+  const { models, kinds } = nightTodo(l.stamps, getBench().results, () => 0, size, true);
+  return models.length ? startBench(user, { models, kinds }) : getBench();
+}
 /** Models with a result that a newer test (or a newer model file) could do better, with the reason. */
 export function newerTest(stamps: Record<string, string>, results: BenchResult[]): { model: string; why: string }[] {
   const by = byModel(results);
@@ -2137,14 +2152,14 @@ export function newerTest(stamps: Record<string, string>, results: BenchResult[]
 }
 /** R306: tonight's list, the fastest first, with the kinds per model that already has a result. Models that wait for an
  *  answer or are off for the night are not in it. */
-export function nightTodo(stamps: Record<string, string>, results: BenchResult[], time: (m: string) => number, size: (m: string) => number): { models: string[]; kinds: Record<string, Benchmark[]> } {
+export function nightTodo(stamps: Record<string, string>, results: BenchResult[], time: (m: string) => number, size: (m: string) => number, byHand = false): { models: string[]; kinds: Record<string, Benchmark[]> } {
   const by = byModel(results);
   const marks = nightMarks();
   const kinds: Record<string, Benchmark[]> = {};
   const models = Object.keys(stamps).filter((m) => {
     const mark = marks[m];
-    if (mark?.off || mark?.ask) return false;
-    const left = mark?.again ? (mark.kinds ?? 'all') : nightKinds(m, by.get(m));
+    if (!byHand && (mark?.off || mark?.ask)) return false;
+    const left = byHand ? missingKinds(m, by.get(m)) : mark?.again ? (mark.kinds ?? 'all') : nightKinds(m, by.get(m));
     if (left !== 'all') kinds[m] = left;
     return left === 'all' || left.length > 0;
   });

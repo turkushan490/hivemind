@@ -109,7 +109,7 @@ function ModelsTest({ active, isAdmin }: { active: boolean; isAdmin: boolean }) 
       setBusy(false);
     }
   };
-  const post = async (what: 'pause' | 'continue' | 'stop', body?: { now: boolean }) => {
+  const post = async (what: 'pause' | 'continue' | 'stop' | 'missing', body?: { now: boolean }) => {
     try {
       setSt(await api<State>(`/api/models/bench/${what}`, { method: 'POST', ...(body && { body }) }));
     } catch {
@@ -170,6 +170,7 @@ function ModelsTest({ active, isAdmin }: { active: boolean; isAdmin: boolean }) 
         night={night}
         busy={busy}
         onTest={() => setTesting({})}
+        onMissing={() => void post('missing')}
         onPause={() => void post('pause')}
         onContinue={() => void post('continue')}
         onStop={() => void post('stop')}

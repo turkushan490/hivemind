@@ -52,6 +52,7 @@ export function BenchHeader(p: {
   rows: ModelRow[];
   busy: boolean;
   onTest: () => void;
+  onMissing?: () => void;
   onPause: () => void;
   onContinue: () => void;
   onStop: () => void;
@@ -91,6 +92,11 @@ export function BenchHeader(p: {
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-lg font-semibold">Model test</h2>
         <span className="ml-auto flex flex-wrap items-center gap-2">
+          {!running && p.onMissing && !!p.night?.missing && (
+            <button className="btn whitespace-nowrap" onClick={p.onMissing} disabled={p.busy} title="Only what was never tested or broke off. Scores that are there stay.">
+              Test what is missing ({p.night.missing})
+            </button>
+          )}
           {running ? null : st?.status === 'paused' ? (
             <>
               {!byTimes && (
@@ -103,6 +109,9 @@ export function BenchHeader(p: {
                   Change times
                 </button>
               )}
+              <button className="btn-ghost whitespace-nowrap" onClick={p.onTest} disabled={p.busy} title="A new test takes the place of the paused one">
+                Test models
+              </button>
               <button className="btn-ghost" onClick={p.onStop} title={byTimes ? 'Cancel the planned test' : 'Forget the paused test'}>
                 Stop
               </button>

@@ -116,9 +116,9 @@ describe('R176 the plan of a night', () => {
     expect(nightsFor([250], 100)).toBe(3);
     expect(nightsFor([10], 0)).toBeNull();
   });
-  it('the fastest first (R305), then the smallest', () => {
+  it('the smallest first (the owner, 29 Dec), then the fastest', () => {
     const size = (m: string) => ({ a: 3, b: 2, c: 1, d: 9 })[m] ?? 0;
-    expect(nightOrder({ models: ['a', 'b', 'd', 'c'], time: (m) => (m === 'd' ? 1 : 5), size })).toEqual(['d', 'c', 'b', 'a']);
+    expect(nightOrder({ models: ['a', 'b', 'd', 'c'], time: (m) => (m === 'd' ? 1 : 5), size })).toEqual(['c', 'b', 'a', 'd']);
   });
 });
 

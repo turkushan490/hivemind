@@ -4,7 +4,7 @@ import { agentScores, mergeBenchPrefs } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { getSetting, setSetting } from '../db/index.js';
 import { requireAdmin, requireUser } from './auth.js';
-import { benchGpus, benchLive, benchWindowInfo, continueBench, forgetBenchModel, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, setNightlyBig, nightlyBigOn, skipBenchModel, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
+import { benchGpus, benchLive, benchWindowInfo, continueBench, forgetBenchModel, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, setNightlyBig, nightlyBigOn, skipBenchModel, startBench, startMissing, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { nightReport } from '../agent/nightReport.js';
 import { answerNight, NIGHT_ANSWERS, type NightAnswer } from '../agent/nightMarks.js';
 import { agentEvalModels, getAgentEval, nextModel, pauseAgentEval, refreshAgentModels, setAgentEval, startAgentEval, stopAgentEval } from '../agent/agentEval.js';
@@ -112,6 +112,7 @@ export function modelBenchRoutes(app: FastifyInstance) {
     return { nightlyOn: nightlyBenchOn(), nightlyBig: nightlyBigOn() };
   });
   app.post('/api/models/bench/run', { preHandler: requireUser }, async (req) => (pauseAgentEval(), startBench(req.user!, (req.body ?? {}) as BenchOptions)));
+  app.post('/api/models/bench/missing', { preHandler: requireUser }, async (req) => (pauseAgentEval(), startMissing(req.user!)));
   // R88: ComfyUI custom node packs to review (not from the official registry / network-looking), per ComfyUI server,
   // plus the host command for other containers' connections (shown, never run).
   app.get('/api/models/bench/privacy', { preHandler: requireUser }, async (req) => {

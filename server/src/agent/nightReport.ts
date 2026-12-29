@@ -23,6 +23,8 @@ export interface NightReport {
   /** Models without a result, or with kinds of test never done for them. */
   left: number;
   /** R306: tested models a newer test could do better: only by hand. */
+  /** Models with something to fill up by hand ("Test what is missing"). */
+  missing: number;
   newer: { model: string; why: string }[];
   /** R306: failed or not finished: test it again? */
   ask: { model: string; why: string }[];
@@ -51,7 +53,7 @@ let cache: { at: number; stamps: Record<string, string>; sizes: Record<string, n
 const CACHE_MS = 5 * 60_000;
 
 /** What is left and its estimates, as the nightly run sees it (the first admin's list, cached 5 minutes). */
-async function counts(): Promise<{ left: number; newer: { model: string; why: string }[]; estimates: number[] }> {
+async function counts(): Promise<{ left: number; missing: number; newer: { model: string; why: string }[]; estimates: number[] }> {
   if (!cache || Date.now() - cache.at >= CACHE_MS) {
     const owner = db.prepare("SELECT id, username, role FROM users WHERE role = 'admin' ORDER BY created_at LIMIT 1").get() as User | undefined;
     const l = owner && (await listModels(owner).catch(() => undefined));
@@ -62,7 +64,7 @@ async function counts(): Promise<{ left: number; newer: { model: string; why: st
   const size = (m: string) => sizes[m] || Number(stamps[m]?.split('|')[0]) || Infinity;
   const time = nightTime(results, size, { ...nightKept, ...resume?.partial });
   const todo = nightTodo(stamps, results, time, size).models;
-  return { left: todo.length, newer: newerTest(stamps, results), estimates: todo.map(time) };
+  return { left: todo.length, missing: nightTodo(stamps, results, time, size, true).models.length, newer: newerTest(stamps, results), estimates: todo.map(time) };
 }
 
 export async function nightReport(): Promise<NightReport> {
@@ -84,6 +86,7 @@ export async function nightReport(): Promise<NightReport> {
     ...(st.nightly && st.nightly.night === night && { bench: { tested: st.nightly.tested.length, at: st.nightly.at, ...(st.nightly.nothing && { nothing: true as const }) } }),
     ...(agent && agent.night === night && { agent }),
     left: c.left,
+    missing: c.missing,
     newer: c.newer,
     ask: marks.flatMap(([model, m]) => (m.ask ? [{ model, why: m.ask.why }] : [])),
     off: marks.filter(([, m]) => m.off).map(([model]) => model),

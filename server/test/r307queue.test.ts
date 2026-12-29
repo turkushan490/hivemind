@@ -19,7 +19,7 @@ describe('the shared list', () => {
   });
   it('the first card goes first when both are free', () => {
     expect(pickNext(1, ['small', 'mid'], now({ idle: new Set([0]) }))).toMatchObject({ model: 'mid' });
-    expect(pickNext(1, ['small', 'mid'], now({ running: ['card'] }))).toMatchObject({ model: 'small' });
+    expect(pickNext(1, ['small', 'mid'], now({ running: ['card'] }))).toMatchObject({ model: 'mid' });
   });
   it('partly on the CPU: only on the largest card, beside at most one full one, never two at once', () => {
     expect(pickNext(1, ['huge'], now({ running: ['card'] }))).toMatchObject({ model: 'huge', place: { kind: 'part', route: 'GPU-b' } });

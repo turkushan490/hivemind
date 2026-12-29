@@ -88,5 +88,5 @@ export const nightModelMs = (partMs: number) => Math.min(60 * 60_000, partMs);
 export function nightOrder(o: { models: string[]; time: (m: string) => number; size: (m: string) => number }): string[] {
   // Infinity - Infinity is NaN: two unknown sizes are the same.
   const by = (x: number, y: number) => (x === y ? 0 : x - y);
-  return [...o.models].sort((a, b) => by(o.time(a), o.time(b)) || by(o.size(a), o.size(b)));
+  return [...o.models].sort((a, b) => by(o.size(a), o.size(b)) || by(o.time(a), o.time(b)));
 }

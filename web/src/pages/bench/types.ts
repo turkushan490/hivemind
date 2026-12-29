@@ -184,6 +184,7 @@ export interface Night {
   /** Models without a result, or with kinds of test never done. */
   left: number;
   /** Tested models a newer test is there for: only by hand. */
+  missing?: number;
   newer: { model: string; why: string }[];
   /** Failed or not finished in a night: test again? */
   ask: { model: string; why: string }[];

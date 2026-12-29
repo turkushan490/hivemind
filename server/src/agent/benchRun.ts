@@ -5,7 +5,7 @@
 // A time budget per model: items left when it is used up are NOT RUN (they lower `sure`, never the rating).
 import type { BenchCase, Benchmark } from './modelBench.js';
 import { LEVELS, rate, type Rated } from './benchScore.js';
-import { caseOf, NotRun, type Ask, type BenchItem } from './benchItems.js';
+import { caseOf, ModelFailed, NotRun, type Ask, type BenchItem } from './benchItems.js';
 import { ladderLengths, runLadder, type CtxDeps, type CtxReport } from './benchCtx.js';
 
 export interface RunDeps {
@@ -115,7 +115,7 @@ export async function runModel(items: BenchItem[], d: RunDeps, o: RunOpts = {}):
           add(item.bench, c);
           if (!c.notRun) d.keep?.(item.id, c);
         } catch (e) {
-          add(item.bench, caseOf(item, { notRun: e instanceof NotRun ? e.message : `harness error: ${(e as Error).message.slice(0, 120)}` }, d.now() - s));
+          add(item.bench, caseOf(item, e instanceof ModelFailed ? { points: 0, max: 1, why: `failed: ${e.message}` } : { notRun: e instanceof NotRun ? e.message : `harness error: ${(e as Error).message.slice(0, 120)}` }, d.now() - s));
         }
       }
       if (level === 'easy') for (const [b, cs] of Object.entries(byBench)) if (failedEasy(cs)) stoppedEarly.add(b as Benchmark);

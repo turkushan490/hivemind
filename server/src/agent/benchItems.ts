@@ -34,6 +34,8 @@ export interface AskReq {
 export type Ask = (req: AskReq) => Promise<Reply>;
 /** The call could not be done: the item is NOT RUN (never failed). */
 export class NotRun extends Error {}
+/** The model itself failed (too slow, stuck, crashed, never answered): 0 points, not "not run". */
+export class ModelFailed extends NotRun {}
 
 export interface Verdict {
   points: number;

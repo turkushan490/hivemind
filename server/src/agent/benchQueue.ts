@@ -57,7 +57,9 @@ export function pickNext(i: number, waiting: string[], q: QueueNow): { model: st
   if (q.running.includes('all')) return { why: 'the model tested now needs all cards' };
   if (crowded('card', q.running)) return { why: CROWDED };
   let whole: { model: string; place: Place } | undefined;
-  for (const model of waiting) {
+  // What an earlier (faster) card can do is left to that card for as long as this one has work of its own.
+  const own = (m: string) => !q.cards.some((c, k) => k < i && fits(c, q.size(m)));
+  for (const model of [...waiting.filter(own), ...waiting.filter((m) => !own(m))]) {
     const s = q.size(model);
     const place = placeOn(i, q.cards, s, q.both);
     if (!place) continue;

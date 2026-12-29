@@ -1143,7 +1143,7 @@ function SpokenLanguages({ isAdmin, value, onChange }: { isAdmin: boolean; value
         <label className="flex items-center gap-2">
           <span className="w-28 shrink-0 text-slate-400">HiveBot answers in</span>
           <Select
-            className="input py-1"
+            className="input w-full min-w-0 flex-1 py-1"
             value={speaks}
             onChange={(e) => void api<{ speaks?: string }>('/api/hivebot/chats/settings', { method: 'PUT', body: { speaks: e.target.value } }).then((r) => setSpeaks(r.speaks ?? '')).catch(() => {})}
           >

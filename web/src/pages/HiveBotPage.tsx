@@ -620,7 +620,7 @@ export function HiveBotPage({ active, openRequest }: { active: boolean; openRequ
     setChatId(c.id);
     setGuest(c.guest);
     if (c.character) setCharacter(c.character);
-    setLog(messages.map((m) => ({ who: m.role === 'user' ? 'you' : (m.character ?? c.character ?? 'vision'), text: m.text })));
+    setLog(messages.map((m) => ({ who: m.role === 'user' ? 'you' : (m.character ?? c.character ?? 'vision'), text: [m.text, m.status === 'stopped' ? m.meta?.error : undefined].filter(Boolean).join('\n') })));
     setListOpen(false);
   };
   // R189: Activity asks to open this chat.
@@ -869,7 +869,7 @@ export function HiveBotPage({ active, openRequest }: { active: boolean; openRequ
                 {LOOK[l.who]?.title ?? l.who}
               </div>
             )}
-            {l.text}
+            <WithLinks text={l.text} />
           </div>
         ))}
       </div>
@@ -888,5 +888,23 @@ export function HiveBotPage({ active, openRequest }: { active: boolean; openRequ
       </p>
     </div>
     </div>
+  );
+}
+
+/** R302: [words](link) in an answer as a link (an earlier talk, a page); only web links and HiveMind's own pages. */
+function WithLinks({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(\[[^\]\n]+\]\((?:https?:\/\/|\/(?!\/))[^\s)]+\))/g).map((part, i) => {
+        const m = i % 2 ? /^\[([^\]]+)\]\((.+)\)$/.exec(part) : undefined;
+        return m ? (
+          <a key={i} className="underline" href={m[2]} {...(m[2].startsWith('http') && { target: '_blank', rel: 'noreferrer' })}>
+            {m[1]}
+          </a>
+        ) : (
+          part
+        );
+      })}
+    </>
   );
 }

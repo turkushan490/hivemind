@@ -2,7 +2,7 @@
 // recordings and runs on the GPU when it has room (CPU int8 otherwise), so bigger, more accurate models (large-v3-turbo)
 // are usable. whisper.cpp (whisper.ts) stays as the engine for the Windows .exe and the fallback.
 import type { Heard } from './voiceLanguages.js';
-import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { config } from '../config.js';
@@ -49,6 +49,12 @@ const modelDir = (id: string) => join(modelsDir(), id);
 const isDownloaded = (id: string) => existsSync(join(modelDir(id), 'model.bin')) && existsSync(join(modelDir(id), 'config.json'));
 
 const downloads = new Map<string, DownloadProgress>();
+const running = new Map<string, { abort: AbortController; ended: Promise<void> }>();
+/** What a download that is not finished takes on the disk. */
+const partOf = (id: string) => {
+  const part = `${modelDir(id)}.part`;
+  return existsSync(part) ? readdirSync(part).reduce((n, f) => n + statSync(join(part, f)).size, 0) : 0;
+};
 /** Why the last download of a model failed (shown until the next try). */
 const failures = new Map<string, string>();
 
@@ -60,6 +66,7 @@ export function fastWhisperStatus(selected?: string) {
       downloaded: isDownloaded(m.id),
       ...(downloads.has(m.id) && { downloading: downloads.get(m.id)! }),
       ...(failures.has(m.id) && !downloads.has(m.id) && { error: failures.get(m.id)! }),
+      ...(!downloads.has(m.id) && partOf(m.id) > 0 && { partBytes: partOf(m.id) }),
       selected: m.id === selected,
     })),
   };
@@ -82,10 +89,13 @@ export async function downloadFastWhisperModel(id: string): Promise<void> {
   const estimate = m.sizeMb * 1024 * 1024;
   failures.delete(id);
   downloads.set(id, { got: 0, total: estimate });
+  const abort = new AbortController();
+  let end = () => {};
+  running.set(id, { abort, ended: new Promise<void>((r) => (end = r)) });
   try {
     const files = await withRetries(
       async () => {
-        const list = await fetch(`${hub.base}/api/models/${m.repo}`, { signal: AbortSignal.timeout(30_000) });
+        const list = await fetch(`${hub.base}/api/models/${m.repo}`, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]) });
         if (list.status === 401 || list.status === 403) throw new DownloadError(`Hugging Face refused ${m.repo} (HTTP ${list.status}): ${GATED_HINT}`, 'gated', false);
         if (list.status === 404) throw new DownloadError(`Hugging Face has no ${m.repo}`, 'notfound', false);
         if (!list.ok) throw new DownloadError(`Hugging Face answered HTTP ${list.status} for ${m.repo}`, 'http', true, retryAfterMs(list.headers.get('retry-after')));
@@ -93,7 +103,7 @@ export async function downloadFastWhisperModel(id: string): Promise<void> {
           .map((f) => f.rfilename)
           .filter((f) => !f.includes('/') && !/^\.|\.md$/i.test(f));
       },
-      { onRetry: (r) => downloads.set(id, { got: 0, total: estimate, note: retryLine(r) }) },
+      { signal: abort.signal, onRetry: (r) => downloads.set(id, { got: 0, total: estimate, note: retryLine(r) }) },
     );
     if (!files.includes('model.bin')) throw new Error(`${m.repo} has no model.bin`);
     mkdirSync(part, { recursive: true });
@@ -105,6 +115,7 @@ export async function downloadFastWhisperModel(id: string): Promise<void> {
           url: hfResolveUrl(hub.base, m.repo, f),
           dest,
           what: f,
+          signal: abort.signal,
           onProgress: (p) => downloads.set(id, { got: done + p.got, total: Math.max(done + p.got, estimate), ...(p.note && { note: p.note }) }),
         });
       }
@@ -113,15 +124,27 @@ export async function downloadFastWhisperModel(id: string): Promise<void> {
     rmSync(modelDir(id), { recursive: true, force: true });
     renameSync(part, modelDir(id));
   } catch (err) {
+    if (abort.signal.aborted) return;
     failures.set(id, (err as Error).message);
     throw err;
   } finally {
     downloads.delete(id);
+    running.delete(id);
+    end();
   }
 }
 
-export function deleteFastWhisperModel(id: string): void {
+/** Stops a download; what is there stays, to go on later. */
+export async function stopFastWhisperDownload(id: string): Promise<void> {
+  const r = running.get(id);
+  r?.abort.abort();
+  await r?.ended;
+}
+
+export async function deleteFastWhisperModel(id: string): Promise<void> {
   if (!FAST_WHISPER_MODELS.some((m) => m.id === id)) return;
+  await stopFastWhisperDownload(id);
+  failures.delete(id);
   rmSync(modelDir(id), { recursive: true, force: true });
   rmSync(`${modelDir(id)}.part`, { recursive: true, force: true });
 }

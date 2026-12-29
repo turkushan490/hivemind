@@ -675,6 +675,8 @@ export interface PullJob {
   state: 'running' | 'done' | 'error' | 'cancelled';
   error?: string;
   startedAt: number;
+  /** Failed or stopped: what is still on the disk. Missing: that Ollama's folder is not on this server. */
+  leftBytes?: number;
 }
 
 export interface HfRepo {

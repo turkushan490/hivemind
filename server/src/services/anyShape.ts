@@ -4,7 +4,7 @@
 // runs in the same closed box as the scripts of make_3d_model (anyshape/box.py), never next to HiveMind itself.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +42,17 @@ export function modelThere(): boolean {
     return false;
   }
 }
+/** A model file that is there but not whole (a copy or download that broke off). */
+export function halfModelBytes(): number {
+  if (process.env.ANYSHAPE_MODEL || modelThere() || !existsSync(modelDir())) return 0;
+  return readdirSync(modelDir()).filter((f) => f.startsWith('model.safetensors')).reduce((n, f) => n + statSync(join(modelDir(), f)).size, 0);
+}
+/** Removes only such a half file. */
+export function deleteHalfModel(): boolean {
+  if (!halfModelBytes()) return false;
+  for (const f of readdirSync(modelDir())) if (f.startsWith('model.safetensors')) rmSync(join(modelDir(), f), { force: true });
+  return true;
+}
 export const partsThere = () => existsSync(doneFile()) || !!process.env.ANYSHAPE_PYTHON;
 export const anyShapeReady = () => modelThere() && partsThere() && !!program('write.py') && !!program('box.py');
 
@@ -59,7 +70,7 @@ export interface PartsJob {
 let job: PartsJob | undefined;
 let stop: AbortController | undefined;
 
-export const anyShapeStatus = () => ({ model: modelThere(), installed: partsThere(), ready: anyShapeReady(), canInstall: !!basePython(), ...(job && { job: { ...job } }) });
+export const anyShapeStatus = () => ({ model: modelThere(), ...(halfModelBytes() > 0 && { halfBytes: halfModelBytes() }), installed: partsThere(), ready: anyShapeReady(), canInstall: !!basePython(), ...(job && { job: { ...job } }) });
 const basePython = () => [process.env.TRAINER_PYTHON, '/opt/unsloth-venv/bin/python'].find((p) => p && existsSync(p));
 
 export type Runner = (cmd: string, args: string[], o: { signal: AbortSignal; line(t: string): void; env?: Record<string, string> }) => Promise<string>;

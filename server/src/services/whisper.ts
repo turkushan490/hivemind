@@ -11,7 +11,7 @@ import { config } from '../config.js';
 import { newId } from '../crypto.js';
 import { logError } from '../errors.js';
 import { appendLog } from '../logfile.js';
-import { downloadFile, type DownloadProgress } from './download.js';
+import { downloadFile, partBytes, type DownloadProgress } from './download.js';
 
 /** Hard limit on one transcription (STT_TIMEOUT_S, default 20 s): longer and the robot is told to say it again (H10). */
 const STT_TIMEOUT_MS = Math.max(5, Number(process.env.STT_TIMEOUT_S) || 20) * 1000;
@@ -66,6 +66,7 @@ export function whisperBin(): string | undefined {
 export const whisperAvailable = () => !!whisperBin();
 
 const downloads = new Map<string, DownloadProgress>();
+const running = new Map<string, { abort: AbortController; ended: Promise<void> }>();
 /** Why the last download of a model failed (shown until the next try). */
 const failures = new Map<string, string>();
 
@@ -78,6 +79,7 @@ export function whisperStatus(selected?: string) {
       downloaded: existsSync(modelFile(m.id)),
       ...(downloads.has(m.id) && { downloading: downloads.get(m.id)! }),
       ...(failures.has(m.id) && !downloads.has(m.id) && { error: failures.get(m.id)! }),
+      ...(!downloads.has(m.id) && partBytes(modelFile(m.id)) > 0 && { partBytes: partBytes(modelFile(m.id)) }),
       selected: m.id === selected,
     })),
   };
@@ -94,23 +96,40 @@ export async function downloadWhisperModel(id: string): Promise<void> {
   mkdirSync(modelsDir(), { recursive: true });
   failures.delete(id);
   downloads.set(id, { got: 0, total: m.sizeMb * 1024 * 1024 });
+  const abort = new AbortController();
+  let end = () => {};
+  running.set(id, { abort, ended: new Promise<void>((r) => (end = r)) });
   try {
     await downloadFile({
+      signal: abort.signal,
       url: m.url,
       dest: modelFile(id),
       what: `Whisper ${m.name}`,
       onProgress: (p) => downloads.set(id, { ...p, total: p.total || m.sizeMb * 1024 * 1024 }),
     });
   } catch (err) {
+    if (abort.signal.aborted) return;
     failures.set(id, (err as Error).message);
     throw err;
   } finally {
     downloads.delete(id);
+    running.delete(id);
+    end();
   }
 }
 
-/** Deletes a downloaded model. */
-export function deleteWhisperModel(id: string): void {
+/** Stops a download; what is there stays, to go on later. */
+export async function stopWhisperDownload(id: string): Promise<void> {
+  const r = running.get(id);
+  r?.abort.abort();
+  await r?.ended;
+}
+
+/** Deletes a model, or what a download of it left. */
+export async function deleteWhisperModel(id: string): Promise<void> {
+  if (!WHISPER_MODELS.some((m) => m.id === id)) return;
+  await stopWhisperDownload(id);
+  failures.delete(id);
   try {
     rmSync(modelFile(id), { force: true });
     rmSync(`${modelFile(id)}.part`, { force: true });

@@ -30,7 +30,7 @@ import {
   voiceIdStatus,
   withSpeaker,
 } from '../services/voiceId.js';
-import { ensureVoiceIdModel } from '../services/voiceIdModel.js';
+import { deleteVoiceIdModel, ensureVoiceIdModel, voiceIdModelStatus } from '../services/voiceIdModel.js';
 import { startSelfPrints, stopSelfPrints } from '../services/voiceIdSelf.js';
 import { requireUser } from './auth.js';
 
@@ -107,6 +107,13 @@ export function speakerRoutes(app: FastifyInstance, maxAudio: number) {
   app.post('/api/settings/voice-id/model', { preHandler: [requireUser, adminLoginOnly] }, async () => {
     ensureVoiceIdModel().catch(() => {}); // the failure shows on the settings page
     return { started: true };
+  });
+
+  /** Delete what a failed download left. A model that works or is coming in stays. */
+  app.delete('/api/settings/voice-id/model', { preHandler: [requireUser, adminLoginOnly] }, async (_req, reply) => {
+    if (voiceIdModelStatus().state !== 'error') return reply.code(409).send({ error: 'Only what a failed download left can be deleted here' });
+    deleteVoiceIdModel();
+    return { ok: true };
   });
 
   // ---- learning windows for the robot and the Windows app ----

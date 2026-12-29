@@ -1,5 +1,6 @@
 import { Select } from '../components/Select';
 import type { HfFile, HfRepo, ModelInfo, OllamaLibraryModel, OllamaPick, OllamaTag, ProviderInfo, PullJob } from '@hivemind/shared';
+import { DownloadActions } from '../components/DownloadActions';
 import { PictureCheckCard } from '../components/PictureCheckCard';
 import { HivemindLorasCard } from '../components/HivemindLorasCard';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
@@ -175,6 +176,16 @@ function Downloads({ active }: { active: boolean }) {
     } catch {}
   };
 
+  const pull = async (j: PullJob, method: 'POST' | 'DELETE', what = '') => {
+    await api(`/api/ollama/pulls/${j.id}${what}`, { method }).catch(() => {}); // api() already showed the reason
+    setJobs(await api<PullJob[]>('/api/ollama/pulls', { quiet: true }).catch(() => jobs));
+  };
+  const deleteFound = async (g: GgufFound) => {
+    if (!confirm(`Delete the files of ${g.name}? This frees ${size(g.sizeBytes)}.${isInstalled(g.name) ? ' The model in Ollama stays.' : ''}`)) return;
+    await api(`/api/ollama/gguf?id=${encodeURIComponent(g.id)}`, { method: 'DELETE' }).catch(() => {});
+    setFound(await api<GgufFound[]>('/api/ollama/gguf', { quiet: true }).catch(() => found));
+  };
+
   const isInstalled = (name: string) => installed.some((m) => m.model === name || m.model === `${name}:latest`);
 
   const download = async (model: string, bytes?: number) => {
@@ -223,15 +234,21 @@ function Downloads({ active }: { active: boolean }) {
             const pct = j.state === 'done' ? 100 : j.totalBytes ? Math.min(100, ((j.doneBytes ?? 0) / j.totalBytes) * 100) : 0;
             return (
               <div key={j.id} className="space-y-1 text-sm">
-                <div className="flex items-center gap-2">
-                  <span className="truncate font-medium">{j.model}</span>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="min-w-0 break-all font-medium">{j.model}</span>
                   <span className={`text-xs ${j.state === 'error' ? 'text-red-400' : j.state === 'done' ? 'text-emerald-400' : 'text-slate-400'}`}>
-                    {j.state === 'running' ? `${j.status}${j.totalBytes ? ` · ${size(j.doneBytes)} / ${size(j.totalBytes)}` : ''}` : j.state === 'error' ? 'failed' : j.state}
+                    {j.state === 'running' ? `${j.status}${j.totalBytes ? ` · ${size(j.doneBytes)} / ${size(j.totalBytes)}` : ''}` : j.state === 'error' ? 'failed' : j.state === 'cancelled' ? 'stopped' : j.state}
                   </span>
-                  {j.state === 'running' && (
-                    <button className="btn-ghost ml-auto px-2 py-0.5 text-xs" onClick={() => api(`/api/ollama/pulls/${j.id}/cancel`, { method: 'POST' })}>
-                      Cancel
-                    </button>
+                  {j.state !== 'done' && (
+                    <DownloadActions
+                      what={j.model}
+                      running={j.state === 'running'}
+                      bytes={j.state === 'running' ? j.doneBytes : j.leftBytes}
+                      note={j.state !== 'running' && j.leftBytes === undefined ? 'The half files are in the folder of that Ollama, which HiveMind cannot reach: it clears them itself when it starts again.' : undefined}
+                      onStop={() => pull(j, 'POST', '/cancel')}
+                      onRetry={() => pull(j, 'POST', '/retry')}
+                      onDelete={() => pull(j, 'DELETE')}
+                    />
                   )}
                 </div>
                 <div className="h-2 overflow-hidden rounded bg-[#21262d]">
@@ -268,6 +285,9 @@ function Downloads({ active }: { active: boolean }) {
                     {busy ? 'Adding…' : 'Add'}
                   </button>
                 )}
+                <button className="btn-ghost px-2 py-0.5 text-xs text-red-400" disabled={busy || g.busy} onClick={() => void deleteFound(g)}>
+                  Delete
+                </button>
               </div>
             );
           })}
@@ -337,6 +357,7 @@ interface GgufFound {
   sizeBytes: number;
   sees: boolean;
   problem?: string;
+  busy?: boolean;
 }
 
 interface Ctx {

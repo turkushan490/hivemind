@@ -304,6 +304,9 @@ export function install(whats: ('ollama' | 'chonk')[], then?: () => Promise<void
       if (!ctl.signal.aborted) logError({ source: 'server', message: `Installing ${j.what === 'ollama' ? 'Ollama' : 'chonk.cpp'} in HiveMind failed: ${j.error}` });
     } finally {
       rmSync(tmp, { force: true });
+      // An unpack that failed or was cancelled (a finished one was renamed).
+      rmSync(`${chonkDir()}.new`, { recursive: true, force: true });
+      if (existsSync(ollamaRoot())) for (const d of readdirSync(ollamaRoot())) if (d.endsWith('.new')) rmSync(join(ollamaRoot(), d), { recursive: true, force: true });
     }
   })();
   return j;

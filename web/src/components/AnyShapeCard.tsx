@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
+import { DownloadActions } from './DownloadActions';
 
 interface Status {
   model: boolean;
   installed: boolean;
   ready: boolean;
   canInstall: boolean;
+  /** The model file is there but not whole. */
+  halfBytes?: number;
   job?: { state: 'running' | 'done' | 'error'; step: string; at: number; of: number; line?: string; error?: string };
 }
 
@@ -29,7 +32,7 @@ export function AnyShapeCard({ active }: { active: boolean }) {
       toast((e as Error).message, 'error');
     }
   };
-  const says = busy ? `Installing, step ${st.job!.at} of ${st.job!.of}: ${st.job!.step}` : !st.model ? 'The model file is not on this server' : st.ready ? 'Ready: the chat uses it for hard shapes' : st.canInstall ? 'Not installed (about 2 GB)' : 'Needs the Docker image of HiveMind';
+  const says = busy ? `Installing, step ${st.job!.at} of ${st.job!.of}: ${st.job!.step}` : !st.model ? (st.halfBytes ? 'The model file is not complete' : 'The model file is not on this server') : st.ready ? 'Ready: the chat uses it for hard shapes' : st.canInstall ? 'Not installed (about 2 GB)' : 'Needs the Docker image of HiveMind';
   return (
     <section className="min-w-0 space-y-2 rounded border border-[#30363d] p-3 text-sm" data-testid="any-shape">
       <div className="flex flex-wrap items-center gap-2">
@@ -37,12 +40,13 @@ export function AnyShapeCard({ active }: { active: boolean }) {
         <span className={`text-xs ${st.ready ? 'text-emerald-400' : 'text-slate-400'}`}>{says}</span>
         <span className="ml-auto flex gap-2">
           {busy ? (
-            <button className="btn-ghost text-xs" onClick={() => void act('/api/any-shape/stop', 'POST')}>Stop</button>
+            <button className="btn-ghost text-xs" onClick={() => confirm('Stop installing? The parts fetched so far are deleted; it starts from the beginning next time.') && void act('/api/any-shape/stop', 'POST')}>Stop</button>
           ) : st.installed ? (
-            <button className="btn-ghost text-xs" onClick={() => void act('/api/any-shape', 'DELETE')}>Remove</button>
+            <button className="btn-ghost text-xs" onClick={() => confirm('Remove the parts of this helper (about 2 GB)?') && void act('/api/any-shape', 'DELETE')}>Remove</button>
           ) : (
-            st.model && st.canInstall && <button className="btn-ghost text-xs" onClick={() => void act('/api/any-shape', 'POST')}>Install</button>
+            st.model && st.canInstall && <button className="btn-ghost text-xs" onClick={() => void act('/api/any-shape', 'POST')}>{st.job?.state === 'error' ? 'Retry' : 'Install'}</button>
           )}
+          {!!st.halfBytes && <DownloadActions what="the 3D model file" running={false} bytes={st.halfBytes} onDelete={() => act('/api/any-shape/model', 'DELETE')} />}
         </span>
       </div>
       {busy && (

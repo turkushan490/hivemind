@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../config.js';
-import { downloadFile } from './download.js';
+import { downloadFile, partBytes } from './download.js';
 
 /**
  * The voice ID model: WeSpeaker ResNet34-LM (VoxCeleb, ONNX, CC BY 4.0), downloaded once into <data>/voiceid when voice
@@ -33,6 +33,8 @@ export interface ModelStatus {
   got?: number;
   total?: number;
   error?: string;
+  /** After an error: what is on the disk of it. */
+  partBytes?: number;
 }
 
 let progress: { got: number; total: number; note?: string } | undefined;
@@ -45,7 +47,7 @@ let running: Promise<string> | undefined;
 export function voiceIdModelStatus(): ModelStatus {
   if (progress) return { state: 'downloading', got: progress.got, total: progress.total, ...(progress.note && { error: progress.note }) };
   if (checking) return { state: 'checking' };
-  if (failure) return { state: 'error', error: failure };
+  if (failure) return { state: 'error', error: failure, ...(partBytes(voiceIdModelPath()) > 0 && { partBytes: partBytes(voiceIdModelPath()) }) };
   if (isVerified()) return { state: 'ready' };
   return { state: existsSync(voiceIdModelPath()) ? 'checking' : 'missing' };
 }

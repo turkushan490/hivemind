@@ -89,9 +89,9 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
       await checkResponse(res, `Ollama pull ${model}`);
       for await (const line of readLines(res.body!)) {
         if (!line.trim()) continue;
-        const msg = JSON.parse(line) as { status?: string; total?: number; completed?: number; error?: string };
+        const msg = JSON.parse(line) as { status?: string; digest?: string; total?: number; completed?: number; error?: string };
         if (msg.error) throw new ProviderError(`Ollama pull ${model}: ${msg.error}`);
-        yield { status: msg.status ?? '', total: msg.total, completed: msg.completed };
+        yield { status: msg.status ?? '', total: msg.total, completed: msg.completed, ...(msg.digest && { digest: msg.digest }) };
       }
     },
 

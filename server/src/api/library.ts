@@ -7,14 +7,37 @@ import { requireAdmin, requireUser, type User } from './auth.js';
 import { adapterFor, canEdit, forgetModels, rowFor, usableRows } from './providers.js';
 import { friendlyMessage, pullWithRetries } from '../services/download.js';
 import { dirname, join } from 'node:path';
-import { ggufDir, ggufModels, putInOllama } from '../services/ggufFolder.js';
+import { deleteGguf, ggufDir, ggufModels, putInOllama } from '../services/ggufFolder.js';
+import { engineSettings, isEngineUrl } from '../engines/localEngine.js';
+import { bytesOf, removeBlobs, unusedBlobs } from '../services/ollamaParts.js';
 
 // Downloads run in the background on the server, so they keep going when the page is closed.
-const jobs = new Map<string, PullJob & { abort: AbortController; ownerId: string }>();
+interface Pull extends PullJob {
+  abort: AbortController;
+  ownerId: string;
+  /** The layers it fetched (sha256, without the prefix): what a Delete may remove. */
+  digests: Set<string>;
+  work?: Work;
+  /** The model folder, when that Ollama is the one inside HiveMind. */
+  folder?: string;
+  ended: Promise<void>;
+}
+const jobs = new Map<string, Pull>();
+/** Is anything being downloaded into an Ollama now? */
+export const pullsRunning = () => [...jobs.values()].some((j) => j.state === 'running');
+
+/** What a stopped or failed download left, without the layers another download needs now. */
+const leftOf = (j: Pull) => {
+  const busy = new Set([...jobs.values()].filter((x) => x !== j && x.state === 'running').flatMap((x) => [...x.digests]));
+  return unusedBlobs(j.folder!, new Set([...j.digests].filter((d) => !busy.has(d))));
+};
 
 const MODEL_NAME = /^[\w.\-/:]{1,200}$/;
 
-const publicJob = ({ abort, ownerId, ...j }: PullJob & { abort: AbortController; ownerId: string }): PullJob => j;
+const publicJob = (p: Pull): PullJob => {
+  const { abort, ownerId, digests, work, folder, ended, ...j } = p;
+  return { ...j, ...(folder && (j.state === 'error' || j.state === 'cancelled') && { leftBytes: bytesOf(leftOf(p)) }) };
+};
 
 function localRow(user: User, providerId: string) {
   const row = rowFor(user, providerId);
@@ -39,7 +62,7 @@ export async function deleteLocalModel(user: User, providerId: string, model: st
   forgetModels(row.id);
 }
 
-type Work = (signal: AbortSignal, tell: (p: { status: string; completed?: number; total?: number }) => void) => Promise<void>;
+type Work = (signal: AbortSignal, tell: (p: { status: string; completed?: number; total?: number; digest?: string }) => void) => Promise<void>;
 /** `work`: another way to get the model than a download (files that are already on this server). */
 function startPull(user: User, providerId: string, model: string, work?: Work): PullJob {
   const row = localRow(user, providerId);
@@ -49,7 +72,10 @@ function startPull(user: User, providerId: string, model: string, work?: Work): 
   const adapter = adapterFor(row);
   if (!work && !adapter.pull) throw Object.assign(new Error('This provider cannot download models'), { statusCode: 400 });
 
-  const job: PullJob & { abort: AbortController; ownerId: string } = {
+  // Started again: the line of the try before goes, its layers stay known (a Delete later takes those too).
+  const before = [...jobs.values()].filter((j) => j.providerId === providerId && j.model === model);
+  for (const j of before) jobs.delete(j.id);
+  const job: Pull = {
     id: newId(),
     providerId,
     model,
@@ -58,13 +84,18 @@ function startPull(user: User, providerId: string, model: string, work?: Work): 
     startedAt: Date.now(),
     abort: new AbortController(),
     ownerId: user.id,
+    digests: new Set(before.flatMap((j) => [...j.digests])),
+    work,
+    ...(row.kind === 'ollama' && isEngineUrl(row.base_url) && { folder: engineSettings().modelsDir }),
+    ended: Promise.resolve(),
   };
   jobs.set(job.id, job);
-  (async () => {
+  job.ended = (async () => {
     try {
       const get: Work = work ?? ((signal, tell) => pullWithRetries(adapter.pull!.bind(adapter), model, signal, tell));
       await get(job.abort.signal, (p) => {
         job.status = p.status;
+        if (p.digest) job.digests.add(p.digest.replace(/^sha256:/, ''));
         // Ollama reports progress per layer; follow the biggest one (the weights).
         if (p.total && p.total >= (job.totalBytes ?? 0)) {
           job.totalBytes = p.total;
@@ -84,8 +115,8 @@ function startPull(user: User, providerId: string, model: string, work?: Work): 
       }
     } finally {
       forgetModels(providerId);
-      // Successful downloads disappear after 2 minutes; failures stay longer so the reason can be read.
-      setTimeout(() => jobs.delete(job.id), (job.state === 'done' ? 2 : 30) * 60_000).unref();
+      // Successful downloads disappear after 2 minutes; failed and stopped ones stay until Retry or Delete.
+      if (job.state === 'done') setTimeout(() => jobs.delete(job.id), 2 * 60_000).unref();
     }
   })();
   return publicJob(job);
@@ -163,6 +194,43 @@ export function libraryRoutes(app: FastifyInstance) {
     if (row.kind !== 'ollama') return reply.code(400).send({ error: 'Pick an Ollama server to add it to' });
     const folder = join(ggufDir(), dirname(m.id));
     return startPull(req.user!, providerId, m.name, (signal, tell) => putInOllama(m.files.map((f) => join(folder, f)), m.name, row.base_url, { signal, tell }));
+  });
+
+  /** The files of a model that somebody put on this server. */
+  app.delete('/api/ollama/gguf', { preHandler: requireAdmin }, async (req, reply) => {
+    const id = String((req.query as { id?: string }).id ?? '');
+    const m = ggufModels().find((x) => x.id === id);
+    if (!m) return reply.code(404).send({ error: 'These model files are no longer there' });
+    if ([...jobs.values()].some((j) => j.state === 'running' && j.work && j.model === m.name)) return reply.code(409).send({ error: 'These files are being added to Ollama right now' });
+    try {
+      deleteGguf(id);
+      return { ok: true };
+    } catch (err) {
+      return reply.code(409).send({ error: (err as Error).message });
+    }
+  });
+
+  const mine = (req: { params: unknown; user?: User }) => {
+    const job = jobs.get((req.params as { id: string }).id);
+    return job && (job.ownerId === req.user!.id || req.user!.role === 'admin') ? job : undefined;
+  };
+  app.post('/api/ollama/pulls/:id/retry', { preHandler: requireUser }, async (req, reply) => {
+    const job = mine(req);
+    return job ? startPull(req.user!, job.providerId, job.model, job.work) : reply.code(404).send({ error: 'Download not found' });
+  });
+  /** Stops it when it runs, and deletes what it downloaded (only possible for the Ollama inside HiveMind). */
+  app.delete('/api/ollama/pulls/:id', { preHandler: requireUser }, async (req, reply) => {
+    const job = mine(req);
+    if (!job) return reply.code(404).send({ error: 'Download not found' });
+    if (job.state === 'running') {
+      job.abort.abort();
+      await job.ended;
+      // Ollama itself needs a moment to let go of the files.
+      if (job.folder) await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (job.folder && (job.state as PullJob['state']) !== 'done') removeBlobs(leftOf(job));
+    jobs.delete(job.id);
+    return { ok: true };
   });
 
   app.post('/api/ollama/pulls/:id/cancel', { preHandler: requireUser }, async (req, reply) => {

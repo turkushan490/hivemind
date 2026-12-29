@@ -221,6 +221,8 @@ export interface GeneratedImage {
 
 export interface PullProgress {
   status: string;
+  /** The layer this line is about (sha256:…). */
+  digest?: string;
   total?: number;
   completed?: number;
 }

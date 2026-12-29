@@ -5,8 +5,8 @@ import { saveVoiceSettings, speak, speakable, transcribe, TtsNotConfigured, Unre
 import { requireAdmin, requireUser } from './auth.js';
 import { KOKORO_VOICES, kokoroAvailable } from '../services/kokoro.js';
 import { listClonedVoices, previousVoice, saveVoiceEngineSettings, voiceEngineAvailable, voiceEngineSettings } from '../services/voiceTraining.js';
-import { deleteWhisperModel, downloadWhisperModel, WHISPER_MODELS, whisperStatus } from '../services/whisper.js';
-import { deleteFastWhisperModel, downloadFastWhisperModel, FAST_WHISPER_MODELS, fastWhisperStatus } from '../services/fastWhisper.js';
+import { deleteWhisperModel, downloadWhisperModel, stopWhisperDownload, WHISPER_MODELS, whisperStatus } from '../services/whisper.js';
+import { deleteFastWhisperModel, downloadFastWhisperModel, stopFastWhisperDownload, FAST_WHISPER_MODELS, fastWhisperStatus } from '../services/fastWhisper.js';
 import { deviceOf, withSpeaker } from '../services/voiceId.js';
 import { speakerRoutes } from './speakers.js';
 import { listPiperVoices } from '../services/piper.js';
@@ -64,9 +64,15 @@ export function voiceRoutes(app: FastifyInstance) {
     return { started: true };
   });
 
-  /** Delete a downloaded Whisper model. */
+  /** Stop a download; what is there stays, to go on later. */
+  app.post('/api/voice/whisper/:id/stop', { preHandler: requireAdmin }, async (req) => {
+    await stopWhisperDownload((req.params as { id: string }).id);
+    return { ok: true };
+  });
+
+  /** Delete a Whisper model, or what a download of it left. */
   app.delete('/api/voice/whisper/:id', { preHandler: requireAdmin }, async (req) => {
-    deleteWhisperModel((req.params as { id: string }).id);
+    await deleteWhisperModel((req.params as { id: string }).id);
     return { ok: true };
   });
 
@@ -80,8 +86,13 @@ export function voiceRoutes(app: FastifyInstance) {
     return { started: true };
   });
 
+  app.post('/api/voice/fast-whisper/:id/stop', { preHandler: requireAdmin }, async (req) => {
+    await stopFastWhisperDownload((req.params as { id: string }).id);
+    return { ok: true };
+  });
+
   app.delete('/api/voice/fast-whisper/:id', { preHandler: requireAdmin }, async (req) => {
-    deleteFastWhisperModel((req.params as { id: string }).id);
+    await deleteFastWhisperModel((req.params as { id: string }).id);
     return { ok: true };
   });
 

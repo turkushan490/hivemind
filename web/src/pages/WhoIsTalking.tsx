@@ -2,6 +2,7 @@
 // and see the last checks. It only tells HiveBot who talks; it is not a lock.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { DownloadActions } from '../components/DownloadActions';
 import { toast } from '../notify';
 import { micErrorProblem, micSupport, pickRecordType, recordingType, VOICE_MESSAGE } from '../voiceCore';
 import { toWav16k } from '../voice';
@@ -19,7 +20,7 @@ export interface Status {
   threshold: number;
   learn: boolean;
   available: boolean;
-  model: { state: 'missing' | 'downloading' | 'checking' | 'ready' | 'error'; got?: number; total?: number; error?: string };
+  model: { state: 'missing' | 'downloading' | 'checking' | 'ready' | 'error'; got?: number; total?: number; error?: string; partBytes?: number };
   worker: { running: boolean; starting: boolean; lastError?: string };
   windows: { robot?: string; device: string; until: number }[];
   self: { voice: string; made: boolean; error?: string }[];
@@ -306,14 +307,18 @@ export function WhoIsTalking({ isAdmin, where = 'settings' }: { isAdmin: boolean
         <input type="checkbox" disabled={!isAdmin || !s.available} checked={s.enabled} onChange={(e) => void save({ enabled: e.target.checked })} />
         Recognise voices
       </label>
-      <p className={`text-xs ${state.bad ? 'text-amber-300' : 'text-slate-400'}`} role="status">
+      <div className={`flex flex-wrap items-center gap-2 text-xs ${state.bad ? 'text-amber-300' : 'text-slate-400'}`} role="status">
         {state.text}{' '}
         {s.enabled && s.model.state === 'error' && isAdmin && (
-          <button className="underline" onClick={() => void api('/api/settings/voice-id/model', { method: 'POST', body: {} }).then(load, () => {})}>
-            Try again
-          </button>
+          <DownloadActions
+            what="the voice model"
+            running={false}
+            bytes={s.model.partBytes}
+            onRetry={() => api('/api/settings/voice-id/model', { method: 'POST', body: {} }).then(load, () => {})}
+            onDelete={() => api('/api/settings/voice-id/model', { method: 'DELETE' }).then(load, () => {})}
+          />
         )}
-      </p>
+      </div>
 
       {s.enabled && (
         <>

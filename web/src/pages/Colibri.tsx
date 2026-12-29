@@ -2,6 +2,8 @@ import { Select } from '../components/Select';
 import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
+import { DownloadActions } from '../components/DownloadActions';
+import { ColibriLeft } from './ColibriLeft';
 import { ColibriLibrary } from './ColibriLibrary';
 
 interface Settings {
@@ -27,6 +29,7 @@ export interface Job {
   totalBytes: number;
   file?: string;
   error?: string;
+  diskBytes?: number;
 }
 
 interface Status {
@@ -197,7 +200,7 @@ export function ColibriPanel({ active }: { active: boolean }) {
   };
 
   const running = status.jobs.filter((j) => j.state === 'running');
-  const recent = status.jobs.filter((j) => j.state !== 'running').slice(0, 5);
+  const recent = [...status.jobs.filter((j) => j.state === 'error' || j.state === 'cancelled'), ...status.jobs.filter((j) => j.state === 'done').slice(0, 5)];
   const limit = status.containerLimitBytes;
   const engine = status.gpu ? 'CUDA on the GPU' : status.cudaBroken ? 'CPU only (the CUDA build would not start here)' : status.cudaBuilt && !status.gpuDevice ? 'CPU only (no GPU passed to the container)' : 'CPU only';
 
@@ -306,7 +309,7 @@ export function ColibriPanel({ active }: { active: boolean }) {
               <button
                 className="btn"
                 disabled={!!busy}
-                onClick={() => confirm(`Delete ${m.name} from the disk? Downloading it again takes a while.`) && act('delete', () => api(`/api/colibri/models/${encodeURIComponent(m.model)}`, { method: 'DELETE' }))}
+                onClick={() => confirm(`Delete ${m.name} from the disk?${m.sizeBytes ? ` This frees ${gb(m.sizeBytes)}.` : ''} Downloading it again takes a while.`) && act('delete', () => api(`/api/colibri/models/${encodeURIComponent(m.model)}`, { method: 'DELETE' }))}
               >
                 Delete
               </button>
@@ -320,15 +323,21 @@ export function ColibriPanel({ active }: { active: boolean }) {
           <h3 className="font-semibold">Downloads</h3>
           {[...running, ...recent].map((j) => (
             <div key={j.id} className="space-y-1 text-sm">
-              <div className="flex items-center gap-2">
-                <span>{j.label}</span>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="min-w-0 break-words">{j.label}</span>
                 <span className={`text-xs ${j.state === 'error' ? 'text-red-300' : j.state === 'done' ? 'text-emerald-300' : 'text-slate-500'}`}>
-                  {j.state === 'running' ? (j.totalBytes ? `${gb(j.doneBytes)} of ${gb(j.totalBytes)}` : 'starting…') : j.state}
+                  {j.state === 'running' ? (j.totalBytes ? `${gb(j.doneBytes)} of ${gb(j.totalBytes)}` : 'starting…') : j.state === 'error' ? 'failed' : j.state === 'cancelled' ? 'stopped' : j.state}
                 </span>
-                {j.state === 'running' && (
-                  <button className="btn ml-auto py-0.5 text-xs" onClick={() => act('cancel', () => api(`/api/colibri/jobs/${j.id}/cancel`, { method: 'POST' }))}>
-                    Stop
-                  </button>
+                {j.state !== 'done' && (
+                  <DownloadActions
+                    what={j.model}
+                    running={j.state === 'running'}
+                    bytes={j.state === 'running' ? j.doneBytes : j.diskBytes}
+                    disabled={!!busy}
+                    onStop={() => act('cancel', () => api(`/api/colibri/jobs/${j.id}/cancel`, { method: 'POST' }))}
+                    onRetry={() => act('retry', () => api(`/api/colibri/jobs/${j.id}/retry`, { method: 'POST' }))}
+                    onDelete={() => act('delete', () => api(`/api/colibri/jobs/${j.id}`, { method: 'DELETE' }))}
+                  />
                 )}
               </div>
               {j.state === 'running' && j.totalBytes > 0 && (
@@ -339,9 +348,11 @@ export function ColibriPanel({ active }: { active: boolean }) {
               {j.error && <p className="text-xs text-red-300">{j.error}</p>}
             </div>
           ))}
-          <p className="text-xs text-slate-500">A stopped or broken download goes on where it was when you start it again.</p>
+          <p className="text-xs text-slate-500">Retry goes on where a stopped or failed download was. Delete frees its space.</p>
         </div>
       )}
+
+      <ColibriLeft turn={`${installed.length}|${status.jobs.map((j) => j.id + j.state).join()}`} onChanged={() => void loadStatus().then(() => loadModels(true))} />
 
       <ColibriLibrary
         catalog={cat?.models ?? []}

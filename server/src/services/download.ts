@@ -233,6 +233,8 @@ async function sha256Of(file: string): Promise<string> {
   return h.digest('hex');
 }
 
+/** What a file that is not finished yet takes on the disk. */
+export const partBytes = (dest: string) => sizeOf(`${dest}.part`);
 const sizeOf = (file: string) => (existsSync(file) ? statSync(file).size : 0);
 
 /**

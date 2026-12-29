@@ -5,6 +5,7 @@ import { api } from '../api';
 import { BuilderModelChooser } from '../canvas/BuilderModelChooser';
 import { toast } from '../notify';
 import { loadVoice, MicButton, SpeakButton } from '../voice';
+import { DownloadActions } from '../components/DownloadActions';
 import { ModelPicker } from '../components/ModelPicker';
 import { prefillModels } from '../canvas/CanvasPage';
 import { TEMPLATES } from '../canvas/templates';
@@ -528,7 +529,7 @@ export function VoicePanel(props: { isAdmin: boolean; active: boolean }) {
 
 interface WhisperStatus {
   available: boolean;
-  models: { id: string; name: string; sizeMb: number; note: string; pick?: boolean; downloaded: boolean; downloading?: { got: number; total: number; note?: string }; error?: string; selected: boolean }[];
+  models: { id: string; name: string; sizeMb: number; note: string; pick?: boolean; downloaded: boolean; downloading?: { got: number; total: number; note?: string }; error?: string; partBytes?: number; selected: boolean }[];
 }
 
 /**
@@ -548,13 +549,17 @@ function WhisperLibrary({ isAdmin, selected, onSelect, api: base = '/api/voice/w
     return () => clearInterval(t);
   }, [st]);
   if (!st) return null;
+  const act = async (id: string, method: 'POST' | 'DELETE', what = '') => {
+    await api(`${base}/${id}${what}`, { method }).catch(() => {});
+    load();
+  };
   return (
     <div className="space-y-1">
       {st.models.map((m) => {
         const isSel = m.id === selected;
         const pct = m.downloading ? Math.min(99, Math.round((m.downloading.got / Math.max(1, m.downloading.total)) * 100)) : 0;
         return (
-          <div key={m.id} className={`flex items-center gap-2 rounded-md border px-2 py-1.5 ${isSel && m.downloaded ? 'border-indigo-500 bg-indigo-500/10' : 'border-[#30363d]'}`}>
+          <div key={m.id} className={`flex flex-wrap items-center gap-2 rounded-md border px-2 py-1.5 ${isSel && m.downloaded ? 'border-indigo-500 bg-indigo-500/10' : 'border-[#30363d]'}`}>
             <button
               className="min-w-0 flex-1 text-left disabled:cursor-not-allowed"
               disabled={!m.downloaded}
@@ -575,37 +580,34 @@ function WhisperLibrary({ isAdmin, selected, onSelect, api: base = '/api/voice/w
               {!m.downloading && m.error && <div className="text-xs break-words text-red-300">Download failed: {m.error}</div>}
             </button>
             {m.downloading ? (
-              <div className="w-28 shrink-0">
-                <div className="h-1.5 overflow-hidden rounded bg-[#0d1117]">
-                  <div className="h-full bg-indigo-500" style={{ width: `${pct}%` }} />
+              <>
+                <div className="w-20 shrink-0">
+                  <div className="h-1.5 overflow-hidden rounded bg-[#0d1117]">
+                    <div className="h-full bg-indigo-500" style={{ width: `${pct}%` }} />
+                  </div>
+                  <div className="text-center text-[10px] text-slate-500">{pct}%</div>
                 </div>
-                <div className="text-center text-[10px] text-slate-500">{pct}%</div>
-              </div>
+                {isAdmin && <DownloadActions what={m.name} running bytes={m.downloading.got} onStop={() => act(m.id, 'POST', '/stop')} onDelete={() => act(m.id, 'DELETE')} />}
+              </>
             ) : m.downloaded ? (
               isAdmin && (
                 <button
                   className="btn-ghost shrink-0 px-2 py-0.5 text-xs text-red-300"
                   title="Delete this model"
-                  onClick={async () => {
-                    await api(`${base}/${m.id}`, { method: 'DELETE' }).catch(() => {});
-                    load();
-                  }}
+                  onClick={() => confirm(`Delete ${m.name}? This frees about ${m.sizeMb} MB.`) && void act(m.id, 'DELETE')}
                 >
                   Delete
                 </button>
               )
             ) : (
-              isAdmin && (
-                <button
-                  className="btn shrink-0 px-2 py-0.5 text-xs"
-                  onClick={async () => {
-                    await api(`${base}/${m.id}/download`, { method: 'POST' }).catch(() => {});
-                    load();
-                  }}
-                >
+              isAdmin &&
+              (m.error || m.partBytes ? (
+                <DownloadActions what={m.name} running={false} bytes={m.partBytes} onRetry={() => act(m.id, 'POST', '/download')} onDelete={() => act(m.id, 'DELETE')} />
+              ) : (
+                <button className="btn shrink-0 px-2 py-0.5 text-xs" onClick={() => void act(m.id, 'POST', '/download')}>
                   Download
                 </button>
-              )
+              ))
             )}
           </div>
         );

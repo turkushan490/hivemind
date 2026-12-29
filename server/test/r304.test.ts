@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { allWorkedOut, ownNumbers, unusedTools } from '../src/agent/factCheck.js';
+import { blenderHint } from '../src/services/blender.js';
 import { listItems } from '../src/nodes/projects.js';
 import { changeOffice, makeOffice } from '../src/services/officeFile.js';
 import { readZip } from '../src/services/zip.js';
@@ -60,5 +61,12 @@ describe('R304: what the live tests showed', () => {
     expect(listItems(`Describe these images\n${a}\n${b}`)).toEqual([a, b]);
     expect(listItems(`cat\ndog\n${a}`)).toEqual(['cat', 'dog', a]);
     expect(listItems('cat\ndog')).toEqual(['cat', 'dog']);
+  });
+});
+
+describe('R304: the errors a figure script came back with', () => {
+  it('a used-up part is named as that, also when the script says bpy somewhere', () => {
+    const h = blenderHint('line 3: ReferenceError: StructRNA of type Object has been removed', '# no bpy here\nk = blend("k", body, horn)\nflat_base(body, 1)');
+    expect(h).toContain('body went into k on line 2');
   });
 });

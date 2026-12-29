@@ -1,6 +1,6 @@
 // R176: how a night of tests is shared out. The Model test's window (default 05:00–09:00) has two parts:
-//   1. the Model test: every model that is new, changed or only has an old score, the fastest first (R305), for as long
-//      as its part lasts (no fixed number a night any more). One slow model gets a turn, not the whole night;
+//   1. the Model test: only models without a result, or with kinds of test never done for them (R306), the fastest
+//      first (R305), for as long as its part lasts. One model gets at most an hour a night, then its owner is asked;
 //   2. the agent test at the end: the time its last run took plus 20% (75 minutes when that is not known yet).
 // The agent test runs every night: when the Model test's part is over it starts, whatever the Model test did.
 // A model too big for the Model test's part is tested over more than one night: every finished item is kept, the
@@ -81,11 +81,12 @@ export function nightsFor(estimates: number[], partMs: number): number | null {
 /** R305: one model may hold the night this long while others wait; then it goes to the back (its items are kept). */
 export const turnMs = (partMs: number) => Math.max(20 * 60_000, partMs / 6);
 
-/** The order of the nightly list (R305): the fastest first, so a night always finishes something. The same time: new or
- *  changed models before those with an old score, then the smallest. */
-export function nightOrder(o: { fresh: string[]; old: string[]; time: (m: string) => number; size: (m: string) => number }): string[] {
-  const isNew = new Set(o.fresh);
+/** R306: the most time one model gets in a night, all its turns together. */
+export const nightModelMs = (partMs: number) => Math.min(60 * 60_000, partMs);
+
+/** The order of the nightly list (R305): the fastest first, so a night always finishes something; then the smallest. */
+export function nightOrder(o: { models: string[]; time: (m: string) => number; size: (m: string) => number }): string[] {
   // Infinity - Infinity is NaN: two unknown sizes are the same.
   const by = (x: number, y: number) => (x === y ? 0 : x - y);
-  return [...new Set([...o.fresh, ...o.old])].sort((a, b) => by(o.time(a), o.time(b)) || Number(isNew.has(b)) - Number(isNew.has(a)) || by(o.size(a), o.size(b)));
+  return [...o.models].sort((a, b) => by(o.time(a), o.time(b)) || by(o.size(a), o.size(b)));
 }

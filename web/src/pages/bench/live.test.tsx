@@ -2,7 +2,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { doingText, livePct, LiveView } from './LiveActivity';
-import type { LiveLane, LiveState } from './types';
+import { NightPanel } from './NightPanel';
+import type { LiveLane, LiveState, Night } from './types';
 
 const noop = () => {};
 const lane: LiveLane = { lane: 0, model: 'ollama/big:30b', sizeBytes: 18e9, card: 'RTX 3090', doing: 'writing', doingMs: 12_000, question: { bench: 'code', level: 'hard', asked: 'write a parser', nr: 14, of: 31, ms: 130_000 }, limitMs: 300_000, tokens: 420, tps: 21.5, tail: 'const a = 1;\nreturn a;', quietMs: 300 };
@@ -27,4 +28,14 @@ describe('live activity', () => {
     expect(html({ ...s, lanes: [{ ...lane, quietMs: 75_000 }] })).toContain('No sign of life for 75 s');
     expect(html({ ...s, lanes: [{ ...lane, doing: 'waiting', quietMs: 75_000 }] })).not.toContain('No sign of life');
   });
+});
+
+describe('the questions of the night', () => {
+  const n: Night = { known: true, left: 0, nightsLeft: 0, newer: [{ model: 'ollama/old:7b', why: 'its result is from the old test' }], ask: [{ model: 'ollama/bad:7b', why: 'it failed: runner crashed' }], off: ['ollama/never:7b'], tonight: { from: '05:00', to: '09:00', open: false, testsEndText: '07:54', agentMin: 66, modelMin: 60, benchOn: true, agentOn: true } };
+  const panel = (isAdmin: boolean) => renderToStaticMarkup(<NightPanel n={n} isAdmin={isAdmin} busy={false} onAnswer={noop} onTest={noop} />);
+  it('asks with a reason and three answers, has a switch per model that is off, and a button for a newer test', () => {
+    const out = panel(true);
+    for (const t of ['it failed: runner crashed. Test again?', '>Yes<', '>No<', 'Never at night', 'Test never:7b at night again', 'Newer test available for 1 model', 'Test again…']) expect(out).toContain(t);
+  });
+  it('only an admin answers', () => expect(panel(false)).not.toContain('>Yes<'));
 });

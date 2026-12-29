@@ -292,7 +292,7 @@ describe('R151 timed runs', () => {
 
 describe('R151 nightly', () => {
   it('is always timed and does not run past the end; a person’s run is never blocked by it', async () => {
-    cur = local(22, 3);
+    cur = local(22, 6, 10); // the end of the night comes before its hour is used up
     const m = await boot();
     m.resetNightlyBench();
     const deps = {

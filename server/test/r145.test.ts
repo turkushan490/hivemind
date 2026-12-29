@@ -6,7 +6,7 @@ import { bankItems, NotRun, runJs, type Ask, type BenchItem } from '../src/agent
 import { answerLine, ctxText, cutOff, runLadder } from '../src/agent/benchCtx.js';
 import { failedEasy, itemsFor, runModel } from '../src/agent/benchRun.js';
 import { benchPct, CAP_NO_HARD, hardPct, rate, trusted, wilson } from '../src/agent/benchScore.js';
-import { classicItems, ctxFits, notRunWhy, oldToRetest, ranOnFrom, rateResult, scoresOf, untested, type BenchResult, type Benchmark } from '../src/agent/modelBench.js';
+import { classicItems, ctxFits, newerTest, nightTodo, notRunWhy, ranOnFrom, rateResult, scoresOf, type BenchResult, type Benchmark } from '../src/agent/modelBench.js';
 import { swapCandidates } from '../src/agent/chatAgentDeps.js';
 
 const GB = 1e9;
@@ -235,11 +235,10 @@ describe('R145: old results are shown but never trusted', () => {
     expect(swapCandidates([SMALL], betterHard, 'chat', BIG, sizes).map((c) => c.id)).toEqual([SMALL]);
   });
 
-  it('the nightly run retests old results smallest first (R176: all of them, the window decides how many); new and changed models first', () => {
+  it('R306: the night tests the new model only; those with an old result say a newer test is there', () => {
     const stamps = { 'o/new': '9|x', 'o/a': `${30 * GB}|t`, 'o/b': `${5 * GB}|t`, 'o/c': `${2 * GB}|t`, 'o/d': `${9 * GB}|t`, 'o/e': `${12 * GB}|t` };
     const results = ['o/a', 'o/b', 'o/c', 'o/d', 'o/e'].map((m) => old(m, 80, stamps[m as keyof typeof stamps]));
-    expect(untested(stamps, results)).toEqual(['o/new']);
-    expect(oldToRetest(stamps, results)).toEqual(['o/c', 'o/b', 'o/d', 'o/e', 'o/a']);
-    expect(oldToRetest(stamps, results, 2)).toEqual(['o/c', 'o/b']);
+    expect(nightTodo(stamps, results, () => 1, () => 1)).toEqual({ models: ['o/new'], kinds: {} });
+    expect(newerTest(stamps, results).map((x) => x.model)).toEqual(['o/a', 'o/b', 'o/c', 'o/d', 'o/e']);
   });
 });

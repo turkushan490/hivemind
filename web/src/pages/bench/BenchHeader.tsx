@@ -121,7 +121,8 @@ export function BenchHeader(p: {
                 <label className="flex items-start gap-2 rounded px-3 py-2 text-sm hover:bg-[#21262d]" title="Starts by itself in the test times, when no chat or picture job runs">
                   <input type="checkbox" className="mt-1" checked={st?.nightlyOn !== false} onChange={(e) => p.onNightly(e.target.checked)} />
                   <span>
-                    🌙 Test new, changed and old-score models by itself every night
+                    🌙 Test new models by itself every night
+                    <span className="block text-xs text-slate-400">Only what was never tested. A newer test or app version is no reason.</span>
                     {st?.nightly && (
                       <span className="block text-xs text-slate-400">
                         Last run ({dateText(st.nightly.at)}): {st.nightly.tested.length} model{st.nightly.tested.length === 1 ? '' : 's'} tested.

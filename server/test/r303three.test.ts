@@ -8,7 +8,7 @@ import { Canvas } from '../src/agent/benchPictures.js';
 import { decodePng } from '../src/agent/pictureDetails.js';
 import { NotRun, type BenchItem } from '../src/agent/benchItems.js';
 import { runModel } from '../src/agent/benchRun.js';
-import { benchmarksFor, missing3d, type BenchResult } from '../src/agent/modelBench.js';
+import { benchmarksFor, nightKinds, type BenchResult } from '../src/agent/modelBench.js';
 import { MODEL_3D } from '../src/agent/chatModelSettings.js';
 import { blenderAvailable } from '../src/services/blender.js';
 
@@ -131,10 +131,10 @@ describe('R303: the 3D tests in a run', () => {
   });
   const res = (model: string, scores: object, x: object = {}) => ({ model, at: '2026-12-27T01:00:00Z', v: 2, scores, ...x }) as BenchResult;
   const s = (pct: number, n = 3) => ({ pct, ms: 1, note: '', sample: '', cases: Array.from({ length: n }, () => ({ name: 'q', ok: true, why: '' })) });
-  it('a quiet night asks tested models only the 3D part they miss, and nothing without Blender', () => {
+  it('the night asks a tested model only the 3D part it misses, and not without Blender', () => {
     const l = [res('o/a', { code: s(80) }), res('o/b', { code: s(80), build3d: s(50) }), res('o/c', {}, { v: 1 })];
-    expect(missing3d({ 'o/a': 'x', 'o/b': 'x', 'o/c': 'x' }, l, true)).toEqual(['o/a']);
-    expect(missing3d({ 'o/a': 'x' }, l, false)).toEqual([]);
+    const in3d = (i: number, blender: boolean) => (nightKinds(l[i].model, l[i], blender) as string[]).filter((b) => b.endsWith('3d'));
+    expect([in3d(0, true), in3d(1, true), in3d(2, true), in3d(0, false)]).toEqual([['build3d'], [], [], []]);
   });
   it('the best for 3D work: open ones; qwen3.6 may build but not look', () => {
     const q = (pct: number): BenchResult['scores'][string & keyof BenchResult['scores']] => ({ pct, ms: 1, note: '', sample: '', cases: Array.from({ length: 5 }, () => ({ name: 'q', ok: pct === 100, why: '', points: pct, max: 100 })) });

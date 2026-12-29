@@ -6,6 +6,7 @@ import { getSetting, setSetting } from '../db/index.js';
 import { requireAdmin, requireUser } from './auth.js';
 import { benchGpus, benchLive, benchWindowInfo, continueBench, forgetBenchModel, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, setNightlyBig, nightlyBigOn, skipBenchModel, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { nightReport } from '../agent/nightReport.js';
+import { answerNight, NIGHT_ANSWERS, type NightAnswer } from '../agent/nightMarks.js';
 import { agentEvalModels, getAgentEval, nextModel, pauseAgentEval, refreshAgentModels, setAgentEval, startAgentEval, stopAgentEval } from '../agent/agentEval.js';
 import { agentBestOn, setAgentBest } from '../agent/agentScores.js';
 import { agentCandidates } from '../agent/chatAgentDeps.js';
@@ -87,6 +88,13 @@ export function modelBenchRoutes(app: FastifyInstance) {
   });
   // R176: last night, what is left to test, and tonight's times (counts only).
   app.get('/api/models/bench/night', { preHandler: requireUser }, async () => nightReport());
+  // R306: "X failed. Test again?" (yes / no / never), and the switch per model (on / off).
+  app.put('/api/models/bench/night/model', { preHandler: requireAdmin }, async (req, reply) => {
+    const b = (req.body ?? {}) as { model?: unknown; answer?: unknown };
+    if (typeof b.model !== 'string' || !b.model || !NIGHT_ANSWERS.includes(b.answer as NightAnswer)) return reply.code(400).send({ error: `Send {model, answer: ${NIGHT_ANSWERS.join(' | ')}}` });
+    answerNight(b.model, b.answer as NightAnswer);
+    return nightReport();
+  });
   // R151: the times the Model test may run ({from, to} as "HH:MM", server-local); a waiting run follows them at once.
   app.put('/api/models/bench/window', { preHandler: requireUser }, async (req, reply) => {
     try {

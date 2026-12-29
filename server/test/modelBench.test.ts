@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avg, extractCode, judgeDecisions, judgeInstructions, judgePlan, longContext, nightlyBenchTick, planSteps, resetNightlyBench, runCodeTests, summarize, toolWhy, TOOL_TASKS, untested, type BenchResult, thinkRetryNeeded, levelAfter } from '../src/agent/modelBench.js';
+import { avg, extractCode, judgeDecisions, judgeInstructions, judgePlan, longContext, nightlyBenchTick, planSteps, resetNightlyBench, runCodeTests, summarize, toolWhy, TOOL_TASKS, newerTest, nightKinds, type BenchResult, thinkRetryNeeded, levelAfter } from '../src/agent/modelBench.js';
 
 describe('Model test', () => {
   it('R94: the overall score counts every text benchmark, so a vision-only model is not 100%', () => {
@@ -84,10 +84,12 @@ describe('Model test', () => {
     expect(summarize({ tool: 'text', tps: 5, loadMs: null, scores: { tools: { pct: 20, ms: 1, note: '', sample: '' } } }).weaknesses).toEqual(expect.arrayContaining(['prints tool calls as text instead of calling them', 'slow (5 tok/s)']));
   });
 
-  it('R84: the nightly run tests only new or changed models, once a night, never while busy', async () => {
+  it('R84: the nightly run tests only what is new (R306: a changed model waits for a person), once a night, never while busy', async () => {
     const full = (model: string, stamp: string): BenchResult => ({ model, at: '2026-12-01', difficulty: 'normal', loadMs: null, firstMs: 1, tps: 10, totalMs: 1, pct: 80, stamp, scores: Object.fromEntries(['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax', 'privacy'].map((b) => [b, { pct: 80, ms: 1, note: '', sample: '' }])) });
     const results = [full('o/same', 's1'), full('o/changed', 'old')];
-    expect(untested({ 'o/same': 's1', 'o/changed': 'new', 'o/new': 'x' }, results)).toEqual(['o/changed', 'o/new']);
+    expect(newerTest({ 'o/same': 's1', 'o/changed': 'new', 'o/new': 'x' }, results.map((r) => ({ ...r, v: 2 as const }))).map((x) => x.model)).toEqual(['o/changed']);
+    expect(nightKinds('o/new', undefined, false)).toBe('all');
+    expect(nightKinds('o/same', results[0], false)).toEqual([]);
     const started: string[][] = [];
     let busy = true;
     let open = true;

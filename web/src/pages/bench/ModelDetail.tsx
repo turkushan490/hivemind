@@ -7,7 +7,7 @@ import { benchCount, benchLabel, benchPct, countsOf, fmtTokens, gbText, goodBad,
 import { LEVELS, LEVEL_NAME, type Bench, type Case, type Res } from './types';
 import { Counts, dateText, Pct, Sure } from './ui';
 
-export function ModelDetail(p: { row: ModelRow; rows: ModelRow[]; busy: boolean; onClose: () => void; onTestAgain: (model: string, gpu?: string) => void; onCompare: (keys: string[]) => void }) {
+export function ModelDetail(p: { /** Why a newer test is available. */ newer?: string; /** The switch of the night test for this model (admins). */ night?: { on: boolean; set: (on: boolean) => void }; row: ModelRow; rows: ModelRow[]; busy: boolean; onClose: () => void; onTestAgain: (model: string, gpu?: string) => void; onCompare: (keys: string[]) => void }) {
   const { row } = p;
   const [pick, setPick] = useState(0);
   const [onlyFailed, setOnlyFailed] = useState(false);
@@ -56,6 +56,21 @@ export function ModelDetail(p: { row: ModelRow; rows: ModelRow[]; busy: boolean;
                 ))}
               </div>
             </div>
+          )}
+
+          {p.newer && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-sky-800/60 bg-sky-500/5 p-2 text-xs text-sky-200">
+              <span className="min-w-0 flex-1">Newer test available: {p.newer}.</span>
+              <button className="btn py-0.5" disabled={p.busy} onClick={() => p.onTestAgain(row.model, r.gpu)}>
+                Test again
+              </button>
+            </div>
+          )}
+          {p.night && (
+            <label className="flex items-center gap-2 text-xs text-slate-300">
+              <input type="checkbox" checked={p.night.on} onChange={(e) => p.night!.set(e.target.checked)} />
+              🌙 The night test may test this model
+            </label>
           )}
 
           {/* The verdict */}

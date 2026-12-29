@@ -59,6 +59,7 @@ async function boot(state?: unknown, times: unknown = { from: '05:00', to: '09:0
   const { db, setSetting } = await import('../src/db/index.js');
   db.prepare("INSERT OR IGNORE INTO users (id, username, pw_hash, role) VALUES ('u176', 'bench176', 'x', 'admin')").run();
   setSetting('models.bench', state === undefined ? '' : JSON.stringify(state));
+  setSetting('models.bench.nightMarks', '');
   setSetting('models.bench.window', times === null ? '' : JSON.stringify(times));
   const m = await import('../src/agent/modelBench.js');
   Object.assign(m.benchTiming, { tickMs: 10 });
@@ -115,9 +116,9 @@ describe('R176 the plan of a night', () => {
     expect(nightsFor([250], 100)).toBe(3);
     expect(nightsFor([10], 0)).toBeNull();
   });
-  it('the fastest first (R305), new before old, then the smallest', () => {
+  it('the fastest first (R305), then the smallest', () => {
     const size = (m: string) => ({ a: 3, b: 2, c: 1, d: 9 })[m] ?? 0;
-    expect(nightOrder({ fresh: ['a', 'b'], old: ['d', 'c'], time: (m) => (m === 'd' ? 1 : 5), size })).toEqual(['d', 'b', 'a', 'c']);
+    expect(nightOrder({ models: ['a', 'b', 'd', 'c'], time: (m) => (m === 'd' ? 1 : 5), size })).toEqual(['d', 'c', 'b', 'a']);
   });
 });
 
@@ -163,12 +164,12 @@ describe('R176 whole nights', () => {
     expect(casesOf(two.m, A)).toHaveLength(N);
   });
 
-  it('one slow model does not hold up the night: it gives its turn away, goes on at the end, and is not first next time (R305)', async () => {
+  it('one slow model does not hold up the night: it gives its turn away, goes on at the end (R305), and after its hour the owner is asked (R306)', async () => {
     cur = local(22, 5);
     const { m, tick } = await night();
-    // Alpha comes first (nothing is known yet) and takes 15 minutes a question; beta is quick.
+    // Alpha comes first (nothing is known yet) and takes 21 minutes a question; beta is quick.
     hooks.onCall = (model) => {
-      if (model === A) cur = new Date(cur.getTime() + 15 * MIN);
+      if (model === A) cur = new Date(cur.getTime() + 21 * MIN);
     };
     expect(await tick()).toEqual([A, B]);
     await idle(m);
@@ -177,6 +178,10 @@ describe('R176 whole nights', () => {
     expect(firstB).toBeLessThan(6);
     expect(hooks.calls.slice(firstB, firstB + N)).toEqual(Array(N).fill(B)); // beta all of it, then alpha again
     expect(hooks.calls.at(-1)).toBe(A);
+    const { nightMarks } = await import('../src/agent/nightMarks.js');
+    expect(nightMarks()[A].ask?.why).toBe('it was not finished in its 60 minutes');
+    expect(hooks.calls.filter((c) => c === A).length).toBeLessThan(7);
+    expect(m.getBench().results.map((r) => r.model)).toEqual([B]);
     expect(m.getBench().nightly?.tested[0]).toBe(B);
     // What alpha spent already counts: with something new to test it is last.
     const time = m.nightTime([], () => 1, { [`normal|${A}`]: { x: { name: 'x', ok: true, why: '', ms: 99 * MIN } } });

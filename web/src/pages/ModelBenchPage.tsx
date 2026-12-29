@@ -14,6 +14,7 @@ import { Compare, ComparePicker } from './bench/Compare';
 import { ExportPanel } from './bench/ExportPanel';
 import { ModelDetail } from './bench/ModelDetail';
 import { ModelList } from './bench/ModelList';
+import { answerNight, NightPanel, type NightAnswer } from './bench/NightPanel';
 import { PoorModels } from './bench/PoorModels';
 import { PrivacyPanel } from './bench/PrivacyPanel';
 import { TestDialog } from './bench/TestDialog';
@@ -120,6 +121,8 @@ function ModelsTest({ active, isAdmin }: { active: boolean; isAdmin: boolean }) 
       .then((r) => setState((x) => (x ? { ...x, ...r } : x)))
       .catch(() => {});
 
+  const answer = (model: string, a: NightAnswer) => void answerNight(model, a).then(setNight).catch(() => {});
+
   const all = useMemo(() => groupRows(st?.results ?? []), [st?.results]);
   const agents = useMemo(() => st?.agent ?? {}, [st?.agent]);
   const rows = useMemo(() => sortList(withAgents(filterRows(all, filter), agents), sort, view, agents), [all, filter, sort, view, agents]);
@@ -175,6 +178,7 @@ function ModelsTest({ active, isAdmin }: { active: boolean; isAdmin: boolean }) 
         onNightlyBig={(big) => nightly({ big })}
         onTimes={(f, t) => void saveTimes(f, t)}
       />
+      {night && <NightPanel n={night} isAdmin={isAdmin} busy={busy || running} onAnswer={answer} onTest={(only) => setTesting({ only })} />}
       {st?.status === 'paused' && st.pausedBy === 'window' && (
         <WaitingNote st={st} busy={busy} onNow={() => void post('continue', { now: true })} />
       )}
@@ -223,7 +227,7 @@ function ModelsTest({ active, isAdmin }: { active: boolean; isAdmin: boolean }) 
         </div>
       )}
 
-      {openRow && <ModelDetail row={openRow} rows={byName} busy={busy || running} onClose={close} onTestAgain={(model, gpu) => {
+      {openRow && <ModelDetail newer={night?.newer.find((x) => x.model === openRow.model)?.why} night={night && isAdmin ? { on: !night.off.includes(openRow.model), set: (on) => answer(openRow.model, on ? 'on' : 'off') } : undefined} row={openRow} rows={byName} busy={busy || running} onClose={close} onTestAgain={(model, gpu) => {
             close();
             setTesting({ only: [model], gpu });
           }} onCompare={compare} />}

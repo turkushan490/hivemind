@@ -12,7 +12,7 @@ import { build3dItems, placeLines, TASKS3D } from '../src/agent/bench3dBuild.js'
 import { readStl } from '../src/agent/bench3dMeasure.js';
 import { NotRun, type BenchItem } from '../src/agent/benchItems.js';
 import { doneOf, isComplete } from '../src/agent/benchScore.js';
-import { benchmarksFor, missing3d, scoresOf, type BenchCase, type BenchResult } from '../src/agent/modelBench.js';
+import { benchmarksFor, newerTest, scoresOf, type BenchCase, type BenchResult } from '../src/agent/modelBench.js';
 import { runBlender } from '../src/services/blender.js';
 
 const python = ['python3', 'python'].find((p) => spawnSync(p, ['-c', 'import numpy']).status === 0);
@@ -81,9 +81,9 @@ describe('R301 G1: a half test shows as half', () => {
     const list = candidatesOf('build3d', 'hard', [res('o/half-uncensored', half), res('o/whole-uncensored', whole)]);
     expect(pickWork('build3d', 'hard', list)?.id).toBe('o/whole-uncensored');
   });
-  it('an old result that was cut short is tested once more, a new one not every night', () => {
+  it('an old result that was cut short says a newer test is there, a new one does not', () => {
     const old = { ...half.build3d!, done: undefined, asked: undefined };
-    const at = (s: object) => missing3d({ 'o/a:9b': '1|x' }, [res('o/a:9b', { build3d: s as never })], true);
+    const at = (s: object) => newerTest({ 'o/a:9b': '1|x' }, [res('o/a:9b', { build3d: s as never })]).map((x) => x.model);
     expect(at(old)).toEqual(['o/a:9b']);
     expect(at(half.build3d!)).toEqual([]);
   });

@@ -176,12 +176,18 @@ export interface LiveState {
 /** R176: GET /api/models/bench/night: last night, what is left, tonight's times. */
 export interface Night {
   known: boolean;
-  bench?: { tested: number };
+  bench?: { tested: number; nothing?: true };
   agent?: { total: number; done: number; passed: number; finished: boolean; error?: string };
-  oldLeft: number;
-  freshLeft: number;
+  /** Models without a result, or with kinds of test never done. */
+  left: number;
+  /** Tested models a newer test is there for: only by hand. */
+  newer: { model: string; why: string }[];
+  /** Failed or not finished in a night: test again? */
+  ask: { model: string; why: string }[];
+  /** Off for the night. */
+  off: string[];
   nightsLeft: number | null;
-  tonight: { from: string; to: string; open: boolean; testsEndText: string; agentMin: number; benchOn: boolean; agentOn: boolean };
+  tonight: { from: string; to: string; open: boolean; testsEndText: string; agentMin: number; modelMin: number; benchOn: boolean; agentOn: boolean };
 }
 export interface TestTimes {
   from: string;

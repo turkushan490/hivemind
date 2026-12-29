@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
 import { useStored } from '../stored';
+import { NightQuestionsHere } from './bench/NightPanel';
 import { groupRows, isNotice, rowIds, type LevelFilter, type ProblemRow } from './problemGroups';
 
 const SOURCE: Record<Problem['source'], { label: string; cls: string }> = {
@@ -28,7 +29,7 @@ const LevelChip = ({ p }: { p: Problem }) =>
   isNotice(p) ? <span className="rounded border border-amber-700/60 px-1.5 text-xs text-amber-300">Notice</span> : <span className="rounded border border-red-700/70 px-1.5 text-xs text-red-300">Problem</span>;
 const cardCls = (p: Problem, quiet: boolean) => (isNotice(p) ? 'border-amber-900/40 bg-amber-950/10' : p.seen || quiet ? 'border-red-900/50' : 'border-red-800 bg-red-950/20');
 
-export function Problems({ onSeen, active }: { onSeen: () => void; active: boolean }) {
+export function Problems({ onSeen, active, isAdmin = false }: { onSeen: () => void; active: boolean; isAdmin?: boolean }) {
   const [list, setList] = useState<Problem[]>([]);
   const [archived, setArchived] = useState(false);
   const [hideRestarts, setHideRestarts] = useStored<boolean>('problems.hideRestarts', false);
@@ -156,6 +157,7 @@ export function Problems({ onSeen, active }: { onSeen: () => void; active: boole
         <h2 className="font-semibold">Problems</h2>
         <span className="text-sm text-slate-400">Red: something failed (counts for the badge). Orange: a notice about normal work. Newest first, kept after restarts.</span>
       </div>
+      <NightQuestionsHere active={active} isAdmin={isAdmin} />
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <div className="flex overflow-hidden rounded-md border border-[#30363d] text-xs" role="group" aria-label="Which problems">
           {([false, true] as const).map((v) => (

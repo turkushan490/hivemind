@@ -480,7 +480,7 @@ export function App() {
         )}
         {opened.has('problems') && (
           <div className="hm-pane" hidden={tab !== 'problems'}>
-            <Problems active={tab === 'problems'} onSeen={() => setUnseen(0)} />
+            <Problems isAdmin={me.role === 'admin'} active={tab === 'problems'} onSeen={() => setUnseen(0)} />
           </div>
         )}
       </div>

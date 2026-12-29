@@ -121,6 +121,8 @@ Blender is part of the Docker image, there is nothing to set up. The AI writes a
 - **Downloads:** GLB, STL (in millimetres), the Blender file and the script; 3MF and OBJ when you ask. STEP only for models of plain blocks.
 - **Part changes:** the AI can send only the part that changes (for example just the arm), so the rest of the model stays exactly as it was.
 - **Changes:** *"make the handle 5 mm longer"* makes a new version. A model that came from a picture can be changed here too: *"put a 4 mm hole in it"*, *"put it on a round stand"*.
+- **A first shape from a picture (optional):** Settings → Chat → **First 3D shape from a picture** installs the Python parts of [Code-Any-Shape 4B](https://github.com/dyfcalid/code-any-shape) (Apache 2.0; the model file itself must be in `/data/models3d/code-any-shape-4b`). For a hard shape the AI can then let it write a rough start from one picture or from a 3D file you sent, and go on from that in Blender. It needs 11.5 GB free on one graphics card: models nobody uses are taken off it first, and without room the AI builds without it.
+- **Craft:** the AI starts with a few short rules about proportions, order of work and comparing. They are our own words, written after reading [blender-skills](https://github.com/arjun988/blender-skills) and [cc-blender-skill](https://github.com/RobLe3/cc-blender-skill) (both MIT).
 - **Safe:** a script can only build shapes: no files, no network and no system commands, with a time limit.
 
 ### From a picture

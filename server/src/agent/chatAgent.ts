@@ -70,6 +70,7 @@ import { keptBlock, keptFacts } from './keptFacts.js';
 import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
 import { HOLD_GUIDE } from './blocks3d.js';
+import { craftNote } from './craft3d.js';
 import { draft3dTool } from './draft3dTool.js';
 import { cardEvent, open3dFile, open3dTool, openedBefore, openedStl, type Opened3d } from './open3dTool.js';
 import { findTool } from './toolBox.js';
@@ -6468,6 +6469,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           wishNote(wishGuard.wishes) +
           exactPrompts(text, chatPictures, (lastAssistant as { events?: ChatEvent[] } | undefined)?.events) +
           note3d +
+          (with3d && blenderAvailable() ? craftNote() : '') +
           (with3d ? lessonsNote(pickLessons(known3d, workText)) : '') +
           (withMesh3d ? mesh3dNote(chat.id) : '') +
           (with3d ? referencesNote(shownRefs, tickedRefs, withMesh3d) : '') +

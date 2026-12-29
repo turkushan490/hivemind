@@ -170,3 +170,11 @@ describe('R301 D2: from picture to a first version', () => {
     expect((await make(real, () => undefined).run({ name: 'g' }, signal)).failed).toBe(true);
   });
 });
+
+describe('R301 E: the craft lessons', () => {
+  it('are short enough for a small model and name no real character or tool that is not ours', async () => {
+    const { craftNote, CRAFT_3D } = await import('../src/agent/craft3d.js');
+    expect(craftNote().length).toBeLessThan(2600);
+    expect(CRAFT_3D.join(' ')).not.toMatch(/\bMCP\b|bpy\.|modifier stack/i);
+  });
+});

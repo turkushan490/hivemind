@@ -136,6 +136,19 @@ describe('talk that becomes work', () => {
     expect(r.rows.map((m) => [m.role, m.character])).toEqual([['user', undefined], ['assistant', 'jev'], ['assistant', 'ultron']]);
     expect(r.all).not.toMatch(/\[\[[A-Z]/);
   });
+  it('R304: a number nobody gave is not said: the same character works it out as an agent, with the calculator', async () => {
+    talk = 'Goede vraag. Eén anderhalf uur is negen minuten.';
+    agentSays = () => 'Anderhalf uur is 90 minuten.';
+    const r = await say(chatOf('jev'), 'Hoeveel minuten zitten er in anderhalf uur?', { mode: 'auto' });
+    expect(r.all).not.toContain('negen');
+    expect(r.rows.at(-1)).toMatchObject({ character: 'jev', meta: { mode: 'agent' } });
+    expect(r.rows.at(-1)!.text).toContain('90 minuten');
+    expect(seen.some((s) => s.who === 'agent' && s.req.tools?.some((t) => t.function.name === 'calculate'))).toBe(true);
+    seen = [];
+    talk = 'Fine. You said 5 cats.';
+    const t = await say(chatOf('jev'), 'I have 5 cats, how are you?', { mode: 'auto' });
+    expect(t.rows.at(-1)).toMatchObject({ text: 'Fine. You said 5 cats.', meta: { mode: 'talk' } });
+  });
   it('context is for this turn only: seen by talk and agent, never stored or sent back', async () => {
     const c = chatOf('vision');
     for (const mode of ['talk', 'agent'] as const) {

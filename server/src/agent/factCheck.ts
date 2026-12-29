@@ -277,6 +277,22 @@ export function readFactList(raw: string, question: string): AskedFact[] {
   });
 }
 
+/** R304: the answer holds a result of the calculator, and no number or name that is not in the question or its results: nothing in it is from memory. */
+export function allWorkedOut(answer: string, question: string, sums: string): boolean {
+  if (!sums.trim()) return false;
+  const given = allNumbers(`${question}\n${sums}`);
+  const results = sums.split('\n').flatMap((l) => numbersOf(l.split(/ = |: | is /).at(-1) ?? l));
+  const said = allNumbers(answer);
+  const known = new Set(tokens(`${question} ${sums}`));
+  return said.some((n) => results.some((r) => sameNumber(n, r))) && said.every((n) => given.some((g) => sameNumber(n, g))) && namesOf(answer, () => true).flat().every((w) => hasName(w, known));
+}
+
+/** R304: numbers in a spoken answer that nobody gave: worked out in its head, or from memory ("one" is mostly just a word). */
+export const ownNumbers = (answer: string, given: string): string[] => {
+  const known = allNumbers(given);
+  return allNumbers(answer).filter((n) => n.s !== '1' && !known.some((g) => sameNumber(n, g))).map((n) => n.s);
+};
+
 /** What the calculator says about a fact: true = it gave this, false = it gave something else, undefined = not its work. */
 export function sumSays(f: AskedFact, sums: string, pages = ''): boolean | undefined {
   const said = numbersOf(f.fact);

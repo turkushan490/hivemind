@@ -129,6 +129,9 @@ export function RobotsPanel({ active }: { active: boolean }) {
               {r.lastEvent?.type === 'reinstalled' && (
                 <span className="text-xs text-emerald-400">reinstalled {r.lastEvent.version} · {ago(r.lastEvent.at)}</span>
               )}
+              {r.lastEvent?.type === 'rebooted' && (
+                <span className="text-xs text-amber-300">restarted ({r.lastEvent.error}) · {ago(r.lastEvent.at)}</span>
+              )}
               {r.lastEvent?.type === 'reinstall_failed' && (
                 <span className="text-xs text-red-400" title={r.lastEvent.error}>reinstall of {r.lastEvent.version} failed</span>
               )}

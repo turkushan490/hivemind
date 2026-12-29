@@ -470,7 +470,6 @@ def curve_points(pts, radii, steps):
     return out + [pts[-1]], rs + [radii[-1]]
 
 
-@no_on('limb("name", [p - (0, 0, 2), p + (0, 0, 12)], [4, 1], "white")')
 def points_along(line, n, by_count=False):
     """n points evenly along a line of points (by_count: every piece of the line counts the same, whatever its length)."""
     steps = [1.0 if by_count else (b - a).length for a, b in zip(line, line[1:])]
@@ -485,6 +484,7 @@ def points_along(line, n, by_count=False):
     return out
 
 
+@no_on('limb("name", [p - (0, 0, 2), p + (0, 0, 12)], [4, 1], "white")')
 def limb(name, points, *rest, radii=None, color=None, round_ends=True, segments=28, flat=1.0, both=False, face=None, fine=10):
     # Points written without the outer brackets, limb("leg", (x,y,z), (x,y,z), [6, 4]), mean the same.
     rest = list(rest)

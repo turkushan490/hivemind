@@ -70,12 +70,13 @@ function Mix({ row, view, agents }: { row: ModelRow; view: BenchView; agents: Ag
   const m = mixOf(row, view.cols, view.level, agents);
   return (
     <>
-      <Pct v={m.pct} old={row.old} />
+      <Pct v={m.pct} old={row.old || m.half > 0} />
       {m.pct !== null && m.ran < m.of && (
         <span className="ml-1 whitespace-nowrap text-[10px] font-normal text-slate-500">
           {m.ran} of {m.of} tested
         </span>
       )}
+      {m.half > 0 && <span className="ml-1 whitespace-nowrap text-[10px] font-normal text-amber-300">not all done</span>}
     </>
   );
 }

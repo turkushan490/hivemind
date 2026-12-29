@@ -436,7 +436,7 @@ export type ChatEvent = (
   /** A job the agent started that runs next to it (pictures in ComfyUI), and how it goes. */
   | { type: 'job'; id: string; name: string; status: 'running' | 'done' | 'error'; detail?: string }
   /** The watchdog saw something wrong (stuck, looping, memory full) and what it did about it. */
-  | { type: 'watch'; level: 'info' | 'warn'; note: string }
+  | { type: 'watch'; level: 'info' | 'warn'; note: string; /** R301 F: which model does which work and why: shown openly, not in the folded list. */ pick?: true }
   /** R82: the supervisor's verdict before the turn ends ("✓ done (4/4 pictures)" / "missing … → asked the agent …"). */
   | { type: 'supervisor'; ok: boolean; note: string; model?: string; ms?: number }
   /** A short line the agent tells the user while it works: its plan before building, and progress as parts start/finish. */

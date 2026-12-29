@@ -95,10 +95,10 @@ export const halfOf = (row: ModelRow, key: BenchColumn, level: BenchColumnLevel)
 };
 
 /** "Score of these columns": the average of the score columns that are on, over what was tested. */
-export function mixOf(row: ModelRow, cols: BenchColumn[], level: BenchColumnLevel, agents?: Agents): { pct: number | null; ran: number; of: number } {
+export function mixOf(row: ModelRow, cols: BenchColumn[], level: BenchColumnLevel, agents?: Agents): { pct: number | null; ran: number; of: number; half: number } {
   const on = cols.filter((c) => INFO[c].score);
   const got = on.map((c) => pctOfColumn(row, c, level, agents)).filter((p): p is number => p !== null);
-  return { pct: mean(got), ran: got.length, of: on.length };
+  return { pct: mean(got), ran: got.length, of: on.length, half: on.filter((c) => c !== 'score' && halfOf(row, c, level)).length };
 }
 /** With one score column it would only repeat that column. */
 export const hasMix = (cols: BenchColumn[]) => cols.filter((c) => INFO[c].score).length > 1;
@@ -116,8 +116,8 @@ export function sortValue(row: ModelRow, key: ListSort, view: BenchView, agents?
   if (key === 'name') return row.name.toLowerCase();
   if (key === 'mix') {
     const m = mixOf(row, view.cols, view.level, agents);
-    // Tested on half of these columns or fewer: below the models that were tested on more.
-    return m.pct === null ? null : m.pct + fresh + (m.ran * 2 > m.of ? 200 : 0);
+    // Tested on half of these columns or fewer: below the models that were tested on more. R301: with a half-done score in it, too.
+    return m.pct === null ? null : m.pct + fresh + (m.ran * 2 > m.of ? 200 : 0) + (m.half ? 0 : 400);
   }
   if (key === 'size') return row.size ?? null;
   if (key === 'speed') return row.main.tps;

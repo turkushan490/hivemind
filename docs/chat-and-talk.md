@@ -97,6 +97,18 @@ You don't have to say "workflow". When it pays off, the AI builds one and runs i
 
 The Model test, the agent test, Night work, the night memory runs, nightly training and uncensoring stop the moment a message comes in through a chat, HiveBot or the API: the question they were asking is cut off and their model leaves the graphics card. After five minutes without any message they go on where they were (a Night work canvas starts over). A test you start by hand is not cut off.
 
+## Which model does the work
+
+In **Auto** the chat uses the results of the **Model test** by itself. When a kind of work starts (3D building, 3D checking, coding, picture prompts, tools), it takes the best tested model for exactly that work, and one line under the model's name says which one and why: *"Qwen4 for this hard 3D model: 1 of 2 hard jobs right, 35 tokens/s"*.
+
+- **How hard is it?** The planning AI judges the task: easy, normal or hard. Only scores at that level count, not the total.
+- **Done counts.** A test with jobs that did not run ("4 of 6 done") counts as not known. If no model was tested at that level, the chat says so and keeps your present choice.
+- **Quality first, then speed.** Scores within 5 points or one job are equally good; then the one that is done first wins. A clearly better model wins although it is slower, unless it cannot finish in time; then the chat names it.
+- **It must fit:** installed, without content limits, on your graphics cards, and able to see when there are pictures.
+- **Your own choice stays:** a model you attach, a mode you choose, your 3D model and your picture checker in Settings. Switch it all off with **Model test → Agent → Use the best tested model for each kind of work**.
+- When the same part of a 3D model stays wrong, the next best builder takes over, and the chat says so.
+- Ask *"which model is good for this?"* and it looks it up. The Model test page shows the same choice under **What the chat picks**.
+
 ## 3D models
 
 There are two ways, and the AI picks one:

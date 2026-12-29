@@ -32,9 +32,9 @@ describe('columns of the Model test', () => {
   });
 
   it('scores only the columns that are on, and says how many were tested', () => {
-    expect(mixOf(a, ['code', 'tools', 'speed', 'score'], 'all')).toEqual({ pct: 75, ran: 2, of: 2 });
-    expect(mixOf(b, ['code', 'tools', 'agent'], 'all', agents)).toEqual({ pct: 48, ran: 3, of: 3 });
-    expect(mixOf(a, ['code', 'agent'], 'all', agents)).toEqual({ pct: 50, ran: 1, of: 2 });
+    expect(mixOf(a, ['code', 'tools', 'speed', 'score'], 'all')).toMatchObject({ pct: 75, ran: 2, of: 2 });
+    expect(mixOf(b, ['code', 'tools', 'agent'], 'all', agents)).toMatchObject({ pct: 48, ran: 3, of: 3 });
+    expect(mixOf(a, ['code', 'agent'], 'all', agents)).toMatchObject({ pct: 50, ran: 1, of: 2 });
   });
 
   it('sorts load time and tokens per second on their own, and half tested models below', () => {

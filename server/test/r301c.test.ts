@@ -185,41 +185,43 @@ describe('R301 C in the tool', () => {
   });
 });
 
+/** One message in a chat with a made-up model: the horn heights it builds, or what it says. */
+async function play(id: string, ask: string, heights: (number | string)[], history: ChatTurnMessage[] = [], more: Record<string, unknown> = {}, own: Partial<ChatModelSettings> = {}, sent?: { files?: { name: string; path: string }[]; images?: string[] }) {
+  const at = new Date().toISOString();
+  const chat = { id, title: 'Beast', lock: 'locked', preset: 'agent', attachments: [], artifacts: [], createdAt: at, updatedAt: at } as Chat;
+  if (!history.length) folder.saveInChatFolder('m1', chat, 'beast.stl', stl(beast(30)), { sub: 'files' });
+  const m3 = { easy: 'p/m', normal: 'p/m', hard: 'p/m' };
+  const eye = { locked: 'p/eye', unlocked: 'p/eye' };
+  const settings = { ...base, locked: m3, unlocked: m3, planner: { locked: 'p/plan', unlocked: 'p/plan' }, pictureReader: eye, pictureChecker: eye, model3d: {}, ...own } as ChatModelSettings;
+  let i = 0;
+  let n = history.some((m) => (m as { events?: ChatEvent[] }).events?.some((e) => e.type === 'model3d')) ? 1 : 0;
+  const told: string[] = [];
+  const builders: string[] = [];
+  const lookers: string[] = [];
+  let system = '';
+  const stream = async function* (_o: string, model: string, req: { tools?: { function: { name: string } }[]; messages: { content: unknown }[] }) {
+    const q = String(req.messages.at(-1)?.content);
+    if (model === 'p/plan') yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
+    else if (/eye/.test(model) && (lookers.push(model), true)) yield { type: 'token', text: 'yes' };
+    else if (req.tools?.some((t) => t.function.name === 'make_3d_model')) {
+      told.push(q);
+      builders.push(model);
+      system ||= req.messages.map((m) => String(m.content)).join('\n');
+      const s = heights[Math.min(i++, heights.length - 1)];
+      if (typeof s === 'string') yield { type: 'token', text: s };
+      else yield { type: 'tool_call', index: 0, id: `t${i}`, name: 'make_3d_model', arguments: JSON.stringify({ name: 'creature', ...(n++ && { change_of: 'creature' }), script: script(s, `\nr${i} = ${i}`) }) };
+    } else yield { type: 'token', text: 'Version 3 is the best one. The horn does not get right. How shall I go on?' };
+    yield { type: 'done' };
+  };
+  const message = { id: `u${history.length}`, role: 'user', text: ask, createdAt: at, ...(sent?.images && { images: sent.images }), ...(sent?.files ? { meta: { files: sent.files } } : !history.length && { meta: { files: [{ name: 'beast.stl', path: 'files/beast.stl' }] } }) } as unknown as ChatTurnMessage;
+  const evs: ChatEvent[] = [];
+  for await (const e of agent.chatAgentTurn({ ownerId: 'm1', chat, history, message, attachments: [], signal }, { settings: () => settings, stream, tools: () => [], pollMs: 5, ...more } as never)) evs.push(e);
+  if (process.env.DBG) console.log(evs.filter((e) => ['watch', 'redo', 'error', 'token', 'done', 'ask', 'tool'].includes(e.type)).map((e) => JSON.stringify(e).slice(0, 300)).join('\n'));
+  const done = evs.find((e) => e.type === 'done') as Extract<ChatEvent, { type: 'done' }>;
+  return { evs, told, builders, lookers, system, message, done: done.message, models: evs.filter((e) => e.type === 'model3d' && !(e as { model: { given?: string } }).model.given).length, notes: evs.flatMap((e) => (e.type === 'watch' ? [e.note] : [])).join('\n') };
+}
+
 describe('R301 C4 in the chat', () => {
-  async function play(id: string, ask: string, heights: (number | string)[], history: ChatTurnMessage[] = [], more: Record<string, unknown> = {}, own: Partial<ChatModelSettings> = {}) {
-    const at = new Date().toISOString();
-    const chat = { id, title: 'Beast', lock: 'locked', preset: 'agent', attachments: [], artifacts: [], createdAt: at, updatedAt: at } as Chat;
-    if (!history.length) folder.saveInChatFolder('m1', chat, 'beast.stl', stl(beast(30)), { sub: 'files' });
-    const m3 = { easy: 'p/m', normal: 'p/m', hard: 'p/m' };
-    const eye = { locked: 'p/eye', unlocked: 'p/eye' };
-    const settings = { ...base, locked: m3, unlocked: m3, planner: { locked: 'p/plan', unlocked: 'p/plan' }, pictureReader: eye, pictureChecker: eye, model3d: {}, ...own } as ChatModelSettings;
-    let i = 0;
-    let n = history.length;
-    const told: string[] = [];
-    const builders: string[] = [];
-    const lookers: string[] = [];
-    let system = '';
-    const stream = async function* (_o: string, model: string, req: { tools?: { function: { name: string } }[]; messages: { content: unknown }[] }) {
-      const q = String(req.messages.at(-1)?.content);
-      if (model === 'p/plan') yield { type: 'token', text: '{"level":"normal","action":"answer"}' };
-      else if (/eye/.test(model) && (lookers.push(model), true)) yield { type: 'token', text: 'yes' };
-      else if (req.tools?.some((t) => t.function.name === 'make_3d_model')) {
-        told.push(q);
-        builders.push(model);
-        system ||= req.messages.map((m) => String(m.content)).join('\n');
-        const s = heights[Math.min(i++, heights.length - 1)];
-        if (typeof s === 'string') yield { type: 'token', text: s };
-        else yield { type: 'tool_call', index: 0, id: `t${i}`, name: 'make_3d_model', arguments: JSON.stringify({ name: 'creature', ...(n++ && { change_of: 'creature' }), script: script(s, `\nr${i} = ${i}`) }) };
-      } else yield { type: 'token', text: 'Version 3 is the best one. The horn does not get right. How shall I go on?' };
-      yield { type: 'done' };
-    };
-    const message = { id: `u${history.length}`, role: 'user', text: ask, createdAt: at, ...(!history.length && { meta: { files: [{ name: 'beast.stl', path: 'files/beast.stl' }] } }) } as unknown as ChatTurnMessage;
-    const evs: ChatEvent[] = [];
-    for await (const e of agent.chatAgentTurn({ ownerId: 'm1', chat, history, message, attachments: [], signal }, { settings: () => settings, stream, tools: () => [], pollMs: 5, ...more } as never)) evs.push(e);
-    if (process.env.DBG) console.log(evs.filter((e) => ['watch', 'redo', 'error', 'token', 'done', 'ask', 'tool'].includes(e.type)).map((e) => JSON.stringify(e).slice(0, 300)).join('\n'));
-    const done = evs.find((e) => e.type === 'done') as Extract<ChatEvent, { type: 'done' }>;
-    return { evs, told, builders, lookers, system, message, done: done.message, models: evs.filter((e) => e.type === 'model3d' && !(e as { model: { given?: string } }).model.given).length, notes: evs.flatMap((e) => (e.type === 'watch' ? [e.note] : [])).join('\n') };
-  }
   const ASK = 'Build my own creature in Blender as a 3D model, like my file beast.stl.';
 
   it('nobody said "until": it goes on while it gets better, stands still, shows the best and asks; the button goes on', { timeout: 40_000 }, async () => {
@@ -276,5 +278,53 @@ describe('R301 C4 in the chat', () => {
     expect(r.notes).toMatch(/first-uncensored got the horn wrong 4 times\. second-uncensored takes over: .*4 of 5 normal jobs right/);
     expect(real).toEqual([['p/second-uncensored', 'build3d', 'normal', expect.any(Number)]]);
     expect(real[0][3]).toBeGreaterThan(90);
+  });
+});
+
+// The whole story once more, with a creature of our own: found pictures, "use 7", then one long message with three own
+// pictures, a .glb and "the number 7 image" and "I can give you some images", in a locked chat.
+describe('R301 replay', () => {
+  const at = new Date().toISOString();
+  const turn = (role: 'user' | 'assistant', text: string, x: object = {}) => ({ id: `h${Math.random()}`, role, text, createdAt: at, ...x }) as unknown as ChatTurnMessage;
+  const glb = () => {
+    const j = Buffer.from(JSON.stringify({ asset: { version: '2.0' }, meshes: [] }).padEnd(48));
+    const h = Buffer.alloc(20);
+    h.write('glTF', 0, 'latin1');
+    h.writeUInt32LE(2, 4);
+    h.writeUInt32LE(20 + j.length, 8);
+    h.writeUInt32LE(j.length, 12);
+    h.write('JSON', 16, 'latin1');
+    return Buffer.concat([h, j]);
+  };
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const LONG = 'Okay so this is the Grumbor I mean, please keep the horn. You can base it on the number 7 image. I can give you some images too, here they are, and a 3D file you can cheat on. You can take the file out if you need. It must be made in Blender as a 3D model.';
+
+  it('no picture drawn, file and pictures used, Blender only, the horn fixed after a fault, goes on, then asks', { timeout: 60_000 }, async () => {
+    const chat = { id: 'replay', lock: 'locked' } as Chat;
+    const put = (name: string, data: Buffer, sub: string) => folder.saveInChatFolder('m1', chat, name, data, { sub });
+    const found = Array.from({ length: 10 }, (_, i) => put(`reference-${i + 1}.png`, png, 'refs'));
+    const mine = [1, 2, 3].map((i) => put(`mine-${i}.png`, png, 'pics'));
+    const file = put('grumbor.glb', glb(), 'files');
+    const history = [
+      turn('user', 'Make a 3D model of a Grumbor in Blender. First search for pictures of horned beasts and show them, I pick.'),
+      turn('assistant', 'Which numbers are right?', { events: [{ type: 'references', subject: 'horned beast', paths: found }] }),
+      turn('user', 'use 7'),
+      turn('assistant', 'I take number 7. Do you have more of it?'),
+    ];
+    let drawn = 0;
+    const r = await play('replay', LONG, [8, 10, 'I could not do it.', 16, 9, 9, 9, 9, 9, 9, 'Version 3 is the best, the horn is still too short. How shall I go on?'], history, { makeImages: async () => (drawn++, []), mesh3d: { available: async () => true }, pictures: (_o: string, paths: string[]) => paths.map(() => ({ data: png, ext: 'png' })) }, {}, { files: [{ name: 'grumbor.glb', path: file }], images: mine });
+    expect(drawn).toBe(0);
+    expect(r.evs.some((e) => e.type === 'image')).toBe(false);
+    expect(r.evs.some((e) => e.type === 'tool' && /picture/i.test(e.name) && /mak|draw/i.test(e.name))).toBe(false);
+    // The user's file is opened and its card shown; every build is measured against it.
+    expect(r.evs.some((e) => e.type === 'model3d' && (e.model as { given?: string }).given === 'grumbor.glb')).toBe(true);
+    expect(r.told.join('\n')).toMatch(/the user's file grumbor\.glb[\s\S]*horn: [\d.]+ mm too short/);
+    // The three own pictures and number 7 are the references.
+    expect(r.system).toMatch(/SENT picture 11, picture 12, picture 13 THEMSELVES/);
+    expect(r.system).toMatch(/7/);
+    expect(r.told.join('\n')).toMatch(/THE SAME PART IS WRONG 2 BUILDS IN A ROW[\s\S]*ANOTHER WAY/);
+    expect(r.models).toBe(3);
+    expect(r.done.meta?.buttons).toEqual(['Go on', 'Start again from zero', 'Try another way']);
+    expect(r.done.meta?.stuckPlan?.cause).toContain('horn');
   });
 });

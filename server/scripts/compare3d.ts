@@ -1,5 +1,5 @@
 // R301 D4, on the server: which way builds best? Own way, with a target, with Code-Any-Shape. Prints the measured scores.
-//   npx tsx scripts/compare3d.ts <ollama model> [rounds]        (OLLAMA_URL, default http://127.0.0.1:11434)
+//   node server/dist/compare3d.js <ollama model> [rounds]        (in the container; OLLAMA_URL, default http://127.0.0.1:11434)
 // Needs Blender; Code-Any-Shape only counts when it is installed (Settings → Chat). It makes room on the card itself only
 // inside HiveMind, so here a card must be free for it: ANYSHAPE_GPU=<uuid>.
 import { compareText, compareWays } from '../src/agent/compare3dWays.js';
@@ -8,7 +8,7 @@ import { anyShapeReady, draftShape } from '../src/services/anyShape.js';
 import { blenderAvailable } from '../src/services/blender.js';
 
 const [model, rounds = '4'] = process.argv.slice(2);
-if (!model) throw new Error('Name a model: npx tsx scripts/compare3d.ts <ollama model> [rounds]');
+if (!model) throw new Error('Name a model: node server/dist/compare3d.js <ollama model> [rounds]');
 if (!blenderAvailable()) throw new Error('There is no Blender here, so nothing can be measured.');
 const url = (process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434').replace(/\/$/, '');
 const signal = new AbortController().signal;

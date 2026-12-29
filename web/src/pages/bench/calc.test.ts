@@ -151,6 +151,8 @@ describe('Model test page calculations', () => {
     expect(pctOfColumn(row, 'build3d', 'all')).toBe(100);
     expect(halfOf(row, 'build3d', 'all')).toEqual({ done: 4, asked: 6 });
     expect(halfOf(row, 'build3d', 'easy')).toBeNull();
+    const two = { cols: ['build3d' as const, 'code' as const], level: 'all' as const };
+    expect(sortList(rows, { key: 'mix', desc: true }, two).map((r) => r.model)).toEqual(['o/whole', 'o/half']);
     const view = { cols: ['build3d' as const], level: 'all' as const };
     expect(sortList(rows, { key: 'build3d', desc: true }, view).map((r) => r.model)).toEqual(['o/whole', 'o/half']);
 

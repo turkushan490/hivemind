@@ -29,7 +29,7 @@ export const WORKS: Record<WorkKind, WorkInfo> = {
   check3d: { label: '3D checking', noun: '3D check', benches: ['check3d'], tokens: { easy: 600, normal: 1500, hard: 4000 }, ctx: 8192 },
   code: { label: 'coding', noun: 'coding job', benches: ['code'], tokens: { easy: 2000, normal: 8000, hard: 25_000 }, ctx: 16_384 },
   pictures: { label: 'picture prompts', noun: 'picture job', benches: ['prompts', 'syntax'], tokens: { easy: 500, normal: 1500, hard: 3000 }, ctx: 8192 },
-  tools: { label: 'using tools', noun: 'tool job', benches: ['tools'], tokens: { easy: 800, normal: 3000, hard: 10_000 }, ctx: 16_384 },
+  tools: { label: 'tool work', noun: 'tool job', benches: ['tools'], tokens: { easy: 800, normal: 3000, hard: 10_000 }, ctx: 16_384 },
 };
 export const WORK_KINDS = Object.keys(WORKS) as WorkKind[];
 
@@ -170,6 +170,8 @@ export function equalTo(top: Row, rows: readonly Row[]): Row[] {
     return less <= Math.max(SAME_POINTS, Math.ceil(100 / Math.max(1, Math.min(top.units, r.units))));
   });
 }
+/** A speed nobody measured is no proof that it is too slow. */
+const inTimeOf = (r: Row, maxMs?: number) => !maxMs || !r.tps || r.ms <= maxMs;
 const fastest = (rows: readonly Row[]) => [...rows].sort((a, b) => a.ms - b.ms || (b.sure ?? 0) - (a.sure ?? 0))[0];
 const speed = (r: Row) => (r.tps ? `${r.tps < 10 ? Math.round(r.tps * 10) / 10 : Math.round(r.tps)} tokens/s` : 'speed not measured');
 const jobs = (r: Row, level: PickLevel) => `${r.right} of ${r.asked} ${level} jobs right${r.pct !== undefined && Math.abs(r.pct - (100 * r.right) / Math.max(1, r.asked)) >= SAME_POINTS ? ` (${r.pct}% of the measures)` : ''}`;
@@ -197,7 +199,7 @@ export function pickModel(work: WorkKind, level: PickLevel, list: readonly Candi
   const rows = rowsFor(work, level, fit);
   const known = rows.filter((r) => r.known);
   const good = known.filter((r) => r.score! >= GOOD_ENOUGH);
-  const inTime = (r: Row) => !o.maxMs || r.ms <= o.maxMs;
+  const inTime = (r: Row) => inTimeOf(r, o.maxMs);
   const noun = WORKS[work].noun;
   const made = (row: Row, why: string, note?: string, offer?: Row): WorkBest => ({
     id: row.id,
@@ -247,7 +249,7 @@ export function pickPair(level: PickLevel, builders: readonly Candidate[], check
   const check = pickModel('check3d', level, checkers, { ...rest, current: undefined });
   if (!build?.known || !check?.known || (build.row.score ?? 0) < GOOD_ENOUGH || (check.row.score ?? 0) < GOOD_ENOUGH) return { build, check };
   const group = (work: 'build3d' | 'check3d', list: readonly Candidate[]) => {
-    const rows = rowsFor(work, level, list).filter((r) => r.known && r.score! >= GOOD_ENOUGH && (!o.maxMs || r.ms <= o.maxMs) && (!r.ctx || r.ctx >= (o.ctx ?? 0)));
+    const rows = rowsFor(work, level, list).filter((r) => r.known && r.score! >= GOOD_ENOUGH && inTimeOf(r, o.maxMs) && (!r.ctx || r.ctx >= (o.ctx ?? 0)));
     return equalTo(rows[0], rows);
   };
   let best: { b: Row; c: Row; ms: number } | undefined;

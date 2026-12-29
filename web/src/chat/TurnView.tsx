@@ -292,6 +292,21 @@ const ENDING_LOOK: Record<TurnEnding['kind'], { icon: string; label: string; cls
 };
 
 /** R86: the typed ending of a turn under its answer: done / needs you / stuck / out of steps / stopped / error. */
+/** R301 F: "Qwen4 for this hard 3D model: 1 of 2 hard jobs right, 35 tokens/s": which model does which work, and why. */
+export function PickLines({ events }: { events: ChatEvent[] }) {
+  const lines = events.flatMap((e) => (e.type === 'watch' && e.pick ? [e.note] : []));
+  if (!lines.length) return null;
+  return (
+    <ul className="min-w-0 text-[11px] text-slate-400" data-testid="picks">
+      {lines.map((l, i) => (
+        <li key={i} className="min-w-0 [overflow-wrap:anywhere]">
+          {l}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function EndingLine({ ending }: { ending: TurnEnding }) {
   const look = ENDING_LOOK[ending.kind] ?? ENDING_LOOK.done;
   return (
@@ -400,7 +415,8 @@ export function TurnView({
       {gpuEv && <GpuTurnCard ev={gpuEv} live={live} />}
       {s.thinking && <Thinking text={s.thinking} live={live && !s.text} />}
       {/* All it does for this answer, once: steps, what it does now and why, tool calls, live text, folded notes. */}
-      <WorkCard events={events} rows={chips} notices={s.notices.filter((n): n is CardNotice => n.kind !== 'verify')} live={live && !s.error} own={own} now={now} />
+      <PickLines events={events} />
+      <WorkCard events={events} rows={chips} notices={s.notices.filter((n): n is CardNotice => n.kind !== 'verify' && !(n.ev?.type === 'watch' && n.ev.pick))} live={live && !s.error} own={own} now={now} />
       {s.notices
         .filter((n) => n.kind === 'verify')
         .map((n, i) => (

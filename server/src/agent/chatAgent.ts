@@ -3832,8 +3832,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R301 F: which model does this work and why, in one line.
     const picked = choice?.c.pick;
     if (picked && (picked.id === model || !picked.known)) {
-      yield { type: 'watch', level: 'info', note: choiceLine(picked, model) };
-      if (picked.offer) yield { type: 'watch', level: 'info', note: `🏅 ${picked.offer.why}` };
+      yield { type: 'watch', level: 'info', note: choiceLine(picked, model), pick: true };
+      if (picked.offer) yield { type: 'watch', level: 'info', note: `🏅 ${picked.offer.why}`, pick: true };
     }
 
     // The previous turn already asked: the user's answer is acted on, never followed by another question.
@@ -6206,7 +6206,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const look3 = set3d || found3?.check ? undefined : await deps.pick3d?.(ownerId, 'look', visionTagged, { level: level3d }).catch(() => undefined);
       const looker = set3d ? undefined : (found3?.check ?? look3?.choice?.pick);
       const eyes3d = set3d || (looker?.known ? looker.id : look3 && !look3.choice ? look3.model : undefined) || visionTagged;
-      if (looker) yield { type: 'watch', level: 'info', note: checkLine(looker.known ? looker : { ...looker, id: eyes3d ?? looker.id }) };
+      if (looker) yield { type: 'watch', level: 'info', note: checkLine(looker.known ? looker : { ...looker, id: eyes3d ?? looker.id }), pick: true };
       // R213: a viewer that only thinks and gives an empty answer: the next local vision model looks, for the rest of the turn.
       let eye3d = eyes3d;
       const spare3d = eyes3d ? (await localBest('vision')).filter((m) => m !== eyes3d).slice(0, 2) : [];
@@ -6886,7 +6886,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const next = await deps.pick3d?.(ownerId, 'build', undefined, { level: level3d, not: failed3d, ...(sees3d && { sees: true }) }).catch(() => undefined);
           if (next && next.model !== model && next.choice?.pick?.known) {
             const part = stuck3.part.replace(/_/g, ' ');
-            yield { type: 'watch', level: 'info', note: `🔁 ${pickName(model)} got the ${part} wrong ${stuck3.times} times. ${pickName(next.model)} takes over: ${next.why}` };
+            yield { type: 'watch', level: 'info', note: `🔁 ${pickName(model)} got the ${part} wrong ${stuck3.times} times. ${pickName(next.model)} takes over: ${next.why}`, pick: true };
             model = next.model;
             yield { type: 'model', model, level, reason: `the ${part} stayed wrong, the next best builder takes over`, mode: effMode, kind: 'code' };
             convo = [...convo, { role: 'user', content: `(From the app, not the user) You take over this 3D model from another AI: it got the ${part} wrong ${stuck3.times} builds in a row. Go on from the version that stands, change that part in your own way, and say in the answer that you took over.` }];

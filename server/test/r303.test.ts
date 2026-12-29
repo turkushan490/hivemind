@@ -93,7 +93,8 @@ describe('the agent test', () => {
     ev.setAgentEval({ models: 'all' });
     expect(ev.agentAll()).toBe(true);
     const url = '/api/models/agent-test';
-    expect((await app.inject({ method: 'PUT', url: `${url}/use-best`, headers: bearer('u2'), payload: { on: true } })).json().useBest).toBe(true);
-    expect((await app.inject({ url, headers: bearer('u1') })).json()).toMatchObject({ useBest: false, all: true, chat: { locked: { normal: expect.any(String) } } });
+    // R301 F: on by itself, off for who switches it off.
+    expect((await app.inject({ method: 'PUT', url: `${url}/use-best`, headers: bearer('u2'), payload: { on: false } })).json().useBest).toBe(false);
+    expect((await app.inject({ url, headers: bearer('u1') })).json()).toMatchObject({ useBest: true, all: true, chat: { locked: { normal: expect.any(String) } } });
   });
 });

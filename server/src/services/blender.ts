@@ -171,7 +171,7 @@ const REF_EXT = /^(png|jpe?g|webp|bmp)$/;
 export function blenderHint(error: string, script = ''): string {
   const e = error.toLowerCase();
   if (/name 'units'|name 'cyl'|unsupported operand type\(s\) for \|/.test(e) || /^\s*units\(/m.test(script)) return 'That is the old Sculta language. Write plain Python with the Blender helpers: body = box("body", (-50, 50), (-30, 30), (0, 40), "blue").';
-  if (/\bbpy\b|bmesh/.test(script) && !/name '/.test(e)) return 'Do not write raw bpy code. Write the model again with only the helpers: box, ball, limb, cylinder, cone, tube, lathe, plate, cut, hole, join, blend, mirror (see the guide), without any import.';
+  if (/\bbpy\b|bmesh/.test(script) && !/name '|structrna/.test(e)) return 'Do not write raw bpy code. Write the model again with only the helpers: box, ball, limb, cylinder, cone, tube, lathe, plate, cut, hole, join, blend, mirror (see the guide), without any import.';
   const missing = /name '(\w+)' is not defined/i.exec(error)?.[1];
   if (missing) {
     const near = nearestName(missing, Object.keys(BLENDER_HELPERS));
@@ -179,6 +179,8 @@ export function blenderHint(error: string, script = ''): string {
   }
   const fn = /(\w+)\(\) (?:got|missing|takes)/i.exec(error)?.[1];
   if (fn && BLENDER_HELPERS[fn] !== undefined) return `It is ${fn}(${BLENDER_HELPERS[fn]}).`;
+  const prop = /'Object' object has no attribute '(\w+)'/.exec(error)?.[1];
+  if (prop) return `Only what creature() or mascot() gives has .head, .torso and such; this is a plain part, without .${prop}.${new RegExp(`^\\s*${prop}\\s*=`, 'm').test(script) ? ` Your script has the part itself: write ${prop} instead (on=${prop}).` : ' Give that part a name of its own and use that name.'}`;
   if (/does not touch/.test(e)) return 'Look at the places in the message and move the cutter into the part; a cutter sticks out on both sides. Places count from the middle, so use half a diameter: something on a 60 mm circle sits at x = 30.';
   if (/empty scene/.test(e)) return 'Names that start with _ are helpers and are left out: give the finished part a name without _.';
   if (/removed|structrna/.test(e)) {

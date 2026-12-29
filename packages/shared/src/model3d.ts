@@ -107,6 +107,8 @@ export interface Model3dFit {
   wrong?: string[];
   round?: boolean;
   fixed?: boolean;
+  /** A cable goes into its underside. */
+  plug?: boolean;
   count?: number;
   /** Where the AI put it (the middle of its underside, one per piece) and how far it leans back. */
   at?: [number, number, number][];

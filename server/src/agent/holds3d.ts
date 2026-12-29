@@ -22,6 +22,8 @@ export interface Roles3d {
   sizes: SizeOf[];
   /** Whose size is looked up. */
   lookedUp: SizeOf;
+  /** R304: a cable has to go into its underside while it sits there. */
+  plug?: boolean;
 }
 /** The thing the model has to hold, with what is known of its size. */
 export interface Held3d {
@@ -30,6 +32,7 @@ export interface Held3d {
   round: boolean;
   count: number;
   fixed: boolean;
+  plug?: boolean;
   /** As it stands in use (x, y, z; 0 = it runs on), when all of it is known. */
   size?: V3;
   /** Every number that is known of it, in mm. */
@@ -48,13 +51,13 @@ export function sizeGroups(ms: readonly Measure[]): { said: string; ms: Measure[
 const role = { type: 'string', enum: ['made', 'held', 'other'] } as const;
 export const ROLES_SCHEMA: Record<string, unknown> = {
   type: 'object',
-  properties: { made: { type: 'string' }, held: { type: 'string' }, round: { type: 'boolean' }, count: { type: 'number' }, fixed: { type: 'boolean' }, sizes: { type: 'array', maxItems: 12, items: role }, looked_up: role },
-  required: ['made', 'held', 'round', 'count', 'fixed', 'sizes', 'looked_up'],
+  properties: { made: { type: 'string' }, held: { type: 'string' }, round: { type: 'boolean' }, count: { type: 'number' }, fixed: { type: 'boolean' }, plug: { type: 'boolean' }, sizes: { type: 'array', maxItems: 12, items: role }, looked_up: role },
+  required: ['made', 'held', 'round', 'count', 'fixed', 'plug', 'sizes', 'looked_up'],
 };
 export const ROLES_SYSTEM = `A user wants ONE thing made as a 3D model. Say which thing that is, and whose sizes the sizes are. Only JSON.
 - made: the thing that is made and printed ("phone stand", "battery box", "bottle holder", "mug").
 - held: the real thing that will be put IN or ON it and that it has to fit (the phone, the batteries, the bottle, the cable, the book), in the user's own words. "" when the request names no such thing: a mug, a figure or a copy of a real thing holds nothing.
-- round: the held thing is round (a bottle, a battery, a pipe, a cable). count: how many of them it holds at once (1 when not said). fixed: the made thing is screwed, glued or clamped to a wall, a desk or something else, so it does not stand loose.
+- round: the held thing is round (a bottle, a battery, a pipe, a cable). count: how many of them it holds at once (1 when not said). fixed: the made thing is screwed, glued or clamped to a wall, a desk or something else, so it does not stand loose. plug: true only when the user wants to plug a cable into the BOTTOM of the held thing while it is in there (charging it in the stand).
 - sizes: for each numbered SIZE, in that order, whose size it is: "made" (the outside or a detail of the thing that is made), "held" (of the thing that goes in it), "other" (of something else, like the drawer it has to go into).
 - looked_up: whose size is looked up online, "made", "held" or "other". "Look up the size of X and make a stand for it": X is held. "Look up the size of X and make a 3D model of X": X is made.
 A holder never has the size of what it holds.`;
@@ -96,7 +99,7 @@ export function readRoles(raw: string, asked: string, groups: number, lookUp: bo
   // The very mistake of the phone stand: it holds something, that something is looked up, and the size goes to the holder.
   if (held && lookUp && lookedUp === 'made') faults.push(`it holds "${held}", and still the looked-up size would be that of the "${made}": whose size does the user want looked up? "${held}" is "held"`);
   const count = typeof j.count === 'number' && j.count >= 1 ? Math.min(100, Math.round(j.count)) : 1;
-  return { roles: { made, held, round: j.round === true, count, fixed: j.fixed === true, sizes, lookedUp }, faults };
+  return { roles: { made, held, round: j.round === true, count, fixed: j.fixed === true, sizes, lookedUp, ...(held && j.plug === true && { plug: true }) }, faults };
 }
 
 /** Asked at most twice; undefined when neither answer can be read (then nothing changes). */
@@ -141,13 +144,13 @@ export function applyRoles(r: Roles3d | undefined, ms: Measure[]): Held3d | unde
   if (!r.held) return undefined;
   const mine = ms.filter((m) => m.held);
   const size = heldSize(mine, r.round);
-  return { name: r.held, made: r.made, round: r.round, count: r.count, fixed: r.fixed, known: [...new Set(mine.map((m) => m.mm))], ...(size && { size }) };
+  return { name: r.held, made: r.made, round: r.round, count: r.count, fixed: r.fixed, ...(r.plug && { plug: true }), known: [...new Set(mine.map((m) => m.mm))], ...(size && { size }) };
 }
 
 /** What the model on the table holds, from its card: "make the slot wider" is still about the same phone. */
 export function heldOfCard(f: Model3dFit | undefined, made: string): Held3d | undefined {
   if (!f?.name || !Array.isArray(f.size)) return undefined;
-  return { name: f.name, made, round: !!f.round, count: f.count ?? 1, fixed: !!f.fixed, size: [...f.size], known: f.size.filter((v) => v > 0), ...(f.at?.length && { sits: { at: f.at, size: [...f.size], ...(f.tilt !== undefined && { tilt: f.tilt }) } }) };
+  return { name: f.name, made, round: !!f.round, count: f.count ?? 1, fixed: !!f.fixed, ...(f.plug && { plug: true }), size: [...f.size], known: f.size.filter((v) => v > 0), ...(f.at?.length && { sits: { at: f.at, size: [...f.size], ...(f.tilt !== undefined && { tilt: f.tilt }) } }) };
 }
 
 /** The looked-up size (as it stands), already at the scale of the model. */
@@ -250,6 +253,7 @@ export function fitAsk(arg: HoldsArg | undefined, h: Held3d | undefined): FitAsk
     ...(arg?.at.length && { at: arg.at }),
     ...(arg?.tilt !== undefined && { tilt: arg.tilt }),
     ...(fixed && { fixed: true }),
+    ...(h?.plug && { plug: true }),
   };
 }
 
@@ -265,6 +269,7 @@ export function holdHow(h: Held3d): string {
       ? `Room for it, with play: ${h.round ? `an opening of ${room(s[0])} across` : `a slot of ${room(s[1])} deep (front to back) and ${n(s[0] + 2 * PLAY)} or wider`}, a bottom or ledge under it, and ${s[2] > 3 * Math.min(s[0], s[1]) ? 'either walls around it over a good part of its height, or a plate behind it that leans back and reaches 40 % of its height or more, with a lip of 5 mm or higher in front' : 'walls around it'}.`
       : `Its size was not found: use what you know of it, and tell the user that it is your estimate.`,
     `Give the call ${example}: size = the ${h.name} as it sits in the model (x, y, z; 0 = it runs on, like a cable), ${h.count > 1 ? `places = the middle of the underside of each of the ${h.count}` : 'at = the middle of its underside'}, tilt = how many degrees it leans back (0 = upright).`,
+    ...(h.plug ? [`A cable is plugged into its underside: leave an opening of 14 or wider in the middle under it, its foot 25 or more above the ground, open to the front or the back, and let the ledge carry it left and right of that.`] : []),
     'Code puts it in the finished model and measures whether it goes in, rests on something, is held and does not fall over.',
     'A part that leans back: "lean_back": degrees on that part (script: lean_back(part, degrees)); it turns about its own foot, the top to the back. Never a slant for that.',
   ].join(' ');

@@ -214,6 +214,8 @@ def rgb(c):
             SAID_COLOUR.add(s)
             say(f'{c!r} is no colour name here, so that part is plain grey: use a basic name ("brown") or "#8b4513"')
         return DEFAULT_COLOUR
+    if isinstance(c, (int, float)):
+        raise ModelError(f'a colour is a name like "red", "#ff8800" or (r, g, b), not {c!r}')
     c = tuple(c)
     if len(c) < 3:
         raise ModelError('a colour is a name like "red", "#ff8800" or (r, g, b)')
@@ -3322,6 +3324,9 @@ def creature(name='body', *args, **given):
             use[to] = v
         elif not to:
             left.append(k)
+    # R304: pupil=0.4 ended seven builds in a row with "'float' object is not iterable", which names no option.
+    for k in [k for k, v in use.items() if ('color' in k or k == 'pupil') and isinstance(v, (int, float))]:
+        say(f'creature(): {k} is a colour ("black", "#ff8800"), not {use.pop(k)!r}: its own colour was used')
     if left:
         say(f'creature() has no option {", ".join(left)}: left out. Make it with a part of its own, placed with on(), if it matters')
     if isinstance(name, (int, float)):

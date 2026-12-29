@@ -20,6 +20,7 @@ import { defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { withSwitches } from '../agent/toolSwitch.js';
 import { hivebotChatReadTools, modelIsLocal } from '../agent/crossChatTools.js';
 import { vaultTools } from '../agent/vaultTools.js';
+import { ownNumbers } from '../agent/factCheck.js';
 import { asksUser } from '../agent/wishes.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { logError } from '../errors.js';
@@ -559,12 +560,13 @@ async function runTurn(
       const said = await withGpuClass('conversation', () => talkTurn({ deps, ownerId, chat, character, text: m.text, canWork: m.lock === 'unlocked', before: userRow, signal: controller.signal, send, keep, speaker, ...(context && { context }) }), `your talk with ${nameOf(character)}`);
       ({ text, meta } = said);
       // R302: "I'll look that up" without the mark: the check sees the promise, and the work starts after all.
-      const work = said.work || (!controller.signal.aborted && !!(await check({ answer: said.text, work: m.lock === 'unlocked', real: false }))?.work);
-      if (said.work) beside = check({ work: false, real: true });
+      const work = said.work || said.unsure || (!controller.signal.aborted && !!(await check({ answer: said.text, work: m.lock === 'unlocked', real: false }))?.work);
+      if (said.work || said.unsure) beside = check({ work: false, real: true });
       if (work && !controller.signal.aborted) {
         acked = !!said.text;
         // R302: a character without every tool (Jev) gives real work straight to the one that has them, no question first.
-        const to = toolCheck(ownerId, character) && strongerThan(ownerId, character)[0];
+        // R304: a number to work out is no such work: every character has the calculator.
+        const to = !said.unsure && toolCheck(ownerId, character) && strongerThan(ownerId, character)[0];
         if (to) {
           askHandOver({ chatId: chat.id, ...(character && { character }), to, why: 'real work' });
           if (!acked) {
@@ -704,7 +706,7 @@ export async function titleRecordedTurn(ownerId: string, chatId: string, questio
 }
 
 /** talk: HiveBot's own talk model straight away (no planner), each sentence spoken as soon as it is written. */
-async function talkTurn(a: TurnArgs & { text: string; canWork: boolean; context?: string }): Promise<{ text: string; meta: HiveBotStoredMessage['meta']; work?: boolean }> {
+async function talkTurn(a: TurnArgs & { text: string; canWork: boolean; context?: string }): Promise<{ text: string; meta: HiveBotStoredMessage['meta']; work?: boolean; /** R304: it was about to say a number nobody gave. */ unsure?: boolean }> {
   const model = await talkModel(a.deps, a.ownerId, a.character);
   if (!model) throw new Error('No talk model is set (Settings → Chat → planner model).');
   const history = historyRows(a.chat.id, a.before)
@@ -725,7 +727,23 @@ async function talkTurn(a: TurnArgs & { text: string; canWork: boolean; context?
   a.send(ev);
   let text = '';
   const mark = new WorkMark();
-  const show = (piece: string) => {
+  // R304: "anderhalf uur is negen minuten": the small talk model has no calculator and no web. On a question, a sentence with
+  // a number nobody gave is not said: the agent answers instead. Each sentence is held until it is whole.
+  const given = a.canWork && a.text.includes('?') ? messages.map((m) => String(m.content)).join('\n') : undefined;
+  let sentence = '';
+  let unsure = false;
+  const show = (piece: string, end = false) => {
+    if (unsure) return;
+    if (given !== undefined) {
+      sentence += piece;
+      const at = end ? sentence.length : (/[\s\S]*[.!?]\s/.exec(sentence)?.[0].length ?? 0);
+      piece = sentence.slice(0, at);
+      sentence = sentence.slice(at);
+      if (ownNumbers(piece, given).length) {
+        unsure = true;
+        return;
+      }
+    }
     if (!piece) return;
     text += piece;
     const tok: ChatEvent = { type: 'token', text: piece };
@@ -734,10 +752,13 @@ async function talkTurn(a: TurnArgs & { text: string; canWork: boolean; context?
     a.speaker.stream(piece, 'answer');
   };
   const started = Date.now();
-  for await (const c of a.deps.stream(a.ownerId, model, { model, messages, think: false, maxTokens: 400 }, a.signal)) if (c.type === 'token') show(mark.push(c.text));
-  show(mark.end());
+  for await (const c of a.deps.stream(a.ownerId, model, { model, messages, think: false, maxTokens: 400 }, a.signal)) {
+    if (c.type === 'token') show(mark.push(c.text));
+    if (unsure) break;
+  }
+  show(mark.end(), true);
   a.speaker.flush(asksUser(text) ? 'ask' : 'answer');
-  return { text: text.trim(), ...(mark.found && a.canWork && { work: true }), meta: { model, stats: { model, outputTokens: 0, seconds: Math.round((Date.now() - started) / 100) / 10 } } };
+  return { text: text.trim(), ...(mark.found && a.canWork && { work: true }), ...((unsure as boolean) && { unsure: true }), meta: { model, stats: { model, outputTokens: 0, seconds: Math.round((Date.now() - started) / 100) / 10 } } };
 }
 
 /** Long chats are summarised for the model (C4); the messages stay. Over ~24k tokens: all but the last 20 messages. */

@@ -43,7 +43,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
 export const GROUP_IDS = TOOL_GROUPS.map((g) => g.id);
 
 /** Tools every character keeps: asking back, its to-do list, reading aloud, its jobs, picking a model, handing over. */
-export const ALWAYS = new Set(['ask_user', 'todo', 'read_aloud', 'check_jobs', 'list_models', 'model_details', 'pick_model', 'hand_over', 'find_tool']);
+export const ALWAYS = new Set(['ask_user', 'todo', 'read_aloud', 'check_jobs', 'list_models', 'model_details', 'pick_model', 'hand_over', 'find_tool', 'calculate']);
 
 /** The characters with a setting (HiveBot's own names plus EDITH from the spec). */
 export const TOOL_CHARACTERS = [...new Set([...CHARACTERS, 'edith'])];

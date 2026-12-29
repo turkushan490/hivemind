@@ -1,0 +1,90 @@
+import { describe, expect, it } from 'vitest';
+import { allWorkedOut, ownNumbers, unusedTools } from '../src/agent/factCheck.js';
+import { compareTarget } from '../src/agent/target3d.js';
+import { blenderHint } from '../src/services/blender.js';
+import { listItems } from '../src/nodes/projects.js';
+import { changeOffice, makeOffice } from '../src/services/officeFile.js';
+import { readZip } from '../src/services/zip.js';
+
+const TABLE = '| Month | A | B | Total |\n|---|---|---|---|\n| Jan | 10 | 5 | 15 |\n| Feb | 20 | 6 | 26 |\n| Mar | 30 | 7 | 37 |';
+const part = (data: Buffer, name: string) => readZip(data).find((e) => e.name === name)?.data?.toString() ?? '';
+
+describe('R304: a chart in a workbook', () => {
+  it('draws the number columns, without the one that only adds them up and without the total row', async () => {
+    const m = await makeOffice('sales.xlsx', TABLE, { total: true, chart: 'line' });
+    const xml = part(m.data, 'xl/charts/chart1.xml');
+    expect(xml).toContain('<c:lineChart>');
+    expect(xml.match(/<c:ser>/g)).toHaveLength(2);
+    expect(xml).toContain('$B$2:$B$4');
+    expect(part(m.data, '[Content_Types].xml')).toContain('/xl/charts/chart1.xml');
+    expect(part(m.data, 'xl/worksheets/sheet1.xml')).toContain('<drawing');
+    expect(m.said).toContain('a line chart of A, B');
+  });
+
+  it('keeps the chart when the workbook is changed, and lets it grow with a new row', async () => {
+    const m = await makeOffice('sales.xlsx', TABLE, { total: true, chart: 'bar' });
+    const c = await changeOffice('sales.xlsx', m.data, { addRows: [['Apr', 40, 8, 48]] });
+    const xml = part(c.data, 'xl/charts/chart1.xml');
+    expect(xml).toContain('<c:barDir val="bar"/>');
+    expect(xml).toContain('$B$2:$B$5');
+  });
+
+  it('says when there is no chart, and refuses one without numbers', async () => {
+    const m = await makeOffice('sales.xlsx', TABLE, {});
+    expect(m.said).toContain('There is no chart in it');
+    expect(part(m.data, 'xl/charts/chart1.xml')).toBe('');
+    await expect(makeOffice('names.xlsx', 'Name,City\nAnn,Paris\nBob,Rome', { chart: 'pie' })).rejects.toThrow('no column of numbers');
+  });
+});
+
+describe('R304: what the live tests showed', () => {
+  const Q = 'How many days are there between 27 December 2026 and 14 March 2027?';
+  const SUM = 'From 2026-12-27 (Sunday) to 2027-03-14 (Sunday): 77 days (11 weeks and 0 days)';
+  it('an answer that is only the calculator result is not "from memory"', () => {
+    expect(allWorkedOut('There are **77 days** between 27 December 2026 and 14 March 2027.', Q, SUM)).toBe(true);
+    expect(allWorkedOut('77 days.', Q, '')).toBe(false);
+    expect(allWorkedOut('78 days.', Q, SUM)).toBe(false);
+    expect(allWorkedOut('77 days. The king then is Willem Alexander.', Q, SUM)).toBe(false);
+    expect(allWorkedOut('It is a long time.', Q, SUM)).toBe(false);
+  });
+  it('sees a tool the answer says it used and did not', () => {
+    const tools = ['search_web', 'fetch_page', 'calculate'];
+    const ran = (n: string) => n === 'search_web';
+    expect(unusedTools('Source: Wikipedia, verified with a `fetch_page` call after search_web.', tools, ran)).toEqual(['fetch_page']);
+    expect(unusedTools('I calculate that https://x.org/fetch_page/ is fine.', tools, ran)).toEqual([]);
+  });
+  it('sees the numbers nobody gave', () => {
+    expect(ownNumbers('Eén anderhalf uur is negen minuten.', 'Hoeveel minuten zitten er in anderhalf uur?')).toEqual(['9']);
+    expect(ownNumbers('You have 5 cats and one dog.', 'I have five cats and a dog?')).toEqual([]);
+  });
+  it('one question with pictures: the pictures are the items', () => {
+    const [a, b] = ['![Picture 1](hm-file:chats/x/1.png)', '![Picture 2](hm-file:chats/x/2.png)'];
+    expect(listItems(`Describe these images\n${a}\n${b}`)).toEqual([a, b]);
+    expect(listItems(`cat\ndog\n${a}`)).toEqual(['cat', 'dog', a]);
+    expect(listItems('cat\ndog')).toEqual(['cat', 'dog']);
+  });
+});
+
+describe('R304: the errors a figure script came back with', () => {
+  it('a used-up part is named as that, also when the script says bpy somewhere', () => {
+    const h = blenderHint('line 3: ReferenceError: StructRNA of type Object has been removed', '# no bpy here\nk = blend("k", body, horn)\nflat_base(body, 1)');
+    expect(h).toContain('body went into k on line 2');
+  });
+  it('a part asked from a plain shape: it hears which name to use', () => {
+    const h = blenderHint("line 3: AttributeError: 'Object' object has no attribute 'head'", 'body = ball("body", (0, 0, 50), 50)\nhead = ball("head", (0, 0, 88), 30)\nh = horn("h", (0, 0, 1), length=20, on=body.head)');
+    expect(h).toContain('write head instead');
+  });
+  it('a head that is too small is not told to its little nose horn', () => {
+    const ball = (c: number[], r: number[]) => {
+      const p = (i: number, j: number) => [c[0] + r[0] * Math.sin((Math.PI * i) / 24) * Math.cos((Math.PI * j) / 24), c[1] + r[1] * Math.sin((Math.PI * i) / 24) * Math.sin((Math.PI * j) / 24), c[2] + r[2] * Math.cos((Math.PI * i) / 24)];
+      return Array.from({ length: 24 }, (_, i) => Array.from({ length: 48 }, (_, j) => [p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j), p(i + 1, j + 1), p(i, j + 1)])).flat(3);
+    };
+    const body = ball([0, 0, 30], [25, 25, 30]);
+    const horn = ball([0, -16, 85], [3, 8, 3]);
+    const part = (name: string, c: number[], r: number[]) => ({ name, min: c.map((v, i) => v - r[i]), max: c.map((v, i) => v + r[i]) }) as unknown as Parameters<typeof compareTarget>[2] extends readonly (infer P)[] | undefined ? P : never;
+    const r = compareTarget(Float32Array.from([...body, ...ball([0, 0, 85], [14, 14, 25]), ...horn]), Float32Array.from([...body, ...ball([0, 0, 85], [32, 32, 25]), ...horn]), [part('body', [0, 0, 30], [25, 25, 30]), part('head', [0, 0, 85], [14, 14, 25]), part('nose_horn', [0, -16, 85], [3, 8, 3])])!;
+    expect(r.faults.length).toBeGreaterThan(0);
+    expect(r.faults.map((f) => f.part)).not.toContain('nose_horn');
+    expect(r.faults.map((f) => f.part)).toContain('head');
+  });
+});

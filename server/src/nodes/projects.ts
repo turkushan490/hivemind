@@ -416,10 +416,13 @@ export function listItems(text: string): string[] {
     const arr = Array.isArray(j) ? j : (named ?? (obj ? Object.values(obj).find(Array.isArray) : undefined));
     if (Array.isArray(arr)) return arr.map((x) => (typeof x === 'string' ? x : JSON.stringify(x)));
   } catch {}
-  return text
+  const lines = text
     .split('\n')
     .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim())
     .filter(Boolean);
+  // R304: pictures sent with one question: the pictures are the items, "Describe these images" is not one of them.
+  const pictures = lines.filter((l) => /^!\[[^\]]*\]\(hm-file:[^)\s]+\)$/.test(l));
+  return pictures.length && lines.length - pictures.length === 1 ? pictures : lines;
 }
 
 /** A short name for an item ("about.html" from {"path": "pages/about.html"}). */

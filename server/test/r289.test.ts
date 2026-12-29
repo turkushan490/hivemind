@@ -24,6 +24,25 @@ const stand = (slot: number, high = 100, lean = 15) =>
   mesh(box([-40, -40, 0], [40, 50, 5]), box([-40, -slot - 4, 4], [40, -slot, 16], back(lean, 0, 5)), box([-40, 0, 2], [40, 5, high], back(lean, 0, 5)));
 
 describe('does it fit', () => {
+  it('R304: no lip: the box it asks for makes it right', () => {
+    const plain = [box([-50, -50, 0], [50, 50, 5]), box([-38, -3, 5], [38, 3, 155], back(15, 0, 5)), box([-40, -50, 5], [-36.3, 50, 150]), box([36.3, -50, 5], [40, 50, 150])];
+    const ask = { name: 'phone', size: [71.6, 7.8, 147.6] as P, tilt: 15, at: [[0, -8, 5]] as P[] };
+    const fix = checkFit(mesh(...plain), ask)!.faults.find((f) => f.user.includes('no edge in front'))!.fix;
+    const [y0, y1, z0, z1] = /y (-?[\d.]+) to (-?[\d.]+) and z (-?[\d.]+) to (-?[\d.]+)/.exec(fix)!.slice(1).map(Number);
+    expect(checkFit(mesh(...plain, box([-37, y0, z0], [37, y1, z1])), ask)!.faults).toEqual([]);
+  });
+  it('R304: a charging plug under it: a solid bottom is not right, a high ledge with an opening is', () => {
+    const ask = { ...iphone, tilt: 15, plug: true };
+    const shut = checkFit(stand(9.4), { ...ask, at: [[0, -5, 5]] })!;
+    expect(shut.faults.map((f) => f.user).join()).toContain('charging plug does not fit');
+    // The same stand 30 higher on two legs, a ledge left and right of an opening of 16.
+    const up = 30;
+    const t = back(15, 0, up);
+    const side = (a: number, b: number) => [box([a, -13.4, up - 5], [b, 5, up], t), box([a, -13.4, up - 1], [b, -9.4, up + 11], t), box([a, -40, 0], [b, 50, 5]), box([a, -8, 4], [b, 4, up - 1])];
+    const open = checkFit(mesh(...side(-40, -8), ...side(8, 40), box([-40, 0, up - 1], [40, 5, 125], t)), { ...ask, at: [[0, -5, up]] })!;
+    expect(open.faults).toEqual([]);
+    expect(open.line).toContain('free under it for the plug');
+  });
   it('a phone stand with a slot of 9.4: fits, with the numbers', () => {
     const r = checkFit(stand(9.4), { ...iphone, tilt: 15, at: [[0, -5, 5]] })!;
     expect(r.faults).toEqual([]);

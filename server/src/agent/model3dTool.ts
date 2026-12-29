@@ -1611,6 +1611,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
               ...(!fits.ok && { wrong: fits.faults.map((f) => f.user) }),
               ...(holding!.round && { round: true }),
               ...(holding!.fixed && { fixed: true }),
+              ...(holding!.plug && { plug: true }),
               ...((held?.count ?? 1) > 1 && { count: held!.count }),
               ...(holds?.at.length && { at: holds.at }),
               ...(holds?.tilt !== undefined && { tilt: holds.tilt }),

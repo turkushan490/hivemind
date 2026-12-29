@@ -134,6 +134,12 @@ export function ModelDetail(p: { /** Why a newer test is available. */ newer?: s
                 {place.kind === 'gpu' && place.gpuPct !== undefined && ` (${place.gpuPct}% on the GPU)`}
                 {!r.ranOn && r.gpuName && ' (picked for the test; where it really ran was not recorded)'}
               </dd>
+              {!!r.beside?.length && (
+                <>
+                  <dt className="text-slate-400">Tested beside</dt>
+                  <dd className="break-words text-slate-200">{r.beside.join(', ')}</dd>
+                </>
+              )}
               <dt className="text-slate-400">Speed</dt>
               <dd className="text-slate-200">{r.tps ? `${r.tps} tokens/s while writing` : 'not measured'}</dd>
               <dt className="text-slate-400">Load time</dt>

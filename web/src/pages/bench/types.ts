@@ -100,6 +100,8 @@ export interface Res {
   // The new test:
   v?: number;
   ranOn?: RanOn;
+  /** What was tested on the other card(s) meanwhile. */
+  beside?: string[];
   sizeBytes?: number;
   ctx?: Ctx;
   rating?: number;
@@ -151,6 +153,7 @@ export interface State {
 export interface LiveLane {
   lane: number;
   gpuName?: string;
+  /** '' = this card has nothing to test now; `note` says why. */
   model: string;
   sizeBytes?: number;
   card?: string;

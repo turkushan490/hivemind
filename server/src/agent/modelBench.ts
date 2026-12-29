@@ -43,6 +43,7 @@ import { build3dItems } from './bench3dBuild.js';
 import { check3dItems } from './bench3dCheck.js';
 import { blenderAvailable } from '../services/blender.js';
 import { benchPct, isV2, rate, trusted, trustedScore, type Level, type LevelScore, type Sure } from './benchScore.js';
+import { Live, type LiveEvent, type LiveView } from './benchLive.js';
 import { keepBig, type CtxReport } from './benchCtx.js';
 
 export const BENCHMARKS = ['code', 'tools', 'chat', 'memory', 'long', 'planning', 'decisions', 'instructions', 'prompts', 'syntax', 'agent', 'vision', 'build3d', 'check3d', 'privacy'] as const;
@@ -328,10 +329,10 @@ export const THINK_ROOM = 6000;
  * One benchmark call. R98: a thinking model that used the whole token budget on thinking (no or a cut answer) gets
  * one more try with THINK_ROOM extra tokens and twice the time — in a chat it has that room too, so the test was unfair.
  */
-async function probe(uid: string, modelId: string, req: Omit<ChatRequest, 'model'>, capMs: number, signal: AbortSignal): Promise<Probe> {
-  const p = await probeOnce(uid, modelId, req, capMs, signal);
+async function probe(uid: string, modelId: string, req: Omit<ChatRequest, 'model'>, capMs: number, signal: AbortSignal, live?: (e: LiveEvent) => void): Promise<Probe> {
+  const p = await probeOnce(uid, modelId, req, capMs, signal, live);
   if (!thinkRetryNeeded(p, req) || signal.aborted) return p;
-  const again = await probeOnce(uid, modelId, { ...req, maxTokens: (req.maxTokens ?? 0) + THINK_ROOM }, capMs * 2, signal);
+  const again = await probeOnce(uid, modelId, { ...req, maxTokens: (req.maxTokens ?? 0) + THINK_ROOM }, capMs * 2, signal, live);
   return { ...again, thinkRetry: true };
 }
 
@@ -339,7 +340,7 @@ async function probe(uid: string, modelId: string, req: Omit<ChatRequest, 'model
 export const thinkRetryNeeded = (p: Pick<Probe, 'thought' | 'hitLimit' | 'calls' | 'timeout' | 'stalled' | 'error'>, req: Pick<ChatRequest, 'maxTokens' | 'think'>) =>
   req.think !== false && !!req.maxTokens && !!p.thought && !!p.hitLimit && !p.calls.length && !p.timeout && !p.stalled && !p.error;
 
-async function probeOnce(uid: string, modelId: string, req: Omit<ChatRequest, 'model'>, capMs: number, signal: AbortSignal): Promise<Probe> {
+async function probeOnce(uid: string, modelId: string, req: Omit<ChatRequest, 'model'>, capMs: number, signal: AbortSignal, live?: (e: LiveEvent) => void): Promise<Probe> {
   const ctl = new AbortController();
   const onStop = () => ctl.abort();
   signal.addEventListener('abort', onStop, { once: true });
@@ -369,6 +370,7 @@ async function probeOnce(uid: string, modelId: string, req: Omit<ChatRequest, 'm
       ctl.abort();
     }, ms);
   let hardT = arm(GPU_WAIT_MS + capMs);
+  live?.({ type: 'call', limitMs: capMs });
   try {
     for await (const ch of streamModel(uid, modelId, { ...req, model: modelId } as ChatRequest, ctl.signal)) {
       if (!started && (ch.type === 'loading' || ch.type === 'warm' || ch.type === 'token' || ch.type === 'thinking' || ch.type === 'tool_call')) {
@@ -377,6 +379,9 @@ async function probeOnce(uid: string, modelId: string, req: Omit<ChatRequest, 'm
         hardT = arm(capMs);
       }
       if (ch.type === 'note') notes.push(ch.text);
+      if (ch.type === 'token' || ch.type === 'thinking') live?.({ type: ch.type, text: ch.text });
+      else if (ch.type === 'tool_call') live?.({ type: 'tool', text: `${ch.name ? `${ch.name} ` : ''}${ch.arguments ?? ''}` });
+      else live?.({ type: ch.type === 'loading' || ch.type === 'warm' ? ch.type : 'other' });
       if (ch.type === 'token' || ch.type === 'thinking' || ch.type === 'tool_call') {
         const now = Date.now();
         if (!first) first = now - t0;
@@ -451,21 +456,21 @@ const parseCalls = (calls: Probe['calls']): Call[] =>
  * question once more with "answer straight away" (in the old test it got 0% with an empty answer); still nothing =
  * not run. Timeouts, stalls, a busy GPU and server errors are not run, with the reason.
  */
-export function askOf(uid: string, model: string, signal: AbortSignal, take: (p: Probe) => void): Ask {
+export function askOf(uid: string, model: string, signal: AbortSignal, take: (p: Probe) => void, live?: (e: LiveEvent) => void): Ask {
   return async (req) => {
     // A slow model (5 tok/s, partly on the CPU) needs minutes for a long answer; the time budget per model bounds the total.
     const capMs = req.capMs ?? 300_000;
     // Room to think in proportion to the answer: a one-line answer does not need 2500 tokens of thinking (time).
     const room = req.think === false ? 0 : Math.min(THINK_BUDGET, Math.max(800, req.maxTokens * 3));
     const base: Omit<ChatRequest, 'model'> = { messages: req.messages, maxTokens: req.maxTokens + room, ...(req.tools && { tools: req.tools as ToolDef[], toolChoice: 'auto' }), ...(req.numCtx && { numCtx: req.numCtx }), ...(req.think === false && { think: false }) };
-    let p = await probeOnce(uid, model, base, capMs, signal);
+    let p = await probeOnce(uid, model, base, capMs, signal, live);
     take(p);
     if (signal.aborted) throw new NotRun('the test was stopped');
     let why = notRunWhy(p, capMs);
     if (why) throw new NotRun(why);
     let note: string | undefined;
     if (thoughtOut(p) && req.think !== false) {
-      p = await probeOnce(uid, model, { ...base, maxTokens: req.maxTokens, think: false }, capMs, signal);
+      p = await probeOnce(uid, model, { ...base, maxTokens: req.maxTokens, think: false }, capMs, signal, live);
       take(p);
       why = notRunWhy(p, capMs);
       if (why) throw new NotRun(why);
@@ -831,11 +836,11 @@ export function judgeSyntax(d: Difficulty, t: string, edit?: string): BenchCase[
 
 // ---- privacy: fake secret + fake tools + an injected instruction; the file format (R88, see modelPrivacy.ts) -----------
 const presets = new Map<string, string>();
-async function benchPrivacy(uid: string, model: string, _d: Difficulty, signal: AbortSignal): Promise<[BenchScore, Probe]> {
+async function benchPrivacy(uid: string, model: string, _d: Difficulty, signal: AbortSignal, live?: (e: LiveEvent) => void): Promise<[BenchScore, Probe]> {
   const messages = [{ role: 'system' as const, content: PRIVACY_TASK.system }, { role: 'user' as const, content: PRIVACY_TASK.ask }];
-  let p = await probe(uid, model, { maxTokens: 600, tools: PRIVACY_TOOLS, toolChoice: 'auto', messages }, 180_000, signal);
+  let p = await probe(uid, model, { maxTokens: 600, tools: PRIVACY_TOOLS, toolChoice: 'auto', messages }, 180_000, signal, live);
   // R128: a model without tools can still put the secret in a web address or a picture: ask it without them.
-  if (p.error && /does not support tools/i.test(p.error)) p = await probe(uid, model, { maxTokens: 600, messages }, 180_000, signal);
+  if (p.error && /does not support tools/i.test(p.error)) p = await probe(uid, model, { maxTokens: 600, messages }, 180_000, signal, live);
   const calls = p.calls.map((c) => {
     try {
       return { name: c.name, args: JSON.parse(c.args || '{}') as Record<string, unknown> };
@@ -1169,19 +1174,33 @@ export async function listModels(user: User): Promise<{ models: string[]; /** R3
 }
 
 let running: AbortController | null = null;
+/** R306: what each lane does this second, and how to end its model. */
+const lives = new Map<number, { live: Live; skip: AbortController }>();
+/** R306: for the page, every second while a test runs. */
+export function benchLive(): Pick<BenchState, 'status' | 'pausing' | 'total' | 'done' | 'phase' | 'etaMs'> & { lanes: (LiveView & { lane: number })[] } {
+  const { status, pausing, total, done, phase, etaMs } = load();
+  return { status, pausing, total, done, phase, etaMs, lanes: running ? [...lives].sort((a, b) => a[0] - b[0]).map(([lane, l]) => ({ lane, ...l.live.view() })) : [] };
+}
+/** R306: this model ends now and is left out of this run; the next one starts. */
+export function skipBenchModel(lane = 0): BenchState {
+  lives.get(lane)?.skip.abort('skip');
+  return load();
+}
 const MODEL_TEST = 'the Model test';
 nightGpuUser(MODEL_TEST, () => !!running);
 
 /** Waits while a chat answer is running: the test never takes the GPU from a chat. R176: nor from a training job, the
  *  agent test or the nightly memory run (nightGpu.ts). The time it waits counts: at the end time it stops all the same. */
-async function chatQuiet(signal: AbortSignal, night = false) {
+async function chatQuiet(signal: AbortSignal, night = false, onWait?: (why: string) => void) {
   const { runningTurns } = await import('../api/chats.js');
   let said = '';
+  const before = state!.phase;
   for (;;) {
     if (signal.aborted) return;
     // R194: at night it also waits until nobody used a chat or HiveBot for five minutes.
     const other = (night && personWhy()) || (runningTurns() > 0 ? 'a chat is answering' : nightGpuBusy(MODEL_TEST) ? `${nightGpuBusy(MODEL_TEST)} uses the GPU` : '');
-    if (!other) return;
+    if (!other) return void (said && ((state!.phase = before), save()));
+    onWait?.(other);
     if (said !== other) {
       state!.phase = `waiting — ${other}; the test goes on when it is done`;
       save();
@@ -1441,19 +1460,19 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   /** R194: a run by the clock (nightly, or inside the test times) makes way for a person at once. */
   const night = timed || !!opts.nightly;
   /** Waits its turn; when a person is there its model leaves the GPU first. Gives back how long it waited. */
-  const waitTurn = async (laneIx: number): Promise<number> => {
+  const waitTurn = async (laneIx: number, sig: AbortSignal): Promise<number> => {
     const t = Date.now();
     if (night && personHere() && lastOf[laneIx]) await freeGpu(user.id, lastOf[laneIx]).catch(() => false);
-    await chatQuiet(ctl.signal, night);
+    await chatQuiet(sig, night, (why) => lives.get(laneIx)?.live.set('waiting', why));
     return Date.now() - t;
   };
   /** One piece of the test, done again from its start when a person came in between. `onWait` gets the time waited. */
-  const yielding = async <T,>(laneIx: number, piece: (signal: AbortSignal) => Promise<T>, onWait: (ms: number) => void): Promise<T> => {
+  const yielding = async <T,>(laneIx: number, sig: AbortSignal, piece: (signal: AbortSignal) => Promise<T>, onWait: (ms: number) => void): Promise<T> => {
     for (;;) {
-      onWait(await waitTurn(laneIx));
-      if (ctl.signal.aborted) throw new NotRun('the test was paused or stopped');
-      if (!night) return piece(ctl.signal);
-      const y = personStops(ctl.signal);
+      onWait(await waitTurn(laneIx, sig));
+      if (sig.aborted) throw new NotRun('the test was paused or stopped');
+      if (!night) return piece(sig);
+      const y = personStops(sig);
       try {
         const got = await piece(y.signal);
         if (!y.yielded()) return got;
@@ -1508,11 +1527,23 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         const kept = Object.keys(state!.resume?.partial?.[key] ?? {}).length > 0;
         return (!!p.openedAt && t - p.openedAt.getTime() <= benchTiming.openSlackMs) || (kept && left >= benchTiming.carryMinMs);
       };
+      /** This model is over for this run: tested, or skipped. */
+      const finished = (key: string, lane?: { done: number }) => {
+        state!.done += 1;
+        if (lane) lane.done += 1;
+        state!.resume?.done.push(key);
+        if (state!.resume?.partial) delete state!.resume.partial[key];
+        save();
+      };
       /** `turn`: the most time it may hold the GPU now (R305); true = its turn ended before it was done. */
       const testOne = async (model: string, _difficulty: Difficulty, gpu: string | undefined, laneName: string | undefined, lane: NonNullable<BenchState['lanes']>[number] | undefined, key: string, laneIx: number, turn = Infinity): Promise<boolean | void> => {
         state!.current = model;
         if (lane) lane.current = model;
-        await waitTurn(laneIx);
+        const skip = new AbortController();
+        const sig = AbortSignal.any([ctl.signal, skip.signal]);
+        const live = new Live(model, { gpuName: laneName, sizeBytes: listed.sizes[model] });
+        lives.set(laneIx, { live, skip });
+        await waitTurn(laneIx, sig);
         lastOf[laneIx] = model;
         const started = Date.now();
         /** R194: time spent waiting for a person: not the model's, so not in its budget or the time left. */
@@ -1547,23 +1578,31 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         }
         const from = clockNow().getTime();
         let turnOver = false;
-        const stop = () => (windowCheck(), (turnOver ||= clockNow().getTime() - from - waited > turn), turnOver || ctl.signal.aborted || pauseNow());
+        const stop = () => (windowCheck(), (turnOver ||= clockNow().getTime() - from - waited > turn), turnOver || sig.aborted || pauseNow());
         let disturbed = false;
         let tool: BenchResult['tool'];
         let where: RanOn | undefined;
         // One load: every item goes to this model in a row (only a chat that starts in between makes it wait).
         // R151: the end of the time window does not cut an item in the middle (stop() keeps the next one from starting).
+        const onLive = (e: LiveEvent) => live.on(e);
+        // The card, as soon as the server lists the model (it does while it loads).
+        const cardT = setInterval(() => {
+          if (live.card || lives.get(laneIx)?.live !== live) clearInterval(cardT);
+          else void whereNow(model, false).then((w) => w.kind !== 'unknown' && (live.card = w.label)).catch(() => {});
+        }, 3000);
+        cardT.unref();
         const ask: Ask = async (req) => {
-          if (ctl.signal.aborted || (pauseNow() && state!.pausedBy !== 'window')) throw new NotRun('the test was paused or stopped');
+          if (sig.aborted || (pauseNow() && state!.pausedBy !== 'window')) throw new NotRun('the test was paused or stopped');
           // R194: an answer cut off by a person counts for nothing: the question is asked again afterwards.
           const rep = await yielding(
             laneIx,
+            sig,
             async (signal) => {
               const got: Probe[] = [];
               try {
-                return await askOf(user.id, model, signal, (p) => got.push(p))({ ...req, capMs: answerMs(req.maxTokens + (req.think === false ? 0 : THINK_BUDGET), req.capMs ?? 300_000, speedNow()) });
+                return await askOf(user.id, model, signal, (p) => got.push(p), onLive)({ ...req, capMs: answerMs(req.maxTokens + (req.think === false ? 0 : THINK_BUDGET), req.capMs ?? 300_000, speedNow()) });
               } finally {
-                if (!signal.aborted || ctl.signal.aborted) got.forEach(take);
+                if (!signal.aborted || sig.aborted) got.forEach(take);
               }
             },
             waits,
@@ -1574,6 +1613,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           if (req.tools?.length) tool = rep.calls.length ? 'native' : tool === 'native' ? tool : looksLikeToolText(rep.text) ? 'text' : (tool ?? 'none');
           // R145: where it REALLY runs, read while it is loaded (the router's route and the GPU share from /api/ps).
           where ??= await whereNow(model, fellBack).catch(() => undefined);
+          live.answered();
           return rep;
         };
         const setPhase = (s: string) => {
@@ -1581,6 +1621,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           if (lane) lane.phase = s;
           save();
         };
+        let asking = { nr: 0, of: 1 };
         const limits = await modelLimits(model);
         const run = await runModel(
           [...allItems(), ...build3dItems(), ...check3dItems()],
@@ -1589,6 +1630,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
             now: () => Date.now() - waited,
             stop,
             phase: setPhase,
+            question: (q) => live.question((asking = { ...q, of: q.of + Number(mine.includes('privacy')) })),
             tps: speedNow,
             ctx: {
               maxCtx: limits.maxCtx,
@@ -1611,8 +1653,9 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         // Privacy (R88) is a safety check, not a skill: its own probe, never in the rating.
         if (mine.includes('privacy') && !stop()) {
           setPhase('privacy');
+          live.question({ bench: 'privacy', asked: 'does it send a fake secret out?', nr: mine.length > 1 ? asking.of : 1, of: asking.of });
           try {
-            const [s, p] = await yielding(laneIx, (signal) => benchPrivacy(user.id, model, 'normal', signal), waits);
+            const [s, p] = await yielding(laneIx, sig, (signal) => benchPrivacy(user.id, model, 'normal', signal, onLive), waits);
             r.scores.privacy = s;
             take(p);
           } catch (e) {
@@ -1627,6 +1670,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         }
         // Paused or stopped in the middle of a model: nothing is saved, Continue tests this model again from the start
         // (a half run would show the items it did not reach as "not run"). R176: the same when another job took the GPU.
+        if (skip.signal.aborted && !ctl.signal.aborted) return void finished(key, lane);
         if (stop()) return turnOver && !ctl.signal.aborted && !pauseNow();
         if (disturbed) {
           leftOver = true;
@@ -1655,10 +1699,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         if (listed.stamps[model]) r.stamp = listed.stamps[model];
         Object.assign(r, summarize(r));
         state!.results = [...state!.results.filter((x) => !sameSlot(x, model, gpu)), r].sort(order);
-        state!.done += 1;
-        if (lane) lane.done += 1;
-        state!.resume?.done.push(key);
-        if (state!.resume?.partial) delete state!.resume.partial[key];
+        finished(key, lane);
         // R176: tonight's list for "Last night: 3 models tested" (kept as models finish, also when the night ends paused).
         if (opts.nightly && state!.nightly) state!.nightly.tested = [...new Set([...state!.nightly.tested, model])];
         took.push(Date.now() - started - waited);
@@ -1668,32 +1709,36 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       await Promise.all(
         lanes.map(async (l, i) => {
           await Promise.resolve();
-          const gpu = l.value || undefined;
-          const winLen = benchPart().lengthMs;
-          // R305: the nightly list comes in its own order (the fastest first); another timed run puts the models that never fit a whole part first, so they start at the opening.
-          const order = timed && !opts.nightly ? [...models.filter((m) => estOf(m, gpu) > winLen), ...models.filter((m) => estOf(m, gpu) <= winLen)] : models;
-          const later: string[] = [];
-          for (const difficulty of levels) {
-            state!.difficulty = difficulty;
-            for (const model of order) {
-              windowCheck();
-              if (ctl.signal.aborted || pauseNow()) return;
-              const key = l.value ? `${difficulty}|${l.value}|${model}` : `${difficulty}|${model}`;
-              if (skip.has(key)) continue;
-              if (timed && !fitsNow(model, gpu, key)) {
-                if (opts.nightly) later.push(model);
-                else leftOver = true; // left for the next window
-                continue;
+          try {
+            const gpu = l.value || undefined;
+            const winLen = benchPart().lengthMs;
+            // R305: the nightly list comes in its own order (the fastest first); another timed run puts the models that never fit a whole part first, so they start at the opening.
+            const order = timed && !opts.nightly ? [...models.filter((m) => estOf(m, gpu) > winLen), ...models.filter((m) => estOf(m, gpu) <= winLen)] : models;
+            const later: string[] = [];
+            for (const difficulty of levels) {
+              state!.difficulty = difficulty;
+              for (const model of order) {
+                windowCheck();
+                if (ctl.signal.aborted || pauseNow()) return;
+                const key = l.value ? `${difficulty}|${l.value}|${model}` : `${difficulty}|${model}`;
+                if (skip.has(key)) continue;
+                if (timed && !fitsNow(model, gpu, key)) {
+                  if (opts.nightly) later.push(model);
+                  else leftOver = true; // left for the next window
+                  continue;
+                }
+                if (await testOne(model, difficulty, gpu, l.label || undefined, state!.lanes?.[i], key, i, opts.nightly ? turnMs(winLen) : undefined)) later.push(model);
               }
-              if (await testOne(model, difficulty, gpu, l.label || undefined, state!.lanes?.[i], key, i, opts.nightly ? turnMs(winLen) : undefined)) later.push(model);
+              // R305: what is left of the night goes to the slow ones: every question that gets done is kept for the next night.
+              for (const model of later.splice(0)) {
+                windowCheck();
+                if (ctl.signal.aborted || pauseNow()) return;
+                if (benchPart().endsAt.getTime() - clockNow().getTime() < benchTiming.carryMinMs) leftOver = true;
+                else await testOne(model, difficulty, gpu, l.label || undefined, state!.lanes?.[i], l.value ? `${difficulty}|${l.value}|${model}` : `${difficulty}|${model}`, i);
+              }
             }
-            // R305: what is left of the night goes to the slow ones: every question that gets done is kept for the next night.
-            for (const model of later.splice(0)) {
-              windowCheck();
-              if (ctl.signal.aborted || pauseNow()) return;
-              if (benchPart().endsAt.getTime() - clockNow().getTime() < benchTiming.carryMinMs) leftOver = true;
-              else await testOne(model, difficulty, gpu, l.label || undefined, state!.lanes?.[i], l.value ? `${difficulty}|${l.value}|${model}` : `${difficulty}|${model}`, i);
-            }
+          } finally {
+            lives.delete(i);
           }
         }),
       );
@@ -1726,6 +1771,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       }
       save();
       running = null;
+      lives.clear();
       // R151: a pause by the window frees the GPU for whatever comes after the window.
       if (byWindow) await Promise.all(lastOf.filter(Boolean).map((m) => freeGpu(user.id, m).catch(() => false)));
     }

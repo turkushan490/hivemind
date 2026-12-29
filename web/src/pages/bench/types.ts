@@ -147,6 +147,32 @@ export interface State {
   /** The test times ("HH:MM", the server's local time), open now, next opening, closing. */
   window?: TestTimes;
 }
+/** R306: GET /api/models/bench/live: what each lane does this second. */
+export interface LiveLane {
+  lane: number;
+  gpuName?: string;
+  model: string;
+  sizeBytes?: number;
+  card?: string;
+  doing: 'waiting' | 'loading' | 'reading' | 'thinking' | 'writing' | 'building' | 'checking';
+  note?: string;
+  doingMs: number;
+  question?: { bench: string; level?: string; asked?: string; nr: number; of: number; ms: number };
+  limitMs?: number;
+  tokens: number;
+  tps?: number;
+  tail: string;
+  quietMs: number;
+}
+export interface LiveState {
+  status: State['status'];
+  pausing?: boolean;
+  total: number;
+  done: number;
+  phase: string;
+  etaMs?: number;
+  lanes: LiveLane[];
+}
 /** R176: GET /api/models/bench/night: last night, what is left, tonight's times. */
 export interface Night {
   known: boolean;

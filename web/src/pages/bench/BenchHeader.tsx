@@ -1,7 +1,8 @@
 // The top of the page: one line that says what is tested and what runs now, the "Test models" button, and one "More"
 // menu for everything that is needed less often (nightly test, compare, export, privacy, datasheets).
 import { useEffect, useRef, useState } from 'react';
-import { niceName, statusLine, type ModelRow } from './calc';
+import { statusLine, type ModelRow } from './calc';
+import { LiveActivity } from './LiveActivity';
 import type { Night, State } from './types';
 import { NightLine } from './NightLine';
 import { dateText } from './ui';
@@ -46,6 +47,8 @@ export function WaitingNote({ st, busy, onNow }: { st: State; busy: boolean; onN
 
 export function BenchHeader(p: {
   st: State | null;
+  /** The page is on screen: only then the live lines are asked for. */
+  active?: boolean;
   rows: ModelRow[];
   busy: boolean;
   onTest: () => void;
@@ -88,16 +91,7 @@ export function BenchHeader(p: {
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-lg font-semibold">Model test</h2>
         <span className="ml-auto flex flex-wrap items-center gap-2">
-          {running ? (
-            <>
-              <button className="btn-ghost" onClick={p.onPause} disabled={st?.pausing} title="Stops after the question that runs now; Continue goes on with the models left (also after an update)">
-                {st?.pausing ? 'Pausing…' : '⏸ Pause'}
-              </button>
-              <button className="btn-ghost" onClick={p.onStop} title="Stops for good (no Continue)">
-                Stop
-              </button>
-            </>
-          ) : st?.status === 'paused' ? (
+          {running ? null : st?.status === 'paused' ? (
             <>
               {!byTimes && (
                 <button className="btn whitespace-nowrap" onClick={p.onContinue}>
@@ -174,26 +168,7 @@ export function BenchHeader(p: {
           onCancel={() => setEditTimes(false)}
         />
       )}
-      {running && st && (
-        <div className="mt-2 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-xs">
-          <div className="h-1.5 overflow-hidden rounded bg-[#30363d]" role="progressbar" aria-valuemin={0} aria-valuemax={st.total} aria-valuenow={st.done}>
-            <div className="h-full bg-sky-500 transition-all" style={{ width: st.total ? `${Math.round((st.done / st.total) * 100)}%` : '0%' }} />
-          </div>
-          {!st.lanes?.length && st.current && (
-            <div className="mt-1 truncate text-slate-400">
-              {niceName(st.current)}
-              {st.phase ? ` — ${st.phase}` : ''}
-            </div>
-          )}
-          {st.lanes?.map((l) => (
-            <div key={l.gpuName} className="mt-1 flex min-w-0 gap-2 text-slate-400">
-              <span className="w-24 shrink-0 truncate text-violet-300">{l.gpuName}</span>
-              <span className="min-w-0 truncate">{l.current ? `${niceName(l.current)}${l.phase ? ` — ${l.phase}` : ''}` : 'done'}</span>
-              <span className="ml-auto shrink-0 text-slate-500">{l.done} done</span>
-            </div>
-          ))}
-        </div>
-      )}
+      {running && st && <LiveActivity active={p.active !== false} start={{ ...st, lanes: [] }} onPause={p.onPause} onStop={p.onStop} />}
     </div>
   );
 }

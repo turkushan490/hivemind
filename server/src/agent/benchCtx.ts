@@ -138,11 +138,16 @@ export function cutOff(o: { tokens: number; textChars: number; inputTokens?: num
   return undefined;
 }
 
+/** The lengths a ladder asks: up to the first one past the model's own maximum. */
+export function ladderLengths(maxCtx: number | undefined, o: { quick?: boolean; big?: boolean }): number[] {
+  const base = (o.quick ? CTX_LENGTHS.slice(0, 2) : CTX_LENGTHS).filter((n) => maxCtx === undefined || n <= Math.max(maxCtx, 4096) || n === CTX_LENGTHS.find((x) => x > maxCtx));
+  return o.big && !o.quick ? [...base, ...BIG_LENGTHS] : [...base];
+}
+
 /** Runs the ladder: one case per length (its level: 4K easy, 16K normal, longer hard), plus the `ctx` report. */
 export async function runLadder(d: CtxDeps, o: { quick?: boolean; budgetMs: number; big?: boolean }): Promise<{ cases: BenchCase[]; ctx: CtxReport }> {
   const t0 = d.now();
-  const base0 = (o.quick ? CTX_LENGTHS.slice(0, 2) : CTX_LENGTHS).filter((n) => d.maxCtx === undefined || n <= Math.max(d.maxCtx, 4096) || n === CTX_LENGTHS.find((x) => x > d.maxCtx!));
-  const lengths = o.big && !o.quick ? [...base0, ...BIG_LENGTHS] : base0;
+  const lengths = ladderLengths(d.maxCtx, o);
   const cases: BenchCase[] = [];
   const ctx: CtxReport = { asked: 0, tested: [] };
   const add = (tokens: number, c: BenchCase) => void (tokens <= 65_536 && cases.push(c));

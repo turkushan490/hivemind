@@ -4,7 +4,7 @@ import { agentScores, mergeBenchPrefs } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { getSetting, setSetting } from '../db/index.js';
 import { requireAdmin, requireUser } from './auth.js';
-import { benchGpus, benchWindowInfo, continueBench, forgetBenchModel, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, setNightlyBig, nightlyBigOn, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
+import { benchGpus, benchLive, benchWindowInfo, continueBench, forgetBenchModel, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, setNightlyBig, nightlyBigOn, skipBenchModel, startBench, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { nightReport } from '../agent/nightReport.js';
 import { agentEvalModels, getAgentEval, nextModel, pauseAgentEval, refreshAgentModels, setAgentEval, startAgentEval, stopAgentEval } from '../agent/agentEval.js';
 import { agentBestOn, setAgentBest } from '../agent/agentScores.js';
@@ -118,6 +118,9 @@ export function modelBenchRoutes(app: FastifyInstance) {
   // now anyway": it no longer waits for the test times.
   app.post('/api/models/bench/pause', { preHandler: requireUser }, async () => pauseBench());
   app.post('/api/models/bench/continue', { preHandler: requireUser }, async (req) => (pauseAgentEval(), continueBench(req.user!, ((req.body ?? {}) as { now?: unknown }).now === true)));
+  // R306: what it is doing this second; skip the model of one lane.
+  app.get('/api/models/bench/live', { preHandler: requireUser }, async () => benchLive());
+  app.post('/api/models/bench/skip', { preHandler: requireUser }, async (req) => skipBenchModel(Number(((req.body ?? {}) as { lane?: unknown }).lane ?? 0)));
   app.post('/api/models/bench/stop', { preHandler: requireUser }, async () => stopBench());
   // The agent test (agent/agentEval.ts): results and progress, start one model now, go on, stop, and its settings.
   app.get('/api/models/agent-test', { preHandler: requireUser }, async (req) => (await refreshAgentModels().catch(() => {}), agentView(req.user!.id)));

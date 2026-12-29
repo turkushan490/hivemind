@@ -162,6 +162,7 @@ function ModelsTest({ active, isAdmin }: { active: boolean; isAdmin: boolean }) 
     <div className="mx-auto max-w-6xl">
       <BenchHeader
         st={st}
+        active={active}
         rows={all}
         night={night}
         busy={busy}

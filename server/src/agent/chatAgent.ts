@@ -132,6 +132,8 @@ export interface ChatTurnInput {
   signal: AbortSignal;
   /** Set when this turn is one of several jobs running at the same time (no planning, no asking, no new jobs). */
   job?: { index: number; of: number; task: string; level: ChatLevel; mine?: string[]; theirs?: { job: number; file: string }[] };
+  /** R302: every answer in this language (the user's own wish), else the language of the message. */
+  language?: string;
   /** A "▶ Continue" turn: picks up an earlier turn that stopped, failed or ran out of steps (see continueFrom()). */
   continueFrom?: ContinueFrom;
   /** R184: said in conversation mode (turn body `spoken: true`); r188 gives such a turn the graphics card first. */
@@ -2884,8 +2886,8 @@ export function languageOf(text: string): 'English' | 'Dutch' | undefined {
 }
 
 /** The user's message with "(Answer in English.)" at the end: some local models drift into another language. */
-const withLanguage = (content: string, text: string) => {
-  const lang = languageOf(text);
+const withLanguage = (content: string, text: string, always?: string) => {
+  const lang = always ?? languageOf(text);
   return lang ? `${content}\n\n(Answer in ${lang}.)` : content;
 };
 
@@ -3291,7 +3293,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         { role: 'system', content: `${chatRules(isSmallModel(o.model))}${lock === 'locked' ? `\n\n${LOCKED_NOTE}` : ''}` },
         ...(o.history === false ? [] : historyMessages(input.history).slice(-6)),
         { role: 'system', content: `Reply in the same language as the next user message (English when unsure).${turnNotePictures(o.facts)}\n- You have no tools now: write only the answer${o.wrote === undefined ? ', one to three plain sentences' : ''}. No headings, no file names, no list of every picture.` },
-        { role: 'user', content: withLanguage(text || '(see the chat)', text) },
+        { role: 'user', content: withLanguage(text || '(see the chat)', text, input.language) },
       ];
       const write = async (messages: ChatMessage[]) => {
         try {
@@ -6524,7 +6526,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       { role: 'system', content: `Reply in the same language as the next user message (English when unsure), whatever language earlier answers used.${with3d ? turnNote3d({ cards: chatCards, files: wantsFiles, only: filesOnly3d, hollow: stillHollow ? card3d?.name : undefined, fresh: newObject3d(workText) }) : ''}${turnNotePictures(picFacts)}` },
       {
         role: 'user',
-        content: cont ? withLanguage('Continue: finish the request that stopped — only what is still left, nothing that was already done.', text) : withLanguage(text || (input.message.meta?.files?.length ? `(Sent ${input.message.meta.files.map((f) => f.name).join(', ')}: read the attached file text and say briefly what it is; ask what to do with it if that is unclear.)` : '(see the picture)'), text),
+        content: cont ? withLanguage('Continue: finish the request that stopped — only what is still left, nothing that was already done.', text, input.language) : withLanguage(text || (input.message.meta?.files?.length ? `(Sent ${input.message.meta.files.map((f) => f.name).join(', ')}: read the attached file text and say briefly what it is; ask what to do with it if that is unclear.)` : '(see the picture)'), text, input.language),
         ...(sendPictures.length && { images: sendPictures }),
       },
     ];

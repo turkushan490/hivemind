@@ -51,27 +51,30 @@ interface Hit {
   title: string;
   where: string;
   snippet: string;
+  /** R302: when the words that matched were said (HiveBot chats). */
+  at?: number;
   score: number;
   sortKey: string;
 }
 
 /** Scores rows by the query words (a word in the title counts 3, one in the text 1); no words = every row counts. */
-function scoreRows(rows: Row[], words: string[], textHit: (id: string, w: string) => string | undefined, ownerId: string, sortKey: (r: Row) => string): Hit[] {
+function scoreRows(rows: Row[], words: string[], textHit: (id: string, w: string) => string | { text: string; at: number } | undefined, ownerId: string, sortKey: (r: Row) => string): Hit[] {
   const out: Hit[] = [];
   for (const r of rows) {
     const title = String(r.title ?? '');
     let score = 0;
     let hit = '';
+    let at: number | undefined;
     for (const w of words) {
       if (title.toLowerCase().includes(w)) score += 3;
       const m = textHit(r.id as string, w);
       if (m !== undefined) {
         score += 1;
-        hit ||= m;
+        if (!hit) [hit, at] = typeof m === 'string' ? [m] : [m.text, m.at];
       }
     }
     if (words.length && !score) continue;
-    out.push({ id: r.id as string, title, where: hit ? 'text' : 'title', snippet: redactSecrets(snippetOf(hit || title, words), ownerId), score, sortKey: sortKey(r) });
+    out.push({ id: r.id as string, title, where: hit ? 'text' : 'title', snippet: redactSecrets(snippetOf(hit || title, words), ownerId), score, sortKey: sortKey(r), ...(at && { at }) });
   }
   return out.sort((a, b) => b.score - a.score || b.sortKey.localeCompare(a.sortKey)).slice(0, 10);
 }
@@ -93,9 +96,9 @@ export function searchHiveBotChats(s: HiveBotReadScope, query: string, days?: nu
   if (s.except) where.push('c.id <> ?'), args.push(s.except);
   if (days) where.push('c.updated_at >= ?'), args.push(Date.now() - days * 86_400_000);
   const rows = db.prepare(`SELECT c.id, c.title, c.updated_at FROM hivebot_chats c WHERE ${where.join(' AND ')} ORDER BY c.updated_at DESC LIMIT 500`).all(...args) as Row[];
-  const inText = db.prepare("SELECT text FROM hivebot_chat_messages WHERE chat_id = ? AND lower(text) LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 1");
-  return scoreRows(rows, wordsOf(query), (id, w) => (inText.get(id, likeOf(w)) as { text: string } | undefined)?.text, s.ownerId, (r) => String(r.updated_at).padStart(16, '0')).map(
-    ({ score: _s, sortKey: _k, ...x }) => x,
+  const inText = db.prepare("SELECT text, created_at AS at FROM hivebot_chat_messages WHERE chat_id = ? AND lower(text) LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 1");
+  return scoreRows(rows, wordsOf(query), (id, w) => inText.get(id, likeOf(w)) as { text: string; at: number } | undefined, s.ownerId, (r) => String(r.updated_at).padStart(16, '0')).map(
+    ({ score: _s, sortKey, ...x }) => ({ ...x, at: Number(x.at ?? sortKey) }),
   );
 }
 
@@ -147,8 +150,11 @@ export function readMyChat(ownerId: string, id: string): string | undefined {
 }
 
 const NOT_FOUND = 'No such chat (or it may not be read from here).';
-const searchLines = (list: { id: string; title: string; where: string; snippet: string }[], what: string) =>
-  list.length ? `${DATA_NOTE}\n${list.map((c) => `- ${c.id} «${c.title}» (${c.where}): ${c.snippet}`).join('\n')}` : `No ${what} matches that.`;
+/** R302: opens a HiveBot chat on the page (App.tsx reads it). */
+export const hivebotChatLink = (id: string) => `/?tab=hivebot&hivebot=${encodeURIComponent(id)}`;
+const dayOf = (at: number) => new Date(at).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const searchLines = (list: { id: string; title: string; where: string; snippet: string; at?: number }[], what: string) =>
+  list.length ? `${DATA_NOTE}\n${list.map((c) => `- ${c.id} «${c.title}» (${c.where}${c.at ? `, ${dayOf(c.at)}, link: ${hivebotChatLink(c.id)}` : ''}): ${c.snippet}`).join('\n')}${list.some((c) => c.at) ? '\n(In your answer: name the day, and link the talk you used as [its title](its link).)' : ''}` : `No ${what} matches that.`;
 
 /** The button that lets a cloud model read HiveBot chats: only this exact answer of the owner counts, for one hour in this chat. */
 export const CLOUD_YES = 'Yes, this cloud model may read my HiveBot chats';
@@ -219,7 +225,7 @@ export function hivebotChatReadTools(o: { ownerId: string; chatId: string; unloc
     {
       def: fn(
         'search_hivebot_chats',
-        'Search earlier HiveBot talks (unlocked ones, like this one) for "what did we talk about yesterday" or "the chat about …". Read only. Leave query empty with days to list recent talks.',
+        'Search earlier HiveBot talks (unlocked ones, like this one) for "what did we talk about yesterday" or "the chat about …". For a question about something said or done before: look here FIRST, then in memory. Read only. Leave query empty with days to list recent talks.',
         { query: { type: 'string' }, days: { type: 'number' } },
         ['query'],
       ),
@@ -231,8 +237,9 @@ export function hivebotChatReadTools(o: { ownerId: string; chatId: string; unloc
       label: () => 'Reading an earlier talk',
       run: async (a) => {
         if (!o.unlocked()) return LOCKED;
-        const t = readHiveBotChat(same, String(a.id ?? '').slice(0, 100));
-        return t ? { text: t } : { text: NOT_FOUND, failed: true };
+        const id = String(a.id ?? '').slice(0, 100);
+        const t = readHiveBotChat(same, id);
+        return t ? { text: t, link: hivebotChatLink(id) } : { text: NOT_FOUND, failed: true };
       },
     },
     {

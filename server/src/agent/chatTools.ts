@@ -30,7 +30,7 @@ import { candidateKey } from './loraDownload.js';
 import { candidateText, downloadAsked, offerButtons, offerQuestion, parseLoraLink, pickCandidate, rememberCandidates } from './loraFind.js';
 import { skillTools } from './skillTools.js';
 import { readAloudTools } from './readAloudTool.js';
-import { listMessages } from '../services/chatStore.js';
+import { messagesOfAnyChat } from '../services/hivebotChatStore.js';
 import { changeOffice, excelName, isOffice, isVersionOf, makeOffice, officeText, realName } from '../services/officeFile.js';
 import { docText, isDoc } from '../services/docText.js';
 import type { BookOptions } from '../services/workbook.js';
@@ -903,11 +903,11 @@ export function chatTools(o: {
   // R181 (C3): find, run, follow, steer and change workflows; home (Home Assistant) only in an unlocked chat.
   tools.push(...workflowTools({ user: o.user, chatId: chat.id, ...(o.onEvent && { onEvent: o.onEvent }), ...(o.hivebotUnlocked ? { kind: 'hivebot' as const, unlocked: o.hivebotUnlocked } : { kind: 'chat' as const, unlocked: () => chat.lock === 'unlocked' }), ...(o.scope?.now && { now: o.scope.now }), ...(o.scope?.sent?.length && { sent: o.scope.sent }), model: o.model, chatTitle: chat.title, ...(o.designWorkflow && { designWorkflow: o.designWorkflow }), ...(o.workflowTrouble && { workflowTrouble: o.workflowTrouble }) }));
   // R184: "read that to me": the page reads the last answer (this chat's own messages) or a given text aloud.
-  tools.push(...readAloudTools({ lastAnswer: () => listMessages(o.user.id, chat.id).filter((m) => m.role === 'assistant').pop()?.text }));
+  tools.push(...readAloudTools({ lastAnswer: () => messagesOfAnyChat(o.user.id, chat.id).filter((m) => m.role === 'assistant').pop()?.text }));
   // R293: the tool box: offered by name through find_tool, loaded when the model takes one.
   tools.push(...boxTools({ user, chat, chatPictures: o.chatPictures, project, ...(o.lookAt && { lookAt: o.lookAt }), hear: async (wav, language) => (await import('../services/voice.js')).transcribe(wav, 'audio/wav', user.id, language) }));
-  // R294: the chat's agenda (not for HiveBot's chats: they are another list).
-  if (!o.hivebotUnlocked) tools.push(...planTools({ user, chat, ...(o.scope?.now && { now: o.scope.now }) }), ...workTools({ user, chat, project, ...(o.scope?.now && { now: o.scope.now }) }));
+  // R294: the chat's agenda. R302: an unlocked HiveBot chat has it too (its planned turns run in hivebotTurn.ts).
+  tools.push(...planTools({ user, chat, ...(o.scope?.now && { now: o.scope.now }) }), ...workTools({ user, chat, project, ...(o.scope?.now && { now: o.scope.now }) }));
   tools.push(...makeTools({ user, chat, chatPictures: o.chatPictures, comfy: comfyFor(user) }));
   return tools;
 }

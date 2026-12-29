@@ -55,6 +55,7 @@ import { saveChatFile } from '../services/chatFiles.js';
 import { personBegins } from '../services/personFirst.js';
 import { planMessage, type PlanRunner, setTurnBy } from '../services/chatPlans.js';
 import { checkWait } from '../services/waitFor.js';
+import { hivebotTurnRunning, runPlannedHiveBot } from '../services/hivebotTurn.js';
 import { stopHelpers } from '../agent/helperTools.js';
 import { lastWorkEndedAt, workEnded, workRunningTotal } from '../services/workTracker.js';
 import { useFromHere } from '../services/modelUse.js';
@@ -604,9 +605,11 @@ export async function drainQueue(user: User, chatId: string): Promise<void> {
  * vault stays closed, and a question the chat asked before is still the user's to answer: its buttons are not pressed.
  */
 export const planRunner: PlanRunner = {
-  busy: (chatId) => chatBusy(chatId) || editing.has(chatId) || listQueue(chatId).length > 0,
+  busy: (chatId) => chatId.startsWith('hb-') ? hivebotTurnRunning(chatId) : chatBusy(chatId) || editing.has(chatId) || listQueue(chatId).length > 0,
   check: checkWait,
   run: async (user, plan) => {
+    // R302: a plan of a HiveBot chat runs there.
+    if (plan.chatId.startsWith('hb-')) return runPlannedHiveBot(user.id, plan);
     const chat = seeChat(user, plan.chatId);
     if (chat.deletedAt) throw new Error('its chat is in the trash');
     if (running.has(chat.id) || restarting) throw new Error('its chat was busy');

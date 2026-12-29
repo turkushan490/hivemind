@@ -5,7 +5,9 @@ import { randomBytes } from 'node:crypto';
 import type { Chat, ChatEvent, ChatTurnMessage, HiveBotStoredMessage } from '@hivemind/shared';
 import { RESTART_STOP } from '@hivemind/shared';
 import { db } from '../db/index.js';
-import { cleanDevice, currentChat, getChat, scrubPin, setDevice, type ChatKind, type HiveBotChat } from './hivebotChats.js';
+import { listMessages } from './chatStore.js';
+import { stripMarks } from './workMark.js';
+import { cleanDevice, currentChat, getChat, ownsHiveBotChat, scrubPin, setDevice, type ChatKind, type HiveBotChat } from './hivebotChats.js';
 
 type Row = Record<string, unknown>;
 const err = (statusCode: number, message: string) => Object.assign(new Error(message), { statusCode });
@@ -26,13 +28,15 @@ const STATUSES = ['done', 'running', 'stopped', 'error'] as const;
 type Status = (typeof STATUSES)[number];
 
 export const toStored = (r: Row): HiveBotStoredMessage => {
-  const events = parse<ChatEvent[]>(r.events);
+  // Answers stored before R302 can still hold a mark.
+  const clean = (v: unknown) => (r.role === 'assistant' && typeof v === 'string' ? stripMarks(v) : v);
+  const events = parse<ChatEvent[]>(clean(r.events));
   const meta = parse<HiveBotStoredMessage['meta']>(r.meta);
   return {
     id: Number(r.id),
     role: r.role === 'assistant' ? 'assistant' : 'user',
     ...(r.character ? { character: r.character as string } : {}),
-    text: (r.text as string) ?? '',
+    text: (clean(r.text) as string) ?? '',
     ...(r.turn_id ? { turnId: r.turn_id as string } : {}),
     ...(r.message_id ? { messageId: r.message_id as string } : {}),
     status: (STATUSES as readonly string[]).includes(r.status as string) ? (r.status as Status) : 'done',
@@ -48,12 +52,20 @@ export function storedMessages(chatId: string, last?: number): HiveBotStoredMess
   return (db.prepare('SELECT * FROM (SELECT * FROM hivebot_chat_messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id').all(chatId, n) as Row[]).map(toStored);
 }
 
+/** R302: the messages of any chat of this user for the tools: a HiveBot chat ("hb-…") or an own chat. */
+export const messagesOfAnyChat = (ownerId: string, chatId: string): ChatTurnMessage[] =>
+  chatId.startsWith('hb-') ? (ownsHiveBotChat(ownerId, chatId) ? storedMessages(chatId).map(asTurnMessage) : []) : listMessages(ownerId, chatId);
+
 /** The user message sent with this messageId (a retry) and the answer after it, if any. */
 export function byMessageId(chatId: string, messageId: string): { user: HiveBotStoredMessage; answer?: HiveBotStoredMessage } | undefined {
   const u = db.prepare("SELECT * FROM hivebot_chat_messages WHERE chat_id = ? AND message_id = ? AND role = 'user'").get(chatId, messageId) as Row | undefined;
   if (!u) return undefined;
   const a = db.prepare("SELECT * FROM hivebot_chat_messages WHERE chat_id = ? AND message_id = ? AND role = 'assistant'").get(chatId, `${messageId}:answer`) as Row | undefined;
-  return { user: toStored(u), ...(a && { answer: toStored(a) }) };
+  // R302: an answer cut off by a restart went on in a row of its own: that one is the answer.
+  const next = db.prepare("SELECT MIN(id) AS id FROM hivebot_chat_messages WHERE chat_id = ? AND id > ? AND role = 'user'").get(chatId, Number(u.id)) as { id: number | null };
+  const later = a?.status === 'stopped' ? (db.prepare("SELECT * FROM hivebot_chat_messages WHERE chat_id = ? AND id > ? AND id < ? AND role = 'assistant' ORDER BY id DESC LIMIT 1").get(chatId, Number(a.id), next.id ?? 1e15) as Row | undefined) : undefined;
+  const best = later ?? a;
+  return { user: toStored(u), ...(best && { answer: toStored(best) }) };
 }
 
 /** The chat a message with this messageId went to before (any chat of this owner), for a retry without chatId. */
@@ -111,6 +123,8 @@ export function chatForMessage(
 /** R187: what was sent along with a message: pictures, files of the chat's folder, marks painted on a 3D model. */
 export interface SentAlong {
   images?: string[];
+  /** R302: not typed by the user: the chat's agenda (this plan id) sent it. */
+  planned?: string;
   files?: NonNullable<HiveBotStoredMessage['meta']>['files'];
   marks?: NonNullable<HiveBotStoredMessage['meta']>['marks'];
 }
@@ -118,7 +132,7 @@ export interface SentAlong {
 /** The user's message (PIN taken out), with what was sent along (R187). Returns its row id. */
 export function addUserMessage(ownerId: string, chatId: string, text: string, messageId: string | undefined, along?: SentAlong): number {
   const now = Date.now();
-  const meta = along && (along.images?.length || along.files?.length || along.marks) ? JSON.stringify({ ...(along.images?.length && { images: along.images }), ...(along.files?.length && { files: along.files }), ...(along.marks && { marks: along.marks }) }) : null;
+  const meta = along && (along.images?.length || along.files?.length || along.marks || along.planned) ? JSON.stringify({ ...(along.planned && { planned: along.planned }), ...(along.images?.length && { images: along.images }), ...(along.files?.length && { files: along.files }), ...(along.marks && { marks: along.marks }) }) : null;
   const r = db
     .prepare("INSERT INTO hivebot_chat_messages (chat_id, role, text, turn_id, message_id, status, meta, created_at) VALUES (?, 'user', ?, ?, ?, 'done', ?, ?)")
     .run(chatId, scrubPin(ownerId, text.slice(0, MAX_TEXT)), messageId ?? null, messageId ?? null, meta, now);
@@ -140,7 +154,7 @@ export function finishAnswer(ownerId: string, rowId: number, a: { text: string; 
   let events = a.events?.length ? JSON.stringify(a.events) : null;
   if (events && events.length > MAX_EVENTS_JSON) events = JSON.stringify(a.events!.filter((e) => e.type !== 'live' && e.type !== 'thinking' && e.type !== 'token'));
   db.prepare('UPDATE hivebot_chat_messages SET text = ?, events = ?, meta = ?, status = ?, character = COALESCE(?, character) WHERE id = ?').run(
-    scrubPin(ownerId, a.text.slice(0, MAX_TEXT * 5)),
+    scrubPin(ownerId, stripMarks(a.text).slice(0, MAX_TEXT * 5)),
     events,
     a.meta ? JSON.stringify(a.meta) : null,
     a.status,

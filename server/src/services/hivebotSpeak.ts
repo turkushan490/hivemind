@@ -2,13 +2,14 @@
 // is ready, never code, tables, links or file paths. The words are always the model's own (code only cuts and filters);
 // a long answer gets a short spoken version written by the fast model (see hivebotTurn.ts).
 import type { SpeakEvent, SpeakKind } from '@hivemind/shared';
+import { stripMarks } from './workMark.js';
 
 /** At most one progress line per this many ms. */
 export const PROGRESS_GAP_MS = 30_000;
 
 /** Plain speakable text: no code blocks, inline code, links, file paths, tables, markdown marks or emoji bullets. */
 export function speakable(text: string): string {
-  return text
+  return stripMarks(text)
     .replace(/```[\s\S]*?(```|$)/g, ' ')
     .replace(/`[^`\n]*`/g, ' ')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')

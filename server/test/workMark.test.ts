@@ -36,6 +36,7 @@ describe('talk hands work to the agent', () => {
       const sys = String(req.messages[0]?.content ?? '');
       let text = 'The mug is ready.';
       if (sys.startsWith('You plan ONE turn')) text = '{"level":"normal","action":"answer","why":"test"}';
+      else if (sys.startsWith('You check one moment')) text = '{}';
       else if (sys.includes('answer in 1 to 3 short spoken sentences')) text = talk;
       else if (!sys.includes('plain words only.')) agentRan++;
       for (const p of text.match(/.{1,3}/gs) ?? []) yield { type: 'token', text: p } as StreamChunk;

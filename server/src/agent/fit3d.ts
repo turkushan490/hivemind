@@ -19,6 +19,8 @@ export interface FitAsk {
   tilt?: number;
   /** Screwed, glued or clamped to something: it cannot fall over. */
   fixed?: boolean;
+  /** R304: a cable is plugged into its underside while it sits there. */
+  plug?: boolean;
 }
 export interface FitFault {
   /** For the AI: the measure, and the number to use. */
@@ -44,6 +46,8 @@ export const looseFrom = (d: number) => d + Math.max(3, Math.min(6, d * 0.6), d 
 const MIN_BACK = 0.3;
 const MIN_LIP = 2;
 const MIN_HOLD = 0.1;
+/** A plug with the bend of its cable: wide, and high under the thing. */
+const PLUG = { wide: 12, high: 20 };
 const MAX_TRIS = 400_000;
 const BUDGET_MS = 4000;
 
@@ -235,6 +239,8 @@ interface Frame {
   tilt: number;
   /** Its underside is on the table itself. */
   table?: number;
+  /** The lowest point of the model: what it stands on. */
+  ground: number;
 }
 
 const toLocal = (p: readonly number[], deg: number): V3 => [p[0], p[1] * Math.cos(rad(deg)) - p[2] * Math.sin(rad(deg)), p[1] * Math.sin(rad(deg)) + p[2] * Math.cos(rad(deg))];
@@ -260,7 +266,7 @@ function frameOf(tris: Float32Array, ask: FitAsk, tilt: number, table: boolean):
   const step = (k: 0 | 1 | 2) => Math.max(Math.min(2.5, Math.max(0.4, Math.min(size[k], max[k] - min[k]) / 45)), (max[k] - min[k]) / 260);
   const d = [step(0), step(1), step(2)];
   return {
-    t, min, max, size, runs, tilt,
+    t, min, max, size, runs, tilt, ground: bounds(tris).min[2],
     X: linesOf(t, 0, 1, 2, min, max, d[1], d[2]),
     Y: linesOf(t, 1, 0, 2, min, max, d[0], d[2]),
     Z: linesOf(t, 2, 0, 1, min, max, d[0], d[1]),
@@ -315,6 +321,32 @@ function drop(f: Frame, s: Seat): number | undefined {
     for (let i = 1; i < solid.length; i += 2) if (solid[i] - low <= s.z + 0.01 && solid[i] - low > best) best = solid[i] - low;
   }
   return Number.isFinite(best) ? best : undefined;
+}
+
+/** R304: the free height for a plug under the middle of its underside, and whether the cable gets out from there. */
+function plugRoom(f: Frame, s: Seat): { high: number; out: boolean } {
+  /** The solid pieces on every line of one direction within these offsets (u, v: the two other axes). */
+  const lines = (L: Lines, u: [number, number], v: [number, number]) => {
+    const got: { v: number; solid: readonly number[] }[] = [];
+    for (let j = 0; j < L.nv; j++)
+      for (let i = 0; i < L.nu; i++) {
+        const [a, b] = [L.u0 + i * L.du, L.v0 + j * L.dv];
+        if (a >= u[0] && a <= u[1] && b >= v[0] && b <= v[1]) got.push({ v: b, solid: L.at[j * L.nu + i] ?? [] });
+      }
+    return got;
+  };
+  const [half, deep] = [PLUG.wide / 2, Math.min(f.size[1], 7) / 2];
+  const floor = (f.ground + s.y * Math.sin(rad(f.tilt))) / Math.cos(rad(f.tilt));
+  let top = floor;
+  for (const { solid } of lines(f.Z, [s.x - half, s.x + half], [s.y - deep, s.y + deep])) for (let i = 0; i < solid.length; i += 2) if (solid[i] < s.z - 0.3) top = Math.max(top, Math.min(solid[i + 1], s.z));
+  const under: [number, number] = [Math.max(top, s.z - PLUG.high), s.z - 0.5];
+  const open = (L: Lines, u: [number, number], c: number, way: 1 | -1) => {
+    const shut = new Map<number, boolean>();
+    for (const l of lines(L, u, under)) shut.set(l.v, (shut.get(l.v) ?? false) || l.solid.some((e) => (e - c) * way > 0));
+    return [...shut.values()].some((x) => !x);
+  };
+  const [x, y]: [number, number][] = [[s.x - 3, s.x + 3], [s.y - 3, s.y + 3]];
+  return { high: Math.max(0, s.z - top), out: open(f.Y, x, s.y, -1) || open(f.Y, x, s.y, 1) || open(f.X, y, s.x, -1) || open(f.X, y, s.x, 1) };
 }
 
 /** Everything that is measured at one seat. */
@@ -472,6 +504,13 @@ function judge(f: Frame, ask: FitAsk, seat: Seat, o: Look, boxes: readonly Named
   const foot = point(toWorld([seat.x, seat.y, seat.z], f.tilt));
   if (!o.under) add(`nothing is under the ${it} at ${foot}: give it a bottom or a ledge to rest on`, `nothing carries the ${it} from below: it falls through`);
   else if (!o.level) add(`the ${it} is carried from below on one side only: let the bottom or ledge go past its middle, ${foot}`, `the ${it} is only carried on one side and tips over`);
+  if (ask.plug) {
+    const p = plugRoom(f, seat);
+    const how = `an opening of ${PLUG.wide + 2} or wider through the ledge or bottom, in the middle under the ${it}, with the foot of the ${it} ${PLUG.high + 5} or more above the ground, and open to the front or the back`;
+    facts.push(`${n1(p.high)} free under it for the plug`);
+    if (p.high < PLUG.high) add(`the cable cannot be plugged in: only ${n1(p.high)} is free under the middle of the ${it}, a plug needs ${PLUG.high}: make ${how}`, `the charging plug does not fit under the ${it}: ${n1(p.high)} mm is free and it needs ${PLUG.high} mm`);
+    else if (!p.out) add(`the cable cannot get out from under the ${it}: make ${how}`, `the cable cannot get out from under the ${it}`);
+  }
   const pct = (v: number) => Math.min(100, Math.round((v / h) * 100));
   if (f.tilt >= 3) {
     facts.push(`leans back ${n0(f.tilt)} degrees`, `back support reaches ${pct(o.back)} % of its height`, `front lip ${n1(o.lip)} high`);
@@ -479,7 +518,9 @@ function judge(f: Frame, ask: FitAsk, seat: Seat, o: Look, boxes: readonly Named
       const to = toWorld([seat.x, seat.y + d / 2, seat.z + h * 0.45], f.tilt);
       add(`the back support reaches only ${pct(o.back)} % of the height of the ${it}: a plate behind it that leans back ${n0(f.tilt)} degrees has to go up to about y ${n0(to[1])}, z ${n0(to[2])}`, `the back only supports the ${it} up to ${pct(o.back)} % of its height, so it falls over backwards`);
     }
-    if (o.lip < MIN_LIP) add(`nothing is in front of the foot of the ${it}, so it slides off: add a lip of 5 mm or higher in front of it, ${room(d)} from the back support`, `there is no edge in front, so the ${it} slides off`);
+    // R304: "8.8 to 9.8 from the back support" was put at the wrong place three times: the numbers of the box itself.
+    const inner = toWorld([seat.x, Number.isFinite(o.behind) ? seat.y + o.behind - d / 2 - 2 * PLAY : seat.y - d / 2 - PLAY, seat.z], f.tilt);
+    if (o.lip < MIN_LIP) add(`nothing is in front of the foot of the ${it}, so it slides off: add a lip there, ${room(d)} from the back support: a box with y ${n0(inner[1] - 4)} to ${n0(inner[1])} and z ${n0(inner[2] - 2)} to ${n0(inner[2] + 8)}, over the width of the ${it}, and let no cut take away more than the middle ${PLUG.wide + 8} of it`, `there is no edge in front, so the ${it} slides off`);
   } else {
     const least = Math.min(d < h * 0.35 ? Math.min(o.lip, o.back) : Infinity, w < h * 0.35 ? o.sides : Infinity);
     if (Number.isFinite(least)) {

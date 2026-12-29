@@ -293,6 +293,10 @@ export const ownNumbers = (answer: string, given: string): string[] => {
   return allNumbers(answer).filter((n) => n.s !== '1' && !known.some((g) => sameNumber(n, g))).map((n) => n.s);
 };
 
+/** R304: tools (fetch_page: names no normal text holds) that the answer names and that were not used. */
+export const unusedTools = (answer: string, tools: Iterable<string>, used: (name: string) => boolean): string[] =>
+  [...tools].filter((n) => n.includes('_') && new RegExp(`(?<![\\w/.-])${n}(?![\\w/-])`).test(answer) && !used(n));
+
 /** What the calculator says about a fact: true = it gave this, false = it gave something else, undefined = not its work. */
 export function sumSays(f: AskedFact, sums: string, pages = ''): boolean | undefined {
   const said = numbersOf(f.fact);

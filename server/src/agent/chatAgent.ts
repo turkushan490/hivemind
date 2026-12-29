@@ -83,7 +83,7 @@ import { asksFresh, calculateTool, datedResult, dropLinks, listedIn, LOOKED_UP, 
 import { badRows, claimsAsTable, datesInRows, foundMessage, itemsCovered, lookAgain, markRows, openRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
 import { joinTexts, seam, textsAsked, withTexts, type MadeFile } from './answerText.js';
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
-import { aboutPage, allWorkedOut, checkFacts, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
+import { aboutPage, allWorkedOut, checkFacts, unusedTools, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
 import { asks3d, correctFailClaim, droppedModels, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
 import { model3dSize, pickName, type WorkKind } from '@hivemind/shared';
 import { bestModelTool, checkLine, choiceLine, choiceNote, type WorkChoice, type WorkPick } from './bestModel.js';
@@ -6822,6 +6822,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const rowsMatter = () => !coding && !plan.write && !input.job && didLookUp();
       const freeNumbers = () => `${workText}\n${sumSaid}`;
       let linkNudges = 0;
+      let toolClaims = 0;
       // R239: on a look-up or a sum, what it writes between two searches is a draft: the answer held the same lists 3 times.
       let draft = '';
       // R275: planning and progress lines written between tool calls go to the work card, not into the answer.
@@ -8096,6 +8097,24 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             yield { type: 'watch', level: 'warn', note: `Took out ${madeUp.length} link${madeUp.length > 1 ? 's' : ''} that no search showed` };
             yield { type: 'redo', note: '' };
             yield { type: 'token', text: answer };
+          }
+        }
+        // R304 — "VERIFIED WITH A fetch_page CALL", and it never opened a page: a tool the answer names that did not run. Once.
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && !coding && !plan.write && didLookUp() && toolClaims < 1 && roomForMore(step)) {
+          const unused = unusedTools(stepText, toolByName.keys(), (n) => !!ranOk.get(n) || seenText().includes(n));
+          if (unused.length) {
+            toolClaims++;
+            lastDraft = stepText;
+            yield { type: 'watch', level: 'warn', note: `The answer names ${unused.join(', ')}, which did not run — sending it back` };
+            convo = [
+              ...convo,
+              { role: 'assistant', content: stepText },
+              { role: 'user', content: `Your answer names ${unused.join(', ')}, but you did not use that in this turn, so nothing was checked with it. Write the whole answer again without that claim and without names of tools. Keep the rest as it was. Nothing about this check in the answer.` },
+            ];
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'it named a check that was not done — correcting it' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
           }
         }
         // R240 — DOES A PAGE SAY IT? "Jan de Vries won the 1996 Tour" came out of five searches that showed no such thing.

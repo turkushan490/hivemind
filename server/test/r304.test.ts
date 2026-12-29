@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allWorkedOut, ownNumbers } from '../src/agent/factCheck.js';
+import { allWorkedOut, ownNumbers, unusedTools } from '../src/agent/factCheck.js';
 import { listItems } from '../src/nodes/projects.js';
 import { changeOffice, makeOffice } from '../src/services/officeFile.js';
 import { readZip } from '../src/services/zip.js';
@@ -44,6 +44,12 @@ describe('R304: what the live tests showed', () => {
     expect(allWorkedOut('78 days.', Q, SUM)).toBe(false);
     expect(allWorkedOut('77 days. The king then is Willem Alexander.', Q, SUM)).toBe(false);
     expect(allWorkedOut('It is a long time.', Q, SUM)).toBe(false);
+  });
+  it('sees a tool the answer says it used and did not', () => {
+    const tools = ['search_web', 'fetch_page', 'calculate'];
+    const ran = (n: string) => n === 'search_web';
+    expect(unusedTools('Source: Wikipedia, verified with a `fetch_page` call after search_web.', tools, ran)).toEqual(['fetch_page']);
+    expect(unusedTools('I calculate that https://x.org/fetch_page/ is fine.', tools, ran)).toEqual([]);
   });
   it('sees the numbers nobody gave', () => {
     expect(ownNumbers('Eén anderhalf uur is negen minuten.', 'Hoeveel minuten zitten er in anderhalf uur?')).toEqual(['9']);

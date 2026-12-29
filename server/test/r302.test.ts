@@ -66,6 +66,19 @@ describe('a workflow that looks at pictures', () => {
   });
 });
 
+describe('the supervisor and the level', () => {
+  it('sees what the workflow run gave', async () => {
+    const { supervisorMessages } = await import('../src/agent/supervisor.js');
+    const said = String(supervisorMessages({ goal: 'g', plan: [], todo: [], did: ['make_workflow: x'], result: `Job 1:\n${'line '.repeat(60)}De zee is blauw` })[1].content);
+    expect(said).toContain('De zee is blauw');
+  });
+  it('looking up and pictures are never for the easy model', () => {
+    const fb = agent.heuristicPlan('hello', false);
+    const level = (intents: string[], more = {}) => agent.parsePlan(JSON.stringify({ level: 'easy', action: 'answer', intents, ...more }), fb).level;
+    expect([level(['answer']), level(['search']), level(['answer'], { web: true }), level(['picture'], { action: 'images' }), level([], { workflow: true })]).toEqual(['easy', 'normal', 'normal', 'normal', 'normal']);
+  });
+});
+
 describe('a workflow written as text', () => {
   it.each([
     [YAML, true],

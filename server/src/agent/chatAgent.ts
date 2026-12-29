@@ -1318,7 +1318,8 @@ export function parsePlan(raw: string, fallback: Plan): Plan {
     return {
       ...(picturesToo && { picturesToo: true }),
       ...(workflow && { workflow: true }),
-      level: workflow && level === 'easy' ? 'normal' : level,
+      // R302: looking things up and pictures are never for the easy model (it asked back instead of doing it).
+      level: level === 'easy' && (workflow || intents.some((i) => i === 'search' || i === 'picture' || i === 'pictures')) ? 'normal' : level,
       action,
       count,
       ...(intents.length && { intents }),
@@ -6856,6 +6857,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const nudges: string[] = [];
       // R82: what the tools really did (name + result), for the supervisor; its pushes and mid-turn looks.
       const did: string[] = [];
+      let flowResult: string | undefined;
       const supModels = supervisorModels(settings, lock);
       let supPushes = 0;
       // Tool steps done when the supervisor last pushed: a new push only when the last one led to real work.
@@ -6883,7 +6885,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         });
       };
       const askSupervisor = (answerText: string) =>
-        supervise((m, req, sg) => collect(deps, ownerId, m, req, sg), supModels, { goal: workText, plan: supExpected, todo: todo.items, did: [...did, `code ${codeDoneCheck().line}`], answer: answerText, wishes: wishLines(wishGuard.wishes) }, { signal, timeoutMs: deps.supervisorTimeoutMs });
+        supervise((m, req, sg) => collect(deps, ownerId, m, req, sg), supModels, { goal: workText, plan: supExpected, todo: todo.items, did: [...did, `code ${codeDoneCheck().line}`], answer: answerText, ...(flowResult && { result: flowResult }), wishes: wishLines(wishGuard.wishes) }, { signal, timeoutMs: deps.supervisorTimeoutMs });
       const skillNames = ctx.skills.map((s) => s.name);
       const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && shownStep(step, todo.items, plan.steps?.length ?? 0)), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
       // The step budget follows the plan: once the to-do list is there, its open steps plus a small margin (extended
@@ -8601,6 +8603,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               failsInRow = 0;
               tried.push(`${j.c.name}${typeof j.args.path === 'string' ? ` ${j.args.path}` : ''}${typeof j.args.picture === 'number' ? ` (picture ${j.args.picture})` : ''}${nothing ? NOTHING_DONE : outcomeOk ? '' : NOT_WORKED}`);
               did.push(`${tried[tried.length - 1]}: ${o.r.text.replace(/\s+/g, ' ').trim().slice(0, 90)}`);
+              // R302: what a workflow run gave, whole enough to judge (it said "missing translation" of a right result).
+              if ([o.r.event].flat().some((e) => e?.type === 'workflow' && e.status === 'done')) flowResult = o.r.text;
               // Progress: a call that did something new (the to-do list itself only counts when a step got done).
               const sig = `${j.c.name}|${JSON.stringify(j.args)}`;
               if (j.c.name !== 'todo' && !o.r.again && !seenCalls.has(sig)) stepProgress = true;

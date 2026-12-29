@@ -22,6 +22,8 @@ export interface SupervisorInput {
   todo: TodoItem[];
   /** What the tools really did: "make_pictures: 0 pictures", "check_picture 3: ✓ 91%". */
   did: string[];
+  /** R302: what the last finished workflow run gave. */
+  result?: string;
   /** The start of the answer the agent wants to end with. */
   answer?: string;
   /** R147: the user's explicit wishes, one short line each (hard rules: a push may never ask to break one). */
@@ -47,6 +49,7 @@ export const SUPERVISOR_SYSTEM = [
   '{"why":"what the tools really did for the goal, one short line","missing":["short things still missing"],"done":true|false,"next":"one instruction for the agent to do now, or empty","askUser":"only when the USER must decide something, else empty"}',
   'Write "why" first, then decide.',
   'Rules: pictures asked but 0 made = not done. Open to-do steps = not done unless the answer asks the user or says why they are skipped.',
+  'WORKFLOW RESULT is what a workflow run really gave: what stands in it is made, never call that missing.',
   'A plain question answered with text is done. Never ask the user what the agent can find out or do itself.',
   "The user's WISHES are hard rules: never tell the agent to skip, change or break one. An answer that says plainly a wish cannot be met (with the reason) and asks the user what to do = done.",
 ].join('\n');
@@ -65,6 +68,7 @@ export function supervisorMessages(i: SupervisorInput): ChatRequest['messages'] 
     `PLAN: ${i.plan.length ? i.plan.map((p) => clip(p, 120)).slice(0, 8).join('; ') : '(none)'}`,
     `TO-DO: ${i.todo.length ? i.todo.slice(0, 15).map((t, n) => `${n + 1}. ${mark[t.status]} ${clip(t.text, 100)}`).join(' ') : '(none)'}`,
     `TOOLS DONE: ${i.did.length ? i.did.slice(-25).map((d) => clip(d, 120)).join('; ') : 'no tool ran'}`,
+    ...(i.result ? [`WORKFLOW RESULT: ${clip(i.result, 1500)}`] : []),
     `FINAL ANSWER (start): ${clip(i.answer ?? '', 400) || '(empty)'}`,
   ];
   return [

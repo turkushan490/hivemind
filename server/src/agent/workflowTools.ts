@@ -337,7 +337,7 @@ export function workflowTools(
         // R299: it ran the same thing three times and hoped for another answer.
         if (!v.question && ranBefore.get(r.id) === same) then += 'You ran exactly this before in this answer. Another run does not repair a wrong result: change the workflow with change_workflow (say which block gets or does what wrong), or tell the user what came out. ';
         ranBefore.set(r.id, same);
-        return { text: `${then}Job ${jobId} (${r.name}):\n${statusText(v)}`, failed: v.status !== 'done' && !v.question, event: card(v.question ? 'running' : v.status === 'done' ? 'done' : 'error') };
+        return { text: `${then}Job ${jobId} (${r.name}):\n${statusText(v)}${v.status === 'done' ? '\n(Put this result in your answer. When it holds what was asked, do not run it again.)' : ''}`, failed: v.status !== 'done' && !v.question, event: card(v.question ? 'running' : v.status === 'done' ? 'done' : 'error') };
       }
       if (signal.aborted) {
         jobs.cancelJob(user.id, jobId, true, 'Stopped from the chat');

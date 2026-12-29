@@ -143,6 +143,17 @@ Jarvis answers and can keep the fact in its memory files (see them on the **Memo
 
 The talk model begins its answer with `[[WORK]]` when real work is asked. HiveMind never shows, speaks or saves the mark; the same message goes on as an agent turn in the same chat (`services/workMark.ts`). A locked chat only talks and says so. Clients that call `POST /api/hivebot/chats/message` with `mode: "talk"` or `"auto"` must not send the message again themselves.
 
+### The same as the chat agent (R302)
+
+- **Same tools and checks:** every character works with the plan, tools, tool box, helpers and agenda of a normal chat; the character only changes the way of talking. The vault stays off, and a locked talk only talks.
+- **A promise is kept:** says a talk answer "I'll look that up" without the mark, a short check of the desk model notices it and the work starts after all. A character without every tool (Jev) gives real work straight to one that has them, in the same chat.
+- **`context` (POST /api/hivebot/chats/message):** up to 8000 characters of what the robot knows now (battery, base, distance). Only for this turn: never stored, shown or logged, and ignored in a locked talk.
+- **Language:** an answer is in the language of the message. *"Speak only English"* is kept for all characters; Settings → Voice → **HiveBot answers in** shows and changes it.
+- **Titles:** the desk model names a chat in at most 6 words. Small talk or badly heard words give "Vision, 28 December" until the first real request; the night memory adds the subject. A title you typed stays.
+- **Earlier talks:** found with their day and a link (`/?tab=hivebot&hivebot=<chat id>`).
+- **After a restart of HiveMind:** an answer that was cut off in the last two hours goes on by itself, once, under the stopped one. After a second time you press Retry or Continue.
+- **Robot restarts:** `POST /api/robot/heartbeat` takes `uptime` (seconds) and `resetReason` (text). A smaller uptime than before is logged in Problems with that reason and shown on the robot's card.
+
 ## HiveBot chats: archive, bin, memory and jobs (1.0.191)
 
 - **Chats stay forever.** Nothing deletes a chat by age, size or number. `DELETE /api/hivebot/chats/:id` puts it in the bin (`{ok, bin: true}`), with its messages and files.

@@ -55,6 +55,8 @@ export interface OldLevel {
   at: string;
   pct: number;
   tps: number | null;
+  /** Tokens/s on the other cards, from the short speed test. */
+  speeds?: Record<string, number>;
   scores: Partial<Record<Bench, number>>;
 }
 export interface LevelCount {
@@ -81,6 +83,8 @@ export interface Res {
   loadMs: number | null;
   firstMs: number | null;
   tps: number | null;
+  /** Tokens/s on the other cards, from the short speed test. */
+  speeds?: Record<string, number>;
   /** Prompt tokens read per second (R303). */
   readTps?: number;
   totalMs: number;

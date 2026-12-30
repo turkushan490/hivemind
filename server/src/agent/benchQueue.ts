@@ -57,9 +57,9 @@ export function pickNext(i: number, waiting: string[], q: QueueNow): { model: st
   if (q.running.includes('all')) return { why: 'the model tested now needs all cards' };
   if (crowded('card', q.running)) return { why: CROWDED };
   let whole: { model: string; place: Place } | undefined;
-  // What an earlier (faster) card can do is left to that card for as long as this one has work of its own.
+  // The fastest card that holds a model does its whole test (the owner, 30 Dec): the others only measure its speed.
   const own = (m: string) => !q.cards.some((c, k) => k < i && fits(c, q.size(m)));
-  for (const model of [...waiting.filter(own), ...waiting.filter((m) => !own(m))]) {
+  for (const model of waiting.filter(own)) {
     const s = q.size(model);
     const place = placeOn(i, q.cards, s, q.both);
     if (!place) continue;

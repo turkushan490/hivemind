@@ -19,7 +19,7 @@ describe('the shared list', () => {
   });
   it('the first card goes first when both are free', () => {
     expect(pickNext(1, ['small', 'mid'], now({ idle: new Set([0]) }))).toMatchObject({ model: 'mid' });
-    expect(pickNext(1, ['small', 'mid'], now({ running: ['card'] }))).toMatchObject({ model: 'mid' });
+    expect(pickNext(1, ['small'], now({ running: ['card'] }))).toHaveProperty('why'); // the fastest card tests it (R311)
   });
   it('partly on the CPU: only on the largest card, beside at most one full one, never two at once', () => {
     expect(pickNext(1, ['huge'], now({ running: ['card'] }))).toMatchObject({ model: 'huge', place: { kind: 'part', route: 'GPU-b' } });
@@ -32,7 +32,7 @@ describe('the shared list', () => {
   });
   it('what needs all cards comes last and alone', () => {
     const both = now({ both: 'GPU-a+GPU-b' });
-    expect(pickNext(1, ['huge', 'small'], both)).toMatchObject({ model: 'small' });
+    expect(pickNext(0, ['huge', 'small'], both)).toMatchObject({ model: 'small' });
     expect(pickNext(1, ['huge'], both)).toEqual({ model: 'huge', place: { kind: 'all', route: 'GPU-a+GPU-b' } });
     expect(pickNext(1, ['huge'], { ...both, running: ['card'] })).toHaveProperty('why');
     expect(pickNext(0, ['small'], now({ running: ['all'] }))).toHaveProperty('why');
@@ -93,7 +93,8 @@ describe('a run over two cards', () => {
     expect(m.getBench()).toMatchObject({ done: 2, total: 3 });
     hooks.hang.clear();
     await vi.waitFor(() => expect(m.getBench().status).toBe('done'), 5000);
-    expect(new Set(hooks.calls.map((c) => `${c.model} ${c.pin}`))).toEqual(new Set(['large GPU-b', 'a GPU-a', 'b GPU-a']));
+    expect(new Set(hooks.calls.map((c) => `${c.model} ${c.pin}`))).toEqual(new Set(['large GPU-b', 'a GPU-a', 'b GPU-a', 'a GPU-b', 'b GPU-b'])); // R311: the T4 only measures their speed
+    expect(m.getBench().results.find((r) => r.model === 'fake307/a')).toMatchObject({ speeds: { 'Tesla T4': 10 } });
     const large = m.getBench().results.find((r) => r.model === 'fake307/large')!;
     expect(large.beside).toEqual(['a on RTX 3080', 'b on RTX 3080']);
     expect(large.gpu).toBeUndefined();
@@ -147,7 +148,7 @@ describe('a run over two cards', () => {
     hooks.calls.length = 0;
     await m.continueBench(user);
     await vi.waitFor(() => expect(m.getBench().status).toBe('done'), 5000);
-    expect(new Set(hooks.calls.map((c) => `${c.model} ${c.pin}`))).toEqual(new Set(['large GPU-b', 'b GPU-a']));
+    expect(new Set(hooks.calls.map((c) => `${c.model} ${c.pin}`))).toEqual(new Set(['large GPU-b', 'b GPU-a', 'b GPU-b']));
     expect(m.getBench()).toMatchObject({ done: 3, total: 3 });
   });
 });

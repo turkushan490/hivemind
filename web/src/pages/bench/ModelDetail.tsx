@@ -1,7 +1,7 @@
 // Everything about one model: a verdict in plain words, easy / normal / hard, every question with what was asked,
 // expected and answered, memory per text length, where it ran, and warnings. A side panel on a wide screen, full
 // screen on a phone; Esc, ✕ and the Back button close it.
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Select } from '../../components/Select';
 import { benchCount, benchLabel, benchPct, countsOf, fmtTokens, gbText, goodBad, isNew, levelViews, notRunCase, orderCases, placeOf, placeText, ratingText, rowKey, scoreOf, scoredBenches, secs, sizeOf, warnings, whyText, type ModelRow } from './calc';
 import { LEVELS, LEVEL_NAME, type Bench, type Case, type Res } from './types';
@@ -142,6 +142,14 @@ export function ModelDetail(p: { /** Why a newer test is available. */ newer?: s
               )}
               <dt className="text-slate-400">Speed</dt>
               <dd className="text-slate-200">{r.tps ? `${r.tps} tokens/s while writing` : 'not measured'}</dd>
+              {Object.entries(r.speeds ?? {}).map(([card, tps]) => (
+                <Fragment key={card}>
+                  <dt className="text-slate-400">Speed on {card}</dt>
+                  <dd className="text-slate-200">
+                    {tps} tokens/s{r.tps ? `, this test would take about ${secs(Math.round((r.totalMs * r.tps) / tps))} there (calculated)` : ''}
+                  </dd>
+                </Fragment>
+              ))}
               <dt className="text-slate-400">Load time</dt>
               <dd className="text-slate-200">{secs(r.loadMs)}</dd>
               <dt className="text-slate-400">First answer after</dt>

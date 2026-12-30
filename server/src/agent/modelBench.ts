@@ -46,7 +46,7 @@ import { blenderAvailable } from '../services/blender.js';
 import { benchPct, isV2, rate, trusted, trustedScore, type Level, type LevelScore, type Sure } from './benchScore.js';
 import { Live, type LiveEvent, type LiveView } from './benchLive.js';
 import { keepBig, type CtxReport } from './benchCtx.js';
-import { CROWDED, crowded, pickNext, type Card, type Kind, type Place, type Size } from './benchQueue.js';
+import { CROWDED, crowded, pickNext, placeOn, type Card, type Kind, type Place, type Size } from './benchQueue.js';
 import { smiOutput } from '../engines/localEngine.js';
 import { hostWaiter } from '../engine/run.js';
 
@@ -145,6 +145,8 @@ export interface BenchResult {
   sizeBytes?: number;
   /** R307: the memory it really took and the context it had then: the next test chooses its card by it. */
   took?: { bytes: number; ctx: number };
+  /** R311: tokens/s on the other cards, from the short speed test. */
+  speeds?: Record<string, number>;
   /** R307: what was tested on the other card(s) meanwhile ("model on card"). */
   beside?: string[];
   /** Long context: the score per length; `good` = the longest length it still passed; `real` = the server cut it. */
@@ -480,13 +482,13 @@ export function askOf(uid: string, model: string, signal: AbortSignal, take: (p:
     take(p);
     if (signal.aborted) throw new NotRun('the test was stopped');
     let why = notRunWhy(p, capMs);
-    if (why) throw p.started === false || /cannot use tools/.test(why) ? new NotRun(why) : new ModelFailed(why);
+    if (why) throw p.timeout || p.started === false || /cannot use tools/.test(why) ? new NotRun(why) : new ModelFailed(why);
     let note: string | undefined;
     if (thoughtOut(p) && req.think !== false) {
       p = await probeOnce(uid, model, { ...base, maxTokens: req.maxTokens, think: false }, capMs, signal, live);
       take(p);
       why = notRunWhy(p, capMs);
-      if (why) throw p.started === false || /cannot use tools/.test(why) ? new NotRun(why) : new ModelFailed(why);
+      if (why) throw p.timeout || p.started === false || /cannot use tools/.test(why) ? new NotRun(why) : new ModelFailed(why);
       if (thoughtOut(p)) throw new ModelFailed('thinking used the whole token budget, also when asked to answer straight away');
       note = 'a thinking model used its whole budget on thinking: asked again to answer straight away';
     }
@@ -1303,8 +1305,8 @@ async function sharedCards(user: User): Promise<{ cards: Card[]; both?: string; 
   }
   return undefined;
 }
-/** R307: the most context this test asks (the steps above 64K are asked only when they fit, so they do not count). */
-const testCtx = (quick: boolean, kinds: Benchmark[]) => (!quick && kinds.includes('long') ? 65_536 : 16_384);
+/** The context a model must hold on a card to be tested there. shortcut: longer texts may run partly on the CPU and slower; the score does not count speed. */
+const TEST_CTX = 16_384;
 
 /** R108: one result per model for everything that reads the test (tags, picks, nightly): the router's own pick wins
  *  over a result pinned to one GPU; a model tested only on a pinned GPU uses that. R145: a result of the new test (v2)
@@ -1813,18 +1815,49 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       const sizes = new Map<string, Size>();
       if (shared)
         await Promise.all(
-          models.map(async (m) => {
+          listed.models.map(async (m) => {
             const row = usableRows(user, allowedFor(user)).find((x) => x.id === m.split('/')[0]);
             if (row?.cpu_only) return void sizes.set(m, { other: 'cpu' });
             if (row?.kind !== 'ollama' || row.base_url.replace(/\/+$/, '') !== shared.base) return void sizes.set(m, { other: 'gpu' });
             const { maxCtx, kvPerToken: kv } = await modelLimits(m);
-            const ctx = Math.min(testCtx(quick, opts.kinds?.[m] ?? benchmarks), maxCtx ?? Infinity);
+            const ctx = Math.min(TEST_CTX, maxCtx ?? Infinity);
             const took = state!.results.find((x) => sameSlot(x, m) && x.stamp === listed.stamps[m])?.took;
             const weights = sizeOf(m);
-            sizes.set(m, { bytes: took && took.ctx >= ctx ? took.bytes : weights ? withCtx(ctx, weights, kv) : undefined });
+            const need = weights ? withCtx(ctx, weights, kv) : undefined;
+            sizes.set(m, { bytes: took && took.ctx >= ctx ? Math.min(took.bytes, need ?? Infinity) : need });
           }),
         );
       const besideOf = new Map<string, Set<string>>();
+      const sped = new Set<string>();
+      /** R311: a tested model whose speed on card `i` is not known, while a faster card did (or does) its test. */
+      const nextSpeed = (i: number) => {
+        if (!shared || i === 0) return undefined;
+        const on = (k: number, m: string) => placeOn(k, shared.cards, sizes.get(m) ?? {})?.kind === 'card';
+        const now = new Set(state!.lanes?.map((x) => x.current));
+        return listed.models.find((m) => {
+          const r = state!.results.find((x) => sameSlot(x, m));
+          return r && isV2(r) && !r.error && !r.speeds?.[lanes[i].label] && !sped.has(`${i}|${m}`) && !now.has(m) && on(i, m) && shared.cards.some((_, k) => k < i && on(k, m));
+        });
+      };
+      /** One short answer on this card: only its tokens/s is kept. */
+      const speedTest = async (model: string, i: number) => {
+        sped.add(`${i}|${model}`);
+        const label = lanes[i].label;
+        const live = new Live(model, { gpuName: label, sizeBytes: listed.sizes[model] });
+        const skip = new AbortController();
+        const sig = AbortSignal.any([ctl.signal, skip.signal]);
+        lives.set(i, { live, skip });
+        try {
+          await waitTurn(i, sig);
+          pinGpu(shared!.cards[i].uuid, model.slice(model.indexOf('/') + 1));
+          const p = await probeOnce(user.id, model, { messages: [{ role: 'user', content: 'Speed test: write about 150 words on how a bicycle works.' }], maxTokens: 200, numCtx: TEST_CTX }, 5 * 60_000, sig, (e) => live.on(e));
+          const r = state!.results.find((x) => sameSlot(x, model));
+          if (r && p.tps !== null && !sig.aborted) r.speeds = { ...r.speeds, [label]: p.tps };
+          save();
+        } catch {
+          /* no speed this time; the next run measures it */
+        }
+      };
       const idle = new Set<number>();
       const wake: (() => void)[] = [];
       const winLen = benchPart().lengthMs;
@@ -1877,6 +1910,12 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
               const again = !('model' in first) && list.later.length ? next(list.later) : undefined;
               const got = again && 'model' in again ? again : first;
               if (!('model' in got)) {
+                const quick1 = nextSpeed(i);
+                if (quick1) {
+                  idle.delete(i);
+                  await speedTest(quick1, i);
+                  continue;
+                }
                 if (!busy.size && !list.waiting.length && !list.later.length) return;
                 // R307: this card has nothing to do now: it says why, and looks again when another card is ready.
                 if (!idle.has(i)) {

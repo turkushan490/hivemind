@@ -111,6 +111,8 @@ seedColibri();
 bootEngine();
 bootInstall();
 seedBuiltinSkills();
+// The owner's own model servers (engines/autostart in the data folder).
+(await import('./services/ownEngines.js')).startOwnEngines();
 
 await app.listen({ port: config.port, host: config.host });
 appendLog('server', `HiveMind listening on http://${config.host}:${config.port}${logMode() !== 'off' ? ` — log file (${logMode()}): ${logPath()}` : ''}`);

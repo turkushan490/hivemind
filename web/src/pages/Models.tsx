@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { api } from '../api';
 import { toast } from '../notify';
 import { useStored } from '../stored';
+import { Fold } from '../components/Fold';
 import { filePattern, folderName } from './ColibriLibrary';
 import { ModelTagsPanel } from './ModelTags';
 import { Uncensoring } from './Uncensoring';
@@ -102,15 +103,27 @@ export function Models({ active, canEdit = true, isAdmin = false }: { active: bo
         </div>
       )}
       <div hidden={shownTab !== 'models'} className="space-y-4">
-        <ModelTagsPanel active={active && shownTab === 'models'} canEdit={canEdit} />
-        <div className="card">
-          <PictureCheckCard active={active && shownTab === 'models'} />
-        </div>
-        <div className="card">
-          <HivemindLorasCard active={active && shownTab === 'models'} />
-        </div>
-        {isAdmin && <StorageCard active={active && shownTab === 'models'} />}
-        <Downloads active={active && shownTab === 'models'} />
+        <Fold id="tags" title="All models and their tags" closed>
+          <ModelTagsPanel active={active && shownTab === 'models'} canEdit={canEdit} />
+        </Fold>
+        <Fold id="picturecheck" title="Picture check" closed>
+          <div className="card">
+            <PictureCheckCard active={active && shownTab === 'models'} />
+          </div>
+        </Fold>
+        <Fold id="loras" title="LoRAs" closed>
+          <div className="card">
+            <HivemindLorasCard active={active && shownTab === 'models'} />
+          </div>
+        </Fold>
+        {isAdmin && (
+          <Fold id="storage" title="Storage" closed>
+            <StorageCard active={active && shownTab === 'models'} />
+          </Fold>
+        )}
+        <Fold id="downloads" title="Download models">
+          <Downloads active={active && shownTab === 'models'} />
+        </Fold>
       </div>
       {isAdmin && <div hidden={shownTab !== 'uncensor'}>{<Uncensoring active={active && shownTab === 'uncensor'} />}</div>}
     </div>

@@ -32,7 +32,7 @@ import { buildWay, type BuildWay, faultPart, type Learned3d, MAX_FORM, STALE_BUI
 import { compareTarget, lostParts as partsLost, lostText, type Seen3d, targetLines, type TargetResult } from './target3d.js';
 import { type Round3d, scriptChange, type Verdict3d } from './lessons3d.js';
 import { closedMesh, floatLines, jointed, modelPieces, separateIn } from './pieces3d.js';
-import { about3d, BY_CODE, hideHelpers, isHollow, noHoles, sizedObject, withoutShell } from './talk3d.js';
+import { about3d, BY_CODE, hideHelpers, isHollow, middleHole, noHoles, sizedObject, withoutShell } from './talk3d.js';
 import { checkFit, type FitResult, withoutParts } from './fit3d.js';
 import { askHolds, fitAsk, type Held3d, type HoldsArg, readHolds, sizeWords } from './holds3d.js';
 import { checkSizes, measureLabel, measurementsBlock, measurementsOf, sizeReport, type Measure } from './measurements.js';
@@ -40,6 +40,9 @@ import { checkSizes, measureLabel, measurementsBlock, measurementsOf, sizeReport
 /** Words that clearly ask for a 3D model (English and Dutch). R158: also "this in 3D" / "dit als 3D" about a picture. */
 const ASKS_3D =
   /\b3\s?d[- ]?(?:models?|modellen|modelletje|objects?|objecten|bestand(?:en)?|files?|parts?|onderdelen|onderdeel|ontwerp|design|mesh|print(?:s|en|er|ers|able|baar|ing)?|geprint)\b|\b(?:stl|glb|gltf|3mf)(?:[- ]?(?:files?|bestand(?:en)?))?\b|\bobj[- ]?(?:files?|bestand(?:en)?)\b|\.(?:stl|glb|gltf|3mf|step|stp)\b|\bcad[- ]?(?:model|file|bestand|ontwerp|tekening)\b|\bblender[- ]?(?:model|file|bestand|object)\b|\bprint(?:en)? (?:it |het |this |dit )?in 3\s?d\b|\b(?:make|maak|maken) (?:it|het|this|dit|that|dat) (?:in )?3\s?d\b|\b(?:this|dit|deze|that|dat|it|het|hier(?:van)?)\s+(?:in|into|als|naar|to)\s+3\s?d\b(?![- ]?(?:style|stijl|look|render|art|effect|kunst|pictures?|images?|plaatjes?|afbeelding))/i;
+/** R326: "make a dragon in Blender" says no "3D", and a small text model made up project files for it. Not a script, add-on or lesson. */
+const IN_BLENDER =
+  /\b(?:make|build|create|model|sculpt|design|generate|maak|bouw|ontwerp|modelleer)\b(?!(?:[^.?!\n]{0,60})\b(?:scripts?|add-?ons?|plug-?ins?|tutorials?|guides?|lessons?|lists?|videos?|workflows?|uitleg|handleiding|lijst|pictures?|images?|photos?|drawings?|plaatjes?|afbeeldingen?|foto'?s?)\b)[^.?!\n]{0,160}\b(?:in|with|using|met)\s+blender\b/i;
 /** "STEP" and "CAD" only in capitals (step and cad are words too). */
 const ASKS_3D_CAPS = /\bSTEP\b(?![- ]by)|\bCAD\b/;
 /** A picture word: "a picture of a 3D printer" is a picture ("a 3D render" / "3D style" never match ASKS_3D at all). */
@@ -48,7 +51,7 @@ const PICTURE_WORD = /\b(?:pictures?|images?|photos?|drawings?|illustrations?|wa
 /** The message asks for a 3D model (not a picture of something 3D). */
 export function asks3d(text: string): boolean {
   const t = String(text ?? '').slice(0, 4000);
-  const m = ASKS_3D.exec(t) ?? ASKS_3D_CAPS.exec(t);
+  const m = ASKS_3D.exec(t) ?? ASKS_3D_CAPS.exec(t) ?? IN_BLENDER.exec(t);
   if (!m) return false;
   // "a picture of a 3D printer", "an image of a 3D model": the picture comes first, so it is a picture. R158: "this photo"
   // / "deze foto" / "my picture" is the user's own picture the model is made from, no picture ask.
@@ -1455,6 +1458,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const sized = checkSizes(measures, mainSize(r, apart.filter((n) => !limbs.includes(n))).map((x) => x * perUnit) as [number, number, number]);
       const misses = sized.checks.filter((c) => !c.ok);
       const lostHoles = !!o.holes && noHoles(script);
+      const midHole = middleHole(o.request?.() ?? '', tris);
       const badJoints = (r.joints ?? []).filter((j) => !j.ok);
       const stiff = !!o.moves && !r.joints?.length && (o.moves === 'print' || !r.rig?.length);
       const stiffFix = 'the user wants limbs that move, but this is ONE solid piece: add joint(…) for them, last in the script';
@@ -1467,6 +1471,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const codeFaults = [
         ...askedOff.map((f) => f.wrong),
         ...(lostHoles ? ['the holes you asked for are missing'] : []),
+        ...(midHole ? [midHole.split(':')[0]] : []),
         ...(stiff ? ['it cannot move: it is one solid piece without joints'] : []),
         ...badJoints.map((j) => `the joint of ${j.name} does not work`),
         ...(figure && !r.parts.every((p) => p.watertight) ? ['its skin is not closed, so it is not ready for 3D printing'] : []),
@@ -1947,10 +1952,10 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const badMarks = (marksResult ?? []).filter((x) => !x.changed);
       const openText3d = figure ? openText : '';
       open =
-        askedOff.length || lostHoles || stiff || badJoints.length || openText3d || fits?.faults.length || misses.length || loose.length || badMarks.length || spilledMarks.length
+        askedOff.length || lostHoles || midHole || stiff || badJoints.length || openText3d || fits?.faults.length || misses.length || loose.length || badMarks.length || spilledMarks.length
           ? {
-              fix: [...askedOff.map((f) => f.text), ...(lostHoles ? ['the user asked for holes and there is no hole in it (put them in "holes", or cut() in a script)'] : []), ...(stiff ? [stiffFix] : []), ...sure.filter((f) => f.startsWith('joint ')), ...(openText3d ? [openText3d] : []), ...(fits?.faults.map((f) => f.fix) ?? []), ...misses.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`), ...looseLines, ...badMarks.map((x) => `mark ${x.n} (${x.where}): nothing changed there`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): the part of that side without paint changed too; only the painted part should`)].join('; '),
-              user: [...askedOff.map((f) => f.wrong), ...(lostHoles ? ['the holes you asked for are missing'] : []), ...(stiff ? ['it cannot move: it is one solid piece without joints'] : []), ...badJoints.map((j) => `the joint of ${j.name} does not work`), ...(openText3d ? ['its skin is not closed, so it is not ready for 3D printing'] : []), ...(fits?.faults.map((f) => f.user) ?? []), ...misses.map((c) => `${measureLabel(c.measure)} → ${Math.round(c.made * 10) / 10} mm`), ...(loose.length ? [`${loose.length} loose piece${loose.length === 1 ? '' : 's'} in the air (${[...new Set(loose.map((p) => p.name))].slice(0, 5).join(', ')}), not ready for 3D printing`] : []), ...badMarks.map((x) => `mark ${x.n} (${x.where}): not changed`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): more changed than the painted part`)],
+              fix: [...askedOff.map((f) => f.text), ...(lostHoles ? ['the user asked for holes and there is no hole in it (put them in "holes", or cut() in a script)'] : []), ...(midHole ? [midHole] : []), ...(stiff ? [stiffFix] : []), ...sure.filter((f) => f.startsWith('joint ')), ...(openText3d ? [openText3d] : []), ...(fits?.faults.map((f) => f.fix) ?? []), ...misses.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`), ...looseLines, ...badMarks.map((x) => `mark ${x.n} (${x.where}): nothing changed there`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): the part of that side without paint changed too; only the painted part should`)].join('; '),
+              user: [...askedOff.map((f) => f.wrong), ...(lostHoles ? ['the holes you asked for are missing'] : []), ...(midHole ? [midHole.split(':')[0]] : []), ...(stiff ? ['it cannot move: it is one solid piece without joints'] : []), ...badJoints.map((j) => `the joint of ${j.name} does not work`), ...(openText3d ? ['its skin is not closed, so it is not ready for 3D printing'] : []), ...(fits?.faults.map((f) => f.user) ?? []), ...misses.map((c) => `${measureLabel(c.measure)} → ${Math.round(c.made * 10) / 10} mm`), ...(loose.length ? [`${loose.length} loose piece${loose.length === 1 ? '' : 's'} in the air (${[...new Set(loose.map((p) => p.name))].slice(0, 5).join(', ')}), not ready for 3D printing`] : []), ...badMarks.map((x) => `mark ${x.n} (${x.where}): not changed`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): more changed than the painted part`)],
             }
           : undefined;
       if (open && enough && !settled) {
@@ -1994,6 +1999,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...fitNote,
         ...(filled ? [`The user wants it SOLID: code took ${blender ? 'hollow()' : 'shell()'} out of your script, so it is solid now.`] : isHollow(script) ? [`It is HOLLOW (${blender ? 'hollow' : 'shell'} in the script). Say so. If the user did not ask for something hollow (a mug, box, tray…), make it once more without that.`] : ['Solid, apart from what the script cuts out.']),
         ...(sizeNote ? [sizeNote] : []),
+        ...(midHole ? [`NOT RIGHT, measured by code: ${midHole}.${stopNote ? '' : ` Make it again with change_of "${slug}".`}`] : []),
         ...(lostHoles ? [`The user asked for holes, but there is NO hole in this model${stopNote ? '' : `: make it again with change_of "${slug}" and the holes`}.`] : []),
         ...(stiff ? [`NOT posable: ${stiffFix}${stopNote ? '. Say honestly that it does not move' : ''}. Never call it posable.`] : []),
         ...(r.joints?.some((j) => j.ok) ? [`Joints tried by code: ${r.joints.filter((j) => j.ok).map((j) => `${j.name} (${j.kind}) ${j.kind === 'hinge' ? `bends ${j.turns?.join(' to ')}°` : `turns ${j.turns?.[0]}° to every side`}, ${j.gap} mm room`).join('; ')}. It prints in one go; a real print was not tried: say so.`] : []),

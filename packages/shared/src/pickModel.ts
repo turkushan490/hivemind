@@ -42,6 +42,8 @@ export const WORK_KINDS = Object.keys(WORKS) as WorkKind[];
 
 /** Points that make no difference. */
 export const SAME_POINTS = 5;
+/** R326: in 3D a model that is this much worse one level up is not equally good: two easy jobs right say little (100% easy, 75% normal put a hole in the edge). */
+export const HARDER_POINTS = 10;
 /** Under this share of the work right a model is not good enough. */
 export const GOOD_ENOUGH = 50;
 /** R318: this share of the tool jobs of the level right, or the model gets no work that needs tools. */
@@ -136,6 +138,8 @@ export interface Row extends LevelFacts {
   score?: number;
   /** The careful end of the score; this is what is compared. */
   sure?: number;
+  /** Its share right one level up, when all of that ran. */
+  harder?: number;
   tps?: number;
   loadMs?: number;
   loaded?: boolean;
@@ -188,6 +192,8 @@ export function rowsFor(work: WorkKind, level: PickLevel, list: readonly Candida
   const rows = list.map((c): Row => {
     const f = levelFacts(c.cases, level);
     const known = f.asked > 0 && f.done === f.asked;
+    const up = work === 'build3d' ? PICK_LEVELS[PICK_LEVELS.indexOf(level) + 1] : undefined;
+    const next = up && levelFacts(c.cases, up);
     const w = c.real ? Math.min(REAL_MAX, c.real.n * REAL_EACH) : 0;
     const score = f.pct === undefined ? undefined : Math.round(f.pct * (1 - w) + (c.real?.avg ?? 0) * w);
     return {
@@ -195,6 +201,7 @@ export function rowsFor(work: WorkKind, level: PickLevel, list: readonly Candida
       id: c.id,
       known,
       ...(score !== undefined && { score, sure: lowEnd(score, f.done) }),
+      ...(next?.pct !== undefined && next.done === next.asked && { harder: next.pct }),
       ...(c.tps && { tps: c.tps }),
       ...(c.loadMs && { loadMs: c.loadMs }),
       ...(c.loaded && { loaded: true }),
@@ -210,11 +217,13 @@ export function rowsFor(work: WorkKind, level: PickLevel, list: readonly Candida
 
 /** Equally good as the best of these: within 5 points, or within one job when there are few. */
 export function equalTo(top: Row, rows: readonly Row[]): Row[] {
-  return rows.filter((r) => {
+  const same = rows.filter((r) => {
     // The same number of jobs done: the plain scores compare. Else the careful end does: 4 of 4 says less than 40 of 40.
     const less = r.done === top.done ? (top.score ?? 0) - (r.score ?? 0) : (top.sure ?? 0) - (r.sure ?? 0);
     return less <= Math.max(SAME_POINTS, Math.ceil(100 / Math.max(1, Math.min(top.units, r.units))));
   });
+  const harder = Math.max(0, ...same.map((r) => r.harder ?? 0));
+  return same.filter((r) => r.harder === undefined || harder - r.harder <= HARDER_POINTS);
 }
 /** A speed nobody measured is no proof that it is too slow. */
 const inTimeOf = (r: Row, maxMs?: number) => !maxMs || !r.tps || r.ms <= maxMs;

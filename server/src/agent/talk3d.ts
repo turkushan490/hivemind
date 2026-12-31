@@ -3,6 +3,7 @@
 // project and called it solid. Now every message near a 3D card is about the model unless it clearly is not, "solid" is
 // done by code, "give me the file" shows the card again, and an answer that made nothing may not say it did.
 import type { ChatEvent, Model3dCard } from '@hivemind/shared';
+import { crossings, type Tris } from './bench3dMeasure.js';
 
 type Msg = { role?: string; text?: string; events?: readonly ChatEvent[] };
 
@@ -265,6 +266,28 @@ export function wantsMoves(messages: readonly string[]): 'print' | 'pose' | unde
   return messages.some((t) => /\b(?:3d.?)?print/i.test(t)) ? 'print' : 'pose';
 }
 /** A script that takes nothing away can have no hole (a hook lost its two screw holes; the answer still named them). */
+const MIDDLE_HOLE = /\b(?:holes?|gat|gaatje|bore)\b[^.\n]{0,40}\b(?:through|in|door|at)\s+(?:the\s+|het\s+|its\s+)?(?:exact\s+)?(?:middle|centre|center|midden)\b(?!\s+of\s+(?:each|every|the)\s+(?:side|edge|end|leg))/i;
+/** R326: "one round hole of 5 mm through the middle" sat in the edge and nobody saw it: looked for in the made shape, in mm. */
+export function middleHole(ask: string, t: Tris | undefined): string | undefined {
+  const m = MIDDLE_HOLE.exec(ask);
+  if (!m || !t?.length) return undefined;
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  t.forEach((v, i) => ((lo[i % 3] = Math.min(lo[i % 3], v)), (hi[i % 3] = Math.max(hi[i % 3], v))));
+  const mid = lo.map((v, i) => (v + hi[i]) / 2);
+  const thin = ([0, 1, 2] as const).reduce((a, k) => (hi[k] - lo[k] < hi[a] - lo[a] ? k : a), 0 as 0 | 1 | 2);
+  const open = (axis: 0 | 1 | 2, r = 0) => {
+    const [a, b] = [0, 1, 2].filter((k) => k !== axis);
+    return [[r, 0], [-r, 0], [0, r], [0, -r]].filter(([u, v]) => !crossings(t, axis, mid[a] + u, mid[b] + v).length).length;
+  };
+  const near = ask.slice(Math.max(0, m.index - 30), m.index + m[0].length + 30);
+  const d = Number(/(\d+(?:[.,]\d+)?)\s*mm/i.exec(near.slice(near.search(/\b(?:hole|gat|gaatje|bore)/i)))?.[1]?.replace(',', '.')) || undefined;
+  const axis = ([0, 1, 2] as const).find((k) => open(k) === 4);
+  const block = `{"axis":"${'xyz'[axis ?? thin]}","x":${+mid[0].toFixed(2)},"y":${+mid[1].toFixed(2)},"z":${+mid[2].toFixed(2)}${d ? `,"diameter":${d}` : ''}}`;
+  if (axis === undefined) return `there is no hole right through the middle: "holes": [${block}], and take a wrong hole away`;
+  if (d && (open(axis, d * 0.46) < 4 || open(axis, d * 0.54) > 0)) return `the hole in the middle is not ${d} mm wide: "holes": [${block}]`;
+  return undefined;
+}
 export const noHoles = (script: string) => !/\b(?:cut|hole|tube|hollow|pipe|shell|diff|difference|subtract|holes)\s*[(=]|[\w)]\s+-\s+[A-Za-z_]/.test(script.replace(/#[^\n]*/g, ''));
 
 const FILE_LINE = /\/api\/(?:projects|files)\/|\b[\w.-]+\.(?:stl|glb|3mf|step|sculta|blend)\b|-preview\.png\b|\.blocks\.json\b|\bcopy_chat_file\b|\bchats\/[\w-]+\/3d\b/i;

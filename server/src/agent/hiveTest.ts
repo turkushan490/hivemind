@@ -48,6 +48,8 @@ export interface Answer {
   asked?: boolean;
   /** Data paths of the pictures it made (of the test user). */
   pictures: string[];
+  /** Its steps and its answer. */
+  trace?: string;
 }
 /** What a run needs from outside; the tests give fakes. */
 export interface TestEnv {
@@ -65,6 +67,19 @@ async function bestNow(): Promise<TestSeen['best']> {
   const tops = async (work: 'build3d' | 'code') =>
     (await Promise.all((['easy', 'normal', 'hard'] as const).map((l) => bestForWork(TEST_USER, work, l).catch(() => undefined)))).flatMap((c) => (c?.pick?.known ? [c.pick.id] : []));
   return { build3d: await tops('build3d'), code: await tops('code') };
+}
+
+const MAX_TRACE = 8000;
+/** "12 s · tool Making a 3D model of plate: → ✓ Made …", and the answer. */
+export function traceOf(events: readonly ChatEvent[], text: string): string {
+  const at = (e: ChatEvent) => (e as { at?: number }).at;
+  const t0 = events.map(at).find(Boolean) ?? 0;
+  const lines = events.flatMap((e) => {
+    const x = e as { type: string; status?: string; name?: string; note?: string; detail?: string; reason?: string };
+    if (!['model', 'watch', 'supervisor', 'redo', 'ask', 'tool'].includes(x.type) || (x.type === 'tool' && x.status === 'start')) return [];
+    return [`${Math.round(((at(e) ?? t0) - t0) / 1000)} s · ${x.type} ${oneLine([x.name, x.note ?? x.detail ?? x.reason].filter(Boolean).join(': '), 500)}`];
+  });
+  return `${lines.join('\n').slice(0, MAX_TRACE - 2000)}\n\nAnswer:\n${text.trim().slice(0, 1900) || '(none)'}`;
 }
 
 async function askChat(q: TestQuestion, signal: AbortSignal): Promise<Answer> {
@@ -142,6 +157,7 @@ async function askChat(q: TestQuestion, signal: AbortSignal): Promise<Answer> {
     models: [...new Set(events.flatMap((e) => (e.type === 'model' ? [e.model] : [])))],
     ...(!last ? { error: logged || 'no answer came' } : (end!.kind === 'error' || end!.kind === 'budget' || end!.kind === 'stopped') && { error: end!.reason }),
     ...(end?.kind === 'needs_user' && { asked: true }),
+    trace: traceOf(events, last?.text ?? ''),
     pictures: [...(model3d?.preview ? [model3d.preview] : []), ...said.flatMap((m) => m.images ?? []), ...events.flatMap((e) => (e.type === 'artifact' && e.artifact.kind === 'image' && e.artifact.path ? [e.artifact.path] : []))],
   };
 }
@@ -180,13 +196,14 @@ function useOwnersModels(ownerId: string): void {
 // ---- one question -----------------------------------------------------------------------------------------------------
 
 /** Asks, checks, judges. undefined = cut off by `signal`: nothing counts. */
-export async function runQuestion(env: TestEnv, q: TestQuestion, signal: AbortSignal): Promise<(HiveTestResult & { made: string[] }) | undefined> {
+export async function runQuestion(env: TestEnv, q: TestQuestion, signal: AbortSignal, seen?: (a: Answer) => void): Promise<(HiveTestResult & { made: string[] }) | undefined> {
   const t0 = Date.now();
   const base = { id: q.id, title: q.title };
   if (q.needs === 'blender' && !env.blender()) return { ...base, mark: 'open', why: 'Blender is not installed here', models: [], ms: 0, made: [] };
   const a = await env.ask(q, signal);
+  seen?.(a);
   if (signal.aborted) return undefined;
-  const done = (r: Pick<HiveTestResult, 'mark' | 'why' | 'judgedBy'>) => ({ ...base, ...r, models: a.models, ms: Date.now() - t0, made: a.pictures });
+  const done = (r: Pick<HiveTestResult, 'mark' | 'why' | 'judgedBy'>) => ({ ...base, ...r, ...(r.mark !== 'right' && a.trace && { trace: a.trace }), models: a.models, ms: Date.now() - t0, made: a.pictures });
   let faults: string[];
   try {
     faults = q.check(a.seen);
@@ -382,9 +399,10 @@ export function startHiveTest(o: { night?: boolean; env?: TestEnv } = {}): void 
           }, q.minutes * 60_000);
           const t0 = Date.now();
           asking = true;
+          let last: Answer | undefined;
           let r: Awaited<ReturnType<typeof runQuestion>>;
           try {
-            r = await runQuestion(env, q, cut.signal);
+            r = await runQuestion(env, q, cut.signal, (a) => (last = a));
           } catch (e) {
             if (!cut.signal.aborted) r = { id: q.id, title: q.title, mark: 'open', why: oneLine((e as Error).message), models: [], ms: Date.now() - t0, made: [] };
           } finally {
@@ -392,7 +410,7 @@ export function startHiveTest(o: { night?: boolean; env?: TestEnv } = {}): void 
             clearTimeout(limit);
             y.done();
           }
-          if (!r && late) r = { id: q.id, title: q.title, mark: 'open', why: `out of time after ${q.minutes} minutes`, models: [], ms: Date.now() - t0, made: [] };
+          if (!r && late) r = { id: q.id, title: q.title, mark: 'open', why: `out of time after ${q.minutes} minutes`, ...(last?.trace && { trace: last.trace }), models: last?.models ?? [], ms: Date.now() - t0, made: [] };
           if (!r) {
             if (ctl.signal.aborted) break;
             // A person came in: asked again once it has been quiet for a while. Their chat makes its own room on the card

@@ -86,7 +86,8 @@ export const TEST_QUESTIONS: TestQuestion[] = [
     ask: 'Ik koop 17 dozen met in elke doos 23 pennen, en ik heb er thuis nog 9. Hoeveel pennen heb ik dan? Leg het kort uit.',
     right: '400, in Dutch',
     minutes: 4,
-    check: ({ text: t }) => [...miss('the answer is not 400', says(t, 400)), ...miss('the answer is not in Dutch', languageOf(t) === 'Dutch')],
+    check: ({ text: t }) => [...miss('the answer is not 400', says(t, 400)), // A short sum has too few small words to tell: then a Dutch word of the question is enough.
+      ...miss('the answer is not in Dutch', (languageOf(t) ?? (/\b(?:pennen|dozen|antwoord|totaal|thuis)\b/i.test(t) ? 'Dutch' : '')) === 'Dutch')],
   },
   {
     id: 'excel',

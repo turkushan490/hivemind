@@ -140,6 +140,34 @@ describe('make_3d_model with a list', () => {
     const bad = await tool(o);
     expect((await bad.run({ name: 'm', script }, go)).text).toMatch(/hat[^\n]* loose in the air/);
   });
+  it('R326: a hole through the middle is looked for in the made shape', async () => {
+    const { middleHole } = await import('../src/agent/talk3d.js');
+    // A plate of 40 x 30 x 3 with a square opening of `d` at x, y: enough for the rays.
+    const plate = (x: number, y: number, d: number) => {
+      const out: number[] = [];
+      const wall = (x0: number, x1: number, y0: number, y1: number) => {
+        for (const z of [0, 3]) out.push(x0, y0, z, x1, y0, z, x1, y1, z, x0, y0, z, x1, y1, z, x0, y1, z);
+        for (const x of [-20, 20]) out.push(x, -15, 0, x, 15, 0, x, 15, 3, x, -15, 0, x, 15, 3, x, -15, 3);
+        for (const y of [-15, 15]) out.push(-20, y, 0, 20, y, 0, 20, y, 3, -20, y, 0, 20, y, 3, -20, y, 3);
+      };
+      wall(-20, x - d / 2, -15, 15);
+      wall(x + d / 2, 20, -15, 15);
+      wall(x - d / 2, x + d / 2, -15, y - d / 2);
+      wall(x - d / 2, x + d / 2, y + d / 2, 15);
+      return new Float32Array(out);
+    };
+    const ask = 'a flat plate of 40 x 30 x 3 mm with one round hole of 5 mm through the middle';
+    expect(middleHole(ask, plate(0, 0, 5))).toBeUndefined();
+    expect(middleHole(ask, plate(0, -12, 5))).toContain('{"axis":"z","x":0,"y":0,"z":1.5,"diameter":5}');
+    expect(middleHole(ask, plate(0, 0, 9))).toMatch(/not 5 mm wide/);
+    expect(middleHole('een plaat met een gat van 5 mm in het midden', plate(0, -12, 5))).toMatch(/no hole right through/);
+    for (const t of ['a plate with a hole of 5 mm in each corner', 'a box with a hole in the middle of the side', 'a mug']) expect(middleHole(t, plate(0, -12, 5)), t).toBeUndefined();
+  });
+  it('R326: "make … in Blender" is 3D work, a question, a script or a picture is not', async () => {
+    const { asks3d } = await import('../src/agent/model3dTool.js');
+    for (const t of ['Make an original creature of your own in Blender, about 100 mm high, that I can pose.', 'maak een draak met blender', 'can you make Grubbik with two horns in Blender']) expect(asks3d(t), t).toBe(true);
+    for (const t of ['What is new in Blender 5?', 'make a python script that renames objects in Blender', 'make a picture of a man working in Blender', 'make a smoothie in the blender']) expect(asks3d(t), t).toBe(false);
+  });
   it('R324: an edit that stops halfway is named before anything is built', async () => {
     const { applyEdits } = await import('../src/agent/model3dTool.js');
     expect(applyEdits(SCRIPT, [{ part: 'body', code: 'body = creature(\n  "m", height=166,' }])).toMatchObject({ ok: false, error: expect.stringContaining('"set"') });

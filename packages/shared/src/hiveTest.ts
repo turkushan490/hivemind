@@ -16,6 +16,8 @@ export interface HiveTestResult {
   ms: number;
   /** Data paths of the pictures of one that failed. */
   pictures?: string[];
+  /** Of one that is not right: its steps and its answer, to look back at (its chat is gone). */
+  trace?: string;
 }
 
 export interface HiveTestRun {

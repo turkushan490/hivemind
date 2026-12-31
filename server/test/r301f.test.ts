@@ -25,7 +25,8 @@ describe('R301 F2: quality first, then speed, at the level of the task', () => {
       expect(pick('hard', m('slow', three(80), 9), m('fast', three(80), 50))).toBe('o/fast-uncensored');
       expect(pick('hard', m('two-better', three(82), 10), m('fast', three(80), 50))).toBe('o/fast-uncensored');
       expect(pick('hard', m('much-better', three(90), 10), m('fast', three(60), 50))).toBe('o/much-better-uncensored');
-      expect(pick('easy', m('much-better', three(90), 10), m('fast', three(60), 50))).toBe('o/fast-uncensored');
+      // R326: two easy 3D jobs right say little: a builder that fails one level up (100% easy, 75% normal) put the hole in the edge.
+      expect(pick('easy', m('much-better', three(90), 10), m('fast', three(60), 50))).toBe(work === 'build3d' ? 'o/much-better-uncensored' : 'o/fast-uncensored');
       // Other scores: another model.
       expect(pick('hard', m('much-better', three(50), 10), m('fast', three(85), 50))).toBe('o/fast-uncensored');
     });

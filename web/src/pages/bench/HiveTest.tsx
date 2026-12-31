@@ -41,6 +41,12 @@ function Results({ results }: { results: HiveTestResult[] }) {
               {r.judgedBy && <span className="text-slate-500">{r.why ? ' · ' : ''}judged by AI</span>}
             </div>
           )}
+          {r.trace && (
+            <details className="mt-1 min-w-0 text-xs text-slate-400">
+              <summary className="cursor-pointer py-1 text-sky-300">What it did and said</summary>
+              <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded border border-[#30363d] p-2">{r.trace}</pre>
+            </details>
+          )}
           {!!r.pictures?.length && (
             <div className="mt-1 flex flex-wrap gap-2">
               {r.pictures.map((p) => (

@@ -9644,6 +9644,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         yield { type: 'watch', level: 'info', note: '🧊 The answer said the 3D model could not be made, but a version was made this turn: corrected.' };
       }
     }
+    // R326: a model wrote its own ```tool_result``` with a made-up table above the answer.
+    finalText = finalText.replace(/```tool_(?:result|call|response)\b[\s\S]*?(?:```|$)\s*/gi, '').trim() || finalText;
     // R161: nothing was made: say that, never "solid and verified"; and "give me the file" shows the card again.
     {
       const open3d = t3d?.open();

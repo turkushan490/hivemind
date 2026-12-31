@@ -167,6 +167,11 @@ describe('Model test page calculations', () => {
     expect(at('hard')?.why).toBe('fast-uncensored for this hard coding job: 7 of 8 hard jobs right, 50 tokens/s');
     expect(at('easy')?.id).toBe('o/half-uncensored');
     expect(bestWork(rows, 'hard').find((b) => b.work === 'build3d')!.pick).toBeUndefined();
+    // R318: 100% for code, but no hand for tools: out, with the reason.
+    const tooled = (model: string, code: number, tools: number) => v2(model, { tps: 50, scores: Object.fromEntries([['code', code], ['tools', tools]].map(([k, n]) => [k, { pct: 0, ms: 1, note: '', sample: '', cases: Array.from({ length: 8 }, (_, i) => c('hard', i < Number(n))) }])) as never });
+    const work = bestWork(groupRows([tooled('o/clumsy-uncensored', 8, 2), tooled('o/handy-uncensored', 6, 8)]), 'hard').find((b) => b.work === 'code')!;
+    expect(work.pick?.id).toBe('o/handy-uncensored');
+    expect(work.out).toEqual([{ id: 'o/clumsy-uncensored', why: 'cannot use tools: 25%' }]);
   });
   it('R303: a 3D test counts every right measure, also in a model that is not perfect', () => {
     const c = (level: 'easy' | 'hard', points: number, max: number): Case => ({ name: level, ok: points === max, why: '', level, points, max });

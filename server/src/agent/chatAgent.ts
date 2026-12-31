@@ -17,7 +17,7 @@ import { ArgsDecoder, askedLine, LiveBatch } from './liveView.js';
 import { OldTextMissing } from './closestLines.js';
 import { saysNothing, StepNotes } from './stepNotes.js';
 import { asksToSave, claimsSkillWork, draftNote, skillFollowUp } from './skillTools.js';
-import { MODEL_3D, isOpenModel } from './chatModelSettings.js';
+import { DEFAULT_CHAT_MODEL_SETTINGS, MODEL_3D, isOpenModel } from './chatModelSettings.js';
 import { NEEDS, TASKS, catalogTable, modelDetails, pickForTask, pickNote, planChoices, rankModels, type Need, type Task } from './modelCatalog.js';
 import { randomUUID } from 'node:crypto';
 import type { AgentPhase, Chat, PictureRecipe, PictureVote, RecalledMemory, ChatArtifact, ChatAttachment, ChatEvent, ChatLevel, ChatMode, ChatModelSettings, ChatStats, ChatTurnMessage } from '@hivemind/shared';
@@ -39,7 +39,7 @@ import { TodoList, todoTool } from './todo.js';
 import { cleanPrompt, shows, strayThing } from './promptClean.js';
 import { asksUser, falseClaims, loraCounts, loraNextStep, ONLINE_LORA_TOOLS, readWishes, saysCannot, unclearStyle, WishGuard, wishLines, wishNote } from './wishes.js';
 import { workflowAsText } from './shownWork.js';
-import { DIAGNOSE_AND_FIX, doneWhat, SUPERVISOR_IDLE_MS, supervise, supervisorLine, supervisorModels, supervisorPush, todoContractOk, with3dMade, type SupervisorVerdict } from './supervisor.js';
+import { DEFAULT_SUPERVISOR, DIAGNOSE_AND_FIX, doneWhat, SUPERVISOR_IDLE_MS, supervise, supervisorLine, supervisorModels, supervisorPush, todoContractOk, with3dMade, type SupervisorVerdict } from './supervisor.js';
 import { chatRules, FORMAT_GUIDE, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
 import { askedLook, bestPref, chosenLook, isDisliked, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
 import { askAfterPictures, askAnswer, onlyTheAnswer, prefFromVote, reasonWords, voteNote, WHY_QUESTION, whyButtons } from './pictureVotes.js';
@@ -85,8 +85,8 @@ import { joinTexts, seam, textsAsked, withTexts, type MadeFile } from './answerT
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
 import { aboutPage, allWorkedOut, checkFacts, unusedTools, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
 import { asks3d, correctFailClaim, droppedModels, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
-import { model3dSize, pickName, type WorkKind } from '@hivemind/shared';
-import { bestModelTool, checkLine, choiceLine, choiceNote, type WorkChoice, type WorkPick } from './bestModel.js';
+import { FULLY_RIGHT, model3dSize, pickName, WORK_MAX_MS, type WorkBest, type WorkKind } from '@hivemind/shared';
+import { bestModelTool, checkLine, choiceLine, choiceNote, tryLine, tryResult, type WorkChoice, type WorkPick } from './bestModel.js';
 import { memoryCap, memoryFor, memoryTool, nextMemory, type MemoryLimits } from './memorySize.js';
 import { earlierBlock, historyLine, historyRoom, historyTokens, keepWhole, lookBackParts, lookBackTool, partsOf, SUMMARY_PART_CHARS, summedNote, worthSumming } from './longChat.js';
 import { check3dTool, type Check3dTool } from './check3dTool.js';
@@ -96,7 +96,7 @@ import { blenderAvailable, FILE3D } from '../services/blender.js';
 import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, SHAPE_FAULTS, shapeLeft, onlyFile3d, sameObject, wantsHoles, wantsMoves } from './talk3d.js';
 import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint, promisesPictures, refusalProblem, secondWish, turnNotePictures, verdictClash, withoutClaims } from './talkPictures.js';
 import { type Learned3d, lookUpQuery, staleOptions, TAKE_OVER } from './goOn3d.js';
-import { goesAside, personWaits } from '../services/personFirst.js';
+import { goesAside, othersWait, personWaits } from '../services/personFirst.js';
 import { KEEP_IDLE, KEEP_MS, KEEP_STEPS, keeps3d, LEARN_EVERY, nextRound3d, withoutLeft } from './keep3d.js';
 import { type Lesson3d, learnPrompt, LESSONS_FILE, lessonsNote, mergeLessons, pickLessons, readLearned, worthLearning } from './lessons3d.js';
 import { about3d, asksFile3d, asksOnly, astray3d, buildsApp, honestNotChanged, namesProject, NOT_CHANGED, recentCard, wantsSolid } from './talk3d.js';
@@ -299,7 +299,13 @@ export interface ChatAgentDeps {
   /** R301 F: the scores of every model for a kind of work at one level, and the pick (tool best_model_for). */
   bestForWork?(ownerId: string, work: WorkKind, level: ChatLevel): Promise<WorkChoice>;
   /** R301 F: real work of a model with its measured score. */
-  noteReal?(model: string, work: WorkKind, level: ChatLevel, score: number): void;
+  noteReal?(model: string, work: WorkKind, level: ChatLevel, score: number, tried?: 'good' | 'worse'): void;
+  /** R318: who does a small role (plan, check, look at pictures) next to the main work; undefined = the present one stays. */
+  roleModel?(ownerId: string, work: WorkKind, level: ChatLevel, current: string, not?: readonly string[]): Promise<WorkBest | undefined>;
+  /** R318: this model passes the tools gate at this level. */
+  toolsOk?(ownerId: string, model: string, level: ChatLevel): boolean;
+  /** R318: remembers a project's text files; the result puts them back. */
+  keepProject?(ownerId: string, id: string): () => void;
   /** R258: the Model test's code score of a model (undefined: not tested well enough). */
   codeScore?(modelId: string): number | undefined;
   /** Opens a HiveMind path ("/api/projects/site/<id>/") on HiveMind itself and gives the HTTP status (link check). */
@@ -417,7 +423,7 @@ export interface ChatAgentDeps {
    */
   allowTool?(name: string): boolean;
   /** The tools the agent may call this turn (projects, files, workflows, links). */
-  tools?(o: { ownerId: string; chat: Chat; model: string; chatPictures: ChatPicture[]; hivebotUnlocked?: () => boolean; scope?: ProjectScope; pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined }; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> }; /** R197: a card shown while the tool still runs (the live workflow). */ onEvent?: (e: ChatEvent) => void }): AgentTool[];
+  tools?(o: { ownerId: string; chat: Chat; model: string; /** R318: chosen by hand: helpers stay on it too. */ pinned?: boolean; chatPictures: ChatPicture[]; hivebotUnlocked?: () => boolean; scope?: ProjectScope; pictureInfo?: { ok(n: number): boolean | undefined; wanted(): number | undefined }; lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>; reviewShots?: (shots: { name: string; data: Buffer }[], what: string, signal: AbortSignal) => Promise<string>; writeCode?: { model: () => string | undefined; write: (prompt: string, signal: AbortSignal) => Promise<string> }; /** R197: a card shown while the tool still runs (the live workflow). */ onEvent?: (e: ChatEvent) => void }): AgentTool[];
   /** R29: the project this chat works on and how many pictures it already holds. */
   projectPictures?(ownerId: string, scope: ProjectScope, lock?: 'locked' | 'unlocked'): { name: string; count: number } | undefined;
   /** Size in bytes of a model (to tell the user how big a load is), if known. */
@@ -3223,8 +3229,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     return options.map((o) => nameModels(o, names));
   };
   try {
-    const settings = await deps.settings(ownerId);
+    const settings = { ...(await deps.settings(ownerId)) };
     const planner = settings.planner?.[lock] || settings[lock].easy;
+    // R318: a role the owner set to something else than the default is theirs; the others go to who is best at it.
+    const byHand = (role: 'planner' | 'pictureChecker' | 'pictureReader') => !!settings[role]?.[lock] && settings[role]![lock] !== DEFAULT_CHAT_MODEL_SETTINGS[role]?.[lock];
+    const eyesByHand = byHand('pictureChecker') ? settings.pictureChecker?.[lock] : byHand('pictureReader') ? settings.pictureReader?.[lock] : undefined;
 
     // What is attached: skills (rules) and reference material.
     const ctx: TurnContext = deps.context ? await deps.context(ownerId, chat, turnAttachments(input.attachments, input.message), input.message.text ?? '') : { skills: [], notes: [] };
@@ -3571,12 +3580,13 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const stopPlan = () => planCtl.abort();
       signal.addEventListener('abort', stopPlan, { once: true });
       const planT0 = Date.now();
+      const planBy = (byHand('planner') ? undefined : await deps.roleModel?.(ownerId, 'planning', 'easy', planner).catch(() => undefined))?.id ?? planner;
       const planned = collect(
         deps,
         ownerId,
-        planner,
+        planBy,
         {
-          model: planner,
+          model: planBy,
           json: PLAN_SCHEMA,
           think: false,
           temperature: 0,
@@ -3597,7 +3607,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         const left = plannerMs - (Date.now() - planT0);
         if (left <= 0) break;
         got = await Promise.race([planned, new Promise<undefined>((r) => setTimeout(() => r(undefined), Math.min(5000, left)))]);
-        if (!got && !signal.aborted) yield { type: 'status', text: `Reading your message… (${planner.split('/').pop()} is ${Date.now() - planT0 > 12_000 ? 'still loading' : 'thinking'}, ${took(Date.now() - planT0)})` };
+        if (!got && !signal.aborted) yield { type: 'status', text: `Reading your message… (${planBy.split('/').pop()} is ${Date.now() - planT0 > 12_000 ? 'still loading' : 'thinking'}, ${took(Date.now() - planT0)})` };
       }
       signal.removeEventListener('abort', stopPlan);
       if (got && 'raw' in got) {
@@ -3608,7 +3618,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       else {
         planCtl.abort();
         if (signal.aborted) throw new Error('stopped');
-        yield { type: 'watch', level: 'info', note: `🧭 The planner (${planner.split('/').pop()}) ${got ? 'failed' : `took over ${Math.round(plannerMs / 1000)}s`} — went ahead on the keyword plan (${(fallback.intents ?? []).join(', ')}). Why: never keep you waiting in silence.` };
+        yield { type: 'watch', level: 'info', note: `🧭 The planner (${planBy.split('/').pop()}) ${got ? 'failed' : `took over ${Math.round(plannerMs / 1000)}s`} — went ahead on the keyword plan (${(fallback.intents ?? []).join(', ')}). Why: never keep you waiting in silence.` };
       }
     } catch (e) {
       if (signal.aborted) throw e;
@@ -3822,14 +3832,20 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R120: Auto takes the Model test's best model for this kind of work when it clearly beats the Settings one.
     if (mode === 'auto' && !pinned && !use3d && deps.benchPick) {
+      // R318: every kind of work has its own test. Long = much to read in what was sent along.
+      const readTokens = (workText.length + ctx.notes.reduce((n, x) => n + x.text.length, 0)) / 4;
+      const kind: WorkKind = coding ? 'code' : plan.action === 'images' ? 'pictures' : wantsToolWork(plan, workText) ? 'agent' : readTokens > 4096 ? 'long' : 'chat';
+      const talk = !turn3d && (kind === 'chat' || kind === 'long');
       const bp = await deps.benchPick(ownerId, coding || turn3d ? 'code' : 'chat', model, input.message.id, plan.action !== 'images' && wantsToolWork(plan, workText), {
-        ...(turn3d ? {} : coding ? { work: 'code' as const } : plan.action === 'images' ? { work: 'pictures' as const } : wantsToolWork(plan, workText) ? { work: 'tools' as const } : {}),
-        level,
+        ...(turn3d ? {} : { work: kind }),
+        level: kind === 'long' ? (readTokens > 16_384 ? 'hard' : 'normal') : level,
         ...(input.message.images?.length && { sees: true }),
       }).catch(() => undefined);
-      if (bp?.choice) choice = { work: bp.choice.pick!.work, level, c: bp.choice };
-      if (bp) {
+      if (bp?.choice && !talk) choice = { work: bp.choice.pick!.work, level, c: bp.choice };
+      // A plain answer says it only when another model takes it.
+      if (bp && !(talk && bp.choice && bp.model === model)) {
         reason += ` · ${bp.why}`;
+        if (talk && bp.choice?.pick?.id === bp.model) yield { type: 'watch', level: 'info', note: choiceLine(bp.choice.pick), pick: true };
         model = bp.model;
       }
     }
@@ -3845,11 +3861,32 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const why = await deps.whyUnavailable?.(ownerId, gone).catch(() => undefined);
       deps.problem?.(`Chat: ${gone} was not available${why ? ` (${why})` : ''}, so ${model} answered instead. Is it installed, and is its AI provider running?`);
     }
+    const picked = choice?.c.pick;
+    // R318: unsure who is best: the fast one first, once, where code can measure the result (a 3D model against the user's
+    // pictures or file, a site in the browser test), and never while someone else waits for the card.
+    const measurable = turn3d ? file3d || sees3d : coding && (BUILD_WITH_PICTURES.test(workText) || smallSite(workText) || lightSiteEdit(workText) || input.attachments.some((a) => a.kind === 'project'));
+    let trial: { fast: string; better: string; work: WorkKind; level: ChatLevel; t0: number; betterMs: number; first?: number; stuck?: boolean; undo?: (() => void)[] } | undefined;
+    if (picked?.tryFirst && picked.id === model && measurable && deps.noteReal && !input.job && !othersWait()) {
+      trial = { fast: picked.tryFirst.id, better: model, work: picked.work, level: picked.level, t0: Date.now(), betterMs: picked.row.ms };
+      model = trial.fast;
+      reason += ` · ${pickName(model)} is tried first: much faster, and the result is measured`;
+    }
+    /** How right the site of this turn is, by its last browser test; undefined = not tested since the last change. */
+    let siteScore: number | undefined;
     modelShown = true;
     yield { type: 'model', model, level, reason, mode: effMode, kind: coding || turn3d ? 'code' : 'chat' };
+    // R318: who looks at pictures in this turn, unless the owner chose it.
+    if (!eyesByHand && (input.message.images?.length || turn3d || plan.action === 'images' || checkNums.length || plan.intents?.some((i) => i === 'picture' || i === 'pictures'))) {
+      const now = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock];
+      const eyes = now ? await deps.roleModel?.(ownerId, 'vision', 'normal', now).catch(() => undefined) : undefined;
+      if (eyes && eyes.id !== now) {
+        for (const role of ['pictureChecker', 'pictureReader'] as const) settings[role] = { ...DEFAULT_CHAT_MODEL_SETTINGS[role]!, ...settings[role], [lock]: eyes.id };
+        yield { type: 'watch', level: 'info', note: choiceLine(eyes), pick: true };
+      }
+    }
     // R301 F: which model does this work and why, in one line.
-    const picked = choice?.c.pick;
-    if (picked && (picked.id === model || !picked.known)) {
+    if (trial) yield { type: 'watch', level: 'info', note: tryLine(picked!), pick: true };
+    else if (picked && (picked.id === model || !picked.known)) {
       yield { type: 'watch', level: 'info', note: choiceLine(picked, model), pick: true };
       if (picked.offer) yield { type: 'watch', level: 'info', note: `🏅 ${picked.offer.why}`, pick: true };
     }
@@ -4407,7 +4444,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     };
     // R190: what the model is offered: only the tools this character may use (deps.allowTool), whatever was added later.
     const mayOffer = (list: AgentTool[]) => (deps.allowTool ? list.filter((t) => deps.allowTool!(t.def.function.name)) : list);
-    const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo, onEvent: (e: ChatEvent) => void bgEvents.push(e) }) : [];
+    const allTools = plan.action === 'answer' && deps.tools && (mode !== 'plan' || okToPlan) ? deps.tools({ ownerId, chat, model, ...(pinned && { pinned: true }), chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo, onEvent: (e: ChatEvent) => void bgEvents.push(e) }) : [];
     // A job running next to others may not write their files. ('let': an escalation (B) rebuilds the tools for the stronger model.)
     let tools = (input.job?.theirs?.length ? guardJobWrites(allTools, input.job.theirs) : allTools).filter((t) => !t.later);
     // R293: the tool box: only find_tool (their names) is in the request until the model takes one out.
@@ -4479,7 +4516,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     const short = (m: string) => m.split('/').slice(1).join('/') || m;
     // R35: only for code work (the team note names every model); other tool work stays on the chat model the user saw
     // (a 4B answered "make it six" instead of the 9B the chat showed).
-    if (tools.length && fast && !pinned && !keepModel && coding && level === 'normal' && fast !== model && !NO_TOOLS.has(fast) && !NO_TOOLS.has(model) && !!deps.available && (await deps.available(ownerId, fast).catch(() => false))) {
+    if (tools.length && fast && !pinned && !keepModel && !trial && coding && level === 'normal' && fast !== model && (fast !== DEFAULT_CHAT_MODEL_SETTINGS.fastStep?.[lock] || (deps.toolsOk?.(ownerId, fast, level) ?? true)) && !NO_TOOLS.has(fast) && !NO_TOOLS.has(model) && !!deps.available && (await deps.available(ownerId, fast).catch(() => false))) {
       // The coding model: the one chosen, unless it has no "code" tag and a tested model tagged "code" is there.
       const codeTagged = await localBest('code');
       coder = !codeTagged.length || codeTagged.includes(model) ? model : ((await deps.available(ownerId, codeTagged[0]).catch(() => false)) ? codeTagged[0] : model);
@@ -6219,15 +6256,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     if (with3d) {
       // Only a model that can see looks at the preview (the picture checker/reader set in Settings, or a local vision
       // model); none: the tool says nobody looked.
-      const set3d = settings.pictureChecker?.[lock] || settings.pictureReader?.[lock] || viewerPick;
+      const set3d = eyesByHand || viewerPick;
+      const other3d = visionTagged || settings.pictureChecker?.[lock] || settings.pictureReader?.[lock];
       // R303: nobody chosen by hand: the best one of the 3D checking test, else the best that can see.
       // Chosen together with the builder (R301 F), else for itself. Not tested at this level: the one that would look anyway.
-      const look3 = set3d || found3?.check ? undefined : await deps.pick3d?.(ownerId, 'look', visionTagged, { level: level3d }).catch(() => undefined);
+      const look3 = set3d || found3?.check ? undefined : await deps.pick3d?.(ownerId, 'look', other3d, { level: level3d }).catch(() => undefined);
       const looker = set3d ? undefined : (found3?.check ?? look3?.choice?.pick);
-      const eyes3d = set3d || (looker?.known ? looker.id : look3 && !look3.choice ? look3.model : undefined) || visionTagged;
+      const eyes3d = set3d || (looker?.known ? looker.id : look3 && !look3.choice ? look3.model : undefined) || other3d;
       if (looker) yield { type: 'watch', level: 'info', note: checkLine(looker.known ? looker : { ...looker, id: eyes3d ?? looker.id }), pick: true };
       // R213: a viewer that only thinks and gives an empty answer: the next local vision model looks, for the rest of the turn.
-      let eye3d = eyes3d;
+      let eye3d: string | undefined = eyes3d;
       const spare3d = eyes3d ? (await localBest('vision')).filter((m) => m !== eyes3d).slice(0, 2) : [];
       const look3d = async (images: (Buffer | Picture)[], question: string, sig: AbortSignal) =>
             (await collect(deps, ownerId, eye3d!, { model: eye3d!, think: false, temperature: 0.1, maxTokens: 1500, messages: [{ role: 'system', content: 'You look at a rendered 3D model for an assistant. Be concrete, short and honest; say when you cannot tell.' }, { role: 'user', content: question.slice(0, 4000), images: images.map((x) => (Buffer.isBuffer(x) ? { data: x, ext: 'png' } : x)) }] }, sig))
@@ -6593,7 +6631,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R236: the line "Memory 32K to 64K" comes once a turn, not with every try.
     let saidGrown = false;
     escalation: for (;;) {
-      const canEscalate = !escalated && !!strongerTier && strongerTier !== model && !NO_TOOLS.has(strongerTier);
+      let canEscalate = !escalated && !!strongerTier && strongerTier !== model && !NO_TOOLS.has(strongerTier);
       // Set when the answer ended claiming an action (test/run/fix/build…) while no tool ran at all (C).
       let claimedNoTools = false;
       let messages = base;
@@ -6890,8 +6928,14 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           answer,
         });
       };
-      const askSupervisor = (answerText: string) =>
-        supervise((m, req, sg) => collect(deps, ownerId, m, req, sg), supModels, { goal: workText, plan: supExpected, todo: todo.items, did: [...did, `code ${codeDoneCheck().line}`], answer: answerText, ...(flowResult && { result: flowResult }), ...(t3d?.made().length && { made3d: t3d.made().map((x) => `${x.name} version ${x.version}`).join(', ') }), wishes: wishLines(wishGuard.wishes) }, { signal, timeoutMs: deps.supervisorTimeoutMs })
+      const supByHand = !!settings.supervisor?.[lock] && settings.supervisor[lock] !== DEFAULT_SUPERVISOR[lock];
+      // R318: the best at judging that costs no time now; never the model whose work it is.
+      const supList = async () => {
+        const best = supByHand || !supModels.length ? undefined : await deps.roleModel?.(ownerId, 'planning', 'easy', supModels[0], [model]).catch(() => undefined);
+        return best ? [...new Set([best.id, ...supModels])] : supModels;
+      };
+      const askSupervisor = async (answerText: string) =>
+        supervise((m, req, sg) => collect(deps, ownerId, m, req, sg), await supList(), { goal: workText, plan: supExpected, todo: todo.items, did: [...did, `code ${codeDoneCheck().line}`], answer: answerText, ...(flowResult && { result: flowResult }), ...(t3d?.made().length && { made3d: t3d.made().map((x) => `${x.name} version ${x.version}`).join(', ') }), wishes: wishLines(wishGuard.wishes) }, { signal, timeoutMs: deps.supervisorTimeoutMs })
           .then((r) => (r.verdict && t3d?.made().length ? { ...r, verdict: with3dMade(r.verdict) } : r));
       const skillNames = ctx.skills.map((s) => s.name);
       const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && shownStep(step, todo.items, plan.steps?.length ?? 0)), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
@@ -6902,10 +6946,43 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R164: a tool call's arguments as they stream (the file being written) go out as live code, decoded.
       const mainLive = new LiveBatch();
       const failed3d: string[] = [];
+      /** R318: what the fast one's work measures; nothing made at all is 0. */
+      const triedScore = () => (turn3d ? (t3d?.measured() ?? (t3d?.made().length ? undefined : 0)) : siteDirty ? undefined : (siteScore ?? (written.size ? undefined : 0)));
+      /** R318: the better one may still do it: measured not right, nobody waits, and time enough. */
+      const secondRun = (first: number | undefined, stuck = false): first is number => !!trial && trial.first === undefined && model === trial.fast && first !== undefined && (stuck || first < FULLY_RIGHT) && !othersWait() && Date.now() - trial.t0 + trial.betterMs <= WORK_MAX_MS[trial.work];
+      const handOver = (first: number, stuck = false): ChatEvent[] => {
+        const t = trial!;
+        t.first = first;
+        t.stuck = stuck;
+        // At most two models for one try.
+        canEscalate = false;
+        if (turn3d) failed3d.push(t.fast);
+        else {
+          t.undo = [...siteProjects].flatMap((id) => {
+            try {
+              return deps.keepProject ? [deps.keepProject(ownerId, id)] : [];
+            } catch {
+              return [];
+            }
+          });
+          siteNudges = 0;
+          writes.clear();
+        }
+        // Its own steps: the fast one may have used most of them.
+        limit = Math.max(limit, Math.min(maxSteps, stepsRun + stepBudget(0, todo.open().length, maxSteps)));
+        model = t.better;
+        convo = [...convo, { role: 'user', content: `(From the app, not the user) You take over this work from another AI: its result was measured and is ${Math.round(first)}% right. Look at what stands, do it right with your tools, have it measured again, and then write the answer to the user.` }];
+        return [
+          { type: 'watch', level: 'info', note: `🔁 ${pickName(t.fast)} measured ${Math.round(first)}%: ${pickName(t.better)} does it now, the best one stays`, pick: true },
+          { type: 'model', model, level, reason: 'the fast one was not fully right, the better one does it', mode: effMode, kind: 'code' },
+        ];
+      };
       for (let step = 1; step <= limit; step++) {
         // R301 F: the same part wrong in four builds after each other, also in another way: the next best builder takes over.
         const stuck3 = free3d && !keepModel ? t3d?.stuck() : undefined;
-        if (stuck3 && stuck3.times >= TAKE_OVER * (failed3d.length + 1) && failed3d.length < 2) {
+        const stuckAt = stuck3 && stuck3.times >= TAKE_OVER * (failed3d.length + 1) ? triedScore() : undefined;
+        if (secondRun(stuckAt, true)) yield* handOver(stuckAt, true);
+        else if (stuck3 && stuck3.times >= TAKE_OVER * (failed3d.length + 1) && failed3d.length < 2) {
           failed3d.push(model);
           const next = await deps.pick3d?.(ownerId, 'build', undefined, { level: level3d, not: failed3d, ...(sees3d && { sees: true }) }).catch(() => undefined);
           if (next && next.model !== model && next.choice?.pick?.known) {
@@ -7767,7 +7844,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           continue;
         }
         // A website was made or changed but never opened in the browser, or its last test found problems: test / fix first.
-        if (!signal.aborted && !looped && !calls.size && tools.some((t) => t.def.function.name === 'test_site') && siteNudges < 3 && (siteDirty || siteProblems) && step < limit && reflect.take(siteDirty ? 'site test' : 'site fix')) {
+        // R318: the fast one of a try repairs once; then the better one gets the rounds that are left.
+        const givesWay = siteNudges > 0 && !siteDirty && siteProblems && secondRun(triedScore());
+        if (!signal.aborted && !looped && !calls.size && !givesWay && tools.some((t) => t.def.function.name === 'test_site') && siteNudges < 3 && (siteDirty || siteProblems) && step < limit && reflect.take(siteDirty ? 'site test' : 'site fix')) {
           siteNudges++;
           const why = siteDirty ? 'the website was changed but not tested in the browser' : 'the last browser test found problems';
           yield { type: 'watch', level: 'warn', note: `Not done: ${why} — sending the agent back to ${siteDirty ? 'test' : 'fix'} it` };
@@ -8285,6 +8364,18 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
           leftOver = 'the skill was not changed: it never called update_skill or create_skill';
         }
+        // R318: the fast one is done and not fully right: the better one does it, once.
+        if (trial && !signal.aborted && !looped && !calls.size && !askedUser) {
+          const first = triedScore();
+          if (secondRun(first) && roomForMore(step)) {
+            if (stepText.trim()) convo = [...convo, { role: 'assistant', content: stepText }];
+            yield* handOver(first);
+            answer = answer.slice(0, answer.length - stepText.length);
+            yield { type: 'redo', note: 'the better model does it now' };
+            if (answer) yield { type: 'token', text: answer };
+            continue;
+          }
+        }
         // R82 — THE SUPERVISOR: before the turn may end, a small CPU model compares the goal, the plan and the to-do list
         // with what the tools really did. Not done → one targeted push; still not done → an honest "Not finished" with
         // ▶ Continue (or its question). A timeout or garbage never blocks: the code checks above decided alone.
@@ -8670,6 +8761,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 siteWork = true;
                 const vision = o.r.text.split('(vision check):')[1]?.trim() ?? '';
                 siteProblems = /PROBLEMS \(/.test(o.r.text) || (!!vision && !/no visible problems/i.test(vision));
+                siteScore = Math.max(0, 100 - 20 * (siteProblems ? Number(/PROBLEMS \((\d+)/.exec(o.r.text)?.[1] ?? 1) : 0));
               }
               if (j.c.name === 'write_file') {
                 const key = `${String(j.args.project ?? '')}|${String(j.args.path ?? '')}`;
@@ -9048,6 +9140,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           }
         }
       }
+      if (siteDirty) siteScore = undefined;
       // R80 general: compare the RESULT with the PLAN before the turn may end. A partial picture set (2 of 4) with nothing
       // still rendering is "Not finished" with ▶ Continue (no picture at all is already handled above).
       if (!signal.aborted && tools.length) {
@@ -9205,7 +9298,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         coder = undefined;
         // Rebuild the tools for the new model and drop the team's write_code handoff (one strong model does it all now).
         if (tools.length && deps.tools) {
-          let rebuilt = deps.tools({ ownerId, chat, model, chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo, onEvent: (e: ChatEvent) => void bgEvents.push(e) }).filter((t) => !t.later || toolByName.has(t.def.function.name));
+          let rebuilt = deps.tools({ ownerId, chat, model, ...(pinned && { pinned: true }), chatPictures, reviewShots, lookAt, writeCode, scope: projectScope, pictureInfo, onEvent: (e: ChatEvent) => void bgEvents.push(e) }).filter((t) => !t.later || toolByName.has(t.def.function.name));
           if (input.job?.theirs?.length) rebuilt = guardJobWrites(rebuilt, input.job.theirs);
           for (let i = rebuilt.length - 1; i >= 0; i--) if (rebuilt[i].def.function.name === 'write_code') rebuilt.splice(i, 1);
           // R80: the stronger model gets the SAME tools as the one it replaces (rebuilt for the new model): the rebuild used
@@ -9564,7 +9657,29 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R301: building stands still: the best version is shown, and the user chooses how it goes on.
     // R301 F: how well it really went counts a little in the next choice (for the model that finished it).
     const real3 = t3d?.measured();
-    if (real3 !== undefined && !signal.aborted) deps.noteReal?.(model, 'build3d', level3d, real3);
+    const real = real3 ?? (coding && !turn3d ? siteScore : undefined);
+    if (trial && !signal.aborted) {
+      const { fast, better, work, level: at, first, stuck } = trial;
+      const ran = first !== undefined;
+      if (ran || (real !== undefined && model === fast)) {
+        const second = ran ? real : undefined;
+        const r = tryResult({ fast, better, first: first ?? real!, ran, ...(stuck && { stuck }), ...(second !== undefined && { second }) });
+        if (ran && r.keep === 'fast')
+          try {
+            for (const undo of trial.undo ?? []) undo();
+          } catch (e) {
+            yield { type: 'watch', level: 'warn', note: `The files of ${pickName(fast)} could not be put back: ${(e as Error).message}` };
+          }
+        deps.noteReal?.(fast, work, at, first ?? real!, ...(r.tried ? [r.tried] : []));
+        // A 3D score is that of the best version, so it is the better one's only when it went up.
+        if (second !== undefined && model === better && (work !== 'build3d' || second > first!)) deps.noteReal?.(better, work, at, second);
+        yield { type: 'watch', level: 'info', note: r.line, pick: true };
+      }
+    } else if (real !== undefined && !signal.aborted) {
+      const again = picked?.learned && picked.id === model;
+      if (real3 !== undefined) deps.noteReal?.(model, 'build3d', level3d, real3, ...(again ? [real3 >= FULLY_RIGHT ? ('good' as const) : ('worse' as const)] : []));
+      else deps.noteReal?.(coder ?? model, 'code', level, real, ...(again && !coder ? [real >= FULLY_RIGHT ? ('good' as const) : ('worse' as const)] : []));
+    }
     const still3d = !signal.aborted && !input.job && !stuckButtons ? t3d?.stale() : undefined;
     if (still3d) {
       stuckPlan = { step: rounds3d, tried: (t3d?.rounds() ?? []).slice(-6).map((r) => `${r.verdict}: ${r.result.slice(0, 160)}`), cause: `${still3d.builds} builds of ${still3d.name} in a row were not better than version ${still3d.version}: ${still3d.why}`.slice(0, 300), options: staleOptions(still3d) };

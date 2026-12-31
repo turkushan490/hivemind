@@ -8068,7 +8068,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         // R235 — FACTS FROM MEMORY: a look-up was asked for (or needed) and no search ran. Once: look it up for real.
         // R242: not when the answer stands earlier in this chat (its quotes are in the prompt, or it used look_back).
-        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.intents?.includes('search') && canLookUp() && !didLookUp() && !earlierNote && !ranOk.get('look_back') && !allWorkedOut(stepText, workText, sumSaid)) {
+        // R304: nor when it read the Model test: "which model is best" went to the web and came back with pop albums.
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.intents?.includes('search') && canLookUp() && !didLookUp() && !earlierNote && !ranOk.get('look_back') && !ranOk.get('best_model_for') && !allWorkedOut(stepText, workText, sumSaid)) {
           if (lookNudges < 1 && roomForMore(step)) {
             lookNudges++;
             forceTools = true;

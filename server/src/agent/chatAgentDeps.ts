@@ -161,7 +161,7 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
       held.push(await holdHostShared(provider.hostKey, { signal }));
       held.push(await holdHost(`${provider.hostKey}#${mine}`, { signal, label: pin ? 'Model test' : 'Chat', model: `chat:${modelId}`, priority: gpuPriority({ cls: currentGpuClass() ?? 'watched' }) }));
       const bytes = (await provider.modelInfo(split.model).catch(() => undefined))?.sizeBytes;
-      if (mine !== 'cpu') await gpuFreerFor(user)(provider.hostKey, split.providerId, { model: split.model, ...(bytes && { bytes }) }).catch(() => {});
+      if (mine !== 'cpu') await gpuFreerFor(user)(provider.hostKey, split.providerId, { model: split.model, beside: true, ...(bytes && { bytes }) }).catch(() => {});
       yield* run({ ...req, model: split.model, route: mine }, signal);
     } finally {
       held.reverse().forEach((release) => release());

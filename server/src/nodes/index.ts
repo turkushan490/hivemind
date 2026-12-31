@@ -19,6 +19,8 @@ export interface GpuNeed {
   model?: string;
   /** Its size on disk; it needs about that much GPU memory, plus room for its context. */
   bytes?: number;
+  /** It runs on one card beside other models (R308): only ComfyUI makes room, the models on the other cards stay. */
+  beside?: boolean;
 }
 
 /**

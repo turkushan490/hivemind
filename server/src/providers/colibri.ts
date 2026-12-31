@@ -70,7 +70,7 @@ export function colibriChatAdapter(cfg: ProviderConfig): ProviderAdapter {
     async *stream(req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamChunk> {
       const t0 = Date.now();
       yield { type: loadedModel(req.model)?.state !== 'ready' ? 'loading' : 'warm' };
-      const hold = await acquire(req.model, { keepAlive: req.keepAlive, signal });
+      const hold = await acquire(req.model, { keepAlive: req.keepAlive, signal, ...(req.route && req.route !== 'cpu' && { card: req.route }) });
       try {
         yield* chat(req, signal, hold.loaded ? Date.now() - t0 : undefined);
       } finally {

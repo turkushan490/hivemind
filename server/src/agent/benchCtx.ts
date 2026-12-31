@@ -114,6 +114,8 @@ export interface CtxDeps {
   maxCtx?: number;
   /** Fits this context in GPU + RAM? false/a reason = "not run: does not fit". */
   fits(tokens: number): Promise<true | string>;
+  /** R308: the card that does this length and the longer ones, when they do not fit on the one that tests now. */
+  later?(tokens: number): string | undefined;
   /** The context the server loaded the model with right now (Ollama /api/ps), when known. */
   realCtx?(): Promise<number | undefined>;
   now(): number;
@@ -128,7 +130,12 @@ export interface CtxReport {
   /** `notRun` = not tried (does not fit, cut off, no time): no failure. */
   tested: { tokens: number; pct: number; note?: string; notRun?: boolean; ms?: number }[];
   good?: number;
+  /** R308: from this length on it still has to be done, by a card with more memory. */
+  later?: number;
 }
+/** The steps a result has already, for the job that does the rest. */
+export const stepsOf = (cases: BenchCase[] = []): Record<string, BenchCase> =>
+  Object.fromEntries(CTX_LENGTHS.flatMap((n) => cases.filter((c) => c.max && c.name === `long.${kTok(n)}`).map((c) => [`ctx.${n}`, c])));
 
 /** Was the text cut by the server? The tokens it read, or the context it loaded, are clearly less than the text. */
 export function cutOff(o: { tokens: number; textChars: number; inputTokens?: number; realCtx?: number }): number | undefined {
@@ -187,6 +194,13 @@ export async function runLadder(d: CtxDeps, o: { quick?: boolean; budgetMs: numb
       ctx.tested.push({ tokens, pct, ...(!had.ok && { note: 'failed twice' }) });
       if (had.ok) ctx.good = tokens;
       else stopWhy = { notRun: false, why: `not asked: failed twice at ${kTok(tokens)}` };
+      continue;
+    }
+    const card = d.later?.(tokens);
+    if (card) {
+      stopWhy = { notRun: true, why: `not run yet: this length waits for the ${card}` };
+      add(tokens, { ...base, ok: false, notRun: true, why: stopWhy.why });
+      ctx.later = tokens;
       continue;
     }
     const fit = await d.fits(tokens);
@@ -256,6 +270,9 @@ export async function runLadder(d: CtxDeps, o: { quick?: boolean; budgetMs: numb
 /** A later test without "Big memory" keeps what an earlier one found, as long as the model still passes the 64K before it. */
 export function keepBig(now: CtxReport, before?: CtxReport): CtxReport {
   const old = before?.tested.filter((t) => t.tokens > 65_536) ?? [];
-  if (!old.length || now.good !== 65_536 || now.tested.some((t) => t.tokens > 65_536)) return now;
+  if (!old.length || now.tested.some((t) => t.tokens > 65_536)) return now;
+  // The rest of the ladder comes later: kept until that is known.
+  if (now.later) return { ...now, tested: [...now.tested, ...old] };
+  if (now.good !== 65_536) return now;
   return { ...now, asked: Math.max(now.asked, before!.asked), tested: [...now.tested, ...old], good: Math.max(now.good, before!.good ?? 0) };
 }

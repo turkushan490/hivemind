@@ -13,7 +13,7 @@ let app: FastifyInstance;
 let db: Awaited<ReturnType<typeof testApp>>['db'];
 let modelsDir: string;
 let engine: typeof import('../src/colibri/engine.js');
-const launches: { model: string; gpu: boolean; ramGb: number }[] = [];
+const launches: { model: string; gpu: boolean; ramGb: number; card?: string }[] = [];
 const fake = fileURLToPath(new URL('./fake-coli.mjs', import.meta.url));
 let failWith = '';
 
@@ -34,7 +34,7 @@ beforeAll(async () => {
     modelsDir,
     port: 18790 + Math.floor(Math.random() * 500),
     launcher: (o) => {
-      launches.push({ model: o.model, gpu: o.gpu, ramGb: o.ramGb });
+      launches.push({ model: o.model, gpu: o.gpu, ramGb: o.ramGb, ...(o.card && { card: o.card }) });
       return { cmd: process.execPath, args: [fake, 'serve', '--model', o.dir, '--model-id', o.model, '--port', String(o.port), '--kv-slots', String(o.kvSlots)], env: (failWith ? { FAKE_COLI_FAIL: failWith } : {}) as Record<string, string> };
     },
   });
@@ -106,6 +106,18 @@ describe('colibri engine', () => {
     await collect(a.stream({ model: 'qwen3-coder-30b', messages: [{ role: 'user', content: 'code' }] }, new AbortController().signal));
     expect(engine.loadedModel()?.model).toBe('qwen3-coder-30b');
     expect(launches.map((l) => l.model)).toEqual(['qwen36-35b', 'qwen3-coder-30b']);
+  });
+
+  it('R308: kept to one card: it starts there, and starts again only for another card', async () => {
+    await engine.stopEngine();
+    launches.length = 0;
+    const a = await adapterOf('colibri');
+    const ask = (route?: string) => collect(a.stream({ model: 'qwen36-35b', messages: [{ role: 'user', content: 'hi' }], ...(route && { route }) }, new AbortController().signal));
+    for (const r of ['GPU-b', 'GPU-b', undefined, 'GPU-a']) await ask(r);
+    expect(launches.map((l) => l.card)).toEqual(['GPU-b', 'GPU-a']);
+    // Chat and decisions are one engine: one row in Loaded models.
+    const mem = (await app.inject({ url: '/api/memory', headers: bearer() })).json() as { models: { model: string }[] }[];
+    expect(mem.flatMap((p) => p.models.map((m) => m.model))).toEqual(['qwen36-35b']);
   });
 
   it('never switches models in the middle of an answer', async () => {

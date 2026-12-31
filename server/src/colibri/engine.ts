@@ -78,7 +78,7 @@ export interface Launch {
   args: string[];
   env?: Record<string, string>;
 }
-type Launcher = (o: { model: string; dir: string; port: number; ramGb: number; gpu: boolean; vramGb: number; ctx: number; kvSlots: number; engineDir: string }) => Launch;
+type Launcher = (o: { model: string; dir: string; port: number; ramGb: number; gpu: boolean; vramGb: number; ctx: number; kvSlots: number; engineDir: string; /** Only this card (its UUID); none = the engine picks. */ card?: string }) => Launch;
 
 const state = {
   root: process.env.COLIBRI_DIR || '/opt/colibri',
@@ -153,7 +153,8 @@ const defaultLauncher: Launcher = (o) => {
   return {
     cmd: python(),
     args,
-    env: { PYTHONUNBUFFERED: '1', ...(libs.length && { LD_LIBRARY_PATH: [...libs, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':') }) },
+    // The engine only sees this card, so "auto" is that one.
+    env: { PYTHONUNBUFFERED: '1', ...(o.gpu && o.card && { CUDA_VISIBLE_DEVICES: o.card }), ...(libs.length && { LD_LIBRARY_PATH: [...libs, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':') }) },
   };
 };
 
@@ -302,6 +303,8 @@ interface Engine {
   state: EngineState;
   since: number;
   gpu: boolean;
+  /** Kept to this card (UUID). */
+  card?: string;
   kvSlots: number;
   /** The RAM it was given (--ram). */
   ramBytes: number;
@@ -447,12 +450,13 @@ const ramWant = (m: InstalledModel, need: number | undefined, budget: number) =>
  * Makes sure `model` is served, starting its engine when needed (and unloading others to make room), and holds it
  * until release(): an engine with holders is never stopped. loaded: it had to load (the caller shows "loading").
  */
-export function acquire(model: string, opts: { keepAlive?: string; signal?: AbortSignal } = {}): Promise<{ loaded: boolean; release: () => void }> {
+export function acquire(model: string, opts: { keepAlive?: string; signal?: AbortSignal; card?: string } = {}): Promise<{ loaded: boolean; release: () => void }> {
   return serial(async () => {
     if (!colibriAvailable()) throw new Error('Colibri is not in this HiveMind image');
     let loaded = false;
     let e = engines.get(model);
-    if (e && (!alive(e) || e.state !== 'ready')) {
+    // On another card than asked: it starts again there, unless someone uses it now.
+    if (e && (!alive(e) || e.state !== 'ready' || (opts.card && e.gpu && e.card !== opts.card && !e.active))) {
       await drop(e);
       e = undefined;
     }
@@ -513,7 +517,7 @@ function freePort(): number {
   throw new Error('Colibri: no free port for another engine');
 }
 
-async function start(m: InstalledModel, ramBytes: number, opts: { keepAlive?: string; signal?: AbortSignal }, retried = false, cpuOnly = false, slots?: number): Promise<Engine> {
+async function start(m: InstalledModel, ramBytes: number, opts: { keepAlive?: string; signal?: AbortSignal; card?: string }, retried = false, cpuOnly = false, slots?: number): Promise<Engine> {
   const s = { ...colibriSettings(), ...(slots && { kvSlots: slots }) };
   // One engine on the GPU at a time: the others answer from the CPU.
   const gpu = !cpuOnly && gpuUsable() && ![...engines.values()].some((o) => o.gpu && alive(o));
@@ -528,6 +532,7 @@ async function start(m: InstalledModel, ramBytes: number, opts: { keepAlive?: st
     ctx: s.ctx,
     kvSlots: s.kvSlots,
     engineDir: gpu ? cudaDir() : cpuDir(),
+    ...(opts.card && { card: opts.card }),
   });
   mkdirSync(join(config.dataDir, 'colibri'), { recursive: true });
   // The log restarts with each start, so it shows this engine's start and not last week's.
@@ -541,7 +546,7 @@ async function start(m: InstalledModel, ramBytes: number, opts: { keepAlive?: st
     if (child.pid && process.platform === 'linux') setPriority(child.pid, 10);
   } catch {}
   closeSync(out);
-  const e: Engine = { model: m.model, port, proc: child, state: 'starting', since: Date.now(), gpu, kvSlots: s.kvSlots, ramBytes, active: 0, lastUsed: Date.now() };
+  const e: Engine = { model: m.model, port, proc: child, state: 'starting', since: Date.now(), gpu, ...(gpu && opts.card && { card: opts.card }), kvSlots: s.kvSlots, ramBytes, active: 0, lastUsed: Date.now() };
   engines.set(m.model, e);
   let exited = false;
   child.once('exit', (code, sig) => {

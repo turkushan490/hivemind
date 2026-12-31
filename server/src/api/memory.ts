@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import { describe, logError } from '../errors.js';
 import { cancelRun, isFullAdmin, liveRunsUsing, runEnded, sameModel } from '../events/runs.js';
 import { requireUser, type User } from './auth.js';
-import { adapterFor, canEdit, originOf, rowFor, usableRows, visibleRows, type ProviderRow } from './providers.js';
+import { adapterFor, canEdit, isColibri, originOf, rowFor, usableRows, visibleRows, type ProviderRow } from './providers.js';
 import { allowedFor } from '../services/access.js';
 import { warmInfo } from '../services/keepWarm.js';
 import { gpuLabel, gpuOfCopy, reallyFree, routerStatus } from '../services/routerStatus.js';
@@ -14,7 +14,8 @@ import { gpuLabel, gpuOfCopy, reallyFree, routerStatus } from '../services/route
 function byServer(rows: ProviderRow[], user: Parameters<typeof canEdit>[0]): ProviderRow[][] {
   const groups = new Map<string, ProviderRow[]>();
   for (const r of rows) {
-    const k = `${r.kind === 'decision' ? 'ollama' : r.kind}|${originOf(r.base_url)}`;
+    // Colibri's chat and decisions side are one engine.
+    const k = `${isColibri(r.preset) ? 'colibri' : r.kind === 'decision' ? 'ollama' : r.kind}|${isColibri(r.preset) ? '' : originOf(r.base_url)}`;
     groups.set(k, [...(groups.get(k) ?? []), r]);
   }
   // One this user may unload leads, then the plain (GPU) one: its name and id stand for the server.

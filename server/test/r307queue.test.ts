@@ -1,6 +1,7 @@
 // R307: one list for all graphics cards: who takes what, a chat on one card, pause and resume.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { pickNext, type QueueNow, type Size } from '../src/agent/benchQueue.js';
+import { FINISHED, pickNext, type Kind, type QueueNow, type Size } from '../src/agent/benchQueue.js';
+import type { Benchmark } from '../src/agent/modelBench.js';
 import { personBegins, resetPerson } from '../src/services/personFirst.js';
 
 const G = 1024 ** 3;
@@ -8,46 +9,42 @@ const cards = [
   { uuid: 'GPU-a', label: 'RTX 3080', bytes: 10 * G },
   { uuid: 'GPU-b', label: 'Tesla T4', bytes: 16 * G },
 ];
-const sizes: Record<string, Size> = { small: { bytes: 5 * G }, mid: { bytes: 13 * G }, huge: { bytes: 30 * G }, desk: { other: 'cpu' }, lm: { other: 'gpu' }, odd: {} };
-const now = (o: Partial<QueueNow> = {}): QueueNow => ({ cards, size: (m) => sizes[m], running: [], idle: new Set(), ...o });
+const sizes: Record<string, Size> = { small: { bytes: 5 * G }, mid: { bytes: 13 * G }, huge: { bytes: 30 * G }, desk: { other: 'cpu' }, bird: { other: 'colibri' }, lm: { other: 'gpu' }, odd: {} };
+const now = (o: Partial<QueueNow> = {}): QueueNow => ({ cards, size: (m) => sizes[m], running: new Map(), ...o });
+const on = (...l: [number, Kind][]) => now({ running: new Map(l) });
 
 describe('the shared list', () => {
-  it('a card takes the next model that fits on it alone', () => {
+  it('a card takes the next model that fits on it; the fastest card that holds a model tests it', () => {
     expect(pickNext(0, ['mid', 'small'], now())).toEqual({ model: 'small', place: { kind: 'card', route: 'GPU-a' } });
-    expect(pickNext(1, ['mid', 'small'], now())).toMatchObject({ model: 'mid', place: { route: 'GPU-b' } });
-    expect(pickNext(0, ['mid', 'huge'], now({ running: ['card'] }))).toEqual({ why: 'nothing left that fits on 10 GB with its context (2 waiting for another card)' });
+    expect(pickNext(1, ['small', 'mid'], now())).toMatchObject({ model: 'mid', place: { route: 'GPU-b' } });
+    expect(pickNext(1, ['small'], on([0, 'card']))).toEqual({ why: 'waits for the long texts and speed tests of the faster card' });
   });
-  it('the first card goes first when both are free', () => {
-    expect(pickNext(1, ['small', 'mid'], now({ idle: new Set([0]) }))).toMatchObject({ model: 'mid' });
-    expect(pickNext(1, ['small'], now({ running: ['card'] }))).toHaveProperty('why'); // the fastest card tests it (R311)
-  });
-  it('partly on the CPU: only on the largest card, beside at most one full one, never two at once', () => {
-    expect(pickNext(1, ['huge'], now({ running: ['card'] }))).toMatchObject({ model: 'huge', place: { kind: 'part', route: 'GPU-b' } });
-    expect(pickNext(0, ['huge'], now())).toHaveProperty('why');
+  it('R308: what fits on no card goes to the largest one with the CPU, and never holds up the other', () => {
+    expect(pickNext(1, ['huge'], on([0, 'card']))).toEqual({ model: 'huge', place: { kind: 'part', route: 'GPU-b' } });
+    expect(pickNext(0, ['small'], on([1, 'part']))).toMatchObject({ model: 'small' });
+    expect(pickNext(0, ['mid', 'huge', 'bird'], on([1, 'part']))).toEqual({ why: FINISHED });
     expect(pickNext(1, ['desk'], now())).toEqual({ model: 'desk', place: { kind: 'part' } });
-    expect(pickNext(1, ['huge'], now({ running: ['card', 'card'] }))).toHaveProperty('why');
-    expect(pickNext(1, ['huge'], now({ running: ['part'] }))).toHaveProperty('why');
-    expect(pickNext(0, ['small'], now({ running: ['part'] }))).toMatchObject({ model: 'small' });
-    expect(pickNext(0, ['small'], now({ running: ['part', 'card'] }))).toHaveProperty('why');
+    expect(pickNext(1, ['bird'], now())).toEqual({ model: 'bird', place: { kind: 'part', route: 'GPU-b' } });
+    expect(pickNext(1, ['odd'], now())).toEqual({ model: 'odd', place: { kind: 'part', route: 'GPU-b' } });
   });
-  it('what needs all cards comes last and alone', () => {
-    const both = now({ both: 'GPU-a+GPU-b' });
-    expect(pickNext(0, ['huge', 'small'], both)).toMatchObject({ model: 'small' });
-    expect(pickNext(1, ['huge'], both)).toEqual({ model: 'huge', place: { kind: 'all', route: 'GPU-a+GPU-b' } });
-    expect(pickNext(1, ['huge'], { ...both, running: ['card'] })).toHaveProperty('why');
-    expect(pickNext(0, ['small'], now({ running: ['all'] }))).toHaveProperty('why');
+  it('a server that chooses its own cards comes last and alone', () => {
+    expect(pickNext(1, ['lm', 'small'], now())).toHaveProperty('why');
+    expect(pickNext(0, ['lm'], on([1, 'part']))).toEqual({ why: FINISHED });
     expect(pickNext(0, ['lm'], now())).toEqual({ model: 'lm', place: { kind: 'all' } });
-    expect(pickNext(0, ['odd'], now())).toEqual({ model: 'odd', place: { kind: 'all' } });
+    expect(pickNext(1, ['small'], on([0, 'all']))).toEqual({ why: 'the model tested now uses all cards' });
   });
 });
 
-const hooks = vi.hoisted(() => ({ calls: [] as { model: string; pin?: string }[], hang: new Set<string>(), freed: [] as string[] }));
+const hooks = vi.hoisted(() => ({ calls: [] as { model: string; pin?: string; ctx?: number }[], hang: new Set<string>(), freed: [] as string[], models: [] as [string, number][] }));
+const ALL: [string, number][] = [['large', 9e9], ['a', 1e9], ['b', 1e9]];
 vi.mock('../src/agent/chatAgentDeps.js', async (orig) => ({
   ...(await orig<typeof import('../src/agent/chatAgentDeps.js')>()),
-  streamModel: async function* (_uid: string, model: string, _req: unknown, signal: AbortSignal) {
+  streamModel: async function* (_uid: string, model: string, req: { numCtx?: number }, signal: AbortSignal) {
     const { gpuPinFor } = await import('../src/services/modelUse.js');
-    hooks.calls.push({ model: model.split('/')[1], pin: gpuPinFor(model.split('/')[1]) });
-    yield { type: 'token', text: 'x' };
+    const { ctxText } = await import('../src/agent/benchCtx.js');
+    hooks.calls.push({ model: model.split('/')[1], pin: gpuPinFor(model.split('/')[1]), ctx: req.numCtx });
+    const long = req.numCtx && ctxText(req.numCtx).expected.map((x, i) => `${i + 1}. ${x}`).join('\n');
+    yield { type: 'token', text: long || 'x' };
     while (hooks.hang.has(model.split('/')[1]) && !signal.aborted) await new Promise((r) => setTimeout(r, 5));
     if (signal.aborted) throw new Error('aborted');
     yield { type: 'done', outputTokens: 4, genMs: 400 };
@@ -57,7 +54,7 @@ vi.mock('../src/agent/chatAgentDeps.js', async (orig) => ({
 vi.mock('../src/api/providers.js', async (orig) => ({
   ...(await orig<typeof import('../src/api/providers.js')>()),
   usableRows: () => [{ id: 'fake307', name: 'Fake', local: 1, preset: 'ollama', kind: 'ollama', cpu_only: 0, enabled: 1, base_url: 'http://fake307.invalid' }],
-  allowedModelsOf: async () => [['large', 9e9], ['a', 1e9], ['b', 1e9]].map(([model, sizeBytes]) => ({ model, sizeBytes, modifiedAt: '2026-12-01' })),
+  allowedModelsOf: async () => hooks.models.map(([model, sizeBytes]) => ({ model, sizeBytes, modifiedAt: '2026-12-01' })),
 }));
 vi.mock('../src/engines/localEngine.js', async (orig) => ({ ...(await orig<typeof import('../src/engines/localEngine.js')>()), smiOutput: async () => '0, GPU-a, 10240, 1, 40, 16, RTX 3080\n1, GPU-b, 16384, 1, 40, 8, Tesla T4' }));
 vi.mock('../src/services/routerStatus.js', async (orig) => ({
@@ -69,7 +66,7 @@ vi.mock('../src/api/chats.js', () => ({ runningTurns: () => 0 }));
 
 describe('a run over two cards', () => {
   const user = { id: 'u307', username: 'bench307', role: 'admin' } as never;
-  const start = async () => {
+  const start = async (models = ALL, benchmarks: Benchmark[] = ['instructions']) => {
     const { db } = await import('../src/db/index.js');
     db.prepare("INSERT OR IGNORE INTO users (id, username, pw_hash, role) VALUES ('u307', 'bench307', 'x', 'admin')").run();
     const m = await import('../src/agent/modelBench.js');
@@ -77,9 +74,12 @@ describe('a run over two cards', () => {
     await vi.waitFor(() => expect(m.getBench().status).not.toBe('running'));
     hooks.calls.length = hooks.freed.length = 0;
     m.benchTiming.quietMs = 10;
+    hooks.models = models;
+    (await import('../src/api/providers.js')).forgetModels('fake307');
+    for (const [x] of [...ALL, ['mid']]) m.forgetBenchModel(`fake307/${x}`);
     resetPerson(0);
     // 9 GB + 16K of context (3.7 GB) = 12.7 GB: only on the T4.
-    await m.startBench(user, { benchmarks: ['instructions'] });
+    await m.startBench(user, { benchmarks });
     return m;
   };
   const row = (m: Awaited<ReturnType<typeof start>>, lane: number) => m.benchLive().lanes.find((l) => l.lane === lane);
@@ -88,7 +88,8 @@ describe('a run over two cards', () => {
   it('the 3080 does the small ones while the T4 does the large one, then says why it is idle', async () => {
     hooks.hang.add('large');
     const m = await start();
-    await vi.waitFor(() => expect(row(m, 0)).toMatchObject({ model: '', gpuName: 'RTX 3080', note: 'no models left, the other card does the last one' }), 5000);
+    await vi.waitFor(() => expect(row(m, 0)).toMatchObject({ model: '', gpuName: 'RTX 3080', note: FINISHED }), 5000);
+    expect(hooks.freed).toEqual(['b']); // R308: its last model leaves it at once
     await vi.waitFor(() => expect(row(m, 1)).toMatchObject({ model: 'fake307/large', gpuName: 'Tesla T4', doing: 'writing' }));
     expect(m.getBench()).toMatchObject({ done: 2, total: 3 });
     hooks.hang.clear();
@@ -150,5 +151,34 @@ describe('a run over two cards', () => {
     await vi.waitFor(() => expect(m.getBench().status).toBe('done'), 5000);
     expect(new Set(hooks.calls.map((c) => `${c.model} ${c.pin}`))).toEqual(new Set(['large GPU-b', 'b GPU-a', 'b GPU-b']));
     expect(m.getBench()).toMatchObject({ done: 3, total: 3 });
+  });
+
+  it('R308: a text length that does not fit on the 3080 is a small job for the T4, in one result; the 3080 goes on', async () => {
+    // 5 GB: with 32K of context on the 3080, with 64K only on the T4.
+    const m = await start([['mid', 5e9], ['a', 1e9]], ['long']);
+    await vi.waitFor(() => expect(m.getBench().status).toBe('done'), 5000);
+    expect(hooks.calls.filter((c) => c.model === 'mid').map((c) => [c.ctx, c.pin])).toEqual(expect.arrayContaining([[4096, 'GPU-a'], [16384, 'GPU-a'], [32768, 'GPU-a'], [65536, 'GPU-b']]));
+    expect(hooks.calls.filter((c) => c.model === 'mid' && c.ctx! > 16384)).toHaveLength(2);
+    const r = m.getBench().results.find((x) => x.model === 'fake307/mid')!;
+    expect(r.ctx).toMatchObject({ good: 65536 });
+    expect(r.ctx!.later).toBeUndefined();
+    expect(r.scores.long).toMatchObject({ pct: 100, done: 4, asked: 4 });
+    expect(m.getBench()).toMatchObject({ done: 2, total: 2 });
+  });
+
+  it('R308: a run that goes on leaves out a model that was deleted meanwhile', async () => {
+    hooks.hang.add('large').add('a');
+    const m = await start();
+    await vi.waitFor(() => expect(hooks.calls).toHaveLength(2));
+    m.pauseBench();
+    hooks.hang.clear();
+    await vi.waitFor(() => expect(m.getBench().status).toBe('paused'), 5000);
+    hooks.models = ALL.filter(([x]) => x !== 'b');
+    (await import('../src/api/providers.js')).forgetModels('fake307');
+    hooks.calls.length = 0;
+    await m.continueBench(user);
+    await vi.waitFor(() => expect(m.getBench().status).toBe('done'), 5000);
+    expect(hooks.calls.some((c) => c.model === 'b')).toBe(false);
+    expect(m.getBench().done).toBe(m.getBench().total);
   });
 });

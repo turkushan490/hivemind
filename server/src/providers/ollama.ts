@@ -157,7 +157,8 @@ function ollamaAdapterRaw(cfg: ProviderConfig, base: string): ProviderAdapter {
       const res = await fetch(`${base}/api/generate`, {
         method: 'POST',
         signal: AbortSignal.timeout(60_000),
-        headers: { 'content-type': 'application/json' },
+        // A model pinned to one card leaves that card only: the same model may be measured on another one.
+        headers: { 'content-type': 'application/json', ...pinHeader(model) },
         body: JSON.stringify({ model, keep_alive: 0 }),
       });
       await checkResponse(res, `Ollama unload ${model}`);

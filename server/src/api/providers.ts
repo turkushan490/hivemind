@@ -301,7 +301,7 @@ export function gpuFreerFor(user: User) {
     if (need.bytes && hostKey === colibriGpuHost()) await releaseVoiceGpu(need.bytes).catch(() => false);
     // A CPU-only server (the always-loaded desk models) holds no GPU memory: never empty it for a GPU job.
     const rows = visibleRows(user).filter(
-      (r) => r.enabled && r.local && !r.cpu_only && r.id !== exceptProviderId && gpuHostOf(r) === hostKey && !(own && originOf(r.base_url) === originOf(own.base_url)),
+      (r) => r.enabled && r.local && !r.cpu_only && r.id !== exceptProviderId && (!need.beside || r.kind === 'comfyui') && gpuHostOf(r) === hostKey && !(own && originOf(r.base_url) === originOf(own.base_url)),
     );
     await Promise.allSettled(
       rows.map(async (r) => {

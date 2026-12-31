@@ -127,3 +127,24 @@ describe('R312: in the tool', () => {
     expect(t.putBack()).toBeUndefined();
   }, 60_000);
 });
+
+describe('R312: limbs that move', () => {
+  it('knows when a print has to move, when posing on the screen is enough, and when not', async () => {
+    const { wantsMoves } = await import('../src/agent/talk3d.js');
+    expect(wantsMoves(['Make a posable dragon to 3D print'])).toBe('print');
+    expect(wantsMoves(['Maak een poppetje waarvan de armen kunnen bewegen'])).toBe('pose');
+    expect(wantsMoves(['Print a knight', 'the arms must move'])).toBe('print');
+    expect(wantsMoves(['Print a posable knight', 'no joints please'])).toBeUndefined();
+    expect(wantsMoves(['Make a phone stand for 3D printing'])).toBeUndefined();
+  });
+
+  it('a limb cut loose by joint() is no piece that hangs in the air', async () => {
+    const { separateIn } = await import('../src/agent/pieces3d.js');
+    expect(separateIn('body, arm = joint(body, "arm left", at=(1,2,3), toward=(1,0,0))\n# joint(body, "old", at=1)\n# separate: lid')).toEqual(['arm_left', 'arm_left_pin', 'lid']);
+  });
+
+  it('the guide tells of joint() and its limits', async () => {
+    const { blenderGuide } = await import('../src/services/blender.js');
+    expect(blenderGuide()).toMatch(/JOINTS THAT MOVE AFTER PRINTING[\s\S]*LAST in the script/);
+  });
+});

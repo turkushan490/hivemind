@@ -603,6 +603,8 @@ export interface Model3dToolOpts {
   solid?: boolean;
   /** R161: the user asked for holes: a model without any is not right yet. */
   holes?: boolean;
+  /** R312: the user wants limbs that move: on the print, or at least to pose it in Blender. */
+  moves?: 'print' | 'pose';
   /** R159: the marks the user painted (checked against the new version of that model). */
   marks?: Model3dMarks;
   /** R301: the user's own 3D file this model must look like (its STL in mm); undefined: there is none for this name. */
@@ -1329,10 +1331,15 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const sized = checkSizes(measures, mainSize(r, apart).map((x) => x * perUnit) as [number, number, number]);
       const misses = sized.checks.filter((c) => !c.ok);
       const lostHoles = !!o.holes && noHoles(script);
+      const badJoints = (r.joints ?? []).filter((j) => !j.ok);
+      const stiff = !!o.moves && !r.joints?.length && (o.moves === 'print' || !r.rig?.length);
+      const stiffFix = 'the user wants limbs that move, but this is ONE solid piece: add joint(…) for them, last in the script';
       const holding = fitAsk(holds, held);
       const fits: FitResult | undefined = holding && tris ? checkFit(withoutParts(tris, partBoxes.filter((p) => apart.includes(p.name))), holding, [...boxes, ...partBoxes]) : undefined;
       const codeFaults = [
         ...(lostHoles ? ['the holes you asked for are missing'] : []),
+        ...(stiff ? ['it cannot move: it is one solid piece without joints'] : []),
+        ...badJoints.map((j) => `the joint of ${j.name} does not work`),
         ...(figure && !r.parts.every((p) => p.watertight) ? ['its skin is not closed, so it is not ready for 3D printing'] : []),
         ...misses.map((c) => `${measureLabel(c.measure)} → ${Math.round(c.made * 10) / 10} mm`),
         ...loose.map((p) => `${p.name} hangs loose in the air`),
@@ -1760,10 +1767,10 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const badMarks = (marksResult ?? []).filter((x) => !x.changed);
       const openText3d = figure ? openText : '';
       open =
-        lostHoles || openText3d || fits?.faults.length || misses.length || loose.length || badMarks.length || spilledMarks.length
+        lostHoles || stiff || badJoints.length || openText3d || fits?.faults.length || misses.length || loose.length || badMarks.length || spilledMarks.length
           ? {
-              fix: [...(lostHoles ? ['the user asked for holes and there is no hole in it (put them in "holes", or cut() in a script)'] : []), ...(openText3d ? [openText3d] : []), ...(fits?.faults.map((f) => f.fix) ?? []), ...misses.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`), ...looseLines, ...badMarks.map((x) => `mark ${x.n} (${x.where}): nothing changed there`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): the part of that side without paint changed too; only the painted part should`)].join('; '),
-              user: [...(lostHoles ? ['the holes you asked for are missing'] : []), ...(openText3d ? ['its skin is not closed, so it is not ready for 3D printing'] : []), ...(fits?.faults.map((f) => f.user) ?? []), ...misses.map((c) => `${measureLabel(c.measure)} → ${Math.round(c.made * 10) / 10} mm`), ...(loose.length ? [`${loose.length} loose piece${loose.length === 1 ? '' : 's'} in the air (${[...new Set(loose.map((p) => p.name))].slice(0, 5).join(', ')}), not ready for 3D printing`] : []), ...badMarks.map((x) => `mark ${x.n} (${x.where}): not changed`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): more changed than the painted part`)],
+              fix: [...(lostHoles ? ['the user asked for holes and there is no hole in it (put them in "holes", or cut() in a script)'] : []), ...(stiff ? [stiffFix] : []), ...sure.filter((f) => f.startsWith('joint ')), ...(openText3d ? [openText3d] : []), ...(fits?.faults.map((f) => f.fix) ?? []), ...misses.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`), ...looseLines, ...badMarks.map((x) => `mark ${x.n} (${x.where}): nothing changed there`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): the part of that side without paint changed too; only the painted part should`)].join('; '),
+              user: [...(lostHoles ? ['the holes you asked for are missing'] : []), ...(stiff ? ['it cannot move: it is one solid piece without joints'] : []), ...badJoints.map((j) => `the joint of ${j.name} does not work`), ...(openText3d ? ['its skin is not closed, so it is not ready for 3D printing'] : []), ...(fits?.faults.map((f) => f.user) ?? []), ...misses.map((c) => `${measureLabel(c.measure)} → ${Math.round(c.made * 10) / 10} mm`), ...(loose.length ? [`${loose.length} loose piece${loose.length === 1 ? '' : 's'} in the air (${[...new Set(loose.map((p) => p.name))].slice(0, 5).join(', ')}), not ready for 3D printing`] : []), ...badMarks.map((x) => `mark ${x.n} (${x.where}): not changed`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): more changed than the painted part`)],
             }
           : undefined;
       if (open && enough && !settled) {
@@ -1808,6 +1815,9 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...(filled ? [`The user wants it SOLID: code took ${blender ? 'hollow()' : 'shell()'} out of your script, so it is solid now.`] : isHollow(script) ? [`It is HOLLOW (${blender ? 'hollow' : 'shell'} in the script). Say so. If the user did not ask for something hollow (a mug, box, tray…), make it once more without that.`] : ['Solid, apart from what the script cuts out.']),
         ...(sizeNote ? [sizeNote] : []),
         ...(lostHoles ? [`The user asked for holes, but there is NO hole in this model${stopNote ? '' : `: make it again with change_of "${slug}" and the holes`}.`] : []),
+        ...(stiff ? [`NOT posable: ${stiffFix}${stopNote ? '. Say honestly that it does not move' : ''}. Never call it posable.`] : []),
+        ...(r.joints?.some((j) => j.ok) ? [`Joints tried by code: ${r.joints.filter((j) => j.ok).map((j) => `${j.name} (${j.kind}) ${j.kind === 'hinge' ? `bends ${j.turns?.join(' to ')}°` : `turns ${j.turns?.[0]}° to every side`}, ${j.gap} mm room`).join('; ')}. It prints in one go; a real print was not tried: say so.`] : []),
+        ...(o.moves === 'pose' && !r.joints?.length && r.rig?.length ? ['It can be posed in Blender (bones in the .blend file); printed it is one solid piece that does not move: tell the user both.'] : []),
         ...marksNote,
         ...(card.sizeAssumed ? ['No size was given: say plainly that this size is an assumption and which one number the user can give to scale it.'] : []),
         ...(looseNote ? [looseNote] : []),

@@ -4081,8 +4081,23 @@ def give_back(rest, a, b):
 def joint(part, other, at, kind='ball', toward=None, axis='x', r=None, gap=0.35, swing=25, bend=(0, 90), apart=False):
     """A joint that really moves after printing. part keeps the socket (or the fork), other gets the ball (or the tongue). other = a part, or a new name: then code cuts that limb off part at this place."""
     if isinstance(part, (list, tuple)):
-        raise ModelError('joint: make it one part first, body = blend("body", body), then body, arm = joint(body, "arm", at=…, toward=…)')
+        part = blend(list(JOINTS)[-1] if JOINTS else 'body', part)
     a = bake(obj(part))
+    bone = None
+    if isinstance(at, str):
+        # A bone of a creature(): its place and direction are known. The first place along it where the limb stands free is taken.
+        k = at.lower().strip().replace(' ', '_').split('_')
+        side = [w for w in k if w in ('left', 'right')]
+        core = '_'.join(w for w in k if w not in ('left', 'right'))
+        want = '_'.join(side + [BEND_WORDS.get(core, core)])
+        bones = {b[0]: b for b in (list(JOINTS.values())[-1] if JOINTS else [])}
+        if want not in bones:
+            raise ModelError(f'joint: no bone "{at}"; ' + (f'there are: {", ".join(bones)}' if bones else 'only a creature() or mascot() has bones, give at=(x, y, z)'))
+        _, _, p, q, _ = bones[want]
+        bone, at = (p, q), tuple(p + (q - p) * 0.12)
+        toward = tuple(q - p) if toward is None else toward
+        if axis == 'x' and abs((q - p).normalized().x) > 0.9:
+            axis = 'y'
     at = vec(at, 'at')
     kind = str(kind).lower()
     if kind not in ('ball', 'hinge'):
@@ -4116,8 +4131,21 @@ def joint(part, other, at, kind='ball', toward=None, axis='x', r=None, gap=0.35,
     else:
         p, _, _, far = trees[0].find_nearest(at)
         raise ModelError(f'joint {label}: ({at.x:.0f}, {at.y:.0f}, {at.z:.0f}) is not in {a.name}, but {far:.1f} mm away from it: the nearest place of its skin is ({p.x:.0f}, {p.y:.0f}, {p.z:.0f}). Put at in the middle of the limb')
-    at, far = limb_section(trees, at, d, most)
-    thick, thin = max(far), min(far)
+    asked, melted = at, True
+    for k in ([0.12 + 0.08 * i for i in range(10)] if bone else [0]):
+        start_ = bone[0] + (bone[1] - bone[0]) * k if bone else asked
+        if not any(in_solid(start_, t) for t in trees):
+            continue
+        at, far = limb_section(trees, start_, d, most)
+        thick, thin = max(far), min(far)
+        # In a melted place the middle slides away, into the body or to the other leg.
+        melted = thick > thin * (1.35 if bone else 3) or (at - start_).length > thin * (0.25 if bone else 0.8)
+        if not melted:
+            break
+    if bone and melted:
+        raise ModelError(f'joint {label}: the limb never stands free of the body along this bone: use the next bone (forearm, shin, tail_mid), pose="out", or thinner and longer limbs in creature()')
+    if not given and melted:
+        raise ModelError(f'joint {label}: at this place {a.name} is {thick * 2:.0f} mm wide but only {thin * 2:.0f} mm thick: two limbs melted together, or the limb and the body. Keep limbs 6 mm or more apart before blend, or put at further along the limb')
     wall = 1.2
     u, half = None, 0.0
     if kind == 'hinge':

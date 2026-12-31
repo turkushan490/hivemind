@@ -256,6 +256,14 @@ export function wantsHoles(messages: readonly string[]): boolean {
   }
   return false;
 }
+const MOVES = /\b(?:pos(?:e)?able|mov(?:e)?able|articulated|poseerba(?:ar|re)|bewee?gba(?:ar|re))\b|\b(?:arms?|legs?|limbs?|head|joints?|armen|benen|hoofd|gewrichten)\b[^.!?\n]{0,25}\b(?:can|must|should|that|kunnen|kan|moeten|moet|die)\b[^.!?\n]{0,15}\b(?:move|bend|turn|bewegen|buigen|draaien)\b/i;
+const NO_MOVES = /\b(?:not|no|without|niet|geen|zonder)\b[^.!?\n]{0,20}\b(?:pos(?:e)?able|mov(?:e)?able|articulated|joints?|poseerba\w+|bewee?gba\w+|gewrichten)\b/i;
+/** R312: does the user want limbs that move? 'print' = on the printed thing, 'pose' = it is enough to pose it on the screen. */
+export function wantsMoves(messages: readonly string[]): 'print' | 'pose' | undefined {
+  const newest = [...messages].reverse().find((t) => NO_MOVES.test(t) || MOVES.test(t));
+  if (!newest || NO_MOVES.test(newest)) return undefined;
+  return messages.some((t) => /\b(?:3d.?)?print/i.test(t)) ? 'print' : 'pose';
+}
 /** A script that takes nothing away can have no hole (a hook lost its two screw holes; the answer still named them). */
 export const noHoles = (script: string) => !/\b(?:cut|hole|tube|hollow|pipe|shell|diff|difference|subtract|holes)\s*[(=]|[\w)]\s+-\s+[A-Za-z_]/.test(script.replace(/#[^\n]*/g, ''));
 

@@ -93,7 +93,7 @@ import { check3dTool, type Check3dTool } from './check3dTool.js';
 import { MAX_PICS_3D, measurePictures, SIDE_QUESTION, sidesFrom } from './picture3d.js';
 import type { OutlineSide } from '../services/outline3d.js';
 import { blenderAvailable, FILE3D } from '../services/blender.js';
-import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, SHAPE_FAULTS, shapeLeft, onlyFile3d, sameObject, wantsHoles } from './talk3d.js';
+import { allCards, fileAnswer3d, namesFiles3d, turnNote3d, withoutFileLines, withUnit, callInText, honestWrong, isHollow, newObject3d, NOT_RIGHT, SHAPE_FAULTS, shapeLeft, onlyFile3d, sameObject, wantsHoles, wantsMoves } from './talk3d.js';
 import { askAgain, asksBack, countClash, LOCKED_FACTS, madeUpNumbers, openPoint, promisesPictures, refusalProblem, secondWish, turnNotePictures, verdictClash, withoutClaims } from './talkPictures.js';
 import { type Learned3d, lookUpQuery, staleOptions, TAKE_OVER } from './goOn3d.js';
 import { goesAside, personWaits } from '../services/personFirst.js';
@@ -6267,7 +6267,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             return said;
           }
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), onBuild: (e) => void bgEvents.push(e), ...(see3d && { lookAt: see3d }), request: () => workText, cards: chatCards, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), lookUp: lookUp3d, learned: (l) => void ways3d.push({ ...l, part: l.part.split('_').filter((w) => !names3d().some((n) => n.toLowerCase() === w)).join('_') || 'part' }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), ...(file3d && !newObject3d(workText) || input.message.meta?.files?.some((f) => FILE3D.test(f.name)) ? { target: target3d } : {}), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }), held: () => held3d ?? (roles3d ? 'nothing' : undefined) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), onBuild: (e) => void bgEvents.push(e), ...(see3d && { lookAt: see3d }), request: () => workText, cards: chatCards, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), lookUp: lookUp3d, learned: (l) => void ways3d.push({ ...l, part: l.part.split('_').filter((w) => !names3d().some((n) => n.toLowerCase() === w)).join('_') || 'part' }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), ...(file3d && !newObject3d(workText) || input.message.meta?.files?.some((f) => FILE3D.test(f.name)) ? { target: target3d } : {}), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), moves: wantsMoves([...earlier3d, workText]), ...(marks && { marks }), held: () => held3d ?? (roles3d ? 'nothing' : undefined) });
       // R301: a 3D file that came with this message is opened right away: its facts are in the request, its card in the chat.
       if (blenderAvailable() && !marks && droppedModels(chat.id).length) {
         const came = (input.message.meta?.files ?? []).filter((f) => FILE3D.test(f.name)).slice(0, 2);

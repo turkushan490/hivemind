@@ -301,6 +301,18 @@ export const withAgents = (rows: ModelRow[], agents: Record<string, AgentScore>)
 export const ratingText = (r: ModelRow): string | undefined =>
   r.agent ? `${scoreOf(r.main)} for the questions and ${r.agent.pct} for the jobs of the agent test (${r.agent.passed} of ${r.agent.asked} right), each counts half`
   : r.agent === null ? `${scoreOf(r.main)} for the questions. Not tested as agent: held back until it is` : undefined;
+/** The speed of a model per card: where it was tested first, then the others, with how long this test would take there. */
+export function cardSpeeds(row: Pick<ModelRow, 'main' | 'results'>): { card: string; tps: number; read?: number; testMs?: number; calculated: boolean }[] {
+  const r = row.main;
+  const out: ReturnType<typeof cardSpeeds> = [];
+  const add = (card: string, tps: number, read: number | undefined, testMs: number | undefined, calculated: boolean) => !out.some((x) => x.card === card) && out.push({ card, tps, ...(read && { read }), ...(testMs && { testMs }), calculated });
+  const time = (s: { tps: number; read?: number }) => (r.tokens?.write ? Math.round((r.tokens.write / s.tps + (s.read ? r.tokens.read / s.read : 0)) * 1000) : r.tps ? Math.round((r.totalMs * r.tps) / s.tps) : undefined);
+  if (r.tps && r.ranOn) add(r.ranOn.label, r.tps, r.readTps, r.totalMs, false);
+  for (const [card, s] of Object.entries(r.speeds ?? {})) add(card, s.tps, s.read, time(s), true);
+  // Older results of the same model on another card.
+  for (const x of row.results) if (x !== r && x.tps && x.ranOn && x.ranOn.kind !== 'unknown') add(x.ranOn.label, x.tps, x.readTps, time({ tps: x.tps, read: x.readTps }), true);
+  return out;
+}
 const fullyOnCard = (r: Res, card: string) => r.ranOn?.kind === 'gpu' && (r.ranOn.gpuPct ?? 100) >= 100 && r.ranOn.label === card;
 /** The same model with its result on this card in front: speed, load time and scores are then that card's own. */
 export function onCard(row: ModelRow, card: string): ModelRow {
@@ -488,8 +500,8 @@ export function statusLine(st: State | null, rows: ModelRow[], now = Date.now(),
   const tested = `${rows.length} model${rows.length === 1 ? '' : 's'} tested on coding, tools, chat, memory and more`;
   if (st.status === 'running') {
     const eta = etaMs(st, now);
-    const who = st.lanes?.length ? st.lanes.filter((l) => l.current).map((l) => `${niceName(l.current)} on ${l.gpuName}`).join(', ') : st.current ? niceName(st.current) : '';
-    return `Testing now${who ? `: ${who}` : ''} — ${st.done} of ${st.total || '?'} models done${eta !== undefined ? `, about ${fmtDuration(eta)} left` : ''}.${st.timed && st.window ? ` Running until ${st.window.to}.` : ''} ${tested}.`;
+    const who = st.lanes?.length ? st.lanes.filter((l) => l.current).map((l) => `${niceName(l.current)} on ${l.gpuName}`).join(', ') : st.current ? `${niceName(st.current)}${st.gpuName ? ` on ${st.gpuName}` : ''}` : '';
+    return `Testing now${who ? `: ${who}` : ''} — ${st.total ? `${st.done} of ${st.total} models done` : 'only speeds'}${eta !== undefined ? `, about ${fmtDuration(eta)} left` : ''}.${st.timed && st.window ? ` Running until ${st.window.to}.` : ''} ${tested}.`;
   }
   if (st.status === 'paused' && st.pausedBy === 'window') return `${windowLine(st, now)}. ${tested}.`;
   if (st.status === 'paused') return `Test paused after ${st.done} of ${st.total} models. ${tested}.`;

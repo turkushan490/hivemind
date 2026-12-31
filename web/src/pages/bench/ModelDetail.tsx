@@ -3,7 +3,7 @@
 // screen on a phone; Esc, ✕ and the Back button close it.
 import { Fragment, useEffect, useState } from 'react';
 import { Select } from '../../components/Select';
-import { benchCount, benchLabel, benchPct, countsOf, fmtTokens, gbText, goodBad, isNew, levelViews, notRunCase, orderCases, placeOf, placeText, ratingText, rowKey, scoreOf, scoredBenches, secs, sizeOf, warnings, whyText, type ModelRow } from './calc';
+import { benchCount, benchLabel, benchPct, cardSpeeds, countsOf, fmtTokens, gbText, goodBad, isNew, levelViews, notRunCase, orderCases, placeOf, placeText, ratingText, rowKey, scoreOf, scoredBenches, secs, sizeOf, warnings, whyText, type ModelRow } from './calc';
 import { LEVELS, LEVEL_NAME, type Bench, type Case, type Res } from './types';
 import { Counts, dateText, Pct, Sure } from './ui';
 
@@ -142,11 +142,12 @@ export function ModelDetail(p: { /** Why a newer test is available. */ newer?: s
               )}
               <dt className="text-slate-400">Speed</dt>
               <dd className="text-slate-200">{r.tps ? `${r.tps} tokens/s while writing` : 'not measured'}</dd>
-              {Object.entries(r.speeds ?? {}).map(([card, tps]) => (
-                <Fragment key={card}>
-                  <dt className="text-slate-400">Speed on {card}</dt>
+              {cardSpeeds({ main: r, results: row.results }).filter((s) => s.calculated).map((s) => (
+                <Fragment key={s.card}>
+                  <dt className="text-slate-400">Speed on {s.card}</dt>
                   <dd className="text-slate-200">
-                    {tps} tokens/s{r.tps ? `, this test would take about ${secs(Math.round((r.totalMs * r.tps) / tps))} there (calculated)` : ''}
+                    {s.tps} tokens/s writing{s.read ? `, ${s.read} reading` : ''}
+                    {s.testMs ? `; this test would take about ${secs(s.testMs)} there (calculated)` : ''}
                   </dd>
                 </Fragment>
               ))}

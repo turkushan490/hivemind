@@ -4,7 +4,7 @@ import { agentScores, mergeBenchPrefs } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { getSetting, setSetting } from '../db/index.js';
 import { requireAdmin, requireUser } from './auth.js';
-import { benchGpus, benchLive, benchWindowInfo, continueBench, forgetBenchModel, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, setNightlyBig, nightlyBigOn, skipBenchModel, startBench, startMissing, stopBench, type BenchOptions } from '../agent/modelBench.js';
+import { benchCards, benchGpus, benchLive, measureCards, benchWindowInfo, continueBench, forgetBenchModel, getBench, nightlyBenchOn, pauseBench, setBenchTimes, setNightlyBench, setNightlyBig, nightlyBigOn, skipBenchModel, startBench, startMissing, stopBench, type BenchOptions } from '../agent/modelBench.js';
 import { nightReport } from '../agent/nightReport.js';
 import { answerNight, NIGHT_ANSWERS, type NightAnswer } from '../agent/nightMarks.js';
 import { agentEvalModels, getAgentEval, nextModel, pauseAgentEval, refreshAgentModels, setAgentEval, startAgentEval, stopAgentEval } from '../agent/agentEval.js';
@@ -57,7 +57,7 @@ export function modelBenchRoutes(app: FastifyInstance) {
     if (typeof model !== 'string' || !model) return reply.code(400).send({ error: 'Send {model}' });
     return { ok: true, removed: forgetModel(req.user!.id, model) };
   });
-  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), nightlyBig: nightlyBigOn(), gpus: await benchGpus(), window: benchWindowInfo(), agent: agentScores(getAgentEval().runs), real: realScores() }));
+  app.get('/api/models/bench', { preHandler: requireUser }, async () => ({ ...getBench(), nightlyOn: nightlyBenchOn(), nightlyBig: nightlyBigOn(), gpus: await benchGpus(), cards: benchCards(), window: benchWindowInfo(), agent: agentScores(getAgentEval().runs), real: realScores() }));
   // R305: a tested model: where it is used, and Delete (from the disk, with its result).
   app.get('/api/models/bench/model', { preHandler: requireAdmin }, async (req) => ({ usedIn: modelPlaces(String((req.query as { model?: string }).model ?? '')) }));
   app.delete('/api/models/bench/model', { preHandler: requireAdmin }, async (req, reply) => {
@@ -113,6 +113,8 @@ export function modelBenchRoutes(app: FastifyInstance) {
   });
   app.post('/api/models/bench/run', { preHandler: requireUser }, async (req) => (pauseAgentEval(), startBench(req.user!, (req.body ?? {}) as BenchOptions)));
   app.post('/api/models/bench/missing', { preHandler: requireUser }, async (req) => (pauseAgentEval(), startMissing(req.user!)));
+  // R308: measure again how fast each card is (the order of the cards).
+  app.post('/api/models/bench/cards', { preHandler: requireUser }, async (req) => (pauseAgentEval(), measureCards(req.user!)));
   // R88: ComfyUI custom node packs to review (not from the official registry / network-looking), per ComfyUI server,
   // plus the host command for other containers' connections (shown, never run).
   app.get('/api/models/bench/privacy', { preHandler: requireUser }, async (req) => {

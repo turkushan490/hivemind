@@ -38,6 +38,7 @@ import { logError } from '../errors.js';
 import { visionCases } from './benchPictures.js';
 import { OLD_NET_CASE, PRIVACY_TASK, PRIVACY_TOOLS, formatCase, judgePrivacy, netCase, ollamaNetWatch, privacyVerdict, readRouterNet, type NetReport, type PrivacyVerdict } from './modelPrivacy.js';
 import { pinGpu, testLanes, useFromHere } from '../services/modelUse.js';
+import { gpuDriver } from '../engines/localEngine.js';
 import { gpuLabel, modelKey, routerStatus } from '../services/routerStatus.js';
 import { bankItems, ModelFailed, NotRun, type Ask, type BenchItem, type Reply } from './benchItems.js';
 import { answerMs, runModel, is3d, BUDGET_MS, QUICK_BUDGET_MS } from './benchRun.js';
@@ -46,8 +47,8 @@ import { check3dItems } from './bench3dCheck.js';
 import { blenderAvailable } from '../services/blender.js';
 import { benchPct, isV2, rate, trusted, trustedScore, type Level, type LevelScore, type Sure } from './benchScore.js';
 import { Live, type LiveEvent, type LiveView } from './benchLive.js';
-import { keepBig, stepsOf, type CtxReport } from './benchCtx.js';
-import { FINISHED, fits, homeOf, pickNext, placeAt, type Card, type Kind, type Place, type Size } from './benchQueue.js';
+import { ctxText, keepBig, stepsOf, type CtxReport } from './benchCtx.js';
+import { FINISHED, fits, homeOf, orderCards, pickNext, placeAt, type Speed, type Card, type Kind, type Place, type Size } from './benchQueue.js';
 import { smiOutput } from '../engines/localEngine.js';
 import { hostWaiter } from '../engine/run.js';
 
@@ -146,8 +147,10 @@ export interface BenchResult {
   sizeBytes?: number;
   /** R307: the memory it really took and the context it had then: the next test chooses its card by it. */
   took?: { bytes: number; ctx: number };
-  /** R311: tokens/s on the other cards, from the short speed test. */
-  speeds?: Record<string, number>;
+  /** R311/R308: the speed on the other cards and the CPU (by name), from the short speed test. */
+  speeds?: Record<string, Speed>;
+  /** R308: tokens read and written in this test: how long it would take at another card's speed. */
+  tokens?: { read: number; write: number };
   /** R307: what was tested on the other card(s) meanwhile ("model on card"). */
   beside?: string[];
   /** Long context: the score per length; `good` = the longest length it still passed; `real` = the server cut it. */
@@ -235,7 +238,9 @@ export const avg = (s: BenchResult['scores']) => {
 function upgrade(r: Record<string, unknown>): BenchResult {
   if (r.scores) {
     const x = dropOldNet(r as unknown as BenchResult);
-    return { ...x, pct: avg(x.scores) };
+    // R311 kept only a number: shown until the speed is measured again.
+    const speeds = x.speeds && Object.fromEntries(Object.entries(x.speeds as Record<string, Speed | number>).map(([k, v]) => [k, typeof v === 'number' ? { tps: v } : v]));
+    return { ...x, ...(speeds && { speeds }), pct: avg(x.scores) };
   }
   const old = r as { model: string; tool: string; validArgs: boolean; hasCode: boolean; firstMs: number; totalMs: number; codeSample?: string; toolSample?: string };
   const tool = old.tool === 'native' || old.tool === 'text' ? old.tool : 'none';
@@ -331,10 +336,13 @@ interface Probe {
   thinkRetry?: boolean;
   /** R145: prompt tokens the server read; the server started the call (false = it never got the GPU); notes it sent. */
   inputTokens?: number;
+  outTokens?: number;
   readMs?: number;
   started?: boolean;
   notes?: string[];
 }
+/** R308: the same on every call, so a question gets the same answer on every card. Colibri knows no seed: at 0 it needs none. */
+const FIXED = { temperature: 0, seed: 1 };
 /** R145: how long a call may wait for the GPU (another model, ComfyUI) before the clock of the call itself starts. */
 const GPU_WAIT_MS = 20 * 60_000;
 
@@ -388,7 +396,7 @@ async function probeOnce(uid: string, modelId: string, req: Omit<ChatRequest, 'm
   let hardT = arm(GPU_WAIT_MS + capMs);
   live?.({ type: 'call', limitMs: capMs });
   try {
-    for await (const ch of streamModel(uid, modelId, { ...req, model: modelId } as ChatRequest, ctl.signal)) {
+    for await (const ch of streamModel(uid, modelId, { ...FIXED, ...req, model: modelId } as ChatRequest, ctl.signal)) {
       if (!started && (ch.type === 'loading' || ch.type === 'warm' || ch.type === 'token' || ch.type === 'thinking' || ch.type === 'tool_call')) {
         started = true;
         clearTimeout(hardT);
@@ -427,6 +435,7 @@ async function probeOnce(uid: string, modelId: string, req: Omit<ChatRequest, 'm
     loadMs: done.loadMs !== undefined ? Math.round(done.loadMs) : null,
     tps: genMs > 200 && outTok > 3 ? Math.round((outTok / genMs) * 10_000) / 10 : null,
     totalMs,
+    outTokens: outTok,
     stalled,
     timeout,
     ...(error && { error }),
@@ -1276,6 +1285,8 @@ export interface BenchOptions {
   timed?: boolean;
   /** R176: go on with the items kept from earlier nights (`nightKept`). */
   carry?: boolean;
+  /** R308: also measure the missing speeds of all models; without `models` only that. */
+  speeds?: boolean;
 }
 
 /** R151: how often a timed run looks at the clock, how long an item asked before the end may still run, and how long
@@ -1297,20 +1308,56 @@ export async function benchGpus(): Promise<{ value: string; label: string }[]> {
   }
   return [...out].map(([value, label]) => ({ value, label }));
 }
-/** R307: what a run without ticked cards shares its list over: the cards of the router (its order: the fastest first)
- *  that has most of the models, and how much each model needs. Undefined with fewer than two cards: then the server
- *  chooses, as before. shortcut: one router's cards; models of another server run alone, for when there are two routers. */
-async function sharedCards(user: User): Promise<{ cards: Card[]; base: string; hostKey: string } | undefined> {
+/** R307: what a run shares its list over: the cards of the router, or R308 only the ticked ones, and whether the CPU
+ *  measures speeds too. Undefined with fewer than two, or when a route over more cards is ticked: then the server
+ *  chooses, or every ticked route tests by itself, as before. shortcut: one router's cards; models of another server run alone, for when there are two routers. */
+async function sharedCards(user: User, ticked: string[] = []): Promise<{ cards: Card[]; cpu: boolean; base: string; hostKey: string } | undefined> {
   const smi = new Map([...((await smiOutput().catch(() => '')) ?? '').matchAll(/(GPU-[\w-]+)\s*,\s*(\d+)/g)].map((m) => [m[1].toLowerCase(), Number(m[2]) * 1024 ** 2]));
   const rows = usableRows(user, allowedFor(user)).filter((r) => r.local && r.kind === 'ollama' && !r.cpu_only && !DECISION_ONLY.test(r.preset) && !DECISION_ONLY.test(r.id));
   for (const row of rows) {
-    const routes = ((await routerStatus(row.base_url).catch(() => null))?.routes ?? []).filter((r) => !r.cpu && r.uuid);
+    const st = await routerStatus(row.base_url).catch(() => null);
+    if (!st) continue;
+    const routes = st.routes.filter((r) => !r.cpu && r.uuid);
     const over = (r: { name: string; uuid?: string }) => r.name.includes(') + GPU ') || /[+,]/.test(r.uuid!);
-    const cards = routes.filter((r) => !over(r)).map((r) => ({ uuid: r.uuid!, label: gpuLabel(r.name), bytes: smi.get(r.uuid!.toLowerCase()) ?? r.freeBytes ?? 0 }));
-    if (cards.length > 1) return { cards, base: row.base_url.replace(/\/+$/, ''), hostKey: gpuHostOf(row) };
+    const all = routes.filter((r) => !over(r));
+    if (ticked.some((v) => v !== 'cpu' && !all.some((r) => r.uuid === v))) continue;
+    const cpu = st.routes.some((r) => r.cpu) && (!ticked.length || ticked.includes('cpu'));
+    const cards = all.filter((r) => !ticked.length || ticked.includes(r.uuid!)).map((r) => ({ uuid: r.uuid!, label: gpuLabel(r.name), bytes: smi.get(r.uuid!.toLowerCase()) ?? r.freeBytes ?? 0 }));
+    if (cards.length > 1 || (cards.length && cpu && ticked.length)) return { cards, cpu, base: row.base_url.replace(/\/+$/, ''), hostKey: gpuHostOf(row) };
   }
   return undefined;
 }
+/** R308: how fast each card is, by a small and an average model: the order of the cards. Measured again when a card is
+ *  new, or the driver or Ollama changed, or by the button. */
+export interface CardCheck {
+  key: string;
+  at: string;
+  models: string[];
+  /** The fastest first; the CPU last. */
+  cards: { uuid: string; label: string; tps: number; read?: number }[];
+  /** Speeds still missing after the last run. */
+  left?: number;
+}
+const CARDS_KEY = 'models.bench.cards';
+export function benchCards(): CardCheck | undefined {
+  try {
+    return (JSON.parse(getSetting(CARDS_KEY) || 'null') as CardCheck | null) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** The button "Measure again": now, or when the paused run goes on. */
+export async function measureCards(user: User): Promise<BenchState> {
+  if (running) return getBench();
+  setSetting(CARDS_KEY, '');
+  return getBench().status === 'paused' ? getBench() : startBench(user, { speeds: true });
+}
+async function cardsKey(base: string): Promise<string> {
+  const version = await fetch(`${base}/api/version`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json() as Promise<{ version?: string }>, () => undefined).catch(() => undefined);
+  return `${await gpuDriver()}|${version?.version ?? ''}`;
+}
+const mean = (l: number[]) => Math.round((l.reduce((a, b) => a + b, 0) / l.length) * 10) / 10;
+
 /** The context a model must hold on a card to be tested there. shortcut: longer texts may run partly on the CPU and slower; the score does not count speed. */
 const TEST_CTX = 16_384;
 /** Guesses for the time left. */
@@ -1400,7 +1447,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       total = opts.models?.length ?? 0;
       try {
         const listed = await listModels(user);
-        total = opts.models?.length ? listed.models.filter((m) => opts.models!.includes(m)).length : listed.models.length;
+        total = opts.models?.length ? listed.models.filter((m) => opts.models!.includes(m)).length : opts.speeds ? 0 : listed.models.length;
       } catch {
         /* the count is only shown */
       }
@@ -1444,14 +1491,17 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   const wanted = [...new Set([...(opts.gpus ?? []), ...(opts.gpu ? [opts.gpu] : [])])];
   const lanes = wanted.map((v) => (v === 'auto' ? { value: '', label: 'Auto' } : known.find((g) => g.value === v))).filter((g): g is { value: string; label: string } => !!g);
   // R307: no card ticked and more than one there: one list for all of them. Its results and keys name no card.
-  const shared = wanted.some((v) => v !== 'auto') ? undefined : await sharedCards(user);
-  if (shared) lanes.splice(0, lanes.length, ...shared.cards.map((c) => ({ value: '', label: c.label })));
+  // R308: more cards ticked: one list for those (one test per model, on the fastest that holds it; the others and the
+  // CPU measure speed). One card ticked: everything there.
+  const ticked = wanted.filter((v) => v !== 'auto');
+  const shared = !ticked.length || (ticked.length > 1 && ticked.length === wanted.length) ? await sharedCards(user, ticked) : undefined;
+  if (shared) lanes.splice(0, lanes.length, ...[...shared.cards.map((c) => c.label), ...(shared.cpu ? ['CPU'] : [])].map((label) => ({ value: '', label })));
   if (!lanes.length) lanes.push({ value: '', label: '' });
   /** What is done once per model: each ticked card, or the shared list. */
   const slots = shared ? [{ value: '', label: '' }] : lanes;
   opts.gpus = wanted;
   delete opts.gpu;
-  const gpuName = lanes.length === 1 ? lanes[0].label || undefined : lanes.map((l) => l.label).join(' + ');
+  const gpuName = lanes.length === 1 ? lanes[0].label || undefined : (shared?.cards ?? lanes).map((l) => l.label).join(' + ');
   const ctl = new AbortController();
   running = ctl;
   const skip = new Set(opts.skip ?? []);
@@ -1480,7 +1530,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
     resume: { userId: user.id, opts: keep, done: [...skip], ...(partial && { partial }), ...(shared && { cards: shared.cards.map((c) => c.uuid) }) },
     ...(carried && { nightKept: Object.fromEntries(Object.entries(st.nightKept ?? {}).filter(([k]) => !(k in carried))) }),
     // R176: a new night: its own list of models tested (a run that goes on after a restart keeps tonight's).
-    ...(opts.nightly && !opts.skip && { nightly: { at: new Date().toISOString(), tested: [], night: nightOf(clockNow()) } }),
+    ...(opts.nightly && !opts.skip && { nightly: { at: new Date().toISOString(), tested: [], night: nightOf(clockNow()), ...(!opts.models?.length && { nothing: true as const }) } }),
   };
   save();
   // R151: the end of the window: no new item or model after it (the item asked may run out, at most graceMs), then
@@ -1572,7 +1622,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
     try {
       const listed = await listModels(user);
       // R176: the nightly list keeps its own order (see nightOrder); other runs go in the listing's order.
-      const models = opts.models?.length ? (opts.nightly ? opts.models.filter((m) => listed.models.includes(m)) : listed.models.filter((m) => opts.models!.includes(m))) : listed.models;
+      const models = opts.models?.length ? (opts.nightly ? opts.models.filter((m) => listed.models.includes(m)) : listed.models.filter((m) => opts.models!.includes(m))) : opts.speeds ? [] : listed.models;
       state!.skipped = listed.skipped;
       state!.total = models.length * levels.length * slots.length;
       state!.done = slots.reduce((t, l) => t + models.reduce((n, m) => n + levels.filter((d) => skip.has(l.value ? `${d}|${l.value}|${m}` : `${d}|${m}`)).length, 0), 0);
@@ -1679,6 +1729,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           if (r.firstMs === null && p.firstMs !== null) r.firstMs = p.firstMs;
           if (p.tps !== null) tpsSeen.push(p.tps);
           reads.push({ inputTokens: p.inputTokens, readMs: p.readMs });
+          r.tokens = { read: (r.tokens?.read ?? 0) + (p.inputTokens ?? 0), write: (r.tokens?.write ?? 0) + (p.outTokens ?? 0) };
           if (p.notes?.some((n) => /GPU was full/i.test(n))) fellBack = true;
         };
         const picked: Benchmark[] = long ? ['long'] : (opts.kinds?.[model] ?? benchmarks);
@@ -1827,11 +1878,16 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         const read = readSpeed(reads);
         if (read !== undefined) r.readTps = read;
         r.ranOn = where ?? (fellBack ? ranOnFrom({ local: true, kind: '', fellBack }) : { kind: 'unknown', label: 'unknown' });
+        // The router keeps a pinned model on its card, also when it does not say where it is.
+        if (r.ranOn.kind === 'unknown' && place?.kind === 'card' && laneName) r.ranOn = { kind: 'gpu', label: laneName };
         if (fellBack && r.ranOn.kind !== 'cpu') r.ranOn = { ...r.ranOn, kind: 'mixed', label: `${r.ranOn.label} (partly on the CPU: the GPU was full)` };
         if (tool) r.tool = tool;
         // A run of only some benchmarks keeps the others from the model's last NEW-test result (an old one does not count).
         const prev = state!.results.find((x) => sameSlot(x, model, gpu));
-        if (prev?.stamp === listed.stamps[model]) r.took ??= prev?.took;
+        if (prev?.stamp === listed.stamps[model]) {
+          r.took ??= prev?.took;
+          if (prev?.speeds) r.speeds = prev.speeds;
+        }
         if (besideOf.get(key)?.size) r.beside = [...besideOf.get(key)!];
         // R306: nothing of it could be asked: the night does not try again by itself.
         // The privacy check always gives a score (it looks at the file too), so it does not count when more was asked.
@@ -1886,15 +1942,26 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         );
       const besideOf = new Map<string, Set<string>>();
       const sped = new Set<string>();
-      /** R311: a tested model whose speed on card `i` is not known, while a faster card did (or does) its test. */
-      const nextSpeed = (i: number) => {
-        if (!shared || i === 0) return undefined;
-        const on = (k: number, m: string) => fits(shared.cards[k], sizeFor(m));
-        const now = new Set(state!.lanes?.map((x) => x.current));
-        return listed.models.find((m) => {
-          const r = state!.results.find((x) => sameSlot(x, m));
-          return r && isV2(r) && !r.error && !r.speeds?.[lanes[i].label] && !sped.has(`${i}|${m}`) && !now.has(m) && on(i, m) && shared.cards.some((_, k) => k < i && on(k, m));
+      /** Whose speeds this run fills in: all models, or only the ones a person picked. */
+      const scope = opts.speeds || opts.nightly || !opts.models?.length ? listed.models : models;
+      const same = (x: BenchResult, m: string) => x.model === m && isV2(x) && (!x.stamp || x.stamp === listed.stamps[m]);
+      /** Models whose speed on lane `i` (a card that holds them, or the CPU) is not known, and is not found by their own test. */
+      const speedsLeft = (i: number, from = scope): string[] => {
+        if (!shared) return [];
+        const { label } = lanes[i];
+        const known = new Set(state!.results.filter((x) => x.speeds?.[label]?.at || (x.tps !== null && x.ranOn?.label === label)).filter((x) => same(x, x.model)).map((x) => x.model));
+        return from.filter((m) => {
+          const s = sizeFor(m);
+          if (known.has(m) || sped.has(`${i}|${m}`) || !shared.cards.some((c, k) => (k === i || i >= shared.cards.length) && fits(c, s))) return false;
+          return !(common.waiting.includes(m) && homeOf(shared.cards, s) === i);
         });
+      };
+      /** The next of them that has its result already. The CPU waits while a model that is partly on it is tested. */
+      const nextSpeed = (i: number) => {
+        if (!shared || (i >= shared.cards.length && [...busy.values()].some((b) => b.kind === 'part'))) return undefined;
+        const now = new Set(state!.lanes?.map((x) => x.current));
+        const by = byModel(state!.results);
+        return speedsLeft(i).find((m) => !now.has(m) && by.has(m) && same(by.get(m)!, m) && !by.get(m)!.error);
       };
       /** R308: a tested model whose longer texts did not fit on the card that tested it, for the card that holds them. */
       const nextLong = (i: number) => {
@@ -1908,11 +1975,11 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         });
       };
       /** About how long the small jobs of this card take. */
-      const smallJobs = (i: number) => (nextLong(i) ? LONG_JOB_MS : 0) + (nextSpeed(i) ? SPEED_JOB_MS : 0);
-      /** One short answer on this card: only its tokens/s is kept. */
-      const speedTest = async (model: string, i: number) => {
+      const smallJobs = (i: number) => (nextLong(i) ? LONG_JOB_MS : 0) + speedsLeft(i).length * SPEED_JOB_MS;
+      /** R308: about a minute on this card: a short text and a 16K one, the tokens/s it reads and writes. */
+      const speedTest = async (model: string, i: number): Promise<Speed | undefined> => {
         sped.add(`${i}|${model}`);
-        const label = lanes[i].label;
+        const { label } = lanes[i];
         const live = new Live(model, { gpuName: label, sizeBytes: listed.sizes[model] });
         const skip = new AbortController();
         const sig = AbortSignal.any([ctl.signal, skip.signal]);
@@ -1920,13 +1987,27 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
         try {
           await waitTurn(i, sig);
           lastOf[i] = model;
-          pinGpu(shared!.cards[i].uuid, model.slice(model.indexOf('/') + 1));
-          const p = await probeOnce(user.id, model, { messages: [{ role: 'user', content: 'Speed test: write about 150 words on how a bicycle works.' }], maxTokens: 200, numCtx: TEST_CTX }, 5 * 60_000, sig, (e) => live.on(e));
-          const r = state!.results.find((x) => sameSlot(x, model));
-          if (r && p.tps !== null && !sig.aborted) r.speeds = { ...r.speeds, [label]: p.tps };
+          pinGpu(shared!.cards[i]?.uuid ?? 'cpu', bareName(model));
+          // Another text each time, or the server still knows it and does not read it again.
+          const say = (tokens: number, then: string, maxTokens: number) =>
+            yielding(i, sig, (signal) => probeOnce(user.id, model, { messages: [{ role: 'user', content: `${ctxText(tokens, Date.now()).text}\n\n${then}` }], maxTokens, numCtx: TEST_CTX }, 5 * 60_000, signal, (e) => live.on(e)), () => {});
+          const short = await say(2048, 'Now write about 150 words on how a bicycle works.', 200);
+          if (short.tps === null || sig.aborted) return undefined;
+          let read = readSpeed([short]);
+          let readTokens = short.inputTokens;
+          // Too slow to read 16K tokens in two minutes: the short text has to do.
+          if (!read || TEST_CTX / read < 120) {
+            const long = await say(TEST_CTX, 'What is this text about? One sentence.', 30);
+            if (readSpeed([long])) [read, readTokens] = [readSpeed([long]), long.inputTokens];
+          }
+          if (sig.aborted) return undefined;
+          const speed: Speed = { tps: short.tps, ...(read && { read, readTokens }), at: new Date().toISOString() };
+          const r = byModel(state!.results).get(model);
+          if (r && same(r, model)) r.speeds = { ...r.speeds, [label]: speed };
           save();
+          return speed;
         } catch {
-          /* no speed this time; the next run measures it */
+          return undefined; // no speed this time; the next run measures it
         }
       };
       const idle = new Set<number>();
@@ -1942,6 +2023,44 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
       };
       const common = listFor(slots[0]);
       const lists = lanes.map((l, i) => (shared || !i ? common : listFor(l)));
+      if (shared) {
+        const key = await cardsKey(shared.base);
+        let check = benchCards();
+        if (check?.key !== key || !shared.cards.every((c) => check!.cards.some((x) => x.uuid === c.uuid))) {
+          state!.phase = 'measuring how fast each card is';
+          const fit = nightOrder({ models: listed.models.filter((m) => shared.cards.every((c) => fits(c, sizeFor(m)))), time: () => 0, size: (m) => sizeOf(m) || Infinity });
+          const pick = [...new Set([fit[0], fit[fit.length >> 1]])].filter(Boolean);
+          const got: Record<string, Speed[]> = {};
+          await Promise.all(
+            lanes.map(async (_, i) => {
+              for (const m of pick) {
+                const s = await speedTest(m, i);
+                if (s) (got[shared.cards[i]?.uuid ?? 'cpu'] ??= []).push(s);
+              }
+            }),
+          );
+          await Promise.all(lanes.map((_, i) => freeCard(i)));
+          sped.clear();
+          lives.clear();
+          check = undefined;
+          if (pick.length && shared.cards.every((c) => got[c.uuid]?.length === pick.length)) {
+            const row = (uuid: string, label: string) => {
+              const read = got[uuid].flatMap((s) => s.read ?? []);
+              return { uuid, label, tps: mean(got[uuid].map((s) => s.tps)), ...(read.length && { read: Math.round(mean(read)) }) };
+            };
+            check = { key, at: new Date().toISOString(), models: pick, cards: [...orderCards(shared.cards, got).map((c) => row(c.uuid, c.label)), ...(got.cpu ? [row('cpu', 'CPU')] : [])] };
+            setSetting(CARDS_KEY, JSON.stringify(check));
+          }
+          state!.phase = '';
+        }
+        // The fastest first; without a measurement the router's order.
+        if (check) {
+          const at = (c: Card) => check!.cards.findIndex((x) => x.uuid === c.uuid);
+          shared.cards.sort((a, b) => at(a) - at(b));
+          shared.cards.forEach((c, i) => (lanes[i].label = c.label));
+          state!.lanes?.forEach((l, i) => (l.gpuName = lanes[i].label));
+        }
+      }
       /** Deleted from the disk while it waited: not tested, and no failure. A server that is away says nothing. */
       const gone = async (model: string) => {
         const now = (await listModels(user).catch(() => undefined))?.models ?? [];
@@ -2073,6 +2192,12 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
           }
         }),
       );
+      const check = benchCards();
+      if (shared && check) {
+        sped.clear();
+        const tested = [...byModel(state!.results).values()].filter((r) => same(r, r.model) && !r.error && listed.models.includes(r.model)).map((r) => r.model);
+        setSetting(CARDS_KEY, JSON.stringify({ ...check, left: lanes.reduce((n, _, i) => n + speedsLeft(i, tested).length, 0) }));
+      }
     } catch {
       /* leave whatever we have */
     } finally {
@@ -2283,7 +2408,9 @@ export async function startMissing(user: User): Promise<BenchState> {
   const l = await listModels(user);
   const size = (m: string) => l.sizes[m] || Infinity;
   const { models, kinds } = nightTodo(l.stamps, getBench().results, () => 0, size, true);
-  return models.length ? startBench(user, { models, kinds }) : getBench();
+  // R308: no model needs a test: only the speeds that are missing.
+  if (!models.length && !(benchCards() ? benchCards()!.left : await sharedCards(user))) return getBench();
+  return startBench(user, { ...(models.length && { models, kinds }), speeds: true });
 }
 /** Models with a result that a newer test (or a newer model file) could do better, with the reason. */
 export function newerTest(stamps: Record<string, string>, results: BenchResult[]): { model: string; why: string }[] {
@@ -2350,6 +2477,7 @@ export async function nightlyBenchTick(d: NightlyBenchDeps): Promise<string[]> {
   setSetting(NIGHT_KEY, lastNight);
   // R151: always timed: it pauses at the end of its part and the next night starts with a new list.
   if (todo.length) await d.start(user, { models: todo, ...(Object.keys(kinds).length && { kinds }), nightly: true, timed: true, carry: true, ...(nightlyBigOn() && { big: true }) });
+  else if (benchCards()?.left) await d.start(user, { speeds: true, nightly: true, timed: true });
   else {
     if (replaces) Object.assign(st, { status: 'done', resume: undefined, pausedBy: undefined, waitUntil: undefined, planned: false, phase: '' });
     st.nightly = { at: new Date().toISOString(), tested: [], night: nightOf(clockNow()), nothing: true };

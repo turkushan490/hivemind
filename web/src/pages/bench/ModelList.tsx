@@ -2,7 +2,7 @@
 // opens everything about the model.
 import type { BenchColumn, BenchView } from '@hivemind/shared';
 import { Select } from '../../components/Select';
-import { fmtTokens, gbText, ratingText, SIZES, type Filter, type ModelRow, type SizeFilter } from './calc';
+import { cardSpeeds, fmtTokens, gbText, ratingText, SIZES, type Filter, type ModelRow, type SizeFilter } from './calc';
 import { column, firstDesc, halfOf, hasMix, mixOf, pctOfColumn, sortOn, type Agents, type ListSort } from './columns';
 import { Counts, dateText, Pct, Sure } from './ui';
 
@@ -42,7 +42,18 @@ export function Cell({ row: r, col, view, agents }: { row: ModelRow; col: BenchC
     case 'size':
       return <>{gbText(r.size)}</>;
     case 'speed':
-      return r.main.tps ? <>{num(r.main.tps)}</> : none('not measured');
+      return r.main.tps ? (
+        <>
+          {num(r.main.tps)}
+          {cardSpeeds(r).filter((s) => s.calculated).map((s) => (
+            <span key={s.card} className="block text-[10px] text-slate-500">
+              {s.card}: {num(s.tps)}
+            </span>
+          ))}
+        </>
+      ) : (
+        none('not measured')
+      );
     case 'read':
       return r.main.readTps ? <>{num(r.main.readTps)} tok/s</> : none('not measured');
     case 'load':

@@ -1,9 +1,9 @@
 // The top of the page: one line that says what is tested and what runs now, the "Test models" button, and one "More"
 // menu for everything that is needed less often (nightly test, compare, export, privacy, datasheets).
 import { useEffect, useRef, useState } from 'react';
-import { statusLine, type ModelRow } from './calc';
+import { niceName, statusLine, type ModelRow } from './calc';
 import { LiveActivity } from './LiveActivity';
-import type { Night, State } from './types';
+import type { CardCheck, Night, State } from './types';
 import { NightLine } from './NightLine';
 import { dateText } from './ui';
 
@@ -45,6 +45,41 @@ export function WaitingNote({ st, busy, onNow }: { st: State; busy: boolean; onN
   );
 }
 
+/** R308: the order of the cards: the first tests the models, the others measure speed. */
+export function CardOrder(p: { cards?: CardCheck; running: boolean; busy: boolean; onMeasure: () => void; onMissing?: () => void }) {
+  const { cards: c } = p;
+  return (
+    <div className="mt-1 text-xs text-slate-400">
+      {c ? (
+        <>
+          <span title={`Measured ${dateText(c.at)} with ${c.models.map(niceName).join(' and ')}`}>Cards, the fastest first (it does the tests):</span>
+          <ol className="flex flex-wrap gap-x-4">
+            {c.cards.map((x, i) => (
+              <li key={x.uuid}>
+                {i + 1}. <b className="font-normal text-violet-300">{x.label}</b> {x.tps} tokens/s writing{x.read ? `, ${x.read} reading` : ''}
+              </li>
+            ))}
+          </ol>
+        </>
+      ) : (
+        'How fast each graphics card is was not measured yet.'
+      )}
+      {!p.running && (
+        <span className="mt-1 flex flex-wrap gap-2">
+          <button className="btn-ghost py-0.5 text-xs" disabled={p.busy} onClick={p.onMeasure}>
+            {c ? 'Measure the cards again' : 'Measure the cards'}
+          </button>
+          {!!c?.left && p.onMissing && (
+            <button className="btn-ghost py-0.5 text-xs" disabled={p.busy} onClick={p.onMissing} title="About a minute each. No model is tested again for it.">
+              Measure the missing speeds ({c.left})
+            </button>
+          )}
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function BenchHeader(p: {
   st: State | null;
   /** The page is on screen: only then the live lines are asked for. */
@@ -53,6 +88,8 @@ export function BenchHeader(p: {
   busy: boolean;
   onTest: () => void;
   onMissing?: () => void;
+  /** Measure how fast each card is. */
+  onCards?: () => void;
   onPause: () => void;
   onContinue: () => void;
   onStop: () => void;
@@ -167,6 +204,7 @@ export function BenchHeader(p: {
       </div>
       <p className="mt-1 text-sm text-slate-300">{statusLine(st, p.rows, Date.now(), dateText)}</p>
       <NightLine n={p.night} />
+      {st && p.onCards && (st.cards || (st.gpus?.filter((g) => g.value !== 'cpu').length ?? 0) > 1) && <CardOrder cards={st.cards} running={running} busy={p.busy} onMeasure={p.onCards} onMissing={p.night?.missing ? undefined : p.onMissing} />}
       {editTimes && canChangeTimes && st?.window && (
         <TimesEditor
           from={st.window.from}

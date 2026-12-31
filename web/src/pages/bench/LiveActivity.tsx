@@ -51,7 +51,7 @@ export function LiveView({ s, onPause, onStop, onSkip }: { s: LiveState; onPause
     <section aria-label="What the test does now" className="mt-2 rounded-md border border-[#30363d] bg-[#161b22] px-3 py-2 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-slate-400">
-          {s.done} of {s.total || '?'} models done{s.etaMs ? `, about ${fmtDuration(s.etaMs)} left` : ''}
+          {s.total ? `${s.done} of ${s.total} models done` : s.phase || 'Measuring speeds'}{s.etaMs ? `, about ${fmtDuration(s.etaMs)} left` : ''}
         </span>
         <span className="ml-auto flex gap-2">
           <button className="btn-ghost" onClick={onPause} disabled={s.pausing} title="Stops after the question that runs now; Continue goes on with the models left (also after an update)">
@@ -71,7 +71,7 @@ export function LiveView({ s, onPause, onStop, onSkip }: { s: LiveState; onPause
         if (!l.model)
           return (
             <p key={l.lane} className="mt-3 break-words border-t border-[#30363d] pt-2 text-slate-400">
-              <span className="text-xs text-violet-300">{l.gpuName}</span> idle: {l.note || 'nothing to test'}
+              <span className="text-xs text-violet-300">{l.gpuName}:</span> {l.note || 'nothing to test'}
             </p>
           );
         return (
@@ -80,6 +80,7 @@ export function LiveView({ s, onPause, onStop, onSkip }: { s: LiveState; onPause
               <div className="min-w-0 flex-1">
                 <b className="break-all text-slate-100">{niceName(l.model)}</b>
                 {l.card || l.gpuName ? <span className="text-xs text-violet-300"> {l.card ?? l.gpuName}</span> : null}
+                {l.etaMs ? <span className="text-xs text-slate-400"> about {fmtDuration(l.etaMs)} left on this card</span> : null}
               </div>
               <button className="btn-ghost shrink-0 py-0.5 text-xs" onClick={() => onSkip(l.lane)} title="Leaves this model out of this test and goes on with the next one">
                 Skip this model

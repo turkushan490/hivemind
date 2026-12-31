@@ -178,6 +178,12 @@ export async function smiOutput(): Promise<string | undefined> {
     return `${err.stdout ?? ''}\n${err.stderr ?? ''}`;
   }
 }
+/** The graphics driver's version; '' when there is no nvidia-smi. */
+export const gpuDriver = (): Promise<string> =>
+  run('nvidia-smi', ['--query-gpu=driver_version', '--format=csv,noheader'], { timeout: 10_000 }).then(
+    (r) => r.stdout.trim().split('\n')[0],
+    () => '',
+  );
 export const parseGpus = (text: string): Gpu[] =>
   text.split('\n').flatMap((l) => {
     const f = l.split(',').map((x) => x.trim());

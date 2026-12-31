@@ -55,8 +55,6 @@ export interface OldLevel {
   at: string;
   pct: number;
   tps: number | null;
-  /** Tokens/s on the other cards, from the short speed test. */
-  speeds?: Record<string, number>;
   scores: Partial<Record<Bench, number>>;
 }
 export interface LevelCount {
@@ -69,6 +67,18 @@ export interface RanOn {
   kind: 'gpu' | 'cpu' | 'mixed' | 'cloud' | 'unknown';
   label: string;
   gpuPct?: number;
+}
+export interface Speed {
+  tps: number;
+  read?: number;
+}
+/** The cards, the fastest first (the CPU last), by a small and an average model. */
+export interface CardCheck {
+  at: string;
+  models: string[];
+  cards: { uuid: string; label: string; tps: number; read?: number }[];
+  /** Speeds still missing. */
+  left?: number;
 }
 export interface Ctx {
   asked: number;
@@ -83,8 +93,10 @@ export interface Res {
   loadMs: number | null;
   firstMs: number | null;
   tps: number | null;
-  /** Tokens/s on the other cards, from the short speed test. */
-  speeds?: Record<string, number>;
+  /** The speed on the other cards and the CPU, from the short speed test. */
+  speeds?: Record<string, Speed>;
+  /** Tokens read and written in the test. */
+  tokens?: { read: number; write: number };
   /** Prompt tokens read per second (R303). */
   readTps?: number;
   totalMs: number;
@@ -118,6 +130,7 @@ export interface Lane {
   current: string;
   phase: string;
   done: number;
+  etaMs?: number;
 }
 export interface State {
   nightly?: { at: string; tested: string[] };
@@ -141,6 +154,7 @@ export interface State {
   results: Res[];
   skipped: { model: string; why: string }[];
   gpus?: { value: string; label: string }[];
+  cards?: CardCheck;
   gpuName?: string;
   lanes?: Lane[];
   etaMs?: number;
@@ -166,6 +180,8 @@ export interface LiveLane {
   doingMs: number;
   question?: { bench: string; level?: string; asked?: string; nr: number; of: number; ms: number };
   limitMs?: number;
+  /** Time left on this card. */
+  etaMs?: number;
   tokens: number;
   tps?: number;
   tail: string;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { halfOf, pctOfColumn, sortList } from './columns';
-import { bestFor, bestWork, benchAtLevel, benchPct, countsOf, etaMs, filterRows, fitChoices, groupRows, levelViews, memoryOf, niceName, orderCases, scoreOf, sizeOf, sortRows, statusLine, warnings, whyText } from './calc';
+import { bestFor, bestWork, benchAtLevel, benchPct, cardSpeeds, countsOf, etaMs, filterRows, fitChoices, groupRows, levelViews, memoryOf, niceName, orderCases, scoreOf, sizeOf, sortRows, statusLine, warnings, whyText } from './calc';
 import type { Case, Res, State } from './types';
 
 const AT = '2026-12-20T10:00:00.000Z';
@@ -173,5 +173,13 @@ describe('Model test page calculations', () => {
     const r = { model: 'o/a', v: 2, scores: { build3d: { pct: 0, ms: 1, note: '', sample: '', cases: [c('easy', 6, 6), c('hard', 6, 12)] } } } as unknown as Res;
     expect(benchPct(r, 'build3d')).toBe(56); // (6 + 4 x 6) of (6 + 4 x 12)
     expect(benchAtLevel(r, 'build3d', 'hard')).toBe(50);
+  });
+  it('R308: one line per card: tested on the first, calculated for the others from the tokens it read and wrote', () => {
+    const on = (label: string, o: Partial<Res> = {}) => v2('o/a', { tps: 50, readTps: 1000, totalMs: 60_000, ranOn: { kind: 'gpu', label }, ...o });
+    const [row] = groupRows([on('RTX 3080', { rating: 90, tokens: { read: 10_000, write: 1000 }, speeds: { 'Tesla T4': { tps: 10, read: 200 } } }), on('Tesla T4', { gpu: 'x', rating: 1, tps: 12 })]);
+    expect(cardSpeeds(row)).toEqual([
+      { card: 'RTX 3080', tps: 50, read: 1000, testMs: 60_000, calculated: false },
+      { card: 'Tesla T4', tps: 10, read: 200, testMs: 150_000, calculated: true },
+    ]);
   });
 });

@@ -150,7 +150,7 @@ export function TestDialog(p: {
               </label>
             ))}
           </div>
-          <p className="mt-1 text-xs text-slate-400">Nothing ticked: all cards work through one list, each takes the next model that fits on it. Tick cards to test every model on each of them.</p>
+          <p className="mt-1 text-xs text-slate-400">Nothing ticked: all cards work through one list, the fastest that holds a model tests it, the others measure its speed. Tick cards to use only those. One card ticked: everything is tested there.</p>
         </section>
       )}
 

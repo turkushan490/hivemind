@@ -72,6 +72,7 @@ import { PAGE_TOOLS, pagesFrom, withSources } from './answerSources.js';
 import { chatFileRefs, fileReadTools } from './fileReadTools.js';
 import { HOLD_GUIDE } from './blocks3d.js';
 import { craftNote } from './craft3d.js';
+import { FROM_MEMORY, listDone3d, listReport, memoryLine, character3d, withoutPerfect } from './checklist3d.js';
 import { draft3dTool } from './draft3dTool.js';
 import { cardEvent, open3dFile, open3dTool, openedBefore, openedStl, type Opened3d } from './open3dTool.js';
 import { findTool } from './toolBox.js';
@@ -6304,6 +6305,28 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         withMesh3d = true;
         tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_from_picture'), chatMesh3dTool({ dep: deps.mesh3d, ownerId, chat, chatPictures: () => chatPictures, references: pickRefs, inBlender: () => t3d?.made().at(-1), ...(deps.makeImages && { makeImages: deps.makeImages }), ...(see3d && { lookAt: see3d }), checkPicture: pictureCheckFor(deps.pictureCheck, ownerId, chat, settings.pictureCheck ?? {}), onStatus: (text) => void bgEvents.push({ type: 'status', text }), onImage: (img) => void bgEvents.push({ type: 'image', path: img.path, name: img.name, prompt: img.prompt, for3d: true }) })];
       }
+      // R319: a named character without a picture: its reference pictures are found before the first build, by code. None found:
+      // the build goes on from memory, and the answer says so.
+      const who3d = !input.job && !card3d && !photo3d && !marks && !placed3d && !withoutRefs(workText) && tools.some((t) => t.def.function.name === 'find_references') ? character3d(workText) : undefined;
+      if (who3d) {
+        const build = t3d;
+        const run = build.run;
+        t3d = {
+          ...build,
+          run: async (a, sig) => {
+            if (!shownRefs && !refsTried && !gateNow() && typeof a.script === 'string' && a.script.trim()) {
+              bgEvents.push({ type: 'status', text: `Finding pictures of ${who3d}…` });
+              await findRefs(who3d, 6, (t, warn) => void bgEvents.push({ type: 'watch', level: warn ? 'warn' : 'info', note: t })).catch((e: unknown) => {
+                if (sig.aborted) throw e;
+                refsTried = true;
+              });
+            }
+            const r = await run(a, sig);
+            return shownRefs ? r : { ...r, text: `${r.text}\n${FROM_MEMORY(who3d)}` };
+          },
+        };
+        tools = tools.map((t) => (t === build ? t3d! : t));
+      }
       // R207: builds wait for the user's choice, whatever the model tries.
       refsWanted = !input.job && tools.some((t) => t.def.function.name === 'find_references') && wantsRefsFirst([...earlier3d, workText]);
       if (refsWanted)
@@ -7867,7 +7890,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           continue;
         }
         // R211: a figure it calls finished without a look at the version that stands: code asks for that look first.
-        if (!signal.aborted && !looped && !calls.size && c3d && made3d && !bySheet && !open3d && !t3d!.faults() && checks3d < 2 && !c3d.checked(made3d) && !asksOnly(workText) && !filesOnly3d && !marks && roomForMore(step)) {
+        if (!signal.aborted && !looped && !calls.size && c3d && made3d && !bySheet && !open3d && !t3d!.faults() && checks3d < 2 && !c3d.checked(made3d) && !listDone3d(t3d!.checklist()?.states) && !asksOnly(workText) && !filesOnly3d && !marks && roomForMore(step)) {
           checks3d++;
           said3d = stepText.trim() || said3d;
           calls.set(0, { id: `r211_${Date.now()}`, name: 'check_3d_model', arguments: JSON.stringify({ name: made3d.name }) });
@@ -9523,8 +9546,16 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // "[EPAL Pallet](pallet)": a link to nothing; the card is above.
       if (last3d) finalText = finalText.replace(/(?<!!)\[([^\]\n]+)\]\((?!https?:|\/|#|mailto:)[^)\s]*\)/g, '$1');
       if (typeof sheet3d === 'object' && last3d && !signal.aborted) finalText = `${finalText.trim()}\n\n${estimates(sheet3d, languageOf(text) === 'Dutch')}`.trim();
-      if (left3d && !open3d && !signal.aborted) finalText = `${finalText.trim()}\n\n${shapeLeft(left3d.name, left3d.version, left3d.list, languageOf(text) === 'Dutch')}`.trim();
+      // R319: a figure ends with its checklist: what is right, what differs, what nobody checked.
+      const list3d = signal.aborted ? undefined : t3d?.checklist();
+      if (left3d && !open3d && !list3d && !signal.aborted) finalText = `${finalText.trim()}\n\n${shapeLeft(left3d.name, left3d.version, left3d.list, languageOf(text) === 'Dutch')}`.trim();
       if (open3d && last3d && !signal.aborted) finalText = honestWrong(last3d.name, last3d.version, open3d.user, languageOf(text) === 'Dutch');
+      if (list3d) {
+        const more = (left3d?.version === list3d.version ? left3d.list : []).filter((f) => !list3d.states.some((s) => s.ok === false && s.wrong && f.includes(s.wrong.split('; ')[0])));
+        if (more.length || list3d.states.some((s) => !s.ok)) finalText = withoutPerfect(finalText);
+        finalText = `${finalText.trim()}\n\n${listReport(list3d.name, list3d.version, list3d.states, more, languageOf(text) === 'Dutch')}`;
+      }
+      if (last3d && !shownRefs && !photo3d && !card3d && character3d(workText) && !signal.aborted) finalText = `${finalText.trim()}\n\n${memoryLine(character3d(workText)!, languageOf(text) === 'Dutch')}`;
     }
     if (t3d && card3d && !t3d.made().length && !signal.aborted) {
       if ((nudged3d && !t3d.tried()) || t3d.lastError()) finalText = honestNotChanged(card3d, languageOf(text) === 'Dutch');

@@ -3,6 +3,7 @@
 // Nothing of them is copied or run; these are our own words. What the AI learns by measuring (lessons3d.ts) comes on top.
 
 export const CRAFT_3D: readonly string[] = [
+  'A NAMED CHARACTER (also written in small letters) is never built from memory: call find_references with its name first, unless pictures of it are in the chat already. Nothing found: say so in the answer.',
   'BASE: count in head heights. A grown person is 7 to 8 heads high, a cartoon hero 4 to 6, a cute one 2 to 3. Shoulders 2 to 2.5 heads wide, hips 1.5 to 2; hanging hands reach the middle of the thigh.',
   'FOUR LEGS: the front elbow points back and the knee of the back leg points to the front, with the heel high above the ground behind it. The neck leaves the shoulders at a slant. A hunter is heavy at the shoulders, a grazer at the hips.',
   'WINGS grow from the shoulder blades, high on the back, with a deep chest under them.',

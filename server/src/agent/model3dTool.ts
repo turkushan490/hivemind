@@ -31,7 +31,7 @@ import { isDraft } from './draftName.js';
 import { buildWay, type BuildWay, faultPart, type Learned3d, MAX_FORM, STALE_BUILDS, startOver, wayNote } from './goOn3d.js';
 import { compareTarget, lostParts as partsLost, lostText, type Seen3d, targetLines, type TargetResult } from './target3d.js';
 import { type Round3d, scriptChange, type Verdict3d } from './lessons3d.js';
-import { closedMesh, floatLines, modelPieces, separateIn } from './pieces3d.js';
+import { closedMesh, floatLines, jointed, modelPieces, separateIn } from './pieces3d.js';
 import { about3d, BY_CODE, hideHelpers, isHollow, noHoles, sizedObject, withoutShell } from './talk3d.js';
 import { checkFit, type FitResult, withoutParts } from './fit3d.js';
 import { askHolds, fitAsk, type Held3d, type HoldsArg, readHolds, sizeWords } from './holds3d.js';
@@ -439,6 +439,8 @@ export function applyEdits(script: string, edits: unknown): { ok: true; script: 
     if (!/^[A-Za-z_]\w{0,40}$/.test(part)) return { ok: false, error: `edit: "${part.slice(0, 40)}" is no part name (the name on the left of = in the script)` };
     const code = String(e?.code ?? '').replace(/\r\n/g, '\n').replace(/\s+$/, '');
     const add = code ? code.split('\n') : [];
+    // R324: "body = creature(" with only the changed options after it, never closed, cost two of the five builds.
+    if (add.reduce((n, l) => n + open(l), 0) > 0) return { ok: false, error: `edit: the code of "${part}" stops halfway: a bracket is never closed. To change a few options send {"part": "${part}", "set": {"option": value}}, without "code"` };
     const starts = new RegExp(`^${part}\\s*=(?!=)`);
     const keep: string[] = [];
     let placed = false;
@@ -1440,13 +1442,17 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const boxed = r.parts.filter((p) => p.bboxMin && p.bboxMax);
       const partBoxes = boxed.map((p) => ({ name: p.name, min: mm3(p.bboxMin!), max: mm3(p.bboxMax!) }));
       const apart = [...separate, ...separateIn(script)];
+      // R324: joint() cuts the lower legs loose: the body rests on them, and they count for the height ("146 mm, hangs in the air" was a good figure).
+      const limbs = jointed(script);
+      const boxVol = (p: { min: readonly number[]; max: readonly number[] }) => [0, 1, 2].reduce((v, k) => v * (p.max[k] - p.min[k]), 1);
+      const body = limbs.length ? partBoxes.filter((p) => !apart.includes(p.name)).sort((a, b) => boxVol(b) - boxVol(a))[0] : undefined;
       const inMm = r.files.stl ? stlToMm(r.files.stl, r.unit, r.size) : undefined;
       const tris = inMm?.mm ? stlTriangles(inMm.data) : undefined;
       // R172: is it one piece? Measured on the made STL, so also for scripts the AI writes ("watertight" says nothing about it).
-      const pieces = inMm?.mm ? modelPieces(tris, { parts: partBoxes, blocks: boxes, separate: apart }) : undefined;
+      const pieces = inMm?.mm ? modelPieces(tris, { parts: partBoxes, blocks: boxes, separate: body ? [...apart, body.name] : apart }) : undefined;
       const loose = pieces?.floating ?? [];
       const measures = o.measures ?? [];
-      const sized = checkSizes(measures, mainSize(r, apart).map((x) => x * perUnit) as [number, number, number]);
+      const sized = checkSizes(measures, mainSize(r, apart.filter((n) => !limbs.includes(n))).map((x) => x * perUnit) as [number, number, number]);
       const misses = sized.checks.filter((c) => !c.ok);
       const lostHoles = !!o.holes && noHoles(script);
       const badJoints = (r.joints ?? []).filter((j) => !j.ok);

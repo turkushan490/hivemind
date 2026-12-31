@@ -325,7 +325,7 @@ export function closedMesh(pos: Float32Array | undefined): boolean | undefined {
 
 /** Objects a script declares as their own ("# separate: lid, base"): stays in the script, so a later version keeps it. */
 /** The limbs that joint(part, "arm", …) cuts loose: they belong apart, their joint holds them. */
-const jointed = (script: string): string[] => [...script.replace(/#[^\n]*/g, '').matchAll(/\bjoint\(\s*\w+\s*,\s*["']?([\w ]+)/g)].map((m) => m[1].trim().replace(/ /g, '_')).flatMap((n) => [n, `${n}_pin`]);
+export const jointed = (script: string): string[] => [...script.replace(/#[^\n]*/g, '').matchAll(/\bjoint\(\s*\w+\s*,\s*["']?([\w ]+)/g)].map((m) => m[1].trim().replace(/ /g, '_')).flatMap((n) => [n, `${n}_pin`]);
 export const separateIn = (script: string): string[] => [...jointed(script), ...[...script.matchAll(/^[^\n#]*#\s*separate\s*:\s*([^\n]*)/gim)].flatMap((m) => m[1].split(/[\s,;]+/)).filter((x) => /^\w+$/.test(x))];
 
 /** One line per floating piece for the agent, in the script's unit. */

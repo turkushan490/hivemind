@@ -113,6 +113,33 @@ describe('make_3d_model with a list', () => {
     expect(r.text).toMatch(/the joints shin moved on version 1/);
     expect(t.made()).toHaveLength(1);
   });
+  it('R324: a body that rests on its jointed lower legs has the full height and hangs nowhere, a loose hat still does', async () => {
+    const { stlOf } = await import('../src/agent/bench3dMeasure.js');
+    const box = (a: number[], b: number[]) => {
+      const v = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => [i & 1 ? b[0] : a[0], i & 2 ? b[1] : a[1], i & 4 ? b[2] : a[2]] as [number, number, number]);
+      return [[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4], [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]].map((f) => f.map((i) => v[i]) as [(typeof v)[0], (typeof v)[0], (typeof v)[0]]);
+    };
+    const parts: [string, number[], number[]][] = [['m', [0, 0, 14], [80, 60, 160]], ['shin_l', [5, 0, 0], [25, 60, 13]], ['shin_r', [55, 0, 0], [75, 60, 13]]];
+    const model = (extra: typeof parts = []) => {
+      const all = [...parts, ...extra];
+      return { ...built([], [{ name: 'shin_l', kind: 'hinge', ok: true }, { name: 'shin_r', kind: 'hinge', ok: true }]), parts: all.map(([name, bboxMin, bboxMax]) => ({ name, watertight: true, bboxMin, bboxMax })), files: { stl: stlOf(new Float32Array(all.flatMap(([, x, y]) => box(x, y)).flat(2))) } };
+    };
+    const script = 'body = creature("m", height=160)\nmain, l = joint(body, "shin_l", at="left_shin", kind="hinge")\nmain, r = joint(main, "shin_r", at="right_shin", kind="hinge")';
+    const { readMeasurements } = await import('../src/agent/measurements.js');
+    const o = { request: () => 'a monster, 160 mm high', measures: readMeasurements('a monster, 160 mm high') };
+    run.mockResolvedValue(model());
+    const good = await tool(o);
+    const r = await good.run({ name: 'm', script }, go);
+    expect(r.text).not.toMatch(/made: 146|loose in the air/);
+    expect(good.open()).toBeUndefined();
+    run.mockResolvedValue(model([['hat', [30, 20, 165], [50, 40, 175]]]));
+    const bad = await tool(o);
+    expect((await bad.run({ name: 'm', script }, go)).text).toMatch(/hat[^\n]* loose in the air/);
+  });
+  it('R324: an edit that stops halfway is named before anything is built', async () => {
+    const { applyEdits } = await import('../src/agent/model3dTool.js');
+    expect(applyEdits(SCRIPT, [{ part: 'body', code: 'body = creature(\n  "m", height=166,' }])).toMatchObject({ ok: false, error: expect.stringContaining('"set"') });
+  });
   it('a script that failed is repaired with an edit of that script', async () => {
     const t = await tool();
     run.mockResolvedValueOnce({ ok: false, kind: 'script', error: 'boom', line: 1 }).mockResolvedValue(built(FIGURE));

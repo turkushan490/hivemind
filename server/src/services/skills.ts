@@ -10,6 +10,7 @@ import { githubToken, REPO_RE } from './git.js';
 import { binaryPath, cleanName as cleanSkillName, findSkills, isTextFile, readSkillText, toSkillMd, unpack, type SkillFile } from './skillFormats.js';
 import { createZip, readZip } from './zip.js';
 import { isUnlocked } from './unlock.js';
+import { isTestUser } from './testUserId.js';
 
 // Unlock mode: a locked (hidden) skill only shows for its owner while unlocked, and only hidden workflows use it.
 // Added here, outside the numbered migrations, so it never clashes with them.
@@ -118,14 +119,17 @@ export function listSkills(user: SkillUser): Skill[] {
     .map((r) => toSkill(r, user));
 }
 
+/** R313: the test user never sees a skill of somebody else, also not a shared one. */
+const notForTest = (user: SkillUser, row: SkillRow) => isTestUser(user.id) && row.owner_id !== user.id;
+
 /** A locked skill: only its owner, only while unlocked. Others: everyone who may use it. */
-const seesSkill = (user: SkillUser, row: SkillRow) => !row.hidden || (row.owner_id === user.id && isUnlocked(user as Parameters<typeof isUnlocked>[0]));
+const seesSkill = (user: SkillUser, row: SkillRow) => !notForTest(user, row) && (!row.hidden || (row.owner_id === user.id && isUnlocked(user as Parameters<typeof isUnlocked>[0])));
 
 /** A skill this user may use (own or shared); edit=true: only its owner (or a full admin). */
 function getSkill(user: SkillUser, id: string, edit = false, run = false): SkillRow {
   const row = db.prepare('SELECT * FROM skills WHERE id = ?').get(id) as SkillRow | undefined;
   // run: a hidden workflow's own run reads and saves its owner's locked skills, also when the lock came on meanwhile.
-  const may = row && (run ? !row.hidden || row.owner_id === user.id : seesSkill(user, row)) && (row.owner_id === user.id || isFullAdmin(user) || (!edit && row.shared));
+  const may = row && !notForTest(user, row) && (run ? !row.hidden || row.owner_id === user.id : seesSkill(user, row)) && (row.owner_id === user.id || isFullAdmin(user) || (!edit && row.shared));
   if (!row || !may) throw err(404, 'Skill not found');
   return row;
 }
@@ -310,7 +314,7 @@ export function skillsForRun(user: SkillUser, opts: { hidden?: boolean } = {}) {
       ...(opts.hidden ? [user.id, user.id, user.id] : [user.id, user.id]),
     ) as unknown as SkillRow[]
   ).filter(
-    (r, i, all) => all.findIndex((x) => x.name.toLowerCase() === r.name.toLowerCase()) === i,
+    (r, i, all) => !notForTest(user, r) && all.findIndex((x) => x.name.toLowerCase() === r.name.toLowerCase()) === i,
   );
   const byName = (name: string) => rows.find((r) => r.name.toLowerCase() === name.trim().toLowerCase());
   return {

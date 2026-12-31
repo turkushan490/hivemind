@@ -1,3 +1,4 @@
+import { isTestUser } from '../services/testUserId.js';
 import { PROVIDER_PRESETS, type ModelInfo, type ModelRef, type ProviderInfo, type ProviderKind } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { decrypt, encrypt, newId } from '../crypto.js';
@@ -79,11 +80,13 @@ const toInfo = (r: ProviderRow): ProviderInfo => ({
 
 /** Shared providers (admin-made, owner null) plus the user's own. */
 export function visibleRows(user: User): ProviderRow[] {
-  return db.prepare('SELECT * FROM providers WHERE owner_id IS NULL OR owner_id = ? ORDER BY created_at').all(user.id) as unknown as ProviderRow[];
+  return (db.prepare('SELECT * FROM providers WHERE owner_id IS NULL OR owner_id = ? ORDER BY created_at').all(user.id) as unknown as ProviderRow[]).filter((r) => !!r.local || !isTestUser(user.id));
 }
 
 export function rowFor(user: User, id: string): ProviderRow | undefined {
-  return db.prepare('SELECT * FROM providers WHERE id = ? AND (owner_id IS NULL OR owner_id = ?)').get(id, user.id) as ProviderRow | undefined;
+  const row = db.prepare('SELECT * FROM providers WHERE id = ? AND (owner_id IS NULL OR owner_id = ?)').get(id, user.id) as ProviderRow | undefined;
+  // R313: every model call comes through here: a cloud provider does not exist for the test user.
+  return isTestUser(user.id) && !row?.local ? undefined : row;
 }
 
 export const canEdit = (user: User, row: ProviderRow) => (row.owner_id === null ? user.role === 'admin' : row.owner_id === user.id);

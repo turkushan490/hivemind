@@ -11,6 +11,7 @@ import { db } from '../db/index.js';
 import type { User } from '../api/auth.js';
 import { canvasAllowed } from '../api/scope.js';
 import { seesCanvas } from '../services/unlock.js';
+import { isTestUser } from '../services/testUserId.js';
 import type { AgentTool, WorkflowDesign } from './chatAgent.js';
 import { splitModelId } from '../services/v1Models.js';
 import { lookupGraph } from './factWork.js';
@@ -228,7 +229,7 @@ export function workflowTools(
   /** R297: the workflows made in this answer, with the name that was asked for. */
   const madeNow = new Map<string, string>();
   // Hidden workflows: never in a HiveBot chat; in a normal chat only while the chat is unlocked and unlock mode is on.
-  const sees = (r: Pick<WorkflowRow, 'id' | 'owner_id' | 'hidden'>) => canvasAllowed(user, r.id) && (!r.hidden || (o.kind === 'chat' && o.unlocked() && seesCanvas(user, r)));
+  const sees = (r: Pick<WorkflowRow, 'id' | 'owner_id' | 'hidden'>) => canvasAllowed(user, r.id) && (r.owner_id === user.id || !isTestUser(user.id)) && (!r.hidden || (o.kind === 'chat' && o.unlocked() && seesCanvas(user, r)));
   const rows = () =>
     (db.prepare('SELECT id, owner_id, name, description, graph, shared, folder, hidden, managed_by FROM canvases WHERE owner_id = ? OR shared = 1 ORDER BY updated_at DESC').all(user.id) as unknown as WorkflowRow[]).filter(sees);
   /** A workflow that a block names (id or name), for the "does it act outside" check. */

@@ -53,6 +53,7 @@ import { forgetCaughtLines } from '../services/chatMemory.js';
 import { planEdit } from '../services/messageEdit.js';
 import { saveChatFile } from '../services/chatFiles.js';
 import { personBegins } from '../services/personFirst.js';
+import { isTestUser } from '../services/testUserId.js';
 import { planMessage, type PlanRunner, setTurnBy } from '../services/chatPlans.js';
 import { checkWait } from '../services/waitFor.js';
 import { hivebotTurnRunning, runPlannedHiveBot } from '../services/hivebotTurn.js';
@@ -276,7 +277,9 @@ export async function streamTurn(
   // A message said in conversation mode goes before everything else (R184 + R188).
   const spokenTurn = !!userMsg.meta?.saidAloud;
   if (spokenTurn) noteTalk(chat.id, 'your conversation');
-  enterGpuClass(() => (spokenTurn ? 'conversation' : !closed || liveTurn.subs.size ? 'watched' : 'background'));
+  // R313: a question of the test user is no person: it goes behind every real chat.
+  const testing = isTestUser(user.id);
+  enterGpuClass(() => (testing ? 'background' : spokenTurn ? 'conversation' : !closed || liveTurn.subs.size ? 'watched' : 'background'));
   // R164: live text (what jobs, helpers and tool calls type) is joined per stream and only the newest part is kept.
   const liveKept = new LiveJoin(liveTurn.events, LIVE_KEEP_RUNNING);
   const send = (ev: LiveEvent) => {
@@ -294,7 +297,7 @@ export async function streamTurn(
   const controller = new AbortController();
   running.set(chat.id, controller);
   cancelUnload(chat.id);
-  const personDone = personBegins(); // R194: night work stops now
+  const personDone = testing ? () => {} : personBegins(); // R194: night work stops now
   startedAt.set(controller, Date.now());
   let markSaved = () => {};
   const savedTurn = new Promise<void>((r) => (markSaved = r));

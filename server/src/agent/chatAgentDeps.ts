@@ -15,8 +15,8 @@ import { indexMemory, memorySearchSettings, recallMemories, type Embedder } from
 import { randomUUID } from 'node:crypto';
 import { chatFolderNote } from '../services/chatFolder.js';
 import { extname } from 'node:path';
-import type { AgentScore, Candidate, CanvasGraph, Chat, ChatAttachment, PickLevel, WorkKind } from '@hivemind/shared';
-import { AGENT_MIN, agentScores, CHAT_FILE_TEXT_MAX, mayPick, pickPair, rowsFor, seesPictures, withAgentJobs, WORK_MAX_MS, WORKS as WORK_INFO } from '@hivemind/shared';
+import type { AgentScore, Candidate, CanvasGraph, Chat, ChatAttachment, PickCase, PickLevel, WorkBest, WorkKind } from '@hivemind/shared';
+import { AGENT_MIN, agentScores, CHAT_FILE_TEXT_MAX, mayPick, pickPair, pickRole, rowsFor, seesPictures, toolsFact, withAgentJobs, WORK_MAX_MS, WORKS as WORK_INFO } from '@hivemind/shared';
 import { countForced, requiredToolStream, schemaToolStream } from './forceCall.js';
 import { EVAL_USER } from './evalUser.js';
 import { isCloudName, isTestUser } from '../services/testUserId.js';
@@ -43,7 +43,8 @@ import type { ResolvedProvider } from '../engine/run.js';
 import { skillsForRun } from '../services/skills.js';
 import { skillsNamed } from './skillNames.js';
 import { read as readMemory, tree as memoryTree } from '../services/memoryFiles.js';
-import { getProject, listProjects, projectTree, readProjectText } from '../services/projects.js';
+import { getProject, isTextPath, listProjects, projectTree, readProjectText, recordChanges, writeProjectFile } from '../services/projects.js';
+import { NO_TOOLS } from './noTools.js';
 import { isPictureFile } from './pictureRecipe.js';
 import { mayUseFile, ownPath, readOwnFile, safePath, writeUnique } from '../services/files.js';
 import { checkPictureBatch, pictureCheckInstalled, runWorker, type GpuTurn, type PictureCheckDeps } from '../services/pictureCheck.js';
@@ -109,9 +110,9 @@ const need = (id: string): User => {
 const hiddenOk = (user: User, chat: Chat) => chat.lock === 'unlocked' && isUnlocked(user as Parameters<typeof isUnlocked>[0]);
 
 /** R294: the chat's tools and its helpers, who get the looking tools of the same list (not what the user switched off). */
-function withHelpers(o: { ownerId: string; chat: Pick<Chat, 'id'>; model: string }, tools: AgentTool[]): AgentTool[] {
+function withHelpers(o: { ownerId: string; chat: Pick<Chat, 'id'>; model: string; pinned?: boolean }, tools: AgentTool[]): AgentTool[] {
   const off = offTools(o.ownerId);
-  return [...tools, ...helperTools({ chatId: o.chat.id, model: o.model, tools: tools.filter((t) => !off.has(t.def.function.name)), stream: (req, signal) => streamModel(o.ownerId, o.model, req, signal) })];
+  return [...tools, ...helperTools({ chatId: o.chat.id, model: o.model, ...(!o.pinned && { best: async () => (await roleModel(o.ownerId, 'agent', 'normal', o.model))?.id }), tools: tools.filter((t) => !off.has(t.def.function.name)), stream: (req, signal) => streamModel(o.ownerId, req.model, req, signal) })];
 }
 
 /** Stream one "providerId/model" through the real provider adapter (same path /v1 uses). */
@@ -954,9 +955,9 @@ interface WorkAsk {
 }
 /** The tested models that may do this work: installed, allowed for this user, without content limits, and fitting a card. */
 async function fitting(ownerId: string, work: WorkKind, level: PickLevel, o: WorkAsk): Promise<{ list: Candidate[]; together: (a: string, b: string) => boolean }> {
-  const real = work === 'tools' ? withAgentJobs(realScores(), agentScores(getAgentRuns()), level) : realScores();
+  const real = work === 'tools' || work === 'agent' ? withAgentJobs(realScores(), agentScores(getAgentRuns()), level) : realScores();
   const list = candidatesOf(work, level, byModel(getBench().results).values(), real).filter((c) => !o.not?.includes(c.id));
-  if (o.current && mayPick(work, o.current) && !o.not?.includes(o.current) && !list.some((c) => c.id === o.current)) list.push({ id: o.current });
+  if (o.current && mayPick(work, o.current) && !o.not?.includes(o.current) && !list.some((c) => c.id === o.current)) list.push({ id: o.current, ...(WORK_INFO[work].tools && { tools: toolsFact(undefined, level) }) });
   const resolve = resolverFor(need(ownerId));
   const sizes = new Map<string, number>();
   let single: number[] = [];
@@ -977,7 +978,8 @@ async function fitting(ownerId: string, work: WorkKind, level: PickLevel, o: Wor
       // R304: a speed measured here says that it runs, also over two cards or partly on the processor (pickModel counts the time):
       // the best builder fell off the list whenever another model was on the card, and a hard figure went to a 14% model.
       if (!c.tps && c.id !== o.current && !loaded && bytes && rooms.length && bytes > Math.max(...rooms)) return undefined;
-      return { ...c, ...(loaded && { loaded }), ...(mi?.contextLength && { ctx: mi.contextLength }) };
+      const noTools = !!c.tools && (mi?.tools === false || NO_TOOLS.has(c.id));
+      return { ...c, ...(noTools && { tools: toolsFact(undefined, level, false) }), ...(loaded && { loaded }), ...(mi?.contextLength && { ctx: mi.contextLength }) };
     }),
   );
   // Both stay in when each has a card of its own.
@@ -987,6 +989,29 @@ async function fitting(ownerId: string, work: WorkKind, level: PickLevel, o: Wor
 /** R301 F: the best tested model for one kind of work at the level of the task (packages/shared pickModel.ts). */
 export async function bestForWork(ownerId: string, work: WorkKind, level: PickLevel, o: WorkAsk = {}): Promise<WorkChoice> {
   return choose(work, level, (await fitting(ownerId, work, level, o)).list, o.current);
+}
+/** R318: who does a small role next to the main work (plan, check, look at pictures, help): packages/shared pickRole. */
+export async function roleModel(ownerId: string, work: WorkKind, level: PickLevel, current: string, not?: readonly string[]): Promise<WorkBest | undefined> {
+  if (!agentBestOn(ownerId)) return undefined;
+  const { list } = await fitting(ownerId, work, level, { ...(not && { not }), ...(work === 'vision' && { sees: true }) });
+  // The present one counts with its own test, also when the app would never choose it by itself.
+  const mine = byModel(getBench().results).get(current);
+  if (!list.some((c) => c.id === current)) list.push({ id: current, ...(mine?.v === 2 && { cases: WORK_INFO[work].benches.flatMap((b) => (mine.scores as Partial<Record<string, { cases?: PickCase[] }>>)[b]?.cases ?? []), tps: mine.tps, loadMs: mine.loadMs }) });
+  return pickRole(work, level, list, current, WORK_MAX_MS[work]);
+}
+/** R318: a small model may drive the steps only when it passes the tools gate at this level. */
+export function toolsOk(modelId: string, level: PickLevel): boolean {
+  const r = byModel(getBench().results).get(modelId);
+  return !NO_TOOLS.has(modelId) && toolsFact(r?.v === 2 ? r.scores.tools?.cases : undefined, level).ok;
+}
+/** R318: the text files of a project as they are now; call the result to put them back. */
+function keepProject(ownerId: string, id: string): () => void {
+  const p = getProject(need(ownerId), id);
+  const was = projectTree(p).filter((f) => isTextPath(f.path)).map((f) => [f.path, readProjectText(p, f.path)] as const);
+  return () => {
+    const changes = was.flatMap(([path, text]) => (text === undefined || readProjectText(p, path) === text ? [] : [writeProjectFile(p, path, text)]));
+    recordChanges(id, changes, 'chat');
+  };
 }
 /** R303/R301 F: who builds in 3D and who looks at the result; for a builder the checker is chosen with it. */
 async function pick3d(ownerId: string, work: 'build' | 'look', current?: string, o: { level?: PickLevel; not?: readonly string[]; sees?: boolean } = {}): Promise<WorkPick | undefined> {
@@ -1158,6 +1183,9 @@ export function defaultChatDeps(): ChatAgentDeps {
     benchPick,
     pick3d,
     bestForWork,
+    roleModel,
+    toolsOk: (ownerId, id, level) => !agentBestOn(ownerId) || toolsOk(id, level),
+    keepProject,
     noteReal,
     codeScore: (id) => trustedScore(byModel(getBench().results).get(id), 'code'),
     modelCatalog: async (ownerId) => (await import('./modelCatalog.js')).buildCatalog(need(ownerId)),

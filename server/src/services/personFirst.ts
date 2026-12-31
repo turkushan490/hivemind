@@ -46,6 +46,8 @@ export function goesAside(): () => void {
 }
 /** Is there a person waiting for an answer, apart from the work that goes on by itself? */
 export const personWaits = () => running > aside;
+/** The same, asked by a turn that is itself being answered for a person. */
+export const othersWait = () => running > aside + 1;
 
 /** Is something being answered for a person right now? */
 export const personWorking = () => running > 0;

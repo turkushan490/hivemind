@@ -257,7 +257,7 @@ describe('R301 C4 in the chat', () => {
     const r = await play('f1', ASK, [30, 'Done now.'], [], scored({ build: [['p/slow-uncensored', cases(4), 9], ['p/fast-uncensored', cases(4), 50]], look: [['p/eye2-uncensored', cases(4), 20]] }), one);
     expect(new Set(r.builders)).toEqual(new Set(['p/fast-uncensored']));
     expect(new Set(r.lookers)).toEqual(new Set(['p/eye2-uncensored']));
-    expect(r.notes).toContain('🏅 fast-uncensored for this normal 3D model: 4 of 5 normal jobs right, 50 tokens/s');
+    expect(r.notes).toContain('🏅 fast-uncensored for normal 3D building: 80%, 50 tokens/s (slow-uncensored also has 80% but is 6x slower)');
     expect(r.notes).toContain('🏅 eye2-uncensored checks: 4 of 5 normal jobs right in 3D checking');
     expect(r.system).toMatch(/WHICH MODEL DOES THIS WORK[\s\S]*p\/slow-uncensored; 80% at normal/);
   });
@@ -278,6 +278,20 @@ describe('R301 C4 in the chat', () => {
     expect(r.notes).toMatch(/first-uncensored got the horn wrong 4 times\. second-uncensored takes over: .*4 of 5 normal jobs right/);
     expect(real).toEqual([['p/second-uncensored', 'build3d', 'normal', expect.any(Number)]]);
     expect(real[0][3]).toBeGreaterThan(90);
+  });
+  it('R318: unsure who is best: the fast one builds first; right = kept, not right = the better one takes over, once', { timeout: 60_000 }, async () => {
+    const real: unknown[][] = [];
+    const deps = { ...scored({ build: [['p/slow-uncensored', cases(5), 10], ['p/fast-uncensored', cases(4), 300]] }), noteReal: (...a: unknown[]) => real.push(a) };
+    const right = await play('f6', ASK, [30, 'Now it is right.'], [], deps);
+    expect(new Set(right.builders)).toEqual(new Set(['p/fast-uncensored']));
+    expect(right.notes).toMatch(/Trying fast-uncensored first for normal 3D building: 80%[\s\S]*Tried fast-uncensored \(fast\): measured right, so slow-uncensored was not needed/);
+    expect(real).toEqual([['p/fast-uncensored', 'build3d', 'normal', expect.any(Number), 'good']]);
+    real.length = 0;
+    const wrong = await play('f7', ASK, [8, 10, 12, 14, 30, 'Now it is right.'], [], deps);
+    expect(wrong.builders.slice(0, 5)).toEqual([...Array(4).fill('p/fast-uncensored'), 'p/slow-uncensored']);
+    expect(wrong.builders.slice(4).every((b) => b === 'p/slow-uncensored')).toBe(true);
+    expect(wrong.notes).toMatch(/Tried fast-uncensored \(fast\) and slow-uncensored: slow-uncensored was better/);
+    expect(real.map((r) => [r[0], r[4]])).toEqual([['p/fast-uncensored', 'worse'], ['p/slow-uncensored', undefined]]);
   });
 });
 

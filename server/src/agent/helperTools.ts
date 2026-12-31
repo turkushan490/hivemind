@@ -41,6 +41,8 @@ const RULES = `You are a helper of a chat assistant. You get one task and do onl
 export function helperTools(o: {
   chatId: string;
   model: string;
+  /** R318: another model for a helper, when that costs no time (in the card already, or sooner done). */
+  best?: () => Promise<string | undefined>;
   /** The chat's own tools, already without what is switched off. */
   tools: AgentTool[];
   stream: (req: ChatRequest, signal: AbortSignal) => AsyncIterable<StreamChunk>;
@@ -60,6 +62,7 @@ export function helperTools(o: {
     const mine = may.filter((x) => !x.later);
     const box = may.filter((x) => x.later);
     if (box.length) mine.push(findTool(box, (got) => got.forEach((g) => mine.includes(g) || mine.push(g))));
+    const model = (await o.best?.().catch(() => undefined)) ?? o.model;
     try {
       for (let left = STEPS; ; left--) {
         for (const text of h.inbox.splice(0)) h.convo.push({ role: 'user', content: text });
@@ -70,7 +73,7 @@ export function helperTools(o: {
         if (left <= 1) h.convo.push({ role: 'user', content: 'No more tools now: write your report with what you have.' });
         const calls: ToolCall[] = [];
         const split = { text: '' };
-        for await (const c of o.stream({ model: o.model, messages: foldSystem(h.convo), ...(tools.length && { tools }), ...(!/(^|\/)hivemind-desk-/i.test(o.model) && { numCtx: contextFor(h.convo, tools) }), think: false, temperature: 0.3 }, signal)) {
+        for await (const c of o.stream({ model, messages: foldSystem(h.convo), ...(tools.length && { tools }), ...(!/(^|\/)hivemind-desk-/i.test(model) && { numCtx: contextFor(h.convo, tools) }), think: false, temperature: 0.3 }, signal)) {
           if (c.type === 'token') split.text += c.text;
           else if (c.type === 'tool_retry') split.text = '';
           else if (c.type === 'tool_call') {

@@ -14,6 +14,7 @@ import { GpuTurnCard, PlaceTag } from './GpuAlert';
 import { isLegacyGpuLine, turnGpu } from './gpuNotice';
 import { Build3dLive } from './Build3dLive';
 import { WebLive } from './WebLive';
+import { MadePage } from './MadePage';
 import { Model3dCard } from './Model3dCard';
 import { VaultCard } from './VaultCard';
 import { turnModels } from './model3d';
@@ -440,6 +441,7 @@ export function TurnView({
         </div>
       )}
       {s.text ? <AnswerView text={s.text} compact live={!!live && !s.done} /> : live && !s.error && <Working />}
+      {own && s.files.filter((f) => f.name.endsWith('.page.html')).map((f) => <MadePage key={f.path} path={f.path} />)}
       {own && s.files.length > 0 && (
         <div className="flex flex-wrap gap-2" data-testid="made-files">
           {s.files.map((f) => (

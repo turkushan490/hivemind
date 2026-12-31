@@ -22,6 +22,7 @@ import { linesAbout, type ProjectNow } from './projectNow.js';
 import { redactSecrets } from '../services/vault.js';
 import { boxTools } from './boxTools.js';
 import { comfyFor, makeTools } from './makeTools.js';
+import { moreMakeTools } from './moreMakeTools.js';
 import { planTools } from './planTools.js';
 import { workTools } from './workTools.js';
 import { moreTools } from './moreTools.js';
@@ -910,7 +911,7 @@ export function chatTools(o: {
   tools.push(...boxTools({ user, chat, chatPictures: o.chatPictures, project, ...(o.lookAt && { lookAt: o.lookAt }), hear: async (wav, language) => (await import('../services/voice.js')).transcribe(wav, 'audio/wav', user.id, language) }));
   // R294: the chat's agenda. R302: an unlocked HiveBot chat has it too (its planned turns run in hivebotTurn.ts).
   tools.push(...planTools({ user, chat, ...(o.scope?.now && { now: o.scope.now }) }), ...workTools({ user, chat, project, ...(o.scope?.now && { now: o.scope.now }) }));
-  tools.push(...makeTools({ user, chat, chatPictures: o.chatPictures, comfy: comfyFor(user) }));
+  tools.push(...makeTools({ user, chat, chatPictures: o.chatPictures, comfy: comfyFor(user) }), ...moreMakeTools({ user, chat, chatPictures: o.chatPictures }));
   return tools;
 }
 

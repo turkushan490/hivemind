@@ -13,6 +13,8 @@ interface Token {
   scope?: { canvases: string[]; memory: string[]; training?: boolean; datasets?: string[]; skills?: boolean; models?: boolean; hivebotChats?: boolean };
   /** Settings → Access: a profile of its own (it gets only what both it and its user allow). */
   profileId?: string;
+  /** What a program does with it is kept as a chat (Chat → External). */
+  keepChats: boolean;
 }
 
 const list = (s: string) =>
@@ -33,6 +35,7 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
   const [training, setTraining] = useState(false);
   const [datasets, setDatasets] = useState('');
   const [skills, setSkills] = useState(false);
+  const [keepChats, setKeepChats] = useState(true);
 
   const load = async () => setTokens(await api('/api/tokens'));
   useEffect(() => {
@@ -67,6 +70,7 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
             const t = await api<{ token: string }>('/api/tokens', {
               body: {
                 name,
+                keepChats,
                 ...(profileId && { profileId }),
                 ...(limit && { canvases: list(canvases), memory: list(memory), training, skills, ...(list(datasets).length && { datasets: list(datasets) }) }),
               },
@@ -75,6 +79,7 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
             setName('');
             setProfileId('');
             setLimit(false);
+            setKeepChats(true);
             load();
           }}
         >
@@ -82,6 +87,10 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
         </button>
         {profileSelect(profileId, setProfileId)}
       </div>
+      <label className="flex items-center gap-2 text-sm text-slate-300" title="You find them on the Chat page under External">
+        <input type="checkbox" checked={keepChats} onChange={(e) => setKeepChats(e.target.checked)} />
+        Keep what it does as a chat
+      </label>
       <label className="flex items-center gap-2 text-sm text-slate-300">
         <input type="checkbox" checked={limit} onChange={(e) => setLimit(e.target.checked)} />
         Limit to some workflows and memory (e.g. for DungeonMind)
@@ -120,7 +129,7 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
         </p>
       )}
       {tokens.map((t) => (
-        <div key={t.id} className="flex items-center gap-2 border-t border-[#30363d] pt-2 text-sm">
+        <div key={t.id} className="flex flex-wrap items-center gap-2 border-t border-[#30363d] pt-2 text-sm">
           <span className="font-medium">{t.name}</span>
           <code className="text-slate-500">{t.prefix}…</code>
           {t.scope && (
@@ -172,6 +181,17 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
               skills
             </label>
           )}
+          <label className="flex shrink-0 items-center gap-1 text-xs text-slate-400" title="Keep what it does as a chat: you find it on the Chat page under External">
+            <input
+              type="checkbox"
+              checked={t.keepChats}
+              onChange={async (e) => {
+                await api(`/api/tokens/${t.id}/keep-chats`, { method: 'PUT', body: { on: e.target.checked } });
+                load();
+              }}
+            />
+            keep as chat
+          </label>
           <span className="text-xs text-slate-500">last used: {t.lastUsedAt ?? 'never'}</span>
           {profileSelect(t.profileId ?? '', async (v) => {
             await api(`/api/access/tokens/${t.id}`, { method: 'PUT', body: { profileId: v || null } });

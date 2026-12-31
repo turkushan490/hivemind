@@ -51,7 +51,9 @@ export function externRoutes(app: FastifyInstance) {
 
   app.get('/api/extern/:id', { preHandler: requireLogin }, async (req, reply) => {
     const r = getExtern(req.user!.id, idOf(req));
-    return r ? { chat: r.chat, messages: r.messages.map(withLive) } : reply.code(404).send(NOT_FOUND);
+    // from: only this row and later ones, so following a long talk does not send all of it every second.
+    const from = Number((req.query as { from?: unknown }).from) || 0;
+    return r ? { chat: r.chat, messages: r.messages.filter((m) => m.id >= from).map(withLive) } : reply.code(404).send(NOT_FOUND);
   });
 
   app.post('/api/extern/:id/bin', { preHandler: requireLogin }, async (req, reply) => {

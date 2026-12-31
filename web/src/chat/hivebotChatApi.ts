@@ -8,13 +8,14 @@ import type { HiveBotChat, HiveBotMessage } from '../pages/HiveBotChatList';
 import { readTurn } from './chatApi';
 import type { TurnEnd } from './turnLife';
 
-export type ListMode = 'mine' | 'hivebot';
+export type ListMode = 'mine' | 'hivebot' | 'extern';
 const KEY = 'hm.chatList';
 
 /** Which list the chat page shows, remembered per browser (private windows and blocked storage: "My chats"). */
 export function loadListMode(): ListMode {
   try {
-    return localStorage.getItem(KEY) === 'hivebot' ? 'hivebot' : 'mine';
+    const m = localStorage.getItem(KEY);
+    return m === 'hivebot' || m === 'extern' ? m : 'mine';
   } catch {
     return 'mine';
   }

@@ -80,6 +80,8 @@ describe('/v1 calls kept as chats', () => {
     const c = (await list('runs long'))[0];
     expect(c.busy).toBe(true);
     expect((await read(c.id)).messages.at(-1)).toMatchObject({ status: 'running', text: 'part 1 part 2 ', state: 'writing' });
+    const last = (await read(c.id)).messages.at(-1)!.id;
+    expect((await read(`${c.id}?from=${last}`)).messages.map((m) => m.id)).toEqual([last]);
     expect(db.prepare("SELECT text FROM extern_messages WHERE status = 'running'").get()).toMatchObject({ text: '' });
     const activity = (await app.inject({ method: 'GET', url: '/api/activity', headers: bearer() })).body;
     expect(activity).not.toContain('externId');

@@ -39,7 +39,7 @@ import { TodoList, todoTool } from './todo.js';
 import { cleanPrompt, shows, strayThing } from './promptClean.js';
 import { asksUser, falseClaims, loraCounts, loraNextStep, ONLINE_LORA_TOOLS, readWishes, saysCannot, unclearStyle, WishGuard, wishLines, wishNote } from './wishes.js';
 import { workflowAsText } from './shownWork.js';
-import { DIAGNOSE_AND_FIX, doneWhat, SUPERVISOR_IDLE_MS, supervise, supervisorLine, supervisorModels, supervisorPush, todoContractOk, type SupervisorVerdict } from './supervisor.js';
+import { DIAGNOSE_AND_FIX, doneWhat, SUPERVISOR_IDLE_MS, supervise, supervisorLine, supervisorModels, supervisorPush, todoContractOk, with3dMade, type SupervisorVerdict } from './supervisor.js';
 import { chatRules, FORMAT_GUIDE, isSmallModel, LOCKED_NO, LOCKED_NOTE, nsfwAsk } from './chatRules.js';
 import { askedLook, bestPref, chosenLook, isDisliked, likesPicture, parsePrefs, pictureLookAsk, PREF_DESCRIPTION, PREF_FILE, PREF_NAME, styleOfModel, withPref, type PicturePref } from './picturePrefs.js';
 import { askAfterPictures, askAnswer, onlyTheAnswer, prefFromVote, reasonWords, voteNote, WHY_QUESTION, whyButtons } from './pictureVotes.js';
@@ -6889,7 +6889,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         });
       };
       const askSupervisor = (answerText: string) =>
-        supervise((m, req, sg) => collect(deps, ownerId, m, req, sg), supModels, { goal: workText, plan: supExpected, todo: todo.items, did: [...did, `code ${codeDoneCheck().line}`], answer: answerText, ...(flowResult && { result: flowResult }), wishes: wishLines(wishGuard.wishes) }, { signal, timeoutMs: deps.supervisorTimeoutMs });
+        supervise((m, req, sg) => collect(deps, ownerId, m, req, sg), supModels, { goal: workText, plan: supExpected, todo: todo.items, did: [...did, `code ${codeDoneCheck().line}`], answer: answerText, ...(flowResult && { result: flowResult }), ...(t3d?.made().length && { made3d: t3d.made().map((x) => `${x.name} version ${x.version}`).join(', ') }), wishes: wishLines(wishGuard.wishes) }, { signal, timeoutMs: deps.supervisorTimeoutMs })
+          .then((r) => (r.verdict && t3d?.made().length ? { ...r, verdict: with3dMade(r.verdict) } : r));
       const skillNames = ctx.skills.map((s) => s.name);
       const where = (phase: AgentPhase, step?: number): ChatEvent => ({ type: 'agent', phase, ...(step && shownStep(step, todo.items, plan.steps?.length ?? 0)), ctxUsed: lastIn, ctxSize: numCtx, skills: skillNames });
       // The step budget follows the plan: once the to-do list is there, its open steps plus a small margin (extended

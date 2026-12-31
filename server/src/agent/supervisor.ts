@@ -24,6 +24,8 @@ export interface SupervisorInput {
   did: string[];
   /** R302: what the last finished workflow run gave. */
   result?: string;
+  /** R315: the 3D models that were really made and saved this turn. */
+  made3d?: string;
   /** The start of the answer the agent wants to end with. */
   answer?: string;
   /** R147: the user's explicit wishes, one short line each (hard rules: a push may never ask to break one). */
@@ -69,12 +71,19 @@ export function supervisorMessages(i: SupervisorInput): ChatRequest['messages'] 
     `TO-DO: ${i.todo.length ? i.todo.slice(0, 15).map((t, n) => `${n + 1}. ${mark[t.status]} ${clip(t.text, 100)}`).join(' ') : '(none)'}`,
     `TOOLS DONE: ${i.did.length ? i.did.slice(-25).map((d) => clip(d, 120)).join('; ') : 'no tool ran'}`,
     ...(i.result ? [`WORKFLOW RESULT: ${clip(i.result, 1500)}`] : []),
+    ...(i.made3d ? [`3D MODEL MADE AND SAVED (STL, GLB and Blender files are there, never call them missing): ${clip(i.made3d, 200)}`] : []),
     `FINAL ANSWER (start): ${clip(i.answer ?? '', 400) || '(empty)'}`,
   ];
   return [
     { role: 'system', content: SUPERVISOR_SYSTEM },
     { role: 'user', content: lines.join('\n') },
   ];
+}
+
+/** R315: a small checker said "no STL was created" under a saved STL and ended the work: what code knows is there is not missing. What is wrong with the shape is measured by code. */
+export function with3dMade(v: SupervisorVerdict): SupervisorVerdict {
+  const missing = v.missing.filter((m) => !/\b(stl|glb|blend|3mf|export\w*|files?|make_3d_model)\b/i.test(m));
+  return missing.length === v.missing.length ? v : missing.length ? { ...v, missing, askUser: undefined } : { ...v, missing, done: true, next: '', askUser: undefined };
 }
 
 /** The verdict in a model's answer, or undefined when it is not the asked JSON. */

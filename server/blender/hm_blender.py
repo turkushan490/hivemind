@@ -4357,6 +4357,14 @@ def joint(part, other, at=None, kind='ball', toward=None, axis='x', r=None, gap=
         part = blend(list(JOINTS)[-1] if JOINTS else 'body', part)
     a = bake(obj(part))
     label = other if isinstance(other, str) else obj(other, 'joint: the second value').name
+    if isinstance(other, str):
+        # "arm" for the left one and "arm" again for the right one: two limbs, not the same one twice.
+        other = other.replace(' ', '_')
+        n, base = 2, other
+        while any(other == j['b'] for j in MOVES):
+            other = f'{base}_{n}'
+            n += 1
+        label = other
     known = not isinstance(other, str) or bpy.data.objects.get(other.replace(' ', '_'))
     kind = str(kind).lower()
     places = []  # (at, bone, toward)
@@ -4377,7 +4385,7 @@ def joint(part, other, at=None, kind='ball', toward=None, axis='x', r=None, gap=
         if near and near[2] < near[3] and not known:
             places += [(None, b, None) for b in bone_named(near[0])]
     was = [(o, o.data.copy()) for o in ([a] if not known else [a, bake(obj(other, 'joint: the second value'))])]
-    parts, there, why = list(PARTS), set(bpy.data.objects), []
+    parts, there, why, before = list(PARTS), set(bpy.data.objects), [], list(MOVES)
     for spot, bone, way in places:
         turns = axis
         if bone:
@@ -4392,16 +4400,21 @@ def joint(part, other, at=None, kind='ball', toward=None, axis='x', r=None, gap=
             span = (0, span)
         if knee and min(span) >= 0:
             span = (-max(span), 0)  # a knee bends backwards
-        # A second joint in a limb that was cut off already (tail, then the middle of the tail): the piece that has this place.
+        # A second joint in a limb that was cut off already (tail, then the middle of the tail), or the arm given where the
+        # body was meant (body, fore = joint(arm, …) makes "body" the arm): the piece that has this place.
         host = a
         if not known and not in_solid(Vector(spot), tree_of(a)):
-            loose = [bpy.data.objects.get(j['b']) for j in MOVES]
+            loose = [bpy.data.objects.get(n) for n in dict.fromkeys(j[k] for j in MOVES for k in ('b', 'a'))]
             host = next((o for o in loose if o and in_solid(Vector(spot), tree_of(o))), a)
             if host not in [o for o, _ in was]:
                 was.append((host, host.data.copy()))
         for f in (1, 0.6, 0.4):
             try:
                 out = joint_at(host, other, spot, bone and (bone[2], bone[3]), kind, way, turns, r, gap, num(swing, 'swing') * f, tuple(num(x, 'bend') * f for x in span), apart)
+                # An elbow close to the shoulder can close or block it: a joint that spoils one made before is not made.
+                bad = next((j['fault'] for j in check_joints(list(dict.fromkeys(bpy.data.objects[j[k]] for j in MOVES for k in ('a', 'b', 'pin') if j[k]))) if not j['ok']), None)
+                if bad:
+                    raise ModelError(f'joint {label}: no room there, it swings into the rest: {bad}')
                 if f < 1:
                     say(f'joint {label}: it moves less than asked, there was no room for more')
                 if bone and len(places) > 1 and bone is not places[0][1]:
@@ -4414,6 +4427,7 @@ def joint(part, other, at=None, kind='ball', toward=None, axis='x', r=None, gap=
                 for o in [o for o in bpy.data.objects if o not in there]:
                     bpy.data.objects.remove(o)
                 PARTS[:] = parts
+                MOVES[:] = before
                 if not re.search(r'is left|swings|bigger than the part', str(e)):
                     break
     text = re.sub(r'^joint [^:]*: ', '', why[0])

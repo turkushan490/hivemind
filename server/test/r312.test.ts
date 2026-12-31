@@ -162,3 +162,12 @@ it('R314: melting after joint() keeps the joints, and a stopped build ends in an
   expect(agent).toMatch(/t3d\?\.halted\(\) && \+\+halted3d >= 3/);
   expect(agent).toContain("keepAlive: '10m'");
 });
+
+it('R315: a saved STL is never missing; joints stay honest when one spoils another or a name comes twice', async () => {
+  const { with3dMade } = await import('../src/agent/supervisor.js');
+  expect(with3dMade({ missing: ['STL file export', 'working make_3d_model tool'], done: false, next: '', askUser: 'no file was created' })).toMatchObject({ done: true, missing: [], askUser: undefined });
+  expect(with3dMade({ missing: ['STL file', 'a second horn'], done: false, next: '' })).toMatchObject({ done: false, missing: ['a second horn'] });
+  const py = readFileSync(new URL('../blender/hm_blender.py', import.meta.url), 'utf8');
+  expect(py).toContain("while any(other == j['b'] for j in MOVES):");
+  expect(py).toMatch(/MOVES\[:\] = before/);
+});

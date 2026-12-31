@@ -172,6 +172,10 @@ export interface ShownPart {
   /** R301: where it is, in mm. */
   min?: number[];
   max?: number[];
+  /** R319: how many of it can be seen, how long one is (mm, corner to corner) and its colour (#rrggbb). */
+  n?: number;
+  long?: number;
+  color?: string;
 }
 const SIDE_NAMES = ['front', 'back', 'left', 'right', 'angle', 'angle_back', 'top', 'below'];
 const REF_EXT = /^(png|jpe?g|webp|bmp)$/;
@@ -227,7 +231,7 @@ interface BlenderJson {
   rig?: unknown[];
   faults?: { kind?: unknown; part?: unknown; text?: unknown }[];
   joints?: { name?: unknown; kind?: unknown; ok?: unknown; gap?: unknown; turns?: unknown }[];
-  shown?: { name?: unknown; any?: unknown; front?: unknown; min?: unknown; max?: unknown }[];
+  shown?: { name?: unknown; any?: unknown; front?: unknown; min?: unknown; max?: unknown; n?: unknown; long?: unknown; color?: unknown }[];
 }
 
 /** R201: the 3D files open_file() can open. */
@@ -432,7 +436,7 @@ export async function runBlender(o: {
     const rig = Array.isArray(j.rig) ? j.rig.filter((x): x is string => typeof x === 'string').slice(0, 60) : [];
     const measured = (Array.isArray(j.faults) ? j.faults : []).flatMap((f): MeasuredFault[] => (/^(?:hidden|link|eyes|open|joint)$/.test(String(f.kind)) && f.text ? [{ kind: String(f.kind) as MeasuredFault['kind'], part: String(f.part ?? '').slice(0, 80), text: String(f.text).slice(0, 400) }] : [])).slice(0, 12);
     const joints = (Array.isArray(j.joints) ? j.joints : []).slice(0, 40).map((x): JointCheck => ({ name: String(x.name).slice(0, 80), kind: x.kind === 'hinge' ? 'hinge' : 'ball', ok: x.ok === true, ...(Number.isFinite(x.gap) && { gap: Number(x.gap) }), ...(Array.isArray(x.turns) && { turns: x.turns.map(Number) }) }));
-    const shown = (Array.isArray(j.shown) ? j.shown : []).flatMap((s): ShownPart[] => (s.name && Number.isFinite(s.any) && Number.isFinite(s.front) ? [{ name: String(s.name), any: Number(s.any), front: Number(s.front), ...(at3(s.min) && at3(s.max) && { min: at3(s.min), max: at3(s.max) }) }] : [])).slice(0, 160);
+    const shown = (Array.isArray(j.shown) ? j.shown : []).flatMap((s): ShownPart[] => (s.name && Number.isFinite(s.any) && Number.isFinite(s.front) ? [{ name: String(s.name), any: Number(s.any), front: Number(s.front), ...(at3(s.min) && at3(s.max) && { min: at3(s.min), max: at3(s.max) }), ...(Number.isFinite(s.n) && { n: Number(s.n) }), ...(Number.isFinite(s.long) && { long: Number(s.long) }), ...(/^#[0-9a-f]{6}$/.test(String(s.color)) && { color: String(s.color) }) }] : [])).slice(0, 160);
     return { ok: true, parts, warnings, unit: 'mm', size, files, ...(preview && { preview }), ms: Date.now() - t0, ...(notes.length && { notes }), ...(sides.length && { sides }), ...(refPixels.length && { refPixels }), ...(rig.length && { rig }), ...(measured.length && { measured }), ...(joints.length && { joints }), ...(shown.length && { shown }), ...(profile?.length && { profile }) };
   } finally {
     free();

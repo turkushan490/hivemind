@@ -234,6 +234,8 @@ describe('chat agent — planning and models', () => {
   it('"complex / several steps" is never a reason to ask; a concrete open point is', () => {
     expect(onlyComplexity('The request is complex and involves multiple external actions')).toBe(true);
     expect(onlyComplexity('the message looks dictated, long run-on sentences')).toBe(true);
+    expect(onlyComplexity('Which AI models are installed and their Model test scores')).toBe(true);
+    expect(onlyComplexity('which model you want: the installed one or the cloud one')).toBe(false);
     expect(onlyComplexity('what form facts means')).toBe(false);
     expect(onlyComplexity('several things, but which page is meant is not clear')).toBe(false);
     expect(onlyComplexity('')).toBe(false);

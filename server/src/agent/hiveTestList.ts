@@ -187,7 +187,7 @@ export const TEST_QUESTIONS: TestQuestion[] = [
       const has = (re: RegExp, n: number) => names.filter((x) => re.test(x)).length >= n;
       return [
         ...miss('there is no Blender file', s.model3d.files.some((f) => f.format === 'blend')),
-        ...miss(`no object of its own for: ${([['head', /head|skull/, 1], ['jaw', /jaw/, 1], ['two arms', /arm|wing/, 2], ['two legs', /leg|thigh/, 2], ['tail', /tail/, 1]] as const).filter(([, re, n]) => !has(re, n)).map(([w]) => w).join(', ')}`, has(/head|skull/, 1) && has(/jaw/, 1) && has(/arm|wing/, 2) && has(/leg|thigh/, 2) && has(/tail/, 1)),
+        ...miss(`no object of its own for: ${([['head', /head|skull/, 1], ['jaw', /jaw/, 1], ['two arms', /arm|wing/, 2], ['two legs', /leg|thigh|shin/, 2], ['tail', /tail/, 1]] as const).filter(([, re, n]) => !has(re, n)).map(([w]) => w).join(', ')}`, has(/head|skull/, 1) && has(/jaw/, 1) && has(/arm|wing/, 2) && has(/leg|thigh|shin/, 2) && has(/tail/, 1)),
         ...miss(`${s.colors.length} colours, not 3 or more`, s.colors.length >= 3),
       ];
     },

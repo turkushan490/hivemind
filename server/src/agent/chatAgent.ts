@@ -1153,6 +1153,8 @@ export function onlyComplexity(note: string): boolean {
   if (!n) return false;
   // R304: "I need to check your installed models": its own next step, not something only the user can say.
   if (/^(?:i|we|the assistant)\s+(?:first\s+)?(?:need|have|want|must|should)\s+(?:to\s+)?(?:first\s+)?(?:check|look|see|find|read|search|fetch|list|verify|query|get|retrieve)\b/i.test(n) && !/\byou\b/i.test(n)) return true;
+  // R327: "Which AI models are installed and their Model test scores": best_model_for says that, the user does not have to.
+  if (/\bmodels?\b[^.?]*\binstalled\b|\binstalled\b[^.?]*\bmodels?\b|\bmodel test\b/i.test(n) && !/\byou\s+(?:want|mean|prefer|like|need)\b/i.test(n)) return true;
   const big = /\b(complex\w*|complicated|multiple|several|many|a lot|lots|multi-?step|steps|actions|external|involves|ambitious|large|big|long|dictated|run-?on|punctuation|messy)\b/i.test(n);
   const concrete = /\b(which|whether|means?|meant|misheard|contradict\w*|conflict\w*|size|style|resolution|not (?:clear|sure) (?:what|which|where|who)|what (?:exactly )?(?:is|to|should)|either|or the)\b|["“'‘].+["”'’]/i.test(n);
   return big && !concrete;
@@ -8183,7 +8185,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // R235 — FACTS FROM MEMORY: a look-up was asked for (or needed) and no search ran. Once: look it up for real.
         // R242: not when the answer stands earlier in this chat (its quotes are in the prompt, or it used look_back).
         // R304: nor when it read the Model test: "which model is best" went to the web and came back with pop albums.
-        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.intents?.includes('search') && canLookUp() && !didLookUp() && !earlierNote && !ranOk.get('look_back') && !ranOk.get('best_model_for') && !allWorkedOut(stepText, workText, sumSaid)) {
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.intents?.includes('search') && canLookUp() && !didLookUp() && !dayNudges && !earlierNote && !ranOk.get('look_back') && !ranOk.get('best_model_for') && !allWorkedOut(stepText, workText, sumSaid)) {
           if (lookNudges < 1 && roomForMore(step)) {
             lookNudges++;
             forceTools = true;

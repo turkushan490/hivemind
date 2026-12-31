@@ -108,6 +108,14 @@ export async function* requiredToolStream(stream: Stream, req: ChatRequest, sign
   }
 }
 
+/** R327: a 4B model bound to the schema typed one endless reply for 4 to 7 minutes ("days between two dates", "World Cup final"). */
+export function endless(raw: string, tool?: string): boolean {
+  if (tool === undefined && raw.length > 2000) return true;
+  if (tool && /^(?:search_|fetch_|look_|calculate$)/.test(tool) && raw.length > 5000) return true;
+  // The last 60 characters stand 12 times in the last 6000: it goes round. Real files do not do that.
+  return raw.length > 1500 && raw.slice(-6000).split(raw.slice(-60)).length > 12;
+}
+
 const OPENED = /"tool"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*/;
 
 /** Ollama: the same step bound to the schema above. */
@@ -117,13 +125,25 @@ export async function* schemaToolStream(stream: Stream, req: ChatRequest, signal
   let raw = '';
   let shown = -1;
   let done: Extract<StreamChunk, { type: 'done' }> | undefined;
+  let tool: string | undefined;
+  let looked = 0;
+  let stuck = false;
+  const own = new AbortController();
   const asked: ChatRequest = { ...rest, messages: rawToolMessages(req.messages, tools, forceCallPrompt(tools)), json: forceCallSchema(tools), think: false };
-  for await (const c of stream(asked, signal)) {
+  for await (const c of stream(asked, AbortSignal.any([signal, own.signal]))) {
     if (signal.aborted) return;
     if (c.type === 'done') done = c;
     else if (c.type !== 'token') yield c;
     else {
       raw += c.text;
+      if (raw.length - looked > 250) {
+        looked = raw.length;
+        tool ??= OPENED.exec(raw)?.[1];
+        if ((stuck = endless(raw, tool))) {
+          own.abort();
+          break;
+        }
+      }
       // The arguments show while they are typed, like any call. Only shown: the call itself comes at the end.
       if (shown < 0) {
         const m = OPENED.exec(raw);
@@ -135,7 +155,7 @@ export async function* schemaToolStream(stream: Stream, req: ChatRequest, signal
   }
   // Stopped: whatever was typed never runs.
   if (signal.aborted) return;
-  const got: ForcedCall = done && done.stopped !== 'length' ? readForcedCall(raw, tools) : { bad: 'it was cut off' };
+  const got: ForcedCall = stuck ? { bad: 'it kept typing without an end' } : done && done.stopped !== 'length' ? readForcedCall(raw, tools) : { bad: 'it was cut off' };
   if ('call' in got) {
     count('schemaRan');
     yield { type: 'tool_call', index: 0, id: `call_${Math.random().toString(36).slice(2, 12)}`, ...got.call };

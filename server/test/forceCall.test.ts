@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ollamaAdapter } from '../src/providers/ollama.js';
 import { openaiAdapter } from '../src/providers/openai.js';
 import { parsePlan, parseVerdict as pictureVerdict, heuristicPlan } from '../src/agent/chatAgent.js';
-import { countForced, forceCallSchema, forceCounts, readForcedCall, requiredToolStream, schemaToolStream } from '../src/agent/forceCall.js';
+import { countForced, endless, forceCallSchema, forceCounts, readForcedCall, requiredToolStream, schemaToolStream } from '../src/agent/forceCall.js';
 import { PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA, SUPERVISOR_SCHEMA } from '../src/agent/schemas.js';
 import { parseVerdict, SUPERVISOR_SYSTEM } from '../src/agent/supervisor.js';
 import type { ChatRequest, StreamChunk, ToolDef } from '../src/providers/types.js';
@@ -36,6 +36,17 @@ async function run(e: ReturnType<typeof engine>, way = schemaToolStream, signal 
 }
 
 describe('a step that only talked is asked again with a schema (Ollama)', () => {
+  it('R327: an endless reply is cut off and asked again without the schema', async () => {
+    const e = engine('{"reason":"' + 'look it up again and again, '.repeat(4000), [{ type: 'token', text: 'ok' }, { type: 'done' }]);
+    const r = await run(e);
+    expect(r.calls).toHaveLength(0);
+    expect(r.counts).toContain('schemaBad');
+    expect(e.asked).toHaveLength(2);
+    expect(r.out.some((c) => c.type === 'token' && c.text === 'ok')).toBe(true);
+    expect(endless('{"tool":"search_web","arguments":{"query":"' + ' '.repeat(2000), 'search_web')).toBe(true);
+    // A real, long file is no loop.
+    expect(endless(Array.from({ length: 900 }, (_, i) => `  <li class="item">Row ${i} costs ${i * 7}</li>\\n`).join(''), 'write_file')).toBe(false);
+  });
   it('the answer becomes one real tool call, shown while it is typed', async () => {
     const e = engine(j('make_pictures', { prompts: ['a red fox'] }));
     const { out, calls, counts } = await run(e);

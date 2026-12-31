@@ -33,6 +33,11 @@ describe('1: a real workbook', () => {
     expect(f.said).toContain('4 rows; Total Cost = 1555 (B6: =SUM(B2:B5))');
   });
 
+  it('R327: "Total" typed in the column of the numbers still gets its sum', async () => {
+    const m = await xlsx('Item,Cost\nRent,850\nFood,320\nPower,145\nPhone,40\nTravel,200\n,Total');
+    expect(cell(m.data, 'A7')?.v).toBe('Total');
+    expect(cell(m.data, 'B7')).toMatchObject({ v: 1555, f: 'SUM(B2:B6)' });
+  });
   it('takes what small models write: Markdown, JSON rows, JSON objects, lines with spaces', async () => {
     const want = [['Item', 'Cost'], ['Rent', '950'], ['Energy', '140'], ['Total', '1090']];
     const forms = [

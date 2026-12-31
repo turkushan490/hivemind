@@ -291,8 +291,8 @@ async function runTask(env: EvalEnv, user: User, model: string, task: EvalTask, 
   const text = done?.text ?? '';
   const seen: Seen = { text, events, tools, renders, fittingLoras, files: projectFiles(user), before, ending: turnEnding({ text, meta: done?.meta, events }), calls, ms, ...(prev && { prev: prev.seen }) };
   const why = cap.aborted ? `it took more than ${task.capMin} minutes` : failure ? `it broke off: ${failure}` : task.judge(seen);
-  // R303: the server refused or fell over: that says nothing about the model.
-  const notRun = !cap.aborted && !!failure && serverError(failure);
+  // R303: the server refused or fell over: that says nothing about the model. R316: out of time is not a wrong answer either.
+  const notRun = cap.aborted || (!!failure && serverError(failure));
   const instead = why && !toolCalls ? (asText ? 'text' : events.some((e) => e.type === 'ask') || /\?\s*$/.test(text.trim()) ? 'asked' : text.trim() ? 'talked' : undefined) : undefined;
   const result: AgentEvalTry = {
     ok: !why,

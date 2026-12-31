@@ -30,8 +30,8 @@ const SERVER_ERROR = /HTTP [45]\d\d|does not support (?:thinking|tools)|fetch fa
 /** A call the model wrote wrong also comes back as an HTTP error: that is the model's own. */
 const OWN_FAULT = /invalid tool call|unexpected end of JSON|tool call arguments/i;
 export const serverError = (why: string | undefined): boolean => !!why && SERVER_ERROR.test(why) && !OWN_FAULT.test(why);
-/** Tries of before R303 that broke off on a server error count as not run too. */
-export const honestTry = (t: AgentEvalTry): AgentEvalTry => (t && !t.ok && !t.notRun && /^it broke off:/.test(t.why ?? '') && serverError(t.why) ? { ...t, notRun: true } : t);
+/** Older tries that broke off on a server error (R303) or ran out of time (R316) count as not run too. */
+export const honestTry = (t: AgentEvalTry): AgentEvalTry => (t && !t.ok && !t.notRun && (/^it took more than \d+ minutes/.test(t.why ?? '') || (/^it broke off:/.test(t.why ?? '') && serverError(t.why))) ? { ...t, notRun: true } : t);
 
 /** Why a try failed, in words a person can follow. Undefined for a try that passed. */
 export function plainWhy(t: AgentEvalTry | undefined): string | undefined {

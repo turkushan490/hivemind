@@ -54,6 +54,7 @@ describe('the agent test', () => {
     const think = 'it broke off: Ollama /api/chat failed: HTTP 400 {"error":"\\"m\\" does not support thinking"}';
     expect(honestTry(t({ why: think })).notRun).toBe(true);
     expect(plainWhy(honestTry(t({ why: think })))).toMatch(/^Not run: the server refused/);
+    expect(plainWhy(honestTry(t({ why: 'it took more than 12 minutes' })))).toBe('Not run: it took more than 12 minutes');
     expect(honestTry(t({ why: 'the row is still missing' })).notRun).toBeUndefined();
     expect(serverError('HTTP 500 invalid tool call arguments')).toBe(false);
     expect(serverError('fake/model gave an empty answer')).toBe(false);

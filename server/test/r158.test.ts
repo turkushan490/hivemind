@@ -151,6 +151,9 @@ describe('R158: sizes from the user’s words (mm; * = a detail, not an overall 
     const handle = m.checkSizes(m.readMeasurements('a mug 9 cm high, wall 2 mm, with a handle 3 cm high'), [105, 80, 90]);
     expect(handle.checks.length).toBe(1);
     expect(handle.unchecked.map(m.measureLabel)).toEqual(['wall 2 mm', 'handle: 30 mm high']);
+    // R316: it said "of: wall 3 mm".
+    for (const said of ['a stand with walls of 3 mm', 'a box with thickness of 3 mm wall', 'een bak met een wand van 3 mm']) expect(m.readMeasurements(said).map(m.measureLabel), said).toEqual(['wall 3 mm']);
+    expect(m.readMeasurements('a mug with a big grumbo of 30 mm high').map(m.measureLabel)).toEqual(['grumbo: 30 mm high']);
     expect(m.sizeReport(m.checkSizes(m.readMeasurements('9 cm high'), [105, 80, 84])).join('\n')).toContain('asked: 90 mm high, made: 84 mm (Z): fix it');
   });
 });

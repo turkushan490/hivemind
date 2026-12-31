@@ -77,8 +77,8 @@ const PART =
   'handles?|lids?|base|bases|feet|foot|legs?|arms?|heads?|spouts?|knobs?|rims?|stands?|slots?|tabs?|pegs?|pins?|hooks?|ears?|tails?|wings?|wheels?|roof|doors?|windows?|buttons?|screens?|stems?|caps?|necks?|bottom|top|shafts?|blades?|tips?|nozzles?|clips?|mounts?|posts?|pillars?|columns?|flanges?|ribs?|bosses|boss|logo|text|letters?|handvat|handvatten|oortje|oor|deksel|voetjes?|voet|poten|poot|benen|been|kop|hoofd|tuit|knop|knoppen|rand|standaard|sleuf|haak|haakjes?|wiel|wielen|dak|deur|raam|steel|dop|nek|bodem|bovenkant|punt|staaf|tekst|letters';
 const PART_AFTER_ARTICLE = new RegExp(String.raw`\b(?:the|its|his|her|de|het|zijn|haar|z'n)\s+(?:[a-z]+\s+)?(${PART})\b`, 'i');
 const PART_ANY = new RegExp(String.raw`\b(${PART})\b`, 'i');
-/** A clause that starts a part: "with a handle …", "met een deksel …". */
-const WITH_START = /^(?:with|met|plus|including|inclusief)\s+(?:a|an|the|een|de|het|two|three|four|twee|drie|vier|\d+)?\s*(?:[a-z]+\s+)?([a-z]+)/i;
+/** A clause that starts a part: "with a handle …", "met een deksel …"; in "with walls of 3 mm" that is "walls", not "of" (R316). */
+const WITH_START = /^(?:with|met|plus|including|inclusief)\s+(?:a|an|the|een|de|het|two|three|four|twee|drie|vier|\d+)?\s*(?:[a-z]+\s+(?!(?:of|van|is|are|at|about|around|from)\b))?([a-z]+)/i;
 const SPLIT = /[.;!?\n,:(]|\b(?:with|met|plus|including|inclusief|and|en|but|maar)\b/gi;
 
 /** The clause a size stands in: from the last comma, full stop or "with"/"and" before it. */

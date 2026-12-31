@@ -7950,8 +7950,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               { role: 'assistant', content: stepText },
               {
                 role: 'user',
-                content: `You wrote that you tested, ran, fixed or built something, but you called no tool, so nothing actually happened. Do it now with real tool calls${
-                  hasTest ? ': write or change the files, then call test_site to check the site and fix what it reports' : ''
+                // R304: a model that had lost the question built a website here; the request itself keeps it on the subject.
+                content: `You wrote that you tested, ran, fixed or built something, but you called no tool, so nothing actually happened. The user's request, and nothing else, is: "${workText.trim().slice(0, 1500)}"\nDo what it asks now with real tool calls${
+                  hasTest ? '. Only when it asks for a site, app or files: write or change the files, then call test_site to check the site and fix what it reports' : ''
                 }. Write the final answer only once the tools have really done the work — no promises.`,
               },
             ];

@@ -52,7 +52,7 @@ describe('R207: a whole turn with a model that does it wrong', () => {
   const m3 = { easy: 'p/m', normal: 'p/m', hard: 'p/m' };
   const SETTINGS: ChatModelSettings = { ...DEFAULT_CHAT_MODEL_SETTINGS, locked: m3, unlocked: m3, planner: { locked: 'p/plan', unlocked: 'p/plan' } };
   type Step = string | { name: string; args: Record<string, unknown> };
-  async function play(text: string, steps: Step[], history: ChatTurnMessage[] = []) {
+  async function play(text: string, steps: Step[], history: ChatTurnMessage[] = [], found = [1, 2, 3]) {
     const told: string[] = [];
     const offered = new Set<string>();
     let meshAsked = 0;
@@ -74,7 +74,7 @@ describe('R207: a whole turn with a model that does it wrong', () => {
       mesh3d: { available: async () => (meshAsked++, true) },
       pictureCheck: {
         ready: () => true,
-        references: async () => [1, 2, 3].map((i) => `chats/c207/reference-${i}.png`),
+        references: async () => found.map((i) => `chats/c207/reference-${i}.png`),
         check: async (_o: string, b: { pictures: string[] }) => ({ results: b.pictures.map(() => ({ tags: { horns: 0.9 } })), timing: { device: 'cuda', loadS: 1, perPictureS: [1], unloadS: 0 } }),
       },
     } as unknown as ChatAgentDeps;
@@ -102,6 +102,17 @@ describe('R207: a whole turn with a model that does it wrong', () => {
     expect(r.evs.filter((e) => e.type === 'references')).toHaveLength(1);
     expect(r.evs.some((e) => e.type === 'model3d')).toBe(false);
     expect(askOf(r.evs)?.buttons).toEqual(PICK_BUTTONS);
+  });
+
+  it('R319: a named character gets its pictures before the first build, also when the AI did not look for them; none found is said', async () => {
+    const want = 'Make a 3D model of Grumbor in Blender';
+    const r = await play(want, [BUILD, 'Done.']);
+    const types = r.evs.map((e) => e.type);
+    expect(types.filter((t) => t === 'references')).toHaveLength(1);
+    expect(types.includes('model3d') && types.indexOf('model3d') < types.indexOf('references')).toBe(false);
+    const none = await play(want, [BUILD, 'Done.'], [], []);
+    expect(none.told).toContain('No reference picture of Grumbor was found: this is built from memory');
+    expect((await play('Make a 3D model of a phone stand for Anna in Blender', [BUILD, 'Done.'])).evs.some((e) => e.type === 'references')).toBe(false);
   });
 
   it('after the pick it may build', async () => {

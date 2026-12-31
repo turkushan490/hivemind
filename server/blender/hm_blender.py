@@ -1311,8 +1311,13 @@ def recall(xs):
             co = [v.co for v in x.data.vertices]
             tips = [f(co, key=lambda c: c[i]).copy() for i in range(3) for f in (min, max)] if co else []
             name = base_name(x)
-            out.append({'name': name, 'quiet': bool(x.get('hm_quiet')), 'eye': bool(re.search(EYE_NAMES, name.lower())), 'size': (hi - lo).length, 'gap': gap, 'pts': pts, 'tips': tips})
+            out.append({'name': name, 'quiet': bool(x.get('hm_quiet')), 'eye': bool(re.search(EYE_NAMES, name.lower())), 'size': (hi - lo).length, 'gap': gap, 'pts': pts, 'tips': tips, 'color': hex_of(x)})
     return out
+
+
+def hex_of(o):
+    m = o.data.materials[0] if o.data.materials else None
+    return '#%02x%02x%02x' % tuple(round(255 * max(0, min(1, c)) ** (1 / 2.2)) for c in m.diffuse_color[:3]) if m else None
 
 
 def memorize(o, recs):
@@ -1547,7 +1552,9 @@ def inspect(objs):
     if not OPTS.get('figure_script'):
         return []
     trees = [tree_of(o) for o in objs]
-    recs = [q for o in objs for q in MEMO.get(o.get('hm_memo')) or [] if q['pts']][:160]
+    # A limb cut off for a joint remembers the whole figure too: the same part counts once.
+    once = lambda q: (q['name'], *(round(v, 1) for v in q['pts'][0][0]))
+    recs = list({once(q): q for o in objs for q in MEMO.get(o.get('hm_memo')) or [] if q['pts']}.values())[:160]
     if not recs:
         return []
     lo, hi = all_bounds(objs)
@@ -1564,7 +1571,7 @@ def inspect(objs):
             far[[i for i, k in enumerate(owner) if recs[k] is but]] = 1e18
         return recs[owner[int(far.argmin())]]
     free = lambda p, d: all(t.ray_cast(p, d)[0] is None for t in trees)
-    shown, where = {}, {}
+    shown, where, made = {}, {}, {}
     for q in recs:
         for p in q.get('tips') or [p for p, _ in q['pts']]:
             a, b = where.setdefault(q['name'], (list(p), list(p)))
@@ -1580,6 +1587,9 @@ def inspect(objs):
         many = len(q['pts'])
         was = shown.get(q['name'], (0, 0))
         shown[q['name']] = (max(was[0], seen / many), max(was[1], front / many))
+        m = made.setdefault(q['name'], {'n': 0, 'long': 0, 'color': q.get('color')})
+        m['n'] += seen / many >= 0.12
+        m['long'] = max(m['long'], round(q['size'], 1))
         if q['quiet'] or q['eye'] or seen / many >= 0.12 or q['size'] > whole * 0.35 or re.search(SUPPORT_NAMES, q['name'].lower()) or re.search(BODY_NAMES, q['name'].lower()) or re.search(PAINTED, q['name'].lower()):
             continue
         some = [p for p, _ in q['pts'][::7]]
@@ -1598,7 +1608,7 @@ def inspect(objs):
                 worst = (share, up, near(at)['name'])
     if worst:
         fault('eyes', 'eyes', f'seen from the front {worst[2]} covers {worst[0]:.0%} of the eyes: lift {worst[2]} {worst[1]:.1f} mm, or make it smaller')
-    return [{'name': k, 'any': round(a, 2), 'front': round(f, 2), 'min': [round(v, 2) for v in where[k][0]], 'max': [round(v, 2) for v in where[k][1]]} for k, (a, f) in shown.items()]
+    return [{'name': k, 'any': round(a, 2), 'front': round(f, 2), 'min': [round(v, 2) for v in where[k][0]], 'max': [round(v, 2) for v in where[k][1]], **made[k]} for k, (a, f) in shown.items()]
 
 
 def tidy(o):
@@ -1788,12 +1798,47 @@ def blend(name, *parts, soft=None, detail=1.0):
     me.shade_smooth()
     me.set_sharp_from_angle(angle=math.radians(50))
     me.update()
+    used = {x.name for x in xs + small}
     for x in xs + small:
         drop(x)
     o.name = str(name).replace(' ', '_')[:50]
     PARTS.append(o.name)
     remember_grip(o, grip)
+    exact_height(o, used)
     return o
+
+
+def height_step(low, high, asked):
+    """How much to scale and to lift (after the scaling) so that it stands on z = 0 and is as high as asked."""
+    k = asked / max(1e-6, high - low)
+    # Something made on purpose far under the ground stays there.
+    return k, -low * k if abs(low) < asked * 0.05 else 0.0
+
+
+def exact_height(o, used):
+    """R319: melting parts together takes the tips off and horns stand above the head: the finished skin of a creature() gets
+    the asked height from the ground to its highest point (as the size check measures it), before a joint is cut into it."""
+    who = [k for k, names in BODIES.items() if k in FIGS and used & set(names)]
+    if len(who) != 1 or MOVES:
+        return
+    fig = FIGS[who[0]]
+    lo, hi = bounds(o)
+    k, up = height_step(lo.z, hi.z, (OPTS.get('fit') or {}).get('height') or fig['height'])
+    if abs(k - 1) < 1e-4 and abs(up) < 0.01:
+        return
+    m = Matrix.Translation((0, 0, up)) @ Matrix.Scale(k, 4)
+    place(o, m)
+    TREES.clear()
+    # What hats, capes, eyes and joints read about this figure goes along.
+    at = lambda v: m @ Vector(v)
+    JOINTS[who[0]] = [(n, parent, at(a), at(b), t * k) for n, parent, a, b, t in JOINTS[who[0]]]
+    hc, hw, hd, r = SKULLS[who[0]]
+    SKULLS[who[0]] = (at(hc), hw * k, hd * k, r * k)
+    hc, hw, hd = fig['head']
+    fig.update(height=fig['height'] * k, head=(at(hc), hw * k, hd * k), top=fig['top'] * k + up, shoulder_out=fig['shoulder_out'] * k,
+               torso=[(z * k + up, *(v * k for v in rest)) for z, *rest in fig['torso']])
+    if 'tail_tip' in vars(fig['body']):
+        fig['body'].tail_tip = P(at(fig['body'].tail_tip))
 
 
 def color(part, c, roughness=0.55, metallic=0.0):
@@ -3375,6 +3420,7 @@ def creature(name='body', *args, **given):
     OPTS['figure'] = True  # its own eyes are not "made by the script"
     body = creature_body(name, *args, **{k: v for k, v in use.items() if v is not None})
     OPTS['figure'] = False
+    FIGS[str(name)]['body'] = body
     BODIES[str(name)] = [n for n in bpy.data.objects.keys() if n not in before]
     return body
 
@@ -4947,6 +4993,7 @@ def main():
             bpy.data.objects.remove(o)
         OPTS['earlier'] = os.path.join(here, job['earlier']) if job.get('earlier') else None
         OPTS['earlierHeight'] = job.get('earlierHeight')
+        OPTS['fit'] = job.get('fit')
         OPTS['files'] = {str(k): os.path.join(here, str(v)) for k, v in (job.get('files') or {}).items()}
         src = job['script']
         try:

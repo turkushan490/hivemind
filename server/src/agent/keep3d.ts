@@ -19,7 +19,7 @@ export const untilGood = (text: string) => UNTIL.test(text);
 export const keeps3d = (text: string, goesOn: boolean, earlier: readonly string[]) => untilGood(text) || (goesOn && earlier.slice(-3).some(untilGood));
 
 /** The line "Still off on X version 3 (found by the check): …" is written by code; the AI copied it instead of building. */
-const LEFT = /(?:^|\n)[ \t]*\*\*(?:Still off on|Nog niet goed aan) [^\n]*\n(?:[ \t]*[-*•][^\n]*(?:\n|$))*/g;
+const LEFT = /(?:^|\n)[ \t]*\*\*(?:Still off on|Nog niet goed aan|Checklist of|Lijst van) [^\n]*\n(?:[ \t]*[-*•][^\n]*(?:\n|$))*/g;
 export const withoutLeft = (text: string) => text.replace(LEFT, '\n').replace(/\n{3,}/g, '\n\n').trim();
 
 export function nextRound3d(o: { name: string; version: number; round: number; script: string; faults: readonly string[]; tries: readonly Round3d[]; why?: string; /** R301: false: nobody said "until it is right", it goes on because it gets better. */ asked?: boolean }): string {

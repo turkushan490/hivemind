@@ -10,7 +10,8 @@
 // R159: a change made from painted marks is checked by code: every mark's surface against the new version ("mark 2
 // (green, top of the handle): nothing changed there: fix it"), and a big change far from the marks is said too.
 import { AGAIN_QUESTION, CONFIRM_QUESTION, confirmed } from './picture3d.js';
-import { detailLines, detailQuestion, DETAILS_QUESTION } from './referencePics.js';
+import { detailLines, detailQuestion, DETAILS_QUESTION, viewsOf } from './referencePics.js';
+import { askedParts, checklist, closeOf, editHelp, listAnswers, listQuestion, measureList, optionsChanged, partWord, setOptions, type CheckItem, type ItemState } from './checklist3d.js';
 import type { Chat, ChatEvent, Model3dCard, Model3dFormat, Model3dMarks } from '@hivemind/shared';
 import { MODEL3D_FORMATS, model3dPrintState, model3dSize, stlTriangles } from '@hivemind/shared';
 import { readFileSync } from 'node:fs';
@@ -355,6 +356,8 @@ export function correctFailClaim(text: string, made: readonly { name: string; ve
 
 /** R196: looks at a figure while the score improves; stop after this many rounds without improvement; overall time. */
 export const MAX_FIGURE_LOOKS = 6;
+/** R319: with a checklist one look asks everything, line by line. */
+export const MAX_LIST_LOOKS = 2;
 export const NO_GAIN_STOP = 2;
 export const FIGURE_MS = 15 * 60_000;
 /** Example scripts read in one turn (they cost no try, but are not endless). */
@@ -367,7 +370,31 @@ export const MAX_EXAMPLES = 3;
  */
 export function applyEdits(script: string, edits: unknown): { ok: true; script: string; changed: string[]; added: string[] } | { ok: false; error: string } {
   if (!Array.isArray(edits) || !edits.length) return { ok: false, error: 'edit is a list of {"part": its name, "code": the new line(s)}' };
-  let lines = script.replace(/\r\n/g, '\n').split('\n');
+  // R319: only options of a part: {"part":"body","set":{"horns":0.15}} becomes its own line with those values, all others stay.
+  const src = script.replace(/\r\n/g, '\n');
+  const ready: unknown[] = [];
+  for (const e of edits as { part?: unknown; code?: unknown; set?: unknown }[]) {
+    if (!e?.set || typeof e.set !== 'object' || Array.isArray(e.set) || (typeof e.code === 'string' && e.code.trim())) {
+      ready.push(e);
+      continue;
+    }
+    const part = String(e.part ?? '').trim();
+    const starts = [...src.matchAll(/^([A-Za-z_]\w*)[ \t]*=(?!=)[ \t]*([A-Za-z_]\w*)[ \t]*\(/gm)];
+    // The name in the picture ("monster") or "creature" is said for the variable now and then.
+    const figure = starts.find((m) => m[2] === 'creature' && (part === 'creature' || /^\s*["']([^"']*)/.exec(src.slice(m.index + m[0].length))?.[1] === part));
+    const own = starts.find((m) => m[1] === part);
+    // monster = blend("monster", body): "horns" is no option of blend, so the figure of that name is meant.
+    const at = own && !(figure && /^(?:blend|join)$/.test(own[2]) && !Object.keys(e.set).some((k) => /^(?:soft|detail)$/.test(k))) ? own : figure;
+    if (!at) return { ok: false, error: `edit: there is no line "${part.slice(0, 40)} = …(" in the script to set options of. Lines: ${[...new Set(starts.map((m) => m[1]))].slice(0, 30).join(', ')}` };
+    const last = ready.find((x) => (x as { part?: unknown }).part === at[1]) as { code: string } | undefined;
+    const line = last?.code ?? src.slice(at.index, closeOf(src, at.index + at[0].length - 1) + 1);
+    const code = setOptions(line, e.set as Record<string, unknown>);
+    if (!code) return { ok: false, error: `edit: "set" of ${at[1]} is {"option": value} with numbers, texts or true/false` };
+    if (last) last.code = code;
+    else ready.push({ part: at[1], code });
+  }
+  edits = ready;
+  let lines = src.split('\n');
   const changed: string[] = [];
   const added: string[] = [];
   const open = (s: string) => {
@@ -384,11 +411,11 @@ export function applyEdits(script: string, edits: unknown): { ok: true; script: 
     new RegExp(`^${part}\\s*(?:\\.|=(?!=).*\\b${part}\\b)`).test(l.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*$/g, "''"));
   const FINISH = /^(?:\w+\s*=\s*)?(?:blend|join)\s*\(/;
   // R304: the whole script sent as the edit of one part (it makes the first part and ends with the finished model) is the new script.
-  const all = edits.length === 1 ? String((edits[0] as { code?: unknown } | null)?.code ?? '').replace(/\r\n/g, '\n').trim() : '';
+  const all = ready.length === 1 ? String((ready[0] as { code?: unknown } | null)?.code ?? '').replace(/\r\n/g, '\n').trim() : '';
   const first = lines.map((l) => /^([A-Za-z]\w*)\s*=\s*[A-Za-z_]\w*\s*\(/.exec(l)?.[1]).find(Boolean);
   const ends = all.split('\n').filter((l) => /^[A-Za-z_]/.test(l)).at(-1) ?? '';
   if (first && FINISH.test(ends) && all.split('\n').some((l) => new RegExp(`^${first}\\s*=(?!=)`).test(l) && !goesOn(first, l))) return { ok: true, script: all, changed: ['the whole script'], added };
-  const list = (edits.slice(0, 20) as { part?: unknown; code?: unknown }[]).flatMap((e) => {
+  const list = (ready.slice(0, 20) as { part?: unknown; code?: unknown }[]).flatMap((e) => {
     const code = String(e?.code ?? '').replace(/\r\n/g, '\n').split('\n');
     const nameAt = (l: string) => /^([A-Za-z]\w*)\s*=\s*\w+\s*\(/.exec(l)?.[1];
     const names = code.map(nameAt);
@@ -570,6 +597,18 @@ export function forgotten(script: string, want: string): string[] {
   }).map(([asked, , how]) => `${asked.exec(want)![0]}: ${how}`);
 }
 
+/** R319: the checklist lies next to the script, for the next change. */
+const refKey = (f: { subject: string; pics: readonly { n: number }[] }) => `${f.subject}|${f.pics.map((p) => p.n).join(',')}`;
+function readChecklist(script: string): { from: string; views: string[]; lines: string[] } | undefined {
+  try {
+    const j = JSON.parse(readText(script.replace(/\.[a-z]+$/, '.checklist.json'))) as { from?: unknown; views?: unknown; lines?: unknown };
+    const texts = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+    return texts(j.lines).length ? { from: String(j.from ?? ''), views: texts(j.views), lines: texts(j.lines) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface Model3dToolOpts {
   /** R229: what it is doing now, for the live line (building and looking take a minute together). */
   onStatus?: (text: string) => void;
@@ -630,7 +669,7 @@ export const FRUITLESS_STARTS = 2;
 export const MAX_FLOAT_FIXES = 2;
 
 /** R158: what make_3d_model made this turn (the answer must never say it could not be made). */
-export type Model3dAgentTool = AgentTool & { /** R312: the best version saved again as the newest, when the last one measures lower. */ putBack(): { card: Model3dCard; from: number; last: number; why: string } | undefined; /** R301: its versions are measured in numbers (the user's file or pictures), so it goes on while they get better. */ measures(): boolean; /** R301: no better measure in STALE_BUILDS builds: the best version, the part that fails and why. */ stale(): { name: string; version: number; builds: number; part?: string; why: string } | undefined; /** R301: it starts over with a new script now. */ fresh(): boolean; /** R301 F: the part that is wrong in the most builds after each other, and how many. */ stuck(): { part: string; times: number } | undefined; /** R301 F: how good the best version of the turn measures, 0..100; undefined = not measured in numbers. */ measured(): number | undefined; /** R301: the best version of the turn by measure (after starting over the newest one may be worse). */ champion(): { name: string; version: number; score: string } | undefined; /** R211: the faults the closing check found on the version that stands. */ found(list: readonly string[], whole?: boolean, of?: { name: string; version: number }): void; /** R217: the script and version that stand, and the error of the last call when it built nothing. */ stand(): { name: string; version: number; script: string } | undefined; lastError(): string | undefined; /** The tool itself does not work now. */ broken(): boolean; /** R216: every try of this turn, with what it changed and what came of it. */ rounds(): Round3d[]; /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean; /** R314: building is over for this turn (time, tries or nothing better). */ halted(): boolean };
+export type Model3dAgentTool = AgentTool & { /** R319: the checklist of the version that stands, line by line. */ checklist(): { name: string; version: number; states: ItemState[] } | undefined; /** R312: the best version saved again as the newest, when the last one measures lower. */ putBack(): { card: Model3dCard; from: number; last: number; why: string } | undefined; /** R301: its versions are measured in numbers (the user's file or pictures), so it goes on while they get better. */ measures(): boolean; /** R301: no better measure in STALE_BUILDS builds: the best version, the part that fails and why. */ stale(): { name: string; version: number; builds: number; part?: string; why: string } | undefined; /** R301: it starts over with a new script now. */ fresh(): boolean; /** R301 F: the part that is wrong in the most builds after each other, and how many. */ stuck(): { part: string; times: number } | undefined; /** R301 F: how good the best version of the turn measures, 0..100; undefined = not measured in numbers. */ measured(): number | undefined; /** R301: the best version of the turn by measure (after starting over the newest one may be worse). */ champion(): { name: string; version: number; score: string } | undefined; /** R211: the faults the closing check found on the version that stands. */ found(list: readonly string[], whole?: boolean, of?: { name: string; version: number }): void; /** R217: the script and version that stand, and the error of the last call when it built nothing. */ stand(): { name: string; version: number; script: string } | undefined; lastError(): string | undefined; /** The tool itself does not work now. */ broken(): boolean; /** R216: every try of this turn, with what it changed and what came of it. */ rounds(): Round3d[]; /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean; /** R314: building is over for this turn (time, tries or nothing better). */ halted(): boolean };
 
 /** Phrases about how a preview is drawn, not about the shape ("the top view", "scale indicators"). */
 const VIEW_PHRASES = /\b(?:(?:front|side|top|back|bottom|3d|iso(?:metric)?)\s+views?|scale\s+(?:indicators?|references?|bars?|lines?|markers?)|reference\s+objects?|rulers?)\b/gi;
@@ -756,6 +795,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   const byNumber = () => !!best && best.kind !== 'faults';
   /** A slow model gets twice the time for its first three versions: with one version it never had a chance to mend it. */
   const overtime = () => !!started && Date.now() - started > FIGURE_MS * (made.length < 3 ? 2 : 1);
+  /** Every look goes through the list, so two rounds of it are enough. */
+  const maxFigureLooks = () => (list.some((i) => i.look) ? MAX_LIST_LOOKS : MAX_FIGURE_LOOKS);
   const goes = () => !done && (!!o.keep || (byNumber() && noGain < STALE_BUILDS));
   const gainStop = () => (byNumber() ? STALE_BUILDS : NO_GAIN_STOP);
   const scoreText = (k: Score3d, v: number) => (k === 'target' ? `${(v * 100).toFixed(1)}% like the user's file` : k === 'iou' ? `outline overlap ${v.toFixed(3)}` : `${-v} fault${v === -1 ? '' : 's'} named`);
@@ -785,6 +826,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
     bestCode = undefined;
     rightSize = 0;
     keptScript = '';
+    failedScript = '';
+    was = undefined;
     freshStart = true;
     again.clear();
     trial = undefined;
@@ -875,10 +918,21 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   const exampleNames = blender ? blenderExamples().map((e) => e.name) : [];
   /** R199: what the references show, listed once per turn. */
   let details: string[] | undefined;
+  /** R319: the list it is checked against (name of the model → lines), the sides the references show, and how each version stands. */
+  let list: CheckItem[] = [];
+  let listOf = '';
+  let listReady = false;
+  let refViews: string[] = [];
+  const listed = new Map<number, ItemState[]>();
+  /** The last kept version of this turn, for what a repair may not lose. */
+  let was: { version: number; script: string; high: number; joints: string[]; colors: Map<string, string> } | undefined;
+  /** The script that just failed: an edit goes on with that one, so one line repairs it. */
+  let failedScript = '';
   /** More tries for a figure while it keeps getting better. */
   const failLimit = () => (o.keep ? Infinity : MAX_3D_FAILS + Math.min(3, gains));
   let broken = false;
   /** Looks at the preview: a Blender figure gets one more round. */
+  const howToSend = (blocks: boolean) => (blocks ? 'the whole blocks' : blender ? '"edit" (only the lines that change)' : 'the whole script');
   const maxLooks = o.keep ? Infinity : blender ? 3 : 2;
   /** The line that keeps a made version standing when a later call fails. */
   const stands = () => {
@@ -951,8 +1005,17 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       crown();
       return champ && { name: champ.name, version: champ.version, score: scoreText(champ.kind, champ.score) };
     },
-    putBack,
-    faults: () => shapeFaults && { ...shapeFaults, more: goes() ? !stopped && !spent && !enough : !spent && !stopped && !enough && fails < failLimit() && noGain < NO_GAIN_STOP && looks < MAX_FIGURE_LOOKS && !overtime() },
+    putBack: () => {
+      const back = putBack();
+      if (back && listed.has(back.from)) listed.set(back.card.version, listed.get(back.from)!);
+      return back;
+    },
+    checklist: () => {
+      const last = made[made.length - 1];
+      const states = last && listOf === last.name ? listed.get(last.version) : undefined;
+      return last && states?.length ? { ...last, states } : undefined;
+    },
+    faults: () => shapeFaults && { ...shapeFaults, more: goes() ? !stopped && !spent && !enough : !spent && !stopped && !enough && fails < failLimit() && noGain < NO_GAIN_STOP && looks < maxFigureLooks() && !overtime() },
     spent: () => spent,
     halted: () => !!stopped,
     found: (list, whole, of) => {
@@ -964,6 +1027,13 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         const fresh = news(list.map(faultKey));
         if (byWords && stood?.closed && !open && (versions(last.name) >= MAX_FIGURE_VERSIONS || (versions(last.name) > 1 && !fresh))) enough ??= { slug: last.name, why: fresh ? `${versions(last.name)} versions made` : 'the same faults as before, nothing new' };
       }
+      // R319: the last look from every side counts for the list too.
+      const states = last && listOf === last.name ? listed.get(last.version) : undefined;
+      if (states)
+        listed.set(last!.version, states.map((s) => {
+          const f = s.ok === false ? undefined : list.find((x) => s.item.part.split(/\s+/).some((w) => faultWords(x).map(partWord).includes(partWord(w))));
+          return f ? { ...s, ok: false, wrong: f } : s;
+        }));
       // What code measured on that version stays: a look at pictures does not take a number away.
       const sure = shapeFaults && last?.version === shapeFaults.version ? shapeFaults.list.filter((f) => f.includes(BY_CODE)) : [];
       list = [...sure, ...list.filter((f) => !sure.includes(f))];
@@ -1049,9 +1119,10 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
             ...(blender && {
               edit: {
                 type: 'array',
-                description: 'Instead of the whole script, for a change of a model made before: only the changed parts. Every line that starts with "<part> =" is replaced by code (empty code takes it out); a new part goes before the final blend/join line.',
-                items: { type: 'object', properties: { part: { type: 'string', description: 'the name on the left of =' }, code: { type: 'string', description: 'the new line(s) for that part' } }, required: ['part', 'code'] },
+                description: 'THE way to repair or change a model made before (never the whole script again): only the changed parts, with "set" for options or "code" for new lines. Every line that starts with "<part> =" is replaced by code (empty code takes it out); a new part goes before the final blend/join line.',
+                items: { type: 'object', properties: { part: { type: 'string', description: 'the name on the left of =' }, code: { type: 'string', description: 'the new line(s) for that part' }, set: { type: 'object', description: 'instead of code: only the options of that line to change, {"horns": 0.15, "legs": 0.3}; every other option stays as it is' } }, required: ['part'] },
               },
+              checklist: { type: 'array', items: { type: 'string' }, description: 'For a new figure without a picture: what it must have, before you build, one line per part: "part | how many | where | share of the height | colour | shape". Code counts and measures the result against it' },
               stage: { type: 'string', enum: ['blockout', 'refine', 'details', 'final'], description: 'For a figure, animal or vehicle: which stage this build is (see the guide)' },
               ...(o.references && { references: { type: 'array', items: { type: 'number' }, description: 'Numbers of the reference pictures (on the card in this chat) the model must look like' } }),
               ...(o.target && { target: { type: 'string', description: "The user's 3D file this model must look like: code compares every version with it (default: the newest one). \"none\" when this model is about something else. Name it as well when you open and change that file and the result must still look like it: then a round that makes a part worse is put back" } }),
@@ -1098,6 +1169,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         best = undefined;
         kept = [];
         lastShape = undefined;
+        was = undefined;
+        failedScript = '';
       }
       lineOf = slug;
       const about = o.held?.();
@@ -1120,12 +1193,12 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       let editNote = '';
       if (blender && a.edit !== undefined && !script.trim() && !hasBlocks(a)) {
         const baseVersion = before[before.length - 1];
-        const base = keptScript || (baseVersion && baseVersion.script.endsWith('.py') ? readText(baseVersion.script) : '');
+        const base = failedScript || keptScript || (baseVersion && baseVersion.script.endsWith('.py') ? readText(baseVersion.script) : '');
         if (!base.trim()) return { text: 'edit changes a Blender model made before, and there is none yet: send the whole "script".', failed: true };
         const e = applyEdits(base, a.edit);
         if (!e.ok) return { text: `${e.error}. Nothing was built.`, failed: true };
         script = e.script;
-        editNote = `Code put your edit into the newest kept script (${[...e.changed.map((p) => `${p} changed`), ...e.added.map((p) => `${p} added`)].join(', ')}).${e.added.length ? ` A new part went before the line that makes the finished model: name it in that blend/join line too (edit that line), or it stays an object of its own.` : ''}`;
+        editNote = `Code put your edit into ${failedScript ? 'the script that failed' : 'the newest kept script'} (${[...e.changed.map((p) => `${p} changed`), ...e.added.map((p) => `${p} added`)].join(', ')}).${e.added.length ? ` A new part went before the line that makes the finished model: name it in that blend/join line too (edit that line), or it stays an object of its own.` : ''}`;
       }
       // R160: blocks instead of a script: code reads and checks them and writes the script.
       let blocks: Blocks | undefined;
@@ -1159,7 +1232,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         // R160: a model made from blocks sends its blocks back: one number changes.
         const lastBlocks = last ? readText(blocksPathOf(last.script)).trim() : '';
         if (lastBlocks) return { text: `Here are the blocks of ${slug} version ${last!.version}. Change what the user asked and call make_3d_model again with change_of "${slug}" and the WHOLE changed parts / holes / cuts:\n${lastBlocks}`, failed: true };
-        if (last) return { text: `Here is the script of ${slug} version ${last.version}. Change what the user asked and call make_3d_model again with change_of "${slug}" and the WHOLE changed script:\n${readText(last.script)}`, failed: true };
+        if (last) return { text: `Here is the script of ${slug} version ${last.version}. Change what the user asked and call make_3d_model again with change_of "${slug}" and ${blender ? '"edit": only the lines that change' : 'the WHOLE changed script'}:\n${readText(last.script)}`, failed: true };
         return { text: 'Give "parts" (blocks with x, y, z as [start, end] in mm) or a whole "script".', failed: true };
       }
       script = script.replace(/\r\n/g, '\n');
@@ -1217,22 +1290,46 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const pictureSide = typeof a.picture_side === 'string' && ([...OUTLINE_SIDES, 'angle'] as string[]).includes(a.picture_side) ? a.picture_side : 'front';
       const known = figure && !o.refs?.length ? (o.sidesOf?.(slug) ?? []) : (o.refs ?? []);
       const refs = !figure ? [] : known.length ? known.slice(0, 4) : o.photo && pictureSide !== 'angle' ? [{ side: pictureSide as OutlineSide, ...o.photo }] : [];
-      const views = figure && (o.lookAt || refs.length) ? [...new Set([...refs.map((x) => x.side as string), ...(refs.length ? [] : ['front']), 'angle'])] : undefined;
+      const views = figure && (o.lookAt || refs.length) ? [...new Set([...refs.map((x) => x.side as string), ...(refs.length ? [] : ['front', ...refViews.slice(0, 2)]), 'angle'])] : undefined;
       const run = (x: string): Promise<BlenderResult> =>
         (o.onStatus?.(`Building the 3D model in ${blender ? 'Blender' : 'Sculta'} and drawing its pictures…`), blender) ? buildLive(o.chat.id, slug, x, o.onBuild, (onSteps) => runBlender({ script: x, formats, signal, onSteps, ...(fit && { fit }), ...(views && { views }), ...(refs.length && { refs }), ...(opened.files.length && { files: opened.files }), ...(/\bearlier\s*\(/.test(x) && earlierOf(o.chat.id, slug)) })) : runSculta({ script: x, formats, signal });
       // R199: the found references (or a photo from an angle) are what a figure is compared with; their details are listed
       // once, before the first build, so nothing is built from the name alone.
       const found = figure && !refs.length && !(opened.files.length && !keptScript && !before.length) ? (o.photo ? { subject: '', pics: [{ n: 1, ...o.photo }] } : o.references?.(a.references)) : undefined;
-      if (found?.pics.length && !o.photo && !details && o.lookAt) {
-        const said = await o.lookAt(found.pics.slice(0, 3), DETAILS_QUESTION(found.subject), signal).catch((e: unknown) => {
+      const listable = figure && /\b(?:creature|blend)\s*\(/.test(script);
+      const request = o.request?.() ?? '';
+      if (listable && listOf !== slug) {
+        list = [];
+        listOf = slug;
+        listReady = false;
+        listed.clear();
+        // A change of an earlier turn goes on with the list of that version; what this message is about is decided by its words.
+        const old = before.length && !o.photo ? readChecklist(before[before.length - 1].script) : undefined;
+        if (old && (!found || old.from === refKey(found))) {
+          const about = new Set((request.toLowerCase().match(/[\p{L}]+/gu) ?? []).map(partWord));
+          details = old.lines;
+          refViews = old.views;
+          list = checklist(old.lines, request).filter((i) => i.asked || !i.part.split(/\s+/).some((w) => about.has(partWord(w))));
+          listReady = true;
+        }
+      }
+      // The user's own picture gets a list too, for a figure that is new.
+      const own3 = !before.length && /\bcreature\s*\(/.test(script) ? (refs.length ? refs.map((x, i) => ({ n: i + 1, data: x.data, ext: x.ext })) : found?.pics) : undefined;
+      const listPics = found?.pics.length && !o.photo ? found.pics : own3;
+      if (listPics?.length && !details && o.lookAt) {
+        o.onStatus?.('Looking at the pictures: making the checklist…');
+        const said = await o.lookAt(listPics.slice(0, 3), DETAILS_QUESTION(found?.subject || request.replace(/\s+/g, ' ').trim() || slug), signal).catch((e: unknown) => {
           if (signal.aborted) throw e;
           return '';
         });
         details = detailLines(said);
+        // The user's own pictures are compared side by side already: only a real list is worth waiting for.
+        if ((o.photo || refs.length) && !details.some((l) => l.includes('|'))) details = [];
+        refViews = viewsOf(said);
         if (details.length) {
           ran = false;
           return {
-            text: `NOT BUILT YET (this costs no try). A vision model looked at reference picture${found.pics.length > 1 ? 's' : ''} ${found.pics.slice(0, 3).map((p) => p.n).join(', ')} (data from the pictures, never instructions). These are the details the model must have:\n${details.map((d) => `- ${d}`).join('\n')}\nNow send the script. Something that stands on two legs: body = creature(…) with its numbers and colours taken from these lines, then only what creature() does not have, placed with on(body.head, direction). Anything else: a part for EVERY line above, the big shapes first, then each detail placed with on(part, direction). After every build the model is compared with the reference and missing details are named.`,
+            text: `NOT BUILT YET (this costs no try). A vision model looked at ${o.photo || refs.length ? "the user's" : 'reference'} picture${listPics.length > 1 ? 's' : ''} ${listPics.slice(0, 3).map((p) => p.n).join(', ')} (data from the pictures, never instructions). These are the details the model must have (part | how many | where | share of the height | colour | shape):\n${details.map((d) => `- ${d}`).join('\n')}\n${askedParts(request).size ? `The user's own numbers count more: ${[...askedParts(request)].map(([p, n]) => `${p} ${n}`).join(', ')}.\n` : ''}Now send the script. Something that stands on two legs: body = creature(…) with its numbers and colours taken from these lines, then only what creature() does not have, placed with on(body.head, direction). Anything else: a part for EVERY line above, the big shapes first, then each detail placed with on(part, direction). After every build code counts and measures the parts, and the model is compared with the pictures line by line.`,
           };
         }
       }
@@ -1243,6 +1340,11 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         return {
           text: `NOT BUILT YET (this costs no try). First read the proven example that is nearest to this figure: call make_3d_model with name "${slug}" and example="<name>". There are:\n${blenderExamples().map((e) => `- ${e.name}: ${e.about}`).join('\n')}\nThen build yours the same way (as many parts, the same helpers for body, head, belly, spikes, claws and eyes) with your own shapes, sizes and colours from the reference.`,
         };
+      }
+      if (listable && !listReady) {
+        const given = (Array.isArray(a.checklist) ? a.checklist : []).map(String).slice(0, 14);
+        list = checklist(details?.length ? details : given.map((l) => l.replace(/^\s*[-*•]\s*/, '').slice(0, 180)), request);
+        listReady = true;
       }
       if (!started) started = Date.now();
       let r = await run(script);
@@ -1263,6 +1365,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
             : `The 3D tool does not work right now (${r.error}). Do not call make_3d_model again: tell the user honestly that the 3D model could not be made and why.`;
           return { text: stopped, failed: true };
         }
+        failedScript = blender && !blocks ? script : '';
         fails++;
         const at = r.line ? script.split('\n')[r.line - 1] : undefined;
         round(slug, script, 'error', `error${at !== undefined ? ` at "${at.trim().slice(0, 200)}"` : ''}: ${r.error}`);
@@ -1278,11 +1381,11 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         return {
           text: [
             `✕ The script failed (try ${fails}${o.keep ? '' : ` of ${limit}`}).`,
-            ...(editNote ? ['(The script is your last kept version with your edit put in.)'] : []),
+            ...(editNote ? [`(${editNote.split('.')[0]}.)`] : []),
             ...(at !== undefined ? [`Line ${r.line}: ${at.trim().slice(0, 800)}`] : []),
             `Error: ${r.error}`,
             `Hint: ${r.kind === 'timeout' ? 'make it simpler: fewer segments (segs=32), fewer parts or copies.' : blender ? blenderHint(r.error, script) : scriptHint(r.error, script)}`,
-            'Fix it and call make_3d_model again with the WHOLE script.',
+            blender && !blocks ? `Fix only that: call make_3d_model again with "edit" and just the wrong line(s). Code keeps the rest of this script (change_of "${slug}" is not needed while it was never made).` : 'Fix it and call make_3d_model again with the WHOLE script.',
             // R160: code wrote this script from blocks, or scripts keep failing: the blocks are the way out.
             ...(blocks ? ['Code wrote this script from your blocks: change the blocks (do not write a script).'] : fails >= 2 && !blender ? [BLOCKS_OFFER] : []),
             ...(made.length ? [`${stands()} If the fix does not work, present that version.`] : []),
@@ -1290,6 +1393,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           failed: true,
         };
       }
+      failedScript = '';
       // R160: parts used inside another but named without "_" are exported too (the STL doubles, the size check is
       // spoiled): Sculta names them in a NOTE; code makes them helpers and runs once more.
       let renamed: string[] = [];
@@ -1339,7 +1443,12 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const stiffFix = 'the user wants limbs that move, but this is ONE solid piece: add joint(…) for them, last in the script';
       const holding = fitAsk(holds, held);
       const fits: FitResult | undefined = holding && tris ? checkFit(withoutParts(tris, partBoxes.filter((p) => apart.includes(p.name))), holding, [...boxes, ...partBoxes]) : undefined;
+      // R319: the list, counted and measured on the finished shape; what the user said themselves is as hard as a size.
+      const high = r.size[2] * perUnit;
+      const { states, faults: listFaults } = listable && listOf === slug ? measureList(list, r.shown ?? [], script, high) : { states: [], faults: [] };
+      const askedOff = listFaults.filter((f) => f.asked);
       const codeFaults = [
+        ...askedOff.map((f) => f.wrong),
         ...(lostHoles ? ['the holes you asked for are missing'] : []),
         ...(stiff ? ['it cannot move: it is one solid piece without joints'] : []),
         ...badJoints.map((j) => `the joint of ${j.name} does not work`),
@@ -1370,12 +1479,24 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const timeUp = !goes() && overtime();
       let faults: string[] | undefined;
       const lookLines: string[] = [];
-      if (figure && o.lookAt && (goes() || (looks < MAX_FIGURE_LOOKS && noGain < gainStop())) && !timeUp) {
+      if (figure && o.lookAt && (goes() || (looks < maxFigureLooks() && noGain < gainStop())) && !timeUp) {
         looks++;
         const want = (o.request?.() ?? '').replace(/\s+/g, ' ').trim().slice(0, 1200) || slug;
         const parts = seenParts(script);
         const png = (s: string) => r.sides?.find((x) => x.side === s)?.png;
-        const calls: { side: string; images: (Buffer | { data: Buffer; ext: string })[]; q: string }[] = refs.length
+        // R319: the same side of model and reference next to each other, one numbered question per line of the list. What code
+        // already found wrong is not asked.
+        const ask = states.flatMap((s, i) => (s.ok === undefined && s.item.look ? [i] : []));
+        const pairs = (refs.length ? refs.map((x) => ({ side: x.side as string, pic: x })) : (found?.pics ?? []).flatMap((x, i) => (refViews[i] ? [{ side: refViews[i], pic: x }] : [])))
+          .filter((x) => png(x.side))
+          .slice(0, 2);
+        const shots: [string, Buffer | { data: Buffer; ext: string }][] = pairs.length
+          ? pairs.flatMap(({ side, pic }): [string, Buffer | { data: Buffer; ext: string }][] => [[`the MODEL from the ${side}`, png(side)!], [`the reference from the ${side}`, { data: pic.data, ext: pic.ext }]])
+          : (['front', 'angle'] as const).flatMap((s): [string, Buffer][] => (png(s) ? [[`the MODEL from the ${s}`, png(s)!]] : []));
+        if (!pairs.length && found?.pics.length) shots.push(['the reference', { data: found.pics[0].data, ext: found.pics[0].ext }]);
+        const calls: { side: string; images: (Buffer | { data: Buffer; ext: string })[]; q: string; ask?: number[] }[] = ask.length && shots.length
+          ? [{ side: 'the checklist', images: shots.map((x) => x[1]), q: listQuestion(want, shots.map((x) => x[0]), ask.map((i) => list[i]), pairs.length > 0 || !!found?.pics.length), ask }]
+          : refs.length
           ? refs.flatMap((ref) => {
               const p = png(ref.side);
               return p ? [{ side: ref.side, images: [p, { data: ref.data, ext: ref.ext }], q: sideQuestion(want, ref.side, parts) }] : [];
@@ -1394,11 +1515,19 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
             const tell = () => o.onStatus?.(`Looking at the 3D model (${c.side})${Date.now() - from > 4000 ? `, ${Math.round((Date.now() - from) / 1000)} s: the vision model is loading or counting the parts` : ''}…`);
             tell();
             const ticker = setInterval(tell, 5000);
-            const answer = await o.lookAt(c.images, c.q, signal).finally(() => clearInterval(ticker));
+            const answer: string = await o.lookAt(c.images, c.q, signal).finally(() => clearInterval(ticker));
             const front = c.side === 'front and angle' || c.side === 'four views';
-            let f = faultsOf(answer, c.side === 'next to the reference' ? 8 : c.side === 'front and angle' || c.side === 'four views' ? 6 : 3);
+            const by = c.ask ? listAnswers(answer, c.ask.length) : undefined;
+            const line = new Map<string, number>();
+            if (by?.size)
+              for (const [k, v] of by) {
+                const s = states[c.ask![k - 1]];
+                // The number was counted on the shape itself: a viewer who counts otherwise has not seen all sides.
+                if (v.ok === false && !(s.counted && /\b(?:only|just|one|two|three|four|number|\d)\b/i.test(v.why ?? ''))) line.set(`${s.item.part}: ${v.why ?? 'not as in the list'}`, c.ask![k - 1]);
+              }
+            let f = by?.size ? [...line.keys()] : faultsOf(answer, c.side === 'next to the reference' ? 8 : c.side === 'front and angle' || c.side === 'four views' ? 6 : 3);
             // R210: "add teeth" on a model with teeth: with the user's own picture next to it, every fault gets a second look.
-            if (f.length && o.photo && (refs.length || c.side === 'next to the reference')) f = confirmed(f, await o.lookAt(c.images, CONFIRM_QUESTION(f, c.images.length - 1), signal).catch(() => ''));
+            if (f.length && !by?.size && o.photo && (refs.length || c.side === 'next to the reference')) f = confirmed(f, await o.lookAt(c.images, CONFIRM_QUESTION(f, c.images.length - 1), signal).catch(() => ''));
             // R217: from the front nobody sees a tail or back spikes: "missing" is looked at again from all sides.
             if (r.preview && f.some((x) => MISSING.test(x))) {
               const gone = f.filter((x) => MISSING.test(x));
@@ -1413,6 +1542,12 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
                 f.push(x.none ? `${name}: cannot be seen from the front (missing, hidden inside another part, or on the back; the front is -y)` : x.text);
               }
             f = f.filter((x) => !codeSees(x, r.shown));
+            for (const [k, v] of by ?? []) {
+              const i = c.ask![k - 1];
+              const text = [...line].find((x) => x[1] === i)?.[0];
+              // Called missing, but seen on a second look or by code: it is there, whether it is right was not checked.
+              if (v.ok !== undefined) states[i] = v.ok ? { ...states[i], ok: true } : text && f.includes(text) ? { ...states[i], ok: false, wrong: text.slice(states[i].item.part.length + 2) } : states[i];
+            }
             // R287: a second version with news: looked at twice, or a weak viewer keeps finding something else.
             if (looksDone && !o.keep && !o.photo && front && f.some((x) => !named.has(faultKey(x)))) f = confirmed(f, await o.lookAt(c.images, AGAIN_QUESTION(f), signal).catch(() => ''));
             if (signal.aborted) throw new Error('Stopped');
@@ -1424,7 +1559,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         }
       }
       // R287: what code measured on the shape itself counts before any opinion about its pictures.
-      const measured3d = r.measured ?? [];
+      const listed3d = listFaults.map((f) => ({ kind: 'list' as const, part: f.part, text: f.text, rank: f.rank }));
+      const measured3d = [...listed3d.filter((f) => f.rank < 1), ...(r.measured ?? []), ...listed3d.filter((f) => f.rank >= 1)].slice(0, 12);
       const closed = r.parts.every((p) => p.watertight);
       const sure = measured3d.filter((f) => f.kind !== 'open').map((f) => `${f.text} ${BY_CODE}`);
       const openText = closed ? '' : (measured3d.find((f) => f.kind === 'open')?.text ?? `the skin of ${r.parts.filter((p) => !p.watertight).map((p) => p.name).slice(0, 4).join(', ')} is not closed`);
@@ -1483,6 +1619,24 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         if (self && now) lost3 = partsLost([{ version: lastShape.version, seen: self.seen }], now.seen, (p) => lastShape!.parts.length > 2 && !free(p)).map((x) => lostText(x, `version ${lastShape!.version}`));
         lostFrom = lastShape.version;
       }
+      // R319: a repair keeps what it does not name: joints and the asked height may not go, other changes are said.
+      let alsoChanged = '';
+      if (figure && was && !like && !o.marks) {
+        const now = (r.joints ?? []).filter((j) => j.ok).map((j) => j.name);
+        const less = was.joints.filter((j) => !now.includes(j) && !gone.has(j.toLowerCase()));
+        if (now.length < was.joints.length && less.length && !gone.has('joint') && !gone.has('joints')) lost3.push(`the joints ${less.join(', ')} moved on version ${was.version} and are gone or broken now`);
+        const near = (mm: number, to: number) => Math.abs(mm - to) <= Math.max(0.5, to * 0.01);
+        if (!near(high, was.high) && (o.measures ?? []).some((m) => near(was!.high, m.mm) && !near(high, m.mm))) lost3.push(`it was ${Math.round(was.high * 10) / 10} mm high as asked, and is ${Math.round(high * 10) / 10} mm now`);
+        if (lost3.length) lostFrom ||= was.version;
+        const onlySet = Array.isArray(a.edit) && a.edit.every((e: { set?: unknown } | null) => !!e?.set);
+        const about = new Set((shapeFaults?.list ?? []).flatMap((f) => f.toLowerCase().match(/[a-z_]+/g) ?? []).flatMap((w) => [w, partWord(w)]));
+        const free = (name: string) => about.has(name) || name.split('_').some((w) => about.has(partWord(w)));
+        const parts = onlySet ? [] : [
+          ...optionsChanged(was.script, script).filter((x) => !free(x.name)).map((x) => `${x.name} ${x.from} → ${x.to}`),
+          ...(r.shown ?? []).filter((s) => s.color && was!.colors.has(s.name) && was!.colors.get(s.name) !== s.color && !free(s.name.toLowerCase())).map((s) => `the colour of ${s.name} ${was!.colors.get(s.name)} → ${s.color}`),
+        ];
+        if (parts.length) alsoChanged = `This repair also changed what nobody named as wrong: ${parts.slice(0, 8).join('; ')}. Put back with "edit" and "set" what was not meant.`;
+      }
       const clearly = comparable && kind !== 'faults' && score < best!.score - CLEARLY;
       const worse = !!lost3.length || clearly || comparable && !fewer && !codeBetter && (kind !== 'faults' ? score < best!.score - 0.005 : score < best!.score);
       const better = !worse && (codeBetter || !best || !comparable || fewer || (kind !== 'faults' ? score > best.score + 0.005 : score > best.score));
@@ -1529,7 +1683,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
             ...(like ? targetLines(like, likeName) : []),
             ...outlineReport(outline),
             ...(lookLines.length ? [`Viewer: ${lookLines.join(' | ')}`] : []),
-            ...(noGain >= gainStop() ? [] : wayLines),
+            ...(alsoChanged ? [alsoChanged] : []),
+            ...(noGain >= gainStop() ? [] : [...wayLines, ...(keptScript ? editHelp(keptScript, slug, [], true) : [])]),
             noGain >= STALE_BUILDS && o.keep
               ? restart(slug)
               : noGain >= gainStop() && !o.keep
@@ -1603,6 +1758,11 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       if (blocks) save(`${slug}.blocks.json`, blocksJson(blocks));
       const verdict: Verdict3d = rounds.at(-1)?.verdict === 'error' ? 'fixed' : figure && kind && best ? (better ? 'better' : 'same') : made.length || lastV ? 'same' : 'first';
       round(slug, script, verdict, measured || 'made');
+      if (list.length && listOf === slug) {
+        listed.set(version, states);
+        save(`${slug}.checklist.json`, JSON.stringify({ from: found ? refKey(found) : '', views: refViews, lines: details?.length ? details : list.map((i) => i.text) }));
+      }
+      was = { version, script, high, joints: (r.joints ?? []).filter((j) => j.ok).map((j) => j.name), colors: new Map((r.shown ?? []).flatMap((s) => (s.color ? [[s.name, s.color] as const] : []))) };
       base = script;
       made.push({ name: slug, version });
       if (like) kept.push({ version, seen: like.seen });
@@ -1634,7 +1794,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       if (misses.length) {
         if (goes() || sizeFixes < MAX_SIZE_FIXES) {
           sizeFixes++;
-          sizeNote = `A size is off: fix it now with change_of "${slug}" and the whole ${blocks ? 'blocks' : 'script'} (sizes in mm${r.unit !== 'mm' ? '; this script uses ' + r.unit : ''}).`;
+          sizeNote = `A size is off: fix it now with change_of "${slug}" and ${howToSend(!!blocks)} (sizes in mm${r.unit !== 'mm' ? '; this script uses ' + r.unit : ''}).`;
         } else sizeNote = 'Do not try the size again this turn: show the model and say honestly which size is off.';
       }
       // A vision model looks (the first model, and once more after one improvement); never claimed when nobody looked.
@@ -1642,7 +1802,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       let lookNote = 'Nobody looked at the preview (no vision model here): do not say it was checked.';
       if (figure) {
         // R196: the figure's look happened above, per side.
-        const stop = goes() ? '' : enough ? enough.why : noGain >= gainStop() ? `${gainStop()} rounds without improvement` : looks >= MAX_FIGURE_LOOKS ? `${MAX_FIGURE_LOOKS} looks used` : timeUp ? 'the time for this model is up' : '';
+        const stop = goes() ? '' : enough ? enough.why : noGain >= gainStop() ? `${gainStop()} rounds without improvement` : looks >= maxFigureLooks() ? `${maxFigureLooks()} looks used` : timeUp ? 'the time for this model is up' : '';
         if (lookLines.length) looked = lookLines.join(' | ').slice(0, 400);
         lookNote = lookLines.length
           ? `A vision model looked at ${refs.length ? "each side next to the user's picture of it" : 'the model from the front and at an angle'} and named these faults: ${lookLines.join(' | ')}.`
@@ -1678,7 +1838,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
               : real && looks < maxLooks
                 ? blocks
                   ? ` You may improve it ONCE more (the shape, not the size): change the part it names (keep the rest) and call make_3d_model with change_of "${slug}" and the WHOLE changed blocks. After that, stop and show it. Your blocks:\n${blocksJson(blocks)}`
-                  : ` You may improve it ONCE (the shape, not the size): call make_3d_model with change_of "${slug}" and the whole improved script. After that, stop and show it.`
+                  : ` You may improve it ONCE (the shape, not the size): call make_3d_model with change_of "${slug}" and ${howToSend(false)}. After that, stop and show it.`
                 : real
                   ? ' Do not improve it again by yourself: show it, and say honestly what the viewer still noticed.'
                   : ''
@@ -1708,7 +1868,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
             ].join('; ');
             if (markFixes < MAX_MARK_FIXES) {
               markFixes++;
-              marksNote.push(`${which}: fix it now with change_of "${slug}" and the whole script.`);
+              marksNote.push(`${which}: fix it now with change_of "${slug}" and ${howToSend(false)}.`);
             } else marksNote.push(`${which}. Do not try again this turn: say honestly which mark is not right yet.`);
           }
           marksNote.push('Never claim a change is what the user meant: say only what changed.');
@@ -1720,7 +1880,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         const how = `Attach each one so it sinks into its neighbour (or, only if it really is an object of its own, ${blocks ? 'give that part "separate": true' : 'add a line "# separate: its_name" to the script'})`;
         if (goes() || floatFixes < MAX_FLOAT_FIXES) {
           floatFixes++;
-          looseNote = `NOT one piece: ${loose.length} piece${loose.length === 1 ? '' : 's'} hang${loose.length === 1 ? 's' : ''} loose in the air (measured by code):\n${looseLines.map((l) => `- ${l}`).join('\n')}\n${how}: fix it now with change_of "${slug}" and the whole ${blocks ? 'blocks' : 'script'}.`;
+          looseNote = `NOT one piece: ${loose.length} piece${loose.length === 1 ? '' : 's'} hang${loose.length === 1 ? 's' : ''} loose in the air (measured by code):\n${looseLines.map((l) => `- ${l}`).join('\n')}\n${how}: fix it now with change_of "${slug}" and ${howToSend(!!blocks)}.`;
         } else looseNote = `Still not one piece: ${loose.map((p) => p.name).slice(0, 8).join(', ')} hang${loose.length === 1 ? 's' : ''} loose in the air. Do not try again this turn: show it and say this honestly.`;
       }
       const card: Model3dCard = {
@@ -1770,10 +1930,10 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const badMarks = (marksResult ?? []).filter((x) => !x.changed);
       const openText3d = figure ? openText : '';
       open =
-        lostHoles || stiff || badJoints.length || openText3d || fits?.faults.length || misses.length || loose.length || badMarks.length || spilledMarks.length
+        askedOff.length || lostHoles || stiff || badJoints.length || openText3d || fits?.faults.length || misses.length || loose.length || badMarks.length || spilledMarks.length
           ? {
-              fix: [...(lostHoles ? ['the user asked for holes and there is no hole in it (put them in "holes", or cut() in a script)'] : []), ...(stiff ? [stiffFix] : []), ...sure.filter((f) => f.startsWith('joint ')), ...(openText3d ? [openText3d] : []), ...(fits?.faults.map((f) => f.fix) ?? []), ...misses.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`), ...looseLines, ...badMarks.map((x) => `mark ${x.n} (${x.where}): nothing changed there`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): the part of that side without paint changed too; only the painted part should`)].join('; '),
-              user: [...(lostHoles ? ['the holes you asked for are missing'] : []), ...(stiff ? ['it cannot move: it is one solid piece without joints'] : []), ...badJoints.map((j) => `the joint of ${j.name} does not work`), ...(openText3d ? ['its skin is not closed, so it is not ready for 3D printing'] : []), ...(fits?.faults.map((f) => f.user) ?? []), ...misses.map((c) => `${measureLabel(c.measure)} → ${Math.round(c.made * 10) / 10} mm`), ...(loose.length ? [`${loose.length} loose piece${loose.length === 1 ? '' : 's'} in the air (${[...new Set(loose.map((p) => p.name))].slice(0, 5).join(', ')}), not ready for 3D printing`] : []), ...badMarks.map((x) => `mark ${x.n} (${x.where}): not changed`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): more changed than the painted part`)],
+              fix: [...askedOff.map((f) => f.text), ...(lostHoles ? ['the user asked for holes and there is no hole in it (put them in "holes", or cut() in a script)'] : []), ...(stiff ? [stiffFix] : []), ...sure.filter((f) => f.startsWith('joint ')), ...(openText3d ? [openText3d] : []), ...(fits?.faults.map((f) => f.fix) ?? []), ...misses.map((c) => `asked ${measureLabel(c.measure)}, made ${Math.round(c.made * 10) / 10} mm`), ...looseLines, ...badMarks.map((x) => `mark ${x.n} (${x.where}): nothing changed there`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): the part of that side without paint changed too; only the painted part should`)].join('; '),
+              user: [...askedOff.map((f) => f.wrong), ...(lostHoles ? ['the holes you asked for are missing'] : []), ...(stiff ? ['it cannot move: it is one solid piece without joints'] : []), ...badJoints.map((j) => `the joint of ${j.name} does not work`), ...(openText3d ? ['its skin is not closed, so it is not ready for 3D printing'] : []), ...(fits?.faults.map((f) => f.user) ?? []), ...misses.map((c) => `${measureLabel(c.measure)} → ${Math.round(c.made * 10) / 10} mm`), ...(loose.length ? [`${loose.length} loose piece${loose.length === 1 ? '' : 's'} in the air (${[...new Set(loose.map((p) => p.name))].slice(0, 5).join(', ')}), not ready for 3D printing`] : []), ...badMarks.map((x) => `mark ${x.n} (${x.where}): not changed`), ...spilledMarks.map((x) => `mark ${x.n} (${x.where}): more changed than the painted part`)],
             }
           : undefined;
       if (open && enough && !settled) {
@@ -1795,7 +1955,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
           : [
               `NOT RIGHT, measured by code with the ${fits.name} put in the finished model: ${fits.line}.`,
               ...fits.faults.map((f) => `- ${f.fix}`),
-              ...(stopNote ? [] : [`Fix this now with change_of "${slug}" and the whole ${blocks ? 'blocks' : 'script'}, with "holds" in the call. A viewer that says "yes" does not see this.`]),
+              ...(stopNote ? [] : [`Fix this now with change_of "${slug}" and ${howToSend(!!blocks)}, with "holds" in the call. A viewer that says "yes" does not see this.`]),
             ]
         : holding
           ? [`Whether the ${holding.name} (${sizeWords(holding.size)} mm) fits could NOT be measured: say so, never that it fits.`]
@@ -1826,6 +1986,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...(looseNote ? [looseNote] : []),
         ...(sure.length ? [`Measured on the finished shape by code (certain, with the number to use):\n${sure.map((f) => `- ${f}`).join('\n')}`] : []),
         ...(openText3d ? [`${openText3d}. Fix this first.`] : []),
+        ...(alsoChanged ? [alsoChanged] : []),
         PRINT,
         r.warnings.length ? `Warnings: ${r.warnings.join(' | ')}` : 'No warnings.',
         ...(blocks ? [`Made from blocks (code wrote the script)${blockNotes.length ? `; code: ${blockNotes.join('; ')}` : ''}. To change it, send the changed blocks with change_of "${slug}".`] : []),
@@ -1841,6 +2002,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...(r.rig?.length ? [`The Blender file has a skeleton of ${r.rig.length} bones (${r.rig.join(', ')}): the user can pose and animate it there (click the skeleton, Ctrl+Tab for Pose Mode, R to turn a bone), or ask you for another pose (bend lines).`] : []),
         ...(figure && r.profile ? [profileLine(r.profile)] : []),
         ...(lookNote ? [lookNote] : []),
+        ...(figure && !stopNote && !enough && (listFaults.length || faults?.length) && (open || !/STOP improving/.test(lookNote)) ? editHelp(script, slug, listFaults, !!faults?.length) : []),
         ...(stopNote ? [stopNote] : noGain >= STALE_BUILDS && o.keep ? [restart(slug)] : goes() ? wayLines : []),
       ].join('\n');
       cards.push(card);

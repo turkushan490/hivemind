@@ -66,7 +66,9 @@ describe('R217: a part that is only on another side', () => {
     });
     await t.run({ name: 'grumbor', script: 'body = creature("grumbor", height=100)' }, signal);
     expect(t.faults()?.list).toEqual(['horn: missing']);
-    expect(asked[0]).toContain('cannot be seen here');
+    // R319: first the list of what the user's own picture shows, then the look at that side.
+    expect(asked[0]).toContain('VIEWS:');
+    expect(asked[1]).toContain('cannot be seen here');
   });
 });
 

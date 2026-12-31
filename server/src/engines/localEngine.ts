@@ -59,8 +59,8 @@ const OLD_URLS = 'engine.ollama.replaced';
 /** chonk.cpp, built from its source (its own patches on llama.cpp) and attached to a HiveMind release. */
 const CHONK = { version: '1.2.1', sha256: '4956e9e7e042177f3d919615e04de677dca168723d109184df807e5d62925435', url: 'https://github.com/turkushan490/hivemind/releases/download/engine-chonk-1.2.1/chonk-1.2.1-linux-x64-cuda.tar.zst' };
 
-/** Share of a mixture-of-experts model that must fit on a card for the MoE cache to work well. */
-const MOE_FIT = '0.3';
+/** Share of a mixture-of-experts model that must fit on a card for the MoE cache to work well. 0.3 just missed a 10 GB card with a 30 GB model, and it went to a far slower 16 GB one. */
+const MOE_FIT = '0.25';
 
 const opts = {
   root: join(config.dataDir, 'engines'),

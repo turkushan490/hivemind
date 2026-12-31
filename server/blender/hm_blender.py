@@ -933,8 +933,20 @@ def lift_along(xs):
                 say(f'{x.name} went up {up:.0f} mm with the thing it stands on (mascot lifts it onto its legs)')
 
 
+def loose_already(name, parts):
+    """Parts of a joint() handed to blend() or join() afterwards: melting them would close the joint again, so they stay as they are."""
+    names = {j[k] for j in MOVES for k in ('a', 'b', 'pin') if j[k]}
+    held = [x for x in flat_list(parts) if isinstance(x, bpy.types.Object) and x.name in names]
+    if held:
+        say(f'{name}: the parts of a joint stay loose from each other, so nothing was melted together here')
+    return held
+
+
 def join(name, *parts):
     """One solid with the exact shapes and hard seams (technical parts)."""
+    held = loose_already(name, parts)
+    if held:
+        return held[0]
     xs = [bake(p) for p in wanted(parts)]
     if not xs:
         raise ModelError('join(name, part, part, …) needs parts')
@@ -1707,6 +1719,9 @@ def wanted(parts):
 
 def blend(name, *parts, soft=None, detail=1.0):
     """One smooth skin over all parts (animals, figures, organic things): soft = how round the seams get, in mm."""
+    held = loose_already(name, parts)
+    if held:
+        return held[0]
     xs = [bake(p) for p in wanted(parts)]
     if not xs:
         raise ModelError('blend(name, part, part, …) needs parts')
@@ -4127,7 +4142,7 @@ def joint_at(part, other, at, bone, kind, toward, axis, r, gap, swing, bend, apa
         if not melted:
             break
     if bone and melted:
-        raise ModelError(f'joint {label}: the limb never stands free of the body: pose="out", or thinner and longer limbs in creature()')
+        raise ModelError(f'joint {label}: the limb never stands free of the body: pose="out", or thinner and longer limbs in creature() (proven: arms=0.4, arm_thick=0.09, legs=0.34, leg_thick=0.13)')
     if not given and melted:
         raise ModelError(f'joint {label}: at this place {a.name} is {thick * 2:.0f} mm wide but only {thin * 2:.0f} mm thick: two limbs melted together, or the limb and the body. Keep limbs 6 mm or more apart before blend, or put at further along the limb')
     wall = 1.2
@@ -4301,7 +4316,7 @@ def joint_at(part, other, at, bone, kind, toward, axis, r, gap, swing, bend, apa
         drop(x)
     for x in aside:
         give_back(x, a, b)
-    MOVES.append({'name': label, 'kind': kind, 'a': a.name, 'at': at.copy(), 'd': d.copy(), 'u': (u or d.orthogonal().normalized()).copy(), 'side': side, 'r': r_hold, 'ro': ro, 'gap': gap, 'asked': [first, last] if kind == 'hinge' else [swing], 'pin': pin.name if pin else None})
+    MOVES.append({'name': label, 'kind': kind, 'a': a.name, 'b': b.name, 'at': at.copy(), 'd': d.copy(), 'u': (u or d.orthogonal().normalized()).copy(), 'side': side, 'r': r_hold, 'ro': ro, 'gap': gap, 'asked': [first, last] if kind == 'hinge' else [swing], 'pin': pin.name if pin else None})
     return (a, b, pin) if pin else (a, b)
 
 
@@ -4377,14 +4392,21 @@ def joint(part, other, at=None, kind='ball', toward=None, axis='x', r=None, gap=
             span = (0, span)
         if knee and min(span) >= 0:
             span = (-max(span), 0)  # a knee bends backwards
+        # A second joint in a limb that was cut off already (tail, then the middle of the tail): the piece that has this place.
+        host = a
+        if not known and not in_solid(Vector(spot), tree_of(a)):
+            loose = [bpy.data.objects.get(j['b']) for j in MOVES]
+            host = next((o for o in loose if o and in_solid(Vector(spot), tree_of(o))), a)
+            if host not in [o for o, _ in was]:
+                was.append((host, host.data.copy()))
         for f in (1, 0.6, 0.4):
             try:
-                out = joint_at(a, other, spot, bone and (bone[2], bone[3]), kind, way, turns, r, gap, num(swing, 'swing') * f, tuple(num(x, 'bend') * f for x in span), apart)
+                out = joint_at(host, other, spot, bone and (bone[2], bone[3]), kind, way, turns, r, gap, num(swing, 'swing') * f, tuple(num(x, 'bend') * f for x in span), apart)
                 if f < 1:
                     say(f'joint {label}: it moves less than asked, there was no room for more')
                 if bone and len(places) > 1 and bone is not places[0][1]:
                     say(f'joint {label}: placed on the bone {bone[0]}')
-                return out
+                return (a, *out[1:])
             except ModelError as e:
                 why.append(str(e))
                 for o, m in was:
@@ -4396,7 +4418,7 @@ def joint(part, other, at=None, kind='ball', toward=None, axis='x', r=None, gap=
                     break
     text = re.sub(r'^joint [^:]*: ', '', why[0])
     LEFT_OUT.append({'name': str(label), 'kind': 'hinge' if kind == 'hinge' else 'ball', 'asked': [], 'ok': False, 'fault': f'joint {label}: left out, that limb is still solid: {text}'})
-    return (a, was[-1][0]) + ((a,) if apart and kind == 'hinge' else ())
+    return (a, was[1][0] if known else a) + ((a,) if apart and kind == 'hinge' else ())
 
 
 LEFT_OUT = []  # joints that could not be made

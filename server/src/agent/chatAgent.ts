@@ -6820,6 +6820,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R288: the files make_chat_file made this turn, and how often it asked for one that was already there.
       const madeFiles: MadeFile[] = [];
       let refiled = 0;
+      let halted3d = 0;
       let freshTries = 0;
       const rowsMatter = () => !coding && !plan.write && !input.job && didLookUp();
       const freeNumbers = () => `${workText}\n${sumSaid}`;
@@ -7032,6 +7033,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // Desk models already run with a far bigger window: asking for 32k would reload them smaller.
           ...(!/(^|\/)hivemind-desk-/i.test(stepModel) && { numCtx }),
           ...(think !== undefined && { think }),
+          // Stays loaded between the steps (a 3D build takes a minute); unloadWhenDone frees it after the answer.
+          keepAlive: '10m',
           ...(!answerNow && mayOffer(tools).length && { tools: listFirst(mayOffer(tools)).map((t) => t.def), rawTools, ...(forceTools && { toolChoice: 'required' }) }),
         };
         forceTools = false;
@@ -8771,6 +8774,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           stale = 0;
           mistakeHit = false;
           convo.push({ role: 'user', content: 'You searched enough: no more tools now. Write the whole answer from what the tools showed, every part of the question. What none of them showed: say plainly that you found nothing that confirms it (it may never have happened). Never guess.' });
+        } else if (!answerNow && t3d?.halted() && ++halted3d >= 3 && !owes() && !todo.open().length && step < limit) {
+          // R314: no more building, but it kept looking, remembering and opening pages for 40 minutes: now it answers.
+          answerNow = true;
+          stale = 0;
+          mistakeHit = false;
+          convo.push({ role: 'user', content: 'Building has stopped. No more tools now: write the answer about the version that stands: what is good, and honestly what is still wrong.' });
         } else if (refiled >= 2 && stale >= 2 && !mistakeHit && !owes() && !todo.open().length && step < limit) {
           // R288: it only makes files that are there already: the work is done, the answer is not.
           answerNow = true;

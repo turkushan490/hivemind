@@ -154,3 +154,11 @@ it('R312: a joint that cannot be made never costs the figure, and a bone word fi
   expect(src).toContain("check_joints(objs) + LEFT_OUT");
   expect(src).toMatch(/def joint\([\s\S]*?except ModelError as e:[\s\S]*?LEFT_OUT\.append/);
 });
+
+it('R314: melting after joint() keeps the joints, and a stopped build ends in an answer with the model kept loaded', () => {
+  const py = readFileSync(new URL('../blender/hm_blender.py', import.meta.url), 'utf8');
+  const agent = readFileSync(new URL('../src/agent/chatAgent.ts', import.meta.url), 'utf8');
+  for (const f of ['blend', 'join']) expect(py).toMatch(new RegExp(`def ${f}\\(name, \\*parts[^\\n]*\\s+"""[^\\n]*"""\\s+held = loose_already\\(name, parts\\)`));
+  expect(agent).toMatch(/t3d\?\.halted\(\) && \+\+halted3d >= 3/);
+  expect(agent).toContain("keepAlive: '10m'");
+});

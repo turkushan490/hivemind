@@ -630,7 +630,7 @@ export const FRUITLESS_STARTS = 2;
 export const MAX_FLOAT_FIXES = 2;
 
 /** R158: what make_3d_model made this turn (the answer must never say it could not be made). */
-export type Model3dAgentTool = AgentTool & { /** R312: the best version saved again as the newest, when the last one measures lower. */ putBack(): { card: Model3dCard; from: number; last: number; why: string } | undefined; /** R301: its versions are measured in numbers (the user's file or pictures), so it goes on while they get better. */ measures(): boolean; /** R301: no better measure in STALE_BUILDS builds: the best version, the part that fails and why. */ stale(): { name: string; version: number; builds: number; part?: string; why: string } | undefined; /** R301: it starts over with a new script now. */ fresh(): boolean; /** R301 F: the part that is wrong in the most builds after each other, and how many. */ stuck(): { part: string; times: number } | undefined; /** R301 F: how good the best version of the turn measures, 0..100; undefined = not measured in numbers. */ measured(): number | undefined; /** R301: the best version of the turn by measure (after starting over the newest one may be worse). */ champion(): { name: string; version: number; score: string } | undefined; /** R211: the faults the closing check found on the version that stands. */ found(list: readonly string[], whole?: boolean, of?: { name: string; version: number }): void; /** R217: the script and version that stand, and the error of the last call when it built nothing. */ stand(): { name: string; version: number; script: string } | undefined; lastError(): string | undefined; /** The tool itself does not work now. */ broken(): boolean; /** R216: every try of this turn, with what it changed and what came of it. */ rounds(): Round3d[]; /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
+export type Model3dAgentTool = AgentTool & { /** R312: the best version saved again as the newest, when the last one measures lower. */ putBack(): { card: Model3dCard; from: number; last: number; why: string } | undefined; /** R301: its versions are measured in numbers (the user's file or pictures), so it goes on while they get better. */ measures(): boolean; /** R301: no better measure in STALE_BUILDS builds: the best version, the part that fails and why. */ stale(): { name: string; version: number; builds: number; part?: string; why: string } | undefined; /** R301: it starts over with a new script now. */ fresh(): boolean; /** R301 F: the part that is wrong in the most builds after each other, and how many. */ stuck(): { part: string; times: number } | undefined; /** R301 F: how good the best version of the turn measures, 0..100; undefined = not measured in numbers. */ measured(): number | undefined; /** R301: the best version of the turn by measure (after starting over the newest one may be worse). */ champion(): { name: string; version: number; score: string } | undefined; /** R211: the faults the closing check found on the version that stands. */ found(list: readonly string[], whole?: boolean, of?: { name: string; version: number }): void; /** R217: the script and version that stand, and the error of the last call when it built nothing. */ stand(): { name: string; version: number; script: string } | undefined; lastError(): string | undefined; /** The tool itself does not work now. */ broken(): boolean; /** R216: every try of this turn, with what it changed and what came of it. */ rounds(): Round3d[]; /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean; /** R314: building is over for this turn (time, tries or nothing better). */ halted(): boolean };
 
 /** Phrases about how a preview is drawn, not about the shape ("the top view", "scale indicators"). */
 const VIEW_PHRASES = /\b(?:(?:front|side|top|back|bottom|3d|iso(?:metric)?)\s+views?|scale\s+(?:indicators?|references?|bars?|lines?|markers?)|reference\s+objects?|rulers?)\b/gi;
@@ -754,6 +754,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   };
   /** R301: measured in numbers, and it still gets better now and then: no limit on time, looks or versions. */
   const byNumber = () => !!best && best.kind !== 'faults';
+  /** A slow model gets twice the time for its first three versions: with one version it never had a chance to mend it. */
+  const overtime = () => !!started && Date.now() - started > FIGURE_MS * (made.length < 3 ? 2 : 1);
   const goes = () => !done && (!!o.keep || (byNumber() && noGain < STALE_BUILDS));
   const gainStop = () => (byNumber() ? STALE_BUILDS : NO_GAIN_STOP);
   const scoreText = (k: Score3d, v: number) => (k === 'target' ? `${(v * 100).toFixed(1)}% like the user's file` : k === 'iou' ? `outline overlap ${v.toFixed(3)}` : `${-v} fault${v === -1 ? '' : 's'} named`);
@@ -950,8 +952,9 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       return champ && { name: champ.name, version: champ.version, score: scoreText(champ.kind, champ.score) };
     },
     putBack,
-    faults: () => shapeFaults && { ...shapeFaults, more: goes() ? !stopped && !spent && !enough : !spent && !stopped && !enough && fails < failLimit() && noGain < NO_GAIN_STOP && looks < MAX_FIGURE_LOOKS && !(started && Date.now() - started > FIGURE_MS) },
+    faults: () => shapeFaults && { ...shapeFaults, more: goes() ? !stopped && !spent && !enough : !spent && !stopped && !enough && fails < failLimit() && noGain < NO_GAIN_STOP && looks < MAX_FIGURE_LOOKS && !overtime() },
     spent: () => spent,
+    halted: () => !!stopped,
     found: (list, whole, of) => {
       const last = made[made.length - 1] ?? of;
       const r = rounds.at(-1);
@@ -1207,8 +1210,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         return { text: `NOT BUILT (this costs no try). The user asked for parts this script does not make:\n- ${lost.join('\n- ')}\nMake each as a part of its own and put it in the list of mascot(). Send the WHOLE script again. (Is it there under another name, or meant otherwise? Then send your script as it is.)`, failed: true };
       }
       // A figure that keeps being rebuilt: after this long the best version so far is the answer.
-      if (!goes() && figure && made.length && started && Date.now() - started > FIGURE_MS) {
-        stopped = `Time is up (${Math.round(FIGURE_MS / 60_000)} minutes of building). Do not call make_3d_model again. ${stands()} Present that version, and say honestly in one or two sentences what is still off and that the user can ask for a next round.`;
+      if (!goes() && figure && made.length && overtime()) {
+        stopped = `Time is up (${Math.round((Date.now() - started) / 60_000)} minutes of building). Do not call make_3d_model again. ${stands()} Present that version, and say honestly in one or two sentences what is still off and that the user can ask for a next round.`;
         return { text: stopped, failed: true };
       }
       const pictureSide = typeof a.picture_side === 'string' && ([...OUTLINE_SIDES, 'angle'] as string[]).includes(a.picture_side) ? a.picture_side : 'front';
@@ -1364,7 +1367,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         const res = compareOutline(maskFromHex(side.mask), pic, px.side as OutlineSide);
         if (res) outline.push(res);
       }
-      const timeUp = !goes() && !!started && Date.now() - started > FIGURE_MS;
+      const timeUp = !goes() && overtime();
       let faults: string[] | undefined;
       const lookLines: string[] = [];
       if (figure && o.lookAt && (goes() || (looks < MAX_FIGURE_LOOKS && noGain < gainStop())) && !timeUp) {

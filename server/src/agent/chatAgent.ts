@@ -1142,6 +1142,8 @@ export function needsHardWork(text: string): boolean {
 export function onlyComplexity(note: string): boolean {
   const n = note.trim();
   if (!n) return false;
+  // R304: "I need to check your installed models": its own next step, not something only the user can say.
+  if (/^(?:i|we|the assistant)\s+(?:first\s+)?(?:need|have|want|must|should)\s+(?:to\s+)?(?:first\s+)?(?:check|look|see|find|read|search|fetch|list|verify|query|get|retrieve)\b/i.test(n) && !/\byou\b/i.test(n)) return true;
   const big = /\b(complex\w*|complicated|multiple|several|many|a lot|lots|multi-?step|steps|actions|external|involves|ambitious|large|big|long|dictated|run-?on|punctuation|messy)\b/i.test(n);
   const concrete = /\b(which|whether|means?|meant|misheard|contradict\w*|conflict\w*|size|style|resolution|not (?:clear|sure) (?:what|which|where|who)|what (?:exactly )?(?:is|to|should)|either|or the)\b|["“'‘].+["”'’]/i.test(n);
   return big && !concrete;

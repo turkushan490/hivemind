@@ -379,6 +379,15 @@ export function applyEdits(script: string, edits: unknown): { ok: true; script: 
   };
   // R304: the edit of "body" that also restated the horn and the tail club left the old ones standing: two clubs, and "nose_horn
   // lies inside nose_horn". Every other part of the script it restates is an edit of its own, put where that part stands.
+  // R304: "x = join(x, head)" and "x.scale = …" go on with x, they do not make it: taking away the line that made x left "x is not defined".
+  const goesOn = (part: string, l: string) =>
+    new RegExp(`^${part}\\s*(?:\\.|=(?!=).*\\b${part}\\b)`).test(l.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*$/g, "''"));
+  const FINISH = /^(?:\w+\s*=\s*)?(?:blend|join)\s*\(/;
+  // R304: the whole script sent as the edit of one part (it makes the first part and ends with the finished model) is the new script.
+  const all = edits.length === 1 ? String((edits[0] as { code?: unknown } | null)?.code ?? '').replace(/\r\n/g, '\n').trim() : '';
+  const first = lines.map((l) => /^([A-Za-z]\w*)\s*=\s*[A-Za-z_]\w*\s*\(/.exec(l)?.[1]).find(Boolean);
+  const ends = all.split('\n').filter((l) => /^[A-Za-z_]/.test(l)).at(-1) ?? '';
+  if (first && FINISH.test(ends) && all.split('\n').some((l) => new RegExp(`^${first}\\s*=(?!=)`).test(l) && !goesOn(first, l))) return { ok: true, script: all, changed: ['the whole script'], added };
   const list = (edits.slice(0, 20) as { part?: unknown; code?: unknown }[]).flatMap((e) => {
     const code = String(e?.code ?? '').replace(/\r\n/g, '\n').split('\n');
     const nameAt = (l: string) => /^([A-Za-z]\w*)\s*=\s*\w+\s*\(/.exec(l)?.[1];
@@ -391,7 +400,9 @@ export function applyEdits(script: string, edits: unknown): { ok: true; script: 
       let depth = open(code[i]);
       while (depth > 0 && i + 1 < code.length) depth += open(code[++i]);
       const text = code.slice(from, i + 1);
-      if (n && n !== String(e?.part ?? '').trim() && names.filter((x) => x === n).length === 1 && lines.some((l) => nameAt(l) === n)) apart.push({ part: n, code: text.join('\n') });
+      const of = apart.find((x) => goesOn(x.part, text[0]) && !names[from]);
+      if (of) of.code += `\n${text.join('\n')}`;
+      else if (n && !goesOn(n, text[0]) && n !== String(e?.part ?? '').trim() && names.filter((x) => x === n).length === 1 && lines.some((l) => nameAt(l) === n)) apart.push({ part: n, code: text.join('\n') });
       else own.push(...text);
     }
     return apart.length ? [{ part: e?.part, code: own.join('\n') }, ...apart] : [e];
@@ -404,8 +415,15 @@ export function applyEdits(script: string, edits: unknown): { ok: true; script: 
     const starts = new RegExp(`^${part}\\s*=(?!=)`);
     const keep: string[] = [];
     let placed = false;
+    const touches = add.find((l) => starts.test(l) || goesOn(part, l));
+    const makes = !!touches && !goesOn(part, touches);
+    const more = !!touches && !makes && lines.some((l) => starts.test(l));
+    const anew = makes && lines.some((l) => starts.test(l));
+    // The old next steps of a part that is made anew go with it: its own "x.scale = …", and a step the edit says again.
+    const stale = (l: string) => open(l) === 0 && ((goesOn(part, l) && !starts.test(l)) || (add.includes(l) && goesOn(/^\w+/.exec(l)?.[0] ?? '-', l)));
     for (let i = 0; i < lines.length; i++) {
-      if (!starts.test(lines[i])) {
+      if (anew && stale(lines[i])) continue;
+      if (more || !starts.test(lines[i])) {
         keep.push(lines[i]);
         continue;
       }
@@ -417,9 +435,9 @@ export function applyEdits(script: string, edits: unknown): { ok: true; script: 
     }
     if (placed) changed.push(part);
     else if (add.length) {
-      const last = keep.reduce((at, l, i) => (/^\w+\s*=\s*(?:blend|join)\s*\(/.test(l) ? i : at), -1);
+      const last = keep.reduce((at, l, i) => (FINISH.test(l) ? i : at), -1);
       keep.splice(last >= 0 ? last : keep.length, 0, ...add);
-      added.push(part);
+      (more ? changed : added).push(part);
     } else return { ok: false, error: `edit: there is no part "${part}" in the script to take out` };
     lines = keep;
   }

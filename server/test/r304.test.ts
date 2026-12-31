@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { allWorkedOut, ownNumbers, unusedTools } from '../src/agent/factCheck.js';
-import { languageOf, promisesMoreWork } from '../src/agent/chatAgent.js';
+import { languageOf, onlyComplexity, promisesMoreWork } from '../src/agent/chatAgent.js';
 import { applyRoles, fitAsk, holdHow, readHolds } from '../src/agent/holds3d.js';
 import { sumWithoutSource } from '../src/agent/factWork.js';
 import { badRows, PageBook } from '../src/agent/rowCheck.js';
@@ -112,6 +112,28 @@ describe('R304: what the live tests showed', () => {
     // The head an earlier part stands on is replaced there, not taken away from under it.
     const h = applyEdits('head = ball("head", 1)\neye = eye("eye", on=head)\nhat = cone("hat", on=head)', [{ part: 'hat', code: 'head = ball("head", 2)\nhat = cone("hat", 3, on=head)' }]);
     expect(h.ok && h.script).toBe('head = ball("head", 2)\neye = eye("eye", on=head)\nhat = cone("hat", 3, on=head)');
+  });
+  it('an edit that goes on with a part, or is the whole script, never leaves a name that does not exist', () => {
+    const script = (z: number, k: string) => `k = open_file("k.glb")\nk.scale = (1, 1, 1)\nhead = take(k, z=(${z}, 110))\nhead.scale = (0.5, 0.5, 1)\nk = join("k", k, head)\nblend("${k}", k)`;
+    const run = (old: string, edits: unknown) => { const e = applyEdits(old, edits); return e.ok ? e.script : e.error; };
+    // The whole script, sent as the edit of one part (also one that is not in it).
+    expect(run(script(70, 'k'), [{ part: 'k', code: script(80, 'k') }])).toBe(script(80, 'k'));
+    expect(run(script(70, 'k'), [{ part: 'main_script', code: script(80, 'k') }])).toBe(script(80, 'k'));
+    // New steps go before the line that finishes the model, one after the other.
+    const step = (n: string) => `${n} = take(k, z=(1, 2))\n${n}.scale = (2, 2, 1)\nk = join("k", k, ${n})`;
+    expect(run('k = open_file("k.glb")\nblend("k", k)', [{ part: 'head', code: step('head') }, { part: 'belly', code: step('belly') }]))
+      .toBe(`k = open_file("k.glb")\n${step('head')}\n${step('belly')}\nblend("k", k)`);
+    // A part made anew takes its old next steps with it.
+    expect(run(script(70, 'k'), [{ part: 'head', code: 'head = take(k, z=(90, 110))\nhead.scale = (0.7, 0.7, 1)\nk = join("k", k, head)' }]))
+      .toBe(script(90, 'k').replace('0.5, 0.5', '0.7, 0.7'));
+    // Restated inside the edit of another part: its next step moves along.
+    expect(run('a = ball("a", 1)\nb = ball("b", 1)\nm = blend("m", a, b)', [{ part: 'a', code: 'a = ball("a", 2)\nb = ball("b", 2)\nb.scale = (2, 1, 1)' }]))
+      .toBe('a = ball("a", 2)\nb = ball("b", 2)\nb.scale = (2, 1, 1)\nm = blend("m", a, b)');
+  });
+  it('the next step of the assistant itself is no question for the user', () => {
+    expect(onlyComplexity('I need to check your installed models to compare their 3D building capabilities.')).toBe(true);
+    expect(onlyComplexity('I need to check which size you want')).toBe(false);
+    expect(onlyComplexity('I need to know the size of the pictures')).toBe(false);
   });
   it('sees a tool the answer says it used and did not', () => {
     const tools = ['search_web', 'fetch_page', 'calculate'];

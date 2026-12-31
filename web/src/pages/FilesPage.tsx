@@ -1,7 +1,7 @@
 import { Select } from '../components/Select';
 import { useEffect, useState, type DragEvent } from 'react';
 import { api } from '../api';
-import { fileUrl, SitePreview } from '../components/AnswerView';
+import { AnswerView, fileUrl, SitePreview } from '../components/AnswerView';
 import { toast } from '../notify';
 import { useOnUnlockFlip, useUnlock } from '../unlock';
 
@@ -101,8 +101,9 @@ export function FilesPage({ active, isAdmin = false }: { active: boolean; isAdmi
   );
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1.2fr]">
-      <div className="min-w-0 space-y-3">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+      {/* On a phone an open file takes the place of the list; ✕ brings the list back. */}
+      <div className={`min-w-0 space-y-3 ${open ? 'hidden lg:block' : ''}`}>
         <label
           onDragOver={(e) => {
             e.preventDefault();
@@ -142,7 +143,7 @@ export function FilesPage({ active, isAdmin = false }: { active: boolean; isAdmi
         </div>
       </div>
 
-      <div className="card min-h-[300px] space-y-3">
+      <div className="card min-h-[300px] min-w-0 space-y-3">
         {!open ? (
           <p className="text-sm text-slate-500">Pick a file to preview it.</p>
         ) : (
@@ -170,11 +171,19 @@ export function FilesPage({ active, isAdmin = false }: { active: boolean; isAdmi
               >
                 Delete
               </button>
+              <button type="button" className="btn-ghost px-2" aria-label="Close the file" title="Close" onClick={() => setOpen(null)}>
+                ✕
+              </button>
             </div>
             {open.kind === 'image' && <img src={fileUrl(open.path)} alt="" className="max-h-[70vh] w-full rounded-md object-contain" />}
             {open.kind === 'pdf' && <iframe title="PDF" src={fileUrl(open.path)} className="h-[70vh] w-full rounded-md bg-white" />}
             {open.kind === 'html' && text !== null && <SitePreview html={text} height={560} />}
-            {open.kind === 'text' && text !== null && <pre className="max-h-[70vh] overflow-auto rounded-md bg-[#0d1117] p-3 text-xs text-slate-300">{text}</pre>}
+            {open.kind === 'text' && text !== null && /\.md$/i.test(open.path) && (
+              <div className="max-h-[70vh] overflow-auto break-words rounded-md bg-[#0d1117] p-3">
+                <AnswerView text={text} />
+              </div>
+            )}
+            {open.kind === 'text' && text !== null && !/\.md$/i.test(open.path) && <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-md bg-[#0d1117] p-3 text-xs text-slate-300">{text}</pre>}
             {open.kind === 'other' && <p className="text-sm text-slate-500">No preview for this type — download it.</p>}
           </>
         )}

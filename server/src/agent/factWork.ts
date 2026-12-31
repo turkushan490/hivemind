@@ -4,6 +4,7 @@
 // answer; code only gives it the tools and sees whether it used them.
 import type { CanvasGraph, ModelRef } from '@hivemind/shared';
 import type { AgentTool } from './chatAgent.js';
+import { allWorkedOut } from './factCheck.js';
 
 /** Words that ask for something that changes, or for a source: the newest version, a price, "right now", links used. */
 const FRESH_ASK =
@@ -38,6 +39,13 @@ export function dropLinks(answer: string, links: string[]): string {
     out = out.replace(new RegExp(`\\[([^\\]]*)\\]\\(${e}[^)]*\\)`, 'g'), '$1').replace(new RegExp(`<?${e}>?`, 'g'), '(no source found)');
   }
   return out;
+}
+
+/** R304: "77 days (verified on https://… )" with a page it never opened: the calculator's answer without that claim, or undefined when more than the sum is left. */
+export function sumWithoutSource(answer: string, question: string, sums: string, seen: string): string | undefined {
+  const drop = (m: string) => (unseenLinks(m, seen).length ? '' : m);
+  const out = answer.replace(/[^\S\n]*\([^()\n]*https?:\/\/[^()\n]*\)/g, drop).replace(/[^.!?\n]*https?:\/\/\S+[^.!?\n]*[.!?]?/g, drop).trim();
+  return out !== answer.trim() && allWorkedOut(out, question, sums) ? out : undefined;
 }
 
 // ---- calculate -------------------------------------------------------------------------------------------------------

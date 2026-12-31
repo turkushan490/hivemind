@@ -79,7 +79,7 @@ import { applyRoles, askRoles, heldAsked, type Held3d, heldFrom, heldOfCard, hel
 import { outsideMeasures, estimates, makeSheet, objectName, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
 import { otherLanguages, passagesFor, wikiWithSizes } from './searchRead.js';
 import { dayFaults } from './dayCheck.js';
-import { asksFresh, calculateTool, datedResult, dropLinks, listedIn, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
+import { asksFresh, calculateTool, datedResult, dropLinks, listedIn, LOOKED_UP, LOOKUP_MIN, sumWithoutSource, unseenLinks } from './factWork.js';
 import { badRows, claimsAsTable, datesInRows, foundMessage, itemsCovered, lookAgain, markRows, openRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
 import { joinTexts, seam, textsAsked, withTexts, type MadeFile } from './answerText.js';
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
@@ -2152,7 +2152,7 @@ export function falseFileClaims(text: string, written: Set<string>): string[] {
 /** An answer that says it made or wrote files, projects or links. */
 /** Future work it says it will do ("I'll check…", "then I will…", "before proceeding…", "Now checking…"). */
 const FUTURE_WORK =
-  /\b(?:i'?ll|i will|i'?m going to|i am going to|let me(?! know)|next,? i\b|then i\b|now i\b|before proceeding|once (?:i have|that|this|they|it|generation|the \w+ (?:is|are)) [^.!?\n]{0,60}\b(?:done|complete[sd]?|finish(?:ed|es)?|ready|back)|after (?:generation|that|this) (?:completes|is done|finishes))|(?:^|[.!:\n]\s*)(?:now\s+)?(?:checking|getting|looking|starting|generating|making|regenerating|reading|fetching|searching|copying|updating)\b[^.!?\n]{0,80}(?:[.…:]|$)/im;
+  /\b(?:i['’]ll\b|i will\b|i'?m going to|i am going to|let me(?! know)|next,? i\b|then i\b|now i\b|before proceeding|once (?:i have|that|this|they|it|generation|the \w+ (?:is|are)) [^.!?\n]{0,60}\b(?:done|complete[sd]?|finish(?:ed|es)?|ready|back)|after (?:generation|that|this) (?:completes|is done|finishes))|(?:^|[.!:\n]\s*)(?:now\s+)?(?:checking|getting|looking|starting|generating|making|regenerating|reading|fetching|searching|copying|updating)\b[^.!?\n]{0,80}(?:[.…:]|$)/im;
 /**
  * R80: the picture prompts an answer wrote as TEXT instead of calling make_pictures: ```prompt blocks (or a plain ```
  * block of comma tags), and "Prompt:" / "Positive prompt:" / "Prompt 2:" lines; "Negative prompt:" is the negative.
@@ -2875,8 +2875,8 @@ export async function summarizeHistory(deps: ChatAgentDeps, ownerId: string, mod
   return [summary, ...standIn, kept].filter(Boolean).join('\n\n');
 }
 
-const EN = /\b(the|and|you|is|are|what|make|can|with|this|that|it|me|my|i|to|of|in|for|please|only|change|dont|don't|want|give|use)\b/gi;
-const NL = /\b(de|het|een|en|je|jij|is|wat|maak|kun|met|dit|dat|ik|mij|mijn|van|voor|alleen|niet|wil|geef|gebruik|graag)\b/gi;
+const EN = /\b(the|and|how|many|who|where|when|why|which|there|you|is|are|what|make|can|with|this|that|it|me|my|i|to|of|in|for|please|only|change|dont|don't|want|give|use)\b/gi;
+const NL = /\b(de|het|een|er|hoe|hoeveel|wie|waar|waarom|wanneer|welke?|zijn|heb|heeft|zit|zitten|bij|naar|ook|nog|maar|uit|aan|kan|moet|om|op|te|en|je|jij|is|wat|maak|kun|met|dit|dat|ik|mij|mijn|van|voor|alleen|niet|wil|geef|gebruik|graag)\b/gi;
 
 /** English or Dutch, from common words; undefined when it can't tell. */
 export function languageOf(text: string): 'English' | 'Dutch' | undefined {
@@ -8056,6 +8056,15 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           yield { type: 'redo', note: 'the number of days was wrong — putting it right' };
           if (answer) yield { type: 'token', text: answer };
           continue;
+        }
+        // R304: the calculator's answer with a made-up source behind it: the source goes, nothing is searched for it.
+        const sumOnly = !signal.aborted && !looped && !calls.size && !leftOver && !askedUser && !didLookUp() ? sumWithoutSource(stepText, workText, sumSaid, seenText()) : undefined;
+        if (sumOnly) {
+          answer = answer.slice(0, answer.length - stepText.length) + sumOnly;
+          stepText = lastStep = sumOnly;
+          yield { type: 'watch', level: 'info', note: 'The answer named a page that was never opened — taken out, the calculator gave the number' };
+          yield { type: 'redo', note: '' };
+          yield { type: 'token', text: answer };
         }
         // R235 — FACTS FROM MEMORY: a look-up was asked for (or needed) and no search ran. Once: look it up for real.
         // R242: not when the answer stands earlier in this chat (its quotes are in the prompt, or it used look_back).

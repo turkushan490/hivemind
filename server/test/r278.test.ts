@@ -358,7 +358,7 @@ describe('3: every row stands on its own page', () => {
     const b = new PageBook();
     b.addResult({ text: `WHAT THE BEST PAGES SAY:\n## Spain - Wikipedia\n${url('Spain')}\nPopulation 49,442,844\n\n## Malta\n${url('Malta')}\nPopulation 542,051` });
     expect(b.get(url('Spain'))!.text).not.toContain('542,051');
-    expect(b.about('Malta')!.text).toContain('542,051');
+    expect(b.about('Malta')[0].text).toContain('542,051');
     const w = new PageBook();
     w.addResult({ text: `Italy\nPopulation: 58,9 million (${url('Italy')})\n\nFrance\nPopulation: 68 million (${url('France')})` });
     expect(w.get(url('Italy'))!.text).toContain('58,9');

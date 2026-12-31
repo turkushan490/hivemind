@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { allWorkedOut, ownNumbers, unusedTools } from '../src/agent/factCheck.js';
+import { languageOf, promisesMoreWork } from '../src/agent/chatAgent.js';
+import { sumWithoutSource } from '../src/agent/factWork.js';
+import { badRows, PageBook } from '../src/agent/rowCheck.js';
 import { compareTarget } from '../src/agent/target3d.js';
 import { blenderHint } from '../src/services/blender.js';
 import { listItems } from '../src/nodes/projects.js';
@@ -46,6 +49,34 @@ describe('R304: what the live tests showed', () => {
     expect(allWorkedOut('78 days.', Q, SUM)).toBe(false);
     expect(allWorkedOut('77 days. The king then is Willem Alexander.', Q, SUM)).toBe(false);
     expect(allWorkedOut('It is a long time.', Q, SUM)).toBe(false);
+  });
+  it('a made-up source behind the calculator result goes, a fact that is more than the sum stays', () => {
+    const url = 'https://www.timeanddate.com/date/duration.html';
+    expect(sumWithoutSource(`**77 days** (verified with the Date Duration Calculator at ${url}, which shows the same result for these dates).`, Q, SUM, '')).toBe('**77 days**.');
+    expect(sumWithoutSource(`77 days. This was checked at ${url}.`, Q, SUM, '')).toBe('77 days.');
+    expect(sumWithoutSource(`77 days (see ${url}).`, Q, SUM, url)).toBeUndefined();
+    expect(sumWithoutSource(`77 days. The king then is Willem Alexander (see ${url}).`, Q, SUM, '')).toBeUndefined();
+    expect(sumWithoutSource('77 days.', Q, SUM, '')).toBeUndefined();
+  });
+  it('quotes under a short table are no rows, and any page about an item may hold its number', () => {
+    const book = new PageBook();
+    book.add({ url: 'https://fifa.com/final', title: 'Final', text: 'The 2026 final. Tickets.' });
+    book.add({ url: 'https://news.com/a', title: 'Who won the final? Spain', text: 'Final: Spain 1-0 Argentina on July 19, 2026, goal in the 105th minute' });
+    const quotes = '- Final: Spain 1-0 Argentina\n- Date: July 19, 2026\n- Goal: the 105th minute';
+    expect(badRows(`| Question | Answer |\n|---|---|\n| Who won? | Spain |\n| Score? | 1–0 |\n| Date? | July 19, 2026 |\n\n${quotes}`, book)).toEqual([]);
+    expect(badRows(quotes, book)).toEqual([]);
+    expect(badRows(quotes.replace('Spain 1-0', 'Spain 4-3'), book).map((b) => b.row.label)).toEqual(['Final']);
+  });
+  it('"illustrative" is no "I\'ll"', () => {
+    expect(promisesMoreWork('Both images are 3D renders with simple, illustrative styling.')).toBe(false);
+    expect(promisesMoreWork('I’ll check the pictures next.')).toBe(true);
+    expect(promisesMoreWork("I'll check the pictures next.")).toBe(true);
+  });
+  it('a short Dutch question is Dutch, a short English one English', () => {
+    expect(languageOf('Hoeveel minuten zitten er in anderhalf uur?')).toBe('Dutch');
+    expect(languageOf('Waar kan ik dat op zetten?')).toBe('Dutch');
+    expect(languageOf('How many minutes are there in an hour and a half?')).toBe('English');
+    expect(languageOf('Who won the 2026 World Cup final?')).toBe('English');
   });
   it('sees a tool the answer says it used and did not', () => {
     const tools = ['search_web', 'fetch_page', 'calculate'];

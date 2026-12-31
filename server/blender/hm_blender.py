@@ -1173,7 +1173,14 @@ def set_on(o, details):
     """Small hard things (eyes, teeth, claws, spikes) go on the finished skin as they are: never melted away, never hidden, never loose."""
     tree = tree_of(o)
     whole = bounds(o)
-    for x in details:
+    placed = []
+    for x in sorted(details, key=lambda x: -(bounds(x)[1] - bounds(x)[0]).length):
+        # A nostril on a snout that is a detail itself stays on the snout: pulled to the body it ended up inside it.
+        own = tree_of(x)
+        carried = any(own.overlap(t) for t in placed)
+        placed.append(own)
+        if carried:
+            continue
         lo, hi = bounds(x)
         c = (lo + hi) / 2
         middle = on_middle((lo, hi), whole[1].x - whole[0].x)
@@ -1206,6 +1213,7 @@ def set_on(o, details):
                 v = Vector((0, v.y, v.z))
                 hit, n, d = v + w[0], w[1], w[2]
             place(x, Matrix.Translation(hit - v - n * half * 0.7))
+            placed[-1] = tree_of(x)
             if d > 0.3 and not x.get('hm_quiet'):
                 say(f'{x.name} did not touch the model: moved {d:.0f} mm onto it. Give a better place if that is wrong')
     pour(o, details)
@@ -4379,6 +4387,13 @@ def joint_at(part, other, at, bone, kind, toward, axis, r, gap, swing, bend, apa
     swift(b, adds, 'UNION')
     for x in adds:
         drop(x)
+    # The cuts can leave crumbs of a few triangles: one of 0.2 mm in the slot counted as a wall and cost a whole knee.
+    for o in (a, b):
+        g, n = loose_groups(o)
+        co = np.array([tuple(p.co) for p in o.data.vertices])
+        keep = {k for k in range(n) if (co[g == k].max(0) - co[g == k].min(0)).max() > 0.6}
+        if keep and len(keep) < n:
+            only_shells(o, g, keep)
     for x in aside:
         give_back(x, a, b)
     MOVES.append({'name': label, 'kind': kind, 'a': a.name, 'b': b.name, 'at': at.copy(), 'd': d.copy(), 'u': (u or d.orthogonal().normalized()).copy(), 'side': side, 'r': r_hold, 'ro': ro, 'gap': gap, 'asked': [first, last] if kind == 'hinge' else [swing], 'pin': pin.name if pin else None})
@@ -4473,8 +4488,11 @@ def joint(part, other, at=None, kind='ball', toward=None, axis='x', r=None, gap=
             host = next((o for o in loose if o and in_solid(Vector(spot), tree_of(o))), a)
             if host not in [o for o, _ in was]:
                 was.append((host, host.data.copy()))
-        for f in (1, 0.6, 0.4):
+        # No room at the top of the bone (a foot with claws under a short shin): a little further along it there may be.
+        for f, along in ((1, 0), (0.6, 0), (0.4, 0), *(((1, 0.16), (0.6, 0.16), (0.6, 0.3)) if bone else ())):
             try:
+                if along:
+                    spot = tuple(bone[2] + (bone[3] - bone[2]) * (0.12 + along))
                 out = joint_at(host, other, spot, bone and (bone[2], bone[3]), kind, way, turns, r, gap, num(swing, 'swing') * f, tuple(num(x, 'bend') * f for x in span), apart)
                 # An elbow close to the shoulder can close or block it: a joint that spoils one made before is not made.
                 bad = next((j['fault'] for j in check_joints(list(dict.fromkeys(bpy.data.objects[j[k]] for j in MOVES for k in ('a', 'b', 'pin') if j[k]))) if not j['ok']), None)
@@ -4724,7 +4742,7 @@ def finish(fit_to=None):
                 say(f'the script made it {hi - lo:.0f} mm in {side}; code scaled the whole model to the asked {mm:g} mm')
         break
     lo, hi = all_bounds(out)
-    for o in out:
+    for o in [] if OPTS.get('asIs') else out:
         heal(o, max(1, hi.z - lo.z))
     return out
 
@@ -4991,6 +5009,7 @@ def main():
     try:
         for o in list(bpy.data.objects):
             bpy.data.objects.remove(o)
+        OPTS['asIs'] = job.get('asIs')  # only looked at: closing the seams of a jointed figure made 1.7 million triangles of it
         OPTS['earlier'] = os.path.join(here, job['earlier']) if job.get('earlier') else None
         OPTS['earlierHeight'] = job.get('earlierHeight')
         OPTS['fit'] = job.get('fit')

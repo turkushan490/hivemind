@@ -81,7 +81,7 @@ export function check3dTool(o: {
       const whole = !part && !question;
       const refs = whole ? (o.refs ?? []) : [];
       const views = [...new Set<string>([...(asked.length ? asked : part ? ['front', 'angle'] : ['front', 'left', 'angle', 'angle_back']), ...refs.map((r) => r.side)])].slice(0, 5);
-      const r = await runBlender({ script: 'model = earlier()', formats: ['stl'], preview: false, views, ...old, ...(part && { zoom: part }), ...(refs.length && { refs }), signal });
+      const r = await runBlender({ script: 'model = earlier()', formats: ['stl'], preview: false, asIs: true, views, ...old, ...(part && { zoom: part }), ...(refs.length && { refs }), signal });
       if (!r.ok) {
         if (r.kind === 'stopped') throw Object.assign(new Error('Stopped'), { name: 'AbortError' });
         return { text: `The model could not be drawn for the check (${r.error}). Do not say it was checked.`, failed: true };

@@ -274,6 +274,8 @@ export async function runBlender(o: {
   /** The one overall size the user asked for: the whole model is scaled to it, exactly. */
   fit?: Partial<Record<'width' | 'depth' | 'height', number>>;
   preview?: boolean;
+  /** The model is only looked at: nothing is closed or repaired first. */
+  asIs?: boolean;
   /** R196: larger pictures of these sides (front, back, left, right, angle), with the outline of the four straight ones. */
   views?: readonly string[];
   /** R211: the views show only this part of the height (shares, 0 = the ground, 1 = the top). */
@@ -336,7 +338,7 @@ export async function runBlender(o: {
         writeFileSync(join(dir, file), r.data);
         return { side: r.side, file };
       });
-    writeFileSync(join(dir, 'job.json'), JSON.stringify({ script, formats, preview: o.preview !== false, ...(o.onSteps && { steps: true }), ...(views.length && { views }), ...(o.zoom && { zoom: o.zoom }), ...(refs.length && { refs }), ...(o.fit && { fit: o.fit }), ...(Object.keys(given).length && { files: given }), ...(o.earlier && { earlier: `earlier.${o.earlier.ext}`, ...(o.earlier.heightMm && { earlierHeight: o.earlier.heightMm }) }) }));
+    writeFileSync(join(dir, 'job.json'), JSON.stringify({ script, formats, preview: o.preview !== false, ...(o.asIs && { asIs: true }), ...(o.onSteps && { steps: true }), ...(views.length && { views }), ...(o.zoom && { zoom: o.zoom }), ...(refs.length && { refs }), ...(o.fit && { fit: o.fit }), ...(Object.keys(given).length && { files: given }), ...(o.earlier && { earlier: `earlier.${o.earlier.ext}`, ...(o.earlier.heightMm && { earlierHeight: o.earlier.heightMm }) }) }));
     if (user) chownTree(dir, user.uid, user.gid);
     const threads = Math.max(2, Math.min(12, Math.floor(availableParallelism() / 2)));
     const [file, argv] = command(bin, ['--background', '--factory-startup', '--threads', String(threads), '--python', join(dir, 'hm_blender.py'), '--', join(dir, 'job.json')]);

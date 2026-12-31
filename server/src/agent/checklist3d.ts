@@ -338,6 +338,14 @@ export function listReport(name: string, version: number, states: readonly ItemS
   const extra = more.slice(0, 5).map((f) => `- ✕ ${f}`);
   return [head, ...states.map(line), ...extra, ...(open ? [dutch ? `- ${open} van de ${states.length} punten zijn niet gecontroleerd.` : `- ${open} of ${states.length} points were not checked.`] : [])].join('\n');
 }
+/** R325: "only 2 claws visible" while code counted the 3 on the shape itself: that viewer did not see all sides. */
+export const notMiscounted = (faults: readonly string[], states: readonly ItemState[] = []): string[] =>
+  faults.filter(
+    (f) =>
+      !/\b(?:only|just)\s+(?:\d+|one|two|three|four)\b/i.test(f) ||
+      !states.some((s) => s.counted && s.ok !== false && s.item.part.split(/\s+/).some((p) => (f.match(/[\p{L}]+/gu) ?? []).some((w) => partWord(w) === partWord(p)))),
+  );
+
 /** The viewer went through the whole list and all of it is right: no other look from every side is needed. */
 export const listDone3d = (states: readonly ItemState[] | undefined): boolean => !!states?.some((s) => s.item.look) && states.every((s) => s.ok);
 /** "a perfect match" is not said while something differs or was not checked. */

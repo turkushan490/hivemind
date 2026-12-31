@@ -6333,7 +6333,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       tools = [...tools.filter((t) => t.def.function.name !== 'make_3d_model' && (namesProject(workText) || coding || !astray3d(t.def.function.name))), t3d];
       // R211: it can look at its own model from every side and close up; code makes it do so before it says done.
       if (see3d && blenderAvailable()) {
-        c3d = check3dTool({ chatId: chat.id, lookAt: see3d, request: () => workText, ...(photo3d && { photo: photo3d }), refs: refs3d, made: () => t3d!.made(), found: (l, whole, of) => t3d!.found(l, whole, of), more: () => t3d!.faults()?.more ?? true, ...(card3d && !newObject3d(workText) && { current: { name: modelSlug(card3d.name), version: card3d.version } }), ...(wantsKeep3d && { keep: true }) });
+        c3d = check3dTool({ chatId: chat.id, lookAt: see3d, request: () => workText, ...(photo3d && { photo: photo3d }), refs: refs3d, made: () => t3d!.made(), states: () => t3d!.checklist()?.states, found: (l, whole, of) => t3d!.found(l, whole, of), more: () => t3d!.faults()?.more ?? true, ...(card3d && !newObject3d(workText) && { current: { name: modelSlug(card3d.name), version: card3d.version } }), ...(wantsKeep3d && { keep: true }) });
         tools = [...tools, c3d];
       }
       // R301 D: a first shape from the user's picture or file, built on in Blender like every version.

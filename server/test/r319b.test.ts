@@ -1,6 +1,6 @@
 // R319: the checklist (made by the AI, counted by code), edits of only the options, the look line by line, the honest end.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { askedParts, character3d, checklist, colourNames, editHelp, listAnswers, listQuestion, listReport, measureList, setOptions, withoutPerfect } from '../src/agent/checklist3d.js';
+import { askedParts, character3d, checklist, colourNames, editHelp, listAnswers, listQuestion, listReport, measureList, notMiscounted, setOptions, withoutPerfect } from '../src/agent/checklist3d.js';
 import { withoutLeft } from '../src/agent/keep3d.js';
 import { viewsOf } from '../src/agent/referencePics.js';
 
@@ -27,6 +27,10 @@ describe('the list', () => {
     const list = checklist(['cheek marks | 2 | face | 0.03 | red | round'], '');
     expect(measureList(list, FIGURE, SCRIPT, 160).states[0].ok).toBeUndefined();
     expect(measureList(checklist([], 'two horns'), [], SCRIPT, 160)).toMatchObject({ faults: [], states: [{ item: { part: 'horn' } }] });
+  });
+  it('R325: a viewer who counts fewer than code did is not believed, other faults stay', () => {
+    const { states } = measureList(checklist([], 'three claws'), FIGURE, SCRIPT, 160);
+    expect(notMiscounted(['Hands: only 2 claws visible on each hand; need 3.', 'Hands: the claws are too thin', 'only 1 horn'], states)).toEqual(['Hands: the claws are too thin', 'only 1 horn']);
   });
   it('knows a colour by its basic names', () => {
     expect(colourNames('#51b161')).toContain('green');

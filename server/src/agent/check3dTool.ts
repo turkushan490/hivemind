@@ -6,6 +6,7 @@ import type { AgentTool } from './chatAgent.js';
 import { earlierOf, faultsOf, modelSlug } from './model3dTool.js';
 import { stlTriangles } from '@hivemind/shared';
 import { modelPieces } from './pieces3d.js';
+import { notMiscounted, type ItemState } from './checklist3d.js';
 import { AGAIN_QUESTION, CONFIRM_QUESTION, confirmed } from './picture3d.js';
 
 type Pic = { data: Buffer; ext: string };
@@ -43,6 +44,8 @@ export function check3dTool(o: {
   keep?: boolean;
   /** R287: after found(): is another version still worth it? */
   more?: () => boolean;
+  /** R319: what code counted on the version that stands. */
+  states?: () => readonly ItemState[] | undefined;
 }): Check3dTool {
   const seen = new Set<string>();
   let n = 0;
@@ -104,7 +107,7 @@ export function check3dTool(o: {
       if (!blind && !said) return { text: 'The vision model gave no answer: do not say it was checked.', failed: true };
       const odd = blind.split('\n').flatMap((l) => /^\s*[-*•]\s+(.{3,})$/.exec(l)?.[1]?.trim().slice(0, 200) ?? []).slice(0, 4);
       const pieces = r.files.stl ? modelPieces(stlTriangles(r.files.stl)) : undefined;
-      let faults = realFaults([...(said ? faultsOf(said, 5) : []), ...odd]).filter((f) => !(pieces?.count === 1 && LOOSE.test(f)));
+      let faults = notMiscounted(realFaults([...(said ? faultsOf(said, 5) : []), ...odd]), o.states?.()).filter((f) => !(pieces?.count === 1 && LOOSE.test(f)));
       // Asked twice: a fault that is not really there would send it back to break a good part.
       if (faults.length) {
         const again = o.photo
@@ -129,7 +132,7 @@ export function check3dTool(o: {
           seenFrom,
           ...(first ? [`Somebody who was not told what it is says: "${first}". If that is not what the user asked for, the main shape is wrong: fix that first.`] : []),
           faults.length ? `Really wrong (looked at twice):\n${faults.map((f) => `- ${f}`).join('\n')}\n${whole && o.more && !o.more() ? `These are no reason for another version (seen before, or enough versions were made). Do NOT call make_3d_model again: present ${slug} version ${last?.version ?? ''} and say in one sentence what may still be off.` : `Fix the biggest ones together with make_3d_model and change_of "${slug}".`}` : 'No faults that hold up on a second look.',
-          ...(pieces ? [`Measured: ${pieces.count === 1 ? 'one closed piece, nothing is loose' : `${pieces.count} loose pieces`}.`] : []),
+          ...(pieces ? [`Measured: ${pieces.count === 1 ? 'one closed piece, nothing is loose' : `${pieces.count} separate pieces (right for a figure with joints)`}.`] : []),
           ...outlineReport(outline),
         ].join('\n'),
       };

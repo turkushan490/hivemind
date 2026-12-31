@@ -30,7 +30,7 @@ export interface Pieces {
 }
 
 export const MAX_PIECE_TRIS = 400_000;
-const BUDGET_MS = 4000;
+const BUDGET_MS = 10_000;
 
 type Tri = readonly [V3, V3, V3];
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -189,17 +189,21 @@ export function modelPieces(pos: Float32Array | undefined, o: { parts?: readonly
       if (root(join, i) === root(join, j) || boxGap(shells[i], shells[j]) > tol) continue;
       if (Date.now() > until) return undefined;
       const A = boxed(shells[i], shells[j]);
-      const B = boxed(shells[j], shells[i]);
+      // R325: in slabs along z: a figure with seven sockets took 4.5 s, so its pieces were "not checked".
+      const slab = (z: number) => Math.floor(((z - all.min[2]) / diag) * 256);
+      const B = new Map<number, ReturnType<typeof boxed>>();
+      for (const b of boxed(shells[j], shells[i])) for (let z = slab(b.min[2] - tol); z <= slab(b.max[2] + tol); z++) B.get(z)?.push(b) ?? B.set(z, [b]);
       let hit = false;
       for (let a = 0; a < A.length && !hit; a++) {
         if (a % 64 === 0 && Date.now() > until) return undefined;
-        for (const b of B) {
-          if (b.min[0] > A[a].max[0] + tol) break;
-          if (boxGap(A[a], b) <= tol && trisTouch(A[a].T, b.T, tol)) {
-            hit = true;
-            break;
+        for (let z = slab(A[a].min[2]); z <= slab(A[a].max[2]) && !hit; z++)
+          for (const b of B.get(z) ?? []) {
+            if (b.min[0] > A[a].max[0] + tol) break;
+            if (boxGap(A[a], b) <= tol && trisTouch(A[a].T, b.T, tol)) {
+              hit = true;
+              break;
+            }
           }
-        }
       }
       if (hit) unite(i, j);
     }

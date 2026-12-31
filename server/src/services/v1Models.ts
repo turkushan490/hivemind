@@ -13,6 +13,8 @@ import { callCost } from './pricing.js';
 import { runLimits } from './runLimits.js';
 import { newId } from '../crypto.js';
 import { logError } from '../errors.js';
+import { clientName, endExtern, keepsExtern, sessionOf, startExtern, type ExternMessage } from './externChats.js';
+import { takeKeysOut, takeKeysOutDeep } from './vault.js';
 import type { User } from '../api/auth.js';
 import type { LiveSpeech } from './liveSpeech.js';
 
@@ -147,6 +149,31 @@ export function isApiModel(m: ModelInfo, kind: string) {
   return !m.kind && kind !== 'comfyui' && kind !== 'decision' && !(kind === 'ollama' && isOllamaDecisionModel(m.model));
 }
 
+let externLogged = false;
+/** Keeping the chat never breaks an answer: a problem is logged once. */
+function externSafe<T>(work: () => T): T | undefined {
+  try {
+    return work();
+  } catch (err) {
+    if (!externLogged) logError({ source: 'server', message: `An outside program's chat could not be kept: ${(err as Error).message}` });
+    externLogged = true;
+    return undefined;
+  }
+}
+
+/** The External tab: this call as a chat (services/externChats.ts); the row its answer goes in, or undefined when it is not kept. */
+function externStart(req: FastifyRequest, user: User, model: string, sent: ChatMessage[]): number | undefined {
+  return externSafe(() => {
+    if (!keepsExtern(user)) return undefined;
+    const header = (name: string) => {
+      const v = req.headers[name];
+      return typeof v === 'string' ? v : undefined;
+    };
+    const messages = sent.map((m): ExternMessage => ({ role: m.role, text: m.content, ...(m.toolCalls && { tools: m.toolCalls.map((t) => ({ name: t.name, arguments: t.arguments })) }) }));
+    return startExtern(user.id, { client: clientName(header('x-hivemind-client'), req.headers['user-agent']), session: sessionOf(header('x-hivemind-session'), messages), messages, model }).answerId;
+  });
+}
+
 /** Calls one provider model for /v1/chat/completions and answers in OpenAI's format (streamed or not). */
 export async function callApiModel(
   req: FastifyRequest,
@@ -226,7 +253,9 @@ export async function callApiModel(
   }
 
   const now = startLiveCall(req, id, tools?.length ?? 0);
-  now.set({ promptTokens: need });
+  const externId = externStart(req, user, id, messages);
+  now.set({ promptTokens: need, externId });
+  const startedAt = Date.now();
   let firstAt = 0;
   let content = '';
   let reasoning = '';
@@ -234,6 +263,16 @@ export async function callApiModel(
   let usage = { prompt_tokens: 0, completion_tokens: 0 };
   let stopped: 'length' | undefined;
   let genMs: number | undefined;
+  let speed: number | undefined;
+  const externEnd = (status: 'done' | 'stopped' | 'failed', why?: string) => {
+    if (externId === undefined) return;
+    externSafe(() => {
+      const made = calls.filter(Boolean).map((c) => ({ name: c.name, arguments: c.arguments }));
+      takeKeysOutDeep(made, { save: false });
+      const text = takeKeysOut([content, why].filter(Boolean).join('\n\n'), { save: false }).text;
+      endExtern(externId, { text, tools: made, tokens: usage.completion_tokens || undefined, tokensPerSec: speed, ms: Date.now() - startedAt, status });
+    });
+  };
   const work = async () => {
     note = ': working';
     now.set({ state: 'reading the prompt' });
@@ -291,10 +330,11 @@ export async function callApiModel(
     }
     // What the log shows for this call.
     const secs = genMs ? genMs / 1000 : firstAt ? (Date.now() - firstAt) / 1000 : 0;
+    if (secs > 0 && usage.completion_tokens) speed = Math.round((usage.completion_tokens / secs) * 10) / 10;
     noteCall(req, {
       promptTokens: usage.prompt_tokens || undefined,
       completionTokens: usage.completion_tokens || undefined,
-      ...(secs > 0 && usage.completion_tokens && { tokensPerSec: Math.round((usage.completion_tokens / secs) * 10) / 10 }),
+      ...(speed && { tokensPerSec: speed }),
       ...(firstAt && { firstTokenMs: firstAt - t0 }),
       ...(calls.length && { toolCalls: calls.filter(Boolean).map((x) => x.name) }),
     });
@@ -318,6 +358,8 @@ export async function callApiModel(
     if (ping) clearInterval(ping);
     const why = stop.signal.aborted && !reply.raw.destroyed ? `${model} was stopped after ${seconds} seconds` : (err as Error).message;
     logError({ source: 'run', message: `/v1 ${id}: ${why}`, userId: user.id });
+    if (reply.raw.destroyed) externEnd('stopped');
+    else externEnd('failed', why);
     if (send) {
       o.speech?.stop();
       send(apiError(why, 'server_error', 'model_failed'));
@@ -333,6 +375,7 @@ export async function callApiModel(
   const toolCalls = calls.filter(Boolean);
   const finish = toolCalls.length ? 'tool_calls' : stopped === 'length' ? 'length' : 'stop';
   noteCall(req, { finish });
+  externEnd(stop.signal.aborted ? 'stopped' : 'done');
   try {
     const cost = callCost(info, model, usage.prompt_tokens, usage.completion_tokens);
     db.prepare('INSERT INTO run_usage (run_id, owner_id, node_id, node_type, provider_id, model, input_tokens, output_tokens, cost, gen_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(

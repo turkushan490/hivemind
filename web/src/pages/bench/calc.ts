@@ -1,6 +1,6 @@
 // The calculations of the Model test page, without React, so they can be tested. Everything here works with results of
 // the old test (no `v: 2`: shown, but they never count) and of the new one. A test that did not run is never 0%.
-import { candidatesOf, fullRating, fullSure, pickWork, withAgentJobs, WORK_KINDS, WORKS, type AgentScore, type RealScores, type WorkBest, type WorkKind } from '@hivemind/shared';
+import { candidatesOf, fullRating, fullSure, isOut, pickWork, rowsFor, withAgentJobs, WORK_KINDS, WORKS, type AgentScore, type RealScores, type WorkBest, type WorkKind } from '@hivemind/shared';
 import type { ExportRow } from '../benchExport';
 import { BENCHES, LEVELS, LEVEL_NAME, TEXT, type Bench, type Case, type Difficulty, type OldLevel, type RanOn, type Res, type Score, type State } from './types';
 
@@ -354,9 +354,15 @@ export function bestFor(rows: ModelRow[]): Best[] {
 }
 
 /** R301 F: who does each kind of work best at this level. The chat decides with the same function (packages/shared). */
-export function bestWork(rows: ModelRow[], level: Difficulty, real: RealScores = {}, agents: Record<string, AgentScore> = {}): { work: WorkKind; label: string; pick?: WorkBest }[] {
+export function bestWork(rows: ModelRow[], level: Difficulty, real: RealScores = {}, agents: Record<string, AgentScore> = {}): { work: WorkKind; label: string; pick?: WorkBest; out: { id: string; why: string }[] }[] {
   const res = rows.map((r) => r.main);
-  return WORK_KINDS.map((work) => ({ work, label: WORKS[work].label, pick: pickWork(work, level, candidatesOf(work, level, res, work === 'tools' ? withAgentJobs(real, agents, level) : real)) }));
+  return WORK_KINDS.map((work) => {
+    const list = candidatesOf(work, level, res, work === 'tools' || work === 'agent' ? withAgentJobs(real, agents, level) : real);
+    const pick = pickWork(work, level, list);
+    // R318: who would score as well, but cannot do it with tools.
+    const out = rowsFor(work, level, list).filter((r) => isOut(r) && r.known && r.id !== pick?.id && r.score! >= (pick?.row.score ?? 0));
+    return { work, label: WORKS[work].label, pick, out: out.slice(0, 2).map((r) => ({ id: r.id, why: r.tools!.why! })) };
+  });
 }
 
 export type SortKey = 'name' | 'size' | 'score' | 'passed' | 'failed' | 'notRun' | 'code' | 'tools' | 'memory' | 'speed' | 'place' | 'at';

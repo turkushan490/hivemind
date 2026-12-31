@@ -18,30 +18,53 @@ export function BestWork({ bestAt, onOpen, start = 'hard' }: { bestAt: (level: D
           ))}
         </span>
       </div>
-      <ul className="mt-1 space-y-1.5">
-        {bestAt(level).map(({ work, label, pick }) => (
-          <li key={work} className="min-w-0 break-words text-slate-300">
-            <span className="text-slate-400">
-              Best for {level} {label}:{' '}
-            </span>
-            {pick ? (
-              <>
-                <button type="button" className="break-all text-left font-medium text-slate-100 hover:text-indigo-300" title={pick.id} onClick={() => onOpen(pick.id)}>
-                  {niceName(pick.id)}
-                </button>{' '}
-                <span className="text-xs text-slate-400">
-                  because: {pick.why.slice(pick.why.indexOf(': ') + 2)}
-                  {pick.note && <span className="text-amber-300"> ({pick.note})</span>}
-                  {pick.offer && <span className="block">{pick.offer.why}</span>}
-                </span>
-              </>
-            ) : (
-              <span className="italic text-slate-500">not tested yet</span>
+      <table className="mt-1 w-full table-fixed text-left text-xs">
+        <thead className="text-slate-500">
+          <tr>
+            <th className="w-[24%] py-1 pr-1 font-normal">Work</th>
+            <th className="py-1 pr-1 font-normal">Model</th>
+            <th className="w-[13%] py-1 pr-1 font-normal">Score</th>
+            <th className="w-[15%] py-1 pr-1 font-normal" title="Tokens per second">Tok/s</th>
+            <th className="w-[13%] py-1 font-normal">Tools</th>
+          </tr>
+        </thead>
+        {bestAt(level).map(({ work, label, pick, out }) => (
+          <tbody key={work} className="border-t border-[#30363d] align-top text-slate-300">
+            <tr>
+              <th scope="row" className="break-words py-1 pr-1 font-normal text-slate-400">{label}</th>
+              {pick ? (
+                <>
+                  <td className="py-1 pr-1">
+                    <button type="button" className="break-all text-left font-medium text-slate-100 hover:text-indigo-300" title={pick.id} onClick={() => onOpen(pick.id)}>
+                      {niceName(pick.id)}
+                    </button>
+                  </td>
+                  <td className="py-1 pr-1">{pick.row.score === undefined ? '–' : `${pick.row.score}%`}</td>
+                  <td className="py-1 pr-1">{pick.row.tps ? Math.round(pick.row.tps * (pick.row.tps < 10 ? 10 : 1)) / (pick.row.tps < 10 ? 10 : 1) : '–'}</td>
+                  <td className="py-1">{pick.row.tools ? pick.row.tools.ok ? 'yes' : <span className="text-amber-300">no</span> : <span title="This work needs no tools">–</span>}</td>
+                </>
+              ) : (
+                <td colSpan={4} className="py-1 italic text-slate-500">not tested yet</td>
+              )}
+            </tr>
+            {(pick || out.length > 0) && (
+              <tr>
+                <td colSpan={5} className="break-words pb-1.5 text-slate-400">
+                  {pick && pick.why.slice(pick.why.indexOf(': ') + 2)}
+                  {pick?.note && <span className="text-amber-300"> ({pick.note})</span>}
+                  {pick?.slower && <span className="block">{niceName(pick.slower.id)} has {pick.slower.score}% and is {Math.round(pick.slower.ms / pick.row.ms)}x slower</span>}
+                  {pick?.tryFirst && <span className="block">Not sure: {niceName(pick.tryFirst.id)} ({pick.tryFirst.score}%) is {Math.round(pick.row.ms / pick.tryFirst.ms)}x faster and goes first where the result can be measured</span>}
+                  {pick?.offer && <span className="block">{pick.offer.why}</span>}
+                  {out.map((o) => (
+                    <span key={o.id} className="block text-amber-300">{niceName(o.id)} is out: {o.why}</span>
+                  ))}
+                </td>
+              </tr>
             )}
-          </li>
+          </tbody>
         ))}
-      </ul>
-      <p className="mt-1.5 text-xs text-slate-500">Scores within 5 points or one job are equally good; then the faster one wins. In Auto the chat takes these when they are installed and fit; a model you chose by hand stays.</p>
+      </table>
+      <p className="mt-1.5 text-xs text-slate-500">Scores within 5 points or one job are equally good; then the faster one wins. Work with tools needs 80% in the tools test. In Auto the chat takes these when they are installed and fit; a model you chose by hand stays.</p>
     </section>
   );
 }

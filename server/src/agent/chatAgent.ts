@@ -6093,7 +6093,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           },
         })
       : [];
-    if (deps.bestForWork) catTools.push(bestModelTool((work, at) => deps.bestForWork!(ownerId, work, at), () => (turn3d ? level3d : level)));
+    if (deps.bestForWork) catTools.push(bestModelTool((work, at) => deps.bestForWork!(ownerId, work, at)));
     const extraTools = () => [calculateTool(), todoTool(todo), ...(input.job ? [] : [askTool]), ...memTools, ...catTools];
     if (tools.length && !toolByName.has('todo')) {
       tools = [...tools, ...extraTools()];

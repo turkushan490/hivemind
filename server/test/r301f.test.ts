@@ -86,14 +86,22 @@ describe('R301 F: what the chat says and keeps', () => {
     expect(note).toMatch(/this task is hard: an original creature[\s\S]*50% at hard, 1 right, 2 of 2 jobs done; 35 tokens\/s; loads in 10 s[\s\S]*not tested at hard[\s\S]*pick_model/);
     expect(choiceNote('build3d', 'hard', c, { using: 'o/mine', hand: true })).toContain('chose it by hand, so it stays');
   });
-  it('best_model_for gives scores, speed, date and the pick, at the level of the task when none is named', async () => {
+  it('best_model_for gives the ranking with scores, speed and date: all levels, or the one that is named', async () => {
     const asked: string[] = [];
-    const tool = bestModelTool(async (w, l) => (asked.push(`${w} ${l}`), choose(w, l, list.map((c) => ({ ...c, at: '2026-12-28T03:00:00Z' })))), () => 'hard');
+    const tool = bestModelTool(async (w, l) => (asked.push(`${w} ${l}`), choose(w, l, list.map((c) => ({ ...c, at: '2026-12-28T03:00:00Z' })))));
     const r = await tool.run({ work: 'build3d' }, new AbortController().signal);
-    expect(r.text).toMatch(/tested 2026-12-28[\s\S]*Pick: o\/qwen4-uncensored/);
+    expect(r.text).toMatch(/1\. o\/qwen4-uncensored: 50%.*35 tokens\/s.*tested 2026-12-28[\s\S]*The best is number 1, o\/qwen4-uncensored/);
     await tool.run({ work: 'code', level: 'easy' }, new AbortController().signal);
-    expect(asked).toEqual(['build3d hard', 'code easy']);
+    expect(asked).toEqual(['build3d easy', 'build3d normal', 'build3d hard', 'code easy']);
     await expect(tool.run({ work: 'cooking' }, new AbortController().signal)).rejects.toThrow('work must be one of');
+  });
+  it('R312: 75% slow and 73% fast: the same order every time, whatever the order they come in', async () => {
+    const two = [m('fast', measured('hard', 73), 90), m('slow', measured('hard', 75), 12), m('half', [...measured('hard', 99), { name: 'x', ok: false, why: 'not run', level: 'hard', skipped: true } as unknown as PickCase], 50)];
+    const ask = async (l: Candidate[], a: Record<string, unknown> = {}) => (await bestModelTool(async (w, lv) => choose(w, lv, l)).run({ work: 'build3d', ...a }, new AbortController().signal)).text;
+    const said = await ask(two.slice(0, 2));
+    expect(said).toMatch(/1\. o\/slow-uncensored: 75%.*12 tokens\/s.*\n2\. o\/fast-uncensored: 73%.*90 tokens\/s.*\nThe best is number 1, o\/slow-uncensored/);
+    expect(await ask([two[1], two[0]])).toBe(said);
+    expect((await ask(two.slice(0, 2), { level: 'hard' })).split('\n')[1]).toMatch(/^1\. o\/slow/);
   });
   it('real work is kept next to the test and counts a little, never for a level that was not tested', () => {
     const id = `o/real-${Date.now()}-uncensored`;

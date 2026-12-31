@@ -58,18 +58,72 @@ export function choiceNote(work: WorkKind, level: PickLevel, c: WorkChoice, o: {
 export const choiceLine = (p: WorkBest, using = p.id) => `🏅 ${p.known || p.id === using ? p.why : `${pickName(using)} for this ${p.level} ${WORKS[p.work].noun}: your present choice`}${p.note ? ` (${p.note})` : ''}`;
 export const checkLine = (p: WorkBest) => `🏅 ${pickName(p.id)} checks: ${p.known ? `${p.row.right} of ${p.row.asked} ${p.level} jobs right in 3D checking` : `not tested at ${p.level} 3D checking`}`;
 
-export function bestModelTool(look: (work: WorkKind, level: PickLevel) => Promise<WorkChoice>, now: () => PickLevel): AgentTool {
+export interface Ranked {
+  id: string;
+  /** Share of everything that was measured at these levels, 0..100; undefined = nothing ran. */
+  pct?: number;
+  right: number;
+  asked: number;
+  /** Every job of every level ran. */
+  known: boolean;
+  levels: { level: PickLevel; pct?: number }[];
+  row: Row;
+}
+/**
+ * R312: "which model is best" got 75% slow one time and 73% fast the next: the AI weighed it anew every time. The order is
+ * code's: a complete test first, then the score of the test, then the speed. (What the app takes for its own work may be a
+ * faster one that is about as good: pickModel.)
+ */
+export function ranking(at: readonly { level: PickLevel; rows: readonly Row[] }[]): Ranked[] {
+  // A level nobody was tested at says nothing about anybody.
+  const used = at.filter((l) => l.rows.some((r) => r.asked));
+  const ids = [...new Set(used.flatMap((l) => l.rows.map((r) => r.id)))];
+  return ids
+    .map((id): Ranked => {
+      const mine = used.map((l) => ({ level: l.level, row: l.rows.find((r) => r.id === id) }));
+      const sum = (of: (r: Row) => number) => mine.reduce((n, x) => n + (x.row ? of(x.row) : 0), 0);
+      const units = sum((r) => (r.pct === undefined ? 0 : r.units));
+      return {
+        id,
+        ...(units && { pct: Math.round(sum((r) => (r.pct ?? 0) * r.units) / units) }),
+        right: sum((r) => r.right),
+        asked: sum((r) => r.asked),
+        known: mine.every((x) => x.row?.known),
+        levels: mine.map((x) => ({ level: x.level, ...(x.row?.pct !== undefined && { pct: x.row.pct }) })),
+        row: mine.find((x) => x.row)!.row!,
+      };
+    })
+    .sort((a, b) => Number(b.known) - Number(a.known) || (b.pct ?? -1) - (a.pct ?? -1) || (b.row.tps ?? 0) - (a.row.tps ?? 0) || (a.id < b.id ? -1 : 1));
+}
+
+export function rankText(work: WorkKind, levels: string, list: readonly Ranked[], max = 8): string {
+  const line = (r: Ranked, i: number) =>
+    [
+      `${i + 1}. ${r.id}: ${r.pct === undefined ? 'not tested' : `${r.pct}%, ${r.right} of ${r.asked} jobs right`}${r.levels.length > 1 ? ` (${r.levels.map((l) => `${l.level} ${l.pct === undefined ? '-' : `${l.pct}%`}`).join(', ')})` : ''}${r.known || r.pct === undefined ? '' : ' (test not complete)'}`,
+      r.row.tps ? `${r.row.tps < 10 ? Math.round(r.row.tps * 10) / 10 : Math.round(r.row.tps)} tokens/s` : 'speed not measured',
+      ...(r.row.loaded ? ['in the card now'] : r.row.loadMs ? [`loads in ${Math.round(r.row.loadMs / 1000)} s`] : []),
+      ...(r.row.real ? [`real work: ${r.row.real.n} done, ${Math.round(r.row.real.avg)}% on average`] : []),
+      ...(r.row.at ? [`tested ${r.row.at.slice(0, 10)}`] : []),
+    ].join('; ');
+  return [
+    `RANKING for ${WORKS[work].label}, Model test, ${levels} (made by code: a complete test first, then the score, then the speed):`,
+    ...list.slice(0, max).map(line),
+    `${list[0].pct === undefined ? 'None of them was tested, so nobody can be called the best: say so.' : `The best is number 1, ${list[0].id}${list[0].known ? '' : ', although its test is not complete: say that'}. Keep this order, give its score and its speed, and explain it in your own words. A faster one lower in the list is faster, not better: name it as that, with both scores, when speed matters to the user.`}`,
+  ].join('\n');
+}
+
+export function bestModelTool(look: (work: WorkKind, level: PickLevel) => Promise<WorkChoice>): AgentTool {
   return {
     def: {
       type: 'function',
       function: {
         name: 'best_model_for',
-        description: 'Which installed model is best for a kind of work, by the Model test: score at that level, jobs done of jobs asked, speed, load time, context, real work and test date, and the pick of the app with its reason. Use it to answer "which model is good for this?" and before you say one model is better than another.',
+        description: 'Which installed model is best for a kind of work, by the Model test: the ranking (best score first, code made it) with score, jobs right, speed, load time, real work and test date. Use it to answer "which model is good for this?" and before you say one model is better than another.',
         parameters: {
           type: 'object',
           properties: {
             work: { type: 'string', enum: WORK_KINDS, description: WORK_KINDS.map((w) => `${w} = ${WORKS[w].label}`).join(', ') },
-            level: { type: 'string', enum: PICK_LEVELS, description: 'How hard the task is: an original creature or a figure from pictures is hard, a plate with holes is easy. Left out = as hard as the task now.' },
+            level: { type: 'string', enum: PICK_LEVELS, description: 'Only when the user asks about easy, normal or hard work. Left out = all levels together, the answer to "which one is best".' },
           },
           required: ['work'],
         },
@@ -79,13 +133,10 @@ export function bestModelTool(look: (work: WorkKind, level: PickLevel) => Promis
     run: async (a) => {
       const work = a.work as WorkKind;
       if (!WORK_KINDS.includes(work)) throw new Error(`work must be one of ${WORK_KINDS.join(', ')}`);
-      const level = PICK_LEVELS.includes(a.level as PickLevel) ? (a.level as PickLevel) : now();
-      const c = await look(work, level);
-      if (!c.rows.length) return { text: `No installed model that the app may choose was tested for ${WORKS[work].label}. Say that honestly: Model test (menu) can test them.`, nothing: true };
-      return {
-        text: [tableText(work, level, c.rows), c.pick ? `Pick: ${c.pick.id}. ${c.pick.why}.${c.pick.note ? ` Honest: ${c.pick.note}.` : ''}${c.pick.offer ? ` ${c.pick.offer.why}.` : ''}` : 'Pick: none, no score says anything at this level.', 'A score with jobs not done does not count; scores within 5 points or one job are equally good, then the faster one wins.'].join('\n'),
-        nothing: true,
-      };
+      const levels = PICK_LEVELS.includes(a.level as PickLevel) ? [a.level as PickLevel] : PICK_LEVELS;
+      const list = ranking(await Promise.all(levels.map(async (level) => ({ level, rows: (await look(work, level)).rows }))));
+      if (!list.length) return { text: `No installed model that the app may choose was tested for ${WORKS[work].label}. Say that honestly: Model test (menu) can test them.`, nothing: true };
+      return { text: rankText(work, levels.length > 1 ? 'all levels together' : `${levels[0]} level`, list), nothing: true };
     },
   };
 }

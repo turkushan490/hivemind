@@ -973,6 +973,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
                 tilt: { type: 'number', description: 'degrees it leans back (0 = upright)' },
                 round: { type: 'boolean' },
                 fixed: { type: 'boolean', description: 'the model is screwed or clamped to something' },
+                plug: { type: 'boolean', description: 'it is charged with a cable while it sits there: code checks the room for the plug' },
               },
             },
             mirror: { type: 'string', description: 'Optional: "x" copies every part to the other side of x = 0' },

@@ -19,7 +19,7 @@ export interface FitAsk {
   tilt?: number;
   /** Screwed, glued or clamped to something: it cannot fall over. */
   fixed?: boolean;
-  /** R304: a cable is plugged into its underside while it sits there. */
+  /** R304: a cable is plugged into it while it sits there: into the middle of its short end. */
   plug?: boolean;
 }
 export interface FitFault {
@@ -46,8 +46,8 @@ export const looseFrom = (d: number) => d + Math.max(3, Math.min(6, d * 0.6), d 
 const MIN_BACK = 0.3;
 const MIN_LIP = 2;
 const MIN_HOLD = 0.1;
-/** A plug with the bend of its cable: wide, and high under the thing. */
-const PLUG = { wide: 12, high: 20 };
+/** A USB-C plug with its grip: the part that stays straight. */
+export const PLUG = { wide: 12, thick: 7, long: 25 };
 const MAX_TRIS = 400_000;
 const BUDGET_MS = 4000;
 
@@ -323,30 +323,57 @@ function drop(f: Frame, s: Seat): number | undefined {
   return Number.isFinite(best) ? best : undefined;
 }
 
-/** R304: the free height for a plug under the middle of its underside, and whether the cable gets out from there. */
-function plugRoom(f: Frame, s: Seat): { high: number; out: boolean } {
-  /** The solid pieces on every line of one direction within these offsets (u, v: the two other axes). */
-  const lines = (L: Lines, u: [number, number], v: [number, number]) => {
-    const got: { v: number; solid: readonly number[] }[] = [];
-    for (let j = 0; j < L.nv; j++)
-      for (let i = 0; i < L.nu; i++) {
-        const [a, b] = [L.u0 + i * L.du, L.v0 + j * L.dv];
-        if (a >= u[0] && a <= u[1] && b >= v[0] && b <= v[1]) got.push({ v: b, solid: L.at[j * L.nu + i] ?? [] });
+export type PlugSide = 'bottom' | 'left' | 'right' | 'front' | 'back';
+/**
+ * R312: the real plug (12 x 7, 25 straight) put against the end of the thing where its port is: the middle of its short end.
+ * Upright that is the underside; lying on its long side it is the left or the right end, whichever is free (it can be turned).
+ */
+function plugRoom(f: Frame, s: Seat): { free: number; out: boolean; side: PlugSide; at: V3 } {
+  const L = [f.X, f.Y, f.Z];
+  const mid: V3 = [s.x, s.y, s.z + f.size[2] / 2];
+  const a = ([2, 0, 1] as const).reduce<0 | 1 | 2>((m, k) => (f.size[k] > f.size[m] + 0.5 ? k : m), 2);
+  const [thin, broad] = ([0, 1, 2] as const).filter((k) => k !== a).sort((x, y) => f.size[x] - f.size[y]);
+  const half: V3 = [0, 0, 0];
+  half[thin] = Math.min(f.size[thin], PLUG.thick) / 2 - 0.05;
+  half[broad] = PLUG.wide / 2 - 0.05;
+  /** The solid pieces on the lines of direction k inside a box. */
+  const lines = (k: 0 | 1 | 2, lo: V3, hi: V3) => {
+    const [u, v] = [k === 0 ? 1 : 0, k === 2 ? 1 : 2];
+    const got: { p: V3; solid: readonly number[] }[] = [];
+    for (let j = 0; j < L[k].nv; j++)
+      for (let i = 0; i < L[k].nu; i++) {
+        const p: V3 = [0, 0, 0];
+        [p[u], p[v]] = [L[k].u0 + i * L[k].du, L[k].v0 + j * L[k].dv];
+        if (p[u] >= lo[u] && p[u] <= hi[u] && p[v] >= lo[v] && p[v] <= hi[v]) got.push({ p, solid: L[k].at[j * L[k].nu + i] ?? [] });
       }
     return got;
   };
-  const [half, deep] = [PLUG.wide / 2, Math.min(f.size[1], 7) / 2];
-  const floor = (f.ground + s.y * Math.sin(rad(f.tilt))) / Math.cos(rad(f.tilt));
-  let top = floor;
-  for (const { solid } of lines(f.Z, [s.x - half, s.x + half], [s.y - deep, s.y + deep])) for (let i = 0; i < solid.length; i += 2) if (solid[i] < s.z - 0.3) top = Math.max(top, Math.min(solid[i + 1], s.z));
-  const under: [number, number] = [Math.max(top, s.z - PLUG.high), s.z - 0.5];
-  const open = (L: Lines, u: [number, number], c: number, way: 1 | -1) => {
-    const shut = new Map<number, boolean>();
-    for (const l of lines(L, u, under)) shut.set(l.v, (shut.get(l.v) ?? false) || l.solid.some((e) => (e - c) * way > 0));
-    return [...shut.values()].some((x) => !x);
+  const at = (e: 1 | -1) => {
+    const face = mid[a] + (e * f.size[a]) / 2;
+    let free = a === 2 ? face - (f.ground + s.y * Math.sin(rad(f.tilt))) / Math.cos(rad(f.tilt)) : Infinity;
+    const [lo, hi]: [V3, V3] = [[...mid], [...mid]];
+    for (const k of [thin, broad]) [lo[k], hi[k]] = [mid[k] - half[k], mid[k] + half[k]];
+    for (const { solid } of lines(a, lo, hi)) for (let i = 0; i + 1 < solid.length; i += 2) if (e > 0 ? solid[i + 1] > face + 0.3 : solid[i] < face - 0.3) free = Math.min(free, Math.max(0, e > 0 ? solid[i] - face : face - solid[i + 1]));
+    // The cable, 6 thick, goes on to one side somewhere along the plug (or straight on when nothing is there).
+    const far = face + e * Math.min(free, PLUG.long);
+    const way = (k: 0 | 1 | 2, to: 1 | -1) => {
+      const third = ([0, 1, 2] as const).find((x) => x !== a && x !== k)!;
+      const [from, till]: [V3, V3] = [[...mid], [...mid]];
+      [from[a], till[a]] = [Math.min(face + e * 0.5, far), Math.max(face + e * 0.5, far)];
+      [from[third], till[third]] = [mid[third] - 3, mid[third] + 3];
+      const shut = new Map<number, boolean>();
+      for (const l of lines(k, from, till)) shut.set(l.p[a], (shut.get(l.p[a]) ?? false) || l.solid.some((x) => (x - mid[k]) * to > 0));
+      return [...shut.values()].some((x) => !x);
+    };
+    const out = free === Infinity || ([thin, broad] as const).some((k) => way(k, 1) || way(k, -1));
+    const p: V3 = [...mid];
+    p[a] = face;
+    return { free, out, side: (a === 2 ? 'bottom' : a === 0 ? (e < 0 ? 'left' : 'right') : e < 0 ? 'front' : 'back') as PlugSide, at: toWorld(p, f.tilt) };
   };
-  const [x, y]: [number, number][] = [[s.x - 3, s.x + 3], [s.y - 3, s.y + 3]];
-  return { high: Math.max(0, s.z - top), out: open(f.Y, x, s.y, -1) || open(f.Y, x, s.y, 1) || open(f.X, y, s.x, -1) || open(f.X, y, s.x, 1) };
+  if (a === 2) return at(-1);
+  const good = (x: { free: number; out: boolean }) => Math.min(x.free, PLUG.long) + (x.out ? 0.5 : 0);
+  const [l, r] = [at(-1), at(1)];
+  return good(r) > good(l) ? r : l;
 }
 
 /** Everything that is measured at one seat. */
@@ -506,10 +533,16 @@ function judge(f: Frame, ask: FitAsk, seat: Seat, o: Look, boxes: readonly Named
   else if (!o.level) add(`the ${it} is carried from below on one side only: let the bottom or ledge go past its middle, ${foot}`, `the ${it} is only carried on one side and tips over`);
   if (ask.plug) {
     const p = plugRoom(f, seat);
-    const how = `an opening of ${PLUG.wide + 2} or wider through the ledge or bottom, in the middle under the ${it}, with the foot of the ${it} ${PLUG.high + 5} or more above the ground, and open to the front or the back`;
-    facts.push(`${n1(p.high)} free under it for the plug`);
-    if (p.high < PLUG.high) add(`the cable cannot be plugged in: only ${n1(p.high)} is free under the middle of the ${it}, a plug needs ${PLUG.high}: make ${how}`, `the charging plug does not fit under the ${it}: ${n1(p.high)} mm is free and it needs ${PLUG.high} mm`);
-    else if (!p.out) add(`the cable cannot get out from under the ${it}: make ${how}`, `the cable cannot get out from under the ${it}`);
+    const [w2, t2] = [PLUG.wide + 2, PLUG.thick + 2];
+    const where = p.side === 'bottom' ? `under the ${it}` : `at the ${p.side} end of the ${it}`;
+    const how =
+      p.side === 'bottom'
+        ? `an opening of ${w2} wide and ${t2} deep or larger straight through the ledge and everything under it, with its middle at ${point(p.at)}, the foot of the ${it} ${PLUG.long + 5} or more above the ground, and open to the front or the back for the cable`
+        : `an opening of ${w2} high and ${t2} deep or larger straight through the wall at the left or the right end of the ${it}, with its middle at ${point(p.at)} and ${PLUG.long} free behind it`;
+    facts.push(p.free === Infinity ? `open ${where} for the plug` : `${n1(p.free)} free ${where} for the plug`);
+    const plug = `${PLUG.wide} x ${PLUG.thick}, ${PLUG.long} straight`;
+    if (p.free < PLUG.long) add(`the cable cannot be plugged in: only ${n1(p.free)} is free ${where} where the port is, a plug (${plug}) needs ${PLUG.long}: make ${how}`, `the charging plug does not fit ${where}: ${n1(p.free)} mm is free and it needs ${PLUG.long} mm`);
+    else if (!p.out) add(`the cable cannot get out from ${where}: make ${how}`, `the cable cannot get out from ${where}`);
   }
   const pct = (v: number) => Math.min(100, Math.round((v / h) * 100));
   if (f.tilt >= 3) {

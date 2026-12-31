@@ -4,7 +4,7 @@
 // against the request, and only sizes of the made thing are ever compared with the outside of the model.
 import { toMm } from './blocks3d.js';
 import type { Model3dFit } from '@hivemind/shared';
-import { type FitAsk, PLAY } from './fit3d.js';
+import { type FitAsk, PLAY, PLUG } from './fit3d.js';
 import type { Measure } from './measurements.js';
 import type { AskModel, Outside } from './sizeSheet3d.js';
 
@@ -60,7 +60,7 @@ export const ROLES_SCHEMA: Record<string, unknown> = {
 export const ROLES_SYSTEM = `A user wants ONE thing made as a 3D model. Say which thing that is, and whose sizes the sizes are. Only JSON.
 - made: the thing that is made and printed ("phone stand", "battery box", "bottle holder", "mug").
 - held: the real thing that will be put IN or ON it and that it has to fit (the phone, the batteries, the bottle, the cable, the book), in the user's own words. "" when the request names no such thing: a mug, a figure or a copy of a real thing holds nothing.
-- round: the held thing is round (a bottle, a battery, a pipe, a cable). count: how many of them it holds at once (1 when not said). fixed: the made thing is screwed, glued or clamped to a wall, a desk or something else, so it does not stand loose. plug: true only when the user wants to plug a cable into the BOTTOM of the held thing while it is in there (charging it in the stand). upright: the held thing STANDS in it, straight up or leaning back (a phone in a stand, a book on its edge, a bottle); false when it lies flat (a phone in a tray, a laptop on a sloping stand).
+- round: the held thing is round (a bottle, a battery, a pipe, a cable). count: how many of them it holds at once (1 when not said). fixed: the made thing is screwed, glued or clamped to a wall, a desk or something else, so it does not stand loose. plug: true only when the user wants a cable plugged into the held thing while it is in there (charging it in the stand). upright: the held thing STANDS in it, straight up or leaning back (a phone in a stand, a book on its edge, a bottle); false when it lies flat (a phone in a tray, a laptop on a sloping stand).
 - sizes: for each numbered SIZE, in that order, whose size it is: "made" (the outside or a detail of the thing that is made), "held" (of the thing that goes in it), "other" (of something else, like the drawer it has to go into).
 - looked_up: whose size is looked up online, "made", "held" or "other". "Look up the size of X and make a stand for it": X is held. "Look up the size of X and make a 3D model of X": X is made.
 A holder never has the size of what it holds.`;
@@ -101,6 +101,8 @@ export function readRoles(raw: string, asked: string, groups: number, lookUp: bo
   }
   // The very mistake of the phone stand: it holds something, that something is looked up, and the size goes to the holder.
   if (held && lookUp && lookedUp === 'made') faults.push(`it holds "${held}", and still the looked-up size would be that of the "${made}": whose size does the user want looked up? "${held}" is "held"`);
+  // R312: a small model leaves it out; then nobody measures the room for the plug.
+  if (held && j.plug !== true && /\bcharg(?:e|es|ing|er)\b|\b(?:op)?la(?:ad|den)\b|\bopgeladen\b|\b(?:oplaad|laad)\w*/i.test(asked)) faults.push(`the request speaks of charging: "plug" is true when the "${held}" gets its cable while it is in there`);
   const count = typeof j.count === 'number' && j.count >= 1 ? Math.min(100, Math.round(j.count)) : 1;
   return { roles: { made, held, round: j.round === true, count, fixed: j.fixed === true, sizes, lookedUp, ...(held && j.plug === true && { plug: true }), ...(held && j.upright === true && { upright: true }) }, faults };
 }
@@ -202,6 +204,7 @@ export interface HoldsArg {
   tilt?: number;
   round?: boolean;
   fixed?: boolean;
+  plug?: boolean;
 }
 /** The "holds" of a call, however a small model wrote it. */
 export function readHolds(v: unknown): HoldsArg | undefined {
@@ -235,6 +238,7 @@ export function readHolds(v: unknown): HoldsArg | undefined {
     ...(Number.isFinite(tilt) && { tilt: Math.min(60, Math.abs(tilt)) }),
     ...(typeof h.round === 'boolean' && { round: h.round }),
     ...(typeof h.fixed === 'boolean' && { fixed: h.fixed }),
+    ...(h.plug === true && { plug: true }),
   };
 }
 
@@ -265,7 +269,7 @@ export function fitAsk(arg: HoldsArg | undefined, h: Held3d | undefined): FitAsk
     ...(arg?.at.length && { at: arg.at }),
     ...(arg?.tilt !== undefined && { tilt: arg.tilt }),
     ...(fixed && { fixed: true }),
-    ...(h?.plug && { plug: true }),
+    ...((h?.plug || arg?.plug) && { plug: true }),
   };
 }
 
@@ -281,7 +285,7 @@ export function holdHow(h: Held3d): string {
       ? `Room for it, with play: ${h.round ? `an opening of ${room(s[0])} across` : `a slot of ${room(s[1])} deep (front to back) and ${n(s[0] + 2 * PLAY)} or wider`}, a bottom or ledge under it, and ${s[2] > 3 * Math.min(s[0], s[1]) ? 'either walls around it over a good part of its height, or a plate behind it that leans back and reaches 40 % of its height or more, with a lip of 5 mm or higher in front' : 'walls around it'}.`
       : `Its size was not found: use what you know of it, and tell the user that it is your estimate.`,
     `Give the call ${example}: size = the ${h.name} as it sits in the model (x, y, z; 0 = it runs on, like a cable), ${h.count > 1 ? `places = the middle of the underside of each of the ${h.count}` : 'at = the middle of its underside'}, tilt = how many degrees it leans back (0 = upright).`,
-    ...(h.plug ? [`A cable is plugged into its underside: leave an opening of 14 or wider in the middle under it, its foot 25 or more above the ground, open to the front or the back, and let the ledge carry it left and right of that.`] : []),
+    ...(h.plug ? [`It is charged in there: the plug (${PLUG.wide} x ${PLUG.thick} mm, ${PLUG.long} mm straight) goes into the middle of its SHORT end. Standing upright that is its underside: an opening of ${PLUG.wide + 2} wide and ${PLUG.thick + 2} deep or larger through the ledge and all under it, its foot ${PLUG.long + 5} or more above the ground, open to the front or the back for the cable, and the ledge carries it left and right of that. On its long side it is the left or right end: the same opening through that wall.`] : []),
     'Code puts it in the finished model and measures whether it goes in, rests on something, is held and does not fall over.',
     'A part that leans back: "lean_back": degrees on that part (script: lean_back(part, degrees)); it turns about its own foot, the top to the back. Never a slant for that.',
   ].join(' ');

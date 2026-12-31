@@ -41,7 +41,26 @@ describe('does it fit', () => {
     const side = (a: number, b: number) => [box([a, -13.4, up - 5], [b, 5, up], t), box([a, -13.4, up - 1], [b, -9.4, up + 11], t), box([a, -40, 0], [b, 50, 5]), box([a, -8, 4], [b, 4, up - 1])];
     const open = checkFit(mesh(...side(-40, -8), ...side(8, 40), box([-40, 0, up - 1], [40, 5, 125], t)), { ...ask, at: [[0, -5, up]] })!;
     expect(open.faults).toEqual([]);
-    expect(open.line).toContain('free under it for the plug');
+    expect(open.line).toContain('free under the iPhone 16 for the plug');
+  });
+  it('R312: the plug is 12 x 7 and 25 straight: a narrow opening or a low foot is not right; on its long side the port is at an end', () => {
+    const ask = { ...iphone, plug: true, tilt: 15 };
+    const high = (gap: number, up: number) => {
+      const t = back(15, 0, up);
+      const side = (a: number, b: number) => [box([a, -13.4, up - 5], [b, 5, up], t), box([a, -13.4, up - 1], [b, -9.4, up + 11], t), box([a, -40, 0], [b, 50, 5]), box([a, -8, 4], [b, 4, up - 1])];
+      return checkFit(mesh(...side(-40, -gap / 2), ...side(gap / 2, 40), box([-40, 0, up - 1], [40, 5, up + 95], t)), { ...ask, at: [[0, -5, up]] })!;
+    };
+    expect(high(14, 32).faults).toEqual([]);
+    expect(high(10, 32).faults.map((f) => f.fix).join()).toMatch(/cannot be plugged in.*12 x 7, 25 straight.*14 wide and 9 deep/);
+    expect(high(14, 20).faults.map((f) => f.user).join()).toMatch(/does not fit under the iPhone 16: \d+\.\d mm is free and it needs 25 mm/);
+    // Lying on its long side in a trough with end walls: shut, then an opening in the right wall only.
+    const trough = (...right: number[][]) => mesh(box([-78, -10, 0], [78, 10, 5]), box([-78, -10, 4], [78, -4.9, 30]), box([-78, 4.9, 4], [78, 10, 60]), box([-78, -10, 4], [-74.5, 10, 60]), ...right);
+    const lies = { name: 'iPhone 16', size: [147.6, 7.8, 71.6] as P, plug: true, at: [[0, 0, 5]] as P[] };
+    const shut = checkFit(trough(box([74.5, -10, 4], [78, 10, 60])), lies)!;
+    expect(shut.faults.map((f) => f.user).join()).toMatch(/plug does not fit at the (left|right) end/);
+    const open = checkFit(trough(box([74.5, -10, 4], [78, 10, 33])), lies)!;
+    expect(open.faults).toEqual([]);
+    expect(open.line).toContain('open at the right end of the iPhone 16 for the plug');
   });
   it('a phone stand with a slot of 9.4: fits, with the numbers', () => {
     const r = checkFit(stand(9.4), { ...iphone, tilt: 15, at: [[0, -5, 5]] })!;

@@ -331,6 +331,7 @@ def place(o, m):
     """Moves, turns or sizes the mesh of a part, and what it remembers."""
     o.data.transform(m)
     carry_grip(o, m)
+    move_joints(o, m)
 
 
 def grip_of(xs):
@@ -3290,7 +3291,7 @@ def whole_body(src):
     """After the script: a creature never blended is blended, and a part that touches it but was left out of the blend goes on it."""
     if not BODIES:
         return
-    apart = {w for m in re.findall(r'#\s*separate\s*:\s*([^\n]+)', src) for w in re.findall(r'\w+', m)}
+    apart = {w for m in re.findall(r'#\s*separate\s*:\s*([^\n]+)', src) for w in re.findall(r'\w+', m)} | {j[k].split('.')[0] for j in MOVES for k in ('name', 'pin') if j[k]}
     seen = lambda: [o for o in bpy.context.scene.objects if o.type == 'MESH' and len(o.data.polygons) and not o.name.startswith('_') and not o.hide_render and o.name.split('.')[0] not in apart]
     left = [o for o in seen() if any(o.name in names for names in BODIES.values())]
     if left:
@@ -3914,7 +3915,555 @@ def flat_base(part, cut_off=1.0):
     return flat_
 
 
-HELPERS = {f.__name__: f for f in (thicken, pose, flat_base, horn, claw, spike, ear, tail, tooth, skin, box, ball, limb, cylinder, disc, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, lean_back, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, mascot, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend, hold, wear, hat, cape, staff, star)}
+# ---- R312: joints that move ------------------------------------------------------------------------------------------
+
+MOVES = []  # every joint(): its place goes along with the holding part
+MIN_GAP = 0.2  # closer than this and a printer melts the two together
+MIN_HOLD = 0.25  # what has to be in the way when the part is pulled out
+
+
+def swift(o, others, how):
+    """boolean() with Blender's fast solver for closed shapes: a finished figure has a skin of 100,000 faces, and a joint takes ten cuts. Not closed afterwards, or not there in this Blender: the exact one."""
+    for x in others:
+        kept, m = o.data.copy(), o.modifiers.new('b', 'BOOLEAN')
+        m.operation, m.object = how, x
+        try:
+            m.solver = 'MANIFOLD'
+            bake(o)
+            good = len(o.data.polygons) and not open_edges(o.data)
+            if good:
+                # Welding joins corners that only lie close: on a fine skin that opens it again, then it stays as it was cut.
+                cut = o.data.copy()
+                weld(o)
+                if open_edges(o.data):
+                    o.data = cut
+        except TypeError:
+            o.modifiers.clear()
+            good = False
+        if not good:
+            o.data = kept
+            boolean(o, [x], how)
+    soften(o)
+    return o
+
+
+def solid_ball(at, r):
+    bm = bmesh.new()
+    bmesh.ops.create_icosphere(bm, subdivisions=4, radius=r)
+    bmesh.ops.translate(bm, vec=at, verts=bm.verts)
+    return from_bm(bm, '_joint')
+
+
+def material_far(trees, p, way, most):
+    """How far the material goes on from p along way (p lies in it)."""
+    far, q = 0.0, p.copy()
+    for _ in range(12):
+        ends = [h for h in (t.ray_cast(q, way) for t in trees) if h[0] is not None]
+        if not ends:
+            break
+        h = min(ends, key=lambda x: x[3])
+        far += h[3] + 1e-3
+        q = h[0] + way * 1e-3
+        if far >= most or not any(in_solid(q, t) for t in trees):
+            break
+    return min(far, most)
+
+
+def turning_axes(d, n):
+    """n directions all around d."""
+    a = d.orthogonal().normalized()
+    b = d.cross(a)
+    return [a * math.cos(k) + b * math.sin(k) for k in (2 * math.pi * i / n for i in range(n))]
+
+
+def limb_section(trees, at, d, most):
+    """The cut across the limb at this place: (its middle, how far the skin is all around)."""
+    ways = turning_axes(d, 24)
+    for _ in range(5):
+        far = [material_far(trees, at, w, most) for w in ways]
+        off = sum((w * f for w, f in zip(ways, far)), Vector()) / 12
+        if off.length < 0.05 or max(far) >= most:
+            break
+        at = at + off * 0.7
+    return at, far
+
+
+def turned_about(at, axis, degrees):
+    return Matrix.Translation(at) @ Matrix.Rotation(math.radians(degrees), 4, axis) @ Matrix.Translation(-at)
+
+
+def twin_of(o, m=None):
+    x = o.copy()
+    x.data = o.data.copy()
+    x.name = '_joint'
+    bpy.context.scene.collection.objects.link(x)
+    if m is not None:
+        x.data.transform(m)
+    return x
+
+
+def loose_shells(o, g, keep):
+    """The loose pieces of o with these numbers, as a part of its own."""
+    x = twin_of(o)
+    bm = bmesh.new()
+    bm.from_mesh(x.data)
+    bm.verts.ensure_lookup_table()
+    bmesh.ops.delete(bm, geom=[v for v in bm.verts if int(g[v.index]) not in keep], context='VERTS')
+    bm.to_mesh(x.data)
+    bm.free()
+    return x
+
+
+def only_shells(o, g, keep):
+    x = loose_shells(o, g, keep)
+    o.data = x.data
+    drop(x)
+
+
+def split_off(o, at, d, size):
+    """Cuts the solid at a thin round slice; gives what lies on the side of d as a part of its own (None: it stays one piece)."""
+    whole = o.data.copy()
+    cutter = cylinder('_joint', at - d * 0.03, at + d * 0.03, size)
+    swift(o, [cutter], 'DIFFERENCE')
+    drop(cutter)
+    g, count = loose_groups(o)
+    to = np.array([tuple(v.co) for v in o.data.vertices]) - np.array(tuple(at))
+    along = to @ np.array(tuple(d))
+    beside = np.linalg.norm(to - along[:, None] * np.array(tuple(d)), axis=1) < size
+    sides = [set(g[beside & (np.abs(along - s) < 0.004)].tolist()) for s in (0.03, -0.03)]
+    if count < 2 or not sides[0] or not sides[1] or sides[0] & sides[1]:
+        o.data = whole
+        return None
+    moving = loose_shells(o, g, sides[0])
+    only_shells(o, g, set(range(count)) - sides[0])
+    return moving
+
+
+def main_shell(o, at):
+    """Leaves only the skin around this place in o. Eyes, claws and horns that are set on it lie in it as shells of their own: they are kept aside."""
+    g, n = loose_groups(o)
+    if n < 2:
+        return None
+    co = np.array([tuple(v.co) for v in o.data.vertices])
+    big = np.argsort(-np.bincount(g))
+    p = np.array(tuple(at))
+    for k in big.tolist():
+        c = co[g == k]
+        if (c.min(0) <= p).all() and (c.max(0) >= p).all():
+            x = loose_shells(o, g, {k})
+            if in_solid(at, tree_of(x)):
+                rest = loose_shells(o, g, set(range(n)) - {k})
+                o.data = x.data
+                drop(x)
+                return rest
+            drop(x)
+    return None
+
+
+def give_back(rest, a, b):
+    """The shells that were kept aside go back on the side they sit on."""
+    if not rest:
+        return
+    g, n = loose_groups(rest)
+    co = np.array([tuple(v.co) for v in rest.data.vertices])
+    ta, tb = tree_of(a), tree_of(b)
+    far = lambda t, ps: min(-1.0 if in_solid(Vector(p), t) else t.find_nearest(Vector(p))[3] for p in ps)
+    some = lambda k: co[g == k][:: max(1, int((g == k).sum()) // 30)].tolist()
+    to_b = {k for k in range(n) if far(tb, some(k)) < far(ta, some(k))}
+    for o, ks in ((a, set(range(n)) - to_b), (b, to_b)):
+        if ks:
+            x = loose_shells(rest, g, ks)
+            pour(o, [x])
+            drop(x)
+    drop(rest)
+
+
+def joint(part, other, at, kind='ball', toward=None, axis='x', r=None, gap=0.35, swing=25, bend=(0, 90), apart=False):
+    """A joint that really moves after printing. part keeps the socket (or the fork), other gets the ball (or the tongue). other = a part, or a new name: then code cuts that limb off part at this place."""
+    if isinstance(part, (list, tuple)):
+        raise ModelError('joint: make it one part first, body = blend("body", body), then body, arm = joint(body, "arm", at=…, toward=…)')
+    a = bake(obj(part))
+    at = vec(at, 'at')
+    kind = str(kind).lower()
+    if kind not in ('ball', 'hinge'):
+        raise ModelError('joint: kind is "ball" (turns every way) or "hinge" (bends one way, like an elbow or a knee)')
+    given = None
+    if not isinstance(other, str) or bpy.data.objects.get(other.replace(' ', '_')):
+        given = bake(obj(other, 'joint: the second value'))
+        if given is a:
+            raise ModelError('joint: the second value is another part, or a new name for the limb that code cuts off')
+    if toward is not None:
+        d = vec(toward, 'toward')
+    elif given:
+        lo, hi = bounds(given)
+        d = (lo + hi) / 2 - at
+    else:
+        raise ModelError('joint: give toward=(x, y, z), the direction from the joint along the limb that moves: an arm that hangs down (0,0,-1)')
+    if d.length < 1e-4:
+        raise ModelError('joint: toward must not be (0, 0, 0)')
+    d.normalize()
+    gap = num(gap, 'gap')
+    if not MIN_GAP <= gap <= 1:
+        raise ModelError(f'joint: gap is the room between the two parts, {MIN_GAP} to 1 mm (0.35 is right for most printers)')
+    label = (given.name if given else str(other).strip().replace(' ', '_')[:50]) or 'limb'
+    lo, hi = bounds(a)
+    most = (hi - lo).length
+    trees = [tree_of(a)] + ([tree_of(given)] if given else [])
+    aside = []
+    if any(in_solid(at, t) for t in trees):
+        aside = [main_shell(o, at) for o in [a] + ([given] if given else [])]
+        trees = [tree_of(a)] + ([tree_of(given)] if given else [])
+    else:
+        p, _, _, far = trees[0].find_nearest(at)
+        raise ModelError(f'joint {label}: ({at.x:.0f}, {at.y:.0f}, {at.z:.0f}) is not in {a.name}, but {far:.1f} mm away from it: the nearest place of its skin is ({p.x:.0f}, {p.y:.0f}, {p.z:.0f}). Put at in the middle of the limb')
+    at, far = limb_section(trees, at, d, most)
+    thick, thin = max(far), min(far)
+    wall = 1.2
+    u, half = None, 0.0
+    if kind == 'hinge':
+        u = vec({'x': (1, 0, 0), 'y': (0, 1, 0), 'z': (0, 0, 1)}.get(axis, axis) if isinstance(axis, str) else axis, 'axis')
+        u = u - d * u.dot(d)
+        if u.length < 0.2:
+            raise ModelError(f'joint {label}: the axis of a hinge goes across the limb, not along it')
+        u.normalize()
+        # A positive bend always goes the same way: to the front, or (axis y) away from the middle.
+        if u.cross(d).dot(Vector((0, -1, 0)) if abs(u.y) < 0.7 else Vector((1 if at.x >= 0 else -1, 0, 0))) < 0:
+            u = -u
+        v = u.cross(d)
+        real = min(material_far(trees, at, u, most), material_far(trees, at, -u, most))
+        half = max(3.2, real)
+        deep_ = max(material_far(trees, at, v, most), material_far(trees, at, -v, most))
+        if isinstance(bend, (int, float)):
+            bend = (0, bend)
+        first, last = sorted(num(x, 'bend') for x in bend)
+        if first > 0 or last < 0 or last - first < 5 or last - first > 200:
+            raise ModelError('joint: bend = (from, to) in degrees around the pose it is in now, for example (0, 90) or (-20, 100)')
+        poses = [(u, k) for k in np.linspace(first, last, int(math.ceil((last - first) / 10)) + 1).tolist()]
+        ro = max(3.6, num(r, 'r') if r is not None else deep_ * 1.03)  # a limb gets thicker further on
+        knob = half > real * 1.02 or ro > deep_ * 1.05
+    else:
+        swing = num(swing, 'swing')
+        rb = num(r, 'r') if r is not None else max(2.5, min(thin - gap - wall, thin * 0.75))
+        if rb < 2:
+            raise ModelError('joint: a ball smaller than r = 2 breaks')
+        # The mouth stays narrower than the ball, and the neck needs its own room in it.
+        neck = max(1.2, rb * 0.36)
+        inner = rb + gap
+        spare = math.asin(min(1, (neck + gap * 0.5) / inner))
+        limit = math.degrees(math.asin((rb - max(MIN_HOLD + 0.1, rb * 0.05)) / inner) - spare)
+        if swing > limit or swing < 5:
+            raise ModelError(f'joint {label}: a ball of r = {rb:.1f} with a gap of {gap:g} swings 5 to {math.floor(limit)} degrees to every side and still stays in; asked {swing:g}. Use swing={math.floor(limit)}, a bigger limb, or kind="hinge" with bend=(from, to)')
+        poses = [(k, swing) for k in turning_axes(d, 12)]
+        ro = max(thick * 1.03, inner + wall)
+        knob = inner + wall > thin
+    if knob:
+        say(f'joint {label}: the limb is only {thin * 2:.0f} mm thin here, so the joint shows as a knob')
+    # 1. Both sides end around the turning point: a round end on the holding part, a hollow in the other.
+    before = twin_of(a)
+    if given:
+        b = given
+        swift(before, [b], 'UNION')
+    else:
+        b = split_off(a, at, d, thick * 1.08 + 0.5)
+        if not b:
+            drop(before)
+            raise ModelError(f'joint {label}: {a.name} stays one piece when it is cut at ({at.x:.0f}, {at.y:.0f}, {at.z:.0f}), {thick * 2:.0f} mm across. Choose a place where the limb stands free of the rest, toward along that limb, and make the limb stand off the body')
+        b.name = label
+        PARTS.append(b.name)
+
+    def round_end(more, long):
+        return solid_ball(at, ro + more) if kind == 'ball' else cylinder('_joint', at - u * long, at + u * long, ro + more)
+    end = round_end(0, half * 1.3)
+    swift(before, [end], 'INTERSECT')
+    drop(end)
+    adds = [before]
+    if knob:
+        adds.append(cylinder('_joint', at - u * half, at + u * half, ro) if kind == 'hinge' else solid_ball(at, inner + wall))
+    swift(a, adds, 'UNION')
+    for x in adds:
+        drop(x)
+    # 2. The other side makes room for every pose: what it would hit near the joint goes.
+    # Copies of a round end that lie almost on each other keep an exact cut busy for minutes: the round end is cut once, and
+    # what is left of the holding side is melted together from all its poses first.
+    wide = max(ro * 2.2, ro + 4)
+    zone, end = solid_ball(at, wide), round_end(-0.05, wide)
+    near = twin_of(a)
+    swift(near, [zone], 'INTERSECT')
+    drop(zone)
+    try:
+        swift(near, [end], 'DIFFERENCE')
+    except ModelError:
+        drop(near)
+        near = None  # nothing but the round end is near
+    drop(end)
+    takes = [round_end(gap, half * 1.4 + gap)]
+    if near:
+        voxel = max(0.3, wide / 45)
+        offset(near.data, gap * 1.25 + voxel * 0.4)
+        copies = [twin_of(near, turned_about(at, k, -g)) for k, g in [(d, 0)] + poses]
+        swept = pile(copies)
+        for x in copies + [near]:
+            drop(x)
+        remesh(swept, voxel)
+        takes.append(swept)
+    def pieces():
+        g, n = loose_groups(b)
+        co = np.array([tuple(p.co) for p in b.data.vertices])
+        return g, n, [(co[g == k].min(0), co[g == k].max(0)) for k in range(n)]
+    were = pieces()[2]
+    for x in takes:
+        swift(b, [x], 'DIFFERENCE')
+        drop(x)
+    g, n, now = pieces()
+    if n > 1:
+        # Slivers of the cuts go; a piece that was there before (a claw that is set on) or a big one stays.
+        whole = lambda k: any(np.allclose(now[k], w, atol=0.05) for w in were)
+        keep = {k for k in range(n) if k == np.bincount(g).argmax() or whole(k) or max(now[k][1] - now[k][0]) > ro * 1.5}
+        if len(keep) < n:
+            only_shells(b, g, keep)
+    start = tree_of(b).ray_cast(at, d)
+    if start[0] is None:
+        raise ModelError(f'joint {label}: nothing of {label} is left in the direction toward=({d.x:.1f}, {d.y:.1f}, {d.z:.1f}): point toward along the limb, or ask less swing or bend')
+    # 3. What holds them together.
+    pin = None
+    mat = next(iter(b.data.materials), None)
+    if kind == 'ball':
+        spread = math.radians(swing) + spare
+        long = max(ro * 1.3, start[3] + 1)
+        takes = [solid_ball(at, inner), cylinder('_joint', at, at + d * long, 0.0, long * math.tan(spread))]
+        if apart:
+            # Slits let the socket spring open when the ball is pushed in.
+            for w, low_ in zip(turning_axes(d, 4)[:2], (0.31, 0.43)):
+                k = box('_joint', (-0.5, 0.5), (-ro * 1.1, ro * 1.1), (low_, ro * 1.2))
+                place(k, Matrix.Translation(at) @ Matrix((w, d.cross(w), d)).transposed().to_4x4())
+                takes.append(k)
+        for x in takes:
+            swift(a, [x], 'DIFFERENCE')
+        adds = [solid_ball(at, rb), cylinder('_joint', at, start[0] + d * max(1.5, neck), neck)]
+        side, r_hold = 0.0, rb
+    else:
+        wt = max(1.2, half * 0.36)
+        rt = ro - 0.4
+        rp = max(1.5, rt * 0.4)
+        arm = max(1.4, rt * 0.62)
+        deep = start[3] + max(1.5, rt * 0.3)
+        side = (wt + gap + half * 0.86) / 2
+
+        def fan(wide, middle, thick_, long, turns):
+            """A flat slice across the axis: a disc with an arm, swept over all these turns, as one clean outline."""
+            out = []
+            for i in range(240):
+                t, far_ = 2 * math.pi * i / 240, middle
+                for g in turns:
+                    x = t - math.radians(g)
+                    if math.cos(x) > 1e-3:
+                        far_ = max(far_, min(long / math.cos(x), thick_ / max(1e-6, abs(math.sin(x)))))
+                out.append((d * math.cos(t) + v * math.sin(t)) * far_)
+            return grid_solid([[at - u * wide + p for p in out], [at + u * wide + p for p in out]], '_joint')
+        # The slot takes the whole round end away: no film is left around the tongue.
+        takes = [fan(wt + gap, ro + 0.1, arm + gap, deep + ro, np.arange(first, last + 0.1, 1).tolist())]
+        swift(a, takes, 'DIFFERENCE')
+        eye_ = fan(wt, rt, arm, deep, [0])
+        bore = cylinder('_joint', at - u * (wt + 1), at + u * (wt + 1), rp + gap)
+        swift(eye_, [bore], 'DIFFERENCE')
+        drop(bore)
+        adds = [eye_]
+        if apart:
+            bore = cylinder('_joint', at - u * (half + 2), at + u * (half + 2), rp + 0.05)
+            swift(a, [bore], 'DIFFERENCE')
+            drop(bore)
+            pin = cylinder(label + '_pin', at - u * half, at + u * half, rp, color='silver')
+            say(f'joint {label}: {pin.name} is printed loose and pressed in from the side')
+        else:
+            rod = cylinder('_joint', at - u * half * 0.86, at + u * half * 0.86, rp)
+            swift(a, [rod], 'UNION')
+            drop(rod)
+        r_hold = rt
+    for x in takes:
+        drop(x)
+    for x in adds:
+        x.data.materials.clear()
+        x.data.materials.append(mat or material(None))
+    swift(b, adds, 'UNION')
+    for x in adds:
+        drop(x)
+    for x in aside:
+        give_back(x, a, b)
+    MOVES.append({'name': label, 'kind': kind, 'a': a.name, 'at': at.copy(), 'd': d.copy(), 'u': (u or d.orthogonal().normalized()).copy(), 'side': side, 'r': r_hold, 'ro': ro, 'gap': gap, 'asked': [first, last] if kind == 'hinge' else [swing], 'pin': pin.name if pin else None})
+    return (a, b, pin) if pin else (a, b)
+
+
+def move_joints(o, m):
+    """The place of a joint goes along when the holding part is moved, turned or scaled as a whole."""
+    k = abs(m.determinant()) ** (1 / 3)
+    for j in MOVES:
+        if j['a'] == o.name:
+            j['at'] = m @ j['at']
+            for w in ('d', 'u'):
+                j[w] = (m.to_3x3() @ j[w]).normalized()
+            for w in ('side', 'r', 'ro', 'gap'):
+                j[w] *= k
+
+
+def near_points(co, ix, at, far, n):
+    """Points spread over the skin within far of at."""
+    t = co[ix]
+    mid = t.mean(1)
+    t = t[np.linalg.norm(mid - at, axis=1) < far + np.linalg.norm(t - mid[:, None], axis=2).max(1)]
+    if not len(t):
+        return np.zeros((0, 3))
+    size = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
+    k = np.arange(n * 3)
+    i = np.searchsorted(np.cumsum(size), (k + 0.5) / len(k) * size.sum()).clip(max=len(t) - 1)
+    a, b = (k * 0.7548776662) % 1, (k * 0.5698402910) % 1
+    over = a + b > 1
+    a, b = np.where(over, 1 - a, a), np.where(over, 1 - b, b)
+    p = t[i, 0] + a[:, None] * (t[i, 1] - t[i, 0]) + b[:, None] * (t[i, 2] - t[i, 0])
+    p = p[np.linalg.norm(p - at, axis=1) < far]
+    return p[::max(1, len(p) // n)]
+
+
+def check_joints(objs):
+    """Every joint on the finished model as it is printed: are both sides loose from each other, with room between them, does it hold when it is pulled, and does it turn as far as asked without hitting anything."""
+    if not MOVES:
+        return []
+    grow = lambda co, ix: BVHTree.FromPolygons(co.tolist(), ix.tolist())
+    shells = []
+    for o in objs:
+        g, n = loose_groups(o)
+        co, ix = triangles(o.data)
+        co = co.astype('d')
+        of = g[ix[:, 0]] if len(ix) else np.zeros(0, 'i')
+        for k in range(n):
+            t = ix[of == k]
+            if len(t):
+                used, back = np.unique(t, return_inverse=True)
+                c, back = co[used], back.reshape(-1, 3)
+                shells.append({'name': o.name, 'co': c, 'ix': back, 'tree': grow(c, back), 'lo': c.min(0), 'hi': c.max(0)})
+    up, bridges = list(range(len(shells))), []
+
+    def root(i):
+        while up[i] != i:
+            i = up[i]
+        return i
+    for i, s in enumerate(shells):
+        for k in range(i):
+            t = shells[k]
+            if root(i) == root(k) or (s['lo'] > t['hi']).any() or (t['lo'] > s['hi']).any():
+                continue
+            pairs = s['tree'].overlap(t['tree'])
+            if pairs or in_solid(Vector(s['co'][0]), t['tree']) or in_solid(Vector(t['co'][0]), s['tree']):
+                up[root(i)] = root(k)
+                bridges.append((s['name'], t['name'], s['co'][s['ix'][pairs[0][0]]].mean(0) if pairs else s['co'][0]))
+    owner = lambda p: next((root(i) for i, s in enumerate(shells) if in_solid(p, s['tree'])), None)
+    ends = []
+    for j in MOVES:
+        back = j['at'] - j['d'] * j['ro'] * 0.7 + j['u'] * j['side'] if j['kind'] == 'hinge' else j['at'] - j['d'] * (j['r'] + j['gap'] + 0.5)
+        ends.append([owner(back), owner(j['at'] + (j['d'] * j['r'] * 0.8 if j['kind'] == 'hinge' else j['d'] * 0))])
+    for j, e in zip(MOVES, ends):
+        # A pin that is pressed in goes with the fork.
+        for i, s in enumerate(shells):
+            if j['pin'] and s['name'] == j['pin'] and e[0] is not None and root(i) not in e:
+                up[root(i)] = root(e[0])
+    ends = [[None if x is None else root(x) for x in e] for e in ends]
+    out = []
+    for n, (j, (a, b)) in enumerate(zip(MOVES, ends)):
+        r = {'name': j['name'], 'kind': j['kind'], 'asked': [round(x) for x in j['asked']], 'ok': False}
+        out.append(r)
+        if a is None or b is None:
+            r['fault'] = f'joint {j["name"]}: a part of it is gone, cut away or covered by something made after it: make the joints last, after every blend, join and cut'
+            continue
+        if a == b:
+            near = min(bridges, key=lambda x: np.linalg.norm(x[2] - np.array(tuple(j['at']))), default=None)
+            r['fault'] = f'joint {j["name"]}: both sides are one solid, so it cannot move' + (f': {near[0]} and {near[1]} are in each other at ({near[2][0]:.0f}, {near[2][1]:.0f}, {near[2][2]:.0f})' if near else '') + '. Make the joints last, after every other part, and keep parts that do not move along away from it'
+            continue
+        # What moves along: everything that hangs on the other side by other joints.
+        moving, more = {b}, True
+        while more:
+            more = False
+            for m, (x, y) in enumerate(ends):
+                if m != n and None not in (x, y) and (x in moving) != (y in moving) and a not in (x, y):
+                    moving |= {x, y}
+                    more = True
+        still = [s for i, s in enumerate(shells) if root(i) not in moving]
+        goes = [s for i, s in enumerate(shells) if root(i) in moving]
+        hold = [s for i, s in enumerate(shells) if root(i) == a]
+        own = [s for i, s in enumerate(shells) if root(i) == b]
+        at = np.array(tuple(j['at']))
+        zone = j['ro'] + j['gap'] + 1
+        pa = np.concatenate([near_points(s['co'], s['ix'], at, zone, 1500) for s in hold]).tolist()
+        pb = np.concatenate([near_points(s['co'], s['ix'], at, zone, 1500) for s in own]).tolist()
+        room = min((min(t['tree'].find_nearest(Vector(p))[3] for t in ts) for ps, ts in ((pb, hold), (pa, own)) for p in ps), default=0.0)
+        r['gap'] = round(room, 2)
+
+        def in_the_way(w):
+            """How deep the two sides are in each other when the moving one is shifted by w."""
+            deep = 0.0
+            for ps, ts, by in ((pb[::5], hold, w), (pa[::5], own, -w)):
+                for p in ps:
+                    q = Vector(p) + by
+                    for t in ts:
+                        s = t['tree'].find_nearest(q)[3]
+                        if s > deep and in_solid(q, t['tree']):
+                            deep = s
+            return deep
+        d, u = j['d'], j['u']
+        v = u.cross(d)
+        weak, way = 1e9, d
+        for w in (d, u, -u, v, -v, d + u, d - u, d + v, d - v, -d):
+            w = w.normalized()
+            deep = 0.0
+            for k in range(1, 9):
+                deep = max(deep, in_the_way(w * (j['r'] * 0.25 * k)))
+                if deep > 1:
+                    break
+            if deep < weak:
+                weak, way = deep, w
+        r['holds'] = round(weak, 2)
+        # Turned to every asked pose.
+        if j['kind'] == 'hinge':
+            lo, hi = j['asked']
+            plan = [[(u, k) for k in np.arange(0, hi, 10).tolist() + [hi]], [(u, -k) for k in np.arange(10, -lo, 10).tolist() + ([-lo] if lo else [])]]
+        else:
+            s = j['asked'][0]
+            plan = [[(k, g) for g in ([0] if i == 0 else []) + [s / 2, s]] for i, k in enumerate(turning_axes(d, 8))]
+        hits, reached = None, []
+        for line in plan:
+            good = 0.0
+            for k, g in line:
+                m = np.array(turned_about(j['at'], k, g))
+                hit = None
+                for s in goes:
+                    co = s['co'] @ m[:3, :3].T + m[:3, 3]
+                    lo_, hi_, t = co.min(0), co.max(0), None
+                    for o in still:
+                        if hit or (lo_ > o['hi']).any() or (o['lo'] > hi_).any():
+                            continue
+                        t = t or grow(co, s['ix'])
+                        pairs = t.overlap(o['tree'])
+                        if pairs:
+                            hit = (s['name'], o['name'], co[s['ix'][pairs[0][0]]].mean(0), g)
+                if hit:
+                    hits = hits or hit
+                    break
+                good = g
+            reached.append(good)
+        r['turns'] = [round(reached[1]), round(reached[0])] if j['kind'] == 'hinge' else [round(min(reached))]
+        faults = []
+        if room < MIN_GAP:
+            faults.append(f'only {room:.2f} mm is between the two sides, a printer melts them together: keep {MIN_GAP} or more' + (' (code scaled the whole model after the joint was made: build it at the asked size)' if OPTS.get('scaled', 1) < 0.99 else ''))
+        if weak < MIN_HOLD:
+            faults.append(f'it falls out when it is pulled {way_word(way)}: only {weak:.2f} mm is in the way, {MIN_HOLD} is needed')
+        if hits:
+            x = hits[2]
+            faults.append((f'{hits[0]} is in {hits[1]} at ({x[0]:.0f}, {x[1]:.0f}, {x[2]:.0f}) in the pose it is made in' if not hits[3] else f'turned {abs(hits[3]):.0f} degrees {hits[0]} hits {hits[1]} at ({x[0]:.0f}, {x[1]:.0f}, {x[2]:.0f}): ask less, or give the limb more room there'))
+        r['ok'] = not faults
+        if faults:
+            r['fault'] = f'joint {j["name"]}: ' + '; '.join(faults)
+    return out
+
+
+HELPERS = {f.__name__: f for f in (thicken, pose, flat_base, horn, claw, spike, ear, tail, tooth, skin, box, ball, limb, cylinder, disc, cone, tube, ring, lathe, plate, text3d, mesh, gear, thread, move, turn, lean_back, scale, fit, copy, mirror, cut, hole, join, blend, color, paint, hollow, keep_solid, round_edges, ring_of, row_of, earlier, loft, profile, on, creature, mascot, plates, spikes, claws, eye, mouth, cloth, hair, smooth, open_file, pieces, take, bend, hold, wear, hat, cape, staff, star, joint)}
 
 
 # ---- After the script ----------------------------------------------------------------------------------------------
@@ -4277,6 +4826,10 @@ def main():
             hm_steps.tick('equip')
         objs = finish(job.get('fit'))
         result['shown'] = inspect(objs)
+        result['joints'] = check_joints(objs)
+        for j in result['joints']:
+            if not j['ok']:
+                fault('joint', j['name'], j['fault'])
         result['faults'] = FAULTS[:12]
         real = objs
         names = [o.name for o in objs]

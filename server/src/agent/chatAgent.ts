@@ -85,7 +85,7 @@ import { badRows, claimsAsTable, datesInRows, foundMessage, itemsCovered, lookAg
 import { joinTexts, seam, textsAsked, withTexts, type MadeFile } from './answerText.js';
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
 import { aboutPage, allWorkedOut, checkFacts, unusedTools, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
-import { asks3d, correctFailClaim, droppedModels, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, type Model3dAgentTool, readText } from './model3dTool.js';
+import { asks3d, correctFailClaim, droppedModels, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, MAX_FAULT_VERSIONS, type Model3dAgentTool, readText } from './model3dTool.js';
 import { FULLY_RIGHT, model3dSize, pickName, WORK_MAX_MS, type WorkBest, type WorkKind } from '@hivemind/shared';
 import { bestModelTool, checkLine, choiceLine, choiceNote, tryLine, tryResult, type WorkChoice, type WorkPick } from './bestModel.js';
 import { memoryCap, memoryFor, memoryTool, nextMemory, type MemoryLimits } from './memorySize.js';
@@ -648,6 +648,8 @@ export const runsSaved = (t: string) =>
   /\b(?:same|that|this|the|my|saved|dezelfde|hetzelfde|zelfde|die|deze|de|mijn)\b[^.\n]{0,40}\bwork\s?flows?\b/i.test(t) && /\b(?:use|run|start|again|gebruik|draai|opnieuw|nog\s(?:een|eens|'n))\b/i.test(t) && !/\b(?:make|makes|build|create|change|edit|explain|how|what|why|delete|remove|maak|bouw|wijzig|verander|leg|hoe|wat|waarom|verwijder)\b/i.test(t);
 /** Tools that open an address. */
 const PAGE_READS = new Set(['fetch_page', 'open_pages']);
+/** R323: look-ups in a row once a 3D model was made in this turn. */
+const MAX_LOOKS_AFTER_3D = 4;
 const SEARCH_TOOLS = new Set(['search_web', 'fetch_page', 'open_pages', 'use_page', 'page_screenshot']);
 /** The only tools a "find / download a LoRA" request needs. */
 export const LORA_DOWNLOAD_TOOLS = new Set(['search_web', 'fetch_page', 'find_lora', 'install_lora', 'lora_info', 'list_image_models']);
@@ -1201,7 +1203,7 @@ export const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with
 - Pictures as PART of building or changing a site, game, app or files ("add a feeding mechanic … if images are needed make them too") = action "answer": the assistant writes the code and makes the pictures with its make_pictures tool. "images" is only for a request that is just pictures.
 - level "easy": greetings, small talk, thanks, quick questions, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts, and clear jobs of several tool steps (look something up, download a model or LoRA, make a picture in ComfyUI, check it). "hard": ONLY heavy reasoning, code, websites/projects/apps, long analysis. The number of steps never makes a task hard. For a 3D model the level says how hard the SHAPE is, and "why" says what makes it so: "easy" = a plate, box or ring, also with holes; "normal" = an object of several simple parts; "hard" = an original creature, a figure, or a likeness from pictures or a 3D file. "keep going"/"continue" = the same level as the task it continues.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.
-- unclear: ONLY when something is genuinely unclear or missing: it is not clear WHAT is wrong or WHAT to do (e.g. a misheard name like "form facts" you cannot place), two asks contradict each other, or a needed choice is not given (e.g. size or style of pictures when the message does not say them). Say the concrete open point in one short line; otherwise "". NEVER unclear because the request is complex, long, has several steps or actions, or is dictated (no punctuation, run-on sentences) — read it, fix misheard words ("ConfuY" = ComfyUI, "wai" = the WAI model) and do it. NEVER unclear when the assistant can see it itself with its tools: which AI models are installed and their Model test scores, the workflows, projects, files, pictures and jobs. When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question lists the tasks in your OWN short words (never paste the message) and asks about the open point, buttons with useful options plus "Pick for me" and "Yes, go ahead". Not when the assistant's last message was already a question.
+- unclear: ONLY when something is genuinely unclear or missing: it is not clear WHAT is wrong or WHAT to do (e.g. a misheard name like "form facts" you cannot place), two asks contradict each other, or a needed choice is not given (e.g. size or style of pictures when the message does not say them). Say the concrete open point in one short line; otherwise "". NEVER unclear because the request is complex, long, has several steps or actions, or is dictated (no punctuation, run-on sentences) — read it, fix misheard words ("ConfuY" = ComfyUI, "wai" = the WAI model) and do it. NEVER unclear when the assistant can see it itself with its tools: which AI models are installed and their Model test scores, the workflows, projects, files, pictures and jobs. "Model" alone ("which model is best for building") means the AI models installed here, and their Model test scores answer it. When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question lists the tasks in your OWN short words (never paste the message) and asks about the open point, buttons with useful options plus "Pick for me" and "Yes, go ahead". Not when the assistant's last message was already a question.
 - tasks: ONLY for repairing or changing something that already exists (a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task in the user's meaning ("make the game work", not "make the game run at the same time"). Parts that depend on each other are ONE task, never separate: checking, verifying, styling or testing what another part makes ("make a site with 6 Gengar pictures", "check the pictures are Gengar", "make it Gengar styled" = one task). One problem, or anything else: [].
 - files: one line per task (same order): the files that task will change, e.g. ["index.html, style.css","game.html, game.js"]. Unknown: [].
 - NEVER split into tasks: making something new (one site, app or game is ONE job: []), looking things up, making a table or a workflow, answering questions.
@@ -6895,6 +6897,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       const stepNotes = new StepNotes();
       let looks = 0;
       let answerNow = false;
+      let lookRow = 0;
       const LOOKS_ENOUGH = plan.level === 'easy' ? 4 : 8;
       // R267: looked enough, but the turn still has to MAKE something (the 3D model, the file): only the searching stops. All
       // tools were taken away and it wrote "Here is the model" with a link to nothing.
@@ -8437,10 +8440,17 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             if (supPushes < MAX_SUPERVISOR_PUSHES && (supPushes === 0 || (tried.length > triedAtPush && !v.askUser && step + 2 <= maxSteps + 4)) && roomForMore(step)) {
               const round = supPushes++;
               triedAtPush = tried.length;
+              // R323: "stop building" of the 3D tool against "not done" of the supervisor: with nothing left to build with it
+              // searched the web 70 times for its own tool. It gets one more set of tries, with what code measured.
+              const faults3d = t3d?.again();
+              if (faults3d) {
+                if (!tools.includes(t3d!)) tools = [...tools, t3d!];
+                toolByName.set('make_3d_model', t3d!);
+              }
               if (stepText.trim().length > withdrawn.length) withdrawn = stepText.trim();
               yield { type: 'supervisor', ok: false, note: supervisorLine({ ...res, verdict: v }, { pushed: true }), model: res.model, ms: res.ms };
               yield { type: 'watch', level: 'warn', note: `Supervisor: not done (${(v.missing.join(', ') || v.next).slice(0, 200)}) — told the agent what to do now` };
-              convo = [...convo, { role: 'assistant', content: stepText }, { role: 'user', content: supervisorPush(v, round, wishLines(wishGuard.wishes)) }];
+              convo = [...convo, { role: 'assistant', content: stepText }, { role: 'user', content: `${supervisorPush(v, round, wishLines(wishGuard.wishes))}${faults3d ? ` make_3d_model works again, for ${MAX_FAULT_VERSIONS} more versions. Code measured: ${faults3d.join('; ')}. Move or resize the part that causes it to the numbers named there and send all blocks again, with "holds" when a thing has to fit in it. Nothing on the web helps with this.` : ''}` }];
               answer = answer.slice(0, answer.length - stepText.length);
               yield { type: 'redo', note: round ? 'still not done — finding out why and fixing it' : 'the supervisor says it is not done yet — doing the rest now' };
               if (answer) yield { type: 'token', text: answer };
@@ -8584,8 +8594,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const again = v.loop || free ? undefined : callLoops.hit(c.name, callKey);
           // R147: a call that breaks one of the user's wishes does not run; the model hears which wish and what is possible.
           const wishErr = v.loop || again || !tool ? undefined : wishGuard.check(c.name, args);
+          lookRow = SEARCH_TOOLS.has(c.name) ? lookRow + 1 : 0;
           const fixed = sheetSays && c.name === 'make_3d_model'
             ? sheetSays
+            : lookRow > MAX_LOOKS_AFTER_3D && t3d?.made().length
+              ? 'Not run: the 3D model is made, and looking things up does not change it. Mend it with make_3d_model when that is still there, or write the answer now and say honestly what is not right.'
             : v.loop
             ? endedAs.get(sig) === 'failed'
               ? 'Not run: exactly this call failed before and would fail again. Change the arguments, try another way, or say what does not work.'

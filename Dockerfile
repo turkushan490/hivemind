@@ -181,9 +181,9 @@ RUN (command -v ssh >/dev/null && command -v ssh-keyscan >/dev/null && command -
 COPY --from=sculta /opt/sculta /opt/sculta
 # Obscura: the chat agent's own browser (only the binaries and a note with its version, licence and source).
 COPY --from=obscura /opt/obscura /opt/obscura
-RUN /opt/obscura/obscura --version || echo 'obscura: does not start in this image (the chat browser uses Chromium)'
 # Blender: 3D models in the chat. The check starts it once, so a missing system library fails the build, not a chat.
 COPY --from=blender /opt/blender /opt/blender
+RUN /opt/obscura/obscura --version || echo 'obscura: does not start in this image (the chat browser uses Chromium)'
 RUN /opt/blender/blender --background --version | head -n 1
 # HiveMind's own code last: a code change only rebuilds these small layers, never the heavy installs above.
 COPY --from=build /app/server/dist ./server/dist

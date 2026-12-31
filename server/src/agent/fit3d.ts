@@ -549,7 +549,12 @@ function judge(f: Frame, ask: FitAsk, seat: Seat, o: Look, boxes: readonly Named
     facts.push(`leans back ${n0(f.tilt)} degrees`, `back support reaches ${pct(o.back)} % of its height`, `front lip ${n1(o.lip)} high`);
     if (o.back < h * MIN_BACK) {
       const to = toWorld([seat.x, seat.y + d / 2, seat.z + h * 0.45], f.tilt);
-      add(`the back support reaches only ${pct(o.back)} % of the height of the ${it}: a plate behind it that leans back ${n0(f.tilt)} degrees has to go up to about y ${n0(to[1])}, z ${n0(to[2])}`, `the back only supports the ${it} up to ${pct(o.back)} % of its height, so it falls over backwards`);
+      // R323: "a plate up to about y 45, z 74" was missed three times: the block itself, 5 thick, 3 into the base, turned about the middle of its foot.
+      // With a lip there already the slot is counted from that lip: without a back the thing had slid away from it.
+      const face = o.lip >= MIN_LIP && Number.isFinite(o.front) ? seat.y + d / 2 - o.front + 1.4 : seat.y + d / 2 + 0.7;
+      const leg = toWorld([seat.x, face + 2.5, seat.z - 3], f.tilt);
+      const plate = `{"name":"backrest","shape":"box","x":[${n1(seat.x - w * 0.45)},${n1(seat.x + w * 0.45)}],"y":[${n1(leg[1] - 2.5)},${n1(leg[1] + 2.5)}],"z":[${n1(leg[2])},${n1(leg[2] + 3 + h * 0.6)}],"lean_back":${n1(f.tilt)}}`;
+      add(`the back support reaches only ${pct(o.back)} % of the height of the ${it}: a plate behind it that leans back ${n0(f.tilt)} degrees has to go up to about y ${n0(to[1])}, z ${n0(to[2])}. This block does it, in place of the back support you have now: ${plate}`, `the back only supports the ${it} up to ${pct(o.back)} % of its height, so it falls over backwards`);
     }
     // R304: "8.8 to 9.8 from the back support" was put at the wrong place three times: the numbers of the box itself.
     const inner = toWorld([seat.x, Number.isFinite(o.behind) ? seat.y + o.behind - d / 2 - 2 * PLAY : seat.y - d / 2 - PLAY, seat.z], f.tilt);

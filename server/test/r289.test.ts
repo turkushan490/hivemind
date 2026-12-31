@@ -72,6 +72,12 @@ describe('does it fit', () => {
     expect(say(stand(7))).toMatch(/8\.8 to 9\.8/);
     expect(say(stand(30))).toMatch(/of only 7\.8: it falls over in it\. Make it 8\.8 to 9\.8/);
     expect(say(stand(9.4, 30))).toMatch(/back support reaches only \d+ %/);
+    // R323: the block it hands over makes it right.
+    const bare = [box([-40, -40, 0], [40, 50, 5]), box([-40, -13.4, 4], [40, -9.4, 16], back(15, 0, 5))];
+    const ask = { ...iphone, tilt: 15, at: [[0, -4.8, 5]] as P[] };
+    const b = JSON.parse(/\{"name":"backrest".*?\}/.exec(checkFit(mesh(...bare), ask)!.faults.map((f) => f.fix).join())![0]) as { x: P; y: P; z: P; lean_back: number };
+    const plate = box([b.x[0], b.y[0], b.z[0]], [b.x[1], b.y[1], b.z[1]], back(b.lean_back, (b.y[0] + b.y[1]) / 2, b.z[0]));
+    expect(checkFit(mesh(...bare, plate), ask)!.faults).toEqual([]);
   });
   it('the example the model reads really fits', async () => {
     const { HOLD_GUIDE, BLOCKS_GUIDE } = await import('../src/agent/blocks3d.js');

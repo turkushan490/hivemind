@@ -560,7 +560,16 @@ export function workflowTools(
         // R297: no real input = it is only saved (its task, or a "{{topic}}", is no input to run on).
         const asked = typeof a.question === 'string' ? a.question.trim() : '';
         const values = valuesOf(a.values);
-        const given = items.length > 0 || (!!asked && !unfilled(asked)) || Object.keys(values).length > 0 || (a.run === true && !asked) || !!o.sent?.length || needsNoInput(graph);
+        // R329: "run it with this text: "…"" and the text left out: it ran on its own task, then again with the text.
+        const quoted = !asked && !items.length ? /["“«]([^"”»]{25,})["”»]/.exec(o.now ?? '')?.[1] : undefined;
+        const forgot = a.run === true && !!quoted && !task.includes(quoted);
+        const given = items.length > 0 || (!!asked && !unfilled(asked)) || Object.keys(values).length > 0 || (a.run === true && !asked && !forgot) || !!o.sent?.length || needsNoInput(graph);
+        if (forgot && !given)
+          return {
+            text: `${said}It is ready; do not make it again. It did NOT run yet: you left "question" out. Call run_workflow now with workflow "${id}" and the text from the user's message as question: "${quoted!.slice(0, 1500)}".`,
+            ...saved,
+            event: { type: 'workflow', id, name, status: 'made', canvasId: id },
+          };
         if (a.run === false || !given)
           return {
             text: `${said}It is ready; do not make it again. It was not run${a.run === false ? '' : ': no real input was given'}. Tell the user its name and how to run it: here in the chat (you call run_workflow with workflow "${id}" and their input as question), or on the Workflow page.`,

@@ -95,6 +95,15 @@ describe('make_workflow', () => {
     }
     expect(db.prepare('SELECT COUNT(*) AS n FROM chat_jobs').get()).toEqual({ n: 0 });
   });
+  it('R329: run: true with the text of the message forgotten waits for that text, instead of a run on nothing', async () => {
+    const text = 'The harbour of Rotterdam is the largest of Europe.';
+    const r = await run(tools({ now: `Make a workflow that shortens a text and run it once with this text: "${text}"` }), 'make_workflow', { task: TASK, name: 'Short', run: true });
+    expect(r.text).toContain('did NOT run yet');
+    expect(r.text).toContain(text);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM chat_jobs').get()).toEqual({ n: 0 });
+    await run(tools({ now: 'Make a poem workflow and run it' }), 'make_workflow', { task: 'Write a poem about rain', name: 'Rain', run: true });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM chat_jobs').get()).toEqual({ n: 1 });
+  });
   it('writing blocks do not think, unless the designer said so', async () => {
     next = poem(true);
     await run(tools(), 'make_workflow', { task: TASK, name: 'Poem test' });

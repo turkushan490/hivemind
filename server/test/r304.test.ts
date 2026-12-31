@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { allWorkedOut, ownNumbers, unusedTools } from '../src/agent/factCheck.js';
 import { languageOf, promisesMoreWork } from '../src/agent/chatAgent.js';
+import { applyRoles, fitAsk, holdHow, readHolds } from '../src/agent/holds3d.js';
 import { sumWithoutSource } from '../src/agent/factWork.js';
 import { badRows, PageBook } from '../src/agent/rowCheck.js';
 import { compareTarget } from '../src/agent/target3d.js';
@@ -77,6 +78,17 @@ describe('R304: what the live tests showed', () => {
     expect(languageOf('Waar kan ik dat op zetten?')).toBe('Dutch');
     expect(languageOf('How many minutes are there in an hour and a half?')).toBe('English');
     expect(languageOf('Who won the 2026 World Cup final?')).toBe('English');
+  });
+  it('a phone that stands is 7.8 deep, also when its size is copied as the user wrote it', () => {
+    const ms = [147.6, 71.6, 7.8].map((mm) => ({ said: '147.6 x 71.6 x 7.8 mm', mm })) as unknown as Parameters<typeof applyRoles>[1];
+    const roles = { made: 'phone stand', held: 'phone', round: false, count: 1, fixed: false, sizes: ['held' as const], lookedUp: 'made' as const };
+    const up = applyRoles({ ...roles, upright: true }, ms)!;
+    expect(up.size).toEqual([71.6, 7.8, 147.6]);
+    expect(holdHow(up)).toContain('8.8 to 9.8 deep');
+    expect(fitAsk(readHolds({ size: [147.6, 71.6, 7.8], at: [0, 15, 6], tilt: 15 }), up)!.size).toEqual([71.6, 7.8, 147.6]);
+    // On its side is the AI's choice, and what lies flat stays flat.
+    expect(fitAsk(readHolds({ size: [147.6, 7.8, 71.6], at: [0, 15, 6], tilt: 15 }), up)!.size).toEqual([147.6, 7.8, 71.6]);
+    expect(fitAsk(readHolds({ size: [147.6, 71.6, 7.8], at: [0, 0, 6], tilt: 15 }), applyRoles(roles, ms))!.size).toEqual([147.6, 71.6, 7.8]);
   });
   it('sees a tool the answer says it used and did not', () => {
     const tools = ['search_web', 'fetch_page', 'calculate'];

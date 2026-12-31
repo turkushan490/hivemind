@@ -2878,6 +2878,8 @@ export async function summarizeHistory(deps: ChatAgentDeps, ownerId: string, mod
 }
 
 const EN = /\b(the|and|how|many|who|where|when|why|which|there|you|is|are|what|make|can|with|this|that|it|me|my|i|to|of|in|for|please|only|change|dont|don't|want|give|use)\b/gi;
+/** The model wrote a tool call its reader cannot read: said to the model, and tried again. */
+const BROKEN_CALL = /invalid tool call|unexpected end of JSON|tool call arguments|does not match the expected/i;
 const NL = /\b(de|het|een|er|hoe|hoeveel|wie|waar|waarom|wanneer|welke?|zijn|heb|heeft|zit|zitten|bij|naar|ook|nog|maar|uit|aan|kan|moet|om|op|te|en|je|jij|is|wat|maak|kun|met|dit|dat|ik|mij|mijn|van|voor|alleen|niet|wil|geef|gebruik|graag)\b/gi;
 
 /** English or Dutch, from common words; undefined when it can't tell. */
@@ -7283,12 +7285,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           if ((stalled || runaway || thinkCapped || sheetEarly) && !signal.aborted) {
             /* the watchdog ended it: handled below */
           } else if (
-            !signal.aborted && !/invalid tool call|unexpected end of JSON|tool call arguments/i.test(m) && stepModel !== planner && canDirect && directorSteps < 12 &&
+            !signal.aborted && !BROKEN_CALL.test(m) && stepModel !== planner && canDirect && directorSteps < 12 &&
             !!deps.isGpuModel && (await deps.isGpuModel(ownerId, stepModel).catch(() => false))
           ) {
             // The GPU model broke off (unloaded for ComfyUI, out of memory, connection gone): the director takes over.
             gpuGone = m;
-          } else if (signal.aborted || !/invalid tool call|unexpected end of JSON|tool call arguments/i.test(m) || brokenCalls >= 3) throw e;
+          } else if (signal.aborted || !BROKEN_CALL.test(m) || brokenCalls >= 3) throw e;
           else {
             brokenCalls++;
             brokenCall = m;

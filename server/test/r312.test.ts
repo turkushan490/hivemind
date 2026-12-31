@@ -171,3 +171,14 @@ it('R315: a saved STL is never missing; joints stay honest when one spoils anoth
   expect(py).toContain("while any(other == j['b'] for j in MOVES):");
   expect(py).toMatch(/MOVES\[:\] = before/);
 });
+
+it('R317: a creature gets limbs its joints fit in, horns=2 is a number of horns, an unreadable tool call is tried again', () => {
+  const py = readFileSync(new URL('../blender/hm_blender.py', import.meta.url), 'utf8');
+  expect(py).toContain("OPTS['jointed']");
+  expect(py).toContain("use['horns'] >= 2");
+  const err = 'Ollama: llama-server chat error: The model produced output that does not match the expected peg-native format';
+  for (const f of ['chatAgent', 'rawTools']) {
+    const re = /(?:BROKEN_CALL|OLLAMA_CALL_ERROR) = \/(.+)\/i;/.exec(readFileSync(new URL(`../src/agent/${f}.ts`, import.meta.url), 'utf8'))!;
+    expect(new RegExp(re[1], 'i').test(err)).toBe(true);
+  }
+});

@@ -3345,6 +3345,25 @@ def creature(name='body', *args, **given):
         say(f'creature(): {k} is a colour ("black", "#ff8800"), not {use.pop(k)!r}: its own colour was used')
     if left:
         say(f'creature() has no option {", ".join(left)}: left out. Make it with a part of its own, placed with on(), if it matters')
+    if isinstance(use.get('horns'), int) and use['horns'] >= 1:  # horns=2: how many, not how long
+        if use['horns'] >= 2:
+            use['horns'] = use.pop('horn', None) or 0.15
+        else:
+            use['horn'] = use.pop('horns') and (use.get('horn') or 0.15)
+    elif use.get('horn') and not use.get('horns'):
+        say('creature(): horn= makes ONE horn in the middle of the head. For two horns, left and right: horns=')
+    # A knee or elbow has no room in a short, thick limb: the figure is built for the joints its own script asks for.
+    changed = []
+    for limb_, bone, long_, thick_, l0, t0, need_l, need_t in (('legs', 'shin', 'legs', 'leg_thick', 0.24, 0.20, 0.34, 0.13), ('arms', 'forearm', 'arms', 'arm_thick', 0.34, 0.12, 0.40, 0.09)):
+        if any(bone in j for j in OPTS.get('jointed', ())):
+            if num(use.get(long_, l0), long_) < need_l or num(use.get(thick_, t0), thick_) > need_t:
+                use[long_], use[thick_] = max(need_l, use.get(long_, l0)), min(need_t, use.get(thick_, t0))
+                changed.append(f'{long_}={use[long_]}, {thick_}={use[thick_]}')
+    if any(j.endswith(('arm', 'forearm')) for j in OPTS.get('jointed', ())) and use.get('pose') != 'out':
+        use['pose'] = 'out'
+        changed.append('pose="out"')
+    if changed:
+        say(f'creature(): built with {", ".join(changed)}, so the joints of this script have room to move')
     if isinstance(name, (int, float)):
         name, args = 'body', (name, *args)
     # The same figure written twice in one script (a second thought): only the last one counts.
@@ -4942,6 +4961,8 @@ def main():
                 raise ModelError(f'line {e.lineno}: {e.msg}')
         check(tree)
         calls = [n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+        OPTS['jointed'] = {k.value for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, 'id', '') == 'joint'
+                           for v in [*n.args, *[w.value for w in n.keywords if w.arg == 'at']] for k in ast.walk(v) if isinstance(k, ast.Constant) and isinstance(k.value, str)}
         OPTS['living'] = 'creature' in calls or 'mascot' in calls
         OPTS['figure_script'] = OPTS['living'] or 'blend' in calls
         # With two figures nobody knows whose hat it is: then only what is measured counts.

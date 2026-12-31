@@ -408,7 +408,7 @@ function finishedCall(raw: string): RawCall | string {
 }
 
 /** Ollama's own reader failed on a call it found in the text. */
-const OLLAMA_CALL_ERROR = /tool.?call|invalid character|unexpected end of JSON|XML syntax|unmarshal/i;
+const OLLAMA_CALL_ERROR = /tool.?call|does not match the expected|invalid character|unexpected end of JSON|XML syntax|unmarshal/i;
 
 type Stream = (req: ChatRequest, signal: AbortSignal) => AsyncIterable<StreamChunk>;
 

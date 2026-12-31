@@ -1216,7 +1216,7 @@ export class WebBrowser {
   }
 
   /** One page. The other engine only when this one breaks (or Obscura shows nothing), never because a site refused. */
-  private async openOne(s: Session, asked: string, choice: EngineChoice, signal?: AbortSignal, ownWords?: string): Promise<PageResult> {
+  private async openOne(s: Session, n: number, asked: string, choice: EngineChoice, signal?: AbortSignal, ownWords?: string): Promise<PageResult> {
     const base: PageResult = { asked, url: asked, title: '', host: hostName(asked), text: '', targets: [], notes: [] };
     const pre = await this.precheck(asked, ownWords);
     if ('why' in pre) return { ...base, error: pre.why };
@@ -1234,7 +1234,6 @@ export class WebBrowser {
           void got.page.close().catch(() => {});
           continue;
         }
-        const n = s.next++;
         // The owner keeps the page he works on in front of him.
         if (!s.owner) s.front = n;
         this.step(s, n, got.state.url, `opened ${got.state.title || hostName(got.state.url)}`);
@@ -1274,6 +1273,9 @@ export class WebBrowser {
     await this.myTurn(s, o.signal);
     const list = urls.slice(0, 8);
     const out: PageResult[] = new Array(list.length);
+    // R316: numbered in the order asked for, not by which one loads first.
+    const first = s.next;
+    s.next += list.length;
     let next = 0;
     const worker = async () => {
       while (next < list.length) {
@@ -1289,7 +1291,7 @@ export class WebBrowser {
           }, this.pageMs);
         });
         try {
-          out[i] = await Promise.race([this.openOne(s, asked, o.engine ?? 'auto', signal, o.ownWords).catch((e: Error) => ({ asked, url: asked, title: '', host: hostName(asked), text: '', targets: [], notes: [], error: e.message.slice(0, 200) }) as PageResult), late]);
+          out[i] = await Promise.race([this.openOne(s, first + i, asked, o.engine ?? 'auto', signal, o.ownWords).catch((e: Error) => ({ asked, url: asked, title: '', host: hostName(asked), text: '', targets: [], notes: [], error: e.message.slice(0, 200) }) as PageResult), late]);
         } finally {
           clearTimeout(timer);
         }

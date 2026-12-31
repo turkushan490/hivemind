@@ -41,6 +41,8 @@ beforeAll(async () => {
         return html(`<title>Hello</title><p>Welcome ${f.get('user')}, your password is ${f.get('password')}</p>`);
       }
       if (url.startsWith('/coded')) return html(`<title>In</title><p>The code ${new URL(url, 'http://x').searchParams.get('c')} was right</p>`);
+      // Slower than the page asked for after it: the numbers must still follow the order asked for.
+      if (url === '/code') return void setTimeout(html, 500, PAGES[url]);
       if (url === '/grumbor.stl') return void res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="grumbor.stl"' }).end('solid grumbor');
       if (url === '/big.bin') {
         // Never says how big it is, and never ends by itself.

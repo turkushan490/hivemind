@@ -84,7 +84,7 @@ import { asksFresh, calculateTool, datedResult, dropLinks, listedIn, LOOKED_UP, 
 import { badRows, claimsAsTable, datesInRows, foundMessage, itemsCovered, lookAgain, markRows, openRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
 import { joinTexts, seam, textsAsked, withTexts, type MadeFile } from './answerText.js';
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
-import { aboutPage, allWorkedOut, checkFacts, unusedTools, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
+import { aboutPage, allWorkedOut, sumIgnored, checkFacts, unusedTools, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
 import { asks3d, correctFailClaim, droppedModels, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, MAX_FAULT_VERSIONS, type Model3dAgentTool, readText } from './model3dTool.js';
 import { FULLY_RIGHT, model3dSize, pickName, WORK_MAX_MS, type WorkBest, type WorkKind } from '@hivemind/shared';
 import { bestModelTool, checkLine, choiceLine, choiceNote, tryLine, tryResult, type WorkChoice, type WorkPick } from './bestModel.js';
@@ -8140,6 +8140,23 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             continue;
           }
           leftOver = 'the project is empty: it never called write_file';
+        }
+        // R328 — A SUM IT DID NOT USE: the calculator got a wrong sum (17*12*23+9), the answer a number from its head.
+        const ignored = !signal.aborted && !looped && !calls.size && !leftOver && !askedUser && !plan.write && plan.exact && toolByName.has('calculate') && sumNudges < 1 && roomForMore(step) ? sumIgnored(stepText, workText, sumSaid) : [];
+        if (ignored.length) {
+          sumNudges++;
+          lastDraft = stepText;
+          forceTools = true;
+          yield { type: 'watch', level: 'warn', note: `${ignored.slice(0, 3).join(', ')} in the answer is not what the calculator gave — working it out again` };
+          convo = [
+            ...convo,
+            { role: 'assistant', content: stepText },
+            { role: 'user', content: `The calculator gave: ${sumSaid.trim().split('\n').filter((l) => l.includes(' = ')).slice(-4).join('; ')}. Your answer says ${ignored.slice(0, 4).join(', ')}, which no tool gave. Read the question again: which numbers does it give, and what is done with them? Call calculate with exactly that sum (no number that is not in the question), then write the whole answer again with its result. Nothing about this check in the answer.` },
+          ];
+          answer = answer.slice(0, answer.length - stepText.length);
+          yield { type: 'redo', note: 'the answer did not match the calculator — working it out again' };
+          if (answer) yield { type: 'token', text: answer };
+          continue;
         }
         // R246 — A SUM IN ITS HEAD: "27 December to 14 March is 78 days" (77) with no tool used. Once: work it out for real.
         if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.exact && !plan.write && (!plan.intents?.includes('search') || /\d[^\d]+\d|%|percent|procent|\b(?:days?|dagen|weeks?|weken|difference|verschil|total|totaal|average|gemiddeld)/i.test(workText)) && /\d/.test(stepText) && toolByName.has('calculate') && !ranOk.get('calculate') && !ranOk.get('table_math') && !input.message.meta?.files?.length && sumNudges < 1 && roomForMore(step)) {

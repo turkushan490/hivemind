@@ -145,7 +145,7 @@ describe('R312: limbs that move', () => {
 
   it('the guide tells of joint() and its limits', async () => {
     const { blenderGuide } = await import('../src/services/blender.js');
-    expect(blenderGuide()).toMatch(/JOINTS THAT MOVE AFTER PRINTING[\s\S]*LAST in the script/);
+    expect(blenderGuide()).toMatch(/JOINTS THAT MOVE AFTER PRINTING[\s\S]*LAST in the script[\s\S]*joint\(body, "jaw"\)/);
   });
 });
 

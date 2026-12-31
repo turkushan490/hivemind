@@ -4166,7 +4166,7 @@ def give_back(rest, a, b):
     drop(rest)
 
 
-def joint_at(part, other, at, bone, kind, toward, axis, r, gap, swing, bend, apart):
+def joint_at(part, other, at, bone, kind, toward, axis, r, gap, swing, bend, apart, fixed=False):
     if isinstance(part, (list, tuple)):
         part = blend(list(JOINTS)[-1] if JOINTS else 'body', part)
     a = bake(obj(part))
@@ -4208,7 +4208,7 @@ def joint_at(part, other, at, bone, kind, toward, axis, r, gap, swing, bend, apa
         start_ = bone[0] + (bone[1] - bone[0]) * k if bone else asked
         if not any(in_solid(start_, t) for t in trees):
             continue
-        at, far = limb_section(trees, start_, d, most)
+        at, far = (start_, [r]) if fixed else limb_section(trees, start_, d, most)
         thick, thin = max(far), min(far)
         # In a melted place the middle slides away, into the body or to the other leg.
         melted = thick > thin * (1.35 if bone else 3) or (at - start_).length > thin * (0.25 if bone else 0.8)
@@ -4431,6 +4431,35 @@ def bone_named(word):
     return [bones[b] for b in chain]
 
 
+def jaw_joint(a, label, bend, gap):
+    """R328: the lower jaw of a creature() is cut loose under the mouth line and hangs on a hinge between the cheeks."""
+    hc, hw, hd, _ = list(SKULLS.values())[-1]
+    # At the back corner of the mouth, in front of the throat: further back the neck would be cut off with it.
+    at = Vector((hc.x, hc.y - hd * 0.46, hc.z - hd * 0.32))
+    front = at.y - 0.5  # the hinge itself lies in the skin of the head
+    loose = [bpy.data.objects.get(n) for n in dict.fromkeys(j[k] for j in MOVES for k in ('b', 'a'))]
+    host = next((o for o in [a, *loose] if o and in_solid(at, tree_of(o))), None)
+    if not host:
+        raise ModelError(f'joint {label}: the head of this figure is not where creature() made it: make this joint before the head is moved, and give the neck room: neck=0.12, snout=0.20 in creature()')
+    lo, _ = bounds(host)
+    tip = tree_of(host).ray_cast(Vector((hc.x, lo.y - 10, at.z)), Vector((0, 1, 0)))[0]
+    if not tip or at.y - tip.y < 7:
+        raise ModelError(f'joint {label}: the face is too flat for a jaw that opens: snout=0.14 or more in creature()')
+    def below(top):
+        return box('_joint', (hc.x - hw * 1.2, hc.x + hw * 1.2), (lo.y - 5, front), (hc.z - hd * 0.56, top))
+    mouth_at = hc.z - hd * 0.245
+    jaw = twin_of(host)
+    low = below(mouth_at - gap)
+    swift(jaw, [low], 'INTERSECT')
+    drop(low)
+    low = below(mouth_at)
+    swift(host, [low], 'DIFFERENCE')
+    drop(low)
+    jaw.name = label
+    PARTS.append(jaw.name)
+    return joint_at(host, jaw, at, None, 'hinge', (0, -1, 0), 'x', max(3.6, hd * 0.15), gap, 25, bend, False, fixed=True)
+
+
 def joint(part, other, at=None, kind='ball', toward=None, axis='x', r=None, gap=0.35, swing=25, bend=None, apart=False):
     """A joint that really moves after printing. part keeps the socket (or the fork), other gets the ball (or the tongue). other = a part, or a new name: then code cuts that limb off part at this place. A joint that cannot be made is left out and told: the figure is never lost for it."""
     if isinstance(part, (list, tuple)):
@@ -4447,6 +4476,24 @@ def joint(part, other, at=None, kind='ball', toward=None, axis='x', r=None, gap=
         label = other
     known = not isinstance(other, str) or bpy.data.objects.get(other.replace(' ', '_'))
     kind = str(kind).lower()
+    if not known and SKULLS and re.search(r'(^|_)jaw(_|$)', f'{label} {at if isinstance(at, str) else ""}'.lower().replace(' ', '_')):
+        was = [(o, o.data.copy()) for o in [bpy.data.objects.get(n) for n in dict.fromkeys([a.name, *(j[k] for j in MOVES for k in ('a', 'b'))])] if o]
+        parts, there, before = list(PARTS), set(bpy.data.objects), list(MOVES)
+        try:
+            out = jaw_joint(a, label, (0, 25) if bend is None else bend if not isinstance(bend, (int, float)) else (0, abs(bend)), gap)
+            bad = next((j['fault'] for j in check_joints(list(dict.fromkeys(bpy.data.objects[j[k]] for j in MOVES for k in ('a', 'b', 'pin') if j[k]))) if not j['ok']), None)
+            if bad:
+                raise ModelError(bad)
+            return (a, out[1])
+        except ModelError as e:
+            for o, m in was:
+                o.data = m
+            for o in [o for o in bpy.data.objects if o not in there]:
+                bpy.data.objects.remove(o)
+            PARTS[:] = parts
+            MOVES[:] = before
+            LEFT_OUT.append({'name': str(label), 'kind': 'hinge', 'asked': [], 'ok': False, 'fault': f'joint {label}: left out, the jaw is still solid: {e}. Proven for a jaw and a head that both move: neck=0.12, snout=0.20, head=0.27 in creature()'})
+            return (a, a)
     places = []  # (at, bone, toward)
     named = bone_named(at if isinstance(at, str) else label if at is None else '')
     if isinstance(at, str) or at is None:
@@ -4514,6 +4561,8 @@ def joint(part, other, at=None, kind='ball', toward=None, axis='x', r=None, gap=
                 if not re.search(r'is left|swings|bigger than the part', str(e)):
                     break
     text = re.sub(r'^joint [^:]*: ', '', why[0])
+    if 'jaw' in text and 'neck' not in text:
+        text += '. Proven for a jaw and a head that both move: neck=0.12, snout=0.20, head=0.27 in creature()'
     LEFT_OUT.append({'name': str(label), 'kind': 'hinge' if kind == 'hinge' else 'ball', 'asked': [], 'ok': False, 'fault': f'joint {label}: left out, that limb is still solid: {text}'})
     return (a, was[1][0] if known else a) + ((a,) if apart and kind == 'hinge' else ())
 

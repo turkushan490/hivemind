@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ollamaAdapter } from '../src/providers/ollama.js';
 import { openaiAdapter } from '../src/providers/openai.js';
 import { parsePlan, parseVerdict as pictureVerdict, heuristicPlan } from '../src/agent/chatAgent.js';
+import { sumIgnored } from '../src/agent/factCheck.js';
 import { countForced, endless, forceCallSchema, forceCounts, readForcedCall, requiredToolStream, schemaToolStream } from '../src/agent/forceCall.js';
 import { PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA, SUPERVISOR_SCHEMA } from '../src/agent/schemas.js';
 import { parseVerdict, SUPERVISOR_SYSTEM } from '../src/agent/supervisor.js';
@@ -36,6 +37,13 @@ async function run(e: ReturnType<typeof engine>, way = schemaToolStream, signal 
 }
 
 describe('a step that only talked is asked again with a schema (Ollama)', () => {
+  it('R328: an answer that is not what the calculator gave is seen', () => {
+    const q = 'Ik koop 17 dozen met in elke doos 23 pennen, en ik heb er thuis nog 9. Hoeveel pennen heb ik dan?';
+    expect(sumIgnored('17 × 23 = 402 pennen, 402 + 9 = 411 pennen', q, '17*12*23+9 = 4701\n')).toContain('411');
+    expect(sumIgnored('17 × 23 = 391, met 9 erbij 400 pennen', q, '17*23+9 = 400\n')).toEqual([]);
+    expect(sumIgnored('Je hebt 23 pennen per doos', q, '17*23+9 = 400\n')).toEqual([]);
+    expect(sumIgnored('Dat zijn er 411', q, '')).toEqual([]);
+  });
   it('R327: an endless reply is cut off and asked again without the schema', async () => {
     const e = engine('{"reason":"' + 'look it up again and again, '.repeat(4000), [{ type: 'token', text: 'ok' }, { type: 'done' }]);
     const r = await run(e);

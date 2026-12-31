@@ -287,6 +287,14 @@ export function allWorkedOut(answer: string, question: string, sums: string): bo
   return said.some((n) => results.some((r) => sameNumber(n, r))) && said.every((n) => given.some((g) => sameNumber(n, g))) && namesOf(answer, () => true).flat().every((w) => hasName(w, known));
 }
 
+/** R328: the calculator said 4701 and the answer said 411: none of its results is in the answer, and a number nobody gave is. */
+export function sumIgnored(answer: string, question: string, sums: string): string[] {
+  const results = sums.split('\n').filter((l) => l.includes(' = ')).flatMap((l) => numbersOf(l.split(' = ').at(-1)!));
+  const said = allNumbers(answer);
+  if (!results.length || said.some((n) => results.some((r) => sameNumber(n, r)))) return [];
+  return ownNumbers(answer, `${question}\n${sums}`);
+}
+
 /** R304: numbers in a spoken answer that nobody gave: worked out in its head, or from memory ("one" is mostly just a word). */
 export const ownNumbers = (answer: string, given: string): string[] => {
   const known = allNumbers(given);

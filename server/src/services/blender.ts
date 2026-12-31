@@ -161,7 +161,7 @@ export interface JointCheck {
   turns?: number[];
 }
 export interface MeasuredFault {
-  kind: 'hidden' | 'link' | 'eyes' | 'open' | 'joint';
+  kind: 'hidden' | 'link' | 'eyes' | 'open' | 'joint' | 'list';
   part: string;
   text: string;
 }
@@ -210,7 +210,7 @@ export function blenderHint(error: string, script = ''): string {
   }
   if (/not allowed|not needed/.test(e)) return 'Only build the shape: no files, no rendering, no other modules. HiveMind saves the files and makes the pictures.';
   if (/syntax|expected|indent|never closed|unterminated/.test(e)) return 'The Python on that line is wrong: count the brackets and quotes.';
-  return 'Fix that line and send the whole script again.';
+  return 'Fix that line; the rest of the script was not the problem.';
 }
 
 function command(bin: string, args: string[]): [string, string[]] {
@@ -536,7 +536,7 @@ cut(disc, ring_of(groove, 16))
 hole(disc, (0,0,0), "z", 12, depth=6)
 Example (a mug): mug = lathe("mug", [(0,0),(35,0),(40,6),(40,90),(36,90),(36,8),(0,6)], color="orange"); handle = limb("handle", [(38,0,70),(60,0,65),(62,0,35),(38,0,25)], 5, "orange"); join("mug", mug, handle)
 JOINTS THAT MOVE AFTER PRINTING (the user wants a posable, movable or articulated print): a figure is one solid piece until you add them. LAST in the script, after every blend, join and cut: body, arm = joint(body, "arm", at=(28,0,74), toward=(1,0,0), swing=20) cuts that limb off at the place and makes a ball joint (turns every way: shoulder, hip, neck, tail); arm, fore = joint(arm, "fore", at=(44,0,74), kind="hinge", toward=(1,0,0), axis="y", bend=(0,90)) bends one way (elbow, knee). at = the middle of the limb, toward = along the limb away from the body. On a creature() ALWAYS give a bone as at and leave toward out, never your own coordinates: body, arm = joint(body, "arm_l", at="left_arm"); body, sl = joint(body, "shin_l", at="left_shin", kind="hinge", bend=(-40,0)); bones: left_arm, left_forearm, left_shin, tail_mid and the right ones. Proven to move: creature(..., height=160, pose="out", arms=0.4, arm_thick=0.09, legs=0.34, leg_thick=0.13, tail=0.7), shoulders and tail swing=15, elbows bend=(0,60), knees bend=(-40,0). Short thick limbs stay melted to the body: make them thinner and longer. Limbs 6 mm or more apart and 9 mm or more thick there. It prints in place, already put together; apart=True = push-fit. Code tries every joint: room, hold, turning. A joint that cannot be made is left out and named, the rest of the figure is made.
-Objects that belong apart (a lid): add a line "# separate: lid". Send the WHOLE script, or (a change of a model made before) only "edit": [{"part": "arm", "code": "arm = limb(...)"}]: every line that starts with "arm =" is replaced by that code and the rest stays.`;
+Objects that belong apart (a lid): add a line "# separate: lid". The WHOLE script only for a new model. After that ALWAYS "edit", also to repair a script that failed: "edit": [{"part": "body", "set": {"horns": 0.15}}] changes only those options of that line, [{"part": "arm", "code": "arm = limb(...)"}]: every line that starts with "arm =" is replaced by that code and the rest stays.`;
 
 /** The guide with the list of proven examples filled in. */
 export const blenderGuide = () => BLENDER_GUIDE.replace('{EXAMPLES}', blenderExamples().map((e) => `${e.name} (${e.about.replace(/\s*\(.*$/, '').slice(0, 70)})`).join('; ') || 'none here');

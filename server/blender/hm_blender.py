@@ -1837,7 +1837,7 @@ def exact_height(o, used):
     hc, hw, hd = fig['head']
     fig.update(height=fig['height'] * k, head=(at(hc), hw * k, hd * k), top=fig['top'] * k + up, shoulder_out=fig['shoulder_out'] * k,
                torso=[(z * k + up, *(v * k for v in rest)) for z, *rest in fig['torso']])
-    if getattr(fig.get('body'), 'tail_tip', None) is not None:
+    if 'tail_tip' in vars(fig['body']):
         fig['body'].tail_tip = P(at(fig['body'].tail_tip))
 
 

@@ -170,7 +170,14 @@ export function referencesNote(set: ReferenceSet | undefined, chosen: readonly n
 
 /** What the vision model lists from the references before anything is built. */
 export const DETAILS_QUESTION = (subject: string) =>
-  `These pictures all show: "${subject.slice(0, 200)}". Someone will build it as a 3D model and forgets details. List every visible feature that makes it recognisable, most important first, at most 14 lines, each starting with "- ": the part, its shape, where it sits (as a fraction of the height), how big (as a fraction of the height), how many, its colour. Include small parts: horns, ears, spikes, plates, claws, teeth, eyes, belly pattern, tail, clothing, markings. Only what you can see in the pictures. No intro.`;
+  `These pictures all show: "${subject.slice(0, 200)}". Someone will build it as a 3D model and forgets details. First write one line "VIEWS:" with the side every picture shows it from, in order, each one of: front, back, left, right, angle. Then list every visible feature that makes it recognisable, most important first, at most 14 lines, each starting with "- " and with six fields divided by "|":
+- part | how many on the whole figure | where it sits | how long or high it is, as a share of the whole height (0.30) | colour | shape
+Example: - ears | 2 | on top of the head, pointing out | 0.12 | brown | round, flat
+Always give the proportions first: head, body, legs, arms and tail (when it has one). Then the small parts: horns, ears, spikes, plates, claws, teeth, eyes, belly pattern, clothing, markings. Count both sides. Only what you can see in the pictures. No intro.`;
+
+/** R319: the side each reference shows, as the viewer said it: the model is drawn from the same one. */
+export const viewsOf = (said: string): string[] =>
+  (/^[\s*#-]*VIEWS?\b[\s*:]*([^\n]*)/im.exec(said)?.[1] ?? '').toLowerCase().match(/\b(?:front|back|left|right|angle)\b/g)?.slice(0, 4) ?? [];
 
 export const detailLines = (said: string): string[] =>
   said

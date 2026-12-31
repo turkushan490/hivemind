@@ -5,6 +5,25 @@
 import { bounds, type V3 } from '@hivemind/shared';
 import { modelPieces, type Pieces } from '../agent/pieces3d.js';
 
+/** R304: the plain colours of a GLB as "#rrggbb name" (a guess from a picture made dark green light). A texture has no one colour: left out. */
+export function glbColors(glb: Buffer): string[] {
+  if (glb.length < 20 || glb.readUInt32LE(0) !== 0x46546c67) return [];
+  let json: { materials?: { name?: unknown; pbrMetallicRoughness?: { baseColorFactor?: unknown; baseColorTexture?: unknown } }[] };
+  try {
+    json = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString('utf8')) as typeof json;
+  } catch {
+    return [];
+  }
+  const out = (Array.isArray(json.materials) ? json.materials : []).flatMap((m) => {
+    const c = m?.pbrMetallicRoughness?.baseColorFactor;
+    if (m?.pbrMetallicRoughness?.baseColorTexture || !Array.isArray(c) || c.length < 3 || !c.slice(0, 3).every((v) => typeof v === 'number')) return [];
+    // The Blender kit reads "#rrggbb" with the same power (rgb() in hm_blender.py).
+    const hex = c.slice(0, 3).map((v: number) => Math.round(255 * Math.min(1, Math.max(0, v)) ** (1 / 2.2)).toString(16).padStart(2, '0'));
+    return [`#${hex.join('')} ${String(m.name ?? '').replace(/[^\p{L}\p{N} _-]/gu, '').slice(0, 30)}`.trim()];
+  });
+  return [...new Set(out)].slice(0, 12);
+}
+
 /** Triangles as a flat list of corners (9 numbers per triangle), in the GLB's own axes (Y-up) and units. */
 export function glbTriangles(glb: Buffer): Float32Array {
   if (glb.length < 20 || glb.readUInt32LE(0) !== 0x46546c67) throw new Error('Not a GLB file');

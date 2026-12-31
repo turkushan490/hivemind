@@ -8,6 +8,7 @@ import { compareTarget } from '../src/agent/target3d.js';
 import { blenderHint } from '../src/services/blender.js';
 import { listItems } from '../src/nodes/projects.js';
 import { changeOffice, makeOffice } from '../src/services/officeFile.js';
+import { glbColors } from '../src/services/mesh3dGlb.js';
 import { readZip } from '../src/services/zip.js';
 
 const TABLE = '| Month | A | B | Total |\n|---|---|---|---|\n| Jan | 10 | 5 | 15 |\n| Feb | 20 | 6 | 26 |\n| Mar | 30 | 7 | 37 |';
@@ -89,6 +90,18 @@ describe('R304: what the live tests showed', () => {
     // On its side is the AI's choice, and what lies flat stays flat.
     expect(fitAsk(readHolds({ size: [147.6, 7.8, 71.6], at: [0, 15, 6], tilt: 15 }), up)!.size).toEqual([147.6, 7.8, 71.6]);
     expect(fitAsk(readHolds({ size: [147.6, 71.6, 7.8], at: [0, 0, 6], tilt: 15 }), applyRoles(roles, ms))!.size).toEqual([147.6, 71.6, 7.8]);
+  });
+  it('the colours of the user\'s .glb are read, not guessed', () => {
+    const glb = (j: object) => {
+      const text = Buffer.from(JSON.stringify(j).padEnd(80));
+      const head = Buffer.alloc(20);
+      [0x46546c67, 2, 20 + text.length, text.length, 0x4e4f534a].forEach((v, i) => head.writeUInt32LE(v, i * 4));
+      return Buffer.concat([head, text]);
+    };
+    const mat = (name: string, c: number[], more = {}) => ({ name, pbrMetallicRoughness: { baseColorFactor: c, ...more } });
+    expect(glbColors(glb({ materials: [mat('moss', [0.13, 0.3, 0.16, 1]), mat('skin', [1, 1, 1, 1], { baseColorTexture: { index: 0 } }), mat('x"]\n', [0, 0, 2, 1])] }))).toEqual(['#65946f moss', '#0000ff x']);
+    expect(glbColors(glb({}))).toEqual([]);
+    expect(glbColors(Buffer.from('solid stl'))).toEqual([]);
   });
   it('sees a tool the answer says it used and did not', () => {
     const tools = ['search_web', 'fetch_page', 'calculate'];

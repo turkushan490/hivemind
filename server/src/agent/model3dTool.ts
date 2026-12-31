@@ -28,7 +28,7 @@ import type { AgentTool } from './chatAgent.js';
 import { readStl } from './bench3dMeasure.js';
 import { isDraft } from './draftName.js';
 import { buildWay, type BuildWay, faultPart, type Learned3d, MAX_FORM, STALE_BUILDS, startOver, wayNote } from './goOn3d.js';
-import { compareTarget, targetLines, type TargetResult } from './target3d.js';
+import { compareTarget, lostParts as partsLost, lostText, type Seen3d, targetLines, type TargetResult } from './target3d.js';
 import { type Round3d, scriptChange, type Verdict3d } from './lessons3d.js';
 import { closedMesh, floatLines, modelPieces, separateIn } from './pieces3d.js';
 import { about3d, BY_CODE, hideHelpers, isHollow, noHoles, sizedObject, withoutShell } from './talk3d.js';
@@ -607,6 +607,8 @@ export interface Model3dToolOpts {
   marks?: Model3dMarks;
   /** R301: the user's own 3D file this model must look like (its STL in mm); undefined: there is none for this name. */
   target?: (want: string | undefined, signal: AbortSignal) => Promise<{ name: string; stl: Buffer } | undefined>;
+  /** R312: the cards of this chat, for a version of an earlier turn that turns out to be the best one. */
+  cards?: readonly Model3dCard[];
   /** R289: the thing it has to hold ('nothing': the request names none; undefined: not known). */
   held?: () => Held3d | 'nothing' | undefined;
 }
@@ -618,11 +620,15 @@ export type Score3d = 'target' | 'iou' | 'faults';
 export const MAX_MARK_FIXES = 2;
 /** R289: versions in which code still measures a fault: after these the best one stands, and the answer says what is wrong. */
 export const MAX_FAULT_VERSIONS = 3;
+/** R312: this much lower against the file or the outlines is worse, whatever small fault it repaired. */
+const CLEARLY = 0.02;
+/** R312: new starts that brought nothing better, after each other, before "till it is right" ends honestly. */
+export const FRUITLESS_STARTS = 2;
 /** R172: rounds of "a piece hangs loose: attach it" per turn. */
 export const MAX_FLOAT_FIXES = 2;
 
 /** R158: what make_3d_model made this turn (the answer must never say it could not be made). */
-export type Model3dAgentTool = AgentTool & { /** R301: its versions are measured in numbers (the user's file or pictures), so it goes on while they get better. */ measures(): boolean; /** R301: no better measure in STALE_BUILDS builds: the best version, the part that fails and why. */ stale(): { name: string; version: number; builds: number; part?: string; why: string } | undefined; /** R301: it starts over with a new script now. */ fresh(): boolean; /** R301 F: the part that is wrong in the most builds after each other, and how many. */ stuck(): { part: string; times: number } | undefined; /** R301 F: how good the best version of the turn measures, 0..100; undefined = not measured in numbers. */ measured(): number | undefined; /** R301: the best version of the turn by measure (after starting over the newest one may be worse). */ champion(): { name: string; version: number; score: string } | undefined; /** R211: the faults the closing check found on the version that stands. */ found(list: readonly string[], whole?: boolean, of?: { name: string; version: number }): void; /** R217: the script and version that stand, and the error of the last call when it built nothing. */ stand(): { name: string; version: number; script: string } | undefined; lastError(): string | undefined; /** The tool itself does not work now. */ broken(): boolean; /** R216: every try of this turn, with what it changed and what came of it. */ rounds(): Round3d[]; /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
+export type Model3dAgentTool = AgentTool & { /** R312: the best version saved again as the newest, when the last one measures lower. */ putBack(): { card: Model3dCard; from: number; last: number; why: string } | undefined; /** R301: its versions are measured in numbers (the user's file or pictures), so it goes on while they get better. */ measures(): boolean; /** R301: no better measure in STALE_BUILDS builds: the best version, the part that fails and why. */ stale(): { name: string; version: number; builds: number; part?: string; why: string } | undefined; /** R301: it starts over with a new script now. */ fresh(): boolean; /** R301 F: the part that is wrong in the most builds after each other, and how many. */ stuck(): { part: string; times: number } | undefined; /** R301 F: how good the best version of the turn measures, 0..100; undefined = not measured in numbers. */ measured(): number | undefined; /** R301: the best version of the turn by measure (after starting over the newest one may be worse). */ champion(): { name: string; version: number; score: string } | undefined; /** R211: the faults the closing check found on the version that stands. */ found(list: readonly string[], whole?: boolean, of?: { name: string; version: number }): void; /** R217: the script and version that stand, and the error of the last call when it built nothing. */ stand(): { name: string; version: number; script: string } | undefined; lastError(): string | undefined; /** The tool itself does not work now. */ broken(): boolean; /** R216: every try of this turn, with what it changed and what came of it. */ rounds(): Round3d[]; /** R208: what the viewer still calls wrong on the kept version, and whether another round is allowed. */ faults(): { name: string; version: number; list: string[]; more: boolean } | undefined; made(): { name: string; version: number }[]; failedAfter(): boolean; /** R161: a script really ran this turn. */ tried(): boolean; /** R161: it sent the version the user already has. */ same(): boolean; /** R161: what code found wrong in the newest version (undefined: nothing). */ open(): { fix: string; user: string[] } | undefined; /** R160: called again after the tries were used up, so the turn stops offering it. */ spent(): boolean };
 
 /** Phrases about how a preview is drawn, not about the shape ("the top view", "scale indicators"). */
 const VIEW_PHRASES = /\b(?:(?:front|side|top|back|bottom|3d|iso(?:metric)?)\s+views?|scale\s+(?:indicators?|references?|bars?|lines?|markers?)|reference\s+objects?|rulers?)\b/gi;
@@ -706,6 +712,15 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   let toldParts = false;
   let gains = 0;
   let best: { version: number; score: number; kind: Score3d; faults?: number } | undefined;
+  /** R312: every version that was kept in this line, part by part against the user's file; and the skin and parts of the last one. */
+  let kept: { version: number; seen: Seen3d }[] = [];
+  let lastShape: { version: number; stl: Buffer; tris: Float32Array; parts: { name: string; min: readonly number[]; max: readonly number[] }[] } | undefined;
+  const cards: Model3dCard[] = [...(o.cards ?? [])];
+  /** R312: whole new starts after each other that did not beat the best version: then going on brings nothing. */
+  let fruitless = 0;
+  let topScore = -Infinity;
+  let done = false;
+  let lineOf = '';
   let keptScript = '';
   /** R287: faults named or measured on any version of this turn: only something new is worth another one. */
   const named = new Set<string>();
@@ -737,7 +752,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   };
   /** R301: measured in numbers, and it still gets better now and then: no limit on time, looks or versions. */
   const byNumber = () => !!best && best.kind !== 'faults';
-  const goes = () => !!o.keep || (byNumber() && noGain < STALE_BUILDS);
+  const goes = () => !done && (!!o.keep || (byNumber() && noGain < STALE_BUILDS));
   const gainStop = () => (byNumber() ? STALE_BUILDS : NO_GAIN_STOP);
   const scoreText = (k: Score3d, v: number) => (k === 'target' ? `${(v * 100).toFixed(1)}% like the user's file` : k === 'iou' ? `outline overlap ${v.toFixed(3)}` : `${-v} fault${v === -1 ? '' : 's'} named`);
   /** What the answer says when it stands still (the app puts the ways on under it as buttons). */
@@ -749,10 +764,19 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
   /** R301: "till it is right" and nothing got better: from zero, the best version stays where it is. */
   const restart = (slug: string): string => {
     crown();
+    fruitless = champ && champ.score <= topScore + 0.005 ? fruitless + 1 : 0;
+    topScore = Math.max(topScore, champ?.score ?? -Infinity);
+    if (fruitless >= FRUITLESS_STARTS && champ) {
+      done = true;
+      stopped = `STOP. ${FRUITLESS_STARTS + 1} whole new ways of building and ${STALE_BUILDS} builds each brought nothing better. Do not call make_3d_model again. ${champ.name} version ${champ.version} (${scoreText(champ.kind, champ.score)}) is the result. Say honestly what is still wrong with it${worst ? `, first of all ${worst}` : ''}, and ask in one short question how to go on (the app shows the choices).`;
+      return stopped;
+    }
     restarts++;
     noGain = 0;
     fails = 0;
     best = undefined;
+    kept = [];
+    lastShape = undefined;
     stood = undefined;
     bestCode = undefined;
     rightSize = 0;
@@ -791,6 +815,42 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
     }
     trial = { part: stuck, way, ...(found && { source: /https?:\/\/[^\s)>\]]+/.exec(found)?.[0] }) };
     return wayNote(stuck, parts.get(stuck)!, again.get(stuck)!, way, found);
+  };
+  const stlOf = (slug: string, version: number): Buffer | undefined => {
+    try {
+      const f = listChatFolder(o.chat.id).find((x) => x.path.includes(`/3d/${slug}-v${version}/`) && x.path.endsWith('.stl'));
+      return f && readFileSync(safePath(f.path));
+    } catch {
+      return undefined;
+    }
+  };
+  /**
+   * R312: the end result is the best version, not the last one. A line that was started over ends lower now and then: then the
+   * best one is saved again as the newest, so its card is the last and the next change starts from it.
+   */
+  const putBack = (): { card: Model3dCard; from: number; last: number; why: string } | undefined => {
+    crown();
+    const last = made[made.length - 1];
+    if (!champ || !last || o.marks || champ.name !== last.name || champ.version === last.version || !best || best.kind !== champ.kind || best.score >= champ.score - 0.005) return undefined;
+    const old = cards.findLast((c) => c.name === champ!.name && c.version === champ!.version);
+    if (!old) return undefined;
+    const version = Math.max(last.version, lastVersion(o.chat.id, champ.name)) + 1;
+    const copy = (path: string) => saveInChatFolder(o.user.id, o.chat, path.split('/').at(-1)!, readFileSync(safePath(path)), { sub: `3d/${champ!.name}-v${version}` });
+    try {
+      const card: Model3dCard = { ...old, version, files: old.files.map((f) => ({ ...f, path: copy(f.path) })), script: copy(old.script), ...(old.preview && { preview: copy(old.preview) }), ...(old.build && { build: { ...old.build, path: copy(old.build.path) } }) };
+      const blocks = blocksPathOf(old.script);
+      if (readText(blocks)) copy(blocks);
+      const from = champ.version;
+      const why = `${scoreText(champ.kind, champ.score)} against ${scoreText(best.kind, best.score)}`;
+      cards.push(card);
+      made.push({ name: champ.name, version });
+      best = { ...best, version, score: champ.score };
+      champ = { ...champ, version };
+      if (shapeFaults?.name === card.name) shapeFaults = worst ? { name: card.name, version, list: [worst] } : undefined;
+      return { card, from, last: last.version, why };
+    } catch {
+      return undefined; // a file of it is gone: the last version stays
+    }
   };
   const versions = (name: string) => made.filter((m) => m.name === name).length;
   const news = (list: readonly string[]) => {
@@ -872,7 +932,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
     stale: () => {
       crown();
       const top = champ ?? (made.length ? { ...made[made.length - 1], score: 0, kind: 'faults' as const } : undefined);
-      return !o.keep && byNumber() && noGain >= STALE_BUILDS && top ? { name: top.name, version: top.version, builds: noGain, ...(worst && { part: worst.split(':')[0] }), why: worst || 'the measures did not get better' } : undefined;
+      return (done || (!o.keep && byNumber() && noGain >= STALE_BUILDS)) && top ? { name: top.name, version: top.version, builds: noGain, ...(worst && { part: worst.split(':')[0] }), why: worst || 'the measures did not get better' } : undefined;
     },
     fresh: () => freshStart,
     stuck: () => {
@@ -887,6 +947,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       crown();
       return champ && { name: champ.name, version: champ.version, score: scoreText(champ.kind, champ.score) };
     },
+    putBack,
     faults: () => shapeFaults && { ...shapeFaults, more: goes() ? !stopped && !spent && !enough : !spent && !stopped && !enough && fails < failLimit() && noGain < NO_GAIN_STOP && looks < MAX_FIGURE_LOOKS && !(started && Date.now() - started > FIGURE_MS) },
     spent: () => spent,
     found: (list, whole, of) => {
@@ -988,7 +1049,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
               },
               stage: { type: 'string', enum: ['blockout', 'refine', 'details', 'final'], description: 'For a figure, animal or vehicle: which stage this build is (see the guide)' },
               ...(o.references && { references: { type: 'array', items: { type: 'number' }, description: 'Numbers of the reference pictures (on the card in this chat) the model must look like' } }),
-              ...(o.target && { target: { type: 'string', description: "The user's 3D file this model must look like: code compares every version with it (default: the newest one). \"none\" when this model is about something else" } }),
+              ...(o.target && { target: { type: 'string', description: "The user's 3D file this model must look like: code compares every version with it (default: the newest one). \"none\" when this model is about something else. Name it as well when you open and change that file and the result must still look like it: then a round that makes a part worse is put back" } }),
+              gone: { type: "array", items: { type: "string" }, description: "Only parts that the USER asked to take away or to change completely; every other part that gets lost puts the version back" },
               picture_side: { type: 'string', enum: ['front', 'left', 'back', 'right', 'angle'], description: "Which side of the object the user's picture shows (default front; angle: it cannot be measured)" },
             }),
             ...(exampleNames.length && { example: { type: 'string', enum: exampleNames, description: 'Instead of building: read one proven example script by name, nothing is built and it costs no try' } }),
@@ -1026,6 +1088,13 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         named.clear();
         looksDone = 0;
       }
+      if (lineOf && lineOf !== slug) {
+        // R312: a second model is not measured against the first one.
+        best = undefined;
+        kept = [];
+        lastShape = undefined;
+      }
+      lineOf = slug;
       const about = o.held?.();
       const held = about === 'nothing' ? undefined : about;
       // A new name is no way round the limit: it is the same stand.
@@ -1356,15 +1425,27 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       let like: TargetResult | undefined;
       let likeName = '';
       // A first shape of Code-Any-Shape (draft-….glb) is not the user's file: it is measured against that one.
-      if (tris && o.target && blender && opened.files.every((f) => isDraft(f.name)) && !o.marks) {
+      const parts3d = [...(r.shown ?? []).flatMap((s) => (s.min && s.max ? [{ name: s.name, min: s.min, max: s.max }] : [])), ...partBoxes].filter((p, i, l) => l.findIndex((q) => q.name === p.name) === i);
+      // R312: a file that is opened and changed counts as the example too when the call names it: nothing measured those rounds.
+      const named3d = typeof a.target === 'string' && !!a.target.trim();
+      if (tris && o.target && blender && (named3d || opened.files.every((f) => isDraft(f.name))) && !o.marks) {
         const file = await o.target(typeof a.target === 'string' ? a.target : undefined, signal).catch((e: unknown) => {
           if (signal.aborted) throw e;
           return undefined;
         });
         if (file) {
-          const boxed3d = (r.shown ?? []).flatMap((s) => (s.min && s.max ? [{ name: s.name, min: s.min, max: s.max }] : []));
-          like = compareTarget(tris, readStl(file.stl), [...boxed3d, ...partBoxes.filter((p) => !boxed3d.some((b) => b.name === p.name))]);
+          const example = readStl(file.stl);
+          like = compareTarget(tris, example, parts3d);
           likeName = file.name;
+          // R312: a round of a later turn is held against the version that stands, not only against this turn's own.
+          if (like && !best && !made.length && !restarts && lastV && (o.keep || named3d)) {
+            const old = stlOf(slug, lastV.version);
+            const was = old && compareTarget(readStl(old), example, cards.findLast((c) => c.name === slug && c.version === lastV.version)?.parts.flatMap((p) => (p.min && p.max ? [{ name: p.name, min: p.min, max: p.max }] : [])));
+            if (was) {
+              best = { version: lastV.version, score: was.score, kind: 'target' };
+              kept.push({ version: lastV.version, seen: was.seen });
+            }
+          }
         }
       }
       // Only opinions to go by (no picture, no file to measure against): the limits of R287 hold.
@@ -1374,8 +1455,27 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       const comparable = !!kind && !!best && best.kind === kind;
       // R217: a finer detail does not move the outline: with (nearly) the same outline, fewer named faults is better.
       const fewer = kind !== 'faults' && comparable && !!faults && best!.faults !== undefined && faults.length < best!.faults && score > best!.score - 0.02;
-      const worse = comparable && !fewer && !codeBetter && (kind !== 'faults' ? score < best!.score - 0.005 : score < best!.score);
-      const better = codeBetter || !best || !comparable || fewer || (kind !== 'faults' ? score > best.score + 0.005 : score > best.score);
+      // R312: per part: against the file, or (nothing to measure against) against the version that stands, when its name is gone too.
+      const gone = new Set((Array.isArray(a.gone) ? a.gone : typeof a.gone === 'string' ? a.gone.split(/[\s,;]+/) : []).map((x) => String(x).toLowerCase()));
+      const base3 = (n: string) => n.toLowerCase().replace(/\.\d+$/, '');
+      const names = new Set(parts3d.map((p) => base3(p.name)));
+      let lost3: string[] = [];
+      let lostFrom = 0;
+      if (like) {
+        const l = partsLost(kept, like.seen, (p) => !gone.has(base3(p)));
+        lost3 = l.map((x) => lostText(x, `the file on version ${x.version}`));
+        lostFrom = l[0]?.version ?? 0;
+      } else if (figure && tris && lastShape && lastShape.parts.some((p) => !names.has(base3(p.name)))) {
+        const self = compareTarget(lastShape.tris, lastShape.tris, lastShape.parts);
+        const now = compareTarget(tris, lastShape.tris, parts3d);
+        // An extra arm that was named as a fault may go.
+        const free = (p: string) => gone.has(base3(p)) || names.has(base3(p)) || (shapeFaults?.list ?? []).some((f) => faultPart(f) === base3(p));
+        if (self && now) lost3 = partsLost([{ version: lastShape.version, seen: self.seen }], now.seen, (p) => lastShape!.parts.length > 2 && !free(p)).map((x) => lostText(x, `version ${lastShape!.version}`));
+        lostFrom = lastShape.version;
+      }
+      const clearly = comparable && kind !== 'faults' && score < best!.score - CLEARLY;
+      const worse = !!lost3.length || clearly || comparable && !fewer && !codeBetter && (kind !== 'faults' ? score < best!.score - 0.005 : score < best!.score);
+      const better = !worse && (codeBetter || !best || !comparable || fewer || (kind !== 'faults' ? score > best.score + 0.005 : score > best.score));
       const measured = kind ? `${scoreText(kind, score)}${best && best.kind === kind ? `, the best before was ${scoreText(kind, best.score)}` : ''}${lookLines.length ? `; seen: ${lookLines.join(' | ')}` : ''}${like?.faults.length ? `; against the file: ${like.faults.slice(0, 4).map((f) => f.text).join(' | ')}` : ''}` : '';
       // R301: which parts are wrong in this build, the surest measure first: twice the same = another way for that part.
       const wrongNow = [
@@ -1411,10 +1511,11 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       }
       if ((figure || like) && worse && !o.marks) {
         noGain++;
-        round(slug, script, 'worse', `thrown back: ${measured}`);
+        const stays = best?.version ?? lostFrom;
+        round(slug, script, 'worse', `thrown back: ${lost3.length ? `it lost ${lost3.join('; ')}. ` : ''}${measured}`);
         return {
           text: [
-            `Not kept: this one measures worse than ${slug} version ${best!.version}, which stays (${scoreText(kind!, score)} against ${scoreText(kind!, best!.score)}). Nothing was saved.`,
+            ...(lost3.length ? [`Not kept: parts that were right are lost or damaged (measured by code):\n${lost3.map((x) => `- ${x}`).join('\n')}\nNothing was saved; ${slug} version ${stays} stands and its script is the one your next "edit" changes. Keep those parts exactly as they are there. Only when the user asked for one of them to go, name it in "gone".`] : [`Not kept: this one measures worse than ${slug} version ${best!.version}, which stays (${scoreText(kind!, score)} against ${scoreText(kind!, best!.score)}). Nothing was saved.`]),
             ...(like ? targetLines(like, likeName) : []),
             ...outlineReport(outline),
             ...(lookLines.length ? [`Viewer: ${lookLines.join(' | ')}`] : []),
@@ -1422,8 +1523,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
             noGain >= STALE_BUILDS && o.keep
               ? restart(slug)
               : noGain >= gainStop() && !o.keep
-              ? `${gainStop()} rounds without improvement: STOP, do not call make_3d_model again; ${lastWords(best!.version)}`
-              : `Try another change to the worst part (send "edit" with only that part, change_of "${slug}"), or ${o.keep ? 'build that part in a different way' : `stop and present version ${best!.version}`}.`,
+              ? `${gainStop()} rounds without improvement: STOP, do not call make_3d_model again; ${lastWords(stays)}`
+              : `Try another change to the worst part (send "edit" with only that part, change_of "${slug}"), or ${o.keep ? 'build that part in a different way' : `stop and present version ${stays}`}.`,
           ].join('\n'),
           failed: true,
         };
@@ -1494,6 +1595,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       round(slug, script, verdict, measured || 'made');
       base = script;
       made.push({ name: slug, version });
+      if (like) kept.push({ version, seen: like.seen });
+      if (figure && tris && stlData) lastShape = { version, stl: stlData, tris, parts: parts3d };
       keptScript = blender ? script : '';
       // Just as many faults: the newest one is on the card, so the answer is about that one.
       const even = kind === 'faults' && best?.kind === 'faults' && score === best.score;
@@ -1582,14 +1685,8 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
       let marksResult: Model3dCard['marks'];
       let spilledMarks: NonNullable<Model3dCard['marks']> = [];
       if (o.marks?.model === slug && stlData) {
-        let oldStl: Buffer | undefined;
-        try {
-          const f = listChatFolder(o.chat.id).find((x) => x.path.includes(`/3d/${slug}-v${o.marks!.version}/`) && x.path.endsWith('.stl'));
-          if (f) oldStl = readFileSync(safePath(f.path));
-        } catch {
-          /* no earlier STL: only the marks themselves are checked */
-        }
-        const check = checkMarks(o.marks, stlData, oldStl);
+        // No earlier STL: only the marks themselves are checked.
+        const check = checkMarks(o.marks, stlData, stlOf(slug, o.marks.version ?? 0));
         if (check) {
           marksResult = check.results;
           spilledMarks = check.spilled;
@@ -1733,6 +1830,7 @@ export function model3dTool(o: Model3dToolOpts): Model3dAgentTool {
         ...(lookNote ? [lookNote] : []),
         ...(stopNote ? [stopNote] : noGain >= STALE_BUILDS && o.keep ? [restart(slug)] : goes() ? wayLines : []),
       ].join('\n');
+      cards.push(card);
       return { text, event: { type: 'model3d', model: card } };
     },
   };

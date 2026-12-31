@@ -6267,7 +6267,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             return said;
           }
         : undefined;
-      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), onBuild: (e) => void bgEvents.push(e), ...(see3d && { lookAt: see3d }), request: () => workText, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), lookUp: lookUp3d, learned: (l) => void ways3d.push({ ...l, part: l.part.split('_').filter((w) => !names3d().some((n) => n.toLowerCase() === w)).join('_') || 'part' }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), ...(file3d && !newObject3d(workText) || input.message.meta?.files?.some((f) => FILE3D.test(f.name)) ? { target: target3d } : {}), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }), held: () => held3d ?? (roles3d ? 'nothing' : undefined) });
+      t3d = model3dTool({ user: { id: ownerId }, chat, onStatus: (text) => void bgEvents.push({ type: 'status', text }), onBuild: (e) => void bgEvents.push(e), ...(see3d && { lookAt: see3d }), request: () => workText, cards: chatCards, fromSheet: () => !!placed3d, ...(wantsKeep3d && { keep: true }), lookUp: lookUp3d, learned: (l) => void ways3d.push({ ...l, part: l.part.split('_').filter((w) => !names3d().some((n) => n.toLowerCase() === w)).join('_') || 'part' }), measures: measures3d, ...(photo3d && { photo: photo3d }), ...(refs3d.length && { refs: refs3d }), sidesOf: (slug) => sidePictures(chat.id, slug), references: (n) => pickRefs(n), ...(file3d && !newObject3d(workText) || input.message.meta?.files?.some((f) => FILE3D.test(f.name)) ? { target: target3d } : {}), solid: wantsSolid([...earlier3d, workText]), holes: wantsHoles([...earlier3d, workText]), ...(marks && { marks }), held: () => held3d ?? (roles3d ? 'nothing' : undefined) });
       // R301: a 3D file that came with this message is opened right away: its facts are in the request, its card in the chat.
       if (blenderAvailable() && !marks && droppedModels(chat.id).length) {
         const came = (input.message.meta?.files ?? []).filter((f) => FILE3D.test(f.name)).slice(0, 2);
@@ -6708,7 +6708,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         yield { type: 'ask', question: q, buttons: stuckButtons };
       };
       // R217: goes on until the 3D model is right; false once the check is happy, the time is up or the tool is broken.
-      const goes3d = () => (wantsKeep3d || (!input.job && !marks && !!t3d?.measures() && !t3d.stale() && !t3d.spent()));
+      const goes3d = () => ((wantsKeep3d && !t3d?.stale()) || (!input.job && !marks && !!t3d?.measures() && !t3d.stale() && !t3d.spent()));
       const keep3d = () => goes3d() && !!t3d && !!c3d && !t3d.broken() && !signal.aborted && !askedUser && !gateNow() && idle3d < KEEP_IDLE && Date.now() < keepUntil3d;
       /** The next round starts clean: the chat so far, then the script that stands, its faults and the last tries. */
       const round3d = async function* (why?: string): AsyncGenerator<ChatEvent> {
@@ -7461,7 +7461,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             continue;
           }
         } else if (!calls.size && wantsKeep3d && t3d?.faults() && !signal.aborted && !leftOver) {
-          leftOver = idle3d >= KEEP_IDLE ? `${KEEP_IDLE} rounds in a row built nothing new` : t3d.broken() ? 'Blender does not work right now' : `the 3D model still has faults after ${Math.round((deps.keep3dMs ?? KEEP_MS) / 360_000) / 10} hours of building`;
+          leftOver = t3d.stale() ? `${t3d.stale()!.name} version ${t3d.stale()!.version} did not get better any more, also with new ways of building` : idle3d >= KEEP_IDLE ? `${KEEP_IDLE} rounds in a row built nothing new` : t3d.broken() ? 'Blender does not work right now' : `the 3D model still has faults after ${Math.round((deps.keep3dMs ?? KEEP_MS) / 360_000) / 10} hours of building`;
         }
         // R152: stopped as a loop while it only wrote ABOUT calling a tool ("Step 2 (Doing): Calling make_pictures…" 165×).
         // Prompts it (or the user) did write are made by code; else it is asked once more, cleanly — its looped text is
@@ -9489,6 +9489,12 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     if (!bgJobs.some((j) => j.status === 'running')) finalText = dropStaleProgress(finalText);
     // R50: the lists and tables the model wrote, tidy (in order, numbered once, a repeated long name said once).
     finalText = tidyMarkdown(finalText);
+    // R312: a later round that measured lower is not the result: the best version is saved again and its card comes last.
+    const back3d = t3d?.putBack();
+    if (back3d) {
+      yield { type: 'model3d', model: back3d.card };
+      yield { type: 'watch', level: 'info', note: `🧊 ${back3d.card.name} version ${back3d.from} measured better than version ${back3d.last} (${back3d.why}): it is back as version ${back3d.card.version}` };
+    }
     // R158: a 3D model made this turn is never reported as failed (a 4B wrote "could not be made" under its card).
     if (t3d && !signal.aborted) {
       const fixed = correctFailClaim(finalText, t3d.made(), t3d.failedAfter(), languageOf(text) === 'Dutch' ? 'Dutch' : 'English');

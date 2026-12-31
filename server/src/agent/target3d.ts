@@ -33,6 +33,15 @@ export interface TargetResult {
   high: number;
   own: number;
   faults: TargetFault[];
+  seen: Seen3d;
+}
+/** R312: how the skin of the FILE is met, point by point. The points are the same in every round, so rounds compare per part. */
+export interface Seen3d {
+  /** The part of this version each point belongs to. */
+  label: string[];
+  near: Uint8Array;
+  /** Skin of the model that lies nowhere near the file, counted at the nearest point of the file. */
+  extra: Uint16Array;
 }
 
 const AX = ['x', 'y', 'z'];
@@ -160,6 +169,81 @@ function outsideOf(a: { p: Float32Array; look: Float32Array }, b: { p: Float32Ar
   }
   return { groups, mean: sum / Math.max(1, a.p.length / 3) };
 }
+
+/** Fewer points than this say nothing about a part (the file has POINTS of them). */
+const LEAST = 12;
+const r2 = (v: number) => Math.round(v * 100);
+
+/** Whose skin each point of the file is: the smallest named part around it, else the nearest; one whole skin goes by place. */
+function labelsOf(p: Float32Array, parts: readonly PartBox[], tol: number, tight: number): string[] {
+  const all = boxOf(p);
+  const by = [...parts].sort((a, b) => vol(a) - vol(b));
+  // The foot of an ear lies so near to the head that it is "met" without any ear: points close to another part do not count.
+  const clear = new Map<string, number>();
+  const foot: boolean[] = [];
+  const labels = Array.from({ length: p.length / 3 }, (_, i) => {
+    const at = { min: [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]], max: [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]] };
+    if (by.length > 2) {
+      const mine = by.find((b) => gap(at, b) <= tol) ?? by.reduce((m, b) => (gap(at, b) < gap(at, m) ? b : m));
+      foot[i] = by.some((b) => b !== mine && vol(b) > vol(mine) && gap(at, b) <= tight);
+      if (!foot[i]) clear.set(mine.name, (clear.get(mine.name) ?? 0) + 1);
+      return mine.name;
+    }
+    const share = (a: number) => (at.min[a] - all.min[a]) / Math.max(1e-6, all.max[a] - all.min[a]);
+    const band = Math.min(4, Math.floor(share(2) * 5)) * 20;
+    return `the place at ${band} to ${band + 20}% of the height, ${share(1) < 0.4 ? 'front' : share(1) > 0.6 ? 'back' : 'middle'}`;
+  });
+  return labels.map((l, i) => (foot[i] && (clear.get(l) ?? 0) >= LEAST ? '' : l));
+}
+
+function seenOf(file: { p: Float32Array }, model: { p: Float32Array }, parts: readonly PartBox[], high: number): Seen3d {
+  const near = high * 0.015;
+  const cell = Math.max(high * 0.04, 0.5);
+  const [inModel, inFile] = [finder(model.p, cell), finder(file.p, cell)];
+  const n = file.p.length / 3;
+  // Two clouds of the same skin lie about the distance between their points apart.
+  const a = boxOf(file.p);
+  const tight = near + 0.6 * Math.sqrt((2 * ((a.max[0] - a.min[0]) * (a.max[1] - a.min[1]) + (a.max[2] - a.min[2]) * (a.max[0] - a.min[0] + a.max[1] - a.min[1]))) / n);
+  const seen: Seen3d = { label: labelsOf(file.p, parts, high * 0.01, tight), near: new Uint8Array(n), extra: new Uint16Array(n) };
+  for (let i = 0; i < n; i++) {
+    const q = inModel(file.p[i * 3], file.p[i * 3 + 1], file.p[i * 3 + 2]);
+    seen.near[i] = q.at >= 0 && q.d <= tight ? 1 : 0;
+  }
+  for (let i = 0; i < model.p.length; i += 3) {
+    const q = inFile(model.p[i], model.p[i + 1], model.p[i + 2]);
+    if (q.at >= 0 && q.d > tight) seen.extra[q.at / 3]++;
+  }
+  return seen;
+}
+
+/**
+ * R312: the parts a round lost: a part of a version that was kept met the file for at least half, and now for less than half
+ * of that. Eight rounds that each measured "about the same" melted two horns together and flattened every plate on the back.
+ */
+export function lostParts(kept: readonly { version: number; seen: Seen3d }[], now: Seen3d, only?: (part: string) => boolean): { part: string; version: number; was: number; now: number }[] {
+  const lost = new Map<string, { part: string; version: number; was: number; now: number }>();
+  for (const k of kept) {
+    if (k.seen.near.length !== now.near.length) continue;
+    const sum = new Map<string, { n: number; was: number; now: number; wasX: number; nowX: number }>();
+    k.seen.label.forEach((l, i) => {
+      if (!l) return;
+      const s = sum.get(l) ?? { n: 0, was: 0, now: 0, wasX: 0, nowX: 0 };
+      s.n++;
+      s.was += k.seen.near[i];
+      s.now += now.near[i];
+      s.wasX += k.seen.extra[i];
+      s.nowX += now.extra[i];
+      sum.set(l, s);
+    });
+    for (const [part, s] of sum) {
+      if (s.n < LEAST || (only && !only(part))) continue;
+      const [was, is] = [s.was / (s.n + s.wasX), s.now / (s.n + s.nowX)];
+      if (was >= 0.5 && is < was / 2 && was > (lost.get(part)?.was ?? 0)) lost.set(part, { part, version: k.version, was: r2(was) / 100, now: r2(is) / 100 });
+    }
+  }
+  return [...lost.values()].sort((a, b) => b.was - b.now - (a.was - a.now)).slice(0, 6);
+}
+export const lostText = (l: { part: string; was: number; now: number }, against: string) => `${l.part}: ${r2(l.was)}% of it matched ${against}, now ${r2(l.now)}%`;
 
 const WAY = [['to the left', 'to the right'], ['to the front', 'to the back'], ['down', 'up']] as const;
 
@@ -336,7 +420,7 @@ export function compareTarget(model: Tris, target: Tris, parts: readonly PartBox
   });
   const score = 0.65 * mean(sides) + 0.35 * Math.max(0, 1 - apart / (high * 0.1));
   const tb = boxOf(t);
-  return { score, sides, apart: r1(apart), turned, high: r1(tb.max[2] - tb.min[2]), own: r1(high), faults: list.slice(0, max) };
+  return { score, sides, apart: r1(apart), turned, high: r1(tb.max[2] - tb.min[2]), own: r1(high), faults: list.slice(0, max), seen: seenOf(tc, mc, named, high) };
 }
 
 /** What the AI hears after every build. */

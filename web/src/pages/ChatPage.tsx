@@ -33,6 +33,7 @@ import { ExportMenu, MapButton, PanelToggle, PhoneMoreMenu, TrashButton } from '
 import { ShareButton } from '../chat/ShareButton';
 import { ChatJobsPanel } from '../chat/ChatJobsPanel';
 import { HiveBotChatView } from '../chat/HiveBotChatView';
+import { ExternChats } from '../chat/ExternChats';
 import { CHAT_PAGE_DEVICE, loadHiveBotChat, saveHiveBotChat, stillOpen, loadListMode, saveListMode, type ListMode } from '../chat/hivebotChatApi';
 import { api } from '../api';
 import { HIVEBOT_LOOK, HiveBotChatList } from './HiveBotChatList';
@@ -1026,6 +1027,7 @@ export function ChatPage({ active }: { active: boolean }) {
         [
           ['mine', 'My chats'],
           ['hivebot', 'HiveBot'],
+          ['extern', 'External'],
         ] as const
       ).map(([m, label]) => (
         <button key={m} type="button" role="tab" aria-selected={listMode === m} className={`min-h-9 flex-1 rounded-md px-2 py-1.5 ${listMode === m ? 'bg-[#30363d] text-slate-100' : 'text-slate-400 hover:text-slate-200'}`} onClick={() => setListMode(m)}>
@@ -1308,6 +1310,22 @@ export function ChatPage({ active }: { active: boolean }) {
       )}
     </aside>
   );
+
+  // R320: what programs outside HiveMind asked through /v1, read only.
+  if (listMode === 'extern')
+    return (
+      <div ref={root} className="flex gap-3 overflow-hidden" style={{ height }}>
+        <ExternChats
+          active={active}
+          phone={phone}
+          listSwitch={listSwitch}
+          onContinue={(id) => {
+            setListMode('mine');
+            openRef.current(id);
+          }}
+        />
+      </div>
+    );
 
   // R181: the HiveBot chats in the same page: their own list (search, character, lock mark, guests) and chat view.
   if (listMode === 'hivebot') {

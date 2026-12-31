@@ -37,12 +37,14 @@ export async function captureError(req: FastifyRequest, reply: FastifyReply, pay
 // ---- /v1 model calls going on now ----
 
 let nextId = 1;
-const live = new Map<number, LiveApiCall & { ownerId?: string }>();
+/** full: all it wrote so far, for the External tab (externId: its row there, services/externChats.ts). */
+type Live = LiveApiCall & { ownerId?: string; externId?: number; full: string };
+const live = new Map<number, Live>();
 
 /** A /v1 model call starts: it shows under Running now until finish(). */
 export function startLiveCall(req: FastifyRequest, model: string, tools: number) {
   const user = req.user;
-  const c: LiveApiCall & { ownerId?: string } = {
+  const c: Live = {
     id: nextId++,
     token: user?.tokenName ?? 'token',
     ...(user && { user: user.username, ownerId: user.id }),
@@ -53,22 +55,27 @@ export function startLiveCall(req: FastifyRequest, model: string, tools: number)
     text: '',
     toolCalls: [],
     tools,
+    full: '',
   };
   live.set(c.id, c);
   return {
-    set: (p: Partial<LiveApiCall>) => Object.assign(c, p),
+    set: (p: Partial<Live>) => Object.assign(c, p),
     write(text: string, thinking = false) {
       c.state = thinking ? 'thinking' : 'writing';
       c.tokens++;
       c.text = (c.text + text).slice(-300);
+      if (!thinking) c.full += text;
     },
     finish: () => live.delete(c.id),
   };
 }
 
 export function liveCalls(ownerId?: string): LiveApiCall[] {
-  return [...live.values()].filter((c) => ownerId === undefined || c.ownerId === ownerId).map(({ ownerId: _o, ...c }) => c);
+  return [...live.values()].filter((c) => ownerId === undefined || c.ownerId === ownerId).map(({ ownerId: _o, externId: _e, full: _f, ...c }) => c);
 }
+
+/** What the answer in this row of an External chat is doing now, with its whole text so far. */
+export const liveExtern = (externId: number) => [...live.values()].find((c) => c.externId === externId);
 
 
 /** onResponse hook: one line per request made with an API token (event streams too, when they end). */

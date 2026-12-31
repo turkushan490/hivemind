@@ -895,6 +895,35 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE hivebot_chats ADD COLUMN title_from TEXT;
   ALTER TABLE robots ADD COLUMN uptime_s INTEGER;
   `,
+  // R320: what outside programs asked through /v1, as chats (services/externChats.ts), and the switch for it per API token. Times are ms.
+  `
+  CREATE TABLE extern_chats (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    client TEXT NOT NULL,
+    session TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    UNIQUE(owner_id, client, session)
+  );
+  CREATE TABLE extern_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id TEXT NOT NULL REFERENCES extern_chats(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    tools TEXT,
+    model TEXT,
+    tokens INTEGER,
+    tokens_per_sec REAL,
+    ms INTEGER,
+    status TEXT NOT NULL,
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX extern_messages_chat ON extern_messages(chat_id, id);
+  ALTER TABLE api_tokens ADD COLUMN keep_chats INTEGER NOT NULL DEFAULT 1;
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

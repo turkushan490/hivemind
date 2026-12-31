@@ -110,6 +110,7 @@ export const VIEWER_WRITES = new Set([
   'POST /api/route-canvas',
   'POST /api/tokens',
   'DELETE /api/tokens/:id',
+  'PUT /api/tokens/:id/keep-chats',
   'POST /v1/chat/completions',
   // The typed Chat (its own tab) is a viewer feature: they may run and manage their own chats.
   'POST /api/chats',
@@ -118,6 +119,9 @@ export const VIEWER_WRITES = new Set([
   'POST /api/chats/:id/restore',
   'DELETE /api/chats/:id',
   'POST /api/chats/:id/turn',
+  // What their own programs asked through /v1.
+  'POST /api/extern/:id/bin',
+  'POST /api/extern/:id/continue',
   // What their own chats planned (R294).
   'POST /api/chat-notices/:id/seen',
   'PATCH /api/chat-plans/:id',
@@ -349,13 +353,13 @@ export function authRoutes(app: FastifyInstance) {
   app.get('/api/tokens', { preHandler: requireUser }, async (req) =>
     (
       db
-        .prepare('SELECT id, name, prefix, created_at AS createdAt, last_used_at AS lastUsedAt, scope, profile_id AS profileId FROM api_tokens WHERE user_id = ? ORDER BY created_at')
-        .all(req.user!.id) as { scope: string | null; profileId: string | null }[]
-    ).map(({ scope, profileId, ...t }) => ({ ...t, ...(scope && { scope: JSON.parse(scope) }), ...(profileId && { profileId }) })),
+        .prepare('SELECT id, name, prefix, created_at AS createdAt, last_used_at AS lastUsedAt, scope, profile_id AS profileId, keep_chats AS keepChats FROM api_tokens WHERE user_id = ? ORDER BY created_at')
+        .all(req.user!.id) as { scope: string | null; profileId: string | null; keepChats: number }[]
+    ).map(({ scope, profileId, keepChats, ...t }) => ({ ...t, keepChats: !!keepChats, ...(scope && { scope: JSON.parse(scope) }), ...(profileId && { profileId }) })),
   );
 
   app.post('/api/tokens', { preHandler: requireUser }, async (req, reply) => {
-    const body = (req.body ?? {}) as { name?: string; canvases?: unknown; memory?: unknown; training?: unknown; datasets?: unknown; skills?: unknown; models?: unknown; installers?: unknown; hivebotChats?: unknown; profileId?: unknown };
+    const body = (req.body ?? {}) as { name?: string; canvases?: unknown; memory?: unknown; training?: unknown; datasets?: unknown; skills?: unknown; models?: unknown; installers?: unknown; hivebotChats?: unknown; profileId?: unknown; keepChats?: unknown };
     const name = String(body.name ?? '').trim();
     if (!name) return reply.code(400).send({ error: 'Give the token a name' });
     // A limited token can't make tokens with more rights than itself.
@@ -396,7 +400,7 @@ export function authRoutes(app: FastifyInstance) {
     if (profileId !== undefined && (typeof profileId !== 'string' || !getProfile(profileId))) return reply.code(400).send({ error: 'No such access profile' });
     const token = `hm_${randomToken(24)}`;
     const id = newId();
-    db.prepare('INSERT INTO api_tokens (id, user_id, name, token_hash, prefix, scope, profile_id) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    db.prepare('INSERT INTO api_tokens (id, user_id, name, token_hash, prefix, scope, profile_id, keep_chats) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
       id,
       req.user!.id,
       name,
@@ -404,9 +408,19 @@ export function authRoutes(app: FastifyInstance) {
       token.slice(0, 7),
       scope ? JSON.stringify(scope) : null,
       (profileId as string | undefined) ?? null,
+      body.keepChats === false ? 0 : 1,
     );
     // Only time the full token is shown.
     return { id, name, token, ...(scope && { scope }), ...(profileId !== undefined && { profileId }) };
+  });
+
+  /** Whether what a program does with this token is kept as a chat (the External tab); for limited and full tokens. */
+  app.put('/api/tokens/:id/keep-chats', { preHandler: requireUser }, async (req, reply) => {
+    if (req.user!.scope) return reply.code(403).send({ error: 'A limited API token cannot change tokens' });
+    const on = (req.body as { on?: unknown } | undefined)?.on;
+    if (typeof on !== 'boolean') return reply.code(400).send({ error: 'Send on as true or false' });
+    if (!db.prepare('UPDATE api_tokens SET keep_chats = ? WHERE id = ? AND user_id = ?').run(on ? 1 : 0, (req.params as { id: string }).id, req.user!.id).changes) return reply.code(404).send({ error: 'No such token' });
+    return { ok: true };
   });
 
   /** A limited token's skills permission, switched on or off later (the rest of its scope stays as made). */

@@ -79,7 +79,7 @@ import { applyRoles, askRoles, heldAsked, type Held3d, heldFrom, heldOfCard, hel
 import { outsideMeasures, estimates, makeSheet, objectName, placedNote, placeParts, scaleOf, sheetCall, sheetText, type SizeSheet } from './sizeSheet3d.js';
 import { otherLanguages, passagesFor, wikiWithSizes } from './searchRead.js';
 import { dayFaults } from './dayCheck.js';
-import { asksFresh, calculateTool, datedResult, dropLinks, listedIn, LOOKED_UP, LOOKUP_MIN, unseenLinks } from './factWork.js';
+import { asksFresh, calculateTool, datedResult, dropLinks, listedIn, LOOKED_UP, LOOKUP_MIN, sumWithoutSource, unseenLinks } from './factWork.js';
 import { badRows, claimsAsTable, datesInRows, foundMessage, itemsCovered, lookAgain, markRows, openRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
 import { joinTexts, seam, textsAsked, withTexts, type MadeFile } from './answerText.js';
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
@@ -1142,6 +1142,8 @@ export function needsHardWork(text: string): boolean {
 export function onlyComplexity(note: string): boolean {
   const n = note.trim();
   if (!n) return false;
+  // R304: "I need to check your installed models": its own next step, not something only the user can say.
+  if (/^(?:i|we|the assistant)\s+(?:first\s+)?(?:need|have|want|must|should)\s+(?:to\s+)?(?:first\s+)?(?:check|look|see|find|read|search|fetch|list|verify|query|get|retrieve)\b/i.test(n) && !/\byou\b/i.test(n)) return true;
   const big = /\b(complex\w*|complicated|multiple|several|many|a lot|lots|multi-?step|steps|actions|external|involves|ambitious|large|big|long|dictated|run-?on|punctuation|messy)\b/i.test(n);
   const concrete = /\b(which|whether|means?|meant|misheard|contradict\w*|conflict\w*|size|style|resolution|not (?:clear|sure) (?:what|which|where|who)|what (?:exactly )?(?:is|to|should)|either|or the)\b|["“'‘].+["”'’]/i.test(n);
   return big && !concrete;
@@ -1192,7 +1194,7 @@ export const PLANNER_SYSTEM = `You plan ONE turn of a chat assistant. Reply with
 - Pictures as PART of building or changing a site, game, app or files ("add a feeding mechanic … if images are needed make them too") = action "answer": the assistant writes the code and makes the pictures with its make_pictures tool. "images" is only for a request that is just pictures.
 - level "easy": greetings, small talk, thanks, quick questions, tiny edits of the previous answer. "normal": writing prompts, following skills, normal questions, short texts, and clear jobs of several tool steps (look something up, download a model or LoRA, make a picture in ComfyUI, check it). "hard": ONLY heavy reasoning, code, websites/projects/apps, long analysis. The number of steps never makes a task hard. For a 3D model the level says how hard the SHAPE is, and "why" says what makes it so: "easy" = a plate, box or ring, also with holes; "normal" = an object of several simple parts; "hard" = an original creature, a figure, or a likeness from pictures or a 3D file. "keep going"/"continue" = the same level as the task it continues.
 - question/buttons only for "ask": a short question and 2-5 short answer buttons.
-- unclear: ONLY when something is genuinely unclear or missing: it is not clear WHAT is wrong or WHAT to do (e.g. a misheard name like "form facts" you cannot place), two asks contradict each other, or a needed choice is not given (e.g. size or style of pictures when the message does not say them). Say the concrete open point in one short line; otherwise "". NEVER unclear because the request is complex, long, has several steps or actions, or is dictated (no punctuation, run-on sentences) — read it, fix misheard words ("ConfuY" = ComfyUI, "wai" = the WAI model) and do it. When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question lists the tasks in your OWN short words (never paste the message) and asks about the open point, buttons with useful options plus "Pick for me" and "Yes, go ahead". Not when the assistant's last message was already a question.
+- unclear: ONLY when something is genuinely unclear or missing: it is not clear WHAT is wrong or WHAT to do (e.g. a misheard name like "form facts" you cannot place), two asks contradict each other, or a needed choice is not given (e.g. size or style of pictures when the message does not say them). Say the concrete open point in one short line; otherwise "". NEVER unclear because the request is complex, long, has several steps or actions, or is dictated (no punctuation, run-on sentences) — read it, fix misheard words ("ConfuY" = ComfyUI, "wai" = the WAI model) and do it. NEVER unclear when the assistant can see it itself with its tools: which AI models are installed and their Model test scores, the workflows, projects, files, pictures and jobs. When unclear is not "", action is "ask" — this beats the "check/fix it yourself" rule: the question lists the tasks in your OWN short words (never paste the message) and asks about the open point, buttons with useful options plus "Pick for me" and "Yes, go ahead". Not when the assistant's last message was already a question.
 - tasks: ONLY for repairing or changing something that already exists (a site, game, app or files) with 2 or more SEPARATE problems that can be worked on at the same time (e.g. "fix the menu scrolling" and "make the game work"): each as one short, concrete task in the user's meaning ("make the game work", not "make the game run at the same time"). Parts that depend on each other are ONE task, never separate: checking, verifying, styling or testing what another part makes ("make a site with 6 Gengar pictures", "check the pictures are Gengar", "make it Gengar styled" = one task). One problem, or anything else: [].
 - files: one line per task (same order): the files that task will change, e.g. ["index.html, style.css","game.html, game.js"]. Unknown: [].
 - NEVER split into tasks: making something new (one site, app or game is ONE job: []), looking things up, making a table or a workflow, answering questions.
@@ -2152,7 +2154,7 @@ export function falseFileClaims(text: string, written: Set<string>): string[] {
 /** An answer that says it made or wrote files, projects or links. */
 /** Future work it says it will do ("I'll check…", "then I will…", "before proceeding…", "Now checking…"). */
 const FUTURE_WORK =
-  /\b(?:i'?ll|i will|i'?m going to|i am going to|let me(?! know)|next,? i\b|then i\b|now i\b|before proceeding|once (?:i have|that|this|they|it|generation|the \w+ (?:is|are)) [^.!?\n]{0,60}\b(?:done|complete[sd]?|finish(?:ed|es)?|ready|back)|after (?:generation|that|this) (?:completes|is done|finishes))|(?:^|[.!:\n]\s*)(?:now\s+)?(?:checking|getting|looking|starting|generating|making|regenerating|reading|fetching|searching|copying|updating)\b[^.!?\n]{0,80}(?:[.…:]|$)/im;
+  /\b(?:i['’]ll\b|i will\b|i'?m going to|i am going to|let me(?! know)|next,? i\b|then i\b|now i\b|before proceeding|once (?:i have|that|this|they|it|generation|the \w+ (?:is|are)) [^.!?\n]{0,60}\b(?:done|complete[sd]?|finish(?:ed|es)?|ready|back)|after (?:generation|that|this) (?:completes|is done|finishes))|(?:^|[.!:\n]\s*)(?:now\s+)?(?:checking|getting|looking|starting|generating|making|regenerating|reading|fetching|searching|copying|updating)\b[^.!?\n]{0,80}(?:[.…:]|$)/im;
 /**
  * R80: the picture prompts an answer wrote as TEXT instead of calling make_pictures: ```prompt blocks (or a plain ```
  * block of comma tags), and "Prompt:" / "Positive prompt:" / "Prompt 2:" lines; "Negative prompt:" is the negative.
@@ -2875,8 +2877,8 @@ export async function summarizeHistory(deps: ChatAgentDeps, ownerId: string, mod
   return [summary, ...standIn, kept].filter(Boolean).join('\n\n');
 }
 
-const EN = /\b(the|and|you|is|are|what|make|can|with|this|that|it|me|my|i|to|of|in|for|please|only|change|dont|don't|want|give|use)\b/gi;
-const NL = /\b(de|het|een|en|je|jij|is|wat|maak|kun|met|dit|dat|ik|mij|mijn|van|voor|alleen|niet|wil|geef|gebruik|graag)\b/gi;
+const EN = /\b(the|and|how|many|who|where|when|why|which|there|you|is|are|what|make|can|with|this|that|it|me|my|i|to|of|in|for|please|only|change|dont|don't|want|give|use)\b/gi;
+const NL = /\b(de|het|een|er|hoe|hoeveel|wie|waar|waarom|wanneer|welke?|zijn|heb|heeft|zit|zitten|bij|naar|ook|nog|maar|uit|aan|kan|moet|om|op|te|en|je|jij|is|wat|maak|kun|met|dit|dat|ik|mij|mijn|van|voor|alleen|niet|wil|geef|gebruik|graag)\b/gi;
 
 /** English or Dutch, from common words; undefined when it can't tell. */
 export function languageOf(text: string): 'English' | 'Dutch' | undefined {
@@ -7948,8 +7950,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
               { role: 'assistant', content: stepText },
               {
                 role: 'user',
-                content: `You wrote that you tested, ran, fixed or built something, but you called no tool, so nothing actually happened. Do it now with real tool calls${
-                  hasTest ? ': write or change the files, then call test_site to check the site and fix what it reports' : ''
+                // R304: a model that had lost the question built a website here; the request itself keeps it on the subject.
+                content: `You wrote that you tested, ran, fixed or built something, but you called no tool, so nothing actually happened. The user's request, and nothing else, is: "${workText.trim().slice(0, 1500)}"\nDo what it asks now with real tool calls${
+                  hasTest ? '. Only when it asks for a site, app or files: write or change the files, then call test_site to check the site and fix what it reports' : ''
                 }. Write the final answer only once the tools have really done the work — no promises.`,
               },
             ];
@@ -8057,9 +8060,19 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           if (answer) yield { type: 'token', text: answer };
           continue;
         }
+        // R304: the calculator's answer with a made-up source behind it: the source goes, nothing is searched for it.
+        const sumOnly = !signal.aborted && !looped && !calls.size && !leftOver && !askedUser && !didLookUp() ? sumWithoutSource(stepText, workText, sumSaid, seenText()) : undefined;
+        if (sumOnly) {
+          answer = answer.slice(0, answer.length - stepText.length) + sumOnly;
+          stepText = lastStep = sumOnly;
+          yield { type: 'watch', level: 'info', note: 'The answer named a page that was never opened — taken out, the calculator gave the number' };
+          yield { type: 'redo', note: '' };
+          yield { type: 'token', text: answer };
+        }
         // R235 — FACTS FROM MEMORY: a look-up was asked for (or needed) and no search ran. Once: look it up for real.
         // R242: not when the answer stands earlier in this chat (its quotes are in the prompt, or it used look_back).
-        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.intents?.includes('search') && canLookUp() && !didLookUp() && !earlierNote && !ranOk.get('look_back') && !allWorkedOut(stepText, workText, sumSaid)) {
+        // R304: nor when it read the Model test: "which model is best" went to the web and came back with pop albums.
+        if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && stepText.trim() && plan.intents?.includes('search') && canLookUp() && !didLookUp() && !earlierNote && !ranOk.get('look_back') && !ranOk.get('best_model_for') && !allWorkedOut(stepText, workText, sumSaid)) {
           if (lookNudges < 1 && roomForMore(step)) {
             lookNudges++;
             forceTools = true;
@@ -8101,7 +8114,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         // R304 — "VERIFIED WITH A fetch_page CALL", and it never opened a page: a tool the answer names that did not run. Once.
         if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && !coding && !plan.write && didLookUp() && toolClaims < 1 && roomForMore(step)) {
-          const unused = unusedTools(stepText, toolByName.keys(), (n) => !!ranOk.get(n) || seenText().includes(n));
+          // The rules and the memories in the prompt name the tools too: only a name the user typed is no claim.
+          const unused = unusedTools(stepText, toolByName.keys(), (n) => !!ranOk.get(n) || workText.includes(n));
           if (unused.length) {
             toolClaims++;
             lastDraft = stepText;

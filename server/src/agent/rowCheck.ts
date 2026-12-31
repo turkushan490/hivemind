@@ -87,11 +87,11 @@ export class PageBook {
   get(url: string): KeptPage | undefined {
     return this.pages.get(bare(url));
   }
-  /** The page whose title is this item ("Spain - Wikipedia"). */
-  about(label: string): KeptPage | undefined {
+  /** The pages whose title is this item ("Spain - Wikipedia"), the shortest title first. */
+  about(label: string): KeptPage[] {
     const l = flat(label);
-    if (l.length < 3) return undefined;
-    return [...this.pages.values()].filter((p) => ` ${flat(p.title)} `.includes(` ${l} `)).sort((a, b) => a.title.length - b.title.length)[0];
+    if (l.length < 3) return [];
+    return [...this.pages.values()].filter((p) => ` ${flat(p.title)} `.includes(` ${l} `)).sort((a, b) => a.title.length - b.title.length);
   }
   has(url: string, said: Num): boolean {
     const p = this.pages.get(bare(url));
@@ -199,14 +199,15 @@ export function badRows(answer: string, book: PageBook, free = ''): BadRow[] {
     .map((row) => ({ row, cells: row.cells.map((c) => (UNKNOWN.test(c) ? [] : claimed(words(c)))) }))
     .filter((r) => r.cells.some((c) => c.length));
   // R282: with a table in the answer the bullets under it are remarks ("the site blocks robots (HTTP 403)"), no items.
+  // R304: also with a short table: a quoted "Final: Spain 1-0 Argentina" under it turned the right score into "not found".
   const inTable = all.filter((r) => r.row.table);
-  const rows = inTable.length >= ROWS_MIN ? inTable : all;
+  const rows = inTable.length ? inTable : all;
   if (rows.length < ROWS_MIN) return [];
   // A table without sources is held against the page about each item, when there is one.
   const sourced = rows.filter((r) => r.row.links.length).length * 2 >= rows.length;
   return rows.flatMap(({ row, cells }): BadRow[] => {
     const own = row.links.map((u) => book.get(u)).filter((p): p is KeptPage => !!p);
-    const pages = own.length ? own : [book.about(row.label)].filter((p): p is KeptPage => !!p);
+    const pages = own.length ? own : book.about(row.label);
     if (!pages.length && !sourced) return [];
     const wrong = cells.flatMap((nums, cell) =>
       nums.some((n) => !fine.some((f) => sameNumber(n, f)) && !pages.some((p) => book.has(p.url, n)))
@@ -439,7 +440,7 @@ export async function lookAgain(open: OpenRow[], book: PageBook, look: RowLook, 
       if (lines && !stop.aborted) out.push({ row: r.row, url, lines });
       return !!lines;
     };
-    const own = r.row.links[0] ?? book.about(label)?.url;
+    const own = r.row.links[0] ?? book.about(label)[0]?.url;
     if (own && (await tryPage(own))) return;
     if (stop.aborted || !look.search) return;
     const text = await quiet(look.search(`${label} ${r.want.join(' ') || contentWords(o.asked).slice(0, 6).join(' ')}`.slice(0, 160), stop));

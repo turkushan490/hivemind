@@ -2087,7 +2087,7 @@ describe('chat agent — the four coupled fixes (right model, escalate, real com
     // Deep mode runs on the strongest model already, so there is nothing stronger to escalate to: it ends unfinished.
     const evs = await turn('fix the game', deps({ stream, tools: () => codeTools() }), { attachments: [{ kind: 'mode', id: 'deep', name: 'Deep thinking' }] });
     expect(notes(evs).some((n) => /called no tool — telling it to actually do it now/.test(n))).toBe(true);
-    expect(seen.some((c) => /you called no tool, so nothing actually happened/.test(c))).toBe(true);
+    expect(seen.some((c) => /you called no tool, so nothing actually happened\. The user.s request, and nothing else, is: "fix the game"/.test(c))).toBe(true);
     expect(notes(evs).some((n) => /Not finished: it said it would test but ran nothing/.test(n))).toBe(true);
     expect(done(evs).message.text).toMatch(/Not finished/);
     expect(models(evs)).toHaveLength(1); // no escalation: already the strongest

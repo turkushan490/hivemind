@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { allWorkedOut, ownNumbers, unusedTools } from '../src/agent/factCheck.js';
+import { languageOf, onlyComplexity, promisesMoreWork } from '../src/agent/chatAgent.js';
+import { applyRoles, fitAsk, holdHow, readHolds } from '../src/agent/holds3d.js';
+import { sumWithoutSource } from '../src/agent/factWork.js';
+import { badRows, PageBook } from '../src/agent/rowCheck.js';
+import { applyEdits } from '../src/agent/model3dTool.js';
 import { compareTarget } from '../src/agent/target3d.js';
 import { blenderHint } from '../src/services/blender.js';
 import { listItems } from '../src/nodes/projects.js';
 import { changeOffice, makeOffice } from '../src/services/officeFile.js';
+import { glbColors } from '../src/services/mesh3dGlb.js';
 import { readZip } from '../src/services/zip.js';
 
 const TABLE = '| Month | A | B | Total |\n|---|---|---|---|\n| Jan | 10 | 5 | 15 |\n| Feb | 20 | 6 | 26 |\n| Mar | 30 | 7 | 37 |';
@@ -46,6 +52,88 @@ describe('R304: what the live tests showed', () => {
     expect(allWorkedOut('78 days.', Q, SUM)).toBe(false);
     expect(allWorkedOut('77 days. The king then is Willem Alexander.', Q, SUM)).toBe(false);
     expect(allWorkedOut('It is a long time.', Q, SUM)).toBe(false);
+  });
+  it('a made-up source behind the calculator result goes, a fact that is more than the sum stays', () => {
+    const url = 'https://www.timeanddate.com/date/duration.html';
+    expect(sumWithoutSource(`**77 days** (verified with the Date Duration Calculator at ${url}, which shows the same result for these dates).`, Q, SUM, '')).toBe('**77 days**.');
+    expect(sumWithoutSource(`77 days. This was checked at ${url}.`, Q, SUM, '')).toBe('77 days.');
+    expect(sumWithoutSource(`77 days (see ${url}).`, Q, SUM, url)).toBeUndefined();
+    expect(sumWithoutSource(`77 days. The king then is Willem Alexander (see ${url}).`, Q, SUM, '')).toBeUndefined();
+    expect(sumWithoutSource('77 days.', Q, SUM, '')).toBeUndefined();
+  });
+  it('quotes under a short table are no rows, and any page about an item may hold its number', () => {
+    const book = new PageBook();
+    book.add({ url: 'https://fifa.com/final', title: 'Final', text: 'The 2026 final. Tickets.' });
+    book.add({ url: 'https://news.com/a', title: 'Who won the final? Spain', text: 'Final: Spain 1-0 Argentina on July 19, 2026, goal in the 105th minute' });
+    const quotes = '- Final: Spain 1-0 Argentina\n- Date: July 19, 2026\n- Goal: the 105th minute';
+    expect(badRows(`| Question | Answer |\n|---|---|\n| Who won? | Spain |\n| Score? | 1–0 |\n| Date? | July 19, 2026 |\n\n${quotes}`, book)).toEqual([]);
+    expect(badRows(quotes, book)).toEqual([]);
+    expect(badRows(quotes.replace('Spain 1-0', 'Spain 4-3'), book).map((b) => b.row.label)).toEqual(['Final']);
+  });
+  it('"illustrative" is no "I\'ll"', () => {
+    expect(promisesMoreWork('Both images are 3D renders with simple, illustrative styling.')).toBe(false);
+    expect(promisesMoreWork('I’ll check the pictures next.')).toBe(true);
+    expect(promisesMoreWork("I'll check the pictures next.")).toBe(true);
+  });
+  it('a short Dutch question is Dutch, a short English one English', () => {
+    expect(languageOf('Hoeveel minuten zitten er in anderhalf uur?')).toBe('Dutch');
+    expect(languageOf('Waar kan ik dat op zetten?')).toBe('Dutch');
+    expect(languageOf('How many minutes are there in an hour and a half?')).toBe('English');
+    expect(languageOf('Who won the 2026 World Cup final?')).toBe('English');
+  });
+  it('a phone that stands is 7.8 deep, also when its size is copied as the user wrote it', () => {
+    const ms = [147.6, 71.6, 7.8].map((mm) => ({ said: '147.6 x 71.6 x 7.8 mm', mm })) as unknown as Parameters<typeof applyRoles>[1];
+    const roles = { made: 'phone stand', held: 'phone', round: false, count: 1, fixed: false, sizes: ['held' as const], lookedUp: 'made' as const };
+    const up = applyRoles({ ...roles, upright: true }, ms)!;
+    expect(up.size).toEqual([71.6, 7.8, 147.6]);
+    expect(holdHow(up)).toContain('8.8 to 9.8 deep');
+    expect(fitAsk(readHolds({ size: [147.6, 71.6, 7.8], at: [0, 15, 6], tilt: 15 }), up)!.size).toEqual([71.6, 7.8, 147.6]);
+    // On its side is the AI's choice, and what lies flat stays flat.
+    expect(fitAsk(readHolds({ size: [147.6, 7.8, 71.6], at: [0, 15, 6], tilt: 15 }), up)!.size).toEqual([147.6, 7.8, 71.6]);
+    expect(fitAsk(readHolds({ size: [147.6, 71.6, 7.8], at: [0, 0, 6], tilt: 15 }), applyRoles(roles, ms))!.size).toEqual([147.6, 71.6, 7.8]);
+  });
+  it('the colours of the user\'s .glb are read, not guessed', () => {
+    const glb = (j: object) => {
+      const text = Buffer.from(JSON.stringify(j).padEnd(80));
+      const head = Buffer.alloc(20);
+      [0x46546c67, 2, 20 + text.length, text.length, 0x4e4f534a].forEach((v, i) => head.writeUInt32LE(v, i * 4));
+      return Buffer.concat([head, text]);
+    };
+    const mat = (name: string, c: number[], more = {}) => ({ name, pbrMetallicRoughness: { baseColorFactor: c, ...more } });
+    expect(glbColors(glb({ materials: [mat('moss', [0.13, 0.3, 0.16, 1]), mat('skin', [1, 1, 1, 1], { baseColorTexture: { index: 0 } }), mat('x"]\n', [0, 0, 2, 1])] }))).toEqual(['#65946f moss', '#0000ff x']);
+    expect(glbColors(glb({}))).toEqual([]);
+    expect(glbColors(Buffer.from('solid stl'))).toEqual([]);
+  });
+  it('an edit that restates other parts replaces them where they stand, nothing is there twice', () => {
+    const old = 'body = creature("k", height=110,\n    horn=0.1)\nnose_horn = horn("nose_horn", (0, 0, 1), 22, on=body.head)\nr = 5\nclub = ball("club", body.tail_tip, r)\nk = blend("k", body, nose_horn, club)';
+    const e = applyEdits(old, [{ part: 'body', code: '# new\nbody = creature("k", height=110,\n    horns=0.3)\nr = 9\near = ear("ear", on=body.head)\nnose_horn = horn("nose_horn", (0, 0, 1),\n    30, on=body.head)' }]);
+    expect(e).toMatchObject({ ok: true, changed: ['body', 'nose_horn'], added: [] });
+    expect(e.ok && e.script).toBe('# new\nbody = creature("k", height=110,\n    horns=0.3)\nr = 9\near = ear("ear", on=body.head)\nnose_horn = horn("nose_horn", (0, 0, 1),\n    30, on=body.head)\nr = 5\nclub = ball("club", body.tail_tip, r)\nk = blend("k", body, nose_horn, club)');
+    // The head an earlier part stands on is replaced there, not taken away from under it.
+    const h = applyEdits('head = ball("head", 1)\neye = eye("eye", on=head)\nhat = cone("hat", on=head)', [{ part: 'hat', code: 'head = ball("head", 2)\nhat = cone("hat", 3, on=head)' }]);
+    expect(h.ok && h.script).toBe('head = ball("head", 2)\neye = eye("eye", on=head)\nhat = cone("hat", 3, on=head)');
+  });
+  it('an edit that goes on with a part, or is the whole script, never leaves a name that does not exist', () => {
+    const script = (z: number, k: string) => `k = open_file("k.glb")\nk.scale = (1, 1, 1)\nhead = take(k, z=(${z}, 110))\nhead.scale = (0.5, 0.5, 1)\nk = join("k", k, head)\nblend("${k}", k)`;
+    const run = (old: string, edits: unknown) => { const e = applyEdits(old, edits); return e.ok ? e.script : e.error; };
+    // The whole script, sent as the edit of one part (also one that is not in it).
+    expect(run(script(70, 'k'), [{ part: 'k', code: script(80, 'k') }])).toBe(script(80, 'k'));
+    expect(run(script(70, 'k'), [{ part: 'main_script', code: script(80, 'k') }])).toBe(script(80, 'k'));
+    // New steps go before the line that finishes the model, one after the other.
+    const step = (n: string) => `${n} = take(k, z=(1, 2))\n${n}.scale = (2, 2, 1)\nk = join("k", k, ${n})`;
+    expect(run('k = open_file("k.glb")\nblend("k", k)', [{ part: 'head', code: step('head') }, { part: 'belly', code: step('belly') }]))
+      .toBe(`k = open_file("k.glb")\n${step('head')}\n${step('belly')}\nblend("k", k)`);
+    // A part made anew takes its old next steps with it.
+    expect(run(script(70, 'k'), [{ part: 'head', code: 'head = take(k, z=(90, 110))\nhead.scale = (0.7, 0.7, 1)\nk = join("k", k, head)' }]))
+      .toBe(script(90, 'k').replace('0.5, 0.5', '0.7, 0.7'));
+    // Restated inside the edit of another part: its next step moves along.
+    expect(run('a = ball("a", 1)\nb = ball("b", 1)\nm = blend("m", a, b)', [{ part: 'a', code: 'a = ball("a", 2)\nb = ball("b", 2)\nb.scale = (2, 1, 1)' }]))
+      .toBe('a = ball("a", 2)\nb = ball("b", 2)\nb.scale = (2, 1, 1)\nm = blend("m", a, b)');
+  });
+  it('the next step of the assistant itself is no question for the user', () => {
+    expect(onlyComplexity('I need to check your installed models to compare their 3D building capabilities.')).toBe(true);
+    expect(onlyComplexity('I need to check which size you want')).toBe(false);
+    expect(onlyComplexity('I need to know the size of the pictures')).toBe(false);
   });
   it('sees a tool the answer says it used and did not', () => {
     const tools = ['search_web', 'fetch_page', 'calculate'];

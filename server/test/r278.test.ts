@@ -358,7 +358,7 @@ describe('3: every row stands on its own page', () => {
     const b = new PageBook();
     b.addResult({ text: `WHAT THE BEST PAGES SAY:\n## Spain - Wikipedia\n${url('Spain')}\nPopulation 49,442,844\n\n## Malta\n${url('Malta')}\nPopulation 542,051` });
     expect(b.get(url('Spain'))!.text).not.toContain('542,051');
-    expect(b.about('Malta')!.text).toContain('542,051');
+    expect(b.about('Malta')[0].text).toContain('542,051');
     const w = new PageBook();
     w.addResult({ text: `Italy\nPopulation: 58,9 million (${url('Italy')})\n\nFrance\nPopulation: 68 million (${url('France')})` });
     expect(w.get(url('Italy'))!.text).toContain('58,9');
@@ -445,5 +445,27 @@ describe('R286: a full list is done, and never replaced by a shorter one', () =>
   it('a later answer with fewer rows does not take the place of the fuller one', async () => {
     const r = await play({ text, plan: { intents: ['search'], items }, tools: [search, flow], supervisor: nag, steps: [start, { text: table(items.slice(0, 4)) }, { call: ['search_web', { query: 'Blender' }] }, { text: `${table(items.slice(0, 2))}\n\nStill need: Blender.` }] });
     expect(itemsCovered(items, r.answer)).toBe(4);
+  });
+});
+
+describe('R304: a check the answer says it did', () => {
+  it('"verified via `fetch_page`" with only a search goes back, also when an earlier answer named that tool', async () => {
+    const tools = [
+      fake('search_web', () => ({ text: 'Web results for "x":\n1. Krita\n   https://krita.org/en/\n   Krita 5.3.5 is the newest version.' })),
+      fake('fetch_page', () => ({ text: '# Page' })),
+    ];
+    const r = await play({
+      text: 'Look up the newest version of Krita online.',
+      plan: { intents: ['search'] },
+      tools,
+      history: [
+        { id: 'a', role: 'user', text: 'And of Inkscape?', createdAt: '2026-12-01T00:00:00Z' },
+        { id: 'b', role: 'assistant', text: 'Inkscape 1.4.4, verified via `fetch_page`.', createdAt: '2026-12-01T00:00:01Z' },
+      ] as ChatTurnMessage[],
+      steps: [{ call: ['search_web', { query: 'krita' }] }, { text: 'The newest version of Krita is 5.3.5, verified via `fetch_page`.' }, { text: 'The newest version of Krita is 5.3.5.' }],
+    });
+    expect(r.card).toContain('names fetch_page, which did not run');
+    expect(r.answer).toContain('5.3.5');
+    expect(r.answer).not.toContain('fetch_page');
   });
 });

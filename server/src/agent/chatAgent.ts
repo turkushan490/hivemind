@@ -8110,7 +8110,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         }
         // R304 — "VERIFIED WITH A fetch_page CALL", and it never opened a page: a tool the answer names that did not run. Once.
         if (!signal.aborted && !looped && !calls.size && !leftOver && !askedUser && !coding && !plan.write && didLookUp() && toolClaims < 1 && roomForMore(step)) {
-          const unused = unusedTools(stepText, toolByName.keys(), (n) => !!ranOk.get(n) || seenText().includes(n));
+          // The rules and the memories in the prompt name the tools too: only a name the user typed is no claim.
+          const unused = unusedTools(stepText, toolByName.keys(), (n) => !!ranOk.get(n) || workText.includes(n));
           if (unused.length) {
             toolClaims++;
             lastDraft = stepText;

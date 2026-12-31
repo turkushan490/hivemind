@@ -447,3 +447,25 @@ describe('R286: a full list is done, and never replaced by a shorter one', () =>
     expect(itemsCovered(items, r.answer)).toBe(4);
   });
 });
+
+describe('R304: a check the answer says it did', () => {
+  it('"verified via `fetch_page`" with only a search goes back, also when an earlier answer named that tool', async () => {
+    const tools = [
+      fake('search_web', () => ({ text: 'Web results for "x":\n1. Krita\n   https://krita.org/en/\n   Krita 5.3.5 is the newest version.' })),
+      fake('fetch_page', () => ({ text: '# Page' })),
+    ];
+    const r = await play({
+      text: 'Look up the newest version of Krita online.',
+      plan: { intents: ['search'] },
+      tools,
+      history: [
+        { id: 'a', role: 'user', text: 'And of Inkscape?', createdAt: '2026-12-01T00:00:00Z' },
+        { id: 'b', role: 'assistant', text: 'Inkscape 1.4.4, verified via `fetch_page`.', createdAt: '2026-12-01T00:00:01Z' },
+      ] as ChatTurnMessage[],
+      steps: [{ call: ['search_web', { query: 'krita' }] }, { text: 'The newest version of Krita is 5.3.5, verified via `fetch_page`.' }, { text: 'The newest version of Krita is 5.3.5.' }],
+    });
+    expect(r.card).toContain('names fetch_page, which did not run');
+    expect(r.answer).toContain('5.3.5');
+    expect(r.answer).not.toContain('fetch_page');
+  });
+});

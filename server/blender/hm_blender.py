@@ -4078,26 +4078,10 @@ def give_back(rest, a, b):
     drop(rest)
 
 
-def joint(part, other, at, kind='ball', toward=None, axis='x', r=None, gap=0.35, swing=25, bend=(0, 90), apart=False):
-    """A joint that really moves after printing. part keeps the socket (or the fork), other gets the ball (or the tongue). other = a part, or a new name: then code cuts that limb off part at this place."""
+def joint_at(part, other, at, bone, kind, toward, axis, r, gap, swing, bend, apart):
     if isinstance(part, (list, tuple)):
         part = blend(list(JOINTS)[-1] if JOINTS else 'body', part)
     a = bake(obj(part))
-    bone = None
-    if isinstance(at, str):
-        # A bone of a creature(): its place and direction are known. The first place along it where the limb stands free is taken.
-        k = at.lower().strip().replace(' ', '_').split('_')
-        side = [w for w in k if w in ('left', 'right')]
-        core = '_'.join(w for w in k if w not in ('left', 'right'))
-        want = '_'.join(side + [BEND_WORDS.get(core, core)])
-        bones = {b[0]: b for b in (list(JOINTS.values())[-1] if JOINTS else [])}
-        if want not in bones:
-            raise ModelError(f'joint: no bone "{at}"; ' + (f'there are: {", ".join(bones)}' if bones else 'only a creature() or mascot() has bones, give at=(x, y, z)'))
-        _, _, p, q, _ = bones[want]
-        bone, at = (p, q), tuple(p + (q - p) * 0.12)
-        toward = tuple(q - p) if toward is None else toward
-        if axis == 'x' and abs((q - p).normalized().x) > 0.9:
-            axis = 'y'
     at = vec(at, 'at')
     kind = str(kind).lower()
     if kind not in ('ball', 'hinge'):
@@ -4143,7 +4127,7 @@ def joint(part, other, at, kind='ball', toward=None, axis='x', r=None, gap=0.35,
         if not melted:
             break
     if bone and melted:
-        raise ModelError(f'joint {label}: the limb never stands free of the body along this bone: use the next bone (forearm, shin, tail_mid), pose="out", or thinner and longer limbs in creature()')
+        raise ModelError(f'joint {label}: the limb never stands free of the body: pose="out", or thinner and longer limbs in creature()')
     if not given and melted:
         raise ModelError(f'joint {label}: at this place {a.name} is {thick * 2:.0f} mm wide but only {thin * 2:.0f} mm thick: two limbs melted together, or the limb and the body. Keep limbs 6 mm or more apart before blend, or put at further along the limb')
     wall = 1.2
@@ -4321,6 +4305,103 @@ def joint(part, other, at, kind='ball', toward=None, axis='x', r=None, gap=0.35,
     return (a, b, pin) if pin else (a, b)
 
 
+def bone_near(at):
+    """The bone of the newest creature() this place lies closest to: (its name, the place on it, how far off, how long it is)."""
+    best = None
+    for n, _, p, q, _ in (list(JOINTS.values())[-1] if JOINTS else []):
+        if n.split('_')[-1] in ('arm', 'forearm', 'leg', 'shin', 'neck', 'mid', 'tail', 'end', 'tip'):
+            w = q - p
+            on_ = p + w * max(0.0, min(1.0, (at - p).dot(w) / max(1e-6, w.dot(w))))
+            if best is None or (at - on_).length < best[2]:
+                best = (n, on_, (at - on_).length, w.length)
+    return best
+
+
+def bone_named(word):
+    """"left elbow", "arm_l", "knee_right" -> the bone, and the ones that come after it along the same limb."""
+    bones = {b[0]: b for b in (list(JOINTS.values())[-1] if JOINTS else [])}
+    k = [w for w in re.split(r'[^a-z0-9]+', str(word).lower()) if w]
+    side = next((x for w in k for x, ws in (('left', ('left', 'l')), ('right', ('right', 'r'))) if w in ws), None)
+    core = '_'.join(w for w in k if w not in ('left', 'right', 'l', 'r', 'joint', 'bone'))
+    core = {'hand': 'forearm', 'wrist': 'forearm', 'foot': 'shin', 'ankle': 'shin', 'fore': 'forearm', 'head': 'neck'}.get(core, BEND_WORDS.get(core, core))
+    name = f'{side}_{core}' if side and f'{side}_{core}' in bones else core
+    if name not in bones:
+        return []
+    chain = [name]
+    for _ in range(2):
+        after = [b for b in bones if bones[b][1] == chain[-1] and b.split('_')[-1] not in ('hand', 'foot', 'head')]
+        if name in ('neck', 'chest', 'hips') or len(after) != 1:
+            break
+        chain.append(after[0])
+    return [bones[b] for b in chain]
+
+
+def joint(part, other, at=None, kind='ball', toward=None, axis='x', r=None, gap=0.35, swing=25, bend=None, apart=False):
+    """A joint that really moves after printing. part keeps the socket (or the fork), other gets the ball (or the tongue). other = a part, or a new name: then code cuts that limb off part at this place. A joint that cannot be made is left out and told: the figure is never lost for it."""
+    if isinstance(part, (list, tuple)):
+        part = blend(list(JOINTS)[-1] if JOINTS else 'body', part)
+    a = bake(obj(part))
+    label = other if isinstance(other, str) else obj(other, 'joint: the second value').name
+    known = not isinstance(other, str) or bpy.data.objects.get(other.replace(' ', '_'))
+    kind = str(kind).lower()
+    places = []  # (at, bone, toward)
+    named = bone_named(at if isinstance(at, str) else label if at is None else '')
+    if isinstance(at, str) or at is None:
+        places = [(None, b, None) for b in named]
+        if not places:
+            bones = ', '.join(b[0] for b in (list(JOINTS.values())[-1] if JOINTS else []))
+            raise ModelError(f'joint {label}: ' + (f'no bone "{at or label}"; at = one of: {bones}' if bones else 'give at=(x, y, z), the middle of the limb, and toward=(x, y, z); only a creature() or mascot() has bones to name'))
+    else:
+        at = vec(at, 'at')
+        near = bone_near(at)
+        way = toward
+        if way is None and near and near[2] < near[3]:
+            b = next(b for b in list(JOINTS.values())[-1] if b[0] == near[0])
+            way = tuple(b[3] - b[2])
+        places = [(at, None, way)]
+        if near and near[2] < near[3] and not known:
+            places += [(None, b, None) for b in bone_named(near[0])]
+    was = [(o, o.data.copy()) for o in ([a] if not known else [a, bake(obj(other, 'joint: the second value'))])]
+    parts, there, why = list(PARTS), set(bpy.data.objects), []
+    for spot, bone, way in places:
+        turns = axis
+        if bone:
+            d = (bone[3] - bone[2]).normalized()
+            way, spot = tuple(d), tuple(bone[2] + (bone[3] - bone[2]) * 0.12)
+            turns = 'y' if axis == 'x' and abs(d.x) > 0.9 else axis
+        span = bend
+        knee = bone and bone[0].endswith('shin')
+        if span is None:
+            span = (-40, 0) if knee else (0, 60 if bone else 90)
+        elif isinstance(span, (int, float)):
+            span = (0, span)
+        if knee and min(span) >= 0:
+            span = (-max(span), 0)  # a knee bends backwards
+        for f in (1, 0.6, 0.4):
+            try:
+                out = joint_at(a, other, spot, bone and (bone[2], bone[3]), kind, way, turns, r, gap, num(swing, 'swing') * f, tuple(num(x, 'bend') * f for x in span), apart)
+                if f < 1:
+                    say(f'joint {label}: it moves less than asked, there was no room for more')
+                if bone and len(places) > 1 and bone is not places[0][1]:
+                    say(f'joint {label}: placed on the bone {bone[0]}')
+                return out
+            except ModelError as e:
+                why.append(str(e))
+                for o, m in was:
+                    o.data = m.copy()
+                for o in [o for o in bpy.data.objects if o not in there]:
+                    bpy.data.objects.remove(o)
+                PARTS[:] = parts
+                if not re.search(r'is left|swings|bigger than the part', str(e)):
+                    break
+    text = re.sub(r'^joint [^:]*: ', '', why[0])
+    LEFT_OUT.append({'name': str(label), 'kind': 'hinge' if kind == 'hinge' else 'ball', 'asked': [], 'ok': False, 'fault': f'joint {label}: left out, that limb is still solid: {text}'})
+    return (a, was[-1][0]) + ((a,) if apart and kind == 'hinge' else ())
+
+
+LEFT_OUT = []  # joints that could not be made
+
+
 def move_joints(o, m):
     """The place of a joint goes along when the holding part is moved, turned or scaled as a whole."""
     k = abs(m.determinant()) ** (1 / 3)
@@ -4482,7 +4563,8 @@ def check_joints(objs):
             faults.append(f'only {room:.2f} mm is between the two sides, a printer melts them together: keep {MIN_GAP} or more' + (' (code scaled the whole model after the joint was made: build it at the asked size)' if OPTS.get('scaled', 1) < 0.99 else ''))
         if weak < MIN_HOLD:
             faults.append(f'it falls out when it is pulled {way_word(way)}: only {weak:.2f} mm is in the way, {MIN_HOLD} is needed')
-        if hits:
+        full = j['asked'] if j['kind'] == 'hinge' else [0, j['asked'][0]]
+        if hits and sum(abs(x) for x in r['turns']) < max(5, 0.5 * sum(abs(x) for x in full)):
             x = hits[2]
             faults.append((f'{hits[0]} is in {hits[1]} at ({x[0]:.0f}, {x[1]:.0f}, {x[2]:.0f}) in the pose it is made in' if not hits[3] else f'turned {abs(hits[3]):.0f} degrees {hits[0]} hits {hits[1]} at ({x[0]:.0f}, {x[1]:.0f}, {x[2]:.0f}): ask less, or give the limb more room there'))
         r['ok'] = not faults
@@ -4854,7 +4936,7 @@ def main():
             hm_steps.tick('equip')
         objs = finish(job.get('fit'))
         result['shown'] = inspect(objs)
-        result['joints'] = check_joints(objs)
+        result['joints'] = check_joints(objs) + LEFT_OUT
         for j in result['joints']:
             if not j['ok']:
                 fault('joint', j['name'], j['fault'])

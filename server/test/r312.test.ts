@@ -148,3 +148,9 @@ describe('R312: limbs that move', () => {
     expect(blenderGuide()).toMatch(/JOINTS THAT MOVE AFTER PRINTING[\s\S]*LAST in the script/);
   });
 });
+
+it('R312: a joint that cannot be made never costs the figure, and a bone word finds its bone', () => {
+  const src = readFileSync(new URL('../blender/hm_blender.py', import.meta.url), 'utf8');
+  expect(src).toContain("check_joints(objs) + LEFT_OUT");
+  expect(src).toMatch(/def joint\([\s\S]*?except ModelError as e:[\s\S]*?LEFT_OUT\.append/);
+});

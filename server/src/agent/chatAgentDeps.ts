@@ -949,8 +949,6 @@ interface WorkAsk {
   not?: readonly string[];
   /** Pictures go along: only models that can see. */
   sees?: boolean;
-  /** R304: the user asks which one is best: the model that answers sits on the card, and the best ones fell off the list for want of room at that moment. */
-  asked?: boolean;
 }
 /** The tested models that may do this work: installed, allowed for this user, without content limits, and fitting a card. */
 async function fitting(ownerId: string, work: WorkKind, level: PickLevel, o: WorkAsk): Promise<{ list: Candidate[]; together: (a: string, b: string) => boolean }> {
@@ -974,7 +972,9 @@ async function fitting(ownerId: string, work: WorkKind, level: PickLevel, o: Wor
       single = cards.filter((r) => r.uuid).map((r) => r.freeBytes ?? 0);
       const bytes = mi?.sizeBytes ? mi.sizeBytes * 1.1 + 1024 ** 3 : undefined;
       if (bytes) sizes.set(c.id, bytes);
-      if (!o.asked && c.id !== o.current && !loaded && bytes && rooms.length && bytes > Math.max(...rooms)) return undefined;
+      // R304: a speed measured here says that it runs, also over two cards or partly on the processor (pickModel counts the time):
+      // the best builder fell off the list whenever another model was on the card, and a hard figure went to a 14% model.
+      if (!c.tps && c.id !== o.current && !loaded && bytes && rooms.length && bytes > Math.max(...rooms)) return undefined;
       return { ...c, ...(loaded && { loaded }), ...(mi?.contextLength && { ctx: mi.contextLength }) };
     }),
   );
@@ -1155,7 +1155,7 @@ export function defaultChatDeps(): ChatAgentDeps {
     tagged,
     benchPick,
     pick3d,
-    bestForWork: (ownerId, work, level) => bestForWork(ownerId, work, level, { asked: true }),
+    bestForWork,
     noteReal,
     codeScore: (id) => trustedScore(byModel(getBench().results).get(id), 'code'),
     modelCatalog: async (ownerId) => (await import('./modelCatalog.js')).buildCatalog(need(ownerId)),

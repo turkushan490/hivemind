@@ -4,6 +4,7 @@ import { languageOf, promisesMoreWork } from '../src/agent/chatAgent.js';
 import { applyRoles, fitAsk, holdHow, readHolds } from '../src/agent/holds3d.js';
 import { sumWithoutSource } from '../src/agent/factWork.js';
 import { badRows, PageBook } from '../src/agent/rowCheck.js';
+import { applyEdits } from '../src/agent/model3dTool.js';
 import { compareTarget } from '../src/agent/target3d.js';
 import { blenderHint } from '../src/services/blender.js';
 import { listItems } from '../src/nodes/projects.js';
@@ -102,6 +103,15 @@ describe('R304: what the live tests showed', () => {
     expect(glbColors(glb({ materials: [mat('moss', [0.13, 0.3, 0.16, 1]), mat('skin', [1, 1, 1, 1], { baseColorTexture: { index: 0 } }), mat('x"]\n', [0, 0, 2, 1])] }))).toEqual(['#65946f moss', '#0000ff x']);
     expect(glbColors(glb({}))).toEqual([]);
     expect(glbColors(Buffer.from('solid stl'))).toEqual([]);
+  });
+  it('an edit that restates other parts replaces them where they stand, nothing is there twice', () => {
+    const old = 'body = creature("k", height=110,\n    horn=0.1)\nnose_horn = horn("nose_horn", (0, 0, 1), 22, on=body.head)\nr = 5\nclub = ball("club", body.tail_tip, r)\nk = blend("k", body, nose_horn, club)';
+    const e = applyEdits(old, [{ part: 'body', code: '# new\nbody = creature("k", height=110,\n    horns=0.3)\nr = 9\near = ear("ear", on=body.head)\nnose_horn = horn("nose_horn", (0, 0, 1),\n    30, on=body.head)' }]);
+    expect(e).toMatchObject({ ok: true, changed: ['body', 'nose_horn'], added: [] });
+    expect(e.ok && e.script).toBe('# new\nbody = creature("k", height=110,\n    horns=0.3)\nr = 9\near = ear("ear", on=body.head)\nnose_horn = horn("nose_horn", (0, 0, 1),\n    30, on=body.head)\nr = 5\nclub = ball("club", body.tail_tip, r)\nk = blend("k", body, nose_horn, club)');
+    // The head an earlier part stands on is replaced there, not taken away from under it.
+    const h = applyEdits('head = ball("head", 1)\neye = eye("eye", on=head)\nhat = cone("hat", on=head)', [{ part: 'hat', code: 'head = ball("head", 2)\nhat = cone("hat", 3, on=head)' }]);
+    expect(h.ok && h.script).toBe('head = ball("head", 2)\neye = eye("eye", on=head)\nhat = cone("hat", 3, on=head)');
   });
   it('sees a tool the answer says it used and did not', () => {
     const tools = ['search_web', 'fetch_page', 'calculate'];

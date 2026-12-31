@@ -377,7 +377,26 @@ export function applyEdits(script: string, edits: unknown): { ok: true; script: 
     for (const ch of s.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|#.*$/g, '')) n += ch === '(' || ch === '[' || ch === '{' ? 1 : ch === ')' || ch === ']' || ch === '}' ? -1 : 0;
     return n;
   };
-  for (const e of edits.slice(0, 20) as { part?: unknown; code?: unknown }[]) {
+  // R304: the edit of "body" that also restated the horn and the tail club left the old ones standing: two clubs, and "nose_horn
+  // lies inside nose_horn". Every other part of the script it restates is an edit of its own, put where that part stands.
+  const list = (edits.slice(0, 20) as { part?: unknown; code?: unknown }[]).flatMap((e) => {
+    const code = String(e?.code ?? '').replace(/\r\n/g, '\n').split('\n');
+    const nameAt = (l: string) => /^([A-Za-z]\w*)\s*=\s*\w+\s*\(/.exec(l)?.[1];
+    const names = code.map(nameAt);
+    const own: string[] = [];
+    const apart: { part: string; code: string }[] = [];
+    for (let i = 0; i < code.length; i++) {
+      const n = names[i];
+      const from = i;
+      let depth = open(code[i]);
+      while (depth > 0 && i + 1 < code.length) depth += open(code[++i]);
+      const text = code.slice(from, i + 1);
+      if (n && n !== String(e?.part ?? '').trim() && names.filter((x) => x === n).length === 1 && lines.some((l) => nameAt(l) === n)) apart.push({ part: n, code: text.join('\n') });
+      else own.push(...text);
+    }
+    return apart.length ? [{ part: e?.part, code: own.join('\n') }, ...apart] : [e];
+  });
+  for (const e of list) {
     const part = String(e?.part ?? '').trim();
     if (!/^[A-Za-z_]\w{0,40}$/.test(part)) return { ok: false, error: `edit: "${part.slice(0, 40)}" is no part name (the name on the left of = in the script)` };
     const code = String(e?.code ?? '').replace(/\r\n/g, '\n').replace(/\s+$/, '');

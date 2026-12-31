@@ -33,6 +33,8 @@ export interface RunOpts {
   ctxBudgetMs?: number;
   /** R303: also the memory steps from 128K to 1M (slow; each step has its own time limit). */
   big?: boolean;
+  /** R316: the time for each 3D test (default BUDGET_3D_MS). */
+  budget3dMs?: number;
   /** Only these benchmarks (default all of the items given). */
   benches?: Benchmark[];
 }
@@ -48,7 +50,7 @@ export interface ModelRun extends Rated {
 export const BUDGET_MS = 25 * 60_000;
 export const QUICK_BUDGET_MS = 2 * 60_000;
 export const CTX_BUDGET_MS = 12 * 60_000;
-/** R303: the 3D tests come last with their own time: they never take it from the questions the rating is made of. */
+/** R303: the 3D tests come last with their own time: they never take it from the questions the rating is made of. R316: building and checking each have it. */
 export const BUDGET_3D_MS = 25 * 60_000;
 /** R301 G1: Muse Glimmer (a slow one) ran out of time on 2 of 6 building jobs. Time goes by the measured speed, up to 4 times as much. */
 export const FAIR_TPS = 30;
@@ -136,7 +138,7 @@ export async function runModel(items: BenchItem[], d: RunDeps, o: RunOpts = {}):
     ctx = lad.ctx;
     count = before + lengths.length;
   }
-  await pass(list.filter((i) => is3d(i.bench)), BUDGET_3D_MS, !o.quick);
+  for (const b of ['build3d', 'check3d'] as const) await pass(list.filter((i) => i.bench === b), o.budget3dMs ?? BUDGET_3D_MS, !o.quick);
   return { ...rate(byBench, { quick: o.quick }), byBench, ...(ctx && { ctx }), stoppedEarly: [...stoppedEarly], notes: [...notes] };
 }
 

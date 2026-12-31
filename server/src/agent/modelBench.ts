@@ -1279,7 +1279,7 @@ export interface BenchOptions {
   quick?: boolean;
   /** R303: also the memory steps from 128K to 1M (slow). */
   big?: boolean;
-  /** R145: time for one model's items, in minutes (default 25; quick 2). Long context has its own budget. */
+  /** R145: time for one model's items, in minutes (default 25; quick 2; at most 240). 3D building and 3D checking each get it too. Long context has its own budget. */
   budgetMin?: number;
   /** R151: only between the Model test's times: planned when they are not now, paused when they end. */
   timed?: boolean;
@@ -1483,7 +1483,8 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   const levels: Difficulty[] = ['normal'];
   const difficulty: Difficulty = 'normal';
   const quick = opts.quick === true;
-  const budgetMs = typeof opts.budgetMin === 'number' && opts.budgetMin > 0 ? Math.min(opts.budgetMin, 120) * 60_000 : quick ? QUICK_BUDGET_MS : BUDGET_MS;
+  const askedMs = typeof opts.budgetMin === 'number' && opts.budgetMin > 0 ? Math.min(opts.budgetMin, 240) * 60_000 : undefined;
+  const budgetMs = askedMs ?? (quick ? QUICK_BUDGET_MS : BUDGET_MS);
   const picked = (opts.benchmarks ?? []).filter((b) => (BENCHMARKS as readonly string[]).includes(b));
   const benchmarks = picked.length ? picked : [...BENCHMARKS];
   // R108/R119: only GPUs the router really has ("auto" = the router picks); each one is a lane, all side by side.
@@ -1828,7 +1829,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
               save();
             },
           },
-          { quick, budgetMs, big: opts.big === true || (long?.ctx?.later ?? 0) > 65_536, benches: mine.filter((b) => b !== 'privacy') },
+          { quick, budgetMs, budget3dMs: askedMs, big: opts.big === true || (long?.ctx?.later ?? 0) > 65_536, benches: mine.filter((b) => b !== 'privacy') },
         );
         r.scores = scoresOf(run.byBench);
         if (run.ctx) r.ctx = run.ctx;

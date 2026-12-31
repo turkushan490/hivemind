@@ -98,6 +98,18 @@ describe('R301 G1: a half test shows as half', () => {
     expect((await run(40)).done).toBeLessThan(4);
     expect((await run(9)).done).toBe(4);
   });
+  it('G1: 3D uses the time that was asked for, and checking never takes it from building', async () => {
+    let now = 0;
+    const item = (bench: 'build3d' | 'check3d', i: number): BenchItem => ({ id: `${bench}${i}`, bench, level: 'hard', asked: '', expected: '', run: async () => ((now += 20 * 60_000), { points: 1, max: 1, why: '' }), ref: async () => ({ text: '', calls: [] }) });
+    const items = [1, 2, 3, 4].flatMap((i) => [item('check3d', i), item('build3d', i)]);
+    const done = async (budget3dMs?: number) => {
+      now = 0;
+      const { byBench } = await runModel(items, { ask: async () => ({ text: '', calls: [] }), now: () => now, stop: () => false }, { budget3dMs });
+      return (['build3d', 'check3d'] as const).map((b) => byBench[b]!.filter((c) => !c.notRun).length);
+    };
+    expect(await done()).toEqual([2, 2]);
+    expect(await done(180 * 60_000)).toEqual([4, 4]);
+  });
   it('G2: a "-vl" model that writes is asked to build', () => {
     expect(benchmarksFor('o/jev-27b-vl', ['build3d', 'check3d', 'code'], true, true)).toEqual(['build3d', 'check3d', 'code']);
     expect(benchmarksFor('o/moondream:2b', ['build3d', 'check3d', 'code'], true, false)).toEqual(['check3d']);

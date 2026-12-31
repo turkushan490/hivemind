@@ -10,7 +10,7 @@
 
 export type PickLevel = 'easy' | 'normal' | 'hard';
 export const PICK_LEVELS: PickLevel[] = ['easy', 'normal', 'hard'];
-export type WorkKind = 'build3d' | 'check3d' | 'code' | 'pictures' | 'tools';
+export type WorkKind = 'build3d' | 'check3d' | 'code' | 'pictures' | 'tools' | 'agent' | 'planning' | 'chat' | 'long' | 'vision';
 
 export interface WorkInfo {
   /** "Best for hard …". */
@@ -23,13 +23,20 @@ export interface WorkInfo {
   tokens: Record<PickLevel, number>;
   /** The context such a task needs. */
   ctx: number;
+  /** R318: the work is done by calling tools: a model that cannot is out. */
+  tools?: true;
 }
 export const WORKS: Record<WorkKind, WorkInfo> = {
-  build3d: { label: '3D building', noun: '3D model', benches: ['build3d'], tokens: { easy: 3000, normal: 8000, hard: 30_000 }, ctx: 16_384 },
+  build3d: { label: '3D building', noun: '3D model', benches: ['build3d'], tokens: { easy: 3000, normal: 8000, hard: 30_000 }, ctx: 16_384, tools: true },
   check3d: { label: '3D checking', noun: '3D check', benches: ['check3d'], tokens: { easy: 600, normal: 1500, hard: 4000 }, ctx: 8192 },
-  code: { label: 'coding', noun: 'coding job', benches: ['code'], tokens: { easy: 2000, normal: 8000, hard: 25_000 }, ctx: 16_384 },
-  pictures: { label: 'picture prompts', noun: 'picture job', benches: ['prompts', 'syntax'], tokens: { easy: 500, normal: 1500, hard: 3000 }, ctx: 8192 },
-  tools: { label: 'tool work', noun: 'tool job', benches: ['tools'], tokens: { easy: 800, normal: 3000, hard: 10_000 }, ctx: 16_384 },
+  code: { label: 'coding', noun: 'coding job', benches: ['code'], tokens: { easy: 2000, normal: 8000, hard: 25_000 }, ctx: 16_384, tools: true },
+  pictures: { label: 'picture prompts', noun: 'picture job', benches: ['prompts', 'syntax'], tokens: { easy: 500, normal: 1500, hard: 3000 }, ctx: 8192, tools: true },
+  tools: { label: 'tool work', noun: 'tool job', benches: ['tools'], tokens: { easy: 800, normal: 3000, hard: 10_000 }, ctx: 16_384, tools: true },
+  agent: { label: 'agent work', noun: 'agent job', benches: ['agent', 'tools'], tokens: { easy: 1500, normal: 6000, hard: 20_000 }, ctx: 16_384, tools: true },
+  planning: { label: 'planning', noun: 'plan', benches: ['planning', 'decisions'], tokens: { easy: 300, normal: 500, hard: 1000 }, ctx: 8192 },
+  chat: { label: 'writing and chat', noun: 'answer', benches: ['chat', 'instructions'], tokens: { easy: 400, normal: 1000, hard: 3000 }, ctx: 8192 },
+  long: { label: 'long texts', noun: 'long text', benches: ['long'], tokens: { easy: 500, normal: 1000, hard: 2000 }, ctx: 16_384 },
+  vision: { label: 'looking at pictures', noun: 'look at pictures', benches: ['vision'], tokens: { easy: 300, normal: 600, hard: 1200 }, ctx: 8192 },
 };
 export const WORK_KINDS = Object.keys(WORKS) as WorkKind[];
 
@@ -37,6 +44,15 @@ export const WORK_KINDS = Object.keys(WORKS) as WorkKind[];
 export const SAME_POINTS = 5;
 /** Under this share of the work right a model is not good enough. */
 export const GOOD_ENOUGH = 50;
+/** R318: this share of the tool jobs of the level right, or the model gets no work that needs tools. */
+export const TOOLS_OK = 80;
+/** R318: a lower score is still worth trying first when it is at least this good and this many times faster. */
+export const TRY_SCORE = 75;
+export const TRY_FASTER = 5;
+/** This many measured results settle whether the fast one is as good. */
+export const TRY_LEARN = 3;
+/** Measured work this right needs no second model. */
+export const FULLY_RIGHT = 95;
 /** What a model writes per second when nobody measured it. */
 const UNKNOWN_TPS = 5;
 /** Real work counts this much per result, up to a quarter of the score. */
@@ -76,6 +92,23 @@ export function levelFacts(cases: readonly PickCase[] | undefined, level: PickLe
 export interface RealWork {
   n: number;
   avg: number;
+  /** R318: tried as the fast one: how often it was as good as the better model, and how often clearly worse. */
+  good?: number;
+  worse?: number;
+}
+/** Can it do work with tools at this level? */
+export interface ToolsFact {
+  ok: boolean;
+  pct?: number;
+  /** Why not. */
+  why?: string;
+}
+export function toolsFact(cases: readonly PickCase[] | undefined, level: PickLevel, can = true): ToolsFact {
+  const f = levelFacts(cases, level);
+  const pct = f.pct !== undefined && { pct: f.pct };
+  if (!can) return { ok: false, ...pct, why: 'cannot call tools' };
+  if (f.pct !== undefined && f.done === f.asked) return f.pct >= TOOLS_OK ? { ok: true, pct: f.pct } : { ok: false, pct: f.pct, why: `cannot use tools: ${f.pct}%` };
+  return { ok: false, ...pct, why: `tools not tested at ${level}` };
 }
 export interface Candidate {
   /** "<provider>/<model>". */
@@ -92,6 +125,8 @@ export interface Candidate {
   /** Real work at this level. */
   real?: RealWork;
   at?: string;
+  /** For work with tools; left out = nobody looked. */
+  tools?: ToolsFact;
 }
 export interface Row extends LevelFacts {
   id: string;
@@ -107,6 +142,7 @@ export interface Row extends LevelFacts {
   ctx?: number;
   real?: RealWork;
   at?: string;
+  tools?: ToolsFact;
   /** The whole task, expected. */
   ms: number;
 }
@@ -122,6 +158,12 @@ export interface WorkBest {
   note?: string;
   /** Clearly better, but too slow for the time there is. */
   offer?: { id: string; why: string };
+  /** R318: as good, and clearly slower. */
+  slower?: Row;
+  /** R318: less sure but much faster: worth trying first where code can measure the result. */
+  tryFirst?: Row;
+  /** R318: a fast one that proved as good in real work: its results keep counting. */
+  learned?: true;
   row: Row;
 }
 
@@ -137,6 +179,9 @@ export const pickName = (id: string) =>
     .replace(/^hf\.co\/[^/]+\//i, '')
     .replace(/-GGUF(?=:|$)/i, '')
     .replace(/:latest$/, '');
+
+/** Out: it cannot do this work with tools. */
+export const isOut = (r: { tools?: ToolsFact }) => r.tools?.ok === false;
 
 /** Every candidate with its numbers at this level, best first. */
 export function rowsFor(work: WorkKind, level: PickLevel, list: readonly Candidate[]): Row[] {
@@ -156,10 +201,11 @@ export function rowsFor(work: WorkKind, level: PickLevel, list: readonly Candida
       ...(c.ctx && { ctx: c.ctx }),
       ...(c.real && { real: c.real }),
       ...(c.at && { at: c.at }),
+      ...(c.tools && { tools: c.tools }),
       ms: (c.loaded ? 0 : (c.loadMs ?? 0)) + (WORKS[work].tokens[level] / (c.tps || UNKNOWN_TPS)) * 1000,
     };
   });
-  return rows.sort((a, b) => Number(b.known) - Number(a.known) || (b.sure ?? -1) - (a.sure ?? -1) || a.ms - b.ms);
+  return rows.sort((a, b) => Number(isOut(a)) - Number(isOut(b)) || Number(b.known) - Number(a.known) || (b.sure ?? -1) - (a.sure ?? -1) || a.ms - b.ms);
 }
 
 /** Equally good as the best of these: within 5 points, or within one job when there are few. */
@@ -184,6 +230,9 @@ const easier = (c: Candidate, level: PickLevel): { level: PickLevel; pct: number
   return undefined;
 };
 
+const provedWorse = (r?: RealWork) => (r?.worse ?? 0) >= TRY_LEARN && r!.worse! >= (r!.good ?? 0);
+const provedGood = (r?: RealWork) => (r?.good ?? 0) >= TRY_LEARN && !provedWorse(r);
+
 export interface PickOptions {
   /** The model that would do it now. */
   current?: string;
@@ -194,6 +243,14 @@ export interface PickOptions {
 }
 /** The best model for this work at this level; undefined = nobody can be named (no test says anything). */
 export function pickModel(work: WorkKind, level: PickLevel, list: readonly Candidate[], o: PickOptions = {}): WorkBest | undefined {
+  const able = list.filter((c) => !isOut(c));
+  const p = able.length ? pickAble(work, level, able, o) : undefined;
+  if (p || able.length === list.length) return p;
+  // Nobody passes: the best there is, and that is said.
+  const any = pickAble(work, level, list, o);
+  return any && { ...any, tryFirst: undefined, note: [any.note, `no tested model is good with tools; this one: ${any.row.tools?.why ?? 'not known'}`].filter(Boolean).join('; ') };
+}
+function pickAble(work: WorkKind, level: PickLevel, list: readonly Candidate[], o: PickOptions): WorkBest | undefined {
   const need = Math.max(o.ctx ?? 0, 0);
   const fit = list.filter((c) => !c.ctx || c.ctx >= need);
   const rows = rowsFor(work, level, fit);
@@ -217,7 +274,14 @@ export function pickModel(work: WorkKind, level: PickLevel, list: readonly Candi
     const row = fastest(same);
     // Slower than the time there is, and clearly better: not taken, but said.
     const slow = good.find((r) => !inTime(r) && !equalTo(r, [row]).length);
-    return made(row, `${pickName(row.id)} for this ${level} ${noun}: ${jobs(row, level)}, ${speed(row)}`, undefined, slow);
+    const best = made(row, `${pickName(row.id)} for this ${level} ${noun}: ${jobs(row, level)}, ${speed(row)}`, undefined, slow);
+    const slower = same.filter((r) => r.ms >= row.ms * 2).sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0];
+    // R318: not as good by the test, but good, and much faster. Real work decides: tried first, then taken, or left alone.
+    const quick = fastest(can.filter((r) => !same.includes(r) && r.score! >= TRY_SCORE && r.ms * TRY_FASTER <= row.ms && !provedWorse(r.real)));
+    if (quick && provedGood(quick.real))
+      return { ...made(quick, `${pickName(quick.id)} for this ${level} ${noun}: as good as ${pickName(row.id)} in ${quick.real!.good} measured jobs, ${speed(quick)}`), slower: row, learned: true };
+    const both = quick && (!o.maxMs || quick.ms + row.ms <= o.maxMs);
+    return { ...best, ...(slower && { slower }), ...(both && { tryFirst: quick }) };
   }
   // Nobody known is good enough: the present choice when nobody measured it, else the best there is. It is always said.
   const asked = known.length ? `no model that was tested is good enough at ${level} ${WORKS[work].label}` : `no model has a complete ${level} score for ${WORKS[work].label}`;
@@ -245,9 +309,10 @@ const TURNS: Record<PickLevel, number> = { easy: 1, normal: 2, hard: 5 };
  */
 export function pickPair(level: PickLevel, builders: readonly Candidate[], checkers: readonly Candidate[], o: PickOptions & { together?: (a: string, b: string) => boolean } = {}): { build?: WorkBest; check?: WorkBest } {
   const { together, ...rest } = o;
+  if (builders.some((b) => !isOut(b))) builders = builders.filter((b) => !isOut(b));
   const build = pickModel('build3d', level, builders, rest);
   const check = pickModel('check3d', level, checkers, { ...rest, current: undefined });
-  if (!build?.known || !check?.known || (build.row.score ?? 0) < GOOD_ENOUGH || (check.row.score ?? 0) < GOOD_ENOUGH) return { build, check };
+  if (!build?.known || !check?.known || build.learned || (build.row.score ?? 0) < GOOD_ENOUGH || (check.row.score ?? 0) < GOOD_ENOUGH) return { build, check };
   const group = (work: 'build3d' | 'check3d', list: readonly Candidate[]) => {
     const rows = rowsFor(work, level, list).filter((r) => r.known && r.score! >= GOOD_ENOUGH && inTimeOf(r, o.maxMs) && (!r.ctx || r.ctx >= (o.ctx ?? 0)));
     return equalTo(rows[0], rows);
@@ -263,12 +328,26 @@ export function pickPair(level: PickLevel, builders: readonly Candidate[], check
   return best ? { build: as(build, best.b), check: as(check, best.c) } : { build, check };
 }
 
+/**
+ * R318: a small role next to the main work (planner, checker, helper). Another model than the present one only when it is in
+ * the card already, or when it is done sooner with its load time AND the reload of what it pushes out counted.
+ */
+export function pickRole(work: WorkKind, level: PickLevel, list: readonly Candidate[], current: string, maxMs?: number): WorkBest | undefined {
+  const rows = rowsFor(work, level, list);
+  const now = rows.find((r) => r.id === current);
+  const back = Math.max(0, ...rows.filter((r) => r.loaded).map((r) => r.loadMs ?? 0));
+  const cheap = new Set(rows.filter((r) => r.id === current || r.loaded || (r.tps && now?.tps && r.ms + back < now.ms)).map((r) => r.id));
+  const p = pickModel(work, level, list.filter((c) => cheap.has(c.id)), { current, ...(maxMs && { maxMs }), ctx: WORKS[work].ctx });
+  return p?.known && !isOut(p.row) && p.row.score! >= GOOD_ENOUGH ? p : undefined;
+}
+
 /** The short table for the AI: score at this level, done/asked, speed, load time, context, real work, date. */
 export function tableText(work: WorkKind, level: PickLevel, rows: readonly Row[], max = 8): string {
   const line = (r: Row) =>
     [
       r.id,
       r.pct === undefined ? `not tested at ${level}` : `${r.pct}% at ${level}, ${r.right} right, ${r.done} of ${r.asked} jobs done${r.known ? '' : ' (not complete: does not count)'}`,
+      ...(r.tools ? [r.tools.ok ? `tools ok (${r.tools.pct}%)` : `OUT for this work: ${r.tools.why}`] : []),
       speed(r),
       r.loaded ? 'in the card now' : r.loadMs ? `loads in ${Math.round(r.loadMs / 1000)} s` : 'load time not measured',
       ...(r.ctx ? [`context ${Math.round(r.ctx / 1024)}K`] : []),
@@ -306,16 +385,19 @@ export function candidatesOf(work: WorkKind, level: PickLevel, results: Iterable
     .filter((r) => r.v === 2 && mayPick(work, r.model))
     .map((r) => {
       const done = real[r.model]?.[work]?.[level];
-      return { id: r.model, cases: WORKS[work].benches.flatMap((b) => r.scores[b]?.cases ?? []), tps: r.tps, loadMs: r.loadMs, ...(r.at && { at: r.at }), ...(done && { real: done }) };
+      return { id: r.model, cases: WORKS[work].benches.flatMap((b) => r.scores[b]?.cases ?? []), tps: r.tps, loadMs: r.loadMs, ...(r.at && { at: r.at }), ...(done && { real: done }), ...(WORKS[work].tools && { tools: toolsFact(r.scores.tools?.cases, level) }) };
     });
 }
 /** How long the whole task may take in a chat. */
-export const WORK_MAX_MS: Record<WorkKind, number> = { build3d: 60 * 60_000, check3d: 15 * 60_000, code: 45 * 60_000, pictures: 10 * 60_000, tools: 20 * 60_000 };
+export const WORK_MAX_MS: Record<WorkKind, number> = { build3d: 60 * 60_000, check3d: 15 * 60_000, code: 45 * 60_000, pictures: 10 * 60_000, tools: 20 * 60_000, agent: 45 * 60_000, planning: 45_000, chat: 10 * 60_000, long: 15 * 60_000, vision: 5 * 60_000 };
 /** The pick as the chat makes it, and the page shows it. */
 export const pickWork = (work: WorkKind, level: PickLevel, list: readonly Candidate[], current?: string): WorkBest | undefined => pickModel(work, level, list, { ...(current && { current }), maxMs: WORK_MAX_MS[work], ctx: WORKS[work].ctx });
 /** The jobs of the agent test are real work with tools. */
 export function withAgentJobs(real: RealScores, agents: Record<string, { asked: number; pct: number }>, level: PickLevel): RealScores {
   const out = { ...real };
-  for (const [id, a] of Object.entries(agents)) out[id] = { ...out[id], tools: { ...out[id]?.tools, [level]: { n: a.asked, avg: a.pct } } };
+  for (const [id, a] of Object.entries(agents)) {
+    const n = { [level]: { n: a.asked, avg: a.pct } };
+    out[id] = { ...out[id], tools: { ...out[id]?.tools, ...n }, agent: { ...out[id]?.agent, ...n } };
+  }
   return out;
 }

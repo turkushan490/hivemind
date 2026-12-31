@@ -76,7 +76,7 @@ describe('R301 F: what the chat says and keeps', () => {
   const list = [m('qwen4', jobs('hard', 1, 2), 35), m('jev-27b', jobs('hard', 0, 2, 0), 20)];
   it('the line is short, the facts are complete, a choice by hand stays', () => {
     const c = choose('build3d', 'hard', list);
-    expect(choiceLine(c.pick!)).toBe('🏅 qwen4-uncensored for this hard 3D model: 1 of 2 hard jobs right, 35 tokens/s');
+    expect(choiceLine(c.pick!)).toBe('🏅 qwen4-uncensored for hard 3D building: 50%, 35 tokens/s');
     expect(choiceLine(c.pick!).length).toBeLessThan(110);
     expect(checkLine(choose('check3d', 'hard', [m('jev', jobs('hard', 2, 2))]).pick!)).toBe('🏅 jev-uncensored checks: 2 of 2 hard jobs right in 3D checking');
     const guess = choose('build3d', 'hard', [m('new', jobs('normal', 2, 2))]);

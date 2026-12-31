@@ -1,3 +1,4 @@
+import { checkTestGraph, isTestUser } from '../services/testUserId.js';
 import { getChatModelSettings } from '../agent/chatModelSettings.js';
 import type { ActiveBlock, ActiveRun, CanvasGraph, PauseAction, PauseInfo, ResumeRequest, RunEvent, RunStatus } from '@hivemind/shared';
 import * as ws from '../services/workspaces.js';
@@ -187,6 +188,7 @@ export function startRun(opts: {
     }
   }
   if (access) checkGraph(opts.graph, access);
+  if (isTestUser(opts.ownerId)) checkTestGraph(opts.graph);
   // Files: what the run saves belongs to whoever runs it; it reads only their files (an admin's: all).
   const fileUser = opts.user ?? { id: opts.ownerId, role: 'user' as const };
   const id = opts.resume?.runId ?? newId();

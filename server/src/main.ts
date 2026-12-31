@@ -157,6 +157,8 @@ const bench = await import('./agent/modelBench.js');
 bench.startNightlyBench();
 // The agent test: after the Model test, one model a night.
 (await import('./agent/agentEval.js')).startAgentEvalNights();
+// R313: "Test HiveMind" at its own time, only when the owner switched it on.
+(await import('./agent/hiveTest.js')).startHiveTestNights();
 // R130: a Model test cut off by an update goes on by itself.
 setTimeout(() => void bench.resumeAfterRestart().catch(() => {}), 20_000).unref();
 setInterval(() => void nightTick(), 15 * 60_000).unref();

@@ -5,6 +5,8 @@ import type { User } from '../api/auth.js';
 import { getSetting, setSetting } from '../db/index.js';
 import type { AgentTool, ChatAgentDeps } from './chatAgent.js';
 import { chatTools } from './chatTools.js';
+import { testUserDeps } from '../services/testUser.js';
+import { isTestUser } from '../services/testUserId.js';
 
 /** Group → [name, what it does, what it needs]. A tool that is not in here still shows, with its own description. */
 const GROUPS: Record<string, [name: string, about: string, needs?: string][]> = {
@@ -203,6 +205,7 @@ export const allToolsOn = (ownerId: string) => save(ownerId, new Set());
 
 /** The agent's deps without what this user switched off: neither the tools nor the paths that need no tool call. */
 export function withSwitches(deps: ChatAgentDeps, ownerId: string): ChatAgentDeps {
+  if (isTestUser(ownerId)) return testUserDeps(deps);
   const off = offTools(ownerId);
   if (!off.size) return deps;
   return {

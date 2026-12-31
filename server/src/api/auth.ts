@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { hashPassword, newId, randomToken, sha256, verifyPassword } from '../crypto.js';
 import { db } from '../db/index.js';
 import { getProfile, newUsersProfile, userProfileId } from '../services/access.js';
+import { isTestUser } from '../services/testUserId.js';
 
 export const ROLES = ['admin', 'user', 'viewer'] as const;
 export type Role = (typeof ROLES)[number];
@@ -250,6 +251,7 @@ export function authRoutes(app: FastifyInstance) {
     const { role, password, profileId } = (req.body ?? {}) as { role?: string; password?: string; profileId?: string };
     const target = db.prepare('SELECT id, role FROM users WHERE id = ?').get(id) as { id: string; role: Role } | undefined;
     if (!target) return reply.code(404).send({ error: 'No such user' });
+    if (isTestUser(id)) return reply.code(400).send({ error: 'The test user has no password and no other rights: that cannot be changed' });
     if (profileId !== undefined) {
       if (typeof profileId !== 'string' || !getProfile(profileId)) return reply.code(400).send({ error: 'No such access profile' });
       db.prepare('UPDATE users SET profile_id = ? WHERE id = ?').run(profileId, id);
@@ -271,6 +273,7 @@ export function authRoutes(app: FastifyInstance) {
   app.delete('/api/users/:id', { preHandler: requireAdmin }, async (req, reply) => {
     const { id } = req.params as { id: string };
     if (id === req.user!.id) return reply.code(400).send({ error: "You can't delete yourself" });
+    if (isTestUser(id)) return reply.code(400).send({ error: 'Use "Remove test user" on the Model test page: that also takes away its chats and files' });
     db.prepare('DELETE FROM users WHERE id = ?').run(id);
     return { ok: true };
   });

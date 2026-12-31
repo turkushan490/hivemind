@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { BenchHeader, WaitingNote, type Panel } from './bench/BenchHeader';
 import { AgentTest } from './bench/AgentTest';
+import { HiveTest } from './bench/HiveTest';
 import { BestFor } from './bench/BestFor';
 import { BestWork } from './bench/BestWork';
 import { bestFor, bestWork, filterRows, fitChoices, groupRows, niceName, rowKey, sortRows, withAgents, type Filter } from './bench/calc';
@@ -21,13 +22,13 @@ import { TestDialog } from './bench/TestDialog';
 import { LEVELS, type Difficulty, type Night, type RunBody, type State } from './bench/types';
 import { ModelSheets } from './ModelSheets';
 
-/** Two tests, two tabs: "Models" scores each model, "Agent" lets the chat agent do 20 small jobs with it. */
+/** "Models" scores each model, "Agent" lets the chat agent do 20 small jobs with it, "Test HiveMind" (admins) tests the whole app. */
 export function ModelBenchPage({ active, isAdmin = false }: { active: boolean; isAdmin?: boolean }) {
-  const [tab, setTab] = useState<'models' | 'agent'>('models');
+  const [tab, setTab] = useState<'models' | 'agent' | 'hive'>('models');
   return (
     <>
       <div className="mx-auto mb-3 flex max-w-6xl gap-1 border-b border-[#30363d]" role="tablist" aria-label="Which test">
-        {([['models', 'Models'], ['agent', 'Agent']] as const).map(([id, label]) => (
+        {([['models', 'Models'], ['agent', 'Agent'], ...(isAdmin ? [['hive', 'Test HiveMind'] as const] : [])] as const).map(([id, label]) => (
           <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`-mb-px border-b-2 px-3 py-1.5 text-sm ${tab === id ? 'border-indigo-400 text-slate-100' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
             {label}
           </button>
@@ -37,6 +38,7 @@ export function ModelBenchPage({ active, isAdmin = false }: { active: boolean; i
         <ModelsTest active={active && tab === 'models'} isAdmin={isAdmin} />
       </div>
       {tab === 'agent' && <AgentTest active={active} isAdmin={isAdmin} />}
+      {tab === 'hive' && <HiveTest active={active} />}
     </>
   );
 }

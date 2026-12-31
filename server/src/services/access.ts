@@ -1,6 +1,7 @@
 import { AUTO_TIERS, BASIC_PROFILE, EVERYTHING_PROFILE, type AccessProfile, type CanvasGraph, type CanvasNode, type ModelRef, type ProviderAccess } from '@hivemind/shared';
 import { db, getSetting, setSetting } from '../db/index.js';
 import type { User } from '../api/auth.js';
+import { isCloudName, isTestUser } from './testUserId.js';
 
 /**
  * Access profiles (Settings → Access): which providers, models and LoRAs a user, and an API token on top of its
@@ -148,8 +149,13 @@ export function userProfileId(user: Pick<User, 'id' | 'role'>): string {
   return row?.profile_id ?? newUsersProfile();
 }
 
+/** R313: the test user: the shared providers in the house, never a cloud model, no LoRAs. */
+const localRow = (id: string) => !!db.prepare('SELECT 1 FROM providers WHERE id = ? AND owner_id IS NULL AND local = 1').get(id);
+const LOCAL_ONLY: Access = { everything: false, provider: localRow, model: (id, m) => !isCloudName(m) && localRow(id), lora: () => false };
+
 /** What this user (and the API token the request came with) may use. */
 export function allowedFor(user: Pick<User, 'id' | 'role' | 'tokenId'>): Access {
+  if (isTestUser(user.id)) return LOCAL_ONLY;
   let access: Access;
   if (user.role === 'admin') access = EVERYTHING;
   else {

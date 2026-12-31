@@ -12,6 +12,7 @@ import { mapRoutes } from './api/map.js';
 import { chatSettingsRoutes } from './api/chatSettings.js';
 import { gpuPriorityRoutes } from './api/gpuPriority.js';
 import { modelBenchRoutes } from './api/modelBench.js';
+import { hiveTestRoutes } from './api/hiveTest.js';
 import { modelTagRoutes } from './api/modelTags.js';
 import { pictureCheckRoutes } from './api/pictureCheck.js';
 import { build3dRoutes } from './api/build3d.js';
@@ -170,6 +171,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   mapRoutes(app);
   chatSettingsRoutes(app);
   modelBenchRoutes(app);
+  hiveTestRoutes(app);
   modelTagRoutes(app);
   pictureCheckRoutes(app);
   fileRoutes(app);

@@ -19,6 +19,7 @@ import type { AgentScore, Candidate, CanvasGraph, Chat, ChatAttachment, PickLeve
 import { AGENT_MIN, agentScores, CHAT_FILE_TEXT_MAX, mayPick, pickPair, rowsFor, seesPictures, withAgentJobs, WORK_MAX_MS, WORKS as WORK_INFO } from '@hivemind/shared';
 import { countForced, requiredToolStream, schemaToolStream } from './forceCall.js';
 import { EVAL_USER } from './evalUser.js';
+import { isCloudName, isTestUser } from '../services/testUserId.js';
 import { rawToolStream, useRawTools } from './rawTools.js';
 import { fileForModel } from '../services/chatFiles.js';
 import { db, getSetting, setSetting } from '../db/index.js';
@@ -117,6 +118,7 @@ function withHelpers(o: { ownerId: string; chat: Pick<Chat, 'id'>; model: string
 export async function* streamModel(ownerId: string, modelId: string, req: ChatRequest, signal: AbortSignal): AsyncIterable<StreamChunk> {
   const split = splitModelId(modelId);
   if (!split) throw new Error(`No model set (got "${modelId || '(empty)'}") — pick one in Settings → Chat.`);
+  if (isTestUser(ownerId) && isCloudName(split.model)) throw new Error(`The test uses local models only, not ${modelId}`);
   const user = need(ownerId);
   const provider = await resolverFor(user)(split.providerId);
   // R167: an Ollama model types its tool calls as text (shown live) unless that is off in Settings → Chat.
@@ -818,11 +820,11 @@ async function designWorkflow(o: Parameters<NonNullable<ChatAgentDeps['designWor
 }
 
 /** The chat's web search: DuckDuckGo without a key (calmly, see services/search.ts); Wikipedia when it keeps refusing. */
-async function searchWeb(query: string, signal: AbortSignal): Promise<{ title: string; url: string; snippet: string }[]> {
+async function searchWeb(query: string, signal: AbortSignal, paid = true): Promise<{ title: string; url: string; snippet: string }[]> {
   const { duckduckgo, SearchRefused, webSearch, searchSettings } = await import('../services/search.js');
   // The search service picked in Settings (with its key) goes first.
   const own = searchSettings().source;
-  if (own === 'brave' || own === 'tavily' || own === 'searxng')
+  if ((paid && (own === 'brave' || own === 'tavily')) || own === 'searxng')
     try {
       const r = await webSearch(query, { source: own, count: 10 });
       if (r.length) return r.map((x) => ({ title: x.title, url: x.url, snippet: x.text.slice(0, 300) }));
@@ -1179,7 +1181,8 @@ export function defaultChatDeps(): ChatAgentDeps {
         reviewShots: o.reviewShots,
         lookAt: o.lookAt,
         writeCode: o.writeCode,
-        searchWeb,
+        // R313: a test never uses a search service that is paid per question.
+        searchWeb: isTestUser(o.ownerId) ? (q, signal) => searchWeb(q, signal, false) : searchWeb,
         installLora: async (x) => {
           const user = need(o.ownerId);
           const providerId = getChatModelSettings(o.ownerId).images.providerId;

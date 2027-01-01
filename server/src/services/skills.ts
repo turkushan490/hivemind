@@ -361,7 +361,11 @@ export function skillsForRun(user: SkillUser, opts: { hidden?: boolean } = {}) {
       let text = `## Skill: ${md.name}\n${md.description}\n\n${md.body}`;
       // Small extra files come along whole, while they fit; the rest are only named.
       const named: string[] = [];
+      // R340: programs are run (run_skill), not read: pages of Python only push the instructions out.
+      const programs = extra.filter((f) => /^scripts\/[\w-]+\.py$/.test(f.path)).map((f) => f.path);
+      if (programs.length) text += `\n\n(In a HiveMind chat you start this skill's programs with the tool run_skill, with skill "${md.name}" and the command as written above; PICTURE and OUT are filled in for you. You have no other way to run Python. Programs: ${programs.join(', ')})`;
       for (const f of extra) {
+        if (programs.includes(f.path)) continue;
         if (text.length + f.size + 40 < SKILL_LIMITS.promptChars && f.size < 20_000) text += `\n\n### ${f.path}\n${readFileSync(join(dirOf(row), f.path), 'utf8')}`;
         else named.push(f.path);
       }

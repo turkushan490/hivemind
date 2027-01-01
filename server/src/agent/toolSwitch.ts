@@ -126,6 +126,7 @@ const GROUPS: Record<string, [name: string, about: string, needs?: string][]> = 
     ['change_workflow', 'Changes a workflow, asks first.'],
     ['list_skills', 'Lists the skills.'],
     ['read_skill', 'Reads a skill and follows it.'],
+    ['run_skill', 'Runs the programs a skill brings, after your yes.'],
     ['find_skill', 'Finds the skill that fits what you need.'],
     ['try_skill', 'Tries a skill it wrote.'],
     ['create_skill', 'Writes a new skill.'],

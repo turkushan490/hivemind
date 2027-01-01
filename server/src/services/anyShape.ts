@@ -163,7 +163,7 @@ export type DraftSource = { picture: { data: Buffer; ext: string } } | { mesh: {
 /** The card's turn: a card with room, or why there is none (never waits long: the model can build without this helper). */
 export type DraftTurn = { gpu?: string; name?: string; release(): void } | { none: string };
 
-function child(cmd: string, args: string[], o: { cwd?: string; env: Record<string, string | undefined>; input?: string; signal: AbortSignal; ms: number; user?: { uid: number; gid: number }; line?: (l: string) => void }): Promise<{ code: number | null; err: string; late: boolean }> {
+export function child(cmd: string, args: string[], o: { cwd?: string; env: Record<string, string | undefined>; input?: string; signal: AbortSignal; ms: number; user?: { uid: number; gid: number }; line?: (l: string) => void }): Promise<{ code: number | null; err: string; late: boolean }> {
   return new Promise((done, fail) => {
     const win = process.platform === 'win32';
     const [bin, argv] = /\.[cm]?js$/i.test(cmd) ? [process.execPath, [cmd, ...args]] : [cmd, args];

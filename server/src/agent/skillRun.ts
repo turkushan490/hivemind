@@ -1,0 +1,219 @@
+// R340: a skill that brings its own Python programs (scripts/*.py) really works in a chat: run_skill starts them. The
+// owner says yes once per version of the programs. They run as the build user, which cannot read HiveMind's data folder,
+// in a work folder that stays, so a step that was stopped (or cut off by a restart) goes on where it was.
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { basename, dirname, join, relative, resolve } from 'node:path';
+import type { ChatEvent } from '@hivemind/shared';
+import { gpuFreerFor, resolverFor } from '../api/providers.js';
+import { db, getSetting, setSetting } from '../db/index.js';
+import { child } from '../services/anyShape.js';
+import { blenderBin } from '../services/blender.js';
+import { lockDataDir } from '../services/build.js';
+import { makeRoomForComfy } from '../services/comfyRoom.js';
+import { talkActive } from '../services/gpuPriority.js';
+import { chownTree, sandboxDir, sandboxUser } from '../services/sandbox.js';
+import { skillFileData } from '../services/skills.js';
+import { boxTool as t, fileKit, type KitOpts, nameFrom, PYTHON, S, str } from './boxKit.js';
+import type { AgentTool } from './chatAgent.js';
+import { baseUrlOf, freeComfy } from './chatImages.js';
+import { getChatModelSettings } from './chatModelSettings.js';
+
+export const YES_RUN = 'Yes, it may run';
+const PROGRAM = /^scripts\/[\w-]+\.py$/;
+/** Hours: a 3D model from one picture with every side repainted takes long on a busy card. */
+const RUN_MS = 4 * 3600_000;
+const ROOM = 9 * 1024 ** 3;
+const WORK_KEEP_MS = 30 * 86_400_000;
+const PICTURE = /\.(png|jpe?g|webp|gif)$/i;
+
+export const hasPrograms = (paths: Iterable<string>) => [...paths].some((p) => PROGRAM.test(p));
+
+/** The command line as words, quotes respected; a shell never sees it. */
+export function wordsOf(line: string): string[] {
+  return [...line.matchAll(/(?:[^\s"']+|"(?:\\.|[^"\\])*"|'[^']*')+/g)].map(([w]) => w.replace(/"((?:\\.|[^"\\])*)"|'([^']*)'/g, (_, d?: string, s?: string) => (d !== undefined ? d.replace(/\\(["\\])/g, '$1') : s!)));
+}
+
+/** "python scripts/make.py sides PICTURE OUT --name x" → the program and its words, with the real places filled in. */
+export function commandOf(line: string, programs: string[], at: { picture?: string; out: string }): { program: string; args: string[] } {
+  const words = wordsOf(line);
+  if (/^(?:python3?|py)(?:\.exe)?$/i.test(words[0] ?? '')) words.shift();
+  const first = (words[0] ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const program = programs.find((p) => p === first || basename(p) === basename(first)) ?? (programs.length === 1 ? programs[0] : undefined);
+  if (!program) throw new Error(`Start the command with one of the skill's programs: ${programs.join(', ')}`);
+  if (/\.py$/i.test(first)) words.shift();
+  const args = words.map((w) => {
+    if (w === 'PICTURE') {
+      if (!at.picture) throw new Error('Give picture: the number of the picture in this chat, or the name of a picture file');
+      return at.picture;
+    }
+    return w === 'OUT' || w === 'OUTDIR' ? at.out : w;
+  });
+  return { program, args };
+}
+
+const files = (dir: string, skip: (rel: string) => boolean, base = dir): string[] =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const full = join(dir, e.name);
+    const rel = relative(base, full).replace(/\\/g, '/');
+    return skip(rel) || e.isSymbolicLink() ? [] : e.isDirectory() ? files(full, skip, base) : [rel];
+  });
+
+/** Work folders nobody touched for a month go (what was made is in the chats). */
+function sweep() {
+  for (const n of existsSync(sandboxDir) ? readdirSync(sandboxDir) : []) {
+    const dir = join(sandboxDir, n);
+    if (n.startsWith('skill-') && Date.now() - statSync(dir).mtimeMs > WORK_KEEP_MS) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export interface SkillRunOpts extends KitOpts {
+  /** The user's newest message, their own words (none: nobody is there to say yes). */
+  now?: string;
+  /** Skills attached to this chat: their tool is offered at once, not only through the tool box. */
+  attached?: string[];
+  onEvent?: (e: ChatEvent) => void;
+}
+
+const asked = new Set<string>();
+
+export function skillRunTool(o: SkillRunOpts): AgentTool[] {
+  const rows = () =>
+    (db.prepare('SELECT id, name, hidden FROM skills WHERE owner_id = ?').all(o.user.id) as unknown as { id: string; name: string; hidden: number }[]).filter((r) => !r.hidden || o.chat.lock === 'unlocked');
+  const tool = t(
+    'run_skill',
+    "run the Python programs a skill brings (its scripts), for example one picture to a full 3D model",
+    "Runs a program of one of the user's skills (a file in its scripts folder) on the server, and puts what it makes in this chat. Write the command as the skill says; PICTURE and OUT stand for the picture and the work folder, never write a path. Do one step at a time. A step can take many minutes; a step that was stopped goes on where it was when you run it again.",
+    {
+      skill: { type: 'string', description: 'Name of the skill' },
+      job: { type: 'string', description: 'Short name of the thing that is made. The same name = the same work folder: keep it for every step.' },
+      command: { type: 'string', description: 'For example: scripts/make.py sides PICTURE OUT --name robot --kind object --text "a small robot"' },
+      picture: { type: 'string', description: 'Number of the picture in this chat, or the name of a picture file (first step only)' },
+      text_file: { type: 'string', description: 'Text the command needs as a file: use TEXT in the command for it, for example --look TEXT' },
+    },
+    ['skill', 'job', 'command'],
+    (a) => `Running ${String(a.skill ?? 'the skill')}: ${wordsOf(String(a.command ?? '')).filter((w) => !/py(thon3?)?$/.test(w)).slice(0, 1).join('')}`,
+    async (a, signal) => {
+      if (o.user.role !== 'admin') throw new Error('Only the admin of this HiveMind may let a skill run programs');
+      const want = str(a.skill, 'the name of the skill');
+      const row = rows().find((r) => r.name.toLowerCase() === want.toLowerCase());
+      if (!row) throw new Error(`The user has no skill "${want}" here`);
+      const data = skillFileData(row.id);
+      const code = [...data].filter(([p]) => p.startsWith('scripts/')).sort(([x], [y]) => (x < y ? -1 : 1));
+      const programs = code.map(([p]) => p).filter((p) => PROGRAM.test(p));
+      if (!programs.length) throw new Error(`The skill "${row.name}" has no programs: follow its text with your other tools`);
+
+      // The yes belongs to exactly these programs: changed ones are asked again.
+      const print = createHash('sha256');
+      for (const [p, b] of code) print.update(`${p}\0${b.length}\0`).update(b);
+      const hash = print.digest('hex');
+      const key = `skill.run.${row.id}`;
+      const question = `${o.chat.id}:${row.id}:${hash}`;
+      if (getSetting(key) !== hash) {
+        if (asked.has(question) && (o.now ?? '').trim() === YES_RUN) setSetting(key, hash);
+        else {
+          if (o.now === undefined) throw new Error(`The user must first allow the skill "${row.name}" to run its programs, in a chat on the screen`);
+          asked.add(question);
+          return {
+            nothing: true,
+            text: 'Nothing ran yet: the user is asked with buttons whether this skill may run its programs. Stop now; after the yes, give the same command again.',
+            event: { type: 'ask' as const, question: `The skill **${row.name}** wants to run its own programs on the server (${programs.map((p) => basename(p)).join(', ')}).\n\nThey run apart from HiveMind's data and can use the network and ComfyUI. You are asked again when the programs change.`, buttons: [YES_RUN, 'No'] },
+          };
+        }
+      }
+
+      sweep();
+      const slug = nameFrom(str(a.job, 'job: a short name of what is made'), 'work').toLowerCase();
+      const home = join(sandboxDir, `skill-${nameFrom(o.chat.id, 'chat')}-${nameFrom(row.name, 'skill').slice(0, 30)}-${slug}`);
+      const [out, src] = [join(home, 'out'), join(home, 'skill')];
+      const user = sandboxUser();
+      if (user) lockDataDir();
+      for (const d of [out, join(home, 'home')]) mkdirSync(d, { recursive: true });
+      rmSync(src, { recursive: true, force: true });
+      for (const [p, b] of data) {
+        const to = resolve(src, p);
+        if (!to.startsWith(resolve(src))) continue;
+        mkdirSync(dirname(to), { recursive: true });
+        writeFileSync(to, b);
+      }
+      let picture = existsSync(join(home, 'picture.txt')) ? readFileSync(join(home, 'picture.txt'), 'utf8') : undefined;
+      const given = a.picture || (!picture && o.chatPictures.length === 1 ? o.chatPictures[0].n : undefined);
+      if (given) {
+        const pic = fileKit(o).picture(String(given).replace(/^picture\s+/i, ''));
+        picture = join(home, `${slug}.${pic.toString('latin1', 1, 4) === 'PNG' ? 'png' : pic[0] === 0xff ? 'jpg' : 'webp'}`);
+        writeFileSync(picture, pic);
+        writeFileSync(join(home, 'picture.txt'), picture);
+      }
+      if (a.text_file) writeFileSync(join(home, 'text.txt'), String(a.text_file));
+      const { program, args } = commandOf(str(a.command, 'the command'), programs, { ...(picture && { picture }), out });
+      const argv = args.map((w) => (w === 'TEXT' ? join(home, 'text.txt') : w));
+      if (user) chownTree(home, user.uid, user.gid);
+
+      const providerId = getChatModelSettings(o.user.id).images.providerId;
+      const provider = providerId ? await resolverFor(o.user)(providerId).catch(() => undefined) : undefined;
+      let lastRoom = 0;
+      const room = () => {
+        if (!provider || Date.now() - lastRoom < 20_000) return;
+        lastRoom = Date.now();
+        return makeRoomForComfy(o.user.id, ROOM, 'background', { comfyProviderId: providerId, job: `the skill ${row.name}`, signal })
+          .then(() => (talkActive() ? undefined : gpuFreerFor(o.user)(provider.hostKey, providerId)))
+          .catch(() => {});
+      };
+      await room();
+      const blender = blenderBin();
+      const python = PYTHON();
+      const before = new Map(files(out, () => false).map((f) => [f, statSync(join(out, f)).mtimeMs]));
+      const said: string[] = [];
+      const threads = String(Math.max(2, Math.min(8, Math.floor(availableParallelism() / 4))));
+      const r = await child(python, ['-B', join(src, program), ...argv], {
+        cwd: out,
+        env: {
+          PATH: process.env.PATH, HOME: join(home, 'home'), TMPDIR: join(home, 'home'), PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1', OMP_NUM_THREADS: threads, OPENBLAS_NUM_THREADS: threads,
+          ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }),
+          ...(provider && { COMFY: baseUrlOf(providerId!) }),
+          ...(blender && { BLENDER: blender }),
+        },
+        signal,
+        ms: RUN_MS,
+        ...(user && { user }),
+        line: (l) => {
+          const line = l.trim().replaceAll(`${out}/`, '').replaceAll(out, 'OUT').slice(0, 300);
+          if (!line) return;
+          said.push(line);
+          if (said.length > 60) said.shift();
+          o.onEvent?.({ type: 'status', text: line.slice(0, 120) });
+          // The program waits for the card, never pushes anything off: HiveMind knows what may go.
+          if (/room on the card/i.test(line)) void room();
+        },
+      }).finally(() => (provider ? freeComfy(providerId!).catch(() => {}) : undefined));
+      if (signal.aborted) throw Object.assign(new Error('Stopped'), { name: 'AbortError' });
+
+      // What the user gets: everything new outside the work folder, and the pictures the program says to look at.
+      const look = said.flatMap((l) => (/look at/i.test(l) ? wordsOf(l).filter((w) => PICTURE.test(w)) : [])).map((w) => w.replace(/^OUT\//, ''));
+      const fresh = files(out, () => false).filter((f) => before.get(f) !== statSync(join(out, f)).mtimeMs && (!f.startsWith('work/') || look.includes(f)));
+      const kit = fileKit(o);
+      const shots: string[] = [];
+      const made = fresh.map((f) => {
+        const s = kit.save(basename(f), readFileSync(join(out, f)));
+        if (PICTURE.test(f)) shots.push(s.rel);
+        return s.said;
+      });
+      const why = r.code ? r.err.trim().split('\n').slice(-3).join(' ').slice(-500) || `it stopped with code ${r.code}` : '';
+      return {
+        ...(r.code !== 0 && { failed: true }),
+        text: [
+          r.late ? 'It did not finish in four hours. Run the same command again: it goes on where it was.' : why ? `The program stopped: ${why}\nSay this to the user. Running the same command again goes on where it was.` : 'This step is ready.',
+          said.length ? `It said:\n${said.slice(-25).join('\n')}` : '',
+          made.length ? `${made.join('\n')}\nGive the user the links.` : '',
+          shots.length ? 'Look at every picture yourself with look_at before the next step, and say honestly what is not right.' : '',
+        ].filter(Boolean).join('\n\n'),
+        ...(shots.length && { shots: shots.slice(0, 8) }),
+      };
+    },
+  );
+  // Attached to this chat: offered at once.
+  const names = new Set((o.attached ?? []).map((n) => n.toLowerCase()));
+  if (names.size && rows().some((r) => names.has(r.name.toLowerCase()) && hasPrograms(skillFileData(r.id).keys()))) tool.later = false;
+  return [tool];
+}

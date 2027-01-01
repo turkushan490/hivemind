@@ -1,0 +1,73 @@
+// R340: a skill that brings its own Python programs works in a chat.
+import { spawnSync } from 'node:child_process';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { testApp } from './helpers.js';
+
+const py = ['python3', 'python'].find((b) => spawnSync(b, ['-c', 'print(1)']).stdout?.toString().trim() === '1');
+let m: typeof import('../src/agent/skillRun.js');
+let skills: typeof import('../src/services/skills.js');
+let user: { id: string; username: string; role: string };
+let chat: never;
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+const MAKE = `import os, sys, time
+step, pic, out = sys.argv[1:4]
+os.makedirs(out + '/work', exist_ok=True)
+if step == 'bad':
+    raise SystemExit('no good picture')
+open(out + '/work/inside.txt', 'w').write('x')
+open(out + '/work/sheet.png', 'wb').write(open(pic, 'rb').read())
+open(out + '/' + sys.argv[5] + '.obj', 'w').write(open(sys.argv[7]).read() if len(sys.argv) > 7 else 'v 0 0 0')
+print('look at', out + '/work/sheet.png')
+`;
+const files = (make = MAKE) => [
+  { path: 'SKILL.md', data: Buffer.from('---\nname: to-3d\ndescription: picture to 3d\n---\nRun python scripts/make.py STEP PICTURE OUT --name NAME') },
+  { path: 'scripts/make.py', data: Buffer.from(make) },
+];
+let id = '';
+beforeAll(async () => {
+  if (py) process.env.PYTHON_BIN = py;
+  await testApp('skillrun', [['a1', 'admin']]);
+  [m, skills] = await Promise.all([import('../src/agent/skillRun.js'), import('../src/services/skills.js')]);
+  const [store, folder] = await Promise.all([import('../src/services/chatStore.js'), import('../src/services/chatFolder.js')]);
+  user = { id: 'a1', username: 'a1', role: 'admin' };
+  chat = store.createChat('a1', { title: 'R340', lock: 'locked' }) as never;
+  folder.saveInChatFolder('a1', chat, 'robot.png', PNG, { sub: 'made' });
+  id = skills.saveSkill(user as never, files()).skill.id;
+}, 60_000);
+const go = (a: Record<string, unknown>, now?: string, role = 'admin') =>
+  m.skillRunTool({ user: { ...user, role } as never, chat, chatPictures: [], ...(now !== undefined && { now }) })[0].run({ skill: 'to-3d', job: 'Robot', ...a }, new AbortController().signal);
+
+describe('the command', () => {
+  it('fills in the places and never needs a shell', () => {
+    const at = { picture: '/p/x.png', out: '/o' };
+    expect(m.commandOf('python scripts/make.py sides PICTURE OUT --text "a \\"red\\" robot; rm -rf /"', ['scripts/make.py', 'scripts/mesh.py'], at)).toEqual({ program: 'scripts/make.py', args: ['sides', '/p/x.png', '/o', '--text', 'a "red" robot; rm -rf /'] });
+    expect(() => m.commandOf('../../etc/x.py', ['scripts/make.py', 'scripts/mesh.py'], at)).toThrow(/Start the command/);
+    expect(() => m.commandOf('make.py sides PICTURE OUT', ['scripts/make.py'], { out: '/o' })).toThrow(/Give picture/);
+  });
+});
+
+describe.skipIf(!py)('a skill with programs', () => {
+  it('runs only after the yes of the user, asked again when a program changed', async () => {
+    await expect(go({ command: 'make.py a PICTURE OUT' }, 'x', 'user')).rejects.toThrow(/admin/);
+    await expect(go({ command: 'make.py a PICTURE OUT' })).rejects.toThrow(/allow/);
+    const first = await go({ command: 'scripts/make.py sides PICTURE OUT --name robot', picture: 'robot.png' }, 'make it');
+    expect(first.event).toMatchObject({ type: 'ask', buttons: [m.YES_RUN, 'No'] });
+    const r = await go({ command: 'scripts/make.py sides PICTURE OUT --name robot', picture: 'robot.png' }, m.YES_RUN);
+    expect(r.failed).toBeUndefined();
+    expect(r.text).toContain('robot.obj');
+    expect(r.text).not.toContain('inside.txt');
+    expect(r.shots).toHaveLength(1);
+    // The next step: the picture is still there, and a text file can be given.
+    expect((await go({ command: 'scripts/make.py paint PICTURE OUT --name two --look TEXT', text_file: 'red horns' }, 'go on')).text).toContain('two.obj');
+    const bad = await go({ command: 'scripts/make.py bad PICTURE OUT' }, 'go on');
+    expect(bad.failed).toBe(true);
+    expect(bad.text).toContain('no good picture');
+    skills.saveSkill(user as never, files(`${MAKE}\n# changed`), { replaceId: id });
+    expect((await go({ command: 'scripts/make.py sides PICTURE OUT --name robot' }, 'go on')).event).toMatchObject({ type: 'ask' });
+  });
+  it('its text names the tool, not pages of Python', () => {
+    const text = skills.skillsForRun(user as never).load('to-3d')!;
+    expect(text).toContain('run_skill');
+    expect(text).not.toContain('import os, sys');
+  });
+});

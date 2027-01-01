@@ -51,6 +51,7 @@ export async function routerStatus(base: string, maxAgeMs = 5000): Promise<Route
             ...(r.uuid && { uuid: r.uuid }),
             ...(r.free_mb >= 0 && { freeBytes: r.free_mb * 1024 * 1024 }),
             busy: r.inflight > 0,
+            calls: r.inflight,
             models: (r.models ?? []).map((m) => ({ model: m.name, sizeBytes: m.size, vramBytes: m.size_vram })),
           })),
           moves: (d.moves ?? []).slice(-8).reverse().map((m) => ({ at: m.at, model: m.model, from: m.from, to: m.to, ok: m.ok, ...(m.why && { why: m.why }) })),

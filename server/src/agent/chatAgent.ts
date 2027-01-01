@@ -7138,7 +7138,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // tools go the standard way: with results as plain text a 9B model kept changing index.html, or answered about something else.
         if (ranOk.get('test_site')) rawTools.add(stepModel);
         // R289: the size of the phone became the size the stand had to have. Whose size it is, is asked before anything is built.
-        if (t3d && !askedRoles3d && !signal.aborted && !marks && !filesOnly3d && !asksOnly(workText) && (asks3d(workText) || newObject3d(workText) || !!card3d?.fits?.length || measures3d.some((m) => !m.relative))) {
+        // R349: not with a picture for a skill that makes the model itself: nobody uses the answer then.
+        if (t3d && !askedRoles3d && !(input.message.images?.length && ctx.skills.some((s) => s.text.includes('the tool run_skill'))) && !signal.aborted && !marks && !filesOnly3d && !asksOnly(workText) && (asks3d(workText) || newObject3d(workText) || !!card3d?.fits?.length || measures3d.some((m) => !m.relative))) {
           askedRoles3d = true;
           const mine = stepModel;
           yield { type: 'status', text: 'Reading what has to be made, and what has to fit in it…' };

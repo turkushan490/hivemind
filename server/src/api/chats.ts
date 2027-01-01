@@ -15,10 +15,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { agentHistory, backgroundJobsEndedAt, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, stopChatWork, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
 import { HISTORY_FLOOR, historyRoom, keepWhole, summaryMs, summedNote, worthSumming } from '../agent/longChat.js';
 import { RESTART_STOP, asksUser, turnUnfinished } from '@hivemind/shared';
-import { defaultChatDeps } from '../agent/chatAgentDeps.js';
+import { cardsNow, defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { withSwitches } from '../agent/toolSwitch.js';
 import { logError } from '../errors.js';
 import { startLiveCall } from '../services/activity.js';
+import { SAYS_NOTHING, trackCalls, waitLine } from '../services/cardWait.js';
 import { buildChatExport, safeName } from '../services/chatExport.js';
 import { mirrorChat, unmirrorChat } from '../services/chatMirror.js';
 import { createZip } from '../services/zip.js';
@@ -328,6 +329,27 @@ export async function streamTurn(
   const hiddenTurn = chat.lock === 'unlocked';
   live.set({ token: hiddenTurn ? 'Chat 🔓 (unlocked)' : `${opts.onCutOff ? 'Shared chat' : 'Chat'}: ${chat.title}`.slice(0, 60), state: 'reading the prompt' });
 
+  // R349: a silent model call says why, in place of "No sign of life".
+  const calls = trackCalls(withSwitches(defaultChatDeps(), user.id));
+  let waitText: string | undefined;
+  let asking = false;
+  const waitBeat = setInterval(async () => {
+    const c = calls.waiting(10_000);
+    if (!c || asking) return void (c || (waitText = undefined));
+    asking = true;
+    const cards = await cardsNow(user.id, c.model).catch(() => []);
+    asking = false;
+    if (controller.signal.aborted || calls.waiting(10_000) !== c) return;
+    waitText = waitLine(c.model, Date.now() - c.at, cards, c.held);
+    const ev: ChatEvent = { type: 'status', text: waitText };
+    for (const idle of stamp(ev)) {
+      events.push(idle);
+      send(idle);
+    }
+    events.push(ev);
+    if (waitText.startsWith('Waiting')) live.set({ state: 'waiting for the GPU', text: waitText });
+    send(ev);
+  }, 10_000);
   const events: ChatEvent[] = [];
   const storedLive = new LiveJoin(events, LIVE_KEEP_STORED);
   const newArtifacts: ChatArtifact[] = [];
@@ -367,8 +389,9 @@ export async function streamTurn(
     }
     for await (const ev of chatAgentTurn(
       { ownerId: user.id, chat, history, message: userMsg, ...(userMsg.meta?.saidAloud && { spoken: true }), attachments: chat.attachments, signal: controller.signal, ...(opts.continueFrom && { continueFrom: opts.continueFrom }), onLate: (late) => lateSink(late), onSummary: (s) => void (summed ??= s) },
-      withSwitches(defaultChatDeps(), user.id),
+      calls.deps,
     )) {
+      if (ev.type === 'status' && waitText && SAYS_NOTHING.test(ev.text) && calls.waiting(10_000)) ev.text = waitText;
       // Every step gets its time (and a silent wait after a result its own "idle" line), stored with the events.
       for (const idle of stamp(ev)) {
         events.push(idle);
@@ -400,6 +423,7 @@ export async function streamTurn(
     send({ type: 'error', message: (e as Error).message });
   } finally {
     clearInterval(ping);
+    clearInterval(waitBeat);
     live.finish();
     if (running.get(chat.id) === controller) {
       running.delete(chat.id);

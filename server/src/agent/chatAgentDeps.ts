@@ -35,6 +35,8 @@ import { holdHost, holdHostShared, hostBusy, hostHolder, hostHolding, hostWaitin
 import { currentGpuClass, gpuPriority, makeRoom, ollamaCard } from '../services/gpuPriority.js';
 import { isDeskModel } from '../providers/ollama.js';
 import { splitModelId } from '../services/v1Models.js';
+import type { CardNow } from '../services/cardWait.js';
+import { callsInFlight } from '../services/gpuWatcher.js';
 import { gpuLabel, modelKey, routerStatus } from '../services/routerStatus.js';
 import { gpuCards, gpuGoneWhy, noteGpuGone, smiText, turnNotice, type GpuTurnNotice } from '../services/gpuHealth.js';
 import type { ModelPlace } from '@hivemind/shared';
@@ -204,6 +206,24 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
   } finally {
     release();
   }
+}
+
+/** R349: what each card does now, for a chat that waits for this model; [] = no cards known (one plain Ollama, the cloud). */
+export async function cardsNow(ownerId: string, modelId: string): Promise<CardNow[]> {
+  const split = splitModelId(modelId);
+  if (!split) return [];
+  const user = need(ownerId);
+  const provider = await resolverFor(user)(split.providerId);
+  if (!provider.local || !provider.baseUrl) return [];
+  const base = provider.baseUrl;
+  const images = getChatModelSettings(ownerId).images.providerId;
+  const [rs, comfyName, line] = await Promise.all([routerStatus(base, 2000).catch(() => null), comfyGpuName(user), images ? comfyQueue(images).catch(() => undefined) : undefined]);
+  return (rs?.routes ?? []).filter((r) => !r.cpu).map((r): CardNow => {
+    const name = gpuLabel(r.name);
+    const mine = r.models.some((m) => modelKey(m.model) === modelKey(split.model));
+    const answering = r.models.map((m) => m.model).filter((m) => modelKey(m) !== modelKey(split.model) && (callsInFlight(base, m) > 0 || (r.calls ?? 0) > 1));
+    return { name, ...(line && comfyName?.includes(name) && { comfy: line }), ...(answering.length && { answering }), ...(mine && { ours: { before: answering.length ? 0 : Math.max(0, (r.calls ?? 1) - 1) } }) };
+  });
 }
 
 /** R272: what holds the GPU, in words: pictures only when ComfyUI has the turn, else the model or job that has it. */

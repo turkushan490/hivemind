@@ -1559,7 +1559,7 @@ export interface UsageReport {
   eurPerUsd: number;
   /** Every day of the period, without HiveMind's own work. */
   byDay: (UsageCount & { day: string; cost: number })[];
-  groups: { key: string; kind: 'chat' | 'hivebot' | 'api' | 'workflow' | 'own'; label: string; apiKey?: string; items: UsageItem[] }[];
+  groups: { key: string; kind: 'chat' | 'hivebot' | 'api' | 'workflow' | 'own'; label: string; apiKey?: string; items: UsageItem[]; /** Only the days it was used. */ byDay: UsageReport['byDay'] }[];
 }
 
 export * from './chat.js';

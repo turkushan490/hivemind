@@ -242,7 +242,18 @@ export async function callApiModel(
   reply.raw.on('close', () => {
     if (!finished) stop.abort();
   });
-  const timer = setTimeout(() => stop.abort(), seconds * 1000);
+  // R337: the clock runs only while nothing comes in (it ran from the start, and cut off long code that was still being
+  // written). Waiting for another call on the GPU does not count. shortcut: a model that never ends stops after two hours.
+  let timer: NodeJS.Timeout | undefined;
+  const ceiling = setTimeout(() => stop.abort(), Math.max(2 * 3600, seconds) * 1000);
+  const alive = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => stop.abort(), seconds * 1000);
+  };
+  const clocksOff = () => {
+    clearTimeout(timer);
+    clearTimeout(ceiling);
+  };
 
   let send: ((data: unknown) => void) | undefined;
   let ping: NodeJS.Timeout | undefined;
@@ -295,7 +306,9 @@ export async function callApiModel(
     note = ': working';
     now.set({ state: 'reading the prompt' });
     const t0 = Date.now();
+    alive();
     for await (const c of p.adapter.stream(chatReq, stop.signal)) {
+      alive();
       if (c.type === 'loading') {
         note = ': loading model';
         now.set({ state: 'loading the model' });
@@ -372,9 +385,9 @@ export async function callApiModel(
   } catch (err) {
     finished = true;
     now.finish();
-    clearTimeout(timer);
+    clocksOff();
     if (ping) clearInterval(ping);
-    const why = stop.signal.aborted && !reply.raw.destroyed ? `${model} was stopped after ${seconds} seconds` : (err as Error).message;
+    const why = stop.signal.aborted && !reply.raw.destroyed ? `${model} was stopped: nothing came in for ${seconds} seconds` : (err as Error).message;
     logError({ source: 'run', message: `/v1 ${id}: ${why}`, userId: user.id });
     if (reply.raw.destroyed) externEnd('stopped');
     else externEnd('failed', why);
@@ -388,7 +401,7 @@ export async function callApiModel(
   }
   finished = true;
   now.finish();
-  clearTimeout(timer);
+  clocksOff();
   if (ping) clearInterval(ping);
   const toolCalls = calls.filter(Boolean);
   const finish = toolCalls.length ? 'tool_calls' : stopped === 'length' ? 'length' : 'stop';

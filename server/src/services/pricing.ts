@@ -40,6 +40,8 @@ export const PRICES: Record<string, { input: number; output: number }> = {
   'claude-3-5-haiku': { input: 0.8, output: 4 },
   'claude-3-opus': { input: 15, output: 75 },
   'claude-3-haiku': { input: 0.25, output: 1.25 },
+  // The model used most here, rented online (openrouter.ai, 2027-01-01)
+  'qwen3.6-35b-a3b': { input: 0.12, output: 0.9 },
   // TypeSafe Jev (decision model): input tokens only, output is free
   jev: { input: 0.042, output: 0 },
 };
@@ -50,6 +52,7 @@ export const COMPARE = [
   { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6' },
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
   { id: 'claude-fable-5-2', label: 'Claude Fable 5.2' },
+  { id: 'qwen3.6-35b-a3b', label: 'Qwen3.6 35B rented online' },
 ].map((c) => ({ ...c, ...PRICES[c.id] }));
 /** shortcut: the ECB rate of 2026-12-31, good enough for an estimate; update it with the prices. */
 export const EUR_PER_USD = 0.945;

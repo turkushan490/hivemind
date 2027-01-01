@@ -33,16 +33,30 @@ export const usageRef = (ref: string) => {
   if (u) u.ref = ref;
 };
 
-/** Counts every finished call of this adapter. shortcut: a call stopped halfway reports no tokens, count the text when that matters. */
+/** Counts every call of this adapter. R337: one stopped halfway reports no tokens, so its text is counted (4 characters a token). */
 export function counted(adapter: ProviderAdapter, providerId: string, costOf: (model: string, input: number, output: number) => number | undefined): ProviderAdapter {
   const stream = adapter.stream.bind(adapter);
   adapter.stream = (req, signal) => {
     const u = als.getStore();
     const use = currentUse();
     return (async function* () {
-      for await (const c of stream(req, signal)) {
-        if (c.type === 'done' && (c.inputTokens || c.outputTokens)) note(u, use, providerId, req.model, c, costOf(req.model, c.inputTokens ?? 0, c.outputTokens ?? 0));
-        yield c;
+      let wrote = 0;
+      let ended = false;
+      try {
+        for await (const c of stream(req, signal)) {
+          if (c.type === 'token' || c.type === 'thinking') wrote += c.text.length;
+          else if (c.type === 'tool_call') wrote += c.arguments?.length ?? 0;
+          else if (c.type === 'done') {
+            ended = true;
+            if (c.inputTokens || c.outputTokens) note(u, use, providerId, req.model, c, costOf(req.model, c.inputTokens ?? 0, c.outputTokens ?? 0));
+          }
+          yield c;
+        }
+      } finally {
+        if (!ended && wrote) {
+          const c = { inputTokens: Math.ceil(req.messages.reduce((n, m) => n + m.content.length, 0) / 4), outputTokens: Math.ceil(wrote / 4) };
+          note(u, use, providerId, req.model, c, costOf(req.model, c.inputTokens, c.outputTokens));
+        }
       }
     })();
   };
@@ -92,6 +106,7 @@ const TITLE = {
 };
 const KIND = { chat: 'Chats', hivebot: 'HiveBot', api: 'Other programs', workflow: 'Workflows', own: "HiveMind's own work" };
 const ITEMS = 100;
+const keyOf = (r: Pick<Row, 'kind' | 'name' | 'token'>) => (r.kind === 'api' ? `api:${r.name ?? ''}:${r.token ?? ''}` : r.kind);
 
 /** Everything used in the last `days` days (1 = since midnight), per chat / program / workflow. */
 export function usageReport(user: User, days: number, everyone: boolean): UsageReport {
@@ -113,6 +128,10 @@ export function usageReport(user: User, days: number, everyone: boolean): UsageR
         .all(...args) as unknown as UsageReport['byDay']
     ).map((d) => [d.day, d]),
   );
+  const perDay = db
+    .prepare(`SELECT kind, name, token_id AS token, date(at / 1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS calls, SUM(input) AS input, SUM(output) AS output, COALESCE(SUM(cost), 0) AS cost
+      FROM usage_log WHERE at >= ? AND ${who} GROUP BY kind, name, token_id, day`)
+    .all(...args) as unknown as (Pick<Row, 'kind' | 'name' | 'token'> & UsageReport['byDay'][number])[];
   const open = isUnlocked(user);
   // A program with a key sees the numbers, never the names of chats.
   const names = !user.tokenId && !user.scope;
@@ -129,9 +148,9 @@ export function usageReport(user: User, days: number, everyone: boolean): UsageR
     const link = r.kind === 'chat' ? `/?tab=chat&chat=${r.ref}` : undefined;
     return { key: r.ref!, label: t.title || 'New chat', ...(link && { link }) };
   };
-  const groups = new Map<string, Omit<UsageReport['groups'][number], 'items'> & { items: Map<string, UsageItem> }>();
+  const groups = new Map<string, Omit<UsageReport['groups'][number], 'items' | 'byDay'> & { items: Map<string, UsageItem> }>();
   for (const r of rows) {
-    const key = r.kind === 'api' ? `api:${r.name ?? ''}:${r.token ?? ''}` : r.kind;
+    const key = keyOf(r);
     const token = r.kind === 'api' && r.token ? (db.prepare('SELECT name FROM api_tokens WHERE id = ?').get(r.token) as { name: string } | undefined)?.name : undefined;
     const g = groups.get(key) ?? { key, kind: r.kind, label: (r.kind === 'api' && r.name) || KIND[r.kind], ...(token && { apiKey: token }), items: new Map<string, UsageItem>() };
     groups.set(key, g);
@@ -171,7 +190,8 @@ export function usageReport(user: User, days: number, everyone: boolean): UsageR
       const more: UsageItem | undefined = rest.length
         ? rest.reduce((a, b) => ({ ...a, calls: a.calls + b.calls, input: a.input + b.input, output: a.output + b.output, cost: a.cost + b.cost, last: Math.max(a.last, b.last) }), { key: 'more', label: `${rest.length} smaller ones`, calls: 0, input: 0, output: 0, cost: 0, last: 0, models: [] } as UsageItem)
         : undefined;
-      return { ...g, items: [...items.slice(0, ITEMS), ...(more ? [more] : [])] };
+      const byDay = perDay.filter((d) => keyOf(d) === g.key).map(({ day, calls, input, output, cost }) => ({ day, calls, input, output, cost }));
+      return { ...g, byDay, items: [...items.slice(0, ITEMS), ...(more ? [more] : [])] };
     }),
   };
 }

@@ -47,6 +47,15 @@ it('counts per chat, program and own work, and says no hidden or foreign names',
   expect(JSON.stringify(log.usageReport(user('u1', 'admin', { tokenId: 't1' }), 1, false))).not.toContain('Boat plan');
 });
 
+it('R337: an answer that was stopped halfway counts too, and every group has its days', async () => {
+  const cut = log.counted({ listModels: async () => [], stream: async function* () { yield { type: 'token', text: 'x'.repeat(400) } as const; throw new Error('stopped'); } } as never, 'p', () => 0);
+  const run = async () => { for await (const _ of cut.stream({ model: 'm1', messages: [{ role: 'user', content: 'y'.repeat(40) }] }, new AbortController().signal)); };
+  await log.usageAs({ kind: 'api', ownerId: 'u2', name: 'Game' }, () => run().catch(() => {}));
+  const g = group(log.usageReport(user('u2', 'user'), 1, false), 'api:Game:')!;
+  expect(g.items[0]).toMatchObject({ calls: 1, input: 10, output: 100 });
+  expect(g.byDay).toMatchObject([{ calls: 1, input: 10, output: 100 }]);
+});
+
 it('the route answers, and asks for a login', async () => {
   expect((await app.inject({ url: '/api/stats/usage?days=1' })).statusCode).toBe(401);
   const r = await app.inject({ url: '/api/stats/usage?days=1', headers: bearer('u1') });

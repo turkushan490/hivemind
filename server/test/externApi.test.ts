@@ -61,6 +61,32 @@ describe('/v1 calls kept as chats', () => {
     }
   });
 
+  it('R337: a long answer is not cut off while it is being written, a silent one is', async () => {
+    const { setSetting } = await import('../src/db/index.js');
+    const slow = (n: number, ms: number) =>
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'm', context_length: 32000 }] });
+        const body = new ReadableStream({
+          async start(c) {
+            init?.signal?.addEventListener('abort', () => { try { c.error(new Error('aborted')); } catch { /* closed */ } });
+            try {
+              for (let i = 0; i < n; i++) { await new Promise((r) => setTimeout(r, ms)); c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(token(i))}\n\n`)); }
+              c.enqueue(new TextEncoder().encode('data: [DONE]\n\n')); c.close();
+            } catch { /* stopped */ }
+          },
+        });
+        return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+      }));
+    setSetting('run.limits', JSON.stringify({ maxSeconds: 1 }));
+    slow(8, 250); // two seconds in all, never one without a word
+    const long = await ask('long code');
+    expect(long.statusCode).toBe(200);
+    expect(long.json().choices[0].message.content).toContain('part 7');
+    slow(1, 3000);
+    expect((await ask('silent')).body).toContain('nothing came in for 1 seconds');
+    setSetting('run.limits', '{}');
+  });
+
   it('keeps a failed call with why', async () => {
     cloud([], { fail: true });
     expect((await ask('fails')).statusCode).toBe(502);

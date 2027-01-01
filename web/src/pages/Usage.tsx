@@ -13,7 +13,16 @@ export const euro = (v: number) => `${v < 0 ? '-' : ''}€${Math.abs(v) < 100 ? 
 const add = (list: (Tokens & { calls: number; cost?: number })[]) => list.reduce<{ input: number; output: number; calls: number; cost: number }>((a, b) => ({ input: a.input + b.input, output: a.output + b.output, calls: a.calls + b.calls, cost: a.cost + (b.cost ?? 0) }), { input: 0, output: 0, calls: 0, cost: 0 });
 const ICON = { chat: '💬', hivebot: '🤖', api: '🔌', workflow: '🧩', own: '🌙' };
 
-export function Usage({ u }: { u: UsageReport }) {
+/** The programs behind the filter buttons: one button per name, whatever keys a program used. */
+export const sources = (groups: UsageReport['groups']) => [...new Map(groups.filter((g) => g.kind !== 'own').map((g) => [`${g.kind}:${g.label}`, { id: `${g.kind}:${g.label}`, kind: g.kind, label: g.label }])).values()];
+
+export function Usage({ u: whole }: { u: UsageReport }) {
+  const [picked, setPicked] = useStored<string>('stats.source', '');
+  const from = sources(whole.groups);
+  // A program that was not used in this period has no button: then everything shows.
+  const only = from.some((s) => s.id === picked) ? picked : '';
+  const shown = only ? whole.groups.filter((g) => `${g.kind}:${g.label}` === only) : whole.groups;
+  const u: UsageReport = only ? { ...whole, groups: shown, byDay: whole.byDay.map((d) => ({ day: d.day, ...add(shown.flatMap((g) => g.byDay).filter((x) => x.day === d.day)) })) } : whole;
   const [id, setId] = useStored('stats.compare', u.compare[0].id);
   const [open, setOpen] = useState('');
   const price = u.compare.find((c) => c.id === id) ?? u.compare[0];
@@ -27,6 +36,16 @@ export function Usage({ u }: { u: UsageReport }) {
   const max = Math.max(...groups.map((g) => g.sum.input + g.sum.output), 1);
   return (
     <>
+      {from.length > 1 && (
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Show only">
+          {[{ id: '', kind: undefined, label: 'Everything' }, ...from].map((s) => (
+            <button key={s.id} className={`min-h-9 rounded-md border px-3 text-sm ${only === s.id ? 'border-indigo-400 bg-indigo-500/20 text-white' : 'border-[#30363d] text-slate-400 hover:text-white'}`} aria-pressed={only === s.id} onClick={() => setPicked(s.id)}>
+              {s.kind && `${ICON[s.kind]} `}
+              {s.label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Tile label={`Saved ${when}`} value={<span className="text-emerald-300"><CountUp value={worth - paid} format={euro} /></span>} note={`compared with ${price.label}`} />
         <Tile label="Really paid" value={<CountUp value={paid} format={euro} />} note="for paid models, without electricity" />
@@ -44,6 +63,19 @@ export function Usage({ u }: { u: UsageReport }) {
         </select>
         <span className="text-xs text-slate-500">An estimate at list price: with the discount for repeated text it would be less.</span>
       </label>
+
+      <section className="card space-y-2">
+        <h3 className="font-semibold">The same work with another model</h3>
+        <div className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2 lg:grid-cols-3">
+          {u.compare.map((c) => (
+            <div key={c.id} className="flex justify-between gap-2">
+              <span className="truncate text-slate-400" title={c.label}>{c.label}</span>
+              <span className="tabular-nums text-slate-200">{euro(eur(wouldCost(all, c)))}</span>
+            </div>
+          ))}
+        </div>
+        <p className="text-xs text-slate-500">Only tokens count here: pictures, voice and 3D are not in it.</p>
+      </section>
 
       <section className="card space-y-2">
         <h3 className="font-semibold">Who used the most</h3>

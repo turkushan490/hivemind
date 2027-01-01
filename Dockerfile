@@ -184,7 +184,7 @@ COPY --from=obscura /opt/obscura /opt/obscura
 # Blender: 3D models in the chat. The check starts it once, so a missing system library fails the build, not a chat.
 COPY --from=blender /opt/blender /opt/blender
 RUN /opt/obscura/obscura --version || echo 'obscura: does not start in this image (the chat browser uses Chromium)'
-RUN /opt/blender/blender --background --version | head -n 1
+RUN /opt/blender/blender --background --version | sed -n 1p
 # HiveMind's own code last: a code change only rebuilds these small layers, never the heavy installs above.
 COPY --from=build /app/server/dist ./server/dist
 # Scripts of the built-in trainer (copied into the Lab folder at start, run with the image's Python).

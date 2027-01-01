@@ -3,7 +3,7 @@ import { ollamaAdapter } from '../src/providers/ollama.js';
 import { openaiAdapter } from '../src/providers/openai.js';
 import { parsePlan, parseVerdict as pictureVerdict, heuristicPlan } from '../src/agent/chatAgent.js';
 import { once } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { sumIgnored, sumLeftOut } from '../src/agent/factCheck.js';
 import { countForced, endless, forceCallSchema, forceCounts, readForcedCall, requiredToolStream, schemaToolStream } from '../src/agent/forceCall.js';

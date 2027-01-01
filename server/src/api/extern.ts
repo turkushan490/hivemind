@@ -40,13 +40,13 @@ export function asChatMessages(rows: ExternRow[]): { role: 'user' | 'assistant';
   return out;
 }
 
-/** R320: what outside programs asked through /v1, for the External tab. Nothing here is cleaned up by itself. */
+/** R320: what outside programs asked through /v1, for the External tab. After a day a chat goes to the archive and the memory (externMemory.ts); nothing is deleted by itself. */
 export function externRoutes(app: FastifyInstance) {
   stopLeftExtern();
 
   app.get('/api/extern', { preHandler: requireLogin }, async (req) => {
-    const q = (req.query as { q?: unknown }).q;
-    return { chats: listExtern(req.user!.id, typeof q === 'string' ? q.slice(0, 200) : undefined) };
+    const { q, archived } = req.query as { q?: unknown; archived?: string };
+    return { chats: listExtern(req.user!.id, typeof q === 'string' ? q.slice(0, 200) : undefined, archived === '1') };
   });
 
   app.get('/api/extern/:id', { preHandler: requireLogin }, async (req, reply) => {

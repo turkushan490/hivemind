@@ -196,6 +196,29 @@ describe('chat store + API', () => {
     expect(closeInterruptedTurns(undefined, (id) => id === c.id)).toBe(0);
   });
 
+  it('R335: after a restart exactly the answers that were running go on, not a stopped one', async () => {
+    const { appendMessage, listMessages } = await import('../src/services/chatStore.js');
+    const { continueAfterRestart } = await import('../src/api/chats.js');
+    const { setSetting } = await import('../src/db/index.js');
+    const { RESTART_STOP } = await import('@hivemind/shared');
+    const make = async (error: string) => {
+      const c = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
+      appendMessage('a', c.id, { role: 'user', text: 'build the game' });
+      appendMessage('a', c.id, { role: 'assistant', text: 'Half', meta: { error } });
+      return c.id;
+    };
+    const cut = await make(RESTART_STOP);
+    const byHand = await make('Stopped.');
+    const again = await make(RESTART_STOP);
+    const old = await make(RESTART_STOP);
+    setSetting('chats.running', JSON.stringify({ [cut]: { ownerId: 'a', tries: 0 }, [byHand]: { ownerId: 'a', tries: 0 }, [again]: { ownerId: 'a', tries: 2 } }));
+    expect(await continueAfterRestart()).toBe(1);
+    await vi.waitFor(() => expect(listMessages('a', cut).length).toBeGreaterThan(3), { timeout: 5000 });
+    expect(listMessages('a', cut)[2].text).toContain('▶ Continue');
+    for (const id of [byHand, again, old]) expect(listMessages('a', id)).toHaveLength(2);
+    expect(await continueAfterRestart()).toBe(0);
+  });
+
   it('cascades messages when a chat is deleted', async () => {
     const c = (await api('a', 'POST', '/api/chats', { preset: 'chat' })).json() as Chat;
     const { appendMessage } = await import('../src/services/chatStore.js');

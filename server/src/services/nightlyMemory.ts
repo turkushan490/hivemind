@@ -9,6 +9,7 @@ import type { Chat } from '@hivemind/shared';
 import { getSetting, setSetting, db } from '../db/index.js';
 import { archivedParts, listArchived, plainSummary } from './chatArchive.js';
 import { addCaught } from './chatMemory.js';
+import { externArchives } from './externMemory.js';
 import { listChats, listMessages } from './chatStore.js';
 import { chatCandidates, type ExtractDeps } from './memoryExtract.js';
 import { nightGpuBusy, nightGpuUser } from './nightGpu.js';
@@ -101,7 +102,9 @@ export async function runNightly(userId: string, deps: NightlyDeps, by: 'night' 
   const entry: NightlyLogEntry = { at: startedAt, by, chats: 0, facts: 0 };
   try {
     const since = ms(nightlySettings(userId).lastRun ?? '');
-    const archived = listArchived(userId, false).filter((a) => a.lock === 'locked' && ms(a.archivedAt) > since);
+    // R335: what programs asked says nothing about the user.
+    const fromPrograms = externArchives(userId);
+    const archived = listArchived(userId, false).filter((a) => a.lock === 'locked' && !fromPrograms.has(a.path) && ms(a.archivedAt) > since);
     // Chat times are stored to the second: a chat changed in the second the last run started is read again (dedup
     // keeps that harmless) rather than missed.
     const live = listChats(userId).filter((c: Chat) => c.lock === 'locked' && ms(c.updatedAt) >= since - 1000);

@@ -37,6 +37,39 @@ describe('names and sessions', () => {
   });
 });
 
+describe('R335: restart, archive and memory', () => {
+  it('goes on with an answer a restart cut off, only for the same question', () => {
+    const one = start('cut', [u('write it')]);
+    x.endExtern(one.answerId, { text: 'line 1\nline 2\nhalf a li', ms: 5, status: 'restarted' });
+    end(one.answerId, 'late'); // the aborted call ends after the save
+    const two = start('cut', [u('write it')]);
+    expect(two.resume).toBe('line 1\nline 2');
+    x.endExtern(two.answerId, { text: 'line 1\nline 2', ms: 5, status: 'stopped' });
+    expect(start('cut', [u('write it')]).resume).toBeUndefined(); // stopped by the caller
+  });
+
+  it('archives after a day, remembers it, and comes back when asked again', async () => {
+    const m = await import('../src/services/externMemory.js');
+    const old = start('arch', [u('Write a Godot inventory script for Bounce Heroes')]);
+    end(old.answerId, 'extends Node\nvar slots = 12 # inventory script');
+    const fresh = start('arch2', [u('something of today')]);
+    end(fresh.answerId, 'ok');
+    db.prepare('UPDATE extern_chats SET updated_at = ? WHERE id = ?').run(Date.now() - 4 * 86400_000, old.chatId);
+    const before = (db.prepare('SELECT COUNT(*) AS n FROM chats').get() as { n: number }).n;
+    expect(await m.externMemoryRun(async () => ({ busy: () => false }))).toBe(1);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM chats').get() as { n: number }).n).toBe(before); // not in the chat list
+    const ids = (archived: boolean) => x.listExtern('o1', undefined, archived).map((c) => c.id);
+    expect(ids(true)).toEqual([old.chatId]);
+    expect(ids(false)).toContain(fresh.chatId);
+    expect(ids(false)).not.toContain(old.chatId);
+    expect(x.getExtern('o1', old.chatId)!.messages).toHaveLength(2); // still whole
+    expect(await m.externRecall('o1', 'change the Godot inventory script')).toContain('slots = 12');
+    expect(await m.externRecall('o2', 'change the Godot inventory script')).toBeUndefined();
+    start('arch', [u('Write a Godot inventory script for Bounce Heroes')]);
+    expect(ids(false)).toContain(old.chatId);
+  });
+});
+
 describe('storing', () => {
   it('adds only what is new, and a repeat only a new answer', () => {
     const one = start('s1', [{ role: 'system', text: 'sys' }, u('q1')]);

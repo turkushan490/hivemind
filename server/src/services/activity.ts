@@ -1,3 +1,5 @@
+import { endExtern } from './externChats.js';
+import { takeKeysOut } from './vault.js';
 import type { ApiCall, LiveApiCall } from '@hivemind/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
@@ -72,6 +74,11 @@ export function startLiveCall(req: FastifyRequest, model: string, tools: number)
 
 export function liveCalls(ownerId?: string): LiveApiCall[] {
   return [...live.values()].filter((c) => ownerId === undefined || c.ownerId === ownerId).map(({ ownerId: _o, externId: _e, full: _f, ...c }) => c);
+}
+
+/** R335: HiveMind stops: what each answer has so far is kept, so the same question goes on from there. */
+export function saveRunningExtern(): void {
+  for (const c of live.values()) if (c.externId !== undefined) endExtern(c.externId, { text: takeKeysOut(c.full, { save: false }).text, ms: Date.now() - c.startedAt, status: 'restarted' });
 }
 
 /** What the answer in this row of an External chat is doing now, with its whole text so far. */

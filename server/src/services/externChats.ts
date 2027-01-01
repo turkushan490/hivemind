@@ -5,11 +5,12 @@ import { db } from '../db/index.js';
 
 export interface ExternTool { name: string; arguments: string }
 export interface ExternMessage { role: 'system' | 'user' | 'assistant' | 'tool'; text: string; tools?: ExternTool[] }
-export interface ExternChat { id: string; title: string; client: string; createdAt: number; updatedAt: number; messages: number; busy: boolean }
+export interface ExternChat { id: string; title: string; client: string; createdAt: number; updatedAt: number; messages: number; busy: boolean; archivedAt?: number }
 export interface ExternRow extends ExternMessage { id: number; model?: string; tokens?: number; tokensPerSec?: number; ms?: number; status: string; at: number }
 
 const MAX_TEXT = 200_000;
 const BUSY_MS = 2 * 3600_000;
+const RESUME_MS = 2 * 3600_000;
 
 // eslint-disable-next-line no-control-regex
 const cleanName = (s: string | undefined) => (s ?? '').replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim().slice(0, 40).trim();
@@ -80,7 +81,7 @@ export function keepsExtern(user: { tokenId?: string; scope?: { robot?: string; 
 }
 
 /** Starts one request: its chat (found or made), the messages not stored yet, and an empty answer that is 'running'. */
-export function startExtern(ownerId: string, o: { client: string; session: string; messages: ExternMessage[]; model: string }): { chatId: string; answerId: number } {
+export function startExtern(ownerId: string, o: { client: string; session: string; messages: ExternMessage[]; model: string }): { chatId: string; answerId: number; resume?: string } {
   const now = Date.now();
   db.exec('BEGIN');
   try {
@@ -90,12 +91,18 @@ export function startExtern(ownerId: string, o: { client: string; session: strin
       chatId = randomBytes(9).toString('base64url');
       db.prepare('INSERT INTO extern_chats (id, owner_id, title, client, session, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(chatId, ownerId, titleOf(o.messages), o.client, o.session, now, now);
     }
-    const stored = db.prepare('SELECT role, text, tools FROM extern_messages WHERE chat_id = ? ORDER BY id').all(chatId) as unknown as StoredRow[];
+    // Asked again after it was archived: back in the list.
+    db.prepare('UPDATE extern_chats SET archived_at = NULL WHERE id = ?').run(chatId);
+    const stored = db.prepare('SELECT role, text, tools, status, at FROM extern_messages WHERE chat_id = ? ORDER BY id').all(chatId) as unknown as (StoredRow & { status: string; at: number })[];
     const add = db.prepare('INSERT INTO extern_messages (chat_id, role, text, tools, model, status, at) VALUES (?, ?, ?, ?, ?, ?, ?)');
-    for (const m of newOnes(stored, o.messages)) add.run(chatId, m.role, cutText(m.text), m.tools?.length ? JSON.stringify(m.tools) : null, null, 'done', now);
+    const fresh = newOnes(stored, o.messages);
+    // R335: the same question again after a restart cut its answer off: go on from the last whole line.
+    const last = stored.at(-1);
+    const cut = !fresh.length && last?.status === 'restarted' && !last.tools && now - last.at < RESUME_MS ? last.text.slice(0, Math.max(0, last.text.lastIndexOf('\n'))) : '';
+    for (const m of fresh) add.run(chatId, m.role, cutText(m.text), m.tools?.length ? JSON.stringify(m.tools) : null, null, 'done', now);
     const answerId = Number(add.run(chatId, 'assistant', '', null, o.model, 'running', now).lastInsertRowid);
     db.exec('COMMIT');
-    return { chatId, answerId };
+    return { chatId, answerId, ...(cut.trim() && { resume: cut }) };
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;
@@ -103,8 +110,8 @@ export function startExtern(ownerId: string, o: { client: string; session: strin
 }
 
 /** Fills in the answer. */
-export function endExtern(answerId: number, o: { text: string; tools?: ExternTool[]; tokens?: number; tokensPerSec?: number; ms: number; status: 'done' | 'stopped' | 'failed' }): void {
-  db.prepare('UPDATE extern_messages SET text = ?, tools = ?, tokens = ?, tokens_per_sec = ?, ms = ?, status = ? WHERE id = ?').run(
+export function endExtern(answerId: number, o: { text: string; tools?: ExternTool[]; tokens?: number; tokensPerSec?: number; ms: number; status: 'done' | 'stopped' | 'failed' | 'restarted' }): void {
+  db.prepare("UPDATE extern_messages SET text = ?, tools = ?, tokens = ?, tokens_per_sec = ?, ms = ?, status = ? WHERE id = ? AND status <> 'restarted'").run(
     cutText(o.text),
     o.tools?.length ? JSON.stringify(o.tools) : null,
     o.tokens ?? null,
@@ -119,17 +126,17 @@ export function endExtern(answerId: number, o: { text: string; tools?: ExternToo
 /** At startup nothing can be running: those answers were cut off by a restart. */
 export const stopLeftExtern = () => Number(db.prepare("UPDATE extern_messages SET status = 'stopped' WHERE status = 'running'").run().changes);
 
-const CHAT = `SELECT c.id, c.title, c.client, c.created_at AS createdAt, c.updated_at AS updatedAt,
+const CHAT = `SELECT c.id, c.title, c.client, c.created_at AS createdAt, c.updated_at AS updatedAt, c.archived_at AS archivedAt,
   (SELECT COUNT(*) FROM extern_messages m WHERE m.chat_id = c.id) AS messages,
   EXISTS (SELECT 1 FROM extern_messages m WHERE m.chat_id = c.id AND m.status = 'running' AND m.at > ?) AS busy
   FROM extern_chats c WHERE c.owner_id = ?`;
 const asChat = (r: unknown): ExternChat => ({ ...(r as ExternChat), busy: !!(r as ExternChat).busy });
 
 /** Newest first, without the ones in the bin; q searches titles and message texts. At most 200. */
-export function listExtern(ownerId: string, q?: string): ExternChat[] {
+export function listExtern(ownerId: string, q?: string, archived = false): ExternChat[] {
   const like = q?.trim() ? `%${q.trim().replace(/[\\%_]/g, '\\$&')}%` : undefined;
   const search = like ? "AND (c.title LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM extern_messages m WHERE m.chat_id = c.id AND m.text LIKE ? ESCAPE '\\'))" : '';
-  return db.prepare(`${CHAT} AND c.deleted_at IS NULL ${search} ORDER BY c.updated_at DESC LIMIT 200`).all(Date.now() - BUSY_MS, ownerId, ...(like ? [like, like] : [])).map(asChat);
+  return db.prepare(`${CHAT} AND c.deleted_at IS NULL AND c.archived_at IS ${archived ? 'NOT NULL' : 'NULL'} ${search} ORDER BY c.updated_at DESC LIMIT 200`).all(Date.now() - BUSY_MS, ownerId, ...(like ? [like, like] : [])).map(asChat);
 }
 
 /** One chat with its messages, or undefined when it is not this owner's. */

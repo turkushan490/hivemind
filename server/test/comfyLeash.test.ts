@@ -72,6 +72,7 @@ describe('ComfyUI on a leash', () => {
     expect(w(r(false, true, 60))).toBe(true); // half on the processor
     expect(w(r(false, false, 100), r(false, true, 100))).toBe(true); // on the second card
     expect(w(r(false, false, 100), r(true, true, 0))).toBe(false); // the small helpers belong on the processor
+    expect(w(r(false, false, 100), { ...r(false, true, 0), models: [] })).toBe(true); // R335: still loading on the second card
     expect(leash.firstCardWanted(null)).toBe(false);
   });
 

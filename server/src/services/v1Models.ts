@@ -1,3 +1,4 @@
+import { externRecall } from './externMemory.js';
 import { usageRef } from './usageLog.js';
 import { apiKeepAlive } from './t3sync.js';
 import type { ModelInfo } from '@hivemind/shared';
@@ -163,7 +164,7 @@ function externSafe<T>(work: () => T): T | undefined {
 }
 
 /** The External tab: this call as a chat (services/externChats.ts); the row its answer goes in, or undefined when it is not kept. */
-function externStart(req: FastifyRequest, user: User, model: string, sent: ChatMessage[]): number | undefined {
+function externStart(req: FastifyRequest, user: User, model: string, sent: ChatMessage[]): { answerId: number; resume?: string } | undefined {
   return externSafe(() => {
     if (!keepsExtern(user)) return undefined;
     const header = (name: string) => {
@@ -173,7 +174,7 @@ function externStart(req: FastifyRequest, user: User, model: string, sent: ChatM
     const messages = sent.map((m): ExternMessage => ({ role: m.role, text: m.content, ...(m.toolCalls && { tools: m.toolCalls.map((t) => ({ name: t.name, arguments: t.arguments })) }) }));
     const row = startExtern(user.id, { client: clientName(header('x-hivemind-client'), req.headers['user-agent']), session: sessionOf(header('x-hivemind-session'), messages), messages, model });
     usageRef(row.chatId);
-    return row.answerId;
+    return row;
   });
 }
 
@@ -256,7 +257,13 @@ export async function callApiModel(
   }
 
   const now = startLiveCall(req, id, tools?.length ?? 0);
-  const externId = externStart(req, user, id, messages);
+  const extern = externStart(req, user, id, messages);
+  const externId = extern?.answerId;
+  if (req.headers['x-hivemind-memory'] === '1' && user.tokenId && !user.scope) {
+    const question = messages.filter((m) => m.role === 'user').at(-1)?.content ?? '';
+    const earlier = await externRecall(user.id, question).catch(() => undefined);
+    if (earlier && (!limit || need + roughTokens([{ role: 'system', content: earlier }], undefined) < limit * 0.75)) chatReq.messages = [{ role: 'system', content: earlier }, ...chatReq.messages];
+  }
   now.set({ promptTokens: need, externId });
   const startedAt = Date.now();
   let firstAt = 0;
@@ -276,6 +283,14 @@ export async function callApiModel(
       endExtern(externId, { text, tools: made, tokens: usage.completion_tokens || undefined, tokensPerSec: speed, ms: Date.now() - startedAt, status });
     });
   };
+  // R335: the first part was written before HiveMind restarted; the model goes on behind it.
+  if (extern?.resume && ollama && !tools?.length && !body.response_format) {
+    content = extern.resume;
+    now.write(content);
+    send?.({ ...base, choices: [{ index: 0, delta: { content }, finish_reason: null }] });
+    chatReq.messages = [...chatReq.messages, { role: 'assistant', content }];
+    chatReq.think = false;
+  }
   const work = async () => {
     note = ': working';
     now.set({ state: 'reading the prompt' });

@@ -964,6 +964,11 @@ export const MIGRATIONS: string[] = [
       FROM chat_messages m JOIN chats c ON c.id = m.chat_id WHERE m.role = 'assistant')
     WHERE output > 0 AND model IS NOT NULL AND unixepoch(at) IS NOT NULL;
   `,
+  // R335: external chats go into the memory after a day: when, and which file there.
+  `
+  ALTER TABLE extern_chats ADD COLUMN archived_at INTEGER;
+  ALTER TABLE extern_chats ADD COLUMN archive_path TEXT;
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

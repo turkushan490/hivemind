@@ -71,6 +71,7 @@ const Row = memo(function Row({ m }: { m: ExternRow }) {
       {m.text && <AnswerView text={m.text} live={running} />}
       {m.tools?.map((t, i) => <Folded key={i} title={`Used ${t.name}`} text={argsText(t.arguments)} />)}
       {running && <p className="animate-pulse text-xs text-emerald-300">{m.state ?? 'working'}…</p>}
+      {m.status === 'restarted' && <p className="text-xs text-amber-300">HiveMind restarted here. Asked again, it goes on below.</p>}
       {m.status === 'stopped' && <p className="text-xs text-amber-300">Stopped before it was done.</p>}
       {m.status === 'failed' && <p className="text-xs text-red-300">This request failed.</p>}
     </div>
@@ -81,6 +82,7 @@ export function ExternChats({ active, phone, listSwitch, onContinue }: { active:
   const [chats, setChats] = useState<Chat[]>();
   const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
+  const [archived, setArchived] = useState(false);
   const [openId, setOpenId] = useState('');
   const [open, setOpen] = useState<{ chat: Chat; rows: ExternRow[] }>();
   const [binned, setBinned] = useState<Chat>();
@@ -103,7 +105,7 @@ export function ExternChats({ active, phone, listSwitch, onContinue }: { active:
     let t: ReturnType<typeof setTimeout>;
     const load = async () => {
       if (!document.hidden) {
-        const r = await api<{ chats: Chat[] }>(`/api/extern?q=${encodeURIComponent(query)}`, { quiet: true }).catch(() => undefined);
+        const r = await api<{ chats: Chat[] }>(`/api/extern?q=${encodeURIComponent(query)}${archived ? '&archived=1' : ''}`, { quiet: true }).catch(() => undefined);
         if (gone) return;
         if (r) setChats(r.chats);
       }
@@ -114,7 +116,7 @@ export function ExternChats({ active, phone, listSwitch, onContinue }: { active:
       gone = true;
       clearTimeout(t);
     };
-  }, [active, query, round]);
+  }, [active, query, round, archived]);
 
   // The open chat: whole when opened, then every second what is new.
   useEffect(() => {
@@ -195,8 +197,21 @@ export function ExternChats({ active, phone, listSwitch, onContinue }: { active:
           </button>
         ))}
         {chats?.length === 0 && query && <p className="px-1 py-4 text-center text-xs text-slate-500">No chat matches.</p>}
-        {phone && chats?.length === 0 && !query && <HowTo onConnect={() => setConnect(true)} />}
+        {archived && chats?.length === 0 && !query && <p className="px-1 py-4 text-center text-xs text-slate-500">Nothing archived yet.</p>}
+        {phone && !archived && chats?.length === 0 && !query && <HowTo onConnect={() => setConnect(true)} />}
       </div>
+      <button
+        type="button"
+        className="min-h-9 text-xs text-slate-400 hover:text-white"
+        title="A chat goes to the archive after a day without questions, and into the memory"
+        onClick={() => {
+          setChats(undefined);
+          show('');
+          setArchived(!archived);
+        }}
+      >
+        {archived ? '← Back to the last day' : '🗄 Archive (older than a day)'}
+      </button>
       {listSwitch}
     </aside>
   );
@@ -213,7 +228,7 @@ export function ExternChats({ active, phone, listSwitch, onContinue }: { active:
             Connect a program
           </button>
         )}
-        {!openId && (chats?.length === 0 && !query ? <HowTo onConnect={() => setConnect(true)} /> : <p className="py-6 text-center text-xs text-slate-500">Pick a chat on the left.</p>)}
+        {!openId && (chats?.length === 0 && !query && !archived ? <HowTo onConnect={() => setConnect(true)} /> : <p className="py-6 text-center text-xs text-slate-500">Pick a chat on the left.</p>)}
         {openId && (
           <div className="flex flex-wrap items-center gap-2 border-b border-[#30363d] pb-2">
             {phone && (

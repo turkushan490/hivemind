@@ -12,7 +12,8 @@ import { describe, logError } from './errors.js';
 import { startScheduler } from './services/schedules.js';
 import { seedBuiltinSkills } from './services/skills.js';
 import { closeStaleRuns } from './events/runs.js';
-import { closeInterruptedTurns, planRunner, stopAllTurns } from './api/chats.js';
+import { saveRunningExtern } from './services/activity.js';
+import { closeInterruptedTurns, continueAfterRestart, planRunner, stopAllTurns } from './api/chats.js';
 import { tickPlans } from './services/chatPlans.js';
 import { stopAllHiveBotTurns } from './services/hivebotTurn.js';
 import { fileProgressStore } from './services/chatProgress.js';
@@ -77,6 +78,7 @@ const stop = async () => {
   // Open live streams (a browser following a run) keep the server from closing: never wait past Docker's limit.
   // Running runs stop here and go on after the restart (their progress is stored after every block).
   setTimeout(() => process.exit(0), 5000).unref();
+  saveRunningExtern();
   // Chat answers being written stop now and are saved as "stopped by the restart", so the chat shows ▶ Continue.
   await Promise.all([stopAllTurns(3500).catch(() => 0), stopAllHiveBotTurns(3500).catch(() => {})]);
   await app.close().catch(() => {});
@@ -124,6 +126,9 @@ openBrowser(`http://localhost:${config.port}`);
 const resumed = resumeStoppedRuns();
 if (resumed) console.log(`Went on with ${resumed} run${resumed === 1 ? '' : 's'} a restart had stopped`);
 
+// R335: chat answers too, once the model servers had time to start.
+setTimeout(() => void continueAfterRestart().catch(() => {}), 20_000).unref();
+
 // Scheduled workflows: every minute, the ones that are due run like POST /api/runs, as their owner (local time, TZ).
 // R294: and what chats planned (reminders, tasks).
 startScheduler(runScheduled, () => void tickPlans(planRunner));
@@ -149,6 +154,8 @@ const { nightTick } = await import('./services/nightWork.js');
   startGpuHealth(smiOutput, (message, detail) => logError({ source: 'provider', message, ...(detail && { detail }) }));
 }
 (await import('./services/chatMemory.js')).startChatMemoryTidy();
+// R335: what outside programs asked goes into the memory after a day.
+(await import('./services/externMemory.js')).startExternMemory();
 // R58: "Learn about me every night" (per user, off by default).
 (await import('./services/nightlyMemory.js')).startNightlyMemory();
 // R191: memory from the HiveBot chats of the day, then the archive (per owner, default on: "archive").

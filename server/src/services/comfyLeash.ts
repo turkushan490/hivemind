@@ -31,7 +31,8 @@ const TICK_MS = 5_000;
 /** A model is answering on a lower card, or only partly on the first card: the first card would make it faster. */
 export function firstCardWanted(st: RouterStatus | null): boolean {
   const cards = (st?.routes ?? []).filter((r) => !r.cpu);
-  return cards.some((r, i) => r.busy && r.models.some((m) => i > 0 || m.vramBytes < m.sizeBytes * 0.98));
+  // R335: also while the model still loads there (no model listed yet): that alone took over a minute, and the faster card sat unused.
+  return cards.some((r, i) => r.busy && ((i > 0 && !r.models.length) || r.models.some((m) => i > 0 || m.vramBytes < m.sizeBytes * 0.98)));
 }
 
 async function wantedOn(comfy: Row): Promise<boolean> {

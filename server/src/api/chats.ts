@@ -55,6 +55,7 @@ import { planEdit } from '../services/messageEdit.js';
 import { saveChatFile } from '../services/chatFiles.js';
 import { personBegins } from '../services/personFirst.js';
 import { isTestUser } from '../services/testUserId.js';
+import { db, getSetting, setSetting } from '../db/index.js';
 import { planMessage, type PlanRunner, setTurnBy } from '../services/chatPlans.js';
 import { checkWait } from '../services/waitFor.js';
 import { hivebotTurnRunning, runPlannedHiveBot } from '../services/hivebotTurn.js';
@@ -267,6 +268,7 @@ export async function streamTurn(
   const closeVault = openVaultTurn(chat.id, vaultCaller);
   setTurnBy(chat.id, opts.onCutOff || req.user?.scope ? 'guest' : userMsg.meta?.planned ? 'planned' : 'owner');
   // R104: the Loaded models list says this chat loaded / used its models (a hidden chat without its title).
+  if (!opts.onCutOff && !req.user?.scope && !isTestUser(user.id)) noteRunning(chat.id, { ownerId: user.id, tries: goesOn.get(chat.id) ?? 0 });
   useFromHere(chat.lock === 'unlocked' ? 'Hidden chat' : `Chat “${(chat.title || 'new chat').slice(0, 40)}”`);
   usageFromHere({ kind: 'chat', ownerId: user.id, ref: chat.id });
   reply.hijack();
@@ -468,6 +470,7 @@ export async function streamTurn(
     res.end();
   }
   // R68: the next message waiting for this chat goes out now (not for a shared link's guest).
+  if (!restarting) noteRunning(chat.id);
   if (!opts.onCutOff) void drainQueue(user, chat.id).then(() => autoContinueSoon(user, chat.id, !!userMsg.meta?.auto));
   setTimeout(() => !running.has(chat.id) && void tidyAfter(user.id, chat.id), 1500).unref();
   // R116: "unload the model when done": a few seconds after the answer the chat's model leaves the GPU.
@@ -545,6 +548,49 @@ function autoContinueSoon(user: User, chatId: string, wasAuto: boolean): void {
       logError({ source: 'server', message: `Chat auto-continue: ${(e as Error).message}`, userId: user.id });
     }
   }, autoTiming.pauseMs).unref();
+}
+
+/** R335: the owner's answers being written now, kept in the database: after a restart or crash exactly these go on. */
+const RUNNING_KEY = 'chats.running';
+const RESTART_TRIES = 2;
+type RunningNote = { ownerId: string; tries: number };
+const goesOn = new Map<string, number>();
+const runningNotes = (): Record<string, RunningNote> => {
+  try {
+    return JSON.parse(getSetting(RUNNING_KEY) ?? '{}') as Record<string, RunningNote>;
+  } catch {
+    return {};
+  }
+};
+function noteRunning(chatId: string, n?: RunningNote): void {
+  const all = runningNotes();
+  if (!n && !all[chatId]) return;
+  if (n) all[chatId] = n;
+  else delete all[chatId];
+  setSetting(RUNNING_KEY, JSON.stringify(all));
+}
+
+/** At start: every answer the restart cut off goes on by itself, without a click. One the user stopped is not in the list. */
+export async function continueAfterRestart(): Promise<number> {
+  const all = runningNotes();
+  setSetting(RUNNING_KEY, '{}');
+  let n = 0;
+  for (const [chatId, { ownerId, tries }] of Object.entries(all)) {
+    try {
+      const user = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(ownerId) as User | undefined;
+      const last = user && listMessages(user.id, chatId).at(-1);
+      // An answer that keeps taking the server down is left for the user (▶ Continue).
+      if (!user || last?.role !== 'assistant' || last.meta?.error !== RESTART_STOP || tries >= RESTART_TRIES || running.has(chatId) || getChat(user.id, chatId).deletedAt) continue;
+      goesOn.set(chatId, tries + 1);
+      n++;
+      void continueChat(user, chatId, last.id, true, { user } as unknown as FastifyRequest, headlessReply())
+        .catch((e) => logError({ source: 'server', message: `Going on after the restart: ${(e as Error).message}`, userId: ownerId }))
+        .finally(() => goesOn.delete(chatId));
+    } catch (e) {
+      logError({ source: 'server', message: `Going on after the restart: ${(e as Error).message}`, userId: ownerId });
+    }
+  }
+  return n;
 }
 
 /** ▶ Continue for one answer (the button, or R112's auto-continue). Throws ContinueError for a 404/409. */

@@ -357,6 +357,11 @@ export class RawToolParser {
       this.broken = call;
       return false;
     }
+    // R344: the very same call again: the model goes round in circles (it wrote one make_music for 12 minutes). One is enough.
+    if (this.calls.some((c) => c.name === call.name && c.arguments === call.arguments)) {
+      this.finished = true;
+      return false;
+    }
     this.calls.push(call);
     if (this.closer === 'none') this.toText();
     else this.state = 'close';
@@ -434,7 +439,14 @@ export async function* rawToolStream(stream: Stream, req: ChatRequest, signal: A
       if (c.type === 'token') {
         yield* parser.push(c.text);
         if (parser.broken || parser.finished) break;
-      } else if (c.type === 'tool_call') own.push({ name: c.name ?? '', arguments: c.arguments ?? '{}' });
+      } else if (c.type === 'tool_call') {
+        const call = { name: c.name ?? '', arguments: c.arguments ?? '{}' };
+        if (own.some((x) => x.name === call.name && x.arguments === call.arguments)) {
+          parser.finished = true;
+          break;
+        }
+        own.push(call);
+      }
       else if (c.type === 'done') done = c;
       else yield c;
     }

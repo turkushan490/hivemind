@@ -7334,6 +7334,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
                 callStart = argsChecked = 0;
                 callMaxMs = Math.max(toolMaxMs, stallMs);
               }
+              // R344: the very same whole call again: the model goes round in circles; the first one runs, the rest is not waited for.
+              if (chunk.type === 'tool_call' && !calls.has(chunk.index) && (chunk.arguments?.length ?? 0) > 2 && [...calls].some(([i, x]) => !typed.has(i) && x.name === chunk.name && x.arguments === chunk.arguments)) break;
               const c = calls.get(chunk.index) ?? { id: chunk.id || `call_${step}_${chunk.index}`, name: '', arguments: '' };
               if (chunk.name) c.name = chunk.name;
               if (chunk.arguments) c.arguments += chunk.arguments;

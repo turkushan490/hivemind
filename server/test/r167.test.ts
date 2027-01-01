@@ -327,3 +327,24 @@ describe('R167 — a whole chat turn', () => {
     expect(after.match(/Writing it\./g)).toHaveLength(1);
   });
 });
+
+describe('R344 — a model that writes the same call for ever', () => {
+  const req = { model: 'm', messages: [{ role: 'user', content: 'go' }], tools: TOOLS, rawTools: new Set<string>() } as unknown as ChatRequest;
+  const run = async (piece: (i: number) => StreamChunk) => {
+    let pulled = 0;
+    async function* endless(): AsyncIterable<StreamChunk> {
+      for (; pulled < 1000; ) yield piece(pulled++);
+    }
+    const out: StreamChunk[] = [];
+    for await (const c of rawToolStream(() => endless(), req, new AbortController().signal)) out.push(c);
+    return { pulled, calls: out.filter((c) => c.type === 'tool_call').map((c) => c.type === 'tool_call' && c.arguments) };
+  };
+  it('keeps one and stops reading, typed or read by Ollama; different calls all stay', async () => {
+    const typed = await run(() => ({ type: 'token', text: `${block('read_file', { path: 'a' })}\n` }));
+    expect(typed.calls).toEqual(['{"path":"a"}']);
+    expect(typed.pulled).toBeLessThan(5);
+    const own = await run((i) => ({ type: 'tool_call', index: i, name: 'read_file', arguments: '{"path":"a"}' }));
+    expect(own).toEqual({ pulled: 2, calls: ['{"path":"a"}'] });
+    expect(read(`${block('read_file', { path: 'a' })}\n${block('read_file', { path: 'b' })}`, 3).calls).toHaveLength(2);
+  });
+});

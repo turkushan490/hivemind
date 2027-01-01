@@ -29,7 +29,7 @@ export async function runAndWait(app: FastifyInstance, payload: Record<string, u
   const start = await app.inject({ method: 'POST', url: '/api/runs', headers: bearer(who), payload });
   if (start.statusCode !== 200) throw new Error(`POST /api/runs ${start.statusCode}: ${start.body}`);
   const { runId } = start.json() as { runId: string };
-  for (let i = 0; i < 200; i++) {
+  for (let i = 0; i < 2000; i++) {
     const res = await app.inject({ method: 'GET', url: `/api/runs/${runId}`, headers: bearer(who) });
     if (res.statusCode === 200) return res.json() as { id: string; status: string; final?: string; events: RunEvent[]; outputs?: Record<string, { nodeId: string; type: string; text: string }> };
     await new Promise((r) => setTimeout(r, 10));

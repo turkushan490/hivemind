@@ -131,7 +131,7 @@ describe('reading and the bin', () => {
     end(one.answerId, 'about 100% bees_x');
     const two = start('l2', [u('Second')], 'o2');
     end(two.answerId, 'nothing 1000 beesyx');
-    db.prepare('UPDATE extern_chats SET updated_at = updated_at + 50 WHERE id = ?').run(one.chatId);
+    db.prepare('UPDATE extern_chats SET updated_at = updated_at + 60000 WHERE id = ?').run(one.chatId);
     const ids = (q?: string) => x.listExtern('o2', q).map((c) => c.id);
     expect(ids()).toEqual([one.chatId, two.chatId]);
     expect(ids('title ONE')).toEqual([one.chatId]);

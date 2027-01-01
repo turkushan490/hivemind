@@ -3729,7 +3729,11 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // R207: the pick of the pictures lost the 3D tool, because "Use reference pictures 1, 3." does not say 3D.
     if (answer3d && plan.action !== 'answer') plan = { ...plan, action: 'answer', count: 1, why: 'an answer about the 3D model you asked for' };
     const stuck3d = !!stuckPick && stuckPick.do.includes('make_3d_model');
-    const turn3d = !writes && !!deps.tools && (answer3d || stuck3d || wantsFiles || (file3d && !checkNums.length) || (!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
+    // R350: a skill with its own programs is in this chat, and a picture to work from: that skill makes the model. As a turn of
+    // our own 3D builder it lost the tool run_skill ("there is no tool") and was sent back to make_3d_model until it gave up.
+    const skill3d =
+      !marks && !file3d && !wantsFiles && ctx.skills.some((s) => s.text.includes('the tool run_skill')) && (!!input.message.images?.length || input.history.some((m) => m.role === 'user' && !!m.images?.length));
+    const turn3d = !skill3d && !writes && !!deps.tools && (answer3d || stuck3d || wantsFiles || (file3d && !checkNums.length) || (!!marks && model3dAvailable()) || (!pictureOnly && !checkNums.length && offer3d(workText, historyHas3d(lastAssistant ? [lastAssistant] : []), undefined, !!recentCard(input.history))));
     // "Create a 3D model of X" is no coding project: read as one it kept every tool, made a project and a to-do list for a
     // game page, and made its own pictures on the card its own model needed (48 minutes).
     const coding = codingAsk && !(turn3d && !namesProject(workText) && !buildsApp(workText));
@@ -3918,7 +3922,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     if (plan.action === 'images' && deps.allowTool && !deps.allowTool('make_pictures')) plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (this character may not make pictures)` };
     // R346: the user sends a picture to a chat with a skill that runs programs: that skill works FROM the picture. Planned as
     // "make a picture" it drew something else from the old text of the chat. The agent still has make_pictures for the other case.
-    if (plan.action === 'images' && input.message.images?.length && !!deps.tools && ctx.skills.some((s) => s.text.includes('the tool run_skill'))) plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (a picture was sent for a skill that runs programs)` };
+    if (plan.action === 'images' && skill3d && input.message.images?.length && !!deps.tools) plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (a picture was sent for a skill that runs programs)` };
     // R55/R56: a look change on this chat's pictures ("make it pixel art", "go back to watercolor") is ONE picture set in
     // that look, in code: never an agent turn (the 4B said it "made files", then built a project nobody asked for,
     // copied pictures into it and ran 3 background rounds). The count: the pictures named, the number given, else the
@@ -6189,7 +6193,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     }
     // R157: make_3d_model (and the Sculta reference in the system prompt) only in a turn about 3D: the words ask for a
     // 3D model / STL / 3D print…, or the chat has a model and this message changes it. Never when Sculta is not here.
-    const with3d = !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && (answer3d || stuck3d || wantsFiles || file3d || (!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
+    const with3d = !skill3d && !!deps.tools && plan.action === 'answer' && (mode !== 'plan' || okToPlan) && (answer3d || stuck3d || wantsFiles || file3d || (!!marks && model3dAvailable()) || (!promptOnly && offer3d(workText, historyHas3d(input.history), undefined, !!recentCard(input.history))));
     const card3d = with3d ? recentCard(input.history) ?? (wantsFiles ? oldCard : undefined) : undefined;
     // R158: the sizes the user asked for (this message and the earlier ones about the same model), read by code.
     const earlier3d = with3d ? sameObject(input.history.filter((m) => m.role === 'user' && m.id !== input.message.id).map((m) => m.text ?? ''), marks ? '' : workText) : [];
@@ -7140,8 +7144,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         // tools go the standard way: with results as plain text a 9B model kept changing index.html, or answered about something else.
         if (ranOk.get('test_site')) rawTools.add(stepModel);
         // R289: the size of the phone became the size the stand had to have. Whose size it is, is asked before anything is built.
-        // R349: not with a picture for a skill that makes the model itself: nobody uses the answer then.
-        if (t3d && !askedRoles3d && !(input.message.images?.length && ctx.skills.some((s) => s.text.includes('the tool run_skill'))) && !signal.aborted && !marks && !filesOnly3d && !asksOnly(workText) && (asks3d(workText) || newObject3d(workText) || !!card3d?.fits?.length || measures3d.some((m) => !m.relative))) {
+        if (t3d && !askedRoles3d && !signal.aborted && !marks && !filesOnly3d && !asksOnly(workText) && (asks3d(workText) || newObject3d(workText) || !!card3d?.fits?.length || measures3d.some((m) => !m.relative))) {
           askedRoles3d = true;
           const mine = stepModel;
           yield { type: 'status', text: 'Reading what has to be made, and what has to fit in it…' };

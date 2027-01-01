@@ -447,6 +447,26 @@ describe('chat agent — pictures', () => {
     expect(await run('you start its program with the tool run_skill')).toBe(0);
     expect(await run('write nice prompts')).toBe(1);
   });
+  it('R350: "make this picture into a 3D model" with such a skill: its tool is there, our own 3D builder is not, also in the next message', async () => {
+    const old = process.env.BLENDER_BIN;
+    process.env.BLENDER_BIN = process.execPath;
+    try {
+      const tool = (name: string) => ({ def: { type: 'function' as const, function: { name, description: name, parameters: { type: 'object', properties: {} } } }, label: () => name, run: async () => ({ text: 'ok' }) });
+      const offered = async (skill: string, images?: string[], history: unknown[] = []) => {
+        const m = fakeModels({ plan: '{"level":"normal","action":"answer"}', answers: ['ok', 'ok', 'ok'] });
+        await turn('Make this picture into a full 3D model with the skill, with the bones at the end.', deps({ stream: m.stream, tools: () => ['run_skill'].map(tool) as never, context: async () => ({ skills: [{ name: 'to-3d', text: skill }], notes: [] }) }), { ...(images && { images }), history: history as never });
+        const names = new Set(m.reqs.flatMap((r) => (r.req.tools ?? []).map((t: { function: { name: string } }) => t.function.name)));
+        return [names.has('run_skill'), names.has('make_3d_model')];
+      };
+      const runs = 'you start its program with the tool run_skill';
+      expect(await offered(runs, ['mine.png'])).toEqual([true, false]);
+      expect(await offered(runs, undefined, [{ ...msg('user', 'start'), images: ['mine.png'] }, msg('assistant', 'The sides are made.')])).toEqual([true, false]);
+      expect((await offered('write nice prompts', ['mine.png']))[1]).toBe(true);
+    } finally {
+      if (old === undefined) delete process.env.BLENDER_BIN;
+      else process.env.BLENDER_BIN = old;
+    }
+  });
   it('the picture from an earlier message is still the reference', async () => {
     const m = fakeModels({ plan: '{"action":"images","count":1}', answers: ['```prompt\nhim waving\n```'] });
     let ref: unknown;

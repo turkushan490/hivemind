@@ -1,9 +1,10 @@
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ollamaAdapter } from '../src/providers/ollama.js';
 import { openaiAdapter } from '../src/providers/openai.js';
 import { parsePlan, parseVerdict as pictureVerdict, heuristicPlan } from '../src/agent/chatAgent.js';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { sumIgnored, sumLeftOut } from '../src/agent/factCheck.js';
 import { countForced, endless, forceCallSchema, forceCounts, readForcedCall, requiredToolStream, schemaToolStream } from '../src/agent/forceCall.js';
 import { PICTURE_VERDICT_SCHEMA, PLAN_SCHEMA, SUPERVISOR_SCHEMA } from '../src/agent/schemas.js';
@@ -50,6 +51,10 @@ describe('a step that only talked is asked again with a schema (Ollama)', () => 
     expect(sumLeftOut(q, '17*23 = 391\n391+9 = 400\n')).toBeUndefined();
     expect(sumLeftOut('I am 40 and buy 3 books of 5 euro', '3*5 = 15\n')).toBeUndefined();
     expect(sumLeftOut(q, '')).toBeUndefined();
+    // R332: every number used, and a 12 from nowhere; 60 minutes or 12 in an English question is nobody's mistake.
+    expect(sumLeftOut(q, '17*12 = 204\n17*23 = 391\n17*12+17*23+9 = 604\n', true)?.own).toEqual(['12']);
+    expect(sumLeftOut('Hoeveel minuten is 3 uur en 9 minuten?', '3*60+9 = 189\n', true)).toBeUndefined();
+    expect(sumLeftOut('3 dozen eggs and 9 more', '3*12+9 = 45\n')).toBeUndefined();
   });
   it('R327: an endless reply is cut off and asked again without the schema', async () => {
     const e = engine('{"reason":"' + 'look it up again and again, '.repeat(4000), [{ type: 'token', text: 'ok' }, { type: 'done' }]);
@@ -59,6 +64,23 @@ describe('a step that only talked is asked again with a schema (Ollama)', () => 
     expect(e.asked).toHaveLength(2);
     expect(r.out.some((c) => c.type === 'token' && c.text === 'ok')).toBe(true);
     expect(endless('{"tool":"search_web","arguments":{"query":"' + ' '.repeat(2000), 'search_web')).toBe(true);
+    // R332: over a real connection the cut itself threw "This operation was aborted" and the whole answer was lost.
+    const web = createServer((_, res) => void res.write(`{"reason":"${'look it up again and again, '.repeat(400)}`)).listen(0, '127.0.0.1');
+    await once(web, 'listening');
+    try {
+      let asked = 0;
+      const live = async function* (_req: ChatRequest, sig: AbortSignal): AsyncIterable<StreamChunk> {
+        if (asked++) return yield* [{ type: 'token', text: 'ok' }, { type: 'done' }] as StreamChunk[];
+        const body = (await fetch(`http://127.0.0.1:${(web.address() as AddressInfo).port}`, { signal: sig })).body!;
+        for await (const part of body as unknown as AsyncIterable<Uint8Array>) yield { type: 'token', text: Buffer.from(part).toString() };
+      };
+      const out: StreamChunk[] = [];
+      for await (const c of schemaToolStream(live, REQ, new AbortController().signal, () => {})) out.push(c);
+      expect(out.some((c) => c.type === 'token' && c.text === 'ok')).toBe(true);
+    } finally {
+      web.closeAllConnections();
+      web.close();
+    }
     // A real, long file is no loop.
     expect(endless(Array.from({ length: 900 }, (_, i) => `  <li class="item">Row ${i} costs ${i * 7}</li>\\n`).join(''), 'write_file')).toBe(false);
   });

@@ -19,6 +19,14 @@ const cell = (data: Buffer, at: string, sheet = 0): Cell | undefined => readBook
 const part = (data: Buffer, name: string) => String(readZip(data).find((e) => e.name === name)?.data ?? '');
 
 describe('1: a real workbook', () => {
+  it('R332: a total row put past the last column still adds up', async () => {
+    const rows = '["Item","Cost"],["Rent",850],["Food",320]';
+    for (const last of ['[null,null,"Total"]', '[null,null,"Total","=SUM(B2:B3)"]', '["","","Total",""]', '[null,null,"Total",1170]']) {
+      const f = await xlsx(`[${rows},${last}]`, { total: true });
+      expect([cell(f.data, 'A4')?.v, cell(f.data, 'B4')?.v, cell(f.data, 'C4')?.v]).toEqual(['Total', 1170, undefined]);
+    }
+    expect(cell((await xlsx('Item,Cost\nRent,850\nFood,320\n,,Total')).data, 'B4')?.v).toBe(1170);
+  });
   it('the live test: numbers, a bold frozen header, and a total that is a formula WITH its value', async () => {
     const f = await xlsx(COSTS, { total: true });
     expect(f.data.subarray(0, 2).toString()).toBe('PK');

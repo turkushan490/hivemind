@@ -27,6 +27,7 @@ except Exception:  # noqa: BLE001
     hm_steps = None
 
 SCRIPT = 'model.py'
+HEAD_TURNS = False  # the script cuts the head loose with joint()
 
 
 class ModelError(Exception):
@@ -3652,7 +3653,9 @@ def creature_body(name='body', height=100, color='grey', belly_color=None, head=
         row = []
         nt = 0 if not tl else max(1, round(n * 0.35))
         maker = globals()['spikes']
-        row += maker(f'{name}_spike', [(0, 0, top - span * 0.04), (0, 0, hip + span * 0.30)], max(1, n - nt), (L, L * 0.85), L * 0.36, spike_color or horn_color, on=torso, toward=(0, 1, 0.15), lean=(0, 0, 0.45))
+        # R332: a spike on the neck joins the two sides of a head that turns: then the row starts on the back.
+        first = top - span * (0.30 if HEAD_TURNS else 0.04)
+        row += maker(f'{name}_spike', [(0, 0, first), (0, 0, hip + span * 0.30)], max(1, n - nt), (L, L * 0.85), L * 0.36, spike_color or horn_color, on=torso, toward=(0, 1, 0.15), lean=(0, 0, 0.45))
         if nt:
             row += maker(f'{name}_tailspike', [(0, yb + tl * 0.25, 0), (tl * 0.05, yb + tl * 0.66, 0)], nt, (L * 0.75, L * 0.45), L * 0.27, spike_color or horn_color, on=out.tail, toward=(0, 0, 1), lean=(0, 0.35, 0))
         put('spikes', row)
@@ -5100,6 +5103,7 @@ def main():
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in HELPERS and n.func.id not in own:
                 n.func.id = '_do_' + n.func.id
         ns = {'__builtins__': safe, '__name__': '__main__', 'bpy': bpy, 'bmesh': bmesh, 'math': math, 'random': random, 'Vector': Vector, 'Matrix': Matrix, 'pi': math.pi, 'sin': math.sin, 'cos': math.cos, 'radians': math.radians, 'sqrt': math.sqrt, **{k.upper(): k for k in COLOURS}, **HELPERS, **{'_do_' + k: f for k, f in HELPERS.items()}, '_point': P, '_look': lambda line: hm_steps.tick('script', line)}
+        globals()['HEAD_TURNS'] = bool(re.search(r'''\bjoint\([^\n]*["'][^"'\n]*(?:head|neck)''', src, re.I))
         exec(compile(tree, SCRIPT, 'exec'), ns)
         double_eyes()
         whole_body(src)

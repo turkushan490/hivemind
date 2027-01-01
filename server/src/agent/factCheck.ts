@@ -296,13 +296,16 @@ export function sumIgnored(answer: string, question: string, sums: string): stri
 }
 
 /** R330: "17 dozen met 23 pennen" worked out as 17*12+9: a number of the question is in no sum, and one nobody gave took its place. */
-export function sumLeftOut(question: string, sums: string): { left: string[]; own: string[] } | undefined {
+export function sumLeftOut(question: string, sums: string, foreign = false): { left: string[]; own: string[] } | undefined {
   const lines = sums.split('\n').filter((l) => l.includes(' = '));
   const used = lines.flatMap((l) => numbersOf(l.slice(0, l.lastIndexOf(' = '))));
   const known = [...allNumbers(question), ...lines.flatMap((l) => numbersOf(l.split(' = ').at(-1)!))];
   const left = numbersOf(question).filter((n) => !used.some((u) => sameNumber(u, n))).map((n) => n.s);
   const own = used.filter((n) => !known.some((k) => sameNumber(k, n))).map((n) => n.s);
-  return left.length && own.length ? { left: [...new Set(left)], own: [...new Set(own)] } : undefined;
+  // R332: every number used, and one from nowhere (17*12 + 17*23 + 9): a word of another language read as English. Numbers of
+  // the clock, the calendar and percentages are nobody's invention.
+  const strange = foreign ? own.filter((s) => !['1', '2', '7', '10', '24', '30', '31', '52', '60', '100', '365', '1000', '3600'].includes(s)) : [];
+  return own.length && (left.length || strange.length) ? { left: [...new Set(left)], own: [...new Set(left.length ? own : strange)] } : undefined;
 }
 
 /** R304: numbers in a spoken answer that nobody gave: worked out in its head, or from memory ("one" is mostly just a word). */

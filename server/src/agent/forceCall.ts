@@ -139,10 +139,7 @@ export async function* schemaToolStream(stream: Stream, req: ChatRequest, signal
       if (raw.length - looked > 250) {
         looked = raw.length;
         tool ??= OPENED.exec(raw)?.[1];
-        if ((stuck = endless(raw, tool))) {
-          own.abort();
-          break;
-        }
+        if ((stuck = endless(raw, tool))) break; // R332: not aborted first: closing an aborted connection throws
       }
       // The arguments show while they are typed, like any call. Only shown: the call itself comes at the end.
       if (shown < 0) {
@@ -153,6 +150,7 @@ export async function* schemaToolStream(stream: Stream, req: ChatRequest, signal
       } else yield { type: 'tool_typing', index: 0, arguments: c.text };
     }
   }
+  if (stuck) own.abort();
   // Stopped: whatever was typed never runs.
   if (signal.aborted) return;
   const got: ForcedCall = stuck ? { bad: 'it kept typing without an end' } : done && done.stopped !== 'length' ? readForcedCall(raw, tools) : { bad: 'it was cut off' };

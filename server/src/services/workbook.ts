@@ -202,7 +202,7 @@ function csvSheets(text: string): Raw[] {
     for (const by of [/\s{2,}/, /\s*:\s+/]) if (rows.every((r) => r.length < 2) && full.length > 1 && full.every((l) => l.trim().split(by).length === full[0].trim().split(by).length && by.test(l.trim()))) rows = full.map((l) => l.trim().split(by));
     rows = rows.filter((r) => !r.every((c) => /^[-=+\s]*$/.test(c)) || !r.some(Boolean));
     const wide = rows.find((r) => r.filter(Boolean).length >= 2)?.length ?? 1;
-    const bad = rows.findIndex((r) => r.length > wide && r.slice(wide).some(Boolean));
+    const bad = rows.findIndex((r) => r.length > wide && r.slice(wide).some(Boolean) && !(r.filter(Boolean).length === 1 && TOTAL_WORD.test(r.find(Boolean)!)));
     if (bad >= 0) throw new Error(`Row ${bad + 1} ("${rows[bad].join(', ').slice(0, 80)}") has ${rows[bad].length} cells, the header has ${wide}. A comma inside a cell? Put that cell between "quotes", or give the rows as JSON: [["Item","Cost"],["Rent",950]]`);
     return [{ ...(name && { name }), rows: rows.map((r) => r.map((c) => typed(plainMd(c)))) }];
   });
@@ -303,6 +303,9 @@ function sumColumns(s: WSheet): number[] {
   });
 }
 
+/** R332: a row with only this, past the last column, is a total row put in the wrong place. */
+const TOTAL_WORD = /^\**(?:grand |eind)?tota+l\**:?$/i;
+
 /** Total rows become real SUM formulas. A number the model added up wrong is put right and named. */
 function totals(s: WSheet, notes: string[]) {
   const cols = sumColumns(s);
@@ -310,6 +313,13 @@ function totals(s: WSheet, notes: string[]) {
   for (const [r, k] of ks) {
     if (k !== 'total' && k !== 'sub') continue;
     const row = s.rows[r];
+    // R332: [null,null,"Total","=SUM(D2:D6)"] under two columns: what stands past the table goes, the word goes to the front.
+    const past = (c: number) => !s.rows.some((x, i) => i !== r && !['total', 'sub'].includes(ks.get(i) ?? '') && has(x[c]));
+    const word = row.findIndex((c, i) => i > 0 && typeof c?.v === 'string' && !c.f && TOTAL_WORD.test(c.v.trim()) && past(i));
+    if (word > 0 && !has(row[0])) {
+      row[0] = row[word];
+      row.forEach((_, i) => i > 0 && past(i) && (row[i] = undefined));
+    }
     // R327: ",Total": the word stands in the column of the numbers, so there was no room for the sum.
     const at = row.findIndex(has);
     // R330: ",,Total": or even in a column past the table.

@@ -6864,6 +6864,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       // R235: did it look things up, and does every link in the answer come from what it saw?
       let lookNudges = 0;
       let sumNudges = 0;
+      let leftNudges = 0;
       let dayNudges = 0;
       let offerNudges = 0;
       let emptySteps = 0;
@@ -7387,7 +7388,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           // The model wrote a tool call that is not valid JSON (often cut off): Ollama then fails the whole request.
           // Tell the model and let it try that step again, a few times.
           const m = (e as Error).message;
-          if ((stalled || runaway || thinkCapped || sheetEarly) && !signal.aborted) {
+          if ((stalled || runaway || thinkCapped || sheetEarly || answerCut) && !signal.aborted) {
             /* the watchdog ended it: handled below */
           } else if (
             !signal.aborted && !BROKEN_CALL.test(m) && stepModel !== planner && canDirect && directorSteps < 12 &&
@@ -8142,19 +8143,20 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           leftOver = 'the project is empty: it never called write_file';
         }
         // R330 — A NUMBER OF THE QUESTION LEFT OUT: "17 dozen met 23 pennen" became 17 * 12 (English "dozen"), the 23 was never used.
-        const leftOut = !signal.aborted && !looped && !calls.size && !leftOver && !askedUser && !plan.write && plan.exact && toolByName.has('calculate') && sumNudges < 1 && roomForMore(step) ? sumLeftOut(workText, sumSaid) : undefined;
+        const foreign = languageOf(workText) === 'Dutch';
+        const leftOut = !signal.aborted && !looped && !calls.size && !leftOver && !askedUser && !plan.write && plan.exact && toolByName.has('calculate') && leftNudges < 1 && roomForMore(step) ? sumLeftOut(workText, sumSaid, foreign) : undefined;
         if (leftOut) {
-          sumNudges++;
+          leftNudges++;
           lastDraft = stepText;
           forceTools = true;
-          yield { type: 'watch', level: 'warn', note: `The sum does not use ${leftOut.left.slice(0, 3).join(', ')} from the question — reading it again` };
+          yield { type: 'watch', level: 'warn', note: leftOut.left.length ? `The sum does not use ${leftOut.left.slice(0, 3).join(', ')} from the question — reading it again` : `The sum uses ${leftOut.own.slice(0, 3).join(', ')}, which the question does not give — reading it again` };
           convo = [
             ...convo,
             { role: 'assistant', content: stepText },
-            { role: 'user', content: `(From the app, not the user) The question gives ${leftOut.left.slice(0, 4).join(', ')}, and your sum never used that; it used ${leftOut.own.slice(0, 4).join(', ')}, which the question does not give. Read the question again in its own language: a word can look like an English word and mean something else. If that number belongs in the sum, call calculate with the right sum and answer with its result. If your sum was right, give the same answer again. Answer in the language of the question and say nothing about this check.` },
+            { role: 'user', content: `(From the app, not the user) Your sum used ${leftOut.own.slice(0, 4).join(', ')}, which the question does not give${leftOut.left.length ? `, and it never used ${leftOut.left.slice(0, 4).join(', ')}, which the question does give` : ''}.${foreign ? ' The question is in Dutch: read every word as a Dutch word. First write the question in English for yourself, then the sum with the numbers of the question.' : ''} Read the question again in its own language: a word can look like an English word and mean something else. If the sum was wrong, call calculate with the right one and answer with its result. If your sum was right, give the same answer again. Answer in the language of the question and say nothing about this check.` },
           ];
           answer = answer.slice(0, answer.length - stepText.length);
-          yield { type: 'redo', note: 'a number of the question was not used — reading it again' };
+          yield { type: 'redo', note: 'the sum does not fit the question — reading it again' };
           if (answer) yield { type: 'token', text: answer };
           continue;
         }

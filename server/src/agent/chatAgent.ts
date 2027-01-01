@@ -1045,8 +1045,12 @@ export function picturesForWork(text: string): boolean {
  */
 const CODING_TASK =
   /\b(re-?build|rebuild|rebuilt|fix|fixes|fixed|fixing|broke|broken|\bbug\b|bugs|debug\w*|refactor\w*|implement\w*|\bcode\b|coding|website|web ?page|webpage|\bsite\b|project|game|\bapp\b|script|function|component|compile|deploy|frontend|backend|\berror\b|errors|build|builds|building|\bredo\b|make it (?:work|again)|try again|html|css|javascript|typescript)\b|\.(?:html?|css|js|ts|jsx|tsx|py|json|java|go|rb|php|cpp|rs)\b/i;
+/** R341: "make battle music for my game": the game only says where the music goes. */
+const MUSIC_ASK = /\b(?:music|songs?|soundtracks?|melody|melodies|theme tune|jingle|muziek|muziekje|liedjes?|nummer)\b/i;
+const GOES_TO = /\b(?:for|in|voor)\s+(?:my|the|our|a|this|that|mijn|de|het|een|ons|onze)\s+(?:[\w-]+\s+){0,2}?(?:game|app|project|website|site)\b/gi;
 export function isCodingTask(text: string): boolean {
-  return CODING_TASK.test(text.trim());
+  const t = text.trim();
+  return CODING_TASK.test(MUSIC_ASK.test(t) && !CODING_TASK.test(t.replace(GOES_TO, ' ')) ? '' : t);
 }
 
 /**

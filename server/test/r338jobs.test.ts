@@ -189,3 +189,11 @@ describe('a model stuck in a loop (R339)', () => {
     expect(r.body).toContain('over and over');
   });
 });
+
+describe('R341: music for a game is not a coding task', () => {
+  it('only when the game is where the music goes', async () => {
+    const { isCodingTask } = await import('../src/agent/chatAgent.js');
+    for (const t of ['Make 30 seconds of heroic battle music for my game that loops without a gap.', 'Maak muziek voor mijn nieuwe game', 'a calm song for the website']) expect(isCodingTask(t), t).toBe(false);
+    for (const t of ['Fix the music in my game', 'Add a leaderboard for my game', 'Build a music player app', 'Write a script that plays music in my game']) expect(isCodingTask(t), t).toBe(true);
+  });
+});

@@ -183,7 +183,7 @@ export async function musicModelAt(base: string): Promise<string | undefined> {
   return info.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0]?.find((n) => /ace[_-]?step.*1\.5/i.test(n));
 }
 
-async function runMusic(base: string, graph: unknown, signal: AbortSignal): Promise<Buffer> {
+export async function runMusic(base: string, graph: unknown, signal: AbortSignal, onStatus?: (t: string) => void, everyMs = 1000): Promise<Buffer> {
   const ask = async <T>(path: string, init: RequestInit = {}) => {
     const r = await fetch(`${base}${path}`, { signal, ...init });
     const text = await r.text();
@@ -192,16 +192,27 @@ async function runMusic(base: string, graph: unknown, signal: AbortSignal): Prom
   };
   const post = (path: string, body: unknown, s = signal) => ask<{ prompt_id: string }>(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: s });
   const { prompt_id: id } = await post('/prompt', { prompt: graph, client_id: 'hivemind-music' });
-  const until = Date.now() + 15 * 60_000;
+  const MAX_MS = 15 * 60_000;
+  let until = Date.now() + MAX_MS;
+  let said = -1;
   try {
     for (;;) {
       if (Date.now() > until) throw new Error('ComfyUI took longer than 15 minutes for this song');
-      await new Promise((r) => setTimeout(r, 1000));
+      await new Promise((r) => setTimeout(r, everyMs));
       if (signal.aborted) throw new Error('Stopped');
       const h = (await ask<Record<string, { status?: { status_str?: string; messages?: unknown }; outputs?: { out?: { audio?: { filename: string; subfolder: string; type: string }[] } } }>>(`/history/${id}`))[id];
       if (h?.status?.status_str === 'error') throw new Error(`ComfyUI failed: ${comfyError(h.status.messages)}`);
       const f = h?.outputs?.out?.audio?.[0];
-      if (!f) continue;
+      if (!f) {
+        // R343: other programs' pictures go first: the 15 minutes start when it is this song's turn.
+        const q = await ask<{ queue_running?: unknown[][]; queue_pending?: unknown[][] }>('/queue').catch(() => undefined);
+        const mine = q?.queue_pending?.find((x) => x[1] === id);
+        const before = mine ? (q!.queue_running?.length ?? 0) + q!.queue_pending!.filter((x) => Number(x[0]) < Number(mine[0])).length : 0;
+        if (mine) until = Date.now() + MAX_MS;
+        if (before !== said) onStatus?.(before ? `The music waits in line in ComfyUI: ${before} before it` : 'Making the music');
+        said = before;
+        continue;
+      }
       const r = await fetch(`${base}/view?${new URLSearchParams({ filename: f.filename, subfolder: f.subfolder, type: f.type })}`, { signal });
       if (!r.ok) throw new Error(`The song could not be fetched (HTTP ${r.status})`);
       return Buffer.from(await r.arrayBuffer());
@@ -235,7 +246,7 @@ export async function makeSong(user: User, w: MusicWish, o: { signal: AbortSigna
       await room();
       o.onStatus?.('Making the music');
       try {
-        return await withComfyRoom(() => runMusic(base, musicGraph(w, model, o.seed ?? randomInt(1, 2 ** 31)), o.signal), room, { signal: o.signal, ...(o.onStatus && { onStatus: o.onStatus }) });
+        return await withComfyRoom(() => runMusic(base, musicGraph(w, model, o.seed ?? randomInt(1, 2 ** 31)), o.signal, o.onStatus), room, { signal: o.signal, ...(o.onStatus && { onStatus: o.onStatus }) });
       } finally {
         if (!o.keepLoaded) await freeComfy(providerId).catch(() => {});
       }

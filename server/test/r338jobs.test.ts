@@ -197,3 +197,23 @@ describe('R341: music for a game is not a coding task', () => {
     for (const t of ['Fix the music in my game', 'Add a leaderboard for my game', 'Build a music player app', 'Write a script that plays music in my game']) expect(isCodingTask(t), t).toBe(true);
   });
 });
+
+describe('R343: music behind other pictures in ComfyUI', () => {
+  it('says how many go first, then makes it', async () => {
+    const { runMusic } = await import('../src/services/music.js');
+    let turn = 0;
+    const json = (v: unknown) => new Response(JSON.stringify(v));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const u = String(url);
+      if (u.endsWith('/prompt')) return json({ prompt_id: 'me' });
+      if (u.includes('/view')) return new Response('song');
+      if (u.endsWith('/queue')) return json(turn++ === 0 ? { queue_running: [[1, 'a']], queue_pending: [[9, 'late'], [3, 'me'], [2, 'b']] } : { queue_running: [[3, 'me']], queue_pending: [] });
+      return json(turn < 2 ? {} : { me: { outputs: { out: { audio: [{ filename: 'x.flac', subfolder: '', type: 'temp' }] } } } });
+    }));
+    const said: string[] = [];
+    const song = await runMusic('http://comfy', {}, new AbortController().signal, (t) => said.push(t), 5);
+    vi.unstubAllGlobals();
+    expect(song.toString()).toBe('song');
+    expect(said).toEqual(['The music waits in line in ComfyUI: 2 before it', 'Making the music']);
+  });
+});

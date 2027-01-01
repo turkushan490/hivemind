@@ -1,6 +1,7 @@
 // R338: music, and a model file for ComfyUI, in a chat.
 import { existsSync, readdirSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
+import type { ChatEvent } from '@hivemind/shared';
 import { config } from '../config.js';
 import { makeSong, MAX_SECONDS, musicWish } from '../services/music.js';
 import { addJob, downloadsOf, gb, modelFromLink, type ModelFile } from '../services/outsideJobs.js';
@@ -17,6 +18,7 @@ const SPARE = 10e9;
 export interface JobToolOpts extends KitOpts {
   /** The user's newest message, their own words. */
   now?: string;
+  onEvent?: (e: ChatEvent) => void;
   /** Tests pass stand-ins. */
   song?: typeof makeSong;
   modelsDir?: string;
@@ -41,7 +43,7 @@ export function jobTools(o: JobToolOpts): AgentTool[] {
         const said: string[] = [];
         let link: string | undefined;
         for (let i = 1; i <= versions; i++) {
-          const s = await (o.song ?? makeSong)(o.user, w, { signal, keepLoaded: i < versions });
+          const s = await (o.song ?? makeSong)(o.user, w, { signal, keepLoaded: i < versions, onStatus: (text) => o.onEvent?.({ type: 'status', text }) });
           const f = save(`${nameFrom(a.name || w.description.split(',')[0], 'music')}${versions > 1 ? `-${i}` : ''}.${s.ext}`, s.data);
           said.push(`${f.said}, ${Math.round(s.seconds)} seconds${w.loop ? ', repeats without a gap' : ''}.`);
           link ??= f.link;

@@ -84,6 +84,7 @@ describe('more agent tools', () => {
     const t = tools({ chatId: 'chatshots1', lookAt: async (imgs) => `saw ${imgs[0][0]}` });
     expect((await t('look_at').run({ path: 'browser-example.com.jpg', question: 'x' }, sig)).text).toBe('saw 1');
     expect((await t('look_at').run({ path: mine, question: 'x' }, sig)).text).toBe('saw 1');
+    expect((await t('look_at').run({ picture: 2, question: 'Look at browser-example.com.jpg: is it sharp?' }, sig)).text).toBe('saw 1');
     await expect(t('look_at').run({ picture: 2, question: 'x' }, sig)).rejects.toThrow(/browser-example\.com\.jpg/);
     await expect(t('look_at').run({ path: other, question: 'x' }, sig)).rejects.toThrow();
   });

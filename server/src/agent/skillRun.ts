@@ -214,7 +214,7 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
           r.late ? 'It did not finish in four hours. Run the same command again: it goes on where it was.' : why ? `The program stopped: ${why}\nSay this to the user. Running the same command again goes on where it was.` : 'This step is ready.',
           said.length ? `It said:\n${said.slice(-25).join('\n')}` : '',
           made.length ? `${made.join('\n')}\nGive the user the links.` : '',
-          shots.length ? 'Look at every picture yourself with look_at before the next step, and say honestly what is not right.' : '',
+          shots.length ? `Before the next step, look at each of these yourself with look_at, with exactly this path and no picture number (a number is the user's own picture), and say honestly what is not right: ${shots.map((s) => `path "${s}"`).join(', ')}.` : '',
         ].filter(Boolean).join('\n\n'),
         ...(shots.length && { shots: shots.slice(0, 8) }),
       };

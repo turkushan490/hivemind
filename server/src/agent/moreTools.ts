@@ -228,7 +228,9 @@ export function moreTools(o: {
       label: (a) => `Looking at ${a.picture ? `picture ${String(a.picture)}` : String(a.path ?? 'the picture')}`,
       run: async (a, signal) => {
         const q = str(a.question, 'a question about the picture');
-        const path = typeof a.path === 'string' ? a.path.trim() : '';
+        const given = typeof a.path === 'string' ? a.path.trim() : '';
+        // R345: a file named only in the question is the one meant ("picture: 1, question: look at model-5.jpg" looked at the wrong picture).
+        const path = given || (!a.project && chatImages().find((f) => q.toLowerCase().includes(f.split('/').pop()!.toLowerCase()))) || '';
         const numbered = a.picture !== undefined && a.picture !== null && a.picture !== '';
         const mine = path ? chatImages().find((f) => f === path || f.split('/').pop() === path.split('/').pop()) : undefined;
         const hasProject = !!a.project && !path.startsWith('chats/') && !String(a.project).startsWith('chats/');

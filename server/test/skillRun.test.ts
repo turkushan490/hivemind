@@ -82,6 +82,35 @@ describe.skipIf(!py)('a skill with programs', () => {
     skills.saveSkill(user as never, files(`${MAKE}\n# changed`), { replaceId: id });
     expect((await go({ command: 'scripts/make.py sides PICTURE OUT --name robot' }, 'go on')).event).toMatchObject({ type: 'ask' });
   });
+  it('R347: a program asks the model that sees, only about its own pictures', async () => {
+    const ASK = `import json, os, sys, time
+step, pic, out = sys.argv[1:4]
+if 'EYES' not in os.environ:
+    raise SystemExit('nobody can look')
+print('EYES', json.dumps({'id': 1, 'question': 'what is it?', 'pictures': [__file__ if step == 'code' else os.path.abspath(sys.argv[4]) if step == 'outside' else pic]}), flush=True)
+while not os.path.exists(os.environ['EYES'] + '/1.txt'):
+    time.sleep(0.05)
+print('answer', open(os.environ['EYES'] + '/1.txt').read())
+`;
+    skills.saveSkill(user as never, files(ASK), { replaceId: id });
+    const { mkdtempSync, writeFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const outside = join(mkdtempSync(join((await import('node:os')).tmpdir(), 'eyes-')), 'secret.png');
+    writeFileSync(outside, PNG);
+    const seen: [number, string][] = [];
+    const events: { type: string; text?: string }[] = [];
+    const more = { onEvent: (e: never) => void events.push(e), lookAt: async (images: Buffer[], q: string) => (seen.push([images.length, q]), 'a red robot') };
+    const command = 'scripts/make.py sides PICTURE OUT';
+    await go({ command, picture: 'robot.png', job: 'eyes' }, 'go on', 'admin', more);
+    const r = await go({ command, picture: 'robot.png', job: 'eyes' }, m.YES_RUN, 'admin', more);
+    expect(r.text).toContain('answer a red robot');
+    expect(r.text).not.toContain('EYES');
+    expect(seen).toEqual([[1, 'what is it?']]);
+    expect(events).toContainEqual({ type: 'status', text: 'The skill looks at its pictures' });
+    for (const c of [`scripts/make.py outside PICTURE OUT "${outside.replace(/\\/g, '/')}"`, 'scripts/make.py code PICTURE OUT']) expect((await go({ command: c, job: 'eyes' }, 'go on', 'admin', more)).text).toContain('answer ERROR: ');
+    expect(seen).toHaveLength(1);
+    expect((await go({ command, job: 'eyes' }, 'go on')).text).toContain('nobody can look');
+  });
   it('its text names the tool, not pages of Python', () => {
     const text = skills.skillsForRun(user as never).load('to-3d')!;
     expect(text).toContain('run_skill');

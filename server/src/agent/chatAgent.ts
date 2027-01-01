@@ -4423,7 +4423,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         maxTokens: 800,
         messages: [
           { role: 'system', content: 'You look at pictures for an assistant and answer its question about them: concrete, short, honest (say when you cannot tell). Describe what you really see.' },
-          { role: 'user', content: question.slice(0, 1000), images: images.map((data) => ({ data, ext: 'png' })) },
+          { role: 'user', content: question.slice(0, 4000), images: images.map((data) => ({ data, ext: 'png' })) },
         ],
       }, sig);
       return raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim().slice(0, 2000) || 'The viewer gave no answer.';

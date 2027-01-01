@@ -1,10 +1,10 @@
 // R340: a skill that brings its own Python programs (scripts/*.py) really works in a chat: run_skill starts them. The
 // owner says yes once per version of the programs. They run as the build user, which cannot read HiveMind's data folder,
 // in a work folder that stays, so a step that was stopped (or cut off by a restart) goes on where it was.
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { ChatEvent } from '@hivemind/shared';
 import { gpuFreerFor, resolverFor } from '../api/providers.js';
 import { db, getSetting, setSetting } from '../db/index.js';
@@ -85,6 +85,35 @@ export interface SkillRunOpts extends KitOpts {
   /** R346: the pictures the user sent last, when nothing was drawn after them (paths in the files folder). */
   sent?: string[];
   onEvent?: (e: ChatEvent) => void;
+  /** R347: the model that sees answers the questions a program asks about its pictures. */
+  lookAt?: (images: Buffer[], question: string, signal: AbortSignal) => Promise<string>;
+}
+
+/** R347: a program printed `EYES {"id","question","pictures"}`: the answer comes in <eyes>/<id>.txt. */
+async function answerEyes(line: string, home: string, eyes: string, lookAt: NonNullable<SkillRunOpts['lookAt']>, signal: AbortSignal) {
+  let id: number | undefined;
+  let text: string;
+  try {
+    const q = JSON.parse(line.slice(5)) as { id?: unknown; question?: unknown; pictures?: unknown };
+    if (!Number.isSafeInteger(q.id) || (q.id as number) < 0) return;
+    id = q.id as number;
+    const pictures = Array.isArray(q.pictures) ? q.pictures.map(String) : [];
+    if (!pictures.length || pictures.length > 4) throw new Error('give one to four pictures');
+    const images = pictures.map((p) => {
+      const real = existsSync(p) ? realpathSync(p) : '';
+      if (!real.startsWith(realpathSync(home) + sep) || !/\.(png|jpe?g|webp)$/i.test(real) || !statSync(real).isFile()) throw new Error(`${basename(p)} is not a picture in the work folder`);
+      return readFileSync(real);
+    });
+    text = await lookAt(images, String(q.question ?? ''), signal);
+  } catch (e) {
+    if (id === undefined) return;
+    text = `ERROR: ${e instanceof Error ? e.message : String(e)}`;
+  }
+  // The program owns this folder: never write through a link it put there.
+  if (signal.aborted || !existsSync(eyes) || realpathSync(eyes) !== join(realpathSync(home), basename(eyes))) return;
+  const temp = join(eyes, `${randomUUID()}.tmp`);
+  writeFileSync(temp, text, { flag: 'wx' });
+  renameSync(temp, join(eyes, `${id}.txt`));
 }
 
 const asked = new Set<string>();
@@ -152,7 +181,9 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
       const [out, src] = [join(home, 'out'), join(home, 'skill')];
       const user = sandboxUser();
       if (user) lockDataDir();
-      for (const d of [out, join(home, 'home')]) mkdirSync(d, { recursive: true });
+      const eyes = join(home, 'eyes');
+      rmSync(eyes, { recursive: true, force: true });
+      for (const d of [out, join(home, 'home'), eyes]) mkdirSync(d, { recursive: true });
       rmSync(src, { recursive: true, force: true });
       for (const [p, b] of data) {
         const to = resolve(src, p);
@@ -194,11 +225,17 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
           ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }),
           ...(provider && { COMFY: baseUrlOf(providerId!) }),
           ...(blender && { BLENDER: blender }),
+          ...(o.lookAt && { EYES: eyes }),
         },
         signal,
         ms: RUN_MS,
         ...(user && { user }),
         line: (l) => {
+          if (o.lookAt && l.startsWith('EYES ')) {
+            o.onEvent?.({ type: 'status', text: 'The skill looks at its pictures' });
+            void answerEyes(l, home, eyes, o.lookAt, signal).catch(() => {});
+            return;
+          }
           const line = l.trim().replaceAll(`${out}/`, '').replaceAll(out, 'OUT').slice(0, 300);
           if (!line) return;
           said.push(line);

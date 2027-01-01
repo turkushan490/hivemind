@@ -126,6 +126,8 @@ openBrowser(`http://localhost:${config.port}`);
 const resumed = resumeStoppedRuns();
 if (resumed) console.log(`Went on with ${resumed} run${resumed === 1 ? '' : 's'} a restart had stopped`);
 
+(await import('./services/outsideJobs.js')).startOutsideJobs(); // R338: waiting jobs and downloads go on
+
 // R335: chat answers too, once the model servers had time to start.
 setTimeout(() => void continueAfterRestart().catch(() => {}), 20_000).unref();
 

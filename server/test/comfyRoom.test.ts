@@ -151,3 +151,18 @@ describe('R188b: classes', () => {
     expect(cls).toBe('conversation');
   });
 });
+
+describe('R338: an answer being written on that card', () => {
+  it('is waited for, and a stop ends the waiting', async () => {
+    const h = fakeHost({ free: 1 * GB, on3080: { coder: 8 * GB }, t4Free: 1 * GB });
+    const done = modelCallStarted(base, 'coder', 'background');
+    const at = Date.now();
+    setTimeout(done, 60);
+    await makeRoomForComfyWith(h.deps, 7 * GB, 'background', 'the music', { waitMs: 5000, pollMs: 10 });
+    expect(Date.now() - at).toBeGreaterThanOrEqual(50);
+    const again = modelCallStarted(base, 'coder', 'background');
+    const stop = AbortSignal.timeout(40);
+    await makeRoomForComfyWith(h.deps, 7 * GB, 'background', 'the music', { waitMs: 60_000, pollMs: 10, signal: stop });
+    again();
+  });
+});

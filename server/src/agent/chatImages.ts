@@ -2,7 +2,7 @@
 // diffusion model (unet + text encoder + VAE) — each with the workflow of its family. With a reference picture (the one
 // the user sent) FLUX.2 Klein keeps that character and changes only what the prompt asks (pose, place, …).
 // One job per prompt, each with its own seed, under the GPU host lock like every other local GPU job.
-import { makeRoomForComfy } from '../services/comfyRoom.js';
+import { comfyOutOfMemory, makeRoomForComfy } from '../services/comfyRoom.js';
 import { talkActive } from '../services/gpuPriority.js';
 import { randomInt } from 'node:crypto';
 import type { ChatModelSettings } from '@hivemind/shared';
@@ -309,6 +309,10 @@ export async function makeImages(o: {
   keepLoaded?: boolean;
   /** The picture checker fits on the GPU next to ComfyUI and checks while this renders: leave it loaded. */
   shareGpu?: boolean;
+  /** Where the pictures go (default: the chat's folder). */
+  dir?: string;
+  /** Its place in the queue for the GPU (1 first, 200 last). */
+  priority?: number;
   /** The number of the first picture's file name (picture-<n>.png). */
   firstNumber?: number;
   signal: AbortSignal;
@@ -335,7 +339,8 @@ export async function makeImages(o: {
       if (lockMs >= 1000) o.onStatus(`⏱ waited ${secs(lockMs)} for the GPU lock${holder ? ` (held by ${holder})` : ''}`);
       // R188b: room on ComfyUI's own card first (idle models, models that fit on the other card); while somebody talks,
       // the chat models are not all unloaded for pictures (background work never pushes out a conversation).
-      for (const n of await makeRoomForComfy(o.user.id, PICTURE_ROOM, 'background', { comfyProviderId: o.settings.providerId, job: 'the pictures' }).catch(() => [])) o.onStatus(n);
+      const room = () => makeRoomForComfy(o.user.id, PICTURE_ROOM, 'background', { comfyProviderId: o.settings.providerId, job: 'the pictures', signal: o.signal }).catch(() => [] as string[]);
+      for (const n of await room()) o.onStatus(n);
       if (!o.shareGpu && !talkActive()) {
         const f0 = Date.now();
         await gpuFreerFor(o.user)(provider.hostKey, o.settings.providerId).catch(() => {});
@@ -370,7 +375,16 @@ export async function makeImages(o: {
       }
       // The pictures still waiting in ComfyUI's queue (removed when this job fails or is stopped).
       const pending = new Set<string>();
-      const jobs: { id: string; i: number; submitted: number; seed: number }[] = [];
+      const jobs: { id: string; i: number; submitted: number; seed: number; graph: unknown }[] = [];
+      const submit = async (graph: unknown) => {
+        const queued = await json<{ prompt_id?: string; error?: unknown; node_errors?: unknown }>(
+          await fetch(`${base}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph, client_id: 'hivemind-chat' }), signal: o.signal }),
+          'prompt',
+        );
+        if (!queued.prompt_id) throw new Error(`ComfyUI refused the picture job: ${JSON.stringify(queued.node_errors ?? queued.error).slice(0, 300)}`);
+        pending.add(queued.prompt_id);
+        return queued.prompt_id;
+      };
       try {
         // R25: every picture goes into ComfyUI's queue first, so ComfyUI renders them back to back on the loaded model
         // (before, each one waited for the one before: "Making picture 1 of 1" ×5, 28 s each, on the Gengar site).
@@ -389,13 +403,7 @@ export async function makeImages(o: {
                 seed,
                 reference,
               );
-          const queued = await json<{ prompt_id?: string; error?: unknown; node_errors?: unknown }>(
-            await fetch(`${base}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: graph, client_id: 'hivemind-chat' }), signal: o.signal }),
-            'prompt',
-          );
-          if (!queued.prompt_id) throw new Error(`ComfyUI refused the picture job: ${JSON.stringify(queued.node_errors ?? queued.error).slice(0, 300)}`);
-          jobs.push({ id: queued.prompt_id, i, submitted: Date.now(), seed });
-          pending.add(queued.prompt_id);
+          jobs.push({ id: await submit(graph), i, submitted: Date.now(), seed, graph });
         }
         o.onStatus(`Queued ${jobs.length} picture${jobs.length > 1 ? 's' : ''} in ComfyUI — rendering them one after another`);
         for (const job of jobs) {
@@ -405,6 +413,7 @@ export async function makeImages(o: {
           let times: { start?: number; end?: number } = {};
           let files: { filename: string; subfolder: string; type: string }[] = [];
           let polls = 0;
+          let tries = 1;
           for (;;) {
             if (o.signal.aborted) {
               await fetch(`${base}/interrupt`, { method: 'POST' }).catch(() => {});
@@ -425,7 +434,18 @@ export async function makeImages(o: {
               }
               continue;
             }
-            if (h.status?.status_str === 'error') throw new Error(`ComfyUI failed on picture ${i + 1}: ${comfyError(h.status.messages)}`);
+            if (h.status?.status_str === 'error') {
+              const why = comfyError(h.status.messages);
+              // R338: no room on the card: make room and the same picture again, in place of failing.
+              if (!comfyOutOfMemory(why) || tries >= 4) throw new Error(`ComfyUI failed on picture ${i + 1}: ${why}`);
+              pending.delete(job.id);
+              o.onStatus(`The graphics card was full: picture ${i + 1} is tried again`);
+              await new Promise((r) => setTimeout(r, 5000 * tries++));
+              for (const n of await room()) o.onStatus(n);
+              if (!o.shareGpu && !talkActive()) await gpuFreerFor(o.user)(provider.hostKey, o.settings.providerId).catch(() => {});
+              job.id = await submit(job.graph);
+              continue;
+            }
             files = Object.values(h.outputs ?? {}).flatMap((x) => x.images ?? []);
             if (files.length) {
               times = comfyTimes(h.status?.messages);
@@ -440,7 +460,7 @@ export async function makeImages(o: {
           const render = times.start && times.end ? times.end - times.start : undefined;
           o.onStatus(`⏱ picture ${i + 1}: ${render !== undefined ? `queue + model load ${secs(Math.max(0, total - render))} · render ${secs(render)}` : `ComfyUI ${secs(total)}`} · download ${secs(Date.now() - d0)}`);
           const name = `picture-${(o.firstNumber ?? 1) + i}.png`;
-          const path = writeUnique(`chats/${o.chatId}/${name}`, data, o.user.id, { hidden: o.hidden });
+          const path = writeUnique(`${o.dir ?? `chats/${o.chatId}`}/${name}`, data, o.user.id, { hidden: o.hidden });
           const img = { path, name, prompt: o.prompts[i], seed: job.seed };
           made.push(img);
           o.onImage(img);
@@ -455,7 +475,7 @@ export async function makeImages(o: {
       if (!o.keepLoaded) await fetch(`${base}/free`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ unload_models: true, free_memory: true }) }).catch(() => {});
       if (!o.keepLoaded) o.onStatus(`⏱ ComfyUI let go of the GPU (${secs(Date.now() - free0)})`);
     },
-    { signal: o.signal, label: 'Chat pictures', model: 'comfyui' },
+    { signal: o.signal, label: 'Chat pictures', model: 'comfyui', ...(o.priority && { priority: o.priority }) },
   ).finally(() => clearInterval(lockTick));
   return made;
 }

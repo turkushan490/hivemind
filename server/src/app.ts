@@ -25,6 +25,7 @@ import { engineRoutes } from './api/engines.js';
 import { robotRoutes } from './api/robots.js';
 import { hivebotChatRoutes } from './api/hivebotChats.js';
 import { externRoutes } from './api/extern.js';
+import { jobRoutes } from './api/jobs.js';
 import { hivebotToolRoutes } from './api/hivebotTools.js';
 import { chatJobRoutes } from './api/chatJobs.js';
 import { exportRoutes } from './api/exports.js';
@@ -205,6 +206,7 @@ export async function buildApp(opts: { logger?: boolean; web?: boolean; onRoute?
   chatJobRoutes(app); // R181: the workflow jobs a chat started
   t3Routes(app);
   chatsRoutes(app);
+  jobRoutes(app); // R338: pictures, music and 3D for programs
   externRoutes(app); // R320: what outside programs asked through /v1
   shareRoutes(app);
 

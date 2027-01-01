@@ -355,9 +355,9 @@ export function authRoutes(app: FastifyInstance) {
   app.get('/api/tokens', { preHandler: requireUser }, async (req) =>
     (
       db
-        .prepare('SELECT id, name, prefix, created_at AS createdAt, last_used_at AS lastUsedAt, scope, profile_id AS profileId, keep_chats AS keepChats FROM api_tokens WHERE user_id = ? ORDER BY created_at')
-        .all(req.user!.id) as { scope: string | null; profileId: string | null; keepChats: number }[]
-    ).map(({ scope, profileId, keepChats, ...t }) => ({ ...t, keepChats: !!keepChats, ...(scope && { scope: JSON.parse(scope) }), ...(profileId && { profileId }) })),
+        .prepare('SELECT id, name, prefix, created_at AS createdAt, last_used_at AS lastUsedAt, scope, profile_id AS profileId, keep_chats AS keepChats, may FROM api_tokens WHERE user_id = ? ORDER BY created_at')
+        .all(req.user!.id) as { scope: string | null; profileId: string | null; keepChats: number; may: string }[]
+    ).map(({ scope, profileId, keepChats, may, ...t }) => ({ ...t, keepChats: !!keepChats, may: may.split(',').filter(Boolean), ...(scope && { scope: JSON.parse(scope) }), ...(profileId && { profileId }) })),
   );
 
   app.post('/api/tokens', { preHandler: requireUser }, async (req, reply) => {

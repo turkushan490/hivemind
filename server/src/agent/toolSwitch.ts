@@ -63,11 +63,13 @@ const GROUPS: Record<string, [name: string, about: string, needs?: string][]> = 
     ['show_page', 'Shows a small working page in the chat, like a calculator or a quiz.'],
     ['zip_files', 'Packs files into a zip.'],
     ['unzip_file', 'Looks in a zip and takes files out.'],
+    ['download_model', 'Downloads a model file for ComfyUI, after your yes.'],
   ],
   'Sound and video': [
     ['media_info', 'Length, size and kind of a video or sound file.'],
     ['change_media', 'Cuts, resizes, turns and converts video and sound.'],
     ['join_media', 'Puts clips, photos or sounds together, with music and subtitles.'],
+    ['make_music', 'Makes music from a description.', 'ComfyUI with a music model'],
     ['make_voice_file', 'Makes a sound file of a text.', 'a voice'],
     ['transcribe', 'Writes out what is said in a recording.', 'speech to text'],
     ['watch_video', 'Looks at what happens in a video.', 'a model that can see'],

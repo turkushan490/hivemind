@@ -233,6 +233,31 @@ export class FreshLines {
   }
 }
 
+/** R339: how much of the end must repeat before an outside call is stopped, and the longest piece that may repeat. */
+const STUCK_SPAN = 4000;
+const STUCK_PERIOD = 1000;
+/**
+ * R339: for calls of outside programs, which mostly write code, where a few equal lines are normal: only when the last
+ * 4000 characters are one piece over and over ("%f_%f_%f_…"). Gives the piece.
+ * shortcut: a real table of over 4000 characters of the same value is stopped too; raise STUCK_SPAN if that happens.
+ */
+export class StuckTail {
+  private recent = '';
+  private since = 0;
+  push(text: string): string | undefined {
+    this.recent = (this.recent + text).slice(-STUCK_SPAN);
+    if ((this.since += text.length) < 500 || this.recent.length < STUCK_SPAN) return undefined;
+    this.since = 0;
+    const s = this.recent;
+    for (let p = 1; p <= STUCK_PERIOD; p++) {
+      let i = s.length - 1;
+      while (i >= p && s.charCodeAt(i) === s.charCodeAt(i - p)) i--;
+      if (i < p) return s.slice(-p);
+    }
+    return undefined;
+  }
+}
+
 /**
  * Smallest period p (minP..maxP) whose copies repeat at least `minReps` times at the end of `s`, covering `minSpan`
  * characters. Compared character by character from the end, so a period that does not fit fails at once (cheap).

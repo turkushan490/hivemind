@@ -47,10 +47,23 @@ export const sameCard = (comfyName: string, laneName: string) => {
  * Makes room for a ComfyUI job of `bytes` on ComfyUI's card (see the top of this file). Returns the lines it said
  * (also kept in the GPU decisions). Nothing happens when the card already has room or its free memory is not known.
  */
-export async function makeRoomForComfyWith(d: ComfyRoomDeps, bytes: number, cls: GpuClass = 'background', job = 'a ComfyUI job'): Promise<string[]> {
-  const card = await d.card().catch(() => undefined);
-  if (!card || !(bytes > 0) || card.free >= bytes) return [];
+export async function makeRoomForComfyWith(d: ComfyRoomDeps, bytes: number, cls: GpuClass = 'background', job = 'a ComfyUI job', o: { signal?: AbortSignal; waitMs?: number; pollMs?: number } = {}): Promise<string[]> {
   const notes: string[] = [];
+  const until = Date.now() + (o.waitMs ?? 0);
+  for (;;) {
+    const r = await makeRoomOnce(d, bytes, cls, job);
+    notes.push(...r.notes);
+    // R338: an answer is being written on that card: wait until it is done, in place of pushing it aside or running out of memory.
+    if (!r.writing || Date.now() >= until || o.signal?.aborted) return notes;
+    await new Promise((ok) => setTimeout(ok, o.pollMs ?? 1000));
+  }
+}
+
+async function makeRoomOnce(d: ComfyRoomDeps, bytes: number, cls: GpuClass, job: string): Promise<{ notes: string[]; writing: boolean }> {
+  const card = await d.card().catch(() => undefined);
+  if (!card || !(bytes > 0) || card.free >= bytes) return { notes: [], writing: false };
+  const notes: string[] = [];
+  let writing = false;
   let free = card.free;
   const talking = talkActive();
   for (const o of await d.ollamas().catch(() => [])) {
@@ -59,6 +72,7 @@ export async function makeRoomForComfyWith(d: ComfyRoomDeps, bytes: number, cls:
     const here = lanes?.find((l) => sameCard(card.name, l.name));
     const others = lanes?.filter((l) => l !== here) ?? [];
     const onCard = here ? here.models : await o.loaded().catch(() => []);
+    writing ||= onCard.some((m) => !!modelUse(o.base, m.model)?.inflight);
     // A conversation's model is never unloaded for background work; a model whose call runs never at all.
     const protectedModel = (m: string) => o.pinned(m) || (cls !== 'conversation' && talking && modelUse(o.base, m)?.cls === 'conversation');
     // 1. Idle models on this card.
@@ -100,7 +114,7 @@ export async function makeRoomForComfyWith(d: ComfyRoomDeps, bytes: number, cls:
     const v = await releaseIdleVoice(bytes - free, job);
     if (v) notes.push(v);
   }
-  return notes;
+  return { notes, writing: writing && free < bytes };
 }
 
 /** ComfyUI's errors for a card too full for its job. */
@@ -130,8 +144,8 @@ export async function withComfyRoom<T>(run: () => Promise<T>, room: () => Promis
  * makeRoomForComfy(ownerId, bytes, class): for pictures, 3D (mesh3d) and LoRA training before they queue in ComfyUI.
  * `comfyProviderId`: the ComfyUI to use (default: the first enabled local one the owner can use).
  */
-export async function makeRoomForComfy(ownerId: string, bytes: number, cls: GpuClass = 'background', o: { comfyProviderId?: string; job?: string } = {}): Promise<string[]> {
-  return makeRoomForComfyWith(await realDeps(ownerId, o.comfyProviderId), bytes, cls, o.job);
+export async function makeRoomForComfy(ownerId: string, bytes: number, cls: GpuClass = 'background', o: { comfyProviderId?: string; job?: string; signal?: AbortSignal } = {}): Promise<string[]> {
+  return makeRoomForComfyWith(await realDeps(ownerId, o.comfyProviderId), bytes, cls, o.job, { waitMs: 3 * 60_000, ...(o.signal && { signal: o.signal }) });
 }
 
 async function realDeps(ownerId: string, comfyProviderId?: string): Promise<ComfyRoomDeps> {

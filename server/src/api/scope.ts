@@ -39,6 +39,12 @@ const SCOPED_ROUTES = new Set([
   'GET /api/providers/:id/loras',
   'GET /v1/models',
   'POST /v1/chat/completions',
+  // R338: only what the key's owner switched on (api_tokens.may).
+  'GET /v1/jobs',
+  'POST /v1/jobs',
+  'GET /v1/jobs/:id',
+  'POST /v1/jobs/:id/stop',
+  'GET /v1/jobs/:id/files/:name',
   // Skills: may be listed (and used in runs), never changed.
   'GET /api/skills',
   // Background jobs it started (its own user's).

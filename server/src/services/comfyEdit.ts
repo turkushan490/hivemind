@@ -82,7 +82,7 @@ export async function comfyEdit(user: User, providerId: string | undefined, want
   return withHostLock(
     provider.hostKey,
     async () => {
-      const room = () => makeRoomForComfy(user.id, ROOM, 'background', { comfyProviderId: providerId, job: 'a picture edit' });
+      const room = () => makeRoomForComfy(user.id, ROOM, 'background', { comfyProviderId: providerId, job: 'a picture edit', signal });
       await room().catch(() => []);
       if (!talkActive()) await gpuFreerFor(user)(provider.hostKey, providerId).catch(() => {});
       return withComfyRoom(() => runEdit({ base, want, png, signal }), room, { signal });

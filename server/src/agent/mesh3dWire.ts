@@ -18,7 +18,7 @@ import { printReadyAvailable, runPrintReady } from '../services/printReady.js';
 export interface Mesh3dDep {
   /** Is picture → 3D there for this owner (their ComfyUI has the nodes and files)? */
   available(ownerId: string): Promise<boolean>;
-  run(ownerId: string, o: { picture?: Pic; views?: { front: Pic; left?: Pic; back?: Pic; right?: Pic }; quality: Mesh3dQuality; seed?: number; signal: AbortSignal; onStatus: (t: string) => void }): Promise<Mesh3dRun>;
+  run(ownerId: string, o: { picture?: Pic; views?: { front: Pic; left?: Pic; back?: Pic; right?: Pic }; quality: Mesh3dQuality; seed?: number; signal: AbortSignal; onStatus: (t: string) => void; priority?: number }): Promise<Mesh3dRun>;
 }
 
 /** Graphics memory a mesh needs (measured on an RTX 3080: 55 s with 9.4 GB free, out of memory with 2 GB). */
@@ -58,12 +58,12 @@ export function mesh3dDep(need: (id: string) => User): Mesh3dDep {
             provider.hostKey,
             async () => {
               // Room on ComfyUI's own card: idle models go, others move to the second card, a conversation keeps its model.
-              const room = () => makeRoomForComfy(ownerId, MESH_ROOM, 'background', { comfyProviderId: id, job: 'the 3D model' });
+              const room = () => makeRoomForComfy(ownerId, MESH_ROOM, 'background', { comfyProviderId: id, job: 'the 3D model', signal: o.signal });
               for (const n of await room().catch(() => [])) o.onStatus(n);
               if (!talkActive()) await gpuFreerFor(user)(provider.hostKey, id).catch(() => {});
               return withComfyRoom(fn, room, { signal: o.signal, onStatus: o.onStatus });
             },
-            { signal: o.signal, label: 'Chat 3D model', model: 'comfyui' },
+            { signal: o.signal, label: 'Chat 3D model', model: 'comfyui', ...(o.priority && { priority: o.priority }) },
           ),
       });
     },

@@ -15,7 +15,15 @@ interface Token {
   profileId?: string;
   /** What a program does with it is kept as a chat (Chat → External). */
   keepChats: boolean;
+  /** What a program may have made with it (POST /v1/jobs). */
+  may: string[];
 }
+
+const MAKES = [
+  ['picture', 'pictures'],
+  ['music', 'music'],
+  ['model3d', '3D models'],
+] as const;
 
 const list = (s: string) =>
   s
@@ -191,6 +199,22 @@ export function Tokens({ isAdmin = false }: { isAdmin?: boolean }) {
             />
             keep as chat
           </label>
+          <fieldset className="flex flex-wrap items-center gap-2 text-xs text-slate-400" title="A program with this key may ask HiveMind to make these, one after another on the graphics card">
+            <legend className="float-left pr-1">may make:</legend>
+            {MAKES.map(([kind, label]) => (
+              <label key={kind} className="flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  checked={t.may.includes(kind)}
+                  onChange={async (e) => {
+                    await api(`/api/tokens/${t.id}/may`, { method: 'PUT', body: { may: e.target.checked ? [...t.may, kind] : t.may.filter((k) => k !== kind) } });
+                    load();
+                  }}
+                />
+                {label}
+              </label>
+            ))}
+          </fieldset>
           <span className="text-xs text-slate-500">last used: {t.lastUsedAt ?? 'never'}</span>
           {profileSelect(t.profileId ?? '', async (v) => {
             await api(`/api/access/tokens/${t.id}`, { method: 'PUT', body: { profileId: v || null } });

@@ -969,6 +969,27 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE extern_chats ADD COLUMN archived_at INTEGER;
   ALTER TABLE extern_chats ADD COLUMN archive_path TEXT;
   `,
+  // R338: pictures, music and 3D models asked by a program, and model downloads (services/outsideJobs.ts). may: what a key may make.
+  `
+  CREATE TABLE outside_jobs (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_id TEXT,
+    client TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    input TEXT NOT NULL,
+    status TEXT NOT NULL,
+    note TEXT,
+    files TEXT NOT NULL DEFAULT '[]',
+    error TEXT,
+    tries INTEGER NOT NULL DEFAULT 0,
+    made_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    extern_id INTEGER
+  );
+  CREATE INDEX outside_jobs_status ON outside_jobs(status, made_at);
+  ALTER TABLE api_tokens ADD COLUMN may TEXT NOT NULL DEFAULT '';
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

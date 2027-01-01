@@ -5,6 +5,7 @@ import type { ModelInfo } from '@hivemind/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { db } from '../db/index.js';
 import { withHostLock, type ResolvedProvider } from '../engine/run.js';
+import { StuckTail } from '../providers/loopGuard.js';
 import type { ChatMessage, ChatRequest, ToolCall, ToolDef } from '../providers/types.js';
 import { DESK_NUM_CTX, isDeskModel, localName } from '../providers/ollama.js';
 import { isOllamaDecisionModel } from '../providers/decisions.js';
@@ -302,6 +303,17 @@ export async function callApiModel(
     chatReq.messages = [...chatReq.messages, { role: 'assistant', content }];
     chatReq.think = false;
   }
+  // R339: a model that writes the same piece over and over never ends by itself (the chats had this check, this did not).
+  const stuck = new StuckTail();
+  let looped: string | undefined;
+  const watch = (text: string | undefined) => {
+    const piece = text && stuck.push(text);
+    if (!piece) return;
+    const short = piece.trim().replace(/\s+/g, ' ').slice(0, 60);
+    looped = `${model} got stuck writing "${short}" over and over, so it was stopped. Ask again, or split the question into smaller parts`;
+    stop.abort();
+    throw new Error(looped);
+  };
   const work = async () => {
     note = ': working';
     now.set({ state: 'reading the prompt' });
@@ -321,17 +333,20 @@ export async function callApiModel(
         content += c.text;
         o.speech?.push(c.text);
         send?.({ ...base, choices: [{ index: 0, delta: { content: c.text }, finish_reason: null }] });
+        watch(c.text);
       } else if (c.type === 'thinking') {
         if (!firstAt) firstAt = Date.now();
         now.write(c.text, true);
         reasoning += c.text;
         send?.({ ...base, choices: [{ index: 0, delta: { reasoning_content: c.text }, finish_reason: null }] });
+        watch(c.text);
       } else if (c.type === 'tool_call') {
         const call = (calls[c.index] ??= { id: c.id ?? `call_${c.index}_${newId().slice(0, 8)}`, name: '', arguments: '' });
         if (c.id) call.id = c.id;
         if (c.name) call.name += c.name;
         if (c.arguments) call.arguments += c.arguments;
         if (c.extra) call.extra = { ...call.extra, ...c.extra };
+        watch(c.arguments);
         if (!firstAt) firstAt = Date.now();
         now.set({ state: 'calling a tool', toolCalls: calls.filter(Boolean).map((x) => x.name).filter(Boolean) });
         send?.({
@@ -387,7 +402,7 @@ export async function callApiModel(
     now.finish();
     clocksOff();
     if (ping) clearInterval(ping);
-    const why = stop.signal.aborted && !reply.raw.destroyed ? `${model} was stopped: nothing came in for ${seconds} seconds` : (err as Error).message;
+    const why = looped ?? (stop.signal.aborted && !reply.raw.destroyed ? `${model} was stopped: nothing came in for ${seconds} seconds` : (err as Error).message);
     logError({ source: 'run', message: `/v1 ${id}: ${why}`, userId: user.id });
     if (reply.raw.destroyed) externEnd('stopped');
     else externEnd('failed', why);

@@ -3,6 +3,7 @@ import { NODES, type ChatContext, type NodeInput, type NodeServices } from '../n
 import type { DecisionRequest, DecisionResult } from '../providers/decisions.js';
 import type { ChatMessage, ProviderAdapter } from '../providers/types.js';
 import { biggerBudget, stripThink } from '../providers/think.js';
+import { withComfyRoom } from '../services/comfyRoom.js';
 import { callCost } from '../services/pricing.js';
 import { seesPictures } from '@hivemind/shared';
 import { loopsOf, validateGraph, type Loop } from './graph.js';
@@ -894,16 +895,18 @@ export async function runGraph(
           if (!p.adapter.image) throw new Error(`${primary.model} cannot make images — pick an image model (ComfyUI or an image API)`);
           if (!deps.services?.saveFile) throw new Error('Saving images is not available here');
           // On a shared GPU, Ollama's idle models are cleared first so the image model fits.
-          if (p.local && p.exclusive !== false) await deps.services.freeGpu?.(p.hostKey, primary.providerId).catch(() => {});
+          const room = async () => void (p.local && p.exclusive !== false && (await deps.services!.freeGpu?.(p.hostKey, primary.providerId).catch(() => {})));
+          await room();
           const c = node.config;
-          const images = await p.adapter.image(
+          // R338: a card that is full for a moment is no reason to fail.
+          const images = await withComfyRoom(() => p.adapter.image!(
             { model: primary.model, prompt, negative: c.negative, width: c.width ?? 1024, height: c.height ?? 1024, steps: c.steps, cfg: c.cfg, lora: c.lora, loraStrength: c.loraStrength, loras: c.loras, batch: c.batch, folder: c.saveFolder?.trim() || (graph as { name?: string }).name },
             signal,
             (note) => {
               markReady();
               deps.emit({ ...base, type: 'node_progress', note });
             },
-          );
+          ), async () => (await room(), []), { signal });
           markReady();
           const saved = images.map((img, i) =>
             deps.services!.saveFile!(`outputs/image-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}${images.length > 1 ? `-${i + 1}` : ''}.${img.ext}`, img.data),

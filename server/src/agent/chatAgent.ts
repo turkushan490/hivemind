@@ -9326,7 +9326,8 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
         yield { type: 'status', text: `Prompts written — turning ${short} off the GPU so the pictures get all of it; the desk model (CPU) does the rest…` };
         if (await deps.freeGpu(ownerId, model).catch(() => false)) checker = planner;
       }
-      if (checkSkills) {
+      // R345: a question to the user is no answer to check (it sent a skill's own "may it run?" round three times).
+      if (checkSkills && !askedUser) {
         yield { type: 'agent', phase: 'checking', skills: ctx.skills.map((s) => s.name) };
         yield { type: 'status', text: checker === model ? 'Checking the answer against your skills…' : 'Checking the prompts against your skills with the desk model (CPU)…' };
         try {

@@ -41,6 +41,9 @@ describe('the command', () => {
   it('fills in the places and never needs a shell', () => {
     const at = { picture: '/p/x.png', out: '/o' };
     expect(m.commandOf('python scripts/make.py sides PICTURE OUT --text "a \\"red\\" robot; rm -rf /"', ['scripts/make.py', 'scripts/mesh.py'], at)).toEqual({ program: 'scripts/make.py', args: ['sides', '/p/x.png', '/o', '--text', 'a "red" robot; rm -rf /'] });
+    // R345: as small models write it.
+    const job = { ...at, job: 'rhinoknight' };
+    for (const c of ['sides picture-1 rhinoknight', 'sides 1 work', 'sides rhino.png OUT', 'sides PICTURE output/']) expect(m.commandOf(`scripts/make.py ${c} --name rhinoknight --seeds 5`, ['scripts/make.py'], job).args).toEqual(['sides', '/p/x.png', '/o', '--name', 'rhinoknight', '--seeds', '5']);
     expect(() => m.commandOf('../../etc/x.py', ['scripts/make.py', 'scripts/mesh.py'], at)).toThrow(/Start the command/);
     expect(() => m.commandOf('make.py sides PICTURE OUT', ['scripts/make.py'], { out: '/o' })).toThrow(/Give picture/);
   });

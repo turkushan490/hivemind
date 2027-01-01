@@ -36,9 +36,10 @@ export function musicWish(a: Record<string, unknown>): MusicWish {
     if (!Number.isFinite(x) || x < min || x > max) throw new Error(`${what} goes from ${min} to ${max}`);
     return x;
   };
-  const key = String(a.key || 'A minor').trim().replace(/^[a-g]/, (c) => c.toUpperCase()).replace(/\s*(major|minor)$/i, (m) => ` ${m.trim().toLowerCase()}`);
-  if (!KEYS.test(key) || /^(Cb|Fb|E#|B#)/.test(key)) throw new Error('key is for example "D minor" or "C major"');
-  return { description: description.slice(0, 1000), seconds: n(a.seconds, 60, 10, MAX_SECONDS, 'seconds'), bpm: Math.round(n(a.bpm, 120, 40, 220, 'bpm')), key, loop: a.loop === true };
+  // R345: a small model fills in any words: a wrong key or "seamless" is no reason to make nothing.
+  const asked = String(a.key || 'A minor').trim().replace(/^[a-g]/, (c) => c.toUpperCase()).replace(/\s*(major|minor)$/i, (m) => ` ${m.trim().toLowerCase()}`);
+  const key = KEYS.test(asked) && !/^(Cb|Fb|E#|B#)/.test(asked) ? asked : 'A minor';
+  return { description: description.slice(0, 1000), seconds: n(a.seconds, 60, 10, MAX_SECONDS, 'seconds'), bpm: Math.round(n(a.bpm, 120, 40, 220, 'bpm')), key, loop: !!a.loop && !/^(?:false|no|none|off|0)$/i.test(String(a.loop).trim()) };
 }
 
 /** A loop is cut out of the middle of a longer song: the model starts softly and ends its songs. */

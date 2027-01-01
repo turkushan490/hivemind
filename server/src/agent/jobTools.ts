@@ -45,7 +45,7 @@ export function jobTools(o: JobToolOpts): AgentTool[] {
         for (let i = 1; i <= versions; i++) {
           const s = await (o.song ?? makeSong)(o.user, w, { signal, keepLoaded: i < versions, onStatus: (text) => o.onEvent?.({ type: 'status', text }) });
           const f = save(`${nameFrom(a.name || w.description.split(',')[0], 'music')}${versions > 1 ? `-${i}` : ''}.${s.ext}`, s.data);
-          said.push(`${f.said}, ${Math.round(s.seconds)} seconds${w.loop ? ', repeats without a gap' : ''}.`);
+          said.push(`${f.said}, ${Math.round(s.seconds)} seconds${w.loop ? ', repeats without a gap (whole bars, so the length can differ a few seconds from what was asked: say that)' : ''}.`);
           link ??= f.link;
         }
         return { text: `${said.join('\n')}\nGive the user every link. You cannot hear it: do not say how it sounds.`, link };

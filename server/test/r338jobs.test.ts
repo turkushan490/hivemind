@@ -116,7 +116,9 @@ describe('music', () => {
   });
   it('checks what was asked', () => {
     expect(music.musicWish({ description: 'calm', key: 'd minor', loop: true })).toMatchObject({ key: 'D minor', seconds: 60, bpm: 120, loop: true });
-    for (const a of [{}, { description: 'x', seconds: 9999 }, { description: 'x', key: 'H major' }]) expect(() => music.musicWish(a)).toThrow();
+    expect(music.musicWish({ description: 'x', key: 'heroic', loop: 'seamless' })).toMatchObject({ key: 'A minor', loop: true });
+    expect(music.musicWish({ description: 'x', loop: 'false' }).loop).toBe(false);
+    for (const a of [{}, { description: 'x', seconds: 9999 }]) expect(() => music.musicWish(a)).toThrow();
   });
 });
 

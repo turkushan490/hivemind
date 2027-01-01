@@ -36,14 +36,22 @@ export function wordsOf(line: string): string[] {
 }
 
 /** "python scripts/make.py sides PICTURE OUT --name x" → the program and its words, with the real places filled in. */
-export function commandOf(line: string, programs: string[], at: { picture?: string; out: string }): { program: string; args: string[] } {
+export function commandOf(line: string, programs: string[], at: { picture?: string; out: string; job?: string }): { program: string; args: string[] } {
   const words = wordsOf(line);
   if (/^(?:python3?|py)(?:\.exe)?$/i.test(words[0] ?? '')) words.shift();
   const first = (words[0] ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
   const program = programs.find((p) => p === first || basename(p) === basename(first)) ?? (programs.length === 1 ? programs[0] : undefined);
   if (!program) throw new Error(`Start the command with one of the skill's programs: ${programs.join(', ')}`);
   if (/\.py$/i.test(first)) words.shift();
-  const args = words.map((w) => {
+  // R345: small models write "picture-1 rhinoknight" where the skill says PICTURE OUT: before the first --option that is clear.
+  const options = words.findIndex((w) => w.startsWith('--'));
+  const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const args = words.map((word, i) => {
+    let w = word;
+    if (i > 0 && (options < 0 || i < options) && !w.startsWith(at.out)) {
+      if (!words.includes('PICTURE') && (PICTURE.test(w) || /^(?:picture|image|pic)?[-_ ]?\d*$/i.test(w))) w = 'PICTURE';
+      else if (!words.includes('OUT') && !words.includes('OUTDIR') && (/^(?:out(?:put|dir)?|work|folder)$/.test(plain(w)) || (at.job && plain(w) === plain(at.job)))) w = 'OUT';
+    }
     if (w === 'PICTURE') {
       if (!at.picture) throw new Error('Give picture: the number of the picture in this chat, or the name of a picture file');
       return at.picture;
@@ -145,8 +153,8 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
         writeFileSync(picture, pic);
         writeFileSync(join(home, 'picture.txt'), picture);
       }
-      if (a.text_file) writeFileSync(join(home, 'text.txt'), String(a.text_file));
-      const { program, args } = commandOf(str(a.command, 'the command'), programs, { ...(picture && { picture }), out });
+      if (a.text_file && a.text_file !== 'TEXT') writeFileSync(join(home, 'text.txt'), String(a.text_file));
+      const { program, args } = commandOf(str(a.command, 'the command'), programs, { ...(picture && { picture }), out, job: slug });
       const argv = args.map((w) => (w === 'TEXT' ? join(home, 'text.txt') : w));
       if (user) chownTree(home, user.uid, user.gid);
 

@@ -35,7 +35,7 @@ import { holdHost, holdHostShared, hostBusy, hostHolder, hostHolding, hostWaitin
 import { currentGpuClass, gpuPriority, makeRoom, ollamaCard } from '../services/gpuPriority.js';
 import { isDeskModel } from '../providers/ollama.js';
 import { splitModelId } from '../services/v1Models.js';
-import type { CardNow } from '../services/cardWait.js';
+import type { WaitCard } from '../services/cardWait.js';
 import { callsInFlight } from '../services/gpuWatcher.js';
 import { gpuLabel, modelKey, routerStatus } from '../services/routerStatus.js';
 import { gpuCards, gpuGoneWhy, noteGpuGone, smiText, turnNotice, type GpuTurnNotice } from '../services/gpuHealth.js';
@@ -209,7 +209,7 @@ export async function* streamModel(ownerId: string, modelId: string, req: ChatRe
 }
 
 /** R349: what each card does now, for a chat that waits for this model; [] = no cards known (one plain Ollama, the cloud). */
-export async function cardsNow(ownerId: string, modelId: string): Promise<CardNow[]> {
+export async function waitCards(ownerId: string, modelId: string): Promise<WaitCard[]> {
   const split = splitModelId(modelId);
   if (!split) return [];
   const user = need(ownerId);
@@ -218,7 +218,7 @@ export async function cardsNow(ownerId: string, modelId: string): Promise<CardNo
   const base = provider.baseUrl;
   const images = getChatModelSettings(ownerId).images.providerId;
   const [rs, comfyName, line] = await Promise.all([routerStatus(base, 2000).catch(() => null), comfyGpuName(user), images ? comfyQueue(images).catch(() => undefined) : undefined]);
-  return (rs?.routes ?? []).filter((r) => !r.cpu).map((r): CardNow => {
+  return (rs?.routes ?? []).filter((r) => !r.cpu).map((r): WaitCard => {
     const name = gpuLabel(r.name);
     const mine = r.models.some((m) => modelKey(m.model) === modelKey(split.model));
     const answering = r.models.map((m) => m.model).filter((m) => modelKey(m) !== modelKey(split.model) && (callsInFlight(base, m) > 0 || (r.calls ?? 0) > 1));

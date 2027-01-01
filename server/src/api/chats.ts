@@ -15,7 +15,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { agentHistory, backgroundJobsEndedAt, backgroundJobsRunning, chatAgentTurn, continueFrom, historyTokens, stopChatWork, summarizeHistory, type ContinueFrom } from '../agent/chatAgent.js';
 import { HISTORY_FLOOR, historyRoom, keepWhole, summaryMs, summedNote, worthSumming } from '../agent/longChat.js';
 import { RESTART_STOP, asksUser, turnUnfinished } from '@hivemind/shared';
-import { cardsNow, defaultChatDeps } from '../agent/chatAgentDeps.js';
+import { waitCards, defaultChatDeps } from '../agent/chatAgentDeps.js';
 import { withSwitches } from '../agent/toolSwitch.js';
 import { logError } from '../errors.js';
 import { startLiveCall } from '../services/activity.js';
@@ -337,7 +337,7 @@ export async function streamTurn(
     const c = calls.waiting(10_000);
     if (!c || asking) return void (c || (waitText = undefined));
     asking = true;
-    const cards = await cardsNow(user.id, c.model).catch(() => []);
+    const cards = await waitCards(user.id, c.model).catch(() => []);
     asking = false;
     if (controller.signal.aborted || calls.waiting(10_000) !== c) return;
     waitText = waitLine(c.model, Date.now() - c.at, cards, c.held);

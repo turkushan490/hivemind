@@ -5,7 +5,7 @@ import type { ChatRequest, StreamChunk } from '../providers/types.js';
  * model on the other) and the chat stood at "No sign of life" for 12 minutes: the question before the work went out
  * without a line of its own.
  */
-export interface CardNow {
+export interface WaitCard {
   name: string;
   /** Jobs in ComfyUI's line, when this is its card. */
   comfy?: number;
@@ -18,10 +18,10 @@ const short = (m: string) => m.split('/').pop()!.replace(/:latest$/, '');
 const mins = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60_000)} min`);
 
 /** The line for a call that waits `ms` already. `held` = the reason HiveMind's own turn on the card gave. */
-export function waitLine(model: string, ms: number, cards: readonly CardNow[], held?: string): string {
+export function waitLine(model: string, ms: number, cards: readonly WaitCard[], held?: string): string {
   const m = short(model);
   const ours = cards.find((c) => c.ours);
-  const does = (c: CardNow) =>
+  const does = (c: WaitCard) =>
     c.comfy ? `the ${c.name} works for ComfyUI (${c.comfy} ${c.comfy > 1 ? 'jobs' : 'job'})` : c.answering?.length ? `the ${c.name} answers someone else with ${c.answering.map(short).join(' and ')}` : undefined;
   if (ours?.ours!.before) return `Waiting for the GPU — ${m} on the ${ours.name} answers ${ours.ours!.before} other${ours.ours!.before > 1 ? 's' : ''} at the same time; waiting for ${mins(ms)}, it goes on by itself…`;
   if (ours) return `${m} is reading what it got, on the ${ours.name}: ${mins(ms)} so far…`;

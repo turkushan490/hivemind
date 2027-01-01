@@ -12,6 +12,7 @@ import { isOllamaDecisionModel } from '../providers/decisions.js';
 import { allowedFor } from './access.js';
 import { apiError } from './openaiCompat.js';
 import { noteCall, othersWriting, startLiveCall } from './activity.js';
+import { outsidePlace, outsideTurn, TEXT_TURN } from './outsideLine.js';
 import { callCost } from './pricing.js';
 import { runLimits } from './runLimits.js';
 import { newId } from '../crypto.js';
@@ -246,7 +247,7 @@ export async function callApiModel(
   // R337: the clock runs only while nothing comes in (it ran from the start, and cut off long code that was still being
   // written). Waiting for another call on the GPU does not count. shortcut: a model that never ends stops after two hours.
   let timer: NodeJS.Timeout | undefined;
-  const ceiling = setTimeout(() => stop.abort(), Math.max(2 * 3600, seconds) * 1000);
+  let ceiling: NodeJS.Timeout | undefined;
   const alive = () => {
     clearTimeout(timer);
     // R342: the engine lines calls up: silence while another call is being written is waiting, not hanging.
@@ -286,7 +287,7 @@ export async function callApiModel(
       stop.abort();
     },
   });
-  const startedAt = Date.now();
+  let startedAt = Date.now();
   let firstAt = 0;
   let content = '';
   let reasoning = '';
@@ -324,6 +325,8 @@ export async function callApiModel(
     throw new Error(looped);
   };
   const work = async () => {
+    startedAt = Date.now();
+    ceiling = setTimeout(() => stop.abort(), Math.max(2 * 3600, seconds) * 1000);
     note = ': working';
     now.set({ state: 'reading the prompt' });
     const t0 = Date.now();
@@ -395,8 +398,21 @@ export async function callApiModel(
     });
   };
 
-  try {
+  // R353: outside programs wait in one line for this server's own hardware; the program and the External chat read where
+  // they stand. The robot's talk does not stand in it.
+  let told = '';
+  const tell = () => {
+    const at = outsidePlace(runId);
+    if (!at || at.text === told) return;
+    told = at.text;
+    note = `: ${told}`;
+    now.set({ state: told });
+    send?.({ ...base, choices: [{ index: 0, delta: {}, finish_reason: null }], hivemind: { queue: at } });
+  };
+  const run = async () => {
     if (p.local && p.exclusive !== false) {
+      now.set({ state: 'waiting for the GPU' });
+      note = ': waiting for GPU';
       await withHostLock(
         p.hostKey,
         async () => {
@@ -406,6 +422,16 @@ export async function callApiModel(
         { signal: stop.signal, label: `API: ${model}`, priority: o.priority },
       );
     } else await work();
+  };
+
+  try {
+    if (p.local && !user.scope?.robot) {
+      const client = req.headers['x-hivemind-client'];
+      const turn = outsideTurn(runId, `${clientName(typeof client === 'string' ? client : undefined, req.headers['user-agent'])} (${model})`, run, { priority: o.priority ?? TEXT_TURN, signal: stop.signal });
+      tell();
+      const watchLine = setInterval(tell, 2000);
+      await turn.finally(() => clearInterval(watchLine));
+    } else await run();
   } catch (err) {
     finished = true;
     now.finish();

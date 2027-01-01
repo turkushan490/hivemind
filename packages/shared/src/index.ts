@@ -1201,7 +1201,8 @@ export interface LiveApiCall {
   user?: string;
   model: string;
   startedAt: number;
-  state: 'waiting for the GPU' | 'loading the model' | 'reading the prompt' | 'thinking' | 'writing' | 'calling a tool';
+  /** One of these, or the place in the line of outside programs in words (R353). */
+  state: 'waiting for the GPU' | 'loading the model' | 'reading the prompt' | 'thinking' | 'writing' | 'calling a tool' | (string & {});
   promptTokens?: number;
   tokens: number;
   tokensPerSec?: number;

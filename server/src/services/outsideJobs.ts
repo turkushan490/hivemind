@@ -5,6 +5,7 @@ import { basename, join } from 'node:path';
 import type { User } from '../api/auth.js';
 import { newId } from '../crypto.js';
 import { db } from '../db/index.js';
+import { JOB_TURN, outsidePlace, outsideTurn } from './outsideLine.js';
 import { beginWork } from './workTracker.js';
 
 export const JOB_KINDS = ['picture', 'music', 'model3d'] as const;
@@ -65,7 +66,7 @@ export function jobView(r: Row) {
     id: r.id,
     kind: r.kind,
     status: r.status,
-    ...(r.note && { progress: r.note }),
+    ...((r.note ?? (r.status === 'queued' && outsidePlace(r.id)?.text)) && { progress: r.note ?? outsidePlace(r.id)?.text }),
     ...(before !== undefined && { before }),
     ...(r.error && { error: r.error }),
     files: files.map((f) => ({ name: f.name, bytes: f.bytes, url: `/v1/jobs/${r.id}/files/${encodeURIComponent(f.name)}` })),
@@ -229,7 +230,10 @@ async function lane(name: 'card' | 'download') {
       const r = pickNext(waiting(), l.loaded, Date.now());
       if (!r) break;
       l.loaded = modelKey(r);
-      await one(r, waiting().length > 1);
+      const more = () => waiting().length > 1;
+      if (name === 'download') await one(r, more());
+      // Stopped while it waited for its turn: nothing to make. Out of the line between two jobs, so code goes in between.
+      else await outsideTurn(r.id, `${r.client} (${r.kind === 'model3d' ? '3D model' : r.kind})`, async () => void (get(r.id)?.status === 'queued' && (await one(r, more()))), { priority: JOB_TURN });
     }
   } finally {
     l.busy = false;

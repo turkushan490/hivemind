@@ -13,6 +13,7 @@ import { blenderBin } from '../services/blender.js';
 import { lockDataDir } from '../services/build.js';
 import { makeRoomForComfy } from '../services/comfyRoom.js';
 import { talkActive } from '../services/gpuPriority.js';
+import { readOwnFile } from '../services/files.js';
 import { chownTree, sandboxDir, sandboxUser } from '../services/sandbox.js';
 import { skillFileData } from '../services/skills.js';
 import { boxTool as t, fileKit, type KitOpts, nameFrom, PYTHON, S, str } from './boxKit.js';
@@ -81,6 +82,8 @@ export interface SkillRunOpts extends KitOpts {
   now?: string;
   /** Skills attached to this chat: their tool is offered at once, not only through the tool box. */
   attached?: string[];
+  /** R346: the pictures the user sent last, when nothing was drawn after them (paths in the files folder). */
+  sent?: string[];
   onEvent?: (e: ChatEvent) => void;
 }
 
@@ -97,7 +100,7 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
       skill: { type: 'string', description: 'Name of the skill' },
       job: { type: 'string', description: 'Short name of the thing that is made. The same name = the same work folder: keep it for every step.' },
       command: { type: 'string', description: 'For example: scripts/make.py sides PICTURE OUT --name robot --kind object --text "a small robot"' },
-      picture: { type: 'string', description: 'Number of the picture in this chat, or the name of a picture file (first step only)' },
+      picture: { type: 'string', description: 'Leave it out for the picture the user sent. Otherwise the number of a picture made in this chat, or the name of a picture file (first step only)' },
       text_file: { type: 'string', description: 'Text the command needs as a file: use TEXT in the command for it, for example --look TEXT' },
     },
     ['skill', 'job', 'command'],
@@ -133,7 +136,19 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
 
       sweep();
       const slug = nameFrom(str(a.job, 'job: a short name of what is made'), 'work').toLowerCase();
-      const home = join(sandboxDir, `skill-${nameFrom(o.chat.id, 'chat')}-${nameFrom(row.name, 'skill').slice(0, 30)}-${slug}`);
+      // R346: a picture the user sent goes before the numbers of the made ones (their own picture was passed over for an older made one),
+      // and another picture never goes on in the work folder of the first: the steps there keep what they find.
+      const base = join(sandboxDir, `skill-${nameFrom(o.chat.id, 'chat')}-${nameFrom(row.name, 'skill').slice(0, 30)}-${slug}`);
+      const named = String(a.picture ?? '').trim().replace(/^picture\s+/i, '');
+      const nr = Number(/^(?:picture|image|pic)?[-_ ]?(\d+)$/i.exec(named)?.[1] ?? NaN);
+      const mine = PICTURE.test(named) ? undefined : o.sent?.[(Number.isNaN(nr) ? 1 : nr) - 1];
+      const started = (h: string) => existsSync(join(h, 'picture.txt'));
+      const pic = mine ? readOwnFile(o.user, mine, { run: true }) : named ? fileKit(o).picture(named) : !started(base) && o.chatPictures.length === 1 ? fileKit(o).picture(o.chatPictures[0].n) : undefined;
+      let home = base;
+      for (let i = 2; started(home); i++) {
+        if (pic ? readFileSync(readFileSync(join(home, 'picture.txt'), 'utf8')).equals(pic) : !started(`${base}-${i}`)) break;
+        home = `${base}-${i}`;
+      }
       const [out, src] = [join(home, 'out'), join(home, 'skill')];
       const user = sandboxUser();
       if (user) lockDataDir();
@@ -145,10 +160,8 @@ export function skillRunTool(o: SkillRunOpts): AgentTool[] {
         mkdirSync(dirname(to), { recursive: true });
         writeFileSync(to, b);
       }
-      let picture = existsSync(join(home, 'picture.txt')) ? readFileSync(join(home, 'picture.txt'), 'utf8') : undefined;
-      const given = a.picture || (!picture && o.chatPictures.length === 1 ? o.chatPictures[0].n : undefined);
-      if (given) {
-        const pic = fileKit(o).picture(String(given).replace(/^picture\s+/i, ''));
+      let picture = started(home) ? readFileSync(join(home, 'picture.txt'), 'utf8') : undefined;
+      if (pic) {
         picture = join(home, `${slug}.${pic.toString('latin1', 1, 4) === 'PNG' ? 'png' : pic[0] === 0xff ? 'jpg' : 'webp'}`);
         writeFileSync(picture, pic);
         writeFileSync(join(home, 'picture.txt'), picture);

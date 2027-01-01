@@ -437,6 +437,16 @@ describe('chat agent — pictures', () => {
     expect(evs.filter((e) => e.type === 'image')).toHaveLength(2);
     expect(done(evs).message.images).toEqual(['chats/c1/picture-1.png', 'chats/c1/picture-2.png']);
   });
+  it('R346: a picture sent to a chat with a skill that runs programs goes to that skill, no other picture is drawn', async () => {
+    const run = async (text: string) => {
+      const m = fakeModels({ plan: '{"level":"normal","action":"images","count":1}', answers: ['```prompt\na knight\n```'] });
+      let drawn = 0;
+      await turn('The model needs to be pretty much from this image. Make sure that you use this image for it.', deps({ stream: m.stream, tools: () => [], context: async () => ({ skills: [{ name: 'to-3d', text }], notes: [] }), pictures: () => [PIC], makeImages: async () => void drawn++ }), { images: ['mine.png'] });
+      return drawn;
+    };
+    expect(await run('you start its program with the tool run_skill')).toBe(0);
+    expect(await run('write nice prompts')).toBe(1);
+  });
   it('the picture from an earlier message is still the reference', async () => {
     const m = fakeModels({ plan: '{"action":"images","count":1}', answers: ['```prompt\nhim waving\n```'] });
     let ref: unknown;

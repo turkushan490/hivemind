@@ -34,8 +34,8 @@ beforeAll(async () => {
   folder.saveInChatFolder('a1', chat, 'robot.png', PNG, { sub: 'made' });
   id = skills.saveSkill(user as never, files()).skill.id;
 }, 60_000);
-const go = (a: Record<string, unknown>, now?: string, role = 'admin') =>
-  m.skillRunTool({ user: { ...user, role } as never, chat, chatPictures: [], ...(now !== undefined && { now }) })[0].run({ skill: 'to-3d', job: 'Robot', ...a }, new AbortController().signal);
+const go = (a: Record<string, unknown>, now?: string, role = 'admin', more: object = {}) =>
+  m.skillRunTool({ user: { ...user, role } as never, chat, chatPictures: [], ...more, ...(now !== undefined && { now }) })[0].run({ skill: 'to-3d', job: 'Robot', ...a }, new AbortController().signal);
 
 describe('the command', () => {
   it('fills in the places and never needs a shell', () => {
@@ -62,6 +62,20 @@ describe.skipIf(!py)('a skill with programs', () => {
     expect(r.shots).toHaveLength(1);
     // The next step: the picture is still there, and a text file can be given.
     expect((await go({ command: 'scripts/make.py paint PICTURE OUT --name two --look TEXT', text_file: 'red horns' }, 'go on')).text).toContain('two.obj');
+    // R346: a picture the user sends now is the one used, also when the model says "1", and it gets its own work folder.
+    const folder = await import('../src/services/chatFolder.js');
+    const old = folder.saveInChatFolder('a1', chat, 'old.png', PNG, { sub: 'made' });
+    const sent = folder.saveInChatFolder('a1', chat, 'sent.png', Buffer.concat([PNG, Buffer.from('mine')]), { sub: 'made' });
+    const more = { sent: [sent], chatPictures: [{ n: 1, path: old }] };
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { filesDir } = await import('../src/services/files.js');
+    for (const picture of ['1', undefined, 'picture-1']) {
+      const s = await go({ command: 'scripts/make.py sides PICTURE OUT --name robot', ...(picture && { picture }) }, 'use this', 'admin', more);
+      expect(readFileSync(join(filesDir, s.shots![0])).toString('latin1')).toContain('mine');
+    }
+    const named = await go({ command: 'scripts/make.py sides PICTURE OUT --name robot', picture: 'old.png' }, 'use the old one', 'admin', more);
+    expect(readFileSync(join(filesDir, named.shots![0])).toString('latin1')).not.toContain('mine');
     const bad = await go({ command: 'scripts/make.py bad PICTURE OUT' }, 'go on');
     expect(bad.failed).toBe(true);
     expect(bad.text).toContain('no good picture');

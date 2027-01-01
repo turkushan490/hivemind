@@ -165,6 +165,8 @@ export interface ProjectScope {
   now?: string;
   /** R302: the pictures sent with this message (paths in the files folder): a workflow run gets them too. */
   sent?: string[];
+  /** R346: the pictures the user sent last (this message or before it), when nothing was drawn after them. */
+  lastSent?: string[];
   /** R295: one of several parts of an answer: it cannot ask the user anything. */
   job?: boolean;
   /** R295: the found reference pictures the user sees now (a picture number no made picture has is one of these). */
@@ -2372,6 +2374,13 @@ export function stepDetail(name: string, args: Record<string, unknown>, result: 
 }
 
 /** The pictures made earlier in this chat, numbered in order, with the prompt each came from. */
+/** R346: the pictures the user sent last, unless a picture was drawn after them. */
+export function lastSentIn(history: ChatTurnMessage[], now?: string[]): string[] {
+  const real = (l?: string[]) => (l ?? []).filter((p) => !/^(?:data|https?):/i.test(p));
+  const last = real(now).length ? undefined : history.findLast((m) => m.images?.length);
+  return real(now).length ? real(now) : last?.role === 'user' ? real(last.images) : [];
+}
+
 export function picturesMadeIn(history: ChatTurnMessage[]): ChatPicture[] {
   const out: ChatPicture[] = [];
   const votes = votesOf(history.flatMap((m) => (m.role === 'assistant' ? ((m as { events?: ChatEvent[] }).events ?? []) : [])));
@@ -3905,6 +3914,9 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
     // A "Chat" chat makes pictures only when the message asks for them, never because the planner guessed so.
     // R190: a character that may not make pictures answers with its own tools instead (it can hand the request over).
     if (plan.action === 'images' && deps.allowTool && !deps.allowTool('make_pictures')) plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (this character may not make pictures)` };
+    // R346: the user sends a picture to a chat with a skill that runs programs: that skill works FROM the picture. Planned as
+    // "make a picture" it drew something else from the old text of the chat. The agent still has make_pictures for the other case.
+    if (plan.action === 'images' && input.message.images?.length && !!deps.tools && ctx.skills.some((s) => s.text.includes('the tool run_skill'))) plan = { ...plan, action: 'answer', count: 1, why: `${plan.why} (a picture was sent for a skill that runs programs)` };
     // R55/R56: a look change on this chat's pictures ("make it pixel art", "go back to watercolor") is ONE picture set in
     // that look, in code: never an agent turn (the 4B said it "made files", then built a project nobody asked for,
     // copied pictures into it and ran 3 background rounds). The count: the pictures named, the number given, else the
@@ -4444,6 +4456,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
       saidList: [...input.history.filter((m) => m.role === 'user').slice(-12).map((m) => m.text ?? ''), workText],
       now: text,
       ...(input.message.images?.length && { sent: input.message.images.filter((p) => !/^(?:data|https?):/i.test(p)) }),
+      lastSent: lastSentIn(input.history.filter((m) => m.id !== input.message.id), input.message.images),
       ...(input.job && { job: true }),
     };
     // R38: copy_chat_picture copies only pictures that passed, and no more than the user asked for in total.

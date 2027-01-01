@@ -12,6 +12,15 @@ let running = 0;
 let lastAt = Number.NEGATIVE_INFINITY;
 const subs = new Set<() => void>();
 
+// R333: "No night work today" (services/nightOff.ts): until then night work stays away as if a person were there.
+let offUntil = 0;
+/** Until when (ms) the owner sent the night work away; 0 = not. */
+export const nightOffUntil = () => (offUntil > Date.now() ? offUntil : 0);
+export function setNightOffUntil(ms: number): void {
+  offUntil = ms;
+  if (nightOffUntil()) for (const s of [...subs]) s();
+}
+
 /** Work for a person begins (a chat turn, a HiveBot question, an API call); call the returned function when it ends. */
 export function personBegins(): () => void {
   running++;
@@ -52,11 +61,12 @@ export const othersWait = () => running > aside + 1;
 /** Is something being answered for a person right now? */
 export const personWorking = () => running > 0;
 /** Something is being answered, or was less than five minutes ago: no night work now. */
-export const personHere = () => running > 0 || Date.now() - lastAt < quietMs;
+export const personHere = () => running > 0 || nightOffUntil() > 0 || Date.now() - lastAt < quietMs;
 /** Why night work waits, in words for the pages; undefined = it may run. */
-export function personWhy(): string | undefined {
+export function personWhy(byHand = false): string | undefined {
+  if (!byHand && nightOffUntil()) return 'you chose "No night work today"';
   if (running > 0) return 'a chat or HiveBot is answering';
-  if (personHere()) return `you used the chat or HiveBot a moment ago (it goes on after ${Math.round(quietMs / 60_000) || 1} quiet minutes)`;
+  if (Date.now() - lastAt < quietMs) return `you used the chat or HiveBot a moment ago (it goes on after ${Math.round(quietMs / 60_000) || 1} quiet minutes)`;
   return undefined;
 }
 
@@ -95,6 +105,7 @@ export function resetPerson(ms = PERSON_QUIET_MS) {
   running = 0;
   aside = 0;
   lastAt = Number.NEGATIVE_INFINITY;
+  offUntil = 0;
   subs.clear();
   quietMs = ms;
 }

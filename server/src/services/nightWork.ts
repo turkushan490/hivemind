@@ -1,6 +1,6 @@
 // H13 — Night work on Tower: when the GPU is quiet (00:00–06:00), sort the memory, write Jarvis's fix list, and train,
 // each as a background priority-100 job, then leave a morning report. "Run the night work now" starts it at once.
-import { personHere, personStops } from './personFirst.js';
+import { nightOffUntil, personHere, personStops } from './personFirst.js';
 import { db, getSetting, setSetting } from '../db/index.js';
 import { activeRuns, busyRunCount, cancelRun, runEnded, startRun } from '../events/runs.js';
 import { logError } from '../errors.js';
@@ -97,7 +97,7 @@ async function runCanvasJob(user: User, canvas: string, question: string, yields
   if (busy) return `skipped: "${row.name}" is still running (run ${busy.runId})`;
   for (;;) {
     while (yields && personHere()) {
-      if (!inNightWindow()) return `stopped for you: "${row.name}" goes on next night`;
+      if (!inNightWindow() || nightOffUntil()) return `stopped for you: "${row.name}" goes on next night`;
       await new Promise((r) => setTimeout(r, nightTiming.lookMs));
     }
     const runId = startRun({
@@ -171,9 +171,9 @@ export function inNightWindow(d = new Date(), s = nightSettings()): boolean {
 /** H22: a block marked "at night" waits here until the night window opens (checked every minute). */
 export async function waitForNight(signal?: AbortSignal, onWait?: (note: string) => void): Promise<void> {
   const s = nightSettings();
-  if (inNightWindow(new Date(), s)) return;
+  if (inNightWindow(new Date(), s) && !nightOffUntil()) return;
   onWait?.(`Waiting for the night (${String(s.fromHour).padStart(2, '0')}:00–${String(s.toHour).padStart(2, '0')}:00) so the GPU stays free in the day`);
-  while (!inNightWindow()) {
+  while (!inNightWindow() || nightOffUntil()) {
     if (signal?.aborted) throw new Error('Cancelled');
     await new Promise((r) => setTimeout(r, 60_000));
   }

@@ -1,3 +1,4 @@
+import { nightOffUntil } from './personFirst.js';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { newId } from '../crypto.js';
@@ -304,12 +305,12 @@ async function train(job: PiperJob, deps: PiperTrainDeps, signal: AbortSignal): 
     if (pausing.has(id)) return 'paused';
     if (job.device === 'cpu') {
       // The CPU is shared with the chat models: only in the training window (at night).
-      if (!trainingWindow().open) {
+      if (!trainingWindow().open || nightOffUntil()) {
         patch(id, { state: 'yielded', note: `Training on the CPU waits for the training window (${trainingWindow().start}–${trainingWindow().end})` });
         await sleep(pollMs() * 6, signal);
         continue;
       }
-      const r = await follow(id, deps, signal, () => (!trainingWindow().open ? 'the training window closed' : undefined));
+      const r = await follow(id, deps, signal, () => (!trainingWindow().open ? 'the training window closed' : nightOffUntil() ? 'you chose "No night work today"' : undefined));
       if (r !== 'yield') return r;
       continue;
     }

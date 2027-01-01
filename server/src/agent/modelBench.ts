@@ -23,7 +23,7 @@ import { runInNewContext } from 'node:vm';
 import { freemem } from 'node:os';
 import type { User } from '../api/auth.js';
 import type { ChatRequest, ToolDef } from '../providers/types.js';
-import { personHere, personStops, personWhy, personWorking } from '../services/personFirst.js';
+import { nightOffUntil, personHere, personStops, personWhy, personWorking } from '../services/personFirst.js';
 import { freeGpu, streamModel } from './chatAgentDeps.js';
 import { usableRows, allowedModelsOf, gpuHostOf, isColibri } from '../api/providers.js';
 import { allowedFor } from '../services/access.js';
@@ -1574,7 +1574,7 @@ export async function startBench(user: User, opts: BenchOptions = {}): Promise<B
   /** Cards whose test made way because the chat's model needs that card too. */
   const away = new Set<number>();
   /** Does a chat stop this lane? On a shared list only the first (fastest) card, and what uses all cards. */
-  const forChat = (laneIx: number) => !shared || laneIx === 0 || away.has(laneIx) || busy.get(laneIx)?.kind === 'all';
+  const forChat = (laneIx: number) => (night && nightOffUntil() > 0) || !shared || laneIx === 0 || away.has(laneIx) || busy.get(laneIx)?.kind === 'all';
   /** The model this card tested last leaves it (only its copy there). */
   const freeCard = async (laneIx: number) => {
     const model = lastOf[laneIx];

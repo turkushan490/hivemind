@@ -346,12 +346,12 @@ export function removeHiveTestUser(): void {
 }
 
 /** Waits until no real chat, workflow, Model test or training needs the card. */
-async function quiet(signal: AbortSignal, careful: boolean): Promise<void> {
+async function quiet(signal: AbortSignal, careful: boolean, byHand: boolean): Promise<void> {
   const { runningTurns } = await import('../api/chats.js');
   const { liveRunCount } = await import('../events/runs.js');
   while (!signal.aborted) {
     const job = nightGpuBusy(SELF);
-    const why = (careful && personWhy()) || (personWorking() || runningTurns() > 0 ? 'a chat is answering' : liveRunCount() > 0 ? 'a workflow is running' : job && `${job} uses the GPU`);
+    const why = (careful && personWhy(byHand)) || (personWorking() || runningTurns() > 0 ? 'a chat is answering' : liveRunCount() > 0 ? 'a workflow is running' : job && `${job} uses the GPU`);
     if (!why) return;
     load().phase = `waits: ${why}`;
     await sleep(testTiming.quietMs);
@@ -382,7 +382,7 @@ export function startHiveTest(o: { night?: boolean; env?: TestEnv } = {}): void 
       for (const [i, q] of env.questions.entries()) {
         for (;;) {
           const w = Date.now();
-          await quiet(ctl.signal, careful);
+          await quiet(ctl.signal, careful, !o.night);
           run.waitedMs += Date.now() - w;
           if (ctl.signal.aborted) break;
           st.phase = `question ${i + 1} of ${env.questions.length}: ${q.title}`;

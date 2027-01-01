@@ -168,6 +168,9 @@ const enabledUsers = () =>
 const RETRY_MS = 5 * 60_000;
 const stoppedAt = new Map<string, number>();
 
+/** R333: the times ("HH:MM") of everyone who has it on. */
+export const nightlyTimes = () => enabledUsers().map((u) => nightlySettings(u).time);
+
 /** One check (every minute): a user whose time has come today and who has not run today goes, if no chat is busy. */
 export async function nightlyTick(depsFor: (userId: string) => Promise<NightlyDeps>, now = new Date()): Promise<NightlyLogEntry[]> {
   const out: NightlyLogEntry[] = [];

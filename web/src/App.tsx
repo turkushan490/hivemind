@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { api } from './api';
 import { MemoryButton } from './components/MemoryButton';
+import { NightButton } from './components/NightButton';
 import { ChatNotices } from './components/ChatNotices';
 import { Toasts } from './components/Toasts';
 import { CanvasPage, type FollowRequest } from './canvas/CanvasPage';
@@ -335,6 +336,7 @@ export function App() {
             </button>
           )}
           {pinAsk && <PinDialog hasPin={!!unlock.hasPin} onClose={() => setPinAsk(false)} />}
+          {me.role === 'admin' && <NightButton phone={phone} />}
           <span className="ml-auto" />
           {me.role !== 'viewer' && (
             <div className={`shrink-0 ${phone ? 'order-2' : ''}`}>

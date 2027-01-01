@@ -3,6 +3,7 @@ import { isDeskModel } from '../providers/ollama.js';
 import type { ProviderMemory } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { describe, logError } from '../errors.js';
+import { stopLiveCalls } from '../services/activity.js';
 import { cancelRun, isFullAdmin, liveRunsUsing, runEnded, sameModel } from '../events/runs.js';
 import { requireUser, type User } from './auth.js';
 import { adapterFor, canEdit, isColibri, originOf, rowFor, usableRows, visibleRows, type ProviderRow } from './providers.js';
@@ -110,6 +111,8 @@ export async function unloadFor(user: User, body: { providerId?: string; model?:
         }
       }
       stoppedRuns += stopped.length;
+      // R342: a program outside HiveMind that uses it, too (an agent's own tool never stops those).
+      if (!opts.mayStop) stoppedRuns += stopLiveCalls(user, groupOf(r).map((g) => g.id), body.model);
       // 2. Give them a moment to end and let go of the model.
       await Promise.all(stopped.map((id) => runEnded(id, unloadTiming.runWaitMs)));
       const models = (body.model ? [body.model] : (await adapter.loaded()).map((m) => m.model)).filter((m) => !kept.some((k) => sameModel(k, m)) && !(opts.mayStop && !body.model && isDeskModel(m)));

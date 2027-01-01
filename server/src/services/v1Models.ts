@@ -11,7 +11,7 @@ import { DESK_NUM_CTX, isDeskModel, localName } from '../providers/ollama.js';
 import { isOllamaDecisionModel } from '../providers/decisions.js';
 import { allowedFor } from './access.js';
 import { apiError } from './openaiCompat.js';
-import { noteCall, startLiveCall } from './activity.js';
+import { noteCall, othersWriting, startLiveCall } from './activity.js';
 import { callCost } from './pricing.js';
 import { runLimits } from './runLimits.js';
 import { newId } from '../crypto.js';
@@ -249,7 +249,8 @@ export async function callApiModel(
   const ceiling = setTimeout(() => stop.abort(), Math.max(2 * 3600, seconds) * 1000);
   const alive = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => stop.abort(), seconds * 1000);
+    // R342: the engine lines calls up: silence while another call is being written is waiting, not hanging.
+    timer = setTimeout(() => (othersWriting(now.id) ? alive() : stop.abort()), seconds * 1000);
   };
   const clocksOff = () => {
     clearTimeout(timer);
@@ -276,7 +277,15 @@ export async function callApiModel(
     const earlier = await externRecall(user.id, question).catch(() => undefined);
     if (earlier && (!limit || need + roughTokens([{ role: 'system', content: earlier }], undefined) < limit * 0.75)) chatReq.messages = [{ role: 'system', content: earlier }, ...chatReq.messages];
   }
-  now.set({ promptTokens: need, externId });
+  let unloaded = false;
+  now.set({
+    promptTokens: need,
+    externId,
+    stop: () => {
+      unloaded = true;
+      stop.abort();
+    },
+  });
   const startedAt = Date.now();
   let firstAt = 0;
   let content = '';
@@ -402,8 +411,10 @@ export async function callApiModel(
     now.finish();
     clocksOff();
     if (ping) clearInterval(ping);
-    const why = looped ?? (stop.signal.aborted && !reply.raw.destroyed ? `${model} was stopped: nothing came in for ${seconds} seconds` : (err as Error).message);
-    logError({ source: 'run', message: `/v1 ${id}: ${why}`, userId: user.id });
+    // R342: the asking program hung up, or the user pressed Unload: that is their choice, not a problem.
+    const gone = reply.raw.destroyed && !looped;
+    const why = looped ?? (unloaded ? `${model} was stopped by Unload` : undefined) ?? (stop.signal.aborted && !reply.raw.destroyed ? `${model} was stopped: nothing came in for ${seconds} seconds` : (err as Error).message);
+    if (!gone && !unloaded) logError({ source: 'run', message: `/v1 ${id}: ${why}`, userId: user.id });
     if (reply.raw.destroyed) externEnd('stopped');
     else externEnd('failed', why);
     if (send) {

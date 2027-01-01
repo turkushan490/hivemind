@@ -40,7 +40,7 @@ function fakeOllama() {
       const model = body.model as string;
       ollama.chats.push({ model, options: body.options });
       ollama.loaded.add(model);
-      if (!model.startsWith('loop')) return new Response(`${JSON.stringify({ message: { content: `${model}: ok` } })}\n${JSON.stringify({ done: true, done_reason: 'stop' })}\n`);
+      if (!/^(loop|mute)/.test(model)) return new Response(`${JSON.stringify({ message: { content: `${model}: ok` } })}\n${JSON.stringify({ done: true, done_reason: 'stop' })}\n`);
       ollama.busy.set(model, (ollama.busy.get(model) ?? 0) + 1);
       const enc = new TextEncoder();
       let t: NodeJS.Timeout;
@@ -51,7 +51,7 @@ function fakeOllama() {
       return new Response(
         new ReadableStream({
           start(c) {
-            t = setInterval(() => c.enqueue(enc.encode(`${JSON.stringify({ message: { thinking: 'wait, ' } })}\n`)), 5);
+            t = setInterval(() => model.startsWith('loop') && c.enqueue(enc.encode(`${JSON.stringify({ message: { thinking: 'wait, ' } })}\n`)), 5);
             init!.signal!.addEventListener('abort', () => {
               done();
               c.error(new DOMException('The operation was aborted', 'AbortError'));
@@ -329,5 +329,33 @@ describe('startup', () => {
     const res = await app.inject({ method: 'GET', url: '/api/runs/stale', headers: bearer() });
     expect(res.json()).toMatchObject({ status: 'error' });
     expect(res.json().events.map((e: RunEvent) => e.error ?? e.type)).toEqual(['Stopped by a restart', 'run_done']);
+  });
+});
+
+describe('R342: calls of programs outside HiveMind', () => {
+  const call = (model: string) => app.inject({ method: 'POST', url: '/v1/chat/completions', headers: bearer(), payload: { model: `ollama/${model}`, messages: [{ role: 'user', content: 'go on' }] } });
+  const problems = () => (db.prepare("SELECT COUNT(*) n FROM error_log WHERE message LIKE '/v1 %'").get() as { n: number }).n;
+
+  it('waits in line behind another call, and Unload stops both without a red problem', async () => {
+    settings.setSetting('run.limits', JSON.stringify({ maxSeconds: 0.3 }));
+    const before = problems();
+    let waited = false;
+    const first = call('loop-a');
+    await until(() => ollama.busy.get('loop-a') === 1);
+    const second = call('mute-a').then((r) => ((waited = true), r));
+    await sleep(900);
+    expect(waited).toBe(false);
+    const r = (await app.inject({ method: 'POST', url: '/api/memory/unload', headers: bearer(), payload: {} })).json() as { unloaded: string[]; failed: unknown[] };
+    expect(r.failed).toEqual([]);
+    expect(r.unloaded).toContain('loop-a');
+    for (const x of await Promise.all([first, second])) expect(x.body).toContain('stopped by Unload');
+    expect(problems()).toBe(before);
+  });
+
+  it('still stops a call that is really silent', async () => {
+    settings.setSetting('run.limits', JSON.stringify({ maxSeconds: 0.3 }));
+    const before = problems();
+    expect((await call('mute-b')).body).toContain('nothing came in');
+    expect(problems()).toBe(before + 1);
   });
 });

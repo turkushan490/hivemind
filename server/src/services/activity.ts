@@ -1,3 +1,4 @@
+import { sameModel } from '../events/runs.js';
 import { endExtern } from './externChats.js';
 import { takeKeysOut } from './vault.js';
 import type { ApiCall, LiveApiCall } from '@hivemind/shared';
@@ -40,7 +41,7 @@ export async function captureError(req: FastifyRequest, reply: FastifyReply, pay
 
 let nextId = 1;
 /** full: all it wrote so far, for the External tab (externId: its row there, services/externChats.ts). */
-type Live = LiveApiCall & { ownerId?: string; externId?: number; full: string };
+type Live = LiveApiCall & { ownerId?: string; externId?: number; full: string; lastAt?: number; stop?: () => void };
 const live = new Map<number, Live>();
 
 /** A /v1 model call starts: it shows under Running now until finish(). */
@@ -61,10 +62,12 @@ export function startLiveCall(req: FastifyRequest, model: string, tools: number)
   };
   live.set(c.id, c);
   return {
+    id: c.id,
     set: (p: Partial<Live>) => Object.assign(c, p),
     write(text: string, thinking = false) {
       c.state = thinking ? 'thinking' : 'writing';
       c.tokens++;
+      c.lastAt = Date.now();
       c.text = (c.text + text).slice(-300);
       if (!thinking) c.full += text;
     },
@@ -73,7 +76,17 @@ export function startLiveCall(req: FastifyRequest, model: string, tools: number)
 }
 
 export function liveCalls(ownerId?: string): LiveApiCall[] {
-  return [...live.values()].filter((c) => ownerId === undefined || c.ownerId === ownerId).map(({ ownerId: _o, externId: _e, full: _f, ...c }) => c);
+  return [...live.values()].filter((c) => ownerId === undefined || c.ownerId === ownerId).map(({ ownerId: _o, externId: _e, full: _f, lastAt: _l, stop: _s, ...c }) => c);
+}
+
+/** R342: another call wrote something in the last minute: the engine is busy with that one, this call waits its turn. */
+export const othersWriting = (id: number) => [...live.values()].some((c) => c.id !== id && Date.now() - (c.lastAt ?? 0) < 60_000);
+
+/** R342: Unload stops the outside calls on this model of these providers too (none named: all), an admin's press anyone's. */
+export function stopLiveCalls(user: { id: string; role: string }, providerIds: string[], model?: string): number {
+  const mine = [...live.values()].filter((c) => c.stop && (user.role === 'admin' || c.ownerId === user.id) && providerIds.some((p) => c.model.startsWith(`${p}/`) && (!model || sameModel(c.model.slice(p.length + 1), model))));
+  for (const c of mine) c.stop!();
+  return mine.length;
 }
 
 /** R335: HiveMind stops: what each answer has so far is kept, so the same question goes on from there. */

@@ -155,6 +155,11 @@ export function checkArgs(def: ToolDef, args: Record<string, unknown>): { args: 
   for (const [k, v] of Object.entries(out)) {
     const s = props[k];
     if (!s || v === undefined) continue;
+    // R351: an optional one left empty (null) is one not given.
+    if (v === null && !(p.required ?? []).includes(k) && ![s.type].flat().includes('null')) {
+      delete out[k];
+      continue;
+    }
     const types = [s.type].flat().filter((t): t is string => typeof t === 'string');
     if (types.length && !types.some((t) => typeOk(t, v))) {
       if (types.some((t) => t === 'number' || t === 'integer') && typeof v === 'string' && v.trim() && Number.isFinite(Number(v))) out[k] = Number(v);

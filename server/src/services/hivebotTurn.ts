@@ -10,6 +10,7 @@
 //   files, locked skills, hidden workflows and his unlocked chats never exist for it, also in unlock mode. No vault.
 //   Local models only, unless the owner allowed cloud models for HiveBot chats. Locking HiveBot halfway: the work goes
 //   on, but nothing more is sent (shown or spoken) until he unlocks; tools that read his chats check the lock each call.
+import { usageAs } from './usageLog.js';
 import { noteTalk, withGpuClass } from './gpuPriority.js';
 import { personaForWork, stripEvent, stripMarks, WorkMark, workNote } from './workMark.js';
 import type { ChatEvent, ChatTurnMessage, HiveBotEvent, HiveBotStoredMessage } from '@hivemind/shared';
@@ -301,8 +302,10 @@ export async function hivebotMessage(m: MessageInput): Promise<void> {
   if (choice?.handled) return;
   const text = choice?.text ?? m.text;
   const finalMode: 'talk' | 'agent' = choice?.text ? 'agent' : mode;
-  await runTurn({ ...m, text, mode: finalMode, lock });
-  await handOverTurn(m, lock);
+  await usageAs({ kind: 'hivebot', ownerId: m.caller.ownerId, ref: chat.id }, async () => {
+    await runTurn({ ...m, text, mode: finalMode, lock });
+    await handOverTurn(m, lock);
+  });
 }
 
 /**

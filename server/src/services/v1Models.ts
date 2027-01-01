@@ -1,3 +1,4 @@
+import { usageRef } from './usageLog.js';
 import { apiKeepAlive } from './t3sync.js';
 import type { ModelInfo } from '@hivemind/shared';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -170,7 +171,9 @@ function externStart(req: FastifyRequest, user: User, model: string, sent: ChatM
       return typeof v === 'string' ? v : undefined;
     };
     const messages = sent.map((m): ExternMessage => ({ role: m.role, text: m.content, ...(m.toolCalls && { tools: m.toolCalls.map((t) => ({ name: t.name, arguments: t.arguments })) }) }));
-    return startExtern(user.id, { client: clientName(header('x-hivemind-client'), req.headers['user-agent']), session: sessionOf(header('x-hivemind-session'), messages), messages, model }).answerId;
+    const row = startExtern(user.id, { client: clientName(header('x-hivemind-client'), req.headers['user-agent']), session: sessionOf(header('x-hivemind-session'), messages), messages, model });
+    usageRef(row.chatId);
+    return row.answerId;
   });
 }
 

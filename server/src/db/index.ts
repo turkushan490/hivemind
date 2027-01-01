@@ -928,6 +928,42 @@ export const MIGRATIONS: string[] = [
   `
   ALTER TABLE api_tokens ADD COLUMN token_enc TEXT;
   `,
+  // R334: every model call in one place, with what it was for (services/usageLog.ts). What was counted before goes in too.
+  `
+  CREATE TABLE usage_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    ref TEXT,
+    name TEXT,
+    token_id TEXT,
+    provider_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    input INTEGER NOT NULL DEFAULT 0,
+    output INTEGER NOT NULL DEFAULT 0,
+    gen_ms REAL,
+    cost REAL
+  );
+  CREATE INDEX usage_log_at ON usage_log(at);
+  INSERT INTO usage_log (at, owner_id, kind, ref, provider_id, model, input, output, gen_ms, cost)
+    SELECT unixepoch(u.at) * 1000, u.owner_id,
+      CASE WHEN u.owner_id = 'hivetest-user' THEN 'own' WHEN u.node_type = 'api' THEN 'api' ELSE 'workflow' END,
+      CASE WHEN u.node_type = 'api' THEN (SELECT m.chat_id FROM extern_messages m JOIN extern_chats c ON c.id = m.chat_id
+          WHERE c.owner_id = u.owner_id AND m.tokens = u.output_tokens AND ABS(m.at + COALESCE(m.ms, 0) - unixepoch(u.at) * 1000) < 5000 LIMIT 1)
+        ELSE (SELECT r.canvas_id FROM runs r WHERE r.id = u.run_id) END,
+      u.provider_id, u.model, u.input_tokens, u.output_tokens, u.gen_ms, u.cost
+    FROM run_usage u;
+  UPDATE usage_log SET name = (SELECT client FROM extern_chats WHERE id = ref) WHERE kind = 'api' AND ref IS NOT NULL;
+  INSERT INTO usage_log (at, owner_id, kind, ref, provider_id, model, input, output)
+    SELECT unixepoch(at) * 1000, owner_id, CASE WHEN owner_id = 'hivetest-user' THEN 'own' ELSE 'chat' END, chat_id, '', model, input, output
+    FROM (SELECT m.created_at AS at, c.owner_id, c.id AS chat_id,
+        CASE WHEN json_valid(m.meta) THEN json_extract(m.meta, '$.stats.model') END AS model,
+        CASE WHEN json_valid(m.meta) THEN COALESCE(json_extract(m.meta, '$.stats.inputTokens'), 0) END AS input,
+        CASE WHEN json_valid(m.meta) THEN json_extract(m.meta, '$.stats.outputTokens') END AS output
+      FROM chat_messages m JOIN chats c ON c.id = m.chat_id WHERE m.role = 'assistant')
+    WHERE output > 0 AND model IS NOT NULL AND unixepoch(at) IS NOT NULL;
+  `,
 ];
 
 // Wait up to 15 s for a lock instead of failing at once: a restart racing another reader of the file (a backup, a

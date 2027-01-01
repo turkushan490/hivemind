@@ -1536,6 +1536,32 @@ export interface StatsReport {
   leaderboard: { model: string; wins: number; contests: number; winRate: number }[];
 }
 
+// ---- Usage per chat, program and workflow (GET /api/stats/usage, R334) ----
+
+export interface UsageCount {
+  calls: number;
+  input: number;
+  output: number;
+}
+export interface UsageItem extends UsageCount {
+  key: string;
+  label: string;
+  link?: string;
+  /** USD really paid (cloud models). */
+  cost: number;
+  last: number;
+  models: (UsageCount & { model: string })[];
+}
+export interface UsageReport {
+  days: number;
+  /** USD per 1M tokens of the paid models to compare with. */
+  compare: { id: string; label: string; input: number; output: number }[];
+  eurPerUsd: number;
+  /** Every day of the period, without HiveMind's own work. */
+  byDay: (UsageCount & { day: string; cost: number })[];
+  groups: { key: string; kind: 'chat' | 'hivebot' | 'api' | 'workflow' | 'own'; label: string; apiKey?: string; items: UsageItem[] }[];
+}
+
 export * from './chat.js';
 export * from './timing.js';
 export * from './live.js';

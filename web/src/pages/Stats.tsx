@@ -1,31 +1,40 @@
-import type { StatsReport } from '@hivemind/shared';
+import type { StatsReport, UsageReport } from '@hivemind/shared';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { CountUp } from '../components/Motion';
 import { api } from '../api';
 import { useStored } from '../stored';
+import { Usage } from './Usage';
 
 /** One hue for every single-series chart (contrast-checked against the card surface). */
 const BAR = '#818cf8';
-const RANGES = [7, 30, 90, 365] as const;
+const RANGES = [1, 7, 30, 90, 365] as const;
 
 const usd = (v: number) => (v === 0 ? '$0' : v < 0.01 ? `$${v.toFixed(4)}` : v < 10 ? `$${v.toFixed(2)}` : `$${Math.round(v).toLocaleString('en')}`);
-const num = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e4 ? `${Math.round(v / 1e3)}k` : v.toLocaleString('en'));
-const short = (m: string) => m.split('/').pop()!.replace(/:latest$/, '');
+export const num = (v: number) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e4 ? `${Math.round(v / 1e3)}k` : v.toLocaleString('en'));
+export const short = (m: string) => m.split('/').pop()!.replace(/:latest$/, '');
 
 /** Stats: what the AIs cost, how fast they are, and which models win Judge/Vote picks. */
 export function Stats({ active, isAdmin }: { active: boolean; isAdmin: boolean }) {
   const [days, setDays] = useStored<number>('stats.days', 30);
   const [everyone, setEveryone] = useStored('stats.everyone', false);
   const [r, setR] = useState<StatsReport | null>(null);
+  const [u, setU] = useState<UsageReport | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
     if (!active) return;
-    api<StatsReport>(`/api/stats?days=${days}${isAdmin && everyone ? '&scope=all' : ''}`, { quiet: true })
-      .then((x) => {
+    let stale = false;
+    const query = `?days=${days}${isAdmin && everyone ? '&scope=all' : ''}`;
+    Promise.all([api<StatsReport>(`/api/stats${query}`, { quiet: true }), api<UsageReport>(`/api/stats/usage${query}`, { quiet: true })])
+      .then(([x, y]) => {
+        if (stale) return;
         setR(x);
+        setU(y);
         setError('');
       })
-      .catch((err) => setError((err as Error).message));
+      .catch((err) => !stale && setError((err as Error).message));
+    return () => {
+      stale = true;
+    };
   }, [active, days, everyone, isAdmin]);
 
   return (
@@ -35,7 +44,7 @@ export function Stats({ active, isAdmin }: { active: boolean; isAdmin: boolean }
         <div className="flex rounded-md border border-[#30363d] p-0.5">
           {RANGES.map((d) => (
             <button key={d} onClick={() => setDays(d)} className={`rounded px-3 py-1 text-sm ${days === d ? 'bg-[#21262d] text-white' : 'text-slate-400 hover:text-white'}`}>
-              {d === 365 ? '1 year' : `${d} days`}
+              {d === 1 ? 'Today' : d === 365 ? '1 year' : `${d} days`}
             </button>
           ))}
         </div>
@@ -50,10 +59,15 @@ export function Stats({ active, isAdmin }: { active: boolean; isAdmin: boolean }
         )}
       </div>
       {error && <p className="rounded-md border border-red-800 bg-red-950/40 p-3 text-sm text-red-200">Could not load the stats: {error}</p>}
-      {r && r.totals.calls === 0 && (
-        <div className="card text-sm text-slate-400">No model calls in this period yet. Every run from now on is counted here: cost, tokens, speed and which models win.</div>
+      {u && <Usage u={u} />}
+      {r && r.totals.calls > 0 && (
+        <details className="space-y-4">
+          <summary className="cursor-pointer text-sm text-slate-400 hover:text-white">Workflows and API in detail: cost, speed and which models win</summary>
+          <div className="mt-4 space-y-4">
+            <Report r={r} />
+          </div>
+        </details>
       )}
-      {r && r.totals.calls > 0 && <Report r={r} />}
     </div>
   );
 }
@@ -78,7 +92,7 @@ function Report({ r }: { r: StatsReport }) {
 
       <section className="card space-y-2">
         <h3 className="font-semibold">Cost per day</h3>
-        <DayChart r={r} />
+        <CostPerDay r={r} />
       </section>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -182,7 +196,7 @@ function Report({ r }: { r: StatsReport }) {
   );
 }
 
-const Tile = ({ label, value, note }: { label: string; value: ReactNode; note?: string }) => (
+export const Tile = ({ label, value, note }: { label: string; value: ReactNode; note?: string }) => (
   <div className="card space-y-1">
     <div className="text-xs font-semibold tracking-wider text-slate-500 uppercase">{label}</div>
     <div className="text-2xl font-semibold tabular-nums">{value}</div>
@@ -224,19 +238,21 @@ function BarTable({ rows, heads, empty }: { rows: { key: string; label: string; 
   );
 }
 
-/** Bars per day (missing days are 0), with a hover tooltip and a table view. */
-function DayChart({ r }: { r: StatsReport }) {
-  const [hover, setHover] = useState<number | null>(null);
+function CostPerDay({ r }: { r: StatsReport }) {
   const days = useMemo(() => {
     const byDay = new Map(r.byDay.map((d) => [d.day, d]));
-    const out: { day: string; cost: number; tokens: number; runs: number }[] = [];
-    const n = Math.min(r.days, 365);
-    for (let i = n - 1; i >= 0; i--) {
-      const day = new Date(Date.now() - i * 86400_000).toISOString().slice(0, 10);
-      out.push(byDay.get(day) ?? { day, cost: 0, tokens: 0, runs: 0 });
-    }
-    return out;
+    return Array.from({ length: Math.min(r.days, 365) }, (_, i) => {
+      const day = new Date(Date.now() - (r.days - 1 - i) * 86400_000).toISOString().slice(0, 10);
+      const d = byDay.get(day);
+      return { day, cost: d?.cost ?? 0, tokens: d?.tokens ?? 0, count: d?.runs ?? 0 };
+    });
   }, [r]);
+  return <DayChart days={days} label="Cost per day" money={usd} unit="run" empty="Everything in this period was free ($0) — see tokens per model below." />;
+}
+
+/** Bars per day, with a hover tooltip and a table view. */
+export function DayChart({ days, label, money, unit, empty }: { days: { day: string; cost: number; tokens: number; count: number }[]; label: string; money: (v: number) => string; unit: string; empty: string }) {
+  const [hover, setHover] = useState<number | null>(null);
   const max = Math.max(...days.map((d) => d.cost));
   const W = 800;
   const H = 180;
@@ -247,16 +263,16 @@ function DayChart({ r }: { r: StatsReport }) {
   const ticks = max ? [0, max / 2, max] : [0];
   const h = hover !== null ? days[hover] : null;
 
-  if (max === 0) return <p className="text-sm text-slate-500">Everything in this period was free ($0) — see tokens per model below.</p>;
+  if (max === 0) return <p className="text-sm text-slate-500">{empty}</p>;
   return (
     <div className="space-y-2">
       <div className="relative">
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="Cost per day" onMouseLeave={() => setHover(null)}>
+        <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label={label} onMouseLeave={() => setHover(null)}>
           {ticks.map((v) => (
             <g key={v}>
               <line x1={pad.l} x2={W} y1={y(v)} y2={y(v)} stroke="#30363d" strokeWidth={1} />
               <text x={pad.l - 6} y={y(v) + 4} textAnchor="end" fontSize={11} fill="#8b949e">
-                {usd(v)}
+                {money(v)}
               </text>
             </g>
           ))}
@@ -291,7 +307,8 @@ function DayChart({ r }: { r: StatsReport }) {
           >
             <div className="font-semibold text-slate-200">{h.day}</div>
             <div className="text-slate-300">
-              {usd(h.cost)} · {num(h.tokens)} tokens · {h.runs} run{h.runs === 1 ? '' : 's'}
+              {money(h.cost)} · {num(h.tokens)} tokens · {h.count} {unit}
+              {h.count === 1 ? '' : 's'}
             </div>
           </div>
         )}
@@ -301,13 +318,13 @@ function DayChart({ r }: { r: StatsReport }) {
         <table className="mt-1 w-full">
           <tbody>
             {days
-              .filter((d) => d.runs)
+              .filter((d) => d.count)
               .map((d) => (
                 <tr key={d.day} className="border-t border-[#30363d]">
                   <td className="py-1">{d.day}</td>
-                  <td className="py-1 text-right tabular-nums">{usd(d.cost)}</td>
+                  <td className="py-1 text-right tabular-nums">{money(d.cost)}</td>
                   <td className="py-1 text-right tabular-nums">{num(d.tokens)} tokens</td>
-                  <td className="py-1 text-right tabular-nums">{d.runs} runs</td>
+                  <td className="py-1 text-right tabular-nums">{d.count} {unit}s</td>
                 </tr>
               ))}
           </tbody>

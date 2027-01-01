@@ -1,3 +1,5 @@
+import { callCost } from '../services/pricing.js';
+import { counted } from '../services/usageLog.js';
 import { isTestUser } from '../services/testUserId.js';
 import { PROVIDER_PRESETS, type ModelInfo, type ModelRef, type ProviderInfo, type ProviderKind } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
@@ -103,7 +105,7 @@ export function usableRow(user: User, id: string, access: Access = allowedFor(us
 }
 
 export function adapterFor(row: ProviderRow) {
-  return createAdapter({
+  const adapter = createAdapter({
     id: row.id,
     kind: row.kind,
     preset: row.preset,
@@ -115,6 +117,7 @@ export function adapterFor(row: ProviderRow) {
     // One Ollama card in HiveMind: its CPU side offers only the models picked for the CPU.
     ...(!!row.cpu_only && row.kind === 'ollama' && isEngineUrl(row.base_url) && { cpuModels: engineSettings().cpuModels ?? [] }),
   });
+  return counted(adapter, row.id, (model, input, output) => (row.local ? 0 : callCost(modelCache.get(row.id)?.models.find((m) => m.model === model), model, input, output)));
 }
 
 /** The models of a provider this user may use (Settings → Access). */

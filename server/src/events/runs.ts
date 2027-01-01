@@ -1,3 +1,4 @@
+import { usageAs } from '../services/usageLog.js';
 import { checkTestGraph, isTestUser } from '../services/testUserId.js';
 import { getChatModelSettings } from '../agent/chatModelSettings.js';
 import type { ActiveBlock, ActiveRun, CanvasGraph, PauseAction, PauseInfo, ResumeRequest, RunEvent, RunStatus } from '@hivemind/shared';
@@ -473,7 +474,8 @@ export function startRun(opts: {
 
   // R104: the Loaded models list says this workflow (and who started it) loaded / used its models.
   const useLabel = run.hidden ? 'Workflow (hidden)' : `Workflow “${canvasName ?? 'unsaved'}”${source === 'Screen' ? '' : ` · ${source}`}`;
-  useAs(useLabel, () => runGraph(opts.graph, opts.question, {
+  const usage = { kind: 'workflow', ownerId: opts.ownerId, ref: opts.canvasId } as const;
+  useAs(useLabel, () => usageAs(usage, () => runGraph(opts.graph, opts.question, {
       resolve: opts.resolve,
       emit,
       limits: runLimits(),
@@ -760,7 +762,7 @@ export function startRun(opts: {
       emit({ type: 'error', error: (err as Error).message });
       emit({ type: 'run_done', status: 'error' });
       finish(run, 'error');
-    });
+    }));
   return id;
 }
 

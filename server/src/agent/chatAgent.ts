@@ -84,7 +84,7 @@ import { asksFresh, calculateTool, datedResult, dropLinks, listedIn, LOOKED_UP, 
 import { badRows, claimsAsTable, datesInRows, foundMessage, itemsCovered, lookAgain, markRows, openRows, PageBook, putRows, ROW_ROUNDS, rowsMessage, type KeptPage } from './rowCheck.js';
 import { joinTexts, seam, textsAsked, withTexts, type MadeFile } from './answerText.js';
 import { falseReadClaims, filesText, type ProjectNow } from './projectNow.js';
-import { aboutPage, allWorkedOut, sumIgnored, sumLeftOut, checkFacts, unusedTools, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
+import { aboutPage, partsForFacts, allWorkedOut, sumIgnored, sumLeftOut, checkFacts, unusedTools, isSource, openPageFor, pageAbout, sumFault, WORKED_OUT, type BadFact } from './factCheck.js';
 import { asks3d, correctFailClaim, droppedModels, historyHas3d, model3dNote, model3dTool, turnHasFile3d, modelSlug, offer3d, PHOTO_QUESTION, photoNote, pointsAtPicture, turnMeasures, MAX_FAULT_VERSIONS, type Model3dAgentTool, readText } from './model3dTool.js';
 import { FULLY_RIGHT, model3dSize, pickName, WORK_MAX_MS, type WorkBest, type WorkKind } from '@hivemind/shared';
 import { bestModelTool, checkLine, choiceLine, choiceNote, tryLine, tryResult, type WorkChoice, type WorkPick } from './bestModel.js';
@@ -8301,7 +8301,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
           const wrongSum = bad.filter((b) => b.why === 'sum');
           const named = (l: BadFact[]) => l.map((b) => b.fact).join(' · ');
           const sumSay = wrongSum.length ? `\n${sumFault(wrongSum, sumSaid)}` : '';
-          // R331: who won was right, and was gone after the rewrite.
+          // R331: who won was right, and was gone after the rewrite. R334: also when one point holds a right and a wrong part.
           const keep = good.length ? `\nThese parts of your answer are right, keep every one of them: ${good.join(' · ').slice(0, 900)}` : '';
           const badNote = [unsaid.length && `No page says this: ${named(unsaid).slice(0, 300)}`, wrongSum.length && `Not what the calculator gave: ${named(wrongSum).slice(0, 300)}`].filter(Boolean).join(' — ');
           // R260: the first time it looks up exactly what had no source (the mayor was right, only never searched for).
@@ -8323,7 +8323,7 @@ async function* chatTurnBody(input: ChatTurnInput, deps: ChatAgentDeps, hold: { 
             convo = [
               ...convo,
               { role: 'assistant', content: stepText },
-              { role: 'user', content: !unsaid.length ? `${sumSay.trim()}\nWrite the whole answer again with the right numbers, and keep everything else as it was. Nothing about this check in the answer.` : `Fact check: none of the pages you read says this about what was asked:\n${unsaid.map((b) => `- ${b.fact}`).join('\n')}${sumSay}\nWrite the whole answer again without these; keep the other parts.${keep}\nFor what was asked but no page says: say in one short sentence that you could not find it (a question can be about something that never happened). Start with the answer to the question, in the language of the question, short and plain. No headings like "what the pages say", nothing about pages, tools or this check. What the pages do show clearly (a list of models with the newest on top) you may say. No more searching. Never fill a gap from memory.` },
+              { role: 'user', content: !unsaid.length ? `${sumSay.trim()}\nWrite the whole answer again with the right numbers, and keep everything else as it was. Nothing about this check in the answer.` : `Fact check: none of the pages you read says this about what was asked:\n${unsaid.map((b) => `- ${b.fact}`).join('\n')}${sumSay}\nHere is what the pages do say about it:\n${partsForFacts(pageSaid, unsaid.map((b) => b.ask ?? ''), unsaid.map((b) => b.fact), 2500).slice(0, 3000)}\nWrite the whole answer again. Of each point above leave out only the part the pages do not say, and keep what they do say (who won, the score, the date).${keep}\nFor what was asked but no page says: say in one short sentence that you could not find it (a question can be about something that never happened). Start with the answer to the question, in the language of the question, short and plain. No headings like "what the pages say", nothing about pages, tools or this check. What the pages do show clearly (a list of models with the newest on top) you may say. No more searching. Never fill a gap from memory.` },
             ];
             answer = answer.slice(0, answer.length - stepText.length);
             if (unsaid.length) answerNow = !owes();

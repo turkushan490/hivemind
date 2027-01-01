@@ -16,6 +16,14 @@ import type { AgentTool, WorkflowDesign } from './chatAgent.js';
 import { splitModelId } from '../services/v1Models.js';
 import { lookupGraph } from './factWork.js';
 
+/** R334: does `said` hold at least a third of the words of `text`? */
+const shares = (said: string, text: string) => {
+  const words = (t: string) => new Set(t.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []);
+  const have = words(said);
+  const all = [...words(text)];
+  return all.filter((w) => have.has(w)).length * 3 >= all.length;
+};
+
 const fn = (name: string, description: string, properties: Record<string, unknown>, required: string[]): AgentTool['def'] => ({
   type: 'function',
   function: { name, description, parameters: { type: 'object', properties, required } },
@@ -561,12 +569,14 @@ export function workflowTools(
         const asked = typeof a.question === 'string' ? a.question.trim() : '';
         const values = valuesOf(a.values);
         // R329: "run it with this text: "…"" and the text left out: it ran on its own task, then again with the text.
-        const quoted = !asked && !items.length ? /["“«]([^"”»]{25,})["”»]/.exec(o.now ?? '')?.[1] : undefined;
-        const forgot = a.run === true && !!quoted && !task.includes(quoted);
-        const given = items.length > 0 || (!!asked && !unfilled(asked)) || Object.keys(values).length > 0 || (a.run === true && !asked && !forgot) || !!o.sent?.length || needsNoInput(graph);
+        // R334: nor on a stand-in ("The text to summarize"), or on a task that only quotes the text.
+        const quoted = !items.length ? /["“«]([^"”»]{25,})["”»]/.exec(o.now ?? '')?.[1] : undefined;
+        const standIn = !!quoted && !!asked && !(o.now ?? '').includes(asked) && !shares(asked, quoted);
+        const forgot = a.run === true && !!quoted && (!asked || standIn);
+        const given = items.length > 0 || (!!asked && !unfilled(asked) && !(forgot && standIn)) || Object.keys(values).length > 0 || (a.run === true && !asked && !forgot) || !!o.sent?.length || needsNoInput(graph);
         if (forgot && !given)
           return {
-            text: `${said}It is ready; do not make it again. It did NOT run yet: you left "question" out. Call run_workflow now with workflow "${id}" and the text from the user's message as question: "${quoted!.slice(0, 1500)}".`,
+            text: `${said}It is ready; do not make it again. It did NOT run yet: "question" was not the text from the user's message. Call run_workflow now with workflow "${id}" and the text from the user's message as question: "${quoted!.slice(0, 1500)}".`,
             ...saved,
             event: { type: 'workflow', id, name, status: 'made', canvasId: id },
           };

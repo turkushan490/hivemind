@@ -24,7 +24,12 @@ export const PRICES: Record<string, { input: number; output: number }> = {
   o3: { input: 2, output: 8 },
   'o3-mini': { input: 1.1, output: 4.4 },
   'o4-mini': { input: 1.1, output: 4.4 },
-  // Anthropic
+  // Anthropic (platform.claude.com/docs pricing, 2027-01-01)
+  'claude-opus-5-6': { input: 4, output: 20 },
+  'claude-sonnet-5-6': { input: 2, output: 10 },
+  // Prompts over 100,000 tokens cost five times this.
+  'claude-haiku-5-5': { input: 0.1, output: 0.5 },
+  'claude-fable-5-2': { input: 8, output: 40 },
   'claude-opus-4-5': { input: 5, output: 25 },
   'claude-opus-4-1': { input: 15, output: 75 },
   'claude-opus-4': { input: 15, output: 75 },
@@ -38,6 +43,16 @@ export const PRICES: Record<string, { input: number; output: number }> = {
   // TypeSafe Jev (decision model): input tokens only, output is free
   jev: { input: 0.042, output: 0 },
 };
+
+/** R334: "what would this have cost" on the Stats page; the first is the default. */
+export const COMPARE = [
+  { id: 'claude-opus-5-6', label: 'Claude Opus 5.6' },
+  { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6' },
+  { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' },
+  { id: 'claude-fable-5-2', label: 'Claude Fable 5.2' },
+].map((c) => ({ ...c, ...PRICES[c.id] }));
+/** shortcut: the ECB rate of 2026-12-31, good enough for an estimate; update it with the prices. */
+export const EUR_PER_USD = 0.945;
 
 const KEYS = Object.keys(PRICES).sort((a, b) => b.length - a.length);
 

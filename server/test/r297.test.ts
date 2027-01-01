@@ -104,6 +104,10 @@ describe('make_workflow', () => {
     await run(tools({ now: 'Make a poem workflow and run it' }), 'make_workflow', { task: 'Write a poem about rain', name: 'Rain', run: true });
     expect(db.prepare('SELECT COUNT(*) AS n FROM chat_jobs').get()).toEqual({ n: 1 });
   });
+  it.each([{ question: 'The text to summarize' }, { task: `${TASK} Text: "The harbour of Rotterdam is the largest of Europe."` }])('R334: a stand-in, or the text only inside the task, is no input (%j)', async (args) => {
+    const r = await run(tools({ now: 'Make it and run it once with this text: "The harbour of Rotterdam is the largest of Europe."' }), 'make_workflow', { task: TASK, name: 'Short', run: true, ...args });
+    expect(r.text).toContain('did NOT run yet');
+  });
   it('writing blocks do not think, unless the designer said so', async () => {
     next = poem(true);
     await run(tools(), 'make_workflow', { task: TASK, name: 'Poem test' });

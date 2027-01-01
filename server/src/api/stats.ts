@@ -2,6 +2,7 @@ import type { StatsReport } from '@hivemind/shared';
 import type { FastifyInstance } from 'fastify';
 import { db } from '../db/index.js';
 import { requireUser } from './auth.js';
+import { usageReport } from '../services/usageLog.js';
 
 type Row = Record<string, any>;
 
@@ -71,6 +72,12 @@ export function statsReport(ownerId: string | undefined, days: number): StatsRep
 }
 
 export function statsRoutes(app: FastifyInstance) {
+  /** R334: used per chat, program and workflow, with what it would have cost elsewhere; days=1 is today. */
+  app.get('/api/stats/usage', { preHandler: requireUser }, async (req) => {
+    const { days, scope } = req.query as { days?: string; scope?: string };
+    return usageReport(req.user!, Math.max(1, Math.min(365, Math.round(Number(days) || 1))), scope === 'all');
+  });
+
   /** ?days=1..365 (default 30); admins may add ?scope=all for everyone's usage. */
   app.get('/api/stats', { preHandler: requireUser }, async (req) => {
     const { days, scope } = req.query as { days?: string; scope?: string };

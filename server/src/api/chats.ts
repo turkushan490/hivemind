@@ -1,5 +1,6 @@
 // HiveMind Chat API (own chat, not HiveBot): the chat list, one chat with its messages, and the streaming turn
 // endpoint that runs the chat agent and relays each ChatEvent to the browser as a server-sent event.
+import { usageFromHere } from '../services/usageLog.js';
 import { byWhat, logBin } from '../services/chatBin.js';
 import { isSpoken } from '../agent/spokenTurn.js';
 import { enterGpuClass, noteTalk } from '../services/gpuPriority.js';
@@ -267,6 +268,7 @@ export async function streamTurn(
   setTurnBy(chat.id, opts.onCutOff || req.user?.scope ? 'guest' : userMsg.meta?.planned ? 'planned' : 'owner');
   // R104: the Loaded models list says this chat loaded / used its models (a hidden chat without its title).
   useFromHere(chat.lock === 'unlocked' ? 'Hidden chat' : `Chat “${(chat.title || 'new chat').slice(0, 40)}”`);
+  usageFromHere({ kind: 'chat', ownerId: user.id, ref: chat.id });
   reply.hijack();
   const res = reply.raw;
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });

@@ -1,3 +1,5 @@
+import { clientName } from '../services/externChats.js';
+import { usageFromHere } from '../services/usageLog.js';
 import type { CanvasGraph, LoadedModel, RunEvent } from '@hivemind/shared';
 import { takeKeysOutDeep } from '../services/vault.js';
 import { rulesFor } from '../services/hivebotRules.js';
@@ -136,6 +138,8 @@ export function v1Routes(app: FastifyInstance) {
     // R62: HiveBot (a robot token) and every other /v1 call count as work until the answer is sent or the client left.
     const endWork = beginWork(req.user?.scope?.robot ? 'hivebot' : 'v1');
     useFromHere(req.user?.scope?.robot ? 'HiveBot (API)' : 'API (/v1)');
+    const client = req.headers['x-hivemind-client'];
+    usageFromHere(req.user!.scope?.robot ? { kind: 'hivebot', ownerId: req.user!.id } : { kind: 'api', ownerId: req.user!.id, name: clientName(typeof client === 'string' ? client : undefined, req.headers['user-agent']), tokenId: req.user!.tokenId });
     reply.raw.once('finish', endWork);
     reply.raw.once('close', endWork);
     const body = (req.body ?? {}) as { model?: string; messages?: unknown; stream?: boolean; hivemind_vars?: unknown };
